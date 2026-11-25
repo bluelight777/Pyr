@@ -310,8 +310,8 @@ impl PyrApp {
     /// A program closed: said, if it was by mistake (with its last errors in pyr.log).
     fn program_closed(&mut self, c: Closed, acts: &mut Vec<Act>) {
         if c.mistake {
-            tracing::warn!(program = %c.id, code = ?c.code, "{} closed by mistake. The last it wrote to its errors:\n{}", c.name, c.errors.join("\n"));
-            let code = c.code.map(|c| format!(" ({c})")).unwrap_or_default();
+            tracing::warn!(program = %c.id, code = ?c.code, signal = ?c.signal, "{} closed by mistake. The last it wrote to its errors:\n{}", c.name, c.errors.join("\n"));
+            let code = c.code.map(|c| format!(" ({c})")).or(c.signal.map(|s| format!(" ({})", crate::plugins::programs::signal_name(s)))).unwrap_or_default();
             acts.push(Act::Toast(format!("{} closed by mistake{code}.", c.name), true));
         } else {
             tracing::info!(program = %c.id, updating = c.updating.is_some(), "{} closed", c.name);
