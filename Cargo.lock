@@ -5066,6 +5066,7 @@ dependencies = [
  "eframe",
  "embed-resource",
  "image",
+ "libc",
  "parking_lot",
  "png",
  "pollster",

@@ -61,6 +61,10 @@ version = "0.15"
 default-features = false
 features = ["xdg-portal", "tokio"]
 
+# Last words (lastwords.rs): signals, the exit and the standard error, written to the log.
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2.190"
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
