@@ -61,10 +61,6 @@ version = "0.15"
 default-features = false
 features = ["xdg-portal", "tokio"]
 
-# Last words (lastwords.rs): signals, the exit and the standard error, written to the log.
-[target.'cfg(target_os = "linux")'.dependencies]
-libc = "0.2.190"
-
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
@@ -104,3 +100,11 @@ wat = "1"
 png = "0.18"
 # Waiting on the graphics card in examples/wgpu_pending.rs (the version egui-wgpu uses).
 pollster = "0.4"
+
+# (0.16.7) Pyr in your home folder on Linux (home_install.rs): its update is a .tar.gz of its
+# folder. (Both already in the build: DeepFilterNet reads its model with them.)
+[target.'cfg(target_os = "linux")'.dependencies]
+tar = "0.4.46"
+flate2 = "1.1"
+# Last words (lastwords.rs): being told to end, the exit's code and the standard error, in the log.
+libc = "0.2.190"
