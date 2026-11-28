@@ -43,7 +43,9 @@ pub fn old(part: &str) -> bool {
 /// Voice and screen sharing work exactly as 0.13.28 did (Blue: "please make it identical to what
 /// it is now"); a fix that would change what they do is kept in behind this until it's been
 /// tried on a real PC, A/B against 0.13.28, and Blue asks for it. The fixes: `pcgate` (with
-/// headphones, the PC's own sound isn't handed to the echo canceller: bug reports 657 to 675).
+/// headphones, the PC's own sound isn't handed to the echo canceller: bug reports 657 to 675),
+/// `isonoise` (voice isolation allows for the room's noise in telling your voice from a voice
+/// across the room: Blue, Nov 28, "I have to be really close to my mic").
 pub fn fix(part: &str) -> bool {
     static PARTS: OnceLock<Vec<String>> = OnceLock::new();
     PARTS

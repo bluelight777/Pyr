@@ -232,7 +232,30 @@ fn main() {
             let v = cap.isolation_view(now);
             let (prob, _, _, gain) = cap.debug_state();
             let st = cap.stage_levels();
-            let _ = writeln!(d, "{k} {:.2} {prob:.3} {:.1} {:.1} {:.1} {} {} {gain:.3} {:.2} {:.2} {}", st[0], cap.debug_lsnr(), v.1, v.0, v.2 as u8, *open.last().unwrap() as u8, st[1], st[2], cap.far_voice_heard(now) as u8);
+            // (Then: the dips asked for, on the microphone's sound and after echo cancellation;
+            // the room's noise as heard there, -100 not known; how much echo cancellation and the
+            // automatic gain lift speech; the test for a voice across the room: the last 3 s of
+            // speech's dips, loudest, and share not taken as yours; whether the room is often
+            // quiet between speech.)
+            let (nr, na) = cap.near_dips_view();
+            let (zr, za, lift, often) = cap.noise_view();
+            let (fd, ft, fo) = cap.far_test_view();
+            let _ = writeln!(
+                d,
+                "{k} {:.2} {prob:.3} {:.1} {:.1} {:.1} {} {} {gain:.3} {:.2} {:.2} {} {nr:.1} {na:.1} {:.1} {:.1} {lift:.1} {fd:.1} {ft:.1} {fo:.2} {}",
+                st[0],
+                cap.debug_lsnr(),
+                v.1,
+                v.0,
+                v.2 as u8,
+                *open.last().unwrap() as u8,
+                st[1],
+                st[2],
+                cap.far_voice_heard(now) as u8,
+                zr.unwrap_or(-100.0),
+                za.unwrap_or(-100.0),
+                often as u8
+            );
         }
         let end = (k + 1) * F;
         let m = packets.len();

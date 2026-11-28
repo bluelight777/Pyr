@@ -122,6 +122,13 @@ pub struct CapturePipeline {
     far_voice_db: f32,
     /// (The dips' depth itself, dB, for measuring tools.)
     dips_db: f32,
+    /// The room's noise at the microphone, and how much echo cancellation and the automatic gain
+    /// lift your speech (dB): how deep a near voice can dip here (the held-back fix
+    /// `PYR_FIX=isonoise`, see `NEAR_NOISE_MARGIN_DB`).
+    noise: Noise,
+    speech_lift_db: f32,
+    /// (And whether the room is often quiet between speech: see `Quiet`.)
+    quiet: Quiet,
     /// When speech last came as loud as yours (or close-sounding and nearly as loud): the
     /// quieter parts of your sentences stay yours only for a while after (see `ISO_ALIVE_MS`).
     iso_sure_at: Option<Instant>,
@@ -195,6 +202,45 @@ const ISO_ALIVE_MS: u64 = 2000;
 /// microphone's own sound: DeepFilterNet takes a room's echo out of a far voice too, and the TV
 /// cleaned dipped as deep as you.)
 const NEAR_DIPS_DB: f32 = 25.0;
+/// Voice isolation in a room with some noise (Blue, Nov 28: "Pyr is not always picking up my
+/// voice, I have to be really close to my mic, please fix this. My mic isn't registering when I
+/// speak half the time"). A near voice's dips between syllables go down to the room's noise and
+/// no further: with a fan or a PC's fans 15 dB under your voice, yours can't dip 25 dB
+/// (`NEAR_DIPS_DB`), so it sounds far. Then a phrase starts as yours only within `ISO_SURE_DB`
+/// of your usual level (most of your phrases are softer than that), your softer phrases count as
+/// a voice across the room (`FAR_VOICE_MS`), and while one has been heard only speech louder
+/// than it is learned (`FAR_LEARN_DB`): your level creeps up, and less and less of what you say
+/// goes out unless you lean into the microphone.
+///
+/// The fix, held back (`PYR_FIX=isonoise`, see `pyr_proto::ab::fix`): the dips asked for are as
+/// deep as a near voice at your level can dip over the room's steady noise (`Noise`), less this
+/// much, never under `NEAR_DIPS_MIN_DB` nor over `NEAR_DIPS_DB` (a quiet room asks what it always
+/// did); before your level is known, by the loudest of the speech heard lately, if it's well
+/// over the noise. A voice across the room is quieter than yours, so it dips less still. Only in
+/// a room that's often quiet between speech (`Quiet`): a TV 10 dB under you, 10 dB over a fan's
+/// noise, dips as deep as you do there, and went out as you (onset_eval: 1 -> 43 of 61 s of
+/// your pauses).
+///
+/// Measured with `examples/onset_eval.rs` (phrases with pauses, five minutes, two speakers),
+/// before -> with it, back to back: a fan 20, 15 and 12 dB under your voice, your loud moments
+/// lost 24.9% -> 8.0%, 38.8% -> 10.3%, 25.0% -> 12.0% (the other speaker 37.0% -> 6.5%, 48.7%
+/// -> 19.5%, 48.2% -> 20.1%), and phrases the meter stayed still for 1 -> 0, 16 -> 0, 4 -> 0 of
+/// 31 (7 -> 0, 18 -> 2, 20 -> 2 of 26); the fan 15 dB under you and the others talking in your
+/// pauses, in headphones 38.8% -> 10.4%, out of speakers 10 dB down 38.8% -> 10.6% (the meter
+/// still 16 -> 0 either way; the other speaker, the fan 20 dB under: 37.0% -> 8.0%). A quiet
+/// room; a TV on from the start 10 or 15 dB under you, with a fan's noise or without; the others
+/// talking in your pauses out of speakers in a quiet room; `tv_eval`, `tv_drift`, `mag_eval`,
+/// `iso_ref_eval` and `aec_eval`: the same.
+///
+/// Not mended here (0.16.8 too): a TV turned on in the middle of a call, once your level is
+/// known, goes out as you (10 dB under you, from the second minute: 39 of 61 s of your pauses,
+/// against 6 with it on from the start). Its loudest moments are as loud as your usual level,
+/// so it's taken as you at each of them and held on, and so never heard as a voice across the
+/// room (`FAR_VOICE_UNDER_DB`; and its loudest there is after the automatic gain, 6 dB lifted).
+/// In a fan's noise 0.16.8 kept it out only because there your level was learned late and too
+/// high (and lost 27% of your loud moments); with the fix it goes out as in a quiet room.
+const NEAR_NOISE_MARGIN_DB: f32 = 6.0;
+const NEAR_DIPS_MIN_DB: f32 = 12.0;
 /// Voice isolation and your words' beginnings (Blue, Nov 19, on 0.16.1: "It seems like it's
 /// cutting off the beginning of each of my words and sometimes I don't see the voice visualizer
 /// moving when I speak", and "it's also cutting off the beginning of some of Mag's words too").
@@ -310,6 +356,105 @@ impl Levels {
             }
         }
         None
+    }
+}
+
+/// How deep a near voice at `you` (dBFS) can dip between syllables in a room whose noise is at
+/// `noise`, less `NEAR_NOISE_MARGIN_DB`, within `NEAR_DIPS_MIN_DB` and `NEAR_DIPS_DB` (see
+/// `NEAR_NOISE_MARGIN_DB`); `NEAR_DIPS_DB` till the noise is known.
+fn near_dips_in_noise(you: f32, noise: Option<f32>) -> f32 {
+    match noise {
+        Some(n) => (you - n - NEAR_NOISE_MARGIN_DB).clamp(NEAR_DIPS_MIN_DB, NEAR_DIPS_DB),
+        None => NEAR_DIPS_DB,
+    }
+}
+
+/// The room's noise at the microphone: the quietest tenth of the last 8 s of what it heard
+/// without speech and with nothing played from the speakers (10 ms at a time), once there are
+/// 2 s of it. (Not the middle: a TV across the room talking on has quieter moments that aren't
+/// speech, and they aren't the room's noise. With them in, `tv_drift`'s TV 10 dB under you in a
+/// quiet room went out 82 -> 234 of 1,129 s.) And only steady noise counts (a fan's, a PC's:
+/// its 90th percentile within `NOISE_STEADY_DB` of its 10th), not what a TV plays between its
+/// words, which comes and goes.
+#[derive(Default)]
+struct Noise {
+    /// The microphone's level, and the level after echo cancellation and automatic gain less
+    /// it, 10 ms at a time.
+    ring: Vec<(f32, f32)>,
+    at: usize,
+    level: Option<f32>,
+    after_db: f32,
+}
+
+/// See `Noise`.
+const NOISE_STEADY_DB: f32 = 6.0;
+
+impl Noise {
+    const FRAMES: usize = 800;
+    const ENOUGH: usize = 200;
+
+    fn add(&mut self, raw_db: f32, apm_db: f32) {
+        let v = (raw_db, apm_db - raw_db);
+        if self.ring.len() < Self::FRAMES {
+            self.ring.push(v);
+        } else {
+            self.ring[self.at] = v;
+        }
+        self.at = (self.at + 1) % Self::FRAMES;
+        // (Worked out again every quarter of a second.)
+        if self.ring.len() >= Self::ENOUGH && self.at % 25 == 0 {
+            let mut v: Vec<f32> = self.ring.iter().map(|r| r.0).collect();
+            v.sort_unstable_by(|a, b| a.total_cmp(b));
+            let (low, high) = (v[v.len() / 10], v[v.len() * 9 / 10]);
+            self.level = (high - low <= NOISE_STEADY_DB).then_some(low);
+            let mut d: Vec<f32> = self.ring.iter().map(|r| r.1).collect();
+            d.sort_unstable_by(|a, b| a.total_cmp(b));
+            self.after_db = d[d.len() / 2];
+        }
+    }
+
+    /// The noise as heard on the microphone's own sound, or (`apm`) after echo cancellation
+    /// and automatic gain: there, the microphone's noise moved by how much those usually move
+    /// it (the middle of it). (Not the noise as heard there itself: while the others talk, even
+    /// in headphones, the echo canceller takes a few dB more or less out of it, now and then,
+    /// and it was never steady in a call.)
+    fn heard(&self, apm: bool) -> Option<f32> {
+        self.level.map(|n| if apm { n + self.after_db } else { n })
+    }
+}
+
+/// How much of the last 30 s had no speech heard in it (after echo cancellation: the others
+/// talking out of your speakers, taken out, leave it quiet): in a call you pause, and listen; a
+/// TV or someone across the room talking on leaves little. Known once there are 10 s of it.
+#[derive(Default)]
+struct Quiet {
+    ring: Vec<bool>,
+    at: usize,
+    quiet: usize,
+}
+
+/// See `Quiet` and `NEAR_NOISE_MARGIN_DB`.
+const QUIET_SHARE_LEAST: f32 = 0.2;
+
+impl Quiet {
+    const FRAMES: usize = 3000;
+    const ENOUGH: usize = 1000;
+
+    /// The next 10 ms, with speech heard in it or not.
+    fn add(&mut self, quiet: bool) {
+        if self.ring.len() < Self::FRAMES {
+            self.ring.push(quiet);
+        } else {
+            self.quiet -= self.ring[self.at] as usize;
+            self.ring[self.at] = quiet;
+        }
+        self.quiet += quiet as usize;
+        self.at = (self.at + 1) % Self::FRAMES;
+    }
+
+    /// Whether the room is often quiet between speech (`QUIET_SHARE_LEAST`).
+    fn often(&self) -> bool {
+        self.ring.len() >= Self::ENOUGH && self.quiet as f32 >= self.ring.len() as f32 * QUIET_SHARE_LEAST
     }
 }
 
@@ -477,6 +622,9 @@ impl CapturePipeline {
             raw_hist: [f32::NAN; 100],
             raw_hist_at: 0,
             near_like: false,
+            noise: Noise::default(),
+            speech_lift_db: 0.0,
+            quiet: Quiet::default(),
             aec_hist: [f32::NAN; 100],
             near_fresh: false,
             speech_hist: vec![0.0; SPEECH_HIST],
@@ -737,6 +885,18 @@ impl CapturePipeline {
         // starts doesn't count (it would make anything look near). Known from 300 ms of speech.
         if self.dfn.is_some() {
             let going = now < self.speech_until;
+            // The room's noise (nothing playing from the speakers then: what they play, echo
+            // cancelled or not, isn't the room), and how much the echo canceller and the
+            // automatic gain lift your speech (see `NEAR_NOISE_MARGIN_DB`).
+            let quiet = !going && self.voice_prob < 0.2;
+            if quiet && !self.far && !self.playing {
+                self.noise.add(raw_db, self.apm_db);
+            }
+            self.quiet.add(quiet);
+            if going && !self.far && self.voice_prob > 0.8 && now < self.mine_until {
+                self.speech_lift_db += (self.apm_db - raw_db - self.speech_lift_db) * 0.01;
+            }
+            let (near_raw, near_apm) = (self.near_dips_db(false), self.near_dips_db(true));
             self.raw_hist[self.raw_hist_at] = if going { raw_db } else { f32::NAN };
             self.aec_hist[self.raw_hist_at] = if going { self.apm_db } else { f32::NAN };
             self.raw_hist_at = (self.raw_hist_at + 1) % self.raw_hist.len();
@@ -754,20 +914,20 @@ impl CapturePipeline {
                 // A voice across the room lately: as 0.14.2 and 0.15.1 had it (see `FAR_VOICE_MS`).
                 let (n, dips, _) = spread(&self.raw_hist);
                 self.dips_db = if n >= 30 { dips } else { 0.0 };
-                self.near_like = self.dips_db >= NEAR_DIPS_DB;
+                self.near_like = self.dips_db >= near_raw;
                 self.near_fresh = n >= 30;
             } else {
                 let (n, dips, _) = spread(&self.aec_hist);
                 if n >= 30 && self.voice_prob > 0.5 {
                     self.dips_db = dips;
-                    self.near_like = dips >= NEAR_DIPS_DB;
+                    self.near_like = dips >= near_apm;
                     self.near_fresh = true;
                 } else if n < 30 {
                     // After a pause: the voice heard last, as its last 3 s of speech sounded
                     // (see `SPEECH_HIST`).
                     let (m, dips, _) = spread(&self.speech_hist[..self.speech_n]);
                     self.dips_db = if m >= 30 { dips } else { 0.0 };
-                    self.near_like = m >= 30 && dips >= NEAR_DIPS_DB;
+                    self.near_like = m >= 30 && dips >= near_apm;
                     self.near_fresh = false;
                 } else {
                     // (Between syllables: as it was.)
@@ -778,9 +938,8 @@ impl CapturePipeline {
             // but not by much (see `FAR_VOICE_UNDER_DB`), and weren't taken as yours (a fan's
             // hum makes yours sound far too).
             if going && self.voice_prob > 0.5 && !self.far && self.iso_ref_db > -90.0 && self.speech_n >= 100 {
-                let (_, dips, top) = spread(&self.speech_hist[..self.speech_n]);
-                let others = self.speech_mine[..self.speech_n].iter().filter(|m| !**m).count();
-                if dips < NEAR_DIPS_DB && top <= self.iso_ref_db - FAR_VOICE_UNDER_DB.0 && top >= self.iso_ref_db - FAR_VOICE_UNDER_DB.1 && others * 5 >= self.speech_n * 4 {
+                let (dips, top, others) = self.far_test();
+                if dips < near_apm && top <= self.iso_ref_db - FAR_VOICE_UNDER_DB.0 && top >= self.iso_ref_db - FAR_VOICE_UNDER_DB.1 && others * 5 >= self.speech_n * 4 {
                     if !self.far_voice(now) {
                         tracing::info!(level_db = top - self.iso_ref_db, "voice isolation hears a voice across the room (a TV, say): new voices start as yours only nearly as loud as you");
                     }
@@ -791,6 +950,69 @@ impl CapturePipeline {
                 }
             }
         }
+    }
+
+    /// How deep a voice's dips between syllables must go for it to sound near: `NEAR_DIPS_DB`,
+    /// or with the held-back fix (`PYR_FIX=isonoise`, see `NEAR_NOISE_MARGIN_DB`) as deep as the
+    /// room's noise lets a near voice dip; on the microphone's own sound, or (`apm`) after echo
+    /// cancellation and automatic gain.
+    fn near_dips_db(&self, apm: bool) -> f32 {
+        // (Nor in a room that's seldom quiet between speech: a TV or someone across the room
+        // talking on, nearly as loud as you, dips as deep as you in a fan's noise. See `Quiet`.)
+        if !pyr_proto::ab::fix("isonoise") || !self.quiet.often() {
+            return NEAR_DIPS_DB;
+        }
+        // Your level; or, before it's known (it's learned only from near-sounding speech), the
+        // speech heard lately, its loudest: a noisy room otherwise kept it from ever being
+        // learned, and then one loud moment set it far over your voice. (But only speech well
+        // over the noise, `NEAR_DIPS_MIN_DB` and the margin: a TV talking before you'd said a
+        // word, nearer the noise than you are, was learned as you, and then went out as you.)
+        let known = self.iso_ref_db > -90.0;
+        let you = if known {
+            self.iso_ref_db
+        } else {
+            let (n, _, top) = spread(&self.speech_raw[..self.speech_n]);
+            if n < 30 {
+                return NEAR_DIPS_DB;
+            }
+            top
+        };
+        let (noise, you) = (self.noise.heard(apm), if apm { you + self.speech_lift_db } else { you });
+        if !known && noise.is_some_and(|n| you - n - NEAR_NOISE_MARGIN_DB < NEAR_DIPS_MIN_DB) {
+            return NEAR_DIPS_DB;
+        }
+        near_dips_in_noise(you, noise)
+    }
+
+    /// For measuring tools: the dips asked for, on the microphone's own sound and after echo
+    /// cancellation (see `near_dips_db`).
+    #[doc(hidden)]
+    pub fn near_dips_view(&self) -> (f32, f32) {
+        (self.near_dips_db(false), self.near_dips_db(true))
+    }
+
+    /// For measuring tools: the room's noise as heard (`None`: not known, or not steady), on the
+    /// microphone's own sound and after echo cancellation; how much the latter lift speech; and
+    /// whether the room is often quiet between speech (see `Quiet`).
+    #[doc(hidden)]
+    pub fn noise_view(&self) -> (Option<f32>, Option<f32>, f32, bool) {
+        (self.noise.heard(false), self.noise.heard(true), self.speech_lift_db, self.quiet.often())
+    }
+
+    /// For measuring tools: the last 3 s of speech as the test for a voice across the room sees
+    /// them (see `FAR_VOICE_UNDER_DB`): their dips, their loudest, the share not taken as yours.
+    #[doc(hidden)]
+    pub fn far_test_view(&self) -> (f32, f32, f32) {
+        let (dips, top, others) = self.far_test();
+        (dips, top, others as f32 / self.speech_n.max(1) as f32)
+    }
+
+    /// The last 3 s of speech as the test for a voice across the room sees them (see
+    /// `FAR_VOICE_UNDER_DB`): their dips and their loudest after echo cancellation, and how many
+    /// of them weren't taken as yours.
+    fn far_test(&self) -> (f32, f32, usize) {
+        let (_, dips, top) = spread(&self.speech_hist[..self.speech_n]);
+        (dips, top, self.speech_mine[..self.speech_n].iter().filter(|m| !**m).count())
     }
 
     /// A voice across the room (a TV) heard lately, or `PYR_AB=isostart` (see `FAR_VOICE_MS`).
@@ -1114,6 +1336,53 @@ impl CapturePipeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The held-back fix for voice isolation in a noisy room (`PYR_FIX=isonoise`): the dips a
+    /// near voice must show are as deep as the room lets it dip, less a margin; a quiet room asks
+    /// what it always did.
+    #[test]
+    fn a_near_voice_is_asked_to_dip_only_as_deep_as_the_room_lets_it() {
+        assert_eq!(near_dips_in_noise(-22.0, None), NEAR_DIPS_DB);
+        assert_eq!(near_dips_in_noise(-22.0, Some(-75.0)), NEAR_DIPS_DB, "a quiet room");
+        assert_eq!(near_dips_in_noise(-22.0, Some(-42.0)), 14.0, "a fan 20 dB under you");
+        assert_eq!(near_dips_in_noise(-22.0, Some(-36.0)), NEAR_DIPS_MIN_DB, "never under the least");
+        // The noise: the quietest tenth of what's heard without speech, once there are 2 s of
+        // it (a TV's quieter moments over it don't lift it).
+        // After echo cancellation: moved by the middle of what it does to it (here 2 dB down,
+        // and now and then 8, as while the others talk).
+        let mut n = Noise::default();
+        for i in 0..199 {
+            let raw = -40.0 + (i % 3) as f32;
+            n.add(raw, raw - if i % 4 == 0 { 8.0 } else { 2.0 });
+        }
+        assert!(n.level.is_none());
+        n.add(-40.0, -42.0);
+        assert_eq!((n.heard(false), n.heard(true)), (Some(-40.0), Some(-42.0)));
+        // What comes and goes (a TV between its words) isn't the room's steady noise.
+        let mut tv = Noise::default();
+        for i in 0..400 {
+            let raw = if i % 3 == 0 { -30.0 } else { -45.0 };
+            tv.add(raw, raw);
+        }
+        assert!(tv.level.is_none() && tv.heard(true).is_none());
+        // A call: you pause, and listen; known once there are 10 s.
+        let mut call = Quiet::default();
+        for i in 0..999 {
+            call.add(i % 2 == 0);
+        }
+        assert!(!call.often(), "not yet: under 10 s");
+        call.add(true);
+        assert!(call.often());
+        // A TV talking on: seldom quiet, and the last 30 s are what count.
+        for i in 0..3000 {
+            call.add(i % 10 == 0);
+        }
+        assert!(!call.often(), "a tenth of the time quiet");
+        for i in 0..3000 {
+            call.add(i % 4 == 0);
+        }
+        assert!(call.often(), "a quarter");
+    }
 
     /// The echo canceller is tuned as 0.13.28 tuned it (read off its own `tune_aec3`): nothing
     /// more, nothing less, so the echo stays as it was.

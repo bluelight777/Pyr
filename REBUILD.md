@@ -562,6 +562,51 @@ Pyr Prop Bets' listing comes out the same. Checked: the listing opens, is endors
 for Windows and Linux as library.tar has them, the Linux program runnable. The Keeper's import of
 it wasn't run here (it's the code every release's Prop Bets goes through).
 
+Next (Nov 28), not built yet, held back (`PYR_FIX=isonoise`, off unless named):
+- "Pyr is not always picking up my voice, I have to be really close to my mic, please fix this.
+  My mic isn't registering when I speak half the time." Found with `examples/onset_eval.rs`
+  (phrases with pauses, voice isolation, a fan's noise under them): voice isolation tells your
+  voice from one across the room by its dips between syllables (25 dB, `NEAR_DIPS_DB`), and a
+  near voice's dips stop at the room's noise: with a fan or a PC's fans 15 dB under your voice,
+  yours sounds far. Then a phrase starts as yours only within 3 dB of your usual level, your
+  softer phrases are heard as a voice across the room, and your level creeps up while one is:
+  with the fan 15 dB under you, 39% of your loud moments didn't go out and the meter stayed
+  still for 16 of 31 phrases (Strong noise suppression instead: 7%; 0.13.28's isolation: 9%).
+  The fix (`capture.rs`, `NEAR_NOISE_MARGIN_DB`, `Noise`, `Quiet`): the dips asked for are what a
+  near voice at your level can show over the room's steady noise less 6 dB (12 to 25: a quiet
+  room asks 25 as before), the noise heard between speech with nothing played; only where it's
+  often quiet between speech (a fifth of the last 30 s), since a TV 10 dB under you talking on
+  in a fan's noise dips as deep as you there and went out as you. Measured, back to back,
+  before -> with it: the fan 20, 15 and 12 dB under your voice, loud moments lost 24.9% -> 8.0%,
+  38.8% -> 10.3%, 25.0% -> 12.0% (another speaker: 37.0% -> 6.5%, 48.7% -> 19.5%, 48.2% ->
+  20.1%), the meter still for 1 -> 0, 16 -> 0, 4 -> 0 of 31 phrases (7 -> 0, 18 -> 2, 20 -> 2 of
+  26); with the others talking in your pauses, in headphones 38.8% -> 10.4%, out of speakers
+  38.8% -> 10.6% (the first try lost most of it there: after echo cancellation the noise moves a
+  few dB while others talk, even in headphones, so it's taken from the microphone's own sound).
+  The same with it as without: a quiet room, a TV on from the start 10 and 15 dB under you with
+  a fan's noise or without, the others out of speakers in a quiet room, `tv_eval`, `tv_drift` (6,
+  10 and 15 dB under), `mag_eval`, `iso_ref_eval`, `aec_eval`. On the way out: speech 3 dB under
+  your level always learned from while a TV is heard (it let a TV 6 dB under you lower your level:
+  `tv_drift` 762 -> 896 of 1,129 s). Tools: onset_eval's `DUMP` has the dips asked for, the
+  noise, and the TV test's inside.
+- Not mended (0.16.8 too), found on the way: a TV turned on in the middle of a call, once your
+  level is known, goes out as you: 10 dB under you from the second minute, 39 of 61 s of your
+  pauses (on from the start: 6). Its loudest moments are as loud as your usual level, so it's
+  taken as you at each of them and held on, and never heard as a voice across the room (whose
+  test reads the level after the automatic gain, 6 dB lifted, against yours before it). It fits
+  Mag's "when he goes and reselects the input and output it seems to fix it" (Nov 24): choosing
+  the microphone again starts isolation afresh, with the TV on from the start. In a fan's noise
+  0.16.8 kept such a TV out only because your level was learned there late and too high (0 of
+  61 s, and 27% of your loud moments lost); with the fix it goes out as in a quiet room (39 s,
+  12% lost). Tried, not kept: speech counted as yours for the TV test only by its own sound, and
+  while a TV is heard, as loud as you only louder than its loudest (`tv_drift`'s TV 6 dB under
+  you 762 -> 309, but in a fan's noise your softer phrases were heard as a TV: lost 6.5% ->
+  30%); with the TV test by the microphone's own level too, the TV turned on mid-call 39 -> 6 s,
+  but in a quiet room your own softer speech was heard as a TV now and then (lost 3.8% -> 11%).
+  It needs the TV test to hold for longer than a soft stretch of yours; next, if Blue wants it.
+  (Scenes: `tvroom/tv_late120.wav`, 120 s of silence then `tv_far.wav`, at -36.25 dBFS over the
+  whole file so the TV is at -35.)
+
 0.16.8 (Nov 26), 0.16.7 on Blue's PC:
 - "make the sunrise ringtone the default ringtone on Pyr": calls with no ringtone chosen ring with
   Sunrise (one of the ten ringtones every Pyr has, 0.13.2) instead of Pyr's own ring. No choice is
