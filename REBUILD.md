@@ -610,6 +610,13 @@ settings v8 too (Nov 27, for Hearthbound's server: install-site.sh sets them up 
   It needs the TV test to hold for longer than a soft stretch of yours; next, if Blue wants it.
   (Scenes: `tvroom/tv_late120.wav`, 120 s of silence then `tv_far.wav`, at -36.25 dBFS over the
   whole file so the TV is at -35.)
+Built, packed and checked (103 checks, all good: among them the notes, both programs carrying the
+fix's switch and 0.16.8's released Pyr not (the control, from its .deb), pyr.gg's settings v8
+going up as the source has them, the VPS's programs 0.16.4's byte for byte, their code unchanged
+but for a doc comment in `ab.rs`), and the Windows installer's pyr.exe the checked one, byte for
+byte (7z). Tests in release mode with the release settings (each run with `PYR_BUG_SERVER=off`):
+engine 144 (1 new), app 164. (`rebuild/tools/release-0.16.9`.) Not tried: the release itself on a
+PC; the fix with a real microphone in a real room (Blue's to try, `PYR_FIX=isonoise`).
 
 0.16.8 (Nov 26), 0.16.7 on Blue's PC:
 - "make the sunrise ringtone the default ringtone on Pyr": calls with no ringtone chosen ring with
