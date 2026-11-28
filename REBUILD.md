@@ -562,7 +562,11 @@ Pyr Prop Bets' listing comes out the same. Checked: the listing opens, is endors
 for Windows and Linux as library.tar has them, the Linux program runnable. The Keeper's import of
 it wasn't run here (it's the code every release's Prop Bets goes through).
 
-Next (Nov 28), not built yet, held back (`PYR_FIX=isonoise`, off unless named):
+0.16.9 (Nov 28), 0.16.8 on Blue's PC; Blue: "build it now", to try the fix (it's held back,
+`PYR_FIX=isonoise`, off unless named). The notes: "Voice isolation in a room with a fan's or a
+PC's noise: it could miss your voice unless you were close to your microphone. The fix is in this
+version, being tried first: nothing changes until it's turned on for everyone." It brings pyr.gg's
+settings v8 too (Nov 27, for Hearthbound's server: install-site.sh sets them up over v7).
 - "Pyr is not always picking up my voice, I have to be really close to my mic, please fix this.
   My mic isn't registering when I speak half the time." Found with `examples/onset_eval.rs`
   (phrases with pauses, voice isolation, a fan's noise under them): voice isolation tells your
