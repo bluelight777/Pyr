@@ -11,3 +11,32 @@ if git diff --cached -U0 | grep -E '^\+' | grep -Eq 'BEGIN [A-Z ]*PRIVATE KEY'; 
 	echo "pre-commit: not committed, a private key is in what's being added" >&2
 	exit 1
 fi
+# (Nov 29, 0.16.12) The voice call is locked. Blue: "the voice call is perfect, lock this in and
+# don't ever change it." CLAUDE.md says what that covers; only his own words asking for a change
+# to it (in PYR_VOICE_UNLOCK) let a commit touch it.
+voice=$(git diff --cached --name-only | grep -E '^(crates/engine/src/audio/|vendor/sonora/|vendor/sonora-aec3/|crates/engine/src/qos\.rs$|crates/engine/src/call\.rs$|crates/proto/src/ab\.rs$)')
+deps=$(git diff --cached -U0 -- crates/engine/Cargo.toml Cargo.toml | grep -E '^[-+][^-+]' | grep -Ei '(^[-+] *(cpal|opus|audiopus|deep_filter|tract-[a-z]+|nnnoiseless|rubato|realfft|rtrb|sonora)[ =])|vendor/sonora')
+locked=$(python3 - <<'PY'
+import subprocess, re
+names = {"cpal", "opus", "audiopus", "audiopus_sys", "deep_filter", "nnnoiseless", "rubato", "realfft", "rtrb",
+         "sonora", "sonora-aec3", "tract-core", "tract-onnx", "tract-hir", "tract-pulse"}
+def versions(spec):
+    r = subprocess.run(["git", "show", spec], capture_output=True, text=True)
+    out = {}
+    for blk in (r.stdout if r.returncode == 0 else "").split("[[package]]"):
+        n = re.search(r'^name = "([^"]+)"', blk, re.M)
+        v = re.search(r'^version = "([^"]+)"', blk, re.M)
+        if n and v and n.group(1) in names:
+            out.setdefault(n.group(1), set()).add(v.group(1))
+    return out
+a, b = versions("HEAD:Cargo.lock"), versions(":Cargo.lock")
+print(" ".join(sorted(n for n in names if a.get(n) != b.get(n))))
+PY
+)
+if [ -n "$voice$deps$locked" ] && [ -z "${PYR_VOICE_UNLOCK:-}" ]; then
+	echo "pre-commit: not committed. The voice call is locked (Blue, Nov 29: \"the voice call is perfect, lock this in and don't ever change it\"):" >&2
+	[ -n "$voice" ] && echo "$voice" >&2
+	[ -n "$deps$locked" ] && echo "the audio libraries' versions: $locked $deps" >&2
+	echo "Only if Blue asks for a change to the voice call in his own words: PYR_VOICE_UNLOCK=\"<his words>\" git commit ..." >&2
+	exit 1
+fi

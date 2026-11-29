@@ -33,6 +33,24 @@ lives only in it, ever:
 Starting again from nothing: clone `https://github.com/bluelight777/Pyr.git`, or
 `git clone <bundle>` from the outputs folder or from Blue's PC, then step 1.
 
+## The voice call is locked (Blue, Nov 29, on 0.16.12)
+
+Blue: "the voice call is perfect, lock this in and don't ever change it." So nothing that makes
+a call's sound changes: not to fix, tune, tidy or speed up anything, not for a bug report or a
+lab measurement, not as a held-back or switched-off option. That is:
+- `crates/engine/src/audio/` (the microphone, the echo canceller's tuning and the echo detector,
+  noise suppression, voice isolation, the mixer, the jitter buffer, resampling, playback),
+- `vendor/sonora/` and `vendor/sonora-aec3/` (the echo canceller itself),
+- `crates/engine/src/qos.rs` (voice first on the network), the voice parts of
+  `crates/engine/src/call.rs`, and the A/B switches in `crates/proto/src/ab.rs`,
+- the audio libraries' versions (cpal, opus, deep_filter and tract, nnnoiseless, rubato,
+  realfft, rtrb, sonora) in `crates/engine/Cargo.toml`, the root `Cargo.toml` and `Cargo.lock`,
+- and what any of it starts with in the settings.
+It stays as 0.16.12 has it unless Blue himself asks, in his own words, for a change to the voice
+call. The pre-commit hook refuses a commit that touches any of it; only then does
+`PYR_VOICE_UNLOCK="<his words>" git commit ...` let it through, and the commit message quotes him.
+(A video or chat change in call.rs: the same, saying in `PYR_VOICE_UNLOCK` that it isn't voice.)
+
 ## The rebuild
 
 `REBUILD.md`: what 0.13.1 to 0.13.28 did, what's rebuilt and checked against the real 0.13.28,

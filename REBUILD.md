@@ -22,6 +22,10 @@ rebuilt version by hand once (it carries a new release key), and nobody should l
 
 ## Ground rules
 
+- **The voice call is locked, as 0.16.12 has it** (Blue, Nov 29: "the voice call is perfect,
+  lock this in and don't ever change it"). Above every rule below: nothing that makes a call's
+  sound changes unless he asks for a change to it in his own words (CLAUDE.md says what that
+  covers; the pre-commit hook refuses the rest).
 - **Talk to 0.13.28 as it did.** Same feature names, message names and fields, so a rebuilt app
   works with a 0.13.28 server and the other way round. Check against the 0.13.28 binaries.
 - **The echo.** Voice isolation and echo cancellation stay as 0.13.23 / 0.13.25 had them: with
