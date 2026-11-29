@@ -217,6 +217,13 @@ impl MicEcho {
         was != Echo::Unknown
     }
 
+    /// How far what's been played runs ahead of what the microphone has heard (ms, the usual
+    /// over a couple of seconds). It creeps when the speakers' clock and the microphone's run
+    /// apart: 1.2 ms a minute is 20 parts in a million.
+    pub fn ahead_ms(&self) -> Option<f32> {
+        self.offset.map(|o| (o / RATE as f64 * 1000.0) as f32)
+    }
+
     /// 10 ms the microphone heard (48 kHz mono, before any processing). Returns what's now
     /// known, when that changes.
     pub fn heard(&mut self, mic: &[f32]) -> Option<Echo> {

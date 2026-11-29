@@ -41,6 +41,10 @@ pub struct CapturePipeline {
     pc_frame: Vec<f32>,
     pc_waiting: bool,
     pc_handed: Option<bool>,
+    /// For the log, each minute (see `process`): 10 ms frames since the last line, and those
+    /// of them the speakers played something in.
+    told_frames: u32,
+    told_played: u32,
     denoise: Option<Box<nnnoiseless::DenoiseState<'static>>>,
     /// Voice isolation's noise remover (DeepFilterNet3). RNNoise then only tells when there's
     /// speech; its own cleaned audio isn't used.
@@ -517,6 +521,22 @@ fn tune_aec3(c: &mut sonora::config::EchoCanceller3Config) {
     if !pyr_proto::ab::old("aechfcap") {
         c.suppressor.high_frequency_suppression.bands_in_limiting_gain = 0;
     }
+    if pyr_proto::ab::fix("bothtalk") {
+        tune_aec3_both_talk(c);
+    }
+}
+
+/// Held back (`PYR_FIX=bothtalk`): the echo canceller keeps the room it has learned while
+/// both ends talk.
+fn tune_aec3_both_talk(c: &mut sonora::config::EchoCanceller3Config) {
+    c.filter.refined.length_blocks = 25;
+    c.filter.coarse.length_blocks = 25;
+    let cmp = &mut c.filter.comparison;
+    cmp.smoothing = 0.9;
+    cmp.nearend_ratio = 2.0;
+    cmp.diverged_margin = 2.0;
+    cmp.coarse_output_margin = 0.5;
+    cmp.refined_off_margin = 0.8;
 }
 
 /// The microphone's processing: high-pass filter, echo cancellation (if `echo`), noise
@@ -584,6 +604,8 @@ impl CapturePipeline {
             pc_frame: vec![0.0; 480],
             pc_waiting: false,
             pc_handed: None,
+            told_frames: 0,
+            told_played: 0,
             far: false,
             playing: false,
             echo_unknown: false,
@@ -808,6 +830,9 @@ impl CapturePipeline {
                     *r += p;
                 }
             }
+        }
+        if rms_db(&src) > -50.0 {
+            self.told_played += 1;
         }
         let _ = self.apm.process_render_f32(&[&src], &mut [&mut self.mono_render]);
     }
@@ -1180,6 +1205,27 @@ impl CapturePipeline {
         let raw_db = rms_db(&frame[..480]);
         self.scratch.copy_from_slice(&frame[..480]);
         let _ = self.apm.process_capture_f32(&[&self.scratch], &mut [&mut frame[..480]]);
+        // (0.16.10) Each minute the speakers played for ten seconds or more, the echo
+        // canceller's own figures go in the log, so a log tells what it has to work with: how
+        // much weaker the speakers' sound comes back (erl), how much of that its filter takes
+        // out (erle: a few dB is a filter that can't keep up), how late (delay), and how far
+        // what's played runs ahead of the microphone (ahead: one that creeps from minute to
+        // minute is the speakers' clock and the microphone's running apart).
+        self.told_frames += 1;
+        if self.told_frames >= 6000 {
+            if self.settings.echo_cancellation && self.told_played >= 1000 {
+                let s = self.apm.statistics();
+                tracing::info!(
+                    erl_db = ?s.echo_return_loss.map(|v| v.round()),
+                    erle_db = ?s.echo_return_loss_enhancement.map(|v| v.round()),
+                    delay_ms = ?s.delay_ms,
+                    ahead_ms = ?self.echo.as_ref().and_then(|e| e.ahead_ms()).map(|v| (v * 10.0).round() / 10.0),
+                    "the echo canceller, this last minute"
+                );
+            }
+            self.told_frames = 0;
+            self.told_played = 0;
+        }
         self.far = false;
         self.playing = false;
         self.echo_unknown = false;
@@ -1401,6 +1447,25 @@ mod tests {
         back.suppressor.normal_tuning = d.suppressor.normal_tuning.clone();
         back.suppressor.high_frequency_suppression.bands_in_limiting_gain = d.suppressor.high_frequency_suppression.bands_in_limiting_gain;
         assert_eq!(format!("{back:?}"), format!("{d:?}"));
+    }
+
+    /// The held-back fix for both ends talking (`PYR_FIX=bothtalk`) sets the two filters' length
+    /// and how they're compared, settings AEC3's own check passes, and nothing else.
+    #[test]
+    fn the_both_talk_fix_sets_the_filters_length_and_how_they_are_compared() {
+        let mut c = sonora::config::EchoCanceller3Config::default();
+        let d = c.clone();
+        tune_aec3_both_talk(&mut c);
+        assert_eq!((c.filter.refined.length_blocks, c.filter.coarse.length_blocks), (25, 25));
+        let cmp = &c.filter.comparison;
+        assert_eq!((cmp.smoothing, cmp.nearend_ratio, cmp.diverged_margin, cmp.coarse_output_margin, cmp.refined_off_margin), (0.9, 2.0, 2.0, 0.5, 0.8));
+        assert!(c.clone().validate(), "settings AEC3 would change");
+        let mut back = c.clone();
+        back.filter = d.filter.clone();
+        assert_eq!(format!("{back:?}"), format!("{d:?}"));
+        // (And unset, the comparison is WebRTC's own: a block at a time, any smaller, a tenth.)
+        let cmp = &d.filter.comparison;
+        assert_eq!((cmp.smoothing, cmp.nearend_ratio, cmp.diverged_margin, cmp.coarse_output_margin, cmp.refined_off_margin), (0.0, 0.0, 1.0, 0.9, 1.0));
     }
 
     /// Feeds `ms` of steady noise at about -25 dBFS: the sizes of the packets sent, and whether

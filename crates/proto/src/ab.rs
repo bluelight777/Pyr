@@ -45,7 +45,9 @@ pub fn old(part: &str) -> bool {
 /// tried on a real PC, A/B against 0.13.28, and Blue asks for it. The fixes: `pcgate` (with
 /// headphones, the PC's own sound isn't handed to the echo canceller: bug reports 657 to 675),
 /// `isonoise` (voice isolation allows for the room's noise in telling your voice from a voice
-/// across the room: Blue, Nov 28, "I have to be really close to my mic").
+/// across the room: Blue, Nov 28, "I have to be really close to my mic"), `bothtalk` (on
+/// speakers, the echo canceller keeps the room it has learned while both ends talk, and learns
+/// 100 ms of it: Blue, Nov 28, "the echo is back mainly when Mag/Chimbita speaks or coughs").
 pub fn fix(part: &str) -> bool {
     static PARTS: OnceLock<Vec<String>> = OnceLock::new();
     PARTS
