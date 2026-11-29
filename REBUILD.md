@@ -610,6 +610,16 @@ cancellation had learned the room. It holds them back from the first word now."
   2 s, never "there"; speakers 18 and 30 dB down: "there" within 2 s and never "none"); the
   canceller's tuning, with the initial gain. The lab's only, like 0.16.11's: not tried with real
   microphones, speakers and rooms (Blue's, Mag's).
+Built, packed and checked (122 checks, all good: among them the notes; in the source, the start's
+fix on unless `PYR_AB=startecho`, both parts; both programs with the switch's name (the Linux
+build keeps no copy of it: the compiler compares it as numbers, "startech" where it's read, so the
+check looks for that), 0.16.11's two fixes and the canceller's line in the log; the VPS's
+programs 0.16.4's byte for byte), and the Windows installer's pyr.exe the checked one, byte for
+byte (7z). The disk ran out making the installer the first time (22:44); made again once there was
+room (`resume-01612.sh`). Tests in release mode with the release settings (each run with
+`PYR_BUG_SERVER=off`): engine 146, app 164. (`rebuild/tools/release-0.16.12`; the A/B's scripts
+and lines in `rebuild/tools/release-0.16.12` too.) Not tried: the release itself on a PC; the fix
+with real microphones, speakers and rooms, in anyone's call.
 
 0.16.11 (Nov 29), 0.16.10 on Blue's PC a few hours. Blue, shown the commands that turned the
 held-back fixes on: "I don't want to do work for you, you work for me. Does the new version of
