@@ -454,6 +454,11 @@ impl EchoRemover {
         self.echo_leakage_detected = leakage_detected;
     }
 
+    /// (Pyr) See `AecState::set_echo_present`.
+    pub(crate) fn set_echo_present(&mut self, echo: Option<bool>) {
+        self.aec_state.set_echo_present(echo);
+    }
+
     /// Specifies whether the capture output will be used.
     pub(crate) fn set_capture_output_usage(&mut self, capture_output_used: bool) {
         self.capture_output_used = capture_output_used;

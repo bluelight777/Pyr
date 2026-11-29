@@ -684,6 +684,9 @@ pub struct EpStrength {
     pub erle_onset_compensation_in_dominant_nearend: bool,
     /// Whether to use a conservative tail frequency response estimate.
     pub use_conservative_tail_frequency_response: bool,
+    /// (Pyr) The echo path gain taken until the canceller's own filter can first be used, after
+    /// which it's `default_gain`. None (as published): `default_gain` from the start.
+    pub initial_gain: Option<f32>,
 }
 
 impl Default for EpStrength {
@@ -696,6 +699,7 @@ impl Default for EpStrength {
             bounded_erl: false,
             erle_onset_compensation_in_dominant_nearend: false,
             use_conservative_tail_frequency_response: true,
+            initial_gain: None,
         }
     }
 }

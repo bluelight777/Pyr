@@ -55,6 +55,20 @@ Pyr sets them, with filters of 25 blocks (100 ms) in place of 13, and 13 while t
 apart, behind `PYR_FIX=bothtalk` (`crates/engine/src/audio/capture.rs`,
 `tune_aec3_both_talk`, with what it measured).
 
+## And at a call's start (Pyr 0.16.12)
+
+Until its own filter can be used (its delay found, or the filter seen to converge), AEC3 takes
+what's left of the echo to be what's played times `ep_strength.default_gain` squared; Pyr's
+`default_gain` is 0.1, and the echo got through for the first second or so of a call (Blue,
+Nov 29: "it seems to happen at the beginning, then the echo goes away"). Two more additions:
+`ep_strength.initial_gain` (the gain taken until the linear estimate has first been usable;
+None, as published, by default), and `set_echo_present` (through `BlockProcessor`,
+`EchoRemover`, `AecState`): what the caller's own detector knows of the echo. `Some(true)`, the
+speakers are in the microphone: transparent mode is held off. `Some(false)`, they're not, or too
+faintly to hear: the initial gain isn't taken. `None` (never called): as published. In
+`config.rs`, `residual_echo_estimator.rs`, `aec_state.rs`, `echo_remover.rs`,
+`block_processor.rs`; one more test.
+
 ## Where
 
 Five files, each change marked "Pyr's addition": `config.rs` (the settings and their limits),

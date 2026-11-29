@@ -124,6 +124,11 @@ pub(crate) struct ResidualEchoEstimator {
     late_reflections_transparent_mode_gain: f32,
     early_reflections_general_gain: f32,
     late_reflections_general_gain: f32,
+    /// (Pyr) `ep_strength.initial_gain`, and whether the linear estimate has been usable yet
+    /// (until it has, the initial gain is taken unless the caller knows there's no echo to
+    /// hear: `AecState::set_echo_present`).
+    initial_gain: Option<f32>,
+    linear_seen: bool,
     erle_onset_compensation_in_dominant_nearend: bool,
     x2_noise_floor: [f32; FFT_LENGTH_BY_2_PLUS_1],
     x2_noise_floor_counter: [i32; FFT_LENGTH_BY_2_PLUS_1],
@@ -152,6 +157,8 @@ impl ResidualEchoEstimator {
             late_reflections_transparent_mode_gain: DEFAULT_TRANSPARENT_MODE_GAIN,
             early_reflections_general_gain,
             late_reflections_general_gain,
+            initial_gain: config.ep_strength.initial_gain,
+            linear_seen: false,
             erle_onset_compensation_in_dominant_nearend,
             x2_noise_floor: [0.0; FFT_LENGTH_BY_2_PLUS_1],
             x2_noise_floor_counter: [0; FFT_LENGTH_BY_2_PLUS_1],
@@ -177,6 +184,11 @@ impl ResidualEchoEstimator {
         self.update_render_noise_power(input.render_buffer);
 
         // NeuralResidualEchoEstimator is skipped (not ported).
+
+        // (Pyr) Once the linear estimate has been usable, `initial_gain` is done with.
+        if input.aec_state.usable_linear_estimate() {
+            self.linear_seen = true;
+        }
 
         // Estimate the residual echo power.
         if input.aec_state.usable_linear_estimate() {
@@ -387,6 +399,11 @@ impl ResidualEchoEstimator {
             } else {
                 self.late_reflections_transparent_mode_gain
             }
+        } else if let Some(g) = self
+            .initial_gain
+            .filter(|_| !self.linear_seen && aec_state.echo_present() != Some(false))
+        {
+            g
         } else if gain_for_early_reflections {
             self.early_reflections_general_gain
         } else {
@@ -467,6 +484,35 @@ mod tests {
         for k in 0..FFT_LENGTH_BY_2_PLUS_1 {
             assert!(x2[k] <= original[k]);
         }
+    }
+
+    /// (Pyr) With `ep_strength.initial_gain`, the echo path gain until the linear estimate has
+    /// been usable is that one, unless the caller knows there's no echo to hear; unset, the
+    /// default gain from the start, as published.
+    #[test]
+    fn echo_path_gain_initial_gain_until_the_filter_is_usable() {
+        let mut config = EchoCanceller3Config::default();
+        config.ep_strength.default_gain = 0.1;
+        config.ep_strength.initial_gain = Some(1.0);
+        let mut estimator = ResidualEchoEstimator::new(&config, 1);
+        let mut aec_state = AecState::new(&config, 1);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-6;
+        // Not known, or known to be there: the initial gain.
+        assert!(near(estimator.get_echo_path_gain(&aec_state, true), 1.0));
+        aec_state.set_echo_present(Some(true));
+        assert!(near(estimator.get_echo_path_gain(&aec_state, false), 1.0));
+        // Known not to be there (headphones, or too faint to hear): the default gain.
+        aec_state.set_echo_present(Some(false));
+        assert!(near(estimator.get_echo_path_gain(&aec_state, true), 0.01));
+        // Once the linear estimate has been usable, the default gain for good.
+        aec_state.set_echo_present(None);
+        estimator.linear_seen = true;
+        assert!(near(estimator.get_echo_path_gain(&aec_state, true), 0.01));
+        // Unset: the default gain from the start.
+        config.ep_strength.initial_gain = None;
+        let estimator = ResidualEchoEstimator::new(&config, 1);
+        let aec_state = AecState::new(&config, 1);
+        assert!(near(estimator.get_echo_path_gain(&aec_state, true), 0.01));
     }
 
     #[test]

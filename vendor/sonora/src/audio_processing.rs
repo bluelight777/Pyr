@@ -561,6 +561,16 @@ impl AudioProcessing {
             .unwrap_or(FALLBACK_INPUT_VOLUME)
     }
 
+    /// (Pyr) Tells the echo canceller what the caller's own detector knows of the echo.
+    /// `Some(true)`: the speakers' sound reaches the microphone, and while it does the canceller
+    /// never takes it that there's no echo (AEC3's transparent mode, which otherwise can switch
+    /// on at a call's start, before its filter has learned the room, and let the echo through).
+    /// `Some(false)`: it doesn't, or too faintly to hear (`ep_strength.initial_gain` isn't
+    /// taken then). `None`: not known, as published.
+    pub fn set_echo_present(&mut self, echo: Option<bool>) {
+        self.inner.set_echo_present(echo);
+    }
+
     /// Sets the delay in ms between render and capture.
     ///
     /// This must be called if echo cancellation is enabled. On the client-side

@@ -229,6 +229,11 @@ impl BlockProcessor {
             .update_echo_leakage_status(leakage_detected);
     }
 
+    /// (Pyr) What the caller's own detector knows of the echo: see `AecState::set_echo_present`.
+    pub fn set_echo_present(&mut self, echo: Option<bool>) {
+        self.echo_remover.set_echo_present(echo);
+    }
+
     /// Specifies whether the capture output will be used.
     pub fn set_capture_output_usage(&mut self, capture_output_used: bool) {
         self.echo_remover

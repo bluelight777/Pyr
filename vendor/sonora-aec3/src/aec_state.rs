@@ -355,6 +355,8 @@ pub(crate) struct AecState {
 
     initial_state: InitialState,
     delay_state: FilterDelay,
+    /// (Pyr) What the caller's own detector knows of the echo (`set_echo_present`).
+    echo_present: Option<bool>,
     transparent_state: Option<TransparentMode>,
     filter_quality_state: FilteringQualityAnalyzer,
     saturation_detector: SaturationDetector,
@@ -383,6 +385,7 @@ impl AecState {
 
             initial_state: InitialState::new(config),
             delay_state: FilterDelay::new(config, num_capture_channels),
+            echo_present: None,
             transparent_state: TransparentMode::create(config),
             filter_quality_state: FilteringQualityAnalyzer::new(config, num_capture_channels),
             saturation_detector: SaturationDetector::new(),
@@ -474,6 +477,18 @@ impl AecState {
     /// Updates the capture signal saturation.
     pub(crate) fn update_capture_saturation(&mut self, capture_signal_saturation: bool) {
         self.capture_signal_saturation = capture_signal_saturation;
+    }
+
+    /// (Pyr) What the caller's own detector knows of the echo: `Some(true)` the speakers are in
+    /// the microphone (transparent mode is held off while they are), `Some(false)` they're not,
+    /// or too faint to hear, `None` not known (as published).
+    pub(crate) fn set_echo_present(&mut self, echo: Option<bool>) {
+        self.echo_present = echo;
+    }
+
+    /// (Pyr) See `set_echo_present`.
+    pub(crate) fn echo_present(&self) -> Option<bool> {
+        self.echo_present
     }
 
     /// Returns whether transparent mode is active.
@@ -648,9 +663,12 @@ impl AecState {
         self.initial_state
             .update(active_render, self.saturated_capture());
 
-        // Detect whether the transparent mode should be activated.
+        // Detect whether the transparent mode should be activated (Pyr: not while the echo is
+        // known to be there).
         let saturated_capture = self.saturated_capture();
-        if let Some(ref mut ts) = self.transparent_state {
+        if let (Some(ts), Some(true)) = (self.transparent_state.as_mut(), self.echo_present) {
+            ts.reset();
+        } else if let Some(ref mut ts) = self.transparent_state {
             ts.update(&TransparentModeState {
                 filter_delay_blocks: self.delay_state.min_direct_path_filter_delay(),
                 any_filter_consistent,

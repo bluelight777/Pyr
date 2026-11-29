@@ -22,7 +22,9 @@
 //! started strict, as if a TV were on, before 0.16.2), `isonoise` (it asked a near voice to dip
 //! as deep in a room with a fan's noise as in a quiet one, before 0.16.11), `bothtalk` (echo
 //! cancellation: AEC3's two filters as published, 52 ms long and compared a block at a time,
-//! before 0.16.11).
+//! before 0.16.11), `startecho` (at a call's start, until its filter had learned the room, the
+//! echo canceller took the speakers' sound to come back 20 dB weaker than it's played, and could
+//! take it that none did while Pyr had found it in the microphone, before 0.16.12).
 //!
 //! `PYR_CC=cubic` puts back QUIC's CUBIC congestion control instead of BBR (see [`bbr`]).
 //!

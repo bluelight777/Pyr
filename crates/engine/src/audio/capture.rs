@@ -525,6 +525,12 @@ fn tune_aec3(c: &mut sonora::config::EchoCanceller3Config) {
     if !pyr_proto::ab::old("bothtalk") {
         tune_aec3_both_talk(c);
     }
+    // (0.16.12) At a call's start, until its own filter has learned the room, the canceller takes
+    // the echo to be as loud as what's played (WebRTC's own setting), not 20 dB weaker: see
+    // `startecho`. `PYR_AB=startecho` for 0.16.11's way.
+    if !pyr_proto::ab::old("startecho") {
+        c.ep_strength.initial_gain = Some(1.0);
+    }
 }
 
 /// On speakers, the echo canceller keeps the room it has learned while both ends talk. Blue,
@@ -1309,6 +1315,13 @@ impl CapturePipeline {
                 *v = self.plain_line.pop_front().unwrap_or(0.0);
             }
             let needed = echo.needs_canceller();
+            // (0.16.12) What's known of the echo, for the canceller: while the speakers are known
+            // to be in the microphone it never takes it that there's no echo, and once they're
+            // known not to be (or too faintly to hear) it doesn't take them to be as loud as
+            // they play (see `startecho`).
+            if !pyr_proto::ab::old("startecho") {
+                self.apm.set_echo_present(echo.present());
+            }
             if let Some(now) = echo.heard(&self.scratch) {
                 match now {
                     Echo::None => tracing::info!("the speakers' sound doesn't reach the microphone (headphones): echo cancellation stands aside"),
@@ -1516,6 +1529,9 @@ mod tests {
         c.filter = d.filter.clone();
         assert!(!c.ep_strength.echo_can_saturate);
         assert_eq!((c.ep_strength.default_gain, c.ep_strength.default_len, c.ep_strength.nearend_len), (0.1, 0.5, 0.5));
+        // (0.16.12, `startecho`) At a call's start, until its filter can be used, it takes the
+        // echo to be as loud as what's played (WebRTC's own default_gain), not 20 dB weaker.
+        assert_eq!((c.ep_strength.initial_gain, d.ep_strength.initial_gain), (Some(1.0), None));
         assert_eq!(format!("{:?}", c.suppressor.normal_tuning), format!("{:?}", d.suppressor.nearend_tuning));
         assert_eq!(c.suppressor.high_frequency_suppression.bands_in_limiting_gain, 0);
         // And nothing else.

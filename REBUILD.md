@@ -562,6 +562,55 @@ Pyr Prop Bets' listing comes out the same. Checked: the listing opens, is endors
 for Windows and Linux as library.tar has them, the Linux program runnable. The Keeper's import of
 it wasn't run here (it's the code every release's Prop Bets goes through).
 
+0.16.12 (Nov 29), 0.16.11 on Blue's PC. Blue: "btw, very occasionally I can still here myself
+echo on Mag's/Chimbita's end on Pyr.", then "I still hear an echo occasionally, it seems to happen
+at the beginning, then the echo goes away." Built in, on for everyone (his say since 0.16.11:
+fixes come built in); `PYR_AB=startecho` puts back 0.16.11's way. The notes: "On speakers, the
+first second or two of a call could send the others' own voices back to them, before echo
+cancellation had learned the room. It holds them back from the first word now."
+- What let it through: until AEC3's own filter can be used (its delay found, or the filter seen
+  to converge: about the first second of the others talking), what's left of the echo is taken
+  to be what's played times `default_gain` squared, and Pyr's tuning has had `default_gain` 0.1
+  since 0.11.0 (WebRTC's is 1): the echo taken to be 20 dB weaker than what's played. Speakers
+  coming back 10 dB down or louder got through for half a second to a second and a half
+  (`examples/start_eval.rs`: a moment's quiet, then the others out of speakers while you're
+  quiet; WebRTC's own settings let none through). And AEC3's transparent mode (its model taking
+  it that there's no echo when its filter hasn't converged after a couple of seconds of sound)
+  could switch on in that time and let it through for a second or two more, the last of it at
+  11.5 s with Pyr's noise suppression on.
+- The fix, `startecho`: `ep_strength.initial_gain` 1.0, WebRTC's own gain, until the canceller's
+  filter can first be used; and Pyr's own echo detector (`mic_echo`, the GCC-PHAT look that finds
+  the speakers in the microphone even while you talk) tells the canceller what it knows
+  (`AudioProcessing::set_echo_present`, `MicEcho::present`): while the speakers are found in the
+  microphone, transparent mode is held off; once there's been no sign of them in half a second
+  of plenty played (two looks), or what comes back is too faint to hear, the initial gain isn't
+  taken (0.16.11's 0.1 then). AEC3's copy (`vendor/sonora-aec3`, its `PYR.md`): the setting and
+  the call, in `config.rs`, `residual_echo_estimator.rs`, `aec_state.rs`, `echo_remover.rs` and
+  `block_processor.rs`; sonora's copy passes the call through. Unset and uncalled, as before.
+- Measured back to back in one build, as it ships against `PYR_AB=startecho` (`start_eval`, the
+  seconds the others' voices went out over -45 dBFS in the call's first 2 s, and over -60): voice
+  isolation, speakers 10 dB down 0.5 -> 0 (-60: 1.0 -> 0), a room ringing 0.4 s 0.5 -> 0, 5 dB
+  down 1.0 -> 0 (1.5 -> 1.0), as loud as they play 1.0 -> 0.5, a fan 21 dB under the voice 1.5
+  -> 0, push to talk 0.5 -> 0, the others starting 10 s in 1.0 -> 0; Pyr's strong noise
+  suppression 1.5 -> 1.0 (the first 10 s: 3.0 -> 2.5; 5 dB down 6.0 -> 5.5), standard 1.5 ->
+  1.0, none 1.5 -> 1.0; 18 dB down: none either way. With headphones (nothing coming back) and
+  you talking over them from the start: what of you goes out the same within 0.3 dB but for its
+  first half second, 1.5 dB down (before the detector has looked twice); leaky headphones (30,
+  40, 50 dB down) the same, once 1.8 dB down at 4.5 s. (A first try without the detector's word
+  took 3 to 6 dB off you for the first 2 s and again at 4.5 s with headphones: why it's there.)
+- 0.16.11's own A/B scenes, the same way: `onset_eval`'s eleven line for line as before, but your
+  loud moments lost 10.6% -> 11.2% (a fan and the others in your pauses, speakers) and 5.4% ->
+  5.5% (headphones, the others all along); `mag_eval` (Mag's room), their voices heard 21 -> 19
+  of 196 s, loud 17 -> 15; `tv_eval`, `iso_ref_eval` the same; `aec_eval` (thirteen scenes, three
+  noise settings) your talking turned down in one more 200 ms stretch of 244 in the scenes with
+  the others talking (headphones 0 -> 1, speakers 4 -> 5 and 5 -> 6; the call's first second),
+  what comes back within a dB either way.
+- Tests: AEC3's copy 183 (its own 174, Pyr's 9: the initial gain until the filter can be used,
+  unless the caller says there's no echo); the echo detector's word (headphones: "none" within
+  2 s, never "there"; speakers 18 and 30 dB down: "there" within 2 s and never "none"); the
+  canceller's tuning, with the initial gain. The lab's only, like 0.16.11's: not tried with real
+  microphones, speakers and rooms (Blue's, Mag's).
+
 0.16.11 (Nov 29), 0.16.10 on Blue's PC a few hours. Blue, shown the commands that turned the
 held-back fixes on: "I don't want to do work for you, you work for me. Does the new version of
 Pyr have the fix or not? if it doesn't have the fix built in, fix it." So both are everyone's,
