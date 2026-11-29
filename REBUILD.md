@@ -617,6 +617,15 @@ but for a doc comment in `ab.rs`), and the Windows installer's pyr.exe the check
 byte (7z). Tests in release mode with the release settings (each run with `PYR_BUG_SERVER=off`):
 engine 144 (1 new), app 164. (`rebuild/tools/release-0.16.9`.) Not tried: the release itself on a
 PC; the fix with a real microphone in a real room (Blue's to try, `PYR_FIX=isonoise`).
+Blue, trying it (everyone in his calls on speakers): "it's echoing if we speak near the same time"
+(his own voice back: through the others' microphones, which the fix on his PC doesn't touch), then
+"it's not echoing anymore. after applying the fix". Checked that the fix sends no more of the
+others' voices back from a noisy room, back to back: `aec_eval`'s speakers scenes with a steady
+noise 20 and 15 dB under your talking (`NOISE`), what came back under your talking -29/-27 dB either
+way, while you're quiet -85/-84 dB with it (-85/-86 without), your talking turned down 1/2 of 244
+(1/3); `onset_eval` with the others talking all along out of speakers 18 dB down and a fan 15 dB
+under you: nothing went out while you were quiet either way (0 of 61 s; the fix on 99% of the
+time), your loud moments lost 26.4% -> 12.0%.
 
 0.16.8 (Nov 26), 0.16.7 on Blue's PC:
 - "make the sunrise ringtone the default ringtone on Pyr": calls with no ringtone chosen ring with
