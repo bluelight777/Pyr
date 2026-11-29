@@ -136,7 +136,15 @@ struct Kept {
 /// Pyr's addition: the two filters compared over the last blocks, and the margins the
 /// comparisons take while the near end is active, the microphone holding a good deal more
 /// than the filters' echo estimate (see `config::FilterComparison`).
-fn compare(cmp: &FilterComparison, kept: &mut Kept, output: &SubtractorOutput) -> Compared {
+///
+/// `as_webrtc`: the clocks are taken to run apart (see `Filter::clock_drift_length_blocks`):
+/// this block's own figures and WebRTC's margins, as if nothing were set.
+fn compare(
+    cmp: &FilterComparison,
+    as_webrtc: bool,
+    kept: &mut Kept,
+    output: &SubtractorOutput,
+) -> Compared {
     kept.y2 = smoothed(cmp.smoothing, kept.y2, output.y2);
     kept.e2_refined = smoothed(cmp.smoothing, kept.e2_refined, output.e2_refined_sum);
     kept.e2_coarse = smoothed(cmp.smoothing, kept.e2_coarse, output.e2_coarse_sum);
@@ -145,8 +153,16 @@ fn compare(cmp: &FilterComparison, kept: &mut Kept, output: &SubtractorOutput) -
         kept.s2,
         output.s2_refined.max(output.s2_coarse),
     );
-    let near = cmp.nearend_ratio > 0.0 && kept.y2 > cmp.nearend_ratio * kept.s2;
     let stock = Compared::default();
+    if as_webrtc {
+        return Compared {
+            y2: output.y2,
+            e2_refined: output.e2_refined_sum,
+            e2_coarse: output.e2_coarse_sum,
+            ..stock
+        };
+    }
+    let near = cmp.nearend_ratio > 0.0 && kept.y2 > cmp.nearend_ratio * kept.s2;
     Compared {
         smoothing: cmp.smoothing,
         y2: kept.y2,
@@ -170,6 +186,10 @@ fn compare(cmp: &FilterComparison, kept: &mut Kept, output: &SubtractorOutput) -
     }
 }
 
+/// Pyr's addition: how long the clocks are taken to run apart after AEC3 last found them to
+/// (see `Filter::clock_drift_length_blocks`): five minutes of blocks.
+const CLOCK_DRIFT_HOLD_BLOCKS: usize = 5 * 60 * 250;
+
 /// Provides linear echo cancellation using dual adaptive filters.
 #[derive(Debug)]
 pub(crate) struct Subtractor {
@@ -188,6 +208,10 @@ pub(crate) struct Subtractor {
     refined_frequency_responses: Vec<Vec<[f32; FFT_LENGTH_BY_2_PLUS_1]>>,
     refined_impulse_responses: Vec<Vec<f32>>,
     kept: Vec<Kept>,
+    /// Pyr's addition: blocks left of taking the clocks to run apart, and whether the
+    /// filters are at their first, shorter lengths (after a start or a new delay).
+    clock_drift_hold: usize,
+    in_initial_state: bool,
 }
 
 impl Subtractor {
@@ -259,6 +283,44 @@ impl Subtractor {
             refined_frequency_responses,
             refined_impulse_responses,
             kept: vec![Kept::default(); num_capture_channels],
+            clock_drift_hold: 0,
+            in_initial_state: true,
+        }
+    }
+
+    /// Pyr's addition: each block, whether AEC3 finds the microphone's and the speakers'
+    /// clocks running apart. While it does, and for five minutes after, the filters are
+    /// `Filter::clock_drift_length_blocks` long at most and compared as WebRTC compares them.
+    pub(crate) fn set_clock_drift(&mut self, clock_drift: bool) {
+        if self.config.filter.clock_drift_length_blocks == 0 {
+            return;
+        }
+        let was = self.clock_drift_hold > 0;
+        self.clock_drift_hold = if clock_drift {
+            CLOCK_DRIFT_HOLD_BLOCKS
+        } else {
+            self.clock_drift_hold.saturating_sub(1)
+        };
+        if (self.clock_drift_hold > 0) != was && !self.in_initial_state {
+            let (refined, coarse) = self.lengths();
+            for ch in 0..self.num_capture_channels {
+                self.refined_filters[ch].set_size_partitions(refined, false);
+                self.coarse_filters[ch].set_size_partitions(coarse, false);
+            }
+        }
+    }
+
+    /// The two filters' lengths once the first moments are over: the settings', or while
+    /// the clocks are taken to run apart, `Filter::clock_drift_length_blocks` at most.
+    fn lengths(&self) -> (usize, usize) {
+        let f = &self.config.filter;
+        if self.clock_drift_hold > 0 {
+            (
+                f.refined.length_blocks.min(f.clock_drift_length_blocks),
+                f.coarse.length_blocks.min(f.clock_drift_length_blocks),
+            )
+        } else {
+            (f.refined.length_blocks, f.coarse.length_blocks)
         }
     }
 
@@ -339,7 +401,12 @@ impl Subtractor {
             output.compute_metrics(y);
 
             // Pyr's addition (unless it's set: the block's own figures, WebRTC's margins).
-            output.compared = compare(&self.config.filter.comparison, &mut self.kept[ch], output);
+            output.compared = compare(
+                &self.config.filter.comparison,
+                self.clock_drift_hold > 0,
+                &mut self.kept[ch],
+                output,
+            );
 
             // Adjust the filter if needed.
             let mut refined_filters_adjusted = false;
@@ -452,6 +519,7 @@ impl Subtractor {
     /// Handles echo path changes.
     pub(crate) fn handle_echo_path_change(&mut self, echo_path_variability: &EchoPathVariability) {
         if echo_path_variability.delay_change != DelayAdjustment::None {
+            self.in_initial_state = true;
             for ch in 0..self.num_capture_channels {
                 self.refined_filters[ch].handle_echo_path_change();
                 self.coarse_filters[ch].handle_echo_path_change();
@@ -475,13 +543,15 @@ impl Subtractor {
 
     /// Exits the initial state.
     pub(crate) fn exit_initial_state(&mut self) {
+        self.in_initial_state = false;
+        // (Pyr's addition: shorter while the clocks are taken to run apart; the settings'
+        // own lengths unless that's set.)
+        let (refined, coarse) = self.lengths();
         for ch in 0..self.num_capture_channels {
             self.refined_gains[ch].set_config(&self.config.filter.refined, false);
             self.coarse_gains[ch].set_config(&self.config.filter.coarse, false);
-            self.refined_filters[ch]
-                .set_size_partitions(self.config.filter.refined.length_blocks, false);
-            self.coarse_filters[ch]
-                .set_size_partitions(self.config.filter.coarse.length_blocks, false);
+            self.refined_filters[ch].set_size_partitions(refined, false);
+            self.coarse_filters[ch].set_size_partitions(coarse, false);
         }
     }
 
@@ -522,13 +592,52 @@ mod tests {
     fn unset_the_filters_are_compared_a_block_at_a_time() {
         let cmp = FilterComparison::default();
         let mut kept = Kept::default();
-        compare(&cmp, &mut kept, &powers(9e9, 8e9, 7e9, 1e3));
-        let c = compare(&cmp, &mut kept, &powers(4e6, 3e6, 2e6, 1e3));
+        compare(&cmp, false, &mut kept, &powers(9e9, 8e9, 7e9, 1e3));
+        let c = compare(&cmp, false, &mut kept, &powers(4e6, 3e6, 2e6, 1e3));
         assert_eq!((c.y2, c.e2_refined, c.e2_coarse), (4e6, 3e6, 2e6));
         assert_eq!(
             (c.smoothing, c.diverged_margin, c.coarse_output_margin, c.refined_off_margin),
             (0.0, 1.0, 0.9, 1.0)
         );
+    }
+
+    /// Pyr's addition: while the clocks are taken to run apart the filters are the shorter
+    /// length and compared as WebRTC compares them, for five minutes after AEC3 last found
+    /// them to; unset, the clocks change nothing.
+    #[test]
+    fn clocks_apart_the_filters_are_webrtcs_own() {
+        let mut config = EchoCanceller3Config::default();
+        config.filter.refined.length_blocks = 25;
+        config.filter.coarse.length_blocks = 25;
+        let mut plain = Subtractor::new(sonora_simd::SimdBackend::Scalar, &config, 1, 1);
+        plain.exit_initial_state();
+        plain.set_clock_drift(true);
+        assert_eq!((plain.lengths(), plain.clock_drift_hold), ((25, 25), 0));
+
+        config.filter.clock_drift_length_blocks = 13;
+        config.filter.comparison = FilterComparison {
+            smoothing: 0.9,
+            nearend_ratio: 2.0,
+            diverged_margin: 2.0,
+            coarse_output_margin: 0.5,
+            refined_off_margin: 0.8,
+        };
+        let mut s = Subtractor::new(sonora_simd::SimdBackend::Scalar, &config, 1, 1);
+        s.exit_initial_state();
+        assert_eq!(s.lengths(), (25, 25));
+        s.set_clock_drift(true);
+        assert_eq!(s.lengths(), (13, 13));
+        // (Compared as WebRTC compares, the near end active or not.)
+        let c = compare(&config.filter.comparison, s.clock_drift_hold > 0, &mut Kept::default(), &powers(3.6e6, 3e6, 2e6, 1e3));
+        assert_eq!((c.y2, c.e2_refined, c.e2_coarse), (3.6e6, 3e6, 2e6));
+        assert_eq!((c.smoothing, c.diverged_margin, c.coarse_output_margin, c.refined_off_margin), (0.0, 1.0, 0.9, 1.0));
+        // Not found any more: held for five minutes, then the settings' own again.
+        for _ in 0..CLOCK_DRIFT_HOLD_BLOCKS - 1 {
+            s.set_clock_drift(false);
+        }
+        assert_eq!(s.lengths(), (13, 13));
+        s.set_clock_drift(false);
+        assert_eq!(s.lengths(), (25, 25));
     }
 
     /// Set: over the last blocks, and its margins only while the microphone holds a good deal
@@ -546,7 +655,7 @@ mod tests {
         let mut kept = Kept::default();
         let mut c = Compared::default();
         for _ in 0..100 {
-            c = compare(&cmp, &mut kept, &powers(1.2e6, 3e5, 3e5, 1e6));
+            c = compare(&cmp, false, &mut kept, &powers(1.2e6, 3e5, 3e5, 1e6));
         }
         assert_eq!(
             (c.diverged_margin, c.coarse_output_margin, c.refined_off_margin),
@@ -554,13 +663,13 @@ mod tests {
         );
         assert!((c.y2 - 1.2e6).abs() < 1e3 && (c.e2_refined - 3e5).abs() < 1e3);
         // Someone talks at the microphone, three times as strong: one block isn't enough...
-        let c = compare(&cmp, &mut kept, &powers(3.6e6, 3e6, 3e6, 1e6));
+        let c = compare(&cmp, false, &mut kept, &powers(3.6e6, 3e6, 3e6, 1e6));
         assert_eq!(c.diverged_margin, 1.0);
         assert!((c.y2 - (0.9 * 1.2e6 + 0.1 * 3.6e6)).abs() < 1e3, "{}", c.y2);
         // ...a few are.
         let mut c = c;
         for _ in 0..10 {
-            c = compare(&cmp, &mut kept, &powers(3.6e6, 3e6, 3e6, 1e6));
+            c = compare(&cmp, false, &mut kept, &powers(3.6e6, 3e6, 3e6, 1e6));
         }
         assert_eq!(
             (c.diverged_margin, c.coarse_output_margin, c.refined_off_margin),

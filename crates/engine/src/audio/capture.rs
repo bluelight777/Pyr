@@ -537,6 +537,7 @@ fn tune_aec3_both_talk(c: &mut sonora::config::EchoCanceller3Config) {
     cmp.diverged_margin = 2.0;
     cmp.coarse_output_margin = 0.5;
     cmp.refined_off_margin = 0.8;
+    c.filter.clock_drift_length_blocks = 13;
 }
 
 /// The microphone's processing: high-pass filter, echo cancellation (if `echo`), noise
@@ -1459,6 +1460,8 @@ mod tests {
         assert_eq!((c.filter.refined.length_blocks, c.filter.coarse.length_blocks), (25, 25));
         let cmp = &c.filter.comparison;
         assert_eq!((cmp.smoothing, cmp.nearend_ratio, cmp.diverged_margin, cmp.coarse_output_margin, cmp.refined_off_margin), (0.9, 2.0, 2.0, 0.5, 0.8));
+        // (Clocks found to run apart: WebRTC's own length, 13 blocks, and comparisons.)
+        assert_eq!((c.filter.clock_drift_length_blocks, d.filter.clock_drift_length_blocks, d.filter.refined.length_blocks), (13, 0, 13));
         assert!(c.clone().validate(), "settings AEC3 would change");
         let mut back = c.clone();
         back.filter = d.filter.clone();

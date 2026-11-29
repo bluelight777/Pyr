@@ -279,6 +279,10 @@ impl EchoRemover {
             self.suppression_gain.set_initial_state(false);
         }
 
+        // (Pyr's addition: see `Filter::clock_drift_length_blocks`. Nothing unless that's set.)
+        self.subtractor
+            .set_clock_drift(echo_path_variability.clock_drift);
+
         // Perform linear echo cancellation.
         self.subtractor.process(
             render_buffer,

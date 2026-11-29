@@ -535,6 +535,13 @@ pub struct Filter {
     /// Pyr's addition: how the refined and the coarse filter are told apart while the
     /// microphone holds more than echo. As WebRTC has it unless set.
     pub comparison: FilterComparison,
+    /// Pyr's addition: while AEC3 finds the microphone's and the speakers' clocks running
+    /// apart (its own test of its delay estimates), and for five minutes after, the two
+    /// filters are this many blocks long at most and compared as WebRTC compares them,
+    /// whatever `comparison` says. An echo path that never stops moving is one a longer
+    /// filter, or one held to what it has learned, falls behind. 0: nothing changes with
+    /// the clocks (WebRTC's way).
+    pub clock_drift_length_blocks: usize,
 }
 
 /// Pyr's addition (see `PYR.md`): how the two adaptive filters are compared.
@@ -622,6 +629,7 @@ impl Default for Filter {
             high_pass_filter_echo_reference: false,
             export_linear_aec_output: false,
             comparison: FilterComparison::default(),
+            clock_drift_length_blocks: 0,
         }
     }
 }
@@ -1101,6 +1109,7 @@ mod tests {
             (c.smoothing, c.nearend_ratio, c.diverged_margin, c.coarse_output_margin, c.refined_off_margin),
             (0.0, 0.0, 1.0, 0.9, 1.0)
         );
+        assert_eq!(cfg.filter.clock_drift_length_blocks, 0);
         cfg.filter.comparison = FilterComparison {
             smoothing: 0.9,
             nearend_ratio: 2.0,

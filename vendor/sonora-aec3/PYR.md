@@ -1,12 +1,14 @@
 # sonora-aec3 0.2.0, as Pyr uses it
 
 A copy of [sonora-aec3](https://crates.io/crates/sonora-aec3) 0.2.0 (BSD-3-Clause, see
-`LICENSE`), the Rust port of WebRTC's echo canceller (AEC3), with one addition:
-`config::FilterComparison` (`EchoCanceller3Config::filter.comparison`), how the canceller's
-two adaptive filters are told apart. Unset, which is how it starts, every comparison is
-WebRTC's own and so is the sound: the published crate's, byte for byte (twelve five-minute
-scenes through both: speech and music, rooms dry and ringing, clocks apart). The rest is as
-published (its `Cargo.lock` left out).
+`LICENSE`), the Rust port of WebRTC's echo canceller (AEC3), with one addition in two
+settings: `filter.comparison` (`config::FilterComparison`), how the canceller's two adaptive
+filters are told apart, and `filter.clock_drift_length_blocks`, what becomes of them while
+the microphone's and the speakers' clocks run apart. Unset, which is how it starts, every
+comparison and length is WebRTC's own and so is the sound: the published crate's, byte for
+byte (twelve five-minute scenes through both: speech and music; rooms dry and ringing, the
+speakers quiet and loud; the room and the volume changing; the clocks 20 and 100 parts in a
+million apart). The rest is as published (its `Cargo.lock` left out).
 
 ## Why
 
@@ -40,17 +42,25 @@ talker, more of the others' echo. Blue, Nov 28 2026, on speakers with friends on
     than it takes out).
 
   With only echo at the microphone the margins are WebRTC's (any smaller, a tenth, any), so a
-  room that changes, or a microphone and speakers whose clocks run apart, are followed as
-  before.
+  room that changes is followed as before.
+- `clock_drift_length_blocks`: an echo path that never stops moving (a USB microphone and
+  the PC's speakers, each on its own clock) is one that a longer filter, or one held to what
+  it has learned, falls behind. AEC3 tells for itself when the clocks run apart (its delay
+  estimates stepping one way: found within half a minute at 20 and at 100 parts in a
+  million, and not once in the rooms without). While it does, and for five minutes after, the
+  two filters are this long at most and compared as WebRTC compares them, whatever
+  `comparison` says: AEC3 as published, from then on.
 
-Pyr sets them, with filters of 25 blocks (100 ms) in place of 13, behind `PYR_FIX=bothtalk`
-(`crates/engine/src/audio/capture.rs`, `tune_aec3_both_talk`, with what it measured).
+Pyr sets them, with filters of 25 blocks (100 ms) in place of 13, and 13 while the clocks run
+apart, behind `PYR_FIX=bothtalk` (`crates/engine/src/audio/capture.rs`,
+`tune_aec3_both_talk`, with what it measured).
 
 ## Where
 
 Five files, each change marked "Pyr's addition": `config.rs` (the settings and their limits),
 `subtractor_output.rs` (`Compared`, `smoothed`), `subtractor.rs` (`compare`: what's kept, and
-whether the near end is active), `refined_filter_update_gain.rs` (each band's errors, and the
-margin), `echo_remover.rs` (`use_refined_filter_output`). Seven tests with them; the crate's own
+whether the near end is active; `set_clock_drift`, `lengths`), `refined_filter_update_gain.rs`
+(each band's errors, and the margin), `echo_remover.rs` (`use_refined_filter_output`, and
+telling the subtractor of the clocks). Eight tests with them; the crate's own
 174 pass as before (run in a copy outside Pyr's workspace, with the published `Cargo.lock`:
 its test dependencies aren't Pyr's).
