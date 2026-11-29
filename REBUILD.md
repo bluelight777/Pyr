@@ -653,6 +653,19 @@ microphone."
   `onset_eval` starts the TV 47 s in when the others talk too; `mag_eval` always had them apart.
   Tools: `onset_eval`'s `--room`, `--coughs`, `--plain`, `--strong`, `--moves`, `--steps`,
   `--drift`, and the second run that tells their voices in what went out.
+Built, packed and checked (111 checks, all good: among them the notes, both programs carrying the
+fix's switch and the log's line, and 0.16.9's too, and 0.16.9's released Pyr without this one's
+(the control, from its .deb); the copy of sonora-aec3 the published crate's file for file but for
+the five with Pyr's addition, its `Cargo.toml` the published one, the lock file changed since
+0.16.9 only by the version and the two lines that said where the crate came from; the VPS's
+programs 0.16.4's byte for byte, the server with no echo canceller in it (`cargo tree`), their
+code unchanged but for the doc comment in `ab.rs`), and the Windows installer's pyr.exe the
+checked one, byte for byte (7z). Tests in release mode with the release settings (each run with
+`PYR_BUG_SERVER=off`): engine 145 (1 new), app 164; the copy's own 182 apart (above).
+(`rebuild/tools/release-0.16.10`.) Not tried: the release itself on a PC; the fix with real
+microphones, speakers and rooms (Blue's and his friends' to try, `PYR_FIX=bothtalk`: it works in
+the Pyr whose microphone hears its own speakers, so the echo of your voice stops when the others
+turn it on, and theirs when you do).
 
 0.16.9 (Nov 28), 0.16.8 on Blue's PC; Blue: "build it now", to try the fix (it's held back,
 `PYR_FIX=isonoise`, off unless named). The notes: "Voice isolation in a room with a fan's or a
