@@ -16,13 +16,13 @@ use crate::coarse_filter_update_gain::CoarseFilterUpdateGain;
 use crate::common::{
     BLOCK_SIZE, FFT_LENGTH, FFT_LENGTH_BY_2, FFT_LENGTH_BY_2_PLUS_1, get_time_domain_length,
 };
-use crate::config::EchoCanceller3Config;
+use crate::config::{EchoCanceller3Config, FilterComparison};
 use crate::echo_path_variability::{DelayAdjustment, EchoPathVariability};
 use crate::fft_data::FftData;
 use crate::refined_filter_update_gain::{FilterUpdateContext, RefinedFilterUpdateGain};
 use crate::render_buffer::RenderBuffer;
 use crate::render_signal_analyzer::RenderSignalAnalyzer;
-use crate::subtractor_output::SubtractorOutput;
+use crate::subtractor_output::{Compared, SubtractorOutput, smoothed};
 
 /// Computes prediction error: e = y - IFFT(S)[second_half] * scale.
 fn prediction_error(
@@ -122,6 +122,54 @@ impl FilterMisadjustmentEstimator {
     }
 }
 
+/// Pyr's addition: what's kept from block to block for comparing the two filters (see
+/// `config::FilterComparison`): the microphone's power, the two filters' errors, and the
+/// larger of their echo estimates.
+#[derive(Debug, Clone, Copy, Default)]
+struct Kept {
+    y2: f32,
+    e2_refined: f32,
+    e2_coarse: f32,
+    s2: f32,
+}
+
+/// Pyr's addition: the two filters compared over the last blocks, and the margins the
+/// comparisons take while the near end is active, the microphone holding a good deal more
+/// than the filters' echo estimate (see `config::FilterComparison`).
+fn compare(cmp: &FilterComparison, kept: &mut Kept, output: &SubtractorOutput) -> Compared {
+    kept.y2 = smoothed(cmp.smoothing, kept.y2, output.y2);
+    kept.e2_refined = smoothed(cmp.smoothing, kept.e2_refined, output.e2_refined_sum);
+    kept.e2_coarse = smoothed(cmp.smoothing, kept.e2_coarse, output.e2_coarse_sum);
+    kept.s2 = smoothed(
+        cmp.smoothing,
+        kept.s2,
+        output.s2_refined.max(output.s2_coarse),
+    );
+    let near = cmp.nearend_ratio > 0.0 && kept.y2 > cmp.nearend_ratio * kept.s2;
+    let stock = Compared::default();
+    Compared {
+        smoothing: cmp.smoothing,
+        y2: kept.y2,
+        e2_refined: kept.e2_refined,
+        e2_coarse: kept.e2_coarse,
+        diverged_margin: if near {
+            cmp.diverged_margin
+        } else {
+            stock.diverged_margin
+        },
+        coarse_output_margin: if near {
+            cmp.coarse_output_margin
+        } else {
+            stock.coarse_output_margin
+        },
+        refined_off_margin: if near {
+            cmp.refined_off_margin
+        } else {
+            stock.refined_off_margin
+        },
+    }
+}
+
 /// Provides linear echo cancellation using dual adaptive filters.
 #[derive(Debug)]
 pub(crate) struct Subtractor {
@@ -139,6 +187,7 @@ pub(crate) struct Subtractor {
     coarse_filter_reset_hangover: Vec<i32>,
     refined_frequency_responses: Vec<Vec<[f32; FFT_LENGTH_BY_2_PLUS_1]>>,
     refined_impulse_responses: Vec<Vec<f32>>,
+    kept: Vec<Kept>,
 }
 
 impl Subtractor {
@@ -209,6 +258,7 @@ impl Subtractor {
             coarse_filter_reset_hangover: vec![0; num_capture_channels],
             refined_frequency_responses,
             refined_impulse_responses,
+            kept: vec![Kept::default(); num_capture_channels],
         }
     }
 
@@ -287,6 +337,9 @@ impl Subtractor {
 
             // Compute the signal powers in the subtractor output.
             output.compute_metrics(y);
+
+            // Pyr's addition (unless it's set: the block's own figures, WebRTC's margins).
+            output.compared = compare(&self.config.filter.comparison, &mut self.kept[ch], output);
 
             // Adjust the filter if needed.
             let mut refined_filters_adjusted = false;
@@ -451,6 +504,69 @@ mod tests {
     use crate::block_buffer::BlockBuffer;
     use crate::fft_buffer::FftBuffer;
     use crate::spectrum_buffer::SpectrumBuffer;
+
+    fn powers(y2: f32, e2_refined: f32, e2_coarse: f32, s2: f32) -> SubtractorOutput {
+        SubtractorOutput {
+            y2,
+            e2_refined_sum: e2_refined,
+            e2_coarse_sum: e2_coarse,
+            s2_refined: s2,
+            s2_coarse: 0.5 * s2,
+            ..Default::default()
+        }
+    }
+
+    /// Pyr's addition, unset: each block's own figures and WebRTC's margins, whatever came
+    /// before.
+    #[test]
+    fn unset_the_filters_are_compared_a_block_at_a_time() {
+        let cmp = FilterComparison::default();
+        let mut kept = Kept::default();
+        compare(&cmp, &mut kept, &powers(9e9, 8e9, 7e9, 1e3));
+        let c = compare(&cmp, &mut kept, &powers(4e6, 3e6, 2e6, 1e3));
+        assert_eq!((c.y2, c.e2_refined, c.e2_coarse), (4e6, 3e6, 2e6));
+        assert_eq!(
+            (c.smoothing, c.diverged_margin, c.coarse_output_margin, c.refined_off_margin),
+            (0.0, 1.0, 0.9, 1.0)
+        );
+    }
+
+    /// Set: over the last blocks, and its margins only while the microphone holds a good deal
+    /// more than the filters' echo estimate.
+    #[test]
+    fn set_the_margins_apply_while_the_near_end_is_active() {
+        let cmp = FilterComparison {
+            smoothing: 0.9,
+            nearend_ratio: 2.0,
+            diverged_margin: 2.0,
+            coarse_output_margin: 0.5,
+            refined_off_margin: 0.8,
+        };
+        // Only echo at the microphone, the filters' estimate about as strong: WebRTC's margins.
+        let mut kept = Kept::default();
+        let mut c = Compared::default();
+        for _ in 0..100 {
+            c = compare(&cmp, &mut kept, &powers(1.2e6, 3e5, 3e5, 1e6));
+        }
+        assert_eq!(
+            (c.diverged_margin, c.coarse_output_margin, c.refined_off_margin),
+            (1.0, 0.9, 1.0)
+        );
+        assert!((c.y2 - 1.2e6).abs() < 1e3 && (c.e2_refined - 3e5).abs() < 1e3);
+        // Someone talks at the microphone, three times as strong: one block isn't enough...
+        let c = compare(&cmp, &mut kept, &powers(3.6e6, 3e6, 3e6, 1e6));
+        assert_eq!(c.diverged_margin, 1.0);
+        assert!((c.y2 - (0.9 * 1.2e6 + 0.1 * 3.6e6)).abs() < 1e3, "{}", c.y2);
+        // ...a few are.
+        let mut c = c;
+        for _ in 0..10 {
+            c = compare(&cmp, &mut kept, &powers(3.6e6, 3e6, 3e6, 1e6));
+        }
+        assert_eq!(
+            (c.diverged_margin, c.coarse_output_margin, c.refined_off_margin),
+            (2.0, 0.5, 0.8)
+        );
+    }
 
     /// Helper to create a minimal RenderBuffer with allocated but zeroed data.
     fn make_render_buffer(

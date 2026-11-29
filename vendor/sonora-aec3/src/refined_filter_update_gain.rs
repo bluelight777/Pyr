@@ -11,7 +11,7 @@ use crate::config::RefinedConfiguration;
 use crate::echo_path_variability::{DelayAdjustment, EchoPathVariability};
 use crate::fft_data::FftData;
 use crate::render_signal_analyzer::RenderSignalAnalyzer;
-use crate::subtractor_output::SubtractorOutput;
+use crate::subtractor_output::{SubtractorOutput, smoothed};
 
 /// Input data for computing the refined filter update gain.
 pub(crate) struct FilterUpdateContext<'a> {
@@ -36,6 +36,10 @@ pub(crate) struct RefinedFilterUpdateGain {
     target_config: RefinedConfiguration,
     old_target_config: RefinedConfiguration,
     h_error: [f32; FFT_LENGTH_BY_2_PLUS_1],
+    /// Pyr's addition: the two filters' errors, each band's, over the last blocks (see
+    /// `config::FilterComparison`).
+    e2_refined_kept: [f32; FFT_LENGTH_BY_2_PLUS_1],
+    e2_coarse_kept: [f32; FFT_LENGTH_BY_2_PLUS_1],
     poor_excitation_counter: usize,
     call_counter: usize,
     config_change_counter: i32,
@@ -51,6 +55,8 @@ impl RefinedFilterUpdateGain {
             target_config: config.clone(),
             old_target_config: config.clone(),
             h_error: [H_ERROR_INITIAL; FFT_LENGTH_BY_2_PLUS_1],
+            e2_refined_kept: [0.0; FFT_LENGTH_BY_2_PLUS_1],
+            e2_coarse_kept: [0.0; FFT_LENGTH_BY_2_PLUS_1],
             poor_excitation_counter: POOR_EXCITATION_COUNTER_INITIAL,
             call_counter: 0,
             config_change_counter: 0,
@@ -127,8 +133,17 @@ impl RefinedFilterUpdateGain {
         }
 
         // H_error += factor * erl.
+        // (Pyr's addition: the two filters' errors over the last blocks, and the coarse
+        // one's the smaller by a margin while the near end is active; see
+        // `config::FilterComparison`. Unless that's set: this block's, and any smaller.)
+        let cmp = &ctx.subtractor_output.compared;
         for k in 0..FFT_LENGTH_BY_2_PLUS_1 {
-            if e2_refined[k] <= e2_coarse[k] || ctx.disallow_leakage_diverged {
+            self.e2_refined_kept[k] =
+                smoothed(cmp.smoothing, self.e2_refined_kept[k], e2_refined[k]);
+            self.e2_coarse_kept[k] = smoothed(cmp.smoothing, self.e2_coarse_kept[k], e2_coarse[k]);
+            if self.e2_refined_kept[k] <= cmp.diverged_margin * self.e2_coarse_kept[k]
+                || ctx.disallow_leakage_diverged
+            {
                 self.h_error[k] += self.current_config.leakage_converged * ctx.erl[k];
             } else {
                 self.h_error[k] += self.current_config.leakage_diverged * ctx.erl[k];
@@ -320,5 +335,47 @@ mod tests {
             assert!(v <= config.error_ceil + 1e-6, "h_error={v} > error_ceil");
             assert!(v >= config.error_floor - 1e-6, "h_error={v} < error_floor");
         }
+    }
+    /// Pyr's addition: a band where the coarse filter's error is the smaller is one where the
+    /// refined filter has lost the echo path (its error estimate let grow fast), as WebRTC has
+    /// it; with a margin set, only where it's that many times smaller.
+    #[test]
+    fn a_margin_decides_where_the_refined_filter_has_lost_the_path() {
+        let config = RefinedConfiguration {
+            error_ceil: 1e9,
+            ..default_config()
+        };
+        let grown = |margin: f32| {
+            let mut gain = RefinedFilterUpdateGain::new(&config, 250);
+            let render_power = [0.0f32; FFT_LENGTH_BY_2_PLUS_1];
+            let rsa = RenderSignalAnalyzer::default();
+            let erl = [1000.0f32; FFT_LENGTH_BY_2_PLUS_1];
+            let mut g = FftData::default();
+            let mut output = SubtractorOutput::default();
+            // The coarse filter's error: a third smaller in the lower bands, four times
+            // smaller in the upper ones.
+            output.e2_refined.fill(1200.0);
+            output.e2_coarse[..32].fill(800.0);
+            output.e2_coarse[32..].fill(300.0);
+            output.compared.diverged_margin = margin;
+            gain.compute(
+                &FilterUpdateContext {
+                    render_power: &render_power,
+                    render_signal_analyzer: &rsa,
+                    subtractor_output: &output,
+                    erl: &erl,
+                    size_partitions: 10,
+                    saturated_capture_signal: true,
+                    disallow_leakage_diverged: false,
+                },
+                &mut g,
+            );
+            (gain.h_error[0] - H_ERROR_INITIAL, gain.h_error[40] - H_ERROR_INITIAL)
+        };
+        // (0.05 and 0.00005 of the echo path's strength, 1000.)
+        let (low, high) = grown(1.0);
+        assert!((low - 50.0).abs() < 0.1 && (high - 50.0).abs() < 0.1, "{low} {high}");
+        let (low, high) = grown(2.0);
+        assert!((low - 0.05).abs() < 0.01 && (high - 50.0).abs() < 0.1, "{low} {high}");
     }
 }

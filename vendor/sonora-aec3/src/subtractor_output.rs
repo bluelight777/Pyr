@@ -9,6 +9,51 @@
 use crate::common::{BLOCK_SIZE, FFT_LENGTH_BY_2_PLUS_1};
 use crate::fft_data::FftData;
 
+/// Pyr's addition: how the two filters compare over the last blocks, and the margins the
+/// comparisons take just now (see `config::FilterComparison`). Unless that's set: this block
+/// alone and WebRTC's own margins.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Compared {
+    /// How much is kept from block to block.
+    pub smoothing: f32,
+    /// The microphone's power, and the two filters' errors.
+    pub y2: f32,
+    pub e2_refined: f32,
+    pub e2_coarse: f32,
+    /// A band of the refined filter has lost the echo path where the coarse filter's error
+    /// is this many times smaller.
+    pub diverged_margin: f32,
+    /// The coarse filter's output is used when its error is under this share of the refined
+    /// one's...
+    pub coarse_output_margin: f32,
+    /// ...or, its error being the smaller, when the microphone's power is under this share
+    /// of the refined one's.
+    pub refined_off_margin: f32,
+}
+
+impl Default for Compared {
+    fn default() -> Self {
+        Self {
+            smoothing: 0.0,
+            y2: 0.0,
+            e2_refined: 0.0,
+            e2_coarse: 0.0,
+            diverged_margin: 1.0,
+            coarse_output_margin: 0.9,
+            refined_off_margin: 1.0,
+        }
+    }
+}
+
+/// What's kept of `old` with the new block's `new`: all of the new one when nothing is kept.
+pub(crate) fn smoothed(smoothing: f32, old: f32, new: f32) -> f32 {
+    if smoothing > 0.0 {
+        smoothing * old + (1.0 - smoothing) * new
+    } else {
+        new
+    }
+}
+
 /// Output from the echo subtractor for a single capture channel.
 pub(crate) struct SubtractorOutput {
     pub s_refined: [f32; BLOCK_SIZE],
@@ -25,6 +70,8 @@ pub(crate) struct SubtractorOutput {
     pub y2: f32,
     pub s_refined_max_abs: f32,
     pub s_coarse_max_abs: f32,
+    /// Pyr's addition (the subtractor fills it in).
+    pub compared: Compared,
 }
 
 impl Default for SubtractorOutput {
@@ -44,6 +91,7 @@ impl Default for SubtractorOutput {
             y2: 0.0,
             s_refined_max_abs: 0.0,
             s_coarse_max_abs: 0.0,
+            compared: Compared::default(),
         }
     }
 }
@@ -72,6 +120,13 @@ impl SubtractorOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn smoothed_keeps_nothing_unless_told() {
+        assert_eq!(smoothed(0.0, 5.0, 2.0), 2.0);
+        assert!((smoothed(0.9, 10.0, 0.0) - 9.0).abs() < 1e-6);
+        assert!((smoothed(0.9, 0.0, 10.0) - 1.0).abs() < 1e-6);
+    }
 
     #[test]
     fn compute_metrics_sums_of_squares() {

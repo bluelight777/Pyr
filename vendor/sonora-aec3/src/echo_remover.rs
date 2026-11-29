@@ -73,7 +73,13 @@ fn use_refined_filter_output(subtractor_output: &SubtractorOutput) -> bool {
     // As the output of the refined adaptive filter generally should be better
     // than the coarse filter output, add a margin and threshold for when
     // choosing the coarse filter output.
-    if subtractor_output.e2_coarse_sum < 0.9 * subtractor_output.e2_refined_sum
+    //
+    // (Pyr's addition: the two filters' errors and the microphone's power over the last
+    // blocks, and by other margins while the near end is active; see
+    // `config::FilterComparison`. Unless that's set these are the block's own figures, a
+    // tenth for the first margin and none for the second, as WebRTC has it.)
+    let c = &subtractor_output.compared;
+    if c.e2_coarse < c.coarse_output_margin * c.e2_refined
         && subtractor_output.y2 > 30.0 * 30.0 * BLOCK_SIZE as f32
         && (subtractor_output.s2_refined > 60.0 * 60.0 * BLOCK_SIZE as f32
             || subtractor_output.s2_coarse > 60.0 * 60.0 * BLOCK_SIZE as f32)
@@ -83,9 +89,7 @@ fn use_refined_filter_output(subtractor_output: &SubtractorOutput) -> bool {
 
     // If the refined filter is diverged, choose the filter output that has
     // the lowest power.
-    if subtractor_output.e2_coarse_sum < subtractor_output.e2_refined_sum
-        && subtractor_output.y2 < subtractor_output.e2_refined_sum
-    {
+    if c.e2_coarse < c.e2_refined && c.y2 < c.refined_off_margin * c.e2_refined {
         return false;
     }
     true
@@ -463,6 +467,52 @@ mod tests {
     use crate::render_buffer::RenderBuffer;
     use crate::render_delay_buffer::RenderDelayBuffer;
     use crate::spectrum_buffer::SpectrumBuffer;
+    use crate::subtractor_output::Compared;
+
+    /// A block with these errors and this microphone power, loud enough for the choice to be
+    /// made, compared as WebRTC compares it.
+    fn block(e2_refined: f32, e2_coarse: f32, y2: f32) -> SubtractorOutput {
+        SubtractorOutput {
+            e2_refined_sum: e2_refined,
+            e2_coarse_sum: e2_coarse,
+            y2,
+            s2_refined: 1e9,
+            s2_coarse: 1e9,
+            compared: Compared {
+                y2,
+                e2_refined,
+                e2_coarse,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Pyr's addition, unset: the coarse filter's output is chosen as WebRTC chooses it.
+    #[test]
+    fn unset_the_coarse_output_is_chosen_as_before() {
+        // A tenth better, and no less.
+        assert!(!use_refined_filter_output(&block(1e8, 0.89e8, 2e8)));
+        assert!(use_refined_filter_output(&block(1e8, 0.91e8, 2e8)));
+        // Any better, where the refined filter adds more than it takes out.
+        assert!(!use_refined_filter_output(&block(1e8, 0.95e8, 0.99e8)));
+        assert!(use_refined_filter_output(&block(1e8, 1.05e8, 0.99e8)));
+    }
+
+    /// Set and the near end active: only clearly better, or the refined filter clearly off.
+    #[test]
+    fn near_end_active_the_coarse_output_has_to_be_clearly_better() {
+        let near = |e2_refined: f32, e2_coarse: f32, y2: f32| {
+            let mut b = block(e2_refined, e2_coarse, y2);
+            b.compared.coarse_output_margin = 0.5;
+            b.compared.refined_off_margin = 0.8;
+            b
+        };
+        assert!(use_refined_filter_output(&near(1e8, 0.6e8, 2e8)));
+        assert!(!use_refined_filter_output(&near(1e8, 0.4e8, 2e8)));
+        assert!(use_refined_filter_output(&near(1e8, 0.95e8, 0.9e8)));
+        assert!(!use_refined_filter_output(&near(1e8, 0.95e8, 0.7e8)));
+    }
 
     #[test]
     fn basic_api_calls() {

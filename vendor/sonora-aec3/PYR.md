@@ -1,0 +1,56 @@
+# sonora-aec3 0.2.0, as Pyr uses it
+
+A copy of [sonora-aec3](https://crates.io/crates/sonora-aec3) 0.2.0 (BSD-3-Clause, see
+`LICENSE`), the Rust port of WebRTC's echo canceller (AEC3), with one addition:
+`config::FilterComparison` (`EchoCanceller3Config::filter.comparison`), how the canceller's
+two adaptive filters are told apart. Unset, which is how it starts, every comparison is
+WebRTC's own and so is the sound: the published crate's, byte for byte (twelve five-minute
+scenes through both: speech and music, rooms dry and ringing, clocks apart). The rest is as
+published (its `Cargo.lock` left out).
+
+## Why
+
+AEC3 learns the path from the speakers to the microphone with two filters: a fast, coarse one,
+and a careful, refined one whose output is what goes on. It compares them a block (4 ms) at a
+time. Wherever the coarse filter's error is the smaller in a band, the refined filter is taken
+to have lost the echo path there and is let adapt fast; and whenever the coarse filter's error
+is a tenth smaller over a block, its output goes on in place of the refined one's.
+
+That's right when the room has changed. But while someone talks at the microphone as well
+(both ends talking), the coarse filter's error is often the smaller for no better reason than
+that it adapts fast enough to take some of the talker's own voice out with whatever the
+speakers happen to be playing. The refined filter then unlearns the room, in about half the
+bands at any moment, and for one block in six what goes on is the coarse filter's: less of the
+talker, more of the others' echo. Blue, Nov 28 2026, on speakers with friends on speakers:
+"the echo is back mainly when Mag/Chimbita speaks or coughs, I can hear myself when speaking."
+
+## What's set
+
+- `smoothing`: the two filters' errors (each band's, and over all), the microphone's power and
+  the filters' echo estimate are kept from block to block, so what's compared is the last ten
+  blocks or so, not one.
+- `nearend_ratio`: while the microphone's power is over this many times the echo estimate, the
+  near end is taken to be active, and only then:
+  - `diverged_margin`: a band of the refined filter has lost the path only where the coarse
+    filter's error is this many times smaller;
+  - `coarse_output_margin`: the coarse filter's output goes on only when its error is under
+    this share of the refined one's;
+  - `refined_off_margin`: or, its error being the smaller at all, when the microphone's own
+    power is under this share of the refined filter's error (the refined filter adds more
+    than it takes out).
+
+  With only echo at the microphone the margins are WebRTC's (any smaller, a tenth, any), so a
+  room that changes, or a microphone and speakers whose clocks run apart, are followed as
+  before.
+
+Pyr sets them, with filters of 25 blocks (100 ms) in place of 13, behind `PYR_FIX=bothtalk`
+(`crates/engine/src/audio/capture.rs`, `tune_aec3_both_talk`, with what it measured).
+
+## Where
+
+Five files, each change marked "Pyr's addition": `config.rs` (the settings and their limits),
+`subtractor_output.rs` (`Compared`, `smoothed`), `subtractor.rs` (`compare`: what's kept, and
+whether the near end is active), `refined_filter_update_gain.rs` (each band's errors, and the
+margin), `echo_remover.rs` (`use_refined_filter_output`). Seven tests with them; the crate's own
+174 pass as before (run in a copy outside Pyr's workspace, with the published `Cargo.lock`:
+its test dependencies aren't Pyr's).

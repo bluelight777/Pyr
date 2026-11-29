@@ -116,6 +116,11 @@ impl EchoCanceller3Config {
         ok &= limit_usize(&mut self.filter.config_change_duration_blocks, 0, 100_000);
         ok &= limit_f32(&mut self.filter.initial_state_seconds, 0.0, 100.0);
         ok &= limit_i32(&mut self.filter.coarse_reset_hangover_blocks, 0, 250_000);
+        ok &= limit_f32(&mut self.filter.comparison.smoothing, 0.0, 0.999);
+        ok &= limit_f32(&mut self.filter.comparison.nearend_ratio, 0.0, 1_000_000.0);
+        ok &= limit_f32(&mut self.filter.comparison.diverged_margin, 1.0, 1_000_000.0);
+        ok &= limit_f32(&mut self.filter.comparison.coarse_output_margin, 0.0, 1.0);
+        ok &= limit_f32(&mut self.filter.comparison.refined_off_margin, 0.0, 1.0);
 
         ok &= limit_f32(&mut self.erle.min, 1.0, 100_000.0);
         ok &= limit_f32(&mut self.erle.max_l, 1.0, 100_000.0);
@@ -527,6 +532,56 @@ pub struct Filter {
     pub high_pass_filter_echo_reference: bool,
     /// Whether to export the linear AEC output for external use.
     pub export_linear_aec_output: bool,
+    /// Pyr's addition: how the refined and the coarse filter are told apart while the
+    /// microphone holds more than echo. As WebRTC has it unless set.
+    pub comparison: FilterComparison,
+}
+
+/// Pyr's addition (see `PYR.md`): how the two adaptive filters are compared.
+///
+/// WebRTC compares them a block at a time: wherever the coarse filter's error is the smaller
+/// in a band, the refined filter is taken to have lost the echo path there and is let adapt
+/// fast; and whenever the coarse filter's error is the smaller by a tenth over a block, its
+/// output is used in place of the refined one's. While someone talks at the microphone
+/// (double talk) the coarse filter's error is often the smaller for no better reason than
+/// that it adapts fast enough to take some of the talker's own voice out: the refined filter
+/// then unlearns the echo path, and what goes out has less of the talker and more of the echo.
+///
+/// With these, the two are compared over the last blocks, and while the microphone holds a
+/// good deal more than the filters' echo estimate (the near end is active), the coarse filter
+/// has to be better by a margin. The defaults leave everything as WebRTC has it.
+#[derive(Debug, Clone)]
+pub struct FilterComparison {
+    /// How much of what's compared (the two filters' errors, the microphone's power, the
+    /// echo estimate's) is kept from block to block: 0 compares one block at a time
+    /// (WebRTC's way), 0.9 about the last ten (40 ms).
+    pub smoothing: f32,
+    /// The near end is taken to be active while the microphone's power is over this many
+    /// times the larger of the two filters' echo estimates; the margins below apply only
+    /// then. 0: never (WebRTC's way).
+    pub nearend_ratio: f32,
+    /// Near end active: a band of the refined filter is taken to have lost the echo path
+    /// only where the coarse filter's error is this many times smaller (1: any smaller).
+    pub diverged_margin: f32,
+    /// Near end active: the coarse filter's output is used when its error is under this
+    /// share of the refined one's (WebRTC's own 0.9 otherwise)...
+    pub coarse_output_margin: f32,
+    /// ...or, the refined filter's error being the larger of the two, when the microphone's
+    /// own power is under this share of it (1 otherwise: the refined filter adds more than
+    /// it takes out).
+    pub refined_off_margin: f32,
+}
+
+impl Default for FilterComparison {
+    fn default() -> Self {
+        Self {
+            smoothing: 0.0,
+            nearend_ratio: 0.0,
+            diverged_margin: 1.0,
+            coarse_output_margin: 0.9,
+            refined_off_margin: 1.0,
+        }
+    }
 }
 
 impl Default for Filter {
@@ -566,6 +621,7 @@ impl Default for Filter {
             use_linear_filter: true,
             high_pass_filter_echo_reference: false,
             export_linear_aec_output: false,
+            comparison: FilterComparison::default(),
         }
     }
 }
@@ -1032,5 +1088,33 @@ mod tests {
         // `min > max_l || min > max_h` check clamps it further to
         // min(max_l=4.0, max_h=1.5) = 1.5.
         assert!((cfg.erle.min - 1.5).abs() < 0.01);
+    }
+
+    /// Pyr's addition: the defaults pass as they are, the comparison unset; one that's set
+    /// passes too, and one out of range is brought back in.
+    #[test]
+    fn the_filter_comparison_is_checked_with_the_rest() {
+        let mut cfg = EchoCanceller3Config::default();
+        assert!(cfg.validate());
+        let c = &cfg.filter.comparison;
+        assert_eq!(
+            (c.smoothing, c.nearend_ratio, c.diverged_margin, c.coarse_output_margin, c.refined_off_margin),
+            (0.0, 0.0, 1.0, 0.9, 1.0)
+        );
+        cfg.filter.comparison = FilterComparison {
+            smoothing: 0.9,
+            nearend_ratio: 2.0,
+            diverged_margin: 2.0,
+            coarse_output_margin: 0.5,
+            refined_off_margin: 0.8,
+        };
+        assert!(cfg.validate());
+        cfg.filter.comparison.smoothing = 1.0;
+        cfg.filter.comparison.diverged_margin = 0.5;
+        assert!(!cfg.validate());
+        assert_eq!(
+            (cfg.filter.comparison.smoothing, cfg.filter.comparison.diverged_margin),
+            (0.999, 1.0)
+        );
     }
 }
