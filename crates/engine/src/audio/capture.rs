@@ -127,8 +127,7 @@ pub struct CapturePipeline {
     /// (The dips' depth itself, dB, for measuring tools.)
     dips_db: f32,
     /// The room's noise at the microphone, and how much echo cancellation and the automatic gain
-    /// lift your speech (dB): how deep a near voice can dip here (the held-back fix
-    /// `PYR_FIX=isonoise`, see `NEAR_NOISE_MARGIN_DB`).
+    /// lift your speech (dB): how deep a near voice can dip here (see `NEAR_NOISE_MARGIN_DB`).
     noise: Noise,
     speech_lift_db: f32,
     /// (And whether the room is often quiet between speech: see `Quiet`.)
@@ -216,8 +215,10 @@ const NEAR_DIPS_DB: f32 = 25.0;
 /// than it is learned (`FAR_LEARN_DB`): your level creeps up, and less and less of what you say
 /// goes out unless you lean into the microphone.
 ///
-/// The fix, held back (`PYR_FIX=isonoise`, see `pyr_proto::ab::fix`): the dips asked for are as
-/// deep as a near voice at your level can dip over the room's steady noise (`Noise`), less this
+/// The fix (0.16.9, held back as `PYR_FIX=isonoise` for Blue to try: "ok it's picking up my voice
+/// nicely now"; everyone's since 0.16.11, `PYR_AB=isonoise` for the way before): the dips asked
+/// for are as deep as a near voice at your level can dip over the room's steady noise (`Noise`),
+/// less this
 /// much, never under `NEAR_DIPS_MIN_DB` nor over `NEAR_DIPS_DB` (a quiet room asks what it always
 /// did); before your level is known, by the loudest of the speech heard lately, if it's well
 /// over the noise. A voice across the room is quieter than yours, so it dips less still. Only in
@@ -521,14 +522,18 @@ fn tune_aec3(c: &mut sonora::config::EchoCanceller3Config) {
     if !pyr_proto::ab::old("aechfcap") {
         c.suppressor.high_frequency_suppression.bands_in_limiting_gain = 0;
     }
-    if pyr_proto::ab::fix("bothtalk") {
+    if !pyr_proto::ab::old("bothtalk") {
         tune_aec3_both_talk(c);
     }
 }
 
-/// Held back (`PYR_FIX=bothtalk`, 0.16.10): on speakers, the echo canceller keeps the room it
-/// has learned while both ends talk. Blue, Nov 28, everyone in his calls on speakers: "the echo
-/// is back mainly when Mag/Chimbita speaks or coughs, I can hear myself when speaking."
+/// On speakers, the echo canceller keeps the room it has learned while both ends talk. Blue,
+/// Nov 28, everyone in his calls on speakers: "the echo is back mainly when Mag/Chimbita speaks
+/// or coughs, I can hear myself when speaking." (0.16.10 had it held back, `PYR_FIX=bothtalk`,
+/// for the echo test on real PCs. Blue, Nov 29, shown the commands that turned it on: "Does the
+/// new version of Pyr have the fix or not? if it doesn't have the fix built in, fix it." So
+/// since 0.16.11 it's everyone's, tried in the lab only; `PYR_AB=bothtalk` puts back AEC3 as
+/// published, as up to 0.16.9.)
 ///
 /// What's left of the others' voices under your own is what the canceller's filter leaves: the
 /// rest of the canceller only takes out what's as loud as your voice (see above), and neither
@@ -1043,14 +1048,14 @@ impl CapturePipeline {
         }
     }
 
-    /// How deep a voice's dips between syllables must go for it to sound near: `NEAR_DIPS_DB`,
-    /// or with the held-back fix (`PYR_FIX=isonoise`, see `NEAR_NOISE_MARGIN_DB`) as deep as the
-    /// room's noise lets a near voice dip; on the microphone's own sound, or (`apm`) after echo
-    /// cancellation and automatic gain.
+    /// How deep a voice's dips between syllables must go for it to sound near: as deep as the
+    /// room's noise lets a near voice dip (0.16.9, see `NEAR_NOISE_MARGIN_DB`; `NEAR_DIPS_DB` in
+    /// a quiet room, and always with `PYR_AB=isonoise`); on the microphone's own sound, or
+    /// (`apm`) after echo cancellation and automatic gain.
     fn near_dips_db(&self, apm: bool) -> f32 {
         // (Nor in a room that's seldom quiet between speech: a TV or someone across the room
         // talking on, nearly as loud as you, dips as deep as you in a fan's noise. See `Quiet`.)
-        if !pyr_proto::ab::fix("isonoise") || !self.quiet.often() {
+        if pyr_proto::ab::old("isonoise") || !self.quiet.often() {
             return NEAR_DIPS_DB;
         }
         // Your level; or, before it's known (it's learned only from near-sounding speech), the
@@ -1449,9 +1454,8 @@ impl CapturePipeline {
 mod tests {
     use super::*;
 
-    /// The held-back fix for voice isolation in a noisy room (`PYR_FIX=isonoise`): the dips a
-    /// near voice must show are as deep as the room lets it dip, less a margin; a quiet room asks
-    /// what it always did.
+    /// Voice isolation in a noisy room (0.16.9): the dips a near voice must show are as deep as
+    /// the room lets it dip, less a margin; a quiet room asks what it always did.
     #[test]
     fn a_near_voice_is_asked_to_dip_only_as_deep_as_the_room_lets_it() {
         assert_eq!(near_dips_in_noise(-22.0, None), NEAR_DIPS_DB);
@@ -1496,13 +1500,20 @@ mod tests {
         assert!(call.often(), "a quarter");
     }
 
-    /// The echo canceller is tuned as 0.13.28 tuned it (read off its own `tune_aec3`): nothing
-    /// more, nothing less, so the echo stays as it was.
+    /// The echo canceller is tuned as 0.13.28 tuned it (read off its own `tune_aec3`), and since
+    /// 0.16.11 for both ends talking (its two filters: `tune_aec3_both_talk`): nothing more,
+    /// nothing less.
     #[test]
-    fn the_echo_canceller_is_tuned_as_0_13_28_tuned_it() {
+    fn the_echo_canceller_is_tuned_as_0_13_28_tuned_it_and_for_both_ends_talking() {
         let mut c = sonora::config::EchoCanceller3Config::default();
         let d = c.clone();
         tune_aec3(&mut c);
+        // (Both ends talking: the filters, and only them. The test below has what they're set to.)
+        let mut both = d.clone();
+        tune_aec3_both_talk(&mut both);
+        assert_eq!(format!("{:?}", c.filter), format!("{:?}", both.filter));
+        assert_ne!(format!("{:?}", c.filter), format!("{:?}", d.filter));
+        c.filter = d.filter.clone();
         assert!(!c.ep_strength.echo_can_saturate);
         assert_eq!((c.ep_strength.default_gain, c.ep_strength.default_len, c.ep_strength.nearend_len), (0.1, 0.5, 0.5));
         assert_eq!(format!("{:?}", c.suppressor.normal_tuning), format!("{:?}", d.suppressor.nearend_tuning));
@@ -1515,8 +1526,8 @@ mod tests {
         assert_eq!(format!("{back:?}"), format!("{d:?}"));
     }
 
-    /// The held-back fix for both ends talking (`PYR_FIX=bothtalk`) sets the two filters' length
-    /// and how they're compared, settings AEC3's own check passes, and nothing else.
+    /// The fix for both ends talking (0.16.10) sets the two filters' length and how they're
+    /// compared, settings AEC3's own check passes, and nothing else.
     #[test]
     fn the_both_talk_fix_sets_the_filters_length_and_how_they_are_compared() {
         let mut c = sonora::config::EchoCanceller3Config::default();

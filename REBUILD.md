@@ -562,6 +562,42 @@ Pyr Prop Bets' listing comes out the same. Checked: the listing opens, is endors
 for Windows and Linux as library.tar has them, the Linux program runnable. The Keeper's import of
 it wasn't run here (it's the code every release's Prop Bets goes through).
 
+0.16.11 (Nov 29), 0.16.10 on Blue's PC a few hours. Blue, shown the commands that turned the
+held-back fixes on: "I don't want to do work for you, you work for me. Does the new version of
+Pyr have the fix or not? if it doesn't have the fix built in, fix it." So both are everyone's,
+on with nothing set: the microphone's (`isonoise`, 0.16.9: he had tried it on his PC, "ok it's
+picking up my voice nicely now") and the echo's while both ends talk (`bothtalk`, 0.16.10: tried
+in the lab only; his say stands in for the echo test's half on a real PC, and that it's the
+lab's word alone was said to him). The notes: "Two fixes. On speakers, when two people talked at
+the same time, one could hear their own voice coming back through the other's microphone. And
+voice isolation in a room with a fan's or a PC's noise could miss your voice unless you were
+close to your microphone."
+- The code is 0.16.10's with the two switches turned round (`capture.rs`: `tune_aec3`,
+  `near_dips_db`): they're A/B parts now, `PYR_AB=isonoise` and `PYR_AB=bothtalk` putting back
+  the way before (`pyr_proto::ab::old`'s list); `PYR_FIX` holds back `pcgate` alone, and naming
+  the two there does no harm (Blue's PC may have it set from 0.16.10's commands).
+- Back to back in one build, as it ships against `PYR_AB=isonoise,bothtalk` (`onset_eval`). The
+  earlier A/Bs' scenes come out line for line as they did, the new way as the fix's side and the
+  way before as unset: the others out of speakers all along in a dry room and a ringing one,
+  coughing with Pyr's own noise suppression, nobody else talking, headphones, and the labs whole
+  (`mag_eval`: the others heard in 18 -> 21 of 196 s, no better there, as 0.16.10 found;
+  `tv_eval`, `iso_ref_eval`: the same either way; `aec_eval`). A fan 20, 15 and 12 dB under your
+  voice: your loud moments lost 24.9% -> 8.0%, 38.8% -> 10.3%, 25.0% -> 12.0%, the meter still
+  for 1 -> 0, 16 -> 0, 4 -> 0 of 31 phrases; the fan 15 dB under and the others in your pauses,
+  in headphones 38.8% -> 10.4%, out of speakers 38.8% -> 10.6% (0.16.9's figures). Both at once,
+  which neither A/B had against nothing at all: a fan 21 dB under you and the others out of
+  speakers all along in a ringing room, their voices under your talking -28 -> -31 dB, loud in
+  4.9 -> 1.1 of 130 s of it, your loud moments lost 36.6% -> 17.6%, the meter still 2 -> 0.
+- What 0.16.10 said of the echo fix stands, for everyone now: nothing for a room as loud as the
+  talker; a little worse for a few seconds after the room or the volume changes; aside (AEC3 as
+  published) while the clocks of microphone and speakers run apart, where the echo is worst;
+  and 0.16.9's of the microphone fix: a TV turned on in the middle of a call goes out as you
+  (in a fan's noise too now). Should either do worse in real calls, the way back is a version
+  with its part named in `ab::old` by default, or `PYR_AB` on that PC.
+- For next time: a fix its user has to type commands to turn on isn't a fix to him. Held back,
+  say first that it does nothing until turned on, and ask whether it goes on for everyone;
+  don't hand over commands to run on every PC.
+
 0.16.10 (Nov 29), 0.16.9 on Blue's PC; Blue: "fix it in Pyr yourself." (the echo while both
 talk). The fix is held back, `PYR_FIX=bothtalk`, off unless named, for the echo test on real PCs
 (his and Mag's). The notes: "Two fixes are in this version, being tried first: nothing changes
