@@ -562,6 +562,98 @@ Pyr Prop Bets' listing comes out the same. Checked: the listing opens, is endors
 for Windows and Linux as library.tar has them, the Linux program runnable. The Keeper's import of
 it wasn't run here (it's the code every release's Prop Bets goes through).
 
+0.16.10 (Nov 29), 0.16.9 on Blue's PC; Blue: "fix it in Pyr yourself." (the echo while both
+talk). The fix is held back, `PYR_FIX=bothtalk`, off unless named, for the echo test on real PCs
+(his and Mag's). The notes: "Two fixes are in this version, being tried first: nothing changes
+until they're turned on for everyone. On speakers, when two people talked at the same time, one
+could hear their own voice coming back through the other's microphone. And voice isolation in a
+room with a fan's or a PC's noise could miss your voice unless you were close to your
+microphone."
+- "It's echoing if we speak near the same time", then "the echo is back mainly when Mag/Chimbita
+  speaks or coughs, I can hear myself when speaking" (everyone on speakers). What's left of the
+  others' voices under your own is what the echo canceller's filter leaves: the rest of the
+  canceller only takes out what's as loud as your voice (0.12.0, so your voice isn't turned
+  down), and no noise suppression takes one voice out from under another. Found with
+  `examples/onset_eval.rs` (the others out of speakers all along, your phrases over them; the
+  scene sent twice, their voices upside down the second time, so half of what the two differ by
+  is theirs) and with AEC3 by itself (`rebuild/tools/echo-both-talk`): under your talking the
+  filter took 6 dB off their echo in a dry room, against 15 while you're quiet. AEC3 keeps a
+  fast, coarse filter beside the refined one whose output goes on, and compares the two a block
+  (4 ms) at a time: where the coarse one's error is the smaller in a band, the refined one is
+  let adapt fast there; when it's a tenth smaller over all, the coarse one's output goes on
+  instead. While you talk the coarse one's error is often the smaller only because it's fast
+  enough to take some of your own voice out, so the refined filter kept unlearning the room and
+  one block in six went out through the coarse one, less of you in it and more of them. And the
+  filter's 52 ms is the direct sound and the first reflections; a room rings on for hundreds.
+- The fix needed AEC3 itself changed, so its code is a copy in the source now
+  (`vendor/sonora-aec3`, sonora-aec3 0.2.0 as published in its own commit, then Pyr's addition:
+  `PYR.md` there). Two settings, unset unless the fix is on: `filter.comparison` (the two filters
+  compared over the last ten blocks; while the microphone holds twice the echo estimate or more,
+  the coarse one's error has to be half the refined one's for a band to be let go or for its
+  own output to go on; with only echo at the microphone AEC3's own comparisons, so a room that
+  changes is followed as before) and `filter.clock_drift_length_blocks` (while AEC3 finds the
+  microphone's and the speakers' clocks running apart, and for five minutes after, its own 13
+  blocks and comparisons: the first A/B had the fix letting the others through in 25 of 61 s of
+  your pauses with the clocks 100 parts in a million apart, against 3 without it). With them the
+  fix sets filters of 25 blocks, 100 ms (`tune_aec3_both_talk`). Unset, the copy's sound is the
+  published crate's byte for byte (twelve five-minute scenes through both, by the filter alone;
+  through the whole pipeline, fourteen of `onset_eval`'s scenes line for line as before the
+  copy); eight tests with the addition, the crate's own
+  174 passing as before; with every check the code has turned on (a debug build) the fix ran
+  through a room and through clocks 100 apart.
+- Measured back to back, without -> with (`onset_eval`; their voices under your talking against
+  yours, the seconds of your 130 s of talking they were loud in what went out, your own loud
+  moments lost). Voice isolation: a dry room, the speakers 18 dB down at the microphone, -31 ->
+  -36 dB, 5.7 -> 0.8 s, 12.0% -> 11.5%; a room ringing 0.4 s, its tail 6 dB under the direct
+  sound, 10 dB down, -26 -> -28 dB, 13.7 -> 7.8 s, 28.7% -> 21.7% (another talker: -27 -> -29,
+  6.3 -> 3.5 s; you 10 dB quieter: -26 -> -27, 8.3 -> 6.0 s; with a fan 21 dB under you and
+  `isonoise`: -27 -> -31, 5.0 -> 1.1 s). Pyr's own noise suppression, which lets what's left of
+  them out in your pauses too: the dry room -31 -> -36 dB, 5.6 -> 1.0 s; the ringing one -24 ->
+  -28 dB, 21.2 -> 8.2 s, and something went out in 26 -> 2 of 61 s of your pauses; coughing
+  there instead of talking, their voices under the coughs 10.7 -> 7.6 of 19.5 s and between
+  them in 85 -> 5 of 153 s. Music out of the speakers instead of voices: the dry room -22 -> -27
+  dB, 25.1 -> 11.2 s; the ringing one -23 -> -25 dB, 7.2 -> 4.4 s (Pyr's own noise suppression:
+  -21 -> -23 dB, 19.6 -> 15.0 s).
+- Where it does nothing for the echo: a room as loud as you or louder (its tail as loud as the
+  direct sound: -25 -> -26 dB, 12.4 -> 13.0 s; the speakers 5 dB down: -26 dB either way, 9.8 ->
+  11.2 s; as loud as they play: 6.7 -> 8.5 s): more of your own voice goes out (lost 41.7% ->
+  29.0%, 50.1% -> 38.4%, 57.9% -> 54.4%) and their echo with it. Where it's worse: a whole new
+  room every 20 s (-24 -> -21 dB, 17.5 -> 23.0 s: a longer filter takes longer to learn one),
+  the speakers 6 dB up and back every 20 s (-25 -> -24 dB, 14.8 -> 17.8 s); and the lab's Mag
+  room (`mag_eval`: a TV across the room, voice isolation, the others out of speakers while
+  you're quiet), their voices heard in 18 -> 21 of 196 s: no better there, where what lets them
+  out is the TV's talk holding the microphone open (0.15.1), not both ends talking, and a
+  longer filter is a little longer learning the room when they first speak. Where it stands
+  aside: the clocks apart, 20, 50 and 100 parts in a million (under you -24, -25, -21 dB either
+  way, loud 16.1 -> 19.1, 21.1 -> 22.8, 20.4 -> 20.6 s). The same with it as without: nothing
+  reaching the microphone, headphones, nobody else talking, the others only in your pauses,
+  `tv_eval`, `iso_ref_eval`. `aec_eval` (thirteen scenes, three noise settings): your talking
+  turned down in as many 200 ms stretches or fewer in 37 of the 39 (out of speakers: others
+  talking 5 -> 4, 5 -> 5, 5 -> 5 of 244; music 13 -> 12, 19 -> 17, 18 -> 17; music with the
+  clocks apart, which AEC3 didn't find in a minute and a half of music, 22 -> 8, 28 -> 19, 26 ->
+  17; a game on 6 -> 5, 12 -> 7, 14 -> 12), one more in 2 (leaky headphones, music: 0 -> 1, 1 ->
+  2); what comes back while you're quiet within 2 dB either way (once 5 dB less; headphones the
+  same). Its own figure for the echo under your talking (how alike what went out and the echo
+  are, 200 ms at a time: a figure that sits near its floor, -22 to -30 dB in every scene) is 2
+  to 3 dB up in nine of the scenes, seven of them with music; `onset_eval`'s, which counts their
+  sound itself, has the music scenes 2 to 5 dB down (above).
+- Not mended, and where the echo is worst: a microphone and speakers on two clocks (a USB
+  microphone, the PC's speakers). As published, AEC3's filter takes 2 to 4 dB off the echo with
+  the clocks 100 parts in a million apart and 5 to 7 at 20 (9 to 15 on one clock), and takes
+  15 s and more to relearn a room; with Pyr's own noise suppression and the clocks 20 apart
+  something went out in 45 of 61 s of your pauses, the fix or no fix. What would mend it is
+  handing the canceller what's played at the microphone's own pace (resampled by how far the
+  two run apart): next, if the logs show such PCs. For that, each minute the speakers played
+  ten seconds or more, Pyr writes the canceller's own figures in its log ("the echo canceller,
+  this last minute": erl, erle, its delay, and how far what's played runs ahead of the
+  microphone, which creeps when the clocks run apart: 1.2 ms a minute is 20 parts in a million).
+- The lab's TV (`tvroom/tv_far.wav`) is made of the same talk as the lab's other voices: both
+  from their starts are the same words 5 ms apart, and the canceller took the TV for the
+  speakers' own echo (its delay went there, the real echo out of its filter's reach).
+  `onset_eval` starts the TV 47 s in when the others talk too; `mag_eval` always had them apart.
+  Tools: `onset_eval`'s `--room`, `--coughs`, `--plain`, `--strong`, `--moves`, `--steps`,
+  `--drift`, and the second run that tells their voices in what went out.
+
 0.16.9 (Nov 28), 0.16.8 on Blue's PC; Blue: "build it now", to try the fix (it's held back,
 `PYR_FIX=isonoise`, off unless named). The notes: "Voice isolation in a room with a fan's or a
 PC's noise: it could miss your voice unless you were close to your microphone. The fix is in this

@@ -526,8 +526,73 @@ fn tune_aec3(c: &mut sonora::config::EchoCanceller3Config) {
     }
 }
 
-/// Held back (`PYR_FIX=bothtalk`): the echo canceller keeps the room it has learned while
-/// both ends talk.
+/// Held back (`PYR_FIX=bothtalk`, 0.16.10): on speakers, the echo canceller keeps the room it
+/// has learned while both ends talk. Blue, Nov 28, everyone in his calls on speakers: "the echo
+/// is back mainly when Mag/Chimbita speaks or coughs, I can hear myself when speaking."
+///
+/// What's left of the others' voices under your own is what the canceller's filter leaves: the
+/// rest of the canceller only takes out what's as loud as your voice (see above), and neither
+/// noise suppression takes one voice out from under another. And under your talking the filter
+/// left most of it: by itself, in a dry room, it took 6 dB off their echo against 15 while
+/// you're quiet. AEC3 keeps two filters, a fast, coarse one and the careful, refined one
+/// whose output goes on, and compares them 4 ms at a time: where the coarse one's error is the
+/// smaller in a band the refined one is let adapt fast, and when it's a tenth smaller over all
+/// the coarse one's output goes on instead. While you talk, the coarse filter's error is often
+/// the smaller only because it's fast enough to take some of your own voice out: the refined
+/// filter kept unlearning the room, a band here and a band there, and one block in six went
+/// out through the coarse one, with less of you and more of them. And its 52 ms is the direct
+/// sound and the first reflections: a room rings on for a few hundred.
+///
+/// So (`vendor/sonora-aec3`, Pyr's addition there): the two are compared over the last ten
+/// blocks; while the microphone holds twice the filters' echo estimate or more (your voice, a
+/// cough), the coarse one's error has to be half the refined one's, in a band for that band to
+/// be let go, over all for its own output to go on; and both are 100 ms long. With only echo at
+/// the microphone the comparisons are AEC3's own, so a room that changes is followed as
+/// before. And while AEC3 finds the microphone's and the speakers' clocks running apart (a USB
+/// microphone and the PC's speakers: an echo path that never stops moving, which a longer
+/// filter, or one held to what it has learned, falls behind), and for five minutes after, it's
+/// AEC3 as published: 52 ms, its own comparisons.
+///
+/// Measured with `examples/onset_eval.rs`, back to back, without -> with: the others talking all
+/// along out of speakers, you over them (130 s of talking in four minutes; 105 for the other
+/// talker); their voices in what
+/// went out against yours (dB, the middle phrase), the seconds of your talking they were loud
+/// in it (over -45 dBFS), and how much of your own loud moments didn't go out.
+///
+/// | voice isolation                                   | under you  | loud          | yours lost     |
+/// |---------------------------------------------------|------------|---------------|----------------|
+/// | a dry room, the speakers 18 dB down at the mic    | -31 -> -36 | 5.7 -> 0.8 s  | 12.0 -> 11.5%  |
+/// | ringing 0.4 s, its tail 6 dB under, 10 dB down    | -26 -> -28 | 13.7 -> 7.8 s | 28.7 -> 21.7%  |
+/// | the same, another talker                          | -27 -> -29 | 6.3 -> 3.5 s  | 38.5 -> 33.1%  |
+/// | the same, you 10 dB quieter                       | -26 -> -27 | 8.3 -> 6.0 s  | 54.8 -> 48.4%  |
+/// | the same, a fan 21 dB under you (with `isonoise`) | -27 -> -31 | 5.0 -> 1.1 s  | 19.8 -> 17.6%  |
+/// | its tail as loud as the direct sound              | -25 -> -26 | 12.4 -> 13.0 s| 41.7 -> 29.0%  |
+/// | louder: 5 dB down, the tail 3 dB under            | -26 -> -26 | 9.8 -> 11.2 s | 50.1 -> 38.4%  |
+/// | as loud as they play (0 dB down)                  | -26 -> -26 | 6.7 -> 8.5 s  | 57.9 -> 54.4%  |
+///
+/// With Pyr's own noise suppression (Strong), which lets what's left of them through in your
+/// pauses too: the dry room -31 -> -36 dB, 5.6 -> 1.0 s; the ringing one -24 -> -28 dB, 21.2 ->
+/// 8.2 s, and while you're quiet something went out in 26 -> 2 of 61 s; coughing instead of
+/// talking there, their voices under your coughs for 10.7 -> 7.6 of 19.5 s (loud 1.8 -> 0.4 s),
+/// and between them in 85 -> 5 of 153 s. Music out of the speakers instead of voices: the dry
+/// room -22 -> -27 dB, 25.1 -> 11.2 s; the ringing one -23 -> -25 dB, 7.2 -> 4.4 s (Strong: -21
+/// -> -23 dB, 19.6 -> 15.0 s). Where the room is as loud as you or louder the fix lets more of
+/// your own voice out and their echo with it: no less echo, less of you lost.
+///
+/// The same with it as without: nothing reaching the microphone, headphones, nobody else
+/// talking, the others talking only in your pauses (nothing of them went out either way),
+/// `tv_eval`, `iso_ref_eval`; and `aec_eval`'s 39 scenes have your talking turned down as often
+/// or less in 37 (one more 200 ms stretch in two: leaky headphones, music), what comes back
+/// while you're quiet within 2 dB (REBUILD.md has the rest). With the clocks apart, about the same (20, 50 and 100 parts in a
+/// million: under you -24/-25/-21 dB either way, loud 16.1 -> 19.1, 21.1 -> 22.8, 20.4 -> 20.6
+/// s; Strong at 20 and 100: -21 -> -20 and -14 dB either way, and something out in 45 -> 47
+/// and 49 -> 51 of 61 s of your pauses: on two clocks the echo is as bad as it gets, with the
+/// fix or without). Worse with it: a whole new room every 20 s (-24 -> -21 dB, 17.5 -> 23.0
+/// s; a longer filter takes longer to learn one), the speakers 6 dB up and down every 20 s
+/// (-25 -> -24 dB, 14.8 -> 17.8 s), and `mag_eval` (a TV across the room: the others' voices
+/// while you're quiet in 18 -> 21 of 196 s; there it's the TV's talk that holds the microphone
+/// open). The canceller takes the processor as long as before (30 ms
+/// for a second of sound, either way).
 fn tune_aec3_both_talk(c: &mut sonora::config::EchoCanceller3Config) {
     c.filter.refined.length_blocks = 25;
     c.filter.coarse.length_blocks = 25;
