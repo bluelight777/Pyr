@@ -597,6 +597,15 @@ close to your microphone."
 - For next time: a fix its user has to type commands to turn on isn't a fix to him. Held back,
   say first that it does nothing until turned on, and ask whether it goes on for everyone;
   don't hand over commands to run on every PC.
+Built, packed and checked (115 checks, all good: among them the notes; in the source, each fix on
+unless `PYR_AB` names it and nothing but `pcgate` held back still; the echo canceller tuned for
+both ends talking with nothing set, in the tests; both programs with the two parts' names and
+0.16.10's line in the log; the VPS's programs 0.16.4's byte for byte, their code unchanged but
+for doc comments in `ab.rs`), and the Windows installer's pyr.exe the checked one, byte for byte
+(7z). Tests in release mode with the release settings (each run with `PYR_BUG_SERVER=off`):
+engine 145, app 164. (`rebuild/tools/release-0.16.11`; the A/B's script and lines in
+`rebuild/tools/echo-both-talk`.) Not tried: the release itself on a PC; the echo fix with real
+microphones, speakers and rooms, in anyone's call.
 
 0.16.10 (Nov 29), 0.16.9 on Blue's PC; Blue: "fix it in Pyr yourself." (the echo while both
 talk). The fix is held back, `PYR_FIX=bothtalk`, off unless named, for the echo test on real PCs
