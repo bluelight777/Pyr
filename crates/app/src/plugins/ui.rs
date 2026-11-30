@@ -272,8 +272,9 @@ impl PyrApp {
                     say(ui, 14.0, "Bring it back in with the button at the top.", theme::DIM(), 13.0);
                     return;
                 }
-                // Where the program goes (it shows over this once its window is found).
-                self.ui.program_area = Some(area);
+                // Where the program goes (it shows over this once its window is found): clear of
+                // the window's edges, so Pyr can still be resized from them (0.16.13).
+                self.ui.program_area = Some(crate::titlebar::clear_of_edges(ui.ctx(), area));
                 if !ready {
                     let t = ui.input(|i| i.time) as f32;
                     icons::refresh(ui.painter(), Rect::from_center_size(egui::pos2(c.x, c.y - 30.0), vec2(28.0, 28.0)), theme::MUTED(), t * 5.0);
