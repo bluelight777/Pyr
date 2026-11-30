@@ -566,6 +566,27 @@ Pyr Prop Bets' listing comes out the same. Checked: the listing opens, is endors
 for Windows and Linux as library.tar has them, the Linux program runnable. The Keeper's import of
 it wasn't run here (it's the code every release's Prop Bets goes through).
 
+0.16.13 (Nov 30), 0.16.12 on Blue's PC. Blue, with Hearthbound open inside Pyr: "I cannot resize
+the window from the bottom or most of the right side. At the very top-right it allows resizing,
+but I want to be able to resize Pyr/Hearthbound from any side." The notes: "Pyr can be resized from
+any side while a program from the Library is open in it. The program used to cover the window's
+bottom and right edges, so it could only be resized from the top."
+- Why: Pyr draws its own frame on Windows, and egui's resize grips are the window's outer 5 points
+  (`titlebar::GRIP`); a Library program shown inside Pyr is a window of its own (owned, top level)
+  laid over `ui.program_area`, which ran to the window's bottom and right edges, so the mouse
+  there was over the program and Pyr never saw it.
+- The fix: `titlebar::clear_of_edges` keeps the program's area 6 points (`GRIP + 1`) inside the
+  window's edges while Pyr has its own frame and isn't maximized or full screen (nothing to
+  resize then, so it fills the window as before); `plugins/ui.rs` sets `program_area` through it.
+  Nothing else moves: the voice call untouched (locked).
+- Tests in release mode with the release settings (`PYR_BUG_SERVER=off`): engine 146, app 165 (the
+  new one, `a_program_leaves_the_edges_to_resize_from`: the area kept clear of each edge, and the
+  same rectangle when maximized or full screen). Built, packed and checked (74 checks, all good:
+  the notes, the version everywhere, the VPS's programs 0.16.4's byte for byte, no key in the
+  release). On Blue's PC in `Downloads\pyr-release-0.16.13`, all 54 files read back by their
+  SHA-256. (`rebuild/tools/release-0.16.13`.) Not tried: the release on a PC; the edges with a
+  program really embedded (no Windows here), only the area's rectangle in the test.
+
 0.16.12 (Nov 29), 0.16.11 on Blue's PC. Blue: "btw, very occasionally I can still here myself
 echo on Mag's/Chimbita's end on Pyr.", then "I still hear an echo occasionally, it seems to happen
 at the beginning, then the echo goes away." Built in, on for everyone (his say since 0.16.11:
