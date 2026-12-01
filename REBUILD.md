@@ -566,6 +566,23 @@ Pyr Prop Bets' listing comes out the same. Checked: the listing opens, is endors
 for Windows and Linux as library.tar has them, the Linux program runnable. The Keeper's import of
 it wasn't run here (it's the code every release's Prop Bets goes through).
 
+A Library update (Nov 30), with 0.16.13: Static's skin. Blue: "add Static's skin under his
+submitted skin, and put it in the next version of Pyr", "can you roll out a Pyr update with
+Static's skin real quickly for me?" Static sent it in from his Pyr (submission 8, "Static's first
+AI picture" 1.0: skin.json and background.webp, no fonts or sounds); Blue approved it, which saved
+it in approved-skins in Pyr's settings folder, and copied that folder to his Downloads
+(`pyr-approved-skins`). It's in `skins/statics-first-ai-picture/` byte for byte, listed in
+`installer/site/library/plugins.json` under Static's name (as its skin.json says: the library
+tool refuses a skin listed under anyone else's), so every release's lists have it from now on.
+It goes up now without a release: `scripts/make-library-upload.sh` takes one skin as well as one
+program (LIST `{"plugins": [], "skins": [it]}`, its folder from `skins/`), the Keeper takes skins
+in as it does add-ons (`merge_into`), and publish-library.ps1 says how many skins the list has
+after. Checked: `check_skin` (ready), its picture looked at (test bars and static, nothing of
+anyone else's), the signed listing opens with the release key, its two files in library.tar by
+their SHA-256. On Blue's PC in `Downloads\pyr-source\pyr-library-static-skin`; his to publish
+(publish-library.cmd). Then Mark listed on his submission in Pyr, so the Keeper reviews his next
+version itself.
+
 0.16.13 (Nov 30), 0.16.12 on Blue's PC. Blue, with Hearthbound open inside Pyr: "I cannot resize
 the window from the bottom or most of the right side. At the very top-right it allows resizing,
 but I want to be able to resize Pyr/Hearthbound from any side." The notes: "Pyr can be resized from

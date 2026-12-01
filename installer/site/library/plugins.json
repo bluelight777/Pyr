@@ -266,6 +266,16 @@
       "license": "MIT OR Apache-2.0",
       "review": "Made by Pyr. The picture was made with Meshy. Its fonts are under the SIL Open Font License (in fonts/OFL.txt).",
       "dir": "cathedral/1.0"
+    },
+    {
+      "id": "statics-first-ai-picture",
+      "name": "Static's first AI picture",
+      "version": "1.0",
+      "summary": "Test-bar colours on a dead-channel black, with soft static and colour glow behind the window.",
+      "description": "Static's skin: an old television's test bars and static on a dead channel's black, behind the whole window. Near-black panels, cyan buttons, a yellow highlight, magenta glows, square pictures, a bar beside what you have open and thin outlines.",
+      "author": "Static",
+      "review": "Made by Static and sent in to the Pyr Library (approved by Firelit Games). No fonts or sounds: its colors and the picture behind the window.",
+      "dir": "statics-first-ai-picture/1.0"
     }
   ]
 }
