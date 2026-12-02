@@ -193,6 +193,9 @@ pub enum Act {
     CreateInvite { key: String, max_uses: Option<u32>, expires_secs: Option<u64>, fresh: bool },
     /// Server Settings → Invites.
     ListInvites { key: String },
+    /// Server Settings → Audit log: the newest entries (only `by`'s, only `action`s), or with
+    /// `older` the next page.
+    AuditLog { key: String, by: Option<String>, action: Option<pyr_proto::control::AuditAction>, older: bool },
     RevokeInvite { key: String, code: String },
     SetVanity { key: String, code: Option<String> },
     SetShortLinks { key: String, on: bool },
@@ -816,6 +819,7 @@ impl PyrApp {
             Act::SuggestIdea { title, body } => e.suggest_idea(&title, &body),
             Act::CreateInvite { key, max_uses, expires_secs, fresh } => e.make_invite(&key, max_uses, expires_secs, !fresh),
             Act::ListInvites { key } => e.list_invites(&key),
+            Act::AuditLog { key, by, action, older } => e.audit_log(&key, by, action, older),
             Act::RevokeInvite { key, code } => e.revoke_invite(&key, &code),
             Act::SetVanity { key, code } => e.set_vanity(&key, code),
             Act::SetShortLinks { key, on } => e.set_short_links(&key, on),
@@ -2832,8 +2836,9 @@ impl PyrApp {
                 }
                 let name = s.name.clone();
                 let key = s.key.clone();
-                // (Server settings: for running the server, its roles, or its emoji and sounds.)
-                let admin = s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI);
+                // (Server settings: for running the server, its roles, or its emoji and sounds, or
+                // to read its audit log.)
+                let admin = s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI) || s.can_see_audit_log();
                 let server_muted = st.muted_servers.contains(&s.key);
                 // Pointed at: who's here and talking, like Discord's.
                 if hovered {
@@ -2919,13 +2924,15 @@ impl PyrApp {
                             acts.extend(crate::dialogs::open_invite(&mut self.ui.dialog, &s.key));
                         }
                     });
-                    if title.clicked() && (s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI)) {
+                    if title.clicked() && (s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI) || s.can_see_audit_log()) {
                         let tab = if s.can(perm::MANAGE_SERVER) {
                             0
                         } else if s.can(perm::MANAGE_ROLES) {
                             1
-                        } else {
+                        } else if s.can(perm::MANAGE_EMOJI) {
                             2
+                        } else {
+                            8
                         };
                         self.ui.dialog = Some(Dialog::ServerSettings { key: s.key.clone(), name: s.name.clone(), tab });
                     }

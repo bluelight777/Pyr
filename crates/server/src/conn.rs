@@ -1008,6 +1008,25 @@ impl Ctx<'_> {
         self.perms() & p == p
     }
 
+    /// Notes in the audit log what I just did (0.16.15). One that can't be written is logged
+    /// here and let go: what was done stands.
+    fn audit(&self, action: AuditAction, target: &str, target_name: &str, changes: Vec<AuditChange>) {
+        if let Err(e) = self.hub.db.audit_add(&self.uid, action, target, target_name, &changes) {
+            warn!("audit log: {e}");
+        }
+    }
+
+    /// A member's name, for the audit log.
+    fn name_of(&self, uid: &str) -> String {
+        self.hub.db.get_user(uid).map(|u| u.name).unwrap_or_default()
+    }
+
+    /// Roles' names, for the audit log ("Tribunus, Officers"; "" for none).
+    fn role_names(&self, ids: &[RoleId]) -> String {
+        let all = self.hub.db.roles();
+        ids.iter().filter_map(|id| all.iter().find(|r| r.id == *id).map(|r| r.name.clone())).collect::<Vec<_>>().join(", ")
+    }
+
     fn require_owner(&self, what: &str) -> Result<(), (ErrorCode, String)> {
         if self.role() == Role::Owner { Ok(()) } else { Err((ErrorCode::Forbidden, format!("Only the server's owner can {what}."))) }
     }
@@ -1254,6 +1273,11 @@ impl Ctx<'_> {
                 let files = db.delete_message(message_id).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
                 hub.wipe_files(&files);
                 hub.broadcast_in(m.channel_id, Event::MessageDeleted { channel_id: m.channel_id, message_id });
+                // (someone else's, by a moderator: never what it said, which the server can't read)
+                if m.author != self.uid {
+                    let channel = db.channel(m.channel_id).map(|c| format!("#{}", c.name)).unwrap_or_default();
+                    self.audit(AuditAction::MessageDelete, &m.author, &self.name_of(&m.author), vec![AuditChange::new("In", "", channel)]);
+                }
                 Ok(Event::Ok)
             }
             Request::React { message_id, emoji, add } => {
@@ -1465,6 +1489,11 @@ impl Ctx<'_> {
                 let view_roles = self.real_roles(&view_roles);
                 let afk = hub.afk();
                 let channel = db.create_channel_with(&name, kind, private, &view_roles).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                let mut changes = vec![AuditChange::new("Kind", "", if kind == ChannelKind::Voice { "voice" } else { "text" })];
+                if private {
+                    changes.push(AuditChange::new("Private, seen by", "", self.role_names(&view_roles)));
+                }
+                self.audit(AuditAction::ChannelCreate, &channel.id.to_string(), &channel.name, changes);
                 hub.channel_changed(&channel);
                 hub.afk_changed_since(afk);
                 Ok(Event::Ok)
@@ -1477,19 +1506,44 @@ impl Ctx<'_> {
                         for ch in &changed {
                             hub.channel_changed(ch);
                         }
+                        let name = db.channel(channel_id).map(|c| c.name).unwrap_or_default();
+                        let to = match before.and_then(|b| db.channel(b)) {
+                            Some(b) => format!("before #{}", b.name),
+                            None => "to the end".to_string(),
+                        };
+                        self.audit(AuditAction::ChannelMove, &channel_id.to_string(), &name, vec![AuditChange::new("Moved", "", to)]);
                         Ok(Event::Ok)
                     }
                 }
             }
             Request::SetChannelAccess { channel_id, private, view_roles, read_only, post_roles } => {
                 self.require(perm::MANAGE_CHANNELS, "manage channels")?;
-                if db.channel(channel_id).is_none() {
+                let Some(was) = db.channel(channel_id) else {
                     return Err((ErrorCode::NotFound, "No such channel.".into()));
-                }
+                };
                 let (view_roles, post_roles) = (self.real_roles(&view_roles), self.real_roles(&post_roles));
                 let afk = hub.afk();
                 match db.set_channel_access(channel_id, private, &view_roles, read_only, &post_roles) {
-                    Ok(Some(channel)) => hub.channel_changed(&channel),
+                    Ok(Some(channel)) => {
+                        let onoff = |b: bool| if b { "on" } else { "off" };
+                        let mut changes = Vec::new();
+                        if was.private != channel.private {
+                            changes.push(AuditChange::new("Private", onoff(was.private), onoff(channel.private)));
+                        }
+                        if was.view_roles != channel.view_roles {
+                            changes.push(AuditChange::new("Seen by", self.role_names(&was.view_roles), self.role_names(&channel.view_roles)));
+                        }
+                        if was.read_only != channel.read_only {
+                            changes.push(AuditChange::new("Read-only", onoff(was.read_only), onoff(channel.read_only)));
+                        }
+                        if was.post_roles != channel.post_roles {
+                            changes.push(AuditChange::new("Who can post", self.role_names(&was.post_roles), self.role_names(&channel.post_roles)));
+                        }
+                        if !changes.is_empty() {
+                            self.audit(AuditAction::ChannelAccess, &channel_id.to_string(), &channel.name, changes);
+                        }
+                        hub.channel_changed(&channel)
+                    }
                     Ok(None) => {}
                     Err(e) => return Err((ErrorCode::Internal, e.to_string())),
                 }
@@ -1506,6 +1560,16 @@ impl Ctx<'_> {
                 let topic = topic.map(|t| t.chars().filter(|c| !c.is_control()).take(300).collect::<String>());
                 let afk = hub.afk();
                 if let Ok(Some(channel)) = db.update_channel(channel_id, name.as_deref(), topic.as_deref()) {
+                    let mut changes = Vec::new();
+                    if ch.name != channel.name {
+                        changes.push(AuditChange::new("Name", ch.name.clone(), channel.name.clone()));
+                    }
+                    if ch.topic != channel.topic {
+                        changes.push(AuditChange::new("Topic", ch.topic.clone(), channel.topic.clone()));
+                    }
+                    if !changes.is_empty() {
+                        self.audit(AuditAction::ChannelUpdate, &channel_id.to_string(), &channel.name, changes);
+                    }
                     hub.channel_changed(&channel);
                 }
                 hub.afk_changed_since(afk);
@@ -1514,15 +1578,16 @@ impl Ctx<'_> {
             Request::DeleteChannel { channel_id } => {
                 self.require(perm::MANAGE_CHANNELS, "manage channels")?;
                 // Only the server's own channels: never a direct message or group (nor its call).
-                if db.channel(channel_id).is_none() {
+                let Some(was) = db.channel(channel_id) else {
                     return Ok(Event::Ok);
-                }
+                };
                 hub.evict_channel(channel_id);
                 let afk = hub.afk();
                 let (existed, files) = db.delete_channel(channel_id).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
                 hub.wipe_files(&files);
                 if existed {
                     hub.broadcast(Event::ChannelDeleted { channel_id });
+                    self.audit(AuditAction::ChannelDelete, &channel_id.to_string(), &was.name, Vec::new());
                 }
                 hub.afk_changed_since(afk);
                 Ok(Event::Ok)
@@ -1548,9 +1613,17 @@ impl Ctx<'_> {
                 if listed {
                     db.set_listed(&code, true).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
                 }
+                let uses = max_uses.map(|n| n.to_string()).unwrap_or_else(|| "no limit".into());
+                let lasts = expires_secs.map(|s| if s >= 86_400 { format!("{} days", s / 86_400) } else { format!("{} hours", (s / 3600).max(1)) }).unwrap_or_else(|| "for good".into());
+                self.audit(AuditAction::InviteCreate, &code, "", vec![AuditChange::new("Uses", "", uses), AuditChange::new("Lasts", "", lasts)]);
                 Ok(invite_created(hub, &code, expires_at, max_uses, 0))
             }
             Request::ListInvites {} => Ok(hub.invites_event(&self.uid, self.can(perm::MANAGE_SERVER))),
+            Request::AuditLog { before, by, action } => {
+                self.require(perm::VIEW_AUDIT_LOG, "see the audit log")?;
+                let (entries, more) = db.audit_list(before, by.as_deref(), action, AUDIT_PAGE);
+                Ok(Event::AuditLog { entries, more })
+            }
             Request::RevokeInvite { code } => {
                 let Some(i) = db.invite(&code) else { return Err((ErrorCode::NotFound, "That invite is gone already.".into())) };
                 if i.created_by != self.uid {
@@ -1566,6 +1639,7 @@ impl Ctx<'_> {
                 if i.listed {
                     hub.invites_changed();
                 }
+                self.audit(AuditAction::InviteRevoke, &code, "", vec![AuditChange::new("Made by", "", self.name_of(&i.created_by))]);
                 Ok(Event::Ok)
             }
             // (Answered in the loop above, once pyr.gg has it.)
@@ -1577,6 +1651,7 @@ impl Ctx<'_> {
                     return bad(&why);
                 }
                 db.set_meta("short_links", if on { "1" } else { "0" }).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                self.audit(AuditAction::ServerSetting, "", "Short links at pyr.gg", vec![AuditChange::new("Now", "", if on { "on" } else { "off" })]);
                 hub.invites_changed();
                 Ok(hub.invites_event(&self.uid, true))
             }
@@ -1589,6 +1664,7 @@ impl Ctx<'_> {
                 let code = format!("{BOT_INVITE_PREFIX}{}", new_invite_code(16));
                 let expires_at = pyr_proto::now_ms() + 7 * 86_400_000;
                 db.create_bot_invite(&code, &self.uid, expires_at).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                self.audit(AuditAction::BotInvite, &code, "", Vec::new());
                 Ok(invite_created(hub, &code, Some(expires_at), Some(1), 0))
             }
             Request::SetRole { user_id, role } => {
@@ -1599,12 +1675,16 @@ impl Ctx<'_> {
                 if user_id == self.uid || role == Role::Owner {
                     return bad("ownership can't be changed here");
                 }
-                match db.get_user(&user_id) {
+                let was = match db.get_user(&user_id) {
                     Some(u) if u.bot && role.is_admin() => return Err((ErrorCode::Forbidden, "Bots can't be admins: give them roles instead.".into())),
-                    Some(u) if !u.banned && u.role != Role::Owner => {}
+                    Some(u) if !u.banned && u.role != Role::Owner => u,
                     _ => return Err((ErrorCode::NotFound, "No such member.".into())),
-                }
+                };
                 db.set_role(&user_id, role).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                let rank = |r: Role| if r.is_admin() { "Admin" } else { "Member" };
+                if rank(was.role) != rank(role) {
+                    self.audit(AuditAction::MemberRank, &user_id, &was.name, vec![AuditChange::new("Rank", rank(was.role), rank(role))]);
+                }
                 if let Some(member) = hub.member(&user_id) {
                     hub.broadcast(Event::MemberUpserted { member });
                 }
@@ -1628,14 +1708,26 @@ impl Ctx<'_> {
             }
             Request::UpdateServer { name, description } => {
                 self.require(perm::MANAGE_SERVER, "change the server's settings")?;
+                let mut changes = Vec::new();
                 if let Some(n) = name.and_then(|n| clean_name(&n, 48)) {
+                    let was = db.get_meta("name").unwrap_or_default();
                     let _ = db.set_meta("name", &n);
                     // (pyr.gg shows the name with its short links.)
                     hub.invites_changed();
+                    if was != n {
+                        changes.push(AuditChange::new("Name", was, n));
+                    }
                 }
                 if let Some(d) = description {
                     let d: String = d.chars().filter(|c| !c.is_control()).take(300).collect();
+                    let was = db.get_meta("description").unwrap_or_default();
                     let _ = db.set_meta("description", &d);
+                    if was != d {
+                        changes.push(AuditChange::new("Description", was, d));
+                    }
+                }
+                if !changes.is_empty() {
+                    self.audit(AuditAction::ServerUpdate, "", "", changes);
                 }
                 hub.broadcast_info();
                 Ok(Event::Ok)
@@ -1787,6 +1879,7 @@ impl Ctx<'_> {
                     return Err((ErrorCode::Forbidden, "You can't create a role with permissions you don't have.".into()));
                 }
                 let role = db.create_role(&name, color & 0xffffff, perms, hoist).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                self.audit(AuditAction::RoleCreate, &role.id.to_string(), &role.name, vec![AuditChange::new("Permissions", "", perm_names(role.perms))]);
                 hub.broadcast(Event::RoleUpserted { role });
                 Ok(Event::Ok)
             }
@@ -1796,6 +1889,7 @@ impl Ctx<'_> {
                 if !self.can_manage_role(&role) {
                     return Err((ErrorCode::Forbidden, "That role is at or above your own highest role.".into()));
                 }
+                let was = role.clone();
                 if let Some(n) = name {
                     role.name = clean_name(&n, 32).ok_or((ErrorCode::BadRequest, "role name is empty".into()))?;
                 }
@@ -1832,6 +1926,26 @@ impl Ctx<'_> {
                         }
                     }
                 }
+                let mut changes = Vec::new();
+                if was.name != role.name {
+                    changes.push(AuditChange::new("Name", was.name.clone(), role.name.clone()));
+                }
+                if was.color != role.color {
+                    changes.push(AuditChange::new("Color", format!("#{:06x}", was.color), format!("#{:06x}", role.color)));
+                }
+                if was.perms != role.perms {
+                    changes.push(AuditChange::new("Permissions", perm_names(was.perms), perm_names(role.perms)));
+                }
+                if was.hoist != role.hoist {
+                    let onoff = |b: bool| if b { "on" } else { "off" };
+                    changes.push(AuditChange::new("Listed apart", onoff(was.hoist), onoff(role.hoist)));
+                }
+                if shift != 0 && was.position != role.position {
+                    changes.push(AuditChange::new("Moved", "", if shift > 0 { "up" } else { "down" }));
+                }
+                if !changes.is_empty() {
+                    self.audit(AuditAction::RoleUpdate, &role_id.to_string(), &role.name, changes);
+                }
                 changed.push(role);
                 for r in changed {
                     db.save_role(&r).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
@@ -1846,6 +1960,7 @@ impl Ctx<'_> {
                     return Err((ErrorCode::Forbidden, "That role is at or above your own highest role.".into()));
                 }
                 let had = db.delete_role(role_id).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                self.audit(AuditAction::RoleDelete, &role_id.to_string(), &role.name, vec![AuditChange::new("Members who had it", "", had.len().to_string())]);
                 hub.broadcast(Event::RoleDeleted { role_id });
                 for uid in &had {
                     if let Some(member) = hub.member(uid) {
@@ -1886,6 +2001,18 @@ impl Ctx<'_> {
                     }
                 }
                 db.set_member_roles(&user_id, &after).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                let added: Vec<RoleId> = after.iter().filter(|r| !before.contains(r)).copied().collect();
+                let taken: Vec<RoleId> = before.iter().filter(|r| !after.contains(r)).copied().collect();
+                if !added.is_empty() || !taken.is_empty() {
+                    let mut changes = Vec::new();
+                    if !added.is_empty() {
+                        changes.push(AuditChange::new("Given", "", self.role_names(&added)));
+                    }
+                    if !taken.is_empty() {
+                        changes.push(AuditChange::new("Taken away", "", self.role_names(&taken)));
+                    }
+                    self.audit(AuditAction::MemberRoles, &user_id, &target.name, changes);
+                }
                 if let Some(member) = hub.member(&user_id) {
                     hub.broadcast(Event::MemberUpserted { member });
                 }
@@ -1993,6 +2120,7 @@ impl Ctx<'_> {
                 if !db.add_emoji(&e).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
                     return bad("That picture is already one of this server's emoji.");
                 }
+                self.audit(AuditAction::EmojiAdd, &e.id, &format!(":{}:", e.name), Vec::new());
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2017,12 +2145,15 @@ impl Ctx<'_> {
                 if !db.add_gif(&g).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
                     return bad("That picture is already one of this server's GIFs.");
                 }
+                self.audit(AuditAction::GifAdd, &g.id, &g.name, Vec::new());
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
             Request::RemoveGif { id } => {
                 self.require(perm::MANAGE_EMOJI, "remove GIFs")?;
+                let name = db.gifs().into_iter().find(|g| g.id == id).map(|g| g.name).unwrap_or_default();
                 if db.remove_gif(&id).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
+                    self.audit(AuditAction::GifRemove, &id, &name, Vec::new());
                     hub.wipe_files(&[id]);
                     hub.broadcast_info();
                 }
@@ -2037,13 +2168,19 @@ impl Ctx<'_> {
                 if db.gifs().iter().any(|g| g.id != id && g.name.eq_ignore_ascii_case(&name)) {
                     return bad(&format!("There's already a GIF called {name}."));
                 }
+                let was = db.gifs().into_iter().find(|g| g.id == id).map(|g| g.name).unwrap_or_default();
                 db.rename_gif(&id, &name).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                if was != name {
+                    self.audit(AuditAction::GifRename, &id, &name, vec![AuditChange::new("Name", was, name.clone())]);
+                }
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
             Request::RemoveEmoji { id } => {
                 self.require(perm::MANAGE_EMOJI, "remove emoji")?;
+                let name = db.emojis().into_iter().find(|e| e.id == id).map(|e| format!(":{}:", e.name)).unwrap_or_default();
                 if db.remove_emoji(&id).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
+                    self.audit(AuditAction::EmojiRemove, &id, &name, Vec::new());
                     if db.release_avatar(&id) {
                         hub.wipe_files(&[id]);
                     }
@@ -2059,7 +2196,11 @@ impl Ctx<'_> {
                 if db.emojis().iter().any(|e| e.id != id && e.name.eq_ignore_ascii_case(&name)) {
                     return bad(&format!("There's already an emoji called :{name}:."));
                 }
+                let was = db.emojis().into_iter().find(|e| e.id == id).map(|e| e.name).unwrap_or_default();
                 db.rename_emoji(&id, &name).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                if was != name {
+                    self.audit(AuditAction::EmojiRename, &id, &format!(":{name}:"), vec![AuditChange::new("Name", format!(":{was}:"), format!(":{name}:"))]);
+                }
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2083,6 +2224,7 @@ impl Ctx<'_> {
                 if !db.add_sound(&s).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
                     return bad("That sound is already on this server's soundboard.");
                 }
+                self.audit(AuditAction::SoundAdd, &s.id, &s.name, Vec::new());
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2097,15 +2239,33 @@ impl Ctx<'_> {
                     None => None,
                 };
                 let volume = volume.map(|v| v.clamp(0.0, 1.0));
+                let was = db.sounds().into_iter().find(|s| s.id == id);
                 if !db.edit_sound(&id, name.as_deref(), emoji.as_deref(), volume).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
                     return Err((ErrorCode::NotFound, "That sound is gone.".into()));
+                }
+                if let (Some(was), Some(now)) = (was, db.sounds().into_iter().find(|s| s.id == id)) {
+                    let mut changes = Vec::new();
+                    if was.name != now.name {
+                        changes.push(AuditChange::new("Name", was.name.clone(), now.name.clone()));
+                    }
+                    if was.emoji != now.emoji {
+                        changes.push(AuditChange::new("Emoji", was.emoji.clone(), now.emoji.clone()));
+                    }
+                    if (was.volume - now.volume).abs() > 0.001 {
+                        changes.push(AuditChange::new("Volume", format!("{:.0}%", was.volume * 100.0), format!("{:.0}%", now.volume * 100.0)));
+                    }
+                    if !changes.is_empty() {
+                        self.audit(AuditAction::SoundEdit, &id, &now.name, changes);
+                    }
                 }
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
             Request::RemoveSound { id } => {
                 self.require(perm::MANAGE_EMOJI, "remove sounds")?;
+                let name = db.sounds().into_iter().find(|s| s.id == id).map(|s| s.name).unwrap_or_default();
                 if db.remove_sound(&id).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
+                    self.audit(AuditAction::SoundRemove, &id, &name, Vec::new());
                     hub.wipe_files(&[id]);
                     hub.broadcast_info();
                 }
@@ -2196,6 +2356,7 @@ impl Ctx<'_> {
                 hub.broadcast_info();
                 // (Its invite pages at pyr.gg show the icon.)
                 hub.invites_changed();
+                self.audit(AuditAction::ServerIcon, "", "", vec![AuditChange::new("Icon", "", if file_id.is_some() { "a new picture" } else { "none" })]);
                 Ok(Event::Ok)
             }
             Request::ListBugs => {
@@ -2212,9 +2373,12 @@ impl Ctx<'_> {
                 if self.role() != Role::Owner {
                     return Err((ErrorCode::Forbidden, "Only the server's owner can approve bug reports.".into()));
                 }
+                let was = db.bug_status(id).map(|s| s.as_str()).unwrap_or_default();
                 if !db.set_bug_status(id, status).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
                     return Err((ErrorCode::NotFound, "That report is gone.".into()));
                 }
+                let title = db.bug_title(id).unwrap_or_default();
+                self.audit(AuditAction::BugReview, &id.to_string(), &title, vec![AuditChange::new("Status", was, status.as_str())]);
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2223,6 +2387,7 @@ impl Ctx<'_> {
                     return Err((ErrorCode::Forbidden, "Only the server's owner can do that.".into()));
                 }
                 db.set_meta("bug_reports", if on { "1" } else { "" }).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                self.audit(AuditAction::ServerSetting, "", "Collect Pyr bug reports", vec![AuditChange::new("Now", "", if on { "on" } else { "off" })]);
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2301,9 +2466,12 @@ impl Ctx<'_> {
                 while note.len() > SUBMISSION_NOTE_MAX {
                     note.pop();
                 }
+                let was = db.submission(id).map(|(e, _)| e);
                 if !db.set_submission_status(id, status, &note).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
                     return Err((ErrorCode::NotFound, "That plugin is gone.".into()));
                 }
+                let (name, before) = was.map(|e| (format!("{} {}", e.name, e.version).trim().to_string(), e.status.as_str())).unwrap_or_default();
+                self.audit(AuditAction::SubmissionReview, &id.to_string(), &name, vec![AuditChange::new("Status", before, status.as_str())]);
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2312,6 +2480,7 @@ impl Ctx<'_> {
                     return Err((ErrorCode::Forbidden, "Only the server's owner can do that.".into()));
                 }
                 db.set_meta("plugin_submissions", if on { "1" } else { "" }).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                self.audit(AuditAction::ServerSetting, "", "Collect plugins and skins for the Pyr Library", vec![AuditChange::new("Now", "", if on { "on" } else { "off" })]);
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2324,6 +2493,8 @@ impl Ctx<'_> {
                     return bad("that doesn't look like a GIPHY API key (letters and numbers, from developers.giphy.com)");
                 }
                 db.set_meta("giphy_key", key).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                // (that it changed, never the key)
+                self.audit(AuditAction::ServerSetting, "", "GIPHY key", vec![AuditChange::new("Now", "", if key.is_empty() { "none" } else { "set" })]);
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2337,18 +2508,27 @@ impl Ctx<'_> {
                     return bad("that doesn't look like a KLIPY app key (letters and numbers, from partner.klipy.com)");
                 }
                 db.set_meta("klipy_key", key).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                self.audit(AuditAction::ServerSetting, "", "KLIPY key", vec![AuditChange::new("Now", "", if key.is_empty() { "none" } else { "set" })]);
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
             Request::ServerMute { user_id, muted } => {
                 self.require(perm::MUTE_MEMBERS, "server mute people")?;
                 self.may_moderate(&user_id, if muted { "server mute" } else { "undo the server mute of" }, muted)?;
-                hub.set_moderated(ModeratedVoice::Muted, &user_id, muted)
+                let r = hub.set_moderated(ModeratedVoice::Muted, &user_id, muted);
+                if r.is_ok() {
+                    self.audit(AuditAction::MemberMute, &user_id, &self.name_of(&user_id), vec![AuditChange::new("Server muted", "", if muted { "on" } else { "off" })]);
+                }
+                r
             }
             Request::ServerDeafen { user_id, deafened } => {
                 self.require(perm::DEAFEN_MEMBERS, "server deafen people")?;
                 self.may_moderate(&user_id, if deafened { "server deafen" } else { "undo the server deafen of" }, deafened)?;
-                hub.set_moderated(ModeratedVoice::Deafened, &user_id, deafened)
+                let r = hub.set_moderated(ModeratedVoice::Deafened, &user_id, deafened);
+                if r.is_ok() {
+                    self.audit(AuditAction::MemberDeafen, &user_id, &self.name_of(&user_id), vec![AuditChange::new("Server deafened", "", if deafened { "on" } else { "off" })]);
+                }
+                r
             }
             // (Like Discord's: Move members is all it takes, whoever they are.)
             Request::MoveMember { user_id, channel_id } => {
@@ -2356,7 +2536,12 @@ impl Ctx<'_> {
                 if user_id.len() > 200 {
                     return bad("bad user id");
                 }
-                hub.move_member(&self.uid, &user_id, channel_id)
+                let r = hub.move_member(&self.uid, &user_id, channel_id);
+                if r.is_ok() && user_id != self.uid {
+                    let to = db.channel(channel_id).map(|c| format!("#{}", c.name)).unwrap_or_default();
+                    self.audit(AuditAction::MemberMove, &user_id, &self.name_of(&user_id), vec![AuditChange::new("To", "", to)]);
+                }
+                r
             }
             Request::SetAfk { channel_id, minutes } => {
                 self.require(perm::MANAGE_SERVER, "set the AFK channel")?;
@@ -2371,6 +2556,11 @@ impl Ctx<'_> {
                     }
                 };
                 db.set_meta("afk", &v).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
+                let afk = match channel_id.and_then(|id| db.channel(id)) {
+                    Some(c) => format!("#{} after {} minutes", c.name, v.split(' ').nth(1).unwrap_or("")),
+                    None => "off".to_string(),
+                };
+                self.audit(AuditAction::ServerSetting, "", "AFK channel", vec![AuditChange::new("Now", "", afk)]);
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }
@@ -2405,16 +2595,24 @@ impl Ctx<'_> {
         if self.rank_of(&user_id) >= self.rank_of(&self.uid) {
             return Err((ErrorCode::Forbidden, "You can't remove someone with the same or a higher role.".into()));
         }
+        let name = self.name_of(&user_id);
         if let Err(e) = self.hub.db.remove_user(&user_id, ban) {
             warn!("remove_user failed: {e}");
             return Err((ErrorCode::Internal, e.to_string()));
         }
+        self.audit(if ban { AuditAction::MemberBan } else { AuditAction::MemberKick }, &user_id, &name, Vec::new());
         let reason = if ban { "You were banned from this server." } else { "You were kicked from this server." };
         self.hub.eject(&user_id, reason);
         // (Their invites went with them, and pyr.gg's count of members changed.)
         self.hub.invites_changed();
         Ok(Event::Ok)
     }
+}
+
+/// A role's permissions by name, for the audit log ("Kick members, Ban members"; "none").
+fn perm_names(bits: u64) -> String {
+    let names: Vec<&str> = perm::LIST.iter().filter(|(b, _, _)| bits & b != 0).map(|(_, n, _)| *n).collect();
+    if names.is_empty() { "none".into() } else { names.join(", ") }
 }
 
 /// The answer to `CreateInvite` (and `CreateBotInvite`), before any short link.
@@ -2492,6 +2690,125 @@ mod tests {
         assert_eq!(hub.info().afk_minutes, 15);
         assert!(o.handle(Request::SetAfk { channel_id: None, minutes: 0 }).is_ok());
         assert_eq!(hub.info().afk_channel, None, "off, even with a channel called AFK");
+    }
+
+    /// The audit log (0.16.15), like Discord's: what's done to the server is noted, who did it
+    /// and what changed, newest first; the owner, admins and roles given View audit log see it
+    /// (a Tribunus, Officers), nobody else.
+    #[test]
+    fn the_audit_log_notes_what_was_done_for_those_allowed() {
+        let hub = hub();
+        let (owner, admin, tribunus, officer, bob, eve) = (uid(), uid(), uid(), uid(), uid(), uid());
+        hub.db.insert_user(&owner, "Blue", Role::Owner).unwrap();
+        hub.db.insert_user(&admin, "Admin", Role::Admin).unwrap();
+        hub.db.insert_user(&tribunus, "Marcus", Role::Member).unwrap();
+        hub.db.insert_user(&officer, "Gonz", Role::Member).unwrap();
+        hub.db.insert_user(&bob, "Bob", Role::Member).unwrap();
+        hub.db.insert_user(&eve, "Eve", Role::Member).unwrap();
+        let log = |who: &str, before: Option<i64>, by: Option<&str>, action: Option<AuditAction>| match ctx(&hub, who).handle(Request::AuditLog { before, by: by.map(String::from), action }) {
+            Ok(Event::AuditLog { entries, more }) => Ok((entries, more)),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e),
+        };
+        assert_eq!(log(&owner, None, None, None).unwrap(), (vec![], false));
+        assert!(matches!(log(&bob, None, None, None), Err((ErrorCode::Forbidden, _))));
+        assert!(matches!(log(&tribunus, None, None, None), Err((ErrorCode::Forbidden, _))), "not before they have the role");
+
+        // The owner makes a Tribunus role that sees the log, and Officers who see it and kick.
+        let mut o = ctx(&hub, &owner);
+        assert!(o.handle(Request::CreateRole { name: "Tribunus".into(), color: 0xaa3333, perms: perm::VIEW_AUDIT_LOG, hoist: true }).is_ok());
+        assert!(o.handle(Request::CreateRole { name: "Officers".into(), color: 0x3333aa, perms: perm::VIEW_AUDIT_LOG | perm::KICK, hoist: true }).is_ok());
+        let role = |name: &str| hub.db.roles().into_iter().find(|r| r.name == name).unwrap();
+        let (trib, off) = (role("Tribunus"), role("Officers"));
+        assert_eq!(trib.perms, perm::VIEW_AUDIT_LOG, "the server keeps the new permission");
+        assert!(o.handle(Request::SetMemberRoles { user_id: tribunus.clone(), roles: vec![trib.id] }).is_ok());
+        assert!(o.handle(Request::SetMemberRoles { user_id: officer.clone(), roles: vec![off.id] }).is_ok());
+        // A channel made, renamed, made private for Officers, and deleted.
+        assert!(o.handle(Request::CreateChannel { name: "war-room".into(), kind: ChannelKind::Text, private: false, view_roles: vec![] }).is_ok());
+        let war = hub.db.channels().into_iter().find(|c| c.name == "war-room").unwrap();
+        assert!(o.handle(Request::UpdateChannel { channel_id: war.id, name: Some("war-council".into()), topic: None }).is_ok());
+        assert!(o.handle(Request::SetChannelAccess { channel_id: war.id, private: true, view_roles: vec![off.id], read_only: false, post_roles: vec![] }).is_ok());
+        assert!(o.handle(Request::DeleteChannel { channel_id: war.id }).is_ok());
+        // The GIF search's key: that it was set, never the key.
+        assert!(o.handle(Request::SetGiphyKey { key: "SeCrEtKeY1234567890abcdef".into() }).is_ok());
+        // A moderator deletes Bob's message (noted, never what it said); their own isn't.
+        let general = hub.db.create_channel("general", ChannelKind::Text).unwrap();
+        let send = |c: &mut Ctx, text: &str| {
+            c.handle(Request::SendMessage { channel_id: general.id, content: text.into(), reply_to: None, nonce: String::new(), attachments: vec![], sealed: sealed_by(&c.uid) })
+        };
+        assert!(send(&mut ctx(&hub, &bob), "spam").is_ok());
+        assert!(send(&mut ctx(&hub, &admin), "mine").is_ok());
+        let ids: Vec<MessageId> = hub.db.history(general.id, None, 10).0.iter().map(|m| m.id).collect();
+        let mut a = ctx(&hub, &admin);
+        for id in ids {
+            assert!(a.handle(Request::DeleteMessage { message_id: id }).is_ok());
+        }
+        // The officer kicks Eve.
+        assert!(ctx(&hub, &officer).handle(Request::Kick { user_id: eve.clone() }).is_ok());
+
+        // Bob still can't look; the Tribunus, an officer, an admin and the owner can.
+        assert!(matches!(log(&bob, None, None, None), Err((ErrorCode::Forbidden, _))));
+        let (all, more) = log(&tribunus, None, None, None).unwrap();
+        assert!(!more);
+        for who in [&officer, &admin, &owner] {
+            assert_eq!(log(who, None, None, None).unwrap().0, all);
+        }
+        let actions: Vec<AuditAction> = all.iter().map(|e| e.action).collect();
+        use AuditAction as A;
+        assert_eq!(
+            actions,
+            [A::MemberKick, A::MessageDelete, A::ServerSetting, A::ChannelDelete, A::ChannelAccess, A::ChannelUpdate, A::ChannelCreate, A::MemberRoles, A::MemberRoles, A::RoleCreate, A::RoleCreate],
+            "newest first, one deleted message (Bob's), not the admin's own"
+        );
+        assert!(all.windows(2).all(|w| w[0].id > w[1].id && w[0].at >= w[1].at));
+        let kick = &all[0];
+        assert_eq!((kick.by.as_str(), kick.by_name.as_str(), kick.target.as_str(), kick.target_name.as_str()), (officer.as_str(), "Gonz", eve.as_str(), "Eve"));
+        let deleted = &all[1];
+        assert_eq!((deleted.by.as_str(), deleted.target.as_str(), deleted.target_name.as_str()), (admin.as_str(), bob.as_str(), "Bob"));
+        assert_eq!(deleted.changes, vec![AuditChange::new("In", "", "#general")]);
+        assert_eq!((all[2].target_name.as_str(), all[2].changes.clone()), ("GIPHY key", vec![AuditChange::new("Now", "", "set")]));
+        let json = serde_json::to_string(&all).unwrap();
+        assert!(!json.contains("SeCrEtKeY") && !json.contains("spam"), "no key, nor what a message said");
+        // A channel deleted since still reads by its name then.
+        assert_eq!((all[3].target.clone(), all[3].target_name.as_str()), (war.id.to_string(), "war-council"));
+        assert_eq!(all[4].changes, vec![AuditChange::new("Private", "off", "on"), AuditChange::new("Seen by", "", "Officers")]);
+        assert_eq!(all[5].changes, vec![AuditChange::new("Name", "war-room", "war-council")]);
+        assert_eq!((all[7].target_name.as_str(), all[7].changes.clone()), ("Gonz", vec![AuditChange::new("Given", "", "Officers")]));
+        assert_eq!((all[10].target_name.as_str(), all[10].changes.clone()), ("Tribunus", vec![AuditChange::new("Permissions", "", "View audit log")]));
+        assert!(all[1..].iter().all(|e| e.by == owner || e.by == admin));
+
+        // Only one person's, or only one kind.
+        let (gonz, _) = log(&owner, None, Some(&officer), None).unwrap();
+        assert_eq!(gonz, vec![kick.clone()]);
+        let (roles, _) = log(&owner, None, None, Some(A::RoleCreate)).unwrap();
+        assert_eq!(roles.iter().map(|e| e.target_name.as_str()).collect::<Vec<_>>(), ["Officers", "Tribunus"]);
+        // Taking the role away takes the log away.
+        assert!(o.handle(Request::SetMemberRoles { user_id: tribunus.clone(), roles: vec![] }).is_ok());
+        assert!(matches!(log(&tribunus, None, None, None), Err((ErrorCode::Forbidden, _))));
+        let taken = &log(&owner, None, None, Some(A::MemberRoles)).unwrap().0[0];
+        assert_eq!((taken.target_name.as_str(), taken.changes.clone()), ("Marcus", vec![AuditChange::new("Taken away", "", "Tribunus")]));
+        // A role's permissions changed say which, before and after.
+        assert!(o.handle(Request::UpdateRole { role_id: trib.id, name: None, color: None, perms: Some(perm::VIEW_AUDIT_LOG | perm::BAN), hoist: None, shift: 0 }).is_ok());
+        let changed = log(&owner, None, None, Some(A::RoleUpdate)).unwrap().0;
+        assert_eq!(changed[0].changes, vec![AuditChange::new("Permissions", "View audit log", "Ban members, View audit log")]);
+
+        // Read a page at a time, the newest first, to the end.
+        for _ in 0..120 {
+            hub.db.audit_add(&admin, A::ServerUpdate, "", "", &[]).unwrap();
+        }
+        let (mut seen, mut before) = (Vec::new(), None);
+        loop {
+            let (page, more) = log(&owner, before, None, None).unwrap();
+            assert!(page.len() <= AUDIT_PAGE && (!more || page.len() == AUDIT_PAGE));
+            before = page.last().map(|e| e.id);
+            seen.extend(page);
+            if !more {
+                break;
+            }
+        }
+        // (with the role taken away and the role changed since)
+        assert_eq!(seen.len(), 120 + all.len() + 2);
+        assert!(seen.windows(2).all(|w| w[0].id > w[1].id));
     }
 
     #[test]

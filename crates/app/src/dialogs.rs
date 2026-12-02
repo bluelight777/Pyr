@@ -576,11 +576,21 @@ impl PyrApp {
                     let can_bots = can_server && server.as_ref().is_some_and(|s| s.has(pyr_proto::control::BOTS_FEATURE));
                     let can_gifs = server.as_ref().is_some_and(|s| s.can(perm::MANAGE_EMOJI) && s.has(pyr_proto::control::GIFS_FEATURE));
                     let can_invites = can_server && server.as_ref().is_some_and(|s| s.has(pyr_proto::control::INVITES_FEATURE));
-                    if tab == 0 && !can_server && can_emoji {
-                        tab = 2;
+                    let can_audit = server.as_ref().is_some_and(|s| s.can_see_audit_log());
+                    // (Opened by someone who doesn't run the server: their first tab.)
+                    if tab == 0 && !can_server {
+                        tab = if can_roles {
+                            1
+                        } else if can_emoji {
+                            2
+                        } else if can_audit {
+                            8
+                        } else {
+                            0
+                        };
                     }
                     ui.set_width(match tab {
-                        1 => 680.0,
+                        1 | 8 => 680.0,
                         2 | 4 | 5 | 6 | 7 => 560.0,
                         _ => 440.0,
                     });
@@ -614,12 +624,19 @@ impl PyrApp {
                         if can_bots && ui.add(egui::Button::selectable(tab == 5, "Bots")).clicked() {
                             tab = 5;
                         }
+                        if can_audit && ui.add(egui::Button::selectable(tab == 8, "Audit log")).clicked() {
+                            tab = 8;
+                        }
                         if can_backup && ui.add(egui::Button::selectable(tab == 3, "Backups")).clicked() {
                             tab = 3;
                         }
                     });
                     ui.separator();
-                    if tab == 7 {
+                    if tab == 8 {
+                        if let Some(s) = &server {
+                            self.audit_tab(ui, s, acts);
+                        }
+                    } else if tab == 7 {
                         if let Some(s) = &server {
                             self.invites_tab(ui, s, acts);
                         }
@@ -1369,6 +1386,10 @@ impl PyrApp {
                 field_label(ui, "Permissions");
                 let mine = s.my_perms();
                 for (bit, name, what) in perm::LIST {
+                    // (A server before 0.16.15 keeps no audit log, nor this permission.)
+                    if bit == perm::VIEW_AUDIT_LOG && !s.has(pyr_proto::control::AUDIT_FEATURE) {
+                        continue;
+                    }
                     let mut on = e.perms & bit != 0;
                     let allowed = mine & bit != 0;
                     let resp = ui.add_enabled(allowed, egui::Checkbox::new(&mut on, name)).on_hover_text(what);

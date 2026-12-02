@@ -3024,6 +3024,59 @@ impl Engine {
         self.request_then_or(key, Request::ListInvites {}, move |shared, r| store_invites(shared, &k, r));
     }
 
+    /// Server Settings → Audit log (`ServerView::audit`): the newest entries, only `by`'s or only
+    /// `action`s if given; `older`, the next page after those shown.
+    pub fn audit_log(&self, key: &str, by: Option<UserId>, action: Option<AuditAction>, older: bool) {
+        let before = {
+            let mut st = self.shared.state.write();
+            let Some(s) = st.server_mut(key) else { return };
+            let a = s.audit.get_or_insert_with(Default::default);
+            let before = if older { a.entries.last().map(|e| e.id) } else { None };
+            if older && (before.is_none() || a.by != by || a.action != action) {
+                return;
+            }
+            if !older {
+                // (Another filter: what was shown goes at once, so nothing reads as theirs.)
+                if a.by != by || a.action != action {
+                    a.entries.clear();
+                    a.more = false;
+                }
+                a.by = by.clone();
+                a.action = action;
+            }
+            a.loading = true;
+            before
+        };
+        (self.shared.repaint)();
+        let k = key.to_string();
+        let asked = (by.clone(), action);
+        self.request_then_or(key, Request::AuditLog { before, by, action }, move |shared, r| {
+            if let Some(s) = shared.state.write().server_mut(&k) {
+                let a = s.audit.get_or_insert_with(Default::default);
+                // An answer for what's no longer shown is let go.
+                let current = (a.by.clone(), a.action) == asked && (before.is_none() || a.entries.last().map(|e| e.id) == before);
+                match r {
+                    Ok(Event::AuditLog { entries, more }) if current => {
+                        if before.is_some() {
+                            a.entries.extend(entries);
+                        } else {
+                            a.entries = entries;
+                        }
+                        a.more = more;
+                        a.loading = false;
+                        s.audit_error = None;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        a.loading = false;
+                        s.audit_error = Some(e);
+                    }
+                }
+            }
+            (shared.repaint)();
+        });
+    }
+
     /// Takes an invite back (mine, or anyone's if I can manage the server).
     pub fn revoke_invite(&self, key: &str, code: &str) {
         let (k, c) = (key.to_string(), code.to_string());

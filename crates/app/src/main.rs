@@ -2,6 +2,7 @@
 //! Pyr desktop app.
 
 mod app;
+mod audit;
 mod appearance;
 mod autostart;
 mod calls;

@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use pyr_proto::control::{CustomEmoji, Relation, RelationKind, ServerGif, ServerSound,
     Attachment, Channel, ChannelId, ChannelKind, Dm, FileKind, Group, Member, Message, MessageId, Reaction, Role, RoleDef, RoleId, UserId,
+    AUDIT_KEEP_DAYS, AuditAction, AuditChange, AuditEntry,
 };
 use pyr_proto::now_ms;
 use pyr_proto::sealed::{KeyRef, KeyShare, MessageKey, NewShare, PLACEHOLDER, Sealed};
@@ -301,6 +302,19 @@ CREATE TABLE IF NOT EXISTS key_wants (
     PRIMARY KEY (channel_id, owner, key_id, user_id)
 );
 CREATE INDEX IF NOT EXISTS key_wants_by_user ON key_wants(user_id);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    by TEXT NOT NULL,
+    by_name TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    target TEXT NOT NULL DEFAULT '',
+    target_name TEXT NOT NULL DEFAULT '',
+    changes TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log(at);
+CREATE INDEX IF NOT EXISTS audit_log_by ON audit_log(by, id);
+CREATE INDEX IF NOT EXISTS audit_log_action ON audit_log(action, id);
 "#;
 
 /// What `Db::submission_row` reads, in its order.
@@ -449,6 +463,8 @@ fn migrate(c: &Connection) -> Result<()> {
 
 /// The database's file in a server's data folder.
 pub const DB_FILE: &str = "pyr.db";
+/// The most audit log entries a server keeps (the newest), however recent.
+pub const AUDIT_KEEP_MAX: i64 = 20_000;
 
 /// The database in a data folder (`pyr.db`). One from before 0.9.1 (`legacy::DB_FILE`) is
 /// renamed first: its write-ahead log written into it, then the file (and what's left of its
@@ -556,6 +572,51 @@ impl Db {
                 None
             }
         }
+    }
+
+    // ---------------------------------------------------------------- the audit log (0.16.15)
+
+    /// Notes what someone did in the audit log, and lets go of what's older than
+    /// [`AUDIT_KEEP_DAYS`] (and of all but the newest [`AUDIT_KEEP_MAX`]).
+    pub fn audit_add(&self, by: &str, action: AuditAction, target: &str, target_name: &str, changes: &[AuditChange]) -> Result<()> {
+        let changes = if changes.is_empty() { String::new() } else { serde_json::to_string(changes)? };
+        let c = self.conn.lock();
+        let at = now_ms();
+        // (Their name as it was then, for when they're gone from the server.)
+        let by_name: String = c.query_row("SELECT name FROM users WHERE id = ?1", [by], |r| r.get(0)).optional()?.unwrap_or_default();
+        c.execute(
+            "INSERT INTO audit_log (at, by, by_name, action, target, target_name, changes) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![at, by, by_name, action.key(), target, target_name, changes],
+        )?;
+        let id = c.last_insert_rowid();
+        c.execute("DELETE FROM audit_log WHERE at < ?1 OR id <= ?2", params![at - AUDIT_KEEP_DAYS * 86_400_000, id - AUDIT_KEEP_MAX])?;
+        Ok(())
+    }
+
+    /// The audit log, newest first: up to `limit` entries from before the entry `before`, only
+    /// `by`'s or only `action`s if given; and whether there are more after those.
+    pub fn audit_list(&self, before: Option<i64>, by: Option<&str>, action: Option<AuditAction>, limit: usize) -> (Vec<AuditEntry>, bool) {
+        let c = self.conn.lock();
+        let sql = "SELECT id, at, by, by_name, action, target, target_name, changes FROM audit_log \
+                   WHERE id < ?1 AND (?2 IS NULL OR by = ?2) AND (?3 IS NULL OR action = ?3) ORDER BY id DESC LIMIT ?4";
+        let Ok(mut st) = c.prepare(sql) else { return (Vec::new(), false) };
+        let rows = st.query_map(params![before.unwrap_or(i64::MAX), by, action.map(|a| a.key()), limit as i64 + 1], |r| {
+            let changes: String = r.get(7)?;
+            Ok(AuditEntry {
+                id: r.get(0)?,
+                at: r.get(1)?,
+                by: r.get(2)?,
+                by_name: r.get(3)?,
+                action: AuditAction::from_key(&r.get::<_, String>(4)?),
+                target: r.get(5)?,
+                target_name: r.get(6)?,
+                changes: if changes.is_empty() { Vec::new() } else { serde_json::from_str(&changes).unwrap_or_default() },
+            })
+        });
+        let mut entries: Vec<AuditEntry> = rows.map(|rows| rows.flatten().collect()).unwrap_or_default();
+        let more = entries.len() > limit;
+        entries.truncate(limit);
+        (entries, more)
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
@@ -1233,6 +1294,11 @@ impl Db {
     }
 
     /// Report `id`'s status (None: there's no such report).
+    /// A report's title (for the audit log).
+    pub fn bug_title(&self, id: i64) -> Option<String> {
+        self.conn.lock().query_row("SELECT title FROM bug_reports WHERE id = ?1", [id], |r| r.get(0)).ok()
+    }
+
     pub fn bug_status(&self, id: i64) -> Option<pyr_proto::control::BugStatus> {
         let s: String = self.conn.lock().query_row("SELECT status FROM bug_reports WHERE id = ?1", [id], |r| r.get(0)).ok()?;
         pyr_proto::control::BugStatus::parse(&s)
@@ -2804,6 +2870,35 @@ fn fit_logs(list: &mut [pyr_proto::control::BugEntry], room: usize, waiting: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The audit log keeps 90 days, and at most its last `AUDIT_KEEP_MAX` entries.
+    #[test]
+    fn the_audit_log_lets_old_entries_go() {
+        let db = Db::open_in_memory().unwrap();
+        db.insert_user("u1", "Blue", Role::Owner).unwrap();
+        db.audit_add("u1", AuditAction::ServerUpdate, "", "", &[AuditChange::new("Name", "a", "b")]).unwrap();
+        let (e, _) = db.audit_list(None, None, None, 10);
+        assert_eq!((e.len(), e[0].by_name.as_str(), e[0].changes.len()), (1, "Blue", 1));
+        // One from 91 days ago goes when the next is noted; one from 89 days ago stays.
+        let day = 86_400_000;
+        db.conn.lock().execute("UPDATE audit_log SET at = ?1", [now_ms() - 91 * day]).unwrap();
+        db.audit_add("u1", AuditAction::ServerIcon, "", "", &[]).unwrap();
+        db.conn.lock().execute("UPDATE audit_log SET at = ?1", [now_ms() - 89 * day]).unwrap();
+        db.audit_add("u1", AuditAction::ChannelCreate, "1", "general", &[]).unwrap();
+        let (e, more) = db.audit_list(None, None, None, 10);
+        assert_eq!(e.iter().map(|e| e.action).collect::<Vec<_>>(), [AuditAction::ChannelCreate, AuditAction::ServerIcon]);
+        assert!(!more);
+        // Someone gone since still reads by the name they had.
+        db.remove_user("u1", false).unwrap();
+        assert_eq!(db.audit_list(None, None, None, 10).0[0].by_name, "Blue");
+        // And the last AUDIT_KEEP_MAX only.
+        {
+            let c = db.conn.lock();
+            c.execute("UPDATE sqlite_sequence SET seq = seq + ?1 WHERE name = 'audit_log'", [AUDIT_KEEP_MAX]).unwrap();
+        }
+        db.audit_add("u1", AuditAction::ServerUpdate, "", "", &[]).unwrap();
+        assert_eq!(db.audit_list(None, None, None, 10).0.len(), 1, "the two before are more than AUDIT_KEEP_MAX ago");
+    }
 
     /// What a server can't read in `meta` (a newer Pyr's, or 0.13.28's with what this one
     /// doesn't know yet) is kept as it was, never lost to the next write.
