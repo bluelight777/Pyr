@@ -49,9 +49,10 @@ TODAY=$(LC_ALL=C date +"%B %-d, %Y")
 sed -e "s/{{VERSION}}/$VERSION/g" -e "s/{{WIN_MB}}/$WIN_MB/g" -e "s/{{DATE}}/$TODAY/g" installer/site/index.html > "$SITE/index.html"
 cp installer/site/pyr-icon.png "$SITE/"
 cp -r installer/site/assets "$SITE/"
-cp "dist/Pyr-Setup-$VERSION.exe" "$SITE/" && cp "dist/Pyr-Setup-$VERSION.exe" "$SITE/Pyr-Setup.exe"
+# (0.16.14: hard links, not copies: the same bytes twice over took half a gigabyte of a tight disk)
+cp -lf "dist/Pyr-Setup-$VERSION.exe" "$SITE/" && cp -lf "dist/Pyr-Setup-$VERSION.exe" "$SITE/Pyr-Setup.exe"
 if [ -f "dist/pyr_${VERSION}_amd64.deb" ]; then
-  cp "dist/pyr_${VERSION}_amd64.deb" "$SITE/" && cp "dist/pyr_${VERSION}_amd64.deb" "$SITE/pyr_amd64.deb"
+  cp -lf "dist/pyr_${VERSION}_amd64.deb" "$SITE/" && cp -lf "dist/pyr_${VERSION}_amd64.deb" "$SITE/pyr_amd64.deb"
   DEB=(--deb "$SITE/pyr_${VERSION}_amd64.deb")
 else
   echo "no .deb for $VERSION; the Linux download keeps the last one" >&2
@@ -63,7 +64,7 @@ fi
 # changes and checks it against the checksum beside it (`curl -fsSL https://pyr.gg/install.sh | sh`).
 TAR=dist/pyr-$VERSION-linux-x86_64.tar.gz
 if [ -f "$TAR" ]; then
-  cp "$TAR" "$SITE/" && cp "$TAR" "$SITE/pyr-linux-x86_64.tar.gz"
+  cp -lf "$TAR" "$SITE/" && cp -lf "$TAR" "$SITE/pyr-linux-x86_64.tar.gz"
   echo "$(sha256sum < "$TAR" | cut -d' ' -f1)  pyr-linux-x86_64.tar.gz" > "$SITE/pyr-linux-x86_64.tar.gz.sha256"
   cp installer/site/install.sh "$SITE/install.sh"
   HOME_TAR=(--linux "$SITE/pyr-$VERSION-linux-x86_64.tar.gz")
