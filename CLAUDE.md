@@ -51,6 +51,15 @@ call. The pre-commit hook refuses a commit that touches any of it; only then doe
 `PYR_VOICE_UNLOCK="<his words>" git commit ...` let it through, and the commit message quotes him.
 (A video or chat change in call.rs: the same, saying in `PYR_VOICE_UNLOCK` that it isn't voice.)
 
+## Nobody's real name (Blue, Dec 2)
+
+Blue: "don't ever use a person's real name in Pyr. You can say Windowlicker's Skin or Maanix's
+skin. But don't use our names please." People are named by the names they go by here (Maanix,
+Windowlicker, Gonz...), never their real names: not in the Library's listings, a skin's skin.json
+or pictures, the app, release notes, REBUILD.md or commit messages. A submission that gives one is
+listed under the sender's Pyr name, its skin.json and pictures changed to match (as Gold Big Boy
+1.0.1 was).
+
 ## The rebuild
 
 `REBUILD.md`: what 0.13.1 to 0.13.28 did, what's rebuilt and checked against the real 0.13.28,

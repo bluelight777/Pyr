@@ -628,6 +628,28 @@ every file again, one after another."
   their SHA-256. (`rebuild/tools/release-0.16.14`.) Not tried: an update through the Library on a
   PC (the test serves and counts the files here).
 
+A Library update (Dec 2): Maanix's skin, Gold Big Boy. Blue: "add Maanix's Gold big boy skin to
+Pyr". Submission 3, "Gold Big Boy" 1.0, sent from Pyr 0.11.0 (Blue had approved it, so it was in
+his `Downloads\pyr-approved-skins` copy of approved-skins): skin.json, background.webp (the Pyr and
+Firelit Games card backs and two gold "I will have it by Friday" chips on an indigo sunburst),
+preview.webp, and Cinzel Bold with its OFL. It's in `skins/gold-big-boy/`, listed in
+`installer/site/library/plugins.json`, so every release's lists have it from now on. Checked:
+`check_skin` (ready), its pictures looked at (Pyr's and Firelit's own marks, an original cartoon of
+their friends' joke, nothing of anyone else's), the signed listing opens with the release key, its
+five files in library.tar and as listed by their SHA-256.
+- It went up first as 1.0 under the name its skin.json gave, someone's real name. Blue, seeing it in
+  the Library: "don't ever use a person's real name in Pyr. You can say Windowlicker's Skin or
+  Maanix's skin. But don't use our names please." So nobody's real name goes
+  in anything of Pyr's (the Library, the app, its pictures, these notes, the commits): people by
+  the names they go by here. 1.0.1 (the same day): skin.json and the listing say Maanix (the library
+  tool takes a skin only under its own skin.json's author; the new version makes installed copies
+  update), and preview.webp's pretend chat, which named him, says Maanix: the name painted out
+  (OpenCV's inpainting under its letters) and drawn again in the skin's own Cinzel Bold at 21.5 px
+  in its gold, where the name was; nothing else in the picture changed (1,068 pixels, all in the
+  name's place). The commit that brought it in was written again before it ever left this workspace,
+  so the name isn't in the history either. On Blue's PC in
+  `Downloads\pyr-source\pyr-library-gold-big-boy-1.0.1`; his to publish (publish-library.cmd).
+
 0.16.12 (Nov 29), 0.16.11 on Blue's PC. Blue: "btw, very occasionally I can still here myself
 echo on Mag's/Chimbita's end on Pyr.", then "I still hear an echo occasionally, it seems to happen
 at the beginning, then the echo goes away." Built in, on for everyone (his say since 0.16.11:

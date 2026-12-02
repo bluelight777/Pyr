@@ -276,6 +276,16 @@
       "author": "Static",
       "review": "Made by Static and sent in to the Pyr Library (approved by Firelit Games). No fonts or sounds: its colors and the picture behind the window.",
       "dir": "statics-first-ai-picture/1.0"
+    },
+    {
+      "id": "gold-big-boy",
+      "name": "Gold Big Boy",
+      "version": "1.0.1",
+      "summary": "Midnight indigo and polished gold, with the Pyr and Firelit card backs and the Gold Big Boy Friday chips behind the chat.",
+      "description": "Maanix's skin: the Pyr and Firelit Games card backs and two gold poker chips (\"I will have it by Friday\") on an indigo sunburst, behind the chat. Midnight-indigo panels, polished-gold buttons and highlights, the Cinzel typeface for names and headings, round pictures, a bar beside what you have open and thin outlines.",
+      "author": "Maanix",
+      "review": "Made by Maanix and sent in to the Pyr Library (approved by Firelit Games). Its font is under the SIL Open Font License (in fonts/OFL.txt).",
+      "dir": "gold-big-boy/1.0.1"
     }
   ]
 }
