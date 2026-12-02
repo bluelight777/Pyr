@@ -604,6 +604,30 @@ bottom and right edges, so it could only be resized from the top."
   SHA-256. (`rebuild/tools/release-0.16.13`.) Not tried: the release on a PC; the edges with a
   program really embedded (no Windows here), only the area's rectangle in the test.
 
+0.16.14 (Dec 1), 0.16.13 on Blue's PC. Gonz, through Blue: "Something is causing the update for
+HearthBound to be slower than most other updates. Maybe ask AI why this might be happening? There
+may be a bottleneck somewhere. You might even be building files into the game that are never
+used." Blue: "both" (fix Pyr's installer, and pack Hearthbound's files). The notes: "Programs from
+the Library install and update much faster: an update downloads only the files that changed since
+the version you have, and the rest come several at a time over the same connection, instead of
+every file again, one after another."
+- Why: `plugins/install.rs` fetched every file of a program again for every version, one at a
+  time, each with a new ureq agent (a new connection and TLS handshake each): Hearthbound's 734
+  files spent minutes on handshakes before a byte of picture came down.
+- The fix: one shared agent (per-request receive timeouts); a file the installed version already
+  has, the same to the byte (its size and the signed list's SHA-256), is kept; the rest come four
+  at once (`AT_ONCE`, `std::thread::scope`), the first error stopping the others; a kept file
+  damaged since is fetched again. Skins share one agent too. (Hearthbound 0.10.1 packs its
+  pictures into about twenty files besides.) The voice call untouched (locked).
+- Tests in release mode with the release settings (`PYR_BUG_SERVER=off`): engine 146, app 166 (the
+  new one, `updates_fetch_only_what_changed`: thirteen files served and counted, then an update
+  asking only for the changed program, then only for a damaged pack). Built, packed and checked
+  (74 checks, all good). The disk filled twice on the way (makensis died with a bus error at 141 MB
+  free; the release copied its installer, .deb and .tar.gz twice over): make-release.sh hard-links
+  those copies now. On Blue's PC in `Downloads\pyr-release-0.16.14`, all 54 files read back by
+  their SHA-256. (`rebuild/tools/release-0.16.14`.) Not tried: an update through the Library on a
+  PC (the test serves and counts the files here).
+
 0.16.12 (Nov 29), 0.16.11 on Blue's PC. Blue: "btw, very occasionally I can still here myself
 echo on Mag's/Chimbita's end on Pyr.", then "I still hear an echo occasionally, it seems to happen
 at the beginning, then the echo goes away." Built in, on for everyone (his say since 0.16.11:
