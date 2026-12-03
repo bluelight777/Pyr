@@ -654,7 +654,7 @@ five files in library.tar and as listed by their SHA-256.
   too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
   1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
 
-0.16.15 (on its way, Dec 2): the audit log. Blue: "create an audit log like Discord has for Pyr,
+0.16.15 (Dec 3): the audit log. Blue: "create an audit log like Discord has for Pyr,
 allow me to set permissions so Tribunus or Officers can see audit log". In f57972e (its commit
 says what's kept, for how long, and who may see it). Built as the release builds it
 (`rebuild/tools/release-0.16.15/check-build.sh`). Tried live with no network
@@ -667,10 +667,31 @@ entries newest first ("Blue changed the role Officers": Name: new role → Offic
 #f1c40f, Permissions: none → View audit log; "Blue changed the roles of Marcus": Given: Officers;
 "Blue kicked Troll"; "Blue created the channel raid-plans": Kind: text), and Channel created
 picked in the filter: #raid-plans alone. The role taken away: his menu opened nothing again, and
-the owner's log had "Blue changed the roles of Marcus: Taken away: Officers" first. Still to do:
-the version and its notes, the release built, packed, checked and on Blue's PC, and the VPS's
-server (the audit log is kept by the server: `Request::AuditLog` is new), waiting on room on this
-disk (a release takes about a gigabyte; 300 MB are free).
+the owner's log had "Blue changed the roles of Marcus: Taken away: Officers" first.
+- Released Dec 3, as 0.16.14 was but for the guild server: the audit log is kept by the server
+  (`Request::AuditLog` is new), so the guild server for VPSes is built again (static, x86_64 and
+  aarch64, together with the directory, keeper and props as `scripts/build-vps-server.sh` builds
+  them, so Cargo picks the dependencies' features as it did for 0.16.4's; only pyr-server is
+  taken), before what carries it: the .deb, the home folder's .tar.gz, the Windows installer and
+  the release's upload, each checked by SHA-256 against that build (7z reads the installer). The
+  directory, keeper and props go up as 0.16.4's builds, byte for byte: their code is 0.16.4's but
+  for pyr-proto's control.rs, which only gained (the audit log's types, request and answer, and the
+  permission), and of which they use SKIN_KIND and SourceFile only, as 0.16.4 had them. Tests in
+  release mode: 496, all passed (the app 167, the engine 146, pyr-proto 67, the server 116), the
+  audit log's among them. The change-over as publishing makes it on pyr.gg (`migrate.sh`): a
+  community set up and run by 0.16.4's own VPS server, with members, then 0.16.15's VPS server on
+  its `--data`: SQLite's integrity check ok before and after, all 31 of 0.16.4's tables there with
+  their rows, audit_log made with its three indexes, no error. Then live on it
+  (`e2e/migrated.sh`): Blue's Pyr (the release's Linux build) joining by the owner link 0.16.4
+  made; its Audit log: "Nothing's been done yet"; Troll kicked; "Blue kicked Troll" in it (in
+  pyr.db as member_kick). Packed and checked (`check-01615.py`: 102 checks, all good). On Blue's
+  PC in `Downloads\pyr-release-0.16.15`, all 54 files read back by their SHA-256. publish.cmd
+  updates pyr.gg's guild server too (install-site.sh keeps its database as it was beside it and
+  the program before as pyr-server.previous; everyone in it drops for a few seconds and
+  reconnects). Not tried: the aarch64 server running (no ARM here: checked as a static ARM
+  program with the audit log in it), and the update on pyr.gg's VPS itself. The machine
+  restarted once during the tests' build; the run began again (`go-01615.sh`), nothing lost.
+  (`rebuild/tools/release-0.16.15`.)
 
 0.16.12 (Nov 29), 0.16.11 on Blue's PC. Blue: "btw, very occasionally I can still here myself
 echo on Mag's/Chimbita's end on Pyr.", then "I still hear an echo occasionally, it seems to happen
