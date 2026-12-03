@@ -649,6 +649,28 @@ five files in library.tar and as listed by their SHA-256.
   name's place). The commit that brought it in was written again before it ever left this workspace,
   so the name isn't in the history either. On Blue's PC in
   `Downloads\pyr-source\pyr-library-gold-big-boy-1.0.1`; his to publish (publish-library.cmd).
+- Later the same day (Blue: "don't forget to remove [the name] from Pyr skins"): the 1.0 upload on
+  his PC (`Downloads\pyr-source\pyr-library-gold-big-boy`), which still named him, holds 1.0.1 now
+  too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
+  1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
+
+0.16.15 (on its way, Dec 2): the audit log. Blue: "create an audit log like Discord has for Pyr,
+allow me to set permissions so Tribunus or Officers can see audit log". In f57972e (its commit
+says what's kept, for how long, and who may see it). Built as the release builds it
+(`rebuild/tools/release-0.16.15/check-build.sh`). Tried live with no network
+(`rebuild/tools/release-0.16.15/e2e`: `audit.sh up`, then `ui.sh` clicking): a server, "Brethren
+of Blood", its owner's Pyr and a member's (Marcus), both the release builds. The owner's Server
+settings, Audit log: nothing done yet. A role made, named Officers, its colour chosen and View
+audit log ticked; Marcus given it; Troll (offline) kicked; #raid-plans made. Marcus before the
+role: his server menu opened nothing. With it: Server settings with the Audit log tab alone, five
+entries newest first ("Blue changed the role Officers": Name: new role → Officers, Color: #99aab5 →
+#f1c40f, Permissions: none → View audit log; "Blue changed the roles of Marcus": Given: Officers;
+"Blue kicked Troll"; "Blue created the channel raid-plans": Kind: text), and Channel created
+picked in the filter: #raid-plans alone. The role taken away: his menu opened nothing again, and
+the owner's log had "Blue changed the roles of Marcus: Taken away: Officers" first. Still to do:
+the version and its notes, the release built, packed, checked and on Blue's PC, and the VPS's
+server (the audit log is kept by the server: `Request::AuditLog` is new), waiting on room on this
+disk (a release takes about a gigabyte; 300 MB are free).
 
 0.16.12 (Nov 29), 0.16.11 on Blue's PC. Blue: "btw, very occasionally I can still here myself
 echo on Mag's/Chimbita's end on Pyr.", then "I still hear an echo occasionally, it seems to happen
