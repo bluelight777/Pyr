@@ -3540,7 +3540,8 @@ impl PyrApp {
                 draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), if active { theme::EMBER2() } else { theme::TEXT() });
                 resp.on_hover_text(tip)
             };
-            if btn(ui, call.camera_on, if call.camera_on { "Turn off camera" } else { "Turn on camera" }, &|p, r, c| icons::camera(p, r, c, false)).clicked() {
+            let cam_tip = if call.camera_on { "Turn off camera" } else if st.settings.camera_off() { "Your camera is off in Settings (Voice & Video)" } else { "Turn on camera" };
+            if btn(ui, call.camera_on, cam_tip, &|p, r, c| icons::camera(p, r, c, false)).clicked() {
                 acts.push(Act::Camera(!call.camera_on));
             }
             let share_tip = match (call.screen_on, call.stream_audio_on, call.stream_muted) {

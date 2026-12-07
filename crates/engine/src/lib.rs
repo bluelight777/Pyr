@@ -4324,9 +4324,18 @@ pub(crate) struct AfterJoin {
     moved_from: Option<ChannelId>,
 }
 
-/// Turns the camera on in the call (the one chosen in Settings, or the first there is).
+/// What's said when something asks for the camera while it's chosen as Off (0.16.16).
+pub const CAMERA_IS_OFF: &str = "Your camera is off: choose one in Settings, Voice & Video.";
+
+/// Turns the camera on in the call (the one chosen in Settings, or the first there is; none
+/// while it's chosen as Off, 0.16.16).
 fn start_camera_on(shared: &Arc<Shared>) {
     let settings = shared.state.read_recursive().settings.clone();
+    if settings.camera_off() {
+        shared.state.write().refused(CAMERA_IS_OFF);
+        (shared.repaint)();
+        return;
+    }
     let device = settings.camera_device.clone().or_else(|| {
         let cams = video::list_cameras();
         cams.first().map(|c| c.0.clone())

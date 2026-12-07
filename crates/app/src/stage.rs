@@ -855,7 +855,8 @@ impl PyrApp {
                 acts.push(Act::Mute(!muted));
             }
         }
-        if button(ui, size, if call.camera_on { on } else { base }, if call.camera_on { "Turn off camera" } else { "Turn on camera" }, &|p, r| {
+        let cam_tip = if call.camera_on { "Turn off camera" } else if st.settings.camera_off() { "Your camera is off in Settings (Voice & Video)" } else { "Turn on camera" };
+        if button(ui, size, if call.camera_on { on } else { base }, cam_tip, &|p, r| {
             icons::camera(p, r, if call.camera_on { theme::EMBER2() } else { theme::TEXT() }, false)
         })
         .clicked()

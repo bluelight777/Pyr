@@ -153,3 +153,43 @@ async fn call_survives_a_server_restart() {
     assert!(b.state().call.is_none() && b.state().voice_rejoin.is_none(), "bob left, so bob stays out");
     server.shutdown().await;
 }
+
+/// (0.16.16, Blue: "under video settings it has Default, I want to be able to select off. So my
+/// camera is off by default"; his pick, "Stays off") With the camera chosen as Off, nothing turns
+/// it on, and she's told why; a camera chosen again comes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_camera_chosen_as_off_stays_off() {
+    let server = pyr_server::start(pyr_server::ServerConfig {
+        data_dir: temp_dir("server-camera-off"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_host: Some("127.0.0.1".into()),
+        name: Some("Camera Camp".into()),
+    })
+    .await
+    .unwrap();
+    let (ha, hb) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    let (a, b) = (bot("Alice", 440.0, ha.clone()), bot("Bob", 660.0, hb.clone()));
+    a.add_server(&server.owner_link().unwrap()).unwrap();
+    wait_for("alice connected", 10, || a.state().servers.first().map(|s| s.status == ConnStatus::Connected).unwrap_or(false)).await;
+    b.add_server(&server.invite_link()).unwrap();
+    wait_for("bob connected", 10, || b.state().servers.first().map(|s| s.status == ConnStatus::Connected).unwrap_or(false)).await;
+    let key = a.state().servers[0].key.clone();
+    let lounge = a.state().servers[0].channels.iter().find(|c| c.kind == ChannelKind::Voice).unwrap().id;
+    let mut s = a.state().settings.clone();
+    s.camera_device = Some(pyr_engine::config::CAMERA_OFF.into());
+    a.update_settings(s);
+    assert!(a.state().settings.camera_off());
+    a.join_voice(&key, lounge);
+    b.join_voice(&key, lounge);
+    wait_for("both in the call", 10, || a.state().call.is_some() && b.state().call.is_some()).await;
+    a.start_camera();
+    wait_for("alice told her camera is off", 5, || a.state().toasts.iter().any(|t| t.text == pyr_engine::CAMERA_IS_OFF)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(!a.state().call.as_ref().is_some_and(|c| c.camera_on), "the camera chosen as Off stays off");
+    // A camera chosen again: it comes on.
+    let mut s = a.state().settings.clone();
+    s.camera_device = Some("test:camera".into());
+    a.update_settings(s);
+    a.start_camera();
+    wait_for("alice's camera on", 10, || a.state().call.as_ref().map(|c| c.camera_on).unwrap_or(false)).await;
+}

@@ -531,6 +531,21 @@ fn device_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<String>, devices
     });
 }
 
+/// The cameras to choose from: Default, Off (0.16.16, Blue: "I want to be able to select off. So my
+/// camera is off by default"), then every camera there is.
+fn camera_combo(ui: &mut egui::Ui, value: &mut Option<String>, devices: &[(String, String)]) {
+    let off = Some(pyr_engine::config::CAMERA_OFF.to_string());
+    let current = if *value == off { "Off".to_string() } else { value.as_ref().and_then(|v| devices.iter().find(|d| &d.0 == v).map(|d| d.1.clone())).unwrap_or_else(|| "Default".into()) };
+    egui::ComboBox::from_id_salt("cam-dev").selected_text(current).width(ui.available_width().min(340.0)).height(320.0).show_ui(ui, |ui| {
+        crate::menu::style(ui);
+        ui.selectable_value(value, None, "Default");
+        ui.selectable_value(value, off.clone(), "Off");
+        for (dev_id, name) in devices {
+            ui.selectable_value(value, Some(dev_id.clone()), name);
+        }
+    });
+}
+
 /// A page in the list down the sheet's left: its icon and name, lit when it's the one open.
 fn nav_row(ui: &mut egui::Ui, open: bool, page: &Page) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
@@ -1215,7 +1230,7 @@ impl PyrApp {
         heading(ui, "Video settings");
         ui.columns(2, |cols| {
             field_label(&mut cols[0], "Camera");
-            device_combo(&mut cols[0], "cam-dev", &mut draft.camera_device, &devices.cameras);
+            camera_combo(&mut cols[0], &mut draft.camera_device, &devices.cameras);
             field_label(&mut cols[1], "Camera quality");
             egui::ComboBox::from_id_salt("cam-q").selected_text(draft.camera_quality.label()).width(cols[1].available_width().min(340.0)).show_ui(&mut cols[1], |ui| {
                 crate::menu::style(ui);
@@ -1224,6 +1239,9 @@ impl PyrApp {
                 }
             });
         });
+        if draft.camera_off() {
+            note(ui, "Off: no camera in any call. The camera button, Video call, Join with video and a call coming back all leave it off, until you choose a camera here.");
+        }
         field_label(ui, "Screen share quality");
         egui::ComboBox::from_id_salt("scr-q").selected_text(draft.screen_preset.label()).width(ui.available_width().min(340.0)).show_ui(ui, |ui| {
             crate::menu::style(ui);

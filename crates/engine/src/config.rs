@@ -257,7 +257,17 @@ pub struct Ringtone {
     pub file: String,
 }
 
+/// The camera chosen as Off (0.16.16, Blue: "under video settings it has Default, I want to be able
+/// to select off. So my camera is off by default"; his pick, "Stays off"): no camera in any call,
+/// whatever asks for it (the camera button, a video call, answering or joining with video, a call
+/// coming back), until one is chosen again.
+pub const CAMERA_OFF: &str = "off";
+
 impl Settings {
+    /// Whether the camera is chosen as Off (`CAMERA_OFF`).
+    pub fn camera_off(&self) -> bool {
+        self.camera_device.as_deref() == Some(CAMERA_OFF)
+    }
     /// The Ember sounds (`sound_profile`), not Classic.
     pub fn ember_sounds(&self) -> bool {
         self.sound_profile == "ember"
@@ -780,5 +790,17 @@ mod from_0_13_28 {
                 assert_eq!(back.get(k), Some(v), "{k}");
             }
         }
+    }
+
+    /// (0.16.16) The camera chosen as Off is kept as that, and Default (none chosen) isn't it.
+    #[test]
+    fn a_camera_chosen_as_off_is_kept() {
+        assert!(!Settings::default().camera_off(), "Default is no camera chosen, not Off");
+        let mut s = Settings::default();
+        s.camera_device = Some(CAMERA_OFF.into());
+        let back: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(back.camera_off());
+        s.camera_device = Some("cam:0".into());
+        assert!(!s.camera_off());
     }
 }

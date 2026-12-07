@@ -270,7 +270,8 @@ impl PyrApp {
                             let can_call = s.has(pyr_proto::control::DM_CALLS_FEATURE) && s.status.is_connected() && !blocked;
                             let in_it = st.call.as_ref().is_some_and(|c| c.server_key == s.key && c.channel_id == channel);
                             if can_call && !in_it {
-                                if icon_button(ui, 30.0, "Start a video call", false, |p, r, c| icons::camera(p, r, c, false)).clicked() {
+                                // (0.16.16: none with the camera chosen as Off)
+                                if !st.settings.camera_off() && icon_button(ui, 30.0, "Start a video call", false, |p, r, c| icons::camera(p, r, c, false)).clicked() {
                                     acts.push(Act::CallDm { key: s.key.clone(), channel, video: true });
                                 }
                                 if icon_button(ui, 30.0, "Start a voice call", false, |p, r, c| icons::phone(p, r, c)).clicked() {
