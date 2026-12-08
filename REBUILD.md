@@ -654,6 +654,19 @@ five files in library.tar and as listed by their SHA-256.
   too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
   1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
 
+0.16.16 (Dec 7): the camera can be set to Off. Blue: "under video settings it has Default, I want
+to be able to select off. So my camera is off by default." His pick: it stays off. In 7491648:
+Settings, Voice & Video's camera list has Off under Default; with it, no camera comes on in any call
+(the camera button, Video call, Join with video and a call coming back all leave it off) until a
+camera is chosen there. No voice files touched.
+- Released Dec 7 as 0.16.15 was, without the guild server (nothing of it changed): tests in release
+  mode 498, all passed; built, packed and checked (`check-01616.py`: 98 checks, all good, after
+  its notes check was made to compare as make-release.sh is given them, without the file's last
+  newline: the release's notes were right). The machine restarted under the first build; the
+  tests had passed (`go-01616-resume.sh` went on from the builds). On Blue's PC in
+  `Downloads\pyr-release-0.16.16`, all 54 files read back by their SHA-256. publish.cmd puts it
+  up. (`rebuild/tools/release-0.16.16`.)
+
 0.16.15 (Dec 3): the audit log. Blue: "create an audit log like Discord has for Pyr,
 allow me to set permissions so Tribunus or Officers can see audit log". In f57972e (its commit
 says what's kept, for how long, and who may see it). Built as the release builds it
