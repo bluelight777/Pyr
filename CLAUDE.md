@@ -41,6 +41,8 @@ lab measurement, not as a held-back or switched-off option. That is:
 - `crates/engine/src/audio/` (the microphone, the echo canceller's tuning and the echo detector,
   noise suppression, voice isolation, the mixer, the jitter buffer, resampling, playback),
 - `vendor/sonora/` and `vendor/sonora-aec3/` (the echo canceller itself),
+- `vendor/cpal/` (0.16.19: cpal 0.18.2 with ALSA opening a sound server's device by name, so
+  Linux lists and opens the server's microphones and speakers as Discord does; `PYR.md` there),
 - `crates/engine/src/qos.rs` (voice first on the network), the voice parts of
   `crates/engine/src/call.rs`, and the A/B switches in `crates/proto/src/ab.rs`,
 - the audio libraries' versions (cpal, opus, deep_filter and tract, nnnoiseless, rubato,

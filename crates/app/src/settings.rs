@@ -528,12 +528,15 @@ fn part_chip(ui: &mut egui::Ui, name: &str, lit: bool) {
     ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
 }
 
-/// A list of devices to choose from ("Default" first), as wide as there's room for.
-fn device_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<String>, devices: &[(String, String)]) {
-    let current = value.as_ref().and_then(|v| devices.iter().find(|d| &d.0 == v).map(|d| d.1.clone())).unwrap_or_else(|| "Default".into());
+/// A list of devices to choose from ("Default" first), as wide as there's room for. Default says
+/// which device it is where that's known (0.16.19, Linux: "Default: <the sound server's>", as
+/// Discord's System Default does).
+fn device_combo(ui: &mut egui::Ui, id: &str, value: &mut Option<String>, devices: &[(String, String)], default_is: Option<&str>) {
+    let default = default_is.map(|d| format!("Default: {d}")).unwrap_or_else(|| "Default".into());
+    let current = value.as_ref().and_then(|v| devices.iter().find(|d| &d.0 == v).map(|d| d.1.clone())).unwrap_or_else(|| default.clone());
     egui::ComboBox::from_id_salt(id).selected_text(current).width(ui.available_width().min(340.0)).height(320.0).show_ui(ui, |ui| {
         crate::menu::style(ui);
-        ui.selectable_value(value, None, "Default");
+        ui.selectable_value(value, None, default);
         for (dev_id, name) in devices {
             ui.selectable_value(value, Some(dev_id.clone()), name);
         }
@@ -1150,9 +1153,9 @@ impl PyrApp {
         heading(ui, "Voice settings");
         ui.columns(2, |cols| {
             field_label(&mut cols[0], "Input device");
-            device_combo(&mut cols[0], "in-dev", &mut draft.input_device, &devices.inputs);
+            device_combo(&mut cols[0], "in-dev", &mut draft.input_device, &devices.inputs, devices.default_input.as_deref());
             field_label(&mut cols[1], "Output device");
-            device_combo(&mut cols[1], "out-dev", &mut draft.output_device, &devices.outputs);
+            device_combo(&mut cols[1], "out-dev", &mut draft.output_device, &devices.outputs, devices.default_output.as_deref());
             field_label(&mut cols[0], "Input volume");
             // (Heard as it's dragged, kept when let go of.)
             match slide(&mut cols[0], "in-vol", st.settings.input_gain * 100.0, 0.0..=200.0, 1.0, Some(100.0), percent) {

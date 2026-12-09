@@ -4199,10 +4199,10 @@ impl Engine {
     pub fn refresh_devices(&self) {
         let shared = self.shared.clone();
         self.shared.rt.spawn_blocking(move || {
-            let (inputs, outputs) = audio::device::list_devices();
+            let audio::device::Listed { inputs, outputs, default_input, default_output } = audio::device::list_devices();
             let cameras = video::list_cameras();
             let screens = video::list_screens();
-            shared.state.write().devices = DeviceLists { inputs, outputs, cameras, screens };
+            shared.state.write().devices = DeviceLists { inputs, outputs, default_input, default_output, cameras, screens };
             (shared.repaint)();
         });
     }

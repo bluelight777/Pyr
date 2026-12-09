@@ -446,8 +446,11 @@ impl DevVoice {
 /// the terminal in debug builds. Returns the log file's path.
 fn init_logging(profile: Option<&str>) -> Option<std::path::PathBuf> {
     use tracing_subscriber::fmt::writer::MakeWriterExt;
+    // (pulseaudio=off, 0.16.19: the client that asks the sound server for its devices says
+    // "Reactor error: disconnected" each time Pyr closes it, which it does as soon as it has its
+    // answer: see pyr_engine's audio/server_devices.rs.)
     let filter = || {
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,pyr=info,pyr_engine=info".into())
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,pyr=info,pyr_engine=info,pulseaudio=off".into())
     };
     let dir = pyr_engine::config::config_dir(profile);
     let path = dir.join("pyr.log");

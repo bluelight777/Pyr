@@ -14,8 +14,9 @@ fi
 # (Nov 29, 0.16.12) The voice call is locked. Blue: "the voice call is perfect, lock this in and
 # don't ever change it." CLAUDE.md says what that covers; only his own words asking for a change
 # to it (in PYR_VOICE_UNLOCK) let a commit touch it.
-voice=$(git diff --cached --name-only | grep -E '^(crates/engine/src/audio/|vendor/sonora/|vendor/sonora-aec3/|crates/engine/src/qos\.rs$|crates/engine/src/call\.rs$|crates/proto/src/ab\.rs$)')
-deps=$(git diff --cached -U0 -- crates/engine/Cargo.toml Cargo.toml | grep -E '^[-+][^-+]' | grep -Ei '(^[-+] *(cpal|opus|audiopus|deep_filter|tract-[a-z]+|nnnoiseless|rubato|realfft|rtrb|sonora)[ =])|vendor/sonora')
+# (0.16.19: vendor/cpal too, cpal patched to open a sound server's device by name.)
+voice=$(git diff --cached --name-only | grep -E '^(crates/engine/src/audio/|vendor/sonora/|vendor/sonora-aec3/|vendor/cpal/|crates/engine/src/qos\.rs$|crates/engine/src/call\.rs$|crates/proto/src/ab\.rs$)')
+deps=$(git diff --cached -U0 -- crates/engine/Cargo.toml Cargo.toml | grep -E '^[-+][^-+]' | grep -Ei '(^[-+] *(cpal|opus|audiopus|deep_filter|tract-[a-z]+|nnnoiseless|rubato|realfft|rtrb|sonora)[ =])|vendor/sonora|vendor/cpal')
 locked=$(python3 - <<'PY'
 import subprocess, re
 names = {"cpal", "opus", "audiopus", "audiopus_sys", "deep_filter", "nnnoiseless", "rubato", "realfft", "rtrb",

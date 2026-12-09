@@ -106,6 +106,10 @@ x11rb = { version = "0.13", features = ["screensaver", "xinput"] }
 # engine's own runtime (tokio, as rfd has it in the app).
 ashpd = { version = "0.11.1", default-features = false, features = ["tokio"] }
 futures-util = "0.3.34"
+# (0.16.19) The sound server's microphones and speakers, by its names for them (as Discord lists
+# them): asked of PulseAudio, or PipeWire through its PulseAudio side (audio/server_devices.rs).
+pulseaudio = "0.3.2"
+futures = "0.3.34"
 # Screen sharing on Wayland (Hyprland, Sway…): the wlr-screencopy protocol, into shared memory.
 wayland-client = "0.31.15"
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }

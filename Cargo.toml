@@ -51,6 +51,9 @@ sonora-aec3 = { path = "vendor/sonora-aec3" }
 # (0.16.18) egui's Wayland clipboard, with files dropped on Pyr's window (winit 0.30 takes none on
 # Wayland): see vendor/smithay-clipboard/src/dnd.rs.
 smithay-clipboard = { path = "vendor/smithay-clipboard" }
+# (0.16.19) cpal with ALSA opening a sound server's device by name (vendor/cpal/PYR.md): part of the
+# voice call, locked as it is.
+cpal = { path = "vendor/cpal" }
 
 # Smaller release builds (whole-program LTO): `--profile dist`.
 [profile.dist]

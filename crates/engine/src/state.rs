@@ -699,6 +699,10 @@ pub struct Toast {
 pub struct DeviceLists {
     pub inputs: Vec<(String, String)>,
     pub outputs: Vec<(String, String)>,
+    /// (0.16.19) The name of the microphone and speakers Default is, where it's known (Linux,
+    /// from the sound server): shown with Default, as Discord's System Default.
+    pub default_input: Option<String>,
+    pub default_output: Option<String>,
     pub cameras: Vec<(String, String)>,
     pub screens: Vec<crate::video::ScreenSource>,
 }

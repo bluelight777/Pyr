@@ -9,6 +9,8 @@ pub mod mic_echo;
 pub mod mixer;
 pub mod pc_sound;
 pub mod resample;
+#[cfg(target_os = "linux")]
+pub mod server_devices;
 pub mod spectrum;
 pub mod stream;
 pub mod stream_echo;
