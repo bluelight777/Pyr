@@ -4067,6 +4067,39 @@ impl Engine {
         (self.shared.repaint)();
     }
 
+    /// Settings → Voice & Video (0.16.18, Blue: "there should be either an input and output
+    /// test button in pyr audio", then "or like when you drop the output volume bar you hear a
+    /// slight beep you know where its at"): Test output's tune (`sfx::output_test`), or with
+    /// `beep` the beep when Output volume is let go of (`sfx::volume_beep`), on my output device
+    /// at my output volume, as people's voices come out. In a call, or while the mic test runs,
+    /// it goes through that sound's mixer, as a soundboard sound tried out does: in step with
+    /// the rest and in what the echo canceller hears, so it doesn't go out to the others through
+    /// my microphone. Otherwise on the notification sounds' own stream.
+    pub fn test_output(&self, beep: bool) {
+        let pcm: soundboard::Pcm = Arc::new(if beep { sfx::volume_beep() } else { sfx::output_test() });
+        // (Played as nobody's: no one's voice meter lights for it.)
+        const NOBODY: SessionId = SessionId::MAX;
+        let mixer = self.shared.call.lock().as_ref().and_then(|c| c.audio.as_ref().map(|a| a.mixer.clone()));
+        let mixer = mixer.or_else(|| self.shared.mic_test.lock().as_ref().map(|a| a.mixer.clone()));
+        if let Some(m) = mixer {
+            // (The mixer's master is my output volume; it's heard from its next 10 ms or so.)
+            m.lock().play_effect(pcm, 1.0, NOBODY);
+            if !beep {
+                sfx::set_test_play(sfx::TestPlay::Started(std::time::Instant::now() + std::time::Duration::from_millis(30)));
+            }
+            return;
+        }
+        let (device, volume) = {
+            let st = self.shared.state.read_recursive();
+            (st.settings.output_device.clone(), st.settings.output_volume)
+        };
+        match &self.shared.sfx {
+            Some(sfx) if beep => sfx.play_stereo(pcm, device, volume),
+            Some(sfx) => sfx.play_test(pcm, device, volume),
+            None => sfx::set_test_play(sfx::TestPlay::Failed(std::time::Instant::now())),
+        }
+    }
+
     /// Hear yourself (with all processing applied) to check your microphone.
     pub fn start_mic_test(&self) {
         self.shared.state.write().mic_test = true;

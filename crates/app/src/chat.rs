@@ -1587,13 +1587,24 @@ impl PyrApp {
                     resp.request_focus();
                 }
                 // Ctrl+V with an image on the clipboard: egui only reports text pastes, so
-                // look at the keys ourselves.
+                // look at the keys ourselves: held, asked of the desktop (X11, Windows), or
+                // (0.16.18, Wayland, where they can't be asked) the V let go of after a press
+                // egui kept as a paste. Once a press, either way.
+                let swallowed = paste_swallowed(ui, &mut self.ui.v_seen);
                 if files_ok && resp.has_focus() {
                     let down = ui.input(|i| i.modifiers.command) && paste_keys_down();
-                    if down && !self.ui.paste_down {
+                    let by_keys = down && !self.ui.paste_down;
+                    if by_keys || (swallowed && !self.ui.pasted_by_keys) {
+                        if !by_keys {
+                            tracing::info!("paste: Ctrl+V seen let go of (the keys weren't seen down)");
+                        }
                         paste_files(self, &draft_key, crate::images::upload_limit(s), ui.ctx(), acts);
                     }
+                    self.ui.pasted_by_keys |= by_keys;
                     self.ui.paste_down = down;
+                }
+                if swallowed {
+                    self.ui.pasted_by_keys = false;
                 }
                 let tip = if s.has(pyr_proto::control::KLIPY_FEATURE) && !s.info.klipy_key.is_empty() {
                     "Search GIFs (or type /giphy or /klipy)"
@@ -1833,6 +1844,28 @@ fn paste_files(app: &mut PyrApp, draft: &(String, ChannelId), limit: u64, ctx: &
     for (name, bytes) in files {
         add_attachment(&mut app.ui.attach, draft, name, bytes, limit, ctx, acts);
     }
+}
+
+/// Whether V was let go of this frame without its press having been seen: egui keeps a paste's
+/// press (Ctrl+V) to itself, text or not, so it was one. (0.16.18: on Wayland the keys can't be
+/// asked of the desktop, as `paste_keys_down` asks X, which sees only its own windows' keys, so a
+/// picture copied there never pasted. Prog, on Omarchy: "I have trouble both pasting an image in
+/// here".)
+fn paste_swallowed(ui: &egui::Ui, v_seen: &mut bool) -> bool {
+    ui.input(|i| {
+        let mut swallowed = false;
+        for e in &i.events {
+            if let egui::Event::Key { key: egui::Key::V, pressed, .. } = e {
+                if *pressed {
+                    *v_seen = true;
+                } else {
+                    swallowed |= !*v_seen;
+                    *v_seen = false;
+                }
+            }
+        }
+        swallowed
+    })
 }
 
 /// V and Ctrl (or Cmd) are held right now.

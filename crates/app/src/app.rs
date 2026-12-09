@@ -230,6 +230,9 @@ pub enum Act {
     InputGain { gain: f32, save: bool },
     Settings(Settings),
     MicTest(bool),
+    /// Settings → Voice & Video's Test output (0.16.18), or with `beep` the beep when Output
+    /// volume is let go of.
+    TestOutput { beep: bool },
     RefreshDevices,
     DiscardPending { key: String, channel: ChannelId, nonce: String },
     Copy(String),
@@ -610,6 +613,17 @@ pub struct UiState {
     pub settings_tab_next: Option<u8>,
     /// The mute shortcut being set (Settings → Voice & Video): what's said under it.
     pub mute_rec: Option<crate::settings::MuteRec>,
+    /// When Test output was clicked (Settings → Voice & Video, 0.16.18): beside it, which part
+    /// of its tune is playing.
+    pub output_test: Option<Instant>,
+    /// (0.16.18) Files are being dragged over the window on Wayland (see `images::wayland_drops`).
+    pub wayland_drag: bool,
+    /// (0.16.18) A V pressed was seen since the last let go of (see `chat::paste_swallowed`), and
+    /// the keys pasted the clipboard's files or picture already (on X11 and Windows).
+    pub v_seen: bool,
+    pub pasted_by_keys: bool,
+    /// Test output's tune couldn't be played (its speakers didn't open): said under it.
+    pub output_test_failed: bool,
     /// Settings → Claude: what's set up where.
     pub claude_setup: Option<crate::appearance::ClaudeSetup>,
     /// The library owner's notes to senders, by submission, being written.
@@ -919,6 +933,7 @@ impl PyrApp {
                     e.stop_mic_test()
                 }
             }
+            Act::TestOutput { beep } => e.test_output(beep),
             Act::RefreshDevices => e.refresh_devices(),
             Act::DiscardPending { key, channel, nonce } => e.discard_pending(&key, channel, &nonce),
             Act::Copy(text) => ctx.copy_text(text),
@@ -1345,6 +1360,13 @@ impl PyrApp {
 }
 
 impl eframe::App for PyrApp {
+    /// (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
+    /// them there on X11 and Windows (see `images::wayland_drops`).
+    #[cfg(target_os = "linux")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` makes the window crash once the
         // way it does when the graphics card goes away, to see it opened again (see `main`).

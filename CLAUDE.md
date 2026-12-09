@@ -74,3 +74,9 @@ the echo test before anything that changes the echo canceller ships).
 - Disk is tight: delete films and captures once they're looked at; never sweep /tmp.
 - A Pyr window on a casino game page draws all the time (most of a core, here): park test
   apps on a text channel when they're not being filmed.
+- `vendor/smithay-clipboard` (0.16.18) is egui's Wayland clipboard (crates.io's 0.7.3) with files
+  dropped on Pyr's window added (`src/dnd.rs`): winit 0.30 takes no drops on Wayland, and a
+  compositor sends drags to a program's first data device (Hyprland to that one alone), which is
+  this clipboard's, so they're heard there. Keep it at the version egui-winit takes (the patch in
+  `Cargo.toml` does nothing otherwise, and drops stop working on Wayland). Tried on a headless sway
+  with `rebuild/tools/release-0.16.18/wayland/wl.sh` (vdrag drags files, wl-copy and wtype paste).

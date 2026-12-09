@@ -251,6 +251,13 @@ fn main() -> eframe::Result<()> {
                     options,
                     Box::new(move |cc| {
                         theme::install(&cc.egui_ctx);
+                        // (0.16.18) Files dropped on the window on Wayland wake it (see
+                        // images::wayland_drops).
+                        #[cfg(target_os = "linux")]
+                        {
+                            let ctx = cc.egui_ctx.clone();
+                            smithay_clipboard::dnd::set_waker(move || ctx.request_repaint());
+                        }
                         // (The window's up: watched again, if it was being opened again.)
                         watchdog::reopening(false);
                         // (For `surface_error`: the graphics card's queue.)

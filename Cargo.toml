@@ -5,7 +5,7 @@ members = ["crates/poker", "crates/proto", "crates/server", "crates/engine", "cr
 exclude = ["plugins"]
 
 [workspace.package]
-version = "0.16.17"
+version = "0.16.18"
 edition = "2024"
 rust-version = "1.91"
 license = "MIT OR Apache-2.0"
@@ -48,6 +48,9 @@ panic = "unwind"
 [patch.crates-io]
 sonora = { path = "vendor/sonora" }
 sonora-aec3 = { path = "vendor/sonora-aec3" }
+# (0.16.18) egui's Wayland clipboard, with files dropped on Pyr's window (winit 0.30 takes none on
+# Wayland): see vendor/smithay-clipboard/src/dnd.rs.
+smithay-clipboard = { path = "vendor/smithay-clipboard" }
 
 # Smaller release builds (whole-program LTO): `--profile dist`.
 [profile.dist]

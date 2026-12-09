@@ -47,7 +47,7 @@ const PAGES: &[Page] = &[
         words: "voice video audio microphone mic input output device speakers headphones headset volume loudness test check push talk ptt key \
                 shortcut keybind hotkey mute unmute activity sensitivity threshold automatic noise suppression isolation echo cancellation gain \
                 quality bitrate kbps qos \
-                priority meter meters visualizer soundboard sounds join camera webcam screen share stream quality devices",
+                priority meter meters visualizer soundboard sounds join camera webcam screen share stream quality devices beep tune left right",
     },
     Page {
         id: 4,
@@ -517,6 +517,15 @@ fn level_pills(ui: &mut egui::Ui, level: Option<f32>) {
         };
         p.rect_filled(pill, crate::theme::r(2), c);
     }
+}
+
+/// One of Test output's parts (Left, Right, Both) beside its button: lit while it plays.
+fn part_chip(ui: &mut egui::Ui, name: &str, lit: bool) {
+    let g = ui.painter().layout_no_wrap(name.to_string(), theme::bold_font(12.5), if lit { Color32::WHITE } else { theme::DIM() });
+    let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 26.0, 28.0), Sense::hover());
+    let fill = if lit { theme::EMBER() } else { theme::mix(theme::ELEV2(), theme::MAIN(), 0.2) };
+    ui.painter().rect_filled(r, crate::theme::r(14), fill);
+    ui.painter().galley(r.center() - g.size() / 2.0, g, Color32::WHITE);
 }
 
 /// A list of devices to choose from ("Default" first), as wide as there's room for.
@@ -1078,7 +1087,60 @@ impl PyrApp {
         }
     }
 
-    /// Voice & Video: devices and volumes, the mic test, input mode and sensitivity, voice
+    /// Test output's button (0.16.18), and beside it its tune's parts (Left, Right, Both), the
+    /// one coming out lit: from when it started coming out of the speakers (opening them can
+    /// take a moment), not from the click. Deafened in a call nothing would be heard (the call's
+    /// sound plays it): it says so instead; speakers that couldn't be opened for it are said too.
+    fn output_test_row(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        use pyr_engine::sfx::{OUTPUT_TEST, TestPlay};
+        let end = OUTPUT_TEST[2].2;
+        let now = std::time::Instant::now();
+        // While it plays: how far into the tune (None before it starts coming out).
+        let mut playing: Option<Option<f32>> = None;
+        if let Some(clicked) = self.ui.output_test {
+            match pyr_engine::sfx::test_play() {
+                Some(TestPlay::Started(at)) if at >= clicked => {
+                    let t = (now >= at).then(|| (now - at).as_secs_f32());
+                    if t.is_none_or(|t| t < end) {
+                        playing = Some(t);
+                    }
+                }
+                Some(TestPlay::Failed(at)) if at >= clicked => self.ui.output_test_failed = true,
+                // (Opening the speakers: a few seconds at most.)
+                _ if clicked.elapsed() < std::time::Duration::from_secs(4) => playing = Some(None),
+                _ => self.ui.output_test_failed = true,
+            }
+            if playing.is_none() {
+                self.ui.output_test = None;
+            }
+        }
+        let deafened = st.call.as_ref().is_some_and(|c| c.deafened);
+        ui.horizontal(|ui| {
+            let label = if playing.is_some() { "Playing\u{2026}" } else { "Test output" };
+            let b = ui.add_enabled(playing.is_none() && !deafened, theme::primary_button(label).min_size(vec2(124.0, 36.0)));
+            let b = if deafened { b.on_disabled_hover_text("You're deafened: undeafen to hear it") } else { b };
+            if b.clicked() {
+                self.ui.output_test = Some(now);
+                self.ui.output_test_failed = false;
+                acts.push(Act::TestOutput { beep: false });
+            }
+            ui.add_space(8.0);
+            let part = playing.flatten().and_then(|t| OUTPUT_TEST.iter().rposition(|p| p.1 <= t));
+            for (i, (name, _, _)) in OUTPUT_TEST.iter().enumerate() {
+                part_chip(ui, name, part == Some(i));
+            }
+        });
+        if playing.is_some() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(30));
+        }
+        if deafened {
+            fine(ui, "You're deafened in your call: undeafen to hear Test output.");
+        } else if self.ui.output_test_failed {
+            fine(ui, "Pyr couldn't play it: your output device didn't open. Check it's plugged in and chosen above.");
+        }
+    }
+
+    /// Voice & Video: devices and volumes, testing them, input mode and sensitivity, voice
     /// processing, voice meters, the soundboard, the camera and screen sharing.
     fn voice_page(&mut self, ui: &mut egui::Ui, st: &AppState, draft: &mut Settings, acts: &mut Vec<Act>) {
         let devices = &st.devices;
@@ -1098,17 +1160,29 @@ impl PyrApp {
                 Slid::No => {}
             }
             field_label(&mut cols[1], "Output volume");
+            // Let go of, it beeps at the new volume, as loud as people will sound (0.16.18,
+            // Blue: "like when you drop the output volume bar you hear a slight beep you know
+            // where its at").
             match slide(&mut cols[1], "out-vol", st.settings.output_volume * 100.0, 0.0..=200.0, 1.0, Some(100.0), percent) {
                 Slid::Live(v) => acts.push(Act::OutputVolume { volume: v / 100.0, save: false }),
-                Slid::Done(v) => acts.push(Act::OutputVolume { volume: v / 100.0, save: true }),
+                Slid::Done(v) => {
+                    acts.push(Act::OutputVolume { volume: v / 100.0, save: true });
+                    acts.push(Act::TestOutput { beep: true });
+                }
                 Slid::No => {}
             }
         });
-        heading(ui, "Mic test");
-        note(ui, "Having mic trouble? Start a test and say something: you'll hear yourself the way others hear you, with everything below applied.");
+        // (0.16.18, Blue: "there should be either an input and output test button in pyr
+        // audio". The mic test was here before as Let's check; Test output is new.)
+        heading(ui, "Test input and output");
+        note(
+            ui,
+            "Having trouble? Test input and say something: you'll hear yourself the way others hear you, with everything below \
+             applied. Test output plays a short tune on your left, then your right, then both, about as loud as people will sound.",
+        );
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            let label = if st.mic_test { "Stop testing" } else { "Let's check" };
+            let label = if st.mic_test { "Stop testing" } else { "Test input" };
             if ui.add(theme::primary_button(label).min_size(vec2(124.0, 36.0))).clicked() {
                 acts.push(Act::MicTest(!st.mic_test));
             }
@@ -1118,6 +1192,7 @@ impl PyrApp {
         if st.mic_test {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
+        self.output_test_row(ui, st, acts);
 
         divider(ui);
         heading(ui, "Input mode");
@@ -1140,7 +1215,7 @@ impl PyrApp {
                     draft.vad_threshold_db = v;
                 }
                 if level.is_none() {
-                    fine(ui, "Your level shows here while you test your mic (Let's check) or are in voice.");
+                    fine(ui, "Your level shows here while you test your input (Test input) or are in voice.");
                 } else if !draft.vad_auto {
                     fine(ui, "Talk normally: when you speak the bar should go past the knob, into the green, and stay short of it when you don't.");
                 }
@@ -1182,7 +1257,7 @@ impl PyrApp {
                 NoiseSuppression::Isolation => {
                     "Only your voice gets through: typing, mouse clicks, fans, machines, TVs, people talking in the room and sounds between \
                      your words are cut, and on Windows 11 what your PC itself plays out of your speakers (a game, a show). Someone talking \
-                     right next to you as loudly as you can still be heard. Try it with Let's check."
+                     right next to you as loudly as you can still be heard. Try it with Test input."
                 }
             },
         );
@@ -1194,7 +1269,7 @@ impl PyrApp {
             "Needed if you use speakers instead of headphones: it keeps what they play from going back out through your microphone. \
              With headphones it stands aside by itself.",
         );
-        // What it's doing right now (in a call, or while Let's check runs).
+        // What it's doing right now (in a call, or while Test input runs).
         if draft.echo_cancellation
             && let Some(now) = self.engine.mic_echo()
         {
