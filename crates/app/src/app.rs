@@ -1380,6 +1380,9 @@ impl eframe::App for PyrApp {
             }
         }
         crate::watchdog::step("starting a frame");
+        // On Wayland, frames are paced here, never by a swap waiting on the desktop (a window out
+        // of sight waited there until it was back, and stopped answering): frame_pace.rs.
+        crate::frame_pace::frame(ctx.input(|i| i.viewport().focused.unwrap_or(true) && !i.viewport().minimized.unwrap_or(false)));
         // Up after an update (a few frames in, so the window's on screen): the Pyr that updated
         // us can close.
         if self.frames_shown < 3 {
