@@ -654,6 +654,36 @@ five files in library.tar and as listed by their SHA-256.
   too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
   1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
 
+0.16.17 (Dec 9): a conversation shorter than the window sits at its bottom. Blue, with a picture of
+his conversation with Sir Alpha: "why is there a big space in my an Sir Alpha's conversation on the
+bottom." It was the room left below a conversation shorter than the window: Pyr laid messages out
+from the top, so what didn't fill the window left the rest empty under the newest message (Discord
+stacks them from the bottom). In d533221: chat.rs's `bottom_fit` (tested: a short conversation at
+the bottom, staying there as messages come; grown past the window, from its newest messages; room
+again when the window's made taller) and `ChatScroll::room`, the room kept above a short one and
+laid out with it next time (a pass that would lay it out differently is drawn again before
+anything shows, as a misplaced one was). Every conversation: direct messages, groups, channels and
+the chat beside a call. No voice files touched.
+- Tried live with no network (`rebuild/tools/release-0.16.17/e2e`: `dm.sh up`, then `ui.sh`
+  clicking): a server, "Brethren of Blood", Blue's Pyr and Marcus's on test screens; a direct
+  message between them (three of Blue's, two of Marcus's). 0.16.16's Pyr and this one back to back
+  on the same conversation, the same window, nothing else touched: 0.16.16's left 407 pixels empty
+  between the newest message and the box you write in; this one's 43 (the typing line's room and the
+  end's), the room above the conversation's start. Filmed at 30 frames a second: a message from
+  Marcus coming in (the conversation moved up by it in one frame, nothing between); sixteen of
+  Blue's sent one by one until it was longer than the window (its newest line on the same row in
+  every one of 1,200 frames, and the start went off the top); scrolled up, a message coming kept the
+  view where it was (scrolled down, it was there); #General, short, kept at its bottom as the window
+  went from 960 to 640 tall and back.
+- Released Dec 9 as 0.16.16 was, with 0.16.15's guild server (nothing of it changed): tests in
+  release mode 499, all passed (the app 169, the engine 147, pyr-proto 67, the server 116),
+  bottom_fit's two among them. Built (Windows's from nothing, its build folder gone: older copies of
+  the dependencies' builds in target/release/deps let go to make room), packed and checked
+  (`check-01617.py`: 101 checks, all good; that chat.rs lays a conversation out by bottom_fit, and
+  that the source built is the one committed, among them). On Blue's PC in
+  `Downloads\pyr-release-0.16.17`, all 54 files read back by their SHA-256. publish.cmd puts it
+  up. Not tried on Windows itself. (`rebuild/tools/release-0.16.17`.)
+
 0.16.16 (Dec 7): the camera can be set to Off. Blue: "under video settings it has Default, I want
 to be able to select off. So my camera is off by default." His pick: it stays off. In 7491648:
 Settings, Voice & Video's camera list has Off under Default; with it, no camera comes on in any call
