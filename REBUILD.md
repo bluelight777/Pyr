@@ -654,6 +654,65 @@ five files in library.tar and as listed by their SHA-256.
   too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
   1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
 
+0.16.18 (Dec 9): Test input and Test output, a beep when Output volume is let go of; pasting and
+dropping files on Wayland. Blue: "there should be either an input and output test button in pyr
+audio", then "or like when you drop the output volume bar you hear a slight beep you know where its
+at". Settings, Voice & Video, under the devices: Test input and output. The mic test (Let's check)
+is Test input; Test output beside it plays a tune made here (sfx.rs `output_test`: two notes on the
+left, the same on the right, a chord on both; each part at `TEST_DB`, -20 dBFS while it sounds, as
+loud as speech comes through) on the output device at the output volume. In a call (or while the mic
+test runs) it goes through that sound's mixer, as a soundboard sound tried out does (in what the
+echo canceller hears, so not out to the others; played as nobody's, so no tile lights); else on the
+notification sounds' stream (`Sfx::play_test`). Its parts (Left, Right, Both) are lit beside the
+button from when it really starts (`sfx::test_play`: opening the speakers takes a moment), and
+speakers that don't open for it, or stop taking sound, are said. Deafened in a call, the button's
+off and says why. Letting go of Output volume (a drag, a click, a double-click to 100%, an arrow
+key) beeps at the new volume (`volume_beep`, 150 ms, the same level), after the volume's set. No
+voice files touched. And Prog, on Omarchy: "I have trouble both pasting an image in here and drag
+dropping in Pyr". On Wayland, Ctrl+V's keys were asked of X (`paste_keys_down`), which sees none of
+a Wayland window's keys, and egui keeps a paste's press to itself: a paste is now also known by V
+let go of without its press seen (`chat::paste_swallowed`; once a press either way,
+`pasted_by_keys`). arboard reads and writes the Wayland clipboard (`wayland-data-control`:
+wlr-data-control, Hyprland, Sway, KDE; X where a desktop has none). winit 0.30 takes no file drops
+on Wayland, and a compositor sends drags to a program's first data device (Hyprland to that one
+alone), which is egui's Wayland clipboard's: `vendor/smithay-clipboard` (crates.io's 0.7.3 with
+`src/dnd.rs`, patched in) takes a drag of files (`text/uri-list`) as a copy (never a move), reads
+the list when dropped and queues it; the app puts it into its window's input
+(`images::wayland_drops`, eframe's raw input hook), where a drop is taken as on X11 and Windows.
+CLAUDE.md says to keep the copy at egui-winit's version.
+- Heard live with no network (`rebuild/tools/release-0.16.18/e2e`: `out.sh up`, `ui.sh` clicking,
+  `out.sh rec` recording what Pyr plays into a PulseAudio of its own, `hear.py` measuring it):
+  0.16.17 and this build back to back on the same page (Let's check, then Test input and Test output
+  beside it). Test output out of a call: left alone at -20.00 dBFS (the right silent), the right
+  alone 0.81 s later, then both, -20.00 each. Output volume dragged to 50% and let go: one beep at
+  -26.02 dBFS (-6.02, as 50% is), none while dragged; back at 100%: -20.00. In a call: the same tune
+  through the call's own stream (one stream playing before and during it; out of a call it opens its
+  own), -20.2 dBFS. Deafened: the button off, saying why. Filmed, its parts lit Left, Right, Both
+  0.8 s apart from when the sound started. On the test screen with software drawing (two cores),
+  Settings' Voice & Video page draws all the time (0.16.17's too: its voice meter looks move), and
+  starved the speakers' stream now and then: Test output then said it couldn't play.
+- Wayland tried on a headless sway with XWayland beside it, as Omarchy has
+  (`rebuild/tools/release-0.16.18/wayland`: `wl.sh`, vdrag a drag source of its own, wl-copy, wtype,
+  vinput): Pyr natively on Wayland (xdg_shell). 0.16.17: a picture copied, Ctrl+V in the message box
+  did nothing; a photo dragged over it showed nothing, and the drag was refused. This build: the
+  picture pasted (pasted-image.png), the drop sheet showed while the photo was over the window and
+  it was taken on the drop (the source told text/uri-list was taken, as a copy, and finished), a
+  drag taken back out left nothing; words pasted as words with no picture; the message sent with
+  both pictures; Copy picture put image/png on the Wayland clipboard (read back with wl-paste: the
+  same pixels) and pasted back into Pyr. On X11 (xclip): Ctrl+V held, one picture (the keys'); a
+  quick tap the keys missed, one picture (the let go's). Not tried on a real Hyprland or KDE, and on
+  GNOME (no data control) a picture is still read through X.
+- Released Dec 9 as 0.16.17 was, with 0.16.15's guild server (nothing of it changed): tests in
+  release mode 502, all passed (the app 169, the engine 148, pyr-proto 67, the server 116, the
+  vendored clipboard 2), this release's among them. Built, packed and checked (`check-01618.py`: 126
+  checks, all good, once its own check of lib.rs was given the lines as committed; among them the
+  programs' new words, the Wayland parts in the Linux program alone, the lock file since 0.16.17
+  (wl-clipboard-rs and what it takes added, smithay-clipboard from vendor/, nothing else; the voice
+  call's libraries as they were) and no voice file changed since). The release's own Linux program
+  tried once more on the headless sway: a picture pasted, a photo dropped. On Blue's PC in
+  `Downloads\pyr-release-0.16.18`, all 54 files read back by their SHA-256. publish.cmd puts it up.
+  Not tried on Windows itself. (`rebuild/tools/release-0.16.18`.)
+
 0.16.17 (Dec 9): a conversation shorter than the window sits at its bottom. Blue, with a picture of
 his conversation with Sir Alpha: "why is there a big space in my an Sir Alpha's conversation on the
 bottom." It was the room left below a conversation shorter than the window: Pyr laid messages out
