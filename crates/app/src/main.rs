@@ -16,6 +16,7 @@ mod icons;
 mod avatar_edit;
 mod emoji;
 mod emoji_picker;
+mod frame_pace;
 mod gallery;
 mod game_bridge;
 mod giphy;
@@ -241,6 +242,13 @@ fn main() -> eframe::Result<()> {
         loop {
             let mut options = eframe::NativeOptions { viewport: viewport.clone(), renderer: r, ..Default::default() };
             options.wgpu_options.on_surface_error = std::sync::Arc::new(surface_error);
+            // On Wayland a swap never waits for the desktop to draw (it never does for a window
+            // out of sight, and the window stopped answering): Pyr paces its frames itself
+            // (frame_pace.rs).
+            if frame_pace::own_pace() {
+                options.vsync = false;
+                options.wgpu_options.present_mode = eframe::wgpu::PresentMode::AutoNoVsync;
+            }
             let (profile_now, join, handoff, app_title) = (profile.clone(), join.take(), handoff.clone(), title.clone());
             let (kept_now, window_now, repaint_now) = (kept.clone(), window.clone(), repaint.clone());
             #[cfg(windows)]
