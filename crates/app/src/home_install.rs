@@ -10,6 +10,7 @@
 //! ~/.local/share/pyr/app/current  -> 0.16.7
 //! ~/.local/bin/pyr                -> ~/.local/share/pyr/app/current/pyr
 //! ~/.local/share/applications/pyr.desktop (your apps menu, and pyr:// invite links)
+//! ~/.local/share/applications/com.firelitgames.pyr.desktop (hidden: Pyr's name with the portals)
 //! ```
 //!
 //! An update (`install`) unpacks the new version's folder beside the others, points `current`
@@ -278,6 +279,10 @@ pub fn integrate_into(root: &Path, data: &Path, bin: &Path, desktop: bool) -> Ve
             notes.push(format!("the apps menu's entry: {e}"));
         }
     }
+    // The desktop portals' entry (push to talk outside Pyr's window, on Wayland).
+    if let Err(e) = put_portal_entry_in(&apps, &exec) {
+        notes.push(format!("the desktop portals' entry: {e}"));
+    }
     // The icon, at each size.
     for n in [16, 32, 48, 64, 128, 256, 512] {
         let from = cur.join("icons").join(format!("pyr-{n}.png"));
@@ -324,6 +329,49 @@ pub fn integrate_into(root: &Path, data: &Path, bin: &Path, desktop: bool) -> Ve
 
 /// The apps menu's entry when a version's folder has none of its own.
 const DESKTOP: &str = include_str!("../../../installer/linux/pyr.desktop");
+
+/// Puts the desktop portals' entry for Pyr in your apps folder, or puts it right, at every start
+/// (an update's `integrate` runs in the Pyr from before it, so it can't be left to that). Pyr tells
+/// the portals it's `com.firelitgames.pyr` (`hotkey::wayland`), and xdg-desktop-portal believes
+/// that only when an entry of that name is there: without one it says "App info not found", then
+/// gives Pyr no global shortcuts ("An app id is required"), and push to talk worked only while
+/// Pyr's own window had the keyboard (Prog on Hyprland, Dec 9).
+pub fn put_portal_entry() -> Result<(), String> {
+    let apps = data_home().ok_or("there's no home folder")?.join("applications");
+    let exec = match running() {
+        Some(root) => program(&root),
+        None => std::env::current_exe().map_err(|e| e.to_string())?,
+    };
+    put_portal_entry_in(&apps, &exec)
+}
+
+/// `put_portal_entry` into `apps`, for the program `exec`: written only when it isn't there as it
+/// should be.
+fn put_portal_entry_in(apps: &Path, exec: &Path) -> Result<(), String> {
+    let entry = portal_entry(&desktop_entry(DESKTOP, exec));
+    let path = apps.join(format!("{}.desktop", pyr_proto::DESKTOP_ID));
+    if std::fs::read_to_string(&path).ok().as_deref() == Some(entry.as_str()) {
+        return Ok(());
+    }
+    make_dir(apps).and_then(|()| write_atomic(&path, entry.as_bytes()))
+}
+
+/// The portals' entry: the apps menu's, hidden from the menu and opening no links (`pyr.desktop`
+/// does both).
+fn portal_entry(entry: &str) -> String {
+    let mut out = String::new();
+    for line in entry.lines() {
+        if line.starts_with("MimeType=") || line.starts_with("NoDisplay=") {
+            continue;
+        }
+        out.push_str(line);
+        out.push('\n');
+        if line.trim() == "[Desktop Entry]" {
+            out.push_str("NoDisplay=true\n");
+        }
+    }
+    out
+}
 
 /// The entry with `exec` as what it opens (quoted, as the desktop entry rules ask for a path with
 /// spaces in it), and invite links from before the rename too.
@@ -552,6 +600,8 @@ mod tests {
         assert_eq!(entry.matches("Exec=").count(), 2, "one Exec, one TryExec");
         assert_eq!(std::fs::read(data.join("icons/hicolor/64x64/apps/pyr.png")).unwrap(), b"icon 0.16.7");
         assert_eq!(std::fs::read_link(bin.join("pyr")).unwrap(), exec);
+        let portal = std::fs::read_to_string(data.join("applications/com.firelitgames.pyr.desktop")).unwrap();
+        assert!(portal.contains(&format!("Exec=\"{}\" %u\n", exec.display())), "{portal}");
         // Again after the next update: the same entry and link, the new icon.
         let (t, sha) = put(&d, "v2.tar.gz", &version("0.16.8"));
         install(&t, &sha, "0.16.8", &root).unwrap();
@@ -564,6 +614,32 @@ mod tests {
         let notes = integrate_into(&root, &data, &bin, false);
         assert!(notes.iter().any(|n| n.contains("file of yours")), "{notes:?}");
         assert_eq!(std::fs::read(bin.join("pyr")).unwrap(), b"#!/bin/sh\necho mine\n");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_portals_find_pyr_by_its_app_id() {
+        // xdg-desktop-portal takes Pyr's app id only with a desktop entry of that name: hidden
+        // from the apps menu, opening no links, opening this Pyr.
+        let d = tmp("portal");
+        let apps = d.join("applications");
+        let exec = Path::new("/home/a b/.local/share/pyr/app/current/pyr");
+        put_portal_entry_in(&apps, exec).unwrap();
+        let path = apps.join(format!("{}.desktop", pyr_proto::DESKTOP_ID));
+        assert_eq!(path.file_name().unwrap(), "com.firelitgames.pyr.desktop");
+        let e = std::fs::read_to_string(&path).unwrap();
+        assert!(e.starts_with("[Desktop Entry]\nNoDisplay=true\n"), "{e}");
+        assert!(e.contains("Exec=\"/home/a b/.local/share/pyr/app/current/pyr\" %u\n"), "{e}");
+        assert!(e.contains("\nName=Pyr\n") && e.contains("\nIcon=pyr\n") && e.contains("\nType=Application\n"), "{e}");
+        assert!(!e.contains("MimeType="), "{e}");
+        assert_eq!(e.matches("NoDisplay=").count(), 1, "{e}");
+        // As it should be already: left alone. Changed (Pyr moved): put right.
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        put_portal_entry_in(&apps, exec).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), before);
+        put_portal_entry_in(&apps, Path::new("/opt/pyr/pyr")).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Exec=\"/opt/pyr/pyr\" %u\n"));
         let _ = std::fs::remove_dir_all(&d);
     }
 
