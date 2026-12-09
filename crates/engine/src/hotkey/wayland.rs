@@ -211,11 +211,13 @@ async fn portal(inner: Arc<Mutex<Inner>>, down: Arc<AtomicBool>, id: String, tri
     };
     const NONE: &str = "your desktop has no global shortcuts for programs";
     // (A name of its own with the desktop however Pyr was started, so KDE keeps the key you gave
-    // it. An older portal can't: then it goes by how Pyr was started.)
-    if let Ok(app) = ashpd::AppID::try_from("com.firelitgames.pyr")
+    // it. An older portal can't: then it goes by how Pyr was started. A newer one takes it only
+    // with a desktop entry of that name, which the app puts in your apps folder at start; without
+    // it, no global shortcuts at all: "An app id is required".)
+    if let Ok(app) = ashpd::AppID::try_from(pyr_proto::DESKTOP_ID)
         && let Err(e) = ashpd::register_host_app(app).await
     {
-        tracing::debug!("push to talk: the portal didn't take Pyr's app id: {e}");
+        tracing::info!("push to talk: the portal didn't take Pyr's app id ({}): {e}", pyr_proto::DESKTOP_ID);
     }
     let gs = match GlobalShortcuts::new().await {
         Ok(g) => g,
