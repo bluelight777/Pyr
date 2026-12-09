@@ -1090,7 +1090,8 @@ impl PyrApp {
     /// Test output's button (0.16.18), and beside it its tune's parts (Left, Right, Both), the
     /// one coming out lit: from when it started coming out of the speakers (opening them can
     /// take a moment), not from the click. Deafened in a call nothing would be heard (the call's
-    /// sound plays it): it says so instead; speakers that couldn't be opened for it are said too.
+    /// sound plays it): it says so instead; speakers that didn't open for it, or stopped taking
+    /// sound, are said too.
     fn output_test_row(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
         use pyr_engine::sfx::{OUTPUT_TEST, TestPlay};
         let end = OUTPUT_TEST[2].2;
@@ -1136,7 +1137,7 @@ impl PyrApp {
         if deafened {
             fine(ui, "You're deafened in your call: undeafen to hear Test output.");
         } else if self.ui.output_test_failed {
-            fine(ui, "Pyr couldn't play it: your output device didn't open. Check it's plugged in and chosen above.");
+            fine(ui, "Pyr couldn't play it on your output device: it didn't open, or stopped taking sound. Check it's plugged in and chosen above.");
         }
     }
 
