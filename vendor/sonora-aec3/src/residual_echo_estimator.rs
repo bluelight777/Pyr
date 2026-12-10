@@ -129,6 +129,8 @@ pub(crate) struct ResidualEchoEstimator {
     /// hear: `AecState::set_echo_present`).
     initial_gain: Option<f32>,
     linear_seen: bool,
+    /// (Pyr) `ep_strength.absent_gain`: taken while the caller knows there's no echo to hear.
+    absent_gain: Option<f32>,
     erle_onset_compensation_in_dominant_nearend: bool,
     x2_noise_floor: [f32; FFT_LENGTH_BY_2_PLUS_1],
     x2_noise_floor_counter: [i32; FFT_LENGTH_BY_2_PLUS_1],
@@ -159,6 +161,7 @@ impl ResidualEchoEstimator {
             late_reflections_general_gain,
             initial_gain: config.ep_strength.initial_gain,
             linear_seen: false,
+            absent_gain: config.ep_strength.absent_gain,
             erle_onset_compensation_in_dominant_nearend,
             x2_noise_floor: [0.0; FFT_LENGTH_BY_2_PLUS_1],
             x2_noise_floor_counter: [0; FFT_LENGTH_BY_2_PLUS_1],
@@ -399,6 +402,9 @@ impl ResidualEchoEstimator {
             } else {
                 self.late_reflections_transparent_mode_gain
             }
+        } else if let Some(g) = self.absent_gain.filter(|_| aec_state.echo_present() == Some(false)) {
+            // (Pyr) Known not to be there: the caller's gain.
+            g
         } else if let Some(g) = self
             .initial_gain
             .filter(|_| !self.linear_seen && aec_state.echo_present() != Some(false))
@@ -512,6 +518,38 @@ mod tests {
         config.ep_strength.initial_gain = None;
         let estimator = ResidualEchoEstimator::new(&config, 1);
         let aec_state = AecState::new(&config, 1);
+        assert!(near(estimator.get_echo_path_gain(&aec_state, true), 0.01));
+    }
+
+    /// (Pyr) With `ep_strength.absent_gain`, the echo path gain while the caller knows there's
+    /// no echo to hear is that one (until the linear estimate can be used: then this isn't
+    /// asked); otherwise as without it.
+    #[test]
+    fn echo_path_gain_absent_gain_while_none_is_heard() {
+        let mut config = EchoCanceller3Config::default();
+        config.ep_strength.default_gain = 0.1;
+        config.ep_strength.initial_gain = Some(1.0);
+        config.ep_strength.absent_gain = Some(0.01);
+        let mut estimator = ResidualEchoEstimator::new(&config, 1);
+        let mut aec_state = AecState::new(&config, 1);
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-9;
+        // Not known, or known to be there: the initial gain, as before.
+        assert!(near(estimator.get_echo_path_gain(&aec_state, true), 1.0));
+        aec_state.set_echo_present(Some(true));
+        assert!(near(estimator.get_echo_path_gain(&aec_state, false), 1.0));
+        // Known not to be there: the absent gain, before the linear estimate and after.
+        aec_state.set_echo_present(Some(false));
+        assert!(near(estimator.get_echo_path_gain(&aec_state, true), 1e-4));
+        estimator.linear_seen = true;
+        assert!(near(estimator.get_echo_path_gain(&aec_state, false), 1e-4));
+        // Not known again: the default gain.
+        aec_state.set_echo_present(None);
+        assert!(near(estimator.get_echo_path_gain(&aec_state, true), 0.01));
+        // Unset: the default gain, the caller's word or not.
+        config.ep_strength.absent_gain = None;
+        let estimator = ResidualEchoEstimator::new(&config, 1);
+        let mut aec_state = AecState::new(&config, 1);
+        aec_state.set_echo_present(Some(false));
         assert!(near(estimator.get_echo_path_gain(&aec_state, true), 0.01));
     }
 

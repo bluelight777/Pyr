@@ -69,6 +69,19 @@ faintly to hear: the initial gain isn't taken. `None` (never called): as publish
 `config.rs`, `residual_echo_estimator.rs`, `aec_state.rs`, `echo_remover.rs`,
 `block_processor.rs`; one more test.
 
+## And with nothing coming back (Pyr 0.16.19)
+
+With `Some(false)` from the caller (headphones, or what's played too faint to hear) and its
+filter not usable (there's nothing for it to learn), AEC3 still took what's left of the echo to
+be what's played times `default_gain` squared: Pyr's 0.1, 20 dB under the speakers' sound.
+Under the others' talking that was over your own voice in places, and your voice went down 20 to
+40 dB there, for the first seconds of a call, until Pyr's detector was sure (Blue, Dec 9: "the
+mic doesn't pick up my voice sometimes, this usually happens initially the louder I talk and
+the more I talk it seems to get better"). One more setting: `ep_strength.absent_gain`, the gain
+taken while the caller says there's no echo to hear (None, as published, by default: then
+`default_gain`, as before). Pyr sets AEC3's own transparent-mode gain, 0.01. In
+`config.rs` and `residual_echo_estimator.rs`; one more test.
+
 ## Where
 
 Five files, each change marked "Pyr's addition": `config.rs` (the settings and their limits),

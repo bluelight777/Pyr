@@ -687,6 +687,11 @@ pub struct EpStrength {
     /// (Pyr) The echo path gain taken until the canceller's own filter can first be used, after
     /// which it's `default_gain`. None (as published): `default_gain` from the start.
     pub initial_gain: Option<f32>,
+    /// (Pyr) The echo path gain taken while the caller knows there's no echo to hear
+    /// (`AecState::set_echo_present(Some(false))`: headphones, or what comes back too faint to
+    /// hear), until its own filter can be used. None (as published): as without the caller's
+    /// word, `default_gain`.
+    pub absent_gain: Option<f32>,
 }
 
 impl Default for EpStrength {
@@ -700,6 +705,7 @@ impl Default for EpStrength {
             erle_onset_compensation_in_dominant_nearend: false,
             use_conservative_tail_frequency_response: true,
             initial_gain: None,
+            absent_gain: None,
         }
     }
 }

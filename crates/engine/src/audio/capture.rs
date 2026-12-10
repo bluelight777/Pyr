@@ -531,6 +531,13 @@ fn tune_aec3(c: &mut sonora::config::EchoCanceller3Config) {
     if !pyr_proto::ab::old("startecho") {
         c.ep_strength.initial_gain = Some(1.0);
     }
+    // (0.16.19) Once Pyr's own echo detector has heard none of what's played come back
+    // (headphones, or too faint to hear), what's left of the echo is taken to be 40 dB weaker
+    // than what's played (AEC3's own gain for when it takes it there's no echo), not 20 dB: see
+    // `aecnone`. `PYR_AB=aecnone` for 0.16.12's way.
+    if !pyr_proto::ab::old("aecnone") {
+        c.ep_strength.absent_gain = Some(0.01);
+    }
 }
 
 /// On speakers, the echo canceller keeps the room it has learned while both ends talk. Blue,
@@ -1532,6 +1539,8 @@ mod tests {
         // (0.16.12, `startecho`) At a call's start, until its filter can be used, it takes the
         // echo to be as loud as what's played (WebRTC's own default_gain), not 20 dB weaker.
         assert_eq!((c.ep_strength.initial_gain, d.ep_strength.initial_gain), (Some(1.0), None));
+        // (0.16.19, `aecnone`) With none of it heard coming back, 40 dB weaker than played.
+        assert_eq!((c.ep_strength.absent_gain, d.ep_strength.absent_gain), (Some(0.01), None));
         assert_eq!(format!("{:?}", c.suppressor.normal_tuning), format!("{:?}", d.suppressor.nearend_tuning));
         assert_eq!(c.suppressor.high_frequency_suppression.bands_in_limiting_gain, 0);
         // And nothing else.

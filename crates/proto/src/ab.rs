@@ -24,7 +24,10 @@
 //! cancellation: AEC3's two filters as published, 52 ms long and compared a block at a time,
 //! before 0.16.11), `startecho` (at a call's start, until its filter had learned the room, the
 //! echo canceller took the speakers' sound to come back 20 dB weaker than it's played, and could
-//! take it that none did while Pyr had found it in the microphone, before 0.16.12).
+//! take it that none did while Pyr had found it in the microphone, before 0.16.12), `aecnone`
+//! (with headphones, once Pyr's own detector had heard none of what's played come back, the echo
+//! canceller still took it to come back 20 dB weaker than played: your voice turned down under
+//! the others' in a call's first seconds, until the detector was sure, before 0.16.19).
 //!
 //! `PYR_CC=cubic` puts back QUIC's CUBIC congestion control instead of BBR (see [`bbr`]).
 //!
