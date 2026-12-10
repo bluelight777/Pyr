@@ -197,7 +197,28 @@ const ISO_FLOOR: f32 = 0.03;
 /// stretches of 200 ms; with the TV going on under you, 30 -> 42 of 243 (15 dB under) and 37 ->
 /// 54 of 255 (10 dB under): your softer words, nearly as quiet as the TV, go with it. Echo:
 /// `aec_eval`'s scenes with isolation the same. (`PYR_AB=tvgate`: as before.)
-const ISO_SURE_DB: f32 = 3.0;
+/// (0.16.19, Blue, Dec 9: "So the mic doesn't pick up my voice sometimes, this usually happens
+/// initially the louder I talk and the more I talk it seems to get better, but I don't want my
+/// voice blocked out like it does sometimes. Fix the voice so it picks up every word of mine.")
+/// Your usual level is the loudest quarter of your speech, and a phrase within 3 dB of it was all
+/// that started as yours where it didn't sound near: in a room with some noise (a fan, a PC's fans
+/// 15 dB under you) nothing does, so only your loudest words got through, and talking louder or
+/// longer helped. 6 dB now; as before (`ISO_SURE_STRICT_DB`) while the speakers play, so what
+/// comes back of the others' voices is held back as it was, and while a voice across the room (a
+/// TV) has been heard in the last minute (`FAR_VOICE_MS`), so its louder syllables aren't taken
+/// for yours (Blue, Nov 24, Mag's mother's TV: `a_tv_heard_lately_doesn_t_teach_isolation_your_level`). `onset_eval`'s dense phrases, your loud
+/// moments lost: a fan 45 dB down 18.2 -> 8.7%, a fan 50 dB down with you at -38 38.1 -> 33.3%,
+/// you at -40 6.1 -> 5.9%, at -45 7.3 -> 6.9%, on speakers with them talking and you at -40
+/// 45.1 -> 39.1%; `onset_eval`'s own phrases with a fan 40 dB down 13.0 -> 12.0%; `tv_eval` with a
+/// TV 10 dB under you, your talking the same (24 of 165 turned down), the TV heard 92 -> 100 of
+/// 289 s; `mag_eval` (speakers and a TV), the others' voices coming back 39 -> 42 of 196 s, the TV
+/// alone 25 -> 28 of 89 s, your talking the same; the start of a call's echo, `aec_eval` and
+/// `iso_ref_eval` the same. (6 and 9 dB everywhere, and 6 or 9 kept at 3 while the speakers play,
+/// tried too: 6 everywhere halved your talking turned down with the TV on, but let half as much
+/// again of the TV and of the others' voices out; rebuild/tools/release-0.16.19/ab/sure.)
+/// `PYR_AB=isosure`: 3 dB always, as before.
+const ISO_SURE_DB: f32 = 6.0;
+const ISO_SURE_STRICT_DB: f32 = 3.0;
 const ISO_LEARN_DB: f32 = 6.0;
 const ISO_ALIVE_MS: u64 = 2000;
 /// A near voice's dips between syllables: the microphone's level over the speech in the last
@@ -1223,7 +1244,8 @@ impl CapturePipeline {
             // any speech, as before: while the others' sound plays on, it isn't learned, and
             // asking for near-sounding speech then cut a quiet microphone's words.)
             let known = self.iso_ref_db > -90.0;
-            let sure = !known || own > self.iso_ref_db - ISO_SURE_DB || (self.near_like && own > self.iso_ref_db - ISO_START_DB);
+            let sure_db = if self.far || self.playing || self.far_voice(now) || pyr_proto::ab::old("isosure") { ISO_SURE_STRICT_DB } else { ISO_SURE_DB };
+            let sure = !known || own > self.iso_ref_db - sure_db || (self.near_like && own > self.iso_ref_db - ISO_START_DB);
             let alive = self.iso_sure_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(ISO_ALIVE_MS));
             if speech && sure && (self.voice_prob > 0.5 || mine) {
                 self.iso_sure_at = Some(now);

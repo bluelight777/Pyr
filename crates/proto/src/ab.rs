@@ -27,7 +27,10 @@
 //! take it that none did while Pyr had found it in the microphone, before 0.16.12), `aecnone`
 //! (with headphones, once Pyr's own detector had heard none of what's played come back, the echo
 //! canceller still took it to come back 20 dB weaker than played: your voice turned down under
-//! the others' in a call's first seconds, until the detector was sure, before 0.16.19).
+//! the others' in a call's first seconds, until the detector was sure, before 0.16.19),
+//! `isosure` (voice isolation: a phrase that didn't sound near started as yours only within 3 dB
+//! of your usual level, the speakers playing or not, so in a room with some noise only your
+//! loudest words got through, before 0.16.19).
 //!
 //! `PYR_CC=cubic` puts back QUIC's CUBIC congestion control instead of BBR (see [`bbr`]).
 //!
