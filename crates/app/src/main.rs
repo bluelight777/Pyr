@@ -28,6 +28,8 @@ mod images;
 mod titlebar;
 mod instance;
 mod invites;
+#[cfg(target_os = "linux")]
+mod lastwords;
 mod updating;
 mod looks;
 mod markdown;
@@ -287,7 +289,7 @@ fn main() -> eframe::Result<()> {
                         engine.set_focus_probe(tray::window_in_front);
                         // Writes what Pyr was doing to the log if its window ever stops
                         // responding.
-                        watchdog::start(engine.clone());
+                        watchdog::start(engine.clone(), repaint_now.clone());
                         // A crash or a freeze the last time Pyr was open is reported by itself
                         // (once, even if a second renderer is tried).
                         static LAST_RUN: std::sync::Once = std::sync::Once::new();
@@ -325,7 +327,11 @@ fn main() -> eframe::Result<()> {
                 )
             }));
             match run {
-                Ok(Ok(())) => return Ok(()),
+                Ok(Ok(())) => {
+                    // (Said, so a log that ends without it wasn't Pyr being closed.)
+                    tracing::info!("Pyr's window was closed: ending");
+                    return Ok(());
+                }
                 Ok(Err(e)) => {
                     tracing::warn!("renderer {r:?} failed: {e}");
                     last_err = Some(e);
@@ -442,6 +448,9 @@ impl DevVoice {
     }
 }
 
+/// How many earlier runs' logs are kept beside `pyr.log`.
+const PREVIOUS_LOGS: u32 = 5;
+
 /// Log to `pyr.log` in the config folder (the Windows app has no console), and also to
 /// the terminal in debug builds. Returns the log file's path.
 fn init_logging(profile: Option<&str>) -> Option<std::path::PathBuf> {
@@ -456,7 +465,13 @@ fn init_logging(profile: Option<&str>) -> Option<std::path::PathBuf> {
     let path = dir.join("pyr.log");
     // Keep the last run's log: after a freeze or a crash it's the one that says what happened
     // (and it goes along with bug reports).
-    let _ = std::fs::rename(&path, dir.join("pyr.previous.log"));
+    // (And the four before it, as pyr.previous.2.log to pyr.previous.5.log: Pyr that ends twice
+    // in a night, or is started again to see what happened, no longer loses the first log.)
+    let older = |n: u32| dir.join(if n == 1 { "pyr.previous.log".to_string() } else { format!("pyr.previous.{n}.log") });
+    for n in (1..PREVIOUS_LOGS).rev() {
+        let _ = std::fs::rename(older(n), older(n + 1));
+    }
+    let _ = std::fs::rename(&path, older(1));
     let file = std::fs::create_dir_all(&dir).ok().and_then(|_| std::fs::File::create(&path).ok());
     match file {
         Some(f) => {
@@ -467,7 +482,15 @@ fn init_logging(profile: Option<&str>) -> Option<std::path::PathBuf> {
                 use std::os::fd::IntoRawFd;
                 pyr_engine::last_words::install(dup.into_raw_fd());
             }
-            let writer = std::sync::Mutex::new(f).and(std::io::stderr);
+            // Linux: and the endings those leave out (lastwords.rs: told to end and by whom, an
+            // exit's code), and what Pyr and its libraries write to the standard error when it
+            // was going nowhere (then the log's own lines aren't written to it as well, or
+            // they'd be there twice).
+            #[cfg(target_os = "linux")]
+            let tee = !lastwords::install(&f);
+            #[cfg(not(target_os = "linux"))]
+            let tee = true;
+            let writer = std::sync::Mutex::new(f).and(std::io::stderr.with_filter(move |_| tee));
             tracing_subscriber::fmt().with_env_filter(filter()).with_ansi(false).with_writer(writer).init();
             Some(path)
         }
