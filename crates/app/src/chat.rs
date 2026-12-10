@@ -68,8 +68,12 @@ pub struct ChatScroll {
     /// Shown yet (see `REVEAL_WAIT`), and since when it's been laid out.
     pub shown: bool,
     pub since: Instant,
-    /// How tall it was laid out last time.
+    /// How tall it was laid out last time (the conversation itself, not the room above it).
     pub h: f32,
+    /// (0.16.17) The room left above a conversation shorter than the window, so it sits at the
+    /// bottom, against the box you write in, as Discord's does (Blue: "why is there a big space
+    /// in my an Sir Alpha's conversation on the bottom"): laid out with it the next time.
+    pub room: f32,
 }
 
 /// A message's height as it was last laid out, and what it was laid out for (its width, whether
@@ -144,6 +148,28 @@ fn steady_scroll(out: &egui::scroll_area::ScrollAreaOutput<()>, drawn: f32, memo
         Some(at) => at.clamp(0.0, max),
         None => now.clamp(0.0, max),
     }
+}
+
+/// (0.16.17) A conversation shorter than the window sits at its bottom, against the box you write
+/// in, as Discord's does (Blue: "why is there a big space in my an Sir Alpha's conversation on the
+/// bottom"): from how tall this pass laid it out (`content`, with `room` above it) in a view `view`
+/// tall, and where it'd be scrolled to otherwise (`steady`): the conversation's own height, the
+/// room the next pass leaves above it (a whole pixel short of the view's height: a fraction over
+/// would bring up the scroll bar), and where it's scrolled to.
+fn bottom_fit(content: f32, room: f32, view: f32, steady: f32) -> (f32, f32, f32) {
+    let body = (content - room).max(0.0);
+    let room_next = (view - body).max(0.0).floor();
+    let offset = if room_next > 0.0 {
+        // Shorter than the window: all of it, at the bottom.
+        0.0
+    } else if room > 0.0 {
+        // Just grown past the window (a short one is always at its newest messages): the newest
+        // messages, with no room above any more.
+        (body - view).max(0.0)
+    } else {
+        steady
+    };
+    (body, room_next, offset)
 }
 
 impl PyrApp {
@@ -270,7 +296,8 @@ impl PyrApp {
                             let can_call = s.has(pyr_proto::control::DM_CALLS_FEATURE) && s.status.is_connected() && !blocked;
                             let in_it = st.call.as_ref().is_some_and(|c| c.server_key == s.key && c.channel_id == channel);
                             if can_call && !in_it {
-                                if icon_button(ui, 30.0, "Start a video call", false, |p, r, c| icons::camera(p, r, c, false)).clicked() {
+                                // (0.16.16: none with the camera chosen as Off)
+                                if !st.settings.camera_off() && icon_button(ui, 30.0, "Start a video call", false, |p, r, c| icons::camera(p, r, c, false)).clicked() {
                                     acts.push(Act::CallDm { key: s.key.clone(), channel, video: true });
                                 }
                                 if icon_button(ui, 30.0, "Start a voice call", false, |p, r, c| icons::phone(p, r, c)).clicked() {
@@ -348,6 +375,8 @@ impl PyrApp {
             self.ui.gifs_waiting = 0;
             // Where this pass draws (what the last one left).
             let drawn = memo.as_ref().and_then(|m| egui::scroll_area::State::load(ui.ctx(), m.id)).map(|st| st.offset.y).unwrap_or(0.0);
+            // The room above it, when it's shorter than the window (see `ChatScroll::room`).
+            let room = memo.as_ref().map(|m| m.room).unwrap_or(0.0);
             // Where each message is: (id, top, bottom), from the top of the list.
             let mut placed: Vec<(MessageId, f32, f32)> = Vec::new();
             let panel = ui.max_rect();
@@ -384,6 +413,9 @@ impl PyrApp {
                     // messages, set right after), so none load from it.
                     let clip = ui.clip_rect();
                     self.ui.load_rect = Some(if memo.is_some() { clip.expand2(vec2(0.0, clip.height())) } else { Rect::NOTHING });
+                    if room > 0.0 {
+                        ui.add_space(room);
+                    }
                     ui.add_space(8.0);
                     if log.complete || log.messages.is_empty() && log.loaded {
                         match (&dm_with, &group) {
@@ -483,7 +515,12 @@ impl PyrApp {
                     self.ui.menu_picture = None;
                 }
             }
-            let offset = steady_scroll(&out, drawn, memo.as_ref(), &placed);
+            // The conversation itself, the room the next pass leaves above it, and where it's
+            // scrolled to (see `bottom_fit`).
+            let view = out.inner_rect.height();
+            let (body, room_next, offset) = bottom_fit(out.content_size.y, room, view, steady_scroll(&out, drawn, memo.as_ref(), &placed));
+            // Laid out differently next time: drawn again before anything shows, as when misplaced.
+            let relaid = (room_next - room).abs() > 0.5;
             if (offset - out.state.offset.y).abs() > 0.5 {
                 let mut state = out.state;
                 state.offset.y = offset;
@@ -492,9 +529,8 @@ impl PyrApp {
             // Shown once the GIFs on screen have their sizes (or after a moment), so the first
             // thing you see is the conversation as it stays, not one that jumps as GIFs load.
             let since = memo.as_ref().map(|m| m.since).unwrap_or_else(Instant::now);
-            let h = out.content_size.y;
             // (And laid out the same as last time: the first frame shown is the one that stays.)
-            let settled = memo.as_ref().is_some_and(|m| (m.h - h).abs() < 0.5) && self.ui.gifs_waiting == 0;
+            let settled = memo.as_ref().is_some_and(|m| (m.h - body).abs() < 0.5) && self.ui.gifs_waiting == 0;
             let shown = !hidden || (memo.is_some() && (settled || since.elapsed() >= REVEAL_WAIT));
             if hidden && shown {
                 ui.ctx().request_repaint();
@@ -502,7 +538,7 @@ impl PyrApp {
             // This pass was drawn somewhere else (things above changed size, or the window did):
             // it's drawn again, right away, before anything shows, so nothing jumps.
             let misplaced = (offset - drawn).abs() > 0.5 && (out.state.offset.y - drawn).abs() <= 0.5;
-            if misplaced && !hidden {
+            if (misplaced || relaid) && !hidden {
                 ui.ctx().request_discard("conversation kept steady while it loads");
             }
             if !shown {
@@ -511,10 +547,12 @@ impl PyrApp {
                 over.centered_and_justified(|ui| ui.label(RichText::new("Loading…").color(theme::DIM())));
                 ui.ctx().request_repaint_after(Duration::from_millis(100));
             }
-            let max = (out.content_size.y - out.inner_rect.height()).max(0.0);
-            let anchor = placed.iter().find(|m| m.2 > offset).map(|m| (m.0, m.1 - offset));
-            self.ui.chat_scroll.insert(memo_key, ChatScroll { id: out.id, stuck: offset >= max - 1.0, anchor, shown, since, h });
-            if offset < 40.0 && !log.complete && log.loaded && !log.loading && out.content_size.y > out.inner_rect.height() {
+            // (As it'll be laid out next: with `room_next` above it.)
+            let max = (room_next + body - view).max(0.0);
+            let shift = room_next - room;
+            let anchor = placed.iter().find(|m| m.2 + shift > offset).map(|m| (m.0, m.1 + shift - offset));
+            self.ui.chat_scroll.insert(memo_key, ChatScroll { id: out.id, stuck: offset >= max - 1.0, anchor, shown, since, h: body, room: room_next });
+            if offset < 40.0 && !log.complete && log.loaded && !log.loading && body > view {
                 acts.push(Act::LoadHistory { key: key.clone(), channel, older: true });
             }
         });
@@ -1549,13 +1587,24 @@ impl PyrApp {
                     resp.request_focus();
                 }
                 // Ctrl+V with an image on the clipboard: egui only reports text pastes, so
-                // look at the keys ourselves.
+                // look at the keys ourselves: held, asked of the desktop (X11, Windows), or
+                // (0.16.18, Wayland, where they can't be asked) the V let go of after a press
+                // egui kept as a paste. Once a press, either way.
+                let swallowed = paste_swallowed(ui, &mut self.ui.v_seen);
                 if files_ok && resp.has_focus() {
                     let down = ui.input(|i| i.modifiers.command) && paste_keys_down();
-                    if down && !self.ui.paste_down {
+                    let by_keys = down && !self.ui.paste_down;
+                    if by_keys || (swallowed && !self.ui.pasted_by_keys) {
+                        if !by_keys {
+                            tracing::info!("paste: Ctrl+V seen let go of (the keys weren't seen down)");
+                        }
                         paste_files(self, &draft_key, crate::images::upload_limit(s), ui.ctx(), acts);
                     }
+                    self.ui.pasted_by_keys |= by_keys;
                     self.ui.paste_down = down;
+                }
+                if swallowed {
+                    self.ui.pasted_by_keys = false;
                 }
                 let tip = if s.has(pyr_proto::control::KLIPY_FEATURE) && !s.info.klipy_key.is_empty() {
                     "Search GIFs (or type /giphy or /klipy)"
@@ -1795,6 +1844,28 @@ fn paste_files(app: &mut PyrApp, draft: &(String, ChannelId), limit: u64, ctx: &
     for (name, bytes) in files {
         add_attachment(&mut app.ui.attach, draft, name, bytes, limit, ctx, acts);
     }
+}
+
+/// Whether V was let go of this frame without its press having been seen: egui keeps a paste's
+/// press (Ctrl+V) to itself, text or not, so it was one. (0.16.18: on Wayland the keys can't be
+/// asked of the desktop, as `paste_keys_down` asks X, which sees only its own windows' keys, so a
+/// picture copied there never pasted. Prog, on Omarchy: "I have trouble both pasting an image in
+/// here".)
+fn paste_swallowed(ui: &egui::Ui, v_seen: &mut bool) -> bool {
+    ui.input(|i| {
+        let mut swallowed = false;
+        for e in &i.events {
+            if let egui::Event::Key { key: egui::Key::V, pressed, .. } = e {
+                if *pressed {
+                    *v_seen = true;
+                } else {
+                    swallowed |= !*v_seen;
+                    *v_seen = false;
+                }
+            }
+        }
+        swallowed
+    })
 }
 
 /// V and Ctrl (or Cmd) are held right now.
@@ -3113,6 +3184,34 @@ pub(crate) fn cover_uv(r: Rect, size: egui::Vec2) -> Rect {
     } else {
         let h = ia / ra;
         Rect::from_min_max(pos2(0.0, (1.0 - h) / 2.0), pos2(1.0, (1.0 + h) / 2.0))
+    }
+}
+
+#[cfg(test)]
+mod bottom_fit_tests {
+    use super::bottom_fit;
+
+    #[test]
+    fn a_short_conversation_sits_at_the_bottom() {
+        // Laid out the first time with no room above it: 300 tall in a view 1000 tall.
+        assert_eq!(bottom_fit(300.0, 0.0, 1000.0, 0.0), (300.0, 700.0, 0.0));
+        // Laid out again with that room above it: it fills the view, at the bottom, and stays.
+        assert_eq!(bottom_fit(1000.0, 700.0, 1000.0, 0.0), (300.0, 700.0, 0.0));
+        // A message comes (40 more): less room, nothing to scroll.
+        assert_eq!(bottom_fit(1040.0, 700.0, 1000.0, 40.0), (340.0, 660.0, 0.0));
+        // (Never a fraction over the view, or the scroll bar would show.)
+        let (body, room, _) = bottom_fit(300.4, 0.0, 1000.0, 0.0);
+        assert!(room + body <= 1000.0 && room + body > 999.0, "{room} + {body}");
+    }
+
+    #[test]
+    fn grown_past_the_window_it_scrolls_from_its_newest() {
+        // 990 of it with 10 of room; 60 more come: 1050 in a view 1000 tall, at its newest.
+        assert_eq!(bottom_fit(1060.0, 10.0, 1000.0, 60.0), (1050.0, 0.0, 50.0));
+        // From then on, where it's scrolled to, as a long one always was.
+        assert_eq!(bottom_fit(1050.0, 0.0, 1000.0, 20.0), (1050.0, 0.0, 20.0));
+        // The window made taller than it: room again, all of it at the bottom.
+        assert_eq!(bottom_fit(1050.0, 0.0, 1200.0, 0.0), (1050.0, 150.0, 0.0));
     }
 }
 

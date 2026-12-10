@@ -64,9 +64,10 @@ pub fn install(dir: &Path, index_url: &str, entry: &SkinEntry, mut progress: imp
     let total = entry.size();
     let mut done = 0u64;
     let mut files = Vec::with_capacity(entry.files.len());
+    let agent = super::install::agent();
     for f in &entry.files {
         let url = super::library::file_url(index_url, &f.url);
-        let bytes = download(&url, f.size, &f.sha256, |n| {
+        let bytes = download(&agent, &url, f.size, &f.sha256, |n| {
             done += n;
             progress(done, total);
         })?;

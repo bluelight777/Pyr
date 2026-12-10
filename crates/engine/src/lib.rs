@@ -526,15 +526,19 @@ impl Shared {
             let st = self.state.read_recursive();
             ring::ringtone_for(&st, st.incoming_calls.first().map(|c| c.from.as_str()))
         };
-        if let Some(t) = tone {
-            let clip = self.ring_clips.lock().get(&t.key()).cloned();
+        if !tone.is_pyr_ring() {
+            let t = tone;
+            // (The cache's lock let go first: built_in_now takes it, and a lock still held to the
+            // end of this statement would wait on itself forever, the ringer with it.)
+            let cached = self.ring_clips.lock().get(&t.key()).cloned();
+            let clip = cached.or_else(|| ring::built_in_now(self, &t));
             match clip {
                 Some(pcm) => {
                     let secs = pcm.len() as f32 / 96_000.0;
                     self.play_ring_clip(pcm, t.sound.as_ref().map(|s| s.volume).unwrap_or(1.0));
                     return ring::RING_EVERY.max(std::time::Duration::from_secs_f32(secs + 1.0));
                 }
-                // Not ready yet: Pyr's ring this time.
+                // Not ready yet (a server's sound, or a file): Pyr's ring this time.
                 None => ring::warm(self, &t),
             }
         }
@@ -2850,17 +2854,23 @@ impl Engine {
         });
     }
 
-    /// Hear a ringtone once (none: Pyr's own ring), whatever Do Not Disturb says.
+    /// Hear a ringtone once (none: the default, Sunrise), whatever Do Not Disturb says.
     pub fn preview_ringtone(&self, tone: Option<config::Ringtone>) {
         let Some(sfx) = self.shared.sfx.as_ref() else { return };
         let (ember, device, volume) = {
             let st = self.shared.state.read_recursive();
             (st.settings.ember_sounds(), st.settings.output_device.clone(), st.settings.sound_volume)
         };
-        let Some(t) = tone else {
+        // (None: the default, Sunrise.)
+        let t = tone.unwrap_or_else(ring::default_ringtone);
+        if t.is_pyr_ring() {
             sfx.play(sfx::Sound::Ring, ember, device, volume);
             return;
-        };
+        }
+        if let Some(pcm) = ring::built_in_now(&self.shared, &t) {
+            sfx.play_ring_clip(pcm, device, volume * t.sound.as_ref().map(|s| s.volume).unwrap_or(1.0));
+            return;
+        }
         let shared = self.shared.clone();
         ring::warm(&shared, &t);
         self.shared.rt.spawn(async move {
@@ -3012,6 +3022,59 @@ impl Engine {
     pub fn list_invites(&self, key: &str) {
         let k = key.to_string();
         self.request_then_or(key, Request::ListInvites {}, move |shared, r| store_invites(shared, &k, r));
+    }
+
+    /// Server Settings → Audit log (`ServerView::audit`): the newest entries, only `by`'s or only
+    /// `action`s if given; `older`, the next page after those shown.
+    pub fn audit_log(&self, key: &str, by: Option<UserId>, action: Option<AuditAction>, older: bool) {
+        let before = {
+            let mut st = self.shared.state.write();
+            let Some(s) = st.server_mut(key) else { return };
+            let a = s.audit.get_or_insert_with(Default::default);
+            let before = if older { a.entries.last().map(|e| e.id) } else { None };
+            if older && (before.is_none() || a.by != by || a.action != action) {
+                return;
+            }
+            if !older {
+                // (Another filter: what was shown goes at once, so nothing reads as theirs.)
+                if a.by != by || a.action != action {
+                    a.entries.clear();
+                    a.more = false;
+                }
+                a.by = by.clone();
+                a.action = action;
+            }
+            a.loading = true;
+            before
+        };
+        (self.shared.repaint)();
+        let k = key.to_string();
+        let asked = (by.clone(), action);
+        self.request_then_or(key, Request::AuditLog { before, by, action }, move |shared, r| {
+            if let Some(s) = shared.state.write().server_mut(&k) {
+                let a = s.audit.get_or_insert_with(Default::default);
+                // An answer for what's no longer shown is let go.
+                let current = (a.by.clone(), a.action) == asked && (before.is_none() || a.entries.last().map(|e| e.id) == before);
+                match r {
+                    Ok(Event::AuditLog { entries, more }) if current => {
+                        if before.is_some() {
+                            a.entries.extend(entries);
+                        } else {
+                            a.entries = entries;
+                        }
+                        a.more = more;
+                        a.loading = false;
+                        s.audit_error = None;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        a.loading = false;
+                        s.audit_error = Some(e);
+                    }
+                }
+            }
+            (shared.repaint)();
+        });
     }
 
     /// Takes an invite back (mine, or anyone's if I can manage the server).
@@ -4004,6 +4067,39 @@ impl Engine {
         (self.shared.repaint)();
     }
 
+    /// Settings → Voice & Video (0.16.18, Blue: "there should be either an input and output
+    /// test button in pyr audio", then "or like when you drop the output volume bar you hear a
+    /// slight beep you know where its at"): Test output's tune (`sfx::output_test`), or with
+    /// `beep` the beep when Output volume is let go of (`sfx::volume_beep`), on my output device
+    /// at my output volume, as people's voices come out. In a call, or while the mic test runs,
+    /// it goes through that sound's mixer, as a soundboard sound tried out does: in step with
+    /// the rest and in what the echo canceller hears, so it doesn't go out to the others through
+    /// my microphone. Otherwise on the notification sounds' own stream.
+    pub fn test_output(&self, beep: bool) {
+        let pcm: soundboard::Pcm = Arc::new(if beep { sfx::volume_beep() } else { sfx::output_test() });
+        // (Played as nobody's: no one's voice meter lights for it.)
+        const NOBODY: SessionId = SessionId::MAX;
+        let mixer = self.shared.call.lock().as_ref().and_then(|c| c.audio.as_ref().map(|a| a.mixer.clone()));
+        let mixer = mixer.or_else(|| self.shared.mic_test.lock().as_ref().map(|a| a.mixer.clone()));
+        if let Some(m) = mixer {
+            // (The mixer's master is my output volume; it's heard from its next 10 ms or so.)
+            m.lock().play_effect(pcm, 1.0, NOBODY);
+            if !beep {
+                sfx::set_test_play(sfx::TestPlay::Started(std::time::Instant::now() + std::time::Duration::from_millis(30)));
+            }
+            return;
+        }
+        let (device, volume) = {
+            let st = self.shared.state.read_recursive();
+            (st.settings.output_device.clone(), st.settings.output_volume)
+        };
+        match &self.shared.sfx {
+            Some(sfx) if beep => sfx.play_stereo(pcm, device, volume),
+            Some(sfx) => sfx.play_test(pcm, device, volume),
+            None => sfx::set_test_play(sfx::TestPlay::Failed(std::time::Instant::now())),
+        }
+    }
+
     /// Hear yourself (with all processing applied) to check your microphone.
     pub fn start_mic_test(&self) {
         self.shared.state.write().mic_test = true;
@@ -4103,10 +4199,10 @@ impl Engine {
     pub fn refresh_devices(&self) {
         let shared = self.shared.clone();
         self.shared.rt.spawn_blocking(move || {
-            let (inputs, outputs) = audio::device::list_devices();
+            let audio::device::Listed { inputs, outputs, default_input, default_output } = audio::device::list_devices();
             let cameras = video::list_cameras();
             let screens = video::list_screens();
-            shared.state.write().devices = DeviceLists { inputs, outputs, cameras, screens };
+            shared.state.write().devices = DeviceLists { inputs, outputs, default_input, default_output, cameras, screens };
             (shared.repaint)();
         });
     }
@@ -4261,9 +4357,18 @@ pub(crate) struct AfterJoin {
     moved_from: Option<ChannelId>,
 }
 
-/// Turns the camera on in the call (the one chosen in Settings, or the first there is).
+/// What's said when something asks for the camera while it's chosen as Off (0.16.16).
+pub const CAMERA_IS_OFF: &str = "Your camera is off: choose one in Settings, Voice & Video.";
+
+/// Turns the camera on in the call (the one chosen in Settings, or the first there is; none
+/// while it's chosen as Off, 0.16.16).
 fn start_camera_on(shared: &Arc<Shared>) {
     let settings = shared.state.read_recursive().settings.clone();
+    if settings.camera_off() {
+        shared.state.write().refused(CAMERA_IS_OFF);
+        (shared.repaint)();
+        return;
+    }
     let device = settings.camera_device.clone().or_else(|| {
         let cams = video::list_cameras();
         cams.first().map(|c| c.0.clone())

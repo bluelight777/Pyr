@@ -19,7 +19,18 @@
 //! its size and lowers its frame rate), `tvgate` (voice isolation told you from a voice across
 //! the room by level only, before 0.14.2), `isoecho` (it went by the microphone's whole level,
 //! the speakers' sound in it too, before 0.15.1), `isostart` (every phrase after a pause
-//! started strict, as if a TV were on, before 0.16.2).
+//! started strict, as if a TV were on, before 0.16.2), `isonoise` (it asked a near voice to dip
+//! as deep in a room with a fan's noise as in a quiet one, before 0.16.11), `bothtalk` (echo
+//! cancellation: AEC3's two filters as published, 52 ms long and compared a block at a time,
+//! before 0.16.11), `startecho` (at a call's start, until its filter had learned the room, the
+//! echo canceller took the speakers' sound to come back 20 dB weaker than it's played, and could
+//! take it that none did while Pyr had found it in the microphone, before 0.16.12), `aecnone`
+//! (with headphones, once Pyr's own detector had heard none of what's played come back, the echo
+//! canceller still took it to come back 20 dB weaker than played: your voice turned down under
+//! the others' in a call's first seconds, until the detector was sure, before 0.16.19),
+//! `isosure` (voice isolation: a phrase that didn't sound near started as yours only within 3 dB
+//! of your usual level, the speakers playing or not, so in a room with some noise only your
+//! loudest words got through, before 0.16.19).
 //!
 //! `PYR_CC=cubic` puts back QUIC's CUBIC congestion control instead of BBR (see [`bbr`]).
 //!
@@ -44,6 +55,13 @@ pub fn old(part: &str) -> bool {
 /// it is now"); a fix that would change what they do is kept in behind this until it's been
 /// tried on a real PC, A/B against 0.13.28, and Blue asks for it. The fixes: `pcgate` (with
 /// headphones, the PC's own sound isn't handed to the echo canceller: bug reports 657 to 675).
+/// Two more were held back here and are everyone's since 0.16.11 (Blue, Nov 29: "if it doesn't
+/// have the fix built in, fix it."; [`old`] puts back the way before): `isonoise` (0.16.9: voice
+/// isolation allows for the room's noise in telling your voice from a voice across the room:
+/// Blue, Nov 28, "I have to be really close to my mic") and `bothtalk` (0.16.10: on speakers,
+/// the echo canceller keeps the room it has learned while both ends talk, and learns 100 ms of
+/// it: Blue, Nov 28, "the echo is back mainly when Mag/Chimbita speaks or coughs"). Naming them
+/// in `PYR_FIX` still does no harm.
 pub fn fix(part: &str) -> bool {
     static PARTS: OnceLock<Vec<String>> = OnceLock::new();
     PARTS

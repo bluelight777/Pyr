@@ -106,15 +106,26 @@ pub(crate) fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
+/// How many of a program's files are fetched at once.
+const AT_ONCE: usize = 4;
+
+/// What fetches a plugin's files: one for all of them, so its connections are kept and used
+/// again. (Dec 1, Gonz: "Something is causing the update for HearthBound to be slower than most
+/// other updates." A new one for every file meant a new connection and TLS handshake for each:
+/// Hearthbound's 734 files spent minutes on handshakes alone.)
+pub(crate) fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(15))).build().into()
+}
+
 /// Downloads one file, checking its size and SHA-256 (allowing 50 kB/s, and a minute).
-pub(crate) fn download(url: &str, size: u64, sha256: &str, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, String> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(None)
-        .timeout_connect(Some(Duration::from_secs(15)))
+pub(crate) fn download(agent: &ureq::Agent, url: &str, size: u64, sha256: &str, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, String> {
+    let mut resp = agent
+        .get(url)
+        .config()
         .timeout_recv_body(Some(Duration::from_secs(60 + size / 50_000)))
         .build()
-        .into();
-    let mut resp = agent.get(url).call().map_err(|e| format!("couldn't download it: {e}"))?;
+        .call()
+        .map_err(|e| format!("couldn't download it: {e}"))?;
     let mismatch = || "a file doesn't match the library's list (damaged or tampered with), so nothing was installed".to_string();
     // (ureq's own limit, a little over, so a bigger file is seen as the wrong file rather than
     // as a download that broke off.)
@@ -138,8 +149,94 @@ pub(crate) fn download(url: &str, size: u64, sha256: &str, mut progress: impl Fn
     Ok(bytes)
 }
 
-/// Installs (or updates) `entry` into `dir/<id>`: downloads every file for this system, checks
-/// each, then swaps the whole folder in. `progress(done, total)` in bytes.
+/// The installed copy of a file the list names, if it's that file to the byte (its size and its
+/// SHA-256 the list's): an update keeps it instead of downloading it again.
+fn kept(home: &Path, f: &pyr_proto::library::File) -> Option<Vec<u8>> {
+    let path = home.join(&f.path);
+    if std::fs::metadata(&path).ok()?.len() != f.size {
+        return None;
+    }
+    let bytes = std::fs::read(&path).ok()?;
+    (sha256_hex(&bytes) == f.sha256).then_some(bytes)
+}
+
+/// Saves a file into the folder being made (a program's own file able to run).
+fn save(staging: &Path, entry: &Entry, path: &str, bytes: &[u8]) -> Result<(), String> {
+    let at = staging.join(path);
+    if let Some(parent) = at.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&at, bytes).map_err(|e| format!("couldn't save {path}: {e}"))?;
+    #[cfg(unix)]
+    if entry.kind == Kind::Program && path == entry.run {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755));
+    }
+    #[cfg(not(unix))]
+    let _ = entry;
+    Ok(())
+}
+
+/// Downloads `files` into `staging`, a few at once over one agent's connections, each checked as
+/// it comes; `progress(bytes)` as they come, on this thread. The first that fails stops the rest.
+fn fetch_all(index_url: &str, entry: &Entry, staging: &Path, files: &[&pyr_proto::library::File], mut progress: impl FnMut(u64)) -> Result<(), String> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    if files.is_empty() {
+        return Ok(());
+    }
+    let agent = agent();
+    let queue = Mutex::new(files.iter().rev().copied().collect::<Vec<_>>());
+    let came = AtomicU64::new(0);
+    let finished = AtomicUsize::new(0);
+    let failed: Mutex<Option<String>> = Mutex::new(None);
+    let workers = AT_ONCE.min(files.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    if failed.lock().map(|f| f.is_some()).unwrap_or(true) {
+                        break;
+                    }
+                    let Some(f) = queue.lock().ok().and_then(|mut q| q.pop()) else { break };
+                    let url = super::library::file_url(index_url, &f.url);
+                    let done = download(&agent, &url, f.size, &f.sha256, |n| {
+                        came.fetch_add(n, Ordering::Relaxed);
+                    })
+                    .and_then(|bytes| save(staging, entry, &f.path, &bytes));
+                    if let Err(e) = done {
+                        if let Ok(mut first) = failed.lock() {
+                            first.get_or_insert(e);
+                        }
+                        break;
+                    }
+                }
+                finished.fetch_add(1, Ordering::Release);
+            });
+        }
+        let mut told = 0;
+        loop {
+            let all_done = finished.load(Ordering::Acquire) == workers;
+            let now = came.load(Ordering::Relaxed);
+            if now != told {
+                progress(now - told);
+                told = now;
+            }
+            if all_done {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    });
+    match failed.into_inner().ok().flatten() {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+/// Installs (or updates) `entry` into `dir/<id>`: every file for this system kept from the
+/// installed version if it's unchanged, downloaded otherwise (a few at once, over the same
+/// connections), each checked, then the whole folder swapped in. `progress(done, total)` in bytes.
 pub fn install(dir: &Path, index_url: &str, entry: &Entry, mut progress: impl FnMut(u64, u64)) -> Result<InstalledPlugin, String> {
     entry.check()?;
     let mut files = entry.files_for(os());
@@ -158,33 +255,32 @@ pub fn install(dir: &Path, index_url: &str, entry: &Entry, mut progress: impl Fn
     let mut done = 0u64;
     let staging = dir.join(format!("{}.new", entry.id));
     let _ = std::fs::remove_dir_all(&staging);
+    let home = dir.join(&entry.id);
     let mut fill = || -> Result<(), String> {
         std::fs::create_dir_all(&staging).map_err(|e| format!("couldn't make its folder: {e}"))?;
+        // What hasn't changed since the installed version is kept (it's the same to the byte);
+        // only the rest is downloaded.
+        let mut fetch = Vec::new();
         for f in &files {
-            let url = super::library::file_url(index_url, &f.url);
-            let bytes = download(&url, f.size, &f.sha256, |n| {
-                done += n;
-                progress(done, total);
-            })?;
-            let path = staging.join(&f.path);
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&path, bytes).map_err(|e| format!("couldn't save {}: {e}", f.path))?;
-            #[cfg(unix)]
-            if entry.kind == Kind::Program && f.path == entry.run {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+            match kept(&home, f) {
+                Some(bytes) => {
+                    save(&staging, entry, &f.path, &bytes)?;
+                    done += f.size;
+                }
+                None => fetch.push(*f),
             }
         }
-        Ok(())
+        progress(done, total);
+        fetch_all(index_url, entry, &staging, &fetch, |n| {
+            done += n;
+            progress(done, total);
+        })
     };
     if let Err(e) = fill() {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(e);
     }
     // Swap it in: the old version aside, the new one in, the old one gone.
-    let home = dir.join(&entry.id);
     let old = dir.join(format!("{}.old", entry.id));
     let _ = std::fs::remove_dir_all(&old);
     if home.exists() {
@@ -345,6 +441,73 @@ mod tests {
             }
         });
         format!("http://127.0.0.1:{port}/library/index.json")
+    }
+
+    /// As `serve`, and every path asked for, in a list.
+    fn serve_counting(files: Vec<(String, Vec<u8>)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = asked.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let mut req = [0u8; 2048];
+                let n = std::io::Read::read(&mut s, &mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]).lines().next().unwrap_or("").to_string();
+                let path = line.split(' ').nth(1).unwrap_or("/").to_string();
+                seen.lock().unwrap().push(path.clone());
+                let body = files.iter().find(|(p, _)| *p == path).map(|(_, b)| b.clone());
+                let reply = match body {
+                    Some(b) => [format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", b.len()).into_bytes(), b].concat(),
+                    None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+                };
+                let _ = std::io::Write::write_all(&mut s, &reply);
+            }
+        });
+        (format!("http://127.0.0.1:{port}/library/index.json"), asked)
+    }
+
+    /// (Dec 1) An update downloads only what changed: the files the installed version has, the
+    /// same to the byte, are kept; many files come a few at once, every one checked.
+    #[test]
+    fn updates_fetch_only_what_changed() {
+        let dir = super::super::library::temp_dir("update");
+        let exe1 = b"the program, first".to_vec();
+        let exe2 = b"the program, second".to_vec();
+        let art: Vec<(String, Vec<u8>)> = (0..12).map(|k| (format!("assets/pack{k}.pak"), format!("pictures {k} ").repeat(50 + k).into_bytes())).collect();
+        let mut served = vec![("/library/files/tool/v1/tool.exe".to_string(), exe1.clone()), ("/library/files/tool/v2/tool.exe".to_string(), exe2.clone())];
+        for (p, b) in &art {
+            served.push((format!("/library/files/tool/v1/{p}"), b.clone()));
+            served.push((format!("/library/files/tool/v2/{p}"), b.clone()));
+        }
+        let (url, asked) = serve_counting(served);
+        let version = |v: &str, exe: &[u8]| {
+            let mut fs = vec![File { path: "tool.exe".into(), url: format!("files/tool/{v}/tool.exe"), sha256: sha256_hex(exe), size: exe.len() as u64 }];
+            for (p, b) in &art {
+                fs.push(File { path: p.clone(), url: format!("files/tool/{v}/{p}"), sha256: sha256_hex(b), size: b.len() as u64 });
+            }
+            program(fs)
+        };
+        let total: u64 = exe1.len() as u64 + art.iter().map(|(_, b)| b.len() as u64).sum::<u64>();
+        let mut last = (0, 0);
+        let p = install(&dir, &url, &version("v1", &exe1), |d, t| last = (d, t)).unwrap();
+        assert_eq!(last, (total, total));
+        assert_eq!(asked.lock().unwrap().len(), 13, "every file of the first install");
+        assert!(verify(&dir, &p).is_ok());
+        asked.lock().unwrap().clear();
+        let p = install(&dir, &url, &version("v2", &exe2), |_, _| {}).unwrap();
+        assert_eq!(*asked.lock().unwrap(), vec!["/library/files/tool/v2/tool.exe".to_string()], "only the program changed");
+        assert_eq!(std::fs::read(dir.join("tool/tool.exe")).unwrap(), exe2);
+        assert_eq!(std::fs::read(dir.join("tool/assets/pack7.pak")).unwrap(), art[7].1);
+        assert!(verify(&dir, &p).is_ok());
+        // A kept file that was damaged since is downloaded again.
+        std::fs::write(dir.join("tool/assets/pack3.pak"), b"damaged").unwrap();
+        asked.lock().unwrap().clear();
+        install(&dir, &url, &version("v2", &exe2), |_, _| {}).unwrap();
+        assert_eq!(*asked.lock().unwrap(), vec!["/library/files/tool/v2/assets/pack3.pak".to_string()]);
+        assert_eq!(std::fs::read(dir.join("tool/assets/pack3.pak")).unwrap(), art[3].1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn file(path: &str, bytes: &[u8]) -> File {

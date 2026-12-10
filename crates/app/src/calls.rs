@@ -170,7 +170,8 @@ impl PyrApp {
             acts.push(Act::DeclineCall { key: key.clone(), channel });
         }
         let accept_x = bar.right() - 70.0;
-        if c.video && round_button(ui, pos2(accept_x - 58.0, bar.center().y), r, GREEN, GREEN_HOT, "Answer with your camera on", |p, r, c| icons::camera(p, r, c, false)) {
+        // (0.16.16: not with the camera chosen as Off)
+        if c.video && !st.settings.camera_off() && round_button(ui, pos2(accept_x - 58.0, bar.center().y), r, GREEN, GREEN_HOT, "Answer with your camera on", |p, r, c| icons::camera(p, r, c, false)) {
             acts.push(Act::AnswerCall { key: key.clone(), channel, video: true });
         }
         if round_button(ui, pos2(accept_x, bar.center().y), r, GREEN, GREEN_HOT, "Answer", |p, r, c| icons::phone(p, r, c)) {
@@ -272,7 +273,12 @@ impl PyrApp {
                 crate::emoji::paint_text(ui.painter(), pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, &text, theme::bold_font(14.0), theme::TEXT(), Some(r.width() - 260.0));
                 let mut x = r.right();
                 let key = s.key.clone();
+                // (0.16.16: no Join with video with the camera chosen as Off)
+                let camera_off = st.settings.camera_off();
                 for (label, video, fill, hot) in [("Join with video", true, theme::ELEV2(), theme::LINE()), ("Join call", false, GREEN, GREEN_HOT)] {
+                    if video && camera_off {
+                        continue;
+                    }
                     let galley = ui.painter().layout_no_wrap(label.to_string(), theme::bold_font(13.0), Color32::WHITE);
                     let bw = galley.size().x + 26.0;
                     let b = Rect::from_min_size(pos2(x - bw, r.center().y - 15.0), vec2(bw, 30.0));

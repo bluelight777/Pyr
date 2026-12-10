@@ -107,6 +107,30 @@ fn draw_glyph(p: &egui::Painter, kind: Btn, c: Pos2, maximized: bool, col: Color
     }
 }
 
+/// `r` kept clear of the window's edges, where Pyr is resized from: a program's window shown
+/// over Pyr's (Hearthbound, Pyropoly...) would cover them, and the window could then be resized
+/// only from its top (Blue, Nov 30: "I cannot resize the window from the bottom or most of the
+/// right side... I want to be able to resize Pyr/Hearthbound from any side"). Maximized or full
+/// screen there are no edges to keep clear.
+pub fn clear_of_edges(ctx: &egui::Context, r: Rect) -> Rect {
+    if !enabled() {
+        return r;
+    }
+    let (fullscreen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
+    if fullscreen || maximized {
+        return r;
+    }
+    inset_from(ctx.viewport_rect(), r, GRIP + 1.0)
+}
+
+/// `r` at least `m` in from each edge of `screen` (only where it reaches that close).
+fn inset_from(screen: Rect, r: Rect, m: f32) -> Rect {
+    Rect::from_min_max(
+        pos2(r.min.x.max(screen.min.x + m), r.min.y.max(screen.min.y + m)),
+        pos2(r.max.x.min(screen.max.x - m), r.max.y.min(screen.max.y - m)),
+    )
+}
+
 /// With no system frame, resizing is done by pressing near the window's edges.
 fn resize_edges(ctx: &egui::Context) {
     let screen = ctx.viewport_rect();
@@ -132,5 +156,30 @@ fn resize_edges(ctx: &egui::Context) {
     });
     if ctx.input(|i| i.pointer.primary_pressed()) {
         ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_leaves_the_edges_to_resize_from() {
+        let screen = Rect::from_min_max(pos2(0.0, 0.0), pos2(1600.0, 900.0));
+        // A program's page reaching the right and bottom edges (the rail to its left, the
+        // page's header above): kept a grip and a point in from both, as it was elsewhere.
+        let page = Rect::from_min_max(pos2(110.0, 80.0), pos2(1600.0, 900.0));
+        let r = inset_from(screen, page, GRIP + 1.0);
+        assert_eq!(r, Rect::from_min_max(pos2(110.0, 80.0), pos2(1594.0, 894.0)));
+        // The pointer at the very edge, and a grip in, is Pyr's (not over the program).
+        for x in [1599.0, 1600.0 - GRIP + 0.5] {
+            assert!(!r.contains(pos2(x, 500.0)) && screen.right() - x < GRIP);
+        }
+        for y in [899.0, 900.0 - GRIP + 0.5] {
+            assert!(!r.contains(pos2(800.0, y)) && screen.bottom() - y < GRIP);
+        }
+        // Clear already: as it is.
+        let inner = Rect::from_min_max(pos2(110.0, 80.0), pos2(1500.0, 800.0));
+        assert_eq!(inset_from(screen, inner, GRIP + 1.0), inner);
     }
 }

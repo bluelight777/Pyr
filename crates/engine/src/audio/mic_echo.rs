@@ -61,6 +61,11 @@ const FAINT_DB: f32 = -45.0;
 /// Once it's been found, it takes three times as long without a sign of it to take it that
 /// nothing comes back any more.
 const FOUND_QUIET_LOOKS: u32 = 3 * QUIET_LOOKS;
+/// Looks with plenty played and no sign of it before it's taken that it likely doesn't come
+/// back (half a second of it): far from sure enough to stand the echo canceller aside
+/// (`QUIET_LOOKS`), only enough for the canceller not to take what's played to come back as
+/// loud as it's played (`present`).
+const LIKELY_QUIET_LOOKS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Echo {
@@ -184,6 +189,18 @@ impl MicEcho {
         self.faint
     }
 
+    /// What's known of the echo, for the echo canceller (`capture::tune_aec3`, `startecho`):
+    /// `Some(true)` the speakers' sound comes back, loud enough to hear; `Some(false)` it doesn't
+    /// (headphones), what does is too faint to hear, or there's been no sign of it in half a
+    /// second of plenty played; `None` not known yet.
+    pub fn present(&self) -> Option<bool> {
+        match self.state {
+            Echo::Found(_) => Some(!self.faint),
+            Echo::None => Some(false),
+            Echo::Unknown => (self.quiet >= LIKELY_QUIET_LOOKS).then_some(false),
+        }
+    }
+
     /// What's about to be played (48 kHz mono, 10 ms).
     pub fn played(&mut self, mono: &[f32]) {
         let mut ms = 0.0;
@@ -215,6 +232,13 @@ impl MicEcho {
         let was = self.state;
         self.state = Echo::Unknown;
         was != Echo::Unknown
+    }
+
+    /// How far what's been played runs ahead of what the microphone has heard (ms, the usual
+    /// over a couple of seconds). It creeps when the speakers' clock and the microphone's run
+    /// apart: 1.2 ms a minute is 20 parts in a million.
+    pub fn ahead_ms(&self) -> Option<f32> {
+        self.offset.map(|o| (o / RATE as f64 * 1000.0) as f32)
     }
 
     /// 10 ms the microphone heard (48 kHz mono, before any processing). Returns what's now
@@ -440,6 +464,46 @@ mod tests {
         assert!(first < 1500, "took {} s", first as f32 / 100.0);
         assert!(states[first..].iter().all(|s| *s == Echo::None), "went back without a reason");
         assert!(!states.iter().any(|s| matches!(s, Echo::Found(_))));
+    }
+
+    /// What the echo canceller is told (`present`, 0.16.12): with headphones, that there's none
+    /// within a second or so of plenty played (long before the 6 s that stand the canceller
+    /// aside), so it doesn't take what's played to come back as loud; with speakers, that it's
+    /// there once found, and never that it isn't.
+    #[test]
+    fn the_echo_canceller_is_told_early_what_is_known() {
+        let (far, you) = sounds(12);
+        let told = |echo_from: Option<f32>, gain: f32| {
+            let n = far.len().min(you.len());
+            let mut mic = you.to_vec();
+            let mut rng = Rng(77);
+            for (i, m) in mic.iter_mut().enumerate().take(n) {
+                *m += 1e-4 * rng.next();
+                if echo_from.is_some_and(|s| i as f32 / RATE >= s) && i >= 60 * 48 {
+                    *m += gain * far[i - 60 * 48];
+                }
+            }
+            let mut me = MicEcho::new();
+            (0..n / B)
+                .map(|k| {
+                    me.played(&far[k * B..(k + 1) * B]);
+                    me.heard(&mic[k * B..(k + 1) * B]);
+                    me.present()
+                })
+                .collect::<Vec<_>>()
+        };
+        let hp = told(None, 0.0);
+        let none = hp.iter().position(|p| *p == Some(false)).expect("never told there's none");
+        assert!(none < 200, "took {} s", none as f32 / 100.0);
+        assert!(!hp.contains(&Some(true)), "headphones taken for speakers");
+        assert_eq!(hp[..none].iter().filter(|p| p.is_some()).count(), 0, "told before it knew");
+        for gain in [0.126, 0.032] {
+            let sp = told(Some(0.0), gain);
+            assert!(!sp.contains(&Some(false)), "speakers taken for none at gain {gain}");
+            let found = sp.iter().position(|p| *p == Some(true)).expect("never told it's there");
+            assert!(found < 200, "took {} s at gain {gain}", found as f32 / 100.0);
+            assert!(sp[found..].iter().all(|p| *p == Some(true)), "lost it at gain {gain}");
+        }
     }
 
     #[test]

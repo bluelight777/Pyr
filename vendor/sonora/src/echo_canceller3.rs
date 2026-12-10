@@ -708,6 +708,11 @@ impl EchoCanceller3 {
         self.block_processor.set_audio_buffer_delay(delay_ms);
     }
 
+    /// (Pyr) See `BlockProcessor::set_echo_present`.
+    pub(crate) fn set_echo_present(&mut self, echo: Option<bool>) {
+        self.block_processor.set_echo_present(echo);
+    }
+
     /// Specifies whether the capture output will be used.
     pub(crate) fn set_capture_output_usage(&mut self, capture_output_used: bool) {
         self.block_processor

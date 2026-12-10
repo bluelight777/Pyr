@@ -94,10 +94,10 @@ pub enum Act {
     SetIdleByHand(bool),
     /// Do Not Disturb, on or off.
     SetDnd(bool),
-    /// The ringtone for everyone (`uid` none) or someone (`tone` none: Pyr's ring, or the
-    /// same as everyone's).
+    /// The ringtone for everyone (`uid` none) or someone (`tone` none: the default, Sunrise,
+    /// or the same as everyone's).
     SetRingtone { uid: Option<String>, tone: Option<pyr_engine::config::Ringtone> },
-    /// Hear a ringtone (none: Pyr's ring).
+    /// Hear a ringtone (none: the default, Sunrise).
     PreviewRingtone(Option<pyr_engine::config::Ringtone>),
     /// A picture added as one of a server's own GIFs, for everyone there.
     AddServerGif { key: String, name: String, bytes: Vec<u8> },
@@ -193,6 +193,9 @@ pub enum Act {
     CreateInvite { key: String, max_uses: Option<u32>, expires_secs: Option<u64>, fresh: bool },
     /// Server Settings → Invites.
     ListInvites { key: String },
+    /// Server Settings → Audit log: the newest entries (only `by`'s, only `action`s), or with
+    /// `older` the next page.
+    AuditLog { key: String, by: Option<String>, action: Option<pyr_proto::control::AuditAction>, older: bool },
     RevokeInvite { key: String, code: String },
     SetVanity { key: String, code: Option<String> },
     SetShortLinks { key: String, on: bool },
@@ -227,6 +230,9 @@ pub enum Act {
     InputGain { gain: f32, save: bool },
     Settings(Settings),
     MicTest(bool),
+    /// Settings → Voice & Video's Test output (0.16.18), or with `beep` the beep when Output
+    /// volume is let go of.
+    TestOutput { beep: bool },
     RefreshDevices,
     DiscardPending { key: String, channel: ChannelId, nonce: String },
     Copy(String),
@@ -607,6 +613,17 @@ pub struct UiState {
     pub settings_tab_next: Option<u8>,
     /// The mute shortcut being set (Settings → Voice & Video): what's said under it.
     pub mute_rec: Option<crate::settings::MuteRec>,
+    /// When Test output was clicked (Settings → Voice & Video, 0.16.18): beside it, which part
+    /// of its tune is playing.
+    pub output_test: Option<Instant>,
+    /// (0.16.18) Files are being dragged over the window on Wayland (see `images::wayland_drops`).
+    pub wayland_drag: bool,
+    /// (0.16.18) A V pressed was seen since the last let go of (see `chat::paste_swallowed`), and
+    /// the keys pasted the clipboard's files or picture already (on X11 and Windows).
+    pub v_seen: bool,
+    pub pasted_by_keys: bool,
+    /// Test output's tune couldn't be played (its speakers didn't open): said under it.
+    pub output_test_failed: bool,
     /// Settings → Claude: what's set up where.
     pub claude_setup: Option<crate::appearance::ClaudeSetup>,
     /// The library owner's notes to senders, by submission, being written.
@@ -816,6 +833,7 @@ impl PyrApp {
             Act::SuggestIdea { title, body } => e.suggest_idea(&title, &body),
             Act::CreateInvite { key, max_uses, expires_secs, fresh } => e.make_invite(&key, max_uses, expires_secs, !fresh),
             Act::ListInvites { key } => e.list_invites(&key),
+            Act::AuditLog { key, by, action, older } => e.audit_log(&key, by, action, older),
             Act::RevokeInvite { key, code } => e.revoke_invite(&key, &code),
             Act::SetVanity { key, code } => e.set_vanity(&key, code),
             Act::SetShortLinks { key, on } => e.set_short_links(&key, on),
@@ -915,6 +933,7 @@ impl PyrApp {
                     e.stop_mic_test()
                 }
             }
+            Act::TestOutput { beep } => e.test_output(beep),
             Act::RefreshDevices => e.refresh_devices(),
             Act::DiscardPending { key, channel, nonce } => e.discard_pending(&key, channel, &nonce),
             Act::Copy(text) => ctx.copy_text(text),
@@ -1341,6 +1360,13 @@ impl PyrApp {
 }
 
 impl eframe::App for PyrApp {
+    /// (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
+    /// them there on X11 and Windows (see `images::wayland_drops`).
+    #[cfg(target_os = "linux")]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` makes the window crash once the
         // way it does when the graphics card goes away, to see it opened again (see `main`).
@@ -2832,8 +2858,9 @@ impl PyrApp {
                 }
                 let name = s.name.clone();
                 let key = s.key.clone();
-                // (Server settings: for running the server, its roles, or its emoji and sounds.)
-                let admin = s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI);
+                // (Server settings: for running the server, its roles, or its emoji and sounds, or
+                // to read its audit log.)
+                let admin = s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI) || s.can_see_audit_log();
                 let server_muted = st.muted_servers.contains(&s.key);
                 // Pointed at: who's here and talking, like Discord's.
                 if hovered {
@@ -2919,13 +2946,15 @@ impl PyrApp {
                             acts.extend(crate::dialogs::open_invite(&mut self.ui.dialog, &s.key));
                         }
                     });
-                    if title.clicked() && (s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI)) {
+                    if title.clicked() && (s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI) || s.can_see_audit_log()) {
                         let tab = if s.can(perm::MANAGE_SERVER) {
                             0
                         } else if s.can(perm::MANAGE_ROLES) {
                             1
-                        } else {
+                        } else if s.can(perm::MANAGE_EMOJI) {
                             2
+                        } else {
+                            8
                         };
                         self.ui.dialog = Some(Dialog::ServerSettings { key: s.key.clone(), name: s.name.clone(), tab });
                     }
@@ -3533,7 +3562,8 @@ impl PyrApp {
                 draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), if active { theme::EMBER2() } else { theme::TEXT() });
                 resp.on_hover_text(tip)
             };
-            if btn(ui, call.camera_on, if call.camera_on { "Turn off camera" } else { "Turn on camera" }, &|p, r, c| icons::camera(p, r, c, false)).clicked() {
+            let cam_tip = if call.camera_on { "Turn off camera" } else if st.settings.camera_off() { "Your camera is off in Settings (Voice & Video)" } else { "Turn on camera" };
+            if btn(ui, call.camera_on, cam_tip, &|p, r, c| icons::camera(p, r, c, false)).clicked() {
                 acts.push(Act::Camera(!call.camera_on));
             }
             let share_tip = match (call.screen_on, call.stream_audio_on, call.stream_muted) {

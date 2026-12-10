@@ -216,8 +216,9 @@ pub struct Settings {
     /// Do Not Disturb, like Discord's: no message sounds, calls don't ring or pop up a Windows
     /// notice, and everyone sees a red dot on my picture (see `idle`, which tells servers).
     pub dnd: bool,
-    /// What calls ring with (none: Pyr's own ring; see `ring`), and someone's own ringtone,
-    /// by their id (in place of that).
+    /// What calls ring with (none: the default, Sunrise, since 0.16.8: `ring::DEFAULT_RING`;
+    /// Pyr's own ring is `Ringtone::pyr_ring`), and someone's own ringtone, by their id (in
+    /// place of that).
     pub ringtone: Option<Ringtone>,
     pub ringtones: std::collections::BTreeMap<UserId, Ringtone>,
     /// When moving pictures in chat (GIFs, animated WebP and PNG) play: "" always, "hover"
@@ -256,7 +257,17 @@ pub struct Ringtone {
     pub file: String,
 }
 
+/// The camera chosen as Off (0.16.16, Blue: "under video settings it has Default, I want to be able
+/// to select off. So my camera is off by default"; his pick, "Stays off"): no camera in any call,
+/// whatever asks for it (the camera button, a video call, answering or joining with video, a call
+/// coming back), until one is chosen again.
+pub const CAMERA_OFF: &str = "off";
+
 impl Settings {
+    /// Whether the camera is chosen as Off (`CAMERA_OFF`).
+    pub fn camera_off(&self) -> bool {
+        self.camera_device.as_deref() == Some(CAMERA_OFF)
+    }
     /// The Ember sounds (`sound_profile`), not Classic.
     pub fn ember_sounds(&self) -> bool {
         self.sound_profile == "ember"
@@ -269,6 +280,17 @@ impl Settings {
 }
 
 impl Ringtone {
+    /// (0.16.8) Pyr's own ring (made in Pyr's code; it was what calls rang with until Sunrise
+    /// became the default), chosen as a ringtone: no sound, no file.
+    pub fn pyr_ring() -> Ringtone {
+        Ringtone { name: "Pyr ring".into(), sound: None, file: String::new() }
+    }
+
+    /// Whether this is Pyr's own ring.
+    pub fn is_pyr_ring(&self) -> bool {
+        self.sound.is_none() && self.file.is_empty()
+    }
+
     /// Which sound it is (two ringtones with the same key sound the same).
     pub fn key(&self) -> String {
         match &self.sound {
@@ -768,5 +790,17 @@ mod from_0_13_28 {
                 assert_eq!(back.get(k), Some(v), "{k}");
             }
         }
+    }
+
+    /// (0.16.16) The camera chosen as Off is kept as that, and Default (none chosen) isn't it.
+    #[test]
+    fn a_camera_chosen_as_off_is_kept() {
+        assert!(!Settings::default().camera_off(), "Default is no camera chosen, not Off");
+        let mut s = Settings::default();
+        s.camera_device = Some(CAMERA_OFF.into());
+        let back: Settings = serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        assert!(back.camera_off());
+        s.camera_device = Some("cam:0".into());
+        assert!(!s.camera_off());
     }
 }

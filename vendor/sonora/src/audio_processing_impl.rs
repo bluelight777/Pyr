@@ -313,6 +313,13 @@ impl AudioProcessingImpl {
         self.capture.applied_input_volume
     }
 
+    /// (Pyr) See `AudioProcessing::set_echo_present`.
+    pub(crate) fn set_echo_present(&mut self, echo: Option<bool>) {
+        if let Some(ec) = &mut self.submodules.echo_controller {
+            ec.set_echo_present(echo);
+        }
+    }
+
     /// Sets the stream delay in ms (forwarded from the public API).
     pub(crate) fn set_stream_delay_ms(&mut self, delay_ms: i32) {
         self.capture.was_stream_delay_set = true;

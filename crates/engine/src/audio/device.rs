@@ -128,8 +128,20 @@ fn com_mta() {
 #[cfg(not(windows))]
 fn com_mta() {}
 
-/// (id, human name) for every input and output device.
-pub fn list_devices() -> (Vec<(String, String)>, Vec<(String, String)>) {
+/// The microphones and speakers to choose from: (id, human name) for each, and (where it's
+/// known) the name of the device Default is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Listed {
+    pub inputs: Vec<(String, String)>,
+    pub outputs: Vec<(String, String)>,
+    pub default_input: Option<String>,
+    pub default_output: Option<String>,
+}
+
+/// Every input and output device. (0.16.19, Linux: the sound server's, as Discord lists them,
+/// opened through ALSA's plugin for the server; ALSA's own list only where there's no server,
+/// without its plugins that aren't devices. See `server_devices`.)
+pub fn list_devices() -> Listed {
     com_mta();
     let host = cpal::default_host();
     let collect = |it: Option<Vec<cpal::Device>>| -> Vec<(String, String)> {
@@ -137,7 +149,25 @@ pub fn list_devices() -> (Vec<(String, String)>, Vec<(String, String)>) {
     };
     let inputs = collect(host.input_devices().ok().map(|i| i.collect()));
     let outputs = collect(host.output_devices().ok().map(|i| i.collect()));
-    (inputs, outputs)
+    as_listed(inputs, outputs)
+}
+
+/// Linux: the sound server's devices when there's one to ask (and an ALSA plugin to reach them
+/// through), else ALSA's without its plugins that aren't devices.
+#[cfg(target_os = "linux")]
+fn as_listed(inputs: Vec<(String, String)>, outputs: Vec<(String, String)>) -> Listed {
+    use super::server_devices as server;
+    let alsa_has = |pcm: &str| inputs.iter().chain(&outputs).any(|(id, _)| id.strip_prefix("alsa:") == Some(pcm));
+    if let Some(s) = server::ask().and_then(|said| server::from_said(&said, alsa_has)) {
+        return Listed { inputs: s.inputs, outputs: s.outputs, default_input: s.default_input, default_output: s.default_output };
+    }
+    let devices = |list: Vec<(String, String)>| list.into_iter().filter(|(id, _)| !server::not_a_device(id)).collect();
+    Listed { inputs: devices(inputs), outputs: devices(outputs), ..Default::default() }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn as_listed(inputs: Vec<(String, String)>, outputs: Vec<(String, String)>) -> Listed {
+    Listed { inputs, outputs, ..Default::default() }
 }
 
 /// The device with this id (only that one), or the default device; and, for the default one,
@@ -146,6 +176,13 @@ fn find_device(input: bool, id: Option<&str>) -> Result<(cpal::Device, Option<St
     com_mta();
     let host = cpal::default_host();
     if let Some(id) = id {
+        // (0.16.19, Linux) One of ALSA's plugins that isn't a device ("Discard all samples", a
+        // rate converter, Speex…), chosen while Pyr still listed them: no longer in the list, so
+        // Default, as the list shows it.
+        #[cfg(target_os = "linux")]
+        if super::server_devices::not_a_device(id) {
+            return find_device(input, None);
+        }
         let found = id.parse::<cpal::DeviceId>().ok().and_then(|parsed| host.device_by_id(&parsed));
         return found.map(|d| (d, None)).ok_or_else(|| anyhow!(if input { "the microphone chosen isn't there" } else { "the speakers chosen aren't there" }));
     }

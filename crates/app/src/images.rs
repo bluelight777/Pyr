@@ -639,6 +639,31 @@ pub fn moving_avatar(bytes: &[u8], cx: f32, cy: f32, frac: f32) -> Result<Vec<u8
     Err("That moving picture is too big to be a profile picture or icon, even made smaller. Try a shorter one.".into())
 }
 
+/// (0.16.18) Files dragged onto Pyr on Wayland, where winit 0.30 takes none (Prog, on Omarchy:
+/// "I have trouble both pasting an image in here and drag dropping in Pyr"): egui's Wayland
+/// clipboard hears them (vendor/smithay-clipboard's dnd: the program's one data device, which a
+/// compositor sends drags to), and they're put into the window's input here as winit puts them on
+/// X11 and Windows, so they're taken as dropped files are there. `dragging`: files are over the
+/// window (the "Drop files to send" sheet shows).
+#[cfg(target_os = "linux")]
+pub fn wayland_drops(dragging: &mut bool, raw: &mut egui::RawInput) {
+    use smithay_clipboard::dnd::Event;
+    for event in smithay_clipboard::dnd::take_events() {
+        match event {
+            Event::Hovered => *dragging = true,
+            Event::Left => *dragging = false,
+            Event::Dropped(paths) => {
+                *dragging = false;
+                tracing::info!("files dropped on the window (Wayland): {}", paths.len());
+                raw.dropped_files.extend(paths.into_iter().map(|path| egui::DroppedFile { path: Some(path), ..Default::default() }));
+            }
+        }
+    }
+    if *dragging && raw.hovered_files.is_empty() {
+        raw.hovered_files.push(egui::HoveredFile::default());
+    }
+}
+
 /// An image from the clipboard (a screenshot, say), as PNG.
 pub fn clipboard_png() -> Option<Vec<u8>> {
     let mut cb = arboard::Clipboard::new().ok()?;

@@ -36,7 +36,9 @@ ab_glyph = "0.2.32"
 # Drawing curved marks (Pyr Poker's, on the cloth) once into a picture.
 tiny-skia = { version = "0.11.4", default-features = false, features = ["std"] }
 # Pasting images.
-arboard = { version = "3.6", default-features = false, features = ["image-data"] }
+# (0.16.18) On Wayland the clipboard is read and written there (wlr-data-control: Hyprland, sway,
+# KDE), not through X, which may not pass pictures on; X still where the desktop has no data control.
+arboard = { version = "3.6", default-features = false, features = ["image-data", "wayland-data-control"] }
 serde = { version = "1.0.229", features = ["derive"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 # Ctrl+V with an image on the clipboard (egui only reports text pastes).
@@ -108,3 +110,6 @@ tar = "0.4.46"
 flate2 = "1.1"
 # Last words (lastwords.rs): being told to end, the exit's code and the standard error, in the log.
 libc = "0.2.190"
+# (0.16.18) Files dropped on the window on Wayland: heard by egui's own Wayland clipboard (the
+# vendored one, see the root Cargo.toml), the same crate as egui's.
+smithay-clipboard = "0.7.3"

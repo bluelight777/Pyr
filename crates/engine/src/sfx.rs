@@ -45,6 +45,28 @@ enum Clip {
     Chime(Sound, bool),
     Stereo(Arc<Vec<f32>>),
     Ring(Arc<Vec<f32>>),
+    /// Test output's tune (0.16.18): when it starts coming out is said (`test_play`).
+    Test(Arc<Vec<f32>>),
+}
+
+/// Test output's tune as it's played on the notification sounds' stream (0.16.18): when it started
+/// coming out of the speakers (opening them can take a moment, so the part lit beside the button
+/// goes by this, not by the click), or that they couldn't be opened for it. Each with when.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestPlay {
+    Started(Instant),
+    Failed(Instant),
+}
+
+static TEST_PLAY: std::sync::Mutex<Option<TestPlay>> = std::sync::Mutex::new(None);
+
+/// What became of the last Test output's tune (see `TestPlay`).
+pub fn test_play() -> Option<TestPlay> {
+    *TEST_PLAY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn set_test_play(p: TestPlay) {
+    *TEST_PLAY.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
 }
 
 enum Msg {
@@ -141,6 +163,12 @@ impl Sfx {
         let _ = self.tx.send(Msg::Play { clip: Clip::Ring(pcm), device, volume });
     }
 
+    /// Test output's tune (48 kHz stereo): played as `play_stereo`, and when it starts coming
+    /// out said (`test_play`).
+    pub fn play_test(&self, pcm: Arc<Vec<f32>>, device: Option<String>, volume: f32) {
+        let _ = self.tx.send(Msg::Play { clip: Clip::Test(pcm), device, volume });
+    }
+
     /// Stop the soundboard sounds playing (chimes finish).
     pub fn hush(&self) {
         let _ = self.tx.send(Msg::Hush);
@@ -163,7 +191,7 @@ fn stereo(clip: Clip, skin: &HashMap<Sound, Arc<Vec<f32>>>) -> (Arc<Vec<f32>>, b
                 None => (Arc::new(render(s).into_iter().flat_map(|v| [v, v]).collect()), true),
             },
         },
-        Clip::Stereo(pcm) => (pcm, false),
+        Clip::Stereo(pcm) | Clip::Test(pcm) => (pcm, false),
         Clip::Ring(pcm) => (pcm, true),
     }
 }
@@ -255,7 +283,12 @@ fn notes(s: Sound) -> &'static [(f32, f32, f32, f32)] {
 
 /// The sound as 48 kHz mono samples.
 pub fn render(s: Sound) -> Vec<f32> {
-    let ns = notes(s);
+    ring(notes(s))
+}
+
+/// Notes (frequency Hz, start ms, length ms, loudness) rung as 48 kHz mono samples: the
+/// chimes' bell, Test output's tune and the volume's beep.
+fn ring(ns: &[(f32, f32, f32, f32)]) -> Vec<f32> {
     let end_ms = ns.iter().map(|n| n.1 + n.2).fold(0.0f32, f32::max);
     let len = (end_ms / 1000.0 * RATE) as usize;
     let mut out = vec![0.0f32; len];
@@ -277,10 +310,66 @@ pub fn render(s: Sound) -> Vec<f32> {
     out
 }
 
+/// Settings → Voice & Video's Test output (0.16.18, Blue: "there should be either an input and
+/// output test button in pyr audio"): its tune's parts, as (what's lit beside the button while
+/// it plays, from, to) in seconds. The same two notes on the left, then on the right (so a side
+/// that's quieter, or silent, shows), then a chord on both.
+pub const OUTPUT_TEST: [(&str, f32, f32); 3] = [("Left", 0.0, 0.66), ("Right", 0.81, 1.47), ("Both", 1.62, 2.84)];
+
+/// How loud the output's tune and beep are while they sound (dBFS, before my output volume):
+/// about as loud as speech comes through in a call (where the sender's automatic gain control
+/// brings it), so they say how loud people will be.
+pub const TEST_DB: f32 = -20.0;
+
+/// Test output's tune, 48 kHz stereo: each part of `OUTPUT_TEST` at `TEST_DB`.
+pub fn output_test() -> Vec<f32> {
+    let two: [(f32, f32, f32, f32); 2] = [(523.3, 0.0, 260.0, 0.5), (659.3, 140.0, 520.0, 0.5)];
+    let chord: [(f32, f32, f32, f32); 4] =
+        [(523.3, 0.0, 1220.0, 0.4), (659.3, 40.0, 1180.0, 0.4), (784.0, 80.0, 1140.0, 0.4), (1046.5, 120.0, 1100.0, 0.3)];
+    let frames = (OUTPUT_TEST[2].2 * RATE).round() as usize;
+    let mut out = vec![0.0f32; frames * 2];
+    for (i, (left, right)) in [(1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
+        let start = (OUTPUT_TEST[i].1 * RATE).round() as usize;
+        for (k, v) in at_test_level(ring(if i < 2 { &two } else { &chord })).into_iter().enumerate() {
+            if let Some(f) = out.get_mut(2 * (start + k)..2 * (start + k) + 2) {
+                f[0] += v * left;
+                f[1] += v * right;
+            }
+        }
+    }
+    out
+}
+
+/// The beep when Output volume is let go of (0.16.18, Blue: "like when you drop the output
+/// volume bar you hear a slight beep you know where its at"): one short note on both sides at
+/// `TEST_DB`, 48 kHz stereo.
+pub fn volume_beep() -> Vec<f32> {
+    at_test_level(ring(&[(880.0, 0.0, 150.0, 0.5)])).into_iter().flat_map(|v| [v, v]).collect()
+}
+
+/// How loud a sound is while it sounds (dBFS): the power of its 10 ms blocks that are no more
+/// than 20 dB under its loudest, averaged (what's left of a bell's ring as it fades doesn't
+/// count).
+pub fn sounding_db(mono: &[f32]) -> f32 {
+    let blocks: Vec<f32> = mono.chunks(480).map(|b| b.iter().map(|v| v * v).sum::<f32>() / b.len() as f32).collect();
+    let top = blocks.iter().copied().fold(0.0f32, f32::max);
+    let loud: Vec<f32> = blocks.into_iter().filter(|p| *p >= top * 0.01).collect();
+    10.0 * (loud.iter().sum::<f32>() / loud.len().max(1) as f32).max(1e-12).log10()
+}
+
+/// `mono` made as loud as `TEST_DB` while it sounds.
+fn at_test_level(mut mono: Vec<f32>) -> Vec<f32> {
+    let gain = 10f32.powf((TEST_DB - sounding_db(&mono)) / 20.0);
+    for v in mono.iter_mut() {
+        *v *= gain;
+    }
+    mono
+}
+
 fn run(rx: mpsc::Receiver<Msg>) {
     let mut out: Option<(OutputDevice, Option<String>)> = None;
-    // Sounds still playing: (48 kHz stereo, position, volume, a chime).
-    let mut playing: Vec<(Arc<Vec<f32>>, usize, f32, bool)> = Vec::new();
+    // Sounds still playing: (48 kHz stereo, position, volume, a chime, Test output's tune).
+    let mut playing: Vec<(Arc<Vec<f32>>, usize, f32, bool, bool)> = Vec::new();
     let mut idle_since = Instant::now();
     let mut chunk = vec![0.0f32; 960];
     let mut skin: HashMap<Sound, Arc<Vec<f32>>> = HashMap::new();
@@ -298,13 +387,17 @@ fn run(rx: mpsc::Receiver<Msg>) {
                     if !same {
                         out = OutputDevice::open(device.as_deref()).ok().map(|d| (d, device.clone()));
                     }
+                    let test = matches!(clip, Clip::Test(_));
+                    if test && out.is_none() {
+                        set_test_play(TestPlay::Failed(Instant::now()));
+                    }
                     // The same chime twice at once just sounds louder; skip the copy. A game's
                     // sounds overlap by the dozen (a big win's count ticks fifty times a second
                     // under its tier-ups and slams: 0.13.28 played them all).
                     let (pcm, chime) = stereo(clip, &skin);
                     let chimes = playing.iter().filter(|p| p.3).count();
                     if (chime && chimes < 6) || (!chime && playing.len() - chimes < 48) {
-                        playing.push((pcm, 0, volume.clamp(0.0, 2.0), chime));
+                        playing.push((pcm, 0, volume.clamp(0.0, 2.0), chime, test));
                     }
                 }
                 Msg::Hush => playing.retain(|p| p.3),
@@ -324,6 +417,9 @@ fn run(rx: mpsc::Receiver<Msg>) {
         if let Some(why) = out.as_mut().and_then(|(d, _)| d.trouble(Duration::from_secs(1))) {
             tracing::warn!("sound effects: the speakers stopped ({why}); reopening them for the next sound");
             crate::drop_later(out.take());
+            if playing.iter().any(|p| p.4) {
+                set_test_play(TestPlay::Failed(Instant::now()));
+            }
             playing.clear();
             continue;
         }
@@ -336,7 +432,8 @@ fn run(rx: mpsc::Receiver<Msg>) {
             for c in chunk.iter_mut() {
                 *c = 0.0;
             }
-            for (samples, pos, vol, _) in playing.iter_mut() {
+            let test_starts = playing.iter().any(|p| p.4 && p.1 == 0);
+            for (samples, pos, vol, _, _) in playing.iter_mut() {
                 for (i, c) in chunk.iter_mut().enumerate() {
                     *c += samples.get(*pos + i).copied().unwrap_or(0.0) * *vol;
                 }
@@ -346,7 +443,12 @@ fn run(rx: mpsc::Receiver<Msg>) {
                 *c = c.clamp(-1.0, 1.0);
             }
             dev.write(&chunk);
-            playing.retain(|(s, pos, _, _)| *pos < s.len());
+            if test_starts {
+                // (It comes out once what's queued before it has: this chunk's 10 ms aside.)
+                let ahead = (dev.buffered_ms() - 10.0).max(0.0);
+                set_test_play(TestPlay::Started(Instant::now() + Duration::from_secs_f32(ahead / 1000.0)));
+            }
+            playing.retain(|(s, pos, _, _, _)| *pos < s.len());
         }
         idle_since = Instant::now();
         std::thread::sleep(Duration::from_millis(5));
@@ -438,5 +540,37 @@ mod tests {
         assert!(render(Sound::Join).len() > render(Sound::YouJoin).len() * 3 / 2);
         assert_eq!(notes(Sound::YouJoin), &[(523.3, 0.0, 140.0, 0.5), (659.3, 80.0, 140.0, 0.5), (784.0, 160.0, 260.0, 0.5)]);
         assert_eq!(notes(Sound::Join).iter().map(|n| n.0).fold(0.0f32, f32::max), 1046.5);
+    }
+
+    /// Test output's tune (0.16.18): its two notes on the left alone, then on the right alone,
+    /// then its chord on both, nothing between, each about as loud as a voice comes through,
+    /// and far from clipping even at an output volume of 200%. The volume's beep: short, the
+    /// same on both sides, as loud.
+    #[test]
+    fn the_output_tests_say_which_side_and_how_loud() {
+        let t = output_test();
+        let at = |s: f32| (s * 48_000.0).round() as usize;
+        assert_eq!(t.len(), at(OUTPUT_TEST[2].2) * 2);
+        let side = |from: f32, to: f32, ch: usize| -> Vec<f32> { t[2 * at(from)..2 * at(to)].chunks(2).map(|f| f[ch]).collect() };
+        let silent = |v: Vec<f32>| v.iter().all(|x| *x == 0.0);
+        let level = |v: Vec<f32>| sounding_db(&v);
+        let [(_, l0, l1), (_, r0, r1), (_, b0, b1)] = OUTPUT_TEST;
+        assert!(silent(side(l0, l1, 1)), "the left's part: nothing on the right");
+        assert!((level(side(l0, l1, 0)) - TEST_DB).abs() < 0.1, "{}", level(side(l0, l1, 0)));
+        assert!(silent(side(r0, r1, 0)), "the right's part: nothing on the left");
+        assert!((level(side(r0, r1, 1)) - TEST_DB).abs() < 0.1, "{}", level(side(r0, r1, 1)));
+        for ch in 0..2 {
+            assert!((level(side(b0, b1, ch)) - TEST_DB).abs() < 0.1, "both, side {ch}: {}", level(side(b0, b1, ch)));
+            assert!(silent(side(l1, r0, ch)) && silent(side(r1, b0, ch)), "a moment's quiet between the parts");
+        }
+        let peak = t.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.1 && peak < 0.45, "peak {peak}: at 200% under 0.9, where the mixer's soft clip starts");
+        let b = volume_beep();
+        assert!(b.len() < 48_000 / 4 * 2, "{}", b.len());
+        assert!(b.chunks(2).all(|f| f[0] == f[1]));
+        let mono: Vec<f32> = b.chunks(2).map(|f| f[0]).collect();
+        assert!((sounding_db(&mono) - TEST_DB).abs() < 0.1, "{}", sounding_db(&mono));
+        let peak = mono.iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak > 0.1 && peak < 0.45, "{peak}");
     }
 }

@@ -2,6 +2,7 @@
 //! Pyr desktop app.
 
 mod app;
+mod audit;
 mod appearance;
 mod autostart;
 mod calls;
@@ -252,6 +253,13 @@ fn main() -> eframe::Result<()> {
                     options,
                     Box::new(move |cc| {
                         theme::install(&cc.egui_ctx);
+                        // (0.16.18) Files dropped on the window on Wayland wake it (see
+                        // images::wayland_drops).
+                        #[cfg(target_os = "linux")]
+                        {
+                            let ctx = cc.egui_ctx.clone();
+                            smithay_clipboard::dnd::set_waker(move || ctx.request_repaint());
+                        }
                         // (The window's up: watched again, if it was being opened again.)
                         watchdog::reopening(false);
                         // (For `surface_error`: the graphics card's queue.)
@@ -447,8 +455,11 @@ const PREVIOUS_LOGS: u32 = 5;
 /// the terminal in debug builds. Returns the log file's path.
 fn init_logging(profile: Option<&str>) -> Option<std::path::PathBuf> {
     use tracing_subscriber::fmt::writer::MakeWriterExt;
+    // (pulseaudio=off, 0.16.19: the client that asks the sound server for its devices says
+    // "Reactor error: disconnected" each time Pyr closes it, which it does as soon as it has its
+    // answer: see pyr_engine's audio/server_devices.rs.)
     let filter = || {
-        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,pyr=info,pyr_engine=info".into())
+        tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn,pyr=info,pyr_engine=info,pulseaudio=off".into())
     };
     let dir = pyr_engine::config::config_dir(profile);
     let path = dir.join("pyr.log");

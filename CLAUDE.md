@@ -33,6 +33,35 @@ lives only in it, ever:
 Starting again from nothing: clone `https://github.com/bluelight777/Pyr.git`, or
 `git clone <bundle>` from the outputs folder or from Blue's PC, then step 1.
 
+## The voice call is locked (Blue, Nov 29, on 0.16.12)
+
+Blue: "the voice call is perfect, lock this in and don't ever change it." So nothing that makes
+a call's sound changes: not to fix, tune, tidy or speed up anything, not for a bug report or a
+lab measurement, not as a held-back or switched-off option. That is:
+- `crates/engine/src/audio/` (the microphone, the echo canceller's tuning and the echo detector,
+  noise suppression, voice isolation, the mixer, the jitter buffer, resampling, playback),
+- `vendor/sonora/` and `vendor/sonora-aec3/` (the echo canceller itself),
+- `vendor/cpal/` (0.16.19: cpal 0.18.2 with ALSA opening a sound server's device by name, so
+  Linux lists and opens the server's microphones and speakers as Discord does; `PYR.md` there),
+- `crates/engine/src/qos.rs` (voice first on the network), the voice parts of
+  `crates/engine/src/call.rs`, and the A/B switches in `crates/proto/src/ab.rs`,
+- the audio libraries' versions (cpal, opus, deep_filter and tract, nnnoiseless, rubato,
+  realfft, rtrb, sonora) in `crates/engine/Cargo.toml`, the root `Cargo.toml` and `Cargo.lock`,
+- and what any of it starts with in the settings.
+It stays as 0.16.12 has it unless Blue himself asks, in his own words, for a change to the voice
+call. The pre-commit hook refuses a commit that touches any of it; only then does
+`PYR_VOICE_UNLOCK="<his words>" git commit ...` let it through, and the commit message quotes him.
+(A video or chat change in call.rs: the same, saying in `PYR_VOICE_UNLOCK` that it isn't voice.)
+
+## Nobody's real name (Blue, Dec 2)
+
+Blue: "don't ever use a person's real name in Pyr. You can say Windowlicker's Skin or Maanix's
+skin. But don't use our names please." People are named by the names they go by here (Maanix,
+Windowlicker, Gonz...), never their real names: not in the Library's listings, a skin's skin.json
+or pictures, the app, release notes, REBUILD.md or commit messages. A submission that gives one is
+listed under the sender's Pyr name, its skin.json and pictures changed to match (as Gold Big Boy
+1.0.1 was).
+
 ## The rebuild
 
 `REBUILD.md`: what 0.13.1 to 0.13.28 did, what's rebuilt and checked against the real 0.13.28,
@@ -47,3 +76,9 @@ the echo test before anything that changes the echo canceller ships).
 - Disk is tight: delete films and captures once they're looked at; never sweep /tmp.
 - A Pyr window on a casino game page draws all the time (most of a core, here): park test
   apps on a text channel when they're not being filmed.
+- `vendor/smithay-clipboard` (0.16.18) is egui's Wayland clipboard (crates.io's 0.7.3) with files
+  dropped on Pyr's window added (`src/dnd.rs`): winit 0.30 takes no drops on Wayland, and a
+  compositor sends drags to a program's first data device (Hyprland to that one alone), which is
+  this clipboard's, so they're heard there. Keep it at the version egui-winit takes (the patch in
+  `Cargo.toml` does nothing otherwise, and drops stop working on Wayland). Tried on a headless sway
+  with `rebuild/tools/release-0.16.18/wayland/wl.sh` (vdrag drags files, wl-copy and wtype paste).

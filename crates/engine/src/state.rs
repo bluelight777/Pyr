@@ -150,6 +150,10 @@ pub struct ServerView {
     pub invites: Option<InvitesView>,
     /// Why the last change there didn't happen (the community's own code was taken, say).
     pub invites_error: Option<String>,
+    /// What Server Settings → Audit log shows (None until it's asked for).
+    pub audit: Option<AuditView>,
+    /// Why the audit log couldn't be read.
+    pub audit_error: Option<String>,
     /// The last bot invite made here (Server Settings → Bots).
     pub last_bot_invite: Option<String>,
     pub rtt_ms: u32,
@@ -254,6 +258,20 @@ pub struct InvitesView {
     pub short_links_problem: Option<String>,
 }
 
+/// Server Settings → Audit log (`Engine::audit_log`, servers with [`AUDIT_FEATURE`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AuditView {
+    /// Newest first, as many pages as were read.
+    pub entries: Vec<AuditEntry>,
+    /// There are older ones to read.
+    pub more: bool,
+    /// What it shows: only this member's, only this kind (None: everyone's, everything).
+    pub by: Option<UserId>,
+    pub action: Option<AuditAction>,
+    /// Waiting for an answer.
+    pub loading: bool,
+}
+
 impl ServerView {
     pub fn new(key: String, name: String, address: String) -> ServerView {
         ServerView {
@@ -275,6 +293,8 @@ impl ServerView {
             invite_error: None,
             invites: None,
             invites_error: None,
+            audit: None,
+            audit_error: None,
             last_bot_invite: None,
             rtt_ms: 0,
             roles: Vec::new(),
@@ -294,6 +314,12 @@ impl ServerView {
 
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
+    }
+
+    /// Whether I may read this server's audit log (it keeps one, and I'm its owner, an admin, or
+    /// have a role with View audit log).
+    pub fn can_see_audit_log(&self) -> bool {
+        self.has(AUDIT_FEATURE) && self.can(perm::VIEW_AUDIT_LOG)
     }
 
     pub fn dm(&self, channel_id: ChannelId) -> Option<&Dm> {
@@ -673,6 +699,10 @@ pub struct Toast {
 pub struct DeviceLists {
     pub inputs: Vec<(String, String)>,
     pub outputs: Vec<(String, String)>,
+    /// (0.16.19) The name of the microphone and speakers Default is, where it's known (Linux,
+    /// from the sound server): shown with Default, as Discord's System Default.
+    pub default_input: Option<String>,
+    pub default_output: Option<String>,
     pub cameras: Vec<(String, String)>,
     pub screens: Vec<crate::video::ScreenSource>,
 }

@@ -190,6 +190,9 @@ pub mod perm {
     /// Move people in voice from one voice channel to another (`MoveMember`, dragging them,
     /// like Discord's; servers since 0.12.0, [`super::MOVE_FEATURE`]).
     pub const MOVE_MEMBERS: u64 = 1 << 10;
+    /// See the server's audit log (`AuditLog`, servers since 0.16.15, [`super::AUDIT_FEATURE`]):
+    /// who changed what, and when. The owner and admins always can.
+    pub const VIEW_AUDIT_LOG: u64 = 1 << 11;
     pub const ALL: u64 = MANAGE_CHANNELS
         | KICK
         | BAN
@@ -200,9 +203,10 @@ pub mod perm {
         | MANAGE_EMOJI
         | MUTE_MEMBERS
         | DEAFEN_MEMBERS
-        | MOVE_MEMBERS;
+        | MOVE_MEMBERS
+        | VIEW_AUDIT_LOG;
     /// (bit, short name, what it means) for settings screens.
-    pub const LIST: [(u64, &str, &str); 11] = [
+    pub const LIST: [(u64, &str, &str); 12] = [
         (MANAGE_CHANNELS, "Manage channels", "Create, rename and delete channels."),
         (MANAGE_MESSAGES, "Manage messages", "Delete other people's messages."),
         (KICK, "Kick members", "Remove people (they can come back with an invite)."),
@@ -214,6 +218,7 @@ pub mod perm {
         (MANAGE_SERVER, "Manage server", "Rename the server and change its description."),
         (MENTION_EVERYONE, "Mention @everyone", "Ping the whole server with @everyone or @here."),
         (MANAGE_EMOJI, "Manage emoji, GIFs and sounds", "Upload and remove the server's own emoji, GIFs and soundboard sounds."),
+        (VIEW_AUDIT_LOG, "View audit log", "See the server's audit log: who changed its channels, roles, members, invites, emoji and settings, and when."),
     ];
 }
 
@@ -358,6 +363,224 @@ pub const VOUCHES_FOR_ME_FEATURE: &str = "vouches-for-me";
 /// `https://pyr.gg/<code>` (`InviteCreated::short`, see [`crate::directory`]); the owner can
 /// give the community its own code (`SetVanity`) or turn short links off (`SetShortLinks`).
 pub const INVITES_FEATURE: &str = "invites";
+/// The server keeps an audit log (0.16.15, like Discord's): `AuditLog` reads it, for the owner,
+/// admins and roles with [`perm::VIEW_AUDIT_LOG`].
+pub const AUDIT_FEATURE: &str = "audit_log";
+/// How many audit log entries `AuditLog` answers with at a time.
+pub const AUDIT_PAGE: usize = 50;
+/// How long the server keeps its audit log (days), as Discord keeps its for 45: a little longer.
+pub const AUDIT_KEEP_DAYS: i64 = 90;
+
+/// What was done, for the audit log ([`AUDIT_FEATURE`]). Kept and sent by its name
+/// ("channel_create"...); one a newer server keeps that this app doesn't know reads as
+/// `Unknown`.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum AuditAction {
+    ServerUpdate,
+    ServerIcon,
+    ServerSetting,
+    ChannelCreate,
+    ChannelUpdate,
+    ChannelMove,
+    ChannelAccess,
+    ChannelDelete,
+    InviteCreate,
+    InviteRevoke,
+    BotInvite,
+    MemberKick,
+    MemberBan,
+    MemberRank,
+    MemberRoles,
+    MemberMute,
+    MemberDeafen,
+    MemberMove,
+    RoleCreate,
+    RoleUpdate,
+    RoleDelete,
+    MessageDelete,
+    EmojiAdd,
+    EmojiRename,
+    EmojiRemove,
+    GifAdd,
+    GifRename,
+    GifRemove,
+    SoundAdd,
+    SoundEdit,
+    SoundRemove,
+    BugReview,
+    SubmissionReview,
+    #[serde(other)]
+    Unknown,
+}
+
+impl AuditAction {
+    /// Every kind, in the order the audit log's filter lists them.
+    pub const ALL: [AuditAction; 33] = [
+        AuditAction::ServerUpdate,
+        AuditAction::ServerIcon,
+        AuditAction::ServerSetting,
+        AuditAction::ChannelCreate,
+        AuditAction::ChannelUpdate,
+        AuditAction::ChannelMove,
+        AuditAction::ChannelAccess,
+        AuditAction::ChannelDelete,
+        AuditAction::InviteCreate,
+        AuditAction::InviteRevoke,
+        AuditAction::BotInvite,
+        AuditAction::MemberKick,
+        AuditAction::MemberBan,
+        AuditAction::MemberRank,
+        AuditAction::MemberRoles,
+        AuditAction::MemberMute,
+        AuditAction::MemberDeafen,
+        AuditAction::MemberMove,
+        AuditAction::RoleCreate,
+        AuditAction::RoleUpdate,
+        AuditAction::RoleDelete,
+        AuditAction::MessageDelete,
+        AuditAction::EmojiAdd,
+        AuditAction::EmojiRename,
+        AuditAction::EmojiRemove,
+        AuditAction::GifAdd,
+        AuditAction::GifRename,
+        AuditAction::GifRemove,
+        AuditAction::SoundAdd,
+        AuditAction::SoundEdit,
+        AuditAction::SoundRemove,
+        AuditAction::BugReview,
+        AuditAction::SubmissionReview,
+    ];
+
+    /// Its name as kept and sent ("channel_create").
+    pub fn key(self) -> String {
+        serde_json::to_value(self).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()
+    }
+
+    pub fn from_key(k: &str) -> AuditAction {
+        serde_json::from_value(serde_json::Value::String(k.to_string())).unwrap_or(AuditAction::Unknown)
+    }
+
+    /// What someone did, after their name: "created the channel", "banned".
+    pub fn words(self) -> &'static str {
+        match self {
+            AuditAction::ServerUpdate => "changed the server's name or description",
+            AuditAction::ServerIcon => "changed the server's icon",
+            AuditAction::ServerSetting => "changed a server setting:",
+            AuditAction::ChannelCreate => "created the channel",
+            AuditAction::ChannelUpdate => "changed the channel",
+            AuditAction::ChannelMove => "moved the channel",
+            AuditAction::ChannelAccess => "changed who can see or post in",
+            AuditAction::ChannelDelete => "deleted the channel",
+            AuditAction::InviteCreate => "made an invite",
+            AuditAction::InviteRevoke => "took back an invite",
+            AuditAction::BotInvite => "made an invite for a bot",
+            AuditAction::MemberKick => "kicked",
+            AuditAction::MemberBan => "banned",
+            AuditAction::MemberRank => "changed the rank of",
+            AuditAction::MemberRoles => "changed the roles of",
+            AuditAction::MemberMute => "server muted",
+            AuditAction::MemberDeafen => "server deafened",
+            AuditAction::MemberMove => "moved",
+            AuditAction::RoleCreate => "created the role",
+            AuditAction::RoleUpdate => "changed the role",
+            AuditAction::RoleDelete => "deleted the role",
+            AuditAction::MessageDelete => "deleted a message by",
+            AuditAction::EmojiAdd => "added the emoji",
+            AuditAction::EmojiRename => "renamed the emoji",
+            AuditAction::EmojiRemove => "removed the emoji",
+            AuditAction::GifAdd => "added the GIF",
+            AuditAction::GifRename => "renamed the GIF",
+            AuditAction::GifRemove => "removed the GIF",
+            AuditAction::SoundAdd => "added the sound",
+            AuditAction::SoundEdit => "changed the sound",
+            AuditAction::SoundRemove => "removed the sound",
+            AuditAction::BugReview => "reviewed the report",
+            AuditAction::SubmissionReview => "reviewed the plugin or skin",
+            AuditAction::Unknown => "did something this Pyr doesn't know yet",
+        }
+    }
+
+    /// Its name in the filter ("Channel deleted").
+    pub fn name(self) -> &'static str {
+        match self {
+            AuditAction::ServerUpdate => "Server renamed or described",
+            AuditAction::ServerIcon => "Server icon changed",
+            AuditAction::ServerSetting => "Server setting changed",
+            AuditAction::ChannelCreate => "Channel created",
+            AuditAction::ChannelUpdate => "Channel changed",
+            AuditAction::ChannelMove => "Channel moved",
+            AuditAction::ChannelAccess => "Channel access changed",
+            AuditAction::ChannelDelete => "Channel deleted",
+            AuditAction::InviteCreate => "Invite made",
+            AuditAction::InviteRevoke => "Invite taken back",
+            AuditAction::BotInvite => "Bot invite made",
+            AuditAction::MemberKick => "Member kicked",
+            AuditAction::MemberBan => "Member banned",
+            AuditAction::MemberRank => "Member made admin or member",
+            AuditAction::MemberRoles => "Member's roles changed",
+            AuditAction::MemberMute => "Member server muted",
+            AuditAction::MemberDeafen => "Member server deafened",
+            AuditAction::MemberMove => "Member moved in voice",
+            AuditAction::RoleCreate => "Role created",
+            AuditAction::RoleUpdate => "Role changed",
+            AuditAction::RoleDelete => "Role deleted",
+            AuditAction::MessageDelete => "Message deleted",
+            AuditAction::EmojiAdd => "Emoji added",
+            AuditAction::EmojiRename => "Emoji renamed",
+            AuditAction::EmojiRemove => "Emoji removed",
+            AuditAction::GifAdd => "GIF added",
+            AuditAction::GifRename => "GIF renamed",
+            AuditAction::GifRemove => "GIF removed",
+            AuditAction::SoundAdd => "Sound added",
+            AuditAction::SoundEdit => "Sound changed",
+            AuditAction::SoundRemove => "Sound removed",
+            AuditAction::BugReview => "Bug report reviewed",
+            AuditAction::SubmissionReview => "Plugin or skin reviewed",
+            AuditAction::Unknown => "Something else",
+        }
+    }
+}
+
+/// One thing that changed in an audit log entry: what, and how it was and is.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AuditChange {
+    pub what: String,
+    #[serde(default)]
+    pub before: String,
+    #[serde(default)]
+    pub after: String,
+}
+
+impl AuditChange {
+    pub fn new(what: &str, before: impl Into<String>, after: impl Into<String>) -> AuditChange {
+        AuditChange { what: what.to_string(), before: before.into(), after: after.into() }
+    }
+}
+
+/// One line of the audit log ([`AUDIT_FEATURE`]): who did what, to what, and when.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AuditEntry {
+    pub id: i64,
+    /// When (ms since the epoch).
+    pub at: i64,
+    /// Who did it.
+    pub by: UserId,
+    /// Their name when they did it (for one who's gone from the server since).
+    #[serde(default)]
+    pub by_name: String,
+    pub action: AuditAction,
+    /// What it was done to: a channel's, role's or member's id (as text), an invite's code, an
+    /// emoji's, GIF's or sound's id; empty for the server itself.
+    #[serde(default)]
+    pub target: String,
+    /// Its name when it was done (so a channel deleted since still reads as it was).
+    #[serde(default)]
+    pub target_name: String,
+    /// What changed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changes: Vec<AuditChange>,
+}
 /// Poker tables on the server (`Request::Poker`, `Event::Poker`): Hold'em and Omaha with
 /// play chips, against each other and bots, dealt by the server with a shuffle every player's
 /// Pyr adds to and can check (see `pyr_poker`).
@@ -1592,6 +1815,17 @@ pub enum Request {
     /// The invites that still work ([`INVITES_FEATURE`]): everyone's for those who can manage
     /// the server, one's own for the rest. Replies `Invites`.
     ListInvites {},
+    /// The audit log ([`AUDIT_FEATURE`], [`perm::VIEW_AUDIT_LOG`]): [`AUDIT_PAGE`] entries,
+    /// newest first, from before the entry `before` (the first page without it); only what `by`
+    /// did, or only `action`, when given. Replies `AuditLog`.
+    AuditLog {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<UserId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<AuditAction>,
+    },
     /// Takes an invite back ([`INVITES_FEATURE`]): one's own, or anyone's for those who can
     /// manage the server.
     RevokeInvite {
@@ -2121,6 +2355,12 @@ pub enum Event {
         /// Its full link (`pyr://host/<vanity>/fp`).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vanity_link: Option<String>,
+    },
+    /// Reply to `AuditLog`: newest first, and whether there are more before the last.
+    AuditLog {
+        entries: Vec<AuditEntry>,
+        #[serde(default)]
+        more: bool,
     },
     /// Reply to `ListInvites` (and to `SetVanity`).
     Invites {

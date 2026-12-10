@@ -22,6 +22,10 @@ rebuilt version by hand once (it carries a new release key), and nobody should l
 
 ## Ground rules
 
+- **The voice call is locked, as 0.16.12 has it** (Blue, Nov 29: "the voice call is perfect,
+  lock this in and don't ever change it"). Above every rule below: nothing that makes a call's
+  sound changes unless he asks for a change to it in his own words (CLAUDE.md says what that
+  covers; the pre-commit hook refuses the rest).
 - **Talk to 0.13.28 as it did.** Same feature names, message names and fields, so a rebuilt app
   works with a 0.13.28 server and the other way round. Check against the 0.13.28 binaries.
 - **The echo.** Voice isolation and echo cancellation stay as 0.13.23 / 0.13.25 had them: with
@@ -561,6 +565,543 @@ places (what follows <id>/<version>/<system>/: Pyropoly's assets/...), as 0.2.4'
 Pyr Prop Bets' listing comes out the same. Checked: the listing opens, is endorsed, 78 files each
 for Windows and Linux as library.tar has them, the Linux program runnable. The Keeper's import of
 it wasn't run here (it's the code every release's Prop Bets goes through).
+
+A Library update (Nov 30), with 0.16.13: Static's skin. Blue: "add Static's skin under his
+submitted skin, and put it in the next version of Pyr", "can you roll out a Pyr update with
+Static's skin real quickly for me?" Static sent it in from his Pyr (submission 8, "Static's first
+AI picture" 1.0: skin.json and background.webp, no fonts or sounds); Blue approved it, which saved
+it in approved-skins in Pyr's settings folder, and copied that folder to his Downloads
+(`pyr-approved-skins`). It's in `skins/statics-first-ai-picture/` byte for byte, listed in
+`installer/site/library/plugins.json` under Static's name (as its skin.json says: the library
+tool refuses a skin listed under anyone else's), so every release's lists have it from now on.
+It goes up now without a release: `scripts/make-library-upload.sh` takes one skin as well as one
+program (LIST `{"plugins": [], "skins": [it]}`, its folder from `skins/`), the Keeper takes skins
+in as it does add-ons (`merge_into`), and publish-library.ps1 says how many skins the list has
+after. Checked: `check_skin` (ready), its picture looked at (test bars and static, nothing of
+anyone else's), the signed listing opens with the release key, its two files in library.tar by
+their SHA-256. On Blue's PC in `Downloads\pyr-source\pyr-library-static-skin`; his to publish
+(publish-library.cmd). Then Mark listed on his submission in Pyr, so the Keeper reviews his next
+version itself.
+
+0.16.13 (Nov 30), 0.16.12 on Blue's PC. Blue, with Hearthbound open inside Pyr: "I cannot resize
+the window from the bottom or most of the right side. At the very top-right it allows resizing,
+but I want to be able to resize Pyr/Hearthbound from any side." The notes: "Pyr can be resized from
+any side while a program from the Library is open in it. The program used to cover the window's
+bottom and right edges, so it could only be resized from the top."
+- Why: Pyr draws its own frame on Windows, and egui's resize grips are the window's outer 5 points
+  (`titlebar::GRIP`); a Library program shown inside Pyr is a window of its own (owned, top level)
+  laid over `ui.program_area`, which ran to the window's bottom and right edges, so the mouse
+  there was over the program and Pyr never saw it.
+- The fix: `titlebar::clear_of_edges` keeps the program's area 6 points (`GRIP + 1`) inside the
+  window's edges while Pyr has its own frame and isn't maximized or full screen (nothing to
+  resize then, so it fills the window as before); `plugins/ui.rs` sets `program_area` through it.
+  Nothing else moves: the voice call untouched (locked).
+- Tests in release mode with the release settings (`PYR_BUG_SERVER=off`): engine 146, app 165 (the
+  new one, `a_program_leaves_the_edges_to_resize_from`: the area kept clear of each edge, and the
+  same rectangle when maximized or full screen). Built, packed and checked (74 checks, all good:
+  the notes, the version everywhere, the VPS's programs 0.16.4's byte for byte, no key in the
+  release). On Blue's PC in `Downloads\pyr-release-0.16.13`, all 54 files read back by their
+  SHA-256. (`rebuild/tools/release-0.16.13`.) Not tried: the release on a PC; the edges with a
+  program really embedded (no Windows here), only the area's rectangle in the test.
+
+0.16.14 (Dec 1), 0.16.13 on Blue's PC. Gonz, through Blue: "Something is causing the update for
+HearthBound to be slower than most other updates. Maybe ask AI why this might be happening? There
+may be a bottleneck somewhere. You might even be building files into the game that are never
+used." Blue: "both" (fix Pyr's installer, and pack Hearthbound's files). The notes: "Programs from
+the Library install and update much faster: an update downloads only the files that changed since
+the version you have, and the rest come several at a time over the same connection, instead of
+every file again, one after another."
+- Why: `plugins/install.rs` fetched every file of a program again for every version, one at a
+  time, each with a new ureq agent (a new connection and TLS handshake each): Hearthbound's 734
+  files spent minutes on handshakes before a byte of picture came down.
+- The fix: one shared agent (per-request receive timeouts); a file the installed version already
+  has, the same to the byte (its size and the signed list's SHA-256), is kept; the rest come four
+  at once (`AT_ONCE`, `std::thread::scope`), the first error stopping the others; a kept file
+  damaged since is fetched again. Skins share one agent too. (Hearthbound 0.10.1 packs its
+  pictures into about twenty files besides.) The voice call untouched (locked).
+- Tests in release mode with the release settings (`PYR_BUG_SERVER=off`): engine 146, app 166 (the
+  new one, `updates_fetch_only_what_changed`: thirteen files served and counted, then an update
+  asking only for the changed program, then only for a damaged pack). Built, packed and checked
+  (74 checks, all good). The disk filled twice on the way (makensis died with a bus error at 141 MB
+  free; the release copied its installer, .deb and .tar.gz twice over): make-release.sh hard-links
+  those copies now. On Blue's PC in `Downloads\pyr-release-0.16.14`, all 54 files read back by
+  their SHA-256. (`rebuild/tools/release-0.16.14`.) Not tried: an update through the Library on a
+  PC (the test serves and counts the files here).
+
+A Library update (Dec 2): Maanix's skin, Gold Big Boy. Blue: "add Maanix's Gold big boy skin to
+Pyr". Submission 3, "Gold Big Boy" 1.0, sent from Pyr 0.11.0 (Blue had approved it, so it was in
+his `Downloads\pyr-approved-skins` copy of approved-skins): skin.json, background.webp (the Pyr and
+Firelit Games card backs and two gold "I will have it by Friday" chips on an indigo sunburst),
+preview.webp, and Cinzel Bold with its OFL. It's in `skins/gold-big-boy/`, listed in
+`installer/site/library/plugins.json`, so every release's lists have it from now on. Checked:
+`check_skin` (ready), its pictures looked at (Pyr's and Firelit's own marks, an original cartoon of
+their friends' joke, nothing of anyone else's), the signed listing opens with the release key, its
+five files in library.tar and as listed by their SHA-256.
+- It went up first as 1.0 under the name its skin.json gave, someone's real name. Blue, seeing it in
+  the Library: "don't ever use a person's real name in Pyr. You can say Windowlicker's Skin or
+  Maanix's skin. But don't use our names please." So nobody's real name goes
+  in anything of Pyr's (the Library, the app, its pictures, these notes, the commits): people by
+  the names they go by here. 1.0.1 (the same day): skin.json and the listing say Maanix (the library
+  tool takes a skin only under its own skin.json's author; the new version makes installed copies
+  update), and preview.webp's pretend chat, which named him, says Maanix: the name painted out
+  (OpenCV's inpainting under its letters) and drawn again in the skin's own Cinzel Bold at 21.5 px
+  in its gold, where the name was; nothing else in the picture changed (1,068 pixels, all in the
+  name's place). The commit that brought it in was written again before it ever left this workspace,
+  so the name isn't in the history either. On Blue's PC in
+  `Downloads\pyr-source\pyr-library-gold-big-boy-1.0.1`; his to publish (publish-library.cmd).
+- Later the same day (Blue: "don't forget to remove [the name] from Pyr skins"): the 1.0 upload on
+  his PC (`Downloads\pyr-source\pyr-library-gold-big-boy`), which still named him, holds 1.0.1 now
+  too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
+  1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
+
+0.16.18 (Dec 9): Test input and Test output, a beep when Output volume is let go of; pasting and
+dropping files on Wayland. Blue: "there should be either an input and output test button in pyr
+audio", then "or like when you drop the output volume bar you hear a slight beep you know where its
+at". Settings, Voice & Video, under the devices: Test input and output. The mic test (Let's check)
+is Test input; Test output beside it plays a tune made here (sfx.rs `output_test`: two notes on the
+left, the same on the right, a chord on both; each part at `TEST_DB`, -20 dBFS while it sounds, as
+loud as speech comes through) on the output device at the output volume. In a call (or while the mic
+test runs) it goes through that sound's mixer, as a soundboard sound tried out does (in what the
+echo canceller hears, so not out to the others; played as nobody's, so no tile lights); else on the
+notification sounds' stream (`Sfx::play_test`). Its parts (Left, Right, Both) are lit beside the
+button from when it really starts (`sfx::test_play`: opening the speakers takes a moment), and
+speakers that don't open for it, or stop taking sound, are said. Deafened in a call, the button's
+off and says why. Letting go of Output volume (a drag, a click, a double-click to 100%, an arrow
+key) beeps at the new volume (`volume_beep`, 150 ms, the same level), after the volume's set. No
+voice files touched. And Prog, on Omarchy: "I have trouble both pasting an image in here and drag
+dropping in Pyr". On Wayland, Ctrl+V's keys were asked of X (`paste_keys_down`), which sees none of
+a Wayland window's keys, and egui keeps a paste's press to itself: a paste is now also known by V
+let go of without its press seen (`chat::paste_swallowed`; once a press either way,
+`pasted_by_keys`). arboard reads and writes the Wayland clipboard (`wayland-data-control`:
+wlr-data-control, Hyprland, Sway, KDE; X where a desktop has none). winit 0.30 takes no file drops
+on Wayland, and a compositor sends drags to a program's first data device (Hyprland to that one
+alone), which is egui's Wayland clipboard's: `vendor/smithay-clipboard` (crates.io's 0.7.3 with
+`src/dnd.rs`, patched in) takes a drag of files (`text/uri-list`) as a copy (never a move), reads
+the list when dropped and queues it; the app puts it into its window's input
+(`images::wayland_drops`, eframe's raw input hook), where a drop is taken as on X11 and Windows.
+CLAUDE.md says to keep the copy at egui-winit's version.
+- Heard live with no network (`rebuild/tools/release-0.16.18/e2e`: `out.sh up`, `ui.sh` clicking,
+  `out.sh rec` recording what Pyr plays into a PulseAudio of its own, `hear.py` measuring it):
+  0.16.17 and this build back to back on the same page (Let's check, then Test input and Test output
+  beside it). Test output out of a call: left alone at -20.00 dBFS (the right silent), the right
+  alone 0.81 s later, then both, -20.00 each. Output volume dragged to 50% and let go: one beep at
+  -26.02 dBFS (-6.02, as 50% is), none while dragged; back at 100%: -20.00. In a call: the same tune
+  through the call's own stream (one stream playing before and during it; out of a call it opens its
+  own), -20.2 dBFS. Deafened: the button off, saying why. Filmed, its parts lit Left, Right, Both
+  0.8 s apart from when the sound started. On the test screen with software drawing (two cores),
+  Settings' Voice & Video page draws all the time (0.16.17's too: its voice meter looks move), and
+  starved the speakers' stream now and then: Test output then said it couldn't play.
+- Wayland tried on a headless sway with XWayland beside it, as Omarchy has
+  (`rebuild/tools/release-0.16.18/wayland`: `wl.sh`, vdrag a drag source of its own, wl-copy, wtype,
+  vinput): Pyr natively on Wayland (xdg_shell). 0.16.17: a picture copied, Ctrl+V in the message box
+  did nothing; a photo dragged over it showed nothing, and the drag was refused. This build: the
+  picture pasted (pasted-image.png), the drop sheet showed while the photo was over the window and
+  it was taken on the drop (the source told text/uri-list was taken, as a copy, and finished), a
+  drag taken back out left nothing; words pasted as words with no picture; the message sent with
+  both pictures; Copy picture put image/png on the Wayland clipboard (read back with wl-paste: the
+  same pixels) and pasted back into Pyr. On X11 (xclip): Ctrl+V held, one picture (the keys'); a
+  quick tap the keys missed, one picture (the let go's). Not tried on a real Hyprland or KDE, and on
+  GNOME (no data control) a picture is still read through X.
+- Released Dec 9 as 0.16.17 was, with 0.16.15's guild server (nothing of it changed): tests in
+  release mode 502, all passed (the app 169, the engine 148, pyr-proto 67, the server 116, the
+  vendored clipboard 2), this release's among them. Built, packed and checked (`check-01618.py`: 126
+  checks, all good, once its own check of lib.rs was given the lines as committed; among them the
+  programs' new words, the Wayland parts in the Linux program alone, the lock file since 0.16.17
+  (wl-clipboard-rs and what it takes added, smithay-clipboard from vendor/, nothing else; the voice
+  call's libraries as they were) and no voice file changed since). The release's own Linux program
+  tried once more on the headless sway: a picture pasted, a photo dropped. On Blue's PC in
+  `Downloads\pyr-release-0.16.18`, all 54 files read back by their SHA-256. publish.cmd puts it up.
+  Not tried on Windows itself. (`rebuild/tools/release-0.16.18`.)
+
+0.16.17 (Dec 9): a conversation shorter than the window sits at its bottom. Blue, with a picture of
+his conversation with Sir Alpha: "why is there a big space in my an Sir Alpha's conversation on the
+bottom." It was the room left below a conversation shorter than the window: Pyr laid messages out
+from the top, so what didn't fill the window left the rest empty under the newest message (Discord
+stacks them from the bottom). In d533221: chat.rs's `bottom_fit` (tested: a short conversation at
+the bottom, staying there as messages come; grown past the window, from its newest messages; room
+again when the window's made taller) and `ChatScroll::room`, the room kept above a short one and
+laid out with it next time (a pass that would lay it out differently is drawn again before
+anything shows, as a misplaced one was). Every conversation: direct messages, groups, channels and
+the chat beside a call. No voice files touched.
+- Tried live with no network (`rebuild/tools/release-0.16.17/e2e`: `dm.sh up`, then `ui.sh`
+  clicking): a server, "Brethren of Blood", Blue's Pyr and Marcus's on test screens; a direct
+  message between them (three of Blue's, two of Marcus's). 0.16.16's Pyr and this one back to back
+  on the same conversation, the same window, nothing else touched: 0.16.16's left 407 pixels empty
+  between the newest message and the box you write in; this one's 43 (the typing line's room and the
+  end's), the room above the conversation's start. Filmed at 30 frames a second: a message from
+  Marcus coming in (the conversation moved up by it in one frame, nothing between); sixteen of
+  Blue's sent one by one until it was longer than the window (its newest line on the same row in
+  every one of 1,200 frames, and the start went off the top); scrolled up, a message coming kept the
+  view where it was (scrolled down, it was there); #General, short, kept at its bottom as the window
+  went from 960 to 640 tall and back.
+- Released Dec 9 as 0.16.16 was, with 0.16.15's guild server (nothing of it changed): tests in
+  release mode 499, all passed (the app 169, the engine 147, pyr-proto 67, the server 116),
+  bottom_fit's two among them. Built (Windows's from nothing, its build folder gone: older copies of
+  the dependencies' builds in target/release/deps let go to make room), packed and checked
+  (`check-01617.py`: 101 checks, all good; that chat.rs lays a conversation out by bottom_fit, and
+  that the source built is the one committed, among them). On Blue's PC in
+  `Downloads\pyr-release-0.16.17`, all 54 files read back by their SHA-256. publish.cmd puts it
+  up. Not tried on Windows itself. (`rebuild/tools/release-0.16.17`.)
+
+0.16.16 (Dec 7): the camera can be set to Off. Blue: "under video settings it has Default, I want
+to be able to select off. So my camera is off by default." His pick: it stays off. In 7491648:
+Settings, Voice & Video's camera list has Off under Default; with it, no camera comes on in any call
+(the camera button, Video call, Join with video and a call coming back all leave it off) until a
+camera is chosen there. No voice files touched.
+- Released Dec 7 as 0.16.15 was, without the guild server (nothing of it changed): tests in release
+  mode 498, all passed; built, packed and checked (`check-01616.py`: 98 checks, all good, after
+  its notes check was made to compare as make-release.sh is given them, without the file's last
+  newline: the release's notes were right). The machine restarted under the first build; the
+  tests had passed (`go-01616-resume.sh` went on from the builds). On Blue's PC in
+  `Downloads\pyr-release-0.16.16`, all 54 files read back by their SHA-256. publish.cmd puts it
+  up. (`rebuild/tools/release-0.16.16`.)
+
+0.16.15 (Dec 3): the audit log. Blue: "create an audit log like Discord has for Pyr,
+allow me to set permissions so Tribunus or Officers can see audit log". In f57972e (its commit
+says what's kept, for how long, and who may see it). Built as the release builds it
+(`rebuild/tools/release-0.16.15/check-build.sh`). Tried live with no network
+(`rebuild/tools/release-0.16.15/e2e`: `audit.sh up`, then `ui.sh` clicking): a server, "Brethren
+of Blood", its owner's Pyr and a member's (Marcus), both the release builds. The owner's Server
+settings, Audit log: nothing done yet. A role made, named Officers, its colour chosen and View
+audit log ticked; Marcus given it; Troll (offline) kicked; #raid-plans made. Marcus before the
+role: his server menu opened nothing. With it: Server settings with the Audit log tab alone, five
+entries newest first ("Blue changed the role Officers": Name: new role → Officers, Color: #99aab5 →
+#f1c40f, Permissions: none → View audit log; "Blue changed the roles of Marcus": Given: Officers;
+"Blue kicked Troll"; "Blue created the channel raid-plans": Kind: text), and Channel created
+picked in the filter: #raid-plans alone. The role taken away: his menu opened nothing again, and
+the owner's log had "Blue changed the roles of Marcus: Taken away: Officers" first.
+- Released Dec 3, as 0.16.14 was but for the guild server: the audit log is kept by the server
+  (`Request::AuditLog` is new), so the guild server for VPSes is built again (static, x86_64 and
+  aarch64, together with the directory, keeper and props as `scripts/build-vps-server.sh` builds
+  them, so Cargo picks the dependencies' features as it did for 0.16.4's; only pyr-server is
+  taken), before what carries it: the .deb, the home folder's .tar.gz, the Windows installer and
+  the release's upload, each checked by SHA-256 against that build (7z reads the installer). The
+  directory, keeper and props go up as 0.16.4's builds, byte for byte: their code is 0.16.4's but
+  for pyr-proto's control.rs, which only gained (the audit log's types, request and answer, and the
+  permission), and of which they use SKIN_KIND and SourceFile only, as 0.16.4 had them. Tests in
+  release mode: 496, all passed (the app 167, the engine 146, pyr-proto 67, the server 116), the
+  audit log's among them. The change-over as publishing makes it on pyr.gg (`migrate.sh`): a
+  community set up and run by 0.16.4's own VPS server, with members, then 0.16.15's VPS server on
+  its `--data`: SQLite's integrity check ok before and after, all 31 of 0.16.4's tables there with
+  their rows, audit_log made with its three indexes, no error. Then live on it
+  (`e2e/migrated.sh`): Blue's Pyr (the release's Linux build) joining by the owner link 0.16.4
+  made; its Audit log: "Nothing's been done yet"; Troll kicked; "Blue kicked Troll" in it (in
+  pyr.db as member_kick). Packed and checked (`check-01615.py`: 102 checks, all good). On Blue's
+  PC in `Downloads\pyr-release-0.16.15`, all 54 files read back by their SHA-256. publish.cmd
+  updates pyr.gg's guild server too (install-site.sh keeps its database as it was beside it and
+  the program before as pyr-server.previous; everyone in it drops for a few seconds and
+  reconnects). Not tried: the aarch64 server running (no ARM here: checked as a static ARM
+  program with the audit log in it), and the update on pyr.gg's VPS itself. The machine
+  restarted once during the tests' build; the run began again (`go-01615.sh`), nothing lost.
+  (`rebuild/tools/release-0.16.15`.)
+
+0.16.12 (Nov 29), 0.16.11 on Blue's PC. Blue: "btw, very occasionally I can still here myself
+echo on Mag's/Chimbita's end on Pyr.", then "I still hear an echo occasionally, it seems to happen
+at the beginning, then the echo goes away." Built in, on for everyone (his say since 0.16.11:
+fixes come built in); `PYR_AB=startecho` puts back 0.16.11's way. The notes: "On speakers, the
+first second or two of a call could send the others' own voices back to them, before echo
+cancellation had learned the room. It holds them back from the first word now."
+- What let it through: until AEC3's own filter can be used (its delay found, or the filter seen
+  to converge: about the first second of the others talking), what's left of the echo is taken
+  to be what's played times `default_gain` squared, and Pyr's tuning has had `default_gain` 0.1
+  since 0.11.0 (WebRTC's is 1): the echo taken to be 20 dB weaker than what's played. Speakers
+  coming back 10 dB down or louder got through for half a second to a second and a half
+  (`examples/start_eval.rs`: a moment's quiet, then the others out of speakers while you're
+  quiet; WebRTC's own settings let none through). And AEC3's transparent mode (its model taking
+  it that there's no echo when its filter hasn't converged after a couple of seconds of sound)
+  could switch on in that time and let it through for a second or two more, the last of it at
+  11.5 s with Pyr's noise suppression on.
+- The fix, `startecho`: `ep_strength.initial_gain` 1.0, WebRTC's own gain, until the canceller's
+  filter can first be used; and Pyr's own echo detector (`mic_echo`, the GCC-PHAT look that finds
+  the speakers in the microphone even while you talk) tells the canceller what it knows
+  (`AudioProcessing::set_echo_present`, `MicEcho::present`): while the speakers are found in the
+  microphone, transparent mode is held off; once there's been no sign of them in half a second
+  of plenty played (two looks), or what comes back is too faint to hear, the initial gain isn't
+  taken (0.16.11's 0.1 then). AEC3's copy (`vendor/sonora-aec3`, its `PYR.md`): the setting and
+  the call, in `config.rs`, `residual_echo_estimator.rs`, `aec_state.rs`, `echo_remover.rs` and
+  `block_processor.rs`; sonora's copy passes the call through. Unset and uncalled, as before.
+- Measured back to back in one build, as it ships against `PYR_AB=startecho` (`start_eval`, the
+  seconds the others' voices went out over -45 dBFS in the call's first 2 s, and over -60): voice
+  isolation, speakers 10 dB down 0.5 -> 0 (-60: 1.0 -> 0), a room ringing 0.4 s 0.5 -> 0, 5 dB
+  down 1.0 -> 0 (1.5 -> 1.0), as loud as they play 1.0 -> 0.5, a fan 21 dB under the voice 1.5
+  -> 0, push to talk 0.5 -> 0, the others starting 10 s in 1.0 -> 0; Pyr's strong noise
+  suppression 1.5 -> 1.0 (the first 10 s: 3.0 -> 2.5; 5 dB down 6.0 -> 5.5), standard 1.5 ->
+  1.0, none 1.5 -> 1.0; 18 dB down: none either way. With headphones (nothing coming back) and
+  you talking over them from the start: what of you goes out the same within 0.3 dB but for its
+  first half second, 1.5 dB down (before the detector has looked twice); leaky headphones (30,
+  40, 50 dB down) the same, once 1.8 dB down at 4.5 s. (A first try without the detector's word
+  took 3 to 6 dB off you for the first 2 s and again at 4.5 s with headphones: why it's there.)
+- 0.16.11's own A/B scenes, the same way: `onset_eval`'s eleven line for line as before, but your
+  loud moments lost 10.6% -> 11.2% (a fan and the others in your pauses, speakers) and 5.4% ->
+  5.5% (headphones, the others all along); `mag_eval` (Mag's room), their voices heard 21 -> 19
+  of 196 s, loud 17 -> 15; `tv_eval`, `iso_ref_eval` the same; `aec_eval` (thirteen scenes, three
+  noise settings) your talking turned down in one more 200 ms stretch of 244 in the scenes with
+  the others talking (headphones 0 -> 1, speakers 4 -> 5 and 5 -> 6; the call's first second),
+  what comes back within a dB either way.
+- Tests: AEC3's copy 183 (its own 174, Pyr's 9: the initial gain until the filter can be used,
+  unless the caller says there's no echo); the echo detector's word (headphones: "none" within
+  2 s, never "there"; speakers 18 and 30 dB down: "there" within 2 s and never "none"); the
+  canceller's tuning, with the initial gain. The lab's only, like 0.16.11's: not tried with real
+  microphones, speakers and rooms (Blue's, Mag's).
+Built, packed and checked (122 checks, all good: among them the notes; in the source, the start's
+fix on unless `PYR_AB=startecho`, both parts; both programs with the switch's name (the Linux
+build keeps no copy of it: the compiler compares it as numbers, "startech" where it's read, so the
+check looks for that), 0.16.11's two fixes and the canceller's line in the log; the VPS's
+programs 0.16.4's byte for byte), and the Windows installer's pyr.exe the checked one, byte for
+byte (7z). The disk ran out making the installer the first time (22:44); made again once there was
+room (`resume-01612.sh`). Tests in release mode with the release settings (each run with
+`PYR_BUG_SERVER=off`): engine 146, app 164. (`rebuild/tools/release-0.16.12`; the A/B's scripts
+and lines in `rebuild/tools/release-0.16.12` too.) Not tried: the release itself on a PC; the fix
+with real microphones, speakers and rooms, in anyone's call.
+
+0.16.11 (Nov 29), 0.16.10 on Blue's PC a few hours. Blue, shown the commands that turned the
+held-back fixes on: "I don't want to do work for you, you work for me. Does the new version of
+Pyr have the fix or not? if it doesn't have the fix built in, fix it." So both are everyone's,
+on with nothing set: the microphone's (`isonoise`, 0.16.9: he had tried it on his PC, "ok it's
+picking up my voice nicely now") and the echo's while both ends talk (`bothtalk`, 0.16.10: tried
+in the lab only; his say stands in for the echo test's half on a real PC, and that it's the
+lab's word alone was said to him). The notes: "Two fixes. On speakers, when two people talked at
+the same time, one could hear their own voice coming back through the other's microphone. And
+voice isolation in a room with a fan's or a PC's noise could miss your voice unless you were
+close to your microphone."
+- The code is 0.16.10's with the two switches turned round (`capture.rs`: `tune_aec3`,
+  `near_dips_db`): they're A/B parts now, `PYR_AB=isonoise` and `PYR_AB=bothtalk` putting back
+  the way before (`pyr_proto::ab::old`'s list); `PYR_FIX` holds back `pcgate` alone, and naming
+  the two there does no harm (Blue's PC may have it set from 0.16.10's commands).
+- Back to back in one build, as it ships against `PYR_AB=isonoise,bothtalk` (`onset_eval`). The
+  earlier A/Bs' scenes come out line for line as they did, the new way as the fix's side and the
+  way before as unset: the others out of speakers all along in a dry room and a ringing one,
+  coughing with Pyr's own noise suppression, nobody else talking, headphones, and the labs whole
+  (`mag_eval`: the others heard in 18 -> 21 of 196 s, no better there, as 0.16.10 found;
+  `tv_eval`, `iso_ref_eval`: the same either way; `aec_eval`). A fan 20, 15 and 12 dB under your
+  voice: your loud moments lost 24.9% -> 8.0%, 38.8% -> 10.3%, 25.0% -> 12.0%, the meter still
+  for 1 -> 0, 16 -> 0, 4 -> 0 of 31 phrases; the fan 15 dB under and the others in your pauses,
+  in headphones 38.8% -> 10.4%, out of speakers 38.8% -> 10.6% (0.16.9's figures). Both at once,
+  which neither A/B had against nothing at all: a fan 21 dB under you and the others out of
+  speakers all along in a ringing room, their voices under your talking -28 -> -31 dB, loud in
+  4.9 -> 1.1 of 130 s of it, your loud moments lost 36.6% -> 17.6%, the meter still 2 -> 0.
+- What 0.16.10 said of the echo fix stands, for everyone now: nothing for a room as loud as the
+  talker; a little worse for a few seconds after the room or the volume changes; aside (AEC3 as
+  published) while the clocks of microphone and speakers run apart, where the echo is worst;
+  and 0.16.9's of the microphone fix: a TV turned on in the middle of a call goes out as you
+  (in a fan's noise too now). Should either do worse in real calls, the way back is a version
+  with its part named in `ab::old` by default, or `PYR_AB` on that PC.
+- For next time: a fix its user has to type commands to turn on isn't a fix to him. Held back,
+  say first that it does nothing until turned on, and ask whether it goes on for everyone;
+  don't hand over commands to run on every PC.
+Built, packed and checked (115 checks, all good: among them the notes; in the source, each fix on
+unless `PYR_AB` names it and nothing but `pcgate` held back still; the echo canceller tuned for
+both ends talking with nothing set, in the tests; both programs with the two parts' names and
+0.16.10's line in the log; the VPS's programs 0.16.4's byte for byte, their code unchanged but
+for doc comments in `ab.rs`), and the Windows installer's pyr.exe the checked one, byte for byte
+(7z). Tests in release mode with the release settings (each run with `PYR_BUG_SERVER=off`):
+engine 145, app 164. (`rebuild/tools/release-0.16.11`; the A/B's script and lines in
+`rebuild/tools/echo-both-talk`.) Not tried: the release itself on a PC; the echo fix with real
+microphones, speakers and rooms, in anyone's call.
+
+0.16.10 (Nov 29), 0.16.9 on Blue's PC; Blue: "fix it in Pyr yourself." (the echo while both
+talk). The fix is held back, `PYR_FIX=bothtalk`, off unless named, for the echo test on real PCs
+(his and Mag's). The notes: "Two fixes are in this version, being tried first: nothing changes
+until they're turned on for everyone. On speakers, when two people talked at the same time, one
+could hear their own voice coming back through the other's microphone. And voice isolation in a
+room with a fan's or a PC's noise could miss your voice unless you were close to your
+microphone."
+- "It's echoing if we speak near the same time", then "the echo is back mainly when Mag/Chimbita
+  speaks or coughs, I can hear myself when speaking" (everyone on speakers). What's left of the
+  others' voices under your own is what the echo canceller's filter leaves: the rest of the
+  canceller only takes out what's as loud as your voice (0.12.0, so your voice isn't turned
+  down), and no noise suppression takes one voice out from under another. Found with
+  `examples/onset_eval.rs` (the others out of speakers all along, your phrases over them; the
+  scene sent twice, their voices upside down the second time, so half of what the two differ by
+  is theirs) and with AEC3 by itself (`rebuild/tools/echo-both-talk`): under your talking the
+  filter took 6 dB off their echo in a dry room, against 15 while you're quiet. AEC3 keeps a
+  fast, coarse filter beside the refined one whose output goes on, and compares the two a block
+  (4 ms) at a time: where the coarse one's error is the smaller in a band, the refined one is
+  let adapt fast there; when it's a tenth smaller over all, the coarse one's output goes on
+  instead. While you talk the coarse one's error is often the smaller only because it's fast
+  enough to take some of your own voice out, so the refined filter kept unlearning the room and
+  one block in six went out through the coarse one, less of you in it and more of them. And the
+  filter's 52 ms is the direct sound and the first reflections; a room rings on for hundreds.
+- The fix needed AEC3 itself changed, so its code is a copy in the source now
+  (`vendor/sonora-aec3`, sonora-aec3 0.2.0 as published in its own commit, then Pyr's addition:
+  `PYR.md` there). Two settings, unset unless the fix is on: `filter.comparison` (the two filters
+  compared over the last ten blocks; while the microphone holds twice the echo estimate or more,
+  the coarse one's error has to be half the refined one's for a band to be let go or for its
+  own output to go on; with only echo at the microphone AEC3's own comparisons, so a room that
+  changes is followed as before) and `filter.clock_drift_length_blocks` (while AEC3 finds the
+  microphone's and the speakers' clocks running apart, and for five minutes after, its own 13
+  blocks and comparisons: the first A/B had the fix letting the others through in 25 of 61 s of
+  your pauses with the clocks 100 parts in a million apart, against 3 without it). With them the
+  fix sets filters of 25 blocks, 100 ms (`tune_aec3_both_talk`). Unset, the copy's sound is the
+  published crate's byte for byte (twelve five-minute scenes through both, by the filter alone;
+  through the whole pipeline, fourteen of `onset_eval`'s scenes line for line as before the
+  copy); eight tests with the addition, the crate's own
+  174 passing as before; with every check the code has turned on (a debug build) the fix ran
+  through a room and through clocks 100 apart.
+- Measured back to back, without -> with (`onset_eval`; their voices under your talking against
+  yours, the seconds of your 130 s of talking they were loud in what went out, your own loud
+  moments lost). Voice isolation: a dry room, the speakers 18 dB down at the microphone, -31 ->
+  -36 dB, 5.7 -> 0.8 s, 12.0% -> 11.5%; a room ringing 0.4 s, its tail 6 dB under the direct
+  sound, 10 dB down, -26 -> -28 dB, 13.7 -> 7.8 s, 28.7% -> 21.7% (another talker: -27 -> -29,
+  6.3 -> 3.5 s; you 10 dB quieter: -26 -> -27, 8.3 -> 6.0 s; with a fan 21 dB under you and
+  `isonoise`: -27 -> -31, 5.0 -> 1.1 s). Pyr's own noise suppression, which lets what's left of
+  them out in your pauses too: the dry room -31 -> -36 dB, 5.6 -> 1.0 s; the ringing one -24 ->
+  -28 dB, 21.2 -> 8.2 s, and something went out in 26 -> 2 of 61 s of your pauses; coughing
+  there instead of talking, their voices under the coughs 10.7 -> 7.6 of 19.5 s and between
+  them in 85 -> 5 of 153 s. Music out of the speakers instead of voices: the dry room -22 -> -27
+  dB, 25.1 -> 11.2 s; the ringing one -23 -> -25 dB, 7.2 -> 4.4 s (Pyr's own noise suppression:
+  -21 -> -23 dB, 19.6 -> 15.0 s).
+- Where it does nothing for the echo: a room as loud as you or louder (its tail as loud as the
+  direct sound: -25 -> -26 dB, 12.4 -> 13.0 s; the speakers 5 dB down: -26 dB either way, 9.8 ->
+  11.2 s; as loud as they play: 6.7 -> 8.5 s): more of your own voice goes out (lost 41.7% ->
+  29.0%, 50.1% -> 38.4%, 57.9% -> 54.4%) and their echo with it. Where it's worse: a whole new
+  room every 20 s (-24 -> -21 dB, 17.5 -> 23.0 s: a longer filter takes longer to learn one),
+  the speakers 6 dB up and back every 20 s (-25 -> -24 dB, 14.8 -> 17.8 s); and the lab's Mag
+  room (`mag_eval`: a TV across the room, voice isolation, the others out of speakers while
+  you're quiet), their voices heard in 18 -> 21 of 196 s: no better there, where what lets them
+  out is the TV's talk holding the microphone open (0.15.1), not both ends talking, and a
+  longer filter is a little longer learning the room when they first speak. Where it stands
+  aside: the clocks apart, 20, 50 and 100 parts in a million (under you -24, -25, -21 dB either
+  way, loud 16.1 -> 19.1, 21.1 -> 22.8, 20.4 -> 20.6 s). The same with it as without: nothing
+  reaching the microphone, headphones, nobody else talking, the others only in your pauses,
+  `tv_eval`, `iso_ref_eval`. `aec_eval` (thirteen scenes, three noise settings): your talking
+  turned down in as many 200 ms stretches or fewer in 37 of the 39 (out of speakers: others
+  talking 5 -> 4, 5 -> 5, 5 -> 5 of 244; music 13 -> 12, 19 -> 17, 18 -> 17; music with the
+  clocks apart, which AEC3 didn't find in a minute and a half of music, 22 -> 8, 28 -> 19, 26 ->
+  17; a game on 6 -> 5, 12 -> 7, 14 -> 12), one more in 2 (leaky headphones, music: 0 -> 1, 1 ->
+  2); what comes back while you're quiet within 2 dB either way (once 5 dB less; headphones the
+  same). Its own figure for the echo under your talking (how alike what went out and the echo
+  are, 200 ms at a time: a figure that sits near its floor, -22 to -30 dB in every scene) is 2
+  to 3 dB up in nine of the scenes, seven of them with music; `onset_eval`'s, which counts their
+  sound itself, has the music scenes 2 to 5 dB down (above).
+- Not mended, and where the echo is worst: a microphone and speakers on two clocks (a USB
+  microphone, the PC's speakers). As published, AEC3's filter takes 2 to 4 dB off the echo with
+  the clocks 100 parts in a million apart and 5 to 7 at 20 (9 to 15 on one clock), and takes
+  15 s and more to relearn a room; with Pyr's own noise suppression and the clocks 20 apart
+  something went out in 45 of 61 s of your pauses, the fix or no fix. What would mend it is
+  handing the canceller what's played at the microphone's own pace (resampled by how far the
+  two run apart): next, if the logs show such PCs. For that, each minute the speakers played
+  ten seconds or more, Pyr writes the canceller's own figures in its log ("the echo canceller,
+  this last minute": erl, erle, its delay, and how far what's played runs ahead of the
+  microphone, which creeps when the clocks run apart: 1.2 ms a minute is 20 parts in a million).
+- The lab's TV (`tvroom/tv_far.wav`) is made of the same talk as the lab's other voices: both
+  from their starts are the same words 5 ms apart, and the canceller took the TV for the
+  speakers' own echo (its delay went there, the real echo out of its filter's reach).
+  `onset_eval` starts the TV 47 s in when the others talk too; `mag_eval` always had them apart.
+  Tools: `onset_eval`'s `--room`, `--coughs`, `--plain`, `--strong`, `--moves`, `--steps`,
+  `--drift`, and the second run that tells their voices in what went out.
+Built, packed and checked (111 checks, all good: among them the notes, both programs carrying the
+fix's switch and the log's line, and 0.16.9's too, and 0.16.9's released Pyr without this one's
+(the control, from its .deb); the copy of sonora-aec3 the published crate's file for file but for
+the five with Pyr's addition, its `Cargo.toml` the published one, the lock file changed since
+0.16.9 only by the version and the two lines that said where the crate came from; the VPS's
+programs 0.16.4's byte for byte, the server with no echo canceller in it (`cargo tree`), their
+code unchanged but for the doc comment in `ab.rs`), and the Windows installer's pyr.exe the
+checked one, byte for byte (7z). Tests in release mode with the release settings (each run with
+`PYR_BUG_SERVER=off`): engine 145 (1 new), app 164; the copy's own 182 apart (above).
+(`rebuild/tools/release-0.16.10`.) Not tried: the release itself on a PC; the fix with real
+microphones, speakers and rooms (Blue's and his friends' to try, `PYR_FIX=bothtalk`: it works in
+the Pyr whose microphone hears its own speakers, so the echo of your voice stops when the others
+turn it on, and theirs when you do).
+
+0.16.9 (Nov 28), 0.16.8 on Blue's PC; Blue: "build it now", to try the fix (it's held back,
+`PYR_FIX=isonoise`, off unless named). The notes: "Voice isolation in a room with a fan's or a
+PC's noise: it could miss your voice unless you were close to your microphone. The fix is in this
+version, being tried first: nothing changes until it's turned on for everyone." It brings pyr.gg's
+settings v8 too (Nov 27, for Hearthbound's server: install-site.sh sets them up over v7).
+- "Pyr is not always picking up my voice, I have to be really close to my mic, please fix this.
+  My mic isn't registering when I speak half the time." Found with `examples/onset_eval.rs`
+  (phrases with pauses, voice isolation, a fan's noise under them): voice isolation tells your
+  voice from one across the room by its dips between syllables (25 dB, `NEAR_DIPS_DB`), and a
+  near voice's dips stop at the room's noise: with a fan or a PC's fans 15 dB under your voice,
+  yours sounds far. Then a phrase starts as yours only within 3 dB of your usual level, your
+  softer phrases are heard as a voice across the room, and your level creeps up while one is:
+  with the fan 15 dB under you, 39% of your loud moments didn't go out and the meter stayed
+  still for 16 of 31 phrases (Strong noise suppression instead: 7%; 0.13.28's isolation: 9%).
+  The fix (`capture.rs`, `NEAR_NOISE_MARGIN_DB`, `Noise`, `Quiet`): the dips asked for are what a
+  near voice at your level can show over the room's steady noise less 6 dB (12 to 25: a quiet
+  room asks 25 as before), the noise heard between speech with nothing played; only where it's
+  often quiet between speech (a fifth of the last 30 s), since a TV 10 dB under you talking on
+  in a fan's noise dips as deep as you there and went out as you. Measured, back to back,
+  before -> with it: the fan 20, 15 and 12 dB under your voice, loud moments lost 24.9% -> 8.0%,
+  38.8% -> 10.3%, 25.0% -> 12.0% (another speaker: 37.0% -> 6.5%, 48.7% -> 19.5%, 48.2% ->
+  20.1%), the meter still for 1 -> 0, 16 -> 0, 4 -> 0 of 31 phrases (7 -> 0, 18 -> 2, 20 -> 2 of
+  26); with the others talking in your pauses, in headphones 38.8% -> 10.4%, out of speakers
+  38.8% -> 10.6% (the first try lost most of it there: after echo cancellation the noise moves a
+  few dB while others talk, even in headphones, so it's taken from the microphone's own sound).
+  The same with it as without: a quiet room, a TV on from the start 10 and 15 dB under you with
+  a fan's noise or without, the others out of speakers in a quiet room, `tv_eval`, `tv_drift` (6,
+  10 and 15 dB under), `mag_eval`, `iso_ref_eval`, `aec_eval`. On the way out: speech 3 dB under
+  your level always learned from while a TV is heard (it let a TV 6 dB under you lower your level:
+  `tv_drift` 762 -> 896 of 1,129 s). Tools: onset_eval's `DUMP` has the dips asked for, the
+  noise, and the TV test's inside.
+- Not mended (0.16.8 too), found on the way: a TV turned on in the middle of a call, once your
+  level is known, goes out as you: 10 dB under you from the second minute, 39 of 61 s of your
+  pauses (on from the start: 6). Its loudest moments are as loud as your usual level, so it's
+  taken as you at each of them and held on, and never heard as a voice across the room (whose
+  test reads the level after the automatic gain, 6 dB lifted, against yours before it). It fits
+  Mag's "when he goes and reselects the input and output it seems to fix it" (Nov 24): choosing
+  the microphone again starts isolation afresh, with the TV on from the start. In a fan's noise
+  0.16.8 kept such a TV out only because your level was learned there late and too high (0 of
+  61 s, and 27% of your loud moments lost); with the fix it goes out as in a quiet room (39 s,
+  12% lost). Tried, not kept: speech counted as yours for the TV test only by its own sound, and
+  while a TV is heard, as loud as you only louder than its loudest (`tv_drift`'s TV 6 dB under
+  you 762 -> 309, but in a fan's noise your softer phrases were heard as a TV: lost 6.5% ->
+  30%); with the TV test by the microphone's own level too, the TV turned on mid-call 39 -> 6 s,
+  but in a quiet room your own softer speech was heard as a TV now and then (lost 3.8% -> 11%).
+  It needs the TV test to hold for longer than a soft stretch of yours; next, if Blue wants it.
+  (Scenes: `tvroom/tv_late120.wav`, 120 s of silence then `tv_far.wav`, at -36.25 dBFS over the
+  whole file so the TV is at -35.)
+Built, packed and checked (103 checks, all good: among them the notes, both programs carrying the
+fix's switch and 0.16.8's released Pyr not (the control, from its .deb), pyr.gg's settings v8
+going up as the source has them, the VPS's programs 0.16.4's byte for byte, their code unchanged
+but for a doc comment in `ab.rs`), and the Windows installer's pyr.exe the checked one, byte for
+byte (7z). Tests in release mode with the release settings (each run with `PYR_BUG_SERVER=off`):
+engine 144 (1 new), app 164. (`rebuild/tools/release-0.16.9`.) Not tried: the release itself on a
+PC; the fix with a real microphone in a real room (Blue's to try, `PYR_FIX=isonoise`).
+Blue, trying it (everyone in his calls on speakers): "it's echoing if we speak near the same time"
+(his own voice back: through the others' microphones, which the fix on his PC doesn't touch), then
+"it's not echoing anymore. after applying the fix". Checked that the fix sends no more of the
+others' voices back from a noisy room, back to back: `aec_eval`'s speakers scenes with a steady
+noise 20 and 15 dB under your talking (`NOISE`), what came back under your talking -29/-27 dB either
+way, while you're quiet -85/-84 dB with it (-85/-86 without), your talking turned down 1/2 of 244
+(1/3); `onset_eval` with the others talking all along out of speakers 18 dB down and a fan 15 dB
+under you: nothing went out while you were quiet either way (0 of 61 s; the fix on 99% of the
+time), your loud moments lost 26.4% -> 12.0%.
+
+0.16.8 (Nov 26), 0.16.7 on Blue's PC:
+- "make the sunrise ringtone the default ringtone on Pyr": calls with no ringtone chosen ring with
+  Sunrise (one of the ten ringtones every Pyr has, 0.13.2) instead of Pyr's own ring. No choice is
+  still saved as none (`ringtone: null`), so everyone who never chose one hears Sunrise, and what
+  the default is stays Pyr's to change (`ring::DEFAULT_RING`). Pyr's own ring is a choice of its
+  own now (`Ringtone::pyr_ring`, saved as `{"name": "Pyr ring"}`; a Pyr before 0.16.8 reads that
+  as a file ringtone with no file, and rings with its own ring, as it would have). In the menus
+  (Settings, Notifications, Change...; and right-click someone, Ringtone) Sunrise comes first,
+  "(default)", and Pyr ring after the ten. A built-in ringtone is decoded the moment it's needed
+  (`ring::built_in_now`), so a call's first ring is its own ringtone (until now a chosen
+  ringtone's first ring was Pyr's while it got ready). Checked: tests (the default, Pyr ring
+  chosen and kept, settings saved by 0.16.7 ringing with Sunrise, Sunrise's sound decoding: 4.02
+  s); a real call on the test screen (the bot's new `--call`: Mara calls Riley in a direct
+  message), what Riley's Pyr played recorded through a PulseAudio of the test's own, 0.16.7's
+  released Pyr and this build back to back with the same account and settings: 0.16.7 rang with
+  Pyr's ring (two short tones every 2 s; against Sunrise 0.117), 0.16.8 with Sunrise (4 s every
+  5 s; against Sunrise's own samples 1.000). That test found a hang first: the ringtones' cache
+  locked twice in one statement in `play_ringtone`, so the ringer waited on itself (no sound, and
+  anything else wanting the cache would have waited with it); fixed before the release was built.
+  Seen on the test screen: Settings says Sunrise for an account that chose nothing; Pyr ring
+  chosen is saved and shown, Sunrise (default) chosen is saved as none; the per-person menu has
+  Same as everyone (Sunrise) first. (`rebuild/tools/release-0.16.8`: ring-ab.sh,
+  ring-compare.py, ui.sh.)
+Built, packed and checked (98 checks, all good: among them the notes, both programs marking the
+default ringtone and 0.16.7's released Pyr not (the control), 0.16.7's home folder download whole
+as before, the VPS's programs 0.16.4's byte for byte, their code unchanged). The release check's
+line for pyr.exe looks for what writes "Pyr was ended by" (the signals' names, the exit hook:
+Linux's alone), not the text itself, which the bug reports' code reads for on every system and
+which pyr.exe has since this release (0.16.7's pyr.exe was built before that fix). Tests in
+release mode with the release settings (each run with `PYR_BUG_SERVER=off`): engine 143 (1 new),
+app 164. On Blue's PC (`Downloads\pyr-release-0.16.8`): 54 files, the sizes compared, 51 read
+back byte for byte (all but the three installers, which publish.ps1 checks against latest2.json's
+SHA-256 before it uploads anything).
 
 0.16.7 (Nov 25), 0.16.6 on Blue's PC:
 - "make it so when Prog updates his Pyr on Omarchy it does it fast and automatically like windows
