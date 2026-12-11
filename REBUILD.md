@@ -690,6 +690,29 @@ picture of the tray icon's menu (Open Pyr, Mute, Deafen, Leave voice, Check for 
   in (the login's flag unknown to it, and left alone), Bob sees her online there, as the status menu
   says, her Do Not Disturb shows and goes, and her connection never dropped (Pyr asks a server
   without the feature nothing about Invisible).
+- Released Dec 11 as 0.16.19 was (`pyr-lab\pyr-rel-01620.sh`, WSL's Ubuntu on Blue's PC), but for
+  the guild server: Invisible changes it, so the guild server for VPSes is built again, as for
+  0.16.15 (static, x86_64 and aarch64, together with the directory, keeper and props as
+  `scripts/build-vps-server.sh` builds them; only pyr-server taken, the others going up as 0.16.4
+  built them, byte for byte). Since 0.16.15 the server's code changed for Invisible alone (ab.rs's
+  change is its notes; the lock file's new packages are the app's sound and clipboard on Linux).
+  Tests in release mode 510, all passed (the app 169, the engine 153, the server 116, pyr-proto 67,
+  the engine's idle tests 3, the vendored clipboard 2); and the release's own guild server for
+  VPSes, run as a program as on a VPS, with the release's engine (`pyr-lab\vps_server_invisible.rs`,
+  put in for its build alone): Bob saw Alice offline once she went invisible, never online while
+  her Pyr connected again, offline then the red dot from Invisible to Do Not Disturb, and online
+  with Online, her connection never dropping. Built, packed and checked (`check-01620.py`, made
+  from check-01619.py by `make-check-01620.py`: 135 checks, all good; among them the tray menu's
+  four items in pyr.exe, as Win32 takes them, UTF-16, and none in the Linux program; Invisible's
+  words in both programs; and the new guild server for both kinds of VPS offering `invisible` in
+  its features, between `dnd` and `files-25mb`, and reading eight fields of a login, where 0.16.15's
+  lists no such feature and reads seven). The first run's check looked for "set_invisible" as text
+  in the server and stopped: a request's name the server only reads is compiled as numbers (0.16.15's
+  server hasn't "set_dnd" as text either), so that was the check's mistake, not the server's. On Blue's
+  PC in `Downloads\pyr-release-0.16.20`, all 54 files read back by their SHA-256. publish.cmd puts it
+  up, and pyr.gg's guild server with it, 0.16.15 to 0.16.20 (install-site.sh: everyone in it drops
+  for a few seconds and reconnects; its database kept beside it first). Not tried on Windows itself:
+  the tray menu wasn't opened there.
 
 0.16.19 (Dec 9 and 10): your first words in a call go out whole; voice isolation takes your
 ordinary speech as yours in a room with some noise; Linux lists the sound server's microphones and
