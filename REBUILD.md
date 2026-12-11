@@ -704,6 +704,18 @@ right now it cuts off at the beginning of the conversation."
   detector is sure nothing comes back (7088837 shortened that, not to nothing). Remembering what a
   call found (headphones: no echo) for the next would mend it, but it changes the echo canceller:
   it waits for Pyr's own echo test on a real PC.
+- Released Dec 10 as 0.16.18 was, with 0.16.15's guild server (nothing of it changed): the first
+  built on Blue's PC, in WSL's Ubuntu (`pyr-lab\pyr-rel-01619.sh`, as the cloud's go-01619.sh).
+  Tests in release mode 507, all passed (the app 169, the engine 153, the server 116, pyr-proto
+  67, the vendored clipboard 2), this release's, 0.16.17's and 0.16.18's among them. Built, packed
+  and checked (`check-01619.py`, made from the cloud's check-01616.py by `make-check-01619.py`:
+  118 checks, all good; among them the cold start's switch as both programs compiled it, the
+  source built holding the three voice fixes' commits and nothing uncommitted, the sound server's
+  devices and Hyprland's Lua push to talk in the Linux program alone, 0.16.18's Test output in
+  both, the props feed's programs as 0.16.4 built them). Its first run made a release without the
+  props feed's maker (the packing's `set -e` does nothing in a subshell on the left of `||`), and
+  the check stopped it there. On Blue's PC in `Downloads\pyr-release-0.16.19`, all 54 files read
+  back by their SHA-256. publish.cmd puts it up. Not tried on Windows itself.
 
 0.16.18 (Dec 9): Test input and Test output, a beep when Output volume is let go of; pasting and
 dropping files on Wayland. Blue: "there should be either an input and output test button in pyr
