@@ -60,6 +60,18 @@ pub struct CapturePipeline {
     /// out from the noise by this much (dB). RNNoise alone takes some ticks and clacks for
     /// speech; DeepFilterNet doesn't.
     iso_start_lsnr: f32,
+    /// (0.16.19) Whether DeepFilterNet has heard a voice stand well out from the noise since the
+    /// sound started (`COLD_WARM_LSNR`): till then it's cold, and speech may start on RNNoise's
+    /// surest alone (see `track_speech`).
+    dfn_warm: bool,
+    /// (0.16.19) When the call's start is over for that, warm or not (`COLD_MAX_MS`).
+    cold_until: Instant,
+    /// (0.16.19) While DeepFilterNet is cold: 10 ms frames in a row RNNoise has been sure of
+    /// speech in (`COLD_START_PROB`).
+    cold_run: u8,
+    /// (0.16.19) RNNoise's cleaned sound, held back as long as DeepFilterNet's is behind its
+    /// own (`COLD_LINE`), to go out in its place while it's cold.
+    cold_line: std::collections::VecDeque<f32>,
     encoder: opus::Encoder,
     acc: Vec<f32>,
     prev: Vec<f32>,
@@ -75,6 +87,10 @@ pub struct CapturePipeline {
     /// Speech is going on (RNNoise is confident, or was in the last moment): held through
     /// the quiet parts of words, so nothing is cut in the middle of one.
     speech_until: Instant,
+    /// (0.16.19) Speech as it started before the cold start (`COLD_WARM_LSNR`): what voice
+    /// isolation's learning goes by (your level, the dips, a voice across the room), so that
+    /// stays as it was and only your first words go out sooner.
+    warm_speech_until: Instant,
     /// Loudness envelope (dB): jumps up at once, falls slowly, so the quiet parts of a word
     /// (s, f, t, its end) count as loud as the word.
     env_db: f32,
@@ -170,6 +186,24 @@ const ISO_RELEARN_FRAMES: u32 = 3000;
 const ISO_DEFAULT_TUNING: (bool, usize) = (false, 0);
 /// See `iso_start_lsnr`.
 const ISO_START_LSNR: f32 = 3.0;
+/// (0.16.19, Blue, Dec 10: "make the voice changes necessary for my mic to work every time,
+/// right now it cuts off at the beginning of the conversation.") At a call's start DeepFilterNet
+/// is cold: with a quiet microphone, before the automatic gain has brought it up, its
+/// speech-to-noise stays at its floor (-15 dB) through your first words, and speech waited for it
+/// (`ISO_START_LSNR`): 210 ms of the first phrase lost at -40 dBFS, a quarter of its loud moments
+/// (`onset_eval`, phrases from the call's first second). Till DeepFilterNet has once heard a
+/// voice stand this far out (dB), it's cold, and speech may start on RNNoise alone, when it's this
+/// sure (`COLD_START_PROB`) two 10 ms frames running (a tick or a clack isn't, for that long).
+/// `PYR_AB=coldstart`: as before.
+const COLD_WARM_LSNR: f32 = 10.0;
+const COLD_START_PROB: f32 = 0.8;
+/// RNNoise's cleaned sound is this much (samples) less behind than DeepFilterNet's (the cloud's
+/// isowarm, Dec 9).
+const COLD_LINE: usize = 960;
+/// The cold start is the call's start only: after this long (ms) it's over, DeepFilterNet warm
+/// or not. A call where nothing's been said by then (a cough now and then) went on taking
+/// RNNoise's surest for speech, and 3 coughs in 86 opened the microphone (`onset_eval --coughs`).
+const COLD_MAX_MS: u64 = 15_000;
 /// The echo canceller's sound comes out this much later (samples, 8 ms) than the same
 /// processing's without it: the plain sound is held back as long (measured, see
 /// `the_plain_and_echo_cancelled_sound_line_up`).
@@ -721,6 +755,10 @@ impl CapturePipeline {
             lsnr: 0.0,
             iso_vad_on_clean,
             iso_start_lsnr: ISO_START_LSNR,
+            dfn_warm: false,
+            cold_until: now + Duration::from_millis(COLD_MAX_MS),
+            cold_run: 0,
+            cold_line: std::iter::repeat_n(0.0, COLD_LINE).collect(),
             encoder,
             acc: Vec::with_capacity(960),
             prev: vec![0.0; 960],
@@ -734,6 +772,7 @@ impl CapturePipeline {
             level_db: -100.0,
             voice_prob: 0.0,
             speech_until: now,
+            warm_speech_until: now,
             env_db: -100.0,
             raw_env_db: -100.0,
             raw_recent: [0.0; 5],
@@ -1006,15 +1045,25 @@ impl CapturePipeline {
         self.echo_recent[self.raw_recent_at] = self.could;
         self.raw_recent_at = (self.raw_recent_at + 1) % self.raw_recent.len();
         let going = now < self.speech_until;
-        let starts = self.voice_prob > 0.6 && (self.dfn.is_none() || self.lsnr > self.iso_start_lsnr);
+        // (0.16.19) DeepFilterNet cold at the call's start: RNNoise's surest may start speech
+        // (see `COLD_WARM_LSNR`), unless the speakers' sound could be in the microphone.
+        let cold = self.dfn.is_some() && !self.dfn_warm && now < self.cold_until && !self.far && !pyr_proto::ab::old("coldstart");
+        self.cold_run = if cold && self.voice_prob > COLD_START_PROB { self.cold_run.saturating_add(1) } else { 0 };
+        let starts = self.voice_prob > 0.6 && (self.dfn.is_none() || self.lsnr > self.iso_start_lsnr || self.cold_run >= 2);
         if starts || (going && self.voice_prob > 0.2) {
             self.speech_until = now + Duration::from_millis(SPEECH_HOLD_MS);
+        }
+        // (0.16.19) And as speech started before the cold start: what the learning goes by (see
+        // `warm_speech_until`). With `PYR_AB=coldstart` it's the same as `speech_until`.
+        let warm_starts = self.voice_prob > 0.6 && (self.dfn.is_none() || self.lsnr > self.iso_start_lsnr);
+        if warm_starts || (now < self.warm_speech_until && self.voice_prob > 0.2) {
+            self.warm_speech_until = now + Duration::from_millis(SPEECH_HOLD_MS);
         }
         // Voice isolation: how deep the microphone's dips between syllables are, over the
         // speech (and the gaps the hold bridges) in the last second; the silence before speech
         // starts doesn't count (it would make anything look near). Known from 300 ms of speech.
         if self.dfn.is_some() {
-            let going = now < self.speech_until;
+            let going = now < self.warm_speech_until;
             // The room's noise (nothing playing from the speakers then: what they play, echo
             // cancelled or not, isn't the room), and how much the echo canceller and the
             // automatic gain lift your speech (see `NEAR_NOISE_MARGIN_DB`).
@@ -1193,7 +1242,10 @@ impl CapturePipeline {
             } else if level > self.iso_ref_db - 8.0 {
                 self.iso_ref_db += (level - self.iso_ref_db) * 0.01;
             }
-        } else if self.voice_prob > 0.8 && level > -70.0 && speech && !self.far && !self.playing {
+        } else if self.voice_prob > 0.8 && level > -70.0 && now < self.warm_speech_until && !self.far && !self.playing {
+            // (0.16.19: speech as it started before the cold start, `warm_speech_until`, so your
+            // level's learned as it was: the cloud's isowarm, Dec 9, learned it sooner and higher,
+            // and turned more of your quiet syllables down with a TV on.)
             // (Never from what the speakers could account for: someone else's voice coming
             // back from them, quieter than yours, was taken for yours after half a minute of
             // you listening, and went out at full strength, lifted by the automatic gain, till
@@ -1419,6 +1471,24 @@ impl CapturePipeline {
                     self.rn_in[i] = src[i] * 32768.0;
                 }
                 self.voice_prob = dn.process_frame(&mut self.rn_out, &self.rn_in);
+            }
+            // (0.16.19) Cold, DeepFilterNet's sound is near silence for a quiet microphone's first
+            // words even once they start (40 dB under what went in): RNNoise's cleaning goes out
+            // in its place, as late as DeepFilterNet's would, till it's warm (`COLD_WARM_LSNR`).
+            // Not while what the speakers play could be what the microphone hears (`far`): there,
+            // cold, it takes the others' voices for noise too, and keeps them from going back
+            // (the cloud's isowarm, Dec 9: speakers 5 dB down, 0.5 s of them over -45 dBFS in a
+            // call's first 2 s, 1.0 with RNNoise's sound out).
+            if self.lsnr > COLD_WARM_LSNR {
+                self.dfn_warm = true;
+            }
+            let cold = !self.dfn_warm && now < self.cold_until && !pyr_proto::ab::old("coldstart");
+            if cold && self.denoise.is_some() && !self.iso_vad_on_clean {
+                self.cold_line.extend(self.rn_out.iter().map(|v| v / 32768.0));
+                let rn: Vec<f32> = self.cold_line.drain(..480).collect();
+                if !self.far {
+                    frame[..480].copy_from_slice(&rn);
+                }
             }
         } else if let Some(dn) = self.denoise.as_mut() {
             for i in 0..480 {
@@ -1699,6 +1769,7 @@ mod tests {
             cap.raw_recent = [10f32.powf(-4.5); 5];
             cap.voice_prob = 0.95;
             cap.speech_until = now + Duration::from_secs(3600);
+            cap.warm_speech_until = cap.speech_until;
             cap.far = far;
             cap.playing = far;
             // (Told by the speech going on: see `track_speech`.)
@@ -1741,6 +1812,7 @@ mod tests {
             cap.raw_recent = [10f32.powf(-2.85); 5];
             cap.voice_prob = 0.95;
             cap.speech_until = now + Duration::from_secs(3600);
+            cap.warm_speech_until = cap.speech_until;
             cap.near_like = false;
             cap.near_fresh = false;
             let mut frame = vec![0.01f32; 480];
@@ -1816,6 +1888,7 @@ mod tests {
             cap.echo_recent = [10f32.powf(speakers_db / 10.0); 5];
             cap.voice_prob = 0.95;
             cap.speech_until = now + Duration::from_secs(3600);
+            cap.warm_speech_until = cap.speech_until;
             cap.far = speakers_db > -90.0;
             cap.playing = cap.far;
             let mut frame = vec![0.01f32; 480];

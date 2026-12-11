@@ -654,6 +654,57 @@ five files in library.tar and as listed by their SHA-256.
   too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
   1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
 
+0.16.19 (Dec 9 and 10): your first words in a call go out whole; voice isolation takes your
+ordinary speech as yours in a room with some noise; Linux lists the sound server's microphones and
+speakers by name; push to talk on Hyprland outside Pyr's window. Blue, Dec 9: "So the mic doesn't
+pick up my voice sometimes, this usually happens initially the louder I talk and the more I talk
+it seems to get better, but I don't want my voice blocked out like it does sometimes. Fix the
+voice so it picks up every word of mine." Then Dec 10, still on 0.16.18 (0.16.19's version waited
+on his word for the voice lock): "make the voice changes necessary for my mic to work every time,
+right now it cuts off at the beginning of the conversation."
+- Dec 9 and 10, the cloud session: 10166ee (Linux's device names), 104ef0d (Hyprland's push to
+  talk), 7088837 (with headphones, the echo canceller stops taking their voices to come back once
+  Pyr hears none of them), f10b908 (`ISO_SURE_DB` 3 -> 6 dB). Their measurements are in their
+  commits.
+- Dec 10, on Blue's PC (the work moved there from the cloud that evening, HANDOFF.md): the call's
+  start. `onset_eval` counts from the second minute unless told (`--from 0`), so a call's start was
+  never in its numbers; with it, on the cloud's dense track (`dense.py`: 12 phrases a second apart
+  from the call's first second, EARS p001), only the first phrase was cut, and badly: at -40 dBFS
+  its first 210 ms and a quarter of its loud moments, every phrase after it nothing. DeepFilterNet
+  is cold at a call's start: with a quiet microphone, before the automatic gain has brought it up,
+  its speech-to-noise stays at its floor (-15 dB) through the first words, speech waited for it to
+  pass 3 dB (`ISO_START_LSNR`), and its own sound was near silence (40 dB under what went in) even
+  after. The cloud's isowarm (Dec 9, not shipped) let RNNoise stand in while it's cold, and was
+  held back because isolation then learned your level sooner and higher and, with a TV on, turned
+  more of your quiet syllables down. Now (`capture.rs`: `COLD_WARM_LSNR` 10 dB, `COLD_START_PROB`
+  0.8 two 10 ms frames running, `cold_line`, `COLD_MAX_MS` 15 s, `warm_speech_until`): till
+  DeepFilterNet has once heard a voice 10 dB over the noise, in a call's first 15 s, speech may
+  start on RNNoise alone when it's that sure, and RNNoise's cleaning goes out in DeepFilterNet's
+  place (as late as its own); never while the speakers' sound could be in the microphone. Your
+  level, the dips and the test for a voice across the room go by speech as it started before
+  (`warm_speech_until`), so they learn as they did. `PYR_AB=coldstart`: as before.
+- Measured back to back, one build, `PYR_AB=coldstart` flipped (old -> new), the first phrase of
+  the dense track: -40 dBFS start lost 210 -> 20 ms, its loud moments lost 25 -> 16% (the
+  track's: 5.5 -> 4.9%, 90% of starts under 180 -> 60 ms); -45: 210 -> 40 ms, 26 -> 19% (the
+  track's 6.4 -> 6.0%, 180 -> 150 ms); -33: 40 -> 10 ms (3.8 -> 3.7%). The whole conversation (86
+  phrases, from the start): -40 6.0 -> 5.9% (90% under 90 -> 70 ms); -25 and a fan the same; the
+  others out of speakers in your pauses, and a TV 10 dB under you, 4.6 -> 4.7% and 11.5 -> 11.6%
+  (three phrases a point more each, minutes in: how much the echo canceller and the automatic gain
+  lift your speech, `speech_lift_db`, is learned a few frames sooner at the start); what goes out
+  while you're quiet the same (none, or the TV's 128 of 208 s both ways). Coughs where each phrase
+  starts: the same (3 of 86 opened the microphone before `COLD_MAX_MS`: none now, as before).
+  Identical: headphones and speakers with the others talking all along (5 scenes), `tv_eval` at
+  -35 (the scene isowarm lost), `mag_eval`, six of `start_eval`'s scenes (speakers 5 and 10 dB
+  down, rooms, a fan, headphones and speakers with you talking); `aec_eval` but its last scene's
+  echo through, -91 -> -90 dB. Not yet measured: `iso_ref_eval` (an hour or more here: to be run
+  again after the restart WSL asked for). The engine's unit tests: 144 pass (three
+  tests that set speech going by hand set `warm_speech_until` too).
+- Not mended: the first phrase with headphones while the others are talking from the call's
+  start (230 ms lost at -25 dBFS, 420 at -40): the echo canceller turns you down till Pyr's
+  detector is sure nothing comes back (7088837 shortened that, not to nothing). Remembering what a
+  call found (headphones: no echo) for the next would mend it, but it changes the echo canceller:
+  it waits for Pyr's own echo test on a real PC.
+
 0.16.18 (Dec 9): Test input and Test output, a beep when Output volume is let go of; pasting and
 dropping files on Wayland. Blue: "there should be either an input and output test button in pyr
 audio", then "or like when you drop the output volume bar you hear a slight beep you know where its
