@@ -729,7 +729,7 @@ screen and be able to message either by right or left clicking."
   them eframe's two new traces in both programs, the patch to `vendor/eframe` and the lock file
   taking it, the vendored copy differing from crates.io's in its four changed files alone, glow's
   vsync left on except on Wayland, the out-of-sight logs, and the guild server for VPSes 0.16.20's
-  byte for byte). Blue's say on its notes: "continue". On Blue's PC in
+  byte for byte). Blue, shown its notes: "ok ship it". On Blue's PC in
   `Downloads\pyr-release-0.16.21`, all 54 files read back by their SHA-256.
 
 0.16.20 (Dec 11): your status from the tray icon's menu, and Invisible. Blue, on 0.16.19, with a
