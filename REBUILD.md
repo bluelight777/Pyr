@@ -654,6 +654,49 @@ five files in library.tar and as listed by their SHA-256.
   too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
   1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
 
+0.16.21 (Dec 11): Pyr on Hyprland no longer "not responding" while it's out of sight; Message from
+a call's tile. Blue, of Prog on Omarchy (0.16.19), with a picture of Hyprland's "Application Not
+Responding: An application (1) Pyr - pyr is not responding. Terminate / Wait": "Prog's Pyr seems
+to freeze up on Omarchy. Please fix." Then: "it says this but he's talking to me while sharing
+this. lol", "so obviously it's working, so why this error, and is there anyway to get rid of this
+error." And, the same day: "he wants to be able to left click on the screen and message me. right
+now it works in when he left clicks on my name. But he wants to be able to click on the big blue
+screen and be able to message either by right or left clicking."
+- Why "not responding": eframe 0.33.3 (glow) swaps with vsync (`SwapInterval::Wait(1)`) and never
+  calls winit's `pre_present_notify`. On Wayland, Mesa's eglSwapBuffers then waits, on its own
+  queue, for the previous frame's callback, and a compositor sends none to a window it doesn't
+  show: Hyprland, to one on another workspace (its `renderunfocused` rule exists for this). So
+  Pyr's window thread stopped in EGL at its next frame and answered none of Hyprland's pings, and
+  Hyprland offered to close it; the call, the screen share and the network run in threads of their
+  own, so they went on. Shown again, it drew at once: it was never stuck for good.
+- The fix: `vendor/eframe`, eframe 0.33.3 with eframe 0.37's Wayland pacing put back into it
+  (egui#5136, #8326; `vendor/eframe/PYR.md`), patched in from the root `Cargo.toml`. On Wayland
+  only: the swap doesn't wait (`DontWait`); `pre_present_notify` before each swap, so winit holds
+  `RedrawRequested` back until the compositor asks for a frame; the event loop sleeps (no `Poll`)
+  until the next repaint or deadline; and a window whose redraw is 250 ms overdue has the app run
+  without painting (`run_ui_and_paint(.., present: false)`: textures still uploaded or freed, the
+  viewport's commands still carried out, nothing drawn or swapped). So out of sight Pyr carries on:
+  the unread count in its title (and the join and leave sounds, from the same `update`; not heard
+  here, the test desktop has no sound). X11 and Windows as before. Both renderers (glow and
+  wgpu). The voice call untouched (locked): nothing in it changed.
+- Message from a call's tile: right-click someone's tile and Message is first, as in the member
+  list's menu (someone I can message: not me, a server with messages that's connected, not a
+  bot). Left-click, Blue's choice: someone's big tile opens their profile card by the click, with
+  Message on it, as clicking their name does, and the next click closes it; a small tile still
+  becomes the big one; a screen share as before (`stage.rs`, `UiState::profile_card_at`).
+- Tried on a headless sway (wlroots, tiling as Hyprland does; Hyprland itself can't run in WSL: no
+  KMS), with a pyr-server and Blue's and Prog's Pyrs on two workspaces (`pyr-lab\wl-click.sh`).
+  0.16.20 out of sight: its window thread in poll under libEGL (`wl_display_dispatch_queue`), and
+  its title didn't change when Prog posted. 0.16.21: waiting for events (epoll), its title "• Pyr"
+  when Prog posted and "(1) Pyr" for a message from him in the middle of a call; shown again, drawn
+  at once with the new messages marked. The same with wgpu (lavapipe); on X11 (Xvfb) it starts and
+  draws as before. The tiles clicked on Prog's test Pyr: a small tile became the big one, the big
+  one opened Blue's card by the click (to the click's left near the window's right edge) and closed
+  at the next click, Message on the card and first in the right-click menu opened the conversation
+  with Blue. `pyr-lab\hidden-check.sh` does the out-of-sight part with no clicks (Prog's Pyr joins
+  while Blue's isn't shown): 0.16.20's waits in EGL, 0.16.21's doesn't; the release runs it on its
+  own Linux program beside 0.16.20's. Not tried: Hyprland itself, Prog's PC.
+
 0.16.20 (Dec 11): your status from the tray icon's menu, and Invisible. Blue, on 0.16.19, with a
 picture of the tray icon's menu (Open Pyr, Mute, Deafen, Leave voice, Check for updates, Quit Pyr):
 "Allow me to set my status in the task bar, to Idle, Do Not Disturb, or Invisible."
