@@ -651,12 +651,13 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
     let leave = leave.map(|s| wide(&s));
     let check = |on: bool| -> MENU_ITEM_FLAGS { if on { MF_CHECKED } else { MF_UNCHECKED } };
     // My status, as my status menu in the window has it (Online: idle by itself when I'm away).
-    use pyr_engine::idle::Status;
+    // (`Mine`: `Status` here is the updater's.)
+    use pyr_engine::idle::Status as Mine;
     let mine = match engine.status() {
-        Status::Online => CMD_ONLINE,
-        Status::Idle => CMD_IDLE,
-        Status::Dnd => CMD_DND,
-        Status::Invisible => CMD_INVISIBLE,
+        Mine::Online => CMD_ONLINE,
+        Mine::Idle => CMD_IDLE,
+        Mine::Dnd => CMD_DND,
+        Mine::Invisible => CMD_INVISIBLE,
     };
     let cmd = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
@@ -696,10 +697,10 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
     };
     match cmd {
         CMD_OPEN => show_main(),
-        CMD_ONLINE => engine.set_status(Status::Online),
-        CMD_IDLE => engine.set_status(Status::Idle),
-        CMD_DND => engine.set_status(Status::Dnd),
-        CMD_INVISIBLE => engine.set_status(Status::Invisible),
+        CMD_ONLINE => engine.set_status(Mine::Online),
+        CMD_IDLE => engine.set_status(Mine::Idle),
+        CMD_DND => engine.set_status(Mine::Dnd),
+        CMD_INVISIBLE => engine.set_status(Mine::Invisible),
         CMD_MUTE => engine.set_mute(!muted),
         CMD_DEAFEN => engine.set_deafen(!deafened),
         CMD_LEAVE => engine.leave_voice(),

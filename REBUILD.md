@@ -654,6 +654,43 @@ five files in library.tar and as listed by their SHA-256.
   too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
   1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
 
+0.16.20 (Dec 11): your status from the tray icon's menu, and Invisible. Blue, on 0.16.19, with a
+picture of the tray icon's menu (Open Pyr, Mute, Deafen, Leave voice, Check for updates, Quit Pyr):
+"Allow me to set my status in the task bar, to Idle, Do Not Disturb, or Invisible."
+- The tray icon's menu (`tray.rs`, Windows only, as the icon is): Online, Idle, Do Not Disturb and
+  Invisible under Open Pyr, a dot by the one you're on (`CheckMenuRadioItem`); Online is the way
+  back. It's the same status as the window's (your picture and name at the bottom left), and both
+  set it through one switch, `Engine::set_status` (`idle::Status`): Idle by hand, Do Not Disturb
+  and Invisible set together and saved together, so no status in between is ever told.
+- Invisible is new, like Discord's: everyone sees you as offline, and you can still do everything
+  (`Settings::invisible`, kept). A server that has it (`INVISIBLE_FEATURE`, "invisible") hears it
+  in a connection's login (`Login::invisible`), so you're not shown online even while Pyr
+  connects, then by `SetInvisible` when it changes (`idle::check`, as `SetDnd`): said first when
+  you go invisible and last when you come back, so nobody sees a green dot in between (from Do Not
+  Disturb to Invisible: the red dot, then offline). The server keeps it per connection, as Do Not
+  Disturb (any of your Pyrs saying so hides you); what others are shown of you (`Shown`: online,
+  idle, Do Not Disturb, all off while you're invisible) is worked out before and after each change
+  (`change_conn`, `register`, `unregister_locked`), and `MemberUpserted` goes out only when it
+  changed. Invisible people aren't counted among those online (`online_people`). The handshake and
+  sealed keys still go by the real connection (`is_online`): an invisible person can start one and
+  be answered.
+- The window's status menu has Invisible too, saying what it does ("You look offline, but can still
+  do everything") or which servers still run an older Pyr and show you online ("Not on <server>
+  yet: it runs an older Pyr"); your picture's dot is a grey ring while you're invisible, and your
+  profile card says Invisible ("Everyone else sees you as offline").
+- Tested (`crates/engine/tests/idle.rs`, `invisible_shows_as_offline_to_everyone`: a real server,
+  two Pyrs, everything Bob sees of Alice recorded as it changes, every 100 µs): Do Not Disturb to
+  Invisible, the red dot then offline and nothing else; her Pyr started again, Invisible
+  remembered, and never seen online while it connected; Invisible to Do Not Disturb, offline then
+  the red dot; Online as before. The idle tests 3, the server's own 116, all pass. The A/B, the
+  login's flag taken out (Invisible said only after Ready): the test fails, Bob seeing her offline,
+  online, offline as her Pyr connected; with it, offline all along.
+- Against 0.13.28's own server (its VPS program, from `pyr_0.13.28_amd64.deb` on Blue's PC, run in
+  WSL; `pyr-lab\old_server_invisible.rs`, scratch): a Pyr invisible before it ever connected is let
+  in (the login's flag unknown to it, and left alone), Bob sees her online there, as the status menu
+  says, her Do Not Disturb shows and goes, and her connection never dropped (Pyr asks a server
+  without the feature nothing about Invisible).
+
 0.16.19 (Dec 9 and 10): your first words in a call go out whole; voice isolation takes your
 ordinary speech as yours in a room with some noise; Linux lists the sound server's microphones and
 speakers by name; push to talk on Hyprland outside Pyr's window. Blue, Dec 9: "So the mic doesn't

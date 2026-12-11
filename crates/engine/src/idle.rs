@@ -2,8 +2,8 @@
 //! nothing said in a call), you're away: Pyr tells your servers you're idle, and everyone sees a
 //! moon on your picture instead of the green dot. Touching anything brings the green dot back.
 //! You can also say you're idle yourself (`Engine::set_idle_by_hand`), and then it stays until
-//! you change it. Do Not Disturb (`Engine::set_dnd`) and Invisible (`Engine::set_invisible`,
-//! said in a connection's login too) are told to servers the same way.
+//! you change it. Do Not Disturb (`Engine::set_dnd`) and Invisible (said in a connection's login
+//! too) are told to servers the same way; `Engine::set_status` sets all three at once.
 //!
 //! Servers since 0.13.28 also hear whether you're away (`SetIdle::away`), apart from the moon:
 //! only being away counts for a server's AFK channel, never Idle set by hand. And Pyr only goes
