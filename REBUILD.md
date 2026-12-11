@@ -715,6 +715,22 @@ screen and be able to message either by right or left clicking."
   with Blue. `pyr-lab\hidden-check.sh` does the out-of-sight part with no clicks (Prog's Pyr joins
   while Blue's isn't shown): 0.16.20's waits in EGL, 0.16.21's doesn't; the release runs it on its
   own Linux program beside 0.16.20's. Not tried: Hyprland itself, Prog's PC.
+- Released Dec 11 as 0.16.20 was (`pyr-lab\pyr-rel-01621.sh`, WSL's Ubuntu on Blue's PC), from
+  4f3674b. Only the app changes, so the guild server for VPSes is 0.16.20's, carried from its upload
+  byte for byte (the directory, keeper and props as 0.16.4 built them), as 0.16.19 carried
+  0.16.15's: publishing leaves pyr.gg's guild server running and nobody drops (install-site.sh
+  restarts it only for a different program). Tests in release mode 510, all passed (the app 169,
+  the engine 153, the server 116, pyr-proto 67, the engine's idle tests 3, the vendored clipboard
+  2; the app's one ignored test, the casino table's sound levels, ignored in 0.16.20 too). Out of
+  sight on the release's own Linux program (`hidden-check.sh`, beside 0.16.20's from its .tar.gz):
+  0.16.20's window thread in poll (syscall 7) under libEGL in all five samples, 0.16.21's waiting
+  for events (epoll_pwait, 281) in all five, neither using any CPU. Built, packed and checked
+  (`check-01621.py`, made from check-01620.py by `make-check-01621.py`: 147 checks, all good; among
+  them eframe's two new traces in both programs, the patch to `vendor/eframe` and the lock file
+  taking it, the vendored copy differing from crates.io's in its four changed files alone, glow's
+  vsync left on except on Wayland, the out-of-sight logs, and the guild server for VPSes 0.16.20's
+  byte for byte). Blue's say on its notes: "continue". On Blue's PC in
+  `Downloads\pyr-release-0.16.21`, all 54 files read back by their SHA-256.
 
 0.16.20 (Dec 11): your status from the tray icon's menu, and Invisible. Blue, on 0.16.19, with a
 picture of the tray icon's menu (Open Pyr, Mute, Deafen, Leave voice, Check for updates, Quit Pyr):
