@@ -54,6 +54,9 @@ smithay-clipboard = { path = "vendor/smithay-clipboard" }
 # (0.16.19) cpal with ALSA opening a sound server's device by name (vendor/cpal/PYR.md): part of the
 # voice call, locked as it is.
 cpal = { path = "vendor/cpal" }
+# (0.16.21) eframe with eframe 0.37's Wayland pacing: a window Hyprland doesn't show no longer
+# stops answering (vendor/eframe/PYR.md).
+eframe = { path = "vendor/eframe" }
 
 # Smaller release builds (whole-program LTO): `--profile dist`.
 [profile.dist]

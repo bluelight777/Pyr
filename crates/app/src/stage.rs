@@ -41,6 +41,9 @@ struct Tile {
     /// I can server mute or deafen them (a moderator): the server, and whether they are now
     /// (`None`: that one isn't mine to do).
     moderate: Option<(String, Option<bool>, Option<bool>)>,
+    /// (0.16.21) I can message them from their tile: the server to open it on (as the member
+    /// list's Message: not me, a server with messages that's connected, not a bot).
+    dm: Option<String>,
     /// The soundboard sound they just played, while it shows over them.
     pop: Option<Pop>,
     /// How sure I can be it's them (a shield by their name).
@@ -324,6 +327,7 @@ impl PyrApp {
                 let has_cam = p.tracks.iter().any(|t| t.id == track::CAMERA);
                 // (A moving picture moves while they talk.)
                 let face = self.face_moving(ui.ctx(), s, &p.user_id, call.speaking.contains(&p.session));
+                let dm = (!me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id)).then(|| s.key.clone());
                 let pop = crate::soundboard::recent_pop(call, p.session).map(|(x, age)| Pop {
                     emoji: x.emoji.clone(),
                     name: x.name.clone(),
@@ -353,6 +357,7 @@ impl PyrApp {
                         let (m, d) = crate::app::moderate(st, s, &p.user_id);
                         (m || d).then(|| (s.key.clone(), m.then_some(p.server_mute), d.then_some(p.server_deaf)))
                     },
+                    dm: dm.clone(),
                     pop,
                     trust: trust.clone(),
                 });
@@ -383,6 +388,7 @@ impl PyrApp {
                             .unwrap_or_default(),
                         sb_muted: false,
                         moderate: None,
+                        dm,
                         pop: None,
                         trust,
                     });
@@ -662,9 +668,19 @@ impl PyrApp {
         let (has_sound, svol, streaming) = (t.has_sound, t.stream_volume, t.streaming);
         let sb_muted = t.sb_muted;
         let moderate = t.moderate.clone().filter(|_| !screen);
+        let dm = t.dm.clone();
         // (Ticking your own Mute or Deafen leaves the menu open, like Discord.)
         egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             crate::menu::style(ui);
+            // (0.16.21) Message them, first, as in the member list's menu (Prog, on Omarchy:
+            // right-clicking Blue's tile in a call had no way to message him).
+            if let Some(server) = &dm {
+                if ui.button("Message").clicked() {
+                    acts.push(Act::OpenDm { key: server.clone(), uid: uid.clone() });
+                    ui.close();
+                }
+                ui.separator();
+            }
             if is_me && !screen {
                 // Your own Mute and Deafen, as in the voice channel list (deafened counts as
                 // muted too), like Discord.
@@ -947,6 +963,7 @@ mod tests {
             viewers: Vec::new(),
             sb_muted: false,
             moderate: None,
+            dm: None,
             pop: None,
             trust: Trust::Unknown,
         };
