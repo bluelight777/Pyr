@@ -216,6 +216,9 @@ pub struct Settings {
     /// Do Not Disturb, like Discord's: no message sounds, calls don't ring or pop up a Windows
     /// notice, and everyone sees a red dot on my picture (see `idle`, which tells servers).
     pub dnd: bool,
+    /// Invisible, like Discord's: everyone sees me as offline, and I can still do everything
+    /// (see `idle`, which tells servers; servers before 0.16.20 still show me online).
+    pub invisible: bool,
     /// What calls ring with (none: the default, Sunrise, since 0.16.8: `ring::DEFAULT_RING`;
     /// Pyr's own ring is `Ringtone::pyr_ring`), and someone's own ringtone, by their id (in
     /// place of that).
@@ -377,6 +380,7 @@ impl Default for Settings {
             stream_stage: true,
             voice_meter: String::new(),
             dnd: false,
+            invisible: false,
             ringtone: None,
             ringtones: Default::default(),
             play_gifs: String::new(),

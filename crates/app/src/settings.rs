@@ -663,7 +663,7 @@ fn big_status(p: &egui::Painter, c: egui::Pos2, presence: Presence, bg: Color32)
             p.circle_filled(c, 9.5, crate::app::DND);
             p.line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], Stroke::new(3.4f32, bg));
         }
-        Presence::Offline => {
+        Presence::Offline | Presence::Invisible => {
             p.circle_stroke(c, 6.5, Stroke::new(3.0f32, theme::DIM()));
         }
     }

@@ -297,7 +297,7 @@ async fn session(hub: Arc<Hub>, conn: quinn::Connection, slot: &mut ConnSlot, de
         tokio::time::sleep(Duration::from_millis(300)).await;
         return Ok(());
     }
-    let Request::Login { proto, user_id, sig, name, invite, client, caps } = login.req else {
+    let Request::Login { proto, user_id, sig, name, invite, client, caps, invisible } = login.req else {
         send.write_all(&reject(ErrorCode::BadRequest, "expected login")).await?;
         bail!("first request was not a login");
     };
@@ -367,7 +367,7 @@ async fn session(hub: Arc<Hub>, conn: quinn::Connection, slot: &mut ConnSlot, de
     } else {
         pyr_poker::net::CASINO_011
     };
-    if let Err((code, msg)) = hub.register(conn_id, &user_id, conn.clone(), tx.clone(), session_cell.clone(), login.id, groups, feedback, movable, casino) {
+    if let Err((code, msg)) = hub.register(conn_id, &user_id, conn.clone(), tx.clone(), session_cell.clone(), login.id, groups, feedback, movable, casino, invisible) {
         tx.send(frame(login.id, Event::error(code, msg.clone())));
         drop(tx);
         let _ = timeout(Duration::from_secs(1), writer).await;
@@ -1421,6 +1421,13 @@ impl Ctx<'_> {
                     return Err((ErrorCode::RateLimited, "Slow down a little.".into()));
                 }
                 hub.set_dnd(self.conn_id, dnd);
+                Ok(Event::Ok)
+            }
+            Request::SetInvisible { invisible } => {
+                if !self.idle_tokens.take(1.0) {
+                    return Err((ErrorCode::RateLimited, "Slow down a little.".into()));
+                }
+                hub.set_invisible(self.conn_id, invisible);
                 Ok(Event::Ok)
             }
             Request::Handshake { to, data } => {

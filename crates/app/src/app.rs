@@ -90,10 +90,9 @@ pub enum Act {
     StopTryingSkin,
     /// Wear an installed skin ("": Campfire, Pyr's own).
     WearSkin(String),
-    /// Idle by my own say-so (true), or worked out from the keyboard and mouse (false).
-    SetIdleByHand(bool),
-    /// Do Not Disturb, on or off.
-    SetDnd(bool),
+    /// My status: Online (idle worked out from the keyboard and mouse), Idle by my own say-so,
+    /// Do Not Disturb, or Invisible.
+    SetStatus(pyr_engine::idle::Status),
     /// The ringtone for everyone (`uid` none) or someone (`tone` none: the default, Sunrise,
     /// or the same as everyone's).
     SetRingtone { uid: Option<String>, tone: Option<pyr_engine::config::Ringtone> },
@@ -1040,8 +1039,7 @@ impl PyrApp {
                 let settings = e.state().settings.clone();
                 e.update_settings(pyr_engine::config::Settings { skin: id, ..settings });
             }
-            Act::SetIdleByHand(on) => e.set_idle_by_hand(on),
-            Act::SetDnd(on) => e.set_dnd(on),
+            Act::SetStatus(status) => e.set_status(status),
             Act::SetRingtone { uid, tone } => e.set_ringtone(uid.as_deref(), tone),
             Act::AddServerGif { key, name, bytes } => {
                 let limit = e.state().server(&key).map(crate::images::upload_limit).unwrap_or(pyr_proto::control::OLD_MAX_ATTACHMENT_BYTES);
@@ -2035,6 +2033,8 @@ pub enum Presence {
     /// Do Not Disturb (a red dot with a line through it, like Discord's).
     Dnd,
     Offline,
+    /// Me, invisible: offline to everyone else (the grey ring, like Discord's).
+    Invisible,
 }
 
 impl Presence {
@@ -2060,7 +2060,9 @@ impl Presence {
 
     /// Me, on this PC.
     pub fn mine(st: &AppState) -> Presence {
-        if st.settings.dnd {
+        if st.settings.invisible {
+            Presence::Invisible
+        } else if st.settings.dnd {
             Presence::Dnd
         } else if st.my_idle {
             Presence::Idle
@@ -2070,7 +2072,7 @@ impl Presence {
     }
 
     pub fn here(self) -> bool {
-        self != Presence::Offline
+        !matches!(self, Presence::Offline | Presence::Invisible)
     }
 
     pub fn label(self) -> &'static str {
@@ -2079,6 +2081,7 @@ impl Presence {
             Presence::Idle => "Idle",
             Presence::Dnd => "Do Not Disturb",
             Presence::Offline => "Offline",
+            Presence::Invisible => "Invisible",
         }
     }
 }
@@ -2096,7 +2099,8 @@ pub fn moon(p: &egui::Painter, center: egui::Pos2, r: f32, bg: Color32) {
 }
 
 /// Someone's presence on their picture: a green dot when online, a yellow moon when idle, a
-/// grey ring when offline. `bg` is what's behind the picture (the dot sits in a ring of it).
+/// grey ring when offline (or I'm invisible). `bg` is what's behind the picture (the dot sits in
+/// a ring of it).
 pub fn status_dot(p: &egui::Painter, center: egui::Pos2, presence: Presence, bg: Color32) {
     p.circle_filled(center, 6.0, bg);
     match presence {
@@ -2108,9 +2112,22 @@ pub fn status_dot(p: &egui::Painter, center: egui::Pos2, presence: Presence, bg:
             p.circle_filled(center, 4.3, DND);
             p.line_segment([center - vec2(2.3, 0.0), center + vec2(2.3, 0.0)], Stroke::new(1.6f32, bg));
         }
-        Presence::Offline => {
+        Presence::Offline | Presence::Invisible => {
             p.circle_stroke(center, 3.0, Stroke::new(1.5f32, theme::DIM()));
         }
+    }
+}
+
+/// What Invisible says in my status menu: what it does, or where it can't yet (a server that
+/// runs a Pyr from before 0.16.20 still shows me online).
+fn invisible_note(st: &AppState) -> String {
+    let short = |n: &str| if n.chars().count() > 18 { format!("{}…", n.chars().take(17).collect::<String>().trim_end()) } else { n.to_string() };
+    let older: Vec<String> =
+        st.servers.iter().filter(|s| s.status.is_connected() && !s.has(pyr_proto::control::INVISIBLE_FEATURE)).map(|s| short(&s.name)).collect();
+    match older.as_slice() {
+        [] => "You look offline, but can still do everything".into(),
+        [one] => format!("Not on {one} yet: it runs an older Pyr"),
+        [one, rest @ ..] => format!("Not on {one} and {} more yet: older Pyrs", rest.len()),
     }
 }
 
@@ -2444,6 +2461,9 @@ impl PyrApp {
                 }
                 if presence == Presence::Dnd {
                     ui.label(RichText::new("Do Not Disturb").size(12.5).color(DND)).on_hover_text("They don't hear message sounds, and calls don't ring for them");
+                }
+                if presence == Presence::Invisible {
+                    ui.label(RichText::new("Invisible").size(12.5).color(theme::MUTED())).on_hover_text("Everyone else sees you as offline");
                 }
                 ui.add_space(8.0);
                 ui.separator();
@@ -3662,7 +3682,8 @@ impl PyrApp {
                     ui.label(RichText::new(sub).size(11.5).color(theme::MUTED()));
                 })
                 .response;
-            // My picture and name: click to say you're idle (or online again), like Discord.
+            // My picture and name: click to set your status (or it's set from the tray icon's
+            // menu), like Discord.
             let mine = ui.interact(r.union(names.rect), ui.id().with("my-status"), Sense::click()).on_hover_text("Set your status");
             if mine.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -3670,21 +3691,18 @@ impl PyrApp {
             // (Wide enough for Idle's note that it won't move you to AFK.)
             egui::Popup::menu(&mine).align(egui::RectAlign::TOP_START).width(330.0).show(|ui| {
                 crate::menu::style(ui);
-                let (by_hand, dnd) = (st.settings.idle_by_hand, st.settings.dnd);
-                if status_choice(ui, Presence::Online, !by_hand && !dnd, "Idle by itself after 5 minutes away") {
-                    acts.push(Act::SetDnd(false));
-                    acts.push(Act::SetIdleByHand(false));
-                    ui.close();
-                }
-                if status_choice(ui, Presence::Idle, by_hand && !dnd, "Until you set it back (it won't move you to AFK)") {
-                    acts.push(Act::SetDnd(false));
-                    acts.push(Act::SetIdleByHand(true));
-                    ui.close();
-                }
-                if status_choice(ui, Presence::Dnd, dnd, "No message sounds, and calls don't ring") {
-                    acts.push(Act::SetIdleByHand(false));
-                    acts.push(Act::SetDnd(true));
-                    ui.close();
+                use pyr_engine::idle::Status;
+                let now = Status::of(&st.settings);
+                for (status, presence, what) in [
+                    (Status::Online, Presence::Online, "Idle by itself after 5 minutes away".to_string()),
+                    (Status::Idle, Presence::Idle, "Until you set it back (it won't move you to AFK)".to_string()),
+                    (Status::Dnd, Presence::Dnd, "No message sounds, and calls don't ring".to_string()),
+                    (Status::Invisible, Presence::Invisible, invisible_note(st)),
+                ] {
+                    if status_choice(ui, presence, now == status, &what) {
+                        acts.push(Act::SetStatus(status));
+                        ui.close();
+                    }
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

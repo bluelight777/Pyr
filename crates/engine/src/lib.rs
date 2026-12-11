@@ -2890,6 +2890,34 @@ impl Engine {
         });
     }
 
+    /// My status, from my status menu or the tray icon's (see `idle::Status`): Idle, Do Not
+    /// Disturb and Invisible set together, so no server hears what's in between.
+    pub fn set_status(&self, status: idle::Status) {
+        use idle::Status;
+        let (by_hand, dnd, invisible) = (status == Status::Idle, status == Status::Dnd, status == Status::Invisible);
+        {
+            let mut cfg = self.shared.config.lock();
+            (cfg.settings.idle_by_hand, cfg.settings.dnd, cfg.settings.invisible) = (by_hand, dnd, invisible);
+            self.shared.save_config_locked(&cfg);
+        }
+        {
+            let mut st = self.shared.state.write();
+            (st.settings.idle_by_hand, st.settings.dnd, st.settings.invisible) = (by_hand, dnd, invisible);
+        }
+        if !by_hand {
+            // Choosing it was using Pyr.
+            self.shared.last_activity_ms.store(pyr_proto::now_ms(), Ordering::Relaxed);
+        }
+        tracing::info!("status: {status:?}");
+        idle::wake(&self.shared);
+        (self.shared.repaint)();
+    }
+
+    /// My status (see `idle::Status`).
+    pub fn status(&self) -> idle::Status {
+        idle::Status::of(&self.shared.state.read_recursive().settings)
+    }
+
     /// Do Not Disturb, on or off (it stays until you change it): see `Settings::dnd`.
     pub fn set_dnd(&self, on: bool) {
         {

@@ -159,6 +159,8 @@ pub struct LoggedIn {
     pub send: quinn::SendStream,
     pub recv: quinn::RecvStream,
     pub ready: Event,
+    /// What the login said about being invisible (`Login::invisible`).
+    pub invisible: bool,
 }
 
 /// Errors the user must fix (no point retrying).
@@ -228,6 +230,7 @@ pub async fn connect_and_login(
     identity: &Identity,
     name: &str,
     invite: Option<&str>,
+    invisible: bool,
 ) -> Result<LoggedIn> {
     let addr = resolve(host, port).await?;
     let endpoint = endpoints.lock().map_err(|_| anyhow!("endpoint lock poisoned"))?.for_addr(addr)?;
@@ -281,6 +284,7 @@ pub async fn connect_and_login(
             client: dev_client(),
             // (This app knows group conversations, and adjusts its shares to its viewers.)
             caps: dev_caps(vec![pyr_proto::control::GROUPS_CAP.to_string(), pyr_proto::control::VIDEO_FEEDBACK_CAP.to_string(), pyr_proto::control::MOVE_CAP.to_string(), pyr_proto::control::CASINO_012_CAP.to_string(), pyr_proto::control::CASINO_013_CAP.to_string(), pyr_proto::control::CASINO_0137_CAP.to_string(), pyr_proto::control::CASINO_01311_CAP.to_string(), pyr_proto::control::PROPS_CAP.to_string(), pyr_proto::control::PROPS2_CAP.to_string(), pyr_proto::control::PARLAYS_CAP.to_string(), pyr_proto::control::NEW_RELEASE_KEY_CAP.to_string()]),
+            invisible,
         },
     };
     send.write_all(&framing::encode(&login)).await?;
@@ -289,7 +293,7 @@ pub async fn connect_and_login(
         .map_err(|_| anyhow!("timed out logging in"))??
         .ok_or_else(|| anyhow!("server closed the connection"))?;
     match reply.ev {
-        ev @ Event::Ready { .. } => Ok(LoggedIn { conn, send, recv, ready: ev }),
+        ev @ Event::Ready { .. } => Ok(LoggedIn { conn, send, recv, ready: ev, invisible }),
         Event::Error { code, message } => {
             let fatal = matches!(
                 code,

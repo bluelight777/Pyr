@@ -141,3 +141,97 @@ async fn do_not_disturb_shows_to_everyone() {
     b.shutdown();
     server.shutdown().await;
 }
+
+/// Invisible, like Discord's: Bob sees Alice as offline while a Pyr of hers says so, not even
+/// for a moment as her Pyr connects again (its login says so); no green dot in between when she
+/// goes from Do Not Disturb to Invisible and back; and she shows again once she's Online.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn invisible_shows_as_offline_to_everyone() {
+    use pyr_engine::idle::Status;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let server = pyr_server::start(pyr_server::ServerConfig {
+        data_dir: temp_dir("server-invisible"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_host: Some("127.0.0.1".into()),
+        name: Some("Hidden Camp".into()),
+    })
+    .await
+    .unwrap();
+    let (a, a_dir) = client("Alice", None);
+    let (b, _) = client("Bob", None);
+    a.add_server(&server.owner_link().unwrap()).unwrap();
+    wait_for("alice", 10, || connected(&a)).await;
+    b.add_server(&server.invite_link()).unwrap();
+    wait_for("bob", 10, || connected(&b)).await;
+    wait_for("everyone known", 5, || b.state().servers[0].members.len() == 2).await;
+    let ua = a.state().my_uid.clone();
+    // How Bob sees Alice: (online, idle, Do Not Disturb).
+    let shown = {
+        let (shared, ua) = (b.shared.clone(), ua.clone());
+        move || shared.state.read().servers.first().and_then(|s| s.members.get(&ua)).map(|m| (m.online, m.idle, m.dnd))
+    };
+    // Everything Bob sees of her, as it changes (looked at every 100 µs), until it's stopped.
+    let watch = |shown: Box<dyn Fn() -> Option<(bool, bool, bool)> + Send>| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let seen = {
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut seen = vec![shown()];
+                while !stop.load(Ordering::Relaxed) {
+                    let now = shown();
+                    if seen.last() != Some(&now) {
+                        seen.push(now);
+                    }
+                    std::thread::sleep(Duration::from_micros(100));
+                }
+                seen
+            })
+        };
+        move || {
+            stop.store(true, Ordering::Relaxed);
+            seen.join().unwrap()
+        }
+    };
+    assert_eq!(shown(), Some((true, false, false)));
+
+    // Do Not Disturb, then Invisible: from the red dot straight to offline.
+    a.set_status(Status::Dnd);
+    wait_for("bob sees alice's do not disturb", 10, || shown() == Some((true, false, true))).await;
+    let stop = watch(Box::new(shown.clone()));
+    a.set_status(Status::Invisible);
+    wait_for("bob sees alice offline", 10, || shown() == Some((false, false, false))).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(stop(), vec![Some((true, false, true)), Some((false, false, false))], "nothing in between");
+    assert_eq!(a.status(), Status::Invisible);
+    let saved = std::fs::read_to_string(a_dir.join("config.json")).unwrap();
+    assert!(saved.contains("\"invisible\": true") && saved.contains("\"dnd\": false"), "{saved}");
+    // (Still connected: she can do everything.)
+    assert!(connected(&a));
+
+    // Her Pyr starts again, invisible from its first moment: Bob never sees her online.
+    a.shutdown();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let stop = watch(Box::new(shown.clone()));
+    let a2 = Engine::start(EngineOptions { config_dir: Some(a_dir.clone()), push_to_talk: false, ..Default::default() }).unwrap();
+    wait_for("alice again", 10, || connected(&a2)).await;
+    assert_eq!(a2.status(), Status::Invisible, "remembered");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(stop(), vec![Some((false, false, false))], "never online while she connected");
+
+    // Back from Invisible to Do Not Disturb: the red dot, no green one before it.
+    let stop = watch(Box::new(shown.clone()));
+    a2.set_status(Status::Dnd);
+    wait_for("do not disturb again", 10, || shown() == Some((true, false, true))).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(stop(), vec![Some((false, false, false)), Some((true, false, true))], "nothing in between");
+
+    // Online: seen as before.
+    a2.set_status(Status::Online);
+    wait_for("online", 10, || shown() == Some((true, false, false))).await;
+    let saved = std::fs::read_to_string(a_dir.join("config.json")).unwrap();
+    assert!(saved.contains("\"invisible\": false") && saved.contains("\"dnd\": false") && saved.contains("\"idle_by_hand\": false"), "{saved}");
+    a2.shutdown();
+    b.shutdown();
+    server.shutdown().await;
+}

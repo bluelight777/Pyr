@@ -107,6 +107,8 @@ async fn run(
     loop {
         let name = shared.config.lock().display_name.clone();
         let invite = shared.config.lock().servers.iter().find(|s| s.key == key).and_then(|s| s.invite.clone());
+        // (Invisible from the first moment: never shown online, even before `idle` says so.)
+        let invisible = shared.config.lock().settings.invisible;
         let result = net::connect_and_login(
             &shared.endpoints,
             &entry.host,
@@ -115,6 +117,7 @@ async fn run(
             &shared.identity,
             &name,
             invite.as_deref(),
+            invisible,
         )
         .await;
         match result {
@@ -210,8 +213,8 @@ async fn session(
     li: net::LoggedIn,
     out_rx: &mut mpsc::UnboundedReceiver<Outgoing>,
 ) -> SessionEnd {
-    let net::LoggedIn { conn, mut send, mut recv, ready } = li;
-    apply_ready(shared, key, ready);
+    let net::LoggedIn { conn, mut send, mut recv, ready, invisible } = li;
+    apply_ready(shared, key, ready, invisible);
     crate::sealed::start(shared, key);
     // (A new connection starts out not idle: if I am, it hears so now.)
     crate::idle::wake(shared);
@@ -364,7 +367,8 @@ fn sort_channels(v: &mut [Channel]) {
     v.sort_by_key(|c| (matches!(c.kind, ChannelKind::Voice), c.position, c.id));
 }
 
-fn apply_ready(shared: &Shared, key: &str, ready: Event) {
+/// `invisible`: what the login said (a server with `INVISIBLE_FEATURE` took it as said).
+fn apply_ready(shared: &Shared, key: &str, ready: Event, invisible: bool) {
     let Event::Ready { me, server, mut channels, members, voice, mut roles, features, dms, relations, groups } = ready else { return };
     let last_read = shared.config.lock().last_read.get(key).cloned().unwrap_or_default();
     roles.sort_by_key(|r| (std::cmp::Reverse(r.position), r.id));
@@ -426,6 +430,7 @@ fn apply_ready(shared: &Shared, key: &str, ready: Event) {
     s.idle_sent = false;
     s.away_sent = false;
     s.dnd_sent = false;
+    s.invisible_sent = invisible;
     s.relations = relations.into_iter().map(|r| (r.user_id, r.kind)).collect();
     // Direct messages that came in while we were away show as unread, with the "NEW" line
     // after the last one read here (or on the newest, if this PC never opened it).

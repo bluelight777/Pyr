@@ -2,7 +2,8 @@
 //! nothing said in a call), you're away: Pyr tells your servers you're idle, and everyone sees a
 //! moon on your picture instead of the green dot. Touching anything brings the green dot back.
 //! You can also say you're idle yourself (`Engine::set_idle_by_hand`), and then it stays until
-//! you change it. Do Not Disturb (`Engine::set_dnd`) is told to servers the same way.
+//! you change it. Do Not Disturb (`Engine::set_dnd`) and Invisible (`Engine::set_invisible`,
+//! said in a connection's login too) are told to servers the same way.
 //!
 //! Servers since 0.13.28 also hear whether you're away (`SetIdle::away`), apart from the moon:
 //! only being away counts for a server's AFK channel, never Idle set by hand. And Pyr only goes
@@ -13,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use pyr_proto::control::{AWAY_AFTER_SECS, AWAY_FEATURE, DND_FEATURE, IDLE_FEATURE, Request};
+use pyr_proto::control::{AWAY_AFTER_SECS, AWAY_FEATURE, DND_FEATURE, IDLE_FEATURE, INVISIBLE_FEATURE, Request};
 
 use crate::Shared;
 use crate::state::ConnStatus;
@@ -24,6 +25,32 @@ pub const IDLE_AFTER: Duration = Duration::from_secs(AWAY_AFTER_SECS);
 
 /// How often Pyr looks (and at the latest how soon a server hears you're back).
 pub const CHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// What I say I am, from my status menu or the tray icon's: Online (idle by itself after five
+/// minutes away), Idle (`Settings::idle_by_hand`), Do Not Disturb (`dnd`) or Invisible
+/// (`invisible`). One at a time: `Engine::set_status` sets all three together.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    Online,
+    Idle,
+    Dnd,
+    Invisible,
+}
+
+impl Status {
+    /// What the settings say (Invisible first, then Do Not Disturb, then Idle).
+    pub fn of(s: &crate::config::Settings) -> Status {
+        if s.invisible {
+            Status::Invisible
+        } else if s.dnd {
+            Status::Dnd
+        } else if s.idle_by_hand {
+            Status::Idle
+        } else {
+            Status::Online
+        }
+    }
+}
 
 /// How long since the last key press or mouse move anywhere on this PC, when the system says.
 #[cfg(windows)]
@@ -156,13 +183,13 @@ fn check(shared: &Arc<Shared>) {
     shared.last_input_ms.store(last_input, Ordering::Relaxed);
     let in_pyr = ago(now, shared.last_activity_ms.load(Ordering::Relaxed));
     let spoke = spoke_ago(shared, now);
-    let (by_hand, dnd) = {
+    let (by_hand, dnd, invisible) = {
         let st = shared.state.read_recursive();
-        (st.settings.idle_by_hand, st.settings.dnd)
+        (st.settings.idle_by_hand, st.settings.dnd, st.settings.invisible)
     };
     let away = idle_now(system, in_pyr, spoke);
     let idle = by_hand || away;
-    let (mut tell, mut tell_dnd) = (Vec::new(), Vec::new());
+    let (mut tell, mut tell_dnd, mut tell_invisible) = (Vec::new(), Vec::new(), Vec::new());
     let changed = {
         let mut st = shared.state.write();
         let changed = st.my_idle != idle || st.my_away != away;
@@ -181,11 +208,28 @@ fn check(shared: &Arc<Shared>) {
                 s.dnd_sent = dnd;
                 tell_dnd.push(s.key.clone());
             }
+            // (And Invisible, which a connection's login said too: it hears of a change since.)
+            if s.has(INVISIBLE_FEATURE) && s.invisible_sent != invisible {
+                s.invisible_sent = invisible;
+                tell_invisible.push(s.key.clone());
+            }
         }
         changed
     };
-    if !tell.is_empty() || !tell_dnd.is_empty() {
+    if !tell.is_empty() || !tell_dnd.is_empty() || !tell_invisible.is_empty() {
         let servers = shared.servers.lock();
+        // (Out of sight first, and back in sight last: nobody sees what's set in between, the
+        // green dot between Invisible and Do Not Disturb, say.)
+        let say_invisible = |keys: &[String]| {
+            for key in keys {
+                if let Some(h) = servers.get(key) {
+                    h.notify(Request::SetInvisible { invisible });
+                }
+            }
+        };
+        if invisible {
+            say_invisible(&tell_invisible);
+        }
         for (key, away) in tell {
             if let Some(h) = servers.get(&key) {
                 h.notify(Request::SetIdle { idle, away });
@@ -195,6 +239,9 @@ fn check(shared: &Arc<Shared>) {
             if let Some(h) = servers.get(key) {
                 h.notify(Request::SetDnd { dnd });
             }
+        }
+        if !invisible {
+            say_invisible(&tell_invisible);
         }
     }
     if changed {

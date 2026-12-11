@@ -173,6 +173,9 @@ pub struct ServerView {
     pub away_sent: bool,
     /// Whether this server was told Do Not Disturb (see `idle`; a new connection starts without).
     pub dnd_sent: bool,
+    /// Whether this server was told I'm invisible (see `idle`; servers with `INVISIBLE_FEATURE`
+    /// only): a connection starts as its login said.
+    pub invisible_sent: bool,
     /// Poker here (see [`crate::poker`]).
     pub poker: crate::poker::PokerState,
     /// Invites to this server's voice channels (0.13.6): where, who, when (shown a minute).
@@ -305,6 +308,7 @@ impl ServerView {
             idle_sent: false,
             away_sent: false,
             dnd_sent: false,
+            invisible_sent: false,
             voice_invites: Vec::new(),
             dm_sends: Vec::new(),
             dm_saves: HashMap::new(),

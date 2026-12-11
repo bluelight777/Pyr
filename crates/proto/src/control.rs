@@ -339,6 +339,11 @@ pub const AWAY_AFTER_SECS: u64 = 5 * 60;
 /// disturbed (or does again), and `Member::dnd` shows it while any of their Pyrs says so
 /// (sent again as `MemberUpserted` when it changes). (0.8.0)
 pub const DND_FEATURE: &str = "dnd";
+/// Invisible, like Discord's (0.16.20): while any of someone's Pyrs says so (`Login::invisible`
+/// as it logs in, then `SetInvisible`), everyone sees them as offline (`Member::online`, `idle`
+/// and `dnd` all false, sent again as `MemberUpserted` when it changes), and they're not counted
+/// among the people online. They can still do everything.
+pub const INVISIBLE_FEATURE: &str = "invisible";
 /// Bots as members, like Discord's: someone who can manage the server makes a bot invite
 /// (`CreateBotInvite`; its code starts with [`BOT_INVITE_PREFIX`]), and whatever joins with it
 /// is a bot ([`Member::bot`]): it sees and writes where its roles let it, like anyone, but
@@ -1710,6 +1715,11 @@ pub enum Request {
         /// What this app knows beyond protocol v1 (see [`GROUPS_CAP`]).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         caps: Vec<String>,
+        /// Invisible from the start ([`INVISIBLE_FEATURE`]): its person isn't shown online here,
+        /// not even for the moment before a `SetInvisible` would say so. (A server without the
+        /// feature never reads it.)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        invisible: bool,
     },
     SendMessage {
         channel_id: ChannelId,
@@ -1764,6 +1774,10 @@ pub enum Request {
     /// Do Not Disturb on this connection's Pyr, or off again ([`DND_FEATURE`]).
     SetDnd {
         dnd: bool,
+    },
+    /// Invisible on this connection's Pyr, or seen again ([`INVISIBLE_FEATURE`]).
+    SetInvisible {
+        invisible: bool,
     },
     CreateChannel {
         name: String,

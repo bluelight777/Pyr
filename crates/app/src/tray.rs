@@ -1,7 +1,8 @@
 //! Pyr's icon by the clock (the Windows notification area, or "system tray").
 //!
-//! Click the icon to open Pyr; right-click it to mute, deafen, leave voice, check for
-//! updates (and update, when there's one), or quit. The
+//! Click the icon to open Pyr; right-click it to set your status (Online, Idle, Do Not Disturb
+//! or Invisible), mute, deafen, leave voice, check for updates (and update, when there's one),
+//! or quit. The
 //! window's close button (and Alt+F4) never quits: it hides Pyr to the icon, so calls and
 //! messages keep coming in, like Discord. Only the icon's Quit Pyr (or Settings → Quit)
 //! ends it.
@@ -38,10 +39,10 @@ use windows::Win32::UI::Shell::{
     NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, AppendMenuW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
+    AllowSetForegroundWindow, AppendMenuW, CheckMenuRadioItem, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FindWindowW, FlashWindowEx, GetCursorPos, GetForegroundWindow, GetIconInfo, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO,
     IMAGE_ICON, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR,
-    LoadImageW, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW,
+    LoadImageW, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
     SetMenuDefaultItem, ShowWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_ENDSESSION, WM_MOUSEMOVE, WM_NULL, WNDCLASSW, WS_EX_TOOLWINDOW, WS_POPUP,
@@ -77,6 +78,11 @@ const CMD_LEAVE: usize = 4;
 const CMD_QUIT: usize = 5;
 const CMD_UPDATE: usize = 6;
 const CMD_CHECK: usize = 7;
+/// My status, one of four (in this order: `CheckMenuRadioItem` marks one of a run).
+const CMD_ONLINE: usize = 8;
+const CMD_IDLE: usize = 9;
+const CMD_DND: usize = 10;
+const CMD_INVISIBLE: usize = 11;
 
 struct State {
     tray: HWND,
@@ -644,10 +650,25 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
     };
     let leave = leave.map(|s| wide(&s));
     let check = |on: bool| -> MENU_ITEM_FLAGS { if on { MF_CHECKED } else { MF_UNCHECKED } };
+    // My status, as my status menu in the window has it (Online: idle by itself when I'm away).
+    use pyr_engine::idle::Status;
+    let mine = match engine.status() {
+        Status::Online => CMD_ONLINE,
+        Status::Idle => CMD_IDLE,
+        Status::Dnd => CMD_DND,
+        Status::Invisible => CMD_INVISIBLE,
+    };
     let cmd = unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Open Pyr"));
         let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, CMD_ONLINE, w!("Online"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_IDLE, w!("Idle"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_DND, w!("Do Not Disturb"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_INVISIBLE, w!("Invisible"));
+        // (A dot by the one I'm on.)
+        let _ = CheckMenuRadioItem(menu, CMD_ONLINE as u32, CMD_INVISIBLE as u32, mine as u32, MF_BYCOMMAND.0);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING | check(muted), CMD_MUTE, w!("Mute"));
         let _ = AppendMenuW(menu, MF_STRING | check(deafened), CMD_DEAFEN, w!("Deafen"));
@@ -675,6 +696,10 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
     };
     match cmd {
         CMD_OPEN => show_main(),
+        CMD_ONLINE => engine.set_status(Status::Online),
+        CMD_IDLE => engine.set_status(Status::Idle),
+        CMD_DND => engine.set_status(Status::Dnd),
+        CMD_INVISIBLE => engine.set_status(Status::Invisible),
         CMD_MUTE => engine.set_mute(!muted),
         CMD_DEAFEN => engine.set_deafen(!deafened),
         CMD_LEAVE => engine.leave_voice(),

@@ -291,9 +291,20 @@ struct Client {
     away_since: Option<Instant>,
     /// Its person said Do Not Disturb there (`SetDnd`).
     dnd: bool,
+    /// Its person is invisible there (`Login::invisible`, `SetInvisible`): everyone sees them
+    /// offline.
+    invisible: bool,
     /// Until when it hears of the casino's own props as they change (Pyr Prop Bets' window asked
     /// for them all: `ToServer::PropList` for channel 0, from an app with `PROPS2_CAP`).
     props_watch: Option<Instant>,
+}
+
+/// How someone shows to everyone (`Member::online`, `idle` and `dnd`; see `Hub::shown_locked`).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+struct Shown {
+    online: bool,
+    idle: bool,
+    dnd: bool,
 }
 
 struct Voice {
@@ -995,9 +1006,12 @@ impl Hub {
         self.inner.lock().clients.len()
     }
 
-    /// People online (one each, however many of their devices are connected; bots too).
+    /// People online (one each, however many of their devices are connected; bots too), as
+    /// everyone sees them: not those who are invisible.
     pub fn online_people(&self) -> usize {
-        self.inner.lock().clients.values().map(|c| &c.user_id).collect::<HashSet<_>>().len()
+        let inner = self.inner.lock();
+        let hidden: HashSet<&UserId> = inner.clients.values().filter(|c| c.invisible).map(|c| &c.user_id).collect();
+        inner.clients.values().map(|c| &c.user_id).filter(|u| !hidden.contains(u)).collect::<HashSet<_>>().len()
     }
 
     fn broadcast_locked(inner: &Inner, ev: Event) {
@@ -1408,37 +1422,54 @@ impl Hub {
         inner.clients.values().any(|c| c.user_id == uid && c.dnd)
     }
 
-    /// Do Not Disturb on a connection, or off (`SetDnd`): everyone's told when that changes
-    /// how its member shows.
-    pub fn set_dnd(&self, conn_id: ConnId, dnd: bool) {
+    /// Invisible: said on any of their connections (`INVISIBLE_FEATURE`).
+    fn is_invisible_locked(inner: &Inner, uid: &str) -> bool {
+        inner.clients.values().any(|c| c.user_id == uid && c.invisible)
+    }
+
+    /// How someone shows to everyone (`Member::online`, `idle` and `dnd`): offline altogether
+    /// while they're invisible.
+    fn shown_locked(inner: &Inner, uid: &str) -> Shown {
+        if !Self::is_online_locked(inner, uid) || Self::is_invisible_locked(inner, uid) {
+            return Shown::default();
+        }
+        Shown { online: true, idle: Self::is_idle_locked(inner, uid), dnd: Self::is_dnd_locked(inner, uid) }
+    }
+
+    /// Changes one of a person's connections, and tells everyone if that changed how they show.
+    fn change_conn(&self, conn_id: ConnId, change: impl FnOnce(&mut Client)) {
         let mut inner = self.inner.lock();
         let Some(uid) = inner.clients.get(&conn_id).map(|c| c.user_id.clone()) else { return };
-        let was = Self::is_dnd_locked(&inner, &uid);
+        let was = Self::shown_locked(&inner, &uid);
         if let Some(c) = inner.clients.get_mut(&conn_id) {
-            c.dnd = dnd;
+            change(c);
         }
-        if Self::is_dnd_locked(&inner, &uid) != was {
+        if Self::shown_locked(&inner, &uid) != was {
             if let Some(m) = self.member_locked(&inner, &uid) {
                 Self::broadcast_locked(&inner, Event::MemberUpserted { member: m });
             }
         }
     }
 
+    /// Do Not Disturb on a connection, or off (`SetDnd`): everyone's told when that changes
+    /// how its member shows.
+    pub fn set_dnd(&self, conn_id: ConnId, dnd: bool) {
+        self.change_conn(conn_id, |c| c.dnd = dnd);
+    }
+
+    /// Invisible on a connection, or seen again (`SetInvisible`): everyone's told when that
+    /// changes how its member shows.
+    pub fn set_invisible(&self, conn_id: ConnId, invisible: bool) {
+        self.change_conn(conn_id, |c| c.invisible = invisible);
+    }
+
     /// A connection's Pyr is idle, or back, and its person away or not (`SetIdle`; `away`
     /// from Pyrs since 0.13.28): everyone's told when that changes how its member shows.
     pub fn set_idle(&self, conn_id: ConnId, idle: bool, away: Option<bool>) {
-        let mut inner = self.inner.lock();
-        let Some(uid) = inner.clients.get(&conn_id).map(|c| c.user_id.clone()) else { return };
-        let was = Self::is_idle_locked(&inner, &uid);
-        if let Some(c) = inner.clients.get_mut(&conn_id) {
+        self.change_conn(conn_id, |c| {
             c.away_since = away_since(c.away_since, idle, away, Instant::now());
             c.idle = idle;
-        }
-        if Self::is_idle_locked(&inner, &uid) != was {
-            if let Some(m) = self.member_locked(&inner, &uid) {
-                Self::broadcast_locked(&inner, Event::MemberUpserted { member: m });
-            }
-        }
+        });
     }
 
     fn member_locked(&self, inner: &Inner, uid: &str) -> Option<Member> {
@@ -1446,17 +1477,18 @@ impl Hub {
         if u.banned {
             return None;
         }
+        let shown = Self::shown_locked(inner, uid);
         Some(Member {
             user_id: uid.to_string(),
             name: u.name,
             role: u.role,
-            online: Self::is_online_locked(inner, uid),
+            online: shown.online,
             joined_at: u.joined_at,
             roles: self.db.member_roles(uid),
             avatar: u.avatar,
-            idle: Self::is_idle_locked(inner, uid),
+            idle: shown.idle,
             bot: u.bot,
-            dnd: Self::is_dnd_locked(inner, uid),
+            dnd: shown.dnd,
         })
     }
 
@@ -1531,6 +1563,7 @@ impl Hub {
         feedback: bool,
         movable: bool,
         casino: u8,
+        invisible: bool,
     ) -> Result<(), (ErrorCode, String)> {
         let mut inner = self.inner.lock();
         // Checked again under the lock: a ban since the login was authorized wins.
@@ -1540,8 +1573,7 @@ impl Hub {
         if inner.clients.values().filter(|c| c.user_id == uid).count() >= MAX_CONNECTIONS_PER_USER {
             return err(ErrorCode::RateLimited, "You're connected from too many places at once.");
         }
-        let was_online = Self::is_online_locked(&inner, uid);
-        let was_idle = Self::is_idle_locked(&inner, uid);
+        let was = Self::shown_locked(&inner, uid);
         inner.clients.insert(
             conn_id,
             Client {
@@ -1558,18 +1590,19 @@ impl Hub {
                 idle: false,
                 away_since: None,
                 dnd: false,
+                invisible,
                 props_watch: None,
             },
         );
         let mut members = self.db.members();
         for m in &mut members {
-            m.online = Self::is_online_locked(&inner, &m.user_id);
-            m.idle = Self::is_idle_locked(&inner, &m.user_id);
-            m.dnd = Self::is_dnd_locked(&inner, &m.user_id);
+            let shown = Self::shown_locked(&inner, &m.user_id);
+            (m.online, m.idle, m.dnd) = (shown.online, shown.idle, shown.dnd);
         }
+        let now = Self::shown_locked(&inner, uid);
         let me = members.iter().find(|m| m.user_id == uid).cloned().unwrap_or(Member {
             user_id: uid.to_string(),
-            online: true,
+            online: now.online,
             joined_at: now_ms(),
             ..Default::default()
         });
@@ -1583,7 +1616,7 @@ impl Hub {
             // (Private conversations' calls only for their own people.)
             voice: inner.voice.values().filter(|v| v.audience.as_ref().is_none_or(|who| who.iter().any(|w| w == uid))).map(|v| v.p.clone()).collect(),
             roles: self.db.roles(),
-            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
+            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
             dms: self.db.dms_of(uid),
             relations: self.db.relations_of(uid),
             groups: if groups { self.db.groups_of(uid) } else { Vec::new() },
@@ -1606,8 +1639,9 @@ impl Hub {
             b = frame(re, ready.clone());
         }
         tx.send(b);
-        // Online now, or (here again from somewhere) no longer idle.
-        if !was_online || was_idle {
+        // Online now, (here again from somewhere) no longer idle, or out of sight now that this
+        // Pyr says they're invisible.
+        if now != was {
             let b = frame(0, Event::MemberUpserted { member: me });
             for (id, c) in inner.clients.iter() {
                 if *id != conn_id {
@@ -1633,19 +1667,16 @@ impl Hub {
         if let Some(session) = inner.clients.get(&conn_id).and_then(|c| c.session) {
             Self::remove_session_locked(&mut inner, session);
         }
-        let was_idle = inner.clients.get(&conn_id).map(|c| Self::is_idle_locked(&inner, &c.user_id));
-        let was_dnd = inner.clients.get(&conn_id).map(|c| Self::is_dnd_locked(&inner, &c.user_id));
+        let was = inner.clients.get(&conn_id).map(|c| Self::shown_locked(&inner, &c.user_id));
         let mut gone = None;
         if let Some(c) = inner.clients.remove(&conn_id) {
             if !Self::is_online_locked(&inner, &c.user_id) {
                 gone = Some(c.user_id.clone());
             }
-            // Gone, idle now that the one place they weren't idle has gone, or no longer Do
-            // Not Disturb now that the place they said so has gone.
-            if !Self::is_online_locked(&inner, &c.user_id)
-                || was_idle != Some(Self::is_idle_locked(&inner, &c.user_id))
-                || was_dnd != Some(Self::is_dnd_locked(&inner, &c.user_id))
-            {
+            // Gone, idle now that the one place they weren't idle has gone, no longer Do Not
+            // Disturb now that the place they said so has gone, or seen again now that the
+            // place they were invisible from has gone.
+            if was != Some(Self::shown_locked(&inner, &c.user_id)) {
                 if let Some(m) = self.member_locked(&inner, &c.user_id) {
                     Self::broadcast_locked(&inner, Event::MemberUpserted { member: m });
                 }
