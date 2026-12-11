@@ -696,8 +696,8 @@ right now it cuts off at the beginning of the conversation."
   Identical: headphones and speakers with the others talking all along (5 scenes), `tv_eval` at
   -35 (the scene isowarm lost), `mag_eval`, six of `start_eval`'s scenes (speakers 5 and 10 dB
   down, rooms, a fan, headphones and speakers with you talking); `aec_eval` but its last scene's
-  echo through, -91 -> -90 dB. Not yet measured: `iso_ref_eval` (an hour or more here: to be run
-  again after the restart WSL asked for). The engine's unit tests: 144 pass (three
+  echo through, -91 -> -90 dB; `iso_ref_eval` (four scenes over long talking: louder moments, a
+  speaker, you quieter, a voice across the room). The engine's unit tests: 144 pass (three
   tests that set speech going by hand set `warm_speech_until` too).
 - Not mended: the first phrase with headphones while the others are talking from the call's
   start (230 ms lost at -25 dBFS, 420 at -40): the echo canceller turns you down till Pyr's
