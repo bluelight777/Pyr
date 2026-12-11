@@ -17,7 +17,19 @@ fi
 # (0.16.19: vendor/cpal too, cpal patched to open a sound server's device by name.)
 voice=$(git diff --cached --name-only | grep -E '^(crates/engine/src/audio/|vendor/sonora/|vendor/sonora-aec3/|vendor/cpal/|crates/engine/src/qos\.rs$|crates/engine/src/call\.rs$|crates/proto/src/ab\.rs$)')
 deps=$(git diff --cached -U0 -- crates/engine/Cargo.toml Cargo.toml | grep -E '^[-+][^-+]' | grep -Ei '(^[-+] *(cpal|opus|audiopus|deep_filter|tract-[a-z]+|nnnoiseless|rubato|realfft|rtrb|sonora)[ =])|vendor/sonora|vendor/cpal')
-locked=$(python3 - <<'PY'
+# (A Python that runs, for the audio libraries' versions in Cargo.lock. On Blue's PC, where the
+# work is since Dec 10, "python3" is Windows' Store stub: it runs nothing and only says how to
+# install Python, so this check went by unseen. Then python, or the py launcher. With none, a
+# commit with Cargo.lock in it isn't taken without PYR_VOICE_UNLOCK.)
+py=""
+for p in python3 python py; do
+	if command -v "$p" >/dev/null 2>&1 && "$p" -c 'pass' >/dev/null 2>&1; then py=$p; break; fi
+done
+if [ -z "$py" ] && git diff --cached --name-only | grep -qx 'Cargo.lock' && [ -z "${PYR_VOICE_UNLOCK:-}" ]; then
+	echo "pre-commit: not committed. Cargo.lock is in it, and no Python here runs to check the audio libraries' versions in it (the voice lock): put Python on the PATH, or, if Blue asked for a voice change in his own words, PYR_VOICE_UNLOCK as the voice lock says." >&2
+	exit 1
+fi
+locked=$([ -n "$py" ] && "$py" - <<'PY'
 import subprocess, re
 names = {"cpal", "opus", "audiopus", "audiopus_sys", "deep_filter", "nnnoiseless", "rubato", "realfft", "rtrb",
          "sonora", "sonora-aec3", "tract-core", "tract-onnx", "tract-hir", "tract-pulse"}
