@@ -406,6 +406,9 @@ pub struct UiState {
     /// Someone's profile card, from clicking their name in a voice channel: (server, user, the
     /// name's row, which the card opens beside).
     pub profile_card: Option<(String, String, Rect)>,
+    /// (0.16.21) A profile card opened from someone's big tile in a call: (the tile, where it
+    /// was clicked). The card opens by the click, not beside the whole tile.
+    pub profile_card_at: Option<(Rect, egui::Pos2)>,
     /// "Join and Watch" from someone's profile: once we're in their voice channel, watch
     /// their stream (server, channel, their session, when it was asked).
     pub watch_after_join: Option<(String, ChannelId, SessionId, Instant)>,
@@ -2409,7 +2412,10 @@ impl PyrApp {
         // button at the right of a header).
         const CARD_W: f32 = 292.0;
         let screen = ctx.content_rect();
-        let at = if row.right() + 10.0 + CARD_W <= screen.right() - 8.0 {
+        let at = if let Some((_, p)) = self.ui.profile_card_at.filter(|(tile, _)| *tile == row) {
+            // (0.16.21) From a big tile in a call: by the click, on whichever side has room.
+            if p.x + 12.0 + CARD_W <= screen.right() - 8.0 { pos2(p.x + 12.0, p.y - 12.0) } else { pos2(p.x - 12.0 - CARD_W, p.y - 12.0) }
+        } else if row.right() + 10.0 + CARD_W <= screen.right() - 8.0 {
             pos2(row.right() + 10.0, row.top())
         } else {
             pos2((row.right() - CARD_W).max(screen.left() + 8.0), row.bottom() + 6.0)

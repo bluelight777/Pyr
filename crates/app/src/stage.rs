@@ -41,9 +41,11 @@ struct Tile {
     /// I can server mute or deafen them (a moderator): the server, and whether they are now
     /// (`None`: that one isn't mine to do).
     moderate: Option<(String, Option<bool>, Option<bool>)>,
-    /// (0.16.21) I can message them from their tile: the server to open it on (as the member
-    /// list's Message: not me, a server with messages that's connected, not a bot).
-    dm: Option<String>,
+    /// (0.16.21) The call's server: their profile card opens there.
+    server: String,
+    /// (0.16.21) I can message them from their tile, as the member list's Message has it: not
+    /// me, a server with messages that's connected, not a bot.
+    can_dm: bool,
     /// The soundboard sound they just played, while it shows over them.
     pop: Option<Pop>,
     /// How sure I can be it's them (a shield by their name).
@@ -327,7 +329,7 @@ impl PyrApp {
                 let has_cam = p.tracks.iter().any(|t| t.id == track::CAMERA);
                 // (A moving picture moves while they talk.)
                 let face = self.face_moving(ui.ctx(), s, &p.user_id, call.speaking.contains(&p.session));
-                let dm = (!me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id)).then(|| s.key.clone());
+                let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id);
                 let pop = crate::soundboard::recent_pop(call, p.session).map(|(x, age)| Pop {
                     emoji: x.emoji.clone(),
                     name: x.name.clone(),
@@ -357,7 +359,8 @@ impl PyrApp {
                         let (m, d) = crate::app::moderate(st, s, &p.user_id);
                         (m || d).then(|| (s.key.clone(), m.then_some(p.server_mute), d.then_some(p.server_deaf)))
                     },
-                    dm: dm.clone(),
+                    server: s.key.clone(),
+                    can_dm,
                     pop,
                     trust: trust.clone(),
                 });
@@ -388,7 +391,8 @@ impl PyrApp {
                             .unwrap_or_default(),
                         sb_muted: false,
                         moderate: None,
-                        dm,
+                        server: s.key.clone(),
+                        can_dm,
                         pop: None,
                         trust,
                     });
@@ -417,13 +421,18 @@ impl PyrApp {
                 Some(others) => others.iter().filter(|w| ringing.contains(w) && !parts.iter().any(|p| &p.user_id == *w)).cloned().collect(),
                 None => Vec::new(),
             };
-            let rects: Vec<(usize, Rect)> = match focus {
-                Some(f) if tiles.len() > 1 && ghosts.is_empty() => focus_layout(&tiles, f, area, gap),
-                _ => grid_layout(tiles.len() + ghosts.len(), area, gap).into_iter().enumerate().collect(),
+            // (0.16.21) The tile shown big (the others in a row under it), if one is.
+            let big = focus.filter(|_| tiles.len() > 1 && ghosts.is_empty());
+            let rects: Vec<(usize, Rect)> = match big {
+                Some(f) => focus_layout(&tiles, f, area, gap),
+                None => grid_layout(tiles.len() + ghosts.len(), area, gap).into_iter().enumerate().collect(),
             };
             for (i, rect) in rects {
                 match tiles.get(i).cloned() {
-                    Some(t) => self.tile(ui, ctx, &t, rect, crate::meter::Style::from_setting(&st.settings.voice_meter), acts),
+                    Some(t) => {
+                        let is_big = big == Some(t.key);
+                        self.tile(ui, ctx, &t, rect, is_big, crate::meter::Style::from_setting(&st.settings.voice_meter), acts)
+                    }
                     None => {
                         if let Some(w) = ghosts.get(i - tiles.len()) {
                             self.ringing_tile(ui, st, s, w, rect, acts);
@@ -462,7 +471,9 @@ impl PyrApp {
         next.map(|(k, _)| k)
     }
 
-    fn tile(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tile, rect: Rect, style: crate::meter::Style, acts: &mut Vec<Act>) {
+    /// `big`: it's the tile shown big, the others in a row under it.
+    #[allow(clippy::too_many_arguments)]
+    fn tile(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tile, rect: Rect, big: bool, style: crate::meter::Style, acts: &mut Vec<Act>) {
         let resp = ui.allocate_rect(rect, Sense::click());
         // Their voice meter, in `style` (not on a screen share's tile: theirs is on their own).
         let style = if t.screen { crate::meter::Style::Off } else { style };
@@ -635,6 +646,8 @@ impl PyrApp {
             icons::fullscreen(&p, b.shrink(9.0), theme::TEXT(), false);
             go_full |= br.on_hover_text("Full screen (double-click)").clicked();
         }
+        // A click on it (once it's surely not the start of a double-click).
+        let mut clicked = false;
         if can_full && resp.double_clicked() {
             go_full = true;
             self.ui.pending_click = None;
@@ -643,7 +656,7 @@ impl PyrApp {
             if can_full {
                 self.ui.pending_click = Some((t.key, std::time::Instant::now()));
             } else {
-                self.ui.focus = if self.ui.focus == Some(t.key) { None } else { Some(t.key) };
+                clicked = true;
             }
         }
         if let Some((k, at)) = self.ui.pending_click {
@@ -651,10 +664,30 @@ impl PyrApp {
                 let wait = std::time::Duration::from_millis(350);
                 if at.elapsed() >= wait {
                     self.ui.pending_click = None;
-                    self.ui.focus = if self.ui.focus == Some(k) { None } else { Some(k) };
+                    clicked = true;
                 } else {
                     ctx.request_repaint_after(wait - at.elapsed());
                 }
+            }
+        }
+        if clicked {
+            if big && !t.is_me && !t.screen {
+                // (0.16.21) Someone's big tile: their profile card, with Message on it, opens by
+                // the click, as a click on their name does, and closes again at the next (Blue's
+                // choice, for Prog on Omarchy, who wanted to message him from his tile). A small
+                // tile still becomes the big one; a screen share still focuses as it did.
+                let open = self.ui.profile_card.as_ref().is_some_and(|(k, u, r)| *k == t.server && *u == t.user_id && *r == rect);
+                if open {
+                    self.ui.profile_card = None;
+                } else {
+                    // (Where it was clicked; a moment after, for a tile with video, where the
+                    // pointer is.)
+                    let at = resp.interact_pointer_pos().or_else(|| ctx.input(|i| i.pointer.interact_pos())).unwrap_or(rect.center());
+                    self.ui.profile_card = Some((t.server.clone(), t.user_id.clone(), rect));
+                    self.ui.profile_card_at = Some((rect, at));
+                }
+            } else {
+                self.ui.focus = if self.ui.focus == Some(t.key) { None } else { Some(t.key) };
             }
         }
         if go_full {
@@ -668,13 +701,13 @@ impl PyrApp {
         let (has_sound, svol, streaming) = (t.has_sound, t.stream_volume, t.streaming);
         let sb_muted = t.sb_muted;
         let moderate = t.moderate.clone().filter(|_| !screen);
-        let dm = t.dm.clone();
+        let dm_on = t.can_dm.then(|| t.server.clone());
         // (Ticking your own Mute or Deafen leaves the menu open, like Discord.)
         egui::Popup::context_menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
             crate::menu::style(ui);
             // (0.16.21) Message them, first, as in the member list's menu (Prog, on Omarchy:
             // right-clicking Blue's tile in a call had no way to message him).
-            if let Some(server) = &dm {
+            if let Some(server) = &dm_on {
                 if ui.button("Message").clicked() {
                     acts.push(Act::OpenDm { key: server.clone(), uid: uid.clone() });
                     ui.close();
@@ -963,7 +996,8 @@ mod tests {
             viewers: Vec::new(),
             sb_muted: false,
             moderate: None,
-            dm: None,
+            server: String::new(),
+            can_dm: false,
             pop: None,
             trust: Trust::Unknown,
         };
