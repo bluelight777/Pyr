@@ -654,6 +654,25 @@ five files in library.tar and as listed by their SHA-256.
   too (read back by its SHA-256), so whichever is run, the name doesn't go up again; 1.0.1 takes
   1.0's place in the Library when it's published. Pyr's own source never had it after 1.0.1.
 
+A Library update (Dec 11): FDis, Prog's skin. Blue, with a picture of a chat in near-black olive
+and lime: "please make a skin that makes Pyr look like this. Call it FDis by Prog". Made here with
+the connector (`Documents\Pyr Skins\fdis` on Blue's PC), previewed on his Pyr ("preview"), then
+"ship the Fdis skin". It's in `skins/fdis/` byte for byte (the connector's GUIDE.md left out: its
+guide, not the skin's), listed in `installer/site/library/plugins.json` under Prog's name, as its
+skin.json says. Flat and square: near-black olive panels, lime for buttons, links and highlights,
+salmon and cream beside them, square corners and pictures, an outline around what's open, thin
+outlines, a faint dotted grid behind the whole window, and Liberation Sans (under the SIL Open
+Font License, `fonts/OFL.txt`). Checked: `check_skin` and the library tool's `check-skin` (ready,
+six files, 958 KB); its pictures looked at (Pyr's own window on a test server, Blue and Prog by
+their Pyr names; the grid), nothing of anyone else's; `scripts/make-library-upload.sh` with its
+listing alone, then `pyr-lab\release-tools\check-library-fdis.py` (19 checks, all good: the
+listing signed by the release key, FDis alone in it under Prog's name, its six files in
+library.tar by their SHA-256 and each the repository's byte for byte, nothing else in it, the
+scripts that put it up the repository's). On Blue's PC in
+`Downloads\pyr-source\pyr-library-fdis`, read back by SHA-256; his to publish
+(publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
+only the first time, and adds to the Keeper's list after.
+
 0.16.21 (Dec 11): Pyr on Hyprland no longer "not responding" while it's out of sight; Message from
 a call's tile. Blue, of Prog on Omarchy (0.16.19), with a picture of Hyprland's "Application Not
 Responding: An application (1) Pyr - pyr is not responding. Terminate / Wait": "Prog's Pyr seems
