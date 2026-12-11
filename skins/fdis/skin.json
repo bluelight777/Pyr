@@ -1,0 +1,49 @@
+{
+  "name": "FDis",
+  "version": "1.0",
+  "summary": "Flat and square: near-black olive with lime, salmon and cream, thin outlines and a dotted grid.",
+  "author": "Prog",
+  "colors": {
+    "rail": "#111510",
+    "side": "#171c15",
+    "side_dark": "#12170f",
+    "main": "#1d2319",
+    "elev": "#252d21",
+    "elev2": "#2f3829",
+    "hover": "#222a1e",
+    "line": "#4f5849",
+    "shadow_line": "#0b0e0a",
+    "text": "#f5f3e9",
+    "body": "#ecebe1",
+    "muted": "#b7beae",
+    "dim": "#939a89",
+    "ember": "#d0f85b",
+    "ember2": "#e3ff95",
+    "glow": "#c4f046",
+    "live": "#e8492f",
+    "online": "#86d65a",
+    "owner": "#f2c94c",
+    "admin": "#ff987e",
+    "link": "#d0f85b",
+    "stage": "#0d100c",
+    "tile": "#161b14",
+    "code_bg": "#12170f",
+    "selection": "#4b5e1f"
+  },
+  "background": {
+    "file": "background.png",
+    "show": 0.15,
+    "under": "window"
+  },
+  "fonts": {
+    "body": "fonts/LiberationSans-Regular.ttf",
+    "bold": "fonts/LiberationSans-Bold.ttf",
+    "scale": 1.05
+  },
+  "look": {
+    "corners": 0,
+    "avatars": "square",
+    "selected": "outline",
+    "outlines": true
+  }
+}

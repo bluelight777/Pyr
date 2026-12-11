@@ -286,6 +286,16 @@
       "author": "Maanix",
       "review": "Made by Maanix and sent in to the Pyr Library (approved by Firelit Games). Its font is under the SIL Open Font License (in fonts/OFL.txt).",
       "dir": "gold-big-boy/1.0.1"
+    },
+    {
+      "id": "fdis",
+      "name": "FDis",
+      "version": "1.0",
+      "summary": "Flat and square: near-black olive with lime, salmon and cream, thin outlines and a dotted grid.",
+      "description": "Prog's skin: flat and square, with a faint dotted grid behind the whole window. Near-black olive panels, lime buttons, links and highlights, salmon and cream beside them, square corners and pictures, an outline around what you have open, thin outlines everywhere, and the Liberation Sans typeface.",
+      "author": "Prog",
+      "review": "Made for Prog with Claude, and approved by Firelit Games. Its fonts, Liberation Sans, are under the SIL Open Font License (in fonts/OFL.txt).",
+      "dir": "fdis/1.0"
     }
   ]
 }
