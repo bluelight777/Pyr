@@ -181,6 +181,10 @@ impl Bridge {
                     }
                     e.push_back(line.chars().take(300).collect());
                 }
+                // (Written here, by this thread, the moment its errors close: a program's end is
+                // otherwise only seen when Pyr next paints, which on a hidden workspace was 39
+                // minutes late, Nov 25. Under Wine a helper can hold this open a little longer.)
+                tracing::info!(program = %id, "it stopped writing errors (that end closed): it has ended, or is ending");
             });
         }
         Bridge { to, asked, errors }
@@ -364,14 +368,15 @@ impl Programs {
                 let exit = status.ok().flatten();
                 let ok = exit.is_some_and(|s| s.success());
                 let code = exit.and_then(|s| s.code());
+                let signal = exit.and_then(ended_by_signal);
                 let errors: Vec<String> = p.bridge.errors.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
                 let fine = ok || p.updating.is_some() || p.closing;
                 if fine {
                     tracing::info!(program = %p.id, "{} closed", p.name);
                 } else {
-                    tracing::warn!(program = %p.id, ?code, "{} closed by mistake after {} s; its last errors: {}", p.name, p.started.elapsed().as_secs(), errors.join(" | "));
+                    tracing::warn!(program = %p.id, ?code, ?signal, "{} closed by mistake after {} s{}; its last errors: {}", p.name, p.started.elapsed().as_secs(), signal.map(|s| format!(", ended by {}", signal_name(s))).unwrap_or_default(), errors.join(" | "));
                 }
-                closed.push(Closed { id: p.id.clone(), name: p.name.clone(), mistake: !fine, code, errors, updating: p.updating.clone() });
+                closed.push(Closed { id: p.id.clone(), name: p.name.clone(), mistake: !fine, code, signal, errors, updating: p.updating.clone() });
                 false
             }
         });
@@ -488,6 +493,38 @@ impl Programs {
     }
 }
 
+/// The signal that ended a program, if one did (never on Windows).
+fn ended_by_signal(s: std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        std::os::unix::process::ExitStatusExt::signal(&s)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = s;
+        None
+    }
+}
+
+/// A signal's name and what usually sends it, for the log and the toast.
+pub fn signal_name(sig: i32) -> String {
+    let what = match sig {
+        1 => "SIGHUP: its terminal or session went away",
+        2 => "SIGINT: interrupted",
+        4 => "SIGILL: it crashed",
+        5 => "SIGTRAP: it crashed",
+        6 => "SIGABRT: it gave up by itself (an abort)",
+        7 => "SIGBUS: it crashed",
+        8 => "SIGFPE: it crashed",
+        9 => "SIGKILL: ended outright from outside (out of memory, Wine shutting down, kill -9)",
+        11 => "SIGSEGV: it crashed",
+        13 => "SIGPIPE: what it wrote to had gone",
+        15 => "SIGTERM: asked to end (its window closed by the desktop, kill, sign-out)",
+        _ => return format!("signal {sig}"),
+    };
+    format!("signal {sig} ({what})")
+}
+
 /// A program that closed (see `Programs::step`).
 #[derive(Clone, Debug)]
 pub struct Closed {
@@ -496,6 +533,8 @@ pub struct Closed {
     /// It ended with an error (not by itself, not for an update).
     pub mistake: bool,
     pub code: Option<i32>,
+    /// (Linux) The signal that ended it, when one did: then it has no code.
+    pub signal: Option<i32>,
     /// The last things it wrote to its errors.
     pub errors: Vec<String>,
     /// It closed to be updated: opened again after, in this room.
@@ -1274,6 +1313,19 @@ mod win {
 mod tests {
     use super::*;
     use eframe::egui::{pos2, vec2};
+
+    /// (Linux) A program ended by a signal has no code: the signal is what's written down
+    /// (Torch & Conquer, Nov 25: "closed by mistake", code None, and nothing to say what by).
+    #[cfg(unix)]
+    #[test]
+    fn a_program_ended_by_a_signal_says_which() {
+        let killed = std::process::Command::new("sh").args(["-c", "kill -9 $$"]).status().unwrap();
+        assert_eq!((killed.code(), ended_by_signal(killed)), (None, Some(9)));
+        assert!(signal_name(9).starts_with("signal 9 (SIGKILL: ended outright from outside"));
+        let left = std::process::Command::new("sh").args(["-c", "exit 3"]).status().unwrap();
+        assert_eq!((left.code(), ended_by_signal(left)), (Some(3), None));
+        assert_eq!(signal_name(64), "signal 64");
+    }
 
     #[test]
     fn programs_ask_pyr_on_their_output() {

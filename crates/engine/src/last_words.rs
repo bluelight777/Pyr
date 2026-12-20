@@ -97,7 +97,12 @@ extern "C" fn on_exit() {
     // a library ending Pyr (Xlib does when the X server goes away).
     let mut buf = [0u8; 16];
     let thread = thread_name(&mut buf).to_vec();
-    if thread == b"main" || thread.is_empty() {
+    // (The window's thread by its number, the process's own: the system names it after the
+    // program, "pyr", never "main", so going by the name wrote every ordinary goodbye down as
+    // Pyr being ended, and the next start reported a crash. Seen on Prog's laptop, Nov 25.)
+    // SAFETY: two system calls that only read numbers.
+    let window_thread = unsafe { libc::gettid() == libc::getpid() };
+    if window_thread || thread == b"main" || thread.is_empty() {
         return;
     }
     let trace = std::backtrace::Backtrace::force_capture().to_string();

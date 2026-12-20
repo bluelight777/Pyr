@@ -5,6 +5,10 @@
 //! kept as pyr.previous.log, and goes with bug reports.)
 //!
 //! It runs on a thread of its own and touches no lock the window might be stuck on.
+//!
+//! Linux has one too (`linux`, below): the same lines when the window stops drawing while its
+//! thread is busy or stuck, and a line a minute saying Pyr is alive and what it's using, so a
+//! log that just stops says when, and what Pyr was doing a minute before.
 
 use std::sync::Mutex;
 
@@ -13,26 +17,26 @@ static STEP: Mutex<&'static str> = Mutex::new("starting");
 /// Pyr is quitting (to install an update, or from the tray): its window going quiet now is
 /// the goodbye, not a freeze, so nothing more is watched (bug report 20: quitting to install
 /// an update was logged as the window not responding, and reported by itself next time).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Call when Pyr starts quitting (before an update's installer is checked and started: on a
 /// busy PC that alone took the window past the 4 seconds it has to answer, and the next start
 /// reported "Pyr stopped responding and was closed", bug report 668).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn quitting() {
     QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// Pyr isn't quitting after all (the update's installer couldn't be started): watched again.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub fn not_quitting() {
     QUITTING.store(false, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// The window is being opened again (the graphics card went away under it, see `main`): the
 /// old one going quiet meanwhile isn't a freeze (bug report 670). Until the new one is up.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 static REOPENING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn reopening(yes: bool) {
@@ -54,7 +58,7 @@ pub fn frame(showing: &'static str) {
 }
 
 /// "showing the casino, 58 frames a second" (frames since `since`, counted at `count`).
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 fn showing(count: u64, since: std::time::Instant) -> (String, u64) {
     let now = FRAMES.load(std::sync::atomic::Ordering::Relaxed);
     let what = SHOWING.try_lock().map(|g| *g).unwrap_or("");
@@ -90,8 +94,13 @@ pub fn step(s: &'static str) {
 #[cfg(windows)]
 pub use win::start;
 
-#[cfg(not(windows))]
-pub fn start(_engine: std::sync::Arc<pyr_engine::Engine>) {}
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub use linux::start;
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub fn start(_engine: std::sync::Arc<pyr_engine::Engine>, _repaint: std::sync::Arc<dyn Fn() + Send + Sync>) {}
 
 /// How full the PC's memory is (percent in use), where Pyr can tell (Windows).
 #[cfg(windows)]
@@ -101,7 +110,12 @@ pub fn pc_memory_in_use() -> Option<u32> {
     unsafe { GlobalMemoryStatusEx(&mut ms).is_ok().then_some(ms.dwMemoryLoad) }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn pc_memory_in_use() -> Option<u32> {
+    linux::pc_memory().map(|(load, _)| load)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn pc_memory_in_use() -> Option<u32> {
     None
 }
@@ -127,7 +141,7 @@ mod win {
     const ANSWER_WITHIN_MS: u32 = 4000;
 
     /// Start watching the main window (call once the tray module knows it).
-    pub fn start(engine: Arc<Engine>) {
+    pub fn start(engine: Arc<Engine>, _repaint: Arc<dyn Fn() + Send + Sync>) {
         // (Once: when the window is opened again, the same watch carries on, on the new one.)
         static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Some(main) = crate::tray::main_window() else { return };

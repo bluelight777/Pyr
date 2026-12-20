@@ -108,6 +108,8 @@ pollster = "0.4"
 [target.'cfg(target_os = "linux")'.dependencies]
 tar = "0.4.46"
 flate2 = "1.1"
+# Last words (lastwords.rs): being told to end, the exit's code and the standard error, in the log.
+libc = "0.2.190"
 # (0.16.18) Files dropped on the window on Wayland: heard by egui's own Wayland clipboard (the
 # vendored one, see the root Cargo.toml), the same crate as egui's.
 smithay-clipboard = "0.7.3"
