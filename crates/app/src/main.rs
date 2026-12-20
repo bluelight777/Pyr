@@ -175,6 +175,12 @@ fn main() -> eframe::Result<()> {
     for m in &migrated {
         tracing::info!("from before the rename: {m}");
     }
+    // (Linux) The desktop portals know Pyr by its app id only with a desktop entry of that name:
+    // push to talk outside Pyr's window on Wayland needs it (home_install::put_portal_entry).
+    #[cfg(target_os = "linux")]
+    if let Err(e) = home_install::put_portal_entry() {
+        tracing::warn!("the desktop portals' entry for Pyr: {e}");
+    }
     // Claude's settings that started the connector from before the rename start Pyr's now (your own identity
     // only, never a test profile's).
     if profile.is_none()

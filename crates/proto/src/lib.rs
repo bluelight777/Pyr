@@ -33,6 +33,9 @@ pub mod words;
 pub const APP_NAME: &str = "Pyr";
 /// Lower-case identifier used for the URL scheme and config directories.
 pub const APP_ID: &str = "pyr";
+/// Pyr's app id with the Linux desktop: what it tells the XDG portals it is, and the name of the
+/// desktop entry that lets them believe it (`<DESKTOP_ID>.desktop`).
+pub const DESKTOP_ID: &str = "com.firelitgames.pyr";
 /// QUIC application protocol identifier. It keeps the name from before 0.8.0 for good:
 /// every Pyr and every server speaks it (see [`legacy`], with the other labels like it).
 pub const ALPN: &[u8] = b"ingle/1";
