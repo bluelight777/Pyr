@@ -2,7 +2,7 @@
 //! I change here). Everyone in the call has a strip in their own colors (their picture's, like
 //! their tile) with two faders, their voice and their stream's sound, each with a live meter
 //! of what reaches me (after its fader); on the left are MY MIC (how loud I'm sent, for
-//! everyone) and ALL (everything I hear). A fader is heard as it moves and kept once it's let
+//! everyone), ALL (everything I hear) and SOUNDS (the soundboard, 0.16.23). A fader is heard as it moves and kept once it's let
 //! go; double-click one for 100%, or turn the mouse wheel over it.
 
 use std::collections::HashMap;
@@ -31,6 +31,8 @@ const BUTTONS_H: f32 = 30.0;
 const STRIP_H: f32 = HEAD_H + LABEL_H + FADER_H + READ_H + BUTTONS_H + 10.0;
 /// A fader's column (its scale, groove and meter).
 const COL_W: f32 = 62.0;
+/// The strips before everyone else's: my microphone, everything, and the soundboard.
+const MINE: usize = 3;
 const GAP: f32 = 10.0;
 
 /// What the mixer keeps between frames: its meters (eased), and the volumes people had
@@ -159,7 +161,7 @@ fn accent_of(tint: (Color32, Color32)) -> Color32 {
 }
 
 /// A rounded rectangle filled `top` to `bottom`, straight down (`radius` on all corners).
-fn gradient_rect(p: &egui::Painter, r: Rect, radius: f32, top: Color32, bottom: Color32) {
+pub(crate) fn gradient_rect(p: &egui::Painter, r: Rect, radius: f32, top: Color32, bottom: Color32) {
     let at = |y: f32| theme::mix(top, bottom, ((y - r.top()) / r.height().max(1.0)).clamp(0.0, 1.0));
     let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
     let corners = [
@@ -214,10 +216,11 @@ fn meter(p: &egui::Painter, r: Rect, led: Led, faint: bool) {
     }
 }
 
-/// A fader and its meter, in column `col`: `value` (0 to 2), glowing in `accent`; `dim` for
-/// one with nothing coming through it right now (it still moves).
+/// A fader and its meter (`led`, if what goes through it is measured), in column `col`: `value` (0
+/// to 2), glowing in `accent`; `dim` for one with nothing coming through it right now (it still
+/// moves).
 #[allow(clippy::too_many_arguments)]
-fn fader(ui: &mut egui::Ui, id: egui::Id, col: Rect, value: f32, accent: Color32, led: Led, faint: bool, dim: bool, mark: Option<f32>, tip: &str) -> Moved {
+fn fader(ui: &mut egui::Ui, id: egui::Id, col: Rect, value: f32, accent: Color32, led: Option<Led>, faint: bool, dim: bool, mark: Option<f32>, tip: &str) -> Moved {
     let p = ui.painter().clone();
     let gx = col.left() + 30.0;
     let (top, bottom) = (col.top() + 10.0, col.bottom() - 10.0);
@@ -277,7 +280,9 @@ fn fader(ui: &mut egui::Ui, id: egui::Id, col: Rect, value: f32, accent: Color32
     }
     // The meter beside it.
     let m = Rect::from_min_max(pos2(gx + 15.0, top), pos2(gx + 22.0, bottom));
-    meter(&p, m, led, faint);
+    if let Some(led) = led {
+        meter(&p, m, led, faint);
+    }
     // Where they usually are (after this fader): a little pointer beside the meter.
     if let Some(level) = mark.filter(|l| *l > 0.0) {
         let y = bottom - level * (bottom - top);
@@ -331,10 +336,19 @@ fn pill(ui: &mut egui::Ui, id: egui::Id, r: Rect, label: &str, on: bool, on_colo
     resp.on_hover_text(tip).clicked()
 }
 
+/// What a strip has at its top: someone (who, their name, their picture), or what else it's for (its
+/// name, its picture and that one's color).
+enum Head<'a> {
+    Person(&'a str, &'a str, Option<egui::TextureId>),
+    Thing(&'a str, fn(&egui::Painter, Rect, Color32), Color32),
+}
+
 /// Who a strip is for.
 enum Strip {
     Mic,
     All,
+    /// Everyone's soundboard sounds (0.16.23).
+    Board,
     Person { uid: String, session: u32, streaming: bool, sound: bool, muted: bool, deaf: bool, speaking: bool },
 }
 
@@ -395,7 +409,7 @@ impl PyrApp {
 
         // Who's here, as strips: me and everything first, then everyone else in the call.
         let parts = s.voice_in(call.channel_id);
-        let mut strips = vec![Strip::Mic, Strip::All];
+        let mut strips = vec![Strip::Mic, Strip::All, Strip::Board];
         for v in parts.iter().filter(|v| v.session != call.session) {
             strips.push(Strip::Person {
                 uid: v.user_id.clone(),
@@ -515,12 +529,12 @@ impl PyrApp {
                 let r = Rect::from_min_size(pos2(x, row.top()), vec2(w, STRIP_H.min(row.height())));
                 x += w + GAP;
                 // A line between me and everyone else.
-                if i == 2 {
+                if i == MINE {
                     let lx = r.left() - GAP / 2.0 - 2.0;
                     ui.painter().line_segment([pos2(lx, r.top() + 12.0), pos2(lx, r.bottom() - 12.0)], Stroke::new(1.0f32, theme::LINE()));
                     x += 4.0;
                 }
-                let r = if i >= 2 { r.translate(vec2(4.0, 0.0)) } else { r };
+                let r = if i >= MINE { r.translate(vec2(4.0, 0.0)) } else { r };
                 if !ui.is_rect_visible(r) {
                     continue;
                 }
@@ -529,13 +543,13 @@ impl PyrApp {
                         let tint = self.tile_tint(s, &st.my_uid).unwrap_or((theme::TILE(), theme::TILE()));
                         let face = self.face(ui.ctx(), s, &st.my_uid);
                         let transmitting = mic.is_some_and(|m| m.1);
-                        self.strip_head(ui, r, tint, Some((&st.my_uid, "You", face)), transmitting, my_muted, false);
+                        self.strip_head(ui, r, tint, Head::Person(&st.my_uid, "You", face), transmitting, my_muted, false);
                         let col = column(r, 0);
                         label(ui, col, "MY MIC", false, theme::MUTED());
                         let acc = accent_of(tint);
                         let v = st.settings.input_gain;
                         let tip = "How loud your microphone is sent (everyone hears this one)";
-                        let moved = fader(ui, ui.id().with("f-mic"), fader_rect(col), v, acc, led("mic"), !transmitting, false, None, tip);
+                        let moved = fader(ui, ui.id().with("f-mic"), fader_rect(col), v, acc, Some(led("mic")), !transmitting, false, None, tip);
                         match moved {
                             Moved::Live(g) => acts.push(Act::InputGain { gain: g, save: false }),
                             Moved::Done(g) => acts.push(Act::InputGain { gain: g, save: true }),
@@ -549,11 +563,11 @@ impl PyrApp {
                     }
                     Strip::All => {
                         let tint = (theme::mix(theme::EMBER(), Color32::BLACK, 0.86), theme::mix(theme::EMBER(), Color32::BLACK, 0.62));
-                        self.strip_head(ui, r, tint, None, false, false, my_deaf);
+                        self.strip_head(ui, r, tint, Head::Thing("Everyone", icons::speaker, theme::EMBER2()), false, false, my_deaf);
                         let col = column(r, 0);
                         label(ui, col, "ALL", false, theme::MUTED());
                         let v = master;
-                        let moved = fader(ui, ui.id().with("f-all"), fader_rect(col), v, theme::EMBER2(), led("all"), false, false, None, "Everything you hear: everyone, streams and sounds");
+                        let moved = fader(ui, ui.id().with("f-all"), fader_rect(col), v, theme::EMBER2(), Some(led("all")), false, false, None, "Everything you hear: everyone, streams and sounds");
                         match moved {
                             Moved::Live(g) => acts.push(Act::OutputVolume { volume: g, save: false }),
                             Moved::Done(g) => acts.push(Act::OutputVolume { volume: g, save: true }),
@@ -565,11 +579,33 @@ impl PyrApp {
                             acts.push(Act::Deafen(!my_deaf));
                         }
                     }
+                    Strip::Board => {
+                        // (In colors of its own, so it's found at a glance: a warm violet.)
+                        let acc = Color32::from_rgb(0xd0, 0x8b, 0xff);
+                        let tint = (theme::mix(acc, Color32::BLACK, 0.84), theme::mix(acc, Color32::BLACK, 0.58));
+                        self.strip_head(ui, r, tint, Head::Thing("Soundboard", icons::soundboard, acc), false, false, false);
+                        let col = column(r, 0);
+                        label(ui, col, "SOUNDS", self.engine.sounds_playing(), theme::MUTED());
+                        let (v, off) = (st.settings.soundboard_volume, st.settings.soundboard_off);
+                        let tip = "Everyone's soundboard sounds, for you (yours too; the others hear those as they are)";
+                        let moved = fader(ui, ui.id().with("f-board"), fader_rect(col), v, if off { theme::DIM() } else { acc }, None, false, off, None, tip);
+                        match moved {
+                            Moved::Live(g) => acts.push(Act::BoardVolume { volume: g, save: false }),
+                            Moved::Done(g) => acts.push(Act::BoardVolume { volume: g, save: true }),
+                            Moved::No => {}
+                        }
+                        readout(ui, col, now_at(moved, v));
+                        let b = buttons_rect(r).shrink2(vec2(10.0, 0.0));
+                        let tip = "Mute the soundboard, for you: nobody's sounds play here, and its volume stays where it is";
+                        if pill(ui, ui.id().with("p-board"), b, if off { "Muted" } else { "Mute" }, off, theme::LIVE(), tip) {
+                            acts.push(Act::BoardMuted(!off));
+                        }
+                    }
                     Strip::Person { uid, session, streaming, sound, muted, deaf, speaking } => {
                         let name = s.member_name(uid);
                         let tint = self.tile_tint(s, uid).unwrap_or((theme::TILE(), theme::TILE()));
                         let face = self.face_moving(ui.ctx(), s, uid, *speaking);
-                        self.strip_head(ui, r, tint, Some((uid, &name, face)), *speaking, *muted, *deaf);
+                        self.strip_head(ui, r, tint, Head::Person(uid, &name, face), *speaking, *muted, *deaf);
                         let acc = accent_of(tint);
                         let voice = st.user_volumes.get(uid).copied().unwrap_or(1.0);
                         let stream = st.stream_volumes.get(uid).copied().unwrap_or(1.0);
@@ -581,7 +617,7 @@ impl PyrApp {
                             Some(db) => format!("{name}'s voice, for you. They usually talk at {db:.0} dB (the white pointer, after this fader)."),
                             None => format!("{name}'s voice, for you"),
                         };
-                        let moved = fader(ui, ui.id().with(("f-v", session)), fader_rect(col), voice, acc, led(&format!("v:{uid}")), false, false, mark, &tip);
+                        let moved = fader(ui, ui.id().with(("f-v", session)), fader_rect(col), voice, acc, Some(led(&format!("v:{uid}"))), false, false, mark, &tip);
                         match moved {
                             Moved::Live(v) => acts.push(Act::PersonVolume { uid: uid.clone(), volume: v, stream: false, save: false }),
                             Moved::Done(v) => acts.push(Act::PersonVolume { uid: uid.clone(), volume: v, stream: false, save: true }),
@@ -598,7 +634,7 @@ impl PyrApp {
                             format!("The sound of {name}'s screen share, for you (they aren't sharing any right now)")
                         };
                         let mark = loud_of(*session, track::SCREEN_AUDIO).map(|db| meter_level(after(db, stream)));
-                        let moved = fader(ui, ui.id().with(("f-s", session)), fader_rect(col), stream, acc, led(&format!("s:{uid}")), false, !live, mark, &tip);
+                        let moved = fader(ui, ui.id().with(("f-s", session)), fader_rect(col), stream, acc, Some(led(&format!("s:{uid}"))), false, !live, mark, &tip);
                         match moved {
                             Moved::Live(v) => acts.push(Act::PersonVolume { uid: uid.clone(), volume: v, stream: true, save: false }),
                             Moved::Done(v) => acts.push(Act::PersonVolume { uid: uid.clone(), volume: v, stream: true, save: true }),
@@ -629,11 +665,11 @@ impl PyrApp {
         // Where everyone was evened out to: a line across the meters, fading away.
         if let Some((at, target)) = self.ui.mixer.target.filter(|(at, _)| now - at < UNDO_S) {
             let fade = (1.0 - ((now - at) as f32 - 4.0).max(0.0) / 3.0).clamp(0.0, 1.0);
-            if fade > 0.0 && strips.len() > 2 {
+            if fade > 0.0 && strips.len() > MINE {
                 let fr = fader_rect(column(Rect::from_min_size(body.min, vec2(10.0, STRIP_H)), 0));
                 let (top, bottom) = (fr.top() + 10.0, fr.bottom() - 10.0);
                 let y = bottom - meter_level(target) * (bottom - top);
-                let x0 = body.left() + 2.0 * (COL_W + 30.0) + 2.0 * GAP + 8.0;
+                let x0 = body.left() + MINE as f32 * (COL_W + 30.0 + GAP) + 8.0;
                 let x1 = body.right().min(body.left() + total);
                 // It sweeps across when it comes, glows, and a spark runs along it now and then.
                 let age = (now - at) as f32;
@@ -727,9 +763,9 @@ impl PyrApp {
                 }
             }
         }
-        if strips.len() == 2 {
+        if strips.len() == MINE {
             p.text(
-                pos2(body.left() + 2.0 * (COL_W + 30.0) + GAP + 40.0, body.top() + STRIP_H / 2.0),
+                pos2(body.left() + MINE as f32 * (COL_W + 30.0 + GAP) + 30.0, body.top() + STRIP_H / 2.0),
                 Align2::LEFT_CENTER,
                 "When others join the call, each gets a strip here: their voice and their stream, each with its own fader.",
                 theme::font(13.0),
@@ -831,7 +867,7 @@ impl PyrApp {
     /// A strip's top: in their colors, their picture (lit while they talk), their name, and
     /// whether they're muted or deafened.
     #[allow(clippy::too_many_arguments)]
-    fn strip_head(&mut self, ui: &mut egui::Ui, r: Rect, tint: (Color32, Color32), who: Option<(&str, &str, Option<egui::TextureId>)>, speaking: bool, muted: bool, deaf: bool) {
+    fn strip_head(&mut self, ui: &mut egui::Ui, r: Rect, tint: (Color32, Color32), who: Head<'_>, speaking: bool, muted: bool, deaf: bool) {
         let p = ui.painter();
         // The strip, and its top in their colors.
         gradient_rect(p, r, 12.0, theme::mix(tint.1, Color32::BLACK, 0.55).gamma_multiply(0.55), Color32::from_black_alpha(110));
@@ -840,7 +876,7 @@ impl PyrApp {
         p.rect_stroke(r, crate::theme::r(12), Stroke::new(1.0f32, if speaking { theme::GLOW().gamma_multiply(0.8) } else { Color32::from_white_alpha(14) }), StrokeKind::Inside);
         let c = pos2(r.center().x, top.top() + 25.0);
         match who {
-            Some((uid, name, face)) => {
+            Head::Person(uid, name, face) => {
                 avatar(p, c, 18.0, uid, name, speaking, tint.1, face);
                 let w = r.width() - 14.0;
                 let mut job = egui::text::LayoutJob::simple(name.to_string(), theme::bold_font(12.0), theme::TEXT(), w);
@@ -851,11 +887,11 @@ impl PyrApp {
                 let g = ui.fonts_mut(|f| f.layout_job(job));
                 p.galley(pos2(r.center().x, top.top() + 46.0), g, theme::TEXT());
             }
-            None => {
+            Head::Thing(name, icon, c2) => {
                 p.circle_filled(c, 18.0, Color32::from_black_alpha(80));
-                p.circle_stroke(c, 18.0, Stroke::new(1.5f32, theme::EMBER2().gamma_multiply(0.7)));
-                icons::speaker(p, Rect::from_center_size(c, vec2(18.0, 18.0)), theme::EMBER2());
-                p.text(pos2(r.center().x, top.top() + 53.0), Align2::CENTER_CENTER, "Everyone", theme::bold_font(12.0), theme::TEXT());
+                p.circle_stroke(c, 18.0, Stroke::new(1.5f32, c2.gamma_multiply(0.7)));
+                icon(p, Rect::from_center_size(c, vec2(18.0, 18.0)), c2);
+                p.text(pos2(r.center().x, top.top() + 53.0), Align2::CENTER_CENTER, name, theme::bold_font(12.0), theme::TEXT());
             }
         }
         // Muted or deafened (themselves, or by the server): in the corner.

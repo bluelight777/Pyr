@@ -236,6 +236,10 @@ pub enum Act {
     PersonVolume { uid: String, volume: f32, stream: bool, save: bool },
     /// Everything I hear (0 to 2), as the mixer's ALL fader moves.
     OutputVolume { volume: f32, save: bool },
+    /// How loud the soundboard is for me (0 to 2), as its fader moves (0.16.23): heard at once, kept
+    /// when `save`; and muted for me, or not.
+    BoardVolume { volume: f32, save: bool },
+    BoardMuted(bool),
     /// How loud I'm sent (0 to 2), as the mixer's MY MIC fader moves.
     InputGain { gain: f32, save: bool },
     Settings(Settings),
@@ -948,6 +952,8 @@ impl PyrApp {
             Act::PersonVolume { uid, volume, stream, save } => e.person_volume(&uid, volume, stream, save),
             Act::OutputVolume { volume, save } => e.set_output_volume(volume, save),
             Act::InputGain { gain, save } => e.set_input_gain(gain, save),
+            Act::BoardVolume { volume, save } => e.set_soundboard_volume(volume, save),
+            Act::BoardMuted(off) => e.mute_soundboard_here(off),
             Act::Settings(s) => {
                 if e.shared.config_dir == pyr_engine::config::config_dir(None) {
                     crate::autostart::apply(s.start_with_windows);
@@ -2758,6 +2764,16 @@ impl PyrApp {
             .unwrap_or_default()
     }
 
+    /// Why nobody here hears me, whatever I do with my microphone (None: that's up to me), and its
+    /// colour: a moderator server muted me (red), or I'm in the AFK channel, where nobody's heard
+    /// (0.16.23, `VoiceParticipant::afk`: grey, as nothing's wrong).
+    pub(crate) fn unheard(st: &AppState) -> Option<(&'static str, Color32)> {
+        if st.in_afk_channel() {
+            return Some((pyr_engine::AFK_QUIET, theme::DIM()));
+        }
+        Self::moderated_me(st).0.then(|| (SERVER_MUTED, theme::LIVE()))
+    }
+
     /// Images dragged onto the window go to the open channel's composer.
     fn drop_files(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         let key = if self.ui.home { self.ui.dm.as_ref().map(|d| d.0.clone()) } else { self.ui.server.clone() };
@@ -3384,8 +3400,9 @@ impl PyrApp {
                             if p.server_deaf || p.self_deaf {
                                 marks.push(VoiceMark::Deaf(if p.server_deaf { theme::LIVE() } else { theme::DIM() }));
                             }
+                            // (Nobody's heard in the AFK channel: that's no moderator's doing.)
                             if p.server_mute {
-                                marks.push(VoiceMark::Mute(theme::LIVE()));
+                                marks.push(VoiceMark::Mute(if p.afk { theme::DIM() } else { theme::LIVE() }));
                             } else if p.self_mute && !p.self_deaf {
                                 marks.push(VoiceMark::Mute(theme::DIM()));
                             }
@@ -3698,13 +3715,29 @@ impl PyrApp {
                 draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), if active { theme::EMBER2() } else { theme::TEXT() });
                 resp.on_hover_text(tip)
             };
-            let cam_tip = if call.camera_on { "Turn off camera" } else if st.settings.camera_off() { "Your camera is off in Settings (Voice & Video)" } else { "Turn on camera" };
-            if btn(ui, call.camera_on, cam_tip, &|p, r, c| icons::camera(p, r, c, false)).clicked() {
-                acts.push(Act::Camera(!call.camera_on));
+            // (0.16.23: no cameras, screens or sounds in the AFK channel. Their buttons are faint
+            // there, and say so.)
+            let quiet = st.in_afk_channel();
+            let faint = |c: Color32| if quiet { theme::DIM().gamma_multiply(0.7) } else { c };
+            let cam_tip = if quiet {
+                pyr_engine::AFK_NOTHING
+            } else if call.camera_on {
+                "Turn off camera"
+            } else if st.settings.camera_off() {
+                "Your camera is off in Settings (Voice & Video)"
+            } else {
+                "Turn on camera"
+            };
+            if btn(ui, call.camera_on, cam_tip, &|p, r, c| icons::camera(p, r, faint(c), false)).clicked() {
+                if quiet {
+                    acts.push(Act::Toast(pyr_engine::AFK_NOTHING.into(), false));
+                } else {
+                    acts.push(Act::Camera(!call.camera_on));
+                }
             }
             // (0.16.22, where the server passes drawings on: whether people may draw on my screen.)
             let can_draw = call.screen_on && draw_passed_on(st, call);
-            let mut share_tip = if call.screen_on { "Stop sharing".to_string() } else { "Share your screen".to_string() };
+            let mut share_tip = if quiet { pyr_engine::AFK_NOTHING } else if call.screen_on { "Stop sharing" } else { "Share your screen" }.to_string();
             let mut more = Vec::new();
             if call.screen_on && call.stream_audio_on {
                 more.push(if call.stream_muted { "your stream's sound is muted (turn it back on)" } else { "mute your stream's sound" });
@@ -3715,7 +3748,7 @@ impl PyrApp {
             if !more.is_empty() {
                 share_tip += &format!("\nRight-click: {}", more.join(", or "));
             }
-            let share = btn(ui, call.screen_on, &share_tip, &|p, r, c| icons::screen(p, r, c));
+            let share = btn(ui, call.screen_on, &share_tip, &|p, r, c| icons::screen(p, r, faint(c)));
             if call.screen_on && call.stream_audio_on && call.stream_muted {
                 // (Its sound muted: a little crossed-out speaker on the button.)
                 let b = Rect::from_center_size(share.rect.right_top() + vec2(-7.0, 7.0), vec2(11.0, 11.0));
@@ -3723,7 +3756,9 @@ impl PyrApp {
                 icons::speaker_off(ui.painter(), b, theme::LIVE());
             }
             if share.clicked() {
-                if call.screen_on {
+                if quiet {
+                    acts.push(Act::Toast(pyr_engine::AFK_NOTHING.into(), false));
+                } else if call.screen_on {
                     acts.push(Act::StopScreen);
                 } else {
                     acts.push(Act::RefreshDevices);
@@ -3731,7 +3766,9 @@ impl PyrApp {
                 }
             }
             share_menu(&share, st, call, acts);
-            let sb = btn(ui, self.soundboard_open(), "Soundboard", &|p, r, c| icons::soundboard(p, r, c));
+            let sb_tip = if quiet { "Soundboard (its sounds don't play in the AFK channel)".to_string() } else { crate::board_volume::button_tip(st) };
+            let sb = btn(ui, self.soundboard_open(), &sb_tip, &|p, r, c| icons::soundboard(p, r, faint(c)));
+            crate::board_volume::on_button(ui, &sb, st, self.engine.sounds_playing(), acts);
             self.soundboard_anchor(crate::soundboard::FROM_PANEL, sb.rect);
             if sb.clicked() {
                 self.toggle_soundboard(st, crate::soundboard::FROM_PANEL);
@@ -3828,7 +3865,7 @@ impl PyrApp {
                     self.ui.dialog = Some(Dialog::Settings { tab: 1 });
                     acts.push(Act::RefreshDevices);
                 }
-                let (server_muted, server_deafened) = Self::moderated_me(st);
+                let server_deafened = Self::moderated_me(st).1;
                 let deaf_tip = if server_deafened { SERVER_DEAFENED } else if deafened { "Undeafen" } else { "Deafen" };
                 let deaf = deafened || server_deafened;
                 if icon_button(ui, 32.0, deaf_tip, false, |p, r, c| icons::headphones(p, r, if deaf { theme::LIVE() } else { c }, deaf)).clicked() {
@@ -3840,12 +3877,13 @@ impl PyrApp {
                 }
                 // Deafened is muted too (unmuting undeafens), like Discord.
                 let muted = muted || deafened;
-                let mute_tip = if server_muted { SERVER_MUTED } else if muted { "Unmute" } else { "Mute" };
-                if icon_button(ui, 32.0, mute_tip, false, |p, r, c| icons::mic(p, r, if muted || server_muted { theme::LIVE() } else { c }, muted || server_muted)).clicked() {
-                    if server_muted {
-                        acts.push(Act::Toast(SERVER_MUTED.into(), false));
-                    } else {
-                        acts.push(Act::Mute(!muted));
+                let unheard = Self::unheard(st);
+                let mute_tip = unheard.map_or(if muted { "Unmute" } else { "Mute" }, |(why, _)| why);
+                let off = unheard.map(|(_, c)| c).or(muted.then(theme::LIVE));
+                if icon_button(ui, 32.0, mute_tip, false, |p, r, c| icons::mic(p, r, off.unwrap_or(c), off.is_some())).clicked() {
+                    match unheard {
+                        Some((why, _)) => acts.push(Act::Toast(why.into(), false)),
+                        None => acts.push(Act::Mute(!muted)),
                     }
                 }
             });
@@ -4253,7 +4291,9 @@ impl PyrApp {
 pub(crate) fn server_voice_items(ui: &mut egui::Ui, st: &AppState, s: &ServerView, uid: &str, acts: &mut Vec<Act>) {
     let (can_mute, can_deafen) = moderate(st, s, uid);
     let Some(p) = s.voice.values().find(|p| p.user_id == uid) else { return };
-    if can_mute {
+    // (0.16.23: in the AFK channel nobody's heard anyway, and whether a moderator muted them besides
+    // isn't said till they're out of it.)
+    if can_mute && !p.afk {
         let on = p.server_mute;
         if crate::menu::check(ui, on, "Server Mute", true).on_hover_text("Nobody hears them until a moderator unmutes them, in any voice channel here.").clicked() {
             acts.push(Act::ServerMute { key: s.key.clone(), uid: uid.to_string(), muted: !on });

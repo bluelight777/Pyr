@@ -226,6 +226,7 @@ mod tests {
             self_mute: false,
             self_deaf: false,
             server_mute: false,
+            afk: false,
             server_deaf: false,
             tracks: vec![],
             e2ee_pub,

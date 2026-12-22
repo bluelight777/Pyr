@@ -616,6 +616,9 @@ pub const MOVE_CAP: &str = "move";
 /// `Request::SetAfk`; someone away that long in voice is moved there (`Event::MoveTo`, `by`
 /// empty; see [`AWAY_FEATURE`]).
 pub const AFK_FEATURE: &str = "afk_channel";
+/// The AFK channel is quiet, as Discord's is (0.16.23; [`VoiceParticipant::afk`]): nobody's heard
+/// there, and no camera, screen or soundboard sound goes out.
+pub const AFK_QUIET_FEATURE: &str = "afk_quiet";
 /// How long away in voice before the move to the AFK channel, to pick from (minutes); the
 /// first is what a server has until its owner picks (0.13.25: an hour; half an hour before).
 pub const AFK_MINUTES: [u32; 5] = [60, 15, 30, 120, 5];
@@ -1686,6 +1689,12 @@ pub struct VoiceParticipant {
     /// them (that's `server_mute`). It stays like `server_mute`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub server_deaf: bool,
+    /// In the server's AFK channel (0.16.23; [`ServerInfo::afk_channel`]), which is quiet, as
+    /// Discord's is: the server passes on nobody's voice there, takes no camera or screen share,
+    /// and plays no soundboard sounds. `server_mute` is said with it, so an app from before shows
+    /// them muted too; whether a moderator muted them besides isn't said till they're out of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub afk: bool,
     #[serde(default)]
     pub tracks: Vec<TrackInfo>,
     /// Per-session X25519 public key used for E2EE key exchange (base64url).

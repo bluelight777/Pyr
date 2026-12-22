@@ -51,7 +51,6 @@ pub struct SoundboardUi {
     search: String,
     focus_search: bool,
     jump: Option<usize>,
-    volume_open: bool,
     /// The sound last clicked and when (it lights up).
     flash: Option<(String, String, f64)>,
     pub editor: Option<SoundEditor>,
@@ -371,7 +370,7 @@ impl PyrApp {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut sbui.search)
                     .hint_text("Find the perfect sound")
-                    .desired_width(WIDTH - 84.0)
+                    .desired_width(WIDTH - 54.0)
                     .margin(egui::Margin::symmetric(10, 7))
                     .id(Id::new("sound-search")),
             );
@@ -384,9 +383,6 @@ impl PyrApp {
                 play_first = true;
                 r.request_focus();
             }
-            if icon_button(ui, 30.0, "Soundboard volume", sbui.volume_open, icons::speaker).clicked() {
-                sbui.volume_open = !sbui.volume_open;
-            }
             let playing = self.engine.sounds_playing();
             let tip = if playing { "Stop every sound playing" } else { "Stops sounds playing (nothing is now)" };
             if icon_button(ui, 30.0, tip, false, |p, r, c| icons::stop(p, r, if playing { theme::LIVE() } else { c })).clicked() && playing {
@@ -396,17 +392,17 @@ impl PyrApp {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             }
         });
-        if sbui.volume_open {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Soundboard volume").size(12.5).color(theme::MUTED()));
-                let mut pct = st.settings.soundboard_volume * 100.0;
-                if ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).suffix("%")).changed() {
-                    let mut s = st.settings.clone();
-                    s.soundboard_volume = pct / 100.0;
-                    acts.push(Act::Settings(s));
-                }
-            });
-            ui.label(RichText::new("How loud everyone's sounds play for you. Right-click someone in the call to mute theirs.").size(11.5).color(theme::DIM()));
+        // How loud it all is, always in sight (0.16.23): its speaker mutes it.
+        {
+            let (r, _) = ui.allocate_exact_size(vec2(WIDTH, 40.0), Sense::hover());
+            ui.painter().rect_filled(r, crate::theme::r(10), theme::ELEV());
+            let (v, off) = (st.settings.soundboard_volume, st.settings.soundboard_off);
+            if let Some(t) = crate::board_volume::bar(ui, Id::new("soundboard-volume"), r.shrink2(vec2(6.0, 3.0)), v, off, self.engine.sounds_playing()) {
+                acts.push(t.act());
+            }
+            if off {
+                ui.label(RichText::new("Muted for you: nobody's sounds play here. The others still hear the ones you play.").size(11.5).color(theme::MUTED()));
+            }
         }
         if let Some(sound) = &sbui.recording {
             egui::Frame::new().fill(Color32::from_rgb(0x3a, 0x2a, 0x20)).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
@@ -1092,14 +1088,16 @@ impl PyrApp {
 
     /// Settings → Voice & Video → Soundboard.
     pub(crate) fn soundboard_settings(&mut self, ui: &mut egui::Ui, st: &AppState, draft: &mut pyr_engine::config::Settings) {
-        use crate::settings::{Slid, fine, heading, percent, slide};
+        use crate::settings::{Slid, fine, heading, percent, slide, toggle_row};
         heading(ui, "Soundboard");
         field_label(ui, "Soundboard volume");
         // (Taken when let go of: not saved over and over while it moves.)
-        if let Slid::Done(v) = slide(ui, "sb-vol", draft.soundboard_volume * 100.0, 0.0..=100.0, 1.0, None, percent) {
+        if let Slid::Done(v) = slide(ui, "sb-vol", draft.soundboard_volume * 100.0, 0.0..=200.0, 1.0, Some(100.0), percent) {
             draft.soundboard_volume = v / 100.0;
+            draft.soundboard_off = false;
         }
-        fine(ui, "How loud anyone's soundboard sounds play for you (yours too).");
+        fine(ui, "How loud anyone's soundboard sounds play for you (yours too). It's beside the soundboard's button in a call as well, and on the mixer.");
+        toggle_row(ui, &mut draft.soundboard_off, "Mute the soundboard", "None of its sounds play for you, anyone's. The others still hear the ones you play.");
         field_label(ui, "When you join voice");
         ui.horizontal(|ui| match draft.join_sound.clone() {
             Some(j) => {

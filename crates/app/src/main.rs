@@ -5,6 +5,7 @@ mod app;
 mod audit;
 mod appearance;
 mod autostart;
+mod board_volume;
 mod calls;
 mod casino;
 mod chat;

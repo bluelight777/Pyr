@@ -2605,6 +2605,7 @@ impl Ctx<'_> {
             }
             Request::SetAfk { channel_id, minutes } => {
                 self.require(perm::MANAGE_SERVER, "set the AFK channel")?;
+                let before = hub.afk();
                 let v = match channel_id {
                     None => "off".to_string(),
                     Some(id) => {
@@ -2621,7 +2622,8 @@ impl Ctx<'_> {
                     None => "off".to_string(),
                 };
                 self.audit(AuditAction::ServerSetting, "", "AFK channel", vec![AuditChange::new("Now", "", afk)]);
-                hub.broadcast_info();
+                // (Everyone's told, and whoever's in it, or was, is as quiet as it is now.)
+                hub.afk_changed_since(before);
                 Ok(Event::Ok)
             }
             Request::Unknown => Err((ErrorCode::BadRequest, "This server is older than your app and can't do that yet.".into())),

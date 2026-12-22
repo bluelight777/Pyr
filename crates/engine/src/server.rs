@@ -996,6 +996,18 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
     if let Some((on, by)) = let_draw.filter(|_| st_call_session.is_some()) {
         crate::ink::let_draw(shared, on, &by);
     }
+    // (0.16.23) Where I am has just been made the AFK channel, where there are no cameras or screens:
+    // mine end here too, as the server ended them for everyone else.
+    if let Some(CallEvent::Upserted(p)) = &forward
+        && p.afk
+        && Some(p.session) == st_call_session
+    {
+        for t in [track::CAMERA, track::SCREEN] {
+            if shared.call.lock().as_ref().is_some_and(|c| c.video_on(t)) {
+                crate::stop_video_on(shared, t, None);
+            }
+        }
+    }
     if let Some(ev) = forward {
         shared.forward_call_event(key, ev);
     }

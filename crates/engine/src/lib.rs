@@ -195,6 +195,9 @@ pub struct Shared {
     pub sounds: Mutex<soundboard::Cache>,
     /// Sound files known to be on a server: (server key, file id).
     sounds_on: Mutex<std::collections::HashSet<(String, String)>>,
+    /// The soundboard's sounds started here lately (their samples, while something still plays them)
+    /// and each one's own volume: turned as the soundboard's volume is (0.16.23).
+    board_playing: Mutex<Vec<(std::sync::Weak<Vec<f32>>, f32)>>,
     /// The ringer is going (see `ring`).
     ringer: AtomicBool,
     /// Ringtones' sounds, ready to play (see `ring::warm`), by `Ringtone::key`.
@@ -230,15 +233,23 @@ fn anywhere_combos(settings: &Settings) -> Vec<String> {
     settings.sound_keys.iter().map(|(c, _)| c.clone()).chain([settings.mute_key.clone(), settings.afk_key.clone()]).collect()
 }
 
+/// Why nobody's heard in a server's AFK channel (0.16.23, Blue: "make it so the AFK channel in Pyr
+/// functions just like it does in Discord. I don't want people to be able to talk in the AFK channel").
+pub const AFK_QUIET: &str = "Nobody can talk in the AFK channel. Join another channel to talk.";
+/// And why nothing's shared or played there.
+pub const AFK_NOTHING: &str = "Cameras, screens and sounds are off in the AFK channel. Join another channel first.";
+
 /// The mute shortcut went off: mute, or unmute, as the microphone button does (unmuting
 /// undeafens; a moderator's mute stays, and says so), with a step down or up to tell which.
 fn mute_shortcut(shared: &Arc<Shared>) {
-    let server_muted = {
+    let (server_muted, afk) = {
         let st = shared.state.read_recursive();
-        st.call.as_ref().and_then(|c| st.server(&c.server_key).and_then(|s| s.voice.get(&c.session))).is_some_and(|p| p.server_mute)
+        let muted = st.call.as_ref().and_then(|c| st.server(&c.server_key).and_then(|s| s.voice.get(&c.session))).is_some_and(|p| p.server_mute);
+        (muted, st.in_afk_channel())
     };
     if server_muted {
-        shared.state.write().toast("A moderator server muted you here. Only a moderator can unmute you.", false);
+        let why = if afk { AFK_QUIET } else { "A moderator server muted you here. Only a moderator can unmute you." };
+        shared.state.write().toast(why, false);
         (shared.repaint)();
         return;
     }
@@ -264,6 +275,9 @@ fn play_soundboard_on(shared: &Arc<Shared>, sound: SoundRef) {
         (shared.repaint)();
         return;
     };
+    if in_afk(shared) {
+        return;
+    }
     {
         let mut cfg = shared.config.lock();
         let recent = &mut cfg.settings.sound_recent;
@@ -307,7 +321,8 @@ impl std::error::Error for Refused {}
 fn preview_pcm_on(shared: &Arc<Shared>, pcm: soundboard::Pcm, volume: f32) {
     let (volume, device) = {
         let st = shared.state.read_recursive();
-        (volume.clamp(0.0, 1.0) * st.settings.soundboard_volume.clamp(0.0, 1.0), st.settings.output_device.clone())
+        // (Asked for by name, so heard with the soundboard muted too.)
+        (volume.clamp(0.0, 1.0) * st.settings.soundboard_volume.clamp(0.0, 2.0), st.settings.output_device.clone())
     };
     let call = shared.call.lock().as_ref().and_then(|c| c.audio.as_ref().map(|a| (a.mixer.clone(), c.session)));
     match (call, &shared.sfx) {
@@ -486,7 +501,8 @@ impl Shared {
             let mut st = self.state.write();
             let uid = st.server(key).and_then(|s| s.voice.get(&session)).map(|p| p.user_id.clone()).unwrap_or_default();
             let muted = st.settings.soundboard_muted.contains(&uid);
-            let gain = volume.clamp(0.0, 1.0) * st.settings.soundboard_volume.clamp(0.0, 1.0);
+            let volume = volume.clamp(0.0, 1.0);
+            let gain = volume * st.settings.soundboard_gain();
             if let Some(cv) = st.call.as_mut() {
                 let now = std::time::Instant::now();
                 cv.sounds.retain(|s| now.duration_since(s.at) < std::time::Duration::from_secs(4));
@@ -495,6 +511,7 @@ impl Shared {
             (muted, gain)
         };
         (self.repaint)();
+        let volume = volume.clamp(0.0, 1.0);
         if muted || gain <= 0.0 {
             return;
         }
@@ -506,6 +523,17 @@ impl Shared {
         self.rt.spawn(async move {
             match shared.sound_pcm(&server, &id).await {
                 Ok(pcm) => {
+                    // (As loud as the soundboard is by now, and as it's turned while this plays:
+                    // see `set_soundboard_volume`.)
+                    let gain = volume * shared.state.read_recursive().settings.soundboard_gain();
+                    {
+                        let mut on = shared.board_playing.lock();
+                        on.retain(|(p, _)| p.strong_count() > 0);
+                        on.retain(|(p, _)| !std::sync::Weak::ptr_eq(p, &Arc::downgrade(&pcm)));
+                        on.push((Arc::downgrade(&pcm), volume));
+                        let extra = on.len().saturating_sub(16);
+                        on.drain(..extra);
+                    }
                     if let Some(a) = shared.call.lock().as_ref().and_then(|c| c.audio.as_ref()) {
                         a.mixer.lock().play_effect(pcm, gain, session);
                     }
@@ -946,6 +974,7 @@ impl Engine {
             read_unsaved: AtomicBool::new(false),
             sounds: Mutex::new(soundboard::Cache::default()),
             sounds_on: Mutex::new(Default::default()),
+            board_playing: Mutex::new(Vec::new()),
             ringer: AtomicBool::new(false),
             ring_clips: Mutex::new(HashMap::new()),
             auto_reports: Mutex::new(Vec::new()),
@@ -4098,6 +4127,39 @@ impl Engine {
         }
     }
 
+    /// How loud soundboard sounds play here (`Settings::soundboard_volume`, 0 to 2; 0.16.23): at
+    /// once, the ones playing now too, kept on this PC when `save`. Turning it takes its mute off.
+    pub fn set_soundboard_volume(&self, volume: f32, save: bool) {
+        self.turn_soundboard(volume.clamp(0.0, 2.0), false, save);
+    }
+
+    /// The soundboard muted here, or not (`Settings::soundboard_off`, 0.16.23): anyone's sounds,
+    /// the ones playing now too. Its volume stays where it was. (What I play, the others hear.)
+    pub fn mute_soundboard_here(&self, off: bool) {
+        let volume = self.shared.state.read_recursive().settings.soundboard_volume;
+        self.turn_soundboard(volume, off, true);
+    }
+
+    fn turn_soundboard(&self, volume: f32, off: bool, save: bool) {
+        if save {
+            let mut cfg = self.shared.config.lock();
+            (cfg.settings.soundboard_volume, cfg.settings.soundboard_off) = (volume, off);
+            self.shared.save_config_locked(&cfg);
+        }
+        let gain = {
+            let mut st = self.shared.state.write();
+            (st.settings.soundboard_volume, st.settings.soundboard_off) = (volume, off);
+            st.settings.soundboard_gain()
+        };
+        let on: Vec<_> = self.shared.board_playing.lock().iter().filter_map(|(p, v)| p.upgrade().map(|p| (p, *v))).collect();
+        if let Some(a) = self.shared.call.lock().as_ref().and_then(|c| c.audio.as_ref()) {
+            let mut m = a.mixer.lock();
+            for (pcm, v) in &on {
+                m.turn_effect(pcm, v * gain);
+            }
+        }
+    }
+
     /// How loud my microphone is sent (`Settings::input_gain`, 0 to 2): at once, kept on this
     /// PC when `save`.
     pub fn set_input_gain(&self, gain: f32, save: bool) {
@@ -4502,14 +4564,16 @@ pub(crate) fn join_voice_on(shared: &Arc<Shared>, key: &str, channel_id: Channel
                         }
                     }
                 }
-                if after.camera {
+                // (Come into the AFK channel, mine or moved there: no camera, and no join sound.)
+                let afk = shared.state.read_recursive().in_afk_channel();
+                if after.camera && !afk {
                     start_camera_on(&shared);
                 }
                 // Your join sound, for everyone there (not when a call comes back after
                 // the server restarted: that isn't joining).
                 let join = shared.state.read_recursive().settings.join_sound.clone();
                 let has = shared.state.read_recursive().server(&key).is_some_and(|s| s.has(SOUNDBOARD_FEATURE));
-                if let Some(sound) = join.filter(|_| has) {
+                if let Some(sound) = join.filter(|_| has && !afk) {
                     // A moment for the others to hear we're here (and get our keys).
                     tokio::time::sleep(std::time::Duration::from_millis(400)).await;
                     if let Err(e) = play_sound_in_call(&shared, &key, &sound).await {
@@ -4569,6 +4633,16 @@ pub(crate) struct AfterJoin {
 /// What's said when something asks for the camera while it's chosen as Off (0.16.16).
 pub const CAMERA_IS_OFF: &str = "Your camera is off: choose one in Settings, Voice & Video.";
 
+/// In a server's AFK channel, where nothing's shared or played (said, if so).
+fn in_afk(shared: &Arc<Shared>) -> bool {
+    let afk = shared.state.read_recursive().in_afk_channel();
+    if afk {
+        shared.state.write().refused(AFK_NOTHING);
+        (shared.repaint)();
+    }
+    afk
+}
+
 /// Turns the camera on in the call (the one chosen in Settings, or the first there is; none
 /// while it's chosen as Off, 0.16.16).
 fn start_camera_on(shared: &Arc<Shared>) {
@@ -4608,6 +4682,9 @@ pub(crate) fn stop_video_on(shared: &Arc<Shared>, track_id: u8, only: Option<u64
 }
 
 fn start_video_on(shared: &Arc<Shared>, track_id: u8, source: &str, cfg: PublisherConfig) {
+    if in_afk(shared) {
+        return;
+    }
     let rt = shared.rt.clone();
     let shared = shared.clone();
     let source = source.to_string();

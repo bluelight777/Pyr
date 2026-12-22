@@ -799,6 +799,12 @@ impl AppState {
         self.my_afk || self.servers.iter().any(|s| s.status.is_connected() && s.me.as_ref().is_some_and(|m| m.afk && m.online))
     }
 
+    /// I'm in a server's AFK channel (0.16.23): nobody's heard there, and nothing's shared or played
+    /// (`VoiceParticipant::afk`, which a server from before it never says).
+    pub fn in_afk_channel(&self) -> bool {
+        self.call.as_ref().and_then(|c| self.server(&c.server_key)?.voice.get(&c.session)).is_some_and(|p| p.afk)
+    }
+
     /// What a call's place is called: its voice channel's name, for a direct message's call
     /// "@" and the other person's name, and a group's name.
     pub fn call_place(&self, key: &str, channel_id: ChannelId) -> String {

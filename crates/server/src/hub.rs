@@ -341,6 +341,10 @@ struct Voice {
 const DRAW_ASK_EVERY: Duration = Duration::from_secs(20);
 const DRAW_ASKS_REFUSED: u32 = 2;
 
+/// What someone's told who'd play a sound, or show something, in the AFK channel (0.16.23).
+const AFK_NO_SOUNDS: &str = "The AFK channel is quiet: sounds don't play here.";
+const AFK_NO_VIDEO: &str = "The AFK channel is quiet: join another channel to share or turn on your camera.";
+
 /// Whether someone in voice goes to the AFK channel after `mins` minutes away: their Pyr said
 /// they're away `away_for` ago (None: they aren't), which it says after five quiet minutes, so
 /// those count in; never counting from before they came into the channel (`in_voice_for`), and
@@ -965,6 +969,34 @@ impl Hub {
     pub fn afk_changed_since(&self, before: Option<(ChannelId, u32)>) {
         if self.afk() != before {
             self.broadcast_info();
+            self.afk_quiet();
+        }
+    }
+
+    /// Everyone in voice is as quiet as their channel is (0.16.23): it's the AFK channel now
+    /// (nothing of theirs is passed on, their camera and screen share end), or it isn't any more
+    /// (they're heard again, if a moderator hasn't muted them).
+    fn afk_quiet(&self) {
+        let afk = self.afk().map(|a| a.0);
+        let muted = self.moderated(ModeratedVoice::Muted);
+        let mut inner = self.inner.lock();
+        let mut now = Vec::new();
+        for v in inner.voice.values_mut().filter(|v| !v.conversation) {
+            let quiet = Some(v.p.channel_id) == afk;
+            if v.p.afk == quiet {
+                continue;
+            }
+            v.p.afk = quiet;
+            v.p.server_mute = quiet || muted.contains(&v.p.user_id);
+            if quiet {
+                v.p.tracks.clear();
+                v.subs.clear();
+                v.draw_ok.clear();
+            }
+            now.push((v.p.clone(), v.audience.clone()));
+        }
+        for (p, audience) in now {
+            Self::voice_news_locked(&inner, audience.as_ref(), Event::VoiceUpserted { participant: p });
         }
     }
 
@@ -1652,7 +1684,7 @@ impl Hub {
             // (Private conversations' calls only for their own people.)
             voice: inner.voice.values().filter(|v| v.audience.as_ref().is_none_or(|who| who.iter().any(|w| w == uid))).map(|v| v.p.clone()).collect(),
             roles: self.db.roles(),
-            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
+            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, AFK_QUIET_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
             dms: self.db.dms_of(uid),
             relations: self.db.relations_of(uid),
             groups: if groups { self.db.groups_of(uid) } else { Vec::new() },
@@ -1847,7 +1879,9 @@ impl Hub {
         client.session_cell.store(session, Ordering::Relaxed);
         // A moderator's mute or deafen follows them from channel to channel, and visit to visit
         // (but not into a private conversation's call: that isn't the server's to moderate).
-        let server_mute = !conversation && self.moderated(ModeratedVoice::Muted).contains(&uid);
+        // (0.16.23) Nobody's heard in the AFK channel, whoever they are (`VoiceParticipant::afk`).
+        let afk = !conversation && self.afk().is_some_and(|(c, _)| c == channel_id);
+        let server_mute = afk || (!conversation && self.moderated(ModeratedVoice::Muted).contains(&uid));
         let server_deaf = !conversation && self.moderated(ModeratedVoice::Deafened).contains(&uid);
         let p = VoiceParticipant {
             session,
@@ -1858,6 +1892,7 @@ impl Hub {
             self_deaf,
             server_mute,
             server_deaf,
+            afk,
             tracks: Vec::new(),
             e2ee_pub,
             e2ee_sig,
@@ -1935,9 +1970,11 @@ impl Hub {
         let mut now = Vec::new();
         // (Not in a private conversation's call: that isn't the server's to moderate.)
         for v in inner.voice.values_mut().filter(|v| v.p.user_id == user_id && !v.conversation) {
-            let flag = match what {
-                ModeratedVoice::Muted => &mut v.p.server_mute,
-                ModeratedVoice::Deafened => &mut v.p.server_deaf,
+            // (Unmuted by a moderator in the AFK channel, they're still in the AFK channel.)
+            let afk = v.p.afk;
+            let (flag, on) = match what {
+                ModeratedVoice::Muted => (&mut v.p.server_mute, on || afk),
+                ModeratedVoice::Deafened => (&mut v.p.server_deaf, on),
             };
             if *flag != on {
                 *flag = on;
@@ -2021,6 +2058,13 @@ impl Hub {
         );
         if !ok || t.width > 7680 || t.height > 4320 || t.fps > 240 {
             return err(ErrorCode::BadRequest, "invalid track");
+        }
+        // (0.16.23: the AFK channel's quiet, and there's nothing to see there either.)
+        {
+            let inner = self.inner.lock();
+            if Self::session_of(&inner, conn_id).and_then(|s| inner.voice.get(&s)).is_some_and(|v| v.p.afk) {
+                return err(ErrorCode::Forbidden, AFK_NO_VIDEO);
+            }
         }
         let mut t = t;
         t.viewers.clear();
@@ -2202,6 +2246,9 @@ impl Hub {
         let Some(v) = inner.voice.get(&session) else {
             return err(ErrorCode::BadRequest, "Join a voice channel to play sounds.");
         };
+        if v.p.afk {
+            return err(ErrorCode::Forbidden, AFK_NO_SOUNDS);
+        }
         if v.p.server_mute || v.p.server_deaf {
             return err(ErrorCode::Forbidden, "A moderator muted you here, so your sounds don't play.");
         }

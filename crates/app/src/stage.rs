@@ -10,6 +10,16 @@ use crate::{icons, theme};
 
 /// Buttons under the call (Leave, a little wider, included).
 const CALL_BUTTONS: f32 = 7.0;
+/// The soundboard's volume beside its button (0.16.23): its speaker and fader, or in a narrow window
+/// its speaker alone, or nothing.
+const BOARD_FADER_W: f32 = 158.0;
+const BOARD_SPEAKER_W: f32 = 38.0;
+
+/// How much of it there's room for in a call bar `width` wide with `n` buttons.
+fn board_room(width: f32, n: f32) -> f32 {
+    let buttons = n * 54.0 + (n - 1.0) * 14.0 + 18.0;
+    [BOARD_FADER_W, BOARD_SPEAKER_W].into_iter().find(|w| width >= buttons + w + 24.0).unwrap_or(0.0)
+}
 
 #[derive(Clone)]
 struct Tile {
@@ -18,6 +28,8 @@ struct Tile {
     name: String,
     speaking: bool,
     muted: bool,
+    /// In the AFK channel, where nobody's heard (0.16.23): muted, and nobody's doing.
+    quiet: bool,
     deaf: bool,
     is_me: bool,
     screen: bool,
@@ -308,6 +320,15 @@ impl PyrApp {
             .frame(egui::Frame::new().fill(theme::STAGE()))
             .show_inside(ui, |ui| self.call_controls(ui, st, acts));
 
+        // ---- the AFK channel, and why it's quiet (0.16.23), over the buttons
+        if st.in_afk_channel() {
+            egui::TopBottomPanel::bottom("stage-afk")
+                .exact_height(46.0)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(theme::STAGE()))
+                .show_inside(ui, |ui| afk_line(ui));
+        }
+
         // ---- the mixer, over the buttons (it slides up when opened)
         let open = ctx.animate_bool_with_time(egui::Id::new("mixer-open"), self.ui.mixer_open, 0.22);
         if open > 0.0 {
@@ -348,6 +369,7 @@ impl PyrApp {
                     name: name.clone(),
                     speaking: call.speaking.contains(&p.session),
                     muted: p.self_mute || p.server_mute,
+                    quiet: p.afk,
                     deaf: p.self_deaf || p.server_deaf,
                     is_me: me,
                     screen: false,
@@ -363,6 +385,8 @@ impl PyrApp {
                     sb_muted: st.settings.soundboard_muted.contains(&p.user_id),
                     moderate: {
                         let (m, d) = crate::app::moderate(st, s, &p.user_id);
+                        // (Not in the AFK channel: see `server_voice_items`.)
+                        let m = m && !p.afk;
                         (m || d).then(|| (s.key.clone(), m.then_some(p.server_mute), d.then_some(p.server_deaf)))
                     },
                     server: s.key.clone(),
@@ -381,6 +405,7 @@ impl PyrApp {
                         name,
                         speaking: false,
                         muted: false,
+                        quiet: false,
                         deaf: false,
                         is_me: me,
                         screen: true,
@@ -606,7 +631,7 @@ impl PyrApp {
         if t.deaf {
             icons::headphones(&p, Rect::from_min_size(lr.min + vec2(6.0, 4.0), vec2(16.0, 16.0)), theme::LIVE(), true);
         } else if t.muted {
-            icons::mic(&p, Rect::from_min_size(lr.min + vec2(6.0, 4.0), vec2(16.0, 16.0)), theme::LIVE(), true);
+            icons::mic(&p, Rect::from_min_size(lr.min + vec2(6.0, 4.0), vec2(16.0, 16.0)), if t.quiet { theme::MUTED() } else { theme::LIVE() }, true);
         }
         p.galley(lr.min + vec2(8.0 + icon_w, 12.0 - galley.size().y / 2.0), galley, theme::TEXT());
         if shield_w > 0.0 {
@@ -877,7 +902,7 @@ impl PyrApp {
             // Keep the text clear of the call buttons (they're centred, `CALL_BUTTONS` wide);
             // anything longer is cut with "…" and shown in full on hover.
             let r = ui.max_rect();
-            let buttons_left = r.center().x - (CALL_BUTTONS * 54.0 + (CALL_BUTTONS - 1.0) * 14.0 + 18.0) / 2.0;
+            let buttons_left = r.center().x - (CALL_BUTTONS * 54.0 + (CALL_BUTTONS - 1.0) * 14.0 + 18.0 + board_room(r.width(), CALL_BUTTONS)) / 2.0;
             let width = (buttons_left - r.left() - 28.0).max(60.0);
             let color = if call.audio_error.is_some() { theme::LIVE() } else { theme::DIM() };
             let mut cut = false;
@@ -913,7 +938,9 @@ impl PyrApp {
         let n = CALL_BUTTONS + (call.screen_on && call.stream_audio_on) as u8 as f32;
         let size = 54.0;
         let gap = 14.0;
-        let total = n * size + (n - 1.0) * gap + 18.0;
+        // (0.16.23: and the soundboard's volume, in one piece with its button.)
+        let board_w = board_room(full.width(), n);
+        let total = n * size + (n - 1.0) * gap + 18.0 + board_w;
         let mut x = full.center().x - total / 2.0;
         let y = full.center().y - 4.0;
         let mut button = |ui: &mut egui::Ui, w: f32, fill: Color32, tip: &str, draw: &dyn Fn(&egui::Painter, Rect)| -> egui::Response {
@@ -927,29 +954,47 @@ impl PyrApp {
         };
         let base = Color32::from_rgb(0x2a, 0x23, 0x1f);
         let on = Color32::from_rgb(0x3a, 0x2a, 0x20);
-        let (server_muted, server_deafened) = Self::moderated_me(st);
-        let mic_off = muted || server_muted;
-        let tip = if server_muted { crate::app::SERVER_MUTED } else if muted { "Unmute" } else { "Mute" };
-        if button(ui, size, if mic_off { Color32::from_rgb(0x4a, 0x1f, 0x1f) } else { base }, tip, &|p, r| {
-            icons::mic(p, r, if mic_off { theme::LIVE() } else { theme::TEXT() }, mic_off)
+        let server_deafened = Self::moderated_me(st).1;
+        // (0.16.23: in the AFK channel nobody's heard, and there are no cameras, screens or sounds:
+        // those buttons are faint there, and say so.)
+        let quiet = st.in_afk_channel();
+        let faint = theme::DIM().gamma_multiply(0.7);
+        let unheard = Self::unheard(st);
+        let mic_off = muted || unheard.is_some();
+        let tip = unheard.map_or(if muted { "Unmute" } else { "Mute" }, |(why, _)| why);
+        if button(ui, size, if mic_off && !quiet { Color32::from_rgb(0x4a, 0x1f, 0x1f) } else { base }, tip, &|p, r| {
+            icons::mic(p, r, unheard.map(|(_, c)| c).unwrap_or(if mic_off { theme::LIVE() } else { theme::TEXT() }), mic_off)
         })
         .clicked()
         {
-            if server_muted {
-                acts.push(Act::Toast(crate::app::SERVER_MUTED.into(), false));
-            } else {
-                acts.push(Act::Mute(!muted));
+            match unheard {
+                Some((why, _)) => acts.push(Act::Toast(why.into(), false)),
+                None => acts.push(Act::Mute(!muted)),
             }
         }
-        let cam_tip = if call.camera_on { "Turn off camera" } else if st.settings.camera_off() { "Your camera is off in Settings (Voice & Video)" } else { "Turn on camera" };
+        let cam_tip = if quiet {
+            pyr_engine::AFK_NOTHING
+        } else if call.camera_on {
+            "Turn off camera"
+        } else if st.settings.camera_off() {
+            "Your camera is off in Settings (Voice & Video)"
+        } else {
+            "Turn on camera"
+        };
         if button(ui, size, if call.camera_on { on } else { base }, cam_tip, &|p, r| {
-            icons::camera(p, r, if call.camera_on { theme::EMBER2() } else { theme::TEXT() }, false)
+            icons::camera(p, r, if quiet { faint } else if call.camera_on { theme::EMBER2() } else { theme::TEXT() }, false)
         })
         .clicked()
         {
-            acts.push(Act::Camera(!call.camera_on));
+            if quiet {
+                acts.push(Act::Toast(pyr_engine::AFK_NOTHING.into(), false));
+            } else {
+                acts.push(Act::Camera(!call.camera_on));
+            }
         }
-        let share_tip = if !call.screen_on {
+        let share_tip = if quiet {
+            pyr_engine::AFK_NOTHING
+        } else if !call.screen_on {
             "Share your screen"
         } else if crate::app::draw_passed_on(st, call) || call.stream_audio_on {
             "Stop sharing (right-click for its options)"
@@ -957,11 +1002,13 @@ impl PyrApp {
             "Stop sharing"
         };
         let share = button(ui, size, if call.screen_on { on } else { base }, share_tip, &|p, r| {
-            icons::screen(p, r, if call.screen_on { theme::EMBER2() } else { theme::TEXT() })
+            icons::screen(p, r, if quiet { faint } else if call.screen_on { theme::EMBER2() } else { theme::TEXT() })
         });
         crate::app::share_menu(&share, st, call, acts);
         if share.clicked() {
-            if call.screen_on {
+            if quiet {
+                acts.push(Act::Toast(pyr_engine::AFK_NOTHING.into(), false));
+            } else if call.screen_on {
                 acts.push(Act::StopScreen);
             } else {
                 acts.push(Act::RefreshDevices);
@@ -980,10 +1027,25 @@ impl PyrApp {
             }
         }
         let sb_open = self.soundboard_open();
-        let sb = button(ui, size, if sb_open { on } else { base }, "Soundboard", &|p, r| {
-            icons::soundboard(p, r, if sb_open { theme::EMBER2() } else { theme::TEXT() })
+        let sb_tip = if quiet { "Soundboard (its sounds don't play in the AFK channel)" } else { "Soundboard" };
+        let sb = button(ui, size + board_w, if sb_open { on } else { base }, sb_tip, &|p, r| {
+            // (Its picture where the button alone would have it, the volume beside it.)
+            let r = r.translate(vec2(-board_w / 2.0, 0.0));
+            icons::soundboard(p, r, if sb_open { theme::EMBER2() } else if quiet { faint } else { theme::TEXT() });
+            if board_w > 0.0 {
+                let x = r.center().x + size / 2.0 - 1.0;
+                p.line_segment([pos2(x, r.center().y - 13.0), pos2(x, r.center().y + 13.0)], Stroke::new(1.0f32, theme::LINE()));
+            }
         });
-        self.soundboard_anchor(crate::soundboard::FROM_CALL, sb.rect);
+        self.soundboard_anchor(crate::soundboard::FROM_CALL, Rect::from_min_size(sb.rect.min, vec2(size, size)));
+        if board_w > 0.0 {
+            let end = if board_w > BOARD_SPEAKER_W { 8.0 } else { 3.0 };
+            let r = Rect::from_min_max(pos2(sb.rect.left() + size + 1.0, sb.rect.center().y - 17.0), pos2(sb.rect.right() - end, sb.rect.center().y + 17.0));
+            let set = &st.settings;
+            if let Some(t) = crate::board_volume::bar(ui, ui.id().with("call-board-volume"), r, set.soundboard_volume, set.soundboard_off, self.engine.sounds_playing()) {
+                acts.push(t.act());
+            }
+        }
         if sb.clicked() {
             self.toggle_soundboard(st, crate::soundboard::FROM_CALL);
         }
@@ -1014,9 +1076,42 @@ impl PyrApp {
     }
 }
 
+/// "Nobody can talk here", in the middle of the AFK channel's call view: grey, with the moon that
+/// says idle (it's how the place is meant to be, nothing to fix).
+fn afk_line(ui: &mut egui::Ui) {
+    let r = ui.max_rect();
+    let text = "Nobody can talk in the AFK channel, and cameras, screens and sounds are off here.";
+    let mut job = egui::text::LayoutJob::simple(text.into(), theme::font(13.0), theme::MUTED(), (r.width() - 96.0).max(60.0));
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let (w, cut) = (g.size().x + 50.0, g.elided);
+    let pill = Rect::from_center_size(r.center(), vec2(w, 32.0));
+    ui.painter().rect_filled(pill, crate::theme::r(16), theme::ELEV());
+    crate::app::moon(ui.painter(), pos2(pill.left() + 20.0, pill.center().y), 7.0, theme::ELEV());
+    ui.painter().galley(pos2(pill.left() + 34.0, pill.center().y - g.size().y / 2.0), g, theme::MUTED());
+    if cut {
+        ui.interact(pill, ui.id().with("afk-line"), Sense::hover()).on_hover_text(text);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The soundboard's volume beside its button in the call: all of it with room, its speaker alone
+    /// in a narrow window, and never so wide that the buttons don't fit.
+    #[test]
+    fn the_call_bar_has_the_soundboards_volume_as_there_s_room() {
+        assert_eq!(board_room(1200.0, CALL_BUTTONS), BOARD_FADER_W);
+        assert_eq!(board_room(560.0, CALL_BUTTONS), BOARD_SPEAKER_W);
+        assert_eq!(board_room(490.0, CALL_BUTTONS), 0.0);
+        for w in 480..1400 {
+            let (w, n) = (w as f32, CALL_BUTTONS);
+            assert!(n * 54.0 + (n - 1.0) * 14.0 + 18.0 + board_room(w, n) <= w, "{w} wide");
+        }
+    }
 
     #[test]
     fn focus_row_shrinks_to_fit_narrow_windows() {
@@ -1026,6 +1121,7 @@ mod tests {
             name: String::new(),
             speaking: false,
             muted: false,
+            quiet: false,
             deaf: false,
             is_me: false,
             screen: false,

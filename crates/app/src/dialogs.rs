@@ -829,7 +829,9 @@ impl PyrApp {
                             if (ch, mins) != (ch0, mins0) {
                                 acts.push(Act::SetAfk { key: key.clone(), channel: ch, minutes: mins });
                             }
-                            ui.label(RichText::new("Like Discord's: someone in a voice channel who's been away that long (no keys, no mouse, not talking) is moved to the AFK channel. Setting yourself to Idle doesn't count, and nobody's moved while they're sharing a screen or watching one.").size(12.0).color(theme::DIM()));
+                            // (Quiet on servers since 0.16.23 only.)
+                            let there = if s.has(pyr_proto::control::AFK_QUIET_FEATURE) { ", where nobody can talk and cameras, screens and sounds are off" } else { "" };
+                            ui.label(RichText::new(format!("Like Discord's: someone in a voice channel who's been away that long (no keys, no mouse, not talking) is moved to the AFK channel{there}. Setting yourself to Idle doesn't count, and nobody's moved while they're sharing a screen or watching one.")).size(12.0).color(theme::DIM()));
                             ui.add_space(12.0);
                         }
                         field_label(ui, "Server name");

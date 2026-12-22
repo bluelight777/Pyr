@@ -200,6 +200,15 @@ impl Mixer {
         self.effects.push(Effect { pcm, pos: 0, gain, from });
     }
 
+    /// How loud a soundboard sound that's playing (its own samples, `pcm`) is from now on (0.16.23:
+    /// the soundboard's volume turned, or muted, while it plays). Only that sound: nobody's voice,
+    /// no stream and no other sound is touched.
+    pub fn turn_effect(&mut self, pcm: &Arc<Vec<f32>>, gain: f32) {
+        for e in self.effects.iter_mut().filter(|e| Arc::ptr_eq(&e.pcm, pcm)) {
+            e.gain = gain;
+        }
+    }
+
     /// Stop the soundboard sounds playing (all, or one person's).
     pub fn stop_effects(&mut self, from: Option<SessionId>) {
         self.effects.retain(|e| from.is_some_and(|f| e.from != f));
@@ -399,6 +408,34 @@ mod tests {
         assert!((out[0] - 0.25).abs() < 1e-6, "only 8's is left");
         m.stop_effects(None);
         assert!(!m.effects_playing());
+    }
+
+    /// The soundboard's volume turned while one of its sounds plays (0.16.23): that sound, and
+    /// nothing else that plays: another sound (a card game's) and everyone's volumes stay as they
+    /// were.
+    #[test]
+    fn turning_a_soundboard_sound_turns_only_that_sound() {
+        let mut m = Mixer::default();
+        m.set_volume(7, 1.5);
+        m.set_stream_volume(7, 0.5);
+        let t = Instant::now();
+        let mut out = vec![0f32; 960];
+        let (ding, cards) = (Arc::new(vec![0.25; 96_000]), Arc::new(vec![0.1; 96_000]));
+        m.play_effect(ding.clone(), 0.8, 7);
+        m.play_effect(cards.clone(), 1.0, 7);
+        let heard = |m: &mut Mixer, out: &mut Vec<f32>| {
+            m.mix(out, t);
+            out[0]
+        };
+        assert!((heard(&mut m, &mut out) - 0.3).abs() < 1e-5, "0.2 of the sound, 0.1 of the cards");
+        m.turn_effect(&ding, 0.4);
+        assert!((heard(&mut m, &mut out) - 0.2).abs() < 1e-5, "half as loud, the cards as they were");
+        m.turn_effect(&ding, 0.0);
+        assert!((heard(&mut m, &mut out) - 0.1).abs() < 1e-5, "muted: only the cards");
+        m.turn_effect(&ding, 1.0);
+        assert!((heard(&mut m, &mut out) - 0.35).abs() < 1e-3, "and back, still going");
+        assert_eq!((m.volumes[&7], m.stream_volumes[&7], m.master), (1.5, 0.5, 1.0), "nobody's volume moved");
+        assert_eq!(m.effects_count(), 2);
     }
 
     #[test]

@@ -169,8 +169,12 @@ pub struct Settings {
     pub spell_words: Vec<String>,
     /// Ask before deleting a message (holding Shift when clicking Delete skips it anyway).
     pub confirm_delete: bool,
-    /// How loud soundboard sounds play here, 0–1 (anyone's, yours included).
+    /// How loud soundboard sounds play here, 0 to 2 (anyone's, yours included; to 1 before
+    /// 0.16.23).
     pub soundboard_volume: f32,
+    /// The soundboard muted here (0.16.23): none of its sounds are heard, anyone's, and its volume
+    /// stays where it was for when it's not.
+    pub soundboard_off: bool,
     /// The soundboard's favorites (★), in the order they were starred.
     pub sound_favorites: Vec<SoundRef>,
     /// Sounds played most recently, newest first.
@@ -276,6 +280,11 @@ pub struct Ringtone {
 pub const CAMERA_OFF: &str = "off";
 
 impl Settings {
+    /// How loud soundboard sounds play here now (0: muted).
+    pub fn soundboard_gain(&self) -> f32 {
+        if self.soundboard_off { 0.0 } else { self.soundboard_volume.clamp(0.0, 2.0) }
+    }
+
     /// Whether the camera is chosen as Off (`CAMERA_OFF`).
     pub fn camera_off(&self) -> bool {
         self.camera_device.as_deref() == Some(CAMERA_OFF)
@@ -377,6 +386,7 @@ impl Default for Settings {
             spell_words: Vec::new(),
             confirm_delete: true,
             soundboard_volume: 0.7,
+            soundboard_off: false,
             sound_favorites: Vec::new(),
             sound_recent: Vec::new(),
             join_sound: None,
