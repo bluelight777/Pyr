@@ -1440,9 +1440,9 @@ impl eframe::App for PyrApp {
             "chat"
         });
         let engine = self.engine.clone();
-        // (0.16.23) The keys pressed in this window, for a shortcut being set and the AFK key: on
-        // Wayland nothing else hears them here. Before anything's drawn: the key that presses "Set a
-        // shortcut" isn't the shortcut.
+        // (0.16.23) The keys pressed in this window, for a shortcut being set and those that work
+        // anywhere: on Wayland nothing else hears them here. Before anything's drawn: the key that
+        // presses "Set a shortcut" isn't the shortcut.
         #[cfg(target_os = "linux")]
         if pyr_engine::hotkey::wayland::is_wayland() {
             for combo in ctx.input(|i| combos_pressed(&i.events)) {

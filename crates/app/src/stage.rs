@@ -21,6 +21,15 @@ fn board_room(width: f32, n: f32) -> f32 {
     [BOARD_FADER_W, BOARD_SPEAKER_W].into_iter().find(|w| width >= buttons + w + 24.0).unwrap_or(0.0)
 }
 
+/// The least room the call's numbers are written in ("24 ms ping").
+const STATS_LEAST: f32 = 60.0;
+
+/// How much room there is for them left of the buttons, which are in the middle of a call bar
+/// `width` wide, `n` of them.
+fn stats_room(width: f32, n: f32) -> f32 {
+    (width - (n * 54.0 + (n - 1.0) * 14.0 + 18.0 + board_room(width, n))) / 2.0 - 28.0
+}
+
 #[derive(Clone)]
 struct Tile {
     key: VideoKey,
@@ -477,7 +486,8 @@ impl PyrApp {
                     }
                 }
             }
-            if tiles.len() == 1 && dm_with.is_none() {
+            // (Nobody's asked over to the AFK channel: nobody could talk with them there.)
+            if tiles.len() == 1 && dm_with.is_none() && !tiles[0].quiet {
                 ui.painter().text(
                     pos2(area.center().x, area.bottom() - 14.0),
                     egui::Align2::CENTER_BOTTOM,
@@ -862,7 +872,12 @@ impl PyrApp {
     #[allow(unused_assignments)]
     fn call_controls(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
         let Some(call) = st.call.as_ref() else { return };
-        {
+        // (One more while my share has sound: its mute.)
+        let n = CALL_BUTTONS + (call.screen_on && call.stream_audio_on) as u8 as f32;
+        // The numbers, beside the buttons. (With no room for them there, they're left out: the ping
+        // is in the voice panel too. A sound problem is said however little room there is.)
+        let room = stats_room(ui.max_rect().width(), n);
+        if room >= STATS_LEAST || call.audio_error.is_some() {
             let stt = &call.stats;
             let loss = if stt.audio_received + stt.audio_lost > 0 {
                 stt.audio_lost as f32 * 100.0 / (stt.audio_received + stt.audio_lost) as f32
@@ -899,11 +914,10 @@ impl PyrApp {
                 lines = vec!["Audio problem:".into(), err.clone()];
                 lowered_line = None;
             }
-            // Keep the text clear of the call buttons (they're centred, `CALL_BUTTONS` wide);
-            // anything longer is cut with "…" and shown in full on hover.
+            // Keep the text clear of the call buttons; anything longer is cut with "…" and shown in
+            // full on hover.
             let r = ui.max_rect();
-            let buttons_left = r.center().x - (CALL_BUTTONS * 54.0 + (CALL_BUTTONS - 1.0) * 14.0 + 18.0 + board_room(r.width(), CALL_BUTTONS)) / 2.0;
-            let width = (buttons_left - r.left() - 28.0).max(60.0);
+            let width = room.max(STATS_LEAST);
             let color = if call.audio_error.is_some() { theme::LIVE() } else { theme::DIM() };
             let mut cut = false;
             // (The lines centred on the bar, 14 apart.)
@@ -934,8 +948,6 @@ impl PyrApp {
         // Deafened is muted too (unmuting undeafens), like Discord.
         let muted = muted || deafened;
         let full = ui.max_rect();
-        // (One more while my share has sound: its mute.)
-        let n = CALL_BUTTONS + (call.screen_on && call.stream_audio_on) as u8 as f32;
         let size = 54.0;
         let gap = 14.0;
         // (0.16.23: and the soundboard's volume, in one piece with its button.)
@@ -1107,6 +1119,10 @@ mod tests {
         assert_eq!(board_room(1200.0, CALL_BUTTONS), BOARD_FADER_W);
         assert_eq!(board_room(560.0, CALL_BUTTONS), BOARD_SPEAKER_W);
         assert_eq!(board_room(490.0, CALL_BUTTONS), 0.0);
+        // And the numbers beside it: written with room for them, left out in the smallest window
+        // (960 wide, the bar 648), where they'd be under the first button.
+        assert!(stats_room(1088.0, CALL_BUTTONS) > 120.0);
+        assert!(stats_room(648.0, CALL_BUTTONS) < STATS_LEAST);
         for w in 480..1400 {
             let (w, n) = (w as f32, CALL_BUTTONS);
             assert!(n * 54.0 + (n - 1.0) * 14.0 + 18.0 + board_room(w, n) <= w, "{w} wide");

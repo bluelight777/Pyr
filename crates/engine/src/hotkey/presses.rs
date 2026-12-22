@@ -14,13 +14,10 @@
 
 use std::time::{Duration, Instant};
 
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
-use wayland_client::protocol::{wl_registry, wl_seat};
-use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
-use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notification_v1::{self, ExtIdleNotificationV1};
-use wayland_protocols::ext::idle_notify::v1::client::ext_idle_notifier_v1::ExtIdleNotifierV1;
+use wayland_client::Connection;
 
 use super::wayland::hyprland;
+use crate::wl::{IdleClock, Told};
 
 /// Nothing touched for this long (milliseconds), and the next thing touched is heard by itself.
 const QUIET: u32 = 100;
@@ -66,13 +63,6 @@ impl Desk for hyprland::Ipc {
 /// Whether Hyprland's word on a window (`j/activewindow`) says it runs through X11.
 fn x11_window(json: &str) -> bool {
     json.split("\"xwayland\"").nth(1).is_some_and(|rest| rest.trim_start_matches([':', ' ']).starts_with("true"))
-}
-
-/// What the compositor's clock told.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Told {
-    Quiet,
-    Touched,
 }
 
 /// How it was when it last went quiet.
@@ -165,18 +155,11 @@ impl Sense {
     }
 }
 
-#[derive(Default)]
-struct State {
-    told: Vec<Told>,
-}
-
 /// Hears a key or a click anywhere, while there's an AFK to end.
 pub struct Presses {
-    queue: EventQueue<State>,
-    state: State,
+    clock: IdleClock,
     sense: Sense,
     ipc: hyprland::Ipc,
-    _clock: ExtIdleNotificationV1,
 }
 
 impl Presses {
@@ -184,8 +167,8 @@ impl Presses {
     pub fn here() -> Option<Presses> {
         let ipc = hyprland::Ipc::here()?;
         let conn = Connection::connect_to_env().map_err(|e| e.to_string());
-        match conn.and_then(|c| Presses::on(&c, ipc)) {
-            Ok(p) => Some(p),
+        match conn.and_then(|c| IdleClock::on(&c, QUIET)) {
+            Ok(clock) => Some(Presses { clock, sense: Sense::default(), ipc }),
             Err(e) => {
                 tracing::info!("AFK: Hyprland doesn't tell of a press in its programs ({e})");
                 None
@@ -193,46 +176,11 @@ impl Presses {
         }
     }
 
-    fn on(conn: &Connection, ipc: hyprland::Ipc) -> Result<Presses, String> {
-        let (globals, queue) = registry_queue_init::<State>(conn).map_err(|e| e.to_string())?;
-        let qh = queue.handle();
-        let clock: ExtIdleNotifierV1 = globals.bind(&qh, 1..=2, ()).map_err(|e| format!("ext-idle-notify: {e}"))?;
-        let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=1, ()).map_err(|e| format!("a seat: {e}"))?;
-        // (Version 2 has one that goes by what's touched alone, whatever keeps the screen awake: a
-        // film playing, say.)
-        let clock = if clock.version() >= 2 { clock.get_input_idle_notification(QUIET, &seat, &qh, ()) } else { clock.get_idle_notification(QUIET, &seat, &qh, ()) };
-        conn.flush().map_err(|e| e.to_string())?;
-        Ok(Presses { queue, state: State::default(), sense: Sense::default(), ipc, _clock: clock })
-    }
-
     /// Whether a key or a button was pressed since the last look (an error: it stopped telling).
     pub fn pressed(&mut self, going: Going) -> Result<bool, String> {
-        crate::wl::pump(&mut self.queue, &mut self.state, 0)?;
-        let told = std::mem::take(&mut self.state.told);
+        let told = self.clock.told()?;
         Ok(self.sense.step(&told, Instant::now(), going, &self.ipc))
     }
-}
-
-impl Dispatch<ExtIdleNotificationV1, ()> for State {
-    fn event(state: &mut Self, _: &ExtIdleNotificationV1, event: ext_idle_notification_v1::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
-        match event {
-            ext_idle_notification_v1::Event::Idled => state.told.push(Told::Quiet),
-            ext_idle_notification_v1::Event::Resumed => state.told.push(Told::Touched),
-            _ => {}
-        }
-    }
-}
-
-impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
-    fn event(_: &mut Self, _: &wl_registry::WlRegistry, _: wl_registry::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
-}
-
-impl Dispatch<ExtIdleNotifierV1, ()> for State {
-    fn event(_: &mut Self, _: &ExtIdleNotifierV1, _: <ExtIdleNotifierV1 as Proxy>::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
-}
-
-impl Dispatch<wl_seat::WlSeat, ()> for State {
-    fn event(_: &mut Self, _: &wl_seat::WlSeat, _: wl_seat::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {}
 }
 
 #[cfg(test)]

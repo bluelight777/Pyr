@@ -10,9 +10,9 @@
 //! does the wheel, nor locking the PC on the way out (Win+L). Said on another PC of mine, a press
 //! here ends it too.
 //!
-//! (0.16.23) Blue: "AFK key on Hyprland". There (Omarchy's desktop) the key goes the way push to
-//! talk's does: Hyprland passes it on, whatever program it's pressed in (`hotkey::wayland`); and a
-//! key or a click in any program ends it (`hotkey::presses`).
+//! (0.16.23) Blue: "AFK key on Hyprland". There (Omarchy's desktop) Hyprland passes the key on, whatever
+//! program it's pressed in (`hotkey::anywhere`), and a key or a click in any program ends it
+//! (`hotkey::presses`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,14 +42,13 @@ pub(crate) struct Afk {
     back: Mutex<Option<Instant>>,
     /// Someone's looking for a press ([`watch`]).
     watching: AtomicBool,
-    /// Whether the AFK key's held, as Hyprland says (0.16.23).
+    /// Which shortcuts are held down, as Hyprland says (0.16.23): the AFK key, still.
     #[cfg(target_os = "linux")]
-    pub(crate) key_down: Mutex<Option<Arc<AtomicBool>>>,
+    pub(crate) held: Mutex<Option<crate::hotkey::anywhere::Held>>,
 }
 
 impl Afk {
-    /// One press can be heard twice on Hyprland (from it, and by X11 or Pyr's own window): it
-    /// counts once.
+    /// Whether that was just now: the same press, then (heard another way too, on Hyprland).
     fn just(when: &Mutex<Option<Instant>>) -> bool {
         when.lock().is_some_and(|t| t.elapsed() < SAME_PRESS)
     }
@@ -132,15 +131,6 @@ pub(crate) fn key(shared: &Arc<Shared>) {
         }
     } else if !Afk::just(&shared.afk.back) {
         go(shared);
-    }
-}
-
-/// The AFK key, as Hyprland passes it on or Pyr's own window hears it on Wayland (0.16.23): one that
-/// types on its own just types while Pyr's own box has the keys.
-pub(crate) fn key_there(shared: &Arc<Shared>) {
-    let types = crate::hotkey::needs_modifier(&shared.state.read_recursive().settings.afk_key);
-    if !(types && shared.typing.load(Ordering::Relaxed) && shared.window_in_front()) {
-        key(shared);
     }
 }
 
@@ -234,7 +224,7 @@ pub(crate) fn watch(shared: &Arc<Shared>) {
             if let Some(p) = &mut there {
                 let going = crate::hotkey::presses::Going {
                     went: *s.afk.went.lock(),
-                    key_held: s.afk.key_down.lock().as_ref().is_some_and(|d| d.load(Ordering::Relaxed)),
+                    key_held: s.afk.held.lock().as_ref().is_some_and(|h| h.is(&s.state.read_recursive().settings.afk_key)),
                     x11_heard: hands.is_some(),
                 };
                 match p.pressed(going) {

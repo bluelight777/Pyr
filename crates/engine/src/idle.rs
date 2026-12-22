@@ -9,6 +9,10 @@
 //! only being away counts for a server's AFK channel, never Idle set by hand. And Pyr only goes
 //! along with a move to the AFK channel when it has seen you away that long itself
 //! (`afk_move_ok`), since an older server counts Idle set by hand as away.
+//!
+//! (0.16.23) On Wayland the desktop's asked how long nothing's been touched (`wayland`, below), where
+//! it tells. X11's word, all there was before, knows only of the programs that run through it: five
+//! minutes in one of Wayland's own, a browser or a terminal, and you had the moon while you typed.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -67,10 +71,85 @@ pub fn since_last_input() -> Option<Duration> {
     Some(Duration::from_millis(u64::from(now.wrapping_sub(info.dwTime))))
 }
 
-/// Under X11 on Linux: the screensaver extension's idle time (what screen lockers go by).
-/// Asked on the idle thread only, which keeps its own connection to the X server.
+/// On Linux: what the Wayland desktop says ([`wayland`]), else X11 ([`x11`]). Asked on the idle thread
+/// only, which keeps its own connection to each.
 #[cfg(target_os = "linux")]
 pub fn since_last_input() -> Option<Duration> {
+    wayland::since_last_input().or_else(x11)
+}
+
+/// (0.16.23) How long since anything was touched, in whatever program, as a Wayland desktop says.
+#[cfg(target_os = "linux")]
+mod wayland {
+    use std::time::{Duration, Instant};
+
+    use wayland_client::Connection;
+
+    use crate::wl::{IdleClock, Told};
+
+    /// Nothing touched for this long and the desktop says so; until then, something just was.
+    const QUIET: Duration = super::CHECK_EVERY;
+
+    pub(super) struct Clock {
+        clock: IdleClock,
+        /// When something was last touched, once it's been quiet since.
+        last: Option<Instant>,
+    }
+
+    impl Clock {
+        /// None: not a Wayland desktop, or one that doesn't tell (GNOME).
+        fn here() -> Option<Clock> {
+            if !crate::hotkey::wayland::is_wayland() {
+                return None;
+            }
+            let conn = Connection::connect_to_env().map_err(|e| e.to_string());
+            match conn.and_then(|c| Clock::on(&c)) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    tracing::info!("idle: this desktop doesn't say when something was last touched ({e})");
+                    None
+                }
+            }
+        }
+
+        pub(super) fn on(conn: &Connection) -> Result<Clock, String> {
+            Ok(Clock { clock: IdleClock::on(conn, QUIET.as_millis() as u32)?, last: None })
+        }
+
+        /// (Looked at every few seconds: it may have gone quiet up to that long before.)
+        pub(super) fn since(&mut self, now: Instant) -> Result<Duration, String> {
+            for t in self.clock.told()? {
+                self.last = match t {
+                    Told::Quiet => now.checked_sub(QUIET),
+                    Told::Touched => None,
+                };
+            }
+            Ok(self.last.map_or(Duration::ZERO, |t| now.saturating_duration_since(t)))
+        }
+    }
+
+    pub(super) fn since_last_input() -> Option<Duration> {
+        thread_local! {
+            static CLOCK: std::cell::RefCell<Option<Option<Clock>>> = const { std::cell::RefCell::new(None) };
+        }
+        CLOCK.with(|cell| {
+            let mut cell = cell.borrow_mut();
+            let clock = cell.get_or_insert_with(Clock::here);
+            match clock.as_mut()?.since(Instant::now()) {
+                Ok(d) => Some(d),
+                Err(e) => {
+                    tracing::info!("idle: the desktop stopped saying when something was last touched ({e})");
+                    *clock = None;
+                    None
+                }
+            }
+        })
+    }
+}
+
+/// Under X11: the screensaver extension's idle time (what screen lockers go by).
+#[cfg(target_os = "linux")]
+fn x11() -> Option<Duration> {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::screensaver::ConnectionExt as _;
     type X = Option<(x11rb::rust_connection::RustConnection, u32)>;
@@ -306,5 +385,33 @@ mod tests {
         assert_eq!(quiet(Some(m(90)), m(70), Some(m(80))), m(70));
         assert_eq!(quiet(None, m(70), None), m(70));
         assert_eq!(quiet(Some(m(2)), m(70), None), m(2), "busy in another program");
+    }
+
+    /// (0.16.23) A Wayland desktop's word on when something was last touched, from a stand-in for one:
+    /// asked by what's touched alone (a film playing doesn't count), and counted from there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_wayland_desktop_says_when_something_was_last_touched() {
+        use crate::hotkey::stand_in::{Do, until, wayland as stand_in};
+        use std::time::Instant;
+        let (ours, theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (asked, tell) = stand_in(theirs);
+        let mut clock = wayland::Clock::on(&wayland_client::Connection::from_socket(ours).unwrap()).unwrap();
+        assert!(until(&|| asked.lock().last().is_some_and(|a| a == "a clock for 5000 ms, by what's touched")), "{:?}", asked.lock());
+        let clock = std::cell::RefCell::new(&mut clock);
+        let since = |later: u64| clock.borrow_mut().since(Instant::now() + Duration::from_secs(later)).unwrap();
+        assert_eq!(since(0), Duration::ZERO, "just started: someone's here");
+        tell.send(Do::Quiet).unwrap();
+        assert!(until(&|| since(0) >= CHECK_EVERY), "quiet for that long already");
+        let later = since(600);
+        assert!(later >= Duration::from_secs(605) && later < Duration::from_secs(615), "{later:?}, ten minutes on");
+        assert!(idle_now(Some(later), Duration::from_secs(3000), None) && !idle_now(Some(since(200)), Duration::from_secs(3000), None));
+        tell.send(Do::Touched).unwrap();
+        assert!(until(&|| since(600) == Duration::ZERO), "a key in any program");
+        // (Touched, and quiet again before the next look.)
+        tell.send(Do::Quiet).unwrap();
+        tell.send(Do::Touched).unwrap();
+        tell.send(Do::Quiet).unwrap();
+        assert!(until(&|| since(0) >= CHECK_EVERY && since(0) < Duration::from_secs(10)));
     }
 }

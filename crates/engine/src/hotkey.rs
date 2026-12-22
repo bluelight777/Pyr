@@ -6,12 +6,16 @@
 use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
 #[cfg(target_os = "linux")]
+pub mod anywhere;
+#[cfg(target_os = "linux")]
 pub mod presses;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) mod stand_in;
 #[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
@@ -219,9 +223,66 @@ impl Drop for PttWatcher {
 pub struct ComboWatcher {
     stop: Arc<AtomicBool>,
     combos: Arc<Mutex<Vec<Vec<device_query::Keycode>>>>,
-    recording: Arc<AtomicBool>,
+    recording: Recording,
     recorded: Arc<Mutex<Option<String>>>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+/// (0.16.23) How a shortcut's press was heard. On Wayland one press can be heard more than one way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeardBy {
+    /// The keys the system says are held ([`ComboWatcher`]; X11's on Linux).
+    Keys,
+    /// Hyprland, which passes it on (`anywhere`).
+    Desktop,
+    /// Pyr's own window.
+    Window,
+}
+
+/// Heard another way within this long, it's the same press.
+const SAME_PRESS: Duration = Duration::from_millis(300);
+
+/// (0.16.23) The last shortcut that went off, so that one press heard two ways goes off once.
+#[derive(Default)]
+pub struct LastPress(Option<(usize, HeardBy, Instant)>);
+
+impl LastPress {
+    /// Whether shortcut `i`'s press is one no other way has heard already.
+    pub fn is_new(&mut self, i: usize, by: HeardBy, now: Instant) -> bool {
+        let heard = self.0.is_some_and(|(j, other, at)| j == i && other != by && now.saturating_duration_since(at) < SAME_PRESS);
+        if !heard {
+            self.0 = Some((i, by, now));
+        }
+        !heard
+    }
+}
+
+/// Whether the next combination pressed is being recorded.
+#[derive(Clone, Default)]
+pub struct Recording {
+    on: Arc<AtomicBool>,
+    done: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Recording {
+    fn set(&self, on: bool) {
+        self.on.store(on, Ordering::Relaxed);
+    }
+
+    /// One's been pressed: whether it was being recorded (it isn't any more).
+    fn take(&self) -> bool {
+        let taken = self.on.swap(false, Ordering::Relaxed);
+        if taken {
+            *self.done.lock() = Some(Instant::now());
+        }
+        taken
+    }
+
+    /// For whoever else hears it (0.16.23): it is, or it was till just now (the press it was may be
+    /// heard there a little later). What it sets off already doesn't go off meanwhile.
+    pub fn now(&self) -> bool {
+        self.on.load(Ordering::Relaxed) || self.done.lock().is_some_and(|t| t.elapsed() < SAME_PRESS)
+    }
 }
 
 /// Which of `combos` go off when the keys `now` are held, `new` of them just pressed: every one
@@ -322,7 +383,7 @@ impl ComboWatcher {
     pub fn start(combos: &[String], fire: Arc<dyn Fn(usize) + Send + Sync>, on_recorded: Arc<dyn Fn() + Send + Sync>, typing: Arc<dyn Fn() -> bool + Send + Sync>) -> ComboWatcher {
         let stop = Arc::new(AtomicBool::new(false));
         let combos = Arc::new(Mutex::new(combos.iter().map(|c| parse_combo(c).unwrap_or_default()).collect::<Vec<_>>()));
-        let recording = Arc::new(AtomicBool::new(false));
+        let recording = Recording::default();
         let recorded = Arc::new(Mutex::new(None));
         let (st, cs, rec, out) = (stop.clone(), combos.clone(), recording.clone(), recorded.clone());
         let thread = std::thread::Builder::new()
@@ -355,14 +416,14 @@ impl ComboWatcher {
                     };
                     let new: Vec<_> = now.iter().filter(|k| !was.contains(k)).cloned().collect();
                     if !new.is_empty() {
-                        if rec.load(Ordering::Relaxed) {
+                        if rec.on.load(Ordering::Relaxed) {
                             // The first key that isn't a modifier, with the modifiers held.
                             if let Some(key) = new.iter().find(|k| !is_modifier(k)) {
                                 let mut parts: Vec<String> = now.iter().filter(|k| is_modifier(k)).map(|k| k.to_string()).collect();
                                 parts.sort();
                                 parts.push(key.to_string());
                                 *out.lock() = Some(parts.join("+"));
-                                rec.store(false, Ordering::Relaxed);
+                                rec.take();
                                 on_recorded();
                             }
                         } else {
@@ -387,13 +448,18 @@ impl ComboWatcher {
     /// Record the next combination pressed (`take_recorded` gets it).
     pub fn record(&self, on: bool) {
         *self.recorded.lock() = None;
-        self.recording.store(on, Ordering::Relaxed);
+        self.recording.set(on);
+    }
+
+    /// Whether one's being recorded, for whoever else hears shortcuts.
+    pub fn recording(&self) -> Recording {
+        self.recording.clone()
     }
 
     /// A combination pressed in Pyr's own window (the app says, on Wayland, where nothing else hears
     /// keys there: 0.16.23), taken if one's being recorded. Whether it was.
     pub fn record_here(&self, combo: &str) -> bool {
-        let taken = self.recording.swap(false, Ordering::Relaxed);
+        let taken = self.recording.take();
         if taken {
             *self.recorded.lock() = Some(combo.to_string());
         }
@@ -405,10 +471,10 @@ impl ComboWatcher {
     }
 }
 
-/// Whether pressing `now` ("LControl+F9", as Pyr's own window hears it on Wayland: a modifier's left
-/// there, whichever it was) sets off `combo`: its key, with what it's held with held too (more held
-/// is fine, as [`going_off`] has it).
-pub fn sets_off(combo: &str, now: &str) -> bool {
+/// Which of `combos` go off when `now` ("LControl+F9") is pressed in Pyr's own window, on Wayland,
+/// where a modifier's left, whichever it was: by [`going_off`]'s rules. (More held is fine, but not
+/// one inside a longer one, nor one that types while Pyr's own box has the keys.)
+pub fn going_off_here(combos: &[String], now: &str, typing: bool) -> Vec<usize> {
     let parts = |c: &str| -> Option<(Vec<device_query::Keycode>, Vec<device_query::Keycode>)> {
         use device_query::Keycode::*;
         let left = |k| match k {
@@ -420,8 +486,14 @@ pub fn sets_off(combo: &str, now: &str) -> bool {
         };
         Some(parse_combo(c)?.into_iter().map(left).partition(is_modifier))
     };
-    let (Some((held, key)), Some((held_now, key_now))) = (parts(combo), parts(now)) else { return false };
-    !key.is_empty() && key == key_now && held.iter().all(|m| held_now.contains(m))
+    let Some((held, key)) = parts(now).filter(|(_, key)| !key.is_empty()) else { return Vec::new() };
+    let off: Vec<(usize, Vec<device_query::Keycode>)> = combos
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| parts(c).filter(|(m, k)| *k == key && m.iter().all(|m| held.contains(m))).map(|(m, _)| (i, m)))
+        .collect();
+    let inside = |m: &[device_query::Keycode]| off.iter().any(|(_, longer)| longer.len() > m.len() && m.iter().all(|k| longer.contains(k)));
+    off.iter().filter(|(i, m)| !inside(m) && !(typing && needs_modifier(&combos[*i]))).map(|(i, _)| *i).collect()
 }
 
 impl Drop for ComboWatcher {
@@ -455,19 +527,51 @@ mod tests {
         }
     }
 
-    /// (0.16.23) What Pyr's own window hears on Wayland sets off a combination as X11 would: either
-    /// side's modifier, more held or not; and it can be recorded.
+    /// (0.16.23) What Pyr's own window hears on Wayland sets off the shortcuts as X11 would: either
+    /// side's modifier, more held or not, the longer one of two, and one that types not while a box of
+    /// Pyr's has the keys. And it can be recorded.
     #[test]
     fn a_key_in_pyrs_own_window_on_wayland() {
-        assert!(sets_off("F9", "F9") && sets_off("F9", "LControl+F9"));
-        assert!(sets_off("RControl+F9", "LControl+F9") && sets_off("LAlt+LControl+F9", "LAlt+LControl+LShift+F9"));
-        assert!(!sets_off("LControl+F9", "F9") && !sets_off("F9", "F10") && !sets_off("", "F9") && !sets_off("Nope", "F9"));
-        let w = ComboWatcher { stop: Arc::default(), combos: Arc::default(), recording: Arc::default(), recorded: Arc::default(), thread: None };
-        assert!(!w.record_here("F9") && w.take_recorded().is_none(), "nothing's being recorded");
+        let off = |combos: &[&str], now: &str, typing: bool| going_off_here(&combos.iter().map(|c| c.to_string()).collect::<Vec<_>>(), now, typing);
+        assert_eq!(off(&["F9", "F10", "", "Nope"], "F9", true), [0]);
+        assert_eq!(off(&["F9"], "LControl+F9", false), [0]);
+        assert_eq!(off(&["LAlt+M", "RControl+F9"], "LControl+F9", false), [1]);
+        assert_eq!(off(&["LAlt+LControl+F9"], "LAlt+LControl+LShift+F9", false), [0]);
+        assert!(off(&["LControl+F9"], "F9", false).is_empty() && off(&["F9"], "", false).is_empty());
+        assert_eq!(off(&["M", "LControl+M"], "LControl+M", false), [1], "the longer one alone");
+        assert_eq!(off(&["M", "LControl+M"], "LShift+M", false), [0]);
+        assert!(off(&["M"], "M", true).is_empty(), "it types");
+        assert_eq!(off(&["LControl+M"], "LControl+M", true), [0]);
+        let w = ComboWatcher { stop: Arc::default(), combos: Arc::default(), recording: Recording::default(), recorded: Arc::default(), thread: None };
+        let recording = w.recording();
+        assert!(!w.record_here("F9") && w.take_recorded().is_none() && !recording.now(), "nothing's being recorded");
         w.record(true);
+        assert!(recording.now());
         assert!(w.record_here("LControl+F9"));
+        assert!(recording.now(), "the press recorded sets nothing off either, heard a little later");
         assert!(!w.record_here("F10"), "one, and no more");
         assert_eq!(w.take_recorded().as_deref(), Some("LControl+F9"));
+        w.record(true);
+        w.record(false);
+        std::thread::sleep(SAME_PRESS);
+        assert!(!recording.now(), "stopped");
+    }
+
+    /// (0.16.23) One press heard two ways (Hyprland passes it on, and X11 has it held) goes off once;
+    /// two quick presses, twice, whichever way hears each first.
+    #[test]
+    fn one_press_heard_two_ways_goes_off_once() {
+        use HeardBy::*;
+        let (mut l, t) = (LastPress::default(), Instant::now());
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        assert!(l.is_new(2, Desktop, at(0)));
+        assert!(!l.is_new(2, Keys, at(9)) && !l.is_new(2, Window, at(16)));
+        assert!(l.is_new(1, Keys, at(20)), "another shortcut");
+        assert!(l.is_new(2, Desktop, at(1000)));
+        assert!(!l.is_new(2, Keys, at(1150)), "pressed again, X11 first");
+        assert!(l.is_new(2, Desktop, at(1158)), "and Hyprland's word on that one");
+        assert!(l.is_new(2, Keys, at(1500)), "X11 alone, later");
+        assert!(l.is_new(2, Keys, at(1600)), "and again");
     }
 
     /// 0.13.28's: Copy, Paste and the like are taken (with exactly their modifier); a longer

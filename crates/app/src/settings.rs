@@ -138,19 +138,28 @@ fn wayland_ptt_text(note: &pyr_engine::hotkey::WaylandNote) -> String {
     }
 }
 
-/// What a shortcut set to `key` does on Wayland, where other programs' keys aren't for Pyr to read but
-/// for those that run through X11 (0.16.22; the AFK key goes through Hyprland since 0.16.23).
-fn wayland_anywhere_text(which: Anywhere, key: &str, note: &pyr_engine::hotkey::WaylandNote) -> Option<String> {
+/// What a shortcut that works anywhere, set to `key`, does on Wayland, where other programs' keys
+/// aren't for Pyr to read but for those that run through X11 (0.16.22; Hyprland passes them on since
+/// 0.16.23, and Pyr's own window hears them).
+fn wayland_anywhere_text(key: &str, note: &pyr_engine::hotkey::WaylandNote) -> Option<String> {
     use pyr_engine::hotkey::WaylandNote as N;
-    if which == Anywhere::Mute {
-        return Some("On Wayland, Pyr only hears this key while an X11 program (most games are) is in front.".into());
-    }
     match note {
         N::Without(why) if why.is_empty() => Some("On Wayland, Pyr only hears this key in its own window, and while an X11 program (most games are) is in front.".into()),
         _ if key.is_empty() => None,
         N::Without(why) => Some(format!("Works in Pyr's window, and while an X11 program (most games are) is in front. Not in other apps: {why}.")),
         N::Hyprland(_) => Some("Hyprland passes this key on to Pyr, whatever app is in front (Pyr binds it there while it's open), and the app still gets it.".into()),
         N::Asking | N::Desktop(_) => Some("Pyr asks your desktop to pass this key on to it while other apps are in front.".into()),
+    }
+}
+
+/// The same for the soundboard's keys, one of them set to `key`: said only where it's not the
+/// "even in a game" over them.
+pub(crate) fn wayland_sound_key_text(key: &str, note: &pyr_engine::hotkey::WaylandNote) -> Option<String> {
+    use pyr_engine::hotkey::WaylandNote as N;
+    match note {
+        N::Without(why) if why.is_empty() => Some("On Wayland, Pyr only hears these in its own window, and while an X11 program (most games are) is in front.".into()),
+        N::Without(why) => Some(format!("{} works in Pyr's window, and while an X11 program (most games are) is in front. Not in other apps: {why}.", hotkey::combo_label(key))),
+        N::Hyprland(_) | N::Asking | N::Desktop(_) => None,
     }
 }
 
@@ -1130,7 +1139,7 @@ impl PyrApp {
                 start(self);
             }
             fine(ui, which.what());
-            self.on_wayland(ui, which, &key);
+            self.on_wayland(ui, &key);
             return;
         }
         let mut change = false;
@@ -1153,7 +1162,7 @@ impl PyrApp {
             start(self);
         }
         fine(ui, which.what());
-        self.on_wayland(ui, which, &key);
+        self.on_wayland(ui, &key);
         if hotkey::needs_modifier(&key) {
             let label = hotkey::combo_label(&key);
             ui.add(
@@ -1167,8 +1176,8 @@ impl PyrApp {
         }
     }
 
-    fn on_wayland(&self, ui: &mut egui::Ui, which: Anywhere, key: &str) {
-        if let Some(text) = self.engine.afk_wayland_note().and_then(|note| wayland_anywhere_text(which, key, &note)) {
+    fn on_wayland(&self, ui: &mut egui::Ui, key: &str) {
+        if let Some(text) = self.engine.anywhere_wayland_note(key).and_then(|note| wayland_anywhere_text(key, &note)) {
             fine(ui, &text);
         }
     }

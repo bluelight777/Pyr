@@ -1122,6 +1122,9 @@ impl PyrApp {
                     }
                 });
             }
+            if let Some(text) = draft.sound_keys.iter().find_map(|(c, _)| crate::settings::wayland_sound_key_text(c, &self.engine.anywhere_wayland_note(c)?)) {
+                fine(ui, &text);
+            }
             if let Some(i) = remove {
                 draft.sound_keys.remove(i);
             }

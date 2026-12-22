@@ -185,6 +185,8 @@ pub struct Shared {
     pub(crate) video_rates: Arc<Mutex<std::collections::HashMap<(String, u8), u32>>>,
     /// AFK by the AFK key (see `afk`).
     pub(crate) afk: afk::Afk,
+    /// The last shortcut that went off (see `anywhere_key`).
+    last_press: Mutex<hotkey::LastPress>,
     /// What people draw on the call's screen shares, and my pen (see `ink`).
     pub ink: Arc<ink::Ink>,
     pub(crate) pen: Mutex<ink::Pen>,
@@ -231,6 +233,36 @@ const SOUND_MIME: &str = "audio/x-pyr-sound";
 /// none).
 fn anywhere_combos(settings: &Settings) -> Vec<String> {
     settings.sound_keys.iter().map(|(c, _)| c.clone()).chain([settings.mute_key.clone(), settings.afk_key.clone()]).collect()
+}
+
+/// The same for Hyprland, with what each is for.
+#[cfg(target_os = "linux")]
+fn anywhere_there(settings: &Settings) -> Vec<(String, hotkey::anywhere::What)> {
+    use hotkey::anywhere::What;
+    let sounds = settings.sound_keys.len();
+    let what = |i: usize| if i < sounds { What::Sound } else if i == sounds { What::Mute } else { What::Afk };
+    anywhere_combos(settings).into_iter().enumerate().map(|(i, c)| (c, what(i))).collect()
+}
+
+/// One of them went off: `i`, by its place in [`anywhere_combos`].
+fn anywhere_key(shared: &Arc<Shared>, i: usize, by: hotkey::HeardBy) {
+    if !shared.last_press.lock().is_new(i, by, std::time::Instant::now()) {
+        return;
+    }
+    let (sound, mute, afk) = {
+        let st = shared.state.read_recursive();
+        let sound = st.settings.sound_keys.get(i).map(|(_, s)| s.clone());
+        let after = st.settings.sound_keys.len();
+        (sound, i == after, i == after + 1)
+    };
+    if afk {
+        afk::key(shared);
+    } else if mute {
+        mute_shortcut(shared);
+    // Only in a call: elsewhere the key is just a key.
+    } else if let Some(sound) = sound.filter(|_| shared.call.lock().is_some()) {
+        play_soundboard_on(shared, sound);
+    }
 }
 
 /// Why nobody's heard in a server's AFK channel (0.16.23, Blue: "make it so the AFK channel in Pyr
@@ -849,9 +881,9 @@ pub struct Engine {
     _ptt: Option<hotkey::PttWatcher>,
     /// Keys that play soundboard sounds.
     _keys: Option<hotkey::ComboWatcher>,
-    /// The AFK key through Hyprland (0.16.23; None elsewhere).
+    /// The shortcuts that work anywhere through Hyprland (0.16.23; None elsewhere).
     #[cfg(target_os = "linux")]
-    _afk_there: Option<hotkey::wayland::AfkShortcut>,
+    _there: Option<hotkey::anywhere::Shortcuts>,
 }
 
 impl Engine {
@@ -968,6 +1000,7 @@ impl Engine {
             video_gen: [AtomicU64::new(0), AtomicU64::new(0)],
             video_rates: Arc::default(),
             afk: Default::default(),
+            last_press: Default::default(),
             ink: Arc::default(),
             pen: Mutex::default(),
             next_line: Default::default(),
@@ -1016,45 +1049,31 @@ impl Engine {
         } else {
             None
         };
+        // (Pyr's own box has the keys only while its window's in front.)
+        let s2 = shared.clone();
+        let typing: Arc<dyn Fn() -> bool + Send + Sync> = Arc::new(move || s2.typing.load(Ordering::Relaxed) && s2.window_in_front());
         let keys = if opts.push_to_talk {
             let combos = anywhere_combos(&shared.state.read_recursive().settings);
-            let (s2, s3) = (shared.clone(), shared.clone());
-            Some(hotkey::ComboWatcher::start(
-                &combos,
-                Arc::new(move |i| {
-                    let (sound, mute, afk) = {
-                        let st = s2.state.read_recursive();
-                        let sound = st.settings.sound_keys.get(i).map(|(_, s)| s.clone());
-                        let after = st.settings.sound_keys.len();
-                        (sound, i == after, i == after + 1)
-                    };
-                    if afk {
-                        afk::key(&s2);
-                    } else if mute {
-                        mute_shortcut(&s2);
-                    // Only in a call: elsewhere the key is just a key.
-                    } else if let Some(sound) = sound.filter(|_| s2.call.lock().is_some()) {
-                        play_soundboard_on(&s2, sound);
-                    }
-                }),
-                opts.repaint.clone(),
-                // (Pyr's own box has the keys only while its window's in front.)
-                Arc::new(move || s3.typing.load(Ordering::Relaxed) && s3.window_in_front()),
-            ))
-        } else {
-            None
-        };
-        // (0.16.23) The AFK key on Hyprland, passed on by it whatever program it's pressed in.
-        #[cfg(target_os = "linux")]
-        let afk_there = if opts.push_to_talk {
             let s2 = shared.clone();
-            hotkey::wayland::AfkShortcut::new(opts.profile.as_deref(), Arc::new(move || afk::key_there(&s2)), opts.repaint.clone()).inspect(|a| {
-                *shared.afk.key_down.lock() = Some(a.down.clone());
-                a.set(&shared.state.read_recursive().settings.afk_key);
-            })
+            Some(hotkey::ComboWatcher::start(&combos, Arc::new(move |i| anywhere_key(&s2, i, hotkey::HeardBy::Keys)), opts.repaint.clone(), typing.clone()))
         } else {
             None
         };
+        // (0.16.23) The same on Hyprland, passed on by it whatever program they're pressed in.
+        #[cfg(target_os = "linux")]
+        let there = keys.as_ref().and_then(|k| {
+            let (s2, recording) = (shared.clone(), k.recording());
+            let fire = move |i| {
+                if !recording.now() {
+                    anywhere_key(&s2, i, hotkey::HeardBy::Desktop);
+                }
+            };
+            let ears = hotkey::anywhere::Ears { fire: Arc::new(fire), typing, on_change: opts.repaint.clone() };
+            let there = hotkey::anywhere::Shortcuts::new(opts.profile.as_deref(), ears)?;
+            *shared.afk.held.lock() = Some(there.held());
+            there.set(anywhere_there(&shared.state.read_recursive().settings));
+            Some(there)
+        });
         // Bugs report themselves: crashes in any thread, and errors as they're shown.
         bugs::register(&shared);
         bugs::watch_errors(shared.clone());
@@ -1064,7 +1083,7 @@ impl Engine {
             _ptt: ptt,
             _keys: keys,
             #[cfg(target_os = "linux")]
-            _afk_there: afk_there,
+            _there: there,
         };
         Ok(engine)
     }
@@ -2187,24 +2206,25 @@ impl Engine {
     }
 
     /// (0.16.23) A key pressed in Pyr's own window, with what's held with it ("LControl+F9"): on
-    /// Wayland nothing else hears it there. A shortcut being recorded takes it; the AFK key goes off
-    /// (not one that types on its own, while one of Pyr's boxes has the keys).
+    /// Wayland nothing else hears it there, unless Hyprland passes it on. A shortcut being recorded
+    /// takes it, or it sets off the shortcuts that work anywhere.
     pub fn pressed_in_window(&self, combo: &str) {
         if self._keys.as_ref().is_some_and(|k| k.record_here(combo)) {
             return;
         }
-        let afk_key = self.shared.state.read_recursive().settings.afk_key.clone();
-        if hotkey::sets_off(&afk_key, combo) {
-            afk::key_there(&self.shared);
+        let combos = anywhere_combos(&self.shared.state.read_recursive().settings);
+        for i in hotkey::going_off_here(&combos, combo, self.shared.typing.load(Ordering::Relaxed)) {
+            anywhere_key(&self.shared, i, hotkey::HeardBy::Window);
         }
     }
 
-    /// On Wayland, what the desktop does with the AFK key, for the settings (None elsewhere;
-    /// `Without`: no more than Pyr's own window and X11's programs).
-    pub fn afk_wayland_note(&self) -> Option<hotkey::WaylandNote> {
+    /// On Wayland, what the desktop does with a shortcut that works anywhere, for the settings (None
+    /// elsewhere; `Without` and no why: no more than Pyr's own window and X11's programs).
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+    pub fn anywhere_wayland_note(&self, combo: &str) -> Option<hotkey::WaylandNote> {
         #[cfg(target_os = "linux")]
         if hotkey::wayland::is_wayland() {
-            return Some(self._afk_there.as_ref().map_or(hotkey::WaylandNote::Without(String::new()), |a| a.note().into()));
+            return Some(self._there.as_ref().map_or(hotkey::WaylandNote::Without(String::new()), |s| s.note(combo).into()));
         }
         None
     }
@@ -2295,7 +2315,7 @@ impl Engine {
             _ptt: None,
             _keys: None,
             #[cfg(target_os = "linux")]
-            _afk_there: None,
+            _there: None,
         };
         self.shared.rt.spawn(async move {
             let made = tokio::task::spawn_blocking(move || soundboard::encode(&soundboard::prepare(&pcm, start, end))).await;
@@ -4266,8 +4286,8 @@ impl Engine {
             }
         }
         #[cfg(target_os = "linux")]
-        if let Some(a) = &self._afk_there {
-            a.set(&settings.afk_key);
+        if let Some(there) = &self._there {
+            there.set(anywhere_there(&settings));
         }
         // Someone's soundboard just muted: their sounds playing now stop too.
         let newly_muted: Vec<&String> = settings.soundboard_muted.iter().filter(|u| !old.soundboard_muted.contains(u)).collect();

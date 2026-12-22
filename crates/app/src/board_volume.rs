@@ -53,9 +53,9 @@ fn notch(v: f32, up: bool) -> f32 {
     ((k * NOTCH).clamp(0.0, MAX) * 100.0).round() / 100.0
 }
 
-/// The mouse wheel turned over `resp`: a notch (nothing else scrolls with it).
-fn wheel(ui: &egui::Ui, resp: &egui::Response, v: f32) -> Option<Turned> {
-    if !resp.hovered() {
+/// The mouse wheel turned with the pointer `over` it: a notch (nothing else scrolls with it).
+fn wheel(ui: &egui::Ui, over: bool, v: f32) -> Option<Turned> {
+    if !over {
         return None;
     }
     let turned = ui.input(|i| i.raw_scroll_delta.y);
@@ -116,7 +116,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bo
     }
     let c = if sp.hovered() { theme::TEXT() } else { theme::mix(theme::TEXT(), heat(volume), 0.45) };
     speaker(ui.painter(), Rect::from_center_size(sr.center(), vec2(side * 0.58, side * 0.58)), volume, off, c);
-    did = did.or(wheel(ui, &sp, volume));
+    did = did.or(wheel(ui, sp.hovered(), volume));
     if sp.clicked() {
         did = Some(Turned::Muted(!off));
     }
@@ -144,7 +144,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bo
     } else if fr.clicked() {
         did = pointed().map(Turned::Set);
     } else {
-        did = did.or(wheel(ui, &fr, volume));
+        did = did.or(wheel(ui, fr.hovered(), volume));
     }
     let (v, off) = match did {
         Some(Turned::To(v) | Turned::Set(v)) => (v, false),
@@ -168,14 +168,16 @@ pub(crate) fn bar(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bo
     // Lit up to the cap: embers to white hot, and while a sound plays a shimmer runs along it.
     if x > left + 0.5 {
         let n = 28u32;
-        let band = |half: f32, alpha: f32, edge: f32| {
+        // (`grow`: how far from its end it comes up to full, so that the glow has no straight edge.)
+        let band = |half: f32, alpha: f32, edge: f32, grow: f32| {
             let mut m = egui::Mesh::default();
             for k in 0..=n {
                 let t = k as f32 / n as f32;
                 let px = left + (x - left) * t;
                 let wave = if playing && !off { 0.78 + 0.32 * (now * 10.0 - px * 0.11).sin() } else { 1.0 };
                 let c = if off { theme::DIM().gamma_multiply(0.55) } else { heat(v * t) };
-                let c = theme::mix(c, Color32::WHITE, ((wave - 1.0) * 1.4).clamp(0.0, 0.4)).gamma_multiply((alpha * wave.min(1.0)).clamp(0.0, 1.0));
+                let up = if grow > 0.0 { ((px - left) / grow).clamp(0.0, 1.0) } else { 1.0 };
+                let c = theme::mix(c, Color32::WHITE, ((wave - 1.0) * 1.4).clamp(0.0, 0.4)).gamma_multiply((alpha * up * wave.min(1.0)).clamp(0.0, 1.0));
                 m.colored_vertex(pos2(px, y - half), c.gamma_multiply(edge));
                 m.colored_vertex(pos2(px, y), c);
                 m.colored_vertex(pos2(px, y + half), c.gamma_multiply(edge));
@@ -189,10 +191,10 @@ pub(crate) fn bar(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bo
             p.add(egui::Shape::mesh(m));
         };
         if !off {
-            band(if near || playing { 11.0 } else { 8.5 }, if near || playing { 0.42 } else { 0.28 }, 0.0);
+            band(if near || playing { 11.0 } else { 8.5 }, if near || playing { 0.42 } else { 0.28 }, 0.0, 22.0);
         }
         p.circle_filled(pos2(left, y), 2.5, if off { theme::DIM().gamma_multiply(0.55) } else { heat(0.0) });
-        band(2.5, 1.0, 0.9);
+        band(2.5, 1.0, 0.9, 0.0);
     }
     // The cap: the desk's own little block of metal, a line across it, lit while it's held.
     let cap = Rect::from_center_size(pos2(x, y), vec2(13.0, 22.0));
@@ -239,7 +241,7 @@ pub(crate) fn bar(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bo
 /// the mute, the mouse wheel turns it, and while it's muted a little crossed-out speaker says so.
 pub(crate) fn on_button(ui: &mut egui::Ui, resp: &egui::Response, st: &AppState, playing: bool, acts: &mut Vec<Act>) {
     let (v, off) = (st.settings.soundboard_volume, st.settings.soundboard_off);
-    if let Some(t) = wheel(ui, resp, v) {
+    if let Some(t) = wheel(ui, resp.hovered(), v) {
         acts.push(t.act());
     }
     if off {
@@ -250,12 +252,18 @@ pub(crate) fn on_button(ui: &mut egui::Ui, resp: &egui::Response, st: &AppState,
     resp.context_menu(|ui| {
         crate::menu::style(ui);
         crate::menu::header(ui, "Soundboard volume");
-        let (r, _) = ui.allocate_exact_size(vec2(236.0, 34.0), Sense::hover());
-        if let Some(t) = bar(ui, ui.id().with("board-menu"), r, v, off, playing) {
+        let (r, _) = ui.allocate_exact_size(vec2(286.0, 34.0), Sense::hover());
+        let mut did = bar(ui, ui.id().with("board-menu"), Rect::from_min_max(r.min + vec2(2.0, 0.0), r.max), v, off, playing);
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            ui.label(RichText::new(FOR_ME).size(11.5).color(theme::DIM()));
+        });
+        ui.add_space(2.0);
+        // The wheel turns it anywhere over this, not only over its fader.
+        did = did.or(wheel(ui, ui.ui_contains_pointer(), v));
+        if let Some(t) = did {
             acts.push(t.act());
         }
-        ui.label(RichText::new(FOR_ME).size(11.5).color(theme::DIM()));
-        ui.add_space(2.0);
     });
 }
 
