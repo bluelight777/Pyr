@@ -203,16 +203,17 @@ mod wayland {
         last: Instant,
     }
 
-    /// How big a picture of the monitor is, in pixels, and how the desktop's to take it: its scale,
-    /// and how it's turned. `size`: the surface's, in the desktop's units.
-    fn picture_size(size: (i32, i32), out: &Out, viewport: bool) -> ((i32, i32), i32, wl_output::Transform) {
-        // (As it's scanned out, turned as the monitor is: what's shared is copied that way, and lines
-        // are kept by where they are on that. The desktop fits it to the surface.)
+    /// How big a picture of the monitor is, in pixels, and its scale to the desktop. `size`: the
+    /// surface's, in the desktop's units.
+    fn picture_size(size: (i32, i32), out: &Out, viewport: bool) -> ((i32, i32), i32) {
+        // (The monitor's own pixels, upright, as they're shared: lines are kept by where they are on
+        // that. The desktop fits it to the surface.)
         if viewport && out.mode.0 > 0 && out.mode.1 > 0 {
-            return (out.mode, 1, out.transform.unwrap_or(wl_output::Transform::Normal));
+            let side = out.transform.is_some_and(crate::video::wl_capture::on_its_side);
+            return (if side { (out.mode.1, out.mode.0) } else { out.mode }, 1);
         }
         let s = out.scale.max(1);
-        ((size.0 * s, size.1 * s), s, wl_output::Transform::Normal)
+        ((size.0 * s, size.1 * s), s)
     }
 
     impl Surface {
@@ -282,13 +283,12 @@ mod wayland {
             let Some(size) = self.state.size.filter(|_| !self.state.closed) else { return Ok(None) };
             let out = self.state.outs[self.out].clone();
             if self.made_for.as_ref() != Some(&(size, out.clone())) {
-                let (px, scale, transform) = picture_size(size, &out, self.viewport.is_some());
+                let (px, scale) = picture_size(size, &out, self.viewport.is_some());
                 if self.pictures.as_ref().is_none_or(|p| p.size != px) {
                     self.pictures = None;
                     self.pictures = Some(self.make(px)?);
                 }
                 self.surface.set_buffer_scale(scale);
-                self.surface.set_buffer_transform(transform);
                 if let Some(v) = &self.viewport {
                     v.set_destination(size.0, size.1);
                 }
@@ -410,20 +410,20 @@ mod wayland {
     mod tests {
         use super::*;
 
-        /// A picture's pixels are the monitor's own, however the desktop scales or turns it: what's
-        /// shared is copied so, and a line has to land on the same spot.
+        /// A picture's pixels are the monitor's own, upright, however the desktop scales or turns it:
+        /// it's shared so, and a line has to land on the same spot.
         #[test]
         fn a_picture_has_the_monitors_own_pixels() {
             use wl_output::Transform::{_90, Normal};
             let out = |mode, transform, scale| Out { name: "DP-1".into(), mode, transform: Some(transform), scale };
-            assert_eq!(picture_size((1920, 1080), &out((1920, 1080), Normal, 1), true), ((1920, 1080), 1, Normal));
+            assert_eq!(picture_size((1920, 1080), &out((1920, 1080), Normal, 1), true), ((1920, 1080), 1));
             // (A 4K one at 1.6667: the desktop says a scale of 2, and 2304x1296 of its units.)
-            assert_eq!(picture_size((2304, 1296), &out((3840, 2160), Normal, 2), true), ((3840, 2160), 1, Normal));
-            // On its side: 1080 units across and 1920 down.
-            assert_eq!(picture_size((1080, 1920), &out((1920, 1080), _90, 1), true), ((1920, 1080), 1, _90));
+            assert_eq!(picture_size((2304, 1296), &out((3840, 2160), Normal, 2), true), ((3840, 2160), 1));
+            // On its side: 1080 across and 1920 down.
+            assert_eq!(picture_size((1080, 1920), &out((1920, 1080), _90, 1), true), ((1080, 1920), 1));
             // A desktop that can't fit it for us: its units, times its whole scale.
-            assert_eq!(picture_size((2304, 1296), &out((3840, 2160), Normal, 2), false), ((4608, 2592), 2, Normal));
-            assert_eq!(picture_size((800, 600), &out((0, 0), Normal, 0), true), ((800, 600), 1, Normal));
+            assert_eq!(picture_size((2304, 1296), &out((3840, 2160), Normal, 2), false), ((4608, 2592), 2));
+            assert_eq!(picture_size((800, 600), &out((0, 0), Normal, 0), true), ((800, 600), 1));
         }
     }
 }

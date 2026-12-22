@@ -178,8 +178,9 @@ What's made sure of is kept in `config.json` (`verified`: id, name then, how, wh
 ## Idle (0.7.6)
 
 `engine::idle`: every 5 seconds the app works out whether you've been away five minutes:
-Windows' `GetLastInputInfo`, X11's screensaver extension on Linux, or Pyr's own window
-where neither says, and nothing said in a call. `SetIdle` tells each server; it shows a
+Windows' `GetLastInputInfo`; on Linux the Wayland desktop's word (0.16.23: `ext-idle-notify`,
+which Hyprland, KDE and Sway have and GNOME doesn't), else X11's screensaver extension; or
+Pyr's own window where none says; and nothing said in a call. `SetIdle` tells each server; it shows a
 member as idle (`Member::idle`, a moon) while every connection of theirs is idle, and tells
 everyone (`MemberUpserted`) when that changes (at most one change in ten seconds a
 connection, after six). "Idle" can also be set by hand from your name.
@@ -189,11 +190,26 @@ Video, as the mute shortcut), pressed on walking away. `SayAfk` tells each serve
 (`AFK_KEY_FEATURE`; an older one is told idle meanwhile), which shows `Member::afk` (and idle,
 for older apps) to everyone: an AFK tag by the name, a clock on the picture, the call's tile
 darkened with AFK in its corner. It ends at the next key or mouse button pressed anywhere on
-the PC (polled every 8 ms, only while it's on; in Pyr's window on Wayland), not at a moved
+the PC (polled every 8 ms, only while it's on; on Hyprland told by its idle clock and where the
+pointer is, `hotkey::presses`; in Pyr's window on other Wayland desktops), not at a moved
 mouse, nor at what was held as it was set, nor at Win+L (the PC locked on the way out: nothing
 counts for a second and a half after the Windows key goes down); from any of a person's PCs, on
 all of them. It moves nobody to the AFK channel (that goes by being away) and lasts no longer
 than Pyr's open.
+
+**Shortcuts that work anywhere** (`engine::hotkey`): push-to-talk, the mute shortcut, the
+soundboard's keys and the AFK key. On Windows and X11 the keys held are read every 8 to 12 ms,
+and stay the game's too. A Wayland program is told of no keys but its own window's, so there:
+push-to-talk is a global shortcut asked of the desktop (`hotkey::wayland`: Hyprland's own
+protocol, or the portal's for KDE and GNOME), and on Hyprland so are the others (0.16.23,
+`hotkey::anywhere`: a shortcut each, and a bind on its keys made through Hyprland's socket, gone
+when Pyr is). Pyr's own window tells of its keys, and X11's reader hears the programs that run
+through it; one press heard two ways goes off once (`LastPress`).
+
+**The AFK channel** (Discord's; quiet since 0.16.23): a voice channel set as it in the server's
+settings, where the server moves people who've been away long enough (`SetIdle::away`). Everyone
+in it is muted by the server (`VoiceParticipant::afk`, with the `server_mute` older apps know),
+their voice, cameras, screens and sounds not passed on, whatever their app does.
 
 ## The relay (SFU)
 
@@ -208,7 +224,8 @@ than Pyr's open.
 - **Soundboard**: a sound played is a small control message (`PlaySound` → `SoundPlayed`
   to everyone in the channel), not audio: each app mixes the sound itself, from Pyr's own
   sounds (made by the app) or the Opus file the sound is on its server (cached). Rate-limited
-  per person; server muted people's sounds don't play.
+  per person; server muted people's sounds don't play. How loud they are, or none at all, is each
+  person's own (`soundboard_volume`, `soundboard_off`; the sounds already playing turn too).
 - **Stream sound** (track 3) goes only to people watching that person's screen share.
 - **Video**: people subscribe per track. Cameras are subscribed automatically; screen
   shares only when you click *Watch Stream*. Each (viewer, track) has its own queue: if
@@ -357,7 +374,10 @@ proportion, however big each Pyr shows the share.
   what's shared (on top of a whole screen; just above a shared window, under what covers it),
   that clicks pass through, only as big as what's drawn and gone while nothing is. It's kept
   out of the capture (`WDA_EXCLUDEFROMCAPTURE`): the viewers' Pyrs draw the lines themselves.
-  On Linux they show on the share's picture in Pyr.
+  On Linux (0.16.23, `video::ink_overlay_linux`): a surface over the monitor shared, above
+  everything (`wlr-layer-shell`; Hyprland, Sway and the like), or on X11 a window over the whole
+  screen that clicks pass through, made of the lines alone where no compositor runs. Neither
+  keeps it out of the capture, so there the lines are in the picture too, under the viewers' own.
 
 ## Server storage
 

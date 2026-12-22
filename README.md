@@ -93,12 +93,17 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   10 seconds each, trimmed and evened out in loudness as they're added), favorites, recently
   played, a sound when you join voice, and keys that play sounds even in a game. Every
   sound you can reach plays in any call; hover to hear one yourself first, and mute anyone's
-  sounds just for you.
+  sounds just for you. Its volume and mute are right beside its button in the call (0.16.23),
+  along the top of the soundboard and on the mixer: up to 200%, by hand or with the mouse
+  wheel, and for you only.
 - **Server Mute and Server Deafen** for moderators: a server muted person isn't heard (nor
   is their stream's sound), a server deafened one hears nobody and isn't heard either (like
   deafening yourself), until a moderator above them undoes it, in any voice channel of the
   server. A moderator can't undo their own (only the owner can). With **Move members**,
   drag someone in voice from one voice channel to another (or right-click them: Move to).
+- **AFK channel**, like Discord's: choose one in the server's settings, and someone in voice
+  who's been away from their PC that long is moved there. Nobody can talk in it, and cameras,
+  screens and sounds are off there (0.16.23).
 - Calls stay connected while the server restarts or updates, and a microphone or speakers
   that drop out mid-call (a USB hiccup, a virtual device restarting) come back by themselves.
   A camera or screen share that was on stays off until you turn it back on (Pyr offers to):
@@ -127,8 +132,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   screen, a volume for each stream, and right-click to mute a person or a stream's sound.
 - **Draw on someone's screen** (0.16.22): watching a share, click the pencil by its full
   screen button to ask its sharer. Once they allow it, draw on the picture: your line lands
-  on the same spot of their screen (Windows; on Linux, on their share's picture in Pyr) and
-  everyone watching sees it. Five colors, three thicknesses, and it all fades by itself a few
+  on the same spot of their screen (on Linux since 0.16.23) and everyone watching sees it.
+  Five colors, three thicknesses, and it all fades by itself a few
   seconds after everyone stops. A yes is for that person and that call; the sharer can take
   it back any time (the pencil on their share's picture, or right-click the share button).
   End-to-end encrypted like the call.
@@ -353,9 +358,14 @@ it, and you get the `pyr-server` and `pyr-bot` commands. Updates ask for your pa
 ("Pyr needs your password to install its update"); the package is checked again as root,
 where nothing else can change it, before it's installed. It works on Ubuntu 22.04 or
 newer, Linux Mint 21+, Pop!_OS 22.04+ and Debian 12+. Linux packages are built less often
-than the Windows app, so the Linux version can be a little behind. On Wayland desktops,
-screen sharing and push-to-talk outside the window don't work yet; pick the Xorg session at
-the login screen (for example "Ubuntu on Xorg") to use them.
+than the Windows app, so the Linux version can be a little behind.
+
+**On Wayland desktops:** push-to-talk works outside Pyr's window through your desktop's
+shortcuts (Hyprland, KDE and GNOME). On Hyprland (Omarchy's desktop) the mute shortcut, the
+soundboard's keys and the AFK key do too (0.16.23); elsewhere Pyr hears those in its own window,
+and while a program that runs through X11 (most games) is in front. Whole monitors can be shared
+on Hyprland, Sway and the like. Not on GNOME or KDE yet: pick the Xorg session at the login
+screen (for example "Ubuntu on Xorg") for that.
 
 **Any other Linux (Arch, Omarchy, Fedora and the rest, 64-bit), 0.16.7:** run
 `curl -fsSL https://pyr.gg/install.sh | sh` in a terminal (as yourself, not with sudo). Pyr
@@ -805,8 +815,8 @@ through it. Renting is tested against a stand-in for DigitalOcean's API that fol
 documented requests and answers. **Not tested here: the real DigitalOcean API and
 payment** (the sandbox can't reach DigitalOcean), and real cloud firewalls.
 
-Known gaps: pictures are the only attachments (no other files yet), no message search or threads, no macOS app, screen sharing on Wayland
-isn't implemented (X11 works), stream sound is Windows-only, software H.264 only (no GPU
+Known gaps: pictures are the only attachments (no other files yet), no message search or threads, no macOS app, screen sharing on
+GNOME's and KDE's Wayland isn't implemented (Hyprland, Sway and X11 work), stream sound is Windows-only, software H.264 only (no GPU
 encoding yet), no simulcast, no mobile or web client. The roadmap is in
 [ARCHITECTURE.md](ARCHITECTURE.md#roadmap).
 
