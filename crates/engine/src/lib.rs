@@ -54,6 +54,8 @@ pub mod soundboard;
 pub mod state;
 pub mod verify;
 pub mod video;
+#[cfg(target_os = "linux")]
+mod wl;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -819,6 +821,9 @@ pub struct Engine {
     _ptt: Option<hotkey::PttWatcher>,
     /// Keys that play soundboard sounds.
     _keys: Option<hotkey::ComboWatcher>,
+    /// The AFK key through Hyprland (0.16.23; None elsewhere).
+    #[cfg(target_os = "linux")]
+    _afk_there: Option<hotkey::wayland::AfkShortcut>,
 }
 
 impl Engine {
@@ -1010,10 +1015,28 @@ impl Engine {
         } else {
             None
         };
+        // (0.16.23) The AFK key on Hyprland, passed on by it whatever program it's pressed in.
+        #[cfg(target_os = "linux")]
+        let afk_there = if opts.push_to_talk {
+            let s2 = shared.clone();
+            hotkey::wayland::AfkShortcut::new(opts.profile.as_deref(), Arc::new(move || afk::key_there(&s2)), opts.repaint.clone()).inspect(|a| {
+                *shared.afk.key_down.lock() = Some(a.down.clone());
+                a.set(&shared.state.read_recursive().settings.afk_key);
+            })
+        } else {
+            None
+        };
         // Bugs report themselves: crashes in any thread, and errors as they're shown.
         bugs::register(&shared);
         bugs::watch_errors(shared.clone());
-        let engine = Engine { shared, _rt: rt, _ptt: ptt, _keys: keys };
+        let engine = Engine {
+            shared,
+            _rt: rt,
+            _ptt: ptt,
+            _keys: keys,
+            #[cfg(target_os = "linux")]
+            _afk_there: afk_there,
+        };
         Ok(engine)
     }
 
@@ -2134,6 +2157,29 @@ impl Engine {
         self._keys.as_ref()?.take_recorded()
     }
 
+    /// (0.16.23) A key pressed in Pyr's own window, with what's held with it ("LControl+F9"): on
+    /// Wayland nothing else hears it there. A shortcut being recorded takes it; the AFK key goes off
+    /// (not one that types on its own, while one of Pyr's boxes has the keys).
+    pub fn pressed_in_window(&self, combo: &str) {
+        if self._keys.as_ref().is_some_and(|k| k.record_here(combo)) {
+            return;
+        }
+        let afk_key = self.shared.state.read_recursive().settings.afk_key.clone();
+        if hotkey::sets_off(&afk_key, combo) {
+            afk::key_there(&self.shared);
+        }
+    }
+
+    /// On Wayland, what the desktop does with the AFK key, for the settings (None elsewhere;
+    /// `Without`: no more than Pyr's own window and X11's programs).
+    pub fn afk_wayland_note(&self) -> Option<hotkey::WaylandNote> {
+        #[cfg(target_os = "linux")]
+        if hotkey::wayland::is_wayland() {
+            return Some(self._afk_there.as_ref().map_or(hotkey::WaylandNote::Without(String::new()), |a| a.note().into()));
+        }
+        None
+    }
+
     /// Whether soundboard keys and the mute shortcut work here (they need the keyboard's
     /// state, like push-to-talk).
     pub fn sound_keys_available(&self) -> bool {
@@ -2214,7 +2260,14 @@ impl Engine {
     pub fn add_sound_from(&self, key: &str, name: &str, emoji: &str, volume: f32, pcm: soundboard::Pcm, start: f32, end: f32) {
         let shared = self.shared.clone();
         let (key, name, emoji) = (key.to_string(), name.to_string(), emoji.to_string());
-        let me = Engine { shared: self.shared.clone(), _rt: None, _ptt: None, _keys: None };
+        let me = Engine {
+            shared: self.shared.clone(),
+            _rt: None,
+            _ptt: None,
+            _keys: None,
+            #[cfg(target_os = "linux")]
+            _afk_there: None,
+        };
         self.shared.rt.spawn(async move {
             let made = tokio::task::spawn_blocking(move || soundboard::encode(&soundboard::prepare(&pcm, start, end))).await;
             match made {
@@ -4149,6 +4202,10 @@ impl Engine {
             if let Some(k) = &self._keys {
                 k.set_combos(&anywhere_combos(&settings));
             }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(a) = &self._afk_there {
+            a.set(&settings.afk_key);
         }
         // Someone's soundboard just muted: their sounds playing now stop too.
         let newly_muted: Vec<&String> = settings.soundboard_muted.iter().filter(|u| !old.soundboard_muted.contains(u)).collect();

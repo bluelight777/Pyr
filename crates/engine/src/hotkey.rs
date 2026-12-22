@@ -11,6 +11,8 @@ use std::time::Duration;
 use parking_lot::Mutex;
 
 #[cfg(target_os = "linux")]
+pub mod presses;
+#[cfg(target_os = "linux")]
 pub mod wayland;
 #[cfg(target_os = "linux")]
 pub mod x11keys;
@@ -158,18 +160,26 @@ impl PttWatcher {
     pub fn wayland_note(&self) -> Option<WaylandNote> {
         #[cfg(target_os = "linux")]
         if let Some(w) = &self.wayland {
-            return Some(match w.note() {
-                wayland::Note::Idle | wayland::Note::Asking => WaylandNote::Asking,
-                wayland::Note::Desktop(says) => WaylandNote::Desktop(says),
-                wayland::Note::Hyprland(key) => WaylandNote::Hyprland(key),
-                wayland::Note::Without(why) => WaylandNote::Without(why),
-            });
+            return Some(w.note().into());
         }
         None
     }
 }
 
-/// What the desktop does with push to talk's key, on Wayland (see `wayland`).
+#[cfg(target_os = "linux")]
+impl From<wayland::Note> for WaylandNote {
+    fn from(n: wayland::Note) -> WaylandNote {
+        match n {
+            wayland::Note::Idle | wayland::Note::Asking => WaylandNote::Asking,
+            wayland::Note::Desktop(says) => WaylandNote::Desktop(says),
+            wayland::Note::Hyprland(key) => WaylandNote::Hyprland(key),
+            wayland::Note::Without(why) => WaylandNote::Without(why),
+        }
+    }
+}
+
+/// What the desktop does with push to talk's key, on Wayland (see `wayland`; the AFK key's too,
+/// 0.16.23).
 #[derive(Clone, Debug, PartialEq)]
 pub enum WaylandNote {
     /// Asking the desktop for its shortcut.
@@ -380,9 +390,38 @@ impl ComboWatcher {
         self.recording.store(on, Ordering::Relaxed);
     }
 
+    /// A combination pressed in Pyr's own window (the app says, on Wayland, where nothing else hears
+    /// keys there: 0.16.23), taken if one's being recorded. Whether it was.
+    pub fn record_here(&self, combo: &str) -> bool {
+        let taken = self.recording.swap(false, Ordering::Relaxed);
+        if taken {
+            *self.recorded.lock() = Some(combo.to_string());
+        }
+        taken
+    }
+
     pub fn take_recorded(&self) -> Option<String> {
         self.recorded.lock().take()
     }
+}
+
+/// Whether pressing `now` ("LControl+F9", as Pyr's own window hears it on Wayland: a modifier's left
+/// there, whichever it was) sets off `combo`: its key, with what it's held with held too (more held
+/// is fine, as [`going_off`] has it).
+pub fn sets_off(combo: &str, now: &str) -> bool {
+    let parts = |c: &str| -> Option<(Vec<device_query::Keycode>, Vec<device_query::Keycode>)> {
+        use device_query::Keycode::*;
+        let left = |k| match k {
+            RControl => LControl,
+            RShift => LShift,
+            RAlt => LAlt,
+            RMeta => LMeta,
+            other => other,
+        };
+        Some(parse_combo(c)?.into_iter().map(left).partition(is_modifier))
+    };
+    let (Some((held, key)), Some((held_now, key_now))) = (parts(combo), parts(now)) else { return false };
+    !key.is_empty() && key == key_now && held.iter().all(|m| held_now.contains(m))
 }
 
 impl Drop for ComboWatcher {
@@ -414,6 +453,21 @@ mod tests {
         for fine in ["F8", "Numpad7", "PageUp", "LControl+A", "LShift+Key1", "RAlt+Space"] {
             assert!(!needs_modifier(fine), "{fine}");
         }
+    }
+
+    /// (0.16.23) What Pyr's own window hears on Wayland sets off a combination as X11 would: either
+    /// side's modifier, more held or not; and it can be recorded.
+    #[test]
+    fn a_key_in_pyrs_own_window_on_wayland() {
+        assert!(sets_off("F9", "F9") && sets_off("F9", "LControl+F9"));
+        assert!(sets_off("RControl+F9", "LControl+F9") && sets_off("LAlt+LControl+F9", "LAlt+LControl+LShift+F9"));
+        assert!(!sets_off("LControl+F9", "F9") && !sets_off("F9", "F10") && !sets_off("", "F9") && !sets_off("Nope", "F9"));
+        let w = ComboWatcher { stop: Arc::default(), combos: Arc::default(), recording: Arc::default(), recorded: Arc::default(), thread: None };
+        assert!(!w.record_here("F9") && w.take_recorded().is_none(), "nothing's being recorded");
+        w.record(true);
+        assert!(w.record_here("LControl+F9"));
+        assert!(!w.record_here("F10"), "one, and no more");
+        assert_eq!(w.take_recorded().as_deref(), Some("LControl+F9"));
     }
 
     /// 0.13.28's: Copy, Paste and the like are taken (with exactly their modifier); a longer

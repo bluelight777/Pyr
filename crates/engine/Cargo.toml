@@ -100,8 +100,8 @@ nokhwa = { version = "0.10.11", features = ["input-avfoundation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # (screensaver: how long since the last key or mouse move, for idle; xinput: the mouse's side
-# buttons held, for push to talk.)
-x11rb = { version = "0.13", features = ["screensaver", "xinput"] }
+# buttons held, for push to talk; shape: what people draw on my screen lets clicks through, 0.16.23.)
+x11rb = { version = "0.13", features = ["screensaver", "xinput", "shape"] }
 # Push to talk on Wayland: the desktop's global shortcuts (the XDG GlobalShortcuts portal), on the
 # engine's own runtime (tokio, as rfd has it in the app).
 ashpd = { version = "0.11.1", default-features = false, features = ["tokio"] }
@@ -116,6 +116,8 @@ wayland-client = "0.31.15"
 wayland-scanner = "0.31.11"
 wayland-backend = "0.3.17"
 wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+# (0.16.23) A key or a click anywhere, to end AFK on Hyprland (ext-idle-notify, hotkey/presses.rs).
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 memmap2 = "0.9.11"
 libc = "0.2.190"
 nokhwa = { version = "0.10.11", features = ["input-v4l"] }

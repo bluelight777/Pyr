@@ -26,6 +26,14 @@
 //!   (`hyprctl eval`, `hl.bind(<key>, hl.dsp.global(<name>), { non_consuming = true, ... })`), and
 //!   either way looked for in Hyprland's list of binds before it's taken as made.
 //! - The portal stays for KDE and GNOME, and for a Hyprland that doesn't offer its own.
+//!
+//! (0.16.23) The AFK key goes the same way ([`AfkShortcut`]; Blue, Dec 22: "AFK key on Hyprland"), and
+//! all of it's tried on Hyprland itself since (0.57.2, headless). Its list of binds says nothing of
+//! the shortcut a Lua bind is for, so push to talk's bind was made three times over whenever it was
+//! turned on, and the settings said Hyprland wouldn't bind it, though it did. So a Lua bind now has
+//! its shortcut's name in its description, which the list does say, and is kept by that name in a
+//! table of Pyr's own there (`pyr_binds`): never two for one shortcut, and gone when the key changes
+//! or Pyr closes.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -84,9 +92,14 @@ struct Inner {
     /// Hyprland: the shortcut's whole name once it's there, and the key bound to it now.
     hypr_name: Option<String>,
     hypr_bound: Option<String>,
-    /// (0.16.19) That bind made through Lua (`eval`): there's no taking one away by its key alone
-    /// without taking the key's other binds with it, so it stays (it does nothing once Pyr's gone).
+    /// (0.16.19) That bind made through Lua (`eval`), so taken away through it too ([`lua_unbind`]).
     hypr_lua: bool,
+}
+
+impl Inner {
+    fn new() -> Inner {
+        Inner { want: None, asked: false, note: Note::Idle, hypr_name: None, hypr_bound: None, hypr_lua: false }
+    }
 }
 
 pub struct WaylandPtt {
@@ -102,9 +115,8 @@ pub struct WaylandPtt {
 
 impl WaylandPtt {
     pub fn new(rt: tokio::runtime::Handle, profile: Option<&str>, on_change: Arc<dyn Fn() + Send + Sync>) -> WaylandPtt {
-        let inner = Inner { want: None, asked: false, note: Note::Idle, hypr_name: None, hypr_bound: None, hypr_lua: false };
-        let (inner, down, id) = (Arc::new(Mutex::new(inner)), Arc::new(AtomicBool::new(false)), shortcut_id(profile));
-        let direct = hyprland::Ipc::here().and_then(|ipc| direct::Direct::start(ipc, id.clone(), inner.clone(), down.clone(), on_change.clone()));
+        let (inner, down, id) = (Arc::new(Mutex::new(Inner::new())), Arc::new(AtomicBool::new(false)), shortcut_id(profile));
+        let direct = hyprland::Ipc::here().and_then(|ipc| direct::Direct::start(ipc, PUSH_TO_TALK, id.clone(), inner.clone(), down.clone(), on_change.clone()));
         WaylandPtt { down, inner, rt, id, on_change, direct }
     }
 
@@ -152,22 +164,146 @@ impl WaylandPtt {
 }
 
 impl Drop for WaylandPtt {
-    /// Pyr closing: the bind it made through `keyword` goes (left behind it would do nothing, as
-    /// the shortcut's gone with Pyr, but it's not Pyr's to leave). (`direct`'s stay: each is on a
-    /// shortcut of its own that goes with Pyr, and taking one away by its key would take the key's
+    /// Pyr closing: the bind it made goes (left behind it would do nothing, as the shortcut's gone
+    /// with Pyr, but it's not Pyr's to leave). (`direct`'s thread takes its own away, those made
+    /// through Lua: one through `keyword` stays, as taking it away by its key would take the key's
     /// other binds with it.)
     fn drop(&mut self) {
         if self.direct.is_some() {
             return;
         }
         let mut g = self.inner.lock();
-        if g.hypr_lua {
-            return;
-        }
         if let (Some(old), Some(ipc)) = (g.hypr_bound.take(), hyprland::Ipc::here()) {
-            let _ = ipc.request(&format!("keyword unbind ,{old}"));
+            let _ = match &g.hypr_name {
+                Some(name) if g.hypr_lua => ipc.request(&lua_unbind(name)),
+                _ => ipc.request(&format!("keyword unbind ,{old}")),
+            };
         }
     }
+}
+
+/// (0.16.23) What a shortcut's for: what Hyprland calls it and says its key does, and how Pyr's name
+/// for its key is Hyprland's.
+#[derive(Clone, Copy)]
+struct What {
+    title: &'static str,
+    does: fn(&str) -> String,
+    keys: fn(&str) -> Option<Keys>,
+}
+
+const PUSH_TO_TALK: What = What { title: "Push to talk (Pyr)", does: |key| format!("Hold {key} to talk in Pyr"), keys: |key| hypr_key(key).map(Keys::alone) };
+const AFK: What = What { title: "AFK (Pyr)", does: |keys| format!("Press {keys} to be AFK in Pyr"), keys: hypr_combo };
+
+/// (0.16.23) The AFK key on Hyprland, as push to talk's goes: Hyprland passes it on to Pyr whatever
+/// program it's pressed in, and leaves it to that program too.
+pub struct AfkShortcut {
+    /// It's held now.
+    pub down: Arc<AtomicBool>,
+    inner: Arc<Mutex<Inner>>,
+    direct: direct::Direct,
+}
+
+impl AfkShortcut {
+    /// On Hyprland, if it offers its shortcuts (None elsewhere). `pressed`: the key went down;
+    /// `on_change`: what [`AfkShortcut::note`] says changed.
+    pub fn new(profile: Option<&str>, pressed: Arc<dyn Fn() + Send + Sync>, on_change: Arc<dyn Fn() + Send + Sync>) -> Option<AfkShortcut> {
+        let ipc = hyprland::Ipc::here()?;
+        let (inner, down) = (Arc::new(Mutex::new(Inner::new())), Arc::new(AtomicBool::new(false)));
+        let direct = direct::Direct::start(ipc, AFK, afk_id(profile), inner.clone(), down.clone(), went_down(down.clone(), pressed, on_change))?;
+        Some(AfkShortcut { down, inner, direct })
+    }
+
+    /// The AFK key ("LControl+F9"), or none.
+    pub fn set(&self, combo: &str) {
+        let want = (!combo.is_empty()).then(|| combo.to_string());
+        {
+            let mut g = self.inner.lock();
+            if g.want == want {
+                return;
+            }
+            g.want = want.clone();
+        }
+        self.direct.want(want);
+    }
+
+    pub fn note(&self) -> Note {
+        self.inner.lock().note.clone()
+    }
+}
+
+/// What a shortcut's `on_change` does when only its going down matters.
+fn went_down(down: Arc<AtomicBool>, pressed: Arc<dyn Fn() + Send + Sync>, on_change: Arc<dyn Fn() + Send + Sync>) -> Arc<dyn Fn() + Send + Sync> {
+    let was = AtomicBool::new(false);
+    Arc::new(move || {
+        let now = down.load(Ordering::Relaxed);
+        if now && !was.swap(now, Ordering::Relaxed) {
+            pressed();
+        } else {
+            was.store(now, Ordering::Relaxed);
+        }
+        on_change();
+    })
+}
+
+/// The AFK key's shortcut's id, each profile's its own (as push to talk's).
+fn afk_id(profile: Option<&str>) -> String {
+    shortcut_id(profile).replacen("push-to-talk", "afk", 1)
+}
+
+/// (0.16.23) A bind's keys, as Hyprland names them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keys {
+    /// Held with it ("CTRL", "SHIFT", "ALT", "SUPER"). None: a key on its own, which goes off
+    /// whatever else is held.
+    pub mods: Vec<&'static str>,
+    pub key: String,
+}
+
+impl Keys {
+    pub fn alone(key: String) -> Keys {
+        Keys { mods: Vec::new(), key }
+    }
+
+    /// As Hyprland's own config language has them ("CTRL SHIFT,code:75").
+    fn keyword(&self) -> String {
+        format!("{},{}", self.mods.join(" "), self.key)
+    }
+}
+
+/// As Lua has them ("CTRL + SHIFT + code:75").
+impl std::fmt::Display for Keys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for m in &self.mods {
+            write!(f, "{m} + ")?;
+        }
+        f.write_str(&self.key)
+    }
+}
+
+/// (0.16.23) A combination ("LControl+F9") as Hyprland's binds have it: the key by its place on the
+/// keyboard (`code:75`: X11's number for it, whatever the layout writes on it, as `x11keys` reads
+/// keys), and what's held with it, left or right (Hyprland doesn't tell them apart).
+pub fn hypr_combo(combo: &str) -> Option<Keys> {
+    use device_query::Keycode::*;
+    let mut mods = Vec::new();
+    let mut key = None;
+    for k in super::parse_combo(combo)? {
+        let m = match k {
+            LControl | RControl => "CTRL",
+            LShift | RShift => "SHIFT",
+            LAlt | RAlt | LOption | ROption => "ALT",
+            LMeta | RMeta | Command | RCommand => "SUPER",
+            other if key.is_none() => {
+                key = Some(format!("code:{}", super::x11keys::number(&other)?));
+                continue;
+            }
+            _ => return None,
+        };
+        if !mods.contains(&m) {
+            mods.push(m);
+        }
+    }
+    Some(Keys { mods, key: key? })
 }
 
 /// The key as the XDG shortcuts spec names it, for the desktop to suggest (KDE, GNOME): not the
@@ -210,6 +346,8 @@ pub fn hypr_key(key: &str) -> Option<String> {
 /// `i` goes off whatever else is held, `p` even when a program asks for every key (a game, a
 /// remote desktop). An older Hyprland that doesn't know a flag says so, and the next is tried.
 pub const BIND_FLAGS: [&str; 3] = ["bindnip", "bindni", "bindn"];
+/// The same for keys held together: those and no others (without `i`).
+const COMBO_BIND_FLAGS: [&str; 2] = ["bindnp", "bindn"];
 
 /// Bring Hyprland's bind into line with what's wanted: the key bound to the shortcut while push to
 /// talk's on, none while it's off. (One at a time; the state's not held while Hyprland's asked.)
@@ -226,15 +364,10 @@ fn rebind(inner: &Mutex<Inner>, ipc: &Option<hyprland::Ipc>) {
         return;
     }
     if let Some(old) = bound {
-        if inner.lock().hypr_lua {
-            // (One made through Lua can't be taken away by its key alone: it stays, setting off
-            // push to talk too, until Hyprland reads its config again.)
-            tracing::info!(%old, "push to talk: the old key's bind (Lua) stays until Hyprland's config is read again");
-        } else {
-            match ipc.request(&format!("keyword unbind ,{old}")) {
-                Ok(r) if r.trim() == "ok" => {}
-                r => tracing::info!(reply = ?r, "push to talk: Hyprland didn't take the old key's bind away"),
-            }
+        let away = if inner.lock().hypr_lua { lua_unbind(&name) } else { format!("keyword unbind ,{old}") };
+        match ipc.request(&away) {
+            Ok(r) if r.trim() == "ok" => {}
+            r => tracing::info!(reply = ?r, "push to talk: Hyprland didn't take the old key's bind away"),
         }
         let mut g = inner.lock();
         g.hypr_bound = None;
@@ -244,7 +377,7 @@ fn rebind(inner: &Mutex<Inner>, ipc: &Option<hyprland::Ipc>) {
         inner.lock().note = Note::Idle;
         return;
     };
-    match bind(ipc, &key, &name, false) {
+    match bind(ipc, &Keys::alone(key.clone()), &name, false) {
         Ok(how) => {
             let mut g = inner.lock();
             g.hypr_bound = Some(key.clone());
@@ -270,21 +403,36 @@ pub enum Bound {
 /// front too, `ignore_mods` goes off whatever else is held, `dont_inhibit` even when a program asks
 /// for every key. A Hyprland that doesn't take one says so, and the next is tried.
 pub const LUA_OPTS: [&str; 3] = ["non_consuming = true, ignore_mods = true, dont_inhibit = true", "non_consuming = true, ignore_mods = true", "non_consuming = true"];
+/// The same for keys held together: those and no others.
+const COMBO_LUA_OPTS: [&str; 2] = ["non_consuming = true, dont_inhibit = true", "non_consuming = true"];
 
-/// (0.16.19) `key` (Hyprland's name for it) bound to the global shortcut `name` (`<app id>:<id>`)
-/// the way this Hyprland takes binds: `keyword` (its own config language), else Lua (`eval`).
-/// Taken as made only once Hyprland's list of binds has it, where it gives one (a Lua config's
-/// `keyword` may say "ok" and bind nothing). `own`: the shortcut is this key's alone (`direct`'s),
-/// so one already in the list is this bind, made before.
-pub fn bind(ipc: &hyprland::Ipc, key: &str, name: &str, own: bool) -> Result<Bound, String> {
+/// (0.16.23) `keys` bound to the shortcut `name` in Lua, for `eval`: the one bound to it before gone
+/// first, and this one kept by its name, to be taken away by it ([`lua_unbind`]). Its description has
+/// the shortcut's name: all Hyprland's list of binds (0.57's) says of it.
+fn lua_bind(keys: &Keys, name: &str, opts: &str) -> String {
+    format!("{}; pyr_binds = pyr_binds or {{}}; pyr_binds[\"{name}\"] = hl.bind(\"{keys}\", hl.dsp.global(\"{name}\"), {{ {opts}, description = \"Pyr: {name}\" }})", lua_unbind(name))
+}
+
+/// (0.16.23) The bind [`lua_bind`] made for the shortcut `name` taken away, if there is one.
+fn lua_unbind(name: &str) -> String {
+    format!("eval if pyr_binds and pyr_binds[\"{name}\"] then pcall(function() pyr_binds[\"{name}\"]:unbind() end) pyr_binds[\"{name}\"] = nil end")
+}
+
+/// (0.16.19) `keys` bound to the global shortcut `name` (`<app id>:<id>`) the way this Hyprland takes
+/// binds: `keyword` (its own config language), else Lua (`eval`). One made with `keyword` is taken as
+/// made only once Hyprland's list of binds has it, where it gives one (a Lua config's `keyword` may
+/// say "ok" and bind nothing). `own`: the shortcut is these keys' alone (`direct`'s), so one already
+/// in the list is this bind, made before.
+pub fn bind(ipc: &hyprland::Ipc, keys: &Keys, name: &str, own: bool) -> Result<Bound, String> {
     if own && ipc.has_bind(name) == Some(true) {
         return Ok(Bound::Already);
     }
+    let alone = keys.mods.is_empty();
     let mut why = String::new();
-    for flags in BIND_FLAGS {
-        match ipc.request(&format!("keyword {flags} ,{key},global,{name}")) {
+    for flags in if alone { &BIND_FLAGS[..] } else { &COMBO_BIND_FLAGS[..] } {
+        match ipc.request(&format!("keyword {flags} {},global,{name}", keys.keyword())) {
             Ok(r) if r.trim() == "ok" && ipc.has_bind(name) != Some(false) => {
-                tracing::info!(%flags, %key, %name, "push to talk: Hyprland binds it");
+                tracing::info!(%flags, %keys, %name, "Hyprland binds it");
                 return Ok(Bound::Keyword);
             }
             Ok(r) if r.trim() == "ok" => why = "it said ok, and bound nothing (a Lua config)".into(),
@@ -292,19 +440,18 @@ pub fn bind(ipc: &hyprland::Ipc, key: &str, name: &str, own: bool) -> Result<Bou
             Err(e) => why = e.to_string(),
         }
     }
-    for opts in LUA_OPTS {
-        let lua = format!("hl.bind(\"{key}\", hl.dsp.global(\"{name}\"), {{ {opts} }})");
-        match ipc.request(&format!("eval {lua}")) {
-            Ok(r) if r.trim() == "ok" && ipc.has_bind(name) != Some(false) => {
-                tracing::info!(%opts, %key, %name, "push to talk: Hyprland binds it (Lua)");
+    for opts in if alone { &LUA_OPTS[..] } else { &COMBO_LUA_OPTS[..] } {
+        match ipc.request(&lua_bind(keys, name, opts)) {
+            // (Lua's "ok": it ran, and hl.bind fails with an error.)
+            Ok(r) if r.trim() == "ok" => {
+                tracing::info!(%opts, %keys, %name, "Hyprland binds it (Lua)");
                 return Ok(Bound::Lua);
             }
-            Ok(r) if r.trim() == "ok" => why = "it said ok, and bound nothing".into(),
             Ok(r) => why = r.trim().to_string(),
             Err(e) => why = e.to_string(),
         }
     }
-    tracing::warn!(%key, %why, "push to talk: Hyprland wouldn't bind it");
+    tracing::warn!(%keys, %name, %why, "Hyprland wouldn't bind it");
     Err(why)
 }
 
@@ -420,13 +567,13 @@ async fn portal(inner: Arc<Mutex<Inner>>, down: Arc<AtomicBool>, id: String, tri
 /// (its own, so that what Hyprland might say against it ends that connection, not Pyr's window's):
 /// one shortcut for the key push to talk's on, `pyr:<id>-<key>`, bound to the key (`bind`), going
 /// down and coming back up from Hyprland. A thread of its own waits on Hyprland and on what's
-/// asked of it; Hyprland's config read again, the bind's made again.
+/// asked of it; Hyprland's config read again, the bind's made again. (0.16.23: and the AFK key's,
+/// [`AFK`], with another of each.)
 mod direct {
     use super::hypr_proto::hyprland_global_shortcut_v1::{self, HyprlandGlobalShortcutV1};
     use super::hypr_proto::hyprland_global_shortcuts_manager_v1::HyprlandGlobalShortcutsManagerV1;
-    use super::{Inner, Note, hyprland};
+    use super::{Inner, Keys, Note, What, hyprland};
     use parking_lot::Mutex;
-    use std::os::fd::AsRawFd;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc;
@@ -438,7 +585,7 @@ mod direct {
     pub const APP_ID: &str = "pyr";
 
     enum Cmd {
-        /// Push to talk on this key (Pyr's name for it), or off.
+        /// The shortcut on this key (Pyr's name for it), or none.
         Want(Option<String>),
         /// Hyprland's config read again: the bind made again.
         Rebind,
@@ -449,8 +596,8 @@ mod direct {
     }
 
     struct Current {
-        /// Hyprland's name for the key, and the shortcut's whole name.
-        key: String,
+        /// Hyprland's name for its keys, and the shortcut's whole name.
+        keys: Keys,
         name: String,
         shortcut: HyprlandGlobalShortcutV1,
         n: u64,
@@ -472,7 +619,7 @@ mod direct {
 
     impl Dispatch<HyprlandGlobalShortcutV1, u64> for State {
         fn event(state: &mut Self, _: &HyprlandGlobalShortcutV1, event: hyprland_global_shortcut_v1::Event, n: &u64, _: &Connection, _: &QueueHandle<Self>) {
-            // (only the shortcut of the key push to talk's on now)
+            // (only the shortcut of the key it's on now)
             if state.current.as_ref().is_none_or(|c| c.n != *n) {
                 return;
             }
@@ -498,19 +645,20 @@ mod direct {
             Ok(Wl { queue, state: State { down, on_change, current: None }, manager })
         }
 
-        /// The shortcut for `key` (Hyprland's name for it), the one before gone: its whole name.
-        pub fn register(&mut self, base: &str, key: &str, n: u64) -> Result<String, String> {
+        /// The shortcut for `keys`, the one before gone: its whole name.
+        pub fn register(&mut self, what: &What, base: &str, keys: &Keys, n: u64) -> Result<String, String> {
             self.drop_current();
             let qh = self.queue.handle();
-            let id = format!("{base}-{}", super::key_slug(key));
-            let shortcut = self.manager.register_shortcut(id.clone(), APP_ID.into(), "Push to talk (Pyr)".into(), format!("Hold {key} to talk in Pyr"), &qh, n);
+            let says = keys.to_string();
+            let id = format!("{base}-{}", super::key_slug(&says));
+            let shortcut = self.manager.register_shortcut(id.clone(), APP_ID.into(), what.title.into(), (what.does)(&says), &qh, n);
             self.queue.roundtrip(&mut self.state).map_err(|e| format!("Hyprland didn't take Pyr's shortcut ({e})"))?;
             let name = format!("{APP_ID}:{id}");
-            self.state.current = Some(Current { key: key.to_string(), name: name.clone(), shortcut, n });
+            self.state.current = Some(Current { keys: keys.clone(), name: name.clone(), shortcut, n });
             Ok(name)
         }
 
-        /// The shortcut there is gone, and push to talk's not held by it.
+        /// The shortcut there is gone, and it's not held.
         pub fn drop_current(&mut self) {
             if let Some(c) = self.state.current.take() {
                 c.shortcut.destroy();
@@ -521,57 +669,38 @@ mod direct {
             }
         }
 
-        /// The key and the whole name of the shortcut there is.
-        pub fn current(&self) -> Option<(String, String)> {
-            self.state.current.as_ref().map(|c| (c.key.clone(), c.name.clone()))
+        /// The keys and the whole name of the shortcut there is.
+        pub fn current(&self) -> Option<(Keys, String)> {
+            self.state.current.as_ref().map(|c| (c.keys.clone(), c.name.clone()))
         }
 
-        /// What Hyprland's said, waiting up to `wait_ms` for it. (Nothing there to read or no room
-        /// to write just now isn't the connection going: it's tried again next time round.)
+        /// What Hyprland's said, waiting up to `wait_ms` for it.
         pub fn pump(&mut self, wait_ms: i32) -> Result<(), String> {
-            use wayland_client::backend::WaylandError;
-            let busy = |e: &WaylandError| matches!(e, WaylandError::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock);
-            match self.queue.flush() {
-                Err(e) if !busy(&e) => return Err(e.to_string()),
-                _ => {}
-            }
-            self.queue.dispatch_pending(&mut self.state).map_err(|e| e.to_string())?;
-            if let Some(guard) = self.queue.prepare_read() {
-                let mut fds = [libc::pollfd { fd: guard.connection_fd().as_raw_fd(), events: libc::POLLIN, revents: 0 }];
-                // SAFETY: one pollfd, for the connection's descriptor the guard holds open.
-                let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, wait_ms) };
-                if ready > 0 {
-                    match guard.read() {
-                        Err(e) if !busy(&e) => return Err(e.to_string()),
-                        _ => {}
-                    }
-                }
-            }
-            self.queue.dispatch_pending(&mut self.state).map_err(|e| e.to_string())?;
-            Ok(())
+            crate::wl::pump(&mut self.queue, &mut self.state, wait_ms)
         }
     }
 
     impl Direct {
         /// On Hyprland: its shortcuts asked of it, if it offers them (None: the portal's way).
-        pub fn start(ipc: hyprland::Ipc, base: String, inner: Arc<Mutex<Inner>>, down: Arc<AtomicBool>, on_change: Arc<dyn Fn() + Send + Sync>) -> Option<Direct> {
+        pub fn start(ipc: hyprland::Ipc, what: What, base: String, inner: Arc<Mutex<Inner>>, down: Arc<AtomicBool>, on_change: Arc<dyn Fn() + Send + Sync>) -> Option<Direct> {
             let conn = match Connection::connect_to_env() {
                 Ok(c) => c,
                 Err(e) => {
-                    tracing::info!("push to talk: no Wayland connection for Hyprland's shortcut ({e}): the portal's way");
+                    tracing::info!("{}: no Wayland connection for Hyprland's shortcut ({e})", what.title);
                     return None;
                 }
             };
-            Direct::start_on(conn, Some(ipc), base, inner, down, on_change)
+            Direct::start_on(conn, Some(ipc), what, base, inner, down, on_change)
         }
 
         /// The same on a connection given (a test's stand-in Hyprland), with Hyprland's socket if
         /// there's one to bind keys with.
-        pub fn start_on(conn: Connection, ipc: Option<hyprland::Ipc>, base: String, inner: Arc<Mutex<Inner>>, down: Arc<AtomicBool>, on_change: Arc<dyn Fn() + Send + Sync>) -> Option<Direct> {
+        #[allow(clippy::too_many_arguments)]
+        pub fn start_on(conn: Connection, ipc: Option<hyprland::Ipc>, what: What, base: String, inner: Arc<Mutex<Inner>>, down: Arc<AtomicBool>, on_change: Arc<dyn Fn() + Send + Sync>) -> Option<Direct> {
             let wl = match Wl::open(&conn, down, on_change.clone()) {
                 Ok(w) => w,
                 Err(e) => {
-                    tracing::info!("push to talk: {e}: the portal's way");
+                    tracing::info!("{}: {e}", what.title);
                     return None;
                 }
             };
@@ -584,79 +713,89 @@ mod direct {
                     })
                 });
             }
-            let spawned = std::thread::Builder::new().name("pyr-ptt-hypr".into()).spawn(move || run(conn, wl, rx, ipc, base, inner, on_change));
+            let spawned = std::thread::Builder::new().name("pyr-ptt-hypr".into()).spawn(move || run(conn, wl, rx, ipc, what, base, inner, on_change));
             match spawned {
                 Ok(_) => {
-                    tracing::info!("push to talk: Hyprland's own shortcuts");
+                    tracing::info!("{}: Hyprland's own shortcuts", what.title);
                     Some(Direct { tx })
                 }
                 Err(_) => None,
             }
         }
 
-        /// Push to talk on this key (Pyr's name for it), or off.
+        /// The shortcut on this key (Pyr's name for it), or none.
         pub fn want(&self, key: Option<String>) {
             let _ = self.tx.send(Cmd::Want(key));
         }
     }
 
     /// The shortcut's thread: what's asked of it, and what Hyprland says, until Pyr's done with it
-    /// (its `Direct` dropped: the connection goes, and the shortcut with it).
-    fn run(_conn: Connection, mut wl: Wl, rx: mpsc::Receiver<Cmd>, ipc: Option<hyprland::Ipc>, base: String, inner: Arc<Mutex<Inner>>, on_change: Arc<dyn Fn() + Send + Sync>) {
+    /// (its `Direct` dropped: the connection goes, and the shortcut and its bind with it).
+    #[allow(clippy::too_many_arguments)]
+    fn run(_conn: Connection, mut wl: Wl, rx: mpsc::Receiver<Cmd>, ipc: Option<hyprland::Ipc>, what: What, base: String, inner: Arc<Mutex<Inner>>, on_change: Arc<dyn Fn() + Send + Sync>) {
         let mut n = 0u64;
         let note = |what: Note| {
             inner.lock().note = what;
             on_change();
         };
         let bind_it = |wl: &Wl| {
-            let Some((key, name)) = wl.current() else { return };
+            let Some((keys, name)) = wl.current() else { return };
             match &ipc {
-                Some(ipc) => match super::bind(ipc, &key, &name, true) {
-                    Ok(_) => note(Note::Hyprland(key)),
-                    Err(why) => note(Note::Without(format!("Hyprland wouldn't bind {key}: {why}"))),
+                Some(ipc) => match super::bind(ipc, &keys, &name, true) {
+                    Ok(_) => note(Note::Hyprland(keys.to_string())),
+                    Err(why) => note(Note::Without(format!("Hyprland wouldn't bind {keys}: {why}"))),
                 },
-                None => note(Note::Hyprland(key)),
+                None => note(Note::Hyprland(keys.to_string())),
             }
+        };
+        // The shortcut gone, and its bind (where it's Lua's: another Hyprland says it knows no such
+        // request, and nothing's lost).
+        let drop_it = |wl: &mut Wl| {
+            if let (Some((_, name)), Some(ipc)) = (wl.current(), &ipc) {
+                let _ = ipc.request(&super::lua_unbind(&name));
+            }
+            wl.drop_current();
         };
         loop {
             loop {
                 match rx.try_recv() {
                     Ok(Cmd::Want(Some(k))) => {
-                        let Some(key) = super::hypr_key(&k) else {
-                            wl.drop_current();
+                        let Some(keys) = (what.keys)(&k) else {
+                            drop_it(&mut wl);
                             note(Note::Without(format!("Hyprland has no name for {k}")));
                             continue;
                         };
-                        if wl.current().is_some_and(|(have, _)| have == key) {
+                        if wl.current().is_some_and(|(have, _)| have == keys) {
                             bind_it(&wl);
                             continue;
                         }
                         n += 1;
-                        match wl.register(&base, &key, n) {
+                        drop_it(&mut wl);
+                        match wl.register(&what, &base, &keys, n) {
                             Ok(_) => bind_it(&wl),
                             Err(why) => {
-                                tracing::warn!(%why, "push to talk: Hyprland's shortcut");
+                                tracing::warn!(%why, "{}: Hyprland's shortcut", what.title);
                                 note(Note::Without(why));
                             }
                         }
                     }
                     Ok(Cmd::Want(None)) => {
-                        wl.drop_current();
+                        drop_it(&mut wl);
                         note(Note::Idle);
                     }
                     Ok(Cmd::Rebind) => {
-                        tracing::info!("push to talk: Hyprland read its config again: binding it again");
+                        tracing::info!("{}: Hyprland read its config again: binding it again", what.title);
                         bind_it(&wl);
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
-                        wl.drop_current();
+                        drop_it(&mut wl);
                         return;
                     }
                 }
             }
             if let Err(e) = wl.pump(200) {
-                tracing::warn!("push to talk: Hyprland's shortcut went away ({e})");
+                tracing::warn!("{}: Hyprland's shortcut went away ({e})", what.title);
                 wl.state.current = None;
                 if wl.state.down.swap(false, Ordering::Relaxed) {
                     on_change();
@@ -774,6 +913,7 @@ mod tests {
         assert_eq!(shortcut_id(None), "pyr-push-to-talk");
         assert_eq!(shortcut_id(Some("test 2")), "pyr-push-to-talk-test2");
         assert_eq!(shortcut_id(Some("//")), "pyr-push-to-talk");
+        assert_eq!((afk_id(None).as_str(), afk_id(Some("test 2")).as_str()), ("pyr-afk", "pyr-afk-test2"));
     }
 
     #[test]
@@ -785,10 +925,13 @@ mod tests {
         assert_eq!(hyprland::shortcut_name_in(list, "record").as_deref(), Some("com.obsproject.Studio:record"));
     }
 
-    /// A stand-in for Hyprland's socket, its config Hyprland's own language (`lua` false: as before
-    /// 0.55, with no `p` flag) or Lua (`keyword` refused, `eval` taken, but not `dont_inhibit`): its
-    /// binds kept, listed as `hyprctl binds -j` lists them; every request written down.
-    fn stand_in_hyprland(lua: bool) -> (hyprland::Ipc, Arc<Mutex<Vec<String>>>) {
+    /// A stand-in for Hyprland's socket. Its config Hyprland's own language (`lua` false: as before
+    /// 0.55, with no `p` flag): its binds listed as `hyprctl binds -j` lists them. Or Lua, as 0.57.2
+    /// answers (asked the same things in Dec 2026): `keyword` unknown, `eval` taken, a bind's list
+    /// saying nothing of its shortcut but in its description. Every request written down, and its
+    /// binds there: (keys, what the list says it's for).
+    type Binds = Arc<Mutex<Vec<(String, String)>>>;
+    fn stand_in_hyprland(lua: bool) -> (hyprland::Ipc, Arc<Mutex<Vec<String>>>, Binds) {
         use std::io::{Read, Write};
         use std::os::unix::net::UnixListener;
         use std::sync::atomic::AtomicU32;
@@ -798,54 +941,57 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let listener = UnixListener::bind(dir.join(".socket.sock")).unwrap();
         let heard = Arc::new(Mutex::new(Vec::<String>::new()));
-        let h = heard.clone();
+        let binds: Binds = Arc::default();
+        let (h, kept) = (heard.clone(), binds.clone());
         std::thread::spawn(move || {
-            let mut binds: Vec<(String, String)> = Vec::new();
             for s in listener.incoming() {
                 let Ok(mut s) = s else { return };
                 let mut buf = [0u8; 4096];
                 let n = s.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
-                let reply = if req == "j/binds" {
-                    format!("[{}]", binds.iter().map(|(k, a)| format!("{{\"key\": \"{k}\", \"dispatcher\": \"global\", \"arg\": \"{a}\"}}")).collect::<Vec<_>>().join(","))
-                } else if let Some(rest) = req.strip_prefix("keyword ") {
-                    if lua {
-                        "keyword can't be used with a lua config, use eval".to_string()
-                    } else if rest.starts_with("bindnip ") {
-                        "Invalid bind flags".to_string()
-                    } else if let Some(b) = rest.strip_prefix("bindni ,") {
-                        let mut it = b.split(',');
-                        let (k, _, a) = (it.next().unwrap_or(""), it.next(), it.next().unwrap_or(""));
-                        binds.push((k.to_string(), a.to_string()));
-                        "ok".to_string()
-                    } else if let Some(k) = rest.strip_prefix("unbind ,") {
-                        binds.retain(|(bk, _)| bk != k);
-                        "ok".to_string()
-                    } else {
+                let mut binds = kept.lock();
+                let between = |code: &str, a: &str| code.split(a).nth(1).and_then(|r| r.split('"').next()).unwrap_or("").to_string();
+                let reply = match req.split_once(' ') {
+                    _ if req == "j/binds" => {
+                        let one = |(k, what): &(String, String)| match lua {
+                            true => format!("{{\"key\": \"{k}\", \"description\": \"{what}\", \"dispatcher\": \"HL.Dispatcher(global)\", \"arg\": \"7\"}}"),
+                            false => format!("{{\"key\": \"{k}\", \"dispatcher\": \"global\", \"arg\": \"{what}\"}}"),
+                        };
+                        format!("[{}]", binds.iter().map(one).collect::<Vec<_>>().join(","))
+                    }
+                    Some(("keyword", rest)) if !lua => {
+                        let known = ["bindni ", "bindn "].iter().find_map(|f| rest.strip_prefix(f));
+                        if let Some((mods_key, name)) = known.and_then(|b| b.split_once(",global,")) {
+                            binds.push((mods_key.to_string(), name.to_string()));
+                            "ok".to_string()
+                        } else if let Some(k) = rest.strip_prefix("unbind ") {
+                            binds.retain(|(bk, _)| bk != k);
+                            "ok".to_string()
+                        } else {
+                            "Invalid bind flags".to_string()
+                        }
+                    }
+                    Some(("eval", code)) if lua => {
+                        // (Pyr's table: the one it kept for that shortcut goes first.)
+                        let old = between(code, "pyr_binds[\"");
+                        binds.retain(|(_, what)| *what != format!("Pyr: {old}"));
+                        if code.contains("hl.bind(") {
+                            binds.push((between(code, "hl.bind(\""), between(code, "description = \"")));
+                        }
                         "ok".to_string()
                     }
-                } else if let Some(code) = req.strip_prefix("eval ") {
-                    if !lua {
-                        "unknown request".to_string()
-                    } else if code.contains("dont_inhibit") {
-                        "error: unknown bind option dont_inhibit".to_string()
-                    } else {
-                        let q: Vec<&str> = code.split('"').collect();
-                        binds.push((q[1].to_string(), q[3].to_string()));
-                        "ok".to_string()
-                    }
-                } else {
-                    "ok".to_string()
+                    _ => "unknown request".to_string(),
                 };
+                drop(binds);
                 h.lock().push(req);
                 let _ = s.write_all(reply.as_bytes());
             }
         });
-        (hyprland::Ipc { dir }, heard)
+        (hyprland::Ipc { dir }, heard, binds)
     }
 
     fn portal_inner(key: &str) -> Mutex<Inner> {
-        Mutex::new(Inner { want: Some(key.into()), asked: true, note: Note::Asking, hypr_name: Some(":pyr-push-to-talk".into()), hypr_bound: None, hypr_lua: false })
+        Mutex::new(Inner { want: Some(key.into()), asked: true, note: Note::Asking, hypr_name: Some(":pyr-push-to-talk".into()), ..Inner::new() })
     }
 
     /// The portal's way, against a Hyprland whose config is its own language: the bind's made with
@@ -853,7 +999,7 @@ mod tests {
     /// push to talk's off.
     #[test]
     fn hyprland_binds_it_and_takes_it_away() {
-        let (ipc, heard) = stand_in_hyprland(false);
+        let (ipc, heard, binds) = stand_in_hyprland(false);
         let ipc = Some(ipc);
         let inner = portal_inner("Mouse4");
         rebind(&inner, &ipc);
@@ -864,6 +1010,7 @@ mod tests {
         inner.lock().want = None;
         rebind(&inner, &ipc);
         assert_eq!(inner.lock().note, Note::Idle);
+        assert!(binds.lock().is_empty());
         assert_eq!(
             *heard.lock(),
             [
@@ -879,36 +1026,65 @@ mod tests {
         );
     }
 
-    /// (0.16.19) A Hyprland whose config is Lua (Omarchy's): `keyword` refused, the bind made
-    /// through `eval`, without the option it doesn't take; not taken away by its key (that would
-    /// take the key's other binds too).
+    /// (0.16.19, and 0.16.23 as Hyprland 0.57.2 has it) A Hyprland whose config is Lua (Omarchy's):
+    /// `keyword` unknown, the bind made through `eval`, once: its list says nothing of its shortcut
+    /// but in the description Pyr gives it. Never two for one shortcut, moved with the key, and taken
+    /// away by Pyr's own handle on it (by its key would take the key's other binds too).
     #[test]
     fn a_lua_hyprland_binds_it_through_eval() {
-        let (ipc, heard) = stand_in_hyprland(true);
-        let ipc = Some(ipc);
+        let (ipc, heard, binds) = stand_in_hyprland(true);
+        binds.lock().push(("mouse:275".into(), "the person's own".into()));
         let inner = portal_inner("Mouse4");
-        rebind(&inner, &ipc);
+        rebind(&inner, &Some(ipc.clone()));
         assert_eq!(inner.lock().note, Note::Hyprland("mouse:275".into()));
         assert!(inner.lock().hypr_lua);
         let h = heard.lock().clone();
         assert_eq!(h[..3], ["keyword bindnip ,mouse:275,global,:pyr-push-to-talk", "keyword bindni ,mouse:275,global,:pyr-push-to-talk", "keyword bindn ,mouse:275,global,:pyr-push-to-talk"]);
-        assert_eq!(h[3], r#"eval hl.bind("mouse:275", hl.dsp.global(":pyr-push-to-talk"), { non_consuming = true, ignore_mods = true, dont_inhibit = true })"#);
-        assert_eq!(h[4], r#"eval hl.bind("mouse:275", hl.dsp.global(":pyr-push-to-talk"), { non_consuming = true, ignore_mods = true })"#);
-        assert_eq!(h[5], "j/binds");
-        assert_eq!(h.len(), 6);
+        assert_eq!(
+            h[3],
+            "eval if pyr_binds and pyr_binds[\":pyr-push-to-talk\"] then pcall(function() pyr_binds[\":pyr-push-to-talk\"]:unbind() end) pyr_binds[\":pyr-push-to-talk\"] = nil end; \
+             pyr_binds = pyr_binds or {}; pyr_binds[\":pyr-push-to-talk\"] = hl.bind(\"mouse:275\", hl.dsp.global(\":pyr-push-to-talk\"), \
+             { non_consuming = true, ignore_mods = true, dont_inhibit = true, description = \"Pyr: :pyr-push-to-talk\" })"
+        );
+        assert_eq!(h.len(), 4, "made once: {h:?}");
         // Bound already: found in its list, nothing more asked.
-        let ipc = ipc.unwrap();
-        assert_eq!(bind(&ipc, "mouse:275", ":pyr-push-to-talk", true), Ok(Bound::Already));
-        // The key changed: the old bind isn't taken away, and the new key's is made.
+        let mouse = Keys::alone("mouse:275".into());
+        assert_eq!(bind(&ipc, &mouse, ":pyr-push-to-talk", true), Ok(Bound::Already));
+        assert_eq!(heard.lock().len(), 5);
+        // The key changed: the old bind's gone, the new key's made, and the person's own is there still.
         inner.lock().want = Some("F13".into());
         rebind(&inner, &Some(ipc.clone()));
-        assert!(!heard.lock().iter().any(|r| r.contains("unbind")));
-        assert!(heard.lock().iter().any(|r| r.starts_with(r#"eval hl.bind("F13", "#)));
         assert_eq!(inner.lock().note, Note::Hyprland("F13".into()));
+        assert_eq!(*binds.lock(), [("mouse:275".to_string(), "the person's own".to_string()), ("F13".to_string(), "Pyr: :pyr-push-to-talk".to_string())]);
+        inner.lock().want = None;
+        rebind(&inner, &Some(ipc.clone()));
+        assert_eq!(binds.lock().len(), 1);
         // A name is found whole, not as the start of another.
         assert!(hyprland::names(r#"[{"arg": "pyr:pyr-push-to-talk-f13"}]"#, "pyr:pyr-push-to-talk-f13"));
         assert!(!hyprland::names(r#"[{"arg": "pyr:pyr-push-to-talk-f13"}]"#, "pyr:pyr-push-to-talk-f1"));
         assert!(hyprland::names(r#"hl.dsp.global(\"pyr:pyr-push-to-talk-f1\")"#, "pyr:pyr-push-to-talk-f1"));
+    }
+
+    /// (0.16.23) The AFK key's combinations as Hyprland has them: the key by its place, either
+    /// side's modifier; on its own, whatever else is held.
+    #[test]
+    fn combinations_as_hyprland_binds_them() {
+        let keys = |c: &str| hypr_combo(c).map(|k| k.to_string());
+        assert_eq!(keys("F9").as_deref(), Some("code:75"));
+        assert_eq!(keys("LControl+LShift+Numpad7").as_deref(), Some("CTRL + SHIFT + code:79"));
+        assert_eq!(keys("LControl+RControl+RAlt+Key1").as_deref(), Some("CTRL + ALT + code:10"));
+        assert_eq!(keys("LMeta+Grave").as_deref(), Some("SUPER + code:49"));
+        for none in ["", "LControl", "Nope", "A+B", "LControl+Nope"] {
+            assert_eq!(keys(none), None, "{none}");
+        }
+        let combo = hypr_combo("LControl+F9").unwrap();
+        let (ipc, heard, _) = stand_in_hyprland(false);
+        assert_eq!(bind(&ipc, &combo, "pyr:pyr-afk-ctrlcode75", true), Ok(Bound::Keyword));
+        assert_eq!(heard.lock()[1..3], ["keyword bindnp CTRL,code:75,global,pyr:pyr-afk-ctrlcode75", "keyword bindn CTRL,code:75,global,pyr:pyr-afk-ctrlcode75"]);
+        let (ipc, heard, _) = stand_in_hyprland(true);
+        assert_eq!(bind(&ipc, &combo, "pyr:pyr-afk-ctrlcode75", true), Ok(Bound::Lua));
+        let made = heard.lock().last().cloned().unwrap();
+        assert!(made.ends_with(r#"hl.bind("CTRL + code:75", hl.dsp.global("pyr:pyr-afk-ctrlcode75"), { non_consuming = true, dont_inhibit = true, description = "Pyr: pyr:pyr-afk-ctrlcode75" })"#), "{made}");
     }
 
     /// A stand-in Hyprland on the other end of a Wayland socket: its registry offers the global
@@ -1037,13 +1213,13 @@ mod tests {
         use std::time::{Duration, Instant};
         let (ours, theirs) = UnixStream::pair().unwrap();
         let (heard, press) = stand_in_wayland::serve(theirs);
-        let (ipc, ipc_heard) = stand_in_hyprland(true);
-        let inner = Arc::new(Mutex::new(Inner { want: None, asked: false, note: Note::Idle, hypr_name: None, hypr_bound: None, hypr_lua: false }));
+        let (ipc, ipc_heard, binds) = stand_in_hyprland(true);
+        let inner = Arc::new(Mutex::new(Inner::new()));
         let down = Arc::new(AtomicBool::new(false));
         let changes = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let c = changes.clone();
         let conn = wayland_client::Connection::from_socket(ours).unwrap();
-        let d = direct::Direct::start_on(conn, Some(ipc), "pyr-push-to-talk".into(), inner.clone(), down.clone(), Arc::new(move || {
+        let d = direct::Direct::start_on(conn, Some(ipc), PUSH_TO_TALK, "pyr-push-to-talk".into(), inner.clone(), down.clone(), Arc::new(move || {
             c.fetch_add(1, Ordering::Relaxed);
         }))
         .expect("the stand-in offers the manager");
@@ -1063,6 +1239,13 @@ mod tests {
         assert!(until(&|| down.load(Ordering::Relaxed)), "held down from Hyprland");
         press.send(stand_in_wayland::Do::LetGo).unwrap();
         assert!(until(&|| !down.load(Ordering::Relaxed)), "let go");
+        // (The settings changed, the key the same: nothing's made again.)
+        let made = |n: usize| ipc_heard.lock().iter().filter(|r| r.contains("hl.bind(")).count() == n;
+        assert!(made(1));
+        d.want(Some("Mouse4".into()));
+        d.want(Some("Mouse4".into()));
+        assert!(until(&|| ipc_heard.lock().iter().filter(|r| *r == "j/binds").count() == 3), "{:?}", ipc_heard.lock());
+        assert!(made(1) && binds.lock().len() == 1, "{:?}", binds.lock());
         // Another key: the first shortcut gone, one for the new key.
         d.want(Some("F13".into()));
         assert!(until(&|| inner.lock().note == Note::Hyprland("F13".into())));
@@ -1076,5 +1259,49 @@ mod tests {
         assert!(until(&|| inner.lock().note == Note::Idle && !down.load(Ordering::Relaxed)), "{:?}, down {}, heard {:?}", inner.lock().note, down.load(Ordering::Relaxed), heard.lock());
         assert!(until(&|| heard.lock().iter().filter(|x| x.starts_with("destroy ")).count() == 2));
         assert!(changes.load(Ordering::Relaxed) >= 4);
+        assert!(until(&|| binds.lock().is_empty()), "its bind too: {:?}", binds.lock());
+    }
+
+    /// (0.16.23) The AFK key the same way: a shortcut of its own, its combination bound, heard once
+    /// each time it goes down (not as it comes back up); Pyr gone, its bind too.
+    #[test]
+    fn the_afk_key_from_hyprland() {
+        use std::os::unix::net::UnixStream;
+        use std::sync::atomic::AtomicU32;
+        use std::time::{Duration, Instant};
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let (heard, press) = stand_in_wayland::serve(theirs);
+        let (ipc, _, binds) = stand_in_hyprland(true);
+        let (inner, down, pressed) = (Arc::new(Mutex::new(Inner::new())), Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
+        let p = pressed.clone();
+        let on_change = went_down(down.clone(), Arc::new(move || { p.fetch_add(1, Ordering::Relaxed); }), Arc::new(|| {}));
+        let conn = wayland_client::Connection::from_socket(ours).unwrap();
+        let direct = direct::Direct::start_on(conn, Some(ipc), AFK, afk_id(None), inner.clone(), down.clone(), on_change).unwrap();
+        let a = AfkShortcut { down: down.clone(), inner, direct };
+        let until = |what: &dyn Fn() -> bool| {
+            let t = Instant::now();
+            while !what() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            what()
+        };
+        a.set("LControl+F9");
+        assert!(until(&|| a.note() == Note::Hyprland("CTRL + code:75".into())), "{:?}", a.note());
+        assert!(heard.lock().iter().any(|h| h == "register pyr:pyr-afk-ctrlcode75 (AFK (Pyr); Press CTRL + code:75 to be AFK in Pyr)"), "{:?}", heard.lock());
+        for n in 1..=2 {
+            press.send(stand_in_wayland::Do::Press).unwrap();
+            assert!(until(&|| down.load(Ordering::Relaxed)));
+            press.send(stand_in_wayland::Do::LetGo).unwrap();
+            assert!(until(&|| !down.load(Ordering::Relaxed)));
+            assert!(until(&|| pressed.load(Ordering::Relaxed) == n));
+        }
+        assert_eq!(*binds.lock(), [("CTRL + code:75".to_string(), "Pyr: pyr:pyr-afk-ctrlcode75".to_string())]);
+        a.set("");
+        assert!(until(&|| binds.lock().is_empty() && a.note() == Note::Idle));
+        a.set("F9");
+        assert!(until(&|| binds.lock().len() == 1));
+        drop(a);
+        assert!(until(&|| binds.lock().is_empty()), "Pyr closed");
+        assert_eq!(pressed.load(Ordering::Relaxed), 2);
     }
 }

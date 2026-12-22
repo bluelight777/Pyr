@@ -1434,6 +1434,15 @@ impl eframe::App for PyrApp {
             "chat"
         });
         let engine = self.engine.clone();
+        // (0.16.23) The keys pressed in this window, for a shortcut being set and the AFK key: on
+        // Wayland nothing else hears them here. Before anything's drawn: the key that presses "Set a
+        // shortcut" isn't the shortcut.
+        #[cfg(target_os = "linux")]
+        if pyr_engine::hotkey::wayland::is_wayland() {
+            for combo in ctx.input(|i| combos_pressed(&i.events)) {
+                engine.pressed_in_window(&combo);
+            }
+        }
         let mut acts: Vec<Act> = Vec::new();
         // The moving pictures' clock: it runs only while the window's in front.
         {
@@ -4397,6 +4406,89 @@ mod tests {
         // Short links, like Discord's (pyr.gg's own pages aren't invites).
         assert!(super::is_invite("https://pyr.gg/qrslmnov") && super::is_invite("pyr.gg/invite/brethren"));
         assert!(!super::is_invite("https://pyr.gg/download") && !super::is_invite("https://pyr.gg/latest.json"));
+    }
+}
+
+/// (0.16.23) The keys pressed in Pyr's own window among `events`, each with what's held with it, as
+/// the shortcuts name them ("LControl+F9"). egui doesn't tell the sides apart (they're the left ones
+/// here), nor the number pad's digits from the row's.
+#[cfg(any(target_os = "linux", test))]
+fn combos_pressed(events: &[egui::Event]) -> Vec<String> {
+    use egui::{Event, Key};
+    let name = |k: Key| -> Option<String> {
+        let digits = [Key::Num0, Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
+        if let Some(d) = digits.iter().position(|x| *x == k) {
+            return Some(format!("Key{d}"));
+        }
+        Some(
+            match k {
+                Key::ArrowDown => "Down",
+                Key::ArrowLeft => "Left",
+                Key::ArrowRight => "Right",
+                Key::ArrowUp => "Up",
+                Key::Comma => "Comma",
+                Key::Backslash => "BackSlash",
+                Key::Slash => "Slash",
+                Key::OpenBracket => "LeftBracket",
+                Key::CloseBracket => "RightBracket",
+                Key::Backtick => "Grave",
+                Key::Minus => "Minus",
+                Key::Period => "Dot",
+                Key::Equals => "Equal",
+                Key::Semicolon => "Semicolon",
+                Key::Quote => "Apostrophe",
+                // (Letters, F1 on, Escape, Tab, Enter, Home...: the same in both.)
+                k => k.name(),
+            }
+            .to_string(),
+        )
+        .filter(|n| pyr_engine::hotkey::parse_combo(n).is_some())
+    };
+    let with = |m: &egui::Modifiers, key: String| -> String {
+        let held = [(m.alt, "LAlt"), (m.ctrl, "LControl"), (m.shift, "LShift")];
+        held.iter().filter(|(on, _)| *on).map(|(_, n)| n.to_string()).chain([key]).collect::<Vec<_>>().join("+")
+    };
+    events
+        .iter()
+        .filter_map(|e| match e {
+            // (By its place on the keyboard, as they're read everywhere else on Linux.)
+            Event::Key { key, physical_key, pressed: true, repeat: false, modifiers } => Some(with(modifiers, name(physical_key.unwrap_or(*key))?)),
+            // (egui hears these as what they do.)
+            Event::Copy => Some("LControl+C".into()),
+            Event::Cut => Some("LControl+X".into()),
+            Event::Paste(_) => Some("LControl+V".into()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod combos_pressed_tests {
+    use eframe::egui::{Event, Key, Modifiers};
+
+    /// Every key Pyr's window hears is one the shortcuts know, by the name X11's reader gives it.
+    #[test]
+    fn keys_in_pyrs_window_are_named_as_the_shortcuts_name_them() {
+        let press = |key, physical_key, modifiers| Event::Key { key, physical_key, pressed: true, repeat: false, modifiers };
+        let one = |e: Event| super::combos_pressed(&[e]).pop();
+        assert_eq!(one(press(Key::F9, Some(Key::F9), Modifiers::NONE)).as_deref(), Some("F9"));
+        assert_eq!(one(press(Key::F9, None, Modifiers::CTRL | Modifiers::SHIFT | Modifiers::ALT)).as_deref(), Some("LAlt+LControl+LShift+F9"));
+        // (An AZERTY keyboard's A is where Q is.)
+        assert_eq!(one(press(Key::A, Some(Key::Q), Modifiers::NONE)).as_deref(), Some("Q"));
+        assert_eq!(one(press(Key::Num7, Some(Key::Num7), Modifiers::NONE)).as_deref(), Some("Key7"));
+        assert_eq!(one(Event::Copy).as_deref(), Some("LControl+C"));
+        assert_eq!(one(Event::Key { key: Key::F9, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE }), None, "held down");
+        assert_eq!(one(Event::Key { key: Key::F9, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }), None, "let go");
+        // All that egui has and X11's keymap too: one name each, and known.
+        let mut names: Vec<String> = Key::ALL.iter().filter_map(|k| one(press(*k, Some(*k), Modifiers::NONE))).collect();
+        assert!(names.iter().all(|n| pyr_engine::hotkey::parse_combo(n).is_some()));
+        for want in ["Escape", "Tab", "Backspace", "Enter", "Space", "Insert", "Delete", "Home", "End", "PageUp", "PageDown", "Up", "Grave", "Dot", "Key0", "Z", "F20"] {
+            assert!(names.iter().any(|n| n == want), "{want}: {names:?}");
+        }
+        let n = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!((names.len(), n), (82, 82), "{names:?}");
     }
 }
 

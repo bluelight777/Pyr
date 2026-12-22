@@ -50,8 +50,8 @@ pub struct FrameSlot {
     /// The capture may keep its frames on the graphics card (set before it starts).
     on_card: AtomicBool,
     /// What people draw on this share (0.16.22): shown over what's captured, on this screen
-    /// (Windows; set before it starts).
-    #[cfg_attr(not(windows), allow(dead_code))]
+    /// (Windows, and since 0.16.23 Linux; set before it starts).
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     ink: Mutex<Option<(Arc<crate::ink::Ink>, pyr_proto::control::SessionId)>>,
 }
 
@@ -115,6 +115,10 @@ pub struct CaptureHandle {
     #[cfg(windows)]
     #[allow(dead_code)]
     ink: Option<super::ink_overlay::InkOverlay>,
+    /// The same on Linux (0.16.23; see `ink_overlay_linux`).
+    #[cfg(target_os = "linux")]
+    #[allow(dead_code)]
+    ink: Option<super::ink_overlay_linux::InkOverlay>,
 }
 
 /// What went wrong with a capture that's still meant to be running.
@@ -146,7 +150,7 @@ impl CaptureHandle {
             watch: None,
             #[cfg(windows)]
             border: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             ink: None,
         }
     }
@@ -670,11 +674,20 @@ fn platform_screens() -> Vec<ScreenSource> {
 
 #[cfg(target_os = "linux")]
 fn platform_start_screen(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureHandle> {
+    use super::ink_overlay_linux::{InkOverlay, On};
+    let drawn = slot.ink.lock().clone();
+    let (mut capture, on) = match id.strip_prefix("wl:") {
+        Some(name) => (super::wl_capture::start(id, fps, slot)?, On::Monitor(name.to_string())),
+        None => (start_x11_screen(id, fps, slot)?, On::X11),
+    };
+    capture.ink = drawn.map(|(ink, share)| InkOverlay::show(on, ink, share));
+    Ok(capture)
+}
+
+#[cfg(target_os = "linux")]
+fn start_x11_screen(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureHandle> {
     use x11rb::connection::Connection;
     use x11rb::protocol::xproto::{ConnectionExt, ImageFormat};
-    if id.starts_with("wl:") {
-        return super::wl_capture::start(id, fps, slot);
-    }
     if id != "x11:root" {
         return Err(anyhow!("unknown capture source"));
     }

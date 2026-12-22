@@ -572,6 +572,122 @@ pub fn paint_over(strokes: &[Stroke], x0: f32, y0: f32, w: usize, h: usize, out:
     }
 }
 
+/// Part of a picture, in whole pixels: left, top, right, bottom.
+pub type Part = (i32, i32, i32, i32);
+
+/// The least part both are in (an empty one's in any).
+pub fn both(a: Part, b: Part) -> Part {
+    let empty = |p: Part| p.2 <= p.0 || p.3 <= p.1;
+    match (empty(a), empty(b)) {
+        (true, true) => (0, 0, 0, 0),
+        (true, false) => b,
+        (false, true) => a,
+        _ => (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)),
+    }
+}
+
+/// What's drawn on my share as pictures for my own screen, one after another (0.16.23, on Linux:
+/// `video::ink_overlay_linux`): each as big as what's drawn, the lines everyone's done with painted
+/// once and kept while they stay as they are, so a busy screen only paints the ones on the move.
+#[derive(Default)]
+pub struct Painter {
+    /// The settled lines: which they are, where, and their picture.
+    settled: (u64, Part, Vec<u8>),
+    /// The last picture: of what, where it goes, and its pixels.
+    last: u64,
+    pub at: Part,
+    /// (BGRA, the colours multiplied by the alpha.)
+    pub px: Vec<u8>,
+}
+
+/// What a [`Painter`] sees when it looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Look {
+    /// Nothing's drawn.
+    Nothing,
+    /// The same as last time.
+    Same,
+    /// Another picture ([`Painter::at`], [`Painter::px`]).
+    New,
+}
+
+impl Painter {
+    /// Looks at what's drawn on `share` now, on a picture `w` by `h` pixels; and whether any of it's
+    /// thinning away (each moment another picture).
+    pub fn look(&mut self, board: &Mutex<Board>, share: SessionId, now: Instant, w: i32, h: i32) -> (Look, bool) {
+        let (mut done, mut live): (Vec<Stroke>, Vec<Stroke>) = (Vec::new(), Vec::new());
+        let (mut done_key, mut live_key) = (vec![(w as u64, h as u64, 0, false, 0)], Vec::new());
+        let mut fading = false;
+        // (The board's held only while its lines are read, not while they're painted.)
+        let any = board.lock().each(share, now, |l, k| {
+            let s = stroke(l, k, w as f32, h as f32);
+            let id = (l.from as u64, l.id as u64, l.points.len(), l.done, k.to_bits());
+            if l.done && k == 1.0 {
+                done.push(s);
+                done_key.push(id);
+            } else {
+                fading |= k < 1.0;
+                live.push(s);
+                live_key.push(id);
+            }
+        });
+        if !any {
+            let was = std::mem::take(&mut self.last) != 0;
+            self.at = (0, 0, 0, 0);
+            self.px.clear();
+            return (if was { Look::New } else { Look::Nothing }, false);
+        }
+        let done_key = hash(&done_key);
+        let key = hash(&(done_key, live_key)) | 1;
+        if key == self.last {
+            return (Look::Same, fading);
+        }
+        self.last = key;
+        let part = |s: &[Stroke]| bounds(s).map_or((0, 0, 0, 0), |b| whole(b, w, h));
+        if self.settled.0 != done_key {
+            let at = part(&done);
+            paint(&done, at.0 as f32, at.1 as f32, (at.2 - at.0) as usize, (at.3 - at.1) as usize, &mut self.settled.2);
+            (self.settled.0, self.settled.1) = (done_key, at);
+        }
+        let (sat, spx) = (self.settled.1, &self.settled.2);
+        self.at = both(sat, part(&live));
+        let (l, t) = (self.at.0, self.at.1);
+        let (pw, ph) = ((self.at.2 - l) as usize, (self.at.3 - t) as usize);
+        self.px.clear();
+        self.px.resize(pw * ph * 4, 0);
+        put(spx, sat, &mut self.px, self.at, pw * 4);
+        paint_over(&live, l as f32, t as f32, pw, ph, &mut self.px);
+        (Look::New, fading)
+    }
+}
+
+/// `b` in whole pixels, kept on a picture `w` by `h`.
+fn whole(b: (f32, f32, f32, f32), w: i32, h: i32) -> Part {
+    let (l, t) = ((b.0.floor() as i32).clamp(0, w), (b.1.floor() as i32).clamp(0, h));
+    (l, t, (b.2.ceil() as i32).clamp(l, w), (b.3.ceil() as i32).clamp(t, h))
+}
+
+/// Copies a picture of the part `from` (its rows one after another) into `to`, a picture whose top
+/// left corner is `to_at`'s, `stride` bytes a row; where it's in it.
+pub fn put(px: &[u8], from: Part, to: &mut [u8], to_at: Part, stride: usize) {
+    let w = (from.2 - from.0).max(0) as usize * 4;
+    if w == 0 {
+        return;
+    }
+    let x = (from.0 - to_at.0) as usize * 4;
+    for (y, line) in px.chunks_exact(w).enumerate() {
+        let at = ((from.1 - to_at.1) as usize + y) * stride + x;
+        to[at..at + w].copy_from_slice(line);
+    }
+}
+
+fn hash(x: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    x.hash(&mut h);
+    h.finish()
+}
+
 /// `color` at alpha `a` (0 to 255) over a premultiplied BGRA pixel.
 fn over(px: &mut [u8], color: [u8; 3], a: u32) {
     let keep = 255 - a;
@@ -713,6 +829,56 @@ mod tests {
                 assert_eq!([p[2], p[1], p[0], p[3]], whole, "{x},{y}");
             }
         }
+    }
+
+    /// The pictures for my own screen are what painting everything at once gives, whichever lines
+    /// are settled; one that's the same isn't painted again; and the last one's empty.
+    #[test]
+    fn the_pictures_for_my_screen_are_what_is_drawn() {
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        let (w, h) = (320i32, 200i32);
+        let b = Mutex::new(Board::default());
+        let mut p = Painter::default();
+        assert_eq!(p.look(&b, 1, t, w, h), (Look::Nothing, false));
+        let whole = |p: &Painter| {
+            let mut out = vec![0u8; (w * h * 4) as usize];
+            put(&p.px, p.at, &mut out, (0, 0, w, h), w as usize * 4);
+            out
+        };
+        let all = |b: &Mutex<Board>, now: Instant| {
+            let s: Vec<Stroke> = b.lock().lines(1, now).iter().map(|(l, k)| stroke(l, *k, w as f32, h as f32)).collect();
+            let mut out = Vec::new();
+            paint(&s, 0.0, 0.0, w as usize, h as usize, &mut out);
+            out
+        };
+        // One line done, another over it on the move, one that runs off the picture's edge.
+        b.lock().add(1, 7, &part(1, &[(0.2, 0.2), (0.6, 0.7)], true), at(0));
+        for (i, x) in [0.3f32, 0.4, 0.5, 0.65].into_iter().enumerate() {
+            b.lock().add(1, 8, &DrawPart { line: 1, color: 3, width: 2, done: false, points: vec![(x, 0.4)] }, at(100 + i as u64 * 20));
+            assert_eq!(p.look(&b, 1, at(100 + i as u64 * 20), w, h), (Look::New, false));
+            assert_eq!(whole(&p), all(&b, at(100 + i as u64 * 20)), "point {i}");
+        }
+        assert_eq!(p.look(&b, 1, at(170), w, h), (Look::Same, false), "nobody drew: the same");
+        b.lock().add(1, 8, &DrawPart { line: 1, color: 3, width: 2, done: true, points: vec![] }, at(200));
+        b.lock().add(1, 9, &DrawPart { line: 4, color: 0, width: 1, done: true, points: vec![(0.9, 0.95), (1.0, 1.0)] }, at(220));
+        assert_eq!(p.look(&b, 1, at(220), w, h).0, Look::New);
+        assert_eq!(whole(&p), all(&b, at(220)));
+        assert_eq!((p.at.2, p.at.3), (w, h), "kept on the picture");
+        // Another size (the monitor's changed): painted again.
+        assert_eq!(p.look(&b, 1, at(230), w * 2, h * 2).0, Look::New);
+        assert_eq!(p.look(&b, 1, at(240), w, h).0, Look::New);
+        // Thinning away: another picture each moment, then an empty one, then nothing.
+        let end = 220 + STAYS.as_millis() as u64;
+        for ms in [100, 300, 500] {
+            assert_eq!(p.look(&b, 1, at(end + ms), w, h), (Look::New, true));
+            assert_eq!(whole(&p), all(&b, at(end + ms)));
+        }
+        assert_eq!(p.look(&b, 1, at(end + 700), w, h), (Look::New, false));
+        assert!(p.px.is_empty() && p.at == (0, 0, 0, 0));
+        assert_eq!(p.look(&b, 1, at(end + 800), w, h), (Look::Nothing, false));
+        assert_eq!(both((0, 0, 0, 0), (3, 4, 5, 6)), (3, 4, 5, 6));
+        assert_eq!(both((1, 5, 9, 9), (3, 4, 10, 6)), (1, 4, 10, 9));
     }
 
     /// A smoothed line starts and ends where the pen did and goes near every point it went

@@ -9,6 +9,10 @@
 //! counts only once it's let go and pressed again. Moving the mouse doesn't (a nudged desk), nor
 //! does the wheel, nor locking the PC on the way out (Win+L). Said on another PC of mine, a press
 //! here ends it too.
+//!
+//! (0.16.23) Blue: "AFK key on Hyprland". There (Omarchy's desktop) the key goes the way push to
+//! talk's does: Hyprland passes it on, whatever program it's pressed in (`hotkey::wayland`); and a
+//! key or a click in any program ends it (`hotkey::presses`).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +42,17 @@ pub(crate) struct Afk {
     back: Mutex<Option<Instant>>,
     /// Someone's looking for a press ([`watch`]).
     watching: AtomicBool,
+    /// Whether the AFK key's held, as Hyprland says (0.16.23).
+    #[cfg(target_os = "linux")]
+    pub(crate) key_down: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Afk {
+    /// One press can be heard twice on Hyprland (from it, and by X11 or Pyr's own window): it
+    /// counts once.
+    fn just(when: &Mutex<Option<Instant>>) -> bool {
+        when.lock().is_some_and(|t| t.elapsed() < SAME_PRESS)
+    }
 }
 
 /// A key held, or a mouse button (1 left, 2 right, 3 middle, 4 and 5 the side ones; X11's numbers
@@ -112,9 +127,20 @@ impl Held {
 /// The AFK key: away, or back.
 pub(crate) fn key(shared: &Arc<Shared>) {
     if afk_anywhere(shared) {
-        back(shared);
-    } else if !shared.afk.back.lock().is_some_and(|t| t.elapsed() < SAME_PRESS) {
+        if !Afk::just(&shared.afk.went) {
+            back(shared);
+        }
+    } else if !Afk::just(&shared.afk.back) {
         go(shared);
+    }
+}
+
+/// The AFK key, as Hyprland passes it on or Pyr's own window hears it on Wayland (0.16.23): one that
+/// types on its own just types while Pyr's own box has the keys.
+pub(crate) fn key_there(shared: &Arc<Shared>) {
+    let types = crate::hotkey::needs_modifier(&shared.state.read_recursive().settings.afk_key);
+    if !(types && shared.typing.load(Ordering::Relaxed) && shared.window_in_front()) {
+        key(shared);
     }
 }
 
@@ -168,10 +194,7 @@ fn back(shared: &Arc<Shared>) {
 
 /// A key or a click in Pyr's own window (the app says: all Pyr hears on Wayland).
 pub(crate) fn heard_here(shared: &Arc<Shared>) {
-    if shared.afk.went.lock().is_some_and(|t| t.elapsed() < SAME_PRESS) {
-        return;
-    }
-    if afk_anywhere(shared) {
+    if !Afk::just(&shared.afk.went) && afk_anywhere(shared) {
         back(shared);
     }
 }
@@ -188,13 +211,45 @@ pub(crate) fn watch(shared: &Arc<Shared>) {
     }
     let s = shared.clone();
     let started = std::thread::Builder::new().name("pyr-afk".into()).spawn(move || {
-        if let Some(mut hands) = Hands::new() {
-            let mut held = Held { keys: hands.held(), win: None };
-            while afk_anywhere(&s) {
-                std::thread::sleep(LOOK_EVERY);
-                if held.pressed(&hands.held(), Instant::now()) {
+        let mut hands = Hands::new();
+        let mut held = Held { keys: hands.as_mut().map(Hands::held).unwrap_or_default(), win: None };
+        #[cfg(target_os = "linux")]
+        let mut there = crate::hotkey::presses::Presses::here();
+        #[cfg(not(target_os = "linux"))]
+        let there: Option<()> = None;
+        while (hands.is_some() || there.is_some()) && afk_anywhere(&s) {
+            std::thread::sleep(LOOK_EVERY);
+            let now = Instant::now();
+            if let Some(h) = &mut hands {
+                let keys = h.held();
+                // (On Hyprland the AFK key can come from it before X11 has it held.)
+                if there.is_some() && Afk::just(&s.afk.went) {
+                    held.keys = keys;
+                } else if held.pressed(&keys, now) {
                     back(&s);
                     break;
+                }
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(p) = &mut there {
+                let going = crate::hotkey::presses::Going {
+                    went: *s.afk.went.lock(),
+                    key_held: s.afk.key_down.lock().as_ref().is_some_and(|d| d.load(Ordering::Relaxed)),
+                    x11_heard: hands.is_some(),
+                };
+                match p.pressed(going) {
+                    Ok(false) => {}
+                    Ok(true) => {
+                        // (Someone's here: not idle either. The system's own word on that, X11's,
+                        // knows nothing of Wayland's programs.)
+                        s.last_activity_ms.store(pyr_proto::now_ms(), Ordering::Relaxed);
+                        back(&s);
+                        break;
+                    }
+                    Err(e) => {
+                        tracing::info!("AFK: Hyprland stopped telling of presses ({e})");
+                        there = None;
+                    }
                 }
             }
         }

@@ -144,6 +144,11 @@ pub fn held(keymap: &[u8]) -> Vec<Keycode> {
     out
 }
 
+/// X11's keycode for a key ([`keycode`] the other way: `code:75` in Hyprland's binds is F9).
+pub fn number(key: &Keycode) -> Option<usize> {
+    (8..256).find(|&n| keycode(n).as_ref() == Some(key))
+}
+
 /// X11's keycode as `device_query`'s key (the kernel's code plus 8), for the keys it knows.
 pub fn keycode(x11: usize) -> Option<Keycode> {
     use Keycode::*;
@@ -287,6 +292,10 @@ mod tests {
             assert!(known.iter().any(|n| n == k), "{k}");
         }
         assert_eq!(known.len(), 108);
+        // And back: each key's number is its own.
+        assert_eq!(number(&Keycode::F9), Some(75));
+        assert!((8..256).filter_map(|n| Some((n, keycode(n)?))).all(|(n, k)| number(&k) == Some(n)));
+        assert_eq!(number(&Keycode::Command), None, "a Mac's");
     }
 
     /// No X server: no keys and no buttons, and nothing ends (it tries again later).
