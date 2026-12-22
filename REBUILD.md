@@ -673,6 +673,49 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.23 (Dec 22): the microphone picks you up wherever you sit; the soundboard's volume and mute; a
+quiet AFK channel; the rest of the shortcuts, the idle moon and the drawings on Linux. Blue:
+"sometimes I have to get very close to my mic for Pyr to pick up my voice. I can even see with the
+voice visualizer that my voice isn't registering. please solve this"; "make it so the AFK channel in
+Pyr functions just like it does in Discord. I don't want people to be able to talk in the AFK
+channel, please make this more like Discord AFK."; "and allow people to mute, turn up or turn down
+the soundboard, make it easy to find and easy to use and make it look amazing."; and of what was
+left for Omarchy, "Mute shortcut and soundboard keys, Idle moon".
+- The microphone: the one change to the voice call since 0.16.12's lock, by the words above, in
+  `capture.rs` (`NEAR_STANDS_DB`, which has all of it, how it was measured, and what it costs) and
+  the switch to go back in `ab.rs` (`PYR_AB=isonear`). Voice isolation went by how loud you were
+  against your loudest, and by the dips between your syllables, so one loud hello, or a minute leaned
+  in, made your ordinary voice too quiet to be you, and what it refused it then took for a TV and
+  asked still more. Now it goes by how far a voice stands out from the room, by DeepFilterNet's own
+  measure. Measured with 11 voices sat 8 to 90 cm from a microphone in a room, the finished program
+  over every one of the rooms recorded: phrases the meter stayed still for, alone in a quiet room 22.6%
+  -> 1.0%, sat back after talking with lips on the microphone 81.2% -> 0.6%, by a fan 29.9% -> 0.2%.
+  The echo test: all 14 call starts, and `aec_eval`, as they were.
+- What it costs, told Blue: your own coughs, laughs and sips between sentences go out more than they
+  did (67 -> 293 of 3,168 s in a test packed with them), and so does a clear TV under 2 m from the
+  microphone (464 -> 719 of 2,888 s); over twenty-minute calls a TV goes out less (688 -> 537 of
+  2,258 s).
+- The soundboard's volume, 0 to 200%, and its mute: beside its button in the call, along the top of
+  the soundboard, on the mixer, on the voice panel (right-click, and the wheel) and in Settings. Only
+  what you hear. The one function it needed in the locked mixer (`Mixer::turn_effect`) is Blue's:
+  "Yes, soundboard only". It turns only the soundboard sound it's given.
+- The AFK channel: the server passes on nobody's voice there, the owner's neither, and takes no
+  camera, screen or sound; a moderator's mute is kept through it (`tests/afk_quiet.rs`). An older
+  server does as it did.
+- On Hyprland, the mute shortcut, the soundboard's keys and the AFK key work whatever program's in
+  front (`hotkey/anywhere.rs`: each a global shortcut of Pyr's own with a bind on its keys); one press
+  heard two ways goes off once. Alt with a letter types nothing on Linux.
+- The idle moon goes by what the desktop says of the whole of it (ext-idle-notify; Hyprland, KDE,
+  Sway): typing in a Wayland program for five minutes showed you as idle before.
+- The drawings on a Linux sharer's own screen: a layer over the monitor on Wayland, a window of the
+  lines on X11. A monitor turned on its side is shared upright everywhere (Sway and the like handed it
+  over on its side; `wl_capture::upright`), and drawn on so.
+- Live, with real Pyrs: on Hyprland 0.57.2 (at 100% and 150%, on its side, over a program full
+  screen), on Sway on its side, on X11 with a compositor and without. Seen there and put right: the
+  drawings a quarter turn round on a turned monitor, and Hyprland's binds made three times over.
+- `tests/isolation.rs` fails as it did (see 0.16.22), typing alone letting some frames through; the
+  rest of the tests pass: pyr-proto 69, the server 116, the engine 217, the app 178.
+
 0.16.22 (Dec 22): drawing on someone's screen share, once they allow it; the AFK key. Blue: "Allow
 people to draw on someone's screen in Pyr. I want a couple different options: 1) I want 3
 different thicknesses of lines and 5 different awesome colors to choose from. get this shipped
