@@ -411,17 +411,21 @@ const FAR_LEARN_DB: f32 = 6.0;
 /// by 3.4 m, 60 dB down in 0.35 or 0.6 s), as before -> now: phrases the voice meter stayed still
 /// for, and seconds of someone else's voice going out while you were quiet.
 ///
-/// | you alone, a quiet room                | 22.6% -> 0.6%  |                      |
-/// | ... close for 45 s, then 45 cm away    | 62.4% -> 0.2%  |                      |
-/// | ... one loud hello, then as usual      | 28.0% -> 0%    |                      |
-/// | you alone, a fan 30 to 7 dB under you  | 34.5% -> 1.4%  |                      |
-/// | a TV 24 dB under you, across the room  | 24.3% -> 0.1%  | 3 -> 12 of 4,004 s   |
-/// | a TV 18 and 14 dB under you            | 18.2% -> 0.1%  | 18 -> 16 of 1,716 s  |
-/// | a clear TV, 1.75 m off, 10 to 20 under | 23.2% -> 3.1%  | 474 -> 728 of 2,928 s |
-/// | ... over calls of twenty minutes       | 0.8% -> 0%     | 2,866 -> 2,513 s     |
-/// | someone talking across the room        | 14.5% -> 0%    | 15 -> 27 of 2,860 s  |
-/// | the others in your headphones          | 13.1% -> 0%    |                      |
-/// | the others out of speakers             | 11.1% -> 0.3%  | none either way      |
+/// | you alone, a quiet room                | 22.6% -> 1.0%  |                       |
+/// | ... lips on it, then 60 cm away        | 81.2% -> 0.6%  |                       |
+/// | you alone, a fan 30 to 18 dB under you | 29.9% -> 0.2%  |                       |
+/// | ... a loud one, 23 to 7 dB under you   | 39.1% -> 2.3%  |                       |
+/// | ... a quiet microphone                 | 29.8% -> 3.1%  |                       |
+/// | a video out of the PC's speakers       | 17.3% -> 0%    | 0 -> 7 of 1,137 s     |
+/// | a TV 24 dB under you, across the room  | 24.3% -> 0.1%  | 3 -> 11 of 3,941 s    |
+/// | a TV 18 and 14 dB under you            | 18.2% -> 0.1%  | 18 -> 15 of 1,689 s   |
+/// | a clear TV, 1.75 m off, 10 to 20 under | 23.2% -> 3.1%  | 464 -> 719 of 2,888 s |
+/// | ... over calls of twenty minutes       |                | 688 -> 537 of 2,258 s |
+/// | someone talking across the room        | 14.5% -> 0%    | 15 -> 26 of 2,815 s   |
+/// | the others in your headphones          | 13.1% -> 0%    |                       |
+/// | the others out of speakers             | 11.1% -> 0.3%  | none either way       |
+/// | your own coughs, sneezes and sips      | 40.8% -> 0%    | 48 -> 235 of 1,760 s  |
+/// | your own laughs and breaths            | 50.5% -> 0.3%  | 19 -> 58 of 1,408 s   |
 ///
 /// The start of a call's echo (`start_eval`) is the same to the last figure, and what comes back of
 /// the others under your talking within a dB (`onset_eval`, `aec_eval`, `mag_eval`). The cost: your
