@@ -29,6 +29,9 @@ pub mod track {
     pub const CAMERA: u8 = 1;
     pub const SCREEN: u8 = 2;
     pub const SCREEN_AUDIO: u8 = 3;
+    /// Not a track anyone sends: what people draw on a screen share is encrypted under it
+    /// (0.16.22, [`crate::draw`]), and goes through the control stream.
+    pub const DRAW: u8 = 4;
 }
 
 pub mod flags {

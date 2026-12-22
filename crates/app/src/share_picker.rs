@@ -255,6 +255,14 @@ impl PyrApp {
                 s.share_audio = share;
                 acts.push(Act::Settings(s));
             }
+            // (0.16.22, where the call's server passes drawings on.)
+            if st.call.as_ref().and_then(|c| st.server(&c.server_key)).is_some_and(|s| s.has(pyr_proto::control::SCREEN_DRAW_FEATURE)) {
+                let mut draw = st.settings.share_draw;
+                ui.add_space(2.0);
+                if ui.checkbox(&mut draw, "Let people watching ask to draw on it").on_hover_text("Each person who wants to asks you first. A yes lasts for this call, and you can take it back any time. What they draw goes by itself a few seconds after they stop.").changed() {
+                    acts.push(Act::Settings(pyr_engine::config::Settings { share_draw: draw, ..st.settings.clone() }));
+                }
+            }
             ui.add_space(6.0);
             ui.label(
                 RichText::new("Free, no subscription. Viewers choose to watch, so it only uses bandwidth for people who are watching.")

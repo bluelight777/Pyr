@@ -274,6 +274,8 @@ fn watch_unread(engine: Arc<Engine>) {
         let mut again = 0u8;
         // Calls ringing that were told about already, and how many were missed by then.
         let mut rang: Vec<(String, i64, std::time::Instant)> = Vec::new();
+        // (The people asking to draw on my screen I've been told of.)
+        let mut asked: Vec<(String, u32, std::time::Instant)> = Vec::new();
         let mut missed_told = engine.state().missed_calls;
         loop {
             std::thread::sleep(Duration::from_millis(700));
@@ -295,6 +297,19 @@ fn watch_unread(engine: Arc<Engine>) {
                     }
                 }
                 rang = st.incoming_calls.iter().map(|c| (c.server_key.clone(), c.channel_id, c.since)).collect();
+                // (0.16.22) Someone asking to draw on my screen: I'm sharing it, so I'm likely in
+                // something else, and Pyr's card is behind it.
+                let mut now_asked = Vec::new();
+                for s in &st.servers {
+                    for (from, since) in &s.draw_asks {
+                        if !asked.iter().any(|a| *a == (s.key.clone(), *from, *since)) {
+                            let who = s.voice.get(from).map(|p| s.member_name(&p.user_id)).unwrap_or_default();
+                            note = note.or_else(|| Some((format!("{who} wants to draw on your screen"), "Open Pyr to say yes or no.".to_string(), false)));
+                        }
+                        now_asked.push((s.key.clone(), *from, *since));
+                    }
+                }
+                asked = now_asked;
                 if st.missed_calls > missed_told {
                     missed_told = st.missed_calls;
                     note = note.or_else(|| Some((format!("Missed call from {}", st.last_missed_from), "They called while you were away.".to_string(), false)));

@@ -49,6 +49,10 @@ pub struct FrameSlot {
     cv: Condvar,
     /// The capture may keep its frames on the graphics card (set before it starts).
     on_card: AtomicBool,
+    /// What people draw on this share (0.16.22): shown over what's captured, on this screen
+    /// (Windows; set before it starts).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    ink: Mutex<Option<(Arc<crate::ink::Ink>, pyr_proto::control::SessionId)>>,
 }
 
 impl FrameSlot {
@@ -88,6 +92,11 @@ impl FrameSlot {
     pub fn on_card(&self) -> bool {
         self.on_card.load(Ordering::Relaxed)
     }
+
+    /// Show what people draw on `share` (my own session's) over what this capture shares.
+    pub fn show_ink(&self, ink: Arc<crate::ink::Ink>, share: pyr_proto::control::SessionId) {
+        *self.ink.lock() = Some((ink, share));
+    }
 }
 
 /// A running capture; dropping it stops capturing.
@@ -102,6 +111,10 @@ pub struct CaptureHandle {
     /// Our green frame in place of Windows' yellow one.
     #[cfg(windows)]
     border: Option<super::border::ShareBorder>,
+    /// What people draw on it, over it (see `ink_overlay`).
+    #[cfg(windows)]
+    #[allow(dead_code)]
+    ink: Option<super::ink_overlay::InkOverlay>,
 }
 
 /// What went wrong with a capture that's still meant to be running.
@@ -133,6 +146,8 @@ impl CaptureHandle {
             watch: None,
             #[cfg(windows)]
             border: None,
+            #[cfg(windows)]
+            ink: None,
         }
     }
 
@@ -582,7 +597,7 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
                 (slot.clone(), gap, watch.clone()),
             )
         };
-        (start_wgc(make, target).map_err(|e| anyhow!("screen capture failed: {e}"))?, watch)
+        (start_wgc(make, target).map_err(|e| anyhow!("screen capture failed: {e}"))?, watch, target)
     } else if let Some(h) = id.strip_prefix("win:") {
         let hwnd: usize = h.parse()?;
         let w = Window::from_raw_hwnd(hwnd as *mut std::ffi::c_void);
@@ -603,12 +618,13 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
                 (slot.clone(), gap, watch.clone()),
             )
         };
-        (start_wgc(make, target).map_err(|e| anyhow!("window capture failed: {e}"))?, watch)
+        (start_wgc(make, target).map_err(|e| anyhow!("window capture failed: {e}"))?, watch, target)
     } else {
         return Err(anyhow!("unknown capture source"));
     };
-    let ((control, border), watch) = control;
-    Ok(CaptureHandle { stop: Arc::new(AtomicBool::new(false)), thread: None, wgc: Some(control), watch: Some(watch), border })
+    let ((control, border), watch, target) = control;
+    let ink = slot.ink.lock().clone().map(|(ink, share)| super::ink_overlay::InkOverlay::show(target, ink, share));
+    Ok(CaptureHandle { stop: Arc::new(AtomicBool::new(false)), thread: None, wgc: Some(control), watch: Some(watch), border, ink })
 }
 
 /// Starts Windows' capture without its yellow frame and puts up Pyr's green one instead.

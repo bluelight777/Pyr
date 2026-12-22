@@ -50,6 +50,12 @@ struct Tile {
     pop: Option<Pop>,
     /// How sure I can be it's them (a shield by their name).
     trust: Trust,
+    /// (0.16.22) What I can do on a screen share ([`crate::draw::may_draw`]), and whether its
+    /// server passes drawings on at all.
+    draw: crate::draw::MayDraw,
+    draw_feature: bool,
+    /// They walked away (their AFK key, 0.16.22).
+    afk: bool,
 }
 
 /// A soundboard sound someone played, shown over their tile.
@@ -363,6 +369,9 @@ impl PyrApp {
                     can_dm,
                     pop,
                     trust: trust.clone(),
+                    draw: Default::default(),
+                    draw_feature: false,
+                    afk: if me { st.i_am_afk() } else { s.members.get(&p.user_id).is_some_and(|m| m.afk) },
                 });
                 if p.tracks.iter().any(|t| t.id == track::SCREEN) {
                     let key = VideoKey { session: p.session, track: track::SCREEN };
@@ -395,6 +404,9 @@ impl PyrApp {
                         can_dm,
                         pop: None,
                         trust,
+                        draw: crate::draw::may_draw(s, p.session, call.session),
+                        draw_feature: s.has(pyr_proto::control::SCREEN_DRAW_FEATURE),
+                        afk: false,
                     });
                 }
             }
@@ -431,7 +443,7 @@ impl PyrApp {
                 match tiles.get(i).cloned() {
                     Some(t) => {
                         let is_big = big == Some(t.key);
-                        self.tile(ui, ctx, &t, rect, is_big, crate::meter::Style::from_setting(&st.settings.voice_meter), acts)
+                        self.tile(ui, ctx, st, &t, rect, is_big, crate::meter::Style::from_setting(&st.settings.voice_meter), acts)
                     }
                     None => {
                         if let Some(w) = ghosts.get(i - tiles.len()) {
@@ -473,7 +485,7 @@ impl PyrApp {
 
     /// `big`: it's the tile shown big, the others in a row under it.
     #[allow(clippy::too_many_arguments)]
-    fn tile(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, t: &Tile, rect: Rect, big: bool, style: crate::meter::Style, acts: &mut Vec<Act>) {
+    fn tile(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, t: &Tile, rect: Rect, big: bool, style: crate::meter::Style, acts: &mut Vec<Act>) {
         let resp = ui.allocate_rect(rect, Sense::click());
         // Their voice meter, in `style` (not on a screen share's tile: theirs is on their own).
         let style = if t.screen { crate::meter::Style::Off } else { style };
@@ -493,6 +505,8 @@ impl PyrApp {
             }
         };
         let tex = if t.screen && !t.watching { None } else if t.screen || t.has_camera { self.texture(ctx, t.key) } else { None };
+        // (0.16.22) Drawing on it: while the pen has the picture, a click there draws.
+        let mut pen = false;
         match tex {
             Some((id, size)) => {
                 let (r, uv) = fit(rect, size, !t.screen);
@@ -505,6 +519,19 @@ impl PyrApp {
                 if t.screen && !t.is_me {
                     let fps = self.fps.get(&t.key).map(|f| f.2).unwrap_or(0.0);
                     quality = Some(format!("{}p · {:.0} fps", size.y as u32, fps));
+                }
+                if t.screen {
+                    let ink = crate::draw::ShareInk {
+                        key: t.key,
+                        img: r,
+                        area: rect,
+                        may: t.draw,
+                        feature: t.draw_feature,
+                        mine: t.is_me,
+                        pointer: ui.rect_contains_pointer(rect),
+                        full: false,
+                    };
+                    pen = self.share_ink(ui, ctx, st, ink, acts);
                 }
             }
             None => {
@@ -556,6 +583,16 @@ impl PyrApp {
                     }
                 }
             }
+        }
+        // (0.16.22) Walked away: the tile darkened, and AFK big in its corner, so nobody waits for
+        // an answer from someone who isn't there.
+        if t.afk {
+            p.rect_filled(rect, crate::theme::r(12), Color32::from_black_alpha(110));
+            let big = rect.height() > 160.0;
+            let size = if big { vec2(74.0, 28.0) } else { vec2(48.0, 20.0) };
+            let b = Rect::from_min_size(rect.right_top() + vec2(-size.x - 10.0, 10.0), size);
+            p.rect_filled(b, crate::theme::r(8), crate::app::IDLE);
+            p.text(b.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "AFK", theme::bold_font(if big { 16.0 } else { 12.0 }), Color32::from_rgb(0x2a, 0x1c, 0x05));
         }
         // name label
         let label = if t.screen { format!("{}'s screen", t.name) } else if t.is_me { format!("{} (you)", t.name) } else { t.name.clone() };
@@ -648,10 +685,10 @@ impl PyrApp {
         }
         // A click on it (once it's surely not the start of a double-click).
         let mut clicked = false;
-        if can_full && resp.double_clicked() {
+        if can_full && resp.double_clicked() && !pen {
             go_full = true;
             self.ui.pending_click = None;
-        } else if resp.clicked() && !go_full {
+        } else if resp.clicked() && !go_full && !pen {
             // Wait a moment before focusing: the click may be the start of a double-click.
             if can_full {
                 self.ui.pending_click = Some((t.key, std::time::Instant::now()));
@@ -912,11 +949,18 @@ impl PyrApp {
         {
             acts.push(Act::Camera(!call.camera_on));
         }
-        if button(ui, size, if call.screen_on { on } else { base }, if call.screen_on { "Stop sharing" } else { "Share your screen" }, &|p, r| {
+        let share_tip = if !call.screen_on {
+            "Share your screen"
+        } else if crate::app::draw_passed_on(st, call) || call.stream_audio_on {
+            "Stop sharing (right-click for its options)"
+        } else {
+            "Stop sharing"
+        };
+        let share = button(ui, size, if call.screen_on { on } else { base }, share_tip, &|p, r| {
             icons::screen(p, r, if call.screen_on { theme::EMBER2() } else { theme::TEXT() })
-        })
-        .clicked()
-        {
+        });
+        crate::app::share_menu(&share, st, call, acts);
+        if share.clicked() {
             if call.screen_on {
                 acts.push(Act::StopScreen);
             } else {
@@ -1000,6 +1044,9 @@ mod tests {
             can_dm: false,
             pop: None,
             trust: Trust::Unknown,
+            draw: Default::default(),
+            draw_feature: false,
+            afk: false,
         };
         for (w, n) in [(1400.0, 4), (620.0, 4), (380.0, 4), (300.0, 6), (1000.0, 2)] {
             let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 700.0));
@@ -1060,7 +1107,8 @@ impl PyrApp {
             return false;
         };
         let texture = st.call.as_ref().and_then(|_| self.texture(ctx, key));
-        let exit_key = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        // (With the pen in hand, Esc puts it down first: `share_ink` takes it.)
+        let exit_key = self.ui.pen != Some(key) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let Some((id, size)) = texture.filter(|_| !exit_key) else {
             self.ui.fullscreen = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -1088,6 +1136,15 @@ impl PyrApp {
             ui.painter().add(egui::Shape::mesh(mesh));
             // Controls appear while the mouse moves, then get out of the way.
             let moving = ctx.input(|i| i.pointer.time_since_last_movement() < 2.5);
+            // (0.16.22) What's drawn on it, and the pen.
+            let pen = key.track == track::SCREEN && {
+                let (may, feature, mine) = st
+                    .call
+                    .as_ref()
+                    .and_then(|c| st.server(&c.server_key).map(|s| (crate::draw::may_draw(s, key.session, c.session), s.has(pyr_proto::control::SCREEN_DRAW_FEATURE), c.session == key.session)))
+                    .unwrap_or_default();
+                self.share_ink(ui, ctx, st, crate::draw::ShareInk { key, img: r, area: rect, may, feature, mine, pointer: moving, full: true }, acts)
+            };
             if moving {
                 let bar = Rect::from_min_size(rect.left_top(), vec2(rect.width(), 52.0));
                 ui.painter().rect_filled(bar, CornerRadius::ZERO, Color32::from_black_alpha(150));
@@ -1095,7 +1152,7 @@ impl PyrApp {
                 ui.painter().text(
                     bar.left_center() + vec2(20.0, 0.0),
                     egui::Align2::LEFT_CENTER,
-                    format!("{what}  ·  Esc or double-click to exit full screen"),
+                    if pen { format!("{what}  ·  Drawing on it: Esc puts the pen down") } else { format!("{what}  ·  Esc or double-click to exit full screen") },
                     theme::font(14.0),
                     theme::TEXT(),
                 );
@@ -1107,8 +1164,7 @@ impl PyrApp {
                 leave |= br.on_hover_text("Exit full screen").clicked();
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
-            leave |= resp.double_clicked();
-            let _ = acts;
+            leave |= resp.double_clicked() && !pen;
         });
         if leave {
             self.ui.fullscreen = None;

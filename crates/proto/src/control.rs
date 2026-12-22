@@ -123,6 +123,10 @@ pub struct Member {
     /// as a red dot with a line through it, like Discord's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dnd: bool,
+    /// They walked away and said so with their AFK key ([`AFK_KEY_FEATURE`]); idle too, for
+    /// apps that don't know it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub afk: bool,
 }
 
 pub type RoleId = i64;
@@ -344,6 +348,9 @@ pub const DND_FEATURE: &str = "dnd";
 /// and `dnd` all false, sent again as `MemberUpserted` when it changes), and they're not counted
 /// among the people online. They can still do everything.
 pub const INVISIBLE_FEATURE: &str = "invisible";
+/// AFK by the AFK key (0.16.22 servers): `Request::SayAfk`, shown as [`Member::afk`] until they
+/// press a key or click (and as idle to apps that don't know it).
+pub const AFK_KEY_FEATURE: &str = "afk_key";
 /// Bots as members, like Discord's: someone who can manage the server makes a bot invite
 /// (`CreateBotInvite`; its code starts with [`BOT_INVITE_PREFIX`]), and whatever joins with it
 /// is a bot ([`Member::bot`]): it sees and writes where its roles let it, like anyone, but
@@ -612,6 +619,12 @@ pub const AFK_FEATURE: &str = "afk_channel";
 /// How long away in voice before the move to the AFK channel, to pick from (minutes); the
 /// first is what a server has until its owner picks (0.13.25: an hour; half an hour before).
 pub const AFK_MINUTES: [u32; 5] = [60, 15, 30, 120, 5];
+/// Drawing on a screen share (0.16.22): someone watching it asks its sharer ([`Request::AskDraw`],
+/// where the share takes asking: [`TrackInfo::draw`]), the sharer lets them or not
+/// ([`Request::AnswerDraw`]: that person, for as long as both are in the call), and those let
+/// ([`TrackInfo::draw_by`]) draw on it ([`Request::Draw`]): the sharer and everyone watching get
+/// it ([`Event::Drawn`]). What's drawn is end-to-end encrypted ([`crate::draw`]).
+pub const SCREEN_DRAW_FEATURE: &str = "screen_draw";
 /// Inviting someone to the voice channel I'm in (0.13.6): `InviteToVoice` (from inside it), and
 /// they get `VoiceInvite` on every Pyr they're on, with a Join.
 pub const VOICE_INVITE_FEATURE: &str = "voice_invite";
@@ -1647,6 +1660,13 @@ pub struct TrackInfo {
     /// Who's watching (screen shares; set by the server).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub viewers: Vec<SessionId>,
+    /// People watching may ask to draw on it (screen shares, 0.16.22; see
+    /// [`SCREEN_DRAW_FEATURE`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draw: bool,
+    /// Who its sharer lets draw on it now (set by the server).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draw_by: Vec<SessionId>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1907,6 +1927,32 @@ pub enum Request {
     RequestKeyframe {
         session: SessionId,
         track: u8,
+    },
+    /// I walked away (my AFK key), or I'm back ([`AFK_KEY_FEATURE`]): back from any of my Pyrs
+    /// ends it on all of them.
+    SayAfk {
+        afk: bool,
+    },
+    /// Ask `on`'s sharer to let me draw on their screen share, watching it
+    /// ([`SCREEN_DRAW_FEATURE`]): they get [`Event::DrawAsked`].
+    AskDraw {
+        on: SessionId,
+    },
+    /// Let someone draw on my screen share, or not, or no longer: they hear
+    /// [`Event::DrawAnswered`]. It lasts while both are in the call.
+    AnswerDraw {
+        to: SessionId,
+        allow: bool,
+    },
+    /// Draw on `on`'s screen share, watching it, let by its sharer: `data` is a part of
+    /// a line ([`crate::draw::DrawPart`]), encrypted with my call key (`epoch`, `seq`, as my
+    /// media is). The sharer and everyone else watching get [`Event::Drawn`].
+    Draw {
+        on: SessionId,
+        epoch: u16,
+        seq: u32,
+        #[serde(with = "crate::b64::bytes")]
+        data: Vec<u8>,
     },
     E2eeKeys {
         epoch: u16,
@@ -2517,6 +2563,24 @@ pub enum Event {
     GroupRemoved {
         channel_id: ChannelId,
     },
+    /// Someone watching my screen share asks to draw on it (see [`Request::AskDraw`]).
+    DrawAsked {
+        from: SessionId,
+    },
+    /// `on` lets me draw on their screen share, or doesn't (any more; see [`Request::AnswerDraw`]).
+    DrawAnswered {
+        on: SessionId,
+        allow: bool,
+    },
+    /// Someone watching `on`'s screen share drew on it (see [`Request::Draw`]).
+    Drawn {
+        from: SessionId,
+        on: SessionId,
+        epoch: u16,
+        seq: u32,
+        #[serde(with = "crate::b64::bytes")]
+        data: Vec<u8>,
+    },
     /// Someone in your voice channel played a sound (see `PlaySound`).
     SoundPlayed {
         session: SessionId,
@@ -2781,6 +2845,25 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(f.ev, Event::Ready { ref features, .. } if features.is_empty()));
+    }
+
+    /// A share people may draw on says so; every other track, and what older Pyrs send, reads
+    /// as one they may not. What's drawn is carried as text and read back as it was.
+    #[test]
+    fn a_share_says_whether_people_may_draw_on_it() {
+        let t: TrackInfo = serde_json::from_str(r#"{"id":2,"kind":"screen","width":1920,"height":1080,"fps":60}"#).unwrap();
+        assert!(!t.draw && t.draw_by.is_empty(), "an older Pyr's share");
+        assert!(!serde_json::to_string(&t).unwrap().contains("draw"), "and it's sent as before");
+        let on = TrackInfo { draw: true, draw_by: vec![4, 9], ..t };
+        let s = serde_json::to_string(&on).unwrap();
+        assert!(s.contains(r#""draw":true,"draw_by":[4,9]"#), "{s}");
+        assert_eq!(serde_json::from_str::<TrackInfo>(&s).unwrap(), on);
+        let d = Request::Draw { on: 7, epoch: 3, seq: 9, data: vec![1, 2, 250] };
+        let s = serde_json::to_string(&d).unwrap();
+        assert!(s.contains(r#""op":"draw""#) && !s.contains("[1,2,250]"), "{s}");
+        assert!(matches!(serde_json::from_str::<Request>(&s).unwrap(), Request::Draw { on: 7, epoch: 3, seq: 9, data } if data == [1, 2, 250]));
+        // (An older server knows no Draw; an older app no Drawn: neither trips on it.)
+        assert!(matches!(serde_json::from_str::<Request>(r#"{"op":"draw_v9","on":1}"#).unwrap(), Request::Unknown));
     }
 
     #[test]

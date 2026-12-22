@@ -124,36 +124,52 @@ unsafe fn run(target: Target, hwnds: &Mutex<Vec<isize>>, stop: &AtomicBool) -> w
     }
 }
 
-/// Moves the four edges onto the target (or hides them while it's minimized).
-unsafe fn place(target: Target, wins: &[HWND]) {
+/// [`target_rect`], for the overlay's test (`examples/ink_overlay.rs`).
+pub fn shown_rect(target: Target) -> Option<RECT> {
+    target_rect(target)
+}
+
+/// Where the target is on the screen, in its pixels (none while it's minimized, hidden or gone).
+pub(super) fn target_rect(target: Target) -> Option<RECT> {
+    // SAFETY: handles the capture was started on; each call copes with one that's gone.
     unsafe {
-        let (rect, above): (Option<RECT>, Option<HWND>) = match target {
+        match target {
             Target::Monitor(m) => {
                 let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let ok = GetMonitorInfoW(HMONITOR(m as *mut _), &mut mi).as_bool();
-                (ok.then_some(mi.rcMonitor), Some(HWND_TOPMOST))
+                GetMonitorInfoW(HMONITOR(m as *mut _), &mut mi).as_bool().then_some(mi.rcMonitor)
             }
             Target::Window(w) => {
                 let hwnd = HWND(w as *mut _);
                 if !IsWindow(Some(hwnd)).as_bool() || IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
-                    (None, None)
-                } else {
-                    let mut r = RECT::default();
-                    let got = DwmGetWindowAttribute(
-                        hwnd,
-                        DWMWA_EXTENDED_FRAME_BOUNDS,
-                        &mut r as *mut RECT as *mut _,
-                        std::mem::size_of::<RECT>() as u32,
-                    )
-                    .is_ok()
-                        || GetWindowRect(hwnd, &mut r).is_ok();
-                    // Sit just above the shared window, not above everything, so the frame
-                    // doesn't float over windows that cover it.
-                    let prev = GetWindow(hwnd, GW_HWNDPREV).ok();
-                    let ours = prev.map(|p| wins.contains(&p)).unwrap_or(false);
-                    let above = if ours { None } else { Some(prev.unwrap_or(HWND_TOP)) };
-                    (got.then_some(r), above)
+                    return None;
                 }
+                let mut r = RECT::default();
+                let got = DwmGetWindowAttribute(
+                    hwnd,
+                    DWMWA_EXTENDED_FRAME_BOUNDS,
+                    &mut r as *mut RECT as *mut _,
+                    std::mem::size_of::<RECT>() as u32,
+                )
+                .is_ok()
+                    || GetWindowRect(hwnd, &mut r).is_ok();
+                got.then_some(r)
+            }
+        }
+    }
+}
+
+/// Moves the four edges onto the target (or hides them while it's minimized).
+unsafe fn place(target: Target, wins: &[HWND]) {
+    unsafe {
+        let rect = target_rect(target);
+        let above = match target {
+            Target::Monitor(_) => Some(HWND_TOPMOST),
+            Target::Window(w) => {
+                // Sit just above the shared window, not above everything, so the frame
+                // doesn't float over windows that cover it.
+                let prev = GetWindow(HWND(w as *mut _), GW_HWNDPREV).ok();
+                let ours = prev.map(|p| wins.contains(&p)).unwrap_or(false);
+                if ours { None } else { Some(prev.unwrap_or(HWND_TOP)) }
             }
         };
         let Some(r) = rect else {

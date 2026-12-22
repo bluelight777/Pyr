@@ -19,12 +19,17 @@ struct Friend {
     idle: bool,
     /// Do Not Disturb, on a server you share.
     dnd: bool,
+    /// Walked away, by their AFK key (0.16.22).
+    afk: bool,
     /// Servers you share (keys), where a conversation could happen.
     servers: Vec<String>,
 }
 
 impl Friend {
     fn presence(&self) -> crate::app::Presence {
+        if self.online && self.afk {
+            return crate::app::Presence::Afk;
+        }
         match (self.online, self.dnd, self.idle) {
             (false, _, _) => crate::app::Presence::Offline,
             (true, true, _) => crate::app::Presence::Dnd,
@@ -47,11 +52,13 @@ fn friends(st: &AppState) -> Vec<Friend> {
                 online: false,
                 idle: false,
                 dnd: false,
+                afk: false,
                 servers: Vec::new(),
             });
             if m.online && s.status.is_connected() {
                 f.idle = if f.online { f.idle && m.idle } else { m.idle };
                 f.dnd |= m.dnd;
+                f.afk |= m.afk;
                 f.online = true;
             }
             f.servers.push(s.key.clone());
@@ -406,7 +413,7 @@ impl PyrApp {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (uid, kind) in rows {
                     let f = people.iter().find(|f| f.uid == uid);
-                    let fallback = Friend { uid: uid.clone(), name: st.name_of(&uid), online: false, idle: false, dnd: false, servers: Vec::new() };
+                    let fallback = Friend { uid: uid.clone(), name: st.name_of(&uid), online: false, idle: false, dnd: false, afk: false, servers: Vec::new() };
                     let f = f.unwrap_or(&fallback);
                     let sub = match kind {
                         RelationKind::Incoming => "Incoming Friend Request",
@@ -478,7 +485,12 @@ impl PyrApp {
             status_dot(ui.painter(), c + vec2(13.0, 13.0), f.presence(), theme::MAIN());
         }
         let named = ui.painter().text(pos2(r.left() + 56.0, r.center().y - 8.0), egui::Align2::LEFT_CENTER, &f.name, theme::bold_font(15.0), theme::TEXT());
-        crate::trust::badge_at(ui, st, &f.uid, &f.name, pos2(named.right() + 5.0, named.center().y), 14.0);
+        let mut after = named.right() + 5.0;
+        if f.presence() == crate::app::Presence::Afk {
+            crate::app::afk_tag(ui.painter(), pos2(after, named.center().y));
+            after += crate::app::AFK_TAG.x + 4.0;
+        }
+        crate::trust::badge_at(ui, st, &f.uid, &f.name, pos2(after, named.center().y), 14.0);
         ui.painter().text(pos2(r.left() + 56.0, r.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, theme::font(12.5), theme::MUTED());
         let br = Rect::from_min_max(pos2(r.center().x, r.top() + 10.0), pos2(r.right() - 12.0, r.bottom() - 10.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(Layout::right_to_left(Align::Center)));

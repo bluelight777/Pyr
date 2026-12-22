@@ -38,6 +38,16 @@ const IDLE_BURST: f64 = 6.0;
 /// Making sure of people takes a handful of messages each time (one every 2 seconds, after 20).
 const HANDSHAKE_RATE: f64 = 0.5;
 const HANDSHAKE_BURST: f64 = 20.0;
+/// Parts of lines drawn on a screen share (0.16.22), a connection a second: Pyr sends one every
+/// 25 ms or so while someone draws.
+const DRAW_RATE: f64 = 60.0;
+const DRAW_BURST: f64 = 120.0;
+/// AFK by the AFK key, a connection: as often as anyone would press a key for it.
+const AFK_RATE: f64 = 0.5;
+const AFK_BURST: f64 = 10.0;
+/// Asking to draw, and answering, a connection.
+const ASK_DRAW_RATE: f64 = 0.5;
+const ASK_DRAW_BURST: f64 = 10.0;
 /// The most vouches sent back at once.
 const VOUCHES_SENT_MAX: usize = 2000;
 /// History pages are kept well under the frame limit (long messages add up).
@@ -402,6 +412,9 @@ async fn session(hub: Arc<Hub>, conn: quinn::Connection, slot: &mut ConnSlot, de
         ring_tokens: Bucket::new(RING_RATE, RING_BURST),
         idle_tokens: Bucket::new(IDLE_RATE, IDLE_BURST),
         handshake_tokens: Bucket::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
+        afk_tokens: Bucket::new(AFK_RATE, AFK_BURST),
+        draw_tokens: Bucket::new(DRAW_RATE, DRAW_BURST),
+        ask_draw_tokens: Bucket::new(ASK_DRAW_RATE, ASK_DRAW_BURST),
         submission_files: None,
     };
     let result = async {
@@ -853,6 +866,12 @@ struct Ctx<'a> {
     idle_tokens: Bucket,
     /// Messages for other members' Pyrs (`Handshake`).
     handshake_tokens: Bucket,
+    /// AFK said with the AFK key (`SayAfk`).
+    afk_tokens: Bucket,
+    /// Parts of lines drawn on a screen share (`Draw`).
+    draw_tokens: Bucket,
+    /// Asking to draw on one, and answering (`AskDraw`, `AnswerDraw`).
+    ask_draw_tokens: Bucket,
     /// The plugin sent in that was looked at last, and its files: the big ones are asked for
     /// a part at a time (`GetSubmissionFile`), a hundred megabytes in a couple of hundred parts.
     submission_files: Option<(i64, Instant, Arc<Vec<SourceFile>>)>,
@@ -888,6 +907,8 @@ impl Bucket {
 fn cost(req: &Request) -> f64 {
     match req {
         Request::Ping { .. } | Request::Typing { .. } | Request::VoiceState { .. } => 0.5,
+        // (Counted on its own, `draw_tokens`: several a second while someone draws.)
+        Request::Draw { .. } => 0.0,
         Request::FetchHistory { .. } | Request::GetVouches { .. } | Request::GetVouchesForMe {} | Request::ListInvites {} => 3.0,
         Request::E2eeKeys { keys, .. } => 1.0 + keys.len() as f64 / 16.0,
         Request::ShareKeys { shares, .. } => 1.0 + shares.len() as f64 / 50.0,
@@ -1421,6 +1442,15 @@ impl Ctx<'_> {
                     return Err((ErrorCode::RateLimited, "Slow down a little.".into()));
                 }
                 hub.set_dnd(self.conn_id, dnd);
+                Ok(Event::Ok)
+            }
+            Request::SayAfk { afk } => {
+                // (Back is never let go: nobody's left showing AFK while they're here. It can
+                // only follow an AFK, so those are what's counted.)
+                if afk && !self.afk_tokens.take(1.0) {
+                    return Err((ErrorCode::RateLimited, "Slow down a little.".into()));
+                }
+                hub.set_afk(self.conn_id, afk);
                 Ok(Event::Ok)
             }
             Request::SetInvisible { invisible } => {
@@ -2333,6 +2363,29 @@ impl Ctx<'_> {
                     Err(e) => Err((ErrorCode::BadRequest, e)),
                 }
             }
+            Request::AskDraw { on } => {
+                if !self.ask_draw_tokens.take(1.0) {
+                    return Err((ErrorCode::RateLimited, "Slow down a little.".into()));
+                }
+                hub.ask_draw(self.conn_id, on)
+            }
+            Request::AnswerDraw { to, allow } => {
+                if !self.ask_draw_tokens.take(1.0) {
+                    return Err((ErrorCode::RateLimited, "Slow down a little.".into()));
+                }
+                hub.answer_draw(self.conn_id, to, allow)
+            }
+            Request::Draw { on, epoch, seq, data } => {
+                if data.len() > pyr_proto::draw::MAX_SEALED {
+                    return bad("that's too much to draw at once");
+                }
+                // (Past the rate, it's let go without a word: the line picks up with the next
+                // part that comes, and someone drawing isn't told off for it.)
+                if !self.draw_tokens.take(1.0) {
+                    return Ok(Event::Ok);
+                }
+                hub.draw(self.conn_id, on, epoch, seq, data)
+            }
             Request::PlaySound { sound, name, emoji, volume } => {
                 if !self.sound_tokens.take(1.0) {
                     return Err((ErrorCode::RateLimited, "Easy on the sounds: try again in a moment.".into()));
@@ -2666,6 +2719,9 @@ mod tests {
             ring_tokens: Bucket::new(RING_RATE, RING_BURST),
             idle_tokens: Bucket::new(IDLE_RATE, IDLE_BURST),
             handshake_tokens: Bucket::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
+            afk_tokens: Bucket::new(AFK_RATE, AFK_BURST),
+            draw_tokens: Bucket::new(DRAW_RATE, DRAW_BURST),
+            ask_draw_tokens: Bucket::new(ASK_DRAW_RATE, ASK_DRAW_BURST),
             submission_files: None,
         }
     }

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use pyr_proto::control::*;
 use pyr_proto::framing;
+use pyr_proto::media::track;
 use parking_lot::Mutex;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, info, warn};
@@ -430,6 +431,7 @@ fn apply_ready(shared: &Shared, key: &str, ready: Event, invisible: bool) {
     s.idle_sent = false;
     s.away_sent = false;
     s.dnd_sent = false;
+    s.afk_sent = false;
     s.invisible_sent = invisible;
     s.relations = relations.into_iter().map(|r| (r.user_id, r.kind)).collect();
     // Direct messages that came in while we were away show as unread, with the "NEW" line
@@ -506,8 +508,20 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
     // Someone's Pyr making sure of me (or answering me making sure of them): apart from the rest.
     let ev = match ev {
         Event::Handshake { from, data } => return crate::verify::on_handshake(shared, key, &from, &data),
+        // Someone drawing on a screen share (0.16.22): several a second, so apart from the rest too.
+        Event::Drawn { from, on, epoch, seq, data } => return crate::ink::on_drawn(shared, key, from, on, epoch, seq, &data),
         ev => ev,
     };
+    // A screen share that ended, or whose sharer no longer takes drawing: what's drawn on it
+    // goes.
+    let mut undrawn: Option<SessionId> = None;
+    // My session, if my call's here (who's asked to draw on whose screen).
+    let st_call_session = shared.state.read_recursive().call.as_ref().filter(|c| c.server_key == key).map(|c| c.session);
+    // I'm AFK, said here or on another PC of mine: this one listens for a press.
+    let mut afk_elsewhere = false;
+    let mut afk_ended = false;
+    // What someone answered to my asking to draw on their screen.
+    let mut draw_note: Option<String> = None;
     let active = shared.active_view.lock().clone();
     let mut forward: Option<CallEvent> = None;
     let mut toast: Option<String> = None;
@@ -714,6 +728,10 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
             }
             Event::MemberUpserted { member } => {
                 if member.user_id == my_uid {
+                    // (AFK said on another PC of mine: a press here ends it too. Ended on another:
+                    // it's over here as well, once this server has had it from here.)
+                    afk_elsewhere = member.afk && s.has(AFK_KEY_FEATURE);
+                    afk_ended = !member.afk && std::mem::take(&mut s.afk_sent);
                     s.me = Some(member.clone());
                 }
                 s.members.insert(member.user_id.clone(), member);
@@ -748,6 +766,15 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                     dm_voice = Some((participant.channel_id, participant.user_id.clone(), true));
                 }
                 s.voice.insert(participant.session, participant.clone());
+                if !participant.tracks.iter().any(|t| t.id == track::SCREEN && t.draw) {
+                    undrawn = Some(participant.session);
+                }
+                // (Whoever asked to draw on my share: answered, or my share's over.)
+                if Some(participant.session) == st_call_session {
+                    let by: Vec<SessionId> = participant.tracks.iter().filter(|t| t.id == track::SCREEN && t.draw).flat_map(|t| t.draw_by.clone()).collect();
+                    let sharing = participant.tracks.iter().any(|t| t.id == track::SCREEN && t.draw);
+                    s.draw_asks.retain(|a| sharing && !by.contains(&a.0));
+                }
                 forward = Some(CallEvent::Upserted(participant));
             }
             Event::VoiceRemoved { session, user_id, channel_id } => {
@@ -755,6 +782,8 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                     dm_voice = Some((channel_id, user_id, false));
                 }
                 s.voice.remove(&session);
+                s.draw_asks.retain(|a| a.0 != session);
+                undrawn = Some(session);
                 forward = Some(CallEvent::Removed(session));
             }
             // (Only ever sent to the people in it; not from someone I've blocked.)
@@ -793,6 +822,28 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
             Event::SoundPlayed { session, channel_id, sound: s, name, emoji, volume } => {
                 sound = Some((session, channel_id, s, name, emoji, volume));
             }
+            // (What's drawn goes to its board before this.)
+            Event::Drawn { .. } => {}
+            // Someone watching my share asks to draw on it (0.16.22): a card to answer, a ding,
+            // and on Windows a notice when Pyr's behind something (the app's tray).
+            Event::DrawAsked { from } => {
+                let ok = s.voice.get(&from).is_some_and(|p| !blocked.contains(&p.user_id));
+                let mine = st_call_session.and_then(|c| s.voice.get(&c)).is_some_and(|p| p.tracks.iter().any(|t| t.id == track::SCREEN && t.draw));
+                if ok && mine {
+                    s.draw_asks.retain(|a| a.0 != from);
+                    s.draw_asks.push((from, Instant::now()));
+                    ding = true;
+                }
+            }
+            Event::DrawAnswered { on, allow } => {
+                let who = s.voice.get(&on).map(|p| s.member_name(&p.user_id)).unwrap_or_default();
+                let had = s.voice.get(&on).is_some_and(|p| p.tracks.iter().any(|t| st_call_session.is_some_and(|me| t.draw_by.contains(&me))));
+                draw_note = Some(match (allow, had) {
+                    (true, _) => format!("{who} lets you draw on their screen."),
+                    (false, true) => format!("{who} turned off your drawing on their screen."),
+                    (false, false) => format!("{who} said not now."),
+                });
+            }
             // (Handshakes are handled before this; vouches only come as replies.)
             Event::Pong { .. } | Event::Ok | Event::Hello { .. } | Event::Ready { .. } | Event::Handshake { .. } | Event::Vouches { .. } | Event::Readers { .. } | Event::KeyShares { .. } | Event::KeysWanted { .. } => {}
             Event::Error { message, .. } => toast = Some(message),
@@ -804,6 +855,12 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
         }
         if let Some(t) = dm_note {
             st.toast(t, false);
+        }
+        if let Some(t) = draw_note {
+            st.toast(t, false);
+        }
+        if afk_ended {
+            st.my_afk = false;
         }
         if let Some(uid) = friend_done {
             st.friend_request_done(&uid);
@@ -930,6 +987,13 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
     }
     if ding {
         shared.play(crate::sfx::Sound::Message);
+    }
+    if afk_elsewhere {
+        crate::afk::watch(shared);
+    }
+    if let Some(on) = undrawn.filter(|on| shared.ink.board.lock().any(*on)) {
+        shared.ink.clear(on);
+        (shared.repaint)();
     }
     if let Some(ev) = forward {
         shared.forward_call_event(key, ev);

@@ -291,6 +291,8 @@ struct Client {
     away_since: Option<Instant>,
     /// Its person said Do Not Disturb there (`SetDnd`).
     dnd: bool,
+    /// Its person said they're AFK there, with their AFK key (`SayAfk`).
+    afk: bool,
     /// Its person is invisible there (`Login::invisible`, `SetInvisible`): everyone sees them
     /// offline.
     invisible: bool,
@@ -299,12 +301,14 @@ struct Client {
     props_watch: Option<Instant>,
 }
 
-/// How someone shows to everyone (`Member::online`, `idle` and `dnd`; see `Hub::shown_locked`).
+/// How someone shows to everyone (`Member::online`, `idle`, `dnd` and `afk`; see
+/// `Hub::shown_locked`).
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 struct Shown {
     online: bool,
     idle: bool,
     dnd: bool,
+    afk: bool,
 }
 
 struct Voice {
@@ -325,7 +329,17 @@ struct Voice {
     /// When they came into this voice channel (the AFK channel's minutes count from then at
     /// the earliest).
     joined: Instant,
+    /// Who they let draw on their screen share (0.16.22, Blue: "everyone has to give permission in
+    /// a given session"): while both are in the call, whichever share it is; gone with it.
+    draw_ok: HashSet<SessionId>,
+    /// Who asked to: when last, and how many times they said no.
+    draw_asked: HashMap<SessionId, (Instant, u32)>,
 }
+
+/// How long before someone may ask again to draw on the same person's screen, and how many times
+/// they can be told no in one call before asking gets nowhere: nobody's nagged.
+const DRAW_ASK_EVERY: Duration = Duration::from_secs(20);
+const DRAW_ASKS_REFUSED: u32 = 2;
 
 /// Whether someone in voice goes to the AFK channel after `mins` minutes away: their Pyr said
 /// they're away `away_for` ago (None: they aren't), which it says after five quiet minutes, so
@@ -1433,7 +1447,9 @@ impl Hub {
         if !Self::is_online_locked(inner, uid) || Self::is_invisible_locked(inner, uid) {
             return Shown::default();
         }
-        Shown { online: true, idle: Self::is_idle_locked(inner, uid), dnd: Self::is_dnd_locked(inner, uid) }
+        // (AFK shows as idle too: to apps from before the AFK key it's the moon.)
+        let afk = inner.clients.values().any(|c| c.user_id == uid && c.afk);
+        Shown { online: true, idle: Self::is_idle_locked(inner, uid) || afk, dnd: Self::is_dnd_locked(inner, uid), afk }
     }
 
     /// Changes one of a person's connections, and tells everyone if that changed how they show.
@@ -1455,6 +1471,24 @@ impl Hub {
     /// how its member shows.
     pub fn set_dnd(&self, conn_id: ConnId, dnd: bool) {
         self.change_conn(conn_id, |c| c.dnd = dnd);
+    }
+
+    /// AFK said on a connection, with the AFK key, or back: from any of a person's connections,
+    /// back ends it on all of them (whichever PC they came back to).
+    pub fn set_afk(&self, conn_id: ConnId, afk: bool) {
+        let mut inner = self.inner.lock();
+        let Some(uid) = inner.clients.get(&conn_id).map(|c| c.user_id.clone()) else { return };
+        let was = Self::shown_locked(&inner, &uid);
+        for (id, c) in inner.clients.iter_mut().filter(|(_, c)| c.user_id == uid) {
+            if !afk || *id == conn_id {
+                c.afk = afk;
+            }
+        }
+        if Self::shown_locked(&inner, &uid) != was {
+            if let Some(m) = self.member_locked(&inner, &uid) {
+                Self::broadcast_locked(&inner, Event::MemberUpserted { member: m });
+            }
+        }
     }
 
     /// Invisible on a connection, or seen again (`SetInvisible`): everyone's told when that
@@ -1489,6 +1523,7 @@ impl Hub {
             idle: shown.idle,
             bot: u.bot,
             dnd: shown.dnd,
+            afk: shown.afk,
         })
     }
 
@@ -1590,6 +1625,7 @@ impl Hub {
                 idle: false,
                 away_since: None,
                 dnd: false,
+                afk: false,
                 invisible,
                 props_watch: None,
             },
@@ -1597,7 +1633,7 @@ impl Hub {
         let mut members = self.db.members();
         for m in &mut members {
             let shown = Self::shown_locked(&inner, &m.user_id);
-            (m.online, m.idle, m.dnd) = (shown.online, shown.idle, shown.dnd);
+            (m.online, m.idle, m.dnd, m.afk) = (shown.online, shown.idle, shown.dnd, shown.afk);
         }
         let now = Self::shown_locked(&inner, uid);
         let me = members.iter().find(|m| m.user_id == uid).cloned().unwrap_or(Member {
@@ -1616,7 +1652,7 @@ impl Hub {
             // (Private conversations' calls only for their own people.)
             voice: inner.voice.values().filter(|v| v.audience.as_ref().is_none_or(|who| who.iter().any(|w| w == uid))).map(|v| v.p.clone()).collect(),
             roles: self.db.roles(),
-            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
+            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
             dms: self.db.dms_of(uid),
             relations: self.db.relations_of(uid),
             groups: if groups { self.db.groups_of(uid) } else { Vec::new() },
@@ -1700,6 +1736,20 @@ impl Hub {
         }
     }
 
+    /// Who may draw on their screen share, as their share says it: nobody while it doesn't take
+    /// asking (switched off: those let are forgotten).
+    fn sync_draw(v: &mut Voice) -> bool {
+        let Some(t) = v.p.tracks.iter_mut().find(|t| t.id == track::SCREEN) else { return false };
+        if !t.draw {
+            v.draw_ok.clear();
+        }
+        let mut by: Vec<SessionId> = v.draw_ok.iter().copied().collect();
+        by.sort_unstable();
+        let changed = t.draw_by != by;
+        t.draw_by = by;
+        changed
+    }
+
     fn remove_session_locked(inner: &mut Inner, session: SessionId) {
         let Some(v) = inner.voice.remove(&session) else { return };
         inner.left_voice.retain(|_, (_, at)| at.elapsed() < LEFT_VOICE_KEPT);
@@ -1712,7 +1762,10 @@ impl Hub {
             for subs in other.subs.values_mut() {
                 subs.remove(&session);
             }
-            if Self::sync_viewers(other) {
+            // (Let draw for that call only: back in it, they ask again.)
+            other.draw_ok.remove(&session);
+            other.draw_asked.remove(&session);
+            if Self::sync_viewers(other) | Self::sync_draw(other) {
                 changed.push((other.p.clone(), other.audience.clone()));
             }
         }
@@ -1820,6 +1873,8 @@ impl Hub {
             last_keyframe_request: HashMap::new(),
             feedback: client.feedback,
             joined: Instant::now(),
+            draw_ok: HashSet::new(),
+            draw_asked: HashMap::new(),
         };
         inner.voice.insert(session, voice);
         Self::voice_news_locked(&inner, audience.as_ref(), Event::VoiceUpserted { participant: p });
@@ -1969,13 +2024,88 @@ impl Hub {
         }
         let mut t = t;
         t.viewers.clear();
+        // (Who may draw is the server's to say, from what the sharer answered.)
+        t.draw_by.clear();
         self.with_my_voice(conn_id, |v| {
             v.p.tracks.retain(|x| x.id != t.id);
             v.p.tracks.push(t);
             v.p.tracks.sort_by_key(|x| x.id);
             Self::sync_viewers(v);
+            Self::sync_draw(v);
             true
         })
+    }
+
+    /// Someone watching `on`'s screen share asks to draw on it: passed to its sharer, not from
+    /// someone a moderator muted, nor again too soon, nor after they've been told no twice.
+    pub fn ask_draw(&self, conn_id: ConnId, on: SessionId) -> Reply {
+        let mut inner = self.inner.lock();
+        let Some(from) = Self::session_of(&inner, conn_id) else {
+            return err(ErrorCode::BadRequest, "join the voice channel first");
+        };
+        let Some(me) = inner.voice.get(&from).map(|v| (v.p.channel_id, v.p.server_mute || v.p.server_deaf)) else {
+            return err(ErrorCode::BadRequest, "not in voice");
+        };
+        if me.1 {
+            return err(ErrorCode::Forbidden, "A moderator muted you here, so you can't draw.");
+        }
+        let Some(share) = inner.voice.get_mut(&on).filter(|v| v.p.channel_id == me.0) else {
+            return err(ErrorCode::NotFound, "that person left");
+        };
+        match share.p.tracks.iter().find(|t| t.id == track::SCREEN) {
+            None => return err(ErrorCode::NotFound, "that stream has ended"),
+            Some(t) if !t.draw => return err(ErrorCode::Forbidden, "They don't take requests to draw on their screen."),
+            Some(_) => {}
+        }
+        if on == from || !share.subs.get(&track::SCREEN).is_some_and(|m| m.contains_key(&from)) {
+            return err(ErrorCode::Forbidden, "Watch their stream to ask to draw on it.");
+        }
+        if share.draw_ok.contains(&from) {
+            return Ok(Event::Ok);
+        }
+        let now = Instant::now();
+        if let Some((at, no)) = share.draw_asked.get(&from) {
+            if *no >= DRAW_ASKS_REFUSED {
+                return err(ErrorCode::Forbidden, "They said no. Ask them in the call instead.");
+            }
+            if now.duration_since(*at) < DRAW_ASK_EVERY {
+                return err(ErrorCode::RateLimited, "You just asked. Give them a moment.");
+            }
+        }
+        share.draw_asked.entry(from).or_insert((now, 0)).0 = now;
+        let _ = share.tx.send(frame(0, Event::DrawAsked { from }));
+        Ok(Event::Ok)
+    }
+
+    /// I let `to` draw on my screen share, or don't (any longer): they're told, and everyone sees
+    /// who may ([`TrackInfo::draw_by`]).
+    pub fn answer_draw(&self, conn_id: ConnId, to: SessionId, allow: bool) -> Reply {
+        let mut inner = self.inner.lock();
+        let Some(me) = Self::session_of(&inner, conn_id) else {
+            return err(ErrorCode::BadRequest, "not in a voice channel");
+        };
+        let Some((channel, asker_tx)) = inner.voice.get(&to).map(|v| (v.p.channel_id, v.tx.clone())) else {
+            return err(ErrorCode::NotFound, "that person left");
+        };
+        let Some(v) = inner.voice.get_mut(&me).filter(|v| v.p.channel_id == channel) else {
+            return err(ErrorCode::BadRequest, "not in the same voice channel");
+        };
+        if allow && !v.p.tracks.iter().any(|t| t.id == track::SCREEN && t.draw) {
+            return err(ErrorCode::BadRequest, "you aren't sharing your screen");
+        }
+        if allow {
+            v.draw_ok.insert(to);
+        } else if !v.draw_ok.remove(&to) {
+            // (A no to their asking, not a yes taken back, which they may ask for again.)
+            v.draw_asked.entry(to).or_insert((Instant::now(), 0)).1 += 1;
+        }
+        // (The answer before the news of it: their Pyr then knows whether it was taken back.)
+        let _ = asker_tx.send(frame(0, Event::DrawAnswered { on: me, allow }));
+        if Self::sync_draw(v) {
+            let (p, audience) = (v.p.clone(), v.audience.clone());
+            Self::voice_news_locked(&inner, audience.as_ref(), Event::VoiceUpserted { participant: p });
+        }
+        Ok(Event::Ok)
     }
 
     pub fn unpublish(&self, conn_id: ConnId, track_id: u8) -> Reply {
@@ -2079,6 +2209,42 @@ impl Hub {
         let b = frame(0, Event::SoundPlayed { session, channel_id, sound, name, emoji, volume });
         for v in inner.voice.values().filter(|v| v.p.channel_id == channel_id) {
             let _ = v.tx.send(b.clone());
+        }
+        Ok(Event::Ok)
+    }
+
+    /// Someone draws on `on`'s screen share ([`SCREEN_DRAW_FEATURE`]): passed on, encrypted as it
+    /// came, to its sharer and everyone else watching it. Only from someone watching it whom its
+    /// sharer let draw, and not from someone a moderator muted (as with sounds).
+    pub fn draw(&self, conn_id: ConnId, on: SessionId, epoch: u16, seq: u32, data: Vec<u8>) -> Reply {
+        let inner = self.inner.lock();
+        let Some(from) = Self::session_of(&inner, conn_id) else {
+            return err(ErrorCode::BadRequest, "join the voice channel first");
+        };
+        let Some(me) = inner.voice.get(&from) else {
+            return err(ErrorCode::BadRequest, "not in voice");
+        };
+        if me.p.server_mute || me.p.server_deaf {
+            return err(ErrorCode::Forbidden, "A moderator muted you here, so you can't draw.");
+        }
+        let Some(share) = inner.voice.get(&on).filter(|v| v.p.channel_id == me.p.channel_id) else {
+            return err(ErrorCode::NotFound, "that person left");
+        };
+        match share.p.tracks.iter().find(|t| t.id == track::SCREEN) {
+            None => return err(ErrorCode::NotFound, "that stream has ended"),
+            Some(t) if !t.draw || !share.draw_ok.contains(&from) => return err(ErrorCode::Forbidden, "Ask them to let you draw on their screen first."),
+            Some(_) => {}
+        }
+        let watching = share.subs.get(&track::SCREEN);
+        if on == from || !watching.is_some_and(|m| m.contains_key(&from)) {
+            return err(ErrorCode::Forbidden, "Watch their stream to draw on it.");
+        }
+        let b = frame(0, Event::Drawn { from, on, epoch, seq, data });
+        let _ = share.tx.send(b.clone());
+        for viewer in watching.into_iter().flat_map(|m| m.keys()).filter(|v| **v != from) {
+            if let Some(v) = inner.voice.get(viewer) {
+                let _ = v.tx.send(b.clone());
+            }
         }
         Ok(Event::Ok)
     }

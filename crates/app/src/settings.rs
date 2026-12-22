@@ -47,7 +47,7 @@ const PAGES: &[Page] = &[
         words: "voice video audio microphone mic input output device speakers headphones headset volume loudness test check push talk ptt key \
                 shortcut keybind hotkey mute unmute activity sensitivity threshold automatic noise suppression isolation echo cancellation gain \
                 quality bitrate kbps qos \
-                priority meter meters visualizer soundboard sounds join camera webcam screen share stream quality devices beep tune left right",
+                priority meter meters visualizer soundboard sounds join camera webcam screen share stream quality devices beep tune left right shortcut shortcuts hotkey keybind afk away",
     },
     Page {
         id: 4,
@@ -138,9 +138,69 @@ fn wayland_ptt_text(note: &pyr_engine::hotkey::WaylandNote) -> String {
     }
 }
 
-/// The mute shortcut being set: why the keys pressed can't be it, when they can't.
-#[derive(Default)]
+/// The shortcuts that work anywhere set here (the soundboard's are set in it).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Anywhere {
+    Mute,
+    /// AFK until I press any key or click (0.16.22).
+    Afk,
+}
+
+impl Anywhere {
+    fn name(self) -> &'static str {
+        match self {
+            Anywhere::Mute => "Mute shortcut",
+            Anywhere::Afk => "AFK key",
+        }
+    }
+    fn other(self) -> Anywhere {
+        match self {
+            Anywhere::Mute => Anywhere::Afk,
+            Anywhere::Afk => Anywhere::Mute,
+        }
+    }
+    fn key(self, s: &Settings) -> &String {
+        match self {
+            Anywhere::Mute => &s.mute_key,
+            Anywhere::Afk => &s.afk_key,
+        }
+    }
+    fn key_mut(self, s: &mut Settings) -> &mut String {
+        match self {
+            Anywhere::Mute => &mut s.mute_key,
+            Anywhere::Afk => &mut s.afk_key,
+        }
+    }
+    /// "It would mute you every time".
+    fn would(self) -> &'static str {
+        match self {
+            Anywhere::Mute => "mute you",
+            Anywhere::Afk => "make you AFK",
+        }
+    }
+    fn does(self) -> &'static str {
+        match self {
+            Anywhere::Mute => "mutes or unmutes you",
+            Anywhere::Afk => "makes you AFK",
+        }
+    }
+    fn now(self) -> &'static str {
+        match self {
+            Anywhere::Mute => "mutes you",
+            Anywhere::Afk => "makes you AFK",
+        }
+    }
+    fn what(self) -> &'static str {
+        match self {
+            Anywhere::Mute => "Mutes or unmutes you from anywhere, even with a game in front (the game still gets the keys). A short sound tells you which.",
+            Anywhere::Afk => "Press it as you walk away: everyone sees AFK by your name, in the member list and in the call. The next key you press or button you click, anywhere, takes it off (moving the mouse doesn't). Works with a game in front.",
+        }
+    }
+}
+
+/// A shortcut being set: which, and why the keys pressed can't be it, when they can't.
 pub struct MuteRec {
+    pub which: Anywhere,
     pub error: Option<String>,
 }
 
@@ -659,6 +719,7 @@ fn big_status(p: &egui::Painter, c: egui::Pos2, presence: Presence, bg: Color32)
             p.circle_filled(c, 9.0, theme::ONLINE());
         }
         Presence::Idle => crate::app::moon(p, c, 9.5, bg),
+        Presence::Afk => crate::app::clock(p, c, 9.5, bg),
         Presence::Dnd => {
             p.circle_filled(c, 9.5, crate::app::DND);
             p.line_segment([c - vec2(5.0, 0.0), c + vec2(5.0, 0.0)], Stroke::new(3.4f32, bg));
@@ -967,17 +1028,18 @@ impl PyrApp {
         );
     }
 
-    /// The mute shortcut (0.13.20, a key on its own since 0.13.22), as 0.13.28 has it: set by
-    /// pressing it; never Copy, Paste and the like, nor the push-to-talk key; a soundboard key
-    /// it takes over is said.
-    fn mute_shortcut(&mut self, ui: &mut egui::Ui, draft: &mut Settings, acts: &mut Vec<Act>) {
-        heading(ui, "Mute shortcut");
+    /// A shortcut that works anywhere: the mute shortcut (0.13.20, a key on its own since
+    /// 0.13.22, as 0.13.28 has it) and the AFK key (0.16.22). Set by pressing it; never Copy,
+    /// Paste and the like, nor the push-to-talk key, nor the other of the two; a soundboard key it
+    /// takes over is said.
+    fn anywhere_shortcut(&mut self, ui: &mut egui::Ui, draft: &mut Settings, which: Anywhere, acts: &mut Vec<Act>) {
+        heading(ui, which.name());
         if !self.engine.sound_keys_available() {
             fine(ui, "Shortcuts that work anywhere need to read the keyboard, and Pyr can't here.");
             return;
         }
         // The keys pressed while it's being set.
-        if self.ui.mute_rec.is_some() {
+        if self.ui.mute_rec.as_ref().is_some_and(|r| r.which == which) {
             // (Esc stops it: the settings stay open.)
             let esc = ui.input_mut(|i| {
                 let m = i.modifiers;
@@ -988,26 +1050,29 @@ impl PyrApp {
                 Some(combo) if hotkey::is_cancel(&combo) => self.stop_mute_rec(),
                 Some(combo) => {
                     let label = hotkey::combo_label(&combo);
+                    let other = which.other();
                     let refused = if let Some(what) = hotkey::taken_by_apps(&combo) {
-                        Some(format!("{label} is {what} in most apps, so it would mute you every time. Pick another."))
+                        Some(format!("{label} is {what} in most apps, so it would {} every time. Pick another.", which.would()))
                     } else if draft.input_mode == InputMode::PushToTalk && combo == draft.ptt_key {
                         Some(format!("{label} is your push-to-talk key. Pick another."))
+                    } else if combo == *other.key(draft) {
+                        Some(format!("{label} is your {}. Pick another.", other.name().to_lowercase()))
                     } else {
                         None
                     };
                     match refused {
                         Some(why) => {
-                            self.ui.mute_rec = Some(MuteRec { error: Some(why) });
+                            self.ui.mute_rec = Some(MuteRec { which, error: Some(why) });
                             self.engine.record_sound_key(true);
                         }
                         None => {
                             self.ui.mute_rec = None;
-                            // A soundboard key it was: it mutes now.
+                            // A soundboard key it was: it's this now.
                             if let Some((_, sound)) = draft.sound_keys.iter().find(|(c, _)| *c == combo).cloned() {
                                 draft.sound_keys.retain(|(c, _)| *c != combo);
-                                acts.push(Act::Toast(format!("{label} mutes you now, so it no longer plays {}.", sound.name), false));
+                                acts.push(Act::Toast(format!("{label} {} now, so it no longer plays {}.", which.now(), sound.name), false));
                             }
-                            draft.mute_key = combo;
+                            *which.key_mut(draft) = combo;
                         }
                     }
                 }
@@ -1015,11 +1080,11 @@ impl PyrApp {
             }
         }
         let start = |app: &mut PyrApp| {
-            app.ui.mute_rec = Some(MuteRec::default());
+            app.ui.mute_rec = Some(MuteRec { which, error: None });
             app.engine.record_sound_key(true);
         };
         ui.add_space(2.0);
-        if let Some(rec) = &self.ui.mute_rec {
+        if let Some(rec) = self.ui.mute_rec.as_ref().filter(|r| r.which == which) {
             let error = rec.error.clone();
             let mut cancel = false;
             ui.horizontal(|ui| {
@@ -1043,16 +1108,17 @@ impl PyrApp {
             }
             return;
         }
-        if draft.mute_key.is_empty() {
+        let key = which.key(draft).clone();
+        if key.is_empty() {
             if ui.add(theme::primary_button("Set a shortcut").min_size(vec2(0.0, 32.0))).clicked() {
                 start(self);
             }
-            fine(ui, "Mutes or unmutes you from anywhere, even with a game in front (the game still gets the keys). A short sound tells you which.");
+            fine(ui, which.what());
             return;
         }
         let mut change = false;
         ui.horizontal(|ui| {
-            for (i, part) in draft.mute_key.split('+').enumerate() {
+            for (i, part) in key.split('+').enumerate() {
                 if i > 0 {
                     ui.label(RichText::new("+").size(13.0).color(theme::DIM()));
                 }
@@ -1063,18 +1129,18 @@ impl PyrApp {
                 change = true;
             }
             if ui.add(egui::Button::new(RichText::new("Remove").size(14.0)).min_size(vec2(0.0, 32.0))).clicked() {
-                draft.mute_key.clear();
+                which.key_mut(draft).clear();
             }
         });
         if change {
             start(self);
         }
-        fine(ui, "Mutes or unmutes you from anywhere, even with a game in front (the game still gets the keys). A short sound tells you which.");
-        if hotkey::needs_modifier(&draft.mute_key) {
-            let label = hotkey::combo_label(&draft.mute_key);
+        fine(ui, which.what());
+        if hotkey::needs_modifier(&key) {
+            let label = hotkey::combo_label(&key);
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!("{label} on its own: in Pyr's message boxes it types as usual, but anywhere else it mutes or unmutes you each time you press it, even while you type there."))
+                    RichText::new(format!("{label} on its own: in Pyr's message boxes it types as usual, but anywhere else it {} each time you press it, even while you type there.", which.does()))
                         .size(12.5)
                         .color(theme::EMBER2()),
                 )
@@ -1243,7 +1309,8 @@ impl PyrApp {
                 fine(ui, "Keeps your microphone open a moment after you let go of the key, so the end of your last word isn't cut off.");
             }
         }
-        self.mute_shortcut(ui, draft, acts);
+        self.anywhere_shortcut(ui, draft, Anywhere::Mute, acts);
+        self.anywhere_shortcut(ui, draft, Anywhere::Afk, acts);
 
         divider(ui);
         heading(ui, "Noise suppression");

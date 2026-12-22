@@ -1027,6 +1027,7 @@ impl Db {
                     idle: false,
                     bot: r.get::<_, i64>(5)? != 0,
                     dnd: false,
+                    afk: false,
                 })
             })
             .map(|rows| rows.filter_map(|r| r.ok()).collect())

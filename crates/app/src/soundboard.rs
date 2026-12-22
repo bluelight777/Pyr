@@ -341,8 +341,9 @@ impl PyrApp {
                     // Keep waiting: Copy, Paste and the like would play it every time.
                     sbui.key_hint = Some(format!("{label} is {what} in most apps, so it would play it every time. Pick another."));
                     self.engine.record_sound_key(true);
-                } else if combo == st.settings.mute_key {
-                    sbui.key_hint = Some(format!("{label} is your mute shortcut (Settings \u{2192} Voice & Video). Pick another."));
+                } else if combo == st.settings.mute_key || combo == st.settings.afk_key {
+                    let what = if combo == st.settings.mute_key { "mute shortcut" } else { "AFK key" };
+                    sbui.key_hint = Some(format!("{label} is your {what} (Settings \u{2192} Voice & Video). Pick another."));
                     self.engine.record_sound_key(true);
                 } else {
                     sbui.recording = None;

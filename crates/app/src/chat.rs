@@ -2452,6 +2452,7 @@ pub fn mention_suggestions(s: &ServerView, draft: &str) -> Vec<Suggestion> {
                 insert: name.clone(),
                 label: name,
                 detail: match (m.online, m.idle) {
+                    (true, _) if m.afk => "AFK".into(),
                     (true, false) => "online".into(),
                     (true, true) => "idle".into(),
                     _ => String::new(),

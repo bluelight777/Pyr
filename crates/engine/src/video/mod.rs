@@ -8,6 +8,8 @@ pub mod codec;
 // Encoding a screen share on the graphics card (Windows only; the processor's way otherwise).
 #[cfg(windows)]
 pub mod hw;
+#[cfg(windows)]
+pub mod ink_overlay;
 pub mod testsrc;
 #[cfg(target_os = "linux")]
 pub mod wl_capture;

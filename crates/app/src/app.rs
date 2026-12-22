@@ -154,6 +154,17 @@ pub enum Act {
     SuggestIdea { title: String, body: String },
     /// My screen share's sound muted (or not) from my end.
     StreamMuted(bool),
+    /// Drawing on a screen share (0.16.22; see `draw` and `pyr_engine::ink`): the pen down on
+    /// `on`'s, where it goes, and up. Points are 0 to 1 across the picture and down it.
+    DrawStart { on: pyr_proto::control::SessionId, color: u8, width: u8, at: (f32, f32) },
+    DrawTo(Vec<(f32, f32)>),
+    DrawEnd,
+    /// Ask someone to let me draw on their screen share.
+    AskDraw(pyr_proto::control::SessionId),
+    /// Let someone draw on mine, or not (or no longer).
+    AnswerDraw { to: pyr_proto::control::SessionId, allow: bool },
+    /// Someone's asking went unanswered for a minute: its card goes.
+    ForgetDrawAsk { key: String, from: pyr_proto::control::SessionId },
     /// A channel dragged just above `before` (or last).
     MoveChannel { key: String, channel: ChannelId, before: Option<ChannelId> },
     /// Someone in voice dragged (or sent with Move to) into another voice channel.
@@ -350,6 +361,8 @@ const VOICE_MEMBER_TWO_H: f32 = 44.0;
 #[derive(Clone, Copy)]
 enum VoiceMark {
     Meter,
+    /// They walked away (their AFK key).
+    Afk,
     Live,
     Camera,
     Deaf(Color32),
@@ -361,7 +374,7 @@ impl VoiceMark {
     fn width(&self) -> f32 {
         match self {
             VoiceMark::Meter => 36.0,
-            VoiceMark::Live => 40.0,
+            VoiceMark::Live | VoiceMark::Afk => 40.0,
             _ => 20.0,
         }
     }
@@ -375,6 +388,7 @@ impl VoiceMark {
                 let m = Rect::from_min_max(pos2(at.x + 4.0, y - 7.0), pos2(at.x + 32.0, y + 7.0));
                 crate::meter::paint(p, m, style, track, false);
             }
+            VoiceMark::Afk => afk_tag(p, pos2(at.x + 3.0, y)),
             VoiceMark::Live => {
                 let b = Rect::from_min_max(pos2(at.x + 3.0, y - 8.0), pos2(at.x + 37.0, y + 8.0));
                 p.rect_filled(b, crate::theme::r(4), theme::LIVE());
@@ -446,6 +460,12 @@ pub struct UiState {
     /// A stream filling the whole screen, and whether the window is in full screen for it.
     pub fullscreen: Option<VideoKey>,
     pub fullscreen_on: bool,
+    /// The pen's in hand on this screen share (0.16.22; see `draw`), and drawing on it now.
+    pub pen: Option<VideoKey>,
+    pub pen_down: Option<VideoKey>,
+    /// Whose share I asked to draw on, and when, until they answer.
+    pub asked_draw: Option<(VideoKey, Instant)>,
+    pub ink_paths: crate::draw::PathCache,
     /// Streamer mode, as the settings have it (read each frame), and a change asked for, to
     /// save. It's on only when I turn it on (0.13.2; it used to come on by itself while I shared
     /// my screen).
@@ -832,6 +852,12 @@ impl PyrApp {
             }
             Act::SetAfk { key, channel, minutes } => e.set_afk(&key, channel, minutes),
             Act::StreamMuted(m) => e.set_stream_muted(m),
+            Act::DrawStart { on, color, width, at } => e.draw_start(on, color, width, at),
+            Act::DrawTo(points) => points.into_iter().for_each(|at| e.draw_to(at)),
+            Act::DrawEnd => e.draw_end(),
+            Act::AskDraw(on) => e.ask_draw(on),
+            Act::AnswerDraw { to, allow } => e.answer_draw(to, allow),
+            Act::ForgetDrawAsk { key, from } => e.forget_draw_ask(&key, from),
             Act::SuggestIdea { title, body } => e.suggest_idea(&title, &body),
             Act::CreateInvite { key, max_uses, expires_secs, fresh } => e.make_invite(&key, max_uses, expires_secs, !fresh),
             Act::ListInvites { key } => e.list_invites(&key),
@@ -1750,6 +1776,14 @@ impl eframe::App for PyrApp {
         }
         // (A shortcut that's a key on its own just types in Pyr's own boxes, 0.13.22.)
         engine.set_typing(ctx.wants_keyboard_input());
+        // (0.16.22) AFK: a key or a click in this window ends it, as one anywhere does (on Wayland,
+        // where Pyr hears no other program's, it's all that does).
+        let pressed = |i: &egui::InputState| {
+            i.events.iter().any(|e| matches!(e, egui::Event::Key { pressed: true, repeat: false, .. } | egui::Event::PointerButton { pressed: true, .. }))
+        };
+        if ctx.input(pressed) && engine.is_afk() {
+            engine.heard_in_window();
+        }
         crate::watchdog::step("doing what was clicked");
         // Invite links clicked in a message (pyr:// ones, and web invites from
         // firelitgames.com): ask to join right here, not by way of the browser or Windows.
@@ -2035,6 +2069,8 @@ pub enum Presence {
     Idle,
     /// Do Not Disturb (a red dot with a line through it, like Discord's).
     Dnd,
+    /// Walked away, by their AFK key (0.16.22): the moon, and an AFK tag by their name.
+    Afk,
     Offline,
     /// Me, invisible: offline to everyone else (the grey ring, like Discord's).
     Invisible,
@@ -2044,6 +2080,8 @@ impl Presence {
     pub fn of(m: &pyr_proto::control::Member) -> Presence {
         if !m.online {
             Presence::Offline
+        } else if m.afk {
+            Presence::Afk
         } else if m.dnd {
             Presence::Dnd
         } else if m.idle {
@@ -2065,6 +2103,8 @@ impl Presence {
     pub fn mine(st: &AppState) -> Presence {
         if st.settings.invisible {
             Presence::Invisible
+        } else if st.i_am_afk() {
+            Presence::Afk
         } else if st.settings.dnd {
             Presence::Dnd
         } else if st.my_idle {
@@ -2083,6 +2123,7 @@ impl Presence {
             Presence::Online => "Online",
             Presence::Idle => "Idle",
             Presence::Dnd => "Do Not Disturb",
+            Presence::Afk => "AFK",
             Presence::Offline => "Offline",
             Presence::Invisible => "Invisible",
         }
@@ -2101,8 +2142,17 @@ pub fn moon(p: &egui::Painter, center: egui::Pos2, r: f32, bg: Color32) {
     p.circle_filled(center + vec2(-0.42 * r, -0.42 * r), 0.7 * r, bg);
 }
 
+/// A little clock face, `r` across from its middle, for AFK by the AFK key (0.16.22): amber like
+/// the moon, but not mistaken for it.
+pub fn clock(p: &egui::Painter, center: egui::Pos2, r: f32, bg: Color32) {
+    p.circle_filled(center, r, IDLE);
+    let hand = Stroke::new((0.3 * r).max(1.2), bg);
+    p.line_segment([center, center + vec2(0.0, -0.62 * r)], hand);
+    p.line_segment([center, center + vec2(0.48 * r, 0.2 * r)], hand);
+}
+
 /// Someone's presence on their picture: a green dot when online, a yellow moon when idle, a
-/// grey ring when offline (or I'm invisible). `bg` is what's behind the picture (the dot sits in
+/// clock when AFK by their AFK key, a grey ring when offline (or I'm invisible). `bg` is what's behind the picture (the dot sits in
 /// a ring of it).
 pub fn status_dot(p: &egui::Painter, center: egui::Pos2, presence: Presence, bg: Color32) {
     p.circle_filled(center, 6.0, bg);
@@ -2111,6 +2161,7 @@ pub fn status_dot(p: &egui::Painter, center: egui::Pos2, presence: Presence, bg:
             p.circle_filled(center, 4.0, theme::ONLINE());
         }
         Presence::Idle => moon(p, center, 4.3, bg),
+        Presence::Afk => clock(p, center, 4.3, bg),
         Presence::Dnd => {
             p.circle_filled(center, 4.3, DND);
             p.line_segment([center - vec2(2.3, 0.0), center + vec2(2.3, 0.0)], Stroke::new(1.6f32, bg));
@@ -2155,6 +2206,52 @@ fn status_choice(ui: &mut egui::Ui, p: Presence, chosen: bool, what: &str) -> bo
 }
 
 /// A square icon button that paints its icon with `draw`. Returns the response.
+/// Whether the call's server passes on what people draw on screen shares (0.16.22 servers).
+pub(crate) fn draw_passed_on(st: &AppState, call: &pyr_engine::state::CallView) -> bool {
+    st.server(&call.server_key).is_some_and(|s| s.has(pyr_proto::control::SCREEN_DRAW_FEATURE))
+}
+
+/// The share button's menu while I'm sharing (right-click it): my stream's sound, and who may
+/// draw on my screen (0.16.22).
+pub(crate) fn share_menu(share: &egui::Response, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
+    if !call.screen_on || !(call.stream_audio_on || draw_passed_on(st, call)) {
+        return;
+    }
+    share.context_menu(|ui| share_menu_items(ui, st, call, acts));
+}
+
+/// What's in it (my own share's picture has it too).
+pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
+    crate::menu::style(ui);
+    if call.stream_audio_on && crate::menu::check(ui, call.stream_muted, "Mute my stream's sound", false).clicked() {
+        acts.push(Act::StreamMuted(!call.stream_muted));
+        ui.close();
+    }
+    if !draw_passed_on(st, call) {
+        return;
+    }
+    // Those I let draw on it in this call: a click takes it back.
+    let s = st.server(&call.server_key);
+    let let_in: Vec<(pyr_proto::control::SessionId, String)> = s
+        .and_then(|s| s.voice.get(&call.session).map(|p| (s, p)))
+        .map(|(s, p)| p.tracks.iter().flat_map(|t| t.draw_by.iter()).filter_map(|w| s.voice.get(w).map(|v| (*w, s.member_name(&v.user_id)))).collect())
+        .unwrap_or_default();
+    if !let_in.is_empty() {
+        crate::menu::header(ui, "Can draw on my screen");
+        for (who, name) in let_in {
+            if crate::menu::check(ui, true, &name, false).on_hover_text(format!("Click to stop {name} drawing (what they drew goes)")).clicked() {
+                acts.push(Act::AnswerDraw { to: who, allow: false });
+                ui.close();
+            }
+        }
+        ui.separator();
+    }
+    if crate::menu::check(ui, st.settings.share_draw, "Let people ask to draw on my screen", false).on_hover_text("Each of them waits for your yes, and it lasts for this call.").clicked() {
+        acts.push(Act::Settings(pyr_engine::config::Settings { share_draw: !st.settings.share_draw, ..st.settings.clone() }));
+        ui.close();
+    }
+}
+
 pub fn icon_button(
     ui: &mut egui::Ui,
     size: f32,
@@ -3263,6 +3360,10 @@ impl PyrApp {
                             if meter_on {
                                 marks.push(VoiceMark::Meter);
                             }
+                            // (Walked away: the first thing to know, right by their name.)
+                            if s.members.get(&p.user_id).is_some_and(|m| m.afk) {
+                                marks.push(VoiceMark::Afk);
+                            }
                             if p.tracks.iter().any(|t| t.id == pyr_proto::media::track::SCREEN) {
                                 marks.push(VoiceMark::Live);
                             }
@@ -3592,13 +3693,20 @@ impl PyrApp {
             if btn(ui, call.camera_on, cam_tip, &|p, r, c| icons::camera(p, r, c, false)).clicked() {
                 acts.push(Act::Camera(!call.camera_on));
             }
-            let share_tip = match (call.screen_on, call.stream_audio_on, call.stream_muted) {
-                (false, ..) => "Share your screen",
-                (true, true, true) => "Stop sharing\nRight-click: your stream's sound is muted (turn it back on)",
-                (true, true, false) => "Stop sharing\nRight-click: mute your stream's sound",
-                (true, false, _) => "Stop sharing",
-            };
-            let share = btn(ui, call.screen_on, share_tip, &|p, r, c| icons::screen(p, r, c));
+            // (0.16.22, where the server passes drawings on: whether people may draw on my screen.)
+            let can_draw = call.screen_on && draw_passed_on(st, call);
+            let mut share_tip = if call.screen_on { "Stop sharing".to_string() } else { "Share your screen".to_string() };
+            let mut more = Vec::new();
+            if call.screen_on && call.stream_audio_on {
+                more.push(if call.stream_muted { "your stream's sound is muted (turn it back on)" } else { "mute your stream's sound" });
+            }
+            if can_draw {
+                more.push("who may draw on your screen");
+            }
+            if !more.is_empty() {
+                share_tip += &format!("\nRight-click: {}", more.join(", or "));
+            }
+            let share = btn(ui, call.screen_on, &share_tip, &|p, r, c| icons::screen(p, r, c));
             if call.screen_on && call.stream_audio_on && call.stream_muted {
                 // (Its sound muted: a little crossed-out speaker on the button.)
                 let b = Rect::from_center_size(share.rect.right_top() + vec2(-7.0, 7.0), vec2(11.0, 11.0));
@@ -3613,15 +3721,7 @@ impl PyrApp {
                     self.ui.dialog = Some(Dialog::ScreenPicker { selected: None });
                 }
             }
-            if call.screen_on && call.stream_audio_on {
-                share.context_menu(|ui| {
-                    crate::menu::style(ui);
-                    if crate::menu::check(ui, call.stream_muted, "Mute my stream's sound", false).clicked() {
-                        acts.push(Act::StreamMuted(!call.stream_muted));
-                        ui.close();
-                    }
-                });
-            }
+            share_menu(&share, st, call, acts);
             let sb = btn(ui, self.soundboard_open(), "Soundboard", &|p, r, c| icons::soundboard(p, r, c));
             self.soundboard_anchor(crate::soundboard::FROM_PANEL, sb.rect);
             if sb.clicked() {
@@ -3684,13 +3784,15 @@ impl PyrApp {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(9.0);
                     ui.label(RichText::new(&st.my_name).font(theme::bold_font(13.5)).color(theme::TEXT()));
-                    let sub = if st.call.is_some() { "In voice" } else { me.label() };
-                    ui.label(RichText::new(sub).size(11.5).color(theme::MUTED()));
+                    // (AFK first, in amber: how to end it is on it, pointed at.)
+                    let sub = if me == Presence::Afk { "AFK" } else if st.call.is_some() { "In voice" } else { me.label() };
+                    ui.label(RichText::new(sub).size(11.5).color(if me == Presence::Afk { IDLE } else { theme::MUTED() }));
                 })
                 .response;
             // My picture and name: click to set your status (or it's set from the tray icon's
             // menu), like Discord.
-            let mine = ui.interact(r.union(names.rect), ui.id().with("my-status"), Sense::click()).on_hover_text("Set your status");
+            let tip = if me == Presence::Afk { "You're AFK: everyone sees it. Press any key or click, anywhere, and you're back." } else { "Set your status" };
+            let mine = ui.interact(r.union(names.rect), ui.id().with("my-status"), Sense::click()).on_hover_text(tip);
             if mine.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -3807,6 +3909,10 @@ impl PyrApp {
                     if m.bot {
                         paint_bot_tag(ui, pos2(after, r.center().y));
                         after += bot_tag_width(ui) + 4.0;
+                    }
+                    if m.afk && online {
+                        afk_tag(ui.painter(), pos2(after, r.center().y));
+                        after += AFK_TAG.x + 4.0;
                     }
                     // Made sure of, vouched for, or not who you made sure of under that name.
                     // (What it means goes in the row's hover text: two would cover each other.)
@@ -4189,6 +4295,16 @@ pub(crate) fn bot_tag(ui: &mut egui::Ui) {
 
 pub(crate) fn bot_tag_width(ui: &egui::Ui) -> f32 {
     ui.fonts_mut(|f| f.layout_no_wrap("BOT".into(), theme::bold_font(10.0), Color32::WHITE).size().x) + 9.0
+}
+
+/// The AFK tag's size.
+pub(crate) const AFK_TAG: egui::Vec2 = vec2(34.0, 16.0);
+
+/// The AFK tag (0.16.22): amber, like the moon, drawn starting at `left` (its middle, vertically).
+pub(crate) fn afk_tag(p: &egui::Painter, left: egui::Pos2) {
+    let r = Rect::from_min_size(left - vec2(0.0, AFK_TAG.y / 2.0), AFK_TAG);
+    p.rect_filled(r, crate::theme::r(4), IDLE);
+    p.text(r.center() + vec2(0.0, 0.5), egui::Align2::CENTER_CENTER, "AFK", theme::bold_font(10.5), Color32::from_rgb(0x2a, 0x1c, 0x05));
 }
 
 /// The BOT tag, drawn starting at `left` (its middle, vertically).

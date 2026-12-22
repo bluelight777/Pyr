@@ -132,6 +132,12 @@ pub struct Settings {
     pub camera_quality: CameraQuality,
     pub screen_preset: ScreenPreset,
     pub share_audio: bool,
+    /// People watching my screen share may ask to draw on it (0.16.22; see `ink`): each waits for
+    /// me to let them, in each call.
+    pub share_draw: bool,
+    /// The pen I last drew with: which of the colours and thicknesses (`ink::COLORS`, `WIDTHS`).
+    pub pen_color: u8,
+    pub pen_width: u8,
     /// Open Pyr when Windows starts (like Discord), and then only in the tray.
     pub start_with_windows: bool,
     pub start_hidden: bool,
@@ -178,6 +184,9 @@ pub struct Settings {
     /// The mute shortcut (0.13.20): keys ("LControl+LShift+M", or since 0.13.22 a key on its
     /// own, "M") that mute and unmute me from anywhere, a game in front or not (empty: none).
     pub mute_key: String,
+    /// The AFK key (0.16.22; see `afk`): everyone sees I'm AFK until I press any key or click.
+    /// Works anywhere, like the mute shortcut.
+    pub afk_key: String,
     /// GIFs kept in the GIF picker's Favorites (the star on a GIF, like Discord's), newest first.
     pub gif_favorites: Vec<GifFavorite>,
     /// The skin in use: one installed from the Pyr Library, by its id (empty: Campfire,
@@ -348,6 +357,9 @@ impl Default for Settings {
             camera_quality: CameraQuality::Standard,
             screen_preset: ScreenPreset::Smooth,
             share_audio: true,
+            share_draw: true,
+            pen_color: 0,
+            pen_width: 1,
             start_with_windows: true,
             start_hidden: true,
             close_to_tray: true,
@@ -387,6 +399,7 @@ impl Default for Settings {
             youtube_previews: true,
             casino_keys: Default::default(),
             mute_key: String::new(),
+            afk_key: String::new(),
             extra: Default::default(),
             auto_reports: true,
             auto_report_told: false,

@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use pyr_proto::control::{AWAY_AFTER_SECS, AWAY_FEATURE, DND_FEATURE, IDLE_FEATURE, INVISIBLE_FEATURE, Request};
+use pyr_proto::control::{AFK_KEY_FEATURE, AWAY_AFTER_SECS, AWAY_FEATURE, DND_FEATURE, IDLE_FEATURE, INVISIBLE_FEATURE, Request};
 
 use crate::Shared;
 use crate::state::ConnStatus;
@@ -189,19 +189,28 @@ fn check(shared: &Arc<Shared>) {
     };
     let away = idle_now(system, in_pyr, spoke);
     let idle = by_hand || away;
-    let (mut tell, mut tell_dnd, mut tell_invisible) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut tell, mut tell_dnd, mut tell_invisible, mut tell_afk) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let afk;
     let changed = {
         let mut st = shared.state.write();
+        afk = st.my_afk;
         let changed = st.my_idle != idle || st.my_away != away;
         st.my_idle = idle;
         st.my_away = away;
         for s in st.servers.iter_mut().filter(|s| s.status == ConnStatus::Connected) {
             // (Away only to servers that know it: an older one hears idle alone, as before.)
             let with_away = s.has(AWAY_FEATURE);
+            // (AFK, the AFK key's, goes apart to servers that know it; an older one is told
+            // I'm idle meanwhile.)
+            if s.has(AFK_KEY_FEATURE) && s.afk_sent != afk {
+                s.afk_sent = afk;
+                tell_afk.push(s.key.clone());
+            }
+            let idle = idle || (afk && !s.has(AFK_KEY_FEATURE));
             if s.has(IDLE_FEATURE) && (s.idle_sent != idle || (with_away && s.away_sent != away)) {
                 s.idle_sent = idle;
                 s.away_sent = away;
-                tell.push((s.key.clone(), with_away.then_some(away)));
+                tell.push((s.key.clone(), idle, with_away.then_some(away)));
             }
             // (Do Not Disturb goes the same way: each server hears when it changes.)
             if s.has(DND_FEATURE) && s.dnd_sent != dnd {
@@ -216,7 +225,7 @@ fn check(shared: &Arc<Shared>) {
         }
         changed
     };
-    if !tell.is_empty() || !tell_dnd.is_empty() || !tell_invisible.is_empty() {
+    if !tell.is_empty() || !tell_dnd.is_empty() || !tell_invisible.is_empty() || !tell_afk.is_empty() {
         let servers = shared.servers.lock();
         // (Out of sight first, and back in sight last: nobody sees what's set in between, the
         // green dot between Invisible and Do Not Disturb, say.)
@@ -230,9 +239,14 @@ fn check(shared: &Arc<Shared>) {
         if invisible {
             say_invisible(&tell_invisible);
         }
-        for (key, away) in tell {
+        for (key, idle, away) in tell {
             if let Some(h) = servers.get(&key) {
                 h.notify(Request::SetIdle { idle, away });
+            }
+        }
+        for key in &tell_afk {
+            if let Some(h) = servers.get(key) {
+                h.notify(Request::SayAfk { afk });
             }
         }
         for key in &tell_dnd {

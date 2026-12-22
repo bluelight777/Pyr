@@ -1,0 +1,214 @@
+//! AFK (0.16.22, Blue: "afk key. Feature to bind a key to flag you as AFK so others have an
+//! indicator you walked away, when you come back, pressing any key or mouseclick would take you
+//! out of AFK").
+//!
+//! The key works anywhere, as the mute shortcut does (`hotkey::ComboWatcher`; `Settings::afk_key`).
+//! Pressed, everyone who sees me sees I'm AFK ([`AFK_KEY_FEATURE`]; an older server shows me
+//! idle) until I press any key or click: anywhere on the PC, or in Pyr's own window where that's
+//! all Pyr can hear (Wayland). The press that starts it doesn't end it: what's held as it starts
+//! counts only once it's let go and pressed again. Moving the mouse doesn't (a nudged desk), nor
+//! does the wheel. Said on another PC of mine, a press here ends it too.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use device_query::Keycode;
+use parking_lot::Mutex;
+use pyr_proto::control::{AFK_KEY_FEATURE, Request};
+
+use crate::Shared;
+use crate::sfx::Sound;
+
+/// The press that ended it can't start it again (it's the AFK key pressed on coming back), nor
+/// can the one that started it end it.
+const SAME_PRESS: Duration = Duration::from_millis(400);
+/// How often a press is looked for while it's on (a quick click is held a few hundredths of a
+/// second).
+const LOOK_EVERY: Duration = Duration::from_millis(8);
+
+#[derive(Default)]
+pub(crate) struct Afk {
+    /// When I went, and when I last came back.
+    went: Mutex<Option<Instant>>,
+    back: Mutex<Option<Instant>>,
+    /// Someone's looking for a press ([`watch`]).
+    watching: AtomicBool,
+}
+
+/// A key held, or a mouse button (1 left, 2 right, 3 middle, 4 and 5 the side ones; X11's numbers
+/// on Linux).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Press {
+    Key(Keycode),
+    Button(usize),
+}
+
+/// The keys and buttons held anywhere on the PC.
+struct Hands {
+    #[cfg(target_os = "linux")]
+    x: crate::hotkey::x11keys::X11Input,
+    #[cfg(not(target_os = "linux"))]
+    d: device_query::DeviceState,
+}
+
+impl Hands {
+    /// None where the system can't say (Wayland with no X programs).
+    fn new() -> Option<Hands> {
+        #[cfg(target_os = "linux")]
+        {
+            let x = crate::hotkey::x11keys::X11Input::new();
+            x.here().then_some(Hands { x })
+        }
+        #[cfg(not(target_os = "linux"))]
+        device_query::DeviceState::checked_new().map(|d| Hands { d })
+    }
+
+    fn held(&mut self) -> Vec<Press> {
+        #[cfg(target_os = "linux")]
+        {
+            // (4 to 7 are the wheel's.)
+            let buttons = [1, 2, 3, 8, 9].into_iter().filter(|b| self.x.button(*b)).map(Press::Button).collect::<Vec<_>>();
+            self.x.keys().into_iter().map(Press::Key).chain(buttons).collect()
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            use device_query::DeviceQuery;
+            let buttons = self.d.get_mouse().button_pressed;
+            let buttons = buttons.into_iter().enumerate().skip(1).filter(|(_, on)| *on).map(|(b, _)| Press::Button(b));
+            self.d.get_keys().into_iter().map(Press::Key).chain(buttons).collect()
+        }
+    }
+}
+
+/// What a look at the keys says: whether something was pressed since `held` (which then forgets
+/// what's been let go, so pressing it again counts).
+fn pressed(held: &mut Vec<Press>, now: &[Press]) -> bool {
+    let new = now.iter().any(|p| !held.contains(p));
+    held.retain(|p| now.contains(p));
+    new
+}
+
+/// The AFK key: away, or back.
+pub(crate) fn key(shared: &Arc<Shared>) {
+    if afk_anywhere(shared) {
+        back(shared);
+    } else if !shared.afk.back.lock().is_some_and(|t| t.elapsed() < SAME_PRESS) {
+        go(shared);
+    }
+}
+
+fn go(shared: &Arc<Shared>) {
+    *shared.afk.went.lock() = Some(Instant::now());
+    shared.state.write().my_afk = true;
+    tracing::info!("AFK (the AFK key)");
+    shared.play(Sound::Afk);
+    crate::idle::wake(shared);
+    (shared.repaint)();
+    watch(shared);
+}
+
+/// A press or a click, here or anywhere on the PC: back, wherever it was said I'm AFK.
+fn back(shared: &Arc<Shared>) {
+    let elsewhere: Vec<String> = {
+        let mut st = shared.state.write();
+        let was = std::mem::take(&mut st.my_afk);
+        let my_uid = st.my_uid.clone();
+        let elsewhere: Vec<String> = st
+            .servers
+            .iter_mut()
+            .filter(|s| s.has(AFK_KEY_FEATURE) && (s.afk_sent || s.me.as_ref().is_some_and(|m| m.afk)))
+            .map(|s| {
+                s.afk_sent = false;
+                // (Shown back here at once, before the server says so.)
+                for m in s.me.iter_mut().chain(s.members.get_mut(&my_uid)) {
+                    m.afk = false;
+                }
+                s.key.clone()
+            })
+            .collect();
+        if !was && elsewhere.is_empty() {
+            return;
+        }
+        elsewhere
+    };
+    *shared.afk.back.lock() = Some(Instant::now());
+    tracing::info!("back from AFK");
+    let servers = shared.servers.lock();
+    for key in &elsewhere {
+        if let Some(h) = servers.get(key) {
+            h.notify(Request::SayAfk { afk: false });
+        }
+    }
+    drop(servers);
+    shared.play(Sound::Back);
+    crate::idle::wake(shared);
+    (shared.repaint)();
+}
+
+/// A key or a click in Pyr's own window (the app says: all Pyr hears on Wayland).
+pub(crate) fn heard_here(shared: &Arc<Shared>) {
+    if shared.afk.went.lock().is_some_and(|t| t.elapsed() < SAME_PRESS) {
+        return;
+    }
+    if afk_anywhere(shared) {
+        back(shared);
+    }
+}
+
+/// I'm AFK: here, or said so on another PC of mine that a server knows of.
+pub(crate) fn afk_anywhere(shared: &Shared) -> bool {
+    shared.state.read_recursive().i_am_afk()
+}
+
+/// Looks for a press while I'm AFK, and ends it.
+pub(crate) fn watch(shared: &Arc<Shared>) {
+    if shared.afk.watching.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let s = shared.clone();
+    let started = std::thread::Builder::new().name("pyr-afk".into()).spawn(move || {
+        if let Some(mut hands) = Hands::new() {
+            let mut held = hands.held();
+            while afk_anywhere(&s) {
+                std::thread::sleep(LOOK_EVERY);
+                if pressed(&mut held, &hands.held()) {
+                    back(&s);
+                    break;
+                }
+            }
+        }
+        s.afk.watching.store(false, Ordering::Release);
+    });
+    if let Err(e) = started {
+        shared.afk.watching.store(false, Ordering::Release);
+        tracing::warn!("can't look for a key to end AFK: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The press that sets it doesn't end it (it's still held); the next one does, the AFK key
+    /// itself pressed again too, or a click; a held key alone never does.
+    #[test]
+    fn the_press_that_sets_it_doesnt_end_it() {
+        use Press::{Button, Key};
+        let f9 = Key(Keycode::F9);
+        let mut held = vec![f9];
+        assert!(!pressed(&mut held, &[f9]), "still held from setting it");
+        assert!(!pressed(&mut held, &[]), "let go");
+        assert!(pressed(&mut held, &[f9]), "pressed again: back");
+        let mut held = vec![Key(Keycode::LControl), f9];
+        assert!(!pressed(&mut held, &[Key(Keycode::LControl)]), "one let go, the other held");
+        assert!(pressed(&mut held, &[Key(Keycode::LControl), Button(1)]), "a click with it held: back");
+        let mut held = vec![Key(Keycode::W)];
+        for _ in 0..500 {
+            assert!(!pressed(&mut held, &[Key(Keycode::W)]), "a key held down (a game's autorun) isn't a press");
+        }
+        let mut held = Vec::new();
+        assert!(!pressed(&mut held, &[]));
+        assert!(pressed(&mut held, &[Button(3)]), "any button");
+    }
+}

@@ -184,6 +184,15 @@ member as idle (`Member::idle`, a moon) while every connection of theirs is idle
 everyone (`MemberUpserted`) when that changes (at most one change in ten seconds a
 connection, after six). "Idle" can also be set by hand from your name.
 
+**The AFK key** (0.16.22, `engine::afk`): a shortcut that works anywhere (Settings → Voice &
+Video, as the mute shortcut), pressed on walking away. `SayAfk` tells each server
+(`AFK_KEY_FEATURE`; an older one is told idle meanwhile), which shows `Member::afk` (and idle,
+for older apps) to everyone: an AFK tag by the name, a clock on the picture, the call's tile
+darkened with AFK in its corner. It ends at the next key or mouse button pressed anywhere on
+the PC (polled every 8 ms, only while it's on; in Pyr's window on Wayland), not at a moved
+mouse, nor at what was held as it was set; from any of a person's PCs, on all of them. It
+moves nobody to the AFK channel (that goes by being away) and lasts no longer than Pyr's open.
+
 ## The relay (SFU)
 
 - **Voice**: datagrams fan out to everyone in the channel except the sender and deafened
@@ -314,6 +323,39 @@ capture → latest-frame slot (never queues stale frames) → encoder thread:
 - Receive: frames are reordered for up to 120 ms; after a gap the decoder waits for the
   next keyframe and asks for one. Decoded frames land in a store that the UI uploads as
   textures (only the newest frame).
+
+## Drawing on a screen share (0.16.22)
+
+People watching a screen share draw on it (`pyr_engine::ink`; in the app, `draw.rs`). A line is
+its points on the picture (0 to 1 across it and down it), one of five colours and one of three
+thicknesses (a part of the picture's height), so it lands on the same spot, as thick in
+proportion, however big each Pyr shows the share.
+
+- **On the way.** The drawer sends a part of the line about every 25 ms
+  (`proto::draw::DrawPart`), sealed with their call key under a track of its own
+  (`track::DRAW`, a counter of its own for the nonce); whose share it's on is authenticated
+  with it, so the server can't move it to another. `Request::Draw` → `Event::Drawn`, to the
+  sharer and everyone else watching: the server reads none of it.
+- **Who may.** Nobody, until the sharer says yes to them. Someone watching asks (`AskDraw`:
+  passed to the sharer as `DrawAsked`, not again within 20 seconds, nor after two noes in the
+  call), and the sharer answers (`AnswerDraw`: `DrawAnswered` tells the asker). The server
+  keeps who's let draw with the sharer's voice session (`Voice::draw_ok`), shown on the share
+  (`TrackInfo::draw_by`), so a yes is for that person and that call: either of them out of it,
+  it's gone, and taken back it stops at once (what they drew goes). It passes on a drawing only
+  from someone let draw who's watching, and not from someone a moderator muted (as with
+  sounds); at most 60 parts a second a connection, the rest let go. The sharer's own Pyr checks
+  again before it shows anything on their screen; a viewer's shows nothing from someone they've
+  blocked. Whether people may ask at all is the sharer's setting (`TrackInfo::draw`). Older
+  servers and apps don't know drawings: the pen shows only where the server has
+  `SCREEN_DRAW_FEATURE` and the share takes asking.
+- **How long.** Everything on a share stays while anyone draws on it, and thins away six
+  seconds after the last bit of drawing, at most 45 seconds after each line's end.
+  Switching drawing off, or the share ending, clears it.
+- **On the sharer's own screen** (Windows, `video::ink_overlay`): a see-through window over
+  what's shared (on top of a whole screen; just above a shared window, under what covers it),
+  that clicks pass through, only as big as what's drawn and gone while nothing is. It's kept
+  out of the capture (`WDA_EXCLUDEFROMCAPTURE`): the viewers' Pyrs draw the lines themselves.
+  On Linux they show on the share's picture in Pyr.
 
 ## Server storage
 

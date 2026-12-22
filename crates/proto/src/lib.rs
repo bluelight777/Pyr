@@ -14,6 +14,7 @@ pub mod b64;
 pub mod control;
 pub mod crypto;
 pub mod directory;
+pub mod draw;
 pub mod framing;
 pub mod handshake;
 pub mod invite;

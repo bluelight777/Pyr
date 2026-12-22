@@ -1,5 +1,6 @@
 //! Invites in the corner (0.13.6): to someone's voice channel ("Invite to 🔊 Lounge" on their
-//! name) or to their table ("+ Invite"). Each is a card in the bottom right corner of Pyr,
+//! name) or to their table ("+ Invite"); and someone asking to draw on my screen share (0.16.22),
+//! with Allow. Each is a card in the bottom right corner of Pyr,
 //! wherever you are in it, with Not now and Join, for a minute, its bar running down: 0.13.28's
 //! card, measured off its screen (332 by 126, 16 from the right and 4 from the bottom). Better
 //! than 0.13.28: a newer card under an older one no longer covers its edge (they overlapped by
@@ -11,7 +12,7 @@ use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
 use pyr_engine::state::AppState;
 use pyr_poker::casino::Game;
 use pyr_poker::net::TableRef;
-use pyr_proto::control::ChannelId;
+use pyr_proto::control::{ChannelId, SessionId};
 
 use crate::app::{Act, PyrApp, avatar};
 use crate::theme;
@@ -30,6 +31,8 @@ const BUTTON_W: f32 = (IN_W - 8.0) / 2.0;
 enum What {
     Voice(ChannelId),
     Table(TableRef, String),
+    /// Asking to draw on my screen share: whose session.
+    Draw(SessionId),
 }
 
 /// What a card says under the inviter's name.
@@ -37,6 +40,7 @@ fn says(what: &What, channel: &str) -> String {
     match what {
         What::Voice(_) => format!("invites you to 🔊 {channel}"),
         What::Table(t, name) => format!("invites you to {}: {name}", t.game_name()),
+        What::Draw(_) => "wants to draw on your screen".into(),
     }
 }
 
@@ -131,6 +135,14 @@ impl PyrApp {
                 }
                 shown.push((s, What::Table(*table, name.clone()), from.clone(), *since));
             }
+            for (from, since) in &s.draw_asks {
+                // (Unanswered for a minute: as if they hadn't; they can ask again.)
+                let Some(p) = s.voice.get(from).filter(|_| since.elapsed().as_secs_f32() <= LASTS) else {
+                    acts.push(Act::ForgetDrawAsk { key: s.key.clone(), from: *from });
+                    continue;
+                };
+                shown.push((s, What::Draw(*from), p.user_id.clone(), *since));
+            }
         }
         shown.sort_by_key(|x| x.3);
         let screen = ctx.content_rect();
@@ -141,7 +153,7 @@ impl PyrApp {
             let face = self.face_moving(ctx, s, &from, false);
             let channel = match &what {
                 What::Voice(c) => s.channel(*c).map(|c| c.name.clone()).unwrap_or_default(),
-                What::Table(..) => String::new(),
+                What::Table(..) | What::Draw(_) => String::new(),
             };
             let mut under = says(&what, &channel);
             if st.servers.len() > 1 {
@@ -154,7 +166,9 @@ impl PyrApp {
             let id = match &what {
                 What::Voice(c) => egui::Id::new(("voice-invite", &s.key, *c, &from)),
                 What::Table(t, _) => egui::Id::new(("table-invite", &s.key, *t, &from)),
+                What::Draw(w) => egui::Id::new(("draw-ask", &s.key, *w, since)),
             };
+            let yes = if matches!(what, What::Draw(_)) { "Allow" } else { "Join" };
             let mut answer: Option<bool> = None;
             let card = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {
                 ui.set_opacity(ease);
@@ -185,7 +199,7 @@ impl PyrApp {
                             let fill = if resp.hovered() { theme::mix(fill, Color32::WHITE, 0.10) } else { fill };
                             let p = ui.painter();
                             p.rect_filled(r, theme::r(9), fill);
-                            p.text(r.center(), Align2::CENTER_CENTER, if join { "Join" } else { "Not now" }, theme::bold_font(13.5), ink);
+                            p.text(r.center(), Align2::CENTER_CENTER, if join { yes } else { "Not now" }, theme::bold_font(13.5), ink);
                             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                                 answer = Some(join);
                             }
@@ -196,6 +210,7 @@ impl PyrApp {
                 match &what {
                     What::Voice(c) => acts.push(Act::AnswerVoiceInvite { key: s.key.clone(), channel: *c, from: from.clone(), join }),
                     What::Table(t, _) => acts.push(Act::AnswerTableInvite { key: s.key.clone(), table: *t, from: from.clone(), join }),
+                    What::Draw(w) => acts.push(Act::AnswerDraw { to: *w, allow: join }),
                 }
             }
             // (A program open inside Pyr keeps clear of it.)
@@ -215,6 +230,7 @@ mod tests {
         assert_eq!(says(&What::Table(TableRef::Roulette(3), "Grand Salle".into()), ""), "invites you to roulette: Grand Salle");
         assert_eq!(says(&What::Table(TableRef::Poker(1), "Carol's table".into()), ""), "invites you to poker: Carol's table");
         assert_eq!(says(&What::Voice(4), "Lounge"), "invites you to 🔊 Lounge");
+        assert_eq!(says(&What::Draw(9), ""), "wants to draw on your screen");
         assert_eq!(IN_W, 302.0);
         assert_eq!(BUTTON_W, 147.0);
     }

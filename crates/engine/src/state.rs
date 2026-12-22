@@ -173,6 +173,8 @@ pub struct ServerView {
     pub away_sent: bool,
     /// Whether this server was told Do Not Disturb (see `idle`; a new connection starts without).
     pub dnd_sent: bool,
+    /// AFK, as this server last heard it from here ([`pyr_proto::control::AFK_KEY_FEATURE`]).
+    pub afk_sent: bool,
     /// Whether this server was told I'm invisible (see `idle`; servers with `INVISIBLE_FEATURE`
     /// only): a connection starts as its login said.
     pub invisible_sent: bool,
@@ -180,6 +182,9 @@ pub struct ServerView {
     pub poker: crate::poker::PokerState,
     /// Invites to this server's voice channels (0.13.6): where, who, when (shown a minute).
     pub voice_invites: Vec<(ChannelId, UserId, Instant)>,
+    /// People asking to draw on my screen share here (0.16.22): their session, and when (shown
+    /// a minute, for me to answer).
+    pub draw_asks: Vec<(SessionId, Instant)>,
     /// Files I'm sending in direct messages here (see `dmfiles`), in the order I sent them.
     pub dm_sends: Vec<DmSend>,
     /// Files sent in direct messages here that I'm saving (or saved), by their id.
@@ -308,8 +313,10 @@ impl ServerView {
             idle_sent: false,
             away_sent: false,
             dnd_sent: false,
+            afk_sent: false,
             invisible_sent: false,
             voice_invites: Vec::new(),
+            draw_asks: Vec::new(),
             dm_sends: Vec::new(),
             dm_saves: HashMap::new(),
             poker: Default::default(),
@@ -720,6 +727,8 @@ pub struct AppState {
     /// I'm away: no key, no mouse and nothing said for five minutes (idle too, but Idle set by
     /// hand isn't away; only away counts for the AFK channel; see `idle`).
     pub my_away: bool,
+    /// I walked away with my AFK key, here (0.16.22; see `afk`): shown to me, told to servers.
+    pub my_afk: bool,
     pub safety_code: String,
     pub servers: Vec<ServerView>,
     pub call: Option<CallView>,
@@ -781,6 +790,11 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// I'm AFK, by my AFK key (0.16.22): here, or as a server says from another PC of mine.
+    pub fn i_am_afk(&self) -> bool {
+        self.my_afk || self.servers.iter().any(|s| s.status.is_connected() && s.me.as_ref().is_some_and(|m| m.afk && m.online))
+    }
+
     /// What a call's place is called: its voice channel's name, for a direct message's call
     /// "@" and the other person's name, and a group's name.
     pub fn call_place(&self, key: &str, channel_id: ChannelId) -> String {

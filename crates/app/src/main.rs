@@ -12,6 +12,7 @@ mod connector;
 mod corner_invites;
 mod create;
 mod dialogs;
+mod draw;
 mod icons;
 mod avatar_edit;
 mod emoji;

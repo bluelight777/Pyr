@@ -4,6 +4,7 @@
 //! methods. All networking runs on a tokio runtime; audio and video run on their own
 //! threads.
 
+pub mod afk;
 pub mod audio;
 pub mod backup;
 pub mod bugs;
@@ -17,6 +18,7 @@ pub mod hotkey;
 #[cfg(target_os = "linux")]
 pub mod last_words;
 pub mod idle;
+pub mod ink;
 pub mod qos;
 pub mod ring;
 
@@ -179,6 +181,12 @@ pub struct Shared {
     /// The bitrate our last camera or screen share settled at on each server (server key,
     /// track): the next one starts there instead of finding it again (see `video::adapt`).
     pub(crate) video_rates: Arc<Mutex<std::collections::HashMap<(String, u8), u32>>>,
+    /// AFK by the AFK key (see `afk`).
+    pub(crate) afk: afk::Afk,
+    /// What people draw on the call's screen shares, and my pen (see `ink`).
+    pub ink: Arc<ink::Ink>,
+    pub(crate) pen: Mutex<ink::Pen>,
+    pub(crate) next_line: std::sync::atomic::AtomicU32,
     /// Read marks changed that aren't saved yet (see `mark_read`).
     read_unsaved: AtomicBool,
     /// Soundboard sounds fetched and decoded so far.
@@ -214,9 +222,10 @@ pub struct Shared {
 const SOUND_MIME: &str = "audio/x-pyr-sound";
 
 /// The shortcuts that work anywhere, as the key watcher has them: the soundboard's keys, in
-/// order, then the mute shortcut (an empty combination where there's none).
+/// order, then the mute shortcut and the AFK key (0.16.22; an empty combination where there's
+/// none).
 fn anywhere_combos(settings: &Settings) -> Vec<String> {
-    settings.sound_keys.iter().map(|(c, _)| c.clone()).chain(std::iter::once(settings.mute_key.clone())).collect()
+    settings.sound_keys.iter().map(|(c, _)| c.clone()).chain([settings.mute_key.clone(), settings.afk_key.clone()]).collect()
 }
 
 /// The mute shortcut went off: mute, or unmute, as the microphone button does (unmuting
@@ -843,6 +852,7 @@ impl Engine {
             safety_code: crypto::safety_code(&my_uid),
             my_idle: false,
             my_away: false,
+            my_afk: false,
             my_uid,
             voice_rejoin: None,
             resume_offer: None,
@@ -924,6 +934,10 @@ impl Engine {
             focus_probe: Mutex::new(None),
             video_gen: [AtomicU64::new(0), AtomicU64::new(0)],
             video_rates: Arc::default(),
+            afk: Default::default(),
+            ink: Arc::default(),
+            pen: Mutex::default(),
+            next_line: Default::default(),
             read_unsaved: AtomicBool::new(false),
             sounds: Mutex::new(soundboard::Cache::default()),
             sounds_on: Mutex::new(Default::default()),
@@ -974,12 +988,15 @@ impl Engine {
             Some(hotkey::ComboWatcher::start(
                 &combos,
                 Arc::new(move |i| {
-                    let (sound, mute) = {
+                    let (sound, mute, afk) = {
                         let st = s2.state.read_recursive();
                         let sound = st.settings.sound_keys.get(i).map(|(_, s)| s.clone());
-                        (sound, i == st.settings.sound_keys.len())
+                        let after = st.settings.sound_keys.len();
+                        (sound, i == after, i == after + 1)
                     };
-                    if mute {
+                    if afk {
+                        afk::key(&s2);
+                    } else if mute {
                         mute_shortcut(&s2);
                     // Only in a call: elsewhere the key is just a key.
                     } else if let Some(sound) = sound.filter(|_| s2.call.lock().is_some()) {
@@ -3807,6 +3824,98 @@ impl Engine {
         start_camera_on(&self.shared);
     }
 
+    /// AFK, or back, as the AFK key does it (0.16.22; see `afk`).
+    pub fn afk_key(&self) {
+        afk::key(&self.shared);
+    }
+
+    /// A key or a click came in Pyr's own window: it ends AFK (where nothing else hears them, on
+    /// Wayland, it's all that does).
+    pub fn heard_in_window(&self) {
+        afk::heard_here(&self.shared);
+    }
+
+    /// I'm AFK: here, or said so on another PC of mine.
+    pub fn is_afk(&self) -> bool {
+        afk::afk_anywhere(&self.shared)
+    }
+
+    /// The pen down on `on`'s screen share, which I'm watching and whose sharer lets people draw
+    /// (0.16.22): in one of [`ink::COLORS`] and [`ink::WIDTHS`], at `at` on the picture (0 to 1
+    /// across it, and down it).
+    pub fn draw_start(&self, on: SessionId, color: u8, width: u8, at: (f32, f32)) {
+        ink::start(&self.shared, on, color, width, at);
+    }
+
+    pub fn draw_to(&self, at: (f32, f32)) {
+        ink::to(&self.shared, at);
+    }
+
+    /// The pen up.
+    pub fn draw_end(&self) {
+        ink::end(&self.shared);
+    }
+
+    /// Each line drawn on `on`'s share now (see [`ink::Board::each`]); false when there are none.
+    pub fn each_line(&self, on: SessionId, f: impl FnMut(&ink::Line, f32)) -> bool {
+        self.shared.ink.board.lock().each(on, std::time::Instant::now(), f)
+    }
+
+    /// Ask `on` to let me draw on their screen share, which I'm watching (0.16.22): they get a
+    /// card to answer, and their answer comes as a notice.
+    pub fn ask_draw(&self, on: SessionId) {
+        let Some(key) = self.shared.call.lock().as_ref().map(|c| c.server_key.clone()) else { return };
+        let who = {
+            let st = self.shared.state.read_recursive();
+            st.server(&key).and_then(|s| s.voice.get(&on).map(|p| s.member_name(&p.user_id))).unwrap_or_default()
+        };
+        self.request_then(&key, Request::AskDraw { on }, move |shared, _| {
+            shared.state.write().toast(format!("Asked {who}. You can draw once they let you."), false);
+            (shared.repaint)();
+        });
+    }
+
+    /// Let `to` draw on my screen share, or not (or no longer: what they drew goes): for as long
+    /// as we're both in this call.
+    pub fn answer_draw(&self, to: SessionId, allow: bool) {
+        let Some((key, me)) = self.shared.call.lock().as_ref().map(|c| (c.server_key.clone(), c.session)) else { return };
+        if let Some(s) = self.shared.state.write().server_mut(&key) {
+            s.draw_asks.retain(|a| a.0 != to);
+        }
+        if !allow {
+            self.shared.ink.board.lock().forget(me, to);
+            self.shared.ink.ring();
+        }
+        self.request(&key, Request::AnswerDraw { to, allow });
+    }
+
+    /// Someone's asking to draw on my share, gone unanswered: its card goes.
+    pub fn forget_draw_ask(&self, key: &str, from: SessionId) {
+        if let Some(s) = self.shared.state.write().server_mut(key) {
+            s.draw_asks.retain(|a| a.0 != from);
+        }
+        (self.shared.repaint)();
+    }
+
+    /// My share, if I'm sharing: whether people may ask to draw on it, told to everyone (switched
+    /// off, those let draw no longer are, and what's drawn goes at once).
+    fn tell_share_draw(&self, on: bool) {
+        let mine = {
+            let st = self.shared.state.read_recursive();
+            st.call.as_ref().and_then(|c| {
+                let track = st.server(&c.server_key)?.voice.get(&c.session)?.tracks.iter().find(|t| t.id == track::SCREEN)?.clone();
+                Some((c.server_key.clone(), c.session, track))
+            })
+        };
+        let Some((key, me, track)) = mine else { return };
+        if let Some(h) = self.shared.servers.lock().get(&key) {
+            h.notify(Request::Publish { track: TrackInfo { draw: on, viewers: Vec::new(), draw_by: Vec::new(), ..track } });
+        }
+        if !on {
+            self.shared.ink.clear(me);
+        }
+    }
+
     pub fn start_screen(&self, source_id: &str) {
         *self.shared.screen_source.lock() = Some(source_id.to_string());
         let preset = self.shared.state.read_recursive().settings.screen_preset;
@@ -4002,6 +4111,9 @@ impl Engine {
         if old.vouch != settings.vouch {
             verify::everywhere(&self.shared);
         }
+        if old.share_draw != settings.share_draw {
+            self.tell_share_draw(settings.share_draw);
+        }
         if settings.noise_suppression == config::NoiseSuppression::Isolation && old.noise_suppression != settings.noise_suppression {
             audio::dfn::preload();
         }
@@ -4021,7 +4133,7 @@ impl Engine {
         if let Some(p) = self._ptt.as_ref() {
             p.set(&settings.ptt_key, settings.input_mode == config::InputMode::PushToTalk);
         }
-        if old.sound_keys != settings.sound_keys || old.mute_key != settings.mute_key {
+        if old.sound_keys != settings.sound_keys || old.mute_key != settings.mute_key || old.afk_key != settings.afk_key {
             if let Some(k) = &self._keys {
                 k.set_combos(&anywhere_combos(&settings));
             }

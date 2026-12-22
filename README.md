@@ -125,6 +125,13 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   Pyr finds the call in it and takes it back out.
 - Grid or speaker view (the big tile follows whoever talks unless you pick one), full
   screen, a volume for each stream, and right-click to mute a person or a stream's sound.
+- **Draw on someone's screen** (0.16.22): watching a share, click the pencil by its full
+  screen button to ask its sharer. Once they allow it, draw on the picture: your line lands
+  on the same spot of their screen (Windows; on Linux, on their share's picture in Pyr) and
+  everyone watching sees it. Five colors, three thicknesses, and it all fades by itself a few
+  seconds after everyone stops. A yes is for that person and that call; the sharer can take
+  it back any time (the pencil on their share's picture, or right-click the share button).
+  End-to-end encrypted like the call.
 
 ![Go Live: pick a screen or a window and check the preview](docs/screenshots/go-live.png)
 
@@ -303,6 +310,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **Idle**, like Discord: five minutes away from the keyboard and mouse (and quiet in calls)
   and you show with a yellow moon instead of the green dot, back to green the moment you
   return. Click your name at the bottom left to say you're idle yourself.
+- **AFK key** (0.16.22): pick a key in Settings → Voice & Video and press it when you walk
+  away, in Pyr or any other program: everyone sees **AFK** by your name and on your tile in a
+  call, until you press any key or click the mouse again.
 - Error messages stay until you dismiss them and have a Copy button. **Report a bug**
   (Settings → About, or Report on an error) sends Firelit Games what happened, your Pyr
   version and system, and the log if you tick it. No account needed, and a report that

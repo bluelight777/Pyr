@@ -36,6 +36,9 @@ pub enum Sound {
     /// I mute myself with the mute shortcut: a step down; unmute: a step up (0.13.20).
     Mute,
     Unmute,
+    /// I go AFK with my AFK key: three soft steps down; back: up again (0.16.22).
+    Afk,
+    Back,
 }
 
 /// What to play: one of the chimes, 48 kHz stereo (a soundboard sound heard only here), or a
@@ -78,8 +81,8 @@ enum Msg {
 }
 
 impl Sound {
-    /// As 0.13.28 lists them (`pyr_proto::skin::SOUNDS`).
-    pub const ALL: [Sound; 15] = [
+    /// As 0.13.28 lists them, then newer ones (`pyr_proto::skin::SOUNDS`).
+    pub const ALL: [Sound; 17] = [
         Sound::Message,
         Sound::Join,
         Sound::Leave,
@@ -95,6 +98,8 @@ impl Sound {
         Sound::Ringback,
         Sound::Mute,
         Sound::Unmute,
+        Sound::Afk,
+        Sound::Back,
     ];
 
     /// Its name in a skin (`pyr_proto::skin::SOUNDS`).
@@ -115,6 +120,8 @@ impl Sound {
             Sound::Ringback => "ringback",
             Sound::Mute => "mute",
             Sound::Unmute => "unmute",
+            Sound::Afk => "afk",
+            Sound::Back => "back",
         }
     }
 
@@ -278,6 +285,9 @@ fn notes(s: Sound) -> &'static [(f32, f32, f32, f32)] {
         // The mute shortcut: a step down for muted, up for unmuted.
         Sound::Mute => &[(523.3, 0.0, 90.0, 0.45), (392.0, 60.0, 170.0, 0.45)],
         Sound::Unmute => &[(392.0, 0.0, 90.0, 0.45), (523.3, 60.0, 170.0, 0.45)],
+        // The AFK key: walking off, three soft steps down; back, up again.
+        Sound::Afk => &[(659.3, 0.0, 130.0, 0.36), (493.9, 110.0, 130.0, 0.36), (329.6, 220.0, 360.0, 0.4)],
+        Sound::Back => &[(329.6, 0.0, 130.0, 0.36), (493.9, 110.0, 130.0, 0.36), (659.3, 220.0, 320.0, 0.4)],
     }
 }
 

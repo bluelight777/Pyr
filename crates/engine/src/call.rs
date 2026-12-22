@@ -83,6 +83,10 @@ impl VideoCtx {
         // `PYR_AB=hwenc`: on the processor always).
         #[cfg(windows)]
         slot.keep_on_card(screen && !pyr_proto::ab::old("hwenc"));
+        // (0.16.22) What people draw on it, over it on this screen.
+        if screen {
+            slot.show_ink(shared.ink.clone(), self.session);
+        }
         let mut open: crate::video::Restart = {
             let (source, slot) = (source.to_string(), slot.clone());
             if screen {
@@ -146,6 +150,8 @@ impl VideoCtx {
             height: max_h,
             fps,
             viewers: Vec::new(),
+            draw: screen && shared.state.read_recursive().settings.share_draw,
+            draw_by: Vec::new(),
         };
         Ok((VideoOut { publisher, cfg, net_task, rate_task, rate, remember: (shared.video_rates.clone(), key, Instant::now()) }, info))
     }
@@ -171,6 +177,9 @@ pub struct Call {
     /// Per-track packet counters. They never restart during a session because the
     /// counter is the AEAD nonce.
     seqs: Arc<[AtomicU32; 4]>,
+    /// What I've drawn on screen shares, counted: the nonce for it, under a key of its own
+    /// (`track::DRAW`).
+    ink_seq: AtomicU32,
     started: Instant,
     /// A moderator muted me here: nothing goes out from the microphone (the server wouldn't
     /// pass it on anyway), and I don't show as speaking.
@@ -178,6 +187,17 @@ pub struct Call {
     /// A moderator deafened me here: I hear nobody (the server sends me nothing), but unlike
     /// deafening myself it doesn't mute me.
     server_deafened: bool,
+}
+
+/// What's signed with a drawing besides itself: whose share it's on, and which of the drawer's it
+/// is, so the server can't put it on another share.
+fn ink_aad(epoch: u16, seq: u32, on: SessionId) -> [u8; 12] {
+    let mut a = [0u8; 12];
+    a[0] = track::DRAW;
+    a[2..4].copy_from_slice(&epoch.to_be_bytes());
+    a[4..8].copy_from_slice(&seq.to_be_bytes());
+    a[8..12].copy_from_slice(&on.to_be_bytes());
+    a
 }
 
 fn seal_audio(e2ee: &Mutex<E2ee>, seqs: &[AtomicU32; 4], track_id: u8, fl: u8, opus: &[u8]) -> Option<Bytes> {
@@ -583,6 +603,7 @@ impl Call {
             watching: HashSet::new(),
             tasks: Vec::new(),
             seqs,
+            ink_seq: AtomicU32::new(0),
             started: Instant::now(),
             server_muted: participants.iter().any(|p| p.session == session && p.server_mute),
             server_deafened: participants.iter().any(|p| p.session == session && p.server_deaf),
@@ -787,7 +808,7 @@ impl Call {
         }
         sa.muted.store(self.stream_muted, Ordering::Relaxed);
         self.stream_audio = Some(sa);
-        let info = TrackInfo { id: track::SCREEN_AUDIO, kind: TrackKind::ScreenAudio, width: 0, height: 0, fps: 0, viewers: Vec::new() };
+        let info = TrackInfo { id: track::SCREEN_AUDIO, kind: TrackKind::ScreenAudio, width: 0, height: 0, fps: 0, viewers: Vec::new(), draw: false, draw_by: Vec::new() };
         self.handle.notify(Request::Publish { track: info });
         None
     }
@@ -893,6 +914,27 @@ impl Call {
             lowered,
             still: s.still.load(Ordering::Relaxed),
         })
+    }
+
+    /// A part of a line I drew on `on`'s screen share (0.16.22): encrypted with my call key, under
+    /// a key of its own ([`track::DRAW`]), for the server to pass on to its sharer and viewers.
+    pub(crate) fn send_ink(&self, on: SessionId, part: &pyr_proto::draw::DrawPart) {
+        let (epoch, seq, data) = {
+            let mut e = self.e2ee.lock();
+            if !e.can_send() {
+                return;
+            }
+            let (epoch, seq) = (e.current_epoch(), self.ink_seq.fetch_add(1, Ordering::Relaxed));
+            (epoch, seq, e.seal(track::DRAW, seq, &ink_aad(epoch, seq, on), &part.encode()))
+        };
+        self.handle.notify(Request::Draw { on, epoch, seq, data });
+    }
+
+    /// What someone drew ([`Event::Drawn`]), opened: only what `from` drew on `on`'s share, as
+    /// they sent it.
+    pub(crate) fn open_ink(&self, from: SessionId, on: SessionId, epoch: u16, seq: u32, data: &[u8]) -> Option<pyr_proto::draw::DrawPart> {
+        let plain = self.e2ee.lock().open(from, epoch, track::DRAW, seq, &ink_aad(epoch, seq, on), data)?;
+        pyr_proto::draw::DrawPart::decode(&plain)
     }
 
     pub fn publisher_stats(&self, track_id: u8) -> Option<(u64, u64, u64)> {
