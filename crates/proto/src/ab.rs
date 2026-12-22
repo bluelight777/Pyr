@@ -30,7 +30,9 @@
 //! the others' in a call's first seconds, until the detector was sure, before 0.16.19),
 //! `isosure` (voice isolation: a phrase that didn't sound near started as yours only within 3 dB
 //! of your usual level, the speakers playing or not, so in a room with some noise only your
-//! loudest words got through, before 0.16.19).
+//! loudest words got through, before 0.16.19), `isonear` (voice isolation went by how loud a voice
+//! was against your loudest, and by its dips: sat back from the microphone, or after one loud
+//! hello, you were taken for someone across the room, before 0.16.23).
 //!
 //! `PYR_CC=cubic` puts back QUIC's CUBIC congestion control instead of BBR (see [`bbr`]).
 //!

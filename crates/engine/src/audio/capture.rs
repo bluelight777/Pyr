@@ -148,6 +148,15 @@ pub struct CapturePipeline {
     speech_lift_db: f32,
     /// (And whether the room is often quiet between speech: see `Quiet`.)
     quiet: Quiet,
+    /// (0.16.23) How far the voice stood out in each of the last five 10 ms (DeepFilterNet's
+    /// speech-to-noise, dB; -100 where RNNoise wasn't sure of speech): see `NEAR_STANDS_DB`.
+    stands: [f32; 5],
+    stands_at: usize,
+    /// (0.16.23) Whether there's another voice in the room (see `Others`).
+    others: Others,
+    /// (0.16.23) Nothing that's played can be in the microphone (headphones, once `mic_echo` is
+    /// sure of it): what the others say then doesn't make voice isolation strict with you.
+    headphones: bool,
     /// When speech last came as loud as yours (or close-sounding and nearly as loud): the
     /// quieter parts of your sentences stay yours only for a while after (see `ISO_ALIVE_MS`).
     iso_sure_at: Option<Instant>,
@@ -360,6 +369,125 @@ const FAR_VOICE_UNDER_DB: (f32, f32) = (4.0, 18.0);
 /// TV 5 -> 2 of 61 s, phrases never sent 1 -> 1, loud moments lost 16% -> 23%; a quiet room the
 /// same. `tv_eval`, `iso_ref_eval`, `mag_eval` and `aec_eval`: the same.
 const FAR_LEARN_DB: f32 = 6.0;
+
+/// Voice isolation goes by how far a voice stands out (0.16.23, Blue, Dec 22: "sometimes I have to
+/// get very close to my mic for Pyr to pick up my voice. I can even see with the voice visualizer
+/// that my voice isn't registering. please solve this").
+///
+/// What was wrong, found with people sat at a microphone in a room, 8 to 90 cm from it (the phrases
+/// measured with before were all said 5 cm from one, in a room with no echo at all):
+///
+/// - Your usual level is your loudest quarter, and a phrase started as yours within 6 dB of it, or
+///   within 12 if it sounded near. One loud hello as a call starts, or a minute leaned in, set the
+///   level there, and your ordinary voice, sat back, was too quiet to be you from then on: close
+///   for 45 s and then 45 cm away, 62% of the phrases after never registered.
+/// - Sounding near, by its dips between syllables (`NEAR_DIPS_DB`), is only what's said right into
+///   the microphone: a second of talk dips that deep 23% of the time from 5 cm, 3% from 45 cm, and
+///   1% for a TV across the room. To it you, sat back, and a TV are the same.
+/// - So speech of yours that was refused was then heard as a voice across the room, which asks
+///   still more (`ISO_SURE_STRICT_DB`) for a minute, and each phrase refused started that minute
+///   again. Only talking as loud as ever, or leaning in, got through it.
+///
+/// Now it goes by DeepFilterNet's own estimate of how far the speech stands out from everything
+/// else (`lsnr`), which takes a room's echo for noise, so a voice from across the room hardly does,
+/// music under it or not: the middle half of sure speech is at 25 to 34 dB from 12 cm, 13 to 22
+/// from 45 cm, 9 to 17 from 45 cm in a room that rings, -12 to 4 for a TV across the room and -7
+/// to 7 for someone talking there.
+///
+/// - With nobody else heard in the room (`Others`), speech RNNoise is sure of that stands out as far
+///   as speech must to start at all (`ISO_START_LSNR`), in two of the last three 10 ms, is yours,
+///   down to `NEAR_UNDER_DB` under your level; and your level's learned from it, so it goes with
+///   you as you sit back.
+/// - With another voice there it's strict: a voice starts as yours if it stands out this far
+///   (`NEAR_STANDS_DB`) in four of the last five 10 ms, or as before by its level or its dips, but
+///   then standing out too (`LOUD_STANDS_DB`, two of the last three). Its quieter parts after stay
+///   yours for a second, not two (`STRICT_ALIVE_MS`), and nothing's learned from standing out: a TV
+///   1.75 m off in a dry room stands out as you do from 90 cm, and over a long call your level
+///   crept down to it.
+/// - None of this while the speakers play, where it could be the others' voices coming back; but
+///   with headphones nothing does, and what they say makes it no stricter with you (`headphones`).
+///
+/// Measured with phrases of 11 voices sat at a cardioid microphone 8 to 90 cm away in a room (4.2
+/// by 3.4 m, 60 dB down in 0.35 or 0.6 s), as before -> now: phrases the voice meter stayed still
+/// for, and seconds of someone else's voice going out while you were quiet.
+///
+/// | you alone, a quiet room                | 22.6% -> 0.6%  |                      |
+/// | ... close for 45 s, then 45 cm away    | 62.4% -> 0.2%  |                      |
+/// | ... one loud hello, then as usual      | 28.0% -> 0%    |                      |
+/// | you alone, a fan 30 to 7 dB under you  | 34.5% -> 1.4%  |                      |
+/// | a TV 24 dB under you, across the room  | 24.3% -> 0.1%  | 3 -> 12 of 4,004 s   |
+/// | a TV 18 and 14 dB under you            | 18.2% -> 0.1%  | 18 -> 16 of 1,716 s  |
+/// | a clear TV, 1.75 m off, 10 to 20 under | 23.2% -> 3.1%  | 474 -> 728 of 2,928 s |
+/// | ... over calls of twenty minutes       | 0.8% -> 0%     | 2,866 -> 2,513 s     |
+/// | someone talking across the room        | 14.5% -> 0%    | 15 -> 27 of 2,860 s  |
+/// | the others in your headphones          | 13.1% -> 0%    |                      |
+/// | the others out of speakers             | 11.1% -> 0.3%  | none either way      |
+///
+/// The start of a call's echo (`start_eval`) is the same to the last figure, and what comes back of
+/// the others under your talking within a dB (`onset_eval`, `aec_eval`, `mag_eval`). The cost: your
+/// own coughs, laughs and sips go out more than they did (typing, clicks, fans and knocks no more
+/// than before: none), and someone else's voice with none of the room in it (`iso_ref_eval`'s, dry,
+/// 17 dB under yours) is taken for you sat back.
+///
+/// `PYR_AB=isonear`: as before.
+const NEAR_STANDS_DB: f32 = 15.0;
+const LOUD_STANDS_DB: f32 = 10.0;
+const NEAR_UNDER_DB: f32 = 25.0;
+const STRICT_ALIVE_MS: u64 = 1000;
+
+/// Whether there's another voice in the room, a TV or someone across it (0.16.23): a second in the
+/// last minute the room could be heard in (the speakers not playing) of what RNNoise is sure is
+/// speech and DeepFilterNet hears standing out not at all (under `OTHERS_DB`), with nothing clear
+/// (`OTHERS_CLEAR_DB`) in the 300 ms before it. Your own
+/// voice has quiet moments that don't stand out either, sat back above all, but among clear ones;
+/// a TV's words come a stretch at a time with nothing clear about them. Told so with only you there
+/// 0.7% of the time (0.1% with a loud fan or a quiet microphone); with a TV on 78% of it, a clear
+/// one 88%, over a long call 96%. (Before: a stretch of speech under your level that didn't sound
+/// near, which your own voice was as soon as you sat back: see `NEAR_STANDS_DB`.)
+#[derive(Default)]
+struct Others {
+    ring: Vec<bool>,
+    at: usize,
+    count: usize,
+    /// 10 ms since something clear was heard (`None`: nothing yet).
+    since_clear: Option<u32>,
+}
+
+/// See `Others`.
+const OTHERS_DB: f32 = 0.0;
+const OTHERS_CLEAR_DB: f32 = 12.0;
+const OTHERS_GAP: u32 = 30;
+const OTHERS_LEAST: usize = 100;
+/// ... and only what's this much (dB) over the room's steady noise, where it's known (`Noise`): over
+/// a loud fan your own voice stands out little.
+const OTHERS_OVER_NOISE_DB: f32 = 18.0;
+
+impl Others {
+    const FRAMES: usize = 6000;
+
+    /// The next 10 ms the room could be heard in: how sure RNNoise is there's speech, how far it
+    /// stands out (dB), and whether it's loud enough over the noise to be another voice.
+    fn hear(&mut self, prob: f32, lsnr: f32, could: bool) {
+        self.since_clear = if prob > 0.5 && lsnr > OTHERS_CLEAR_DB { Some(0) } else { self.since_clear.map(|n| n.saturating_add(1)) };
+        let far_from_clear = self.since_clear.is_none_or(|n| n > OTHERS_GAP);
+        self.add(could && far_from_clear && prob > 0.8 && lsnr < OTHERS_DB);
+    }
+
+    fn add(&mut self, it: bool) {
+        if self.ring.len() < Self::FRAMES {
+            self.ring.push(it);
+        } else {
+            self.count -= self.ring[self.at] as usize;
+            self.ring[self.at] = it;
+        }
+        self.count += it as usize;
+        self.at = (self.at + 1) % Self::FRAMES;
+    }
+
+    fn heard(&self) -> bool {
+        self.count >= OTHERS_LEAST
+    }
+}
 
 /// Speech levels heard (NaN: none): how many, their spread (the 90th percentile less the 10th,
 /// dB) and their 90th percentile.
@@ -791,6 +919,10 @@ impl CapturePipeline {
             noise: Noise::default(),
             speech_lift_db: 0.0,
             quiet: Quiet::default(),
+            stands: [-100.0; 5],
+            stands_at: 0,
+            others: Others::default(),
+            headphones: false,
             aec_hist: [f32::NAN; 100],
             near_fresh: false,
             speech_hist: vec![0.0; SPEECH_HIST],
@@ -1116,7 +1248,26 @@ impl CapturePipeline {
             // A voice across the room: the last 3 s of speech sound far, are quieter than yours
             // but not by much (see `FAR_VOICE_UNDER_DB`), and weren't taken as yours (a fan's
             // hum makes yours sound far too).
-            if going && self.voice_prob > 0.5 && !self.far && self.iso_ref_db > -90.0 && self.speech_n >= 100 {
+            if self.by_stands() {
+                // (0.16.23: see `Others`.)
+                let was = self.others.heard();
+                // (While the speakers play, who's in the room can't be told, and its minute stands
+                // still: a TV isn't forgotten while the others talk.)
+                if !self.far && (!self.playing || self.headphones) {
+                    let over_noise = self.noise.heard(false).is_none_or(|n| raw_db > n + OTHERS_OVER_NOISE_DB);
+                    self.others.hear(self.voice_prob, self.lsnr, over_noise);
+                }
+                if self.others.heard() {
+                    if !was && self.far_voice_at.is_none_or(|t| now.saturating_duration_since(t) > Duration::from_millis(FAR_VOICE_MS)) {
+                        tracing::info!("voice isolation hears another voice in the room (a TV, say): quieter speech is yours only if it stands out as near");
+                    }
+                    self.far_voice_at = Some(now);
+                    // (Its loudest, from speech that isn't yours: see `FAR_LEARN_DB`.)
+                    if going && !self.far && self.speech_n >= 100 && self.far_test().2 * 5 >= self.speech_n * 4 {
+                        self.far_voice_db = spread(&self.speech_raw[..self.speech_n]).2;
+                    }
+                }
+            } else if going && self.voice_prob > 0.5 && !self.far && self.iso_ref_db > -90.0 && self.speech_n >= 100 {
                 let (dips, top, others) = self.far_test();
                 if dips < near_apm && top <= self.iso_ref_db - FAR_VOICE_UNDER_DB.0 && top >= self.iso_ref_db - FAR_VOICE_UNDER_DB.1 && others * 5 >= self.speech_n * 4 {
                     if !self.far_voice(now) {
@@ -1194,14 +1345,36 @@ impl CapturePipeline {
         (dips, top, self.speech_mine[..self.speech_n].iter().filter(|m| !**m).count())
     }
 
-    /// A voice across the room (a TV) heard lately, or `PYR_AB=isostart` (see `FAR_VOICE_MS`).
+    /// Voice isolation goes by how far a voice stands out (0.16.23, see `NEAR_STANDS_DB`): with
+    /// DeepFilterNet there to tell, unless `PYR_AB=isonear`.
+    fn by_stands(&self) -> bool {
+        self.dfn.is_some() && !pyr_proto::ab::old("isonear")
+    }
+
+    /// The voice going on stood out by this much (dB) in `least` of the last `of` 10 ms.
+    fn stood_out(&self, db: f32, least: usize, of: usize) -> bool {
+        let n = self.stands.len();
+        (1..=of).filter(|i| self.stands[(self.stands_at + n - i) % n] > db).count() >= least
+    }
+
+    /// The voice going on stands out as one near the microphone does (see `NEAR_STANDS_DB`).
+    fn stands_near(&self) -> bool {
+        if self.others.heard() { self.stood_out(NEAR_STANDS_DB, 4, 5) } else { self.stood_out(self.iso_start_lsnr, 2, 3) }
+    }
+
+    /// Another voice in the room (a TV) heard lately (0.16.23: see `Others`; before, a voice
+    /// that seemed across it, see `FAR_VOICE_MS`), or `PYR_AB=isostart`.
     fn far_voice(&self, now: Instant) -> bool {
+        if self.by_stands() && !pyr_proto::ab::old("isostart") {
+            return self.others.heard();
+        }
         pyr_proto::ab::old("isostart") || self.far_voice_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(FAR_VOICE_MS))
     }
 
     /// Voice isolation: keep your voice and turn everything else far down. A voice across the
-    /// room or on a TV reaches your mic 15+ dB quieter than yours, so its level tells them
-    /// apart; RNNoise's speech detection tells speech from other sounds. Decided per stretch
+    /// room or on a TV hardly stands out from the room's own echo, and yours does (0.16.23, see
+    /// `NEAR_STANDS_DB`); it reaches your mic 15+ dB quieter than yours too, so its level helps
+    /// tell them apart. RNNoise's speech detection tells speech from other sounds. Decided per stretch
     /// of speech (held, see `track_speech`), never per slice of a word, so your words come
     /// through whole.
     fn isolate(&mut self, now: Instant, frame: &mut [f32]) {
@@ -1229,6 +1402,14 @@ impl CapturePipeline {
             let e = (e - c).max(e * 1e-3);
             if e > 1e-10 { 10.0 * e.log10() } else { -100.0 }
         };
+        // (0.16.23) A voice that stands out is near, so yours (see `NEAR_STANDS_DB`): not while
+        // the speakers play, unless they're headphones.
+        self.stands[self.stands_at] = if self.voice_prob > 0.8 { self.lsnr } else { -100.0 };
+        self.stands_at = (self.stands_at + 1) % self.stands.len();
+        let plays = self.playing && !(self.by_stands() && self.headphones);
+        let by_stands = self.by_stands() && !tv_old && !self.far && !plays;
+        let near_out = by_stands && self.stands_near();
+        let strict = self.by_stands() && self.others.heard();
         // Learn your level from confident speech: the level three quarters of your speech is
         // at or under (recent speech counting most). A laugh, a shout or a loud moment from a
         // game or a speaker doesn't move it: those used to raise it quickly and for good, and
@@ -1254,6 +1435,9 @@ impl CapturePipeline {
             let near_now = self.near_like && self.near_fresh;
             let learn = if tv_old {
                 self.iso_ref_db < -90.0 || level > self.iso_ref_db - ISO_START_DB
+            } else if near_out && !strict && level > self.iso_ref_db - NEAR_UNDER_DB {
+                // (0.16.23: near, so you, however quiet: your level goes with you as you sit back.)
+                true
             } else if self.iso_ref_db < -90.0 {
                 near_now
             } else if self.far_voice(now) && !pyr_proto::ab::old("tvlearn") {
@@ -1296,13 +1480,20 @@ impl CapturePipeline {
             // any speech, as before: while the others' sound plays on, it isn't learned, and
             // asking for near-sounding speech then cut a quiet microphone's words.)
             let known = self.iso_ref_db > -90.0;
-            let sure_db = if self.far || self.playing || self.far_voice(now) || pyr_proto::ab::old("isosure") { ISO_SURE_STRICT_DB } else { ISO_SURE_DB };
-            let sure = !known || own > self.iso_ref_db - sure_db || (self.near_like && own > self.iso_ref_db - ISO_START_DB);
-            let alive = self.iso_sure_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(ISO_ALIVE_MS));
+            let sure_db = if self.far || plays || self.far_voice(now) || pyr_proto::ab::old("isosure") { ISO_SURE_STRICT_DB } else { ISO_SURE_DB };
+            // (With another voice there, a TV's loudest is as loud as you now and then.)
+            let clear = !strict || !by_stands || self.stood_out(LOUD_STANDS_DB, 2, 3);
+            let sure = !known
+                || (clear && own > self.iso_ref_db - sure_db)
+                || (clear && self.near_like && own > self.iso_ref_db - ISO_START_DB)
+                || (near_out && own > self.iso_ref_db - NEAR_UNDER_DB);
+            let keep_db = if by_stands && !strict { NEAR_UNDER_DB } else { ISO_KEEP_DB };
+            let alive_ms = if strict { STRICT_ALIVE_MS } else { ISO_ALIVE_MS };
+            let alive = self.iso_sure_at.is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(alive_ms));
             if speech && sure && (self.voice_prob > 0.5 || mine) {
                 self.iso_sure_at = Some(now);
                 self.mine_until = now + Duration::from_millis(SPEECH_HOLD_MS);
-            } else if speech && mine && alive && own > self.iso_ref_db - ISO_KEEP_DB {
+            } else if speech && mine && alive && own > self.iso_ref_db - keep_db {
                 self.mine_until = now + Duration::from_millis(SPEECH_HOLD_MS);
             }
         }
@@ -1434,6 +1625,7 @@ impl CapturePipeline {
             self.far = could * 10.0 > heard;
             self.playing = echo.playing();
             self.echo_unknown = matches!(echo.state(), Echo::Unknown);
+            self.headphones = matches!(echo.state(), Echo::None);
             // (Voice isolation: what the speakers account for of the microphone's level, once
             // it's known how much weaker they come back. Not before: till then "could" is
             // everything played, and with headphones none of it is in the microphone.)
@@ -1805,6 +1997,7 @@ mod tests {
             cap.iso_ref_db = -25.0;
             cap.iso_levels = Levels::default();
             if let Some(d) = tv_db {
+                another_voice(&mut cap);
                 cap.far_voice_at = Some(now);
                 cap.far_voice_db = d;
             }
@@ -1830,12 +2023,13 @@ mod tests {
 
     /// A phrase after a pause, a little softer than your usual, starts as yours at once when the
     /// voice heard last was yours, as 0.13.28's did (Blue, Nov 19: "it's cutting off the
-    /// beginning of each of my words"); with a voice across the room heard in the last minute it
-    /// waits, as 0.16.1 did, to be nearly as loud as you or to sound near.
+    /// beginning of each of my words"); with another voice in the room (a TV) it waits, as 0.16.1
+    /// did, to be nearly as loud as you or to sound near, or (0.16.23) to stand out as near.
     #[test]
     fn a_phrase_after_a_pause_starts_as_yours_unless_a_tv_was_heard() {
         let settings = Settings { noise_suppression: NoiseSuppression::Isolation, ..Settings::default() };
-        for tv in [false, true] {
+        // (Whether a TV's on, and how far the phrase stands out: a TV's own words, 8 dB; you, 20.)
+        for (tv, lsnr) in [(false, 8.0), (true, 8.0), (true, 20.0)] {
             let mut cap = CapturePipeline::new(&settings).unwrap();
             assert!(cap.has_dfn(), "voice isolation's noise remover");
             let t0 = Instant::now();
@@ -1847,14 +2041,14 @@ mod tests {
             }
             cap.speech_n = SPEECH_HIST;
             if tv {
-                cap.far_voice_at = Some(t0);
+                another_voice(&mut cap);
             }
             // Five seconds' pause, then a phrase 8 dB under your usual level.
             let mut started = None;
             for k in 0..30u64 {
                 let now = t0 + Duration::from_secs(5) + Duration::from_millis(10 * k);
                 cap.voice_prob = 0.95;
-                cap.lsnr = 20.0;
+                cap.lsnr = lsnr;
                 cap.apm_db = -33.0;
                 cap.track_speech(now, -33.0, -33.0);
                 let mut frame = vec![0.01f32; 480];
@@ -1863,10 +2057,179 @@ mod tests {
                     started = Some(k);
                 }
             }
-            if tv {
-                assert_eq!(started, None, "a TV heard lately: a softer phrase waits");
+            if tv && lsnr < 10.0 {
+                assert_eq!(started, None, "a TV in the room: a softer phrase that doesn't stand out waits");
             } else {
-                assert!(started.is_some_and(|k| k <= 3), "yours at once, as its 50 ms level comes within 12 dB of yours ({started:?})");
+                assert!(started.is_some_and(|k| k <= 3), "yours at once, as its 50 ms level comes within 12 dB of yours (a TV {tv}: {started:?})");
+            }
+        }
+    }
+
+    /// Puts another voice in the room (a TV), as `track_speech` hears one: see `Others`.
+    fn another_voice(cap: &mut CapturePipeline) {
+        for _ in 0..OTHERS_LEAST {
+            cap.others.add(true);
+        }
+        assert!(cap.others.heard());
+    }
+
+    /// Speech at the microphone: `secs` of syllables (200 ms at `db`, 60 ms 13 dB down: a room's
+    /// dips, not a near voice's) that stands out by `lsnr` dB. How much of it went out as yours.
+    fn say(cap: &mut CapturePipeline, now: &mut Instant, secs: f32, db: f32, lsnr: f32) -> f32 {
+        let n = (secs * 100.0) as usize;
+        let mut yours = 0;
+        for i in 0..n {
+            let db = if i % 26 < 20 { db } else { db - 13.0 };
+            cap.voice_prob = 0.95;
+            cap.lsnr = lsnr;
+            cap.apm_db = db;
+            cap.track_speech(*now, db, db);
+            cap.isolate(*now, &mut [0.01f32; 480]);
+            yours += (*now < cap.mine_until) as usize;
+            *now += Duration::from_millis(10);
+        }
+        yours as f32 / n as f32
+    }
+
+    /// A pause: only the room's hiss.
+    fn hush(cap: &mut CapturePipeline, now: &mut Instant, secs: f32, db: f32) {
+        for _ in 0..(secs * 100.0) as usize {
+            cap.voice_prob = 0.02;
+            cap.lsnr = -15.0;
+            cap.apm_db = db;
+            cap.track_speech(*now, db, db);
+            cap.isolate(*now, &mut [0.0001f32; 480]);
+            *now += Duration::from_millis(10);
+        }
+    }
+
+    /// Blue, Dec 22: "sometimes I have to get very close to my mic for Pyr to pick up my voice. I
+    /// can even see with the voice visualizer that my voice isn't registering." Close to the
+    /// microphone as the call starts (a loud hello, too), then sat back, 15 dB quieter and
+    /// sounding as far as a TV does by its dips: every phrase goes out, and nobody's own voice is
+    /// ever heard as a TV. (Before, not one of them did: too quiet to be you, and then a voice
+    /// across the room, which each phrase refused went on being.)
+    #[test]
+    fn your_voice_registers_when_you_sit_back_from_the_microphone() {
+        let settings = Settings { noise_suppression: NoiseSuppression::Isolation, ..Settings::default() };
+        let mut cap = CapturePipeline::new(&settings).unwrap();
+        assert!(cap.has_dfn(), "voice isolation's noise remover");
+        let mut now = Instant::now();
+        // (Close, it dips as a near voice does: your level's learned.)
+        cap.dfn_warm = true;
+        for _ in 0..4 {
+            for _ in 0..12 {
+                say(&mut cap, &mut now, 0.2, -18.0, 30.0);
+                say(&mut cap, &mut now, 0.06, -50.0, 30.0);
+            }
+            hush(&mut cap, &mut now, 2.0, -62.0);
+        }
+        assert!((cap.iso_ref_db + 18.0).abs() < 2.0, "your level, close: {}", cap.iso_ref_db);
+        for phrase in 0..12 {
+            let went = say(&mut cap, &mut now, 3.0, -33.0, 16.0);
+            assert!(went > 0.98, "phrase {phrase} from further back: {:.0}% of it went out (your level then {:.0})", went * 100.0, cap.iso_ref_db);
+            assert!(!cap.others.heard() && !cap.far_voice_heard(now), "your own voice isn't a TV");
+            hush(&mut cap, &mut now, 2.0, -62.0);
+        }
+        // (And your level went with you.)
+        assert!((cap.iso_ref_db + 33.0).abs() < 2.0, "your level, sat back: {}", cap.iso_ref_db);
+    }
+
+    /// The other way round: a TV across the room, as loud as you are from where you sit back
+    /// (12 dB under you, close), doesn't stand out, and stays in, before and after it's known for a
+    /// TV. Your own voice over it, sat back or not, goes out.
+    #[test]
+    fn a_tv_across_the_room_doesn_t_stand_out_and_you_do() {
+        let settings = Settings { noise_suppression: NoiseSuppression::Isolation, ..Settings::default() };
+        let mut cap = CapturePipeline::new(&settings).unwrap();
+        let mut now = Instant::now();
+        cap.dfn_warm = true;
+        cap.iso_ref_db = -21.0;
+        for _ in 0..300 {
+            cap.iso_levels.add(-21.0);
+        }
+        // The TV's words: mostly standing out not at all, now and then a little.
+        let mut out = 0.0;
+        for i in 0..60 {
+            out += say(&mut cap, &mut now, 0.5, -33.0, if i % 5 == 0 { 9.0 } else { -12.0 });
+        }
+        assert!(cap.others.heard(), "another voice in the room");
+        assert!(out / 60.0 < 0.1, "the TV went out for {:.0}% of it", out / 60.0 * 100.0);
+        // You, from 45 cm: as loud as the TV is, standing out.
+        let went = say(&mut cap, &mut now, 3.0, -31.0, 19.0);
+        assert!(went > 0.95, "you over the TV: {:.0}% went out", went * 100.0);
+        // A minute after it's off, it's forgotten.
+        hush(&mut cap, &mut now, 61.0, -62.0);
+        assert!(!cap.others.heard(), "the TV's been off a minute");
+    }
+
+    /// What counts as another voice in the room: sure to be speech and not standing out at all,
+    /// a second of it in a minute; but not what's hardly over a fan's noise (your own voice, sat
+    /// back in a loud room, stands out little there), nor what the speakers could be playing.
+    #[test]
+    fn another_voice_in_the_room_is_told_by_itself() {
+        let settings = Settings { noise_suppression: NoiseSuppression::Isolation, ..Settings::default() };
+        for (what, noise, far, heard) in [("a quiet room", -62.0, false, true), ("a loud fan", -42.0, false, false), ("the speakers playing", -62.0, true, false)] {
+            let mut cap = CapturePipeline::new(&settings).unwrap();
+            let mut now = Instant::now();
+            hush(&mut cap, &mut now, 5.0, noise);
+            cap.far = far;
+            cap.playing = far;
+            // (Two seconds of faint talk, all of it speech to RNNoise.)
+            say(&mut cap, &mut now, 0.1, -33.0, 5.0);
+            say(&mut cap, &mut now, 2.0, -33.0, -12.0);
+            assert_eq!(cap.others.heard(), heard, "{what}");
+        }
+        // The others talking out of the speakers for two minutes doesn't make it forget a TV.
+        let mut cap = CapturePipeline::new(&settings).unwrap();
+        let mut now = Instant::now();
+        say(&mut cap, &mut now, 2.0, -33.0, -12.0);
+        assert!(cap.others.heard());
+        (cap.far, cap.playing) = (true, true);
+        say(&mut cap, &mut now, 120.0, -25.0, 15.0);
+        assert!(cap.others.heard(), "the TV's still there after them");
+        // Your own quiet moments, with something clear in the 300 ms before them, aren't.
+        let mut you = Others::default();
+        for i in 0..6000 {
+            you.hear(0.95, if i % 30 == 0 { 20.0 } else { -10.0 }, true);
+        }
+        assert_eq!(you.count, 0);
+        // A second of it in a minute is enough; and only the last minute counts.
+        let mut o = Others::default();
+        for i in 0..6000 {
+            o.hear(if i < 99 { 0.95 } else { 0.1 }, -10.0, true);
+        }
+        assert!(!o.heard(), "99 of the 100");
+        for _ in 0..98 {
+            o.hear(0.1, -10.0, true);
+        }
+        for _ in 0..98 {
+            o.hear(0.95, -10.0, true);
+        }
+        assert_eq!(o.count, 98, "the first of them are a minute old by now");
+        o.hear(0.95, -10.0, true);
+        o.hear(0.95, -10.0, true);
+        assert!(o.heard());
+    }
+
+    /// With headphones nothing the others say can come back, so their talking doesn't make voice
+    /// isolation strict with you (0.16.23); out of speakers it does, as before.
+    #[test]
+    fn the_others_talking_in_your_headphones_doesn_t_make_it_strict_with_you() {
+        let settings = Settings { noise_suppression: NoiseSuppression::Isolation, ..Settings::default() };
+        for headphones in [true, false] {
+            let mut cap = CapturePipeline::new(&settings).unwrap();
+            let mut now = Instant::now();
+            cap.dfn_warm = true;
+            cap.iso_ref_db = -21.0;
+            cap.playing = true;
+            cap.headphones = headphones;
+            // Ten dB under your level, over them, sounding no nearer than a room lets it.
+            let went = say(&mut cap, &mut now, 3.0, -31.0, 18.0);
+            if headphones {
+                assert!(went > 0.95, "headphones: {:.0}% went out", went * 100.0);
+            } else {
+                assert!(went < 0.05, "speakers: it could be them coming back ({:.0}%)", went * 100.0);
             }
         }
     }

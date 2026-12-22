@@ -225,7 +225,7 @@ One real-time thread (MMCSS "Pro Audio" priority on Windows) runs in 10 ms steps
 mic (cpal) → resample to 48 kHz → AEC3 echo canceller → noise suppression
   (RNNoise "Strong" or WebRTC NS "Standard"; or "Voice isolation": DeepFilterNet3 cleans
   the sound, 30 ms behind, while RNNoise's speech detector on the raw mic decides when you
-  talk and a level check keeps only the close voice) → AGC2 → level + voice detection
+  talk; how far the voice stands out from the room, and its level, keep only the close voice) → AGC2 → level + voice detection
   → gate (voice activity with 400 ms hangover and 20 ms pre-roll, or push-to-talk)
   → Opus 20 ms, mono, VBR, in-band FEC, 64 kbps default → seal → datagram
 
