@@ -724,6 +724,23 @@ Pyr".
   `tests/isolation.rs`, `isolation_loads_its_model_and_typing_alone_sends_nothing` (496 frames of
   typing let through where it wants none). It's the voice call's, which is locked, so nothing was
   changed; earlier releases didn't run it (they run the engine's own tests and the idle ones).
+- Released Dec 22 as 0.16.20 was (`pyr-lab\pyr-rel-01622.sh`, WSL's Ubuntu on Blue's PC), from
+  4ca00c7. The guild server changes (the drawings and who may draw, AFK), so the one for VPSes is
+  built again (static, x86_64 and aarch64; the directory, keeper and props go up as 0.16.4 built
+  them). Tests in release mode 527, all passed (the app 173, the engine 161, the server 116,
+  pyr-proto 70, the engine's idle tests 3, its drawing and AFK ones 1 each, the vendored clipboard
+  2; the app's one ignored test as before); and the release's own guild server for VPSes, run as a
+  program with the release's engine (`pyr-lab\vps_server_draw.rs`, put in for its build alone):
+  nothing drawn unasked, a line let through once allowed and gone from everyone's when taken back,
+  AFK and back. Built, packed and checked (`check-01622.py`, made from check-01621.py by
+  `make-check-01622.py`: 177 checks, all good; among them the voice call's own files as 0.16.21 had
+  them and `call.rs` changed by the drawings' lines alone). Then the release's own Linux program and
+  guild server, live (two Pyrs on two X displays): Not now and the pencil ready to ask again, asked
+  again, allowed, drawn, taken back and gone from both, asking switched off and the pencil gone, AFK
+  by the key and back at a press. Blue, shown its notes: "Ship it". On Blue's PC in
+  `Downloads\pyr-release-0.16.22`, all 54 files read back by their SHA-256.
+- Next (Blue's picks, Dec 22, shown both): the AFK key through Hyprland, as push to talk goes, and
+  the drawings on a Linux sharer's own desktop.
 
 0.16.21 (Dec 11): Pyr on Hyprland no longer "not responding" while it's out of sight; Message from
 a call's tile. Blue, of Prog on Omarchy (0.16.19), with a picture of Hyprland's "Application Not
