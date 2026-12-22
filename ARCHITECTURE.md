@@ -190,8 +190,10 @@ Video, as the mute shortcut), pressed on walking away. `SayAfk` tells each serve
 for older apps) to everyone: an AFK tag by the name, a clock on the picture, the call's tile
 darkened with AFK in its corner. It ends at the next key or mouse button pressed anywhere on
 the PC (polled every 8 ms, only while it's on; in Pyr's window on Wayland), not at a moved
-mouse, nor at what was held as it was set; from any of a person's PCs, on all of them. It
-moves nobody to the AFK channel (that goes by being away) and lasts no longer than Pyr's open.
+mouse, nor at what was held as it was set, nor at Win+L (the PC locked on the way out: nothing
+counts for a second and a half after the Windows key goes down); from any of a person's PCs, on
+all of them. It moves nobody to the AFK channel (that goes by being away) and lasts no longer
+than Pyr's open.
 
 ## The relay (SFU)
 
@@ -341,13 +343,13 @@ proportion, however big each Pyr shows the share.
   call), and the sharer answers (`AnswerDraw`: `DrawAnswered` tells the asker). The server
   keeps who's let draw with the sharer's voice session (`Voice::draw_ok`), shown on the share
   (`TrackInfo::draw_by`), so a yes is for that person and that call: either of them out of it,
-  it's gone, and taken back it stops at once (what they drew goes). It passes on a drawing only
-  from someone let draw who's watching, and not from someone a moderator muted (as with
-  sounds); at most 60 parts a second a connection, the rest let go. The sharer's own Pyr checks
-  again before it shows anything on their screen; a viewer's shows nothing from someone they've
-  blocked. Whether people may ask at all is the sharer's setting (`TrackInfo::draw`). Older
-  servers and apps don't know drawings: the pen shows only where the server has
-  `SCREEN_DRAW_FEATURE` and the share takes asking.
+  it's gone, and taken back it stops at once (what they drew goes from everyone's screen, and
+  their pen's up: `ink::let_draw`). It passes on a drawing only from someone let draw who's
+  watching, and not from someone a moderator muted (as with sounds); at most 60 parts a second a
+  connection, the rest let go. Every Pyr checks again before it shows one (whoever drew it is in
+  `draw_by`), and shows nothing from someone its person has blocked. Whether people may ask at
+  all is the sharer's setting (`TrackInfo::draw`). Older servers and apps don't know drawings:
+  the pen shows only where the server has `SCREEN_DRAW_FEATURE` and the share takes asking.
 - **How long.** Everything on a share stays while anyone draws on it, and thins away six
   seconds after the last bit of drawing, at most 45 seconds after each line's end.
   Switching drawing off, or the share ending, clears it.

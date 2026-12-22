@@ -94,6 +94,10 @@ pub struct Board {
 impl Board {
     /// A part of a line drawn on `on`'s share by `from`.
     pub fn add(&mut self, on: SessionId, from: SessionId, p: &DrawPart, now: Instant) {
+        if !self.shares.contains_key(&on) {
+            // (What's left of shares nobody looks at any more, an earlier call's say, goes.)
+            self.shares.retain(|_, s| s.lines.iter().any(|l| fade(l, s.last, now).is_some()));
+        }
         let share = self.shares.entry(on).or_default();
         share.last = Some(now);
         match share.lines.iter_mut().rev().find(|l| l.from == from && l.id == p.line && !l.done) {
@@ -149,6 +153,19 @@ impl Board {
         if let Some(s) = self.shares.get_mut(&on) {
             s.lines.retain(|l| l.from != from);
         }
+    }
+
+    /// Only what those in `by` drew on `on`'s share stays (who its sharer lets draw now). Whether
+    /// anything went.
+    pub fn only(&mut self, on: SessionId, by: &[SessionId]) -> bool {
+        let Some(s) = self.shares.get_mut(&on) else { return false };
+        let had = s.lines.len();
+        s.lines.retain(|l| by.contains(&l.from));
+        let went = s.lines.len() < had;
+        if s.lines.is_empty() {
+            self.shares.remove(&on);
+        }
+        went
     }
 
     /// Whether there's anything on `on`'s share.
@@ -304,6 +321,24 @@ fn me(shared: &Shared) -> Option<SessionId> {
     shared.call.lock().as_ref().map(|c| c.session)
 }
 
+/// Who may draw on `on`'s share, as the server says it now (nobody: it ended, or its sharer takes
+/// no drawing): what anyone else drew on it goes, for everyone looking and for them, and if that's
+/// me the pen's up.
+pub fn let_draw(shared: &Shared, on: SessionId, by: &[SessionId]) {
+    if me(shared).is_none_or(|me| !by.contains(&me)) {
+        let mut pen = shared.pen.lock();
+        if pen.line.as_ref().is_some_and(|l| l.on == on) {
+            pen.line = None;
+        }
+        pen.out.retain(|(o, _)| *o != on);
+    }
+    let went = shared.ink.board.lock().only(on, by);
+    if went {
+        shared.ink.ring();
+        (shared.repaint)();
+    }
+}
+
 /// Sends what I draw, a part every [`SEND_EVERY`] while there's something to send, until the pen's
 /// up and it's all sent (or the call's over).
 async fn send_loop(shared: Arc<Shared>) {
@@ -328,8 +363,8 @@ async fn send_loop(shared: Arc<Shared>) {
 }
 
 /// Someone's drawing came ([`pyr_proto::control::Event::Drawn`]): opened, and put on the board
-/// it's for. Not from someone I've blocked, nor on my share from someone I haven't let draw on it
-/// (the server doesn't pass those on either; this is my own Pyr making sure).
+/// it's for. Not from someone I've blocked, nor from someone its sharer hasn't let draw on it (the
+/// server doesn't pass those on either; this is my own Pyr making sure).
 pub fn on_drawn(shared: &Arc<Shared>, key: &str, from: SessionId, on: SessionId, epoch: u16, seq: u32, data: &[u8]) {
     let opened = {
         let call = shared.call.lock();
@@ -337,9 +372,9 @@ pub fn on_drawn(shared: &Arc<Shared>, key: &str, from: SessionId, on: SessionId,
         if from == c.session {
             return;
         }
-        c.open_ink(from, on, epoch, seq, data).map(|p| (p, c.session))
+        c.open_ink(from, on, epoch, seq, data)
     };
-    let Some((part, me)) = opened else {
+    let Some(part) = opened else {
         tracing::debug!(from, on, "couldn't open what someone drew");
         return;
     };
@@ -347,8 +382,8 @@ pub fn on_drawn(shared: &Arc<Shared>, key: &str, from: SessionId, on: SessionId,
         let st = shared.state.read_recursive();
         let Some(s) = st.server(key) else { return };
         let uid = s.voice.get(&from).map(|p| p.user_id.clone());
-        let let_in = || s.voice.get(&me).is_some_and(|p| p.tracks.iter().any(|t| t.id == track::SCREEN && t.draw && t.draw_by.contains(&from)));
-        if uid.is_some_and(|u| st.blocked.contains(&u)) || (on == me && !let_in()) {
+        let let_in = s.voice.get(&on).is_some_and(|p| p.tracks.iter().any(|t| t.id == track::SCREEN && t.draw && t.draw_by.contains(&from)));
+        if !let_in || uid.is_some_and(|u| st.blocked.contains(&u)) {
             return;
         }
     }
@@ -590,6 +625,26 @@ mod tests {
         assert!(b.lines(1, at(100.0)).is_empty() && b.any(2));
         b.clear(2);
         assert!(!b.any(2));
+        // (one nobody looked at again isn't kept for good)
+        b.add(5, 7, &part(1, &[(0.3, 0.3)], true), at(200.0));
+        b.add(6, 7, &part(1, &[(0.3, 0.3)], true), at(300.0));
+        assert!(!b.any(5) && b.any(6));
+    }
+
+    /// Someone no longer let draw: what they drew goes, the others' stays.
+    #[test]
+    fn only_those_let_draw_stay_on_a_share() {
+        let t = Instant::now();
+        let mut b = Board::default();
+        b.add(1, 7, &part(1, &[(0.1, 0.1)], true), t);
+        b.add(1, 8, &part(1, &[(0.2, 0.2)], false), t);
+        b.add(2, 7, &part(2, &[(0.3, 0.3)], true), t);
+        assert!(!b.only(1, &[7, 8]), "both may: nothing goes");
+        assert!(b.only(1, &[8]));
+        assert_eq!(b.lines(1, t).iter().map(|(l, _)| l.from).collect::<Vec<_>>(), [8]);
+        assert_eq!(b.lines(2, t).len(), 1, "another share's are its own");
+        assert!(b.only(1, &[]) && !b.any(1), "nobody may: nothing's left");
+        assert!(!b.only(1, &[]), "and nothing more to go");
     }
 
     #[test]

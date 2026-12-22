@@ -3869,8 +3869,20 @@ impl Engine {
             let st = self.shared.state.read_recursive();
             st.server(&key).and_then(|s| s.voice.get(&on).map(|p| s.member_name(&p.user_id))).unwrap_or_default()
         };
-        self.request_then(&key, Request::AskDraw { on }, move |shared, _| {
-            shared.state.write().toast(format!("Asked {who}. You can draw once they let you."), false);
+        let k = key.clone();
+        self.request_then_or(&key, Request::AskDraw { on }, move |shared, reply| {
+            {
+                let mut st = shared.state.write();
+                match reply {
+                    Ok(_) => st.toast(format!("Asked {who}. You can draw once they let you."), false),
+                    Err(why) => {
+                        if let Some(s) = st.server_mut(&k) {
+                            s.draw_no = Some((on, std::time::Instant::now()));
+                        }
+                        st.refused(why);
+                    }
+                }
+            }
             (shared.repaint)();
         });
     }

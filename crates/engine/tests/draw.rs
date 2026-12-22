@@ -115,10 +115,12 @@ async fn people_watching_draw_on_a_share() {
     host.answer_draw(by, false);
     wait_for("the artist told no", 5, || toasts(&artist).contains("said not now")).await;
     assert!(!asked(by) && !allowed(&artist, by));
+    let told_no = |e: &Engine| e.state().servers[0].draw_no.filter(|n| n.0 == on).map(|n| n.1);
+    let first = told_no(&artist).expect("the artist isn't waiting for a yes any more");
     // (Asking again at once gets nowhere: nobody's nagged.)
     artist.ask_draw(on);
     wait_for("told to wait", 5, || toasts(&artist).contains("You just asked")).await;
-    assert!(!asked(by));
+    assert!(!asked(by) && told_no(&artist).is_some_and(|t| t > first), "refused by the server: not waiting either");
     // (Someone not watching can't ask.)
     bystander.ask_draw(on);
     wait_for("the bystander refused", 5, || toasts(&bystander).contains("Watch their stream")).await;
@@ -184,9 +186,22 @@ async fn people_watching_draw_on_a_share() {
     };
     draw(0);
     wait_for("drawn again", 5, || lines(&host, on).len() == 1).await;
+    // (The viewer sees the artist's lines again: nothing on their board but what's drawn now.)
+    viewer.unblock(&artist_uid);
+    wait_for("unblocked", 5, || !viewer.state().blocked.contains(&artist_uid)).await;
+    draw(0);
+    wait_for("the viewer has it", 5, || lines(&viewer, on).len() == 1).await;
+    // (...and the artist's pen is down, mid-line.)
+    artist.draw_start(on, 0, 1, (0.6, 0.6));
     host.answer_draw(by, false);
     assert!(lines(&host, on).is_empty(), "gone here at once");
     wait_for("the artist told", 5, || toasts(&artist).contains("turned off your drawing") && !allowed(&artist, by)).await;
+    artist.draw_to((0.7, 0.7));
+    wait_for("gone for the one who drew it, and the pen with it", 2, || lines(&artist, on).is_empty()).await;
+    wait_for("gone for the others watching", 2, || lines(&viewer, on).is_empty()).await;
+    artist.draw_to((0.8, 0.8));
+    artist.draw_end();
+    assert!(lines(&artist, on).is_empty(), "the pen's up");
     draw(1);
     raw(&artist);
     tokio::time::sleep(Duration::from_millis(500)).await;

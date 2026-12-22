@@ -673,6 +673,58 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.22 (Dec 22): drawing on someone's screen share, once they allow it; the AFK key. Blue: "Allow
+people to draw on someone's screen in Pyr. I want a couple different options: 1) I want 3
+different thicknesses of lines and 5 different awesome colors to choose from. get this shipped
+soon." Then: "Make it so that someone has to allow someone to write on their screen", and "make it
+so everyone has to give permission in a given session to use the ability to write on the screen".
+And: "afk key. Feature to bind a key to flag you as AFK so others have an indicator you walked
+away, when you come back, pressing any key or mouseclick would take you out of AFK. add this to
+Pyr".
+- Drawing (ARCHITECTURE.md has how it works): watching a share, the pencil by its full screen
+  button asks its sharer, who gets a card (Allow, Not now; a minute) and, on Windows with Pyr
+  behind something, a Windows notice. A yes is for that person and that call, whichever share it
+  is: nobody's let draw for good, there's no "allow everyone", and either of them out of the call
+  ends it. The server keeps to it (`Voice::draw_ok`): it passes on nothing from anyone else, and
+  every Pyr looks again before it shows a line. Asked, and told no: not again for 20 seconds, nor
+  at all after two noes in the call. Taken back (the sharer's picture's pencil, or right-click the
+  share button: who can draw, a click takes it back), what they drew goes from everyone's screen
+  at once. "Let people watching ask to draw on it" in the share window turns asking off.
+- Colors Flare, Sunbeam, Volt, Ice and Nova (red, yellow, green, blue, purple, each with a thin
+  dark edge, so it reads on a dark game and a white page); thicknesses 0.45, 1 and 2 hundredths of
+  the picture's height. Lines land on the same spot at every size; everything thins away six
+  seconds after the last bit of drawing (45 seconds at the most), so nothing piles up.
+- On Windows the lines show on the sharer's own screen (`video/ink_overlay.rs`), over what's
+  shared, clicks passing through, and out of the capture, so the viewers don't see them twice. On
+  Linux they show on the share's picture in Pyr, not on the desktop.
+- The AFK key (Settings, Voice & Video, by the mute shortcut): AFK by your name, a clock on your
+  picture, your tile in a call darkened with AFK on it; ended by the next key or click anywhere on
+  the PC. Not by moving the mouse, and not by Win+L, the PC locked on the way out. An older server
+  shows it as idle. Two short sounds of Pyr's own (three steps down, up again), which a skin can't
+  change: the Library's checks on pyr.gg don't know their names.
+- Two keys on one thing are said, as before: the AFK key can't be the push-to-talk key, the mute
+  shortcut or Copy, Paste and the like, and a soundboard key it takes over is said.
+- `call.rs` is touched for the drawings alone (what a share says of itself, and sealing and opening
+  a drawing under a key of its own, `track::DRAW`); nothing of the voice call changed.
+- Tested end to end with a real server and headless Pyrs (`crates/engine/tests/draw.rs`,
+  `tests/afk_key.rs`): nothing drawn without a yes, a Pyr that sends it all the same refused, a yes
+  to one isn't one to another, taken back it's gone from everyone's, back in the call they ask
+  again, nothing from someone muted by a moderator or blocked; AFK said and ended for everyone,
+  from another of your PCs too. The take-back's part fails on the code before it (58d883d: the one
+  drawing still saw their own line).
+- Live, with two real Pyrs on two X displays (`pyr-lab\pyr-draw-live.sh`): asked, allowed, drawn on
+  a tile and full screen, taken back from the menu, asking turned off; the AFK key set in
+  Settings, pressed, ended by a click outside Pyr. On Windows itself (Blue's OK, a small window of
+  its own: `crates/engine/examples/ink_overlay.rs`): the lines on the right spot, under a window
+  put over it, along with the window as it moved, gone by themselves, and never in the share. Not
+  tried: the Windows notice for a request, a PC really locked with Win+L, and the AFK key on
+  Hyprland (as the mute shortcut, Pyr hears it there only with an X program in front, or its own
+  window).
+- One old test fails on Blue's PC, and did before any of this (9459742 too):
+  `tests/isolation.rs`, `isolation_loads_its_model_and_typing_alone_sends_nothing` (496 frames of
+  typing let through where it wants none). It's the voice call's, which is locked, so nothing was
+  changed; earlier releases didn't run it (they run the engine's own tests and the idle ones).
+
 0.16.21 (Dec 11): Pyr on Hyprland no longer "not responding" while it's out of sight; Message from
 a call's tile. Blue, of Prog on Omarchy (0.16.19), with a picture of Hyprland's "Application Not
 Responding: An application (1) Pyr - pyr is not responding. Terminate / Wait": "Prog's Pyr seems

@@ -115,8 +115,6 @@ pub const SOUNDS: &[(&str, &str)] = &[
     ("ringback", "you're calling someone and it's ringing"),
     ("mute", "you mute yourself with your mute shortcut (Pyr 0.13.20 and newer)"),
     ("unmute", "you unmute yourself with it"),
-    ("afk", "you go AFK with your AFK key (Pyr 0.16.22 and newer)"),
-    ("back", "you're back from it"),
 ];
 
 /// What `skin.json` says. Unknown keys are left alone when a skin is used (a newer skin on an

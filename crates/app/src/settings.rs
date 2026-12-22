@@ -1114,6 +1114,7 @@ impl PyrApp {
                 start(self);
             }
             fine(ui, which.what());
+            self.afk_on_wayland(ui, which);
             return;
         }
         let mut change = false;
@@ -1136,6 +1137,7 @@ impl PyrApp {
             start(self);
         }
         fine(ui, which.what());
+        self.afk_on_wayland(ui, which);
         if hotkey::needs_modifier(&key) {
             let label = hotkey::combo_label(&key);
             ui.add(
@@ -1146,6 +1148,13 @@ impl PyrApp {
                 )
                 .wrap(),
             );
+        }
+    }
+
+    /// On Wayland other programs' keys aren't for Pyr to read, but for those that run through X11.
+    fn afk_on_wayland(&self, ui: &mut egui::Ui, which: Anywhere) {
+        if which == Anywhere::Afk && self.engine.ptt_wayland_note().is_some() {
+            fine(ui, "On Wayland, Pyr only hears this key while an X11 program (most games are) is in front.");
         }
     }
 

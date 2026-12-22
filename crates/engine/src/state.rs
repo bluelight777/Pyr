@@ -185,6 +185,9 @@ pub struct ServerView {
     /// People asking to draw on my screen share here (0.16.22): their session, and when (shown
     /// a minute, for me to answer).
     pub draw_asks: Vec<(SessionId, Instant)>,
+    /// Whoever last said no to my drawing on their screen here (or the server did, to my asking
+    /// them), and when: I'm not waiting for their yes any more.
+    pub draw_no: Option<(SessionId, Instant)>,
     /// Files I'm sending in direct messages here (see `dmfiles`), in the order I sent them.
     pub dm_sends: Vec<DmSend>,
     /// Files sent in direct messages here that I'm saving (or saved), by their id.
@@ -317,6 +320,7 @@ impl ServerView {
             invisible_sent: false,
             voice_invites: Vec::new(),
             draw_asks: Vec::new(),
+            draw_no: None,
             dm_sends: Vec::new(),
             dm_saves: HashMap::new(),
             poker: Default::default(),

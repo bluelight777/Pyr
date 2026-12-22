@@ -512,9 +512,9 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
         Event::Drawn { from, on, epoch, seq, data } => return crate::ink::on_drawn(shared, key, from, on, epoch, seq, &data),
         ev => ev,
     };
-    // A screen share that ended, or whose sharer no longer takes drawing: what's drawn on it
-    // goes.
-    let mut undrawn: Option<SessionId> = None;
+    // Who may draw on someone's screen share now (nobody: it ended, or its sharer takes no
+    // drawing): what anyone else drew on it goes.
+    let mut let_draw: Option<(SessionId, Vec<SessionId>)> = None;
     // My session, if my call's here (who's asked to draw on whose screen).
     let st_call_session = shared.state.read_recursive().call.as_ref().filter(|c| c.server_key == key).map(|c| c.session);
     // I'm AFK, said here or on another PC of mine: this one listens for a press.
@@ -766,15 +766,13 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                     dm_voice = Some((participant.channel_id, participant.user_id.clone(), true));
                 }
                 s.voice.insert(participant.session, participant.clone());
-                if !participant.tracks.iter().any(|t| t.id == track::SCREEN && t.draw) {
-                    undrawn = Some(participant.session);
-                }
+                let taking = participant.tracks.iter().find(|t| t.id == track::SCREEN && t.draw);
+                let by = taking.map(|t| t.draw_by.clone()).unwrap_or_default();
                 // (Whoever asked to draw on my share: answered, or my share's over.)
                 if Some(participant.session) == st_call_session {
-                    let by: Vec<SessionId> = participant.tracks.iter().filter(|t| t.id == track::SCREEN && t.draw).flat_map(|t| t.draw_by.clone()).collect();
-                    let sharing = participant.tracks.iter().any(|t| t.id == track::SCREEN && t.draw);
-                    s.draw_asks.retain(|a| sharing && !by.contains(&a.0));
+                    s.draw_asks.retain(|a| taking.is_some() && !by.contains(&a.0));
                 }
+                let_draw = Some((participant.session, by));
                 forward = Some(CallEvent::Upserted(participant));
             }
             Event::VoiceRemoved { session, user_id, channel_id } => {
@@ -783,7 +781,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 }
                 s.voice.remove(&session);
                 s.draw_asks.retain(|a| a.0 != session);
-                undrawn = Some(session);
+                let_draw = Some((session, Vec::new()));
                 forward = Some(CallEvent::Removed(session));
             }
             // (Only ever sent to the people in it; not from someone I've blocked.)
@@ -838,6 +836,9 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
             Event::DrawAnswered { on, allow } => {
                 let who = s.voice.get(&on).map(|p| s.member_name(&p.user_id)).unwrap_or_default();
                 let had = s.voice.get(&on).is_some_and(|p| p.tracks.iter().any(|t| st_call_session.is_some_and(|me| t.draw_by.contains(&me))));
+                if !allow {
+                    s.draw_no = Some((on, Instant::now()));
+                }
                 draw_note = Some(match (allow, had) {
                     (true, _) => format!("{who} lets you draw on their screen."),
                     (false, true) => format!("{who} turned off your drawing on their screen."),
@@ -991,9 +992,9 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
     if afk_elsewhere {
         crate::afk::watch(shared);
     }
-    if let Some(on) = undrawn.filter(|on| shared.ink.board.lock().any(*on)) {
-        shared.ink.clear(on);
-        (shared.repaint)();
+    // (Only my call's: a session's number means someone else on another server.)
+    if let Some((on, by)) = let_draw.filter(|_| st_call_session.is_some()) {
+        crate::ink::let_draw(shared, on, &by);
     }
     if let Some(ev) = forward {
         shared.forward_call_event(key, ev);

@@ -51,6 +51,15 @@ pub(crate) fn may_draw(s: &ServerView, session: SessionId, me: SessionId) -> May
     if t.draw_by.contains(&me) { MayDraw::Yes } else { MayDraw::Ask }
 }
 
+/// Whether I'm still waiting for a yes to drawing on `on`'s share: I asked (`asked`: whose, and
+/// when), less than their card's minute ago, and nobody's said no since (`no`: whose screen it was
+/// about, and when).
+fn waiting(on: VideoKey, asked: Option<(VideoKey, Instant)>, no: Option<(SessionId, Instant)>, now: Instant) -> bool {
+    asked.is_some_and(|(k, at)| {
+        k == on && now.saturating_duration_since(at).as_secs_f32() < ASK_LASTS && !no.is_some_and(|(who, when)| who == on.session && when >= at)
+    })
+}
+
 /// Where a point on the picture is, `img` being where the picture is shown.
 fn spot(img: Rect, at: Pos2) -> (f32, f32) {
     let v = at - img.min;
@@ -302,8 +311,9 @@ impl PyrApp {
             return false;
         }
         let may = if i.feature { i.may } else { MayDraw::No };
-        let asked = self.ui.asked_draw.filter(|(k, at)| *k == i.key && at.elapsed().as_secs_f32() < ASK_LASTS);
-        if may == MayDraw::Yes && asked.is_some() {
+        let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
+        let asked = waiting(i.key, self.ui.asked_draw, server.and_then(|s| s.draw_no), Instant::now());
+        if may == MayDraw::Yes && asked {
             // (I asked, and they let me: the pen's in my hand.)
             self.ui.asked_draw = None;
             self.ui.pen = Some(i.key);
@@ -315,10 +325,10 @@ impl PyrApp {
             self.ui.pen = None;
             pen = false;
         }
-        if may == MayDraw::Ask && (i.pointer || asked.is_some()) {
-            let who = st.call.as_ref().and_then(|c| st.server(&c.server_key)).and_then(|s| s.voice.get(&i.key.session).map(|p| s.member_name(&p.user_id))).unwrap_or_default();
-            let (look, tip) = if asked.is_some() { (Look::Waiting, format!("Waiting for {who} to say yes")) } else { (Look::Ask, format!("Ask {who} to let you draw on their screen")) };
-            if button(ui, button_at, id.with("ask"), look, pen_color(st.settings.pen_color), &tip).clicked() && asked.is_none() {
+        if may == MayDraw::Ask && (i.pointer || asked) {
+            let who = server.and_then(|s| s.voice.get(&i.key.session).map(|p| s.member_name(&p.user_id))).unwrap_or_default();
+            let (look, tip) = if asked { (Look::Waiting, format!("Waiting for {who} to say yes")) } else { (Look::Ask, format!("Ask {who} to let you draw on their screen")) };
+            if button(ui, button_at, id.with("ask"), look, pen_color(st.settings.pen_color), &tip).clicked() && !asked {
                 self.ui.asked_draw = Some((i.key, Instant::now()));
                 acts.push(Act::AskDraw(i.key.session));
             }
@@ -467,6 +477,22 @@ mod tests {
             let used = 12.0 + SWATCH * ink::COLORS.len() as f32 + 16.0 + WIDTH_BOX * ink::WIDTHS.len() as f32 + 16.0 + 30.0 + 12.0;
             assert!(used <= bar.width() + 0.5, "{w}x{h}: {used} wide in {}", bar.width());
         }
+    }
+
+    /// Asked, I wait a minute for a yes (as long as their card stays), or until they (or the
+    /// server) say no: the pencil doesn't go on waiting after that, and I can ask again.
+    #[test]
+    fn waiting_for_a_yes_ends_with_a_no() {
+        let t = Instant::now();
+        let at = |s: u64| t + std::time::Duration::from_secs(s);
+        let (on, other) = (VideoKey { session: 4, track: track::SCREEN }, VideoKey { session: 5, track: track::SCREEN });
+        assert!(!waiting(on, None, None, t), "I haven't asked");
+        assert!(waiting(on, Some((on, t)), None, at(1)) && waiting(on, Some((on, t)), None, at(59)));
+        assert!(!waiting(on, Some((on, t)), None, at(61)), "their card's gone");
+        assert!(!waiting(other, Some((on, t)), None, at(1)), "it's the one I asked I wait for");
+        assert!(!waiting(on, Some((on, t)), Some((4, at(3))), at(4)), "they said no");
+        assert!(waiting(on, Some((on, t)), Some((5, at(3))), at(4)), "someone else's no isn't theirs");
+        assert!(waiting(on, Some((on, at(30))), Some((4, at(3))), at(31)), "asked again since");
     }
 
     #[test]

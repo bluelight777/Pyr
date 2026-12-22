@@ -81,7 +81,8 @@ enum Msg {
 }
 
 impl Sound {
-    /// As 0.13.28 lists them, then newer ones (`pyr_proto::skin::SOUNDS`).
+    /// As 0.13.28 lists them (`pyr_proto::skin::SOUNDS`), then the AFK key's two, which aren't a
+    /// skin's to change (so nothing on pyr.gg that checks skins has to know them).
     pub const ALL: [Sound; 17] = [
         Sound::Message,
         Sound::Join,
@@ -483,9 +484,10 @@ mod tests {
     fn a_skins_sound_plays_in_place_of_a_chime() {
         for s in Sound::ALL {
             assert_eq!(Sound::from_name(s.name()), Some(s));
-            assert!(pyr_proto::skin::SOUNDS.iter().any(|(n, _)| *n == s.name()), "{s:?}");
+            let a_skins = pyr_proto::skin::SOUNDS.iter().any(|(n, _)| *n == s.name());
+            assert_eq!(a_skins, !matches!(s, Sound::Afk | Sound::Back), "{s:?}");
         }
-        assert_eq!(pyr_proto::skin::SOUNDS.len(), Sound::ALL.len());
+        assert_eq!(pyr_proto::skin::SOUNDS.len(), Sound::ALL.len() - 2);
         let mine = Arc::new(vec![0.25f32; 9600]);
         let skin: HashMap<Sound, Arc<Vec<f32>>> = [(Sound::Message, mine.clone())].into();
         for ember_on in [false, true] {

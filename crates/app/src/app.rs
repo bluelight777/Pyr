@@ -2069,7 +2069,7 @@ pub enum Presence {
     Idle,
     /// Do Not Disturb (a red dot with a line through it, like Discord's).
     Dnd,
-    /// Walked away, by their AFK key (0.16.22): the moon, and an AFK tag by their name.
+    /// Walked away, by their AFK key (0.16.22): a clock, and an AFK tag by their name.
     Afk,
     Offline,
     /// Me, invisible: offline to everyone else (the grey ring, like Discord's).
@@ -2152,8 +2152,8 @@ pub fn clock(p: &egui::Painter, center: egui::Pos2, r: f32, bg: Color32) {
 }
 
 /// Someone's presence on their picture: a green dot when online, a yellow moon when idle, a
-/// clock when AFK by their AFK key, a grey ring when offline (or I'm invisible). `bg` is what's behind the picture (the dot sits in
-/// a ring of it).
+/// clock when AFK by their AFK key, a grey ring when offline (or I'm invisible). `bg` is what's
+/// behind the picture (the dot sits in a ring of it).
 pub fn status_dot(p: &egui::Painter, center: egui::Pos2, presence: Presence, bg: Color32) {
     p.circle_filled(center, 6.0, bg);
     match presence {
@@ -2205,7 +2205,6 @@ fn status_choice(ui: &mut egui::Ui, p: Presence, chosen: bool, what: &str) -> bo
     resp.clicked()
 }
 
-/// A square icon button that paints its icon with `draw`. Returns the response.
 /// Whether the call's server passes on what people draw on screen shares (0.16.22 servers).
 pub(crate) fn draw_passed_on(st: &AppState, call: &pyr_engine::state::CallView) -> bool {
     st.server(&call.server_key).is_some_and(|s| s.has(pyr_proto::control::SCREEN_DRAW_FEATURE))
@@ -2252,6 +2251,7 @@ pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engi
     }
 }
 
+/// A square icon button that paints its icon with `draw`. Returns the response.
 pub fn icon_button(
     ui: &mut egui::Ui,
     size: f32,

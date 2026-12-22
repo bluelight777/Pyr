@@ -7,7 +7,8 @@
 //! idle) until I press any key or click: anywhere on the PC, or in Pyr's own window where that's
 //! all Pyr can hear (Wayland). The press that starts it doesn't end it: what's held as it starts
 //! counts only once it's let go and pressed again. Moving the mouse doesn't (a nudged desk), nor
-//! does the wheel. Said on another PC of mine, a press here ends it too.
+//! does the wheel, nor locking the PC on the way out (Win+L). Said on another PC of mine, a press
+//! here ends it too.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -26,6 +27,9 @@ const SAME_PRESS: Duration = Duration::from_millis(400);
 /// How often a press is looked for while it's on (a quick click is held a few hundredths of a
 /// second).
 const LOOK_EVERY: Duration = Duration::from_millis(8);
+/// Nothing counts for this long after the Windows key goes down: it's Win+L, the PC locked as I
+/// leave. (By the clock: once it's locked, the keys let go aren't seen here.)
+const WIN_KEY: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
 pub(crate) struct Afk {
@@ -81,12 +85,28 @@ impl Hands {
     }
 }
 
-/// What a look at the keys says: whether something was pressed since `held` (which then forgets
-/// what's been let go, so pressing it again counts).
-fn pressed(held: &mut Vec<Press>, now: &[Press]) -> bool {
-    let new = now.iter().any(|p| !held.contains(p));
-    held.retain(|p| now.contains(p));
-    new
+/// What's held as I'm AFK, from one look to the next.
+struct Held {
+    keys: Vec<Press>,
+    /// When the Windows key last went down.
+    win: Option<Instant>,
+}
+
+impl Held {
+    /// What's held `now`: whether something was pressed since the last look (what's been let go is
+    /// forgotten, so pressing it again counts).
+    fn pressed(&mut self, now: &[Press], at: Instant) -> bool {
+        let new: Vec<Press> = now.iter().filter(|p| !self.keys.contains(p)).copied().collect();
+        self.keys.retain(|p| now.contains(p));
+        if new.iter().any(|p| matches!(p, Press::Key(Keycode::LMeta | Keycode::RMeta))) {
+            self.win = Some(at);
+        }
+        if self.win.is_some_and(|t| at.saturating_duration_since(t) < WIN_KEY) {
+            self.keys.extend(new);
+            return false;
+        }
+        !new.is_empty()
+    }
 }
 
 /// The AFK key: away, or back.
@@ -169,10 +189,10 @@ pub(crate) fn watch(shared: &Arc<Shared>) {
     let s = shared.clone();
     let started = std::thread::Builder::new().name("pyr-afk".into()).spawn(move || {
         if let Some(mut hands) = Hands::new() {
-            let mut held = hands.held();
+            let mut held = Held { keys: hands.held(), win: None };
             while afk_anywhere(&s) {
                 std::thread::sleep(LOOK_EVERY);
-                if pressed(&mut held, &hands.held()) {
+                if held.pressed(&hands.held(), Instant::now()) {
                     back(&s);
                     break;
                 }
@@ -196,19 +216,47 @@ mod tests {
     fn the_press_that_sets_it_doesnt_end_it() {
         use Press::{Button, Key};
         let f9 = Key(Keycode::F9);
-        let mut held = vec![f9];
-        assert!(!pressed(&mut held, &[f9]), "still held from setting it");
-        assert!(!pressed(&mut held, &[]), "let go");
-        assert!(pressed(&mut held, &[f9]), "pressed again: back");
-        let mut held = vec![Key(Keycode::LControl), f9];
-        assert!(!pressed(&mut held, &[Key(Keycode::LControl)]), "one let go, the other held");
-        assert!(pressed(&mut held, &[Key(Keycode::LControl), Button(1)]), "a click with it held: back");
-        let mut held = vec![Key(Keycode::W)];
+        let t = Instant::now();
+        let held = |keys: &[Press]| Held { keys: keys.to_vec(), win: None };
+        let mut h = held(&[f9]);
+        assert!(!h.pressed(&[f9], t), "still held from setting it");
+        assert!(!h.pressed(&[], t), "let go");
+        assert!(h.pressed(&[f9], t), "pressed again: back");
+        let mut h = held(&[Key(Keycode::LControl), f9]);
+        assert!(!h.pressed(&[Key(Keycode::LControl)], t), "one let go, the other held");
+        assert!(h.pressed(&[Key(Keycode::LControl), Button(1)], t), "a click with it held: back");
+        let mut h = held(&[Key(Keycode::W)]);
         for _ in 0..500 {
-            assert!(!pressed(&mut held, &[Key(Keycode::W)]), "a key held down (a game's autorun) isn't a press");
+            assert!(!h.pressed(&[Key(Keycode::W)], t), "a key held down (a game's autorun) isn't a press");
         }
-        let mut held = Vec::new();
-        assert!(!pressed(&mut held, &[]));
-        assert!(pressed(&mut held, &[Button(3)]), "any button");
+        let mut h = held(&[]);
+        assert!(!h.pressed(&[], t));
+        assert!(h.pressed(&[Button(3)], t), "any button");
+    }
+
+    /// The PC locked with Win+L as I leave: still AFK, however the keys are let go, or if they
+    /// never are as far as Pyr sees (the lock screen has them); the next press after it is me back.
+    #[test]
+    fn locking_the_pc_on_the_way_out_isnt_coming_back() {
+        use Press::{Button, Key};
+        let (win, l) = (Key(Keycode::LMeta), Key(Keycode::L));
+        let t = Instant::now();
+        let at = |ms: u64| t + Duration::from_millis(ms);
+        for win in [win, Key(Keycode::RMeta)] {
+            let mut h = Held { keys: vec![], win: None };
+            assert!(!h.pressed(&[win], at(0)));
+            assert!(!h.pressed(&[win, l], at(180)));
+            assert!(!h.pressed(&[l], at(260)), "the Windows key let go first");
+            assert!(!h.pressed(&[], at(300)));
+            assert!(!h.pressed(&[], at(600_000)));
+            assert!(h.pressed(&[Button(1)], at(600_010)), "a click on coming back");
+        }
+        // (Its keys never seen let go.)
+        let mut h = Held { keys: vec![], win: None };
+        assert!(!h.pressed(&[win], at(0)) && !h.pressed(&[win, l], at(100)));
+        for s in 1..600 {
+            assert!(!h.pressed(&[win, l], at(s * 1000)));
+        }
+        assert!(h.pressed(&[win, l, Key(Keycode::Space)], at(600_010)), "any other key ends it all the same");
     }
 }
