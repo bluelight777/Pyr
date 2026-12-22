@@ -256,11 +256,14 @@ fn anywhere_key(shared: &Arc<Shared>, i: usize, by: hotkey::HeardBy) {
         (sound, i == after, i == after + 1)
     };
     if afk {
+        tracing::info!(?by, "the AFK key");
         afk::key(shared);
     } else if mute {
+        tracing::info!(?by, "the mute shortcut");
         mute_shortcut(shared);
     // Only in a call: elsewhere the key is just a key.
     } else if let Some(sound) = sound.filter(|_| shared.call.lock().is_some()) {
+        tracing::info!(?by, "a soundboard key");
         play_soundboard_on(shared, sound);
     }
 }
@@ -294,7 +297,7 @@ fn mute_shortcut(shared: &Arc<Shared>) {
         }
         muted
     };
-    tracing::info!(muted, "the mute shortcut");
+    tracing::info!(muted, "muted or unmuted by it");
     shared.apply_voice_prefs();
     shared.play(if muted { sfx::Sound::Mute } else { sfx::Sound::Unmute });
 }

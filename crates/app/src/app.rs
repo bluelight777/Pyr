@@ -1449,6 +1449,11 @@ impl eframe::App for PyrApp {
                 engine.pressed_in_window(&combo);
             }
         }
+        #[cfg(target_os = "linux")]
+        ctx.input_mut(|i| {
+            let alt = i.modifiers.alt;
+            alt_types_nothing(&mut i.events, alt);
+        });
         let mut acts: Vec<Act> = Vec::new();
         // The moving pictures' clock: it runs only while the window's in front.
         {
@@ -4449,6 +4454,15 @@ mod tests {
     }
 }
 
+/// (0.16.23) On Linux Alt with a letter is a shortcut, not the letter: Alt + M, set to mute, typed an
+/// "m" too in the box you were in. (AltGr, which does type, isn't Alt there.)
+#[cfg(any(target_os = "linux", test))]
+fn alt_types_nothing(events: &mut Vec<egui::Event>, alt: bool) {
+    if alt {
+        events.retain(|e| !matches!(e, egui::Event::Text(_)));
+    }
+}
+
 /// (0.16.23) The keys pressed in Pyr's own window among `events`, each with what's held with it, as
 /// the shortcuts name them ("LControl+F9"). egui doesn't tell the sides apart (they're the left ones
 /// here), nor the number pad's digits from the row's.
@@ -4505,6 +4519,20 @@ fn combos_pressed(events: &[egui::Event]) -> Vec<String> {
 #[cfg(test)]
 mod combos_pressed_tests {
     use eframe::egui::{Event, Key, Modifiers};
+
+    /// Alt + M is the shortcut it's set to, and no "m" in the box; M alone is typed, and what's pasted
+    /// or composed stays.
+    #[test]
+    fn alt_with_a_letter_types_nothing() {
+        let key = Event::Key { key: Key::M, physical_key: Some(Key::M), pressed: true, repeat: false, modifiers: Modifiers::ALT };
+        let mut events = vec![key.clone(), Event::Text("m".into()), Event::Paste("hi".into())];
+        super::alt_types_nothing(&mut events, true);
+        assert_eq!(events, [key.clone(), Event::Paste("hi".into())]);
+        assert_eq!(super::combos_pressed(&events), ["LAlt+M", "LControl+V"]);
+        let mut events = vec![key, Event::Text("m".into())];
+        super::alt_types_nothing(&mut events, false);
+        assert_eq!(events.len(), 2);
+    }
 
     /// Every key Pyr's window hears is one the shortcuts know, by the name X11's reader gives it.
     #[test]
