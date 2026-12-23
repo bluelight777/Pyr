@@ -14,6 +14,7 @@ mod corner_invites;
 mod create;
 mod dialogs;
 mod draw;
+mod icon_art;
 mod icons;
 mod links;
 mod server_menu;

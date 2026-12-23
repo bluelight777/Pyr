@@ -84,20 +84,8 @@ fn speaker(p: &egui::Painter, r: Rect, v: f32, off: bool, c: Color32) {
         icons::speaker_off(p, r, theme::LIVE());
         return;
     }
-    let s = r.width();
-    let at = |x: f32, y: f32| pos2(r.left() + s * x, r.top() + s * y);
-    p.add(egui::Shape::convex_polygon(vec![at(0.06, 0.38), at(0.24, 0.38), at(0.44, 0.18), at(0.44, 0.82), at(0.24, 0.62), at(0.06, 0.62)], c, Stroke::NONE));
-    let from = pos2(r.left() + s * 0.44, r.center().y);
-    for (rad, least) in [(0.17f32, 0.0f32), (0.31, 0.6), (0.45, 1.2)] {
-        let on = ((v - least) / 0.35).clamp(0.0, 1.0);
-        let wave: Vec<_> = (0..=12)
-            .map(|k| {
-                let a = -0.9 + 1.8 * k as f32 / 12.0;
-                from + s * rad * vec2(a.cos(), a.sin())
-            })
-            .collect();
-        p.add(egui::Shape::line(wave, Stroke::new(s * 0.085, theme::mix(c.gamma_multiply(0.22), c, on))));
-    }
+    let waves = [0.0f32, 0.6, 1.2].map(|least| theme::mix(c.gamma_multiply(0.22), c, ((v - least) / 0.35).clamp(0.0, 1.0)));
+    icons::speaker_waves(p, r, c, waves);
 }
 
 /// (0.16.24) The one volume of everything anyone plays, in `r` at the top of the soundboard

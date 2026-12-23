@@ -3436,16 +3436,7 @@ pub fn size_text(bytes: u64) -> String {
 
 /// A file's icon: a page with its corner folded, and what kind it is on it.
 fn file_icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
-    let fold = r.width() * 0.32;
-    let pts = vec![
-        r.left_top(),
-        pos2(r.right() - fold, r.top()),
-        pos2(r.right(), r.top() + fold),
-        r.right_bottom(),
-        r.left_bottom(),
-    ];
-    p.add(egui::Shape::convex_polygon(pts, theme::ELEV2(), Stroke::new(1.5_f32, c)));
-    p.add(egui::Shape::line(vec![pos2(r.right() - fold, r.top()), pos2(r.right() - fold, r.top() + fold), pos2(r.right(), r.top() + fold)], Stroke::new(1.5_f32, c)));
+    icons::page(p, r, theme::ELEV2(), c);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_uppercase()).filter(|e| e.len() <= 4).unwrap_or_default();
     if !ext.is_empty() {
         p.text(pos2(r.center().x, r.bottom() - r.height() * 0.3), egui::Align2::CENTER_CENTER, ext, theme::bold_font(r.width() * 0.26), c);

@@ -3,62 +3,31 @@
 //! the cards that carry it through (comparing words, asking something only they'd know), and
 //! the dialog for writing a question. The engine does the work (`pyr_engine::verify`).
 
-use eframe::egui::{self, Align, Align2, Color32, Layout, Pos2, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, Layout, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use pyr_engine::config::VerifiedHow;
 use pyr_engine::state::{AppState, HandshakeKind, HandshakeStage, HandshakeView, ServerView, Trust};
 
 use crate::app::{Act, Dialog, PyrApp, avatar};
-use crate::theme;
+use crate::{icons, theme};
 
 /// Made sure of: a green shield.
 pub const SURE: Color32 = Color32::from_rgb(0x3b, 0xa5, 0x5d);
 /// Not the one you made sure of: red.
 pub const WRONG: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
 
-fn shield_shape(r: Rect) -> Vec<Pos2> {
-    let (l, t, w, h) = (r.left(), r.top(), r.width(), r.height());
-    vec![
-        pos2(l + w * 0.5, t),
-        pos2(l + w * 0.95, t + h * 0.16),
-        pos2(l + w * 0.9, t + h * 0.55),
-        pos2(l + w * 0.5, t + h),
-        pos2(l + w * 0.1, t + h * 0.55),
-        pos2(l + w * 0.05, t + h * 0.16),
-    ]
-}
-
-fn tick(p: &egui::Painter, r: Rect, c: Color32) {
-    let w = r.width();
-    let pts = vec![pos2(r.left() + w * 0.28, r.top() + w * 0.5), pos2(r.left() + w * 0.45, r.top() + w * 0.66), pos2(r.left() + w * 0.74, r.top() + w * 0.34)];
-    p.add(Shape::line(pts, Stroke::new(w * 0.12, c)));
-}
-
 /// The shield for how sure I can be of someone (nothing when there's nothing to go on).
 pub fn shield(p: &egui::Painter, r: Rect, trust: &Trust) {
     match trust {
-        Trust::Verified => {
-            p.add(Shape::convex_polygon(shield_shape(r), SURE, Stroke::NONE));
-            tick(p, r, Color32::WHITE);
-        }
-        Trust::Vouched(_) => {
-            p.add(Shape::closed_line(shield_shape(r.shrink(0.5)), Stroke::new(1.4f32, SURE)));
-            tick(p, r, SURE);
-        }
-        Trust::Impostor(_) => {
-            p.add(Shape::convex_polygon(shield_shape(r), WRONG, Stroke::NONE));
-            let c = r.center();
-            p.line_segment([pos2(c.x, r.top() + r.height() * 0.24), pos2(c.x, r.top() + r.height() * 0.56)], Stroke::new(r.width() * 0.13, Color32::WHITE));
-            p.circle_filled(pos2(c.x, r.top() + r.height() * 0.72), r.width() * 0.07, Color32::WHITE);
-        }
+        Trust::Verified => icons::shield(p, r, SURE, Color32::WHITE, true, false),
+        Trust::Vouched(_) => icons::shield(p, r, SURE, SURE, false, false),
+        Trust::Impostor(_) => icons::shield(p, r, WRONG, Color32::WHITE, true, true),
         Trust::Unknown => {}
     }
 }
 
 /// A shield outline with a tick, for buttons that start making sure of someone.
 pub fn shield_icon(p: &egui::Painter, r: Rect, c: Color32) {
-    let r = Rect::from_center_size(r.center(), vec2(r.height() * 0.78, r.height()));
-    p.add(Shape::closed_line(shield_shape(r.shrink(0.8)), Stroke::new(1.6f32, c)));
-    tick(p, r, c);
+    icons::shield(p, r, c, c, false, false);
 }
 
 /// What a shield means, for its hover text.

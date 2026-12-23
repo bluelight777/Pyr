@@ -565,9 +565,8 @@ impl crate::app::PyrApp {
             let k = if shown.is_some() { 1.0 } else { 0.55 };
             let c = spot.center();
             p.circle_filled(c, 26.0 * k, if resp.hovered() { theme::EMBER() } else { Color32::from_black_alpha(170) });
-            let s = 10.0 * k;
             let ink = if resp.hovered() { theme::on_ember() } else { Color32::WHITE };
-            p.add(egui::Shape::convex_polygon(vec![c + vec2(-s * 0.6, -s), c + vec2(s * 1.1, 0.0), c + vec2(-s * 0.6, s)], ink, Stroke::NONE));
+            crate::icons::play(&p, Rect::from_center_size(c, egui::Vec2::splat(30.0 * k)), ink);
         }
         open_on_click(ui, resp, url);
     }

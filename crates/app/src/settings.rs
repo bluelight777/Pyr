@@ -270,14 +270,8 @@ fn paint_switch(ui: &egui::Ui, r: Rect, on: bool, hovered: bool, id: egui::Id) {
     let c = pos2(x, r.center().y);
     p.circle_filled(c + vec2(0.0, 1.0), rad, Color32::from_black_alpha(45));
     p.circle_filled(c, rad, Color32::WHITE);
-    let k = rad * 0.5;
-    if t > 0.5 {
-        p.add(egui::Shape::line(vec![c + vec2(-k, 0.0), c + vec2(-k * 0.25, k * 0.75), c + vec2(k, -k * 0.7)], Stroke::new(2.0f32, track)));
-    } else {
-        let k = k * 0.8;
-        p.line_segment([c + vec2(-k, -k), c + vec2(k, k)], Stroke::new(2.0f32, track));
-        p.line_segment([c + vec2(-k, k), c + vec2(k, -k)], Stroke::new(2.0f32, track));
-    }
+    let mark = Rect::from_center_size(c, egui::Vec2::splat(rad * 1.55));
+    if t > 0.5 { icons::tick(p, mark, track) } else { icons::close(p, mark, track) }
 }
 
 /// A setting that's on or off: its name, what it does under it, and a switch on the right
@@ -676,7 +670,7 @@ fn nav_row(ui: &mut egui::Ui, open: bool, page: &Page) -> bool {
         0 => icons::person(p, ir, fg),
         1 => icons::mic(p, ir, fg, false),
         4 => icons::bell(p, ir, fg),
-        5 => icons::palette_mono(p, ir.shrink(1.0), fg, bg),
+        5 => icons::palette_mono(p, ir, fg),
         6 => icons::link(p, ir, fg),
         3 => icons::screen(p, ir, fg),
         _ => icons::info(p, ir, fg),

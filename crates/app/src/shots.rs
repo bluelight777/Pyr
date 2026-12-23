@@ -122,7 +122,7 @@ pub fn parts(ctx: &egui::Context) {
         return;
     }
     egui::Area::new("parts".into()).order(egui::Order::Foreground).fixed_pos(pos2(20.0, 50.0)).show(ctx, |ui| {
-        let (all, _) = ui.allocate_exact_size(vec2(640.0, 560.0), egui::Sense::hover());
+        let (all, _) = ui.allocate_exact_size(vec2(650.0, 745.0), egui::Sense::hover());
         ui.painter().rect_filled(all, 0.0, theme::MAIN());
         let mut y = all.top() + 10.0;
         for (i, (v, off, playing)) in [(1.0, false, false), (0.45, false, true), (1.6, false, false), (0.8, true, false)].into_iter().enumerate() {
@@ -131,14 +131,29 @@ pub fn parts(ctx: &egui::Context) {
             y += board_volume::BOARD_H + 8.0;
         }
         type Draw = fn(&egui::Painter, Rect, egui::Color32);
-        let all_icons: [Draw; 7] = [|p, r, c| icons::mic(p, r, c, false), |p, r, c| icons::camera(p, r, c, false), icons::screen, icons::soundboard, icons::mixer, |p, r, c| icons::headphones(p, r, c, false), icons::lock];
-        for (size, side, round) in [(24.0, 54.0, 27), (18.0, 34.0, 6), (60.0, 70.0, 8)] {
+        let all_icons: &[Draw] = &[
+            |p, r, c| icons::mic(p, r, c, false), |p, r, c| icons::mic(p, r, c, true), |p, r, c| icons::headphones(p, r, c, false), |p, r, c| icons::headphones(p, r, c, true),
+            |p, r, c| icons::camera(p, r, c, false), icons::screen, icons::gear, icons::hangup, icons::phone, icons::speaker, icons::speaker_off, icons::hash,
+            |p, r, c| icons::plus(p, r, c, 2.0), icons::close, icons::lock, icons::chat, icons::people, icons::person, icons::bell, icons::info, icons::search,
+            icons::add_person, icons::signal, icons::reply, icons::pencil, |p, r, c| icons::pen(p, r, c, theme::EMBER()), |p, r, c| icons::chevron(p, r, c, 0.0),
+            icons::trash, icons::smile, |p, r, _| icons::flame(p, r), icons::crown, icons::cloud, icons::server, icons::link, icons::send, |p, r, c| icons::refresh(p, r, c, 0.0),
+            |p, r, c| icons::download(p, r, c, 0.0), icons::leave, icons::alert, icons::puzzle, icons::tick, icons::done, |p, r, _| icons::failed(p, r),
+            |p, r, c| icons::fullscreen(p, r, c, false), |p, r, c| icons::fullscreen(p, r, c, true), |p, r, _| icons::star(p, r, theme::GLOW(), true),
+            |p, r, c| icons::star(p, r, c, false), |p, r, _| icons::palette(p, r), icons::palette_mono, icons::stop, icons::soundboard, icons::mixer, icons::clock,
+            icons::gif, icons::eye, icons::monitor, icons::window, icons::play, |p, r, c| icons::page(p, r, theme::ELEV2(), c),
+            |p, r, _| icons::shield(p, r, crate::trust::SURE, egui::Color32::WHITE, true, false),
+            |p, r, _| icons::shield(p, r, crate::trust::SURE, crate::trust::SURE, false, false),
+            |p, r, _| icons::shield(p, r, crate::trust::WRONG, egui::Color32::WHITE, true, true),
+        ];
+        for (size, side, across) in [(30.0, 44.0, 14), (18.0, 30.0, 21)] {
             for (i, draw) in all_icons.iter().enumerate() {
-                let b = Rect::from_min_size(pos2(all.left() + 10.0 + i as f32 * (side + 8.0), y), vec2(side, side));
-                ui.painter().rect_filled(b, theme::r(round), theme::ELEV2());
+                let b = Rect::from_min_size(pos2(all.left() + 10.0 + (i % across) as f32 * side, y + (i / across) as f32 * side), vec2(side, side));
                 draw(ui.painter(), Rect::from_center_size(b.center(), vec2(size, size)), theme::TEXT());
             }
-            y += side + 8.0;
+            y += side * all_icons.len().div_ceil(across) as f32 + 6.0;
+        }
+        for (i, k) in [1.0f32, 1.15, 2.0, 4.0].into_iter().enumerate() {
+            icons::crown_jewelled(ui.painter(), all.left() + 40.0 + 70.0 * i as f32, y, k);
         }
     });
 }

@@ -118,7 +118,7 @@ impl PyrApp {
 
     /// One of the rail's places (Plugins, Skins): a round button that squares up when it's
     /// open or under the pointer, with how many updates it has. True when clicked.
-    fn rail_place(&mut self, ui: &mut egui::Ui, on: bool, updates: usize, tip: &str, icon: impl FnOnce(&egui::Painter, Rect, Color32, Color32)) -> bool {
+    fn rail_place(&mut self, ui: &mut egui::Ui, on: bool, updates: usize, tip: &str, icon: impl FnOnce(&egui::Painter, Rect, Color32)) -> bool {
         ui.add_space(8.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
         let hot = on || resp.hovered();
@@ -130,7 +130,7 @@ impl PyrApp {
             theme::ELEV()
         };
         ui.painter().rect_filled(rect, CornerRadius::same(if hot { 16 } else { 24 }), fill);
-        icon(ui.painter(), rect.shrink(13.0), if hot { theme::EMBER2() } else { theme::EMBER() }, fill);
+        icon(ui.painter(), rect.shrink(12.0), if hot { theme::EMBER2() } else { theme::EMBER() });
         if hot {
             let pill = Rect::from_center_size(egui::pos2(ui.max_rect().left() + 2.0, rect.center().y), vec2(4.0, if on { 40.0 } else { 20.0 }));
             ui.painter().rect_filled(pill, crate::theme::r(2), theme::TEXT());
@@ -150,12 +150,12 @@ impl PyrApp {
         let here = self.ui.plugins_open && self.plugins.program_page.is_none();
         let updates = self.plugins.plugin_updates();
         let tip = if updates > 0 { format!("Apps ({updates} to update)") } else { "Apps: programs and add-ons for Pyr".to_string() };
-        if self.rail_place(ui, here && self.plugins.page == Page::Plugins, updates, &tip, |p, r, c, _| icons::puzzle(p, r, c)) {
+        if self.rail_place(ui, here && self.plugins.page == Page::Plugins, updates, &tip, icons::puzzle) {
             self.open_place(Page::Plugins);
         }
         let updates = self.plugins.skin_updates();
         let tip = if updates > 0 { format!("Skins ({updates} to update)") } else { "Skins: change how Pyr looks".to_string() };
-        if self.rail_place(ui, here && self.plugins.page == Page::Skins, updates, &tip, |p, r, c, bg| icons::palette_mono(p, r, c, bg)) {
+        if self.rail_place(ui, here && self.plugins.page == Page::Skins, updates, &tip, icons::palette_mono) {
             self.open_place(Page::Skins);
         }
         self.program_buttons(ui);
@@ -384,7 +384,7 @@ impl PyrApp {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
                 ui.painter().rect_filled(r, crate::theme::r(10), theme::ELEV());
-                icons::palette_mono(ui.painter(), r.shrink(8.0), theme::EMBER(), theme::ELEV());
+                icons::palette_mono(ui.painter(), r.shrink(8.0), theme::EMBER());
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new("Skins").font(theme::bold_font(22.0)).color(theme::TEXT()));
