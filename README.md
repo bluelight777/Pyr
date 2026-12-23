@@ -86,7 +86,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   only ciphertext, so whoever runs it can't read them.
 - **Send any file** in a direct message or group, up to 2 GB (the server keeps it 7 days). An
   **MP4 or MOV plays right there** (0.16.25), full screen too, and jumps to where you click
-  without downloading the rest.
+  without downloading the rest. An **MP3, WAV, OGG, Opus, FLAC or M4A** (up to 100 MB) plays there too
+  (0.16.27), on a card that shows how loud it is along its length: click anywhere in it.
 - **Call friends**, like Discord: the call and video buttons at the top of a direct message,
   or **Call** when you right-click someone's name. It rings them for 30 seconds, about as long
   as Discord does (with Accept and Decline, a Windows notice and a flashing taskbar button if

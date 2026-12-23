@@ -2256,7 +2256,16 @@ impl PyrApp {
     fn attachment(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, a: &Attachment, msg: MessageId, acts: &mut Vec<Act>) {
         if a.parts > 0 {
             // (0.16.25: a film plays where it is. One that can't is a file, and says why.)
-            let why = if !a.expired && pyr_engine::clip::is_film(&a.name) { self.film_card(ui, st, s, a, acts).map(Some) } else { Some(None) };
+            // (And so does a song.)
+            let why = if a.expired {
+                Some(None)
+            } else if pyr_engine::clip::is_film(&a.name) {
+                self.film_card(ui, st, s, a, acts).map(Some)
+            } else if pyr_engine::songs::is_song(&a.name, a.size) {
+                self.song_card(ui, st, s, a, acts).map(Some)
+            } else {
+                Some(None)
+            };
             if let Some(why) = why {
                 dm_file_card(ui, s, a, acts, why.as_deref());
             }

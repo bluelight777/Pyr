@@ -102,6 +102,36 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     });
     let to = app.ui.channel.get(&key).copied();
     drop(st);
+    // `dm` (someone's conversation), `files` (sent there), and `play`: a song there, by the end of its name.
+    if let Some(who) = text("dm") {
+        let (uid, dm) = {
+            let st = engine.state();
+            let uid = st.servers[0].members.values().find(|m| m.name == who).map(|m| m.user_id.clone());
+            let dm = uid.as_ref().and_then(|u| st.servers[0].dm_with(u)).map(|d| d.id);
+            (uid, dm)
+        };
+        app.films.muted = true;
+        match (dm, uid) {
+            (Some(id), _) => {
+                app.show_dm(key.clone(), id);
+                for f in v["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    if let Err(e) = engine.send_dm_file(&key, id, f.into()) {
+                        eprintln!("shots: {f}: {e}");
+                    }
+                }
+                let song = text("play").and_then(|n| {
+                    let st = engine.state();
+                    st.servers[0].logs.get(&id)?.messages.iter().rev().flat_map(|m| &m.attachments).find(|a| a.name.ends_with(&n)).map(|a| a.id.clone())
+                });
+                if let Some(id) = song {
+                    engine.seek_song(&id, v["seek"].as_f64().unwrap_or(0.0));
+                    engine.toggle_song(&id);
+                }
+            }
+            (_, Some(uid)) => engine.open_dm(&key, &uid),
+            _ => eprintln!("shots: nobody's called {who}"),
+        }
+    }
     if let (Some(t), Some(c)) = (text("say"), to) {
         engine.send_message(&key, c, &t, None);
     }
