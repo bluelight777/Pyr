@@ -68,6 +68,10 @@ struct GlowWinitRunning<'app> {
 
     // NOTE: one painter shared by all viewports.
     painter: Rc<RefCell<egui_glow::Painter>>,
+
+    /// (Pyr, 0.16.24) Videos' textures and what makes their pictures (see `crate::video`).
+    #[cfg(feature = "wgpu")]
+    videos: super::video_gl::Videos,
 }
 
 /// This struct will contain both persistent and temporary glutin state.
@@ -328,6 +332,8 @@ impl<'app> GlowWinitApp<'app> {
             app,
             glutin,
             painter,
+            #[cfg(feature = "wgpu")]
+            videos: Default::default(),
         }))
     }
 }
@@ -606,6 +612,8 @@ impl GlowWinitRunning<'_> {
             app,
             glutin,
             painter,
+            #[cfg(feature = "wgpu")]
+            videos,
             ..
         } = self;
 
@@ -678,6 +686,9 @@ impl GlowWinitRunning<'_> {
         }
 
         let screen_size_in_pixels: [u32; 2] = window.inner_size().into();
+
+        #[cfg(feature = "wgpu")]
+        videos.put_waiting(&mut painter);
 
         if !clear_before_update {
             painter.clear(screen_size_in_pixels, clear_color);
@@ -829,6 +840,8 @@ impl GlowWinitRunning<'_> {
         change_gl_context(current_gl_context, not_current_gl_context, gl_surface);
         let size: [u32; 2] = painted.size.into();
         let mut painter = self.painter.borrow_mut();
+        #[cfg(feature = "wgpu")]
+        self.videos.put_waiting(&mut painter);
         painter.clear(size, self.app.clear_color(&egui_ctx.style().visuals));
         painter.paint_and_update_textures(
             size,

@@ -33,7 +33,7 @@ fn main() {
         let t = Instant::now();
         let d = dec.decode(&e.data, true).unwrap();
         decode.push(t.elapsed());
-        read += d.is_some_and(|d| read_stamp(&d.rgba, d.width, d.height) == Some(i + 1)) as u32;
+        read += d.map(|d| (d.width, d.height, d.rgba())).is_some_and(|(w, h, rgba)| read_stamp(&rgba, w, h) == Some(i + 1)) as u32;
     }
     let ms = |v: &mut Vec<Duration>| {
         v.sort();

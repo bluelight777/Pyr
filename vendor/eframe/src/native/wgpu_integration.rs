@@ -683,6 +683,8 @@ impl WgpuWinitRunning<'_> {
             // compositor's frame callback, so presenting can't wait on a hidden window (eframe
             // 0.37's egui-wgpu does this too). Nothing elsewhere.
             window.pre_present_notify();
+            #[cfg(feature = "glow")]
+            crate::video::to_wgpu(painter);
             let vsync_secs = painter.paint_and_update_textures(
                 viewport_id,
                 pixels_per_point,
@@ -829,6 +831,8 @@ impl WgpuWinitRunning<'_> {
         }
         painted.draw_live(&integration.egui_ctx);
         window.pre_present_notify();
+        #[cfg(feature = "glow")]
+        crate::video::to_wgpu(painter);
         painter.paint_and_update_textures(
             ROOT,
             painted.pixels_per_point,
@@ -1138,6 +1142,8 @@ fn render_immediate_viewport(
 
     let mut clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
     crate::again::Lives::of(&egui_ctx, &mut clipped_primitives, pixels_per_point);
+    #[cfg(feature = "glow")]
+    crate::video::to_wgpu(painter);
     painter.paint_and_update_textures(
         ids.this,
         pixels_per_point,

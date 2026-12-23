@@ -38,6 +38,9 @@ pub struct Painter {
     surfaces: ViewportIdMap<SurfaceState>,
     capture_tx: CaptureSender,
     capture_rx: CaptureReceiver,
+
+    /// Videos' next frames, for the next paint (Pyr 0.16.24).
+    videos: Vec<(epaint::TextureId, Arc<dyn crate::video::Frame>)>,
 }
 
 impl Painter {
@@ -78,6 +81,21 @@ impl Painter {
 
             capture_tx,
             capture_rx,
+            videos: Vec::new(),
+        }
+    }
+
+    /// A video's next frame, onto its texture at the next paint (Pyr 0.16.24, see `video`).
+    pub fn put_video(&mut self, id: epaint::TextureId, frame: Arc<dyn crate::video::Frame>) {
+        self.videos.retain(|v| v.0 != id);
+        self.videos.push((id, frame));
+    }
+
+    /// A video that's over: its textures go.
+    pub fn free_video(&mut self, id: epaint::TextureId) {
+        self.videos.retain(|v| v.0 != id);
+        if let Some(render_state) = &self.render_state {
+            render_state.renderer.write().free_texture(&id);
         }
     }
 
@@ -445,11 +463,21 @@ impl Painter {
         let user_cmd_bufs = {
             let mut renderer = render_state.renderer.write();
             for (id, image_delta) in &textures_delta.set {
-                renderer.update_texture(
+                renderer.update_texture_with(
                     &render_state.device,
                     &render_state.queue,
+                    &mut encoder,
                     *id,
                     image_delta,
+                );
+            }
+            for (id, frame) in self.videos.drain(..) {
+                renderer.put_video(
+                    &render_state.device,
+                    &render_state.queue,
+                    &mut encoder,
+                    id,
+                    &frame.picture(),
                 );
             }
 
@@ -473,7 +501,12 @@ impl Painter {
 
         let output_frame = match output_frame {
             Ok(frame) => frame,
-            Err(err) => match (*self.configuration.on_surface_error)(err) {
+            // (What was to go to the card goes all the same: it isn't sent again.)
+            Err(err) => match {
+                let mut renderer = render_state.renderer.write();
+                renderer.submit(&render_state.queue, [encoder.finish()]);
+                (*self.configuration.on_surface_error)(err)
+            } {
                 SurfaceErrorAction::RecreateSurface => {
                     Self::configure_surface(surface_state, render_state, &self.configuration);
                     return vsync_sec;
@@ -567,9 +600,10 @@ impl Painter {
             profiling::scope!("Queue::submit");
             // wgpu doesn't document where vsync can happen. Maybe here?
             let start = web_time::Instant::now();
-            render_state
-                .queue
-                .submit(user_cmd_bufs.into_iter().chain([encoded]));
+            render_state.renderer.write().submit(
+                &render_state.queue,
+                user_cmd_bufs.into_iter().chain([encoded]),
+            );
             vsync_sec += start.elapsed().as_secs_f32();
         };
 

@@ -389,19 +389,34 @@ impl H264Encoder {
     }
 }
 
+/// A frame as it was decoded (see `state::VideoFrame`).
 pub struct DecodedFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub i420: Vec<u8>,
+}
+
+impl DecodedFrame {
+    /// Its picture (for trying things: what shows a video never needs it).
+    pub fn rgba(self) -> Vec<u8> {
+        crate::state::VideoFrame { width: self.width, height: self.height, pixels: crate::state::Pixels::I420(self.i420), generation: 0 }.rgba()
+    }
 }
 
 pub struct H264Decoder {
     dec: Decoder,
+    /// Room for the next frame: an old one's, given back (see `reuse`).
+    spare: Vec<u8>,
 }
 
 impl H264Decoder {
     pub fn new() -> Result<H264Decoder> {
-        Ok(H264Decoder { dec: Decoder::new()? })
+        Ok(H264Decoder { dec: Decoder::new()?, spare: Vec::new() })
+    }
+
+    /// A frame nobody shows any more: its room's used for the next (sixty times a second, for a share).
+    pub fn reuse(&mut self, i420: Vec<u8>) {
+        self.spare = i420;
     }
 
     /// Decodes a frame; with `show`, the picture comes back too (without, it's only decoded,
@@ -417,22 +432,43 @@ impl H264Decoder {
         if w == 0 || h == 0 || w > 4096 || h > 2304 {
             bail!("video frame of {w}x{h} is too large");
         }
+        // As the decoder made it, but for the edges it keeps around it.
+        let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
+        let mut i420 = std::mem::take(&mut self.spare);
+        i420.clear();
+        i420.reserve_exact(w * h + 2 * cw * ch);
         let (ys, us, vs) = yuvf.strides();
-        let planar = YuvPlanarImage {
-            y_plane: yuvf.y(),
-            y_stride: ys as u32,
-            u_plane: yuvf.u(),
-            u_stride: us as u32,
-            v_plane: yuvf.v(),
-            v_stride: vs as u32,
-            width: w as u32,
-            height: h as u32,
-        };
-        let mut rgba = vec![0u8; w * h * 4];
-        yuv::yuv420_to_rgba(&planar, &mut rgba, (w * 4) as u32, YuvRange::Limited, YuvStandardMatrix::Bt601)
-            .map_err(|e| anyhow!("color conversion failed: {e:?}"))?;
-        Ok(Some(DecodedFrame { width: w as u32, height: h as u32, rgba }))
+        for (plane, stride, w, h) in [(yuvf.y(), ys, w, h), (yuvf.u(), us, cw, ch), (yuvf.v(), vs, cw, ch)] {
+            for row in plane.chunks(stride).take(h) {
+                i420.extend_from_slice(row.get(..w).ok_or_else(|| anyhow!("a row of a video frame is cut short"))?);
+            }
+        }
+        if i420.len() != w * h + 2 * cw * ch {
+            bail!("a video frame is cut short");
+        }
+        Ok(Some(DecodedFrame { width: w as u32, height: h as u32, i420 }))
     }
+}
+
+/// The picture a frame's brightness and colors make (see `VideoFrame::planes`): red, green, blue and
+/// opacity for each pixel. What shows a video has the graphics card do these sums (eframe's `video`).
+pub fn rgba(planes: [&[u8]; 3], width: u32, height: u32) -> Vec<u8> {
+    let color = width.div_ceil(2);
+    let planar = YuvPlanarImage {
+        y_plane: planes[0],
+        y_stride: width,
+        u_plane: planes[1],
+        u_stride: color,
+        v_plane: planes[2],
+        v_stride: color,
+        width,
+        height,
+    };
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    if let Err(e) = yuv::yuv420_to_rgba(&planar, &mut rgba, width * 4, YuvRange::Limited, YuvStandardMatrix::Bt601) {
+        tracing::warn!("a video frame's colors couldn't be worked out: {e:?}");
+    }
+    rgba
 }
 
 #[cfg(test)]
@@ -455,13 +491,14 @@ mod tests {
             }
             if let Some(d) = dec.decode(&e.data, true).unwrap() {
                 assert_eq!((d.width, d.height), (640, 360));
+                let rgba = d.rgba();
                 // Compare the color of a flat region with the source.
                 let px = |buf: &[u8], x: usize, y: usize, bpp: usize| {
                     let o = (y * 640 + x) * bpp;
                     [buf[o] as i32, buf[o + 1] as i32, buf[o + 2] as i32]
                 };
                 let a = px(&frame.data, 40, 300, 4);
-                let b = px(&d.rgba, 40, 300, 4);
+                let b = px(&rgba, 40, 300, 4);
                 for c in 0..3 {
                     assert!((a[c] - b[c]).abs() < 24, "pixel drift {a:?} vs {b:?}");
                 }
@@ -470,6 +507,32 @@ mod tests {
         }
         assert_eq!(first_key, Some(true), "first frame must be a keyframe");
         assert!(decoded >= 15, "decoded only {decoded}");
+    }
+
+    /// (0.16.24) OpenH264's decoder is changed to take less memory (vendor/openh264-sys2/PYR.md): what
+    /// it makes of a share from the processor's encoder and of one from NVIDIA's is what it made of them
+    /// before, to the bit (0.16.23's own words on them, from examples/h264_sample.rs).
+    #[test]
+    fn the_decoder_makes_the_pictures_it_always_did() {
+        for (what, stream, pictures, before) in [
+            ("the processor's", &include_bytes!("../../assets/video/processor.h264")[..], 59, "82aff5c066151a86973fb4d7bc0ab3551cd0b24606f75c918992097729ec86f6"),
+            ("NVIDIA's", &include_bytes!("../../assets/video/card.h264")[..], 60, "a51f2f7e2a8c94bb91d59cd2786c7d1e5daad47e29839f3b1437806871327038"),
+        ] {
+            let mut dec = H264Decoder::new().unwrap();
+            let (mut left, mut made, mut n) = (stream, Vec::new(), 0);
+            while let Some((len, rest)) = left.split_first_chunk::<4>() {
+                let (frame, on) = rest.split_at(u32::from_le_bytes(*len) as usize);
+                left = on;
+                let Some(d) = dec.decode(frame, true).unwrap() else { continue };
+                // (With room used again from frame to frame, as a share's is.)
+                let f = crate::state::VideoFrame { width: d.width, height: d.height, pixels: crate::state::Pixels::I420(d.i420), generation: 0 };
+                made.extend_from_slice(pyr_proto::release::sha256_hex(&f.rgba()).as_bytes());
+                n += 1;
+                let crate::state::Pixels::I420(room) = f.pixels else { unreachable!() };
+                dec.reuse(room);
+            }
+            assert_eq!((n, pyr_proto::release::sha256_hex(&made).as_str()), (pictures, before), "{what}");
+        }
     }
 
     #[test]
@@ -512,7 +575,7 @@ mod tests {
                 let d = dec.decode(&e.data, true).unwrap().expect("it plays");
                 assert_eq!((d.width, d.height), (1280, 720));
                 shown += 1;
-                off = off.max(d.rgba.chunks_exact(4).zip(frame.data.chunks_exact(4)).map(|(a, b)| a[1].abs_diff(b[1]) as u64).sum::<u64>() / (1280 * 720));
+                off = off.max(d.rgba().chunks_exact(4).zip(frame.data.chunks_exact(4)).map(|(a, b)| a[1].abs_diff(b[1]) as u64).sum::<u64>() / (1280 * 720));
             }
             assert!(shown >= 35, "{shown} shown in {slices}");
             worst.push(off);

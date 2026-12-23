@@ -13,5 +13,8 @@ pub(crate) mod winit_integration;
 #[cfg(feature = "glow")]
 mod glow_integration;
 
+#[cfg(all(feature = "glow", feature = "wgpu"))]
+mod video_gl;
+
 #[cfg(feature = "wgpu")]
 mod wgpu_integration;

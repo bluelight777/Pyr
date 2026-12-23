@@ -672,10 +672,39 @@ pub struct UiState {
     pub submission_notes: HashMap<i64, String>,
 }
 
+/// A video that's shown.
+pub struct OnScreen {
+    texture: eframe::video::Texture,
+    generation: u64,
+    size: (u32, u32),
+}
+
+/// A video's frame, for the graphics card to make its picture of (see `eframe::video`).
+struct ForCard(pyr_engine::state::SharedFrame);
+
+impl eframe::video::Frame for ForCard {
+    fn picture(&self) -> eframe::video::Picture<'_> {
+        let f = &self.0;
+        let size = [f.width, f.height];
+        match (&f.pixels, f.planes()) {
+            (pyr_engine::state::Pixels::Rgba(pixels), _) => eframe::video::Picture::Rgba { size, pixels },
+            (_, planes) => {
+                let [y, u, v] = planes.unwrap_or_default();
+                eframe::video::Picture::Planes(eframe::video::Planes { size, y, u, v })
+            }
+        }
+    }
+
+    fn rgba(&self) -> Vec<u8> {
+        self.0.rgba()
+    }
+}
+
 pub struct PyrApp {
     pub engine: Arc<Engine>,
     pub ui: UiState,
-    pub textures: HashMap<VideoKey, (egui::TextureHandle, u64)>,
+    /// The videos shown: each one's texture, and which of its frames is on it.
+    pub textures: HashMap<VideoKey, OnScreen>,
     /// Per video tile: (window start, frames in window, last measured fps)
     pub fps: HashMap<VideoKey, (Instant, u32, f32)>,
     started: Instant,
@@ -1368,44 +1397,32 @@ impl PyrApp {
         self.ui.my_avatar.as_ref().map(|(_, k, b)| (k.clone(), b.clone()))
     }
 
-    /// Upload new video frames to textures; returns the texture for a tile.
-    ///
-    /// (A decoded frame is opaque, so its pixels go up as they are: 0.13.26. Taking them as
-    /// unmultiplied looked at each of a 1080p frame's two million pixels first.)
-    pub fn texture(&mut self, ctx: &egui::Context, key: VideoKey) -> Option<(egui::TextureId, egui::Vec2)> {
+    /// A video's texture for its tile, with its newest frame on it, and how big it is.
+    pub fn texture(&mut self, key: VideoKey) -> Option<(egui::TextureId, egui::Vec2)> {
         let frame = self.engine.video_frame(key)?;
-        if !self.new_picture(key, &frame) {
-            let size = [frame.width as usize, frame.height as usize];
-            let tex = ctx.load_texture(
-                format!("video-{}-{}", key.session, key.track),
-                egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba),
-                egui::TextureOptions::LINEAR,
-            );
-            self.textures.insert(key, (tex, frame.generation));
-        }
+        self.new_picture(key, &frame);
         if !self.videos_shown.contains(&key) {
             self.videos_shown.push(key);
         }
-        let (tex, _) = self.textures.get(&key)?;
-        Some((tex.id(), vec2(frame.width as f32, frame.height as f32)))
+        Some((self.textures.get(&key)?.texture.id(), vec2(frame.width as f32, frame.height as f32)))
     }
 
-    /// Puts a video's new frame on its texture, if it isn't on it yet. (`false`: it has none.)
-    fn new_picture(&mut self, key: VideoKey, frame: &pyr_engine::state::VideoFrame) -> bool {
-        let Some((tex, generation)) = self.textures.get_mut(&key) else { return false };
-        if *generation != frame.generation {
-            let size = [frame.width as usize, frame.height as usize];
-            tex.set(egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba), egui::TextureOptions::LINEAR);
-            *generation = frame.generation;
-            let e = self.fps.entry(key).or_insert((Instant::now(), 0, 0.0));
-            e.1 += 1;
-            let dt = e.0.elapsed().as_secs_f32();
-            if dt >= 1.0 {
-                e.2 = e.1 as f32 / dt;
-                *e = (Instant::now(), 0, e.2);
-            }
+    /// Puts a video's new frame on its texture, if it isn't on it yet.
+    fn new_picture(&mut self, key: VideoKey, frame: &pyr_engine::state::SharedFrame) {
+        let new = || OnScreen { texture: Default::default(), generation: 0, size: (0, 0) };
+        let on = self.textures.entry(key).or_insert_with(new);
+        if on.generation == frame.generation {
+            return;
         }
-        true
+        on.texture.put(Arc::new(ForCard(frame.clone())));
+        (on.generation, on.size) = (frame.generation, (frame.width, frame.height));
+        let e = self.fps.entry(key).or_insert((Instant::now(), 0, 0.0));
+        e.1 += 1;
+        let dt = e.0.elapsed().as_secs_f32();
+        if dt >= 1.0 {
+            e.2 = e.1 as f32 / dt;
+            *e = (Instant::now(), 0, e.2);
+        }
     }
 
     /// Voice meters: how everyone in my call sounds, eased for drawing; and the window painted again
@@ -1439,10 +1456,10 @@ impl eframe::App for PyrApp {
             let key = self.videos_shown[i];
             // (Gone, or another size than its place was made for: laid out.)
             let Some(frame) = self.engine.video_frame(key) else { return false };
-            let same = self.textures.get(&key).is_some_and(|(t, _)| t.size() == [frame.width as usize, frame.height as usize]);
-            if !same || !self.new_picture(key, &frame) {
+            if self.textures.get(&key).is_none_or(|on| on.size != (frame.width, frame.height)) {
                 return false;
             }
+            self.new_picture(key, &frame);
         }
         self.move_meters();
         self.play_pictures(ctx.cumulative_pass_nr().wrapping_sub(1));

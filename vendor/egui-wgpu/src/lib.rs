@@ -25,6 +25,10 @@ mod renderer;
 
 mod setup;
 
+/// What's on its way to the card, and videos' own way there (Pyr 0.16.24, see PYR.md).
+mod uploads;
+pub mod video;
+
 pub use renderer::*;
 pub use setup::{NativeAdapterSelectorMethod, WgpuSetup, WgpuSetupCreateNew, WgpuSetupExisting};
 

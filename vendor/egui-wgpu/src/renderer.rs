@@ -244,16 +244,23 @@ pub struct Renderer {
     uniform_buffer: wgpu::Buffer,
     previous_uniform_buffer_content: UniformBuffer,
     uniform_bind_group: wgpu::BindGroup,
-    texture_bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) texture_bind_group_layout: wgpu::BindGroupLayout,
 
     /// Map of egui texture IDs to textures and their associated bindgroups (texture view +
     /// sampler). The texture may be None if the `TextureId` is just a handle to a user-provided
     /// sampler.
-    textures: HashMap<epaint::TextureId, Texture>,
+    pub(crate) textures: HashMap<epaint::TextureId, Texture>,
     next_user_texture_id: u64,
-    samplers: HashMap<epaint::textures::TextureOptions, wgpu::Sampler>,
+    pub(crate) samplers: HashMap<epaint::textures::TextureOptions, wgpu::Sampler>,
 
     options: RendererOptions,
+
+    /// What's on its way to the card (Pyr 0.16.24).
+    pub(crate) uploads: crate::uploads::Uploads,
+
+    /// Videos' textures, and what makes their pictures (Pyr 0.16.24).
+    pub(crate) videos: HashMap<epaint::TextureId, crate::video::Video>,
+    pub(crate) video_maker: Option<crate::video::Maker>,
 
     /// Storage for resources shared with all invocations of [`CallbackTrait`]'s methods.
     ///
@@ -458,6 +465,9 @@ impl Renderer {
             next_user_texture_id: 0,
             samplers: HashMap::default(),
             options,
+            uploads: Default::default(),
+            videos: HashMap::default(),
+            video_maker: None,
             callback_resources: CallbackResources::default(),
         }
     }
@@ -599,6 +609,32 @@ impl Renderer {
         id: epaint::TextureId,
         image_delta: &epaint::ImageDelta,
     ) {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        self.update_texture_with(device, queue, &mut encoder, id, image_delta);
+        self.submit(queue, [encoder.finish()]);
+    }
+
+    /// Submits commands that copy what `update_texture_with`, `put_video` and `update_buffers` have
+    /// written for them (Pyr 0.16.24).
+    pub fn submit(
+        &mut self,
+        queue: &wgpu::Queue,
+        commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
+    ) {
+        self.uploads.before_submit();
+        queue.submit(commands);
+        self.uploads.submitted();
+    }
+
+    /// `update_texture`, with its commands among `encoder`'s: they're submitted with `submit`.
+    pub fn update_texture_with(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        id: epaint::TextureId,
+        image_delta: &epaint::ImageDelta,
+    ) {
         profiling::function_scope!();
 
         let width = image_delta.image.width() as u32;
@@ -622,30 +658,11 @@ impl Renderer {
         };
         let data_bytes: &[u8] = bytemuck::cast_slice(data_color32.as_slice());
 
-        let queue_write_data_to_texture = |texture, origin| {
-            profiling::scope!("write_texture");
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: 0,
-                    origin,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                data_bytes,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(4 * width),
-                    rows_per_image: Some(height),
-                },
-                size,
-            );
-        };
-
         // Use same label for all resources associated with this texture id (no point in retyping the type)
         let label_str = format!("egui_texid_{id:?}");
         let label = Some(label_str.as_str());
 
-        let (texture, origin, bind_group) = if let Some(pos) = image_delta.pos {
+        let (texture, to, bind_group) = if let Some(pos) = image_delta.pos {
             // update the existing texture
             let Texture {
                 texture,
@@ -657,15 +674,10 @@ impl Renderer {
                 .expect("Tried to update a texture that has not been allocated yet.");
             let texture = texture.expect("Tried to update user texture.");
             let options = options.expect("Tried to update user texture.");
-            let origin = wgpu::Origin3d {
-                x: pos[0] as u32,
-                y: pos[1] as u32,
-                z: 0,
-            };
 
             (
                 texture,
-                origin,
+                [pos[0] as u32, pos[1] as u32],
                 // If the TextureOptions are the same as the previous ones, we can reuse the bind group. Otherwise we
                 // have to recreate it.
                 if image_delta.options == options {
@@ -689,8 +701,7 @@ impl Renderer {
                     view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
                 })
             };
-            let origin = wgpu::Origin3d::ZERO;
-            (texture, origin, None)
+            (texture, [0, 0], None)
         };
 
         let bind_group = bind_group.unwrap_or_else(|| {
@@ -716,7 +727,17 @@ impl Renderer {
             })
         });
 
-        queue_write_data_to_texture(&texture, origin);
+        self.uploads.picture(
+            device,
+            queue,
+            encoder,
+            &texture,
+            to,
+            [width, height],
+            4,
+            data_bytes,
+            4 * width as usize,
+        );
         self.textures.insert(
             id,
             Texture {
@@ -728,6 +749,7 @@ impl Renderer {
     }
 
     pub fn free_texture(&mut self, id: &epaint::TextureId) {
+        self.videos.remove(id);
         if let Some(texture) = self.textures.remove(id).and_then(|t| t.texture) {
             texture.destroy();
         }
@@ -935,6 +957,14 @@ impl Renderer {
             })
         };
 
+        // (Pyr 0.16.24: by way of `uploads`. Each of these made a buffer of its own for every paint.)
+        let meshes = || {
+            paint_jobs.iter().filter_map(|job| match &job.primitive {
+                Primitive::Mesh(mesh) => Some(mesh),
+                Primitive::Callback(_) => None,
+            })
+        };
+
         if index_count > 0 {
             profiling::scope!("indices", index_count.to_string().as_str());
 
@@ -948,34 +978,16 @@ impl Renderer {
                 self.index_buffer.buffer = create_index_buffer(device, self.index_buffer.capacity);
             }
 
-            let index_buffer_staging = queue.write_buffer_with(
+            let indices = meshes().map(|mesh| bytemuck::cast_slice::<u32, u8>(&mesh.indices));
+            self.uploads.buffer(
+                device,
+                queue,
+                encoder,
                 &self.index_buffer.buffer,
-                0,
-                NonZeroU64::new(required_index_buffer_size).unwrap(),
+                required_index_buffer_size,
+                indices.clone(),
             );
-
-            let Some(mut index_buffer_staging) = index_buffer_staging else {
-                panic!(
-                    "Failed to create staging buffer for index data. Index count: {index_count}. Required index buffer size: {required_index_buffer_size}. Actual size {} and capacity: {} (bytes)",
-                    self.index_buffer.buffer.size(),
-                    self.index_buffer.capacity
-                );
-            };
-
-            let mut index_offset = 0;
-            for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
-                match primitive {
-                    Primitive::Mesh(mesh) => {
-                        let size = mesh.indices.len() * std::mem::size_of::<u32>();
-                        let slice = index_offset..(size + index_offset);
-                        index_buffer_staging[slice.clone()]
-                            .copy_from_slice(bytemuck::cast_slice(&mesh.indices));
-                        self.index_buffer.slices.push(slice);
-                        index_offset += size;
-                    }
-                    Primitive::Callback(_) => {}
-                }
-            }
+            self.index_buffer.slices.extend(slices(indices));
         }
         if vertex_count > 0 {
             profiling::scope!("vertices", vertex_count.to_string().as_str());
@@ -991,34 +1003,16 @@ impl Renderer {
                     create_vertex_buffer(device, self.vertex_buffer.capacity);
             }
 
-            let vertex_buffer_staging = queue.write_buffer_with(
+            let vertices = meshes().map(|mesh| bytemuck::cast_slice::<Vertex, u8>(&mesh.vertices));
+            self.uploads.buffer(
+                device,
+                queue,
+                encoder,
                 &self.vertex_buffer.buffer,
-                0,
-                NonZeroU64::new(required_vertex_buffer_size).unwrap(),
+                required_vertex_buffer_size,
+                vertices.clone(),
             );
-
-            let Some(mut vertex_buffer_staging) = vertex_buffer_staging else {
-                panic!(
-                    "Failed to create staging buffer for vertex data. Vertex count: {vertex_count}. Required vertex buffer size: {required_vertex_buffer_size}. Actual size {} and capacity: {} (bytes)",
-                    self.vertex_buffer.buffer.size(),
-                    self.vertex_buffer.capacity
-                );
-            };
-
-            let mut vertex_offset = 0;
-            for epaint::ClippedPrimitive { primitive, .. } in paint_jobs {
-                match primitive {
-                    Primitive::Mesh(mesh) => {
-                        let size = mesh.vertices.len() * std::mem::size_of::<Vertex>();
-                        let slice = vertex_offset..(size + vertex_offset);
-                        vertex_buffer_staging[slice.clone()]
-                            .copy_from_slice(bytemuck::cast_slice(&mesh.vertices));
-                        self.vertex_buffer.slices.push(slice);
-                        vertex_offset += size;
-                    }
-                    Primitive::Callback(_) => {}
-                }
-            }
+            self.vertex_buffer.slices.extend(slices(vertices));
         }
 
         let mut user_cmd_bufs = Vec::new();
@@ -1050,7 +1044,18 @@ impl Renderer {
     }
 }
 
-fn create_sampler(
+/// Where each of `parts` is when they're right after one another.
+fn slices<'a>(
+    parts: impl Iterator<Item = &'a [u8]>,
+) -> impl Iterator<Item = Range<usize>> {
+    parts.scan(0, |at, part| {
+        let start = *at;
+        *at += part.len();
+        Some(start..*at)
+    })
+}
+
+pub(crate) fn create_sampler(
     options: epaint::textures::TextureOptions,
     device: &wgpu::Device,
 ) -> wgpu::Sampler {

@@ -62,7 +62,7 @@ fn main() {
             p.keyframe.store(true, Relaxed);
         }
         let now = [slot.arrived(), p.stats.frames.load(Relaxed), watching.stats.frames.load(Relaxed), watching.stats.keyframe_requests.load(Relaxed), p.stats.bytes.load(Relaxed)];
-        let late = store.get(key).and_then(|f| testsrc::read_stamp(&f.rgba, f.width, f.height)).map(|ms| (testsrc::now_ms() as u32).wrapping_sub(ms));
+        let late = store.get(key).and_then(|f| testsrc::read_stamp(&f.rgba(), f.width, f.height)).map(|ms| (testsrc::now_ms() as u32).wrapping_sub(ms));
         let d: Vec<u64> = now.iter().zip(was).map(|(a, b)| a - b).collect();
         println!("{s:>3} s: captured {:>3}  sent {:>3}  shown {:>3}  asked for {}  {:>5} kbps  {} ms late  encoder {}", d[0], d[1], d[2], d[3], d[4] * 8 / 1000, late.map_or("?".into(), |l| l.to_string()), p.stats.encoder.load(Relaxed));
         was = now;

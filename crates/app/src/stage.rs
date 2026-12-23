@@ -527,7 +527,7 @@ impl PyrApp {
                 theme::TILE()
             }
         };
-        let tex = if t.screen && !t.watching { None } else if t.screen || t.has_camera { self.texture(ctx, t.key) } else { None };
+        let tex = if t.screen && !t.watching { None } else if t.screen || t.has_camera { self.texture(t.key) } else { None };
         // (0.16.22) Drawing on it: while the pen has the picture, a click there draws.
         let mut pen = false;
         match tex {
@@ -1188,7 +1188,7 @@ impl PyrApp {
             }
             return false;
         };
-        let texture = st.call.as_ref().and_then(|_| self.texture(ctx, key));
+        let texture = st.call.as_ref().and_then(|_| self.texture(key));
         // (With the pen in hand, Esc puts it down first: `share_ink` takes it.)
         let exit_key = self.ui.pen != Some(key) && ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let Some((id, size)) = texture.filter(|_| !exit_key) else {

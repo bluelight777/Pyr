@@ -444,7 +444,8 @@ mod tests {
             let small = scaler.scale(&mut f, 640, 360).unwrap().unwrap();
             let Some(e) = enc.encode(&to_i420(&small).unwrap()).unwrap() else { continue };
             if let Some(d) = dec.decode(&e.data, true).unwrap() {
-                assert_eq!(read_stamp(&d.rgba, d.width, d.height), Some(ms + i as u32), "frame {i}");
+                let (w, h) = (d.width, d.height);
+                assert_eq!(read_stamp(&d.rgba(), w, h), Some(ms + i as u32), "frame {i}");
                 read += 1;
             }
         }

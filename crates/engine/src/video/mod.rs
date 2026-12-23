@@ -33,7 +33,7 @@ use tracing::{debug, warn};
 pub use capture::{CaptureHandle, Captured, FrameSlot, ScreenSource, SourceKind, Trouble, list_cameras, list_screens};
 use codec::{EncodedFrame, H264Decoder, H264Encoder, Scaler, fit_size, preview_rgba, to_i420};
 
-use crate::state::{SharedFrame, VideoFrame, VideoKey};
+use crate::state::{Pixels, SharedFrame, VideoFrame, VideoKey};
 
 /// Latest decoded frame per video tile, read by the UI.
 pub struct VideoStore {
@@ -50,10 +50,26 @@ impl VideoStore {
         VideoStore { frames: Mutex::new(HashMap::new()), generation: AtomicU64::new(1), repaint, next_frame }
     }
 
+    /// My own video's next frame, made small (red, green, blue and opacity for each pixel).
     pub fn put(&self, key: VideoKey, width: u32, height: u32, rgba: Vec<u8>) {
+        self.next(key, width, height, Pixels::Rgba(rgba));
+    }
+
+    /// A video's next frame, as it was decoded. Back comes the room of the one before it, if nobody's
+    /// showing that any more, for the frame after.
+    pub fn put_decoded(&self, key: VideoKey, f: codec::DecodedFrame) -> Option<Vec<u8>> {
+        let was = self.next(key, f.width, f.height, Pixels::I420(f.i420))?;
+        match Arc::into_inner(was)?.pixels {
+            Pixels::I420(room) => Some(room),
+            Pixels::Rgba(_) => None,
+        }
+    }
+
+    fn next(&self, key: VideoKey, width: u32, height: u32, pixels: Pixels) -> Option<SharedFrame> {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
-        let was = self.frames.lock().insert(key, Arc::new(VideoFrame { width, height, rgba, generation }));
-        if was.is_some_and(|f| (f.width, f.height) == (width, height)) { (self.next_frame)() } else { (self.repaint)() }
+        let was = self.frames.lock().insert(key, Arc::new(VideoFrame { width, height, pixels, generation }));
+        if was.as_ref().is_some_and(|f| (f.width, f.height) == (width, height)) { (self.next_frame)() } else { (self.repaint)() }
+        was
     }
 
     pub fn get(&self, key: VideoKey) -> Option<SharedFrame> {
@@ -887,7 +903,9 @@ impl Receiver {
                             match dec.decode(&f.data, show) {
                                 Ok(Some(d)) => {
                                     st.frames.fetch_add(1, Ordering::Relaxed);
-                                    store.put(key, d.width, d.height, d.rgba);
+                                    if let Some(room) = store.put_decoded(key, d) {
+                                        dec.reuse(room);
+                                    }
                                 }
                                 Ok(None) => {}
                                 Err(e) => {

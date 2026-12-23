@@ -229,9 +229,10 @@ async fn chat_voice_video_end_to_end() {
     tokio::time::sleep(Duration::from_millis(800)).await;
     let f = b.video_frame(cam).unwrap();
     assert_eq!((f.width, f.height), (1280, 720));
+    let rgba = f.rgba();
     let px = |x: usize, y: usize| {
         let o = (y * f.width as usize + x) * 4;
-        (f.rgba[o] as i32, f.rgba[o + 1] as i32, f.rgba[o + 2] as i32)
+        (rgba[o] as i32, rgba[o + 1] as i32, rgba[o + 2] as i32)
     };
     let (r, g, bl) = px(40, 700);
     println!("camera pixel {r},{g},{bl} (expected ~255,122,40)");

@@ -195,6 +195,11 @@ mod native;
 #[cfg(any(feature = "glow", feature = "wgpu"))]
 pub mod again;
 
+// (Pyr has both.)
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "glow", feature = "wgpu"))]
+pub mod video;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu"))]
 pub use native::run::EframeWinitApplication;

@@ -949,13 +949,44 @@ impl AppState {
     }
 }
 
-/// A decoded video frame ready to upload as a texture (RGBA8, tightly packed).
+/// A video's frame.
 pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    pub pixels: Pixels,
     /// Increments for every new frame in this slot.
     pub generation: u64,
+}
+
+/// A video's frame, row right after row.
+pub enum Pixels {
+    /// As its decoder made it: its brightness, a byte for each pixel, then its two colors, a byte for
+    /// each four. (0.16.24: the graphics card works out its picture. It was worked out here, 8 MB of
+    /// it for each frame of a 1080p share, and copied twice.)
+    I420(Vec<u8>),
+    /// Red, green, blue and opacity for each pixel (my own camera's or share's little preview).
+    Rgba(Vec<u8>),
+}
+
+impl VideoFrame {
+    /// Its brightness and its two colors, if that's how it is.
+    pub fn planes(&self) -> Option<[&[u8]; 3]> {
+        let Pixels::I420(all) = &self.pixels else { return None };
+        let (w, h) = (self.width as usize, self.height as usize);
+        let color = w.div_ceil(2) * h.div_ceil(2);
+        let (y, uv) = all.split_at_checked(w * h)?;
+        let (u, v) = uv.split_at_checked(color)?;
+        Some([y, u, v.get(..color)?])
+    }
+
+    /// Its picture: red, green, blue and opacity for each pixel.
+    pub fn rgba(&self) -> Vec<u8> {
+        match (&self.pixels, self.planes()) {
+            (Pixels::Rgba(all), _) => all.clone(),
+            (_, Some(planes)) => crate::video::codec::rgba(planes, self.width, self.height),
+            _ => Vec::new(),
+        }
+    }
 }
 
 pub type SharedFrame = Arc<VideoFrame>;

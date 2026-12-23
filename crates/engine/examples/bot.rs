@@ -324,7 +324,7 @@ fn main() -> anyhow::Result<()> {
                     if seen.get(s) != Some(&frame.generation) {
                         seen.insert(*s, frame.generation);
                         let now = wall_ms();
-                        if let Some(ms) = testsrc::read_stamp(&frame.rgba, frame.width, frame.height) {
+                        if let Some(ms) = testsrc::read_stamp(&frame.rgba(), frame.width, frame.height) {
                             // (The stamp keeps the clock's last 32 bits.)
                             let late = (now as u64 as u32).wrapping_sub(ms) as i32;
                             let _ = writeln!(f.lock().unwrap(), "v {now:.1} {late} {} {}", frame.width, frame.height);
@@ -383,7 +383,7 @@ fn main() -> anyhow::Result<()> {
                         // (`--dump FILE`: the picture as decoded, a PPM, for looking at.)
                         if let Some(path) = &dump {
                             let mut ppm = format!("P6\n{} {}\n255\n", f.width, f.height).into_bytes();
-                            for px in f.rgba.chunks_exact(4) {
+                            for px in f.rgba().chunks_exact(4) {
                                 ppm.extend_from_slice(&px[..3]);
                             }
                             let _ = std::fs::write(path, ppm);
