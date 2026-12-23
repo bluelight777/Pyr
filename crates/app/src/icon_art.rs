@@ -211,6 +211,7 @@ pub const NAMES: &[&str] = &[
     "pen", "scribble", "chevron", "trash", "smile", "crown", "cloud", "server", "server-lamp", "link", "send", "refresh", "arrow-down", "tray", "leave", "alert",
     "puzzle", "tick", "disc", "disc-tick", "disc-cross", "fullscreen", "fullscreen-exit", "star", "star-line", "palette", "dab-0", "dab-1", "dab-2", "dab-3",
     "stop", "soundboard", "mixer", "clock", "gif", "eye", "monitor", "window", "play", "shield", "shield-tick", "shield-line", "shield-warn", "page", "page-line",
+    "copy", "paste", "cut", "select", "more", "block", "pop-out", "keyboard", "book", "globe", "remove-person", "image", "waveform",
 ];
 
 /// `name`'s shapes, in white. `w`: how thick its line is, for the few that are asked for one.
@@ -449,6 +450,56 @@ pub fn draw(a: &mut Art, name: &str, w: f32) {
             a.line(PAGE, 1.6);
             a.line("M14.4 1.8 V5.6 C14.4 6.9 15.1 7.6 16.4 7.6 H20.2", 1.6);
         }
+        "copy" => {
+            a.fill("R 8.4 8.4 13.2 13.2 3.2");
+            a.line("M5.4 15.4 C3.6 15.4 2.6 14.3 2.6 12.6 V5.6 C2.6 3.8 3.8 2.6 5.6 2.6 H12.6 C14.3 2.6 15.4 3.6 15.4 5.4", 2.1);
+        }
+        "paste" => {
+            a.line("R 3.8 4.2 16.4 17.2 3.2", 2.1);
+            a.fill("R 7.8 1.8 8.4 5 1.8");
+            a.line("M8.2 12 H15.8 M8.2 16.2 H13", 1.9);
+        }
+        "cut" => {
+            a.line("O 5.6 6.4 2.9 O 5.6 17.6 2.9", 2.1);
+            a.line("M8.2 8 L20.6 17.8 M8.2 16 L20.6 6.2", 2.2);
+        }
+        "select" => {
+            for q in 0..4 {
+                a.turn(90.0 * q as f32);
+                a.line("M2.6 7.8 V5.6 C2.6 3.8 3.8 2.6 5.6 2.6 H7.8", 2.1);
+            }
+            a.turn(0.0);
+            a.fill("R 7 7 10 10 2.2");
+        }
+        "more" => a.fill("O 4.6 12 2.2 O 12 12 2.2 O 19.4 12 2.2"),
+        "block" => {
+            a.line("O 12 12 9.2", 2.4);
+            a.line("M5.7 5.7 L18.3 18.3", 2.4);
+        }
+        "pop-out" => {
+            a.line("M11 4 H6.4 C4.5 4 3.2 5.3 3.2 7.2 V17.6 C3.2 19.5 4.5 20.8 6.4 20.8 H16.8 C18.7 20.8 20 19.5 20 17.6 V13", 2.2);
+            a.line("M14.6 3.2 H20.8 V9.4 M20.4 3.6 L11.6 12.4", 2.3);
+        }
+        "keyboard" => {
+            a.line("R 1.8 5 20.4 14 3", 2.0);
+            a.fill("O 6.4 9.8 1.2 O 10.1 9.8 1.2 O 13.9 9.8 1.2 O 17.6 9.8 1.2");
+            a.line("M8 14.6 H16", 2.0);
+        }
+        "book" => a.line("M12 6.4 C10 4.6 6.6 4 2.6 4.4 V18.6 C6.6 18.2 10 18.8 12 20.4 C14 18.8 17.4 18.2 21.4 18.6 V4.4 C17.4 4 14 4.6 12 6.4 Z M12 6.4 V20", 2.1),
+        "globe" => {
+            a.line("O 12 12 9.3", 2.1);
+            a.line("M2.9 12 H21.1 M12 2.7 C8.2 6.4 8.2 17.6 12 21.3 C15.8 17.6 15.8 6.4 12 2.7 Z", 1.8);
+        }
+        "remove-person" => {
+            a.fill("O 9.4 7.4 4.3 M1.4 19.9 C1.4 16 4.8 13.3 9.4 13.3 C14 13.3 17.4 16 17.4 19.9 C17.4 20.9 16.7 21.5 15.7 21.5 H3.1 C2.1 21.5 1.4 20.9 1.4 19.9 Z");
+            a.line("M16 8.7 H22.6", 2.2);
+        }
+        "image" => {
+            a.line("R 2 3.6 20 16.8 3.2", 2.1);
+            a.fill("O 7.8 8.9 1.9");
+            a.soft("M5.6 16.8 L10 12.4 L12.4 14.8 L15.6 11 L18.6 16.8 Z", 1.2);
+        }
+        "waveform" => a.line("M3 10.4 V13.6 M7.5 7 V17 M12 3.6 V20.4 M16.5 8 V16 M21 10.4 V13.6", 2.4),
         _ => {}
     }
     a.turn(0.0);

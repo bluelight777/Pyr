@@ -19,24 +19,26 @@ pub struct Shots {
     set: Option<Instant>,
     asked: bool,
     dir: PathBuf,
-    /// Clicks still to make, in Pyr's own window (the mouse isn't touched).
-    clicks: Vec<egui::Pos2>,
+    /// Clicks still to make, in Pyr's own window (the mouse isn't touched): where, and which button (none:
+    /// only pointed at).
+    clicks: Vec<(egui::Pos2, Option<egui::PointerButton>)>,
     /// Of the first: moved to, pressed, let go. (Moved and pressed at once, it's a drag.)
     part: u8,
     next: Option<Instant>,
 }
 
 impl Shots {
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn click(&mut self, raw: &mut egui::RawInput) {
-        let Some(&at) = self.clicks.first() else { return };
+        let Some(&(at, button)) = self.clicks.first() else { return };
         if self.next.is_some_and(|t| Instant::now() < t) {
             return;
         }
         raw.events.push(egui::Event::PointerMoved(at));
-        if self.part > 0 {
-            raw.events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: self.part == 1, modifiers: Default::default() });
+        if let (Some(button), true) = (button, self.part > 0) {
+            raw.events.push(egui::Event::PointerButton { pos: at, button, pressed: self.part == 1, modifiers: Default::default() });
         }
-        self.part = (self.part + 1) % 3;
+        self.part = if button.is_none() { 0 } else { (self.part + 1) % 3 };
         if self.part == 0 {
             self.clicks.remove(0);
         }
@@ -71,7 +73,12 @@ fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
     };
     let Some(since) = s.set else {
         set_up(app, ctx, &now);
-        s.clicks = now["click"].as_array().into_iter().flatten().filter_map(|p| Some(egui::pos2(p[0].as_f64()? as f32, p[1].as_f64()? as f32))).collect();
+        let button = |b: Option<&str>| match b {
+            Some("right") => Some(egui::PointerButton::Secondary),
+            Some("over") => None,
+            _ => Some(egui::PointerButton::Primary),
+        };
+        s.clicks = now["click"].as_array().into_iter().flatten().filter_map(|p| Some((egui::pos2(p[0].as_f64()? as f32, p[1].as_f64()? as f32), button(p[2].as_str())))).collect();
         s.next = Some(Instant::now() + Duration::from_millis(600));
         s.set = Some(Instant::now());
         s.asked = false;
@@ -98,7 +105,8 @@ fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
 /// (someone's card), `status` (set mine) and `status_dialog`, `menu` (the server's), `closed`
 /// (categories: "text", "voice"), `skins` (a tab of the Skins page: "gallery", "yours"), `wear` (a
 /// skin), `swap` (its pieces, by whose they are; "off" for none), `mix` (kept under this name),
-/// `own_cursor`, `cursor_size` (percent), `click` (places in the window, one after another), `parts` (the soundboard's pieces).
+/// `own_cursor`, `cursor_size` (percent), `click` (places in the window, one after
+/// another: `[x, y]`, with "right" or "over" for the other button or none), `parts` (the soundboard's pieces).
 fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     let text = |k: &str| v[k].as_str().map(str::to_string);
     if let Some(m) = v["members"].as_bool() {

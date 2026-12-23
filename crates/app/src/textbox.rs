@@ -24,19 +24,19 @@ pub(crate) fn menu(ui: &egui::Ui, resp: &egui::Response, text: &mut String, one_
         let sel: Option<Range<usize>> = ctx.data(|d| d.get_temp(kept)).flatten().filter(|r: &Range<usize>| r.end <= n);
         if let Some(r) = sel.clone().filter(|r| !r.is_empty()) {
             let picked: String = text.chars().skip(r.start).take(r.len()).collect();
-            if ui.add(egui::Button::new("Cut").shortcut_text("Ctrl+X")).clicked() {
+            if crate::menu::item_keys(ui, crate::icons::cut, "Cut", "Ctrl+X").clicked() {
                 ctx.copy_text(picked.clone());
                 replace_chars(text, r.clone(), "");
                 put_cursor(&ctx, id, r.start..r.start);
                 ui.close();
             }
-            if ui.add(egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+            if crate::menu::item_keys(ui, crate::icons::copy, "Copy", "Ctrl+C").clicked() {
                 ctx.copy_text(picked);
                 ui.close();
             }
         }
         let clip = clipboard_text();
-        if ui.add_enabled(clip.is_some(), egui::Button::new("Paste").shortcut_text("Ctrl+V")).clicked() {
+        if ui.add_enabled_ui(clip.is_some(), |ui| crate::menu::item_keys(ui, crate::icons::paste, "Paste", "Ctrl+V")).inner.clicked() {
             if let Some(t) = clip {
                 let t = if one_line { t.split(['\r', '\n']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ") } else { t };
                 // Over what's selected, or where the cursor was (the end, if it was nowhere).
@@ -47,7 +47,7 @@ pub(crate) fn menu(ui: &egui::Ui, resp: &egui::Response, text: &mut String, one_
             }
             ui.close();
         }
-        if ui.add_enabled(n > 0, egui::Button::new("Select all").shortcut_text("Ctrl+A")).clicked() {
+        if ui.add_enabled_ui(n > 0, |ui| crate::menu::item_keys(ui, crate::icons::select, "Select all", "Ctrl+A")).inner.clicked() {
             put_cursor(&ctx, id, 0..n);
             ui.close();
         }

@@ -89,7 +89,7 @@ impl PyrApp {
                 pick(ui, &c.name, Some(c.clone()), true, acts);
             }
         }
-        if ui.button("A sound file from your PC…").on_hover_text("An MP3, WAV, OGG, OPUS, FLAC or M4A: you choose up to 10 seconds of it").clicked() {
+        if crate::menu::item(ui, |p, r, c| crate::icons::page(p, r, c, c), "A sound file from your PC…").on_hover_text("An MP3, WAV, OGG, OPUS, FLAC or M4A: you choose up to 10 seconds of it").clicked() {
             self.ui.sb.editor = Some(crate::soundboard::SoundEditor::ringtone(for_uid.map(str::to_string)));
             self.ui.dialog = Some(Dialog::SoundEditor);
             chose = true;
@@ -142,7 +142,7 @@ impl PyrApp {
             Some(t) => format!("Ringtone: {}", name_of(Some(t))),
             None => "Ringtone".to_string(),
         };
-        ui.menu_button(label, |ui| {
+        crate::menu::sub(ui, crate::icons::bell, label, |ui| {
             crate::menu::style(ui);
             chose = self.ringtone_choices(ui, st, Some(uid), acts);
             if chose {

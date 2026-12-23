@@ -133,6 +133,12 @@ fn key_of(chars: &[char]) -> String {
     chars.iter().filter(|c| **c != '\u{fe0f}').map(|c| format!("{:x}", *c as u32)).collect::<Vec<_>>().join("-")
 }
 
+/// An emoji's name, as it's typed (":fire:").
+pub fn short_name(emoji: &str) -> Option<String> {
+    let one = |it: &&Item| it.e == emoji || it.t.as_ref().is_some_and(|t| t.iter().any(|t| t.0 == emoji));
+    data().groups.iter().flat_map(|g| &g.items).find(one).and_then(|it| it.s.first()).map(|s| format!(":{s}:"))
+}
+
 /// The atlas cell for an emoji written as text (if it's one).
 pub fn cell_of(s: &str) -> Option<u16> {
     let chars: Vec<char> = s.chars().collect();

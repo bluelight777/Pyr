@@ -635,16 +635,16 @@ impl PyrApp {
         }
         resp.context_menu(|ui| {
             crate::menu::style(ui);
-            if ui.button("Play for everyone").clicked() {
+            if crate::menu::item(ui, crate::icons::speaker, "Play for everyone").clicked() {
                 acts.push(Act::PlaySound(sound.clone()));
                 ui.close();
             }
-            if ui.button("Hear it yourself").clicked() {
+            if crate::menu::item(ui, |p, r, c| crate::icons::headphones(p, r, c, false), "Hear it yourself").clicked() {
                 acts.push(Act::PreviewSound(sound.clone()));
                 ui.close();
             }
             ui.separator();
-            if ui.button(if fav { "Remove from favorites" } else { "Add to favorites" }).clicked() {
+            if crate::menu::item(ui, if fav { |p, r, c| icons::star(p, r, c, true) } else { |p, r, c| icons::star(p, r, c, false) }, if fav { "Remove from favorites" } else { "Add to favorites" }).clicked() {
                 let mut s = st.settings.clone();
                 if fav {
                     s.sound_favorites.retain(|f| !f.same(sound));
@@ -655,7 +655,7 @@ impl PyrApp {
                 ui.close();
             }
             let joining = st.settings.join_sound.as_ref().is_some_and(|j| j.same(sound));
-            if ui.button(if joining { "Don't play it when I join voice" } else { "Play it when I join voice" }).clicked() {
+            if crate::menu::item(ui, crate::icons::bell, if joining { "Don't play it when I join voice" } else { "Play it when I join voice" }).clicked() {
                 let mut s = st.settings.clone();
                 s.join_sound = (!joining).then(|| sound.clone());
                 acts.push(Act::Settings(s));
@@ -664,13 +664,13 @@ impl PyrApp {
             if keys_ok {
                 match &combo {
                     Some(k) => {
-                        if ui.button(format!("Change its key ({})…", combo_label(k))).clicked() {
+                        if crate::menu::item(ui, crate::icons::keyboard, format!("Change its key ({})…", combo_label(k))).clicked() {
                             sbui.recording = Some(sound.clone());
                             sbui.key_hint = None;
                             self.engine.record_sound_key(true);
                             ui.close();
                         }
-                        if ui.button("Remove its key").clicked() {
+                        if crate::menu::item(ui, crate::icons::close, "Remove its key").clicked() {
                             let mut s = st.settings.clone();
                             s.sound_keys.retain(|(_, x)| !x.same(sound));
                             acts.push(Act::Settings(s));
@@ -678,7 +678,7 @@ impl PyrApp {
                         }
                     }
                     None => {
-                        if ui.button("Give it a key…").clicked() {
+                        if crate::menu::item(ui, crate::icons::keyboard, "Give it a key…").clicked() {
                             sbui.recording = Some(sound.clone());
                             sbui.key_hint = None;
                             self.engine.record_sound_key(true);
@@ -689,7 +689,7 @@ impl PyrApp {
             }
             if c.manage {
                 ui.separator();
-                if ui.button("Edit sound…").clicked() {
+                if crate::menu::item(ui, crate::icons::pencil, "Edit sound…").clicked() {
                     if let Some(x) = st.server(&sound.server).and_then(|s| s.info.sounds.iter().find(|x| x.id == sound.id)) {
                         sbui.editor = Some(SoundEditor::edit(&sound.server, x, None));
                         self.ui.dialog = Some(Dialog::SoundEditor);
@@ -697,7 +697,7 @@ impl PyrApp {
                     }
                     ui.close();
                 }
-                if crate::menu::danger(ui, "Delete sound…").clicked() {
+                if crate::menu::danger_item(ui, crate::icons::trash, "Delete sound…").clicked() {
                     self.ui.dialog = Some(Dialog::RemoveSound { key: sound.server.clone(), id: sound.id.clone(), name: sound.name.clone(), from_settings: false });
                     sbui.open = false;
                     ui.close();

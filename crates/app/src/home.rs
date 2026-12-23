@@ -287,7 +287,7 @@ impl PyrApp {
             crate::menu::style(ui);
             crate::calls::call_item(ui, st, with, Some(&key), acts);
             self.make_sure_menu(ui, st, s, with, acts);
-            if ui.button(if muted { "Unmute conversation" } else { "Mute conversation" }).clicked() {
+            if crate::menu::item(ui, if muted { crate::icons::bell } else { crate::icons::bell_off }, if muted { "Unmute conversation" } else { "Mute conversation" }).clicked() {
                 acts.push(Act::MuteChat { key: key.clone(), channel: Some(id), muted: !muted });
                 ui.close();
             }
