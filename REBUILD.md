@@ -754,6 +754,19 @@ left for Omarchy, "Mute shortcut and soundboard keys, Idle moon".
   the old word.
 - `tests/isolation.rs` fails as it did (see 0.16.22), typing alone letting some frames through; the
   rest of the tests pass.
+- Released Dec 22 (`pyr-lab\pyr-rel-01623.sh`), from d2cab47. Tests in release mode 563, all passed
+  (the engine 189, the app 180, the server 116, pyr-proto 70, its programs' 8), and the release's own
+  guild server for VPSes run as a program. New to a release, and part of every one from now on:
+  `scripts/check-fast-video.sh` (its second mark had a line's end in it, which grep can't find, so it
+  refused good programs too: put right) and old Pyrs with new ones, the released programs themselves
+  (`pyr-lab\pyr-old-new.sh`, Blue: "they should still work, even if they aren't 100% up to date"):
+  0.14.0, 0.15.1, 0.16.0, 0.16.4, 0.16.12, 0.16.18 and 0.16.22, each sharing to this one, watching it,
+  and with each version's own server, 29 pairings, all at 60 pictures a second with voice and chat
+  (0.16.22's own share 25: it's one without the fast code). Those pairings seemed to stop for 3.6
+  seconds now and then: it was WSL's clock, stepped forward every 35.8 seconds to catch up with
+  Windows', and what says how it went (`old-new-judge.py`) knows it now. Packed and checked (233
+  checks, all good). Blue, shown its notes: "Ship it". Published by him the same night; what pyr.gg
+  serves is what was built, by its SHA-256.
 
 0.16.22 (Dec 22): drawing on someone's screen share, once they allow it; the AFK key. Blue: "Allow
 people to draw on someone's screen in Pyr. I want a couple different options: 1) I want 3
