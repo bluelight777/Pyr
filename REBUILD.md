@@ -678,8 +678,8 @@ nothing with it; a game's share that keeps its frame rate, and says what's slow;
 fire; one soundboard volume; what the AFK channel does. Blue:
 "Discord is now using Rust in a version called Phoenix, It only uses 100MB/ram Pyr uses double that on
 average, make Pyr more efficient than the new Discord and make it uses less ram than Discord. Also solve
-Leif's issue where Pyr uses 100% when he maximizes the window and such."; "we want to lower it to less than
-100MB/s"; "also, do not degrade the quality or function of any of the features in Pyr."; "Leif keeps cutting
+[Le1f]'s issue where Pyr uses 100% when he maximizes the window and such."; "we want to lower it to less than
+100MB/s"; "also, do not degrade the quality or function of any of the features in Pyr."; "[Le1f] keeps cutting
 out it seems to happen more when he's screen sharing. please solve"; of Gonz's share, "he's getting like 3-5
 FPS", "fix Gonz's screen share yourself"; "allow people to scroll in and out / zoom in and out while watching
 a screen sharing."; "I want Pyr to light up in the bottom right tray icon when I'm speaking. I want it to
@@ -720,6 +720,13 @@ Deafen/Mute channel options. Make it make sense."
   Blue's OK).
 - The AFK channel: "While they're in it": Muted, Muted and deafened, or Neither, in its own Edit and in
   Server settings (`AfkDoes`). Servers before 0.16.24 mute, and say so.
+- Released Dec 23 (`pyr-lab\pyr-rel-01624.sh`), from bd9fa3d. Tests in release mode 615, all passed (the
+  engine 212, the app 215, the server 116, pyr-proto 70, its programs' 2), the release's own guild server
+  for VPSes run as a program, and the graphics card taken away from under a window six times (0 pixels
+  different after). Old Pyrs with this one, the released programs: 0.14.0, 0.15.1, 0.16.0, 0.16.4, 0.16.12,
+  0.16.18, 0.16.22 and 0.16.23, 33 pairings, all good. Packed and checked (281 checks, all good). Blue was
+  sent its notes with the command that publishes it, and published it; what pyr.gg serves is what was built,
+  by its SHA-256.
 
 0.16.23 (Dec 22): the microphone picks you up wherever you sit; the soundboard's volume and mute; a
 quiet AFK channel; the rest of the shortcuts, the idle moon and the drawings on Linux; video at its
