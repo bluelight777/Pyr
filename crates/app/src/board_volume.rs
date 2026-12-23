@@ -266,8 +266,8 @@ fn fader(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bool, playi
     did
 }
 
-/// On a soundboard button that only opens it (the voice panel's): right-click for the volume and
-/// the mute, the mouse wheel turns it, and while it's muted a little crossed-out speaker says so.
+/// On a soundboard button (the voice panel's, and the call's round one): right-click for the volume
+/// and the mute, the mouse wheel turns it, and while it's muted a little crossed-out speaker says so.
 pub(crate) fn on_button(ui: &mut egui::Ui, resp: &egui::Response, st: &AppState, playing: bool, acts: &mut Vec<Act>) {
     let (v, off) = (st.settings.soundboard_volume, st.settings.soundboard_off);
     if let Some(t) = wheel(ui, resp.hovered(), v) {
@@ -296,7 +296,7 @@ pub(crate) fn on_button(ui: &mut egui::Ui, resp: &egui::Response, st: &AppState,
     });
 }
 
-/// The voice panel's button's tip: what it opens, and how to turn it from there.
+/// Those buttons' tip: what it opens, how loud it is, and how to turn it from there.
 pub(crate) fn button_tip(st: &AppState) -> String {
     let now = if st.settings.soundboard_off { "muted for you".to_string() } else { crate::mixer::percent(st.settings.soundboard_volume) };
     format!("Soundboard ({now})\nThe mouse wheel turns it up or down. Right-click: volume and mute")

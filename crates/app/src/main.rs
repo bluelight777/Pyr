@@ -89,6 +89,7 @@ mod home_install;
 mod update_chip;
 mod watchdog;
 mod youtube;
+mod zoom;
 
 use std::sync::Arc;
 

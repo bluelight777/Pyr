@@ -486,6 +486,8 @@ pub struct UiState {
     /// Whose share I asked to draw on, and when, until they answer.
     pub asked_draw: Option<(VideoKey, Instant)>,
     pub ink_paths: crate::draw::PathCache,
+    /// How far in I've gone on each screen share I'm watching (0.16.24; see `zoom`).
+    pub(crate) zooms: HashMap<VideoKey, crate::zoom::Zoom>,
     /// Streamer mode, as the settings have it (read each frame), and a change asked for, to
     /// save. It's on only when I turn it on (0.13.2; it used to come on by itself while I shared
     /// my screen).
@@ -1902,6 +1904,7 @@ impl eframe::App for PyrApp {
                 self.textures.remove(&k);
             }
         }
+        self.ui.zooms.retain(|k, _| self.textures.contains_key(k));
         self.ui.gif_sizes.save(false);
         self.play_pictures(ctx.cumulative_pass_nr());
         // Keep animating while toasts/typing indicators/speaking rings are visible.

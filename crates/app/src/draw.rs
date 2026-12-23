@@ -123,10 +123,11 @@ fn paint_line(p: &Painter, points: &[Pos2], origin: Pos2, half: f32, edge: f32, 
     }
 }
 
-/// The toolbar's rect in `area` (the tile, or the whole screen), over the picture's foot; on a
-/// narrow tile, above the name and the buttons there.
-fn bar_rect(area: Rect) -> Rect {
-    let lift = if area.width() < 760.0 { 52.0 } else { 10.0 };
+/// The toolbar's rect in `area` (the tile, or the whole screen: `full`), over the picture's foot; on a
+/// narrow one, above the name and the buttons there (the zoom's too, 0.16.24).
+pub(crate) fn bar_rect(area: Rect, full: bool) -> Rect {
+    let (narrow, up) = if full { (980.0, 66.0) } else { (870.0, 52.0) };
+    let lift = if area.width() < narrow { up } else { 10.0 };
     let w = BAR.x.min(area.width() - 16.0);
     let r = Rect::from_center_size(pos2(area.center().x, area.bottom() - lift - BAR.y / 2.0), vec2(w, BAR.y));
     r.translate(vec2(0.0, (area.top() + 8.0 - r.top()).max(0.0)))
@@ -141,8 +142,8 @@ enum Pick {
 }
 
 /// The toolbar: five colours, three thicknesses, and an end to it. What was clicked.
-fn toolbar(ui: &mut egui::Ui, area: Rect, color: u8, width: u8, id: egui::Id) -> Option<Pick> {
-    let r = bar_rect(area);
+fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, color: u8, width: u8, id: egui::Id) -> Option<Pick> {
+    let r = bar_rect(area, full);
     let p = ui.painter().clone();
     p.rect_filled(r, crate::theme::r(22), Color32::from_black_alpha(200));
     p.rect_stroke(r, crate::theme::r(22), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
@@ -259,7 +260,7 @@ fn button(ui: &mut egui::Ui, b: Rect, id: egui::Id, look: Look, line: Color32, t
 /// What a share shown here needs for its drawings.
 pub(crate) struct ShareInk {
     pub key: VideoKey,
-    /// Where its picture is.
+    /// Where its picture is, all of it: past `area`'s edges, gone in (see `zoom`).
     pub img: Rect,
     /// The tile, or the whole screen: the toolbar and buttons go in it.
     pub area: Rect,
@@ -280,7 +281,7 @@ impl PyrApp {
     /// True while the pen has the picture: a click there draws.
     pub(crate) fn share_ink(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, i: ShareInk, acts: &mut Vec<Act>) -> bool {
         let id = ui.id().with(("ink", i.key.session, i.full));
-        self.paint_drawings(ui, ctx, st, i.key.session, i.img);
+        self.paint_drawings(ui, ctx, st, i.key.session, i.img, i.area);
         let size = if i.full { 42.0 } else { 34.0 };
         let button_at = if i.full {
             Rect::from_min_size(i.area.right_bottom() + vec2(-108.0, -58.0), Vec2::splat(size))
@@ -350,7 +351,7 @@ impl PyrApp {
             return false;
         }
         // The picture takes the pointer: pressed on it, it draws.
-        let resp = ui.interact(i.img, id.with("paper"), Sense::click_and_drag());
+        let resp = ui.interact(i.img.intersect(i.area), id.with("paper"), Sense::click_and_drag());
         let pressed = ctx.input(|x| x.pointer.primary_pressed());
         if pressed && resp.is_pointer_button_down_on() {
             if let Some(at) = ctx.input(|x| x.pointer.press_origin()) {
@@ -389,7 +390,7 @@ impl PyrApp {
         if self.ui.pen_down == Some(i.key) {
             return true;
         }
-        match toolbar(ui, i.area, st.settings.pen_color, st.settings.pen_width, id) {
+        match toolbar(ui, i.area, i.full, st.settings.pen_color, st.settings.pen_width, id) {
             Some(Pick::Color(c)) => acts.push(Act::Settings(pyr_engine::config::Settings { pen_color: c, ..st.settings.clone() })),
             Some(Pick::Width(w)) => acts.push(Act::Settings(pyr_engine::config::Settings { pen_width: w, ..st.settings.clone() })),
             Some(Pick::Stop) => self.ui.pen = None,
@@ -398,9 +399,11 @@ impl PyrApp {
         true
     }
 
-    /// The lines drawn on `on`'s share, over its picture at `img`, and who's drawing.
-    fn paint_drawings(&mut self, ui: &egui::Ui, ctx: &egui::Context, st: &AppState, on: SessionId, img: Rect) {
-        let p = ui.painter().with_clip_rect(img.intersect(ui.clip_rect()));
+    /// The lines drawn on `on`'s share, over its picture at `img` (what of it is in `area`), and who's
+    /// drawing.
+    fn paint_drawings(&mut self, ui: &egui::Ui, ctx: &egui::Context, st: &AppState, on: SessionId, img: Rect, area: Rect) {
+        let shows = img.intersect(area);
+        let p = ui.painter().with_clip_rect(shows.intersect(ui.clip_rect()));
         let now = Instant::now();
         let mut thinning = false;
         // (Each drawer's last line, for their name by it while they draw.)
@@ -423,10 +426,14 @@ impl PyrApp {
         let my = st.call.as_ref().map(|c| c.session);
         let server = st.call.as_ref().and_then(|c| st.server(&c.server_key));
         for (from, at, c) in drawing.into_iter().filter(|(f, ..)| Some(*f) != my) {
+            // (Drawing where I'm not looking, gone in: their name isn't by it.)
+            if !shows.expand(24.0).contains(at) {
+                continue;
+            }
             let Some(name) = server.and_then(|s| s.voice.get(&from).map(|v| s.member_name(&v.user_id))) else { continue };
             let g = p.layout_no_wrap(name, theme::bold_font(12.0), Color32::WHITE);
             let r = Rect::from_min_size(at + vec2(12.0, -30.0), g.size() + vec2(14.0, 6.0));
-            let r = r.translate(vec2((img.right() - 6.0 - r.right()).min(0.0), (img.top() + 6.0 - r.top()).max(0.0)));
+            let r = r.translate(vec2((shows.right() - 6.0 - r.right()).min(0.0), (shows.top() + 6.0 - r.top()).max(0.0)));
             p.rect_filled(r, crate::theme::r(6), Color32::from_black_alpha(170));
             p.rect_stroke(r, crate::theme::r(6), Stroke::new(1.5f32, c), StrokeKind::Inside);
             p.galley(r.min + vec2(7.0, 3.0), g, Color32::WHITE);
@@ -452,6 +459,8 @@ mod tests {
             Rect::from_min_size(pos2(100.0, 50.0), vec2(640.0, 360.0)),
             Rect::from_min_size(pos2(0.0, 0.0), vec2(2560.0, 1440.0)),
             Rect::from_min_size(pos2(300.0, 0.0), vec2(500.0, 900.0)),
+            // (Gone in on it, 0.16.24: most of it past the tile's edges.)
+            Rect::from_min_size(pos2(-2105.0, -930.0), vec2(5120.0, 2880.0)),
         ] {
             let at = img.min + vec2(img.width() * 0.25, img.height() * 0.8);
             let (x, y) = spot(img, at);
@@ -468,7 +477,7 @@ mod tests {
     fn the_toolbar_fits_on_the_tile_clear_of_its_name_and_buttons() {
         for (w, h) in [(360.0, 220.0), (480.0, 270.0), (640.0, 360.0), (900.0, 500.0), (1920.0, 1080.0), (2560.0, 1440.0)] {
             let area = Rect::from_min_size(pos2(20.0, 20.0), vec2(w, h));
-            let bar = bar_rect(area);
+            let bar = bar_rect(area, false);
             assert!(area.contains_rect(bar), "{w}x{h}: {bar:?}");
             let name = Rect::from_min_size(area.left_bottom() + vec2(10.0, -34.0), vec2(160.0, 24.0));
             let buttons = Rect::from_min_max(area.right_bottom() + vec2(-84.0, -44.0), area.right_bottom() + vec2(-10.0, -10.0));

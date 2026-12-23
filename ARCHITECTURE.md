@@ -125,8 +125,10 @@ unencrypted message (`SEALED_FEATURE`); older Pyrs see a note to update.
    few Pyrs online that have it (`KeysWanted`, or when they're next here), and each gives it
    only if it agrees, from what it knows of the conversation, that the asker can read there
    (exactly the two people of a direct message, a group's members, a private channel's roles).
-5. **Nothing on disk.** Keys stay in memory; a Pyr that starts again fetches the ones given
-   to it from the server and opens them with its identity.
+5. **Nothing readable on disk.** Keys stay in memory; a Pyr that starts again fetches the ones
+   given to it from the server and opens them with its identity. Pictures that aren't wanted now
+   are put by in a temporary file (0.16.24, `engine::files`), each encrypted with a key of its own
+   that's only in memory, and the file goes when Pyr closes, however it closes.
 
 What the server still sees: who wrote when and where, which message a reply answers,
 reactions, how long messages and pictures are, and who can read where. It decides who can
@@ -209,7 +211,35 @@ through it; one press heard two ways goes off once (`LastPress`).
 **The AFK channel** (Discord's; quiet since 0.16.23): a voice channel set as it in the server's
 settings, where the server moves people who've been away long enough (`SetIdle::away`). Everyone
 in it is muted by the server (`VoiceParticipant::afk`, with the `server_mute` older apps know),
-their voice, cameras, screens and sounds not passed on, whatever their app does.
+their voice, cameras, screens and sounds not passed on, whatever their app does. What it does is the
+server's to choose (0.16.24, `AfkDoes`: muted, muted and deafened, or neither), in the channel's own
+settings or the server's: deafened there, nothing of the channel is passed on to them either
+(`VoiceParticipant::afk_deaf`). Older apps show it as muted; older servers go on muting.
+
+## Staying small (0.16.24)
+
+Pyr sits beside a game all evening, so what it takes of the PC is held to (Blue: under 100 MB, and no
+more of the processor than Discord's own).
+
+- **The window's laid out when something changes, and painted when something moves**
+  (`vendor/eframe/PYR.md`). A video's next frame, a GIF's, a voice meter: the triangles it was last
+  painted with are painted again with the new picture on its texture. Minimized or in the tray nothing's
+  painted at all, and the event loop sleeps between things to do.
+- **The graphics card.** On Windows, DirectX 12 alone, its memory asked for as it's needed
+  (`app::graphics`); what's sent to it goes by way of a few buffers used again and again; a video's
+  frames go as their decoder made them, and the card works out the picture (`vendor/egui-wgpu/PYR.md`,
+  eframe's `video.rs` and, for OpenGL, `native/video_gl.rs`).
+- **Files** (`engine::files`): the newest few megabytes in memory, the rest put by, encrypted, in a
+  temporary file. Moving pictures keep their frames packed (`app::moving`), soundboard sounds and
+  ringtones are their files, decoded when they play (`engine::soundboard::Cache`), and emoji are drawn
+  from cells unpacked as they're first shown (`app::emoji`).
+- **What's left over goes back** (`engine::rest`): a good deal of what opening Pyr takes is never looked
+  at again (the graphics driver's start, shaders compiled, fonts read), and Windows leaves it in memory
+  till something else wants the room. So once the window has settled, every five minutes after, and as a
+  call's being joined, Pyr tells Windows it can have what isn't in use. Never during a call.
+
+`examples/full_house.rs` fills a server as one is after some months, to measure in: an empty one says
+little.
 
 ## The relay (SFU)
 
@@ -334,7 +364,12 @@ capture → latest-frame slot (never queues stale frames) → encoder thread:
 ```
 
 - Capture: Windows Graphics Capture (monitors and windows, via `vendor/windows-capture`); X11
-  `GetImage` on Linux; cameras via `nokhwa` (Media Foundation, V4L2, AVFoundation).
+  `GetImage` on Linux; cameras via `nokhwa` (Media Foundation, V4L2, AVFoundation). Windows' capture
+  has the desktop drawn once more for each frame, by the same card a game's keeping busy; when it
+  misses most of what a whole screen shows, that's copied instead (0.16.24, `video/dupl.rs`: DXGI's
+  desktop duplication, Pyr drawing the pointer). Few pictures are usually a still screen, so what the
+  monitor shows is counted first (`health::Eyes`), and if the copy does no better it's Windows'
+  capture again.
 - OpenH264 runs in real-time mode (`CameraVideoRealTime` or `ScreenContentRealTime`),
   bitrate rate control with frame skipping, a keyframe every minute and on request. A picture's
   made in one piece until one processor core can't keep up with the frame rate; then in slices,
@@ -353,11 +388,19 @@ capture → latest-frame slot (never queues stale frames) → encoder thread:
   without anyone waiting for it. If the processor does worse than the card's best did, it goes back to
   that. NVIDIA's encoder is only given up on when it all but stops. `examples/share_card.rs` puts
   faults on to try it.
-- Backpressure: at most ~0.12 s of frames in flight; a static screen is re-sent at least
-  every 500 ms, so a new viewer sees it.
-- Receive: frames are reordered for up to 120 ms; after a gap the decoder waits for the
-  next keyframe and asks for one. Decoded frames land in a store that the UI uploads as
-  textures (only the newest frame).
+- What the road can't carry comes off the frame rate, never the size (`video/adapt.rs`): five
+  sixths, two thirds, half. Something that moves keeps its frame rate first and gets a little softer
+  (0.16.24: 30 a second at 1080p down to 1.4 Mbit/s, 60 down to 2.8); text stays sharp and gets fewer.
+- **A share says how it's going** (0.16.24, `video/note.rs`): once a second its sender puts a few words
+  in the video itself (an SEI message, which every decoder passes over), so they're encrypted with it:
+  pictures captured, sent and asked for, the bitrate, what makes them, and why few go out when few do
+  (little moves, the capture, the encoder, the sharer's road or a viewer's). The label on a share you're
+  watching goes by it (`app::share_note`), and pointing at it says the rest.
+- Backpressure: frames are held back while the road's more than 0.3 s behind; a static screen is
+  re-sent at least every 500 ms, so a new viewer sees it.
+- Receive: a frame that's missing is waited for (0.45 to 1.2 s, it's being sent again), then the
+  decoder waits for the next keyframe and asks for one. Decoded frames land in a store that holds only
+  the newest, as their decoder made them; the graphics card works out the picture.
 
 ## Drawing on a screen share (0.16.22)
 

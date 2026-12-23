@@ -117,7 +117,7 @@ fn afk_does(ui: &mut egui::Ui, s: &pyr_engine::state::ServerView, does: &mut Afk
         ui.label(RichText::new(is).size(12.5).color(theme::MUTED()));
         return;
     }
-    field_label(ui, "While they're there, they're");
+    field_label(ui, "While they're in it");
     for (is, title, about) in [
         (AfkDoes::Mutes, "Muted", "Nobody can talk, and cameras, screens and sounds are off."),
         (AfkDoes::Deafens, "Muted and deafened", "Nobody can talk, and nobody hears anything either, not even people coming and going."),

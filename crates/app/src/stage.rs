@@ -510,7 +510,10 @@ impl PyrApp {
     /// `big`: it's the tile shown big, the others in a row under it.
     #[allow(clippy::too_many_arguments)]
     fn tile(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, t: &Tile, rect: Rect, big: bool, style: crate::meter::Style, acts: &mut Vec<Act>) {
-        let resp = ui.allocate_rect(rect, Sense::click());
+        // (0.16.24: gone in on their screen, a drag moves it about.)
+        let zooms = t.screen && rect.height() >= crate::zoom::LEAST;
+        let gone_in = zooms && self.ui.zooms.get(&t.key).is_some_and(|z| z.on());
+        let resp = ui.allocate_rect(rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
         // Their voice meter, in `style` (not on a screen share's tile: theirs is on their own).
         let style = if t.screen { crate::meter::Style::Off } else { style };
         let p = ui.painter_at(rect);
@@ -532,10 +535,14 @@ impl PyrApp {
         let mut pen = false;
         match tex {
             Some((id, size)) => {
-                let (r, uv) = fit(rect, size, !t.screen);
+                let (whole, uv) = fit(rect, size, !t.screen);
                 if t.screen {
                     p.rect_filled(rect, crate::theme::r(12), Color32::BLACK);
                 }
+                let over = ui.rect_contains_pointer(rect);
+                // Where all of the picture is, and what of it shows: everything, or the part gone in on.
+                let img = if zooms { self.ui.zooms.entry(t.key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pen == Some(t.key)) } else { whole };
+                let (r, uv) = if zooms { crate::zoom::shown(rect, img) } else { (whole, uv) };
                 // The picture itself rounded like the tile (whatever's behind shows round it).
                 let radius = crate::theme::rf(12.0).min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
                 p.add(egui::epaint::RectShape::filled(r, egui::CornerRadius::same(radius.round() as u8), Color32::WHITE).with_texture(id, uv));
@@ -557,15 +564,32 @@ impl PyrApp {
                 if t.screen {
                     let ink = crate::draw::ShareInk {
                         key: t.key,
-                        img: r,
+                        img,
                         area: rect,
                         may: t.draw,
                         feature: t.draw_feature,
                         mine: t.is_me,
-                        pointer: ui.rect_contains_pointer(rect),
+                        pointer: over,
                         full: false,
                     };
                     pen = self.share_ink(ui, ctx, st, ink, acts);
+                }
+                if zooms {
+                    // (Left of the full screen button, and of the pen's where it is.)
+                    let pens = t.draw_feature && (t.is_me || t.draw != crate::draw::MayDraw::No);
+                    let at = crate::zoom::Place {
+                        area: rect,
+                        whole,
+                        picture: id,
+                        right: rect.right() - if pens { 90.0 } else { 50.0 },
+                        size: 34.0,
+                        below: 10.0,
+                        down: 12.0,
+                        over,
+                        pen,
+                    };
+                    let its = ui.id().with(("zoom", t.key.session));
+                    self.ui.zooms.entry(t.key).or_default().controls(ui, its, at);
                 }
             }
             None => {
@@ -863,6 +887,18 @@ impl PyrApp {
                 self.ui.fullscreen = Some(key);
                 ui.close();
             }
+            if can_full && zooms {
+                let now = ui.input(|i| i.time);
+                let z = self.ui.zooms.entry(key).or_default();
+                if ui.button("Zoom in").on_hover_text("The mouse wheel does it too").clicked() {
+                    z.step(true, now);
+                    ui.close();
+                }
+                if z.on() && ui.button("Show all of it").clicked() {
+                    z.reset(now);
+                    ui.close();
+                }
+            }
             if ui.button(if self.ui.focus == Some(key) { "Exit focus" } else { "Focus" }).clicked() {
                 self.ui.focus = if self.ui.focus == Some(key) { None } else { Some(key) };
                 ui.close();
@@ -1039,8 +1075,8 @@ impl PyrApp {
         let sb_open = self.soundboard_open();
         // (0.16.24, Blue: "make it a circle like the rest." Its volume, beside it in 0.16.23, is in the
         // soundboard it opens; the wheel and a right-click have it here too, as on the voice panel's.)
-        let sb_tip = if quiet { "Soundboard (its sounds don't play in the AFK channel)" } else { "Soundboard" };
-        let sb = button(ui, size, if sb_open { on } else { base }, sb_tip, &|p, r| {
+        let sb_tip = if quiet { "Soundboard (its sounds don't play in the AFK channel)".to_string() } else { crate::board_volume::button_tip(st) };
+        let sb = button(ui, size, if sb_open { on } else { base }, &sb_tip, &|p, r| {
             icons::soundboard(p, r, if sb_open { theme::EMBER2() } else if quiet { faint } else { theme::TEXT() });
         });
         self.soundboard_anchor(crate::soundboard::FROM_CALL, sb.rect);
@@ -1224,30 +1260,42 @@ impl PyrApp {
         let mut leave = false;
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
             let rect = ui.max_rect();
-            let resp = ui.allocate_rect(rect, Sense::click());
-            let (r, uv) = fit(rect, size, false);
+            let screen = key.track == track::SCREEN;
+            // (0.16.24: gone in on their screen, a drag moves it about.)
+            let gone_in = screen && self.ui.zooms.get(&key).is_some_and(|z| z.on());
+            let resp = ui.allocate_rect(rect, if gone_in { Sense::click_and_drag() } else { Sense::click() });
+            let (whole, uv) = fit(rect, size, false);
+            let over = ui.rect_contains_pointer(rect);
+            let img = if screen { self.ui.zooms.entry(key).or_default().turn(ui, &resp, rect, whole, over, self.ui.pen == Some(key)) } else { whole };
+            let (r, uv) = if screen { crate::zoom::shown(rect, img) } else { (whole, uv) };
             let mut mesh = egui::Mesh::with_texture(id);
             mesh.add_rect_with_uv(r, uv, Color32::WHITE);
             ui.painter().add(egui::Shape::mesh(mesh));
             // Controls appear while the mouse moves, then get out of the way.
             let moving = ctx.input(|i| i.pointer.time_since_last_movement() < 2.5);
             // (0.16.22) What's drawn on it, and the pen.
-            let pen = key.track == track::SCREEN && {
+            let mut pens = false;
+            let pen = screen && {
                 let (may, feature, mine) = st
                     .call
                     .as_ref()
                     .and_then(|c| st.server(&c.server_key).map(|s| (crate::draw::may_draw(s, key.session, c.session), s.has(pyr_proto::control::SCREEN_DRAW_FEATURE), c.session == key.session)))
                     .unwrap_or_default();
-                self.share_ink(ui, ctx, st, crate::draw::ShareInk { key, img: r, area: rect, may, feature, mine, pointer: moving, full: true }, acts)
+                pens = feature && (mine || may != crate::draw::MayDraw::No);
+                self.share_ink(ui, ctx, st, crate::draw::ShareInk { key, img, area: rect, may, feature, mine, pointer: moving, full: true }, acts)
             };
             if moving {
                 let bar = Rect::from_min_size(rect.left_top(), vec2(rect.width(), 52.0));
                 ui.painter().rect_filled(bar, CornerRadius::ZERO, Color32::from_black_alpha(150));
-                let what = if key.track == track::SCREEN { format!("{name}'s screen") } else { name.clone() };
+                let what = if screen { format!("{name}'s screen") } else { name.clone() };
                 ui.painter().text(
                     bar.left_center() + vec2(20.0, 0.0),
                     egui::Align2::LEFT_CENTER,
-                    if pen { format!("{what}  ·  Drawing on it: Esc puts the pen down") } else { format!("{what}  ·  Esc or double-click to exit full screen") },
+                    match (pen, screen) {
+                        (true, _) => format!("{what}  ·  Drawing on it: Esc puts the pen down"),
+                        (_, true) => format!("{what}  ·  Esc or double-click to exit full screen  ·  Mouse wheel to zoom"),
+                        _ => format!("{what}  ·  Esc or double-click to exit full screen"),
+                    },
                     theme::font(14.0),
                     theme::TEXT(),
                 );
@@ -1258,6 +1306,20 @@ impl PyrApp {
                 icons::fullscreen(ui.painter(), b.shrink(11.0), theme::TEXT(), true);
                 leave |= br.on_hover_text("Exit full screen").clicked();
                 ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            if screen {
+                let at = crate::zoom::Place {
+                    area: rect,
+                    whole,
+                    picture: id,
+                    right: rect.right() - if pens { 116.0 } else { 66.0 },
+                    size: 42.0,
+                    below: 16.0,
+                    down: 62.0,
+                    over: moving && over,
+                    pen,
+                };
+                self.ui.zooms.entry(key).or_default().controls(ui, egui::Id::new(("zoom-full", key.session)), at);
             }
             leave |= resp.double_clicked() && !pen;
         });

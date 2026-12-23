@@ -270,6 +270,17 @@ pub fn search(p: &Painter, r: Rect, c: Color32) {
     p.line_segment([ctr + vec2(s * 0.2, s * 0.2), ctr + vec2(s * 0.44, s * 0.44)], Stroke::new(w * 1.2, c));
 }
 
+/// A magnifier with a plus in it: closer.
+pub fn zoom_in(p: &Painter, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let ctr = r.center() + vec2(-s * 0.08, -s * 0.08);
+    let w = (s * 0.1).max(1.4);
+    p.circle_stroke(ctr, s * 0.36, Stroke::new(w, c));
+    p.line_segment([ctr + vec2(s * 0.27, s * 0.27), ctr + vec2(s * 0.56, s * 0.56)], Stroke::new(w * 1.4, c));
+    p.line_segment([ctr - vec2(s * 0.17, 0.0), ctr + vec2(s * 0.17, 0.0)], Stroke::new(w, c));
+    p.line_segment([ctr - vec2(0.0, s * 0.17), ctr + vec2(0.0, s * 0.17)], Stroke::new(w, c));
+}
+
 /// A person with a plus beside them (add people).
 pub fn add_person(p: &Painter, r: Rect, c: Color32) {
     let s = r.width();

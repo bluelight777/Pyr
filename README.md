@@ -93,17 +93,18 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   10 seconds each, trimmed and evened out in loudness as they're added), favorites, recently
   played, a sound when you join voice, and keys that play sounds even in a game. Every
   sound you can reach plays in any call; hover to hear one yourself first, and mute anyone's
-  sounds just for you. Its volume and mute are right beside its button in the call (0.16.23),
-  along the top of the soundboard and on the mixer: up to 200%, by hand or with the mouse
-  wheel, and for you only.
+  sounds just for you. One bar along the top of the soundboard sets how loud everyone's sounds
+  are, for you only (0.16.24): up to 200%, by hand or with the mouse wheel (over its button in the
+  call too), or muted. It's on the mixer as well.
 - **Server Mute and Server Deafen** for moderators: a server muted person isn't heard (nor
   is their stream's sound), a server deafened one hears nobody and isn't heard either (like
   deafening yourself), until a moderator above them undoes it, in any voice channel of the
   server. A moderator can't undo their own (only the owner can). With **Move members**,
   drag someone in voice from one voice channel to another (or right-click them: Move to).
-- **AFK channel**, like Discord's: choose one in the server's settings, and someone in voice
-  who's been away from their PC that long is moved there. Nobody can talk in it, and cameras,
-  screens and sounds are off there (0.16.23).
+- **AFK channel**, like Discord's: turn it on in a voice channel's own settings (right-click it,
+  Edit channel) or choose one in the server's, and someone in voice who's been away from their PC that
+  long is moved there. You pick what it does to whoever's in it (0.16.24): muted, muted and deafened,
+  or neither. Cameras, screens and sounds are off there unless it's neither.
 - Calls stay connected while the server restarts or updates, and a microphone or speakers
   that drop out mid-call (a USB hiccup, a virtual device restarting) come back by themselves.
   A camera or screen share that was on stays off until you turn it back on (Pyr offers to):
@@ -128,6 +129,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   the call itself*, so viewers never hear themselves; a window share sends just that app's
   sound. If a program like Voicemeeter or SteelSeries Sonar plays your PC's sound again,
   Pyr finds the call in it and takes it back out.
+- A game keeps its frame rate when a connection's slow, and gets a little softer instead
+  (0.16.24); text stays sharp. The label on a share you're watching says what's holding it back,
+  if anything is: point at it for the rest.
 - Grid or speaker view (the big tile follows whoever talks unless you pick one), full
   screen, a volume for each stream, and right-click to mute a person or a stream's sound.
 - **Draw on someone's screen** (0.16.22): watching a share, click the pencil by its full
@@ -346,7 +350,9 @@ the tray.
 
 While Pyr runs on Windows, its campfire icon sits by the clock (Windows may tuck it under
 the **^** arrow; drag it next to the clock to keep it in view). Click it to open Pyr;
-right-click it to mute, deafen, leave voice or **Quit Pyr**. Closing the window keeps
+right-click it to mute, deafen, leave voice or **Quit Pyr**. While you talk in a call its fire
+burns, higher the louder you are (0.16.24), so you can see you're heard with a game in front.
+Closing the window keeps
 Pyr running there, so you stay in voice and friends can still reach you. **Settings →
 Windows** chooses whether Pyr opens when Windows starts (on by default), and whether it
 starts as just the icon.
