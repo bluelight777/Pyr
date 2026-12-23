@@ -224,7 +224,7 @@ fn main() -> eframe::Result<()> {
     };
     // Opening with Windows follows the setting (only for your own identity, not test profiles).
     let start_settings = pyr_engine::config::load_config(&config_dir).settings;
-    if profile.is_none() {
+    if profile.is_none() && !pyr_proto::env_set("HOME") {
         autostart::apply(start_settings.start_with_windows);
     }
     if autostart {
