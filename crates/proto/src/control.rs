@@ -127,6 +127,10 @@ pub struct Member {
     /// apps that don't know it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub afk: bool,
+    /// What they say they're up to, in their own words ([`CUSTOM_STATUS_FEATURE`]); empty
+    /// without one, and while they show as offline.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub status: String,
 }
 
 pub type RoleId = i64;
@@ -343,6 +347,17 @@ pub const AWAY_AFTER_SECS: u64 = 5 * 60;
 /// disturbed (or does again), and `Member::dnd` shows it while any of their Pyrs says so
 /// (sent again as `MemberUpserted` when it changes). (0.8.0)
 pub const DND_FEATURE: &str = "dnd";
+/// A custom status, like Discord's: `SetCustomStatus` says what a connection's person is up to,
+/// in a line of their own (empty: nothing), and `Member::status` shows it while they're online
+/// (sent again as `MemberUpserted` when it changes). From several Pyrs, the last one set.
+pub const CUSTOM_STATUS_FEATURE: &str = "custom_status";
+/// A custom status's most characters (Discord's are as long).
+pub const CUSTOM_STATUS_MAX: usize = 128;
+
+/// A custom status as it's kept: one line, nothing invisible in it, emoji whole; empty for none.
+pub fn clean_custom_status(raw: &str) -> String {
+    clean_name_with_emoji(raw, CUSTOM_STATUS_MAX).unwrap_or_default()
+}
 /// Invisible, like Discord's (0.16.20): while any of someone's Pyrs says so (`Login::invisible`
 /// as it logs in, then `SetInvisible`), everyone sees them as offline (`Member::online`, `idle`
 /// and `dnd` all false, sent again as `MemberUpserted` when it changes), and they're not counted
@@ -1833,6 +1848,10 @@ pub enum Request {
     /// Do Not Disturb on this connection's Pyr, or off again ([`DND_FEATURE`]).
     SetDnd {
         dnd: bool,
+    },
+    /// This connection's person's custom status, or none when empty ([`CUSTOM_STATUS_FEATURE`]).
+    SetCustomStatus {
+        text: String,
     },
     /// Invisible on this connection's Pyr, or seen again ([`INVISIBLE_FEATURE`]).
     SetInvisible {

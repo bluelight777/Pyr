@@ -97,6 +97,12 @@ pub enum Act {
     /// The ringtone for everyone (`uid` none) or someone (`tone` none: the default, Sunrise,
     /// or the same as everyone's).
     SetRingtone { uid: Option<String>, tone: Option<pyr_engine::config::Ringtone> },
+    /// My custom status, and when it goes by itself (ms since 1970; 0: it doesn't).
+    SetCustomStatus { text: String, until: i64 },
+    /// A category in a server's sidebar, closed or opened.
+    ToggleCategory { key: String, kind: ChannelKind },
+    /// A server's muted channels, left out of its list or not.
+    HideMuted { key: String, hide: bool },
     /// Hear a ringtone (none: the default, Sunrise).
     PreviewRingtone(Option<pyr_engine::config::Ringtone>),
     /// A picture added as one of a server's own GIFs, for everyone there.
@@ -290,6 +296,9 @@ pub struct RoleEdit {
 
 #[derive(Clone)]
 pub enum Dialog {
+    /// My custom status: what it says, when it goes now (`Settings::status_until`), and when it's
+    /// to go (see status.rs).
+    CustomStatus { text: String, until: i64, clear: u8 },
     /// "Join a server" with an invite link.
     AddServer { link: String, error: Option<String> },
     /// "Join this server?" for a link that came from outside the app.
@@ -594,6 +603,11 @@ pub struct UiState {
     /// (`Settings::youtube_previews`, as of this frame).
     pub youtube: crate::youtube::Previews,
     pub youtube_previews: bool,
+    /// Other links' previews (`Settings::link_previews`, as of this frame).
+    pub links: crate::links::Previews,
+    pub link_previews: bool,
+    #[cfg(feature = "shots")]
+    pub shots: crate::shots::Shots,
     /// Folded runs of blocked messages that were opened (by their first message).
     pub shown_blocked: std::collections::HashSet<MessageId>,
     /// Friends page tab: 0 online, 1 all, 2 pending, 3 blocked, 4 add friend.
@@ -1148,6 +1162,21 @@ impl PyrApp {
             }
             Act::RemoveServerGif { key, id } => e.remove_server_gif(&key, &id),
             Act::RenameServerGif { key, id, name } => e.rename_server_gif(&key, &id, &name),
+            Act::SetCustomStatus { text, until } => e.set_custom_status(&text, until),
+            Act::ToggleCategory { key, kind } => {
+                let mut settings = e.state().settings.clone();
+                crate::server_menu::toggle(&mut settings, &key, kind);
+                e.update_settings(settings);
+            }
+            Act::HideMuted { key, hide } => {
+                let mut settings = e.state().settings.clone();
+                if hide {
+                    settings.hide_muted.insert(key);
+                } else {
+                    settings.hide_muted.remove(&key);
+                }
+                e.update_settings(settings);
+            }
             Act::PreviewRingtone(tone) => e.preview_ringtone(tone),
             Act::AddRingtoneFile { uid, name, pcm, start, end } => e.add_ringtone_file(uid, &name, pcm, start, end),
             Act::CompareWords { key, uid } => e.compare_words(&key, &uid),
@@ -1529,6 +1558,8 @@ impl eframe::App for PyrApp {
             }
         }
         crate::watchdog::step("starting a frame");
+        #[cfg(feature = "shots")]
+        crate::shots::step(self, ctx);
         // Up after an update (a few frames in, so the window's on screen): the Pyr that updated
         // us can close.
         if self.frames_shown < 3 {
@@ -1582,6 +1613,7 @@ impl eframe::App for PyrApp {
             self.ui.anim_on = front;
             self.ui.play_gifs = engine.state().settings.play_gifs.clone();
             self.ui.youtube_previews = engine.state().settings.youtube_previews;
+            self.ui.link_previews = engine.state().settings.link_previews;
         }
         for e in pyr_engine::errors::take() {
             engine.shared.state.write().toast(e, true);
@@ -2596,6 +2628,8 @@ impl PyrApp {
         }
 
         self.soundboard_popup(ctx, st, acts);
+        #[cfg(feature = "shots")]
+        crate::shots::parts(ctx);
         self.profile_card(ctx, st, acts);
         self.addon_panels(ctx, st);
         self.dialogs(ctx, st, acts);
@@ -2661,11 +2695,19 @@ impl PyrApp {
                 let name = s.member_name(&uid);
                 let role = member.map(|m| m.role).unwrap_or(Role::Member);
                 let presence = if uid == st.my_uid { Presence::mine(st) } else { member.map(Presence::of).unwrap_or(Presence::Offline) };
-                let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
-                // (Their profile's open: a moving picture moves.)
-                let face = self.face_moving(ui.ctx(), s, &uid, true);
-                avatar(ui.painter(), r.center(), 34.0, &uid, &name, false, theme::SIDE(), face);
-                status_dot(ui.painter(), r.center() + vec2(25.0, 25.0), presence, theme::SIDE());
+                ui.horizontal_top(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+                    // (Their profile's open: a moving picture moves.)
+                    let face = self.face_moving(ui.ctx(), s, &uid, true);
+                    avatar(ui.painter(), r.center(), 34.0, &uid, &name, false, theme::SIDE(), face);
+                    status_dot(ui.painter(), r.center() + vec2(25.0, 25.0), presence, theme::SIDE());
+                    // What they say they're up to; on mine, a click sets it.
+                    let clicked = ui.vertical(|ui| crate::status::on_card(ui, st, &uid, member)).inner;
+                    if clicked {
+                        self.ui.dialog = Some(crate::status::dialog(st));
+                        chose = true;
+                    }
+                });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(&name).font(theme::bold_font(19.0)).color(name_color(s, &uid, role)));
@@ -2746,6 +2788,13 @@ impl PyrApp {
                             acts.push(Act::Join { key: s.key.clone(), channel });
                             self.ui.watch_after_join = Some((s.key.clone(), channel, session, Instant::now()));
                         }
+                        chose = true;
+                    }
+                }
+                if uid == st.my_uid {
+                    ui.add_space(10.0);
+                    if crate::status::icon_primary(ui, "Edit Profile", icons::pencil).clicked() {
+                        self.ui.dialog = Some(Dialog::Settings { tab: 0 });
                         chose = true;
                     }
                 }
@@ -3212,30 +3261,7 @@ impl PyrApp {
             .exact_height(48.0)
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::inner(theme::SIDE(), false)).inner_margin(egui::Margin::symmetric(16, 0)))
-            .show_inside(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    let title = ui.add(egui::Label::new(RichText::new(&s.name).font(theme::bold_font(15.5)).color(theme::TEXT())).truncate().sense(Sense::click()));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icon_button(ui, 26.0, "Invite people", false, |p, r, c| icons::plus(p, r, c, 2.0)).clicked() {
-                            acts.extend(crate::dialogs::open_invite(&mut self.ui.dialog, &s.key));
-                        }
-                    });
-                    if title.clicked() && (s.can(perm::MANAGE_SERVER) || s.can(perm::MANAGE_ROLES) || s.can(perm::MANAGE_EMOJI) || s.can_see_audit_log()) {
-                        let tab = if s.can(perm::MANAGE_SERVER) {
-                            0
-                        } else if s.can(perm::MANAGE_ROLES) {
-                            1
-                        } else if s.can(perm::MANAGE_EMOJI) {
-                            2
-                        } else {
-                            8
-                        };
-                        self.ui.dialog = Some(Dialog::ServerSettings { key: s.key.clone(), name: s.name.clone(), tab });
-                    }
-                });
-                let r = ui.max_rect();
-                ui.painter().line_segment([pos2(r.left() - 16.0, r.bottom()), pos2(r.right() + 16.0, r.bottom())], Stroke::new(1.0f32, theme::SHADOW_LINE()));
-            });
+            .show_inside(ui, |ui| self.server_header(ui, st, s, acts));
 
         if let Some((msg, failed)) = short_status(&s.status) {
             egui::Frame::new().fill(if failed { Color32::from_rgb(0x4a, 0x1f, 0x1f) } else { theme::ELEV() }).inner_margin(8).corner_radius(6).outer_margin(8).show(ui, |ui| {
@@ -3327,22 +3353,13 @@ impl PyrApp {
                 ui.add_space(6.0);
             }
             for kind in [ChannelKind::Text, ChannelKind::Voice] {
-                ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    let label = if kind == ChannelKind::Text { "TEXT CHANNELS" } else { "VOICE CHANNELS" };
-                    ui.label(RichText::new(label).font(theme::bold_font(11.5)).color(theme::DIM()));
-                    if s.can(perm::MANAGE_CHANNELS) {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.add_space(8.0);
-                            if icon_button(ui, 20.0, "Create channel", false, |p, r, c| icons::plus(p, r, c, 1.8)).clicked() {
-                                self.ui.dialog = Some(Dialog::CreateChannel { key: s.key.clone(), kind, name: String::new(), access: ChannelAccess::default() });
-                            }
-                        });
-                    }
-                });
+                // (People in voice channels that aren't shown are counted on the heading.)
+                let away = s.channels.iter().filter(|c| c.kind == kind && crate::server_menu::left_out(st, s, c, current == Some(c.id))).map(|c| s.voice_in(c.id).len()).sum();
+                self.category_heading(ui, st, s, kind, away, acts);
                 // Dragging channels into order (Manage channels, on servers that keep it): each
                 // row's place this frame, for where a dragged one would land.
-                let can_drag = s.can(perm::MANAGE_CHANNELS) && s.has(pyr_proto::control::CHANNEL_ORDER_FEATURE);
+                // (Not while some are left out: what it's dragged past couldn't be seen.)
+                let can_drag = s.can(perm::MANAGE_CHANNELS) && s.has(pyr_proto::control::CHANNEL_ORDER_FEATURE) && !crate::server_menu::partial(st, &s.key, kind);
                 let dragging = self.ui.channel_drag.as_ref().filter(|(k, _)| *k == s.key).map(|(_, c)| *c).filter(|d| s.channels.iter().any(|c| c.id == *d && c.kind == kind));
                 let mut rows: Vec<(ChannelId, Rect)> = Vec::new();
                 let mut dropped = false;
@@ -3352,7 +3369,7 @@ impl PyrApp {
                 // Moving people (Move members, on servers that can) by dragging them, like
                 // Discord's; anyone can drag themselves (that's joining).
                 let can_move = s.can(perm::MOVE_MEMBERS) && s.has(pyr_proto::control::MOVE_FEATURE);
-                for c in s.channels.iter().filter(|c| c.kind == kind) {
+                for c in s.channels.iter().filter(|c| c.kind == kind && !crate::server_menu::left_out(st, s, c, current == Some(c.id))) {
                     let is_current = current == Some(c.id) && self.poker.open.is_none()
                         && (kind == ChannelKind::Text || !self.ui.call_view || st.call.as_ref().map(|x| x.channel_id != c.id).unwrap_or(true));
                     let in_this_call = st.call.as_ref().map(|x| x.server_key == s.key && x.channel_id == c.id).unwrap_or(false);
@@ -3960,8 +3977,9 @@ impl PyrApp {
                     ui.add_space(9.0);
                     ui.label(RichText::new(&st.my_name).font(theme::bold_font(13.5)).color(theme::TEXT()));
                     // (AFK first, in amber: how to end it is on it, pointed at.)
-                    let sub = if me == Presence::Afk { "AFK" } else if st.call.is_some() { "In voice" } else { me.label() };
-                    ui.label(RichText::new(sub).size(11.5).color(if me == Presence::Afk { IDLE } else { theme::MUTED() }));
+                    let says = st.settings.status_text.as_str();
+                    let sub = if me == Presence::Afk { "AFK" } else if !says.is_empty() { says } else if st.call.is_some() { "In voice" } else { me.label() };
+                    crate::emoji::label_line(ui, sub, theme::font(11.5), if me == Presence::Afk { IDLE } else { theme::MUTED() }, (ui.available_width() - 112.0).max(40.0), &mut |_| None);
                 })
                 .response;
             // My picture and name: click to set your status (or it's set from the tray icon's
@@ -3975,6 +3993,11 @@ impl PyrApp {
             egui::Popup::menu(&mine).align(egui::RectAlign::TOP_START).width(330.0).show(|ui| {
                 crate::menu::style(ui);
                 use pyr_engine::idle::Status;
+                if crate::status::menu_row(ui, st) {
+                    self.ui.dialog = Some(crate::status::dialog(st));
+                    ui.close();
+                }
+                ui.separator();
                 let now = Status::of(&st.settings);
                 for (status, presence, what) in [
                     (Status::Online, Presence::Online, "Idle by itself after 5 minutes away".to_string()),
@@ -3986,6 +4009,14 @@ impl PyrApp {
                         acts.push(Act::SetStatus(status));
                         ui.close();
                     }
+                }
+                ui.separator();
+                let edit = ui.button("       Edit profile");
+                let ink = if edit.hovered() { theme::on_ember() } else { theme::MUTED() };
+                icons::pencil(ui.painter(), Rect::from_center_size(pos2(edit.rect.left() + 16.0, edit.rect.center().y), vec2(16.0, 16.0)), ink);
+                if edit.clicked() {
+                    self.ui.dialog = Some(Dialog::Settings { tab: 0 });
+                    ui.close();
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -4069,8 +4100,15 @@ impl PyrApp {
                         let presence = if m.user_id == st.my_uid { Presence::mine(st) } else { Presence::of(m) };
                         status_dot(ui.painter(), c + vec2(12.0, 12.0), presence, theme::SIDE());
                     }
+                    // (What they say they're up to, under their name.)
+                    let says = if online { crate::status::of(st, m) } else { "" };
+                    let line = if says.is_empty() { r.center().y } else { r.center().y - 8.0 };
+                    if !says.is_empty() {
+                        let at = pos2(r.left() + 48.0, r.center().y + 9.0);
+                        crate::emoji::paint_text(ui.painter(), at, egui::Align2::LEFT_CENTER, says, theme::font(12.0), theme::MUTED(), Some(r.width() - 56.0));
+                    }
                     ui.painter().text(
-                        pos2(r.left() + 48.0, r.center().y),
+                        pos2(r.left() + 48.0, line),
                         egui::Align2::LEFT_CENTER,
                         &m.name,
                         theme::bold_font(14.0),
@@ -4079,19 +4117,19 @@ impl PyrApp {
                     let w = ui.fonts_mut(|f| f.layout_no_wrap(m.name.clone(), theme::bold_font(14.0), Color32::WHITE).size().x);
                     let mut after = r.left() + 52.0 + w;
                     if m.role == Role::Owner {
-                        after += icons::crown_after(ui.painter(), r.left() + 48.0 + w, r.center().y, 1.0);
+                        after += icons::crown_after(ui.painter(), r.left() + 48.0 + w, line, 1.0);
                     }
                     if m.bot {
-                        paint_bot_tag(ui, pos2(after, r.center().y));
+                        paint_bot_tag(ui, pos2(after, line));
                         after += bot_tag_width(ui) + 4.0;
                     }
                     if m.afk && online {
-                        afk_tag(ui.painter(), pos2(after, r.center().y));
+                        afk_tag(ui.painter(), pos2(after, line));
                         after += AFK_TAG.x + 4.0;
                     }
                     // Made sure of, vouched for, or not who you made sure of under that name.
                     // (What it means goes in the row's hover text: two would cover each other.)
-                    crate::trust::paint_badge(ui.painter(), st, &m.user_id, &m.name, pos2(after, r.center().y), 14.0);
+                    crate::trust::paint_badge(ui.painter(), st, &m.user_id, &m.name, pos2(after, line), 14.0);
                     let (uid, name, role) = (m.user_id.clone(), m.name.clone(), m.role);
                     let me = st.my_uid == uid;
                     let my_role = s.me.as_ref().map(|x| x.role).unwrap_or(Role::Member);
@@ -4099,6 +4137,9 @@ impl PyrApp {
                     let key = s.key.clone();
                     let their_roles: Vec<String> = s.roles_of(&uid).iter().map(|r| r.name.clone()).collect();
                     let mut hover = name.clone();
+                    if !says.is_empty() {
+                        hover.push_str(&format!("\n{says}"));
+                    }
                     if let Some((_, what)) = crate::trust::shown(st, &uid, &name) {
                         hover.push_str(&format!("\n{what}"));
                     }

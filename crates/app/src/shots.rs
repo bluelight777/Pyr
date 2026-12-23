@@ -1,0 +1,144 @@
+//! Pictures of Pyr as it's asked to look (feature `shots` only, never in a release), to look a
+//! change over without touching the mouse.
+//!
+//! `PYR_SHOTS=<file.json>` is a list of steps; each sets the window up, waits, and saves a picture
+//! beside the file. The window has to be on the screen, but needs no focus.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use serde_json::Value;
+
+use crate::app::{Dialog, PyrApp};
+
+#[derive(Default)]
+pub struct Shots {
+    steps: Option<Vec<Value>>,
+    at: usize,
+    set: Option<Instant>,
+    asked: bool,
+    dir: PathBuf,
+}
+
+pub fn step(app: &mut PyrApp, ctx: &egui::Context) {
+    let Some(file) = std::env::var_os("PYR_SHOTS").map(PathBuf::from) else { return };
+    let mut s = std::mem::take(&mut app.ui.shots);
+    ctx.request_repaint_after(Duration::from_millis(30));
+    run(app, &mut s, ctx, &file);
+    app.ui.shots = s;
+}
+
+fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
+    if s.steps.is_none() {
+        // (Once the server's here, with its people.)
+        if app.engine.state().servers.first().is_none_or(|v| v.members.len() < 2) && ctx.input(|i| i.time) < 20.0 {
+            return;
+        }
+        let text = std::fs::read_to_string(file).unwrap_or_default();
+        s.steps = Some(serde_json::from_str(&text).unwrap_or_else(|e| {
+            eprintln!("shots: {e}");
+            Vec::new()
+        }));
+        s.dir = file.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    }
+    let Some(now) = s.steps.as_ref().and_then(|v| v.get(s.at)).cloned() else {
+        app.engine.shutdown();
+        std::process::exit(0);
+    };
+    let Some(since) = s.set else {
+        set_up(app, ctx, &now);
+        s.set = Some(Instant::now());
+        s.asked = false;
+        return;
+    };
+    let picture = ctx.input(|i| i.events.iter().find_map(|e| if let egui::Event::Screenshot { image, .. } = e { Some(image.clone()) } else { None }));
+    if let Some(p) = picture {
+        let raw: Vec<u8> = p.pixels.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
+        let to = s.dir.join(format!("{}.png", now["name"].as_str().unwrap_or("shot")));
+        if let Err(e) = image::save_buffer(&to, &raw, p.size[0] as u32, p.size[1] as u32, image::ColorType::Rgb8) {
+            eprintln!("shots: {}: {e}", to.display());
+        }
+        s.at += 1;
+        s.set = None;
+        return;
+    }
+    if !s.asked && since.elapsed().as_secs_f64() > now["wait"].as_f64().unwrap_or(0.7) {
+        s.asked = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+    }
+}
+
+/// `channel`, `say` (a message sent there), `members`, `home`, `settings` (a page), `profile`
+/// (someone's card), `status` (set mine) and `status_dialog`, `menu` (the server's), `closed`
+/// (categories: "text", "voice"), `parts` (the soundboard's pieces).
+fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
+    let text = |k: &str| v[k].as_str().map(str::to_string);
+    if let Some(m) = v["members"].as_bool() {
+        app.ui.members_open = m;
+    }
+    let engine = app.engine.clone();
+    if let Some(t) = text("status") {
+        engine.set_custom_status(&t, 0);
+    }
+    let mut settings = engine.state().settings.clone();
+    let Some(key) = engine.state().servers.first().map(|s| s.key.clone()) else { return };
+    settings.closed_categories = v["closed"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|c| format!("{key} {c}")).collect();
+    engine.update_settings(settings);
+    let st = engine.state();
+    let s = &st.servers[0];
+    app.ui.dialog = v["settings"].as_u64().map(|t| Dialog::Settings { tab: t as u8 });
+    if v["status_dialog"].as_bool() == Some(true) {
+        app.ui.dialog = Some(crate::status::dialog(&st));
+    }
+    app.ui.server = Some(key.clone());
+    app.ui.home = v["home"].as_bool().unwrap_or(false);
+    if let Some(c) = text("channel").and_then(|n| s.channels.iter().find(|c| c.name.contains(&n))) {
+        app.ui.channel.insert(key.clone(), c.id);
+    }
+    app.ui.profile_card_at = None;
+    app.ui.profile_card = text("profile").and_then(|n| s.members.values().find(|m| m.name == n)).map(|m| {
+        let w = ctx.content_rect().width();
+        (key.clone(), m.user_id.clone(), egui::Rect::from_min_size(egui::pos2(w - 560.0, 150.0), egui::vec2(200.0, 40.0)))
+    });
+    let to = app.ui.channel.get(&key).copied();
+    drop(st);
+    if let (Some(t), Some(c)) = (text("say"), to) {
+        engine.send_message(&key, c, &t, None);
+    }
+    match (v["menu"].as_bool(), ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::new("server-menu")))) {
+        (Some(true), Some(id)) => egui::Popup::open_id(ctx, id),
+        _ => egui::Popup::close_all(ctx),
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("shots-parts"), v["parts"].as_bool().unwrap_or(false)));
+}
+
+/// The soundboard's parts and the call's icons by themselves (a call can't be photographed
+/// without a microphone), each in a box as it's shown in.
+pub fn parts(ctx: &egui::Context) {
+    use crate::{board_volume, icons, theme};
+    use egui::{Rect, pos2, vec2};
+    if ctx.data(|d| d.get_temp(egui::Id::new("shots-parts"))) != Some(true) {
+        return;
+    }
+    egui::Area::new("parts".into()).order(egui::Order::Foreground).fixed_pos(pos2(20.0, 50.0)).show(ctx, |ui| {
+        let (all, _) = ui.allocate_exact_size(vec2(640.0, 560.0), egui::Sense::hover());
+        ui.painter().rect_filled(all, 0.0, theme::MAIN());
+        let mut y = all.top() + 10.0;
+        for (i, (v, off, playing)) in [(1.0, false, false), (0.45, false, true), (1.6, false, false), (0.8, true, false)].into_iter().enumerate() {
+            let r = Rect::from_min_size(pos2(all.left() + 10.0, y), vec2(466.0, board_volume::BOARD_H));
+            ui.push_id(i, |ui| board_volume::board(ui, r, v, off, playing));
+            y += board_volume::BOARD_H + 8.0;
+        }
+        type Draw = fn(&egui::Painter, Rect, egui::Color32);
+        let all_icons: [Draw; 7] = [|p, r, c| icons::mic(p, r, c, false), |p, r, c| icons::camera(p, r, c, false), icons::screen, icons::soundboard, icons::mixer, |p, r, c| icons::headphones(p, r, c, false), icons::lock];
+        for (size, side, round) in [(24.0, 54.0, 27), (18.0, 34.0, 6), (60.0, 70.0, 8)] {
+            for (i, draw) in all_icons.iter().enumerate() {
+                let b = Rect::from_min_size(pos2(all.left() + 10.0 + i as f32 * (side + 8.0), y), vec2(side, side));
+                ui.painter().rect_filled(b, theme::r(round), theme::ELEV2());
+                draw(ui.painter(), Rect::from_center_size(b.center(), vec2(size, size)), theme::TEXT());
+            }
+            y += side + 8.0;
+        }
+    });
+}

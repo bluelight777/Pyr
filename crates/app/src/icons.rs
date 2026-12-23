@@ -67,19 +67,17 @@ pub fn camera(p: &Painter, r: Rect, c: Color32, off: bool) {
     }
 }
 
+/// A screen with an arrow going up out of it (share), in a light line.
 pub fn screen(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let mon = Rect::from_min_size(r.left_top() + vec2(s * 0.1, s * 0.18), vec2(s * 0.8, s * 0.52));
-    p.rect_stroke(mon, CornerRadius::same((s * 0.06) as u8), Stroke::new(s * 0.09, c), StrokeKind::Inside);
-    p.line_segment([pos2(r.center().x, mon.bottom()), pos2(r.center().x, r.top() + s * 0.82)], Stroke::new(s * 0.09, c));
-    p.line_segment([pos2(r.center().x - s * 0.2, r.top() + s * 0.84), pos2(r.center().x + s * 0.2, r.top() + s * 0.84)], Stroke::new(s * 0.09, c));
-    // up arrow ("share")
-    let ac = mon.center();
-    p.line_segment([pos2(ac.x, ac.y + s * 0.12), pos2(ac.x, ac.y - s * 0.1)], Stroke::new(s * 0.07, c));
-    p.add(Shape::line(
-        vec![pos2(ac.x - s * 0.1, ac.y), pos2(ac.x, ac.y - s * 0.11), pos2(ac.x + s * 0.1, ac.y)],
-        Stroke::new(s * 0.07, c),
-    ));
+    let s = r.width().min(r.height());
+    let r = Rect::from_center_size(r.center(), vec2(s, s));
+    let line = Stroke::new((s * 0.075).max(1.2), c);
+    let mon = Rect::from_min_size(r.left_top() + vec2(s * 0.03, s * 0.12), vec2(s * 0.94, s * 0.62));
+    p.rect_stroke(mon, CornerRadius::same((s * 0.12).round() as u8), line, StrokeKind::Inside);
+    p.line_segment([pos2(r.center().x - s * 0.2, r.top() + s * 0.86), pos2(r.center().x + s * 0.2, r.top() + s * 0.86)], line);
+    let at = mon.center();
+    p.line_segment([at + vec2(0.0, s * 0.15), at - vec2(0.0, s * 0.14)], line);
+    p.add(Shape::line(vec![at + vec2(-s * 0.13, -s * 0.02), at - vec2(0.0, s * 0.15), at + vec2(s * 0.13, -s * 0.02)], line));
 }
 
 pub fn gear(p: &Painter, r: Rect, c: Color32) {
@@ -318,10 +316,21 @@ pub fn reply(p: &Painter, r: Rect, c: Color32) {
 
 pub fn pencil(p: &Painter, r: Rect, c: Color32) {
     let s = r.width();
-    let a = pos2(r.left() + s * 0.25, r.top() + s * 0.75);
-    let b = pos2(r.left() + s * 0.75, r.top() + s * 0.25);
-    p.line_segment([a, b], Stroke::new(s * 0.16, c));
-    p.circle_filled(a + vec2(-s * 0.04, s * 0.04), s * 0.05, c);
+    // (Along its length from the tip, and across it.)
+    let tip = pos2(r.left() + s * 0.13, r.top() + s * 0.87);
+    let at = |along: f32, across: f32| tip + vec2(along + across, across - along) * (s * std::f32::consts::FRAC_1_SQRT_2);
+    let w = 0.125;
+    p.add(Shape::convex_polygon(vec![at(0.0, 0.0), at(0.24, -w), at(0.72, -w), at(0.72, w), at(0.24, w)], c, Stroke::NONE));
+    // Its eraser, a gap from it.
+    p.add(Shape::convex_polygon(vec![at(0.79, -w), at(0.94, -w), at(0.94, w), at(0.79, w)], c, Stroke::NONE));
+}
+
+/// A small angle pointing down, turned by `turn` (radians, clockwise): what opens or closes.
+pub fn chevron(p: &Painter, r: Rect, c: Color32, turn: f32) {
+    let s = r.width().min(r.height());
+    let rot = eframe::egui::emath::Rot2::from_angle(turn);
+    let at = |x: f32, y: f32| r.center() + rot * vec2(s * x, s * y);
+    p.add(Shape::line(vec![at(-0.42, -0.21), at(0.0, 0.21), at(0.42, -0.21)], Stroke::new((s * 0.16).max(1.5), c)));
 }
 
 pub fn trash(p: &Painter, r: Rect, c: Color32) {
@@ -893,26 +902,24 @@ pub fn stop(p: &Painter, r: Rect, c: Color32) {
     p.rect_filled(Rect::from_center_size(r.center(), vec2(s * 0.62, s * 0.62)), CornerRadius::same((s * 0.12) as u8), c);
 }
 
-/// The soundboard: a 2×2 board of pads, one lit, with a sound coming off it.
+/// The soundboard: a 2×2 board, three pads and a sound coming off where the fourth would be. All
+/// of it in one square, so it sits in the middle of whatever it's on.
 pub fn soundboard(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let pad = s * 0.3;
-    let gap = s * 0.08;
-    // The board at the bottom left, the waves rising off it to the top right.
-    let o = Rect::from_center_size(r.center(), vec2(s, s)).min + vec2(s * 0.02, s * 0.3);
-    let round = CornerRadius::same((s * 0.07) as u8);
-    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        let q = Rect::from_min_size(o + vec2(i as f32 * (pad + gap), j as f32 * (pad + gap)), vec2(pad, pad));
-        if (i, j) == (1, 0) {
-            p.rect_filled(q, round, c);
-        } else {
-            p.rect_stroke(q, round, Stroke::new((s * 0.075).max(1.2), c), StrokeKind::Inside);
-        }
+    let s = r.width().min(r.height()) * 0.92;
+    let o = Rect::from_center_size(r.center(), vec2(s, s)).min;
+    let pad = s * 0.42;
+    let step = s - pad;
+    let w = (s * 0.075).max(1.2);
+    let round = CornerRadius::same((s * 0.1).round() as u8);
+    for (i, j) in [(0, 0), (0, 1), (1, 1)] {
+        let q = Rect::from_min_size(o + vec2(i as f32 * step, j as f32 * step), vec2(pad, pad));
+        p.rect_stroke(q, round, Stroke::new(w, c), StrokeKind::Inside);
     }
-    // Two little waves off the lit pad's corner.
-    let k = o + vec2(2.0 * pad + gap, 0.0);
-    for rad in [s * 0.14, s * 0.26] {
-        p.add(Shape::line(arc(k, rad, -FRAC_PI_2 + 0.25, -0.25, 8), Stroke::new((s * 0.07).max(1.1), c)));
+    // Two waves out of the last one's inner corner, filling it to its edges.
+    let k = o + vec2(step + w * 0.5, pad - w * 0.5);
+    p.circle_filled(k + vec2(w * 0.35, -w * 0.35), w * 0.95, c);
+    for rad in [pad * 0.52, pad - w] {
+        p.add(Shape::line(arc(k, rad, -FRAC_PI_2, 0.0, 12), Stroke::new(w, c)));
     }
 }
 

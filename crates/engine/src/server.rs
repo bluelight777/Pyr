@@ -431,6 +431,7 @@ fn apply_ready(shared: &Shared, key: &str, ready: Event, invisible: bool) {
     s.idle_sent = false;
     s.away_sent = false;
     s.dnd_sent = false;
+    s.status_sent = Some(String::new());
     s.afk_sent = false;
     s.invisible_sent = invisible;
     s.relations = relations.into_iter().map(|r| (r.user_id, r.kind)).collect();

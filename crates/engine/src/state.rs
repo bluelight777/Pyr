@@ -173,6 +173,8 @@ pub struct ServerView {
     pub away_sent: bool,
     /// Whether this server was told Do Not Disturb (see `idle`; a new connection starts without).
     pub dnd_sent: bool,
+    /// The custom status it last heard from here (none: it wouldn't take it, so it's told again).
+    pub status_sent: Option<String>,
     /// AFK, as this server last heard it from here ([`pyr_proto::control::AFK_KEY_FEATURE`]).
     pub afk_sent: bool,
     /// Whether this server was told I'm invisible (see `idle`; servers with `INVISIBLE_FEATURE`
@@ -316,6 +318,7 @@ impl ServerView {
             idle_sent: false,
             away_sent: false,
             dnd_sent: false,
+            status_sent: Some(String::new()),
             afk_sent: false,
             invisible_sent: false,
             voice_invites: Vec::new(),

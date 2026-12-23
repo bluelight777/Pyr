@@ -1028,6 +1028,7 @@ impl Db {
                     bot: r.get::<_, i64>(5)? != 0,
                     dnd: false,
                     afk: false,
+                    status: String::new(),
                 })
             })
             .map(|rows| rows.filter_map(|r| r.ok()).collect())

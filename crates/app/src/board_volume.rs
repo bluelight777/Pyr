@@ -4,13 +4,13 @@
 //! soundboard button I want to be able to adjust the global volume", "one bar that sets the volume of
 //! the soundboard no matter who's playing sounds", "but only on my end"), on a strip of the mixer's
 //! desk, and on the buttons that open it (right-click one, or turn the wheel over it). One look
-//! everywhere: a speaker that mutes, and a fader that lights up as it goes, hot past 100%. It's heard
-//! as it moves, sounds already playing too, anyone's; and it's for me only: what I play, the others
+//! everywhere: a speaker that mutes, and a slider in the theme's accent. It's heard as
+//! it moves, sounds already playing too, anyone's; and it's for me only: what I play, the others
 //! still hear.
 
 use std::time::Duration;
 
-use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 use pyr_engine::state::AppState;
 
 use crate::app::Act;
@@ -73,13 +73,9 @@ fn wheel(ui: &egui::Ui, over: bool, v: f32) -> Option<Turned> {
     Some(Turned::Set(notch(v, turned > 0.0)))
 }
 
-/// What a volume glows in: embers low, bright at 100%, white hot past it.
+/// What a volume's drawn in: the theme's accent, brighter past 100%.
 fn heat(v: f32) -> Color32 {
-    if v <= 1.0 {
-        theme::mix(theme::mix(theme::EMBER(), Color32::BLACK, 0.35), theme::EMBER2(), v)
-    } else {
-        theme::mix(theme::EMBER2(), Color32::from_rgb(0xff, 0xf2, 0xdc), (v - 1.0) * 0.8)
-    }
+    theme::mix(theme::EMBER(), theme::EMBER2(), (v - 1.0).clamp(0.0, 1.0))
 }
 
 /// The speaker: its waves light one after another as it gets louder; crossed out, muted.
@@ -109,7 +105,7 @@ fn speaker(p: &egui::Painter, r: Rect, v: f32, off: bool, c: Color32) {
 pub(crate) fn board(ui: &mut egui::Ui, r: Rect, volume: f32, off: bool, playing: bool) -> Option<Turned> {
     ui.painter().rect_filled(r, crate::theme::r(10), theme::ELEV());
     let line = Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 27.0), pos2(r.right() - 6.0, r.top() + 59.0));
-    let did = fader(ui, egui::Id::new("soundboard-volume"), line, volume, off, playing, false);
+    let did = fader(ui, ui.id().with("soundboard-volume"), line, volume, off, playing, false);
     // (What it's just been turned to, not what it was.)
     let (v, off) = match did {
         Some(Turned::To(v) | Turned::Set(v)) => (v, false),
@@ -118,7 +114,7 @@ pub(crate) fn board(ui: &mut egui::Ui, r: Rect, volume: f32, off: bool, playing:
     };
     let p = ui.painter();
     p.text(pos2(r.left() + 14.0, r.top() + 17.0), Align2::LEFT_CENTER, "Soundboard volume", theme::bold_font(14.0), theme::TEXT());
-    let (says, c) = if off { ("Muted".to_string(), theme::LIVE()) } else { (crate::mixer::percent(v), if (v - 1.0).abs() < 0.001 { theme::TEXT() } else { theme::EMBER2() }) };
+    let (says, c) = if off { ("Muted".to_string(), theme::LIVE()) } else { (crate::mixer::percent(v), theme::TEXT()) };
     p.text(pos2(r.right() - 14.0, r.top() + 17.0), Align2::RIGHT_CENTER, says, theme::bold_font(14.0), c);
     let whose = if off { "Muted for you, whoever plays. The others still hear the sounds you play." } else { "Every sound, whoever plays it. Only you hear the difference." };
     p.text(pos2(r.left() + 14.0, r.bottom() - 13.0), Align2::LEFT_CENTER, whose, theme::font(11.5), theme::MUTED());
@@ -144,7 +140,7 @@ fn fader(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bool, playi
     if sp.hovered() {
         ui.painter().rect_filled(sr.shrink(1.0), crate::theme::r(8), theme::ELEV2());
     }
-    let c = if sp.hovered() { theme::TEXT() } else { theme::mix(theme::TEXT(), heat(volume), 0.45) };
+    let c = if sp.hovered() { theme::TEXT() } else { theme::BODY() };
     speaker(ui.painter(), Rect::from_center_size(sr.center(), vec2(side * 0.58, side * 0.58)), volume, off, c);
     did = did.or(wheel(ui, sp.hovered(), volume));
     if sp.clicked() {
@@ -185,76 +181,44 @@ fn fader(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bool, playi
     let held = fr.dragged();
     let near = held || fr.hovered();
     let p = ui.painter();
-    // The groove, sunk in, with a notch at 100%.
-    let groove = Rect::from_min_max(pos2(left - 3.0, y - 3.5), pos2(right + 3.0, y + 3.5));
-    p.rect_filled(groove, crate::theme::r(4), Color32::from_black_alpha(170));
-    p.rect_stroke(groove, crate::theme::r(4), Stroke::new(1.0f32, Color32::from_white_alpha(12)), StrokeKind::Outside);
+    // The track, with a gap in it at 100%.
+    let half = 3.0;
+    let round = crate::theme::r(3);
+    let bare = theme::mix(theme::ELEV2(), theme::TEXT(), 0.14);
+    let lit = if off { theme::mix(bare, theme::DIM(), 0.5) } else { heat(v) };
     let one = x_of(1.0);
-    let notch_c = if off { theme::DIM().gamma_multiply(0.5) } else { theme::EMBER2().gamma_multiply(if near { 1.0 } else { 0.6 }) };
-    for dy in [-9.0f32, 6.0] {
-        p.line_segment([pos2(one, y + dy), pos2(one, y + dy + 3.0)], Stroke::new(1.5f32, notch_c));
-    }
-    // Lit up to the cap: embers to white hot, and while a sound plays a shimmer runs along it.
-    if x > left + 0.5 {
-        let n = 28u32;
-        // (`grow`: how far from its end it comes up to full, so that the glow has no straight edge.)
-        let band = |half: f32, alpha: f32, edge: f32, grow: f32| {
-            let mut m = egui::Mesh::default();
-            for k in 0..=n {
-                let t = k as f32 / n as f32;
-                let px = left + (x - left) * t;
-                let wave = if playing && !off { 0.78 + 0.32 * (now * 10.0 - px * 0.11).sin() } else { 1.0 };
-                let c = if off { theme::DIM().gamma_multiply(0.55) } else { heat(v * t) };
-                let up = if grow > 0.0 { ((px - left) / grow).clamp(0.0, 1.0) } else { 1.0 };
-                let c = theme::mix(c, Color32::WHITE, ((wave - 1.0) * 1.4).clamp(0.0, 0.4)).gamma_multiply((alpha * up * wave.min(1.0)).clamp(0.0, 1.0));
-                m.colored_vertex(pos2(px, y - half), c.gamma_multiply(edge));
-                m.colored_vertex(pos2(px, y), c);
-                m.colored_vertex(pos2(px, y + half), c.gamma_multiply(edge));
-            }
-            for k in 0..n {
-                let (a, b) = (3 * k, 3 * (k + 1));
-                for t in [[a, a + 1, b + 1], [a, b, b + 1], [a + 1, a + 2, b + 2], [a + 1, b + 1, b + 2]] {
-                    m.add_triangle(t[0], t[1], t[2]);
-                }
-            }
-            p.add(egui::Shape::mesh(m));
-        };
-        if !off {
-            band(if near || playing { 11.0 } else { 8.5 }, if near || playing { 0.42 } else { 0.28 }, 0.0, 22.0);
+    for (a, b) in [(left - half, one - 2.0), (one + 2.0, right + half)] {
+        p.rect_filled(Rect::from_min_max(pos2(a, y - half), pos2(b, y + half)), round, bare);
+        if x > a {
+            p.rect_filled(Rect::from_min_max(pos2(a, y - half), pos2(x.min(b), y + half)), round, lit);
         }
-        p.circle_filled(pos2(left, y), 2.5, if off { theme::DIM().gamma_multiply(0.55) } else { heat(0.0) });
-        band(2.5, 1.0, 0.9, 0.0);
     }
-    // The cap: the desk's own little block of metal, a line across it, lit while it's held.
-    let cap = Rect::from_center_size(pos2(x, y), vec2(13.0, 22.0));
-    p.rect_filled(cap.translate(vec2(0.0, 2.5)).expand(1.0), crate::theme::r(5), Color32::from_black_alpha(120));
-    let (top, low) = if off {
-        (Color32::from_rgb(0x8d, 0x87, 0x82), Color32::from_rgb(0x55, 0x50, 0x4c))
-    } else {
-        (Color32::from_rgb(0xf6, 0xf0, 0xea), Color32::from_rgb(0x9c, 0x93, 0x8b))
-    };
-    crate::mixer::gradient_rect(p, cap, 4.0, top, low);
-    p.rect_stroke(cap, crate::theme::r(4), Stroke::new(1.0f32, Color32::from_black_alpha(140)), StrokeKind::Inside);
-    let line = if near && !off { heat(v.max(0.5)) } else { Color32::from_rgb(0x3a, 0x33, 0x2e) };
-    p.line_segment([pos2(x, cap.top() + 4.0), pos2(x, cap.bottom() - 4.0)], Stroke::new(2.0f32, line));
-    if held {
-        p.rect_stroke(cap.expand(2.5), crate::theme::r(6), Stroke::new(1.5f32, heat(v).gamma_multiply(0.8)), StrokeKind::Outside);
+    // The knob: rings going out from it while a sound plays.
+    let at = pos2(x, y);
+    if playing && !off {
+        for k in 0..2 {
+            let t = (now * 0.9 + k as f32 * 0.5).fract();
+            p.circle_stroke(at, 8.0 + 7.0 * t, Stroke::new(1.5f32, lit.gamma_multiply(0.55 * (1.0 - t))));
+        }
+    } else if near {
+        p.circle_filled(at, if held { 14.0 } else { 12.0 }, lit.gamma_multiply(0.22));
     }
+    p.circle_filled(at, 8.0, lit);
+    p.circle_filled(at, if near { 3.5 } else { 4.5 }, theme::ELEV());
     if readout {
         let (text, font, c) = if off {
             ("Muted".to_string(), theme::bold_font(12.0), theme::LIVE())
         } else {
-            (crate::mixer::percent(v), theme::mono(12.5), if (v - 1.0).abs() < 0.001 { theme::TEXT() } else { theme::EMBER2() })
+            (crate::mixer::percent(v), theme::mono(12.5), theme::TEXT())
         };
         p.text(pos2(r.right() - 6.0, y), Align2::RIGHT_CENTER, text, font, c);
     } else if held {
         // (Too narrow for its number: it rides over the cap while it's held.)
         let over = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, id.with("bubble")));
-        let g = over.layout_no_wrap(crate::mixer::percent(v), theme::bold_font(12.0), Color32::WHITE);
-        let b = Rect::from_center_size(pos2(x, cap.top() - 18.0), g.size() + vec2(16.0, 8.0));
-        over.rect_filled(b, crate::theme::r(8), theme::mix(Color32::BLACK, heat(v), 0.28));
-        over.rect_stroke(b, crate::theme::r(8), Stroke::new(1.0f32, heat(v)), StrokeKind::Inside);
-        over.galley(b.min + vec2(8.0, 4.0), g, Color32::WHITE);
+        let g = over.layout_no_wrap(crate::mixer::percent(v), theme::bold_font(12.0), theme::on_ember());
+        let b = Rect::from_center_size(pos2(x, y - 27.0), g.size() + vec2(16.0, 8.0));
+        over.rect_filled(b, crate::theme::r(8), lit);
+        over.galley(b.min + vec2(8.0, 4.0), g, theme::on_ember());
     }
     if !held {
         let is = if off { "The soundboard is muted (turning this brings it back).".to_string() } else { format!("Soundboard volume: {}", crate::mixer::percent(v)) };

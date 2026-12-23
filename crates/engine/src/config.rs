@@ -243,6 +243,17 @@ pub struct Settings {
     /// (0.16.5) YouTube links in chat show the video's preview (its picture, title and
     /// channel, from YouTube) under their message.
     pub youtube_previews: bool,
+    /// Pages linked in chat show their title, a few lines and a picture under the message (what
+    /// they say of themselves for that: Open Graph), asked for from here.
+    pub link_previews: bool,
+    /// My custom status, a line of my own under my name (empty: none), and when it goes by
+    /// itself (ms since 1970; 0: it stays until I take it off).
+    pub status_text: String,
+    pub status_until: i64,
+    /// Channel categories closed in the sidebar ("<server key> text", "<server key> voice"),
+    /// and the servers whose muted channels are hidden.
+    pub closed_categories: std::collections::BTreeSet<String>,
+    pub hide_muted: std::collections::BTreeSet<String>,
     /// Pyr Casino's keys as changed from each move's own (0.13.26, 0.13.28's names): a move
     /// ("slots.spin", "bj.hit"...) and its keys ("Space", "Ctrl+Shift+W"), two at most, none
     /// for a move whose keys were taken off. A move left as it was isn't in it.
@@ -407,6 +418,11 @@ impl Default for Settings {
             ringtones: Default::default(),
             play_gifs: String::new(),
             youtube_previews: true,
+            link_previews: true,
+            status_text: String::new(),
+            status_until: 0,
+            closed_categories: Default::default(),
+            hide_muted: Default::default(),
             casino_keys: Default::default(),
             mute_key: String::new(),
             afk_key: String::new(),

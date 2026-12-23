@@ -3054,6 +3054,13 @@ impl Engine {
         (self.shared.repaint)();
     }
 
+    /// My custom status: a line of my own under my name (empty: none), until `until` (ms since
+    /// 1970; 0: until I take it off).
+    pub fn set_custom_status(&self, text: &str, until: i64) {
+        idle::set_custom_status(&self.shared, text, until);
+        idle::wake(&self.shared);
+    }
+
     /// My status (see `idle::Status`).
     pub fn status(&self) -> idle::Status {
         idle::Status::of(&self.shared.state.read_recursive().settings)

@@ -15,6 +15,11 @@ mod create;
 mod dialogs;
 mod draw;
 mod icons;
+mod links;
+mod server_menu;
+#[cfg(feature = "shots")]
+mod shots;
+mod status;
 mod avatar_edit;
 mod emoji;
 mod emoji_picker;

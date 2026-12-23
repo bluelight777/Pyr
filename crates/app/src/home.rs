@@ -21,6 +21,8 @@ struct Friend {
     dnd: bool,
     /// Walked away, by their AFK key (0.16.22).
     afk: bool,
+    /// Their custom status (empty: none).
+    status: String,
     /// Servers you share (keys), where a conversation could happen.
     servers: Vec<String>,
 }
@@ -53,12 +55,16 @@ fn friends(st: &AppState) -> Vec<Friend> {
                 idle: false,
                 dnd: false,
                 afk: false,
+                status: String::new(),
                 servers: Vec::new(),
             });
             if m.online && s.status.is_connected() {
                 f.idle = if f.online { f.idle && m.idle } else { m.idle };
                 f.dnd |= m.dnd;
                 f.afk |= m.afk;
+                if f.status.is_empty() {
+                    f.status = crate::status::of(st, m).to_string();
+                }
                 f.online = true;
             }
             f.servers.push(s.key.clone());
@@ -251,9 +257,11 @@ impl PyrApp {
         }
         let unread = s.mentions.get(&id).copied().unwrap_or(0);
         let col = if selected || unread > 0 { theme::TEXT() } else { theme::MUTED() };
-        let named = if show_server {
+        let says = s.members.get(with).filter(|_| presence.here()).map_or("", |m| crate::status::of(st, m));
+        let named = if show_server || !says.is_empty() {
             let n = ui.painter().text(pos2(r.left() + 48.0, r.center().y - 7.0), egui::Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col);
-            ui.painter().text(pos2(r.left() + 48.0, r.center().y + 9.0), egui::Align2::LEFT_CENTER, &s.name, theme::font(11.5), theme::DIM());
+            let (under, c) = if says.is_empty() { (s.name.as_str(), theme::DIM()) } else { (says, theme::MUTED()) };
+            crate::emoji::paint_text(ui.painter(), pos2(r.left() + 48.0, r.center().y + 9.0), egui::Align2::LEFT_CENTER, under, theme::font(11.5), c, Some(r.width() - 80.0));
             n
         } else {
             ui.painter().text(pos2(r.left() + 48.0, r.center().y), egui::Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col)
@@ -413,12 +421,13 @@ impl PyrApp {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (uid, kind) in rows {
                     let f = people.iter().find(|f| f.uid == uid);
-                    let fallback = Friend { uid: uid.clone(), name: st.name_of(&uid), online: false, idle: false, dnd: false, afk: false, servers: Vec::new() };
+                    let fallback = Friend { uid: uid.clone(), name: st.name_of(&uid), online: false, idle: false, dnd: false, afk: false, status: String::new(), servers: Vec::new() };
                     let f = f.unwrap_or(&fallback);
                     let sub = match kind {
                         RelationKind::Incoming => "Incoming Friend Request",
                         RelationKind::Outgoing => "Outgoing Friend Request",
                         RelationKind::Blocked => "Blocked",
+                        _ if !f.status.is_empty() => f.status.as_str(),
                         _ => f.presence().label(),
                     };
                     let target = dm_server(st, &uid);
@@ -491,7 +500,7 @@ impl PyrApp {
             after += crate::app::AFK_TAG.x + 4.0;
         }
         crate::trust::badge_at(ui, st, &f.uid, &f.name, pos2(after, named.center().y), 14.0);
-        ui.painter().text(pos2(r.left() + 56.0, r.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, theme::font(12.5), theme::MUTED());
+        crate::emoji::paint_text(ui.painter(), pos2(r.left() + 56.0, r.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, theme::font(12.5), theme::MUTED(), Some((r.width() - 250.0).max(120.0)));
         let br = Rect::from_min_max(pos2(r.center().x, r.top() + 10.0), pos2(r.right() - 12.0, r.bottom() - 10.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(Layout::right_to_left(Align::Center)));
         buttons(&mut child, acts);

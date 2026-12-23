@@ -227,6 +227,7 @@ mod tests {
             self_deaf: false,
             server_mute: false,
             afk: false,
+            status: String::new(),
             afk_deaf: false,
             server_deaf: false,
             tracks: vec![],

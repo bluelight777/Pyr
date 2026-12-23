@@ -15,6 +15,9 @@ path = "src/main.rs"
 # the release key before), so programs install before the new key's list is up. Never in a
 # release: installer/windows/build.sh refuses a pyr.exe built with it.
 test-old-library = []
+# Pictures of the window as a list of steps asks for it (shots.rs), to look a change over. Never in a
+# release.
+shots = []
 
 [dependencies]
 pyr-proto = { path = "../proto" }
@@ -28,6 +31,8 @@ anyhow = "1.0.104"
 parking_lot = "0.12.5"
 chrono = "0.4.45"
 serde_json = "1.0.152"
+# Links in chat, taken apart for their previews (links.rs).
+url = "2.5.8"
 ureq = { version = "3.4.2", default-features = false, features = ["rustls", "json"] }
 # Images in chat and profile pictures.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

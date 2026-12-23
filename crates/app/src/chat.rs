@@ -956,6 +956,8 @@ impl PyrApp {
                                 self.youtube_embed(ui, &v);
                             }
                         }
+                        // And any other page, what it says about itself.
+                        self.link_cards(ui, &content, m.id);
                         // And games' invites: the game's card with Join (0.13.18).
                         for (game, room) in crate::play_invites::links_in(&content).into_iter().take(2) {
                             self.play_invite_embed(ui, st, &game, &room, mine, acts);

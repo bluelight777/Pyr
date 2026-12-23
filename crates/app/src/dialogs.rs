@@ -246,7 +246,7 @@ pub(crate) fn notice(ui: &mut egui::Ui, text: &str, error: bool) {
 impl PyrApp {
     /// A channel name box with an emoji button beside it (the emoji goes where the cursor is,
     /// like Discord's 🎮-gaming). `salt` keeps each dialog's picker apart.
-    fn channel_name_input(&mut self, ui: &mut egui::Ui, st: &AppState, salt: &str, name: &mut String, hint: &str, acts: &mut Vec<Act>) -> egui::Response {
+    pub(crate) fn channel_name_input(&mut self, ui: &mut egui::Ui, st: &AppState, salt: &str, name: &mut String, hint: &str, acts: &mut Vec<Act>) -> egui::Response {
         let open_id = egui::Id::new(("channel-emoji-open", salt));
         let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
         let (resp, button) = ui
@@ -445,6 +445,7 @@ impl PyrApp {
                 Dialog::Create => {
                     self.create_dialog(ui, st, acts, &mut close);
                 }
+                Dialog::CustomStatus { text, until, clear } => close = self.custom_status_dialog(ui, st, text, until, clear, opened, acts),
                 Dialog::CreateChannel { key, kind, mut name, mut access } => {
                     ui.set_width(440.0);
                     title(ui, "Create channel");

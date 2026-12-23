@@ -960,7 +960,8 @@ impl PyrApp {
             let x = band.left() + 24.0 + 92.0 + 18.0;
             let mut name_ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(x, row.top() + 8.0), pos2(row.right() - 290.0, row.top() + 34.0))));
             crate::emoji::label(&mut name_ui, &st.my_name, theme::bold_font(20.0), theme::TEXT(), Some(row.width() - 290.0 - x + row.left()), &mut |_| None);
-            ui.painter().text(pos2(x, row.top() + 46.0), Align2::LEFT_CENTER, presence.label(), theme::font(13.0), theme::MUTED());
+            let says = if st.settings.status_text.is_empty() { presence.label() } else { st.settings.status_text.as_str() };
+            crate::emoji::paint_text(ui.painter(), pos2(x, row.top() + 46.0), Align2::LEFT_CENTER, says, theme::font(13.0), theme::MUTED(), Some(row.right() - 300.0 - x));
             let mut buttons = ui.new_child(
                 UiBuilder::new().max_rect(Rect::from_min_max(pos2(row.right() - 300.0, row.top() + 6.0), pos2(row.right() - 16.0, row.top() + 44.0))).layout(Layout::right_to_left(Align::Center)),
             );
@@ -1657,6 +1658,13 @@ fn moving_pictures(ui: &mut egui::Ui, draft: &mut Settings) {
         "Show previews of YouTube links",
         "A YouTube link in chat shows the video's picture, title and channel under its message; click it to watch on YouTube. Pyr \
          asks YouTube for them, so YouTube sees your PC's address asking.",
+    );
+    toggle_row(
+        ui,
+        &mut draft.link_previews,
+        "Show previews of other links",
+        "A page linked in chat shows its title, a few lines and its picture under the message. Your PC asks the site for them, so the \
+         site sees your address, as if you'd opened it. A link written <like this> has none.",
     );
 }
 

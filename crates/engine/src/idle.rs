@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use pyr_proto::control::{AFK_KEY_FEATURE, AWAY_AFTER_SECS, AWAY_FEATURE, DND_FEATURE, IDLE_FEATURE, INVISIBLE_FEATURE, Request};
+use pyr_proto::control::{AFK_KEY_FEATURE, AWAY_AFTER_SECS, AWAY_FEATURE, CUSTOM_STATUS_FEATURE, DND_FEATURE, Event, IDLE_FEATURE, INVISIBLE_FEATURE, Request};
 
 use crate::Shared;
 use crate::state::ConnStatus;
@@ -252,23 +252,49 @@ pub(crate) fn wake(shared: &Shared) {
     }
 }
 
+/// Takes off a custom status whose time is up.
+fn status_over(shared: &Arc<Shared>, now: i64) {
+    let until = shared.state.read_recursive().settings.status_until;
+    if until != 0 && now >= until {
+        set_custom_status(shared, "", 0);
+    }
+}
+
+/// Keeps a custom status (cleaned as servers do), and until when; `check` tells the servers.
+pub(crate) fn set_custom_status(shared: &Arc<Shared>, text: &str, until: i64) {
+    let text = pyr_proto::control::clean_custom_status(text);
+    let until = if text.is_empty() { 0 } else { until };
+    {
+        let mut cfg = shared.config.lock();
+        (cfg.settings.status_text, cfg.settings.status_until) = (text.clone(), until);
+        shared.save_config_locked(&cfg);
+    }
+    {
+        let mut st = shared.state.write();
+        (st.settings.status_text, st.settings.status_until) = (text, until);
+    }
+    (shared.repaint)();
+}
+
 /// Works out whether you're away and idle, shows it, and tells every server that doesn't know
 /// yet.
 fn check(shared: &Arc<Shared>) {
     let now = pyr_proto::now_ms();
+    status_over(shared, now);
     let system = system_quiet(shared, now);
     // (Kept for `quiet_now`, which mustn't wait on the system.)
     let last_input = system.map_or(0, |d| now - d.as_millis() as i64);
     shared.last_input_ms.store(last_input, Ordering::Relaxed);
     let in_pyr = ago(now, shared.last_activity_ms.load(Ordering::Relaxed));
     let spoke = spoke_ago(shared, now);
-    let (by_hand, dnd, invisible) = {
+    let (by_hand, dnd, invisible, status) = {
         let st = shared.state.read_recursive();
-        (st.settings.idle_by_hand, st.settings.dnd, st.settings.invisible)
+        (st.settings.idle_by_hand, st.settings.dnd, st.settings.invisible, st.settings.status_text.clone())
     };
     let away = idle_now(system, in_pyr, spoke);
     let idle = by_hand || away;
     let (mut tell, mut tell_dnd, mut tell_invisible, mut tell_afk) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut tell_status = Vec::new();
     let afk;
     let changed = {
         let mut st = shared.state.write();
@@ -296,6 +322,11 @@ fn check(shared: &Arc<Shared>) {
                 s.dnd_sent = dnd;
                 tell_dnd.push(s.key.clone());
             }
+            // (And the custom status.)
+            if s.has(CUSTOM_STATUS_FEATURE) && s.status_sent.as_ref() != Some(&status) {
+                s.status_sent = Some(status.clone());
+                tell_status.push(s.key.clone());
+            }
             // (And Invisible, which a connection's login said too: it hears of a change since.)
             if s.has(INVISIBLE_FEATURE) && s.invisible_sent != invisible {
                 s.invisible_sent = invisible;
@@ -304,7 +335,7 @@ fn check(shared: &Arc<Shared>) {
         }
         changed
     };
-    if !tell.is_empty() || !tell_dnd.is_empty() || !tell_invisible.is_empty() || !tell_afk.is_empty() {
+    if !tell.is_empty() || !tell_dnd.is_empty() || !tell_invisible.is_empty() || !tell_afk.is_empty() || !tell_status.is_empty() {
         let servers = shared.servers.lock();
         // (Out of sight first, and back in sight last: nobody sees what's set in between, the
         // green dot between Invisible and Do Not Disturb, say.)
@@ -331,6 +362,23 @@ fn check(shared: &Arc<Shared>) {
         for key in &tell_dnd {
             if let Some(h) = servers.get(key) {
                 h.notify(Request::SetDnd { dnd });
+            }
+        }
+        for key in &tell_status {
+            if let Some(h) = servers.get(key) {
+                // (Changed too often, a server says no for a moment: the next look tells it again.)
+                let said = h.request(Request::SetCustomStatus { text: status.clone() });
+                let (weak, key, status) = (Arc::downgrade(shared), key.clone(), status.clone());
+                shared.rt.spawn(async move {
+                    if matches!(said.await, Ok(Event::Ok)) {
+                        return;
+                    }
+                    let Some(shared) = weak.upgrade() else { return };
+                    let mut st = shared.state.write();
+                    if let Some(s) = st.servers.iter_mut().find(|s| s.key == key && s.status_sent.as_ref() == Some(&status)) {
+                        s.status_sent = None;
+                    }
+                });
             }
         }
         if !invisible {

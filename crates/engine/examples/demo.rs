@@ -255,6 +255,12 @@ fn live() -> Result<()> {
     for (name, tone) in [("Mara", None), ("Theo", None), ("Rae", Some(300.0)), ("Kai", None)] {
         let e = person(&dir_of(name), name, tone)?;
         let key = join(&e, &invite)?;
+        // (What they say they're up to.)
+        match name {
+            "Mara" => e.set_custom_status("Best soup of my life this week 🍜", 0),
+            "Theo" => e.set_custom_status("building a boat in the garage, send help and also a longer garage", 0),
+            _ => {}
+        }
         people.push((name, e, key));
     }
     for (name, e, key) in &people {
