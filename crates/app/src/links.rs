@@ -1,34 +1,46 @@
 //! Link previews: a page linked in chat shows as a card under its message, from the page's own
 //! OpenGraph and Twitter tags (title, a few lines, picture, color). YouTube, GIFs and invites have
-//! cards of their own (Pyr's) and are left to them.
+//! cards of their own (Pyr's) and are left to them. (Kainz's, from his pull request.)
 //!
-//! The page is asked from this PC, only for messages on the screen or about to be, a few at a
-//! time, each once. Anyone can post a link, so nothing on this PC or its network is ever asked (see
-//! `Outside`), and what's read is capped. Settings > Appearance > Links turns it off.
+//! The page is asked by the Pyr of whoever writes the link, as they write it (see `Maker`), and the card
+//! goes inside their message (`pyr_proto::sealed::LinkCard`). Whoever reads it asks nothing of anyone:
+//! anyone can post a link, and a site asked by its readers' PCs would learn all their addresses. For
+//! the same reason nothing on this PC or its network is ever asked (see `Outside`), and what's read is
+//! capped. Settings > Appearance > Links turns it off, both ways.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use parking_lot::Mutex;
-use pyr_engine::files::{Keeper, Kept};
+use parking_lot::{Condvar, Mutex};
+use pyr_engine::files::FileState;
+use pyr_engine::sealed::{Cards, NewCard};
+use pyr_engine::state::ServerView;
+use pyr_proto::control::Message;
+use pyr_proto::sealed::{LinkCard, MAX_CARD_LINK, MAX_LINK_CARDS, SealedFile, one_line};
 use ureq::ResponseExt;
 use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use url::Url;
 
-const PER_MESSAGE: usize = 3;
+/// How many pages are asked at once, and how many cards are kept for the same link written again.
 const AT_ONCE: usize = 4;
-const KEEP: usize = 300;
+const KEEP: usize = 24;
+/// How long a message waits for its cards, counted from when it's sent.
+const WAIT: Duration = Duration::from_millis(2500);
 /// How much of a page is read (some put their tags far down), and the biggest picture taken.
 const MAX_PAGE: u64 = 1 << 20;
 const MAX_PICTURE: u64 = 8 << 20;
-/// How long after a site couldn't be reached it's asked again.
-const AGAIN: Duration = Duration::from_secs(120);
+/// The most a card's picture weighs as it's sent, and its longer side: twice what it's shown at.
+const PICTURE_WEIGHS: u64 = 200 << 10;
+const WIDE_SIDE: u32 = 864;
+const SMALL_SIDE: u32 = 228;
+/// How long a card is good for, and how soon a site that couldn't be reached is asked again.
+const GOOD_FOR: Duration = Duration::from_secs(600);
+const AGAIN: Duration = Duration::from_secs(20);
 /// Says who's asking. The end of it is for sites (X is one) that only give their tags to the
 /// preview fetchers they know.
 const AGENT: &str = concat!("Mozilla/5.0 (compatible; Pyr/", env!("CARGO_PKG_VERSION"), "; link preview; like Discordbot/2.0)");
@@ -50,7 +62,7 @@ pub fn links_in(text: &str) -> Vec<String> {
             let w = word.trim_start_matches('(').trim_end_matches(['.', ',', ')', '!', '?', ':', ';']);
             if !code && ticks == 0 && wants_card(w) && !out.iter().any(|o| o == w) {
                 out.push(w.to_string());
-                if out.len() == PER_MESSAGE {
+                if out.len() == MAX_LINK_CARDS {
                     return out;
                 }
             }
@@ -61,7 +73,7 @@ pub fn links_in(text: &str) -> Vec<String> {
 }
 
 fn wants_card(w: &str) -> bool {
-    if !(w.starts_with("https://") || w.starts_with("http://")) || w.len() > 2000 {
+    if !(w.starts_with("https://") || w.starts_with("http://")) || w.len() > MAX_CARD_LINK {
         return false;
     }
     let Ok(u) = Url::parse(w) else { return false };
@@ -103,45 +115,46 @@ fn outside(ip: IpAddr) -> bool {
 }
 
 /// Looks names up as usual, and answers only with addresses out on the internet. It's asked for
-/// every hop, so a page can't send Pyr on to the router either.
+/// every hop, so a page can't send Pyr on to the router either. (True: anywhere, for trying it with
+/// pages on this PC.)
 #[derive(Debug)]
-struct Outside(DefaultResolver);
+struct Outside(DefaultResolver, bool);
 
 impl Resolver for Outside {
     fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let found = self.0.resolve(uri, config, timeout)?;
         let mut ok = self.empty();
-        for a in found.iter().filter(|a| outside(a.ip())) {
+        for a in found.iter().filter(|a| outside(a.ip()) || self.1) {
             ok.push(*a);
         }
         if ok.is_empty() { Err(ureq::Error::HostNotFound) } else { Ok(ok) }
     }
 }
 
-fn agent() -> ureq::Agent {
+fn agent(anywhere: bool) -> ureq::Agent {
     // (No proxy: it would do the looking up, past `Outside`.)
     let cfg = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(12)))
+        .timeout_global(Some(Duration::from_secs(8)))
         .http_status_as_error(false)
         .max_redirects(6)
         .proxy(None)
         .user_agent(AGENT)
         .build();
-    ureq::Agent::with_parts(cfg, DefaultConnector::default(), Outside(DefaultResolver::default()))
+    ureq::Agent::with_parts(cfg, DefaultConnector::default(), Outside(DefaultResolver::default(), anywhere))
 }
 
 /// What a page says about itself.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Page {
-    pub site: String,
-    pub title: String,
-    pub about: String,
+struct Page {
+    site: String,
+    title: String,
+    about: String,
     /// Its picture's address.
     picture: Option<String>,
     /// It asks for the picture big, under the words (else it's a small one beside them).
     big: bool,
-    pub video: bool,
-    pub color: Option<[u8; 3]>,
+    video: bool,
+    color: Option<[u8; 3]>,
 }
 
 /// `&amp;` and the like, as the characters they stand for.
@@ -199,16 +212,9 @@ fn unescape(s: &str) -> String {
     out
 }
 
-/// Text from a page as it may be shown: on one line, no control characters or ones that turn the
-/// writing around, `max` characters at most.
+/// Text from a page, as a card has it.
 fn clean(s: &str, max: usize) -> String {
-    let t: String = unescape(s)
-        .chars()
-        .filter(|c| !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}') || *c == '\u{200d}')
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.chars().count() <= max { t } else { t.chars().take(max - 1).collect::<String>().trim_end().to_string() + "…" }
+    one_line(&unescape(s), max)
 }
 
 /// A tag's attributes, from just after its name, and where the tag ends.
@@ -266,7 +272,7 @@ fn color(s: &str) -> Option<[u8; 3]> {
 }
 
 /// Reads a page's tags. `None`: it doesn't say enough about itself for a card.
-pub fn read(html: &str, at: &Url) -> Option<Page> {
+fn read(html: &str, at: &Url) -> Option<Page> {
     let mut tags: HashMap<String, &str> = HashMap::new();
     let mut title = "";
     let mut i = 0;
@@ -322,68 +328,103 @@ pub fn read(html: &str, at: &Url) -> Option<Page> {
     })
 }
 
-/// A picture that came, and its size.
+/// The cards of the links I write. A page is asked as soon as its link's written, so its card is
+/// mostly there by the time the message goes.
 #[derive(Clone)]
-pub struct Picture {
-    file: Kept,
-    size: egui::Vec2,
+pub struct Maker(Arc<Bench>);
+
+struct Bench {
+    made: Mutex<HashMap<String, Made>>,
+    done: Condvar,
+    ask: fn(&str) -> Asked,
 }
 
+enum Made {
+    Asking,
+    Done(Asked, Instant),
+}
+
+/// What came of asking for a page.
 #[derive(Clone)]
-pub enum Preview {
-    Loading,
-    Card(Arc<Page>, Option<Picture>),
-    /// The link is to a picture itself.
-    Picture(Picture),
-    /// Nothing to show for it. True: it couldn't be reached, so it's asked again in a while.
-    Nothing(bool),
+enum Asked {
+    Card(NewCard),
+    /// It has nothing to show.
+    Nothing,
+    /// It couldn't be reached.
+    Failed,
 }
 
-#[derive(Clone, Default)]
-pub struct Previews {
-    map: Arc<Mutex<HashMap<String, (Preview, Instant)>>>,
-    running: Arc<AtomicUsize>,
-}
-
-/// One less running when it's done, however it ends.
-struct Running(Arc<AtomicUsize>);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Relaxed);
+impl Default for Maker {
+    fn default() -> Maker {
+        Maker::asking(ask)
     }
 }
 
-impl Previews {
-    /// The preview of `url` as far as it's got, asked for the first time it's wanted (unless it's
-    /// `far` from the screen).
-    fn get(&self, url: &str, far: bool, keeper: impl FnOnce() -> Keeper, ctx: &egui::Context) -> Preview {
-        let mut m = self.map.lock();
-        if let Some((p, at)) = m.get(url) {
-            if far || !matches!(p, Preview::Nothing(true)) || at.elapsed() < AGAIN {
-                return p.clone();
+impl Maker {
+    fn asking(ask: fn(&str) -> Asked) -> Maker {
+        Maker(Arc::new(Bench { made: Mutex::default(), done: Condvar::new(), ask }))
+    }
+
+    /// What's in the box now. A link in it is asked for once it's all there: pasted, or with a space
+    /// after it.
+    pub fn writing(&self, text: &str, pasted: bool) {
+        let whole = if pasted { text } else { text.trim_end_matches(|c: char| !c.is_whitespace()) };
+        for url in links_in(whole) {
+            self.begin(url);
+        }
+    }
+
+    /// The cards of a message that's going now, ready in `WAIT` at the most, but for links that `have`
+    /// theirs. None: there are none to make.
+    fn cards(&self, text: &str, have: &[LinkCard]) -> Option<Cards> {
+        let mut urls = links_in(text);
+        urls.retain(|u| !have.iter().any(|c| c.url == *u));
+        if urls.is_empty() {
+            return None;
+        }
+        for url in &urls {
+            self.begin(url.clone());
+        }
+        let (bench, by) = (self.0.clone(), Instant::now() + WAIT);
+        Some(Box::new(move || {
+            let mut made = bench.made.lock();
+            while urls.iter().any(|u| matches!(made.get(u), Some(Made::Asking))) {
+                if bench.done.wait_until(&mut made, by).timed_out() {
+                    tracing::info!("a message went without waiting any longer for its link's card");
+                    break;
+                }
             }
-        }
-        if far || self.running.load(Ordering::Relaxed) >= AT_ONCE {
-            return Preview::Loading;
-        }
-        if m.len() >= KEEP {
-            if let Some(old) = m.iter().filter(|(_, (p, _))| !matches!(p, Preview::Loading)).min_by_key(|(_, (_, at))| *at).map(|(k, _)| k.clone()) {
-                m.remove(&old);
-            }
-        }
-        m.insert(url.to_string(), (Preview::Loading, Instant::now()));
-        drop(m);
-        self.running.fetch_add(1, Ordering::Relaxed);
-        let running = Running(self.running.clone());
-        let (map, url, keeper, ctx) = (self.map.clone(), url.to_string(), keeper(), ctx.clone());
-        let _ = std::thread::Builder::new().name("pyr-links".into()).spawn(move || {
-            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fetch(&url, &keeper))).unwrap_or(Preview::Nothing(false));
-            map.lock().insert(url, (got, Instant::now()));
-            drop(running);
-            ctx.request_repaint();
+            urls.iter().filter_map(|u| if let Some(Made::Done(Asked::Card(c), _)) = made.get(u) { Some(c.clone()) } else { None }).collect()
+        }))
+    }
+
+    fn begin(&self, url: String) {
+        let mut made = self.0.made.lock();
+        made.retain(|_, m| match m {
+            Made::Asking => true,
+            Made::Done(got, at) => at.elapsed() < if matches!(got, Asked::Failed) { AGAIN } else { GOOD_FOR },
         });
-        Preview::Loading
+        if made.contains_key(&url) || made.values().filter(|m| matches!(m, Made::Asking)).count() >= AT_ONCE {
+            return;
+        }
+        if made.len() >= KEEP {
+            let old = made.iter().filter_map(|(k, m)| if let Made::Done(_, at) = m { Some((*at, k.clone())) } else { None }).min();
+            if let Some((_, k)) = old {
+                made.remove(&k);
+            }
+        }
+        made.insert(url.clone(), Made::Asking);
+        drop(made);
+        let bench = self.0.clone();
+        let here = url.clone();
+        let asked = std::thread::Builder::new().name("pyr-links".into()).spawn(move || {
+            let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (bench.ask)(&url))).unwrap_or(Asked::Nothing);
+            bench.made.lock().insert(url, Made::Done(got, Instant::now()));
+            bench.done.notify_all();
+        });
+        if asked.is_err() {
+            self.0.made.lock().remove(&here);
+        }
     }
 }
 
@@ -399,43 +440,67 @@ fn body(r: &mut ureq::http::Response<ureq::Body>, max: u64, whole: bool) -> Opti
     (!out.is_empty()).then_some(out)
 }
 
-fn picture(bytes: Vec<u8>, keeper: &Keeper) -> Option<Picture> {
-    let (w, h) = crate::images::dimensions(&bytes)?;
+/// A picture for a card, made as small as it's shown, and whether it goes wide under the words: if the
+/// page asks for it (or doesn't say, and the picture's wide); else it's small, beside them. `alone`: it's
+/// the whole card.
+fn picture(bytes: &[u8], big: bool, alone: bool) -> Option<(Arc<Vec<u8>>, bool)> {
+    let (w, h) = crate::images::dimensions(bytes)?;
     // (Smaller than this it's a dot that counts visits.)
-    (w >= 16 && h >= 16).then(|| Picture { file: keeper.keep(Arc::new(bytes)), size: egui::vec2(w as f32, h as f32) })
+    if w < 16 || h < 16 {
+        return None;
+    }
+    let (fw, fh) = (w as f32, h as f32);
+    let wide = alone || fw >= 300.0 && fw > fh * 0.8 && (big || fw > fh * 1.4);
+    let small = crate::images::small_still(bytes, if wide { WIDE_SIDE } else { SMALL_SIDE }, PICTURE_WEIGHS).ok()?;
+    Some((Arc::new(small), wide))
 }
 
-fn fetch(url: &str, keeper: &Keeper) -> Preview {
-    let agent = agent();
+/// Asks for a page (or a picture) and makes its card.
+fn ask(url: &str) -> Asked {
+    ask_by(&agent(std::env::var_os("PYR_DEV_LINKS").is_some()), url)
+}
+
+fn ask_by(agent: &ureq::Agent, url: &str) -> Asked {
     let mut r = match agent.get(url).header("Accept", "text/html,application/xhtml+xml,image/*;q=0.8,*/*;q=0.5").header("Accept-Language", "en-US,en;q=0.8").call() {
         Ok(r) => r,
         Err(e) => {
             tracing::debug!("link preview: {e}");
-            return Preview::Nothing(true);
+            return Asked::Failed;
         }
     };
     let status = r.status().as_u16();
     if status != 200 {
-        return Preview::Nothing(status == 429 || status >= 500);
+        return if status == 429 || status >= 500 { Asked::Failed } else { Asked::Nothing };
     }
     let kind = r.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
     if kind.starts_with("image/") {
-        return body(&mut r, MAX_PICTURE, true).and_then(|b| picture(b, keeper)).map_or(Preview::Nothing(false), Preview::Picture);
+        let Some((small, _)) = body(&mut r, MAX_PICTURE, true).and_then(|b| picture(&b, true, true)) else { return Asked::Nothing };
+        return Asked::Card(NewCard { card: LinkCard { url: url.into(), wide: true, ..Default::default() }, picture: Some(small) });
     }
     if !kind.contains("html") {
-        return Preview::Nothing(false);
+        return Asked::Nothing;
     }
     // (Where it ended up: its picture's address may be written from there.)
     let at = Url::parse(&r.get_uri().to_string()).or_else(|_| Url::parse(url));
-    let (Some(bytes), Ok(at)) = (body(&mut r, MAX_PAGE, false), at) else { return Preview::Nothing(true) };
+    let (Some(bytes), Ok(at)) = (body(&mut r, MAX_PAGE, false), at) else { return Asked::Failed };
     let latin = kind.contains("iso-8859-1") || kind.contains("windows-1252");
     let html = if latin { bytes.iter().map(|b| *b as char).collect() } else { String::from_utf8_lossy(&bytes).into_owned() };
-    let Some(page) = read(&html, &at) else { return Preview::Nothing(false) };
+    let Some(page) = read(&html, &at) else { return Asked::Nothing };
     let pic = page.picture.as_ref().and_then(|p| {
         let mut r = agent.get(p).header("Accept", "image/webp,image/png,image/jpeg,image/gif;q=0.9").call().ok().filter(|r| r.status().as_u16() == 200)?;
-        picture(body(&mut r, MAX_PICTURE, true)?, keeper)
+        picture(&body(&mut r, MAX_PICTURE, true)?, page.big, false)
     });
-    Preview::Card(Arc::new(page), pic)
+    let card = LinkCard {
+        url: url.into(),
+        site: page.site,
+        title: page.title,
+        about: page.about,
+        color: page.color.map(|[r, g, b]| u32::from_be_bytes([0, r, g, b])),
+        video: page.video,
+        wide: pic.as_ref().is_some_and(|p| p.1),
+        picture: None,
+    };
+    Asked::Card(NewCard { card, picture: pic.map(|p| p.0) })
 }
 
 const CARD_W: f32 = 432.0;
@@ -447,41 +512,70 @@ fn fit(size: egui::Vec2, w: f32, h: f32) -> egui::Vec2 {
     size * (w / size.x).min(h / size.y).min(1.0)
 }
 
+/// Where a link goes, as a card says it: whatever its page calls itself, this is where it is. Too long
+/// for `w`, its beginning goes (its end is what says whose it is).
+fn host_of(ui: &egui::Ui, url: &str, w: f32) -> String {
+    let host = Url::parse(url).ok().and_then(|u| u.host_str().map(|h| h.trim_start_matches("www.").to_string())).unwrap_or_default();
+    let mut rest = host.as_str();
+    loop {
+        let shown = if rest.len() < host.len() { format!("…{rest}") } else { rest.to_string() };
+        match rest.split_once('.').filter(|_| ui.painter().layout_no_wrap(shown.clone(), crate::theme::font(12.0), egui::Color32::WHITE).size().x > w) {
+            Some((_, after)) => rest = after,
+            None => return shown,
+        }
+    }
+}
+
+fn size_of(pic: &SealedFile) -> egui::Vec2 {
+    egui::vec2(pic.width as f32, pic.height as f32)
+}
+
 impl crate::app::PyrApp {
-    /// The cards of the links in a message, under it.
-    pub(crate) fn link_cards(&mut self, ui: &mut egui::Ui, text: &str, msg: i64) {
-        if !self.ui.link_previews {
+    /// The cards to go with something I wrote (`have`: those that are in it already).
+    pub(crate) fn cards_for(&self, text: &str, have: &[LinkCard]) -> Option<Cards> {
+        self.ui.link_previews.then(|| self.ui.links.cards(text, have)).flatten()
+    }
+
+    /// The cards of a message's links, under it: those of links that are in it, as it shows them.
+    pub(crate) fn link_cards(&mut self, ui: &mut egui::Ui, s: &ServerView, m: &Message) {
+        if !self.ui.link_previews || m.links.is_empty() {
             return;
         }
-        for (i, url) in links_in(text).into_iter().enumerate() {
-            let near = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(CARD_W, 320.0));
-            let far = self.ui.load_rect.is_some_and(|r| !r.intersects(near));
-            let previews = self.ui.links.clone();
-            match previews.get(&url, far, || self.engine.keeper(), ui.ctx()) {
-                // (Nothing until all of it's there: the chat moves once, not three times.)
-                Preview::Loading | Preview::Nothing(_) => {}
-                Preview::Card(page, pic) => self.link_card(ui, &url, &page, pic.as_ref(), (msg, i)),
-                Preview::Picture(pic) => {
-                    let size = fit(pic.size, ui.available_width().min(CARD_W), 300.0);
+        let there = links_in(&m.content);
+        for (i, card) in m.links.iter().enumerate().filter(|(_, c)| there.contains(&c.url)) {
+            match &card.picture {
+                Some(pic) if card.title.is_empty() => {
+                    let size = fit(size_of(pic), ui.available_width().min(CARD_W), 300.0);
                     let (r, resp) = ui.allocate_exact_size(size, egui::Sense::click());
-                    self.link_picture(ui, &url, &pic, r);
-                    open_on_click(ui, resp, &url);
+                    self.link_picture(ui, s, pic, r);
+                    open_on_click(ui, resp, &card.url);
                     ui.add_space(4.0);
                 }
+                _ => self.link_card(ui, s, card, (m.id, i)),
             }
         }
     }
 
-    fn link_picture(&mut self, ui: &egui::Ui, url: &str, pic: &Picture, r: egui::Rect) {
+    /// A card's picture, filling `r`: fetched from the server like any picture sent, once it's near the
+    /// window's view.
+    fn link_picture(&mut self, ui: &egui::Ui, s: &ServerView, pic: &SealedFile, r: egui::Rect) {
         use crate::theme;
+        let near = self.ui.load_rect.is_none_or(|near| near.intersects(r)) || self.images.has(&pic.id);
+        let size = size_of(pic);
+        let frame = near
+            .then(|| {
+                let file = if let FileState::Ready(b) = self.engine.file(&s.key, &pic.id) { Some(b) } else { None };
+                let side = crate::images::side_for(size.max_elem() * (r.width() / size.x).max(r.height() / size.y), ui.ctx().pixels_per_point());
+                self.images.get_still(ui.ctx(), &pic.id, file, side).frame(0.0)
+            })
+            .flatten();
         if !ui.is_rect_visible(r) {
             return;
         }
-        let side = crate::images::side_for(pic.size.x.max(pic.size.y) * (r.width() / pic.size.x).max(r.height() / pic.size.y), ui.ctx().pixels_per_point());
-        match self.images.get_still(ui.ctx(), &format!("link:{url}"), Some(pic.file.clone()), side).frame(0.0) {
+        match frame {
             Some((t, _)) => {
                 // Filling its place, cut to its shape from the middle.
-                let (have, want) = (pic.size.x / pic.size.y, r.width() / r.height());
+                let (have, want) = (size.x / size.y, r.width() / r.height());
                 let part = if have > want { egui::vec2(want / have, 1.0) } else { egui::vec2(1.0, have / want) };
                 let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), part);
                 ui.painter().add(egui::epaint::RectShape::filled(r, theme::r(6), egui::Color32::WHITE).with_texture(t, uv));
@@ -492,53 +586,63 @@ impl crate::app::PyrApp {
         }
     }
 
-    fn link_card(&mut self, ui: &mut egui::Ui, url: &str, page: &Page, pic: Option<&Picture>, id: (i64, usize)) {
+    fn link_card(&mut self, ui: &mut egui::Ui, s: &ServerView, card: &LinkCard, id: (i64, usize)) {
         use crate::theme;
         use egui::{Color32, Rect, Sense, Stroke, pos2, vec2};
         let w = ui.available_width().min(CARD_W);
         let inner = w - 4.0 - PAD * 2.0;
-        // Big under the words if the page asks for it (or doesn't say, and it's wide); else small,
-        // beside them.
-        let big = pic.filter(|p| p.size.x >= 300.0 && p.size.x > p.size.y * 0.8 && (page.big || p.size.x > p.size.y * 1.4));
-        let thumb = pic.filter(|_| big.is_none());
+        // Big under the words, or small beside them.
+        let big = card.picture.as_ref().filter(|_| card.wide);
+        let thumb = card.picture.as_ref().filter(|_| !card.wide);
         let words = if thumb.is_some() { inner - THUMB - PAD } else { inner };
-        let lay = |text: &str, font: egui::FontId, c: Color32, rows: usize| {
-            let mut job = egui::text::LayoutJob::simple(text.to_string(), font, c, words);
+        let lay = |text: &str, font: egui::FontId, c: Color32, rows: usize, w: f32| {
+            let mut job = egui::text::LayoutJob::simple(text.to_string(), font, c, w);
             job.wrap.max_rows = rows;
             job.wrap.overflow_character = Some('…');
             ui.painter().layout_job(job)
         };
-        let site = lay(&page.site, theme::font(12.0), theme::MUTED(), 1);
-        let title = lay(&page.title, theme::bold_font(15.0), theme::LINK(), 2);
-        let about = (!page.about.is_empty()).then(|| lay(&page.about, theme::font(13.5), theme::BODY(), if big.is_some() { 3 } else { 4 }));
-        let mut text_h = site.size().y + 4.0 + title.size().y;
+        // What it calls itself, then where it is.
+        let host = host_of(ui, &card.url, words);
+        let named = !card.site.is_empty() && !card.site.eq_ignore_ascii_case(&host);
+        let place = lay(&if named { format!("  ·  {host}") } else { host }, theme::font(12.0), if named { theme::DIM() } else { theme::MUTED() }, 1, f32::INFINITY);
+        let site = named.then(|| lay(&card.site, theme::font(12.0), theme::MUTED(), 1, words - place.size().x)).filter(|g| g.size().x > 20.0);
+        let title = lay(&card.title, theme::bold_font(15.0), theme::LINK(), 2, words);
+        let about = (!card.about.is_empty()).then(|| lay(&card.about, theme::font(13.5), theme::BODY(), if big.is_some() { 3 } else { 4 }, words));
+        let mut text_h = place.size().y + 4.0 + title.size().y;
         text_h += about.as_ref().map_or(0.0, |g| 5.0 + g.size().y);
         let shown = big.map(|p| {
-            let full = vec2(inner, (inner * p.size.y / p.size.x).min(280.0));
-            if p.size.x < inner { fit(p.size, inner, 280.0) } else { full }
+            let size = size_of(p);
+            if size.x < inner { fit(size, inner, 280.0) } else { vec2(inner, (inner * size.y / size.x).min(280.0)) }
         });
         let body_h = if thumb.is_some() { text_h.max(THUMB) } else { text_h };
         let h = PAD + body_h + shown.map_or(0.0, |s| 10.0 + s.y) + PAD;
-        let (card, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let (at, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         ui.add_space(4.0);
-        if !ui.is_rect_visible(card) {
+        let near = self.ui.load_rect.is_some_and(|r| r.intersects(at));
+        if !ui.is_rect_visible(at) && !near {
             return;
         }
         // The page's own color down the edge, if it stands out from the card at all.
-        let edge = page
+        let elev = theme::ELEV();
+        let edge = card
             .color
-            .map(|[r, g, b]| Color32::from_rgb(r, g, b))
-            .filter(|c| [(c.r(), theme::ELEV().r()), (c.g(), theme::ELEV().g()), (c.b(), theme::ELEV().b())].iter().map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>() > 90)
+            .map(|c| Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8))
+            .filter(|c| [(c.r(), elev.r()), (c.g(), elev.g()), (c.b(), elev.b())].iter().map(|(a, b)| a.abs_diff(*b) as u32).sum::<u32>() > 90)
             .unwrap_or_else(theme::EMBER);
-        let p = ui.painter_at(card.expand(1.0));
+        let p = ui.painter_at(at.expand(1.0));
         let round = theme::r(8);
         // (The edge is the card's own shape in its color, of which only 4 shows.)
-        p.rect_filled(card, round, theme::ELEV());
-        p.with_clip_rect(Rect::from_min_max(card.min, pos2(card.left() + 4.0, card.bottom())).intersect(p.clip_rect())).rect_filled(card, round, edge);
-        let x = card.left() + 4.0 + PAD;
-        let mut y = card.top() + PAD;
-        p.galley(pos2(x, y), site.clone(), theme::MUTED());
-        y += site.size().y + 4.0;
+        p.rect_filled(at, round, elev);
+        p.with_clip_rect(Rect::from_min_max(at.min, pos2(at.left() + 4.0, at.bottom())).intersect(p.clip_rect())).rect_filled(at, round, edge);
+        let x = at.left() + 4.0 + PAD;
+        let mut y = at.top() + PAD;
+        let after = site.as_ref().map_or(0.0, |g| g.size().x);
+        let line = place.size().y;
+        if let Some(g) = site {
+            p.galley(pos2(x, y), g, theme::MUTED());
+        }
+        p.galley(pos2(x + after, y), place, theme::MUTED());
+        y += line + 4.0;
         let tr = Rect::from_min_size(pos2(x, y), title.size());
         let resp = ui.interact(tr, ui.id().with(("link-title", id)), Sense::click());
         if resp.hovered() {
@@ -547,28 +651,27 @@ impl crate::app::PyrApp {
                 p.line_segment([r.left_bottom() - vec2(0.0, 1.5), r.right_bottom() - vec2(0.0, 1.5)], Stroke::new(1.0f32, theme::LINK()));
             }
         }
-        open_on_click(ui, resp, url);
+        open_on_click(ui, resp, &card.url);
         p.galley(tr.min, title, theme::LINK());
         y = tr.bottom();
         if let Some(g) = about {
             p.galley(pos2(x, y + 5.0), g, theme::BODY());
         }
-        let spot = match (shown, thumb) {
-            (Some(s), _) => Rect::from_min_size(pos2(x, card.top() + PAD + body_h + 10.0), s),
-            (None, Some(_)) => Rect::from_min_size(pos2(card.right() - PAD - THUMB, card.top() + PAD), vec2(THUMB, THUMB)),
-            _ => return,
+        let Some(pic) = &card.picture else { return };
+        let spot = match shown {
+            Some(s) => Rect::from_min_size(pos2(x, at.top() + PAD + body_h + 10.0), s),
+            None => Rect::from_min_size(pos2(at.right() - PAD - THUMB, at.top() + PAD), vec2(THUMB, THUMB)),
         };
-        let Some(pic) = pic else { return };
-        self.link_picture(ui, url, pic, spot);
+        self.link_picture(ui, s, pic, spot);
         let resp = ui.interact(spot, ui.id().with(("link-picture", id)), Sense::click());
-        if page.video {
+        if card.video {
             let k = if shown.is_some() { 1.0 } else { 0.55 };
             let c = spot.center();
             p.circle_filled(c, 26.0 * k, if resp.hovered() { theme::EMBER() } else { Color32::from_black_alpha(170) });
             let ink = if resp.hovered() { theme::on_ember() } else { Color32::WHITE };
             crate::icons::play(&p, Rect::from_center_size(c, egui::Vec2::splat(30.0 * k)), ink);
         }
-        open_on_click(ui, resp, url);
+        open_on_click(ui, resp, &card.url);
     }
 }
 
@@ -653,7 +756,7 @@ mod tests {
         }
         // Names, plain addresses and odd ways of writing them all go through it.
         for url in ["http://127.0.0.1:9/", "http://2130706433/", "http://[::1]:9/", "http://localhost:9/"] {
-            let got = agent().get(url).call();
+            let got = agent(false).get(url).call();
             // (Windows won't look an odd one up at all, 11001: no such host. No other error will do:
             // it'd mean something was tried.)
             let refused = match &got {
@@ -663,6 +766,135 @@ mod tests {
             };
             assert!(refused, "{url}: {got:?}");
         }
+    }
+
+    /// What `cards` made, by title.
+    fn titles(cards: Option<Cards>) -> Vec<String> {
+        cards.map_or(Vec::new(), |make| make().into_iter().map(|c| c.card.title).collect())
+    }
+
+    /// A link's page is asked while the message is written, once it's all there, and each once. The
+    /// message goes with the cards that are made, in its links' order, and waits only so long for one.
+    #[test]
+    fn a_message_goes_with_its_cards_and_never_waits_long() {
+        static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        fn ask(url: &str) -> Asked {
+            let name = url.rsplit('/').next().unwrap().to_string();
+            ASKED.lock().push(name.clone());
+            match name.as_str() {
+                "slow" => std::thread::sleep(Duration::from_millis(500)),
+                "stuck" => std::thread::sleep(WAIT + Duration::from_secs(4)),
+                "nothing" => return Asked::Nothing,
+                "down" => return Asked::Failed,
+                "broken" => panic!("a page that breaks its reader"),
+                _ => {}
+            }
+            Asked::Card(NewCard { card: LinkCard { url: url.into(), title: name, ..Default::default() }, picture: None })
+        }
+        let asked = || std::mem::take(&mut *ASKED.lock());
+        let soon = || std::thread::sleep(Duration::from_millis(120));
+        let m = Maker::asking(ask);
+        // Still being typed: nobody's asked for half a link.
+        m.writing("see https://a.example/on", false);
+        m.writing("see https://a.example/one", false);
+        soon();
+        assert!(asked().is_empty());
+        m.writing("see https://a.example/one ", false);
+        soon();
+        assert_eq!(asked(), ["one"]);
+        // Pasted, it's all there. One that was asked isn't again.
+        m.writing("https://a.example/one https://a.example/slow", true);
+        soon();
+        assert_eq!(asked(), ["slow"]);
+        let from = Instant::now();
+        assert_eq!(titles(m.cards("https://a.example/slow then https://a.example/one", &[])), ["slow", "one"]);
+        assert!(from.elapsed() < Duration::from_millis(900), "{:?}", from.elapsed());
+        // Nothing to show, a site that's down and one that breaks its reader: the message goes without.
+        assert_eq!(titles(m.cards("https://a.example/nothing https://a.example/down https://a.example/broken", &[])), [""; 0]);
+        asked();
+        // One that never answers holds the message up for `WAIT` and no more, and the rest have theirs.
+        let from = Instant::now();
+        assert_eq!(titles(m.cards("https://a.example/stuck https://a.example/new", &[])), ["new"]);
+        assert!(from.elapsed() >= WAIT && from.elapsed() < WAIT + Duration::from_millis(700), "{:?}", from.elapsed());
+        // No links, or only ones that have theirs: nothing's asked, and nothing waited for.
+        asked();
+        assert!(m.cards("just words, and example.com", &[]).is_none());
+        let have = LinkCard { url: "https://a.example/old".into(), title: "old".into(), ..Default::default() };
+        assert!(m.cards("https://a.example/old", std::slice::from_ref(&have)).is_none());
+        assert_eq!(titles(m.cards("https://a.example/old https://a.example/later", &[have])), ["later"]);
+        assert_eq!(asked(), ["later"]);
+    }
+
+    /// Whole pages, from a server here: what's in them comes out as their cards, their pictures no
+    /// bigger than a card shows them.
+    #[test]
+    fn a_pages_card_has_its_words_and_a_small_picture() {
+        use std::io::{BufRead, BufReader, Write};
+        // (Drawn finely, as a photo is; and `/noise.png`, as no photo is: it doesn't pack at all.)
+        let png = |w: u32, h: u32, noise: u32| {
+            let img = image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x / 5 + (x * 7 ^ y * 3) % noise) as u8, ((x + y) / 7) as u8, (y / 3 + (x * y) % noise) as u8]));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgb8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            out
+        };
+        let (wide, square, dot, noise) = (png(1200, 630, 24), png(500, 500, 24), png(1, 1, 24), png(1200, 630, 256));
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for s in server.incoming().flatten() {
+                let mut line = String::new();
+                let mut r = BufReader::new(s);
+                let _ = r.read_line(&mut line);
+                let mut more = String::new();
+                while r.read_line(&mut more).is_ok_and(|n| n > 2) {
+                    more.clear();
+                }
+                let page = |tags: &str| format!("<html><head><title>Fallback</title><meta property='og:title' content='A page'>{tags}</head></html>").into_bytes();
+                let (status, kind, body) = match line.split(' ').nth(1).unwrap_or("") {
+                    "/wide" => ("200 OK", "text/html", page("<meta property='og:image' content='/wide.png'><meta property='og:description' content='What it says'><meta name='theme-color' content='#102030'>")),
+                    "/small" => ("200 OK", "text/html; charset=utf-8", page("<meta property='og:image' content='/square.png'><meta property='og:site_name' content='Example'>")),
+                    "/dot" => ("200 OK", "text/html", page("<meta property='og:image' content='/dot.png'>")),
+                    "/gone.png" => ("404 Not Found", "text/html", page("")),
+                    "/busy" => ("503 Service Unavailable", "text/html", page("")),
+                    "/file" => ("200 OK", "application/zip", b"PK".to_vec()),
+                    "/wide.png" => ("200 OK", "image/png", wide.clone()),
+                    "/square.png" => ("200 OK", "image/png", square.clone()),
+                    "/dot.png" => ("200 OK", "image/png", dot.clone()),
+                    "/noise.png" => ("200 OK", "image/png", noise.clone()),
+                    _ => ("500 Oops", "text/plain", Vec::new()),
+                };
+                let mut s = r.into_inner();
+                let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = s.write_all(&body);
+            }
+        });
+        let by = agent(true);
+        let card = |path: &str| match ask_by(&by, &format!("{at}{path}")) {
+            Asked::Card(c) => Some(c),
+            _ => None,
+        };
+        let c = card("/wide").unwrap();
+        assert_eq!((c.card.title.as_str(), c.card.about.as_str(), c.card.site.as_str()), ("A page", "What it says", "127.0.0.1"));
+        assert_eq!((c.card.color, c.card.wide, c.card.video), (Some(0x102030), true, false));
+        let pic = c.picture.unwrap();
+        assert_eq!(crate::images::dimensions(&pic), Some((864, 454)));
+        assert!(pic.len() as u64 <= PICTURE_WEIGHS, "{}", pic.len());
+        let c = card("/small").unwrap();
+        assert_eq!((c.card.site.as_str(), c.card.wide, crate::images::dimensions(&c.picture.unwrap())), ("Example", false, Some((228, 228))));
+        // (One that counts visits isn't a picture.)
+        assert!(card("/dot").unwrap().picture.is_none());
+        // One that's too much at its size is made smaller, the same shape.
+        let hard = card("/noise.png").unwrap().picture.unwrap();
+        let (w, h) = crate::images::dimensions(&hard).unwrap();
+        assert!(hard.len() as u64 <= PICTURE_WEIGHS && (400..=864).contains(&w) && (w as f32 / h as f32 - 1200.0 / 630.0).abs() < 0.02, "{w} by {h}, {} bytes", hard.len());
+        // A link to a picture is the picture.
+        let c = card("/square.png").unwrap();
+        assert_eq!((c.card.title.as_str(), c.card.wide, crate::images::dimensions(&c.picture.unwrap())), ("", true, Some((500, 500))));
+        assert!(card("/dot.png").is_none() && card("/file").is_none());
+        assert!(matches!(ask_by(&by, &format!("{at}/gone.png")), Asked::Nothing));
+        assert!(matches!(ask_by(&by, &format!("{at}/busy")), Asked::Failed));
+        // And with the app's own, none of it's asked at all.
+        assert!(matches!(ask(&format!("{at}/wide")), Asked::Failed));
     }
 
     #[test]

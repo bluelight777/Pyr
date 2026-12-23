@@ -898,7 +898,8 @@ impl PyrApp {
                             self.ui.editing = None;
                         } else if enter {
                             if text.trim() != m.content.trim() && !text.trim().is_empty() {
-                                acts.push(Act::Edit { key: key.clone(), id: m.id, text: text.trim().to_string() });
+                                let cards = self.cards_for(text.trim(), &m.links);
+                                acts.push(Act::Edit { key: key.clone(), id: m.id, text: text.trim().to_string(), cards });
                             }
                             self.ui.editing = None;
                         }
@@ -957,7 +958,7 @@ impl PyrApp {
                             }
                         }
                         // And any other page, what it says about itself.
-                        self.link_cards(ui, &content, m.id);
+                        self.link_cards(ui, s, m);
                         // And games' invites: the game's card with Join (0.13.18).
                         for (game, room) in crate::play_invites::links_in(&content).into_iter().take(2) {
                             self.play_invite_embed(ui, st, &game, &room, mine, acts);
@@ -1143,7 +1144,8 @@ impl PyrApp {
                         if ui.small_button("Retry").clicked() {
                             acts.push(Act::DiscardPending { key: key.to_string(), channel, nonce: p.nonce.clone() });
                             let files = p.files.iter().map(|(n, b)| (n.clone(), b.to_vec())).collect();
-                            acts.push(Act::Send { key: key.to_string(), channel, text: p.content.clone(), reply_to: p.reply_to, files });
+                            let cards = self.cards_for(&p.content, &[]);
+                            acts.push(Act::Send { key: key.to_string(), channel, text: p.content.clone(), reply_to: p.reply_to, files, cards });
                         }
                         if ui.small_button("Discard").clicked() {
                             acts.push(Act::DiscardPending { key: key.to_string(), channel, nonce: p.nonce.clone() });
@@ -1546,6 +1548,9 @@ impl PyrApp {
                                     .unwrap_or_else(|| { let n = draft.chars().count(); n..n });
                                 let at = at.start.min(draft.chars().count())..at.end.min(draft.chars().count());
                                 replace_chars(&mut draft, at.clone(), &t);
+                                if self.ui.link_previews {
+                                    self.ui.links.writing(&draft, true);
+                                }
                                 put_cursor(ui, at.start + t.chars().count());
                             }
                             None if files_ok => {
@@ -1583,6 +1588,11 @@ impl PyrApp {
                     && ui.ctx().memory(|m| m.focused().is_none())
                 {
                     resp.request_focus();
+                }
+                // A link in it has its card made meanwhile, to go with it.
+                if resp.changed() && self.ui.link_previews {
+                    let pasted = ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))));
+                    self.ui.links.writing(&draft, pasted);
                 }
                 // Ctrl+V with an image on the clipboard: egui only reports text pastes, so
                 // look at the keys ourselves: held, asked of the desktop (X11, Windows), or
@@ -1663,7 +1673,8 @@ impl PyrApp {
                     let text = expand_shortcodes(s, draft.trim(), st.settings.emoji_tone);
                     self.ui.attach.remove(&draft_key);
                     let files = files.into_iter().map(|a| (a.name, std::sync::Arc::unwrap_or_clone(a.bytes))).collect();
-                    acts.push(Act::Send { key: key.clone(), channel: ch.id, text, reply_to, files });
+                    let cards = self.cards_for(&text, &[]);
+                    acts.push(Act::Send { key: key.clone(), channel: ch.id, text, reply_to, files, cards });
                     draft.clear();
                     resp.request_focus();
                 } else if sb.clicked() {
@@ -1685,11 +1696,11 @@ impl PyrApp {
                         // A favorite picture (a meme, say) goes as a picture: from its copy here.
                         if crate::giphy::local_favorite(&url).is_some() {
                             match crate::giphy::kept_picture(&st.settings.gif_favorites, &url) {
-                                Some(file) => acts.push(Act::Send { key: key.clone(), channel: ch.id, text: String::new(), reply_to, files: vec![file] }),
+                                Some(file) => acts.push(Act::Send { key: key.clone(), channel: ch.id, text: String::new(), reply_to, files: vec![file], cards: None }),
                                 None => acts.push(Act::Refused("That favorite picture isn't on this PC any more.".into())),
                             }
                         } else {
-                            acts.push(Act::Send { key: key.clone(), channel: ch.id, text: url, reply_to, files: Vec::new() });
+                            acts.push(Act::Send { key: key.clone(), channel: ch.id, text: url, reply_to, files: Vec::new(), cards: None });
                         }
                         self.ui.gif_picker = false;
                         ui.ctx().memory_mut(|m| m.request_focus(composer_id));
@@ -3245,6 +3256,7 @@ mod delete_tests {
             lock: Default::default(),
             held: Vec::new(),
             lost: 0,
+            links: Vec::new(),
         }
     }
 

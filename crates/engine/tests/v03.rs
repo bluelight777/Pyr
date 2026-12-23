@@ -114,7 +114,7 @@ async fn roles_images_and_avatars() {
     wait_for("carol was kicked", 5, || matches!(c.state().servers[0].status, ConnStatus::Failed(_))).await;
 
     // ---- images
-    a.send_message_with(&key, text, "look", None, vec![("dot.png".into(), PNG.to_vec()), ("tiny.gif".into(), GIF.to_vec())]);
+    a.send_message_with(&key, text, "look", None, vec![("dot.png".into(), PNG.to_vec()), ("tiny.gif".into(), GIF.to_vec())], None);
     wait_for("bob gets the images", 10, || {
         b.state().servers[0].logs[&text].messages.iter().any(|m| m.content == "look" && m.attachments.len() == 2)
     })
@@ -132,12 +132,12 @@ async fn roles_images_and_avatars() {
     let on_disk = data.join("files").join(&png_id);
     assert!(on_disk.exists());
     // An image-only message (no text) is fine; a program is not.
-    a.send_message_with(&key, text, "", None, vec![("only.png".into(), PNG.to_vec())]);
+    a.send_message_with(&key, text, "", None, vec![("only.png".into(), PNG.to_vec())], None);
     wait_for("image-only message arrives", 10, || {
         b.state().servers[0].logs[&text].messages.iter().any(|m| m.content.is_empty() && m.attachments.len() == 1)
     })
     .await;
-    a.send_message_with(&key, text, "run me", None, vec![("evil.exe".into(), b"MZ\x90\x00 not an image".to_vec())]);
+    a.send_message_with(&key, text, "run me", None, vec![("evil.exe".into(), b"MZ\x90\x00 not an image".to_vec())], None);
     wait_for("the exe is refused", 10, || {
         a.state().servers[0].logs[&text].pending.iter().any(|p| p.failed.as_deref().unwrap_or("").contains("Only PNG"))
     })

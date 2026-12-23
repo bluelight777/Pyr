@@ -2232,6 +2232,7 @@ impl Db {
             lock: Default::default(),
             held: Vec::new(),
             lost: 0,
+            links: Vec::new(),
         })
     }
 
@@ -2275,6 +2276,7 @@ impl Db {
             lock: Default::default(),
             held: Vec::new(),
             lost: 0,
+            links: Vec::new(),
         })
     }
 

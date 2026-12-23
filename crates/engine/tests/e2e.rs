@@ -152,7 +152,7 @@ async fn chat_voice_video_end_to_end() {
         a.state().servers[0].logs[&general].find(first_id).map(|m| m.reactions.iter().any(|r| r.emoji == "🔥")).unwrap_or(false)
     })
     .await;
-    a.edit_message(&key, first_id, "hello (edited)");
+    a.edit_message(&key, first_id, "hello (edited)", None);
     wait_for("edit reaches bob", 5, || {
         b.state().servers[0].logs[&general].find(first_id).map(|m| m.edited_at.is_some()).unwrap_or(false)
     })
@@ -354,7 +354,7 @@ async fn messages_are_end_to_end_encrypted() {
 
     // Text and a picture: Bob opens both.
     b.load_history(&key, general, false);
-    a.send_message_with(&key, general, "secret-zebra-7731", None, vec![("dot.png".into(), marked_png())]);
+    a.send_message_with(&key, general, "secret-zebra-7731", None, vec![("dot.png".into(), marked_png())], None);
     wait_for("bob opens the message", 10, || opened(&b, "secret-zebra-7731")).await;
     let att = b.state().servers[0].logs[&general].messages.iter().find(|m| m.content == "secret-zebra-7731").unwrap().attachments.clone();
     assert_eq!(att.len(), 1);
@@ -370,7 +370,7 @@ async fn messages_are_end_to_end_encrypted() {
     assert_eq!(got.as_deref().map(|v| v.as_slice()), Some(marked_png().as_slice()), "Bob's Pyr downloads and opens the picture");
     // An edit, encrypted too.
     let first = b.state().servers[0].logs[&general].messages.iter().find(|m| m.content == "secret-zebra-7731").unwrap().id;
-    a.edit_message(&key, first, "secret-giraffe-4410");
+    a.edit_message(&key, first, "secret-giraffe-4410", None);
     wait_for("bob opens the edit", 10, || opened(&b, "secret-giraffe-4410")).await;
     assert_eq!(b.state().servers[0].logs[&general].find(first).unwrap().attachments.len(), 1, "its picture stays");
 

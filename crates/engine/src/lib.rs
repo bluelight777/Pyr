@@ -234,6 +234,9 @@ pub struct Shared {
     pub(crate) verify: Mutex<verify::Book>,
     /// End-to-end encrypted messages: keys (see `sealed`).
     pub(crate) sealed: Mutex<sealed::Book>,
+    /// (0.16.25) The last message in each conversation that's waiting to go (for its links' cards, or
+    /// for one that is), done with once it's gone: what's written after it goes after it.
+    pub(crate) leaving: Mutex<HashMap<(String, ChannelId), tokio::sync::oneshot::Receiver<()>>>,
 }
 
 /// What sound files are, to the file streams.
@@ -1064,6 +1067,7 @@ impl Engine {
             idle_thread: Mutex::new(None),
             verify: Mutex::new(verify::Book::default()),
             sealed: Mutex::new(sealed_book),
+            leaving: Mutex::new(HashMap::new()),
         });
         // (A bot isn't at a keyboard: it's never idle.)
         if !opts.bot {
@@ -1957,10 +1961,11 @@ impl Engine {
     // ---------------------------------------------------------------- text
 
     pub fn send_message(&self, key: &str, channel_id: ChannelId, content: &str, reply_to: Option<MessageId>) {
-        self.send_message_with(key, channel_id, content, reply_to, Vec::new());
+        self.send_message_with(key, channel_id, content, reply_to, Vec::new(), None);
     }
 
-    /// A message with images (file name, bytes): they're uploaded first, then sent with it.
+    /// A message with images (file name, bytes): they're uploaded first, then sent with it, and with
+    /// the cards of its links once `cards` has made them.
     pub fn send_message_with(
         &self,
         key: &str,
@@ -1968,6 +1973,7 @@ impl Engine {
         content: &str,
         reply_to: Option<MessageId>,
         files: Vec<(String, Vec<u8>)>,
+        cards: Option<sealed::Cards>,
     ) {
         let content = content.trim();
         if content.is_empty() && files.is_empty() {
@@ -1993,7 +1999,30 @@ impl Engine {
         let shared = self.shared.clone();
         let key = key.to_string();
         let content = content.to_string();
+        // In the order they're written: after one that's waiting, and before any written while this is.
+        let (mut before, mut gone) = (None, None);
+        {
+            let mut leaving = self.shared.leaving.lock();
+            leaving.retain(|_, l| matches!(l.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+            let place = (key.clone(), channel_id);
+            if cards.is_some() || leaving.contains_key(&place) {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                before = leaving.insert(place, rx);
+                gone = Some(tx);
+            }
+        }
         self.shared.rt.spawn(async move {
+            let cards = match cards {
+                Some(make) => tokio::task::spawn_blocking(make).await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            if let Some(before) = before {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(10), before).await;
+            }
+            // (Pictures going up never held up what's written after them.)
+            if !files.is_empty() {
+                gone = None;
+            }
             let set = |shared: &Arc<Shared>, progress: Option<String>, failed: Option<String>| {
                 let mut st = shared.state.write();
                 if let Some(s) = st.server_mut(&key) {
@@ -2008,9 +2037,10 @@ impl Engine {
                 (shared.repaint)();
             };
             let progress = |p: Option<String>| set(&shared, p, None);
-            if let Err(e) = sealed::send(&shared, &key, &h, channel_id, content, reply_to, nonce.clone(), files, &progress).await {
+            if let Err(e) = sealed::send(&shared, &key, &h, channel_id, content, reply_to, nonce.clone(), files, cards, &progress).await {
                 set(&shared, None, Some(e));
             }
+            drop(gone);
         });
         (self.shared.repaint)();
     }
@@ -2525,11 +2555,15 @@ impl Engine {
         }
     }
 
-    pub fn edit_message(&self, key: &str, message_id: MessageId, content: &str) {
+    pub fn edit_message(&self, key: &str, message_id: MessageId, content: &str, cards: Option<sealed::Cards>) {
         let Some(h) = self.handle(key) else { return };
         let (shared, key, content) = (self.shared.clone(), key.to_string(), content.trim().to_string());
         self.shared.rt.spawn(async move {
-            if let Err(e) = sealed::edit(&shared, &key, &h, message_id, content).await {
+            let cards = match cards {
+                Some(make) => tokio::task::spawn_blocking(make).await.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            if let Err(e) = sealed::edit(&shared, &key, &h, message_id, content, cards).await {
                 shared.state.write().refused(format!("Couldn't change that message: {e}"));
                 (shared.repaint)();
             }
@@ -2544,7 +2578,7 @@ impl Engine {
         let shared = self.shared.clone();
         self.shared
             .rt
-            .block_on(async { tokio::time::timeout(wait, sealed::send(&shared, key, &h, channel_id, text.trim().to_string(), reply_to, nonce, Vec::new(), &|_| {})).await })
+            .block_on(async { tokio::time::timeout(wait, sealed::send(&shared, key, &h, channel_id, text.trim().to_string(), reply_to, nonce, Vec::new(), Vec::new(), &|_| {})).await })
             .map_err(|_| anyhow!("The server didn't answer in time."))?
             .map_err(|e| anyhow!(e))
     }
@@ -2555,7 +2589,7 @@ impl Engine {
         let shared = self.shared.clone();
         self.shared
             .rt
-            .block_on(async { tokio::time::timeout(wait, sealed::edit(&shared, key, &h, message_id, text.trim().to_string())).await })
+            .block_on(async { tokio::time::timeout(wait, sealed::edit(&shared, key, &h, message_id, text.trim().to_string(), Vec::new())).await })
             .map_err(|_| anyhow!("The server didn't answer in time."))?
             .map_err(|e| anyhow!(e))
     }
@@ -2886,7 +2920,7 @@ impl Engine {
                     },
                 };
                 let nonce = pyr_proto::b64::encode(&crypto::random_bytes::<9>());
-                sealed::send(&shared, &key, &h, dm, text, None, nonce, Vec::new(), &|_| {}).await
+                sealed::send(&shared, &key, &h, dm, text, None, nonce, Vec::new(), Vec::new(), &|_| {}).await
             }
             .await;
             done(r);

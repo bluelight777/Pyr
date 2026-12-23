@@ -285,7 +285,7 @@ fn main() -> anyhow::Result<()> {
             match what {
                 Say::Picture(p) => {
                     let file = (p.file_name().and_then(|n| n.to_str()).unwrap_or("image.png").to_string(), std::fs::read(p)?);
-                    engine.send_message_with(&key, ch, "", None, vec![file]);
+                    engine.send_message_with(&key, ch, "", None, vec![file], None);
                     println!("{name}: sent {}", p.display());
                 }
                 Say::File(p) => {

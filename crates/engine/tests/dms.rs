@@ -103,7 +103,7 @@ async fn direct_messages_are_private() {
     assert!(!b.state().servers[0].logs[&dm].messages.iter().any(|m| m.content == "let me in"));
 
     // Pictures in it are private too.
-    b.send_message_with(&key, dm, "", None, vec![("pic.png".into(), PNG.to_vec())]);
+    b.send_message_with(&key, dm, "", None, vec![("pic.png".into(), PNG.to_vec())], None);
     wait_for("alice gets the picture", 10, || {
         a.state().servers[0].logs.get(&dm).map(|l| l.messages.iter().any(|m| m.attachments.len() == 1)).unwrap_or(false)
     })

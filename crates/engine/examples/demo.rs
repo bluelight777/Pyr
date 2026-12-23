@@ -198,7 +198,7 @@ fn setup() -> Result<()> {
     kai.react(&key, sharp, "💯", true);
     say(theo, &key, general, "Hosting is one command: `pyr-server --public-host play.example.com`", None)?;
     let before = rae.state().server(&key).and_then(|s| s.logs.get(&general)).map(|l| l.messages.len()).unwrap_or(0);
-    rae.send_message_with(&key, general, "Sunset at the lake last weekend 🌅", None, vec![("lake.jpg".into(), png(&assets, "lake.jpg")?)]);
+    rae.send_message_with(&key, general, "Sunset at the lake last weekend 🌅", None, vec![("lake.jpg".into(), png(&assets, "lake.jpg")?)], None);
     let photo = wait("the photo", 30, || {
         let st = rae.state();
         let log = st.server(&key)?.logs.get(&general)?;

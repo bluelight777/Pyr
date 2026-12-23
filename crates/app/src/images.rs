@@ -1059,18 +1059,38 @@ pub fn shrink_to_fit(bytes: &[u8], limit: u64) -> Result<(Vec<u8>, &'static str)
         }
         return Err("That moving picture is too big to send, even made smaller.".into());
     }
-    let mut img = load_limited(bytes)?;
+    still_within(load_limited(bytes)?, target, &[88])
+}
+
+/// A picture as it's kept for a link's card: still, no more than `side` across, in `weighs` bytes at
+/// the most.
+pub fn small_still(bytes: &[u8], side: u32, weighs: u64) -> Result<Vec<u8>, String> {
+    let img = load_limited(bytes)?;
+    let img = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::Triangle) } else { img };
+    still_within(img, weighs, &[86, 76, 64]).map(|(b, _)| b)
+}
+
+/// A still picture in `target` bytes at the most: JPEG, at the first of `qualities` that fits, or PNG if
+/// it has see-through parts; made smaller until it does. Its bytes, and the file extension that goes with
+/// them.
+fn still_within(mut img: image::DynamicImage, target: u64, qualities: &[u8]) -> Result<(Vec<u8>, &'static str), String> {
     let see_through = img.color().has_alpha() && img.to_rgba8().pixels().any(|p| p[3] < 255);
     for _ in 0..12 {
-        let mut out = Vec::new();
         if see_through {
+            let mut out = Vec::new();
             img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+            if out.len() as u64 <= target {
+                return Ok((out, "png"));
+            }
         } else {
-            let enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 88);
-            img.to_rgb8().write_with_encoder(enc).map_err(|e| e.to_string())?;
-        }
-        if out.len() as u64 <= target {
-            return Ok((out, if see_through { "png" } else { "jpg" }));
+            let rgb = img.to_rgb8();
+            for q in qualities {
+                let mut out = Vec::new();
+                rgb.write_with_encoder(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, *q)).map_err(|e| e.to_string())?;
+                if out.len() as u64 <= target {
+                    return Ok((out, "jpg"));
+                }
+            }
         }
         let (w, h) = (img.width(), img.height());
         img = img.resize((w * 4 / 5).max(16), (h * 4 / 5).max(16), image::imageops::FilterType::Triangle);

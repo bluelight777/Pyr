@@ -1667,6 +1667,10 @@ pub struct Message {
     /// Pictures it was sent with that the server doesn't have (never sent).
     #[serde(skip)]
     pub lost: u32,
+    /// (0.16.25) The cards of its links, as its author's Pyr made them (never sent like this: they're
+    /// in `sealed`).
+    #[serde(skip)]
+    pub links: Vec<crate::sealed::LinkCard>,
 }
 
 /// Whether a message was encrypted, and whether it could be opened (the app's, never sent).

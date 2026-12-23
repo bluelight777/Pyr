@@ -217,7 +217,7 @@ impl PyrApp {
                 let showing = self.ui.channel.get(&key).and_then(|c| s.channels.iter().find(|ch| ch.id == *c && ch.kind == pyr_proto::control::ChannelKind::Text));
                 let said = match showing {
                     Some(ch) => {
-                        acts.push(Act::Send { key: key.clone(), channel: ch.id, text: crate::props::message_for(prop), reply_to: None, files: Vec::new() });
+                        acts.push(Act::Send { key: key.clone(), channel: ch.id, text: crate::props::message_for(prop), reply_to: None, files: Vec::new(), cards: None });
                         json!({"op": "said", "text": format!("Shared in #{}.", ch.name), "error": false})
                     }
                     None => json!({"op": "said", "text": "Go to a text channel in Pyr first: it's shared there.", "error": true}),

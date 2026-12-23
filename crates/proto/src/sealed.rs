@@ -16,8 +16,8 @@
 //!   Pyr of anyone who has one and agrees they can read there wraps it for them.
 //!
 //! ## Messages
-//! A message is a [`Body`] (its text, and for each picture its name, size and own key),
-//! encrypted with ChaCha20-Poly1305 under the sender's conversation key, and signed by the
+//! A message is a [`Body`] (its text, for each picture its name, size and own key, and the cards
+//! of the pages it links to), encrypted with ChaCha20-Poly1305 under the sender's conversation key, and signed by the
 //! sender's identity together with where it was sent and a commitment to the key ([`Sealed`]).
 //! So the server can't read it, change it, put it in another conversation, or pass off another
 //! key as the one it was written with. Pictures are encrypted with their own random key before
@@ -157,6 +157,94 @@ pub struct Body {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<SealedFile>,
+    /// (0.16.25) The cards of the pages it links to. An older Pyr shows the links alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "cards_leniently")]
+    pub links: Vec<LinkCard>,
+}
+
+/// (0.16.25) What shows under a message for a page it links to: what the page says of itself, read
+/// there by its author's Pyr and sent inside the message. So reading a message asks nothing of the
+/// pages in it, and whoever posts a link can't tell from their site who saw it, or where from.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct LinkCard {
+    /// The link, as it's written in the message.
+    pub url: String,
+    /// What the site calls itself.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub site: String,
+    /// Empty: the link is to a picture itself, which is all its card is.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    /// The page's own color (0xRRGGBB).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<u32>,
+    /// There's something to watch there.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub video: bool,
+    /// Its picture goes wide under the words, not small beside them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub wide: bool,
+    /// Its picture: one of the message's attachments, sealed as they all are, and named only here
+    /// (an older Pyr would show one in `files` as a picture that was sent).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picture: Option<SealedFile>,
+}
+
+/// The most links of one message that have a card.
+pub const MAX_LINK_CARDS: usize = 3;
+/// The longest link that has one.
+pub const MAX_CARD_LINK: usize = 2000;
+
+impl LinkCard {
+    /// One as it may be shown, whoever wrote it: a link to a page on the web, each of its words on
+    /// one line and no longer than a card has room for. None: it's no such link, or (`shows`) there's
+    /// nothing to show.
+    pub fn tidied(self) -> Option<LinkCard> {
+        self.trimmed().filter(LinkCard::shows)
+    }
+
+    /// Whether there's anything on it.
+    pub fn shows(&self) -> bool {
+        !self.title.is_empty() || self.picture.is_some()
+    }
+
+    /// `tidied`, for one whose picture isn't up yet.
+    pub fn trimmed(self) -> Option<LinkCard> {
+        let web = ["https://", "http://"].iter().any(|p| self.url.strip_prefix(p).is_some_and(|rest| !rest.is_empty()));
+        if !web || self.url.len() > MAX_CARD_LINK || self.url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return None;
+        }
+        let side = 1..=crate::control::MAX_IMAGE_SIDE;
+        Some(LinkCard {
+            site: one_line(&self.site, 60),
+            title: one_line(&self.title, 200),
+            about: one_line(&self.about, 400),
+            color: self.color.map(|c| c & 0xFF_FFFF),
+            picture: self.picture.filter(|p| p.parts.is_empty() && side.contains(&p.width) && side.contains(&p.height)),
+            ..self
+        })
+    }
+}
+
+/// Text from somewhere else as one line of a card holds it: nothing unseen in it or that turns the
+/// writing around, an emoji made of several whole, and `max` characters at most, its last then a "…".
+pub fn one_line(text: &str, max: usize) -> String {
+    let line: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+    let Some(line) = crate::control::clean_name_with_emoji(&line, usize::MAX) else { return String::new() };
+    if line.chars().count() <= max {
+        return line;
+    }
+    crate::control::clean_name_with_emoji(&line, max - 1).map_or(String::new(), |cut| cut.trim_end().to_string() + "…")
+}
+
+/// The cards in a message. Ones this Pyr can't make out (a newer Pyr's, say) are left out, and the
+/// message still opens.
+fn cards_leniently<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LinkCard>, D::Error> {
+    let serde_json::Value::Array(all) = serde_json::Value::deserialize(d)? else { return Ok(Vec::new()) };
+    Ok(all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect())
 }
 
 /// A picture sent with a message: what the server knew of it before (it now gets only
@@ -289,6 +377,12 @@ pub fn seal(identity: &Identity, channel: ChannelId, key_ref: &KeyRef, key: &[u8
     Sealed { key: key_ref.clone(), nonce: b64::encode(&nonce), ct: b64::encode(&ct), sig: b64::encode(&sig) }
 }
 
+/// How long a message's ciphertext will be (base64), against [`MAX_SEALED_CT`].
+pub fn sealed_len(body: &Body) -> usize {
+    let plain = serde_json::to_vec(body).map_or(usize::MAX / 2, |b| b.len());
+    (plain + 16).div_ceil(3) * 4
+}
+
 /// Open a message `author` wrote in `channel`, with the key its `Sealed::key` names.
 pub fn open(channel: ChannelId, author: &str, key: &[u8; 32], s: &Sealed) -> Result<Body, OpenError> {
     // Only its author writes with a key.
@@ -316,6 +410,7 @@ pub fn open(channel: ChannelId, author: &str, key: &[u8; 32], s: &Sealed) -> Res
             f.name = "image".into();
         }
     }
+    body.links = std::mem::take(&mut body.links).into_iter().filter_map(LinkCard::tidied).take(MAX_LINK_CARDS).collect();
     Ok(body)
 }
 
@@ -398,6 +493,78 @@ mod tests {
         assert_eq!(part_nonce(5, false), [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
+    fn card(url: &str, title: &str) -> LinkCard {
+        LinkCard { url: url.into(), title: title.into(), ..Default::default() }
+    }
+
+    fn picture(width: u32, height: u32) -> SealedFile {
+        SealedFile { id: "p1".into(), name: String::new(), mime: "image/jpeg".into(), size: 9, width, height, key: b64::encode(&[7; 32]), parts: Vec::new() }
+    }
+
+    /// (0.16.25) A message's links have their cards in it. A Pyr from before reads the rest as ever,
+    /// and a card this one can't read (or the whole of them) doesn't keep a message from opening.
+    #[test]
+    fn a_links_card_travels_in_its_message() {
+        let id = Identity::generate();
+        let (kref, key) = (KeyRef { owner: id.user_id(), id: new_key_id() }, [3u8; 32]);
+        let there = LinkCard {
+            site: "The Example".into(),
+            about: "Three lines\nof it".into(),
+            color: Some(0x1e2327),
+            video: true,
+            wide: true,
+            picture: Some(picture(864, 454)),
+            ..card("https://example.com/a?b=c", "A page")
+        };
+        let body = Body { text: "see https://example.com/a?b=c".into(), files: vec![], links: vec![there.clone()] };
+        let s = seal(&id, 1, &kref, &key, &body);
+        assert_eq!(s.ct.len(), sealed_len(&body));
+        let got = open(1, &id.user_id(), &key, &s).unwrap();
+        assert_eq!(got.links, [LinkCard { about: "Three lines of it".into(), ..there }]);
+
+        // As an older Pyr reads it: the text, and no picture that wasn't sent.
+        #[derive(Deserialize)]
+        struct Before {
+            text: String,
+            #[serde(default)]
+            files: Vec<SealedFile>,
+        }
+        let old: Before = serde_json::from_slice(&serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!((old.text.as_str(), old.files.len()), ("see https://example.com/a?b=c", 0));
+        // One of its own has none, and none of a message without links says anything of them.
+        assert_eq!(serde_json::from_str::<Body>(r#"{"text":"hi"}"#).unwrap().links, []);
+        assert!(!serde_json::to_string(&Body { text: "hi".into(), ..Default::default() }).unwrap().contains("links"));
+        // From a Pyr to come.
+        let odd = r#"{"text":"hi","links":[{"url":"https://a.example","title":7},{"url":"https://b.example","title":"B","more":{"x":1}}]}"#;
+        assert_eq!(serde_json::from_str::<Body>(odd).unwrap().links, [card("https://b.example", "B")]);
+        assert_eq!(serde_json::from_str::<Body>(r#"{"text":"hi","links":"all of them"}"#).unwrap().links, []);
+    }
+
+    /// Whoever wrote it (a changed Pyr can write anything), a card is only ever a web page's, one
+    /// line of each of its words, with a picture of a size there is.
+    #[test]
+    fn a_card_is_only_shown_as_one_may_be() {
+        for no in ["", "example.com", "https://", "javascript:alert(1)", "file:///C:/x", "ftp://example.com", "https://example.com/a b", "https://example.com/\u{7}"] {
+            assert_eq!(card(no, "T").tidied(), None, "{no:?}");
+        }
+        assert_eq!(card(&format!("https://example.com/{}", "a".repeat(MAX_CARD_LINK)), "T").tidied(), None);
+        assert_eq!(card("https://example.com", " \u{200b} ").tidied(), None, "nothing to show");
+        let long = LinkCard { site: "s".repeat(99), about: "é ".repeat(500), ..card("http://example.com", "a\u{202e}b\n\n c 👩‍💻") }.tidied().unwrap();
+        assert_eq!((long.site.chars().count(), long.title.as_str()), (60, "ab c 👩‍💻"));
+        assert!(long.about.chars().count() <= 400 && long.about.ends_with("é…"), "{}", long.about);
+        let shown = |p: SealedFile| LinkCard { picture: Some(p), ..card("https://example.com/x.png", "") }.tidied();
+        assert!(shown(picture(640, 480)).is_some(), "a picture is enough");
+        for (w, h) in [(0, 480), (640, 0), (640, 9000)] {
+            assert_eq!(shown(picture(w, h)), None);
+        }
+        assert_eq!(shown(SealedFile { parts: vec!["p1".into()], ..picture(640, 480) }), None, "a file isn't a picture");
+        // No more of them than there's room for.
+        let id = Identity::generate();
+        let (kref, key) = (KeyRef { owner: id.user_id(), id: new_key_id() }, [3u8; 32]);
+        let body = Body { text: "x".into(), files: vec![], links: (0..9).map(|i| card(&format!("https://{i}.example"), "T")).collect() };
+        assert_eq!(open(1, &id.user_id(), &key, &seal(&id, 1, &kref, &key, &body)).unwrap().links.len(), MAX_LINK_CARDS);
+    }
+
     fn key_of(id: &Identity) -> (MessageKeys, MessageKey) {
         let k = MessageKeys::derive(id);
         let p = k.publication(id);
@@ -427,7 +594,7 @@ mod tests {
         stolen.user = bob.user_id();
         assert_eq!(stolen.verified(), None);
 
-        let body = Body { text: "meet at the fire".into(), files: vec![] };
+        let body = Body { text: "meet at the fire".into(), ..Default::default() };
         let s = seal(&alice, ch, &kref, &secret, &body);
         assert!(s.well_formed());
         assert_eq!(open(ch, &alice.user_id(), &secret, &s), Ok(body.clone()));
@@ -457,9 +624,9 @@ mod tests {
         let id = Identity::generate();
         let kref = KeyRef { owner: id.user_id(), id: new_key_id() };
         let key = crypto::random_bytes::<32>();
-        let s = seal(&id, 1, &kref, &key, &Body { text: "  hi\u{7}\nthere\t ".into(), files: vec![] });
+        let s = seal(&id, 1, &kref, &key, &Body { text: "  hi\u{7}\nthere\t ".into(), ..Default::default() });
         assert_eq!(open(1, &id.user_id(), &key, &s).unwrap().text, "hi\nthere");
-        let long = seal(&id, 1, &kref, &key, &Body { text: "x".repeat(crate::MAX_MESSAGE_CHARS + 1), files: vec![] });
+        let long = seal(&id, 1, &kref, &key, &Body { text: "x".repeat(crate::MAX_MESSAGE_CHARS + 1), ..Default::default() });
         assert_eq!(open(1, &id.user_id(), &key, &long), Err(OpenError::Damaged));
     }
 }

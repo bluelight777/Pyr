@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 use pyr_proto::b64;
 use pyr_proto::control::{Attachment, ChannelId, Event, FileKind, Lock, Message, MessageId, Request, SEALED_FEATURE, UserId};
 use pyr_proto::crypto::Identity;
-use pyr_proto::sealed::{self, Body, KeyRef, KeyShare, MAX_KEYS_ASKED, MAX_SHARES, MessageKey, MessageKeys, NewShare, OpenError, SealedFile};
+use pyr_proto::control::MAX_ATTACHMENTS_PER_MESSAGE;
+use pyr_proto::sealed::{self, Body, KeyRef, KeyShare, LinkCard, MAX_KEYS_ASKED, MAX_LINK_CARDS, MAX_SEALED_CT, MAX_SHARES, MessageKey, MessageKeys, NewShare, OpenError, SealedFile};
 
 use crate::Shared;
 use crate::net;
@@ -26,6 +27,18 @@ const SEALED_MIME: &str = "application/octet-stream";
 const ASK_AGAIN: Duration = Duration::from_secs(20);
 /// A key given to someone isn't given again for this long, however often they ask.
 const GIVE_AGAIN: Duration = Duration::from_secs(60);
+
+/// (0.16.25) A link's card on its way out: what it says, and its picture (a PNG or JPEG no bigger than
+/// a card shows it).
+#[derive(Clone, Debug, Default)]
+pub struct NewCard {
+    pub card: LinkCard,
+    pub picture: Option<Arc<Vec<u8>>>,
+}
+
+/// Makes the cards of a message's links. It may wait a moment for the pages they're read from, on a
+/// thread of its own; the message goes once it's done.
+pub type Cards = Box<dyn FnOnce() -> Vec<NewCard> + Send>;
 
 /// The key I write with in one conversation, and who I've given it to.
 struct Outbound {
@@ -114,6 +127,7 @@ impl Book {
 /// Opens one message in place: its text and pictures, and whether it could be (`Lock`).
 /// The key it needs, when this Pyr doesn't have it.
 fn open_message(book: &mut Book, server: &str, m: &mut Message) -> Option<KeyRef> {
+    m.links.clear();
     let Some(s) = m.sealed.clone() else {
         m.lock = Lock::Plain;
         return None;
@@ -151,6 +165,22 @@ fn open_message(book: &mut Book, server: &str, m: &mut Message) -> Option<KeyRef
     match result {
         Ok(body) => {
             m.content = body.text;
+            // Its links' cards. A picture of one is among the message's on the server, or there's none.
+            m.links = body
+                .links
+                .into_iter()
+                .map(|mut c| {
+                    c.picture = c.picture.filter(|p| from_server.iter().any(|a| a.id == p.id)).filter(|p| match b64::decode_array::<32>(&p.key) {
+                        Some(key) => {
+                            book.files.insert(p.id.clone(), key);
+                            true
+                        }
+                        None => false,
+                    });
+                    c
+                })
+                .filter(LinkCard::shows)
+                .collect();
             let sent_with = body.files.len();
             m.attachments = body
                 .files
@@ -430,8 +460,20 @@ pub fn on_for(shared: &Shared, server: &str) -> bool {
     shared.state.read_recursive().server(server).is_some_and(|s| s.has(SEALED_FEATURE))
 }
 
-/// Sends a message (with pictures: file name, bytes), encrypted where the server encrypts.
-/// `progress` hears "Uploading 1 of 2…" and such.
+/// `body` with as many of `cards` as it has room for (the last left out first: the words and the
+/// pictures sent come before them). A picture of theirs isn't up yet, so room is kept for its name; one
+/// that's nothing but its picture has only that to come.
+fn with_cards<'a>(body: &mut Body, cards: impl Iterator<Item = &'a NewCard>) {
+    const PICTURE: usize = 500;
+    let cards = cards.filter_map(|n| n.card.clone().trimmed().filter(|c| c.shows() || n.picture.is_some()));
+    body.links.extend(cards.take(MAX_LINK_CARDS.saturating_sub(body.links.len())));
+    while !body.links.is_empty() && sealed::sealed_len(body) + PICTURE * body.links.len() > MAX_SEALED_CT {
+        body.links.pop();
+    }
+}
+
+/// Sends a message (with pictures: file name, bytes, and its links' `cards`), encrypted where the
+/// server encrypts. `progress` hears "Uploading 1 of 2…" and such.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send(
     shared: &Arc<Shared>,
@@ -442,6 +484,7 @@ pub(crate) async fn send(
     reply_to: Option<MessageId>,
     nonce: String,
     files: Vec<(String, Arc<Vec<u8>>)>,
+    cards: Vec<NewCard>,
     progress: &(dyn Fn(Option<String>) + Send + Sync),
 ) -> Result<(), String> {
     let on = on_for(shared, server);
@@ -453,7 +496,7 @@ pub(crate) async fn send(
     let conn = if files.is_empty() { None } else { Some(h.connection().ok_or("not connected")?) };
     let key = if on { Some(outbound(shared, server, h, channel).await?) } else { None };
     let mut ids = Vec::new();
-    let mut body = Body { text: text.clone(), files: Vec::new() };
+    let mut body = Body { text: text.clone(), ..Default::default() };
     for (i, (name, bytes)) in files.iter().enumerate() {
         progress(Some(format!("Uploading {} of {}…", i + 1, files.len())));
         let conn = conn.as_ref().expect("connected for files");
@@ -471,6 +514,26 @@ pub(crate) async fn send(
         // We have the bytes already: no need to download our own upload.
         shared.files.lock().insert(id.clone(), bytes.clone());
         ids.push(id);
+    }
+    if on {
+        with_cards(&mut body, cards.iter());
+        for c in &mut body.links {
+            // (A card whose picture there's no room for, or that doesn't go up, does without.)
+            let Some(bytes) = cards.iter().find(|n| n.card.url == c.url).and_then(|n| n.picture.clone()) else { continue };
+            let (Some(mime), Some((width, height))) = (pyr_proto::control::sniff_image(&bytes), pyr_proto::control::image_size(&bytes)) else { continue };
+            let Some(conn) = h.connection().filter(|_| ids.len() < MAX_ATTACHMENTS_PER_MESSAGE) else { continue };
+            let (fkey, ct) = sealed::seal_file(&bytes);
+            match net::file_put(&conn, FileKind::Sealed, "", SEALED_MIME, &ct).await {
+                Ok(id) => {
+                    shared.sealed.lock().files.insert(id.clone(), fkey);
+                    c.picture = Some(SealedFile { id: id.clone(), name: String::new(), mime: mime.to_string(), size: bytes.len() as u64, width, height, key: b64::encode(&fkey), parts: Vec::new() });
+                    shared.files.lock().insert(id.clone(), bytes);
+                    ids.push(id);
+                }
+                Err(e) => tracing::warn!("a link's picture didn't go up: {e:#}"),
+            }
+        }
+        body.links.retain(LinkCard::shows);
     }
     progress(None);
     let req = match key {
@@ -491,13 +554,15 @@ pub(crate) async fn send_file(shared: &Arc<Shared>, server: &str, h: &ServerHand
     }
     let (key_ref, key) = outbound(shared, server, h, channel).await?;
     let ids = file.parts.clone();
-    let body = Body { text: String::new(), files: vec![file] };
+    let body = Body { files: vec![file], ..Default::default() };
     let s = sealed::seal(&shared.identity, channel, &key_ref, &key, &body);
     ask(h, Request::SendMessage { channel_id: channel, content: String::new(), reply_to: None, nonce, attachments: ids, sealed: Some(s) }).await.map(|_| ())
 }
 
-/// Changes a message of mine, encrypted where the server encrypts (its pictures stay).
-pub(crate) async fn edit(shared: &Arc<Shared>, server: &str, h: &ServerHandle, message_id: MessageId, text: String) -> Result<(), String> {
+/// Changes a message of mine, encrypted where the server encrypts. Its pictures stay, and the cards of
+/// the links still in it. One that's new has a card from `cards`, without its picture: nothing is
+/// attached to a message that's there.
+pub(crate) async fn edit(shared: &Arc<Shared>, server: &str, h: &ServerHandle, message_id: MessageId, text: String, cards: Vec<NewCard>) -> Result<(), String> {
     if !on_for(shared, server) {
         return ask(h, Request::EditMessage { message_id, content: text, sealed: None }).await.map(|_| ());
     }
@@ -527,7 +592,12 @@ pub(crate) async fn edit(shared: &Arc<Shared>, server: &str, h: &ServerHandle, m
             })
             .collect()
     };
-    let s = sealed::seal(&shared.identity, m.channel_id, &key_ref, &key, &Body { text, files });
+    let mut links = m.links.clone();
+    links.retain(|c| text.contains(&c.url));
+    let new: Vec<NewCard> = cards.into_iter().filter(|n| !links.iter().any(|l| l.url == n.card.url)).map(|n| NewCard { card: LinkCard { wide: false, ..n.card }, picture: None }).collect();
+    let mut body = Body { text, files, links };
+    with_cards(&mut body, new.iter());
+    let s = sealed::seal(&shared.identity, m.channel_id, &key_ref, &key, &body);
     ask(h, Request::EditMessage { message_id, content: String::new(), sealed: Some(s) }).await.map(|_| ())
 }
 
@@ -584,6 +654,45 @@ pub(crate) fn open_download(shared: &Shared, id: &str, bytes: Vec<u8>) -> Result
 mod tests {
     use super::*;
 
+    /// (0.16.25) The longest message there is, with ten pictures and its links' cards as long as they come,
+    /// just goes. One longer on the way than it looks (characters nobody sees, six bytes each there) still
+    /// goes whole, and the cards there's no room for are left out.
+    #[test]
+    fn cards_take_only_the_room_there_is() {
+        let file = |i: u32| SealedFile { id: format!("{i:022}"), name: "\u{1F525}".repeat(100), mime: "image/jpeg".into(), size: 8 << 20, width: 8192, height: 8192, key: b64::encode(&[7; 32]), parts: Vec::new() };
+        let card = |i: u32| NewCard {
+            card: LinkCard {
+                url: format!("https://example.com/{i}{}", "p".repeat(1900)),
+                site: "\u{1F525}".repeat(60),
+                title: "\u{1F525}".repeat(200),
+                about: "\u{1F525}".repeat(400),
+                ..Default::default()
+            },
+            picture: None,
+        };
+        let cards: Vec<NewCard> = (0..5).map(card).collect();
+        for (c, fit) in [('\u{1F525}', 3), ('\u{1}', 1)] {
+            let full = Body { text: c.to_string().repeat(pyr_proto::MAX_MESSAGE_CHARS), files: (0..10).map(file).collect(), links: Vec::new() };
+            assert!(sealed::sealed_len(&full) < MAX_SEALED_CT);
+            let mut body = full.clone();
+            with_cards(&mut body, cards.iter());
+            assert_eq!(body.links.len(), fit);
+            for l in &mut body.links {
+                l.picture = Some(SealedFile { name: String::new(), ..file(99) });
+            }
+            assert!(sealed::sealed_len(&body) <= MAX_SEALED_CT, "with their pictures named too");
+            assert_eq!((&body.text, &body.files), (&full.text, &full.files));
+        }
+        // With room, as many as a message has; and none of what isn't a card.
+        let mut body = Body { text: "hi".into(), ..Default::default() };
+        let link = |url: &str, picture: bool| NewCard { card: LinkCard { url: url.into(), ..Default::default() }, picture: picture.then(|| Arc::new(vec![1])) };
+        let odd = [link("", true), link("https://example.com/nothing", false), link("https://example.com/a.png", true)];
+        with_cards(&mut body, odd.iter().chain(&cards));
+        assert_eq!(body.links.len(), MAX_LINK_CARDS);
+        assert_eq!(body.links[0].url, "https://example.com/a.png", "one that's all picture, still to come");
+        assert!(body.links[1].url.starts_with("https://example.com/0"));
+    }
+
     /// A message that comes before its key keeps its pictures, and shows them once the key
     /// comes (0.13.4: they were lost, and the message showed no picture for good).
     #[test]
@@ -594,7 +703,7 @@ mod tests {
         let key_ref = KeyRef { owner: alice.user_id(), id: sealed::new_key_id() };
         let secret = [9u8; 32];
         let file = SealedFile { id: "f1".into(), name: "dot.png".into(), mime: "image/png".into(), size: 70, width: 1, height: 1, key: b64::encode(&[3u8; 32]), parts: Vec::new() };
-        let body = Body { text: "look".into(), files: vec![file] };
+        let body = Body { text: "look".into(), files: vec![file], ..Default::default() };
         let on_server = Attachment { id: "f1".into(), name: String::new(), mime: SEALED_MIME.into(), size: 86, width: 0, height: 0, parts: 0, expired: false };
         let mut m = Message {
             id: 1,
@@ -610,6 +719,7 @@ mod tests {
             lock: Lock::Plain,
             held: Vec::new(),
             lost: 0,
+            links: Vec::new(),
         };
         let mut book = Book::new(&me);
         // No key yet: waiting, nothing shown.
@@ -636,7 +746,7 @@ mod tests {
         let key_ref = KeyRef { owner: alice.user_id(), id: sealed::new_key_id() };
         let secret = [5u8; 32];
         let file = SealedFile { id: "f2".into(), name: "a.png".into(), mime: "image/png".into(), size: 70, width: 1, height: 1, key: b64::encode(&[4u8; 32]), parts: Vec::new() };
-        let body = Body { text: String::new(), files: vec![file] };
+        let body = Body { files: vec![file], ..Default::default() };
         let mut m = Message {
             id: 2,
             channel_id: channel,
@@ -651,6 +761,7 @@ mod tests {
             lock: Lock::Plain,
             held: Vec::new(),
             lost: 0,
+            links: Vec::new(),
         };
         let mut book = Book::new(&alice);
         book.add_key("srv", channel, &key_ref, secret);

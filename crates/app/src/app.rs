@@ -25,8 +25,10 @@ pub enum Act {
     OpenJoin,
     RemoveServer(String),
     Retry(String),
-    Send { key: String, channel: ChannelId, text: String, reply_to: Option<MessageId>, files: Vec<(String, Vec<u8>)> },
-    Edit { key: String, id: MessageId, text: String },
+    /// (`cards`: its links' cards, being made: for what I wrote myself, never for what a plugin sends,
+    /// or it could have any page asked.)
+    Send { key: String, channel: ChannelId, text: String, reply_to: Option<MessageId>, files: Vec<(String, Vec<u8>)>, cards: Option<pyr_engine::sealed::Cards> },
+    Edit { key: String, id: MessageId, text: String, cards: Option<pyr_engine::sealed::Cards> },
     Delete { key: String, id: MessageId },
     React { key: String, id: MessageId, emoji: String, add: bool },
     LoadHistory { key: String, channel: ChannelId, older: bool },
@@ -610,8 +612,9 @@ pub struct UiState {
     /// (`Settings::youtube_previews`, as of this frame).
     pub youtube: crate::youtube::Previews,
     pub youtube_previews: bool,
-    /// Other links' previews (`Settings::link_previews`, as of this frame).
-    pub links: crate::links::Previews,
+    /// The cards of other links I write, and whether there are any (`Settings::link_previews`, as of
+    /// this frame).
+    pub links: crate::links::Maker,
     pub link_previews: bool,
     #[cfg(feature = "shots")]
     pub shots: crate::shots::Shots,
@@ -878,8 +881,8 @@ impl PyrApp {
                 }
             }
             Act::Retry(k) => e.retry_server(&k),
-            Act::Send { key, channel, text, reply_to, files } => e.send_message_with(&key, channel, &text, reply_to, files),
-            Act::Edit { key, id, text } => e.edit_message(&key, id, &text),
+            Act::Send { key, channel, text, reply_to, files, cards } => e.send_message_with(&key, channel, &text, reply_to, files, cards),
+            Act::Edit { key, id, text, cards } => e.edit_message(&key, id, &text, cards),
             Act::Delete { key, id } => e.delete_message(&key, id),
             Act::React { key, id, emoji, add } => e.react(&key, id, &emoji, add),
             Act::LoadHistory { key, channel, older } => e.load_history(&key, channel, older),
@@ -1702,7 +1705,7 @@ impl eframe::App for PyrApp {
         // What plugins handed back: add-ons' messages to send, notices.
         for o in self.plugins.step() {
             match o {
-                crate::plugins::Outcome::Send { key, channel, text, reply_to } => acts.push(Act::Send { key, channel, text, reply_to, files: Vec::new() }),
+                crate::plugins::Outcome::Send { key, channel, text, reply_to } => acts.push(Act::Send { key, channel, text, reply_to, files: Vec::new(), cards: None }),
                 crate::plugins::Outcome::Toast(t, error) => acts.push(Act::Toast(t, error)),
                 crate::plugins::Outcome::Installed(id) => self.plugin_installed(&id, &mut acts),
             }
@@ -1721,7 +1724,7 @@ impl eframe::App for PyrApp {
             let news = engine.take_prop_news(&key);
             let window = self.ui.prop_bets_told.as_ref().and_then(|t| t.as_ref()).is_some_and(|t| t.0 == key);
             for prop in news.opened {
-                acts.push(Act::Send { key: key.clone(), channel: prop.channel_id, text: crate::props::message_for(&prop), reply_to: None, files: Vec::new() });
+                acts.push(Act::Send { key: key.clone(), channel: prop.channel_id, text: crate::props::message_for(&prop), reply_to: None, files: Vec::new(), cards: None });
             }
             for (_, text, _) in news.notes {
                 if window {

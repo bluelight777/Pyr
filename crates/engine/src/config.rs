@@ -245,8 +245,9 @@ pub struct Settings {
     /// (0.16.5) YouTube links in chat show the video's preview (its picture, title and
     /// channel, from YouTube) under their message.
     pub youtube_previews: bool,
-    /// Pages linked in chat show their title, a few lines and a picture under the message (what
-    /// they say of themselves for that: Open Graph), asked for from here.
+    /// (0.16.25) Pages linked in chat show their title, a few lines and a picture under the message:
+    /// what they say of themselves for that (Open Graph), asked for by the Pyr of whoever writes the
+    /// link, and sent in the message. Off: none are asked for here, and none shown.
     pub link_previews: bool,
     /// Pyr Casino's keys as changed from each move's own (0.13.26, 0.13.28's names): a move
     /// ("slots.spin", "bj.hit"...) and its keys ("Space", "Ctrl+Shift+W"), two at most, none

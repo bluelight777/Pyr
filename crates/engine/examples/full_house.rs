@@ -114,7 +114,7 @@ fn main() -> Result<()> {
             _ => None,
         };
         let had = with.is_some();
-        e.send_message_with(k, ch, &text, None, with.into_iter().collect());
+        e.send_message_with(k, ch, &text, None, with.into_iter().collect(), None);
         std::thread::sleep(Duration::from_millis(if had { 400 } else { 130 }));
     }
     std::thread::sleep(Duration::from_secs(5));

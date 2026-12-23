@@ -1659,9 +1659,9 @@ fn moving_pictures(ui: &mut egui::Ui, draft: &mut Settings) {
     toggle_row(
         ui,
         &mut draft.link_previews,
-        "Show previews of other links",
-        "A page linked in chat shows its title, a few lines and its picture under the message. Your PC asks the site for them, so the \
-         site sees your address, as if you'd opened it. A link written <like this> has none.",
+        "Previews of other links",
+        "A page linked in chat shows its title, a few lines and its picture under the message. They come with the message: when you \
+         write a link, your PC asks that site for them, and the people reading ask it nothing. A link written <like this> has none.",
     );
 }
 
