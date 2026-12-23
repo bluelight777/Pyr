@@ -711,7 +711,6 @@ channels to minimize/maximize like Discord. when the channel is hidden, show the
   open, the call you're in and news in view, and folded voice channels say how many people are in them.
 - The version and the Update button are on top on Linux too, and a server tells its people's Pyrs which version
   it runs, so they look for an update the moment there's one, and ping.
-@@RELEASED@@
 
 0.16.24 (Dec 23): less than a third of the memory and the processor; a graphics card that goes away takes
 nothing with it; a game's share that keeps its frame rate, and says what's slow; zoom on a share; the tray
