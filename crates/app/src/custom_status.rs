@@ -6,9 +6,12 @@
 //! friends list, and as a thought by my picture on my profile. The engine keeps it and tells the servers
 //! that know of it (`Engine::say_custom_status`, `CUSTOM_STATUS_FEATURE`); one that runs an older Pyr
 //! doesn't show it, and the window says so.
+//!
+//! (Kainz made one too, in his pull request: the picture was his, and the offer on my own card, the click
+//! that changes it there, a new thing to say each day, and Edit Profile are.)
 
 use chrono::{Local, TimeZone};
-use eframe::egui::{self, Align, Align2, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
 use pyr_engine::state::AppState;
 use pyr_proto::control::{CUSTOM_STATUS_FEATURE, CUSTOM_STATUS_MAX, CustomStatus, Member};
 
@@ -17,8 +20,19 @@ use crate::dialogs::{field_label, title};
 use crate::emoji::{self, Laid};
 use crate::{icons, theme};
 
-/// What the box and the thought over it say while there's nothing in them.
-const HINT: &str = "A few words, an emoji, or both";
+/// What to say, when nothing's been said: another one each day.
+fn idea() -> &'static str {
+    const IDEAS: [&str; 7] = [
+        "What are you up to?",
+        "Best thing you ate this week?",
+        "What's stuck in your head?",
+        "What are you playing?",
+        "How's the weather there?",
+        "What are you putting off?",
+        "Seen anything good lately?",
+    ];
+    IDEAS[(pyr_proto::now_ms() / 86_400_000).rem_euclid(7) as usize]
+}
 
 /// How long it stays: the window's Clear after.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,11 +110,24 @@ pub fn thought_size(words: &Laid) -> egui::Vec2 {
     (words.size() + PAD * 2.0).max(vec2(34.0, 34.0))
 }
 
+/// How a thought looks: someone's own, only an offer to say something, or (`Lit`) under the pointer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    Said,
+    Offer,
+    Lit,
+}
+
 /// Someone's words as a thought, its corner at `at`: a bubble, and two small ones down to their picture at
 /// its left.
-pub fn thought(p: &egui::Painter, at: egui::Pos2, words: &Laid) -> Rect {
+pub fn thought(p: &egui::Painter, at: egui::Pos2, words: &Laid, look: Look) -> Rect {
     let r = Rect::from_min_size(at, thought_size(words));
-    let (fill, line) = (theme::ELEV(), Stroke::new(1.0f32, theme::LINE()));
+    let (fill, line) = match look {
+        Look::Said => (theme::ELEV(), theme::LINE()),
+        Look::Offer => (theme::SIDE(), theme::DIM().gamma_multiply(0.7)),
+        Look::Lit => (theme::ELEV2(), theme::LINE()),
+    };
+    let line = Stroke::new(1.0f32, line);
     p.circle(pos2(r.left() - 5.5, r.bottom() + 5.0), 3.2, fill, line);
     p.circle(pos2(r.left() + 4.0, r.bottom() - 1.0), 6.0, fill, line);
     p.rect(r, theme::r(12), fill, line, egui::StrokeKind::Inside);
@@ -108,6 +135,54 @@ pub fn thought(p: &egui::Painter, at: egui::Pos2, words: &Laid) -> Rect {
     p.circle_filled(pos2(r.left() + 5.5, r.bottom() - 3.5), 4.2, fill);
     words.paint(p, r.center() - words.size() / 2.0);
     r
+}
+
+/// The top of someone's card: where their picture goes, and whether mine was clicked, to say something
+/// else.
+pub struct OnCard {
+    pub at: egui::Pos2,
+    pub clicked: bool,
+}
+
+/// The top of a profile card (260 across): room for their picture, 72 by 72, and what they say by it. On
+/// mine there's an offer to say something while I say nothing, and a click on either sets it.
+pub fn on_card(ui: &mut egui::Ui, st: &AppState, uid: &str, member: Option<&Member>) -> OnCard {
+    let me = uid == st.my_uid;
+    let says = member.and_then(|m| of(st, m, pyr_proto::now_ms()));
+    let Some(words) = says.or(me.then(idea)) else {
+        let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+        return OnCard { at: r.min, clicked: false };
+    };
+    let ink = if says.is_some() { theme::TEXT() } else { theme::MUTED() };
+    let words = Laid::new(ui.painter(), words, theme::font(13.0), ink, 260.0 - 86.0 - 2.0 * PAD.x, 5);
+    let size = thought_size(&words);
+    let (r, _) = ui.allocate_exact_size(vec2(260.0, (size.y + 12.0).max(72.0)), Sense::hover());
+    let at = pos2(r.left() + 86.0, r.top() + 4.0);
+    let resp = ui.interact(Rect::from_min_size(at, size), ui.id().with("says"), if me { Sense::click() } else { Sense::hover() });
+    let look = if me && resp.hovered() { Look::Lit } else if says.is_some() { Look::Said } else { Look::Offer };
+    thought(ui.painter(), at, &words, look);
+    let clicked = if me {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if says.is_some() { "Change your status" } else { "Set a custom status" }).clicked()
+    } else {
+        if let Some(t) = says.filter(|_| words.cut()) {
+            resp.on_hover_text(emoji::without_emoji(t));
+        }
+        false
+    };
+    OnCard { at: r.min, clicked }
+}
+
+/// A wide button in the accent with an icon before its words.
+pub(crate) fn icon_primary(ui: &mut egui::Ui, text: &str, draw: impl FnOnce(&egui::Painter, Rect, Color32)) -> egui::Response {
+    let resp = ui.add(theme::primary_button("").min_size(vec2(ui.available_width(), 32.0)));
+    let ink = theme::on_ember();
+    let g = ui.painter().layout_no_wrap(text.to_string(), theme::bold_font(14.0), ink);
+    let w = 15.0 + 8.0 + g.size().x;
+    let x = resp.rect.center().x - w / 2.0;
+    draw(ui.painter(), Rect::from_center_size(pos2(x + 7.5, resp.rect.center().y), vec2(15.0, 15.0)), ink);
+    ui.painter().galley(pos2(x + 23.0, resp.rect.center().y - g.size().y / 2.0), g, ink);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// One of a few to choose from, side by side. Whether it was clicked.
@@ -139,7 +214,7 @@ pub fn menu_row(ui: &mut egui::Ui, st: &AppState) -> Option<bool> {
     let (x, w) = (r.left() + 32.0, r.width() - 32.0 - if mine.is_some() { 36.0 } else { 8.0 });
     let (first, second) = match mine {
         Some(c) => (c.text.as_str(), till(c.until)),
-        None => ("Set a custom status", "What's going on, shown by your name".into()),
+        None => ("Set a custom status", idea().into()),
     };
     emoji::paint_text(p, pos2(x, r.center().y - 8.0), Align2::LEFT_CENTER, first, theme::bold_font(13.5), theme::TEXT(), Some(w));
     p.text(pos2(x, r.center().y + 9.0), Align2::LEFT_CENTER, second, theme::font(11.5), theme::MUTED());
@@ -231,7 +306,7 @@ impl PyrApp {
         let w = ui.available_width();
         // (As people get it: on one line, nothing unseen in it.)
         let said = CustomStatus::new(text, None);
-        let (words, ink) = said.as_ref().map_or((HINT, theme::DIM()), |c| (c.text.as_str(), theme::TEXT()));
+        let (words, ink) = said.as_ref().map_or((idea(), theme::DIM()), |c| (c.text.as_str(), theme::TEXT()));
         let words = Laid::new(ui.painter(), words, theme::font(14.0), ink, w - 78.0 - 16.0 - 2.0 * PAD.x, 4);
         let size = thought_size(&words);
         let (r, _) = ui.allocate_exact_size(vec2(w, (size.y + 40.0).max(76.0)), Sense::hover());
@@ -240,7 +315,7 @@ impl PyrApp {
         let face = self.my_face_moving(ui.ctx(), true);
         avatar(ui.painter(), c, 21.0, &st.my_uid, &st.my_name, false, theme::SIDE_DARK(), face);
         status_dot(ui.painter(), c + vec2(15.5, 15.5), Presence::mine(st), theme::SIDE_DARK());
-        thought(ui.painter(), pos2(r.left() + 78.0, r.top() + 13.0), &words);
+        thought(ui.painter(), pos2(r.left() + 78.0, r.top() + 13.0), &words, if said.is_some() { Look::Said } else { Look::Offer });
     }
 
     /// Its words: a box with the emoji in color, and the emoji button by it. Whether Enter was pressed in
@@ -256,7 +331,7 @@ impl PyrApp {
             };
             let out = egui::TextEdit::singleline(text)
                 .id(id)
-                .hint_text(HINT)
+                .hint_text(idea())
                 .char_limit(CUSTOM_STATUS_MAX)
                 .desired_width(w)
                 .min_size(vec2(0.0, 38.0))

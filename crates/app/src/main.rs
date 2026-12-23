@@ -15,7 +15,11 @@ mod create;
 mod custom_status;
 mod dialogs;
 mod draw;
+mod icon_art;
 mod icons;
+mod links;
+#[cfg(feature = "shots")]
+mod shots;
 mod avatar_edit;
 mod emoji;
 mod emoji_picker;
@@ -223,7 +227,7 @@ fn main() -> eframe::Result<()> {
     };
     // Opening with Windows follows the setting (only for your own identity, not test profiles).
     let start_settings = pyr_engine::config::load_config(&config_dir).settings;
-    if profile.is_none() {
+    if profile.is_none() && !pyr_proto::env_set("HOME") {
         autostart::apply(start_settings.start_with_windows);
     }
     if autostart {

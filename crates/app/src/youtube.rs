@@ -417,8 +417,7 @@ impl crate::app::PyrApp {
         let c = pic.center();
         p.circle_filled(c, 28.0, if hot { theme::EMBER() } else { Color32::from_rgba_unmultiplied(12, 10, 10, 190) });
         p.circle_stroke(c, 28.0, Stroke::new(2.0f32, Color32::from_white_alpha(if hot { 230 } else { 150 })));
-        let s = 11.0;
-        p.add(egui::Shape::convex_polygon(vec![c + vec2(-s * 0.6, -s), c + vec2(-s * 0.6, s), c + vec2(s * 1.1, 0.0)], Color32::WHITE, Stroke::NONE));
+        crate::icons::play(&p, Rect::from_center_size(c, vec2(33.0, 33.0)), Color32::WHITE);
         if ready {
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Watch on YouTube");
             if resp.clicked() {

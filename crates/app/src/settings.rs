@@ -273,14 +273,8 @@ fn paint_switch(ui: &egui::Ui, r: Rect, on: bool, hovered: bool, id: egui::Id) {
     let c = pos2(x, r.center().y);
     p.circle_filled(c + vec2(0.0, 1.0), rad, Color32::from_black_alpha(45));
     p.circle_filled(c, rad, Color32::WHITE);
-    let k = rad * 0.5;
-    if t > 0.5 {
-        p.add(egui::Shape::line(vec![c + vec2(-k, 0.0), c + vec2(-k * 0.25, k * 0.75), c + vec2(k, -k * 0.7)], Stroke::new(2.0f32, track)));
-    } else {
-        let k = k * 0.8;
-        p.line_segment([c + vec2(-k, -k), c + vec2(k, k)], Stroke::new(2.0f32, track));
-        p.line_segment([c + vec2(-k, k), c + vec2(k, -k)], Stroke::new(2.0f32, track));
-    }
+    let mark = Rect::from_center_size(c, egui::Vec2::splat(rad * 1.55));
+    if t > 0.5 { icons::tick(p, mark, track) } else { icons::close(p, mark, track) }
 }
 
 /// A setting that's on or off: its name, what it does under it, and a switch on the right
@@ -679,7 +673,7 @@ fn nav_row(ui: &mut egui::Ui, open: bool, page: &Page) -> bool {
         0 => icons::person(p, ir, fg),
         1 => icons::mic(p, ir, fg, false),
         4 => icons::bell(p, ir, fg),
-        5 => icons::palette_mono(p, ir.shrink(1.0), fg, bg),
+        5 => icons::palette_mono(p, ir, fg),
         6 => icons::link(p, ir, fg),
         3 => icons::screen(p, ir, fg),
         _ => icons::info(p, ir, fg),
@@ -963,7 +957,8 @@ impl PyrApp {
             let x = band.left() + 24.0 + 92.0 + 18.0;
             let mut name_ui = ui.new_child(UiBuilder::new().max_rect(Rect::from_min_max(pos2(x, row.top() + 8.0), pos2(row.right() - 290.0, row.top() + 34.0))));
             crate::emoji::label(&mut name_ui, &st.my_name, theme::bold_font(20.0), theme::TEXT(), Some(row.width() - 290.0 - x + row.left()), &mut |_| None);
-            ui.painter().text(pos2(x, row.top() + 46.0), Align2::LEFT_CENTER, presence.label(), theme::font(13.0), theme::MUTED());
+            let says = crate::custom_status::mine(st, pyr_proto::now_ms()).map_or(presence.label(), |c| c.text.as_str());
+            crate::emoji::paint_text(ui.painter(), pos2(x, row.top() + 46.0), Align2::LEFT_CENTER, says, theme::font(13.0), theme::MUTED(), Some(row.right() - 300.0 - x));
             let mut buttons = ui.new_child(
                 UiBuilder::new().max_rect(Rect::from_min_max(pos2(row.right() - 300.0, row.top() + 6.0), pos2(row.right() - 16.0, row.top() + 44.0))).layout(Layout::right_to_left(Align::Center)),
             );
@@ -1660,6 +1655,13 @@ fn moving_pictures(ui: &mut egui::Ui, draft: &mut Settings) {
         "Show previews of YouTube links",
         "A YouTube link in chat shows the video's picture, title and channel under its message; click it to watch on YouTube. Pyr \
          asks YouTube for them, so YouTube sees your PC's address asking.",
+    );
+    toggle_row(
+        ui,
+        &mut draft.link_previews,
+        "Show previews of other links",
+        "A page linked in chat shows its title, a few lines and its picture under the message. Your PC asks the site for them, so the \
+         site sees your address, as if you'd opened it. A link written <like this> has none.",
     );
 }
 

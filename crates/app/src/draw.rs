@@ -201,22 +201,6 @@ fn toolbar(ui: &mut egui::Ui, area: Rect, full: bool, color: u8, width: u8, id: 
     picked
 }
 
-/// A pencil, writing: what the pen's buttons show (`ink`: the line it's drawn).
-fn pen_icon(p: &Painter, r: Rect, c: Color32, line: Color32) {
-    let s = r.width();
-    let at = |x: f32, y: f32| pos2(r.left() + x * s, r.top() + y * s);
-    // Its body, lying across, and its point.
-    let (a, b) = (at(0.33, 0.62), at(0.80, 0.15));
-    let along = (b - a).normalized();
-    let side = along.rot90() * s * 0.105;
-    p.add(Shape::convex_polygon(vec![a + side, b + side, b - side, a - side], c, Stroke::NONE));
-    p.add(Shape::convex_polygon(vec![a + side, a - side, a - along * s * 0.22], c.gamma_multiply(0.75), Stroke::NONE));
-    p.line_segment([b - along * s * 0.10 + side, b - along * s * 0.10 - side], Stroke::new((s * 0.05).max(1.0), Color32::from_black_alpha(140)));
-    // What it's writing: a wave under it.
-    let wave: Vec<Pos2> = (0..=10).map(|i| { let t = i as f32 / 10.0; at(0.10 + t * 0.62, 0.88 + (t * std::f32::consts::TAU * 1.5).sin() * 0.05) }).collect();
-    p.add(Shape::line(wave, Stroke::new((s * 0.08).max(1.5), line)));
-}
-
 /// How a button on the picture looks: the pen in hand, not mine to draw with yet, waiting for an
 /// answer, or drawing switched off.
 #[derive(Clone, Copy, PartialEq)]
@@ -240,7 +224,7 @@ fn button(ui: &mut egui::Ui, b: Rect, id: egui::Id, look: Look, line: Color32, t
         Look::Waiting => (theme::MUTED(), Color32::TRANSPARENT),
         Look::Off => (theme::TEXT().gamma_multiply(0.5), theme::TEXT().gamma_multiply(0.3)),
     };
-    pen_icon(p, b.shrink(b.width() * 0.2), c, line);
+    icons::pen(p, b.shrink(b.width() * 0.2), c, line);
     if look == Look::Waiting {
         // (Three dots where it'll write, one brighter at a time.)
         let t = ui.input(|i| i.time) as f32;

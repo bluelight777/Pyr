@@ -5151,6 +5151,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "url",
  "wasmi",
  "wat",
  "windows 0.62.2",

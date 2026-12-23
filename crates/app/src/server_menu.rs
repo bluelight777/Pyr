@@ -4,7 +4,8 @@
 //! hidden), my profile, what the server is, and leaving it.
 //!
 //! What I may not do isn't there: Server settings for those with something to run in them, Create channel
-//! for those who may. Its two boxes are ticked without closing it.
+//! for those who may. Its two boxes are ticked without closing it. (Kainz made one too, in his pull request:
+//! the picture was his, and Reconnect and what's copied are.)
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, pos2, vec2};
 use pyr_engine::config::Pings;
@@ -33,19 +34,23 @@ pub fn settings_tab(s: &ServerView) -> Option<u8> {
     }
 }
 
-/// What Copy server info copies: what the server is, and where, for someone who asks (no invite to it).
+/// What Copy server info copies: the server in a few lines, to paste somewhere. (Not where it is: that's
+/// what an invite's for.)
 pub fn info_text(s: &ServerView) -> String {
+    let n = |k: ChannelKind| s.channels.iter().filter(|c| c.kind == k).count();
+    let many = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     let mut t = vec![s.name.clone()];
-    if !s.address.is_empty() {
-        t.push(format!("Address: {}", s.address));
+    if !s.info.description.is_empty() {
+        t.push(s.info.description.clone());
+    }
+    t.push(format!("{}, {} online", many(s.members.len(), "member"), s.members.values().filter(|m| m.online).count()));
+    t.push(format!("{}, {}", many(n(ChannelKind::Text), "text channel"), many(n(ChannelKind::Voice), "voice channel")));
+    if let Some(o) = s.members.values().find(|m| m.role == pyr_proto::control::Role::Owner) {
+        t.push(format!("Owner: {}", o.name));
     }
     if !s.version.is_empty() {
-        t.push(format!("Server version: Pyr {}", s.version));
+        t.push(format!("Pyr {}", s.version));
     }
-    let people = s.members.len();
-    let online = s.members.values().filter(|m| m.online).count();
-    t.push(format!("Members: {people} ({online} online)"));
-    t.push(format!("Server ID: {}", s.key));
     t.join("\n")
 }
 
@@ -90,7 +95,8 @@ impl PyrApp {
         let end = x + g.size().x;
         p.galley(pos2(x, r.center().y - g.size().y / 2.0), g, theme::TEXT());
         let turn = ui.ctx().animate_bool_with_time(resp.id.with("turn"), open, 0.14);
-        crate::sections::arrow(p, pos2(end + 14.0, r.center().y), std::f32::consts::PI * turn, 1.35, if resp.hovered() || open { theme::TEXT() } else { theme::MUTED() });
+        let at = Rect::from_center_size(pos2(end + 14.0, r.center().y), vec2(12.0, 12.0));
+        icons::chevron(p, at, if resp.hovered() || open { theme::TEXT() } else { theme::MUTED() }, std::f32::consts::PI * turn);
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.ui.server_menu = if open { None } else { Some(s.key.clone()) };
         }
@@ -125,6 +131,10 @@ impl PyrApp {
                 }
                 if s.can(perm::MANAGE_CHANNELS) && row(ui, "Create channel", false, |p, r, c| icons::plus(p, r.shrink(3.0), c, 1.8)) {
                     self.ui.dialog = Some(Dialog::CreateChannel { key: key.clone(), kind: ChannelKind::Text, name: String::new(), access: ChannelAccess::default() });
+                    done = true;
+                }
+                if !s.status.is_connected() && row(ui, "Reconnect", false, |p, r, c| icons::refresh(p, r, c, 0.0)) {
+                    acts.push(Act::Retry(key.clone()));
                     done = true;
                 }
                 line(ui);
@@ -243,14 +253,18 @@ mod tests {
     #[test]
     fn the_info_copied_says_what_the_server_is_and_no_invite() {
         let mut s = ServerView::new("a-key".into(), "Campfire".into(), "camp.example:7777".into());
-        assert_eq!(info_text(&s), "Campfire\nAddress: camp.example:7777\nMembers: 0 (0 online)\nServer ID: a-key");
+        assert_eq!(info_text(&s), "Campfire\n0 members, 0 online\n0 text channels, 0 voice channels");
         s.version = "0.16.25".into();
+        s.info.description = "Marshmallows".into();
         for (id, online) in [("a", true), ("b", false), ("c", true)] {
-            s.members.insert(id.into(), pyr_proto::control::Member { user_id: id.into(), online, ..Default::default() });
+            s.members.insert(id.into(), pyr_proto::control::Member { user_id: id.into(), name: id.into(), online, ..Default::default() });
         }
+        s.members.get_mut("b").unwrap().role = pyr_proto::control::Role::Owner;
+        s.channels.push(pyr_proto::control::Channel { id: 1, name: "general".into(), ..Default::default() });
         let t = info_text(&s);
-        assert!(t.contains("Server version: Pyr 0.16.25") && t.contains("Members: 3 (2 online)"), "{t}");
-        assert!(!t.contains("pyr://") && !t.contains("http"));
+        assert_eq!(t, "Campfire\nMarshmallows\n3 members, 2 online\n1 text channel, 0 voice channels\nOwner: b\nPyr 0.16.25");
+        // Nothing in it says where the server is, nor lets anyone in.
+        assert!(!t.contains("camp.example") && !t.contains("a-key") && !t.contains("://"));
     }
 
     /// Server settings opens at what's mine to use there, and isn't offered to who has none of it.

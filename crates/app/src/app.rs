@@ -610,6 +610,11 @@ pub struct UiState {
     /// (`Settings::youtube_previews`, as of this frame).
     pub youtube: crate::youtube::Previews,
     pub youtube_previews: bool,
+    /// Other links' previews (`Settings::link_previews`, as of this frame).
+    pub links: crate::links::Previews,
+    pub link_previews: bool,
+    #[cfg(feature = "shots")]
+    pub shots: crate::shots::Shots,
     /// Folded runs of blocked messages that were opened (by their first message).
     pub shown_blocked: std::collections::HashSet<MessageId>,
     /// Friends page tab: 0 online, 1 all, 2 pending, 3 blocked, 4 add friend.
@@ -1552,6 +1557,8 @@ impl eframe::App for PyrApp {
             }
         }
         crate::watchdog::step("starting a frame");
+        #[cfg(feature = "shots")]
+        crate::shots::step(self, ctx);
         // Up after an update (a few frames in, so the window's on screen): the Pyr that updated
         // us can close.
         if self.frames_shown < 3 {
@@ -1605,6 +1612,7 @@ impl eframe::App for PyrApp {
             self.ui.anim_on = front;
             self.ui.play_gifs = engine.state().settings.play_gifs.clone();
             self.ui.youtube_previews = engine.state().settings.youtube_previews;
+            self.ui.link_previews = engine.state().settings.link_previews;
         }
         for e in pyr_engine::errors::take() {
             engine.shared.state.write().toast(e, true);
@@ -2617,6 +2625,8 @@ impl PyrApp {
         }
 
         self.soundboard_popup(ctx, st, acts);
+        #[cfg(feature = "shots")]
+        crate::shots::parts(ctx);
         self.profile_card(ctx, st, acts);
         self.server_menu(ctx, st, acts);
         self.addon_panels(ctx, st);
@@ -2684,22 +2694,17 @@ impl PyrApp {
                 let name = s.member_name(&uid);
                 let role = member.map(|m| m.role).unwrap_or(Role::Member);
                 let presence = if uid == st.my_uid { Presence::mine(st) } else { member.map(Presence::of).unwrap_or(Presence::Offline) };
-                // What they say is going on, as a thought by their picture (0.16.25).
-                let says = member
-                    .and_then(|m| crate::custom_status::of(st, m, pyr_proto::now_ms()))
-                    .map(|t| (t, crate::emoji::Laid::new(ui.painter(), t, theme::font(13.0), theme::TEXT(), 260.0 - 86.0 - 22.0, 5)));
-                let tall = says.as_ref().map_or(72.0, |(_, w)| (crate::custom_status::thought_size(w).y + 12.0).max(72.0));
-                let (r, about) = ui.allocate_exact_size(vec2(if says.is_some() { 260.0 } else { 72.0 }, tall), Sense::hover());
-                let c = r.left_top() + vec2(36.0, 36.0);
+                // What they say is going on, as a thought by their picture (0.16.25); on mine, an offer to
+                // say something, and a click sets it.
+                let says = crate::custom_status::on_card(ui, st, &uid, member);
+                let c = says.at + vec2(36.0, 36.0);
                 // (Their profile's open: a moving picture moves.)
                 let face = self.face_moving(ui.ctx(), s, &uid, true);
                 avatar(ui.painter(), c, 34.0, &uid, &name, false, theme::SIDE(), face);
                 status_dot(ui.painter(), c + vec2(25.0, 25.0), presence, theme::SIDE());
-                if let Some((t, words)) = &says {
-                    crate::custom_status::thought(ui.painter(), pos2(r.left() + 86.0, r.top() + 4.0), words);
-                    if words.cut() {
-                        about.on_hover_text(crate::emoji::without_emoji(t));
-                    }
+                if says.clicked {
+                    self.open_custom_status(st);
+                    chose = true;
                 }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -2781,6 +2786,13 @@ impl PyrApp {
                             acts.push(Act::Join { key: s.key.clone(), channel });
                             self.ui.watch_after_join = Some((s.key.clone(), channel, session, Instant::now()));
                         }
+                        chose = true;
+                    }
+                }
+                if uid == st.my_uid {
+                    ui.add_space(10.0);
+                    if crate::custom_status::icon_primary(ui, "Edit Profile", icons::pencil).clicked() {
+                        self.ui.dialog = Some(Dialog::Settings { tab: 0 });
                         chose = true;
                     }
                 }
@@ -3353,7 +3365,8 @@ impl PyrApp {
             let shown = st.shown(&s.key);
             for kind in [ChannelKind::Text, ChannelKind::Voice] {
                 let folded = shown.folded(kind);
-                let (clicked, head) = crate::sections::header(ui, s, kind, folded);
+                let out = |c: &pyr_proto::control::Channel| crate::sections::left_out(st, s, c, current == Some(c.id));
+                let (clicked, head) = crate::sections::header(ui, s, kind, folded, out);
                 if clicked {
                     acts.push(Act::Fold { key: s.key.clone(), kind, on: !folded });
                 }
@@ -3365,8 +3378,9 @@ impl PyrApp {
                     }
                 }
                 // Dragging channels into order (Manage channels, on servers that keep it): each
-                // row's place this frame, for where a dragged one would land. (Not while they're folded.)
-                let can_drag = !folded && s.can(perm::MANAGE_CHANNELS) && s.has(pyr_proto::control::CHANNEL_ORDER_FEATURE);
+                // row's place this frame, for where a dragged one would land. (Not while some may be left
+                // out: what it's dragged past couldn't be seen.)
+                let can_drag = !(folded || shown.hide_muted) && s.can(perm::MANAGE_CHANNELS) && s.has(pyr_proto::control::CHANNEL_ORDER_FEATURE);
                 let dragging = self.ui.channel_drag.as_ref().filter(|(k, _)| *k == s.key).map(|(_, c)| *c).filter(|d| s.channels.iter().any(|c| c.id == *d && c.kind == kind));
                 let mut rows: Vec<(ChannelId, Rect)> = Vec::new();
                 let mut dropped = false;
@@ -3376,15 +3390,7 @@ impl PyrApp {
                 // Moving people (Move members, on servers that can) by dragging them, like
                 // Discord's; anyone can drag themselves (that's joining).
                 let can_move = s.can(perm::MOVE_MEMBERS) && s.has(pyr_proto::control::MOVE_FEATURE);
-                for c in s.channels.iter().filter(|c| c.kind == kind) {
-                    // (Muted ones not listed, if that's how this server's shown: the one open, and one that
-                    // mentions me, all the same.)
-                    if shown.hide_muted && current != Some(c.id) && !s.mentions.get(&c.id).is_some_and(|n| *n > 0) && st.muted_channels.contains(&(s.key.clone(), c.id)) {
-                        continue;
-                    }
-                    if folded && !crate::sections::stays(kind, current == Some(c.id), s.unread.contains(&c.id) || s.mentions.get(&c.id).is_some_and(|n| *n > 0)) {
-                        continue;
-                    }
+                for c in s.channels.iter().filter(|c| c.kind == kind && !out(c)) {
                     let is_current = current == Some(c.id) && self.poker.open.is_none()
                         && (kind == ChannelKind::Text || !self.ui.call_view || st.call.as_ref().map(|x| x.channel_id != c.id).unwrap_or(true));
                     let in_this_call = st.call.as_ref().map(|x| x.server_key == s.key && x.channel_id == c.id).unwrap_or(false);
@@ -4035,6 +4041,14 @@ impl PyrApp {
                         acts.push(Act::SetStatus(status));
                         ui.close();
                     }
+                }
+                ui.separator();
+                let edit = ui.button("       Edit profile");
+                let ink = if edit.hovered() { theme::on_ember() } else { theme::MUTED() };
+                icons::pencil(ui.painter(), Rect::from_center_size(pos2(edit.rect.left() + 16.0, edit.rect.center().y), vec2(16.0, 16.0)), ink);
+                if edit.clicked() {
+                    self.ui.dialog = Some(Dialog::Settings { tab: 0 });
+                    ui.close();
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

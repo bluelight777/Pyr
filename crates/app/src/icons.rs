@@ -1,273 +1,205 @@
-//! Small vector icons drawn with the painter (crisp at any DPI, no icon font needed).
+//! Pyr's icons, put on the screen: each drawn once (icon_art.rs) at exactly the size it's shown
+//! at, kept on a picture of them all, and tinted there. Crisp at any DPI, no icon font needed.
 
+use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui::epaint::PathStroke;
-use eframe::egui::{Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use eframe::egui::{Color32, ColorImage, Id, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureId, TextureOptions, Vec2, pos2, vec2};
 
-fn arc(c: Pos2, r: f32, a0: f32, a1: f32, n: usize) -> Vec<Pos2> {
-    (0..=n).map(|i| {
-        let a = a0 + (a1 - a0) * i as f32 / n as f32;
-        pos2(c.x + r * a.cos(), c.y + r * a.sin())
-    })
-    .collect()
+use crate::icon_art::{self, Art, GRID};
+
+/// The side of the picture they're kept on, and the largest one kept there (a bigger one is
+/// stretched to its size), in pixels.
+const PAGE: usize = 1024;
+const MOST: u32 = 256;
+
+/// One drawn: its name, its size in pixels, and its line's thickness (hundredths of a grid unit).
+type Key = (&'static str, u32, u32);
+
+/// The picture the icons are kept on, filled in rows. Full, a new one's begun (what's already on
+/// the old one this frame still shows: egui lets go of a picture after the frame).
+#[derive(Default)]
+struct Sheet {
+    page: Option<TextureHandle>,
+    kept: HashMap<Key, Rect>,
+    x: usize,
+    y: usize,
+    row: usize,
 }
 
-fn slash(p: &Painter, r: Rect) {
-    let s = r.size().x;
-    let a = r.left_top() + vec2(s * 0.18, s * 0.18);
-    let b = r.right_bottom() - vec2(s * 0.18, s * 0.18);
-    p.line_segment([a, b], Stroke::new(s * 0.16, Color32::from_rgb(0x1e, 0x19, 0x16)));
-    p.line_segment([a, b], Stroke::new(s * 0.09, crate::theme::LIVE()));
-}
-
-pub fn mic(p: &Painter, r: Rect, c: Color32, off: bool) {
-    let s = r.width();
-    let w = s * 0.11;
-    let cx = r.center().x;
-    let body = Rect::from_center_size(pos2(cx, r.top() + s * 0.36), vec2(s * 0.30, s * 0.46));
-    p.rect_filled(body, CornerRadius::same((s * 0.15) as u8), c);
-    let cup = arc(pos2(cx, r.top() + s * 0.42), s * 0.27, 0.0, PI, 16);
-    p.add(Shape::line(cup, Stroke::new(w * 0.8, c)));
-    p.line_segment([pos2(cx, r.top() + s * 0.69), pos2(cx, r.top() + s * 0.86)], Stroke::new(w * 0.8, c));
-    p.line_segment([pos2(cx - s * 0.16, r.top() + s * 0.87), pos2(cx + s * 0.16, r.top() + s * 0.87)], Stroke::new(w * 0.8, c));
-    if off {
-        slash(p, r);
+impl Sheet {
+    fn get(&mut self, p: &Painter, key: Key, size: [usize; 2], draw: impl FnOnce(&mut Art), k: f32) -> (TextureId, Rect) {
+        if let (Some(t), Some(uv)) = (&self.page, self.kept.get(&key)) {
+            return (t.id(), *uv);
+        }
+        let mut art = Art::new(size[0] as u32, size[1] as u32, k);
+        draw(&mut art);
+        if self.x + size[0] + 1 > PAGE {
+            self.x = 1;
+            self.y += self.row + 1;
+            self.row = 0;
+        }
+        if self.page.is_none() || self.y + size[1] + 1 > PAGE {
+            *self = Self { x: 1, y: 1, ..Default::default() };
+            self.page = Some(p.ctx().load_texture("icons", ColorImage::filled([PAGE, PAGE], Color32::TRANSPARENT), TextureOptions::LINEAR));
+        }
+        let Some(t) = &mut self.page else { return (TextureId::default(), Rect::NOTHING) };
+        t.set_partial([self.x, self.y], ColorImage::from_rgba_premultiplied(size, art.px.data()), TextureOptions::LINEAR);
+        let side = PAGE as f32;
+        let uv = Rect::from_min_size(pos2(self.x as f32 / side, self.y as f32 / side), vec2(size[0] as f32 / side, size[1] as f32 / side));
+        self.x += size[0] + 1;
+        self.row = self.row.max(size[1]);
+        self.kept.insert(key, uv);
+        (t.id(), uv)
     }
 }
 
-pub fn headphones(p: &Painter, r: Rect, c: Color32, off: bool) {
-    let s = r.width();
-    let w = s * 0.09;
-    let band = arc(pos2(r.center().x, r.top() + s * 0.55), s * 0.34, PI, TAU, 20);
-    p.add(Shape::line(band, Stroke::new(w, c)));
-    for dx in [-1.0f32, 1.0] {
-        let cup = Rect::from_center_size(pos2(r.center().x + dx * s * 0.30, r.top() + s * 0.66), vec2(s * 0.17, s * 0.30));
-        p.rect_filled(cup, CornerRadius::same((s * 0.06) as u8), c);
+fn sheet(p: &Painter) -> Arc<Mutex<Sheet>> {
+    p.ctx().data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Sheet>>>(Id::new("icon-sheet")).clone())
+}
+
+/// `name` in the square `r`, on whole pixels, tinted `c`; its line `w` thick (where it's asked),
+/// turned by `turn` radians, clockwise.
+fn put_as(p: &Painter, r: Rect, name: &'static str, c: Color32, w: f32, turn: f32) {
+    let ppp = p.ctx().pixels_per_point();
+    let shown = (r.width() * ppp).round().max(1.0);
+    if c == Color32::TRANSPARENT || !shown.is_finite() || !r.center().is_finite() {
+        return;
     }
-    if off {
-        slash(p, r);
-    }
-}
-
-pub fn camera(p: &Painter, r: Rect, c: Color32, off: bool) {
-    let s = r.width();
-    let body = Rect::from_min_size(r.left_top() + vec2(s * 0.1, s * 0.28), vec2(s * 0.56, s * 0.44));
-    p.rect_filled(body, CornerRadius::same((s * 0.08) as u8), c);
-    let tri = vec![
-        pos2(r.left() + s * 0.70, r.top() + s * 0.44),
-        pos2(r.left() + s * 0.90, r.top() + s * 0.30),
-        pos2(r.left() + s * 0.90, r.top() + s * 0.70),
-        pos2(r.left() + s * 0.70, r.top() + s * 0.56),
-    ];
-    p.add(Shape::convex_polygon(tri, c, Stroke::NONE));
-    if off {
-        slash(p, r);
-    }
-}
-
-pub fn screen(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let mon = Rect::from_min_size(r.left_top() + vec2(s * 0.1, s * 0.18), vec2(s * 0.8, s * 0.52));
-    p.rect_stroke(mon, CornerRadius::same((s * 0.06) as u8), Stroke::new(s * 0.09, c), StrokeKind::Inside);
-    p.line_segment([pos2(r.center().x, mon.bottom()), pos2(r.center().x, r.top() + s * 0.82)], Stroke::new(s * 0.09, c));
-    p.line_segment([pos2(r.center().x - s * 0.2, r.top() + s * 0.84), pos2(r.center().x + s * 0.2, r.top() + s * 0.84)], Stroke::new(s * 0.09, c));
-    // up arrow ("share")
-    let ac = mon.center();
-    p.line_segment([pos2(ac.x, ac.y + s * 0.12), pos2(ac.x, ac.y - s * 0.1)], Stroke::new(s * 0.07, c));
-    p.add(Shape::line(
-        vec![pos2(ac.x - s * 0.1, ac.y), pos2(ac.x, ac.y - s * 0.11), pos2(ac.x + s * 0.1, ac.y)],
-        Stroke::new(s * 0.07, c),
-    ));
-}
-
-pub fn gear(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let ctr = r.center();
-    for i in 0..8 {
-        let a = i as f32 / 8.0 * TAU;
-        let d = vec2(a.cos(), a.sin());
-        p.line_segment([ctr + d * s * 0.26, ctr + d * s * 0.42], Stroke::new(s * 0.13, c));
-    }
-    p.circle_stroke(ctr, s * 0.25, Stroke::new(s * 0.12, c));
-}
-
-/// A phone handset laid down, earpiece and mouthpiece at the bottom, on a 100-wide grid (its
-/// middle at 50,28): a start point, then (control, control, end) per cubic curve, the right
-/// half and then the left (the right one reflected).
-const HANDSET: (Pos2, [[f32; 6]; 14]) = (
-    pos2(50.0, 8.0),
-    [
-        [70.0, 8.0, 88.0, 14.0, 96.0, 27.0],
-        [98.0, 32.0, 98.0, 38.5, 95.5, 43.0],
-        [94.5, 47.0, 91.5, 48.5, 88.0, 48.5],
-        [84.5, 48.5, 80.0, 48.4, 77.5, 48.0],
-        [75.2, 47.6, 74.0, 46.0, 74.0, 43.5],
-        [74.0, 40.5, 73.6, 37.5, 73.0, 35.0],
-        [66.0, 30.0, 58.0, 27.0, 50.0, 27.0],
-        [42.0, 27.0, 34.0, 30.0, 27.0, 35.0],
-        [26.4, 37.5, 26.0, 40.5, 26.0, 43.5],
-        [26.0, 46.0, 24.8, 47.6, 22.5, 48.0],
-        [20.0, 48.4, 15.5, 48.5, 12.0, 48.5],
-        [8.5, 48.5, 5.5, 47.0, 4.5, 43.0],
-        [2.0, 38.5, 2.0, 32.0, 4.0, 27.0],
-        [12.0, 14.0, 30.0, 8.0, 50.0, 8.0],
-    ],
-);
-
-/// The handset's outline and its triangles, worked out once.
-fn handset_shape() -> &'static (Vec<Pos2>, Vec<[u32; 3]>) {
-    static SHAPE: OnceLock<(Vec<Pos2>, Vec<[u32; 3]>)> = OnceLock::new();
-    SHAPE.get_or_init(|| {
-        let pts = outline(HANDSET.0, &HANDSET.1);
-        let tris = triangulate(&pts);
-        (pts, tris)
-    })
-}
-
-/// The handset, `scale` of `r` across, turned by `turn` about its middle: filled as triangles
-/// and traced with a one-pixel line of the same color for a smooth edge (it isn't convex).
-fn handset(p: &Painter, r: Rect, c: Color32, turn: f32, scale: f32) {
-    let (pts, tris) = handset_shape();
-    let u = r.width().min(r.height()) * scale / 94.0;
-    let (sn, cs) = turn.sin_cos();
-    let place = |q: Pos2| {
-        let v = (q - pos2(50.0, 28.0)) * u;
-        r.center() + vec2(v.x * cs - v.y * sn, v.x * sn + v.y * cs)
+    let n = (shown as u32).min(MOST);
+    let k = n as f32 / GRID;
+    let (tex, uv) = {
+        let s = sheet(p);
+        let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+        s.get(p, (name, n, (w * 100.0).round() as u32), [n as usize; 2], |a| icon_art::draw(a, name, w), k)
     };
-    let placed: Vec<Pos2> = pts.iter().map(|&q| place(q)).collect();
-    let mut mesh = Mesh::default();
-    for &q in &placed {
-        mesh.colored_vertex(q, c);
+    let min = ((r.center().to_vec2() * ppp - Vec2::splat(shown / 2.0)).round() / ppp).to_pos2();
+    let mut m = Mesh::with_texture(tex);
+    m.add_rect_with_uv(Rect::from_min_size(min, Vec2::splat(shown / ppp)), uv, c);
+    if turn != 0.0 {
+        m.rotate(eframe::egui::emath::Rot2::from_angle(turn), min + Vec2::splat(shown / ppp / 2.0));
     }
-    for t in tris {
-        mesh.add_triangle(t[0], t[1], t[2]);
-    }
-    p.add(Shape::mesh(mesh));
-    p.add(Shape::closed_line(placed, Stroke::new(1.0 / p.ctx().pixels_per_point(), c)));
+    p.add(Shape::mesh(m));
+}
+
+fn put(p: &Painter, r: Rect, name: &'static str, c: Color32) {
+    put_as(p, r, name, c, 0.0, 0.0);
+}
+
+/// The biggest square in the middle of `r`.
+fn mid(r: Rect) -> Rect {
+    Rect::from_center_size(r.center(), Vec2::splat(r.width().min(r.height())))
+}
+
+/// What's off: the icon with a gap through it, and the line in the gap.
+fn crossed(p: &Painter, r: Rect, name: &'static str, c: Color32) {
+    put(p, mid(r), name, c);
+    put(p, mid(r), "slash", crate::theme::LIVE());
+}
+
+/// A microphone; `off`, crossed out.
+pub fn mic(p: &Painter, r: Rect, c: Color32, off: bool) {
+    if off { crossed(p, r, "mic-off", c) } else { put(p, mid(r), "mic", c) }
+}
+
+/// Headphones; `off`, crossed out.
+pub fn headphones(p: &Painter, r: Rect, c: Color32, off: bool) {
+    if off { crossed(p, r, "headphones-off", c) } else { put(p, mid(r), "headphones", c) }
+}
+
+/// A video camera; `off`, crossed out.
+pub fn camera(p: &Painter, r: Rect, c: Color32, off: bool) {
+    if off { crossed(p, r, "camera-off", c) } else { put(p, mid(r), "camera", c) }
+}
+
+/// A screen with an arrow going up out of it (share).
+pub fn screen(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "screen", c);
+}
+
+/// A cog (settings).
+pub fn gear(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "gear", c);
 }
 
 /// Hang up: the handset laid down, like Discord's.
 pub fn hangup(p: &Painter, r: Rect, c: Color32) {
-    handset(p, r, c, 0.0, 0.96);
+    put(p, mid(r), "hangup", c);
 }
 
-/// A phone handset tilted like a call button's, earpiece up and to the left (calling someone):
-/// `hangup`'s handset, turned three eighths of a turn back.
+/// A phone handset tilted like a call button's, earpiece up and to the left (calling someone).
 pub fn phone(p: &Painter, r: Rect, c: Color32) {
-    handset(p, r, c, -0.75 * PI, 0.84);
+    put(p, mid(r), "phone", c);
 }
 
+/// A speaker with its sound coming out.
 pub fn speaker(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let poly = vec![
-        pos2(r.left() + s * 0.12, r.top() + s * 0.38),
-        pos2(r.left() + s * 0.30, r.top() + s * 0.38),
-        pos2(r.left() + s * 0.52, r.top() + s * 0.18),
-        pos2(r.left() + s * 0.52, r.top() + s * 0.82),
-        pos2(r.left() + s * 0.30, r.top() + s * 0.62),
-        pos2(r.left() + s * 0.12, r.top() + s * 0.62),
-    ];
-    p.add(Shape::convex_polygon(poly, c, Stroke::NONE));
-    let ctr = pos2(r.left() + s * 0.52, r.center().y);
-    p.add(Shape::line(arc(ctr, s * 0.18, -0.9, 0.9, 10), Stroke::new(s * 0.08, c)));
-    p.add(Shape::line(arc(ctr, s * 0.32, -0.9, 0.9, 12), Stroke::new(s * 0.08, c)));
+    put(p, mid(r), "speaker", c);
 }
 
 /// A speaker with a slash: sound off.
 pub fn speaker_off(p: &Painter, r: Rect, c: Color32) {
-    speaker(p, r, c);
-    slash(p, r);
+    crossed(p, r, "speaker-off", c);
 }
 
+/// A speaker with three waves, each in its own colour (how loud).
+pub fn speaker_waves(p: &Painter, r: Rect, c: Color32, waves: [Color32; 3]) {
+    put(p, mid(r), "speaker-body", c);
+    for (name, c) in ["wave-1", "wave-2", "wave-3"].into_iter().zip(waves) {
+        put(p, mid(r), name, c);
+    }
+}
+
+/// A text channel.
 pub fn hash(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let st = Stroke::new(s * 0.09, c);
-    let (l, t) = (r.left(), r.top());
-    p.line_segment([pos2(l + s * 0.42, t + s * 0.15), pos2(l + s * 0.32, t + s * 0.85)], st);
-    p.line_segment([pos2(l + s * 0.70, t + s * 0.15), pos2(l + s * 0.60, t + s * 0.85)], st);
-    p.line_segment([pos2(l + s * 0.18, t + s * 0.37), pos2(l + s * 0.86, t + s * 0.37)], st);
-    p.line_segment([pos2(l + s * 0.14, t + s * 0.63), pos2(l + s * 0.82, t + s * 0.63)], st);
+    put(p, mid(r), "hash", c);
 }
 
+/// A plus, its lines `w` thick.
 pub fn plus(p: &Painter, r: Rect, c: Color32, w: f32) {
-    let ctr = r.center();
-    let h = r.width() * 0.32;
-    p.line_segment([ctr - vec2(h, 0.0), ctr + vec2(h, 0.0)], Stroke::new(w, c));
-    p.line_segment([ctr - vec2(0.0, h), ctr + vec2(0.0, h)], Stroke::new(w, c));
+    put_as(p, mid(r), "plus", c, w * GRID / mid(r).width().max(1.0), 0.0);
 }
 
+/// A cross (close).
 pub fn close(p: &Painter, r: Rect, c: Color32) {
-    let ctr = r.center();
-    let h = r.width() * 0.26;
-    p.line_segment([ctr - vec2(h, h), ctr + vec2(h, h)], Stroke::new(r.width() * 0.1, c));
-    p.line_segment([ctr + vec2(-h, h), ctr + vec2(h, -h)], Stroke::new(r.width() * 0.1, c));
+    put(p, mid(r), "close", c);
 }
 
+/// A padlock.
 pub fn lock(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let body = Rect::from_min_size(r.left_top() + vec2(s * 0.2, s * 0.45), vec2(s * 0.6, s * 0.42));
-    p.rect_filled(body, CornerRadius::same((s * 0.08) as u8), c);
-    p.add(Shape::line(arc(pos2(r.center().x, r.top() + s * 0.45), s * 0.2, PI, TAU, 12), Stroke::new(s * 0.1, c)));
+    put(p, mid(r), "lock", c);
 }
 
+/// A speech bubble.
 pub fn chat(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let b = Rect::from_min_size(r.left_top() + vec2(s * 0.12, s * 0.16), vec2(s * 0.76, s * 0.54));
-    p.rect_filled(b, CornerRadius::same((s * 0.16) as u8), c);
-    let tail = vec![pos2(b.left() + s * 0.18, b.bottom() - 1.0), pos2(b.left() + s * 0.12, b.bottom() + s * 0.18), pos2(b.left() + s * 0.36, b.bottom() - 1.0)];
-    p.add(Shape::convex_polygon(tail, c, Stroke::NONE));
+    put(p, mid(r), "chat", c);
 }
 
+/// Two people.
 pub fn people(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    p.circle_filled(pos2(r.left() + s * 0.38, r.top() + s * 0.32), s * 0.14, c);
-    p.add(Shape::convex_polygon(arc(pos2(r.left() + s * 0.38, r.top() + s * 0.82), s * 0.26, PI, TAU, 12), c, Stroke::NONE));
-    p.circle_filled(pos2(r.left() + s * 0.70, r.top() + s * 0.36), s * 0.11, c);
-    p.add(Shape::convex_polygon(arc(pos2(r.left() + s * 0.72, r.top() + s * 0.80), s * 0.19, PI, TAU, 10), c, Stroke::NONE));
+    put(p, mid(r), "people", c);
 }
 
 /// One person: a head and shoulders (My Account).
 pub fn person(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let ctr = r.center();
-    p.circle_filled(ctr + vec2(0.0, -s * 0.17), s * 0.19, c);
-    p.add(Shape::convex_polygon(arc(ctr + vec2(0.0, s * 0.47), s * 0.36, PI, TAU, 14), c, Stroke::NONE));
+    put(p, mid(r), "person", c);
 }
 
 /// A bell (notifications).
 pub fn bell(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let ctr = r.center();
-    // The dome, its sides flaring out to the rim, and the clapper under it.
-    let mut pts = arc(ctr + vec2(0.0, -s * 0.12), s * 0.26, PI, TAU, 12);
-    pts.push(ctr + vec2(s * 0.28, s * 0.20));
-    pts.push(ctr + vec2(s * 0.40, s * 0.30));
-    pts.push(ctr + vec2(-s * 0.40, s * 0.30));
-    pts.push(ctr + vec2(-s * 0.28, s * 0.20));
-    p.add(Shape::convex_polygon(pts, c, Stroke::NONE));
-    p.circle_filled(ctr + vec2(0.0, s * 0.38), s * 0.09, c);
-    p.circle_filled(ctr + vec2(0.0, -s * 0.40), s * 0.06, c);
+    put(p, mid(r), "bell", c);
 }
 
 /// An "i" in a ring (about).
 pub fn info(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let ctr = r.center();
-    let w = (s * 0.1).max(1.3);
-    p.circle_stroke(ctr, s * 0.42, Stroke::new(w, c));
-    p.line_segment([ctr + vec2(0.0, -s * 0.04), ctr + vec2(0.0, s * 0.22)], Stroke::new(w * 1.15, c));
-    p.circle_filled(ctr + vec2(0.0, -s * 0.2), w * 0.75, c);
+    put(p, mid(r), "info", c);
 }
 
 /// A magnifying glass (search).
 pub fn search(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let ctr = r.center() + vec2(-s * 0.08, -s * 0.08);
-    let w = (s * 0.11).max(1.3);
-    p.circle_stroke(ctr, s * 0.28, Stroke::new(w, c));
-    p.line_segment([ctr + vec2(s * 0.2, s * 0.2), ctr + vec2(s * 0.44, s * 0.44)], Stroke::new(w * 1.2, c));
+    put(p, mid(r), "search", c);
 }
 
 /// A magnifier with a plus in it: closer.
@@ -283,62 +215,43 @@ pub fn zoom_in(p: &Painter, r: Rect, c: Color32) {
 
 /// A person with a plus beside them (add people).
 pub fn add_person(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    p.circle_filled(pos2(r.left() + s * 0.40, r.top() + s * 0.32), s * 0.15, c);
-    p.add(Shape::convex_polygon(arc(pos2(r.left() + s * 0.40, r.top() + s * 0.84), s * 0.28, PI, TAU, 12), c, Stroke::NONE));
-    let (cx, cy) = (r.left() + s * 0.80, r.top() + s * 0.40);
-    let st = Stroke::new(s * 0.09, c);
-    p.line_segment([pos2(cx - s * 0.13, cy), pos2(cx + s * 0.13, cy)], st);
-    p.line_segment([pos2(cx, cy - s * 0.13), pos2(cx, cy + s * 0.13)], st);
+    put(p, mid(r), "add-person", c);
 }
 
+/// Three bars (the connection).
 pub fn signal(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    for (i, h) in [0.3f32, 0.55, 0.8].iter().enumerate() {
-        let x = r.left() + s * (0.12 + i as f32 * 0.3);
-        let bar = Rect::from_min_max(pos2(x, r.bottom() - s * h), pos2(x + s * 0.18, r.bottom()));
-        p.rect_filled(bar, crate::theme::r(1), c);
-    }
+    put(p, mid(r), "signal", c);
 }
 
+/// An arrow turning back (reply).
 pub fn reply(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let pts = vec![
-        pos2(r.left() + s * 0.85, r.top() + s * 0.78),
-        pos2(r.left() + s * 0.80, r.top() + s * 0.55),
-        pos2(r.left() + s * 0.62, r.top() + s * 0.42),
-        pos2(r.left() + s * 0.22, r.top() + s * 0.42),
-    ];
-    p.add(Shape::line(pts, Stroke::new(s * 0.1, c)));
-    p.add(Shape::line(
-        vec![pos2(r.left() + s * 0.42, r.top() + s * 0.22), pos2(r.left() + s * 0.2, r.top() + s * 0.42), pos2(r.left() + s * 0.42, r.top() + s * 0.62)],
-        Stroke::new(s * 0.1, c),
-    ));
+    put(p, mid(r), "reply", c);
 }
 
+/// A pencil (edit).
 pub fn pencil(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let a = pos2(r.left() + s * 0.25, r.top() + s * 0.75);
-    let b = pos2(r.left() + s * 0.75, r.top() + s * 0.25);
-    p.line_segment([a, b], Stroke::new(s * 0.16, c));
-    p.circle_filled(a + vec2(-s * 0.04, s * 0.04), s * 0.05, c);
+    put(p, mid(r), "pencil", c);
 }
 
+/// A pencil, writing: `line` is what it's drawn.
+pub fn pen(p: &Painter, r: Rect, c: Color32, line: Color32) {
+    put(p, mid(r), "pen", c);
+    put(p, mid(r), "scribble", line);
+}
+
+/// A small angle pointing down, turned by `turn` (radians, clockwise): what opens or closes.
+pub fn chevron(p: &Painter, r: Rect, c: Color32, turn: f32) {
+    put_as(p, mid(r), "chevron", c, 0.0, turn);
+}
+
+/// A bin (delete).
 pub fn trash(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let body = Rect::from_min_max(pos2(r.left() + s * 0.28, r.top() + s * 0.34), pos2(r.right() - s * 0.28, r.bottom() - s * 0.14));
-    p.rect_filled(body, crate::theme::r(2), c);
-    p.line_segment([pos2(r.left() + s * 0.2, r.top() + s * 0.26), pos2(r.right() - s * 0.2, r.top() + s * 0.26)], Stroke::new(s * 0.08, c));
-    p.line_segment([pos2(r.center().x - s * 0.08, r.top() + s * 0.18), pos2(r.center().x + s * 0.08, r.top() + s * 0.18)], Stroke::new(s * 0.08, c));
+    put(p, mid(r), "trash", c);
 }
 
+/// A smiling face (emoji).
 pub fn smile(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let ctr = r.center();
-    p.circle_stroke(ctr, s * 0.36, Stroke::new(s * 0.08, c));
-    p.circle_filled(ctr + vec2(-s * 0.12, -s * 0.08), s * 0.05, c);
-    p.circle_filled(ctr + vec2(s * 0.12, -s * 0.08), s * 0.05, c);
-    p.add(Shape::line(arc(ctr + vec2(0.0, s * 0.02), s * 0.18, 0.4, PI - 0.4, 10), Stroke::new(s * 0.07, c)));
+    put(p, mid(r), "smile", c);
 }
 
 /// Pyr's campfire: the app icon's fire without its tile (the home button, the welcome screen).
@@ -547,445 +460,185 @@ fn triangulate(pts: &[Pos2]) -> Vec<[u32; 3]> {
     tris
 }
 
+/// A crown in one colour, as wide as `r`, from its top.
 pub fn crown(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let base = Rect::from_min_max(pos2(r.left() + s * 0.15, r.top() + s * 0.55), pos2(r.right() - s * 0.15, r.bottom() - s * 0.18));
-    p.rect_filled(base, crate::theme::r(1), c);
-    for (x0, x1, tip) in [(0.15f32, 0.45f32, 0.30f32), (0.35, 0.65, 0.50), (0.55, 0.85, 0.70)] {
-        let tri = vec![
-            pos2(r.left() + s * x0, r.top() + s * 0.58),
-            pos2(r.left() + s * tip, r.top() + s * 0.22),
-            pos2(r.left() + s * x1, r.top() + s * 0.58),
-        ];
-        p.add(Shape::convex_polygon(tri, c, Stroke::NONE));
-    }
+    put(p, Rect::from_min_size(r.min, Vec2::splat(r.width())), "crown", c);
 }
 
-/// The Owner's crown by their name, as 0.13.28 draws it (0.13.6: "a new drawn gold crown,
-/// jewelled"), traced off its member list at six times the size: three gold points with a ball
-/// on each, a band with a red stone between two blue ones, a glint down the middle point, all
-/// outlined in dark brown, in a faint gold glow. `cx`: its middle; `top`: the top of its middle
-/// ball's outline; `k`: its size (1: the member list's, 18.9 by 12.8 with its outline). Where
-/// to put it by a name: `crown_after`.
+/// The Owner's crown by their name, in gold with three stones. `cx`: its middle; `top`: its top;
+/// `k`: its size (1: the member list's, 18.9 by 12.8). Where to put it by a name: `crown_after`.
 pub fn crown_jewelled(p: &Painter, cx: f32, top: f32, k: f32) {
-    let at = |u: f32, v: f32| pos2(cx + (u - 9.47) * k, top + v * k);
-    let out = Color32::from_rgb(0x6a, 0x3c, 0x06);
-    let w = Stroke::new(0.83 * k, out);
-    // The glow: gold, faint, from the crown's middle out to 13.6 (its most 11.5% at the middle).
-    {
-        let c = at(9.47, 6.6);
-        let r = 13.6 * k;
-        let mut m = Mesh::default();
-        let col = |a: f32| Color32::from_rgba_unmultiplied(255, 198, 65, (a * 255.0).round() as u8);
-        let rings = [0.0f32, 0.17, 0.33, 0.5, 0.67, 0.83, 1.0];
-        let n = 48;
-        m.colored_vertex(c, col(0.115));
-        for (j, &f) in rings.iter().enumerate().skip(1) {
-            let a = 0.115 * (1.0 - f * f).max(0.0).powf(1.15);
-            for i in 0..n {
-                let t = std::f32::consts::TAU * i as f32 / n as f32;
-                m.colored_vertex(c + vec2(t.cos(), t.sin()) * r * f, col(a));
-            }
-            let base = 1 + (j as u32 - 1) * n;
-            for i in 0..n {
-                let (a0, a1) = (base + i, base + (i + 1) % n);
-                if j == 1 {
-                    m.add_triangle(0, a0, a1);
-                } else {
-                    let (b0, b1) = (a0 - n, a1 - n);
-                    m.add_triangle(b0, a0, a1);
-                    m.add_triangle(b0, a1, b1);
-                }
-            }
-        }
-        p.add(Shape::mesh(m));
-    }
-    // The body: three points (their tips under the balls) down to the band; gold, light at the top
-    // and darker toward the band (0.13.28's, row by row: 247,212,114 at 4.0 down to 227,165,52 at
-    // 8.67), outlined over its edge. (Fitted to 0.13.28's at six times the size, pixel by pixel:
-    // 1.25% of them off; and at its own size, the outline over the gold as 0.13.28's darkens it.)
-    let pts = [(2.631, 10.315), (1.875, 3.83), (6.047, 7.001), (9.44, 1.845), (12.833, 7.001), (17.005, 3.83), (16.249, 10.315)];
-    let grad = |v: f32| {
-        let f = (v - 4.0) / 4.67;
-        let ch = |a: f32, b: f32| (a + (b - a) * f).clamp(0.0, 255.0).round() as u8;
-        Color32::from_rgb(ch(247.0, 227.0), ch(212.0, 165.0), ch(114.0, 52.0))
+    let ppp = p.ctx().pixels_per_point();
+    let px = k * ppp;
+    let (w, h) = icon_art::CROWN;
+    let size = vec2((w * px).ceil().clamp(1.0, 600.0), (h * px).ceil().clamp(1.0, 600.0));
+    let (tex, uv) = {
+        let s = sheet(p);
+        let mut s = s.lock().unwrap_or_else(|e| e.into_inner());
+        s.get(p, ("crown-jewelled", (px * 100.0).round() as u32, 0), [size.x as usize, size.y as usize], icon_art::crown, px)
     };
-    {
-        let mut m = Mesh::default();
-        for (u, v) in pts {
-            m.colored_vertex(at(u, v), grad(v));
-        }
-        // (Four convex pieces: the left point, the middle point, the right point, and under them.)
-        for t in [[0u32, 1, 2], [2, 3, 4], [4, 5, 6], [0, 2, 4], [0, 4, 6]] {
-            m.add_triangle(t[0], t[1], t[2]);
-        }
-        p.add(Shape::mesh(m));
-    }
-    p.add(Shape::closed_line(pts.iter().map(|&(u, v)| at(u, v)).collect(), w));
-    // The glint down the middle point's left side.
-    p.line_segment([at(9.15, 3.67), at(7.45, 6.6)], Stroke::new(0.75 * k, Color32::from_rgba_unmultiplied(255, 255, 255, 140)));
-    // The band, its top lighter, outlined over its edge (on whole pixels, as egui puts a
-    // rectangle, and as 0.13.28's is: its edges crisp at its own size).
-    let band = Rect::from_min_max(at(2.415, 9.415), at(16.585, 12.415));
-    p.rect_filled(band, 0.0, Color32::from_rgb(0xf6, 0xc0, 0x3a));
-    p.rect_filled(Rect::from_min_max(band.min, at(16.585, 10.83)), 0.0, Color32::from_rgb(0xfb, 0xd6, 0x66));
-    p.rect_stroke(band, 0.0, w, StrokeKind::Middle);
-    // The stones: blue, red (bigger), blue, each ringed in the outline's brown (a thinner ring), with
-    // a light at its top left (white, two thirds through).
-    for (u, r, ring, c) in [
-        (5.6, 0.9, 0.72, Color32::from_rgb(0x3a, 0x7a, 0xff)),
-        (9.47, 1.17, 0.68, Color32::from_rgb(0xe8, 0x2a, 0x4a)),
-        (13.34, 0.9, 0.72, Color32::from_rgb(0x3a, 0x7a, 0xff)),
-    ] {
-        let o = at(u, 10.9);
-        p.circle(o, r * k, c, Stroke::new(ring * k, out));
-        p.circle_filled(o + vec2(-0.32, -0.45) * r * k, 0.45 * r * k, Color32::from_rgba_unmultiplied(255, 255, 255, 168));
-    }
-    // The balls on the points, ringed as the stones (egui rings a circle outside its edge).
-    for (u, v) in [(1.86, 3.36), (9.47, 1.80), (17.08, 3.36)] {
-        p.circle(at(u, v), 1.04 * k, Color32::from_rgb(0xff, 0xe6, 0x8a), Stroke::new(0.81 * k, out));
-    }
+    let min = (vec2(cx * ppp - w * px / 2.0, top * ppp).round() / ppp).to_pos2();
+    let mut m = Mesh::with_texture(tex);
+    m.add_rect_with_uv(Rect::from_min_size(min, size / ppp), uv, Color32::WHITE);
+    p.add(Shape::mesh(m));
 }
 
 /// Where the Owner's crown goes after a name that ends at `x` on a row whose middle is `y`, and
-/// how much room it takes there (0.13.28's member list: its middle 14 after the name, the top of
-/// its middle ball 8 over the row's middle).
+/// how much room it takes there.
 pub fn crown_after(p: &Painter, x: f32, y: f32, k: f32) -> f32 {
-    crown_jewelled(p, x + 14.01 * k, y - 8.0 * k, k);
+    crown_jewelled(p, x + 14.01 * k, y - 7.0 * k, k);
     24.0 * k
 }
 
 /// A cloud (renting a server).
 pub fn cloud(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let base = r.top() + s * 0.68;
-    p.circle_filled(pos2(r.left() + s * 0.34, base - s * 0.12), s * 0.17, c);
-    p.circle_filled(pos2(r.left() + s * 0.55, base - s * 0.22), s * 0.23, c);
-    p.circle_filled(pos2(r.left() + s * 0.74, base - s * 0.10), s * 0.15, c);
-    p.rect_filled(Rect::from_min_max(pos2(r.left() + s * 0.20, base - s * 0.14), pos2(r.left() + s * 0.86, base + s * 0.05)), CornerRadius::same((s * 0.09) as u8), c);
+    put(p, mid(r), "cloud", c);
 }
 
-/// A rack server (a machine you already have).
+/// A rack server (a machine you already have), its first light on.
 pub fn server(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    for (i, y) in [0.20f32, 0.52].iter().enumerate() {
-        let b = Rect::from_min_size(pos2(r.left() + s * 0.14, r.top() + s * y), vec2(s * 0.72, s * 0.26));
-        p.rect_stroke(b, CornerRadius::same((s * 0.05) as u8), Stroke::new(s * 0.07, c), StrokeKind::Inside);
-        p.circle_filled(pos2(b.right() - s * 0.14, b.center().y), s * 0.045, if i == 0 { crate::theme::ONLINE() } else { c });
-        p.line_segment([pos2(b.left() + s * 0.12, b.center().y), pos2(b.left() + s * 0.34, b.center().y)], Stroke::new(s * 0.06, c));
-    }
+    put(p, mid(r), "server", c);
+    put(p, mid(r), "server-lamp", crate::theme::ONLINE());
 }
 
 /// Two chain links (joining with an invite link).
 pub fn link(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let stroke = Stroke::new(s * 0.10, c);
-    // A capsule along the diagonal, as a closed outline.
-    let capsule = |center: Pos2| {
-        let (len, rad) = (s * 0.17, s * 0.15);
-        let dir = vec2(1.0, -1.0).normalized();
-        let n = vec2(dir.y, -dir.x);
-        let a = center - dir * len;
-        let b = center + dir * len;
-        let base = n.y.atan2(n.x);
-        let mut pts = Vec::new();
-        for i in 0..=12 {
-            let t = base + PI * i as f32 / 12.0;
-            pts.push(b + vec2(t.cos(), t.sin()) * rad);
-        }
-        for i in 0..=12 {
-            let t = base + PI + PI * i as f32 / 12.0;
-            pts.push(a + vec2(t.cos(), t.sin()) * rad);
-        }
-        Shape::closed_line(pts, stroke)
-    };
-    p.add(capsule(r.center() + vec2(-s * 0.13, s * 0.13)));
-    p.add(capsule(r.center() + vec2(s * 0.13, -s * 0.13)));
+    put(p, mid(r), "link", c);
 }
 
 /// A paper plane pointing right: send the message.
 pub fn send(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let ctr = r.center();
-    let nose = ctr + vec2(s * 0.44, 0.0);
-    let notch = ctr + vec2(-s * 0.16, 0.0);
-    // Two wings meeting along the fold, clockwise (egui's preferred winding).
-    p.add(Shape::convex_polygon(vec![nose, ctr + vec2(-s * 0.40, s * 0.38), notch], c, Stroke::NONE));
-    p.add(Shape::convex_polygon(vec![nose, notch, ctr + vec2(-s * 0.40, -s * 0.38)], c, Stroke::NONE));
+    put(p, mid(r), "send", c);
 }
 
 /// Two arrows chasing each other round a circle (Check for updates). `turn` spins it, in
 /// radians.
 pub fn refresh(p: &Painter, r: Rect, c: Color32, turn: f32) {
-    let s = r.width().min(r.height());
-    let ctr = r.center();
-    let rad = s * 0.32;
-    let w = (s * 0.09).max(1.6);
-    let at = |a: f32, k: f32| pos2(ctr.x + (rad + k) * a.cos(), ctr.y + (rad + k) * a.sin());
-    for half in [0.0, PI] {
-        let a0 = turn + half + 0.35;
-        let a1 = turn + half + PI - 0.55;
-        p.add(Shape::line(arc(ctr, rad, a0, a1, 12), Stroke::new(w, c)));
-        // The arrowhead, pointing on round (clockwise on screen), wound clockwise.
-        let h = s * 0.14;
-        p.add(Shape::convex_polygon(vec![at(a1 + 0.42, 0.0), at(a1, -h), at(a1, h)], c, Stroke::NONE));
-    }
+    put_as(p, mid(r), "refresh", c, 0.0, turn);
 }
 
 /// A down arrow into a tray (an update to download). `drop` nudges the arrow down (0 to 1) for
 /// a little bounce.
 pub fn download(p: &Painter, r: Rect, c: Color32, drop: f32) {
-    let s = r.width().min(r.height());
-    let ctr = r.center();
-    let w = (s * 0.13).max(1.4);
-    let st = Stroke::new(w, c);
-    let dy = drop.clamp(0.0, 1.0) * s * 0.08;
-    let tip = ctr + vec2(0.0, s * 0.14 + dy);
-    p.line_segment([ctr + vec2(0.0, -s * 0.40 + dy), tip], st);
-    p.add(Shape::line(vec![tip + vec2(-s * 0.24, -s * 0.24), tip, tip + vec2(s * 0.24, -s * 0.24)], st));
-    p.add(Shape::line(
-        vec![ctr + vec2(-s * 0.40, s * 0.18), ctr + vec2(-s * 0.40, s * 0.40), ctr + vec2(s * 0.40, s * 0.40), ctr + vec2(s * 0.40, s * 0.18)],
-        st,
-    ));
+    let r = mid(r);
+    put(p, r, "tray", c);
+    put(p, r.translate(vec2(0.0, drop.clamp(0.0, 1.0) * r.width() * 0.08)), "arrow-down", c);
 }
 
 /// A door frame with an arrow going out of it (leave).
 pub fn leave(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let ctr = r.center();
-    let w = (s * 0.11).max(1.3);
-    let st = Stroke::new(w, c);
-    // The frame, open on the right where the arrow goes out.
-    p.add(Shape::line(
-        vec![ctr + vec2(s * 0.06, -s * 0.24), ctr + vec2(s * 0.06, -s * 0.40), ctr + vec2(-s * 0.40, -s * 0.40), ctr + vec2(-s * 0.40, s * 0.40), ctr + vec2(s * 0.06, s * 0.40), ctr + vec2(s * 0.06, s * 0.24)],
-        st,
-    ));
-    let tip = ctr + vec2(s * 0.42, 0.0);
-    p.line_segment([ctr + vec2(-s * 0.16, 0.0), tip], st);
-    p.add(Shape::line(vec![tip + vec2(-s * 0.18, -s * 0.18), tip, tip + vec2(-s * 0.18, s * 0.18)], st));
+    put(p, mid(r), "leave", c);
 }
 
 /// An exclamation mark in a ring (something went wrong).
 pub fn alert(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let ctr = r.center();
-    let w = (s * 0.11).max(1.3);
-    p.circle_stroke(ctr, s * 0.42, Stroke::new(w, c));
-    p.line_segment([ctr + vec2(0.0, -s * 0.22), ctr + vec2(0.0, s * 0.06)], Stroke::new(w * 1.1, c));
-    p.circle_filled(ctr + vec2(0.0, s * 0.22), w * 0.75, c);
+    put(p, mid(r), "alert", c);
 }
 
 /// A jigsaw piece (Plugins).
 pub fn puzzle(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let o = r.center() - vec2(s / 2.0, s / 2.0);
-    let at = |x: f32, y: f32| o + vec2(x * s, y * s);
-    // The body, a little rounded, with a round knob on a neck on top and on the right.
-    let body = Rect::from_min_max(at(0.08, 0.32), at(0.70, 0.94));
-    p.rect_filled(body, CornerRadius::same((s * 0.09) as u8), c);
-    p.rect_filled(Rect::from_min_max(at(0.32, 0.18), at(0.46, 0.34)), CornerRadius::ZERO, c);
-    p.circle_filled(at(0.39, 0.16), s * 0.13, c);
-    p.rect_filled(Rect::from_min_max(at(0.68, 0.56), at(0.84, 0.70)), CornerRadius::ZERO, c);
-    p.circle_filled(at(0.84, 0.63), s * 0.13, c);
+    put(p, mid(r), "puzzle", c);
 }
 
 /// A tick (in a checkbox).
 pub fn tick(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let pts = vec![r.left_top() + vec2(s * 0.22, s * 0.52), r.left_top() + vec2(s * 0.42, s * 0.72), r.left_top() + vec2(s * 0.78, s * 0.30)];
-    p.add(Shape::line(pts, Stroke::new(s * 0.14, c)));
+    put(p, mid(r), "tick", c);
 }
 
 /// A tick in a circle (a finished step).
 pub fn done(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    p.circle_filled(r.center(), s * 0.45, c);
-    let pts = vec![r.left_top() + vec2(s * 0.28, s * 0.52), r.left_top() + vec2(s * 0.44, s * 0.67), r.left_top() + vec2(s * 0.72, s * 0.36)];
-    p.add(Shape::line(pts, Stroke::new(s * 0.11, Color32::from_rgb(0x1b, 0x14, 0x11))));
+    put(p, mid(r), "disc", c);
+    put(p, mid(r), "disc-tick", Color32::from_rgb(0x1b, 0x14, 0x11));
 }
 
 /// A cross in a circle (a failed step).
 pub fn failed(p: &Painter, r: Rect) {
-    let s = r.width();
-    p.circle_filled(r.center(), s * 0.45, crate::theme::LIVE());
-    let k = s * 0.17;
-    let st = Stroke::new(s * 0.1, Color32::WHITE);
-    p.line_segment([r.center() + vec2(-k, -k), r.center() + vec2(k, k)], st);
-    p.line_segment([r.center() + vec2(-k, k), r.center() + vec2(k, -k)], st);
+    put(p, mid(r), "disc", crate::theme::LIVE());
+    put(p, mid(r), "disc-cross", Color32::WHITE);
 }
 
 /// Four corner brackets: full screen (or, with `exit`, pointing inward to leave it).
 pub fn fullscreen(p: &Painter, r: Rect, c: Color32, exit: bool) {
-    let s = Stroke::new(2.0f32, c);
-    let l = r.width() * 0.32;
-    for (corner, dx, dy) in [
-        (r.left_top(), 1.0, 1.0),
-        (r.right_top(), -1.0, 1.0),
-        (r.left_bottom(), 1.0, -1.0),
-        (r.right_bottom(), -1.0, -1.0),
-    ] {
-        // The bend sits on the corner (enter) or a bracket's length in from it (exit).
-        let k = if exit { corner + vec2(dx * l, dy * l) } else { corner };
-        let (sx, sy) = if exit { (-dx, -dy) } else { (dx, dy) };
-        p.line_segment([k, k + vec2(sx * l, 0.0)], s);
-        p.line_segment([k, k + vec2(0.0, sy * l)], s);
-    }
+    let r = mid(r);
+    put_as(p, r, if exit { "fullscreen-exit" } else { "fullscreen" }, c, 2.0 * GRID / r.width().max(1.0), 0.0);
 }
 
 /// A five-pointed star, filled (a favorite) or outlined.
 pub fn star(p: &Painter, r: Rect, c: Color32, filled: bool) {
-    let ctr = r.center() + vec2(0.0, r.height() * 0.04);
-    let outer = r.width().min(r.height()) * 0.5;
-    let inner = outer * 0.42;
-    let pts: Vec<Pos2> = (0..10)
-        .map(|i| {
-            let a = -FRAC_PI_2 + i as f32 * PI / 5.0;
-            let rad = if i % 2 == 0 { outer } else { inner };
-            pos2(ctr.x + rad * a.cos(), ctr.y + rad * a.sin())
-        })
-        .collect();
-    if filled {
-        // A fan from the middle (a star isn't convex, so one polygon would fill it wrong).
-        let mut mesh = Mesh::default();
-        mesh.colored_vertex(ctr, c);
-        for q in &pts {
-            mesh.colored_vertex(*q, c);
-        }
-        for i in 0..10u32 {
-            mesh.add_triangle(0, 1 + i, 1 + (i + 1) % 10);
-        }
-        p.add(Shape::mesh(mesh));
-    } else {
-        p.add(Shape::closed_line(pts, Stroke::new((outer * 0.16).max(1.2), c)));
-    }
+    put(p, mid(r), if filled { "star" } else { "star-line" }, c);
 }
 
 /// A painter's palette with four dabs of paint (skins).
 pub fn palette(p: &Painter, r: Rect) {
-    let rad = r.width().min(r.height()) * 0.5;
-    let c = r.center();
-    p.circle_filled(c, rad, Color32::from_rgb(0xe9, 0xdc, 0xc8));
-    // The thumb hole.
-    p.circle_filled(c + vec2(rad * 0.38, rad * 0.38), rad * 0.2, crate::theme::ELEV2());
+    put(p, mid(r), "palette", Color32::from_rgb(0xe9, 0xdc, 0xc8));
     let dabs = [Color32::from_rgb(0xe5, 0x48, 0x4d), Color32::from_rgb(0xff, 0xb3, 0x47), Color32::from_rgb(0x6c, 0xc0, 0x70), Color32::from_rgb(0x6a, 0x8c, 0xff)];
-    for (i, col) in dabs.into_iter().enumerate() {
-        let a = PI * (0.85 + i as f32 * 0.33);
-        p.circle_filled(pos2(c.x + rad * 0.58 * a.cos(), c.y + rad * 0.58 * a.sin()), rad * 0.17, col);
+    for (name, c) in ["dab-0", "dab-1", "dab-2", "dab-3"].into_iter().zip(dabs) {
+        put(p, mid(r), name, c);
     }
 }
 
-/// A painter's palette in one color, its thumb hole and dabs of paint cut out to `bg` (what's
-/// under it): the rail's Skins button.
-pub fn palette_mono(p: &Painter, r: Rect, c: Color32, bg: Color32) {
-    let rad = r.width().min(r.height()) * 0.5;
-    let ctr = r.center();
-    p.circle_filled(ctr, rad, c);
-    p.circle_filled(ctr + vec2(rad * 0.38, rad * 0.38), rad * 0.2, bg);
-    for i in 0..4 {
-        let a = PI * (0.85 + i as f32 * 0.33);
-        p.circle_filled(pos2(ctr.x + rad * 0.58 * a.cos(), ctr.y + rad * 0.58 * a.sin()), rad * 0.15, bg);
-    }
+/// A painter's palette in one color, its dabs of paint cut out of it.
+pub fn palette_mono(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "palette", c);
 }
 
 /// A rounded square: stop.
 pub fn stop(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    p.rect_filled(Rect::from_center_size(r.center(), vec2(s * 0.62, s * 0.62)), CornerRadius::same((s * 0.12) as u8), c);
+    put(p, mid(r), "stop", c);
 }
 
-/// The soundboard: a 2×2 board of pads, one lit, with a sound coming off it.
+/// The soundboard: a 2×2 board, three pads and a sound coming off where the fourth would be.
 pub fn soundboard(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let pad = s * 0.3;
-    let gap = s * 0.08;
-    // The board at the bottom left, the waves rising off it to the top right.
-    let o = Rect::from_center_size(r.center(), vec2(s, s)).min + vec2(s * 0.02, s * 0.3);
-    let round = CornerRadius::same((s * 0.07) as u8);
-    for (i, j) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-        let q = Rect::from_min_size(o + vec2(i as f32 * (pad + gap), j as f32 * (pad + gap)), vec2(pad, pad));
-        if (i, j) == (1, 0) {
-            p.rect_filled(q, round, c);
-        } else {
-            p.rect_stroke(q, round, Stroke::new((s * 0.075).max(1.2), c), StrokeKind::Inside);
-        }
-    }
-    // Two little waves off the lit pad's corner.
-    let k = o + vec2(2.0 * pad + gap, 0.0);
-    for rad in [s * 0.14, s * 0.26] {
-        p.add(Shape::line(arc(k, rad, -FRAC_PI_2 + 0.25, -0.25, 8), Stroke::new((s * 0.07).max(1.1), c)));
-    }
+    put(p, mid(r), "soundboard", c);
 }
 
 /// A mixing desk's faders: three grooves, each with its cap at another height.
 pub fn mixer(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width().min(r.height());
-    let r = Rect::from_center_size(r.center(), vec2(s, s));
-    let w = (s * 0.09).max(1.2);
-    for (i, at) in [0.62f32, 0.3, 0.5].into_iter().enumerate() {
-        let x = r.left() + s * (0.2 + 0.3 * i as f32);
-        let (top, bottom) = (r.top() + s * 0.08, r.bottom() - s * 0.08);
-        p.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(w, c.gamma_multiply(0.55)));
-        let y = top + (bottom - top) * at;
-        p.rect_filled(Rect::from_center_size(pos2(x, y), vec2(s * 0.26, s * 0.15)), CornerRadius::same((s * 0.04) as u8), c);
-    }
+    put(p, mid(r), "mixer", c);
 }
 
+/// A clock (what was used lately).
 pub fn clock(p: &Painter, r: Rect, c: Color32) {
-    let s = Stroke::new(1.8f32, c);
-    let rad = r.width().min(r.height()) / 2.0;
-    p.circle_stroke(r.center(), rad - 1.0, s);
-    p.line_segment([r.center(), r.center() + vec2(0.0, -rad * 0.55)], s);
-    p.line_segment([r.center(), r.center() + vec2(rad * 0.45, rad * 0.2)], s);
+    put(p, mid(r), "clock", c);
 }
 
+/// GIF, in a frame.
 pub fn gif(p: &Painter, r: Rect, c: Color32) {
-    p.rect_stroke(r.shrink(1.0), 3.0, Stroke::new(1.6f32, c), StrokeKind::Inside);
-    p.text(r.center(), eframe::egui::Align2::CENTER_CENTER, "GIF", crate::theme::bold_font(r.height() * 0.42), c);
+    put(p, mid(r), "gif", c);
 }
 
+/// An eye (watching, a preview).
 pub fn eye(p: &Painter, r: Rect, c: Color32) {
-    let s = Stroke::new(1.6f32, c);
-    let (cx, cy, w, h) = (r.center().x, r.center().y, r.width() / 2.0, r.height() / 2.0);
-    let top: Vec<Pos2> = (0..=12).map(|i| {
-        let t = i as f32 / 12.0 * PI;
-        pos2(cx - w * t.cos(), cy - h * 0.85 * t.sin())
-    }).collect();
-    let bottom: Vec<Pos2> = (0..=12).map(|i| {
-        let t = i as f32 / 12.0 * PI;
-        pos2(cx - w * t.cos(), cy + h * 0.85 * t.sin())
-    }).collect();
-    p.add(Shape::line(top, s));
-    p.add(Shape::line(bottom, s));
-    p.circle_filled(r.center(), h * 0.45, c);
+    put(p, mid(r), "eye", c);
 }
 
-/// A monitor on its stand (the share picker's, 0.13.14), in proportion to `r`.
+/// A monitor on its stand (the share picker's).
 pub fn monitor(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let stroke = Stroke::new((s * 0.09).max(1.4), c);
-    let min = r.min + vec2(s * 0.06, s * 0.12);
-    let screen = Rect::from_min_max(min, min + vec2(s * 0.88, s * 0.56));
-    p.rect_stroke(screen, CornerRadius::same((s * 0.08) as u8), stroke, StrokeKind::Inside);
-    let cx = (r.max.x + r.min.x) * 0.5;
-    p.line_segment([pos2(cx, screen.max.y), pos2(cx, r.min.y + s * 0.82)], stroke);
-    let y = r.min.y + s * 0.84;
-    p.line_segment([pos2(cx - s * 0.22, y), pos2(cx + s * 0.22, y)], stroke);
+    put(p, mid(r), "monitor", c);
 }
 
-/// A window: its frame, its title bar and the three dots on it (the share picker's, 0.13.14).
+/// A window: its frame, its title bar and the three dots on it (the share picker's).
 pub fn window(p: &Painter, r: Rect, c: Color32) {
-    let s = r.width();
-    let stroke = Stroke::new((s * 0.09).max(1.4), c);
-    let min = r.min + vec2(s * 0.05, s * 0.14);
-    let frame = Rect::from_min_max(min, min + vec2(s * 0.9, s * 0.72));
-    p.rect_stroke(frame, CornerRadius::same((s * 0.1) as u8), stroke, StrokeKind::Inside);
-    let y = s * 0.25 + min.y;
-    p.line_segment([pos2(min.x, y), pos2(frame.max.x, y)], stroke);
-    let dot = (s * 0.045).max(1.0);
-    let first = min + vec2(s * 0.17, s * 0.13);
-    p.circle_filled(first, dot, c);
-    p.circle_filled(pos2(s * 0.3 + min.x, first.y), dot, c);
-    p.circle_filled(pos2(s * 0.43 + min.x, first.y), dot, c);
+    put(p, mid(r), "window", c);
+}
+
+/// Play.
+pub fn play(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "play", c);
+}
+
+/// A shield with a tick (`warn`: an exclamation mark) in `mark`: filled, or only its outline.
+pub fn shield(p: &Painter, r: Rect, c: Color32, mark: Color32, filled: bool, warn: bool) {
+    put(p, mid(r), if filled { "shield" } else { "shield-line" }, c);
+    put(p, mid(r), if warn { "shield-warn" } else { "shield-tick" }, mark);
+}
+
+/// A page with its corner folded: a file.
+pub fn page(p: &Painter, r: Rect, fill: Color32, line: Color32) {
+    // (As tall as `r`: the page is narrower than its square.)
+    let r = Rect::from_center_size(r.center(), Vec2::splat(r.height() * GRID / 22.0));
+    put(p, r, "page", fill);
+    put(p, r, "page-line", line);
 }
 
 /// A test picture's seven colour bars (the share picker's, 0.13.14), each overlapping the next by

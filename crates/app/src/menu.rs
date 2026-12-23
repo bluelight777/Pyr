@@ -81,10 +81,7 @@ pub fn check(ui: &mut egui::Ui, on: bool, text: impl Into<String>, red: bool) ->
     if on {
         p.rect_filled(b, crate::theme::r(4), if hovered { Color32::WHITE } else { mark });
         let tick = if hovered { if red { theme::LIVE() } else { theme::EMBER() } } else { theme::on_ember() };
-        p.add(egui::Shape::line(
-            vec![pos2(b.left() + 4.0, b.center().y), pos2(b.left() + 7.5, b.bottom() - 4.5), pos2(b.right() - 3.5, b.top() + 4.5)],
-            Stroke::new(2.0f32, tick),
-        ));
+        crate::icons::tick(p, b.shrink(1.0), tick);
     } else {
         p.rect_stroke(b, crate::theme::r(4), Stroke::new(1.5f32, if hovered { fg } else { theme::DIM() }), StrokeKind::Inside);
     }
