@@ -1593,7 +1593,7 @@ impl PyrApp {
         divider(ui);
         heading(ui, "What makes Pyr different");
         let points = [
-            ("End-to-end encrypted calls", "Voice, cameras and screen shares are encrypted on your PC with keys the server never sees (X25519 + ChaCha20-Poly1305, new keys whenever someone joins or leaves)."),
+            ("End-to-end encrypted", "Messages, voice, cameras and screen shares are encrypted on your PC with keys the server never sees (X25519 + ChaCha20-Poly1305, new keys whenever someone joins or leaves)."),
             ("No accounts", "Your identity is a key on this computer. No email, phone number or ID."),
             ("Self-hosted", "Communities run their own small server. Text history lives on that server."),
             ("Free quality", "1080p60 screen sharing and high-bitrate audio without a subscription."),
@@ -1615,13 +1615,15 @@ impl PyrApp {
             ui.add_space(2.0);
         }
         ui.add_space(4.0);
-        fine(ui, "Text messages are stored on the server you're talking on (like Discord), not end-to-end encrypted.");
+        // (It said they weren't, till 0.16.26: they have been since 0.9.)
+        fine(ui, "Messages are kept on the server you're talking on (like Discord), but encrypted: only the people in the conversation can read them, not whoever runs the server.");
         heading(ui, "Credits");
         fine(
             ui,
             "Emoji graphics: Twemoji by Twitter, Inc. and other contributors, licensed CC-BY 4.0. Emoji names: Emojibase (MIT). GIF search \
              powered by GIPHY and KLIPY. Voice isolation: DeepFilterNet (MIT/Apache-2.0) and RNNoise (BSD). Spellcheck: spellbook (MPL-2.0) \
-             with dictionaries from SCOWL (MIT/BSD), RLA-ES (MPL-1.1) and Grammalecte (MPL-2.0). Reading sound files for the soundboard: \
+             with dictionaries from SCOWL (MIT/BSD), RLA-ES (MPL-1.1) and Grammalecte (MPL-2.0), and how often words are used from \
+             Tatoeba's sentences (CC BY 2.0 FR). Reading sound files for the soundboard: \
              Symphonia (MPL-2.0). Pyr's own soundboard sounds are synthesized by Pyr (no recordings).",
         );
         report

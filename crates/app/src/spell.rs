@@ -433,8 +433,9 @@ impl Typed {
     }
 }
 
-/// Shows `o` over its word, whose top left is `word`: the likeliest first, with Tab by it, the others, and a plus that
-/// says it's a word.
+/// Shows `o` over its word, whose top left is `word`: the likeliest first, with Tab by it, the others a little
+/// quieter, and a plus that says it's a word. (All in the letters messages are typed in: a skin's bold is what
+/// its titles are in, and in one that has capitals only "the" would be offered as "THE".)
 pub fn offer(ui: &egui::Ui, o: &mut Offer, word: Pos2) -> Option<Took> {
     use crate::theme;
     use egui::{Align2, Sense, pos2};
@@ -450,7 +451,7 @@ pub fn offer(ui: &egui::Ui, o: &mut Offer, word: Pos2) -> Option<Took> {
                     ui.spacing_mut().item_spacing.x = 1.0;
                     for (i, fix) in o.fixes.iter().enumerate() {
                         let first = i == 0;
-                        let g = ui.painter().layout_no_wrap(fix.clone(), if first { theme::bold_font(14.0) } else { theme::font(14.0) }, theme::TEXT());
+                        let g = ui.painter().layout_no_wrap(fix.clone(), theme::font(14.0), theme::TEXT());
                         let tab = first.then(|| ui.painter().layout_no_wrap("Tab".into(), theme::font(10.0), theme::MUTED()));
                         let more = tab.as_ref().map_or(0.0, |t| t.size().x + 8.0 + 7.0);
                         let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 20.0 + more, 28.0), Sense::click());
@@ -459,7 +460,8 @@ pub fn offer(ui: &egui::Ui, o: &mut Offer, word: Pos2) -> Option<Took> {
                         }
                         let x = r.left() + 10.0;
                         let w = g.size().x;
-                        ui.painter().galley(pos2(x, r.center().y - g.size().y / 2.0), g, theme::TEXT());
+                        let ink = if first || resp.hovered() { theme::TEXT() } else { theme::mix(theme::TEXT(), theme::MUTED(), 0.6) };
+                        ui.painter().galley_with_override_text_color(pos2(x, r.center().y - g.size().y / 2.0), g, ink);
                         if let Some(t) = tab {
                             let k = egui::Rect::from_center_size(pos2(x + w + 7.0 + (t.size().x + 8.0) / 2.0, r.center().y), t.size() + vec2(8.0, 3.0));
                             ui.painter().rect_stroke(k, theme::r(4), Stroke::new(1.0_f32, theme::LINE()), egui::StrokeKind::Inside);
@@ -504,6 +506,30 @@ mod tests {
         assert!(found("@Kainn #genral :smilee: /giphy https://exmple.com/pth www.foo.bar a@b.cd").is_empty());
         assert!(found("`codde` ```blokc``` h3llo a I привет some_thing exmple.com").is_empty(), "{:?}", found("`codde` ```blokc``` h3llo a I привет some_thing exmple.com"));
         assert_eq!(found("after `code` wrod"), ["after", "wrod"]);
+    }
+
+    /// What's offered is written as it will be in the message, never in a skin's title letters (some have
+    /// capitals only, and "the" was offered as "THE" in them).
+    #[test]
+    fn whats_offered_is_written_as_it_will_be() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))), ..Default::default() };
+        let fixes: Vec<String> = ["the", "ten", "to"].map(String::from).into();
+        let mut o = Offer { range: 8..11, word: "teh".into(), fixes: fixes.clone(), rect: egui::Rect::NOTHING };
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let out = ctx.run(input.clone(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    assert!(offer(ui, &mut o, egui::pos2(100.0, 300.0)).is_none());
+                });
+            });
+            seen = out.shapes.into_iter().filter_map(|s| if let egui::Shape::Text(t) = s.shape { Some((t.galley.text().to_string(), t.galley.job.sections[0].format.font_id.family.clone())) } else { None }).collect();
+        }
+        for fix in &fixes {
+            assert_eq!(seen.iter().filter(|(t, f)| t == fix && *f == egui::FontFamily::Proportional).count(), 1, "{fix}: {seen:?}");
+        }
+        assert!(o.rect.bottom() < 300.0 && o.rect.width() > 100.0, "{:?}", o.rect);
     }
 
     #[test]

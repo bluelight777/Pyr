@@ -673,6 +673,29 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.26 (Dec 23): updates that bring only what changed; forwarding; corrections people can see. Blue: "I want
+Pyr updates to work just like the Hearthbound update, speed it up by only updating what has changed. Make
+updates faster, just like we did in Hearthbound."; "give me the ability to forward messages, make it work
+similar to Discord for Pyr"; and, from prognostic by way of him, "I wish Pyr's spellcheck was more suggestive of
+correction words".
+- Updates (`crates/parts`; ARCHITECTURE.md, "Updates by what changed"): a release has its files by themselves
+  too, each as patches of the last versions'. 0.16.24 to 0.16.25 would have been 8.5 MB instead of 107. Pyr makes
+  the new files beside the ones in use while you carry on, puts them in place in 8 ms and opens the new one. On
+  Blue's PC, in a call (development builds, the website on the same PC): 2.3 s from the click to back in the call,
+  1.3 of them out of it. A new Pyr that closes as it opens: the one before goes back and says so. A file that's
+  been changed, or anything else: the whole setup, as before. On Linux in a home folder, the same (1.3 s). Every
+  patch of the last three releases, Windows' and Linux's, was also read by a second program written apart from
+  Pyr's. Pyrs before this one still bring the whole of it; the first quick update is the one after this.
+- Publishing: the downloads go up once each, and the VPS makes the copies under the names that never change
+  (they were 540 MB of 870). The patches' files of the last two versions stay on the website.
+- Forwarding (ARCHITECTURE.md, "Forwarding"): beside Reply, to five places at once, looked up by name, with a
+  note. Going to where it's from loads what's in between, and lights it up.
+- Corrections: there were some in the message box's menu, drawn dark on dark, so nobody ever saw one. A test
+  holds every menu's rows to 4.5 to 1 now. And they're worked out better (`app::fixes`): the word that was meant
+  is the first offered for 93% of Wikipedia's list of 3,948 common misspellings (it was 87%), 86% of Birkbeck's
+  (72%), 99% of what people type in chat (77%); and they come up over the word as you type.
+- Settings, About said messages aren't end-to-end encrypted, which they have been since 0.9.
+
 0.16.25 (Dec 23): Kainz's pull request (#5), with his icons and link previews; films play in a
 conversation; a custom status; lists that fold; the menu under a server's name; a ping the moment an update's
 out; and voice that keeps its place on a busy PC (Kainz's issue #6). Blue: "we have a pull request from

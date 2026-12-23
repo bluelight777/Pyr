@@ -40,6 +40,9 @@ enum What {
     Group(Group),
 }
 
+/// How high a place in the list is.
+const ROW: f32 = 44.0;
+
 /// Whether a message can be forwarded: it was opened, and there's something in it that's still there.
 pub fn can(m: &Message) -> bool {
     matches!(m.lock, Lock::Plain | Lock::Open) && (!m.content.trim().is_empty() || m.attachments.iter().any(|a| !a.expired))
@@ -185,19 +188,24 @@ impl PyrApp {
             }
             find.request_focus();
         }
-        egui::ScrollArea::vertical().max_height(248.0).min_scrolled_height(120.0).auto_shrink([false, false]).show_rows(ui, 38.0, rows.len().max(1), |ui, range| {
-            if rows.is_empty() {
-                ui.add_space(8.0);
-                ui.label(RichText::new("Nothing by that name.").color(theme::DIM()));
-            }
-            for i in range {
-                let Some(r) = rows.get(i) else { continue };
-                let on = picked.iter().any(|p| p.0 == r.key && p.1 == r.place);
-                let open = (r.files || !has_files) && (on || picked.len() < MOST_PLACES);
-                if self.forward_row(ui, st, r, on, open, several, has_files && !r.files) {
-                    toggle = Some(i);
+        ui.scope(|ui| {
+            // (Each row up against the next, so there's nowhere between two that a click does nothing; and half
+            // a one at the bottom, so it's plain there are more.)
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical().max_height(ROW * 5.5).min_scrolled_height(120.0).auto_shrink([false, false]).show_rows(ui, ROW, rows.len().max(1), |ui, range| {
+                if rows.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("Nothing by that name.").color(theme::DIM()));
                 }
-            }
+                for i in range {
+                    let Some(r) = rows.get(i) else { continue };
+                    let on = picked.iter().any(|p| p.0 == r.key && p.1 == r.place);
+                    let open = (r.files || !has_files) && (on || picked.len() < MOST_PLACES);
+                    if self.forward_row(ui, st, r, on, open, several, has_files && !r.files) {
+                        toggle = Some(i);
+                    }
+                }
+            });
         });
         if let Some(r) = toggle.and_then(|i| rows.get(i)) {
             let place = (r.key.clone(), r.place.clone());
@@ -248,7 +256,8 @@ impl PyrApp {
     /// go there. Whether it was clicked.
     #[allow(clippy::too_many_arguments)]
     fn forward_row(&mut self, ui: &mut egui::Ui, st: &AppState, r: &Row, on: bool, open: bool, several: bool, no_files: bool) -> bool {
-        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), if open { Sense::click() } else { Sense::hover() });
+        let (all, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), if open { Sense::click() } else { Sense::hover() });
+        let row = all.shrink2(vec2(0.0, 3.0));
         if on {
             theme::selected(ui.painter(), row, 6, theme::ELEV2());
         } else if resp.hovered() && open {

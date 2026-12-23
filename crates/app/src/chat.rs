@@ -1605,12 +1605,13 @@ impl PyrApp {
                         }
                         for fix in &fixes.unwrap_or_default() {
                             let still_there = draft.chars().skip(range.start).take(range.len()).collect::<String>() == *word;
-                            if crate::menu::bold(ui, fix).clicked() && still_there {
+                            if crate::menu::word(ui, fix).clicked() && still_there {
                                 replace_chars(&mut draft, range.clone(), fix);
                                 put_cursor(ui, range.start + fix.chars().count());
                                 ui.close();
                             }
                         }
+                        ui.separator();
                         if ui.button("Add to dictionary").clicked() {
                             let mut set = st.settings.clone();
                             if !set.spell_words.iter().any(|w| w.eq_ignore_ascii_case(word)) {

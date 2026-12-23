@@ -58,10 +58,16 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   kept on your PC, so it's there even if the original is deleted).
 - **Select and copy any text** like on a web page: drag from anywhere over the messages,
   across as many as you like; double-click a word, triple-click a paragraph; Ctrl+C.
-  Right-click a message for Copy, **Copy link**, Open link, Copy text, Reply, Edit and
+  Right-click a message for Copy, **Copy link**, Open link, Copy text, Reply, Forward, Edit and
   Delete.
+- **Forward a message** (0.16.26), like Discord's: the arrow beside Reply sends it on, with its
+  pictures, files and link previews, to up to five channels, people and groups on any of your
+  servers, and a few words of your own if you like. It says it was forwarded and when it was
+  written; whoever can see the channel it's from goes there with a click. It pings nobody.
 - Color emoji (Twemoji) with a searchable picker, and each server's own **custom emoji**.
-- Spellcheck in English (US and UK), Spanish and French: right-click a word for fixes.
+- Spellcheck in English (US and UK), Spanish and French. The likeliest corrections come up over
+  a misspelled word as you type on (0.16.26): **Tab** or a click takes one, Escape waves them
+  away, the plus says it's a word. Right-click for more, or to switch that off.
 - **Unread messages are marked everywhere**: channels (a dot and a bold name, red badges for
   mentions), voice channels' chats, servers, direct messages (who sent them, under the home
   button), a NEW line in the conversation, the window title, and on Windows the icon by the
@@ -866,6 +872,7 @@ Twitter, Inc. and other contributors, CC-BY 4.0), Emojibase emoji names (MIT), l
 control and noise suppressor (via `sonora`, BSD), RNNoise (BSD), DeepFilterNet3 and its
 model (MIT OR Apache-2.0, run with tract, MIT OR Apache-2.0), spellbook (MPL-2.0) and the
 spellcheck dictionaries (SCOWL, MIT AND BSD; RLA-ES, used under MPL-1.1; Grammalecte,
-MPL-2.0; see `crates/app/assets/dict/README.md`), Symphonia for reading sound files
-(MPL-2.0). GIF search is powered by GIPHY and KLIPY. Pyr's own soundboard sounds are made
+MPL-2.0; see `crates/app/assets/dict/README.md`), its lists of everyday words (put in order by
+Tatoeba's sentences, CC BY 2.0 FR), lzma-rust2 for unpacking updates (Apache-2.0), Symphonia for
+reading sound files (MPL-2.0). GIF search is powered by GIPHY and KLIPY. Pyr's own soundboard sounds are made
 by the app itself.

@@ -180,6 +180,26 @@ async fn a_message_goes_on_to_other_places() {
     let of = said(&bob, "Camp", camp_ch).into_iter().find(|m| m.content == "just us").unwrap().forward.unwrap();
     assert_eq!((of.at, of.channel, of.message), (private.created_at, None, None));
 
+    // ---- one that doesn't go (more of it than a server takes at once) is kept as what it is, and goes when it's
+    // sent again: still forwarded, with its picture and its card
+    let on = me.state().server(&ck).unwrap().logs[&camp_ch].messages.len();
+    for _ in 0..14 {
+        me.forward(&ck, first.clone(), vec![(ck.clone(), Place::Channel(camp_ch))], "");
+    }
+    wait_for("some refused, and the rest there", 20, || {
+        let w = waiting(&me, &ck, camp_ch);
+        !w.is_empty() && w.iter().all(|f| f.is_some()) && me.state().server(&ck).unwrap().logs[&camp_ch].messages.len() + w.len() == on + 14
+    })
+    .await;
+    let left: Vec<String> = me.state().server(&ck).unwrap().logs[&camp_ch].pending.iter().map(|p| p.nonce.clone()).collect();
+    let on = me.state().server(&ck).unwrap().logs[&camp_ch].messages.len();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    me.send_again(&ck, camp_ch, &left[0], None);
+    wait_for("it, sent again", 10, || me.state().server(&ck).unwrap().logs[&camp_ch].messages.len() == on + 1).await;
+    let again = said(&me, "Camp", camp_ch).pop().unwrap();
+    assert_eq!((again.content.as_str(), again.attachments.len(), again.links.len()), (text.as_str(), 1, 1));
+    assert_eq!(again.forward.map(|f| (f.at, f.message)), Some((first.created_at, Some(first.id))));
+
     // ---- the server knows nothing of any of it: not the words, nor that anything's forwarded
     let kept = all_bytes(&camp_data);
     assert!(!has(&kept, b"look at https") && !has(&kept, b"forward\":") && !has(&kept, b"just us"));
@@ -228,6 +248,11 @@ async fn a_file_goes_on_whole() {
     assert_eq!(waiting(&me, &vk, cove_ch).len(), 1);
     assert!(waiting(&me, &vk, cove_ch)[0].is_some());
     assert!(said(&cat, "Cove", cove_ch).is_empty());
+    // (Sent again from there, it goes, as what it was.)
+    let nonce = me.state().server(&vk).unwrap().logs[&cove_ch].pending[0].nonce.clone();
+    me.send_again(&vk, cove_ch, &nonce, None);
+    wait_for("the note after all", 10, || said(&me, "Cove", cove_ch).iter().any(|m| m.content == "for you" && m.forward.is_none())).await;
+    assert!(waiting(&me, &vk, cove_ch).is_empty());
     // Nothing's left in the strip of what went.
     assert!(me.state().servers.iter().all(|s| s.dm_sends.is_empty()));
 }

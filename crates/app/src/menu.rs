@@ -37,11 +37,13 @@ pub fn style(ui: &mut egui::Ui) {
     ui.set_min_width(210.0);
 }
 
-/// A row in bold: what's likeliest wanted. (Never `RichText::strong` in a menu: its color is a pressed button's
-/// words', which here are dark, for the accent color behind them. The corrections of a misspelled word were
-/// written so, dark on dark, till 0.16.26: nobody could see there were any.)
-pub fn bold(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(egui::RichText::new(text).font(theme::bold_font(14.0))))
+/// A row that puts a word in: written as it will be, in the letters messages are typed in. (Not in bold: a
+/// skin's bold is what its titles are in, and some have capitals only. And never `RichText::strong` in a menu:
+/// its color is a pressed button's words', which here are dark, for the accent color behind them. The
+/// corrections of a misspelled word were written so, dark on dark, till 0.16.26: nobody could see there were
+/// any.)
+pub fn word(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(egui::RichText::new(text).font(theme::font(14.0))))
 }
 
 /// A row for what can't be undone (delete, kick, leave): red, and red all over under the
@@ -118,7 +120,7 @@ mod tests {
                 .run(input.clone(), |ctx| {
                     egui::CentralPanel::default().show(ctx, |ui| {
                         style(ui);
-                        bold(ui, "correction");
+                        word(ui, "correction");
                         let _ = ui.button("Add to dictionary");
                         danger(ui, "Delete message");
                         check(ui, true, "Mute", false);
@@ -134,6 +136,8 @@ mod tests {
         let mut read = Vec::new();
         for s in &shapes {
             if let egui::Shape::Text(t) = &s.shape {
+                // (A word that's put in, in the letters it will be in: a skin's bold may have capitals only.)
+                assert!(t.galley.text() != "correction" || t.galley.job.sections.iter().all(|s| s.format.font_id.family == egui::FontFamily::Proportional));
                 let own = t.galley.job.sections.first().map_or(Color32::PLACEHOLDER, |s| s.format.color);
                 let c = t.override_text_color.unwrap_or(if own == Color32::PLACEHOLDER { t.fallback_color } else { own });
                 let (a, b) = (light(c).max(menu), light(c).min(menu));

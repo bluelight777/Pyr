@@ -152,6 +152,16 @@ writer's Pyr asks no address on its own PC or network, at any step a page sends 
 (`Outside`), reads 1 MB of a page and 8 MB of a picture at the most, and nothing's asked for what an
 add-on sends. An edit keeps the cards of the links still in it.
 
+**Forwarding** (0.16.26, `engine::forward`, `app::forward`). What a message has (its words, pictures,
+files, and its links' cards with their pictures) is sent again by whoever forwards it, sealed anew for
+each place under keys of its own, so no server can tell that two messages are the same one. Inside it
+is a mark (`Body::forward`, `Forwarded`): when the first one was written, and the channel and message
+it's from if that's on the same server and not a private conversation. Who wrote it isn't said: only
+the forwarder signs it, so only they could be vouched for. A Pyr from before 0.16.26 shows an ordinary
+message of the forwarder's. For another server, that one's own emoji go by name and its GIFs as
+pictures. A file goes a part at a time from one conversation to the other (each opened and sealed
+with the new file's key in memory), never whole. It pings nobody named in it, and can't be edited.
+
 ## Making sure it's them (0.7.6)
 
 `proto::handshake`, `engine::verify`, `app::trust`. A server can show you someone else under
