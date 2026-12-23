@@ -113,7 +113,7 @@ impl PyrApp {
         // Slides in from above as it starts ringing.
         let age = c.since.elapsed().as_secs_f32();
         let ease = 1.0 - (1.0 - (age / 0.28).clamp(0.0, 1.0)).powi(3);
-        let top = screen.top() + if crate::titlebar::enabled() { crate::titlebar::HEIGHT } else { 0.0 } + 10.0 - (1.0 - ease) * 24.0;
+        let top = screen.top() + crate::titlebar::HEIGHT + 10.0 - (1.0 - ease) * 24.0;
         let pos = pos2(screen.center().x - w / 2.0, top);
         let id = egui::Id::new(("incoming-call", &c.server_key, c.channel_id));
         let card = egui::Area::new(id).order(egui::Order::Foreground).fixed_pos(pos).show(ctx, |ui| {

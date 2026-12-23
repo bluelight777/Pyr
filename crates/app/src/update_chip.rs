@@ -1,8 +1,8 @@
-//! The updater, where people look for it. On Windows it's a chip in Pyr's own title strip,
-//! right after the name: the version ("0.7.3", and a check-for-updates arrow beside it), and
-//! when an update is out, a glowing green "Update to 0.7.4" (click it: Pyr downloads it,
-//! installs it and comes back where it was). Without a title strip of Pyr's own (Linux) the
-//! same states are a button at the bottom of the server rail.
+//! The updater, where people look for it: a chip in Pyr's own strip along the top of the window
+//! (titlebar.rs), right after the name: the version ("0.7.3", and a check-for-updates arrow beside
+//! it), and when an update is out, a glowing green "Update to 0.7.4" (click it: Pyr downloads it,
+//! installs it and comes back where it was). (On Linux it was at the bottom of the server rail until
+//! 0.16.25.)
 
 use std::f32::consts::TAU;
 use std::time::{Duration, Instant};
@@ -64,11 +64,6 @@ enum Look {
     Downloading(u64, u64),
     /// Downloaded: being installed, and Pyr is about to restart.
     Restarting,
-}
-
-/// Where the updater is, for what Pyr says about it ("Click Update …").
-pub fn where_it_is() -> &'static str {
-    if crate::titlebar::enabled() { "at the top of the window" } else { "at the bottom of the server list" }
 }
 
 impl Chip {
@@ -339,109 +334,6 @@ impl Chip {
         }
         rect.right()
     }
-
-    /// The updater at the bottom of the server rail, where there's no title strip of Pyr's own.
-    pub fn rail_button(&mut self, ui: &mut egui::Ui, u: &Updater) {
-        let look = self.look(u);
-        let now = ui.input(|i| i.time) as f32;
-        let id = ui.id().with("update-rail");
-        match look {
-            Look::Available(..) | Look::Downloading(..) | Look::Restarting => {
-                let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
-                let clickable = matches!(look, Look::Available(..));
-                let hot = ui.ctx().animate_bool_with_time(id.with("hot"), resp.hovered() && clickable, 0.15);
-                let pulse = if clickable { self.pulse(now) } else { 0.0 };
-                let radius = crate::theme::r(if hot > 0.5 { 16 } else { 24 });
-                let p = ui.painter();
-                p.add(egui::epaint::Shadow { offset: [0, 0], blur: 14, spread: 1, color: GREEN.gamma_multiply(0.30 + 0.45 * pulse.max(hot)) }.as_shape(rect, radius));
-                match &look {
-                    Look::Downloading(done, total) => {
-                        let f = (*done as f32 / (*total).max(1) as f32).clamp(0.0, 1.0);
-                        p.rect_filled(rect, radius, GREEN_DEEP);
-                        let filled = Rect::from_min_max(pos2(rect.left(), rect.bottom() - rect.height() * f), rect.max);
-                        p.with_clip_rect(filled).rect_filled(rect, radius, GREEN);
-                        let pct = format!("{}%", (f * 100.0).floor() as u32);
-                        p.text(rect.center(), Align2::CENTER_CENTER, pct, theme::bold_font(13.0), Color32::WHITE);
-                        ui.ctx().request_repaint_after(Duration::from_millis(100));
-                    }
-                    Look::Restarting => {
-                        p.rect_filled(rect, radius, GREEN);
-                        icons::refresh(p, rect.shrink(13.0), Color32::WHITE, now * 6.0);
-                        ui.ctx().request_repaint_after(Duration::from_millis(16));
-                    }
-                    Look::Available(_, missed) => {
-                        p.rect_filled(rect, radius, lerp(GREEN, GREEN_HOT, hot));
-                        icons::download(p, rect.shrink(12.0), Color32::WHITE, hot.max(pulse));
-                        if pulse > 0.0 {
-                            ui.ctx().request_repaint_after(Duration::from_millis(33));
-                        }
-                        // Several updates missed: how many, in a red badge (like Discord's counts).
-                        if *missed > 1 {
-                            let t = if *missed > 9 { "9+".to_string() } else { missed.to_string() };
-                            let b = Rect::from_center_size(rect.right_bottom() + vec2(-6.0, -6.0), vec2(if *missed > 9 { 24.0 } else { 20.0 }, 20.0));
-                            p.rect_filled(b.expand(3.0), crate::theme::r(13), theme::RAIL());
-                            p.rect_filled(b, crate::theme::r(10), theme::LIVE());
-                            p.text(b.center(), Align2::CENTER_CENTER, t, theme::bold_font(12.0), Color32::WHITE);
-                        }
-                    }
-                    _ => {}
-                }
-                let version = self.offered.as_ref().map(|(v, _)| v.clone()).unwrap_or_default();
-                let tip = match &look {
-                    Look::Available(m, missed) => {
-                        let behind = if *missed > 1 { format!(" You're {missed} updates behind.") } else { String::new() };
-                        format!("Pyr {} is out.{behind}\nClick to update: Pyr restarts and puts you back where you were.", m.version)
-                    }
-                    Look::Downloading(done, total) => format!("Downloading Pyr {version}: {:.1} of {:.1} MB", *done as f64 / 1e6, *total as f64 / 1e6),
-                    _ => format!("Installing Pyr {version}…"),
-                };
-                let resp = if clickable { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-                if resp.on_hover_text(tip).clicked() {
-                    if let Look::Available(m, _) = look {
-                        u.download(m);
-                    }
-                }
-            }
-            look => {
-                // The version, small, and the check-for-updates arrow (or how a check went).
-                let (rect, resp) = ui.allocate_exact_size(vec2(56.0, 22.0), Sense::click());
-                let checking = matches!(look, Look::Checking);
-                let hot = ui.ctx().animate_bool_with_time(id.with("hot"), resp.hovered() && !checking, 0.12);
-                let (icon_col, fill, tip) = match &look {
-                    Look::Checking => (theme::MUTED(), theme::ELEV(), "Checking for updates…".to_string()),
-                    Look::UpToDate(_) => (theme::ONLINE(), GREEN_TINT, format!("Pyr {} is the newest version.", current_version())),
-                    Look::Failed(why) => (AMBER, lerp(AMBER_TINT, AMBER_HOT, hot), format!("Couldn't check for updates: {why}\nClick to try again.")),
-                    _ => (lerp(theme::DIM(), theme::TEXT(), hot), theme::HOVER().gamma_multiply(hot), format!("Pyr {}. Click to check for updates.", current_version())),
-                };
-                let p = ui.painter();
-                p.rect_filled(rect, crate::theme::r(11), fill);
-                let g = p.layout_no_wrap(current_version().to_string(), theme::font(10.5), lerp(theme::DIM(), theme::TEXT(), hot));
-                let total = g.size().x + 4.0 + 11.0;
-                let left = rect.center().x - total / 2.0;
-                let icon = Rect::from_min_size(pos2(left + g.size().x + 4.0, rect.center().y - 5.5), vec2(11.0, 11.0));
-                p.galley(pos2(left, rect.center().y - g.size().y / 2.0), g, theme::DIM());
-                match look {
-                    Look::Checking => {
-                        icons::refresh(p, icon, icon_col, now * 6.0);
-                        ui.ctx().request_repaint_after(Duration::from_millis(16));
-                    }
-                    Look::UpToDate(_) => {
-                        icons::tick(p, icon, icon_col);
-                        ui.ctx().request_repaint_after(Duration::from_millis(100));
-                    }
-                    Look::Failed(_) => {
-                        icons::alert(p, icon, icon_col);
-                        ui.ctx().request_repaint_after(Duration::from_millis(500));
-                    }
-                    _ => icons::refresh(p, icon, icon_col, hot * 0.25),
-                }
-                let resp = if checking { resp } else { resp.on_hover_cursor(egui::CursorIcon::PointingHand) };
-                if resp.on_hover_text(tip).clicked() && !checking {
-                    self.check(u);
-                }
-            }
-        }
-    }
 }
 
 /// A soft band of light across a pill (`phase` 0 to 1: from just off its left end to just off
@@ -492,11 +384,5 @@ mod tests {
         assert!(c.pulse(0.0) > 0.9, "half a pulse in, it's at its brightest");
         c.offered = Some(("9.9.9".into(), Instant::now() - Duration::from_secs_f32(PULSE_FOR + 1.0)));
         assert_eq!(c.pulse(0.0), 0.0, "settled");
-    }
-
-    #[test]
-    fn says_where_it_is() {
-        let w = where_it_is();
-        assert!(w.starts_with("at the "));
     }
 }

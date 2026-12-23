@@ -118,6 +118,8 @@ static UNREAD: std::sync::Mutex<Option<crate::unread::Unread>> = std::sync::Mute
 /// A call to tell about with a Windows notice: (title, text), and whether to flash the taskbar
 /// button too (someone's calling).
 static CALL_NOTE: std::sync::Mutex<Option<(String, String, bool)>> = std::sync::Mutex::new(None);
+/// A new Pyr to tell of with a Windows notice (0.16.25).
+static UPDATE_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The icon is showing, so hiding the window is safe: there's a way back.
 static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -833,10 +835,26 @@ fn tell_call() {
     }
 }
 
+/// (0.16.25) A new Pyr is out, and Pyr's window isn't in front: a Windows notice says so, and clicking it
+/// brings Pyr up, the Update button at its top. (From the updater's thread: the window procedure shows it.)
+pub fn tell_update(version: &str) {
+    *UPDATE_NOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(version.to_string());
+    let tray = TRAY.load(Ordering::Relaxed);
+    if tray != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(tray as *mut core::ffi::c_void)), WM_PYR_UPDATE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
 /// Says what a check for updates asked for from the menu found, with a Windows notice (the
-/// window may well be hidden).
+/// window may well be hidden); and a release that's out by itself.
 fn tell_update_answers() {
     use crate::update::Checked;
+    if let Some(v) = UPDATE_NOTE.lock().unwrap_or_else(|e| e.into_inner()).take() {
+        tracing::info!("telling of Pyr {v} with a Windows notice");
+        notify(&format!("Pyr {v} is out"), "Click here, then Update at the top of Pyr's window. Pyr restarts and puts you back where you were.");
+    }
     let answers = with_state(|s| s.updater.take_answers(crate::update::Asker::Tray)).unwrap_or_default();
     for answer in answers {
         match answer {

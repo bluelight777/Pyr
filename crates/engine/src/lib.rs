@@ -17,6 +17,8 @@ pub mod e2ee;
 pub mod hotkey;
 #[cfg(target_os = "linux")]
 pub mod last_words;
+#[cfg(target_os = "linux")]
+mod desktop_note;
 pub mod idle;
 pub mod ink;
 pub mod qos;
@@ -172,6 +174,9 @@ pub struct Shared {
     /// only runs frames while its window is showing, so after it's hidden to the tray or
     /// minimized `window_focused` still says what the last frame saw.
     pub focus_probe: Mutex<Option<Box<dyn Fn() -> Option<bool> + Send + Sync>>>,
+    /// Told of a Pyr newer than this one that a server said it runs (0.16.25; see `heard_of_pyr`): the
+    /// app's updater, which looks for it then. And the newest heard of, for one who asks later.
+    newer_pyr: Mutex<(Option<Box<dyn Fn(&str) + Send + Sync>>, Option<String>)>,
     /// A direct message conversation just opened with `open_dm` (or a group made with
     /// `create_group`), for the UI to show.
     pub opened_dm: Mutex<Option<(String, ChannelId)>>,
@@ -447,6 +452,23 @@ impl Shared {
             return seen;
         }
         self.window_focused.load(Ordering::Relaxed)
+    }
+
+    /// (0.16.25) A server said which Pyr it runs. One newer than this: the updater's told, the first time
+    /// each one's heard of. (Only that it should look: what it does about it is its own to check.)
+    pub(crate) fn heard_of_pyr(&self, version: &str) {
+        let mut n = self.newer_pyr.lock();
+        let known = n.1.as_deref().unwrap_or(env!("CARGO_PKG_VERSION"));
+        // (What a server says is only text: a short one of digits and points, or it's passed over.)
+        let sane = version.len() <= 20 && !version.is_empty() && version.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        if !sane || !pyr_proto::release::newer(version, known) {
+            return;
+        }
+        tracing::info!("a server here runs Pyr {version}");
+        n.1 = Some(version.to_string());
+        if let Some(tell) = &n.0 {
+            tell(version);
+        }
     }
 
     /// Whether you're looking at this conversation right now (open, with the window in front).
@@ -958,6 +980,9 @@ impl Engine {
             mic_level_db: -100.0,
             mic_test: false,
             muted_servers: cfg.muted_servers.clone(),
+            shown: cfg.shown.clone(),
+            my_custom: cfg.custom_status.clone().filter(|c| c.stands(pyr_proto::now_ms())),
+            my_custom_at: cfg.custom_status_at,
             blocked: cfg.blocked.clone(),
             verified: cfg.verified.clone(),
             vouched: HashMap::new(),
@@ -1010,6 +1035,7 @@ impl Engine {
             keeper,
             sfx,
             window_focused: AtomicBool::new(true),
+            newer_pyr: Mutex::new((None, None)),
             typing: AtomicBool::new(false),
             focus_probe: Mutex::new(None),
             video_gen: [AtomicU64::new(0), AtomicU64::new(0)],
@@ -2728,6 +2754,37 @@ impl Engine {
         *self.shared.focus_probe.lock() = Some(Box::new(probe));
     }
 
+    /// (0.16.25) A notice from the desktop itself (Linux; Windows' come from the icon by the clock).
+    #[cfg(target_os = "linux")]
+    pub fn desktop_note(&self, title: &str, text: &str) {
+        self.shared.rt.spawn(desktop_note::show(title.to_string(), text.to_string()));
+    }
+
+    /// (0.16.25) Tells `tell` of a Pyr newer than this one, as a server here says it runs it (from the
+    /// engine's own threads: it shouldn't dawdle). At once, if one has been heard of already.
+    pub fn on_newer_pyr(&self, tell: impl Fn(&str) + Send + Sync + 'static) {
+        let mut n = self.shared.newer_pyr.lock();
+        if let Some(v) = &n.1 {
+            tell(v);
+        }
+        n.0 = Some(Box::new(tell));
+    }
+
+    /// (0.16.25) Changes how a server's shown on this PC, or what it pings me for; kept here.
+    pub fn change_shown(&self, key: &str, change: impl FnOnce(&mut config::Shown)) {
+        let shown = {
+            let mut cfg = self.shared.config.lock();
+            let s = cfg.shown.entry(key.to_string()).or_default();
+            change(s);
+            if *s == config::Shown::default() {
+                cfg.shown.remove(key);
+            }
+            self.shared.save_config_locked(&cfg);
+            cfg.shown.clone()
+        };
+        self.shared.state.write().shown = shown;
+    }
+
     /// Mutes or unmutes a whole server (`channel` none) or one channel or conversation.
     pub fn set_muted(&self, key: &str, channel: Option<ChannelId>, muted: bool) {
         {
@@ -3050,6 +3107,15 @@ impl Engine {
             self.shared.last_activity_ms.store(pyr_proto::now_ms(), Ordering::Relaxed);
         }
         tracing::info!("status: {status:?}");
+        idle::wake(&self.shared);
+        (self.shared.repaint)();
+    }
+
+    /// (0.16.25) What I say is going on, shown to people by my name on every server that knows of it: some
+    /// words and emoji, till `until` (ms since 1970; none: till I take it away), or nothing (none, or
+    /// nothing left of it once it's cleaned). Kept, so it's there again the next time Pyr starts.
+    pub fn say_custom_status(&self, text: Option<&str>, until: Option<i64>) {
+        idle::set_custom(&self.shared, text.and_then(|t| CustomStatus::new(t, until)));
         idle::wake(&self.shared);
         (self.shared.repaint)();
     }

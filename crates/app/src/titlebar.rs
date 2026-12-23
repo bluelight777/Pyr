@@ -1,6 +1,11 @@
-//! Windows: Pyr draws its own dark title strip (like Discord) instead of the system's white
-//! one. The window has no system frame, so this also handles dragging, double-click to
-//! maximize, the minimize / maximize / close buttons and resizing from the edges.
+//! Pyr's own dark strip along the top of its window (like Discord's): its flame and name, then its
+//! version and the updater.
+//!
+//! On Windows it's the window's frame too, in place of the system's white one, so it also handles
+//! dragging, double-click to maximize, the minimize / maximize / close buttons and resizing from the
+//! edges. On Linux the desktop has the window's frame (Hyprland draws none at all), and the strip is only
+//! what's on it (0.16.25, Blue: "Prog is on Omarchy and his version number and update button is on the
+//! left, it should be on the top": they were at the bottom of the server list there).
 
 use eframe::egui::{self, Align2, Color32, CursorIcon, Pos2, Rect, ResizeDirection, Sense, Stroke, ViewportCommand, pos2, vec2};
 
@@ -12,24 +17,25 @@ const BUTTON_W: f32 = 44.0;
 /// How close to the window's edge the pointer must be to resize it.
 const GRIP: f32 = 5.0;
 
-/// True when Pyr draws its own title strip: on Windows (and, to see it elsewhere, in
-/// development builds run with `PYR_DEV_TITLE_STRIP` set).
-pub fn enabled() -> bool {
+/// Whether the strip is the window's frame: on Windows (and, to see it elsewhere, in development builds
+/// run with `PYR_DEV_TITLE_STRIP` set).
+pub fn is_the_frame() -> bool {
     cfg!(windows) || (cfg!(debug_assertions) && pyr_proto::env_set("DEV_TITLE_STRIP"))
 }
 
-/// Draws the strip and handles resizing. Call first thing in `update`. `after_name(ui, x, y)`
-/// draws what goes right after Pyr's name (the version and the updater), from `x` along and
-/// centred on `y`.
-pub fn show(ctx: &egui::Context, title: &str, after_name: impl FnOnce(&mut egui::Ui, f32, f32) -> f32) {
-    if !enabled() {
-        return;
-    }
+/// Draws the strip, and as the window's frame handles resizing. Call first thing in `update`.
+/// `covered`: Pyr itself has something over its whole window (a share or a game full screen), and the
+/// strip with it. `after_name(ui, x, y)` draws what goes right after Pyr's name (the version and the
+/// updater), from `x` along and centred on `y`.
+pub fn show(ctx: &egui::Context, title: &str, covered: bool, after_name: impl FnOnce(&mut egui::Ui, f32, f32) -> f32) {
+    let frame = is_the_frame();
     let (fullscreen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
-    if fullscreen {
+    // (Full screen by the desktop's own doing, as a tiling one's shortcut has it, leaves Pyr as it was:
+    // the strip stays, or there'd be nowhere to update from.)
+    if covered || (frame && fullscreen) {
         return;
     }
-    if !maximized {
+    if frame && !maximized {
         resize_edges(ctx);
     }
     egui::TopBottomPanel::top("pyr-title-bar")
@@ -40,19 +46,24 @@ pub fn show(ctx: &egui::Context, title: &str, after_name: impl FnOnce(&mut egui:
         .show(ctx, |ui| {
             let full = ui.max_rect();
             let buttons_w = BUTTON_W * 3.0;
-            let drag_rect = Rect::from_min_max(full.min, pos2(full.max.x - buttons_w, full.max.y));
-            // Dragging moves the window; double-click maximizes / restores.
-            let drag = ui.interact(drag_rect, ui.id().with("drag"), Sense::click_and_drag());
-            if drag.double_clicked() {
-                ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
-            } else if drag.drag_started_by(egui::PointerButton::Primary) {
-                ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+            if frame {
+                let drag_rect = Rect::from_min_max(full.min, pos2(full.max.x - buttons_w, full.max.y));
+                // Dragging moves the window; double-click maximizes / restores.
+                let drag = ui.interact(drag_rect, ui.id().with("drag"), Sense::click_and_drag());
+                if drag.double_clicked() {
+                    ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
+                } else if drag.drag_started_by(egui::PointerButton::Primary) {
+                    ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                }
             }
             let p = ui.painter().clone();
             // Pyr's flame and name, then the version and the updater (see `update_chip`).
             crate::icons::flame(&p, Rect::from_center_size(pos2(full.left() + 17.0, full.center().y), vec2(13.0, 13.0)));
             let name = p.text(pos2(full.left() + 28.0, full.center().y), Align2::LEFT_CENTER, title, theme::bold_font(12.0), theme::MUTED());
             after_name(ui, name.right() + 3.0, full.center().y);
+            if !frame {
+                return;
+            }
 
             let mut x = full.max.x - buttons_w;
             for kind in [Btn::Min, Btn::Max, Btn::Close] {
@@ -113,7 +124,7 @@ fn draw_glyph(p: &egui::Painter, kind: Btn, c: Pos2, maximized: bool, col: Color
 /// right side... I want to be able to resize Pyr/Hearthbound from any side"). Maximized or full
 /// screen there are no edges to keep clear.
 pub fn clear_of_edges(ctx: &egui::Context, r: Rect) -> Rect {
-    if !enabled() {
+    if !is_the_frame() {
         return r;
     }
     let (fullscreen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));

@@ -136,7 +136,7 @@ impl PyrApp {
                 _ => {}
             }
         }
-        crate::titlebar::show(ctx, pyr_proto::APP_NAME, |_, x, _| x);
+        crate::titlebar::show(ctx, pyr_proto::APP_NAME, false, |_, x, _| x);
         let stage = self.updating.as_ref().map(|u| u.stage.clone()).unwrap_or(Stage::Installing);
         let holding_on = self.updating.as_ref().is_some_and(|u| u.holding_on);
         let password = self.updating.as_ref().is_some_and(|u| u.password);

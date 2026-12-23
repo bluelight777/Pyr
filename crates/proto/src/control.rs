@@ -127,6 +127,43 @@ pub struct Member {
     /// apps that don't know it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub afk: bool,
+    /// What they say is going on ([`CUSTOM_STATUS_FEATURE`]), while they're online.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom: Option<CustomStatus>,
+}
+
+/// A custom status, like Discord's ([`CUSTOM_STATUS_FEATURE`]): a few words, and emoji.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct CustomStatus {
+    pub text: String,
+    /// When it goes by itself (ms since 1970); none: when they take it away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+/// The longest custom status, in characters.
+pub const CUSTOM_STATUS_MAX: usize = 128;
+
+impl CustomStatus {
+    /// One as it may be shown: its words on one line, nothing unseen in them, not too long, and an emoji
+    /// made of several whole. None: there's nothing left to say.
+    pub fn new(text: &str, until: Option<i64>) -> Option<CustomStatus> {
+        // (A line's end is a space between its words, not nothing.)
+        let line: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).collect();
+        clean_name_with_emoji(&line, CUSTOM_STATUS_MAX).map(|text| CustomStatus { text, until })
+    }
+
+    /// Whether it still stands at `now` (ms since 1970).
+    pub fn stands(&self, now: i64) -> bool {
+        self.until.is_none_or(|t| now < t)
+    }
+}
+
+impl Member {
+    /// What they say is going on, while it stands and they're online.
+    pub fn saying(&self, now: i64) -> Option<&str> {
+        self.custom.as_ref().filter(|c| self.online && c.stands(now)).map(|c| c.text.as_str())
+    }
 }
 
 pub type RoleId = i64;
@@ -348,6 +385,10 @@ pub const DND_FEATURE: &str = "dnd";
 /// and `dnd` all false, sent again as `MemberUpserted` when it changes), and they're not counted
 /// among the people online. They can still do everything.
 pub const INVISIBLE_FEATURE: &str = "invisible";
+/// Custom statuses, like Discord's (0.16.25 servers): `Request::SetCustomStatus` says what's going on with
+/// me, shown to everyone as [`Member::custom`] while I'm online (sent again as `MemberUpserted` when it
+/// changes). Each of my Pyrs says its own as it comes in; the last one set is the one shown.
+pub const CUSTOM_STATUS_FEATURE: &str = "custom_status";
 /// AFK by the AFK key (0.16.22 servers): `Request::SayAfk`, shown as [`Member::afk`] until they
 /// press a key or click (and as idle to apps that don't know it).
 pub const AFK_KEY_FEATURE: &str = "afk_key";
@@ -1838,6 +1879,14 @@ pub enum Request {
     SetInvisible {
         invisible: bool,
     },
+    /// What's going on with me, or nothing said any more ([`CUSTOM_STATUS_FEATURE`]).
+    SetCustomStatus {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<CustomStatus>,
+        /// When it was set (ms since 1970): of a person's Pyrs, the latest one's shows.
+        #[serde(default)]
+        at: i64,
+    },
     CreateChannel {
         name: String,
         kind: ChannelKind,
@@ -2380,6 +2429,11 @@ pub enum Event {
         /// My group conversations ([`GROUPS_FEATURE`]; for apps that know them).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         groups: Vec<Group>,
+        /// The server's own version (0.16.25; servers before it don't say). One newer than the app's
+        /// means a release is out that the app may not have heard of: it looks for it at once, and
+        /// believes only what that look finds, signed (see the app's `update`).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        version: String,
     },
     Ok,
     /// Reply to an idea sent with `ReportBug` that was the same as one already there: it
@@ -2875,6 +2929,26 @@ mod tests {
         assert_eq!(clean_channel_name("\u{200D}\u{200D}", ChannelKind::Text), None);
     }
 
+    /// A custom status is a line of words and emoji, no longer than it may be; it stands till its time,
+    /// and shows only of someone online. A member from before 0.16.25 has none, and reads the same.
+    #[test]
+    fn a_custom_status_is_a_line_that_stands_till_its_time() {
+        let s = |t: &str| CustomStatus::new(t, None).map(|c| c.text);
+        assert_eq!(s("  Best thing:\ngrandma's   lasagna 🍝 ").as_deref(), Some("Best thing: grandma's lasagna 🍝"));
+        assert_eq!(s("👨\u{200D}👩\u{200D}👧 day\u{202E}").as_deref(), Some("👨\u{200D}👩\u{200D}👧 day"));
+        assert_eq!(s(" \u{200B}\n "), None);
+        assert_eq!(s(&"é".repeat(500)).unwrap().chars().count(), CUSTOM_STATUS_MAX);
+        let c = CustomStatus::new("back soon", Some(1_000)).unwrap();
+        assert!(c.stands(999) && !c.stands(1_000));
+        let mut m = Member { online: true, custom: Some(c), ..Default::default() };
+        assert_eq!((m.saying(999), m.saying(1_000)), (Some("back soon"), None));
+        m.online = false;
+        assert_eq!(m.saying(999), None);
+        let old = r#"{"user_id":"a","name":"A","role":"member","online":true}"#;
+        let m: Member = serde_json::from_str(old).unwrap();
+        assert!(m.custom.is_none() && !serde_json::to_string(&m).unwrap().contains("custom"));
+    }
+
     #[test]
     fn unknown_events_and_requests_are_tolerated() {
         let f: ServerFrame = serde_json::from_str(r#"{"ev":{"type":"something_new","x":1}}"#).unwrap();
@@ -2886,7 +2960,13 @@ mod tests {
             r#"{"ev":{"type":"ready","me":{"user_id":"a","name":"A","role":"owner","online":true},"server":{"name":"S"},"channels":[],"members":[],"voice":[]}}"#,
         )
         .unwrap();
-        assert!(matches!(f.ev, Event::Ready { ref features, .. } if features.is_empty()));
+        assert!(matches!(f.ev, Event::Ready { ref features, ref version, .. } if features.is_empty() && version.is_empty()));
+        // One from after 0.16.25 says its version; and what an app doesn't know in it is passed over.
+        let f: ServerFrame = serde_json::from_str(
+            r#"{"ev":{"type":"ready","me":{"user_id":"a","name":"A","role":"owner","online":true},"server":{"name":"S"},"channels":[],"members":[],"voice":[],"version":"0.16.25","something_new":[1]}}"#,
+        )
+        .unwrap();
+        assert!(matches!(f.ev, Event::Ready { ref version, .. } if version == "0.16.25"));
     }
 
     /// A share people may draw on says so; every other track, and what older Pyrs send, reads

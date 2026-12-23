@@ -206,7 +206,7 @@ pub(crate) fn input(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::R
 
 /// Puts `insert` where the text box `id`'s cursor is (at the end if it has none) and moves the
 /// cursor after it.
-fn insert_at_cursor(ctx: &egui::Context, id: egui::Id, text: &mut String, insert: &str) {
+pub(crate) fn insert_at_cursor(ctx: &egui::Context, id: egui::Id, text: &mut String, insert: &str) {
     use egui::text::{CCursor, CCursorRange};
     let mut state = egui::TextEdit::load_state(ctx, id);
     let at = state.as_ref().and_then(|s| s.cursor.char_range()).map(|r| r.primary.index).unwrap_or(usize::MAX).min(text.chars().count());
@@ -243,20 +243,34 @@ pub(crate) fn notice(ui: &mut egui::Ui, text: &str, error: bool) {
         });
 }
 
+/// Whether the emoji picker by a dialog's box is open (see `emoji_beside`; `salt`: whose).
+pub(crate) fn picking_emoji(ctx: &egui::Context, salt: &str) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::new(("channel-emoji-open", salt)))).unwrap_or(false)
+}
+
 impl PyrApp {
     /// A channel name box with an emoji button beside it (the emoji goes where the cursor is,
     /// like Discord's 🎮-gaming). `salt` keeps each dialog's picker apart.
     fn channel_name_input(&mut self, ui: &mut egui::Ui, st: &AppState, salt: &str, name: &mut String, hint: &str, acts: &mut Vec<Act>) -> egui::Response {
+        ui.horizontal(|ui| {
+            let w = (ui.available_width() - 44.0).max(80.0);
+            let resp = ui.add(egui::TextEdit::singleline(name).hint_text(hint).desired_width(w).margin(egui::Margin::symmetric(10, 8)));
+            if let Some(e) = self.emoji_beside(ui, st, salt, acts) {
+                insert_at_cursor(ui.ctx(), resp.id, name, &e);
+                resp.request_focus();
+            }
+            resp
+        })
+        .inner
+    }
+
+    /// The emoji button by a dialog's text box, and the picker it opens beside itself: an emoji picked, for
+    /// that box. `salt` keeps each dialog's picker apart.
+    pub(crate) fn emoji_beside(&mut self, ui: &mut egui::Ui, st: &AppState, salt: &str, acts: &mut Vec<Act>) -> Option<String> {
         let open_id = egui::Id::new(("channel-emoji-open", salt));
-        let mut open: bool = ui.data(|d| d.get_temp(open_id)).unwrap_or(false);
-        let (resp, button) = ui
-            .horizontal(|ui| {
-                let w = (ui.available_width() - 44.0).max(80.0);
-                let r = ui.add(egui::TextEdit::singleline(name).hint_text(hint).desired_width(w).margin(egui::Margin::symmetric(10, 8)));
-                let b = crate::app::icon_button(ui, 34.0, "Add an emoji", open, |p, r, c| icons::smile(p, r, c));
-                (r, b)
-            })
-            .inner;
+        let mut open = picking_emoji(ui.ctx(), salt);
+        let mut picked = None;
+        let button = crate::app::icon_button(ui, 34.0, "Add an emoji", open, |p, r, c| icons::smile(p, r, c));
         if button.clicked() {
             open = !open;
             if open {
@@ -272,9 +286,8 @@ impl PyrApp {
                 .fixed_pos(pos2(button.rect.right() + 10.0, button.rect.top()))
                 .constrain(true)
                 .show(ui.ctx(), |ui| egui::Frame::popup(ui.style()).fill(theme::SIDE()).inner_margin(10).show(ui, |ui| self.emoji_picker(ui, st, None, acts)).inner);
-            if let Some(e) = area.inner {
-                insert_at_cursor(ui.ctx(), resp.id, name, &e);
-                resp.request_focus();
+            if area.inner.is_some() {
+                picked = area.inner;
                 open = false;
             }
             let pressed_at = ui.input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None });
@@ -285,7 +298,7 @@ impl PyrApp {
             }
         }
         ui.data_mut(|d| d.insert_temp(open_id, open));
-        resp
+        picked
     }
 
     /// Report a bug, with the report that didn't go yet if there is one (to send again).
@@ -488,6 +501,12 @@ impl PyrApp {
                     if !close {
                         self.ui.dialog = Some(Dialog::CreateChannel { key, kind: k, name, access });
                     }
+                }
+                Dialog::ServerPings { key } => {
+                    self.server_pings_dialog(ui, st, &key, acts, &mut close);
+                }
+                Dialog::CustomStatus { text, after } => {
+                    self.custom_status_dialog(ui, st, text, after, acts, &mut close);
                 }
                 Dialog::EditChannel { key, channel, mut name, mut topic, mut access, before, mut afk } => {
                     ui.set_width(460.0);

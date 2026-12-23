@@ -21,6 +21,8 @@ struct Friend {
     dnd: bool,
     /// Walked away, by their AFK key (0.16.22).
     afk: bool,
+    /// What they say is going on (0.16.25).
+    says: Option<String>,
     /// Servers you share (keys), where a conversation could happen.
     servers: Vec<String>,
 }
@@ -40,6 +42,7 @@ impl Friend {
 }
 
 fn friends(st: &AppState) -> Vec<Friend> {
+    let now = pyr_proto::now_ms();
     let mut by_uid: BTreeMap<String, Friend> = BTreeMap::new();
     for s in &st.servers {
         for m in s.members.values() {
@@ -53,9 +56,11 @@ fn friends(st: &AppState) -> Vec<Friend> {
                 idle: false,
                 dnd: false,
                 afk: false,
+                says: None,
                 servers: Vec::new(),
             });
             if m.online && s.status.is_connected() {
+                f.says = f.says.take().or_else(|| crate::custom_status::of(st, m, now).map(String::from));
                 f.idle = if f.online { f.idle && m.idle } else { m.idle };
                 f.dnd |= m.dnd;
                 f.afk |= m.afk;
@@ -255,6 +260,10 @@ impl PyrApp {
             let n = ui.painter().text(pos2(r.left() + 48.0, r.center().y - 7.0), egui::Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col);
             ui.painter().text(pos2(r.left() + 48.0, r.center().y + 9.0), egui::Align2::LEFT_CENTER, &s.name, theme::font(11.5), theme::DIM());
             n
+        } else if let Some(t) = s.members.get(with).filter(|_| presence.here()).and_then(|m| crate::custom_status::of(st, m, pyr_proto::now_ms())) {
+            // (What they say is going on, 0.16.25: clear of the unread count and the phone.)
+            crate::emoji::paint_text(ui.painter(), pos2(r.left() + 48.0, r.center().y + 9.0), egui::Align2::LEFT_CENTER, t, theme::font(11.5), theme::DIM(), Some(r.width() - 48.0 - 30.0));
+            ui.painter().text(pos2(r.left() + 48.0, r.center().y - 7.0), egui::Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col)
         } else {
             ui.painter().text(pos2(r.left() + 48.0, r.center().y), egui::Align2::LEFT_CENTER, &name, theme::bold_font(14.0), col)
         };
@@ -354,7 +363,7 @@ impl PyrApp {
                 }
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     for f in found {
-                        let sub = f.presence().label();
+                        let sub = f.says.as_deref().unwrap_or(f.presence().label());
                         let rel = st.relation(&f.uid);
                         self.person_row(ui, st, f, sub, acts, |ui, acts| match rel {
                             Some(RelationKind::Friend) => {
@@ -413,13 +422,13 @@ impl PyrApp {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (uid, kind) in rows {
                     let f = people.iter().find(|f| f.uid == uid);
-                    let fallback = Friend { uid: uid.clone(), name: st.name_of(&uid), online: false, idle: false, dnd: false, afk: false, servers: Vec::new() };
+                    let fallback = Friend { uid: uid.clone(), name: st.name_of(&uid), online: false, idle: false, dnd: false, afk: false, says: None, servers: Vec::new() };
                     let f = f.unwrap_or(&fallback);
                     let sub = match kind {
                         RelationKind::Incoming => "Incoming Friend Request",
                         RelationKind::Outgoing => "Outgoing Friend Request",
                         RelationKind::Blocked => "Blocked",
-                        _ => f.presence().label(),
+                        _ => f.says.as_deref().unwrap_or(f.presence().label()),
                     };
                     let target = dm_server(st, &uid);
                     self.person_row(ui, st, f, sub, acts, |ui, acts| match kind {
@@ -491,7 +500,7 @@ impl PyrApp {
             after += crate::app::AFK_TAG.x + 4.0;
         }
         crate::trust::badge_at(ui, st, &f.uid, &f.name, pos2(after, named.center().y), 14.0);
-        ui.painter().text(pos2(r.left() + 56.0, r.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, theme::font(12.5), theme::MUTED());
+        crate::emoji::paint_text(ui.painter(), pos2(r.left() + 56.0, r.center().y + 10.0), egui::Align2::LEFT_CENTER, sub, theme::font(12.5), theme::MUTED(), Some((r.width() - 56.0 - 190.0).max(120.0)));
         let br = Rect::from_min_max(pos2(r.center().x, r.top() + 10.0), pos2(r.right() - 12.0, r.bottom() - 10.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(br).layout(Layout::right_to_left(Align::Center)));
         buttons(&mut child, acts);

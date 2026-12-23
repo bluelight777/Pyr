@@ -299,19 +299,22 @@ struct Client {
     /// Its person is invisible there (`Login::invisible`, `SetInvisible`): everyone sees them
     /// offline.
     invisible: bool,
+    /// What its person says is going on (`SetCustomStatus`), and when they set it.
+    custom: (Option<CustomStatus>, i64),
     /// Until when it hears of the casino's own props as they change (Pyr Prop Bets' window asked
     /// for them all: `ToServer::PropList` for channel 0, from an app with `PROPS2_CAP`).
     props_watch: Option<Instant>,
 }
 
-/// How someone shows to everyone (`Member::online`, `idle`, `dnd` and `afk`; see
+/// How someone shows to everyone (`Member::online`, `idle`, `dnd`, `afk` and `custom`; see
 /// `Hub::shown_locked`).
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[derive(Clone, PartialEq, Eq, Default, Debug)]
 struct Shown {
     online: bool,
     idle: bool,
     dnd: bool,
     afk: bool,
+    custom: Option<CustomStatus>,
 }
 
 struct Voice {
@@ -1507,7 +1510,10 @@ impl Hub {
         }
         // (AFK shows as idle too: to apps from before the AFK key it's the moon.)
         let afk = inner.clients.values().any(|c| c.user_id == uid && c.afk);
-        Shown { online: true, idle: Self::is_idle_locked(inner, uid) || afk, dnd: Self::is_dnd_locked(inner, uid), afk }
+        // (What they say, from whichever of their Pyrs they said it on last. When it goes is in it, so whoever
+        // looks lets it go then; and once their Pyr takes it away, everyone's told that it's gone.)
+        let custom = inner.clients.values().filter(|c| c.user_id == uid && c.custom.1 != 0).max_by_key(|c| c.custom.1).and_then(|c| c.custom.0.clone());
+        Shown { online: true, idle: Self::is_idle_locked(inner, uid) || afk, dnd: Self::is_dnd_locked(inner, uid), afk, custom }
     }
 
     /// Changes one of a person's connections, and tells everyone if that changed how they show.
@@ -1529,6 +1535,15 @@ impl Hub {
     /// how its member shows.
     pub fn set_dnd(&self, conn_id: ConnId, dnd: bool) {
         self.change_conn(conn_id, |c| c.dnd = dnd);
+    }
+
+    /// What's going on with a connection's person, or nothing said any more (`SetCustomStatus`): everyone's
+    /// told when that changes what they show.
+    pub fn set_custom_status(&self, conn_id: ConnId, status: Option<CustomStatus>, at: i64) {
+        // (Cleaned here too: an app can say anything. A clock that's ahead doesn't win for good.)
+        let status = status.and_then(|s| CustomStatus::new(&s.text, s.until));
+        let at = at.clamp(1, now_ms().max(1));
+        self.change_conn(conn_id, |c| c.custom = (status, at));
     }
 
     /// AFK said on a connection, with the AFK key, or back: from any of a person's connections,
@@ -1582,6 +1597,7 @@ impl Hub {
             bot: u.bot,
             dnd: shown.dnd,
             afk: shown.afk,
+            custom: shown.custom,
         })
     }
 
@@ -1685,13 +1701,14 @@ impl Hub {
                 dnd: false,
                 afk: false,
                 invisible,
+                custom: (None, 0),
                 props_watch: None,
             },
         );
         let mut members = self.db.members();
         for m in &mut members {
             let shown = Self::shown_locked(&inner, &m.user_id);
-            (m.online, m.idle, m.dnd, m.afk) = (shown.online, shown.idle, shown.dnd, shown.afk);
+            (m.online, m.idle, m.dnd, m.afk, m.custom) = (shown.online, shown.idle, shown.dnd, shown.afk, shown.custom);
         }
         let now = Self::shown_locked(&inner, uid);
         let me = members.iter().find(|m| m.user_id == uid).cloned().unwrap_or(Member {
@@ -1710,10 +1727,11 @@ impl Hub {
             // (Private conversations' calls only for their own people.)
             voice: inner.voice.values().filter(|v| v.audience.as_ref().is_none_or(|who| who.iter().any(|w| w == uid))).map(|v| v.p.clone()).collect(),
             roles: self.db.roles(),
-            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, AFK_QUIET_FEATURE, AFK_DOES_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
+            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, AFK_QUIET_FEATURE, AFK_DOES_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE, CUSTOM_STATUS_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
             dms: self.db.dms_of(uid),
             relations: self.db.relations_of(uid),
             groups: if groups { self.db.groups_of(uid) } else { Vec::new() },
+            version: own_version(),
         };
         // A very big community could outgrow one frame: then leave out members who've been
         // away longest (their names show up again when they come back).
@@ -2865,6 +2883,12 @@ pub fn plain_relative_path(p: &str) -> bool {
 /// what an app asks for with them; never set on a real server.)
 fn dev_features() -> Vec<String> {
     std::env::var("PYR_DEV_FEATURES").map(|v| v.split(',').map(str::trim).filter(|f| !f.is_empty()).map(String::from).collect()).unwrap_or_default()
+}
+
+/// This server's version, as it tells everyone who comes in (0.16.25). (Development: `PYR_DEV_VERSION` has
+/// it say another, to see what an app does with a newer one; never set on a real server.)
+fn own_version() -> String {
+    std::env::var("PYR_DEV_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").to_string())
 }
 
 #[cfg(test)]

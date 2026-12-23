@@ -1,6 +1,12 @@
-//! Updates, like Discord: Pyr checks firelitgames.com for a newer version, shows a green
-//! Update button when there is one (see `update_chip`), and on a click downloads it, installs
-//! it silently, reopens and rejoins the voice channel you were in.
+//! Updates, like Discord: Pyr checks pyr.gg for a newer version, shows a green Update button when
+//! there is one (see `update_chip`), and on a click downloads it, installs it silently, reopens and
+//! rejoins the voice channel you were in.
+//!
+//! (0.16.25, Blue: "I want you to ping people's Pyr with the update once it lands") It looks at once
+//! when a server says it runs a Pyr newer than this one (`heard_of`): pyr.gg's own server starts again
+//! with every release, so everyone there hears of it in the same moment. Everyone else's Pyr looks by
+//! itself every ten minutes. Found, it's said once: a ping, and a notice from the system if Pyr isn't in
+//! front. What a server says only has Pyr look; what it finds is still believed for its signature alone.
 //!
 //! The release file (`latest2.json`) must be signed with the Firelit release key and the
 //! download must match its SHA-256 (see `pyr_proto::release`), so a hacked website can't
@@ -12,11 +18,11 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pyr_proto::control::ChannelId;
 use pyr_proto::release::{self, Asset, Manifest};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
 /// Public half of the Firelit release key. The secret half signs `latest2.json`. (A new one
@@ -24,7 +30,13 @@ use serde::{Deserialize, Serialize};
 /// signed with, was lost, so they can't update to this Pyr by themselves.)
 pub const RELEASE_KEY: &str = "O_eZ7ZYewM395zMS-dFgHOFypniuEnfr02SCJAqtwJY";
 const DEFAULT_URL: &str = "https://pyr.gg/latest2.json";
-const CHECK_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
+/// How often it looks by itself (every three hours before 0.16.25).
+const CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
+/// A release heard of that isn't on the website yet (a server brought up to date first): looked for
+/// again after each of these, then as often as ever.
+const AGAIN: [Duration; 3] = [Duration::from_secs(20), Duration::from_secs(60), Duration::from_secs(4 * 60)];
+/// Something's off with the release file: said once, and not again for this long while it stays so.
+const STALE_SAID_EVERY: Duration = Duration::from_secs(3 * 60 * 60);
 const RESUME_FILE: &str = "resume.json";
 /// When the newest release file this app has seen was signed (see `check`).
 const SEEN_FILE: &str = "update-seen.json";
@@ -85,12 +97,71 @@ pub struct Updater {
     checking: Arc<AtomicBool>,
     /// What checks people asked for found, waiting to be told.
     answers: Arc<Mutex<Vec<(Asker, Checked)>>>,
+    /// Rung to have it look now.
+    bell: Arc<Bell>,
+    /// Told of a release nobody asked about, the first time it's found on this PC.
+    landed: Arc<dyn Fn(&str) + Send + Sync>,
+    /// When something being off with the release file was last said.
+    stale_said: Arc<Mutex<Option<Instant>>>,
+}
+
+/// What the updater's own thread waits on between its looks: a release heard of.
+#[derive(Default)]
+struct Bell {
+    heard: Mutex<Option<String>>,
+    ring: Condvar,
+}
+
+impl Bell {
+    fn ring(&self, version: &str) {
+        *self.heard.lock() = Some(version.to_string());
+        self.ring.notify_one();
+    }
+
+    /// Waits, `up_to` at the most, for a release to be heard of.
+    fn wait(&self, up_to: Duration) -> Option<String> {
+        let until = Instant::now() + up_to;
+        let mut heard = self.heard.lock();
+        while heard.is_none() {
+            if self.ring.wait_until(&mut heard, until).timed_out() {
+                break;
+            }
+        }
+        heard.take()
+    }
+}
+
+/// The updater's looks by itself: how long till the next, and what it's looking for.
+#[derive(Default, Debug)]
+struct Looks {
+    /// A release heard of and not found yet, and how many times it's been looked for.
+    wanted: Option<(String, usize)>,
+}
+
+impl Looks {
+    fn heard(&mut self, version: String) {
+        if self.wanted.as_ref().is_none_or(|w| w.0 != version) {
+            self.wanted = Some((version, 0));
+        }
+    }
+
+    /// After a look that found `offered` (none: nothing newer): how long till the next.
+    fn next(&mut self, offered: Option<&str>) -> Duration {
+        let Some((version, looked)) = &mut self.wanted else { return CHECK_EVERY };
+        if offered.is_some_and(|o| !release::newer(version, o)) || *looked >= AGAIN.len() {
+            self.wanted = None;
+            return CHECK_EVERY;
+        }
+        *looked += 1;
+        AGAIN[*looked - 1]
+    }
 }
 
 impl Updater {
-    /// Checks shortly after start and then every few hours. `dir` is where what's been seen is
-    /// kept (Pyr's settings folder).
-    pub fn start(repaint: Arc<dyn Fn() + Send + Sync>, dir: PathBuf) -> Updater {
+    /// Checks shortly after start, every so often after that, and whenever a newer release is heard of
+    /// (`heard_of`). `dir` is where what's been seen is kept (Pyr's settings folder). `landed` is told of a
+    /// release nobody asked about, once on this PC (from the updater's own thread).
+    pub fn start(repaint: Arc<dyn Fn() + Send + Sync>, dir: PathBuf, landed: impl Fn(&str) + Send + Sync + 'static) -> Updater {
         let u = Updater {
             status: Arc::new(Mutex::new(Status::Idle)),
             repaint,
@@ -98,17 +169,47 @@ impl Updater {
             check_lock: Arc::new(Mutex::new(())),
             checking: Arc::new(AtomicBool::new(false)),
             answers: Arc::new(Mutex::new(Vec::new())),
+            bell: Arc::default(),
+            landed: Arc::new(landed),
+            stale_said: Arc::default(),
         };
         let me = u.clone();
         let _ = std::thread::Builder::new().name("pyr-update".into()).spawn(move || {
             std::thread::sleep(Duration::from_secs(8));
             clean_old_downloads(&download_base(), Duration::from_secs(60 * 60));
+            let mut looks = Looks::default();
             loop {
                 let _ = me.check_and_apply(false);
-                std::thread::sleep(CHECK_EVERY);
+                let offered = me.offered();
+                if let Some(version) = me.bell.wait(looks.next(offered.as_deref())) {
+                    looks.heard(version);
+                    // (Everyone hears as their server comes back: not all of them in one moment.)
+                    std::thread::sleep(Duration::from_millis(now_ms() % 2500));
+                }
             }
         });
         u
+    }
+
+    /// A server says it runs this Pyr, newer than mine: a release is out. Look for it now (unless it's on
+    /// offer already).
+    pub fn heard_of(&self, version: &str) {
+        if !release::newer(version, current_version()) || self.offered().is_some_and(|o| !release::newer(version, &o)) {
+            return;
+        }
+        // (One on its way in: the Pyr it brings looks for itself.)
+        if matches!(*self.status.lock(), Status::Downloading(..) | Status::Ready(..)) {
+            return;
+        }
+        self.bell.ring(version);
+    }
+
+    /// The version on offer, if one is.
+    fn offered(&self) -> Option<String> {
+        match &*self.status.lock() {
+            Status::Available(m) => Some(m.version.clone()),
+            _ => None,
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -165,8 +266,15 @@ impl Updater {
                 let mut st = self.status.lock();
                 // Don't interrupt a download, or undo a failure the person hasn't seen.
                 if matches!(*st, Status::Idle | Status::Available(_)) {
-                    tracing::info!("update available: {}", m.version);
+                    if !matches!(&*st, Status::Available(was) if was.version == m.version) {
+                        tracing::info!("update available: {}", m.version);
+                    }
                     *st = Status::Available(m);
+                }
+                drop(st);
+                // The first this PC hears of it, and nobody asked: said, wherever they are.
+                if first_told(&self.dir, &version) && !asked {
+                    (self.landed)(&version);
                 }
                 Ok(Some(version))
             }
@@ -177,7 +285,9 @@ impl Updater {
             Err(Check::Stale(e)) => {
                 tracing::warn!("update check: {e}");
                 let mut st = self.status.lock();
-                if !asked && matches!(*st, Status::Idle) {
+                let mut said = self.stale_said.lock();
+                if !asked && matches!(*st, Status::Idle) && said.is_none_or(|t| t.elapsed() >= STALE_SAID_EVERY) {
+                    *said = Some(Instant::now());
                     *st = Status::Stale(e.clone());
                 }
                 Err(e)
@@ -265,10 +375,39 @@ enum Check {
 struct Seen {
     /// When the newest release file seen was signed (Unix seconds).
     issued: i64,
+    /// (0.16.25) The newest release this PC's been told of.
+    #[serde(default)]
+    told: String,
+}
+
+impl Seen {
+    fn read(dir: &Path) -> Seen {
+        std::fs::read(dir.join(SEEN_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    fn keep(&self, dir: &Path) {
+        let _ = std::fs::write(dir.join(SEEN_FILE), serde_json::to_vec(self).unwrap_or_default());
+    }
+}
+
+/// Whether this is the first this PC hears of `version` (kept, so it isn't said again each time Pyr
+/// starts: the Update button is there all the same).
+fn first_told(dir: &Path, version: &str) -> bool {
+    let mut seen = Seen::read(dir);
+    if !seen.told.is_empty() && !release::newer(version, &seen.told) {
+        return false;
+    }
+    seen.told = version.to_string();
+    seen.keep(dir);
+    true
 }
 
 fn now_secs() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
 /// The newer release, if there is one for this platform.
@@ -293,10 +432,15 @@ fn check(dir: &Path) -> Result<Option<Manifest>, Check> {
 
 /// Development builds only: `PYR_DEV_FAKE_UPDATE` stands in for the website, to see how the
 /// updater looks in each state: `none` (up to date), `fail` (can't check), or a version that's
-/// "out" (whose download only pretends, and then fails). Never in release builds.
+/// "out" (whose download only pretends, and then fails); `@<file>`: whichever of those the file says
+/// then (none while there's no file), for one to land while Pyr runs. Never in release builds.
 #[cfg(debug_assertions)]
 fn dev_pretend_check() -> Option<Result<Option<Manifest>, Check>> {
     let v = pyr_proto::env_var("DEV_FAKE_UPDATE").filter(|v| !v.is_empty())?;
+    let v = match v.strip_prefix('@') {
+        Some(file) => std::fs::read_to_string(file).map(|t| t.trim().to_string()).ok().filter(|t| !t.is_empty()).unwrap_or_else(|| "none".into()),
+        None => v,
+    };
     std::thread::sleep(Duration::from_millis(1200));
     Some(match v.as_str() {
         "none" => Ok(None),
@@ -312,11 +456,10 @@ fn dev_pretend_check() -> Option<Result<Option<Manifest>, Check>> {
 /// A signed release file is only believed if it's within its dates and no older than the
 /// newest one seen before; then it's the newest one seen.
 fn believe(m: &Manifest, dir: &Path, now: i64) -> Result<(), String> {
-    let path = dir.join(SEEN_FILE);
-    let seen: Seen = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let seen = Seen::read(dir);
     m.fresh(now, seen.issued)?;
     if m.issued > seen.issued {
-        let _ = std::fs::write(&path, serde_json::to_vec(&Seen { issued: m.issued }).unwrap_or_default());
+        Seen { issued: m.issued, ..seen }.keep(dir);
     }
     Ok(())
 }
@@ -746,6 +889,112 @@ mod tests {
         assert_eq!(RELEASE_KEY, pyr_proto::release::RELEASE_KEY);
     }
 
+    /// (0.16.25) Heard of, a release is looked for at once, and again a few times if it isn't up yet;
+    /// found, or given up on, it's back to every ten minutes.
+    #[test]
+    fn a_release_heard_of_is_looked_for_until_its_found() {
+        let mut l = Looks::default();
+        assert_eq!(l.next(None), CHECK_EVERY);
+        // The website had it already: nothing more to look for.
+        l.heard("9.1.0".into());
+        assert_eq!(l.next(Some("9.1.0")), CHECK_EVERY);
+        assert!(l.wanted.is_none());
+        // Not up yet (or the last one still is): again soon, a few times, then as ever.
+        l.heard("9.2.0".into());
+        assert_eq!(l.next(Some("9.1.0")), AGAIN[0]);
+        l.heard("9.2.0".into());
+        assert_eq!([l.next(Some("9.1.0")), l.next(None), l.next(None)], [AGAIN[1], AGAIN[2], CHECK_EVERY]);
+        // Another while one's looked for: afresh. One newer than was heard of will do.
+        l.heard("9.3.0".into());
+        assert_eq!(l.next(None), AGAIN[0]);
+        l.heard("9.4.0".into());
+        assert_eq!([l.next(None), l.next(Some("9.5.0"))], [AGAIN[0], CHECK_EVERY]);
+        // (Never faster than one look in twenty seconds, whatever's said, and ten minutes at the most.)
+        assert!(AGAIN.iter().all(|d| *d >= Duration::from_secs(20)) && CHECK_EVERY <= Duration::from_secs(600));
+    }
+
+    /// The updater's thread wakes as soon as the bell's rung, and not before its time otherwise.
+    #[test]
+    fn the_bell_wakes_the_updater() {
+        let bell = Arc::new(Bell::default());
+        let t = Instant::now();
+        assert_eq!(bell.wait(Duration::from_millis(60)), None);
+        assert!(t.elapsed() >= Duration::from_millis(55));
+        let b = bell.clone();
+        let ringer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            b.ring("9.9.9");
+        });
+        let t = Instant::now();
+        assert_eq!(bell.wait(Duration::from_secs(30)).as_deref(), Some("9.9.9"));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        ringer.join().unwrap();
+        // Rung while nobody waited: heard at the next wait; and once.
+        bell.ring("9.9.10");
+        assert_eq!(bell.wait(Duration::from_secs(30)).as_deref(), Some("9.9.10"));
+        assert_eq!(bell.wait(Duration::from_millis(5)), None);
+    }
+
+    fn updater(dir: &Path) -> Updater {
+        Updater {
+            status: Arc::new(Mutex::new(Status::Idle)),
+            repaint: Arc::new(|| {}),
+            dir: dir.to_path_buf(),
+            check_lock: Arc::default(),
+            checking: Arc::default(),
+            answers: Arc::default(),
+            bell: Arc::default(),
+            landed: Arc::new(|_| {}),
+            stale_said: Arc::default(),
+        }
+    }
+
+    /// Only a Pyr newer than this one, and than what's on offer, has it look; none while an update's on its
+    /// way in.
+    #[test]
+    fn what_a_server_says_only_has_it_look() {
+        let u = updater(Path::new("nowhere"));
+        let rung = |u: &Updater| u.bell.heard.lock().take();
+        for old in ["", "0.0.1", current_version(), "not a version"] {
+            u.heard_of(old);
+            assert_eq!(rung(&u), None, "{old:?}");
+        }
+        u.heard_of("99.1.0");
+        assert_eq!(rung(&u).as_deref(), Some("99.1.0"));
+        let asset = Some(Asset { url: String::new(), sha256: String::new(), size: 1 });
+        let m = Manifest { version: "99.1.0".into(), notes: String::new(), windows: asset.clone(), linux_deb: asset.clone(), linux: asset, released: Vec::new(), issued: 0, expires: 0 };
+        *u.status.lock() = Status::Available(m);
+        u.heard_of("99.1.0");
+        assert_eq!(rung(&u), None, "it's on offer already");
+        u.heard_of("99.2.0");
+        assert_eq!(rung(&u).as_deref(), Some("99.2.0"));
+        *u.status.lock() = Status::Downloading(1, 2);
+        u.heard_of("99.3.0");
+        assert_eq!(rung(&u), None, "one's on its way in");
+    }
+
+    /// Each release is told of once on a PC, however often Pyr starts; and what was kept before 0.16.25
+    /// (when the newest file was signed) stays as it was.
+    #[test]
+    fn a_release_is_told_of_once() {
+        let dir = std::env::temp_dir().join(format!("pyr-told-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(SEEN_FILE), r#"{"issued":1798012444}"#).unwrap();
+        assert!(first_told(&dir, "99.1.0"));
+        assert!(!first_told(&dir, "99.1.0") && !first_told(&dir, "99.0.9"));
+        assert_eq!(Seen::read(&dir).issued, 1798012444);
+        assert!(first_told(&dir, "99.1.1"));
+        // (An older Pyr reads it all the same: what it doesn't know is passed over.)
+        #[derive(Deserialize)]
+        struct Before {
+            issued: i64,
+        }
+        let b: Before = serde_json::from_slice(&std::fs::read(dir.join(SEEN_FILE)).unwrap()).unwrap();
+        assert_eq!(b.issued, 1798012444);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(unix)]
     #[test]
     fn linux_install_checks_the_copy_it_installs() {
@@ -792,18 +1041,8 @@ mod tests {
 
     #[test]
     fn answers_go_to_whoever_asked() {
-        let u = Updater {
-            status: Arc::new(Mutex::new(Status::Idle)),
-            repaint: Arc::new(|| {}),
-            dir: std::env::temp_dir(),
-            check_lock: Arc::new(Mutex::new(())),
-            checking: Arc::new(AtomicBool::new(false)),
-            answers: Arc::new(Mutex::new(vec![
-                (Asker::Tray, Checked::UpToDate),
-                (Asker::Window, Checked::Found("9.9.9".into())),
-                (Asker::Tray, Checked::Failed("offline".into())),
-            ])),
-        };
+        let u = updater(&std::env::temp_dir());
+        *u.answers.lock() = vec![(Asker::Tray, Checked::UpToDate), (Asker::Window, Checked::Found("9.9.9".into())), (Asker::Tray, Checked::Failed("offline".into()))];
         assert_eq!(u.take_answers(Asker::Tray), vec![Checked::UpToDate, Checked::Failed("offline".into())]);
         assert_eq!(u.take_answers(Asker::Tray), vec![]);
         assert_eq!(u.take_answers(Asker::Window), vec![Checked::Found("9.9.9".into())]);

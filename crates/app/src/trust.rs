@@ -310,7 +310,7 @@ impl PyrApp {
         }
         let screen = ctx.content_rect();
         // (Under the header: over it, they'd cover its buttons.)
-        let top = screen.top() + if crate::titlebar::enabled() { crate::titlebar::HEIGHT } else { 0.0 } + 56.0;
+        let top = screen.top() + crate::titlebar::HEIGHT + 56.0;
         let w = 360.0;
         let shown = egui::Area::new(egui::Id::new("handshake-cards")).order(egui::Order::Foreground).fixed_pos(pos2(screen.right() - w - 16.0, top)).show(ctx, |ui| {
             ui.set_width(w);

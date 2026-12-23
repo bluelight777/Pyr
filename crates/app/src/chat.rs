@@ -2656,7 +2656,7 @@ pub fn expand_shortcodes(s: &ServerView, text: &str, tone: u8) -> String {
 }
 
 /// The message box's text layout: plain text, with room left for color emoji.
-fn composer_job(text: &str, wrap: f32) -> egui::text::LayoutJob {
+pub(crate) fn composer_job(text: &str, wrap: f32) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
     job.wrap.max_width = wrap;
     let plain = egui::text::TextFormat::simple(theme::font(14.5), theme::TEXT());

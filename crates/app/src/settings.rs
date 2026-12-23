@@ -33,6 +33,9 @@ struct Page {
     words: &'static str,
 }
 
+/// The page of Pyr's own sounds and what they ring for.
+pub const NOTIFICATIONS: u8 = 4;
+
 const PAGES: &[Page] = &[
     Page {
         id: 0,
@@ -50,7 +53,7 @@ const PAGES: &[Page] = &[
                 priority meter meters visualizer soundboard sounds join camera webcam screen share stream quality devices beep tune left right shortcut shortcuts hotkey keybind afk away",
     },
     Page {
-        id: 4,
+        id: NOTIFICATIONS,
         name: "Notifications",
         group: "App settings",
         words: "notifications sounds ping chime ring ringtone calls volume test delete messages confirm mute muting streamer mode stream streaming live twitch obs hide privacy camera webcam overlays stage layout",
@@ -1480,7 +1483,7 @@ impl PyrApp {
         heading(ui, "Messages");
         toggle_row(ui, &mut draft.confirm_delete, "Ask before deleting a message", "Holding Shift when you click Delete skips the question either way.");
         heading(ui, "Muting");
-        note(ui, "Right-click a channel, a server or a direct message conversation to mute it.");
+        note(ui, "Right-click a channel, a server or a direct message conversation to mute it. What a server pings you for is in the menu under its name.");
         divider(ui);
         heading(ui, "Streamer mode");
         let mut on = self.streamer_mode();

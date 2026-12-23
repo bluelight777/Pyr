@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use pyr_proto::control::{ChannelId, MessageId, UserId};
+use pyr_proto::control::{ChannelId, ChannelKind, CustomStatus, MessageId, UserId};
 use pyr_proto::crypto::Identity;
 use pyr_proto::{APP_NAME, b64};
 use serde::{Deserialize, Serialize};
@@ -433,6 +433,15 @@ pub struct Config {
     /// Muted (no message sound, no unread dot): whole servers, and channels per server.
     pub muted_servers: std::collections::HashSet<String>,
     pub muted_channels: HashMap<String, std::collections::HashSet<ChannelId>>,
+    /// How each server's shown on this PC, and what it pings me for, where that isn't as it comes
+    /// (0.16.25).
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub shown: HashMap<String, Shown>,
+    /// What I say is going on, shown to people by my name (0.16.25), and when I set it (ms since 1970).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom_status: Option<CustomStatus>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub custom_status_at: i64,
     /// People I've blocked (their messages are hidden; servers keep them from contacting me).
     pub blocked: std::collections::HashSet<UserId>,
     /// Mute and deafen, kept across restarts and updates (like Discord) so nobody comes back
@@ -456,6 +465,63 @@ pub struct Config {
     /// written back as it was.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
+}
+
+/// How a server's shown on this PC, and what it pings me for (0.16.25): the parts of its channel list
+/// folded away (Blue: "allow channels to minimize/maximize like Discord"), and what the menu under its
+/// name has (his picture of it): its muted channels hidden, its notifications.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct Shown {
+    pub text_folded: bool,
+    pub voice_folded: bool,
+    pub hide_muted: bool,
+    pub pings: Pings,
+}
+
+/// What a server's messages ping me for (its direct messages apart: those are from people).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Pings {
+    /// Only messages that mention me.
+    Mentions,
+    /// None of them.
+    Nothing,
+    /// Every new message, as it comes (and whatever a newer Pyr has here).
+    #[default]
+    #[serde(other)]
+    All,
+}
+
+impl Pings {
+    /// Whether a new message pings: `mention`, one that mentions me.
+    pub fn for_message(self, mention: bool) -> bool {
+        match self {
+            Pings::All => true,
+            Pings::Mentions => mention,
+            Pings::Nothing => false,
+        }
+    }
+}
+
+impl Shown {
+    pub fn folded(&self, kind: ChannelKind) -> bool {
+        match kind {
+            ChannelKind::Text => self.text_folded,
+            ChannelKind::Voice => self.voice_folded,
+        }
+    }
+
+    pub fn fold(&mut self, kind: ChannelKind, on: bool) {
+        match kind {
+            ChannelKind::Text => self.text_folded = on,
+            ChannelKind::Voice => self.voice_folded = on,
+        }
+    }
 }
 
 /// Someone I made sure is who they say (see `verify`).

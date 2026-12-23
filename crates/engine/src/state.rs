@@ -161,6 +161,8 @@ pub struct ServerView {
     pub roles: Vec<RoleDef>,
     /// Features the server has beyond protocol v1 (roles, files, avatars).
     pub features: Vec<String>,
+    /// The server's own version (empty: one before 0.16.25, which doesn't say).
+    pub version: String,
     /// My direct message conversations here, newest first.
     pub dms: Vec<Dm>,
     /// My group conversations here, newest first.
@@ -175,6 +177,9 @@ pub struct ServerView {
     pub dnd_sent: bool,
     /// AFK, as this server last heard it from here ([`pyr_proto::control::AFK_KEY_FEATURE`]).
     pub afk_sent: bool,
+    /// What this server was last told is going on with me (servers with `CUSTOM_STATUS_FEATURE` only; a
+    /// new connection starts with nothing said).
+    pub custom_sent: Option<CustomStatus>,
     /// Whether this server was told I'm invisible (see `idle`; servers with `INVISIBLE_FEATURE`
     /// only): a connection starts as its login said.
     pub invisible_sent: bool,
@@ -310,6 +315,7 @@ impl ServerView {
             rtt_ms: 0,
             roles: Vec::new(),
             features: Vec::new(),
+            version: String::new(),
             dms: Vec::new(),
             groups: Vec::new(),
             relations: HashMap::new(),
@@ -317,6 +323,7 @@ impl ServerView {
             away_sent: false,
             dnd_sent: false,
             afk_sent: false,
+            custom_sent: None,
             invisible_sent: false,
             voice_invites: Vec::new(),
             draw_asks: Vec::new(),
@@ -773,6 +780,11 @@ pub struct AppState {
     /// Muted servers and (server, channel) pairs.
     pub muted_servers: HashSet<String>,
     pub muted_channels: HashSet<(String, ChannelId)>,
+    /// How each server's shown on this PC, and what it pings me for (0.16.25).
+    pub shown: HashMap<String, crate::config::Shown>,
+    /// What I say is going on, shown to people by my name (0.16.25), and when I set it.
+    pub my_custom: Option<CustomStatus>,
+    pub my_custom_at: i64,
     /// People I've blocked.
     pub blocked: HashSet<UserId>,
     /// People I made sure are who they say (see `verify`), by id.
@@ -903,6 +915,11 @@ impl AppState {
 
     pub fn is_muted(&self, key: &str, channel: ChannelId) -> bool {
         self.muted_servers.contains(key) || self.muted_channels.contains(&(key.to_string(), channel))
+    }
+
+    /// How a server's shown on this PC, and what it pings me for.
+    pub fn shown(&self, key: &str) -> crate::config::Shown {
+        self.shown.get(key).copied().unwrap_or_default()
     }
 
     /// A notice in the corner. Errors stay until dismissed (and can be copied); the same error

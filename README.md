@@ -313,8 +313,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 **The app**
 
 - Updates itself: a glowing green **Update** button appears at the top of the window, by
-  Pyr's name and version (on Linux, at the bottom of the server list), when a new version
-  is out, and updating puts you back in the voice channel you were in. **Check for updates**
+  Pyr's name and version, when a new version is out, and updating puts you back in the voice
+  channel you were in. Pyr hears of one the moment it lands (0.16.25): it pings, and with its
+  window minimized or by the clock, Windows or your Linux desktop says so. **Check for updates**
   (click the version, Settings → About, or the tray icon's menu, which also has **Update
   Pyr** once there's one) looks right away instead of waiting.
 - On Windows it lives by the clock (closing the window keeps you in voice), and can start

@@ -35,6 +35,9 @@ const RING_BURST: f64 = 4.0;
 /// Idle and back: a Pyr changes it every few minutes at most (one in 10 seconds, after 6).
 const IDLE_RATE: f64 = 0.1;
 const IDLE_BURST: f64 = 6.0;
+/// Custom statuses (0.16.25): more than a person sets, so the last one always shows.
+const SAYING_RATE: f64 = 0.5;
+const SAYING_BURST: f64 = 10.0;
 /// Making sure of people takes a handful of messages each time (one every 2 seconds, after 20).
 const HANDSHAKE_RATE: f64 = 0.5;
 const HANDSHAKE_BURST: f64 = 20.0;
@@ -411,6 +414,7 @@ async fn session(hub: Arc<Hub>, conn: quinn::Connection, slot: &mut ConnSlot, de
         sound_tokens: Bucket::new(SOUND_RATE, SOUND_BURST),
         ring_tokens: Bucket::new(RING_RATE, RING_BURST),
         idle_tokens: Bucket::new(IDLE_RATE, IDLE_BURST),
+        saying_tokens: Bucket::new(SAYING_RATE, SAYING_BURST),
         handshake_tokens: Bucket::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
         afk_tokens: Bucket::new(AFK_RATE, AFK_BURST),
         draw_tokens: Bucket::new(DRAW_RATE, DRAW_BURST),
@@ -864,6 +868,7 @@ struct Ctx<'a> {
     ring_tokens: Bucket,
     /// Idle and back again (`SetIdle`): everyone hears of each change.
     idle_tokens: Bucket,
+    saying_tokens: Bucket,
     /// Messages for other members' Pyrs (`Handshake`).
     handshake_tokens: Bucket,
     /// AFK said with the AFK key (`SayAfk`).
@@ -1442,6 +1447,13 @@ impl Ctx<'_> {
                     return Err((ErrorCode::RateLimited, "Slow down a little.".into()));
                 }
                 hub.set_dnd(self.conn_id, dnd);
+                Ok(Event::Ok)
+            }
+            Request::SetCustomStatus { status, at } => {
+                if !self.saying_tokens.take(1.0) {
+                    return Err((ErrorCode::RateLimited, "Slow down a little.".into()));
+                }
+                hub.set_custom_status(self.conn_id, status, at);
                 Ok(Event::Ok)
             }
             Request::SayAfk { afk } => {
@@ -2730,6 +2742,7 @@ mod tests {
             sound_tokens: Bucket::new(SOUND_RATE, SOUND_BURST),
             ring_tokens: Bucket::new(RING_RATE, RING_BURST),
             idle_tokens: Bucket::new(IDLE_RATE, IDLE_BURST),
+            saying_tokens: Bucket::new(SAYING_RATE, SAYING_BURST),
             handshake_tokens: Bucket::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
             afk_tokens: Bucket::new(AFK_RATE, AFK_BURST),
             draw_tokens: Bucket::new(DRAW_RATE, DRAW_BURST),

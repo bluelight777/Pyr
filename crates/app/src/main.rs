@@ -12,6 +12,7 @@ mod chat;
 mod connector;
 mod corner_invites;
 mod create;
+mod custom_status;
 mod dialogs;
 mod draw;
 mod icons;
@@ -43,10 +44,12 @@ mod moving;
 mod ringtone;
 mod server_card;
 mod server_gifs;
+mod server_menu;
 mod play_invites;
 mod plugins;
 mod props;
 mod poker;
+mod sections;
 mod select;
 mod settings;
 mod share_note;
@@ -230,8 +233,8 @@ fn main() -> eframe::Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_visible(!hidden)
         .with_title(&title)
-        // Windows: Pyr draws its own dark title strip (titlebar.rs) instead of the white one.
-        .with_decorations(!titlebar::enabled())
+        // Windows: Pyr's own dark title strip (titlebar.rs) is the window's frame, in place of the white one.
+        .with_decorations(!titlebar::is_the_frame())
         .with_app_id(pyr_proto::APP_ID)
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([960.0, 600.0])
@@ -293,7 +296,11 @@ fn main() -> eframe::Result<()> {
                                 let engine = Engine::start(EngineOptions { profile: profile_now, repaint: repaint_now.clone(), next_frame: Some(Arc::new(eframe::again::now)), audio: dev_voice(), ..Default::default() })
                                     .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.to_string().into() })?;
                                 let engine = Arc::new(engine);
-                                let updater = update::Updater::start(repaint_now.clone(), engine.shared.config_dir.clone());
+                                let told = engine.clone();
+                                let updater = update::Updater::start(repaint_now.clone(), engine.shared.config_dir.clone(), move |version| ping_update(&told, version));
+                                // (0.16.25) A server here that runs a newer Pyr: a release is out.
+                                let u = updater.clone();
+                                engine.on_newer_pyr(move |version| u.heard_of(version));
                                 *slot = Some((engine.clone(), updater.clone()));
                                 (engine, updater)
                             }
@@ -408,6 +415,27 @@ fn dev_voice() -> Option<pyr_engine::AudioIoFactory> {
         });
         (AudioInput::Synthetic(input), AudioOutput::None)
     }))
+}
+
+/// (0.16.25, Blue: "I want you to ping people's Pyr with the update once it lands"; "make sure the update
+/// show's on Windows too") A new Pyr is out, and this is the first this PC hears of it: Pyr's own ping,
+/// and, if its window isn't in front (minimized, by the clock, behind a game), a notice from the system.
+/// The Update button and a note in Pyr are there either way (`App::update_step`). In Do Not Disturb those
+/// alone.
+fn ping_update(engine: &Engine, version: &str) {
+    if engine.state().settings.dnd {
+        return;
+    }
+    engine.shared.play(pyr_engine::sfx::Sound::Message);
+    if engine.shared.window_in_front() {
+        return;
+    }
+    #[cfg(windows)]
+    tray::tell_update(version);
+    #[cfg(target_os = "linux")]
+    engine.desktop_note(&format!("Pyr {version} is out"), "Click Update at the top of Pyr's window. Pyr restarts and puts you back where you were.");
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = version;
 }
 
 #[cfg(not(debug_assertions))]

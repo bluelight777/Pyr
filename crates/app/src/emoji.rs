@@ -503,8 +503,41 @@ pub fn without_emoji(text: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// Like `Painter::text`, with color emoji: on one line, cut with "…" past `max_width`
-/// (a channel's name in the list). Where it went.
+/// Words with their color emoji, laid out: how much room they take, to be drawn once their place is known.
+pub struct Laid {
+    galley: Arc<egui::Galley>,
+    found: Vec<(usize, usize, EmojiRef)>,
+}
+
+impl Laid {
+    /// `text` in lines at most `width` wide, `rows` of them at most (cut with "…" past them).
+    pub fn new(p: &egui::Painter, text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> Laid {
+        let (mut job, found) = job_of(text, font, color, Some(width), false);
+        (job.wrap.max_rows, job.wrap.overflow_character) = (rows, Some('…'));
+        Laid { galley: p.layout_job(job), found }
+    }
+
+    pub fn size(&self) -> egui::Vec2 {
+        self.galley.size()
+    }
+
+    /// Whether not all of it fit.
+    pub fn cut(&self) -> bool {
+        self.galley.elided
+    }
+
+    /// Drawn with its top left corner at `at`.
+    pub fn paint(&self, p: &egui::Painter, at: Pos2) {
+        let starts: Vec<usize> = self.found.iter().map(|f| f.0).collect();
+        p.galley(at, self.galley.clone(), Color32::WHITE);
+        for (r, f) in placed(&self.galley, &starts).into_iter().zip(&self.found) {
+            if r.is_positive() {
+                paint(p, r.translate(at.to_vec2()), &f.2, &mut |_| None);
+            }
+        }
+    }
+}
+
 /// How wide `text` is on one line (emoji and all), as `paint_text` would draw it.
 pub fn text_width(painter: &egui::Painter, text: &str, font: FontId) -> f32 {
     let (job, _) = job_of(text, font, Color32::WHITE, None, true);
@@ -527,6 +560,8 @@ pub fn cap_offset(painter: &egui::Painter, font: &FontId) -> f32 {
     off.clamp(-font.size * 0.3, font.size * 0.3)
 }
 
+/// Like `Painter::text`, with color emoji: on one line, cut with "…" past `max_width`
+/// (a channel's name in the list). Where it went.
 pub fn paint_text(
     painter: &egui::Painter,
     pos: Pos2,

@@ -370,7 +370,9 @@ fn sort_channels(v: &mut [Channel]) {
 
 /// `invisible`: what the login said (a server with `INVISIBLE_FEATURE` took it as said).
 fn apply_ready(shared: &Shared, key: &str, ready: Event, invisible: bool) {
-    let Event::Ready { me, server, mut channels, members, voice, mut roles, features, dms, relations, groups } = ready else { return };
+    let Event::Ready { me, server, mut channels, members, voice, mut roles, features, dms, relations, groups, version } = ready else { return };
+    // (0.16.25) A server newer than this Pyr: a release is out (pyr.gg's own starts again with each one).
+    shared.heard_of_pyr(&version);
     let last_read = shared.config.lock().last_read.get(key).cloned().unwrap_or_default();
     roles.sort_by_key(|r| (std::cmp::Reverse(r.position), r.id));
     sort_channels(&mut channels);
@@ -428,10 +430,12 @@ fn apply_ready(shared: &Shared, key: &str, ready: Event, invisible: bool) {
     s.voice = voice.into_iter().map(|p| (p.session, p)).collect();
     s.roles = roles;
     s.features = features;
+    s.version = version;
     s.idle_sent = false;
     s.away_sent = false;
     s.dnd_sent = false;
     s.afk_sent = false;
+    s.custom_sent = None;
     s.invisible_sent = invisible;
     s.relations = relations.into_iter().map(|r| (r.user_id, r.kind)).collect();
     // Direct messages that came in while we were away show as unread, with the "NEW" line
@@ -562,6 +566,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
         let muted_channels: std::collections::HashSet<ChannelId> =
             st.muted_channels.iter().filter(|(k, _)| k == key).map(|(_, c)| *c).collect();
         let blocked = st.blocked.clone();
+        let pings = st.shown(key).pings;
         let Some(s) = st.server_mut(key) else { return };
         match ev {
             // Invited to a table (not by someone I've blocked): again from them to the same
@@ -640,7 +645,8 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 // muted or you're looking right at it. Mentions and direct messages ping even
                 // in a muted server, like Discord.
                 let muted = server_muted && !mention && !in_dm || muted_channels.contains(&cid);
-                if !mine && !looking && !muted {
+                // (0.16.25: and what this server pings me for; it's marked unread all the same.)
+                if !mine && !looking && !muted && (in_dm || pings.for_message(mention)) {
                     ding = true;
                 }
                 if !mine && !looking {

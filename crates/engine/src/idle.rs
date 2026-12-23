@@ -18,7 +18,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use pyr_proto::control::{AFK_KEY_FEATURE, AWAY_AFTER_SECS, AWAY_FEATURE, DND_FEATURE, IDLE_FEATURE, INVISIBLE_FEATURE, Request};
+use pyr_proto::control::{AFK_KEY_FEATURE, AWAY_AFTER_SECS, AWAY_FEATURE, CUSTOM_STATUS_FEATURE, CustomStatus, DND_FEATURE, IDLE_FEATURE, INVISIBLE_FEATURE, Request};
 
 use crate::Shared;
 use crate::state::ConnStatus;
@@ -252,10 +252,29 @@ pub(crate) fn wake(shared: &Shared) {
     }
 }
 
+/// (0.16.25) What I say is going on, from now on: kept on this PC (see `Engine::say_custom_status`).
+pub(crate) fn set_custom(shared: &Shared, status: Option<CustomStatus>) {
+    let at = pyr_proto::now_ms();
+    {
+        let mut cfg = shared.config.lock();
+        (cfg.custom_status, cfg.custom_status_at) = (status.clone(), at);
+        shared.save_config_locked(&cfg);
+    }
+    let mut st = shared.state.write();
+    (st.my_custom, st.my_custom_at) = (status, at);
+}
+
 /// Works out whether you're away and idle, shows it, and tells every server that doesn't know
 /// yet.
 fn check(shared: &Arc<Shared>) {
     let now = pyr_proto::now_ms();
+    // (0.16.25) What I said was going on has had its time: it goes.
+    let over = shared.state.read_recursive().my_custom.as_ref().is_some_and(|c| !c.stands(now));
+    if over {
+        tracing::info!("the custom status has had its time");
+        set_custom(shared, None);
+        (shared.repaint)();
+    }
     let system = system_quiet(shared, now);
     // (Kept for `quiet_now`, which mustn't wait on the system.)
     let last_input = system.map_or(0, |d| now - d.as_millis() as i64);
@@ -268,11 +287,12 @@ fn check(shared: &Arc<Shared>) {
     };
     let away = idle_now(system, in_pyr, spoke);
     let idle = by_hand || away;
-    let (mut tell, mut tell_dnd, mut tell_invisible, mut tell_afk) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    let afk;
+    let (mut tell, mut tell_dnd, mut tell_invisible, mut tell_afk, mut tell_custom) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (afk, custom, custom_at);
     let changed = {
         let mut st = shared.state.write();
         afk = st.my_afk;
+        (custom, custom_at) = (st.my_custom.clone(), st.my_custom_at);
         let changed = st.my_idle != idle || st.my_away != away;
         st.my_idle = idle;
         st.my_away = away;
@@ -291,6 +311,11 @@ fn check(shared: &Arc<Shared>) {
                 s.away_sent = away;
                 tell.push((s.key.clone(), idle, with_away.then_some(away)));
             }
+            // (What I say is going on, the same way: each server hears when it changes.)
+            if s.has(CUSTOM_STATUS_FEATURE) && s.custom_sent != custom {
+                s.custom_sent = custom.clone();
+                tell_custom.push(s.key.clone());
+            }
             // (Do Not Disturb goes the same way: each server hears when it changes.)
             if s.has(DND_FEATURE) && s.dnd_sent != dnd {
                 s.dnd_sent = dnd;
@@ -304,7 +329,7 @@ fn check(shared: &Arc<Shared>) {
         }
         changed
     };
-    if !tell.is_empty() || !tell_dnd.is_empty() || !tell_invisible.is_empty() || !tell_afk.is_empty() {
+    if !tell.is_empty() || !tell_dnd.is_empty() || !tell_invisible.is_empty() || !tell_afk.is_empty() || !tell_custom.is_empty() {
         let servers = shared.servers.lock();
         // (Out of sight first, and back in sight last: nobody sees what's set in between, the
         // green dot between Invisible and Do Not Disturb, say.)
@@ -326,6 +351,11 @@ fn check(shared: &Arc<Shared>) {
         for key in &tell_afk {
             if let Some(h) = servers.get(key) {
                 h.notify(Request::SayAfk { afk });
+            }
+        }
+        for key in &tell_custom {
+            if let Some(h) = servers.get(key) {
+                h.notify(Request::SetCustomStatus { status: custom.clone(), at: custom_at });
             }
         }
         for key in &tell_dnd {
