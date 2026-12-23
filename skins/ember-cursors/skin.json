@@ -1,0 +1,37 @@
+{
+  "name": "Ember Cursors",
+  "version": "1.0",
+  "summary": "A chunky pointer in Campfire's ember, with a hand, a text beam and a grab to match.",
+  "author": "Pyr",
+  "cursors": {
+    "size": 34,
+    "normal": {
+      "file": "cursors/normal.png",
+      "at": [
+        16,
+        14
+      ]
+    },
+    "pointing": {
+      "file": "cursors/pointing.png",
+      "at": [
+        50,
+        20
+      ]
+    },
+    "typing": {
+      "file": "cursors/typing.png",
+      "at": [
+        64,
+        64
+      ]
+    },
+    "dragging": {
+      "file": "cursors/dragging.png",
+      "at": [
+        64,
+        68
+      ]
+    }
+  }
+}

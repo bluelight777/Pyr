@@ -2,7 +2,7 @@ mod app_icon;
 #[cfg(feature = "wgpu")]
 mod away;
 mod epi_integration;
-mod event_loop_context;
+pub(crate) mod event_loop_context;
 mod redraws;
 pub mod run;
 

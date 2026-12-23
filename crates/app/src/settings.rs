@@ -62,7 +62,7 @@ const PAGES: &[Page] = &[
         id: 5,
         name: "Appearance",
         group: "App settings",
-        words: "appearance skin skins theme colors colours fonts picture background gallery moving pictures gif gifs animated animation play",
+        words: "appearance skin skins cursor pointer mouse mix pieces theme colors colours fonts picture background gallery moving pictures gif gifs animated animation play",
     },
     Page { id: 6, name: "Claude", group: "App settings", words: "claude connector mcp apps plugins add-ons addons skins make ai code" },
     Page { id: 3, name: "Windows", group: "App settings", words: "windows tray clock icon start startup boot login quit exit minimize close" },
@@ -259,7 +259,7 @@ pub(crate) fn fine(ui: &mut egui::Ui, text: &str) {
 
 /// An on/off switch in `r`: the knob slides across when it changes, with a tick in it when
 /// it's on and a cross when it's off.
-fn paint_switch(ui: &egui::Ui, r: Rect, on: bool, hovered: bool, id: egui::Id) {
+pub(crate) fn paint_switch(ui: &egui::Ui, r: Rect, on: bool, hovered: bool, id: egui::Id) {
     let t = ui.ctx().animate_bool_with_time(id, on, 0.14);
     let p = ui.painter();
     let off = theme::mix(theme::ELEV2(), theme::DIM(), 0.4);

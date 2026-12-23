@@ -106,7 +106,7 @@ pub fn list() -> Value {
         {
             "name": "skin_guide",
             "title": "How Pyr skins are made",
-            "description": "How a Pyr skin is made: skin.json's fields, the 25 colors and what each one colors (with Pyr's own, Campfire's, for reference), the picture behind the chat, fonts, sounds, the limits and the checks. Read it before making or changing a skin.",
+            "description": "How a Pyr skin is made: skin.json's fields, the 25 colors and what each one colors (with Pyr's own, Campfire's, for reference), the picture behind the chat, fonts, sounds, mouse pointers, the limits and the checks. Read it before making or changing a skin.",
             "inputSchema": none,
             "annotations": read_only,
         },

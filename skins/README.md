@@ -1,8 +1,8 @@
 # Making a Pyr skin
 
 A skin changes how [Pyr](https://pyr.gg) looks and sounds: its colors, a
-picture behind the chat, its fonts, and the sounds it plays for messages, people joining and
-calls. Skins are made with Claude through the **Claude connector**, tried live in Pyr, and
+picture behind the chat, its fonts, the sounds it plays for messages, people joining and
+calls, and the mouse pointer over its window. Skins are made with Claude through the **Claude connector**, tried live in Pyr, and
 sent in for the Pyr Library. Once Firelit Games looks one over and approves it, it's in the
 Library for everyone, in the Skins page's Gallery (the palette under Apps, at the bottom of
 the server list), shown under the name its maker gave it.
@@ -32,11 +32,16 @@ blood-moon/
   "background": { "file": "background.webp", "show": 0.3, "under": "chat" },
   "fonts": { "body": "fonts/Body.ttf", "bold": "fonts/Bold.ttf", "scale": 1.0 },
   "sounds": { "message": "sounds/message.ings", "join": "sounds/join.ings" },
-  "look": { "corners": 0.5, "avatars": "rounded", "selected": "bar", "outlines": true }
+  "look": { "corners": 0.5, "avatars": "rounded", "selected": "bar", "outlines": true },
+  "cursors": { "size": 32, "normal": { "file": "cursors/normal.png", "at": [4, 2] } }
 }
 ```
 
 Only `name` and `version` are needed. Anything left out stays as Pyr's own skin, Campfire.
+
+A skin can be one piece and nothing else: just a cursor, just sounds. Whoever wears a skin can
+turn off any of its pieces, or wear one from another skin instead, so make each stand on its own
+where you can (a picture, say, may end up under someone else's colors).
 
 ### colors
 
@@ -134,6 +139,30 @@ coat of paint.
 | `outlines` | `true` gives buttons and boxes to type in a thin outline. |
 
 A skin that sets `look` is listed in the Pyr Library for 0.8.1 and newer only.
+
+### cursors
+
+Pyr 0.16.28 and newer: the mouse pointer while it's over Pyr's window. Set any of these; one left
+out stays the person's own.
+
+| Name | When it shows |
+|---|---|
+| `normal` | most of the time |
+| `pointing` | over what can be clicked |
+| `typing` | over text, and boxes to type in |
+| `dragging` | over what can be dragged, and while it is |
+
+- `file`: a PNG or WebP with a see-through background, 256 pixels a side at most. Four times the
+  size it shows at (128 for 32) stays sharp on every screen; pixel art can be its own size (16 or 32).
+- `at`: the pixel of the picture that clicks, from its top left: an arrow's tip. It has to be on
+  the pointer or right by it.
+- `size` (for all of them): how long the longer side shows, 16 to 64. 32 is about a normal pointer's.
+  Whoever wears it can make it bigger or smaller.
+
+Give a pointer an outline: it goes over dark panels and bright pictures alike. Pointers for resizing,
+waiting and "not allowed" stay the system's. `ember-cursors` and `pixel-cursors` here are two to look at.
+
+A skin that sets `cursors` is listed in the Pyr Library for 0.16.28 and newer only.
 
 ## Limits
 

@@ -168,6 +168,9 @@ pub struct Plugins {
     /// Skins installed from the Library, and where.
     pub skins: skins::InstalledSkins,
     pub skins_dir: PathBuf,
+    /// What each installed skin has in it, read once (with when it was installed: again after
+    /// an update).
+    skins_have: HashMap<String, (i64, Vec<pyr_proto::skin::Piece>)>,
 }
 
 /// Programs Pyr does itself now: never shown from the Library, whatever list it gives, and
@@ -237,6 +240,7 @@ impl Plugins {
             skins_favorites: false,
             skins,
             skins_dir,
+            skins_have: HashMap::new(),
             dir,
         };
         p.start_installed_addons();
@@ -327,6 +331,21 @@ impl Plugins {
         skins::uninstall(&self.skins_dir, id)?;
         self.skins.skins.retain(|s| s.id != id);
         self.skins.save(&self.skins_dir)
+    }
+
+    /// Whether an installed skin has this piece (Campfire, "", brings none: it's Pyr's own).
+    pub fn skin_has(&mut self, id: &str, piece: pyr_proto::skin::Piece) -> bool {
+        let Some(s) = self.skins.get(id) else { return false };
+        let when = s.installed_at;
+        if self.skins_have.get(id).is_none_or(|(at, _)| *at != when) {
+            let has = std::fs::read(self.skins_dir.join(id).join(pyr_proto::skin::MANIFEST))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<pyr_proto::skin::Manifest>(&b).ok())
+                .map(|m| pyr_proto::skin::Piece::ALL.into_iter().filter(|p| m.has(*p)).collect())
+                .unwrap_or_default();
+            self.skins_have.insert(id.to_string(), (when, has));
+        }
+        self.skins_have.get(id).is_some_and(|(_, has)| has.contains(&piece))
     }
 
     /// A skin's files as installed (checked against what was installed).

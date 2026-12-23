@@ -1,11 +1,12 @@
 //! Persisted client configuration and the local identity key.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use pyr_proto::control::{ChannelId, ChannelKind, CustomStatus, MessageId, UserId};
 use pyr_proto::crypto::Identity;
+use pyr_proto::skin::Piece;
 use pyr_proto::{APP_NAME, b64};
 use serde::{Deserialize, Serialize};
 
@@ -106,6 +107,98 @@ impl ScreenPreset {
     pub const ALL: [ScreenPreset; 4] = [ScreenPreset::Saver, ScreenPreset::Standard, ScreenPreset::Smooth, ScreenPreset::Sharp];
 }
 
+/// What's changed about a skin, by piece.
+pub type SkinChanges = BTreeMap<String, PieceChange>;
+
+/// A piece of a skin turned off, or worn from another one.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct PieceChange {
+    /// Pyr's own in its place. (Whose it was is kept, for when it's on again.)
+    pub off: bool,
+    /// The skin it's borrowed from (empty: the skin's own).
+    pub from: String,
+}
+
+/// A look I put together and kept: a skin, and what's changed about it.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct SkinMix {
+    pub name: String,
+    pub skin: String,
+    pub changes: SkinChanges,
+}
+
+impl Settings {
+    pub const CURSOR_SIZE: std::ops::RangeInclusive<u32> = 50..=300;
+
+    /// What's changed about the skin in use.
+    pub fn piece(&self, p: Piece) -> PieceChange {
+        self.skin_changes.get(&self.skin).and_then(|c| c.get(p.key())).cloned().unwrap_or_default()
+    }
+
+    /// The skin each piece is worn from ("" for Pyr's own), in [`Piece::ALL`]'s order.
+    pub fn outfit(&self) -> [String; 6] {
+        let changes = self.skin_changes.get(&self.skin);
+        Piece::ALL.map(|p| match changes.and_then(|c| c.get(p.key())) {
+            _ if p == Piece::Cursor && self.own_cursor => String::new(),
+            Some(c) if c.off => String::new(),
+            Some(c) if !c.from.is_empty() => c.from.clone(),
+            _ => self.skin.clone(),
+        })
+    }
+
+    /// Changes a piece of the skin in use (nothing's kept of one that's as the skin has it).
+    pub fn change_piece(&mut self, p: Piece, to: PieceChange) {
+        let changes = self.skin_changes.entry(self.skin.clone()).or_default();
+        if to == PieceChange::default() {
+            changes.remove(p.key());
+        } else {
+            changes.insert(p.key().into(), to);
+        }
+        if changes.is_empty() {
+            self.skin_changes.remove(&self.skin);
+        }
+    }
+
+    /// Whether this is the look worn now.
+    pub fn wearing_mix(&self, m: &SkinMix) -> bool {
+        self.skin == m.skin && self.skin_changes.get(&self.skin).cloned().unwrap_or_default() == m.changes
+    }
+
+    pub fn wear_mix(&mut self, name: &str) {
+        let Some(m) = self.skin_mixes.iter().find(|m| m.name == name).cloned() else { return };
+        self.skin = m.skin.clone();
+        if m.changes.is_empty() {
+            self.skin_changes.remove(&m.skin);
+        } else {
+            self.skin_changes.insert(m.skin, m.changes);
+        }
+    }
+
+    /// Keeps the look worn now under a name (in place of the one that had it).
+    pub fn keep_mix(&mut self, name: &str) {
+        let m = SkinMix { name: name.to_string(), skin: self.skin.clone(), changes: self.skin_changes.get(&self.skin).cloned().unwrap_or_default() };
+        match self.skin_mixes.iter_mut().find(|q| q.name == m.name) {
+            Some(q) => *q = m,
+            None => self.skin_mixes.push(m),
+        }
+    }
+
+    /// A skin's gone from this PC: off, with every piece borrowed from it. (Mixes are kept: they
+    /// say what they miss, and work again once it's back.)
+    pub fn forget_skin(&mut self, id: &str) {
+        if self.skin == id {
+            self.skin.clear();
+        }
+        self.skin_changes.remove(id);
+        for c in self.skin_changes.values_mut() {
+            c.retain(|_, p| p.from != id);
+        }
+        self.skin_changes.retain(|_, c| !c.is_empty());
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -202,6 +295,15 @@ pub struct Settings {
     /// The skin in use: one installed from the Pyr Library, by its id (empty: Campfire,
     /// Pyr's own).
     pub skin: String,
+    /// What I changed about the skins I wear: by skin ("" for Campfire), then by piece
+    /// (`skin::Piece::key`).
+    pub skin_changes: BTreeMap<String, SkinChanges>,
+    /// Looks I put together from several skins and kept.
+    pub skin_mixes: Vec<SkinMix>,
+    /// My own mouse pointer, whatever the skin brings.
+    pub own_cursor: bool,
+    /// How big a skin's mouse pointer is, in percent of the size it comes in.
+    pub cursor_size: u32,
     /// Plugins and skins starred in the Library (`skin:<id>` for a skin), oldest first.
     pub library_favorites: Vec<String>,
     /// How the Library is sorted: "name", "author", "newest" or "favorites".
@@ -407,6 +509,10 @@ impl Default for Settings {
             sound_keys: Vec::new(),
             gif_favorites: Vec::new(),
             skin: String::new(),
+            skin_changes: BTreeMap::new(),
+            skin_mixes: Vec::new(),
+            own_cursor: false,
+            cursor_size: 100,
             library_favorites: Vec::new(),
             library_sort: String::new(),
             poker_installed: false,
@@ -771,6 +877,41 @@ pub fn valid_profile(p: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_skins_pieces_are_mine_to_change() {
+        let mut s = Settings { skin: "aurora".into(), ..Default::default() };
+        assert_eq!(s.outfit(), std::array::from_fn(|_| "aurora".to_string()));
+        s.change_piece(Piece::Cursor, PieceChange { off: false, from: "nebula".into() });
+        s.change_piece(Piece::Sounds, PieceChange { off: true, from: String::new() });
+        assert_eq!(s.outfit(), ["aurora", "aurora", "aurora", "", "aurora", "nebula"].map(String::from));
+        s.keep_mix("Night");
+        assert!(s.wearing_mix(&s.skin_mixes[0]));
+        // Each skin keeps its own changes, Campfire too.
+        s.skin.clear();
+        assert_eq!(s.outfit(), std::array::from_fn(|_| String::new()));
+        s.change_piece(Piece::Cursor, PieceChange { off: false, from: "nebula".into() });
+        assert_eq!(s.outfit()[5], "nebula");
+        s.own_cursor = true;
+        assert_eq!(s.outfit()[5], "");
+        s.own_cursor = false;
+        // As the skin has it: nothing's kept.
+        s.change_piece(Piece::Cursor, PieceChange::default());
+        assert!(!s.skin_changes.contains_key(""));
+        // A mix comes back as it was, whatever's changed since.
+        s.skin = "aurora".into();
+        s.skin_changes.clear();
+        s.wear_mix("Night");
+        assert_eq!(s.outfit()[5], "nebula");
+        // And over the settings file.
+        let back: Settings = serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(back, s);
+        // A skin that's gone takes what was borrowed from it along.
+        s.forget_skin("nebula");
+        assert_eq!((s.skin.as_str(), s.outfit()[5].as_str(), s.outfit()[3].as_str()), ("aurora", "aurora", ""));
+        s.forget_skin("aurora");
+        assert!(s.skin.is_empty() && s.skin_changes.is_empty() && s.skin_mixes.len() == 1);
+    }
 
     /// The folders from before the rename come over once: the settings and identity copied (the old ones kept),
     /// the plugins and skins moved, a running copy's lock and the logs left behind.
