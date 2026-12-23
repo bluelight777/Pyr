@@ -713,8 +713,10 @@ left for Omarchy, "Mute shortcut and soundboard keys, Idle moon".
 - Live, with real Pyrs: on Hyprland 0.57.2 (at 100% and 150%, on its side, over a program full
   screen), on Sway on its side, on X11 with a compositor and without. Seen there and put right: the
   drawings a quarter turn round on a turned monitor, and Hyprland's binds made three times over.
+- Server settings' Done is at its right edge (`dialogs.rs`, `server_settings_head`): with every tab,
+  it was in the middle of the window. Blue: "Yes, fix it".
 - `tests/isolation.rs` fails as it did (see 0.16.22), typing alone letting some frames through; the
-  rest of the tests pass: pyr-proto 69, the server 116, the engine 217, the app 178.
+  rest of the tests pass: pyr-proto 69, the server 116, the engine 217, the app 179.
 
 0.16.22 (Dec 22): drawing on someone's screen share, once they allow it; the AFK key. Blue: "Allow
 people to draw on someone's screen in Pyr. I want a couple different options: 1) I want 3

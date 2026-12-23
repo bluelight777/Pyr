@@ -78,6 +78,31 @@ pub(crate) fn title(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
 }
 
+/// The head of Server settings: its name, Done at its right edge, and its tabs (each one's number and
+/// name), `tab` the open one. As wide as the open tab wants to be, or as all its tabs take, if that's
+/// more. (0.16.23: someone with every tab saw Done in the middle of the window, at the right of 440
+/// points of it, the row of tabs 712.) Done's button comes back.
+fn server_settings_head(ui: &mut egui::Ui, tabs: &[(u8, &str)], tab: &mut u8, want: f32) -> egui::Response {
+    let (pad, gap) = (2.0 * ui.spacing().button_padding.x, ui.spacing().item_spacing.x);
+    let wide = |ui: &egui::Ui, t: &str| egui::WidgetText::from(t).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x;
+    let row = tabs.iter().map(|t| (wide(ui, t.1) + pad).ceil() + gap).sum::<f32>() - gap;
+    ui.set_width(want.max(row));
+    let done = ui
+        .horizontal(|ui| {
+            title(ui, "Server settings");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.button("Done")).inner
+        })
+        .inner;
+    ui.horizontal(|ui| {
+        for (n, name) in tabs {
+            if ui.add(egui::Button::selectable(*tab == *n, *name)).clicked() {
+                *tab = *n;
+            }
+        }
+    });
+    done
+}
+
 /// What the owner's Bug reports window says of reports the server counts as waiting and its
 /// list hasn't got (`more` of them), with what brings them.
 pub(crate) fn unlisted_words(more: u64) -> String {
@@ -589,48 +614,29 @@ impl PyrApp {
                             0
                         };
                     }
-                    ui.set_width(match tab {
+                    let tabs: Vec<(u8, &str)> = [
+                        (can_server, 0, "Overview"),
+                        (can_roles, 1, "Roles"),
+                        (can_emoji, 2, "Emoji"),
+                        (can_gifs, 6, "GIFs"),
+                        (can_sounds, 4, "Soundboard"),
+                        (can_invites, 7, "Invites"),
+                        (can_bots, 5, "Bots"),
+                        (can_audit, 8, "Audit log"),
+                        (can_backup, 3, "Backups"),
+                    ]
+                    .into_iter()
+                    .filter(|t| t.0)
+                    .map(|t| (t.1, t.2))
+                    .collect();
+                    let want = match tab {
                         1 | 8 => 680.0,
                         2 | 4 | 5 | 6 | 7 => 560.0,
                         _ => 440.0,
-                    });
-                    ui.horizontal(|ui| {
-                        title(ui, "Server settings");
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button("Done").clicked() {
-                                close = true;
-                            }
-                        });
-                    });
-                    ui.horizontal(|ui| {
-                        if can_server && ui.add(egui::Button::selectable(tab == 0, "Overview")).clicked() {
-                            tab = 0;
-                        }
-                        if can_roles && ui.add(egui::Button::selectable(tab == 1, "Roles")).clicked() {
-                            tab = 1;
-                        }
-                        if can_emoji && ui.add(egui::Button::selectable(tab == 2, "Emoji")).clicked() {
-                            tab = 2;
-                        }
-                        if can_gifs && ui.add(egui::Button::selectable(tab == 6, "GIFs")).clicked() {
-                            tab = 6;
-                        }
-                        if can_sounds && ui.add(egui::Button::selectable(tab == 4, "Soundboard")).clicked() {
-                            tab = 4;
-                        }
-                        if can_invites && ui.add(egui::Button::selectable(tab == 7, "Invites")).clicked() {
-                            tab = 7;
-                        }
-                        if can_bots && ui.add(egui::Button::selectable(tab == 5, "Bots")).clicked() {
-                            tab = 5;
-                        }
-                        if can_audit && ui.add(egui::Button::selectable(tab == 8, "Audit log")).clicked() {
-                            tab = 8;
-                        }
-                        if can_backup && ui.add(egui::Button::selectable(tab == 3, "Backups")).clicked() {
-                            tab = 3;
-                        }
-                    });
+                    };
+                    if server_settings_head(ui, &tabs, &mut tab, want).clicked() {
+                        close = true;
+                    }
                     ui.separator();
                     if tab == 8 {
                         if let Some(s) = &server {
@@ -1664,5 +1670,49 @@ impl PyrApp {
                 .size(12.0)
                 .color(theme::DIM()),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (0.16.23) Done is at Server settings' right edge, whichever tabs someone has and whichever's
+    /// open, and the tabs never go past it.
+    #[test]
+    fn done_is_at_server_settings_right_edge() {
+        let all = [(0, "Overview"), (1, "Roles"), (2, "Emoji"), (6, "GIFs"), (4, "Soundboard"), (7, "Invites"), (5, "Bots"), (8, "Audit log"), (3, "Backups")];
+        let mut seen = 0;
+        for big in [1.0f32, 1.4] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx, None);
+            // (a skin's bigger buttons too)
+            ctx.all_styles_mut(|s| {
+                s.spacing.button_padding = vec2(12.0, 7.0) * big;
+                for f in s.text_styles.values_mut() {
+                    f.size *= big;
+                }
+            });
+            for tabs in [&all[..], &all[..3], &all[7..8], &all[1..6]] {
+                for (open, want) in [(tabs[0].0, 440.0), (tabs[tabs.len() - 1].0, 680.0)] {
+                    // (two passes: a window takes its size on the first)
+                    for pass in 0..2 {
+                        let mut tab = open;
+                        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                            egui::Window::new("w").title_bar(false).resizable(false).show(ctx, |ui| {
+                                let done = server_settings_head(ui, tabs, &mut tab, want);
+                                if pass == 1 {
+                                    let right = ui.min_rect().right();
+                                    assert!((done.rect.right() - right).abs() < 1.5, "Done ends at {}, the window's inside at {right}: {} tabs, {want} wanted, x{big}", done.rect.right(), tabs.len());
+                                    assert!(right - ui.min_rect().left() >= want - 0.5);
+                                    seen += 1;
+                                }
+                            });
+                        });
+                    }
+                }
+            }
+        }
+        assert_eq!(seen, 2 * 4 * 2);
     }
 }
