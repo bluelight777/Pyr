@@ -46,8 +46,21 @@ mkdir -p "$WEB"
 # there yet. (latest2.json since the rebuild, signed with the new release key; latest.json, which
 # 0.13.28 and older read, is never written again: the key that signed it was lost.)
 find "$HERE/pyr" -maxdepth 1 -type f ! -name latest.json ! -name latest2.json -exec cp -f {} "$WEB/" \;
-# The page's pictures and fonts (and any other folders), into folders of the same names.
+# The page's pictures and fonts (and any other folders: the files by themselves, parts/), into
+# folders of the same names.
 find "$HERE/pyr" -mindepth 1 -maxdepth 1 -type d -exec cp -rf {} "$WEB/" \;
+# The downloads under the names that never change too, and the names they had before Pyr's rename, for
+# links to them out there. (0.16.26: copied here. They were uploaded before.)
+same() { # <the release's own file> <names it has besides>
+  local F N
+  F=$(find "$HERE/pyr" -maxdepth 1 -type f -name "$1" | head -n 1)
+  shift
+  [ -n "$F" ] || return 0
+  for N in "$@"; do cp -f "$F" "$WEB/.$N.new" && mv -f "$WEB/.$N.new" "$WEB/$N"; done
+}
+same 'Pyr-Setup-[0-9]*.exe' Pyr-Setup.exe "${OLD^}-Setup.exe"
+same 'pyr_[0-9]*_amd64.deb' pyr_amd64.deb "${OLD}_amd64.deb"
+same 'pyr-[0-9]*-linux-x86_64.tar.gz' pyr-linux-x86_64.tar.gz
 # The Pyr Library (library.tar, from make-release.sh): the apps' files first, then the
 # signed list that names them.
 if [ -f "$HERE/library.tar" ]; then
@@ -60,6 +73,12 @@ if [ -f "$HERE/library.tar" ]; then
 fi
 cp -f "$HERE/pyr/latest2.json" "$WEB/latest2.json"
 chmod -R a+rX "$WEB"
+# The files by themselves of the last two versions stay (somebody may be updating to the one before this);
+# an update is always to the newest, so the rest go.
+if [ -d "$WEB/parts" ]; then
+  find "$WEB/parts" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -printf '%f\n' | sort -V | head -n -2 \
+    | while read -r V; do rm -rf "${WEB:?}/parts/$V"; done
+fi
 echo "Published to $WEB"
 # An earlier version of this script could put the files in another site's folder: remove
 # those copies (only folders holding a release file).

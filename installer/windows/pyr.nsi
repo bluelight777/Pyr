@@ -37,6 +37,11 @@ Target amd64-unicode
   !define ICONFILE "pyr.ico"
 !endif
 !define ICONPATH "$INSTDIR\icons\${ICONFILE}"
+; (0.16.26) The uninstaller as this setup writes it out, kept beside the other files it installs: an update
+; that brings only what changed (scripts/make-parts.sh) has it too.
+!ifdef UNINSTALLER
+  !uninstfinalize 'cp -f "%1" "${UNINSTALLER}"'
+!endif
 
 Name "${APPNAME}"
 OutFile "${OUTDIR}/Pyr-Setup-${VERSION}.exe"
@@ -353,6 +358,9 @@ Section "Pyr" SecApp
   SetOutPath "$INSTDIR"
   File "/oname=README.txt" "../../README.md"
   File "/oname=Inter font license.txt" "../../crates/app/assets/fonts/OFL.txt"
+  ; (0.16.26) What updates that brought only what changed left in the folder they work in (crates/parts);
+  ; what's still running from there stays for another time.
+  RMDir /r "$INSTDIR\update"
   ; Linux server programs the app uploads when it sets up a VPS for you.
   SetOutPath "$INSTDIR\vps"
   File "${BINDIR}/vps/pyr-server-linux-x86_64"
@@ -463,6 +471,7 @@ Section "Uninstall"
   RMDir "$INSTDIR\vps"
   Delete "$INSTDIR\icons\pyr*.ico"
   RMDir "$INSTDIR\icons"
+  RMDir /r "$INSTDIR\update"
   Delete "$INSTDIR\Uninstall Pyr.exe"
   ; Only removes the folder if it's empty, so nothing you put there is lost.
   RMDir "$INSTDIR"

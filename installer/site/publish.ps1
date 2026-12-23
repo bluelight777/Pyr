@@ -10,8 +10,9 @@ Write-Host "If it asks 'Are you sure you want to continue connecting', type yes.
 # account on the VPS could put its own files in the way before they run as root).
 $folder = "pyr-release-" + [guid]::NewGuid().ToString("N").Substring(0, 16)
 # Big files can arrive in parts (name.part1, name.part2, ...), anywhere in the upload (the
-# downloads, the Library): put each back together, check the downloads against latest.json,
-# and add the copies under the names that never change.
+# downloads, the Library): put each back together, and check the downloads against latest2.json.
+# (0.16.26: the copies under the names that never change are made on the VPS, by install-site.sh.
+# They went up from here before, over half of all there was to upload.)
 $site = Join-Path $here "upload\pyr"
 foreach ($first in @(Get-ChildItem -Path (Join-Path $here "upload") -Recurse -Filter "*.part1")) {
     $whole = Join-Path $first.DirectoryName ($first.Name -replace '\.part1$', '')
@@ -29,23 +30,16 @@ foreach ($first in @(Get-ChildItem -Path (Join-Path $here "upload") -Recurse -Fi
     Get-ChildItem -Path $first.DirectoryName -Filter "$(Split-Path -Leaf $whole).part*" | Remove-Item
 }
 $manifest = (Get-Content -Raw (Join-Path $site "latest2.json") | ConvertFrom-Json).manifest | ConvertFrom-Json
-# (And under the names they had before Pyr's rename, for links to them out there.)
-$old = "ingle"
-$downloads = @(
-    @{ Item = $manifest.windows; Stable = "Pyr-Setup.exe" },
-    @{ Item = $manifest.windows; Stable = "$((Get-Culture).TextInfo.ToTitleCase($old))-Setup.exe" },
-    @{ Item = $manifest.linux_deb; Stable = "pyr_amd64.deb" },
-    @{ Item = $manifest.linux_deb; Stable = "$($old)_amd64.deb" },
-    @{ Item = $manifest.linux; Stable = "pyr-linux-x86_64.tar.gz" }
-)
+# (The downloads, and the lists of the files by themselves, for the updates that bring only what changed.)
+$downloads = @($manifest.windows, $manifest.linux_deb, $manifest.linux)
+if ($null -ne $manifest.parts) { $downloads += @($manifest.parts.windows, $manifest.parts.linux) }
 foreach ($d in $downloads) {
-    if ($null -eq $d.Item) { continue }
-    $file = Join-Path $site (($d.Item.url -split '/')[-1])
+    if ($null -eq $d) { continue }
+    $file = Join-Path $site (([uri]$d.url).AbsolutePath.TrimStart('/') -replace '/', '\')
     if (-not (Test-Path $file)) { throw "$file is missing." }
-    if ((Get-FileHash -Algorithm SHA256 $file).Hash.ToLower() -ne $d.Item.sha256) {
+    if ((Get-FileHash -Algorithm SHA256 $file).Hash.ToLower() -ne $d.sha256) {
         throw "$file isn't the file latest2.json describes (a part missing or damaged?)."
     }
-    Copy-Item $file (Join-Path $site $d.Stable) -Force
 }
 scp -r "$here\upload" "${server}:$folder"
 if ($LASTEXITCODE -ne 0) { throw "The upload didn't work." }

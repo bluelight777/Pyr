@@ -21,5 +21,7 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 # Shortcuts use a copy of the icon named after its contents: Windows keeps icons it has shown by
 # file name, so a new icon needs a new name to show (see ICONFILE in pyr.nsi).
 ICONFILE="pyr-$(sha256sum crates/app/assets/icon/pyr.ico | cut -c1-12).ico"
-makensis -V2 -DVERSION="$VERSION" -DICONFILE="$ICONFILE" installer/windows/pyr.nsi
+rm -f "dist/windows/Uninstall Pyr.exe"
+makensis -V2 -DVERSION="$VERSION" -DICONFILE="$ICONFILE" -DUNINSTALLER="$PWD/dist/windows/Uninstall Pyr.exe" installer/windows/pyr.nsi
+[ -s "dist/windows/Uninstall Pyr.exe" ] || { echo "the setup's uninstaller wasn't kept (dist/windows/Uninstall Pyr.exe)" >&2; exit 1; }
 ls -l dist/Pyr-Setup-*.exe

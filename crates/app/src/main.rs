@@ -98,6 +98,7 @@ mod update;
 // (0.16.7) Pyr in your home folder on Linux, updating itself without a password.
 #[cfg(target_os = "linux")]
 mod home_install;
+mod quick;
 mod update_chip;
 mod watchdog;
 mod youtube;

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 
 use crate::app::PyrApp;
+use crate::quick::Undo;
 use crate::theme;
 use crate::update::Installing;
 
@@ -40,18 +41,40 @@ pub struct Updating {
     pub since: Instant,
     pub stage: Stage,
     dir: PathBuf,
-    /// Still running everything else (Linux, while the password is asked for: this Pyr hasn't let
-    /// go of anything yet, and carries on as it was if the update's cancelled).
+    /// Still running everything else (while this Pyr puts the update in itself, or Linux asks for the
+    /// password: it hasn't let go of anything yet, and carries on as it was if the update doesn't go in).
     pub holding_on: bool,
     /// The update asks for the password (the Debian package; Pyr in your home folder doesn't).
     pub password: bool,
+    /// (0.16.26) Only what changed came (`quick`): if it can't be put in place, the whole of it comes next.
+    pub quick: bool,
+    /// (0.16.26) The new Pyr, once this one's opened it, and what puts this one back if that closes as it opens.
+    opened: Option<std::process::Child>,
+    undo: Option<Undo>,
     /// Development builds' preview (`PYR_DEV_UPDATING`): nothing's installed and nothing closes.
     preview: bool,
 }
 
 impl Updating {
-    pub fn new(version: String, installing: Installing, dir: PathBuf, holding_on: bool, password: bool) -> Updating {
-        Updating { version, installing: Some(installing), since: Instant::now(), stage: Stage::Installing, dir, holding_on, password, preview: false }
+    pub fn new(version: String, installing: Installing, dir: PathBuf, holding_on: bool, password: bool, quick: bool) -> Updating {
+        Updating { version, installing: Some(installing), since: Instant::now(), stage: Stage::Installing, dir, holding_on, password, quick, opened: None, undo: None, preview: false }
+    }
+
+    /// The new Pyr couldn't be opened, or closed as it opened: the one before (this one) goes back, where it
+    /// can.
+    fn put_back(&mut self, why: String) {
+        tracing::warn!("the new Pyr didn't open: {why}");
+        self.stage = match self.undo.take().map(Undo::back) {
+            Some(Ok(())) => {
+                tracing::info!("the Pyr before it is back");
+                Stage::Failed(why)
+            }
+            Some(Err(e)) => {
+                tracing::error!("and the one before couldn't be put back: {e}");
+                Stage::Late
+            }
+            None => Stage::Late,
+        };
     }
 
     /// Development: `PYR_DEV_UPDATING=installing|password|opening|late|failed` shows the screen
@@ -64,8 +87,8 @@ impl Updating {
         #[cfg(not(windows))]
         if v == "handoff" {
             crate::update::mark_updating(&dir, "0.14.1");
-            let installing = Installing::pretend(Duration::from_secs(3));
-            return Some(Updating::new("0.14.1".into(), installing, dir, true, true));
+            let installing = Installing::pretend(Duration::from_secs(3)).ok()?;
+            return Some(Updating::new("0.14.1".into(), installing, dir, true, true, false));
         }
         let (stage, holding_on) = match v.as_str() {
             "password" => (Stage::Installing, true),
@@ -74,7 +97,7 @@ impl Updating {
             "failed" => (Stage::Failed("the installer stopped with code 2".into()), false),
             _ => (Stage::Installing, false),
         };
-        Some(Updating { version: "0.14.1".into(), installing: None, since: now, stage, dir, holding_on, password: holding_on, preview: true })
+        Some(Updating { version: "0.14.1".into(), installing: None, since: now, stage, dir, holding_on, password: holding_on, quick: false, opened: None, undo: None, preview: true })
     }
 }
 
@@ -83,9 +106,8 @@ impl PyrApp {
     pub(crate) fn updating_frame(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
         ctx.request_repaint_after(Duration::from_millis(33));
-        // Closing the window now just goes: the installer carries on and opens the new Pyr. (On
-        // Linux, while the update's being installed, this Pyr is the one that opens the new one,
-        // so it stays.)
+        // Closing the window now just goes: the installer carries on and opens the new Pyr. (While this Pyr's
+        // the one putting the update in, it's the one that opens the new one too, so it stays.)
         if ctx.input(|i| i.viewport().close_requested()) {
             if self.updating.as_ref().is_some_and(|u| u.holding_on && !u.preview) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -99,22 +121,33 @@ impl PyrApp {
             if let Some(done) = u.installing.as_mut().and_then(|i| i.poll()) {
                 u.installing = None;
                 match done {
-                    Ok(()) if u.holding_on => {
-                        // (Linux: installed. Now let go of everything, and open the new Pyr.)
+                    Ok(undo) if u.holding_on => {
+                        // (This Pyr put it in. Now let go of everything, and open the new one.)
                         u.holding_on = false;
+                        u.undo = undo;
                         self.leave_for_update();
                         let u = self.updating.as_mut().expect("still updating");
-                        u.stage = match crate::update::reopen() {
-                            Ok(()) => Stage::Opening(now),
-                            Err(e) => Stage::Failed(e),
-                        };
+                        match crate::update::reopen() {
+                            Ok(new) => {
+                                u.opened = Some(new);
+                                u.stage = Stage::Opening(now);
+                            }
+                            Err(e) => u.put_back(e),
+                        }
                     }
-                    Ok(()) => u.stage = Stage::Opening(now),
+                    Ok(_) => u.stage = Stage::Opening(now),
                     // (Still holding on: nothing was let go of, so Pyr just carries on.)
                     Err(e) if u.holding_on => {
+                        let quick = u.quick;
                         self.updating = None;
                         crate::watchdog::not_quitting();
                         crate::update::not_updating(&self.engine.shared.config_dir);
+                        // (What changed can't be put in place: the whole of it, then, as it always was.)
+                        if quick && let Some(m) = self.update_seen.clone() {
+                            tracing::warn!("the whole update then: {e}");
+                            self.updater.download_whole(m);
+                            return;
+                        }
                         self.engine.shared.state.write().toast(format!("Update failed: {e}"), true);
                         self.updater.dismiss_error(self.update_seen.clone());
                         return;
@@ -123,6 +156,13 @@ impl PyrApp {
                 }
             }
             let u = self.updating.as_mut().expect("still updating");
+            // The new Pyr closed as it opened, its window never up: back to this one.
+            if let Some(status) = u.opened.as_mut().and_then(|new| new.try_wait().ok().flatten()) {
+                u.opened = None;
+                if !status.success() && crate::update::still_updating(&u.dir) {
+                    u.put_back(format!("the new {} closed as it opened ({status})", pyr_proto::APP_NAME));
+                }
+            }
             // The new Pyr's window is up (it took the file away): this one goes.
             if matches!(u.stage, Stage::Installing | Stage::Opening(_) | Stage::Late) && !u.holding_on && !crate::update::still_updating(&u.dir) {
                 u.stage = Stage::Done(now);
@@ -211,9 +251,10 @@ impl PyrApp {
         });
         if open_pyr {
             match crate::update::reopen() {
-                Ok(()) => {
+                Ok(new) => {
                     // (That Pyr takes the file away when it's up; this one goes then.)
                     if let Some(u) = self.updating.as_mut() {
+                        u.opened = Some(new);
                         u.stage = Stage::Opening(Instant::now());
                     }
                 }

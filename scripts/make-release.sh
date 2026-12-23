@@ -5,6 +5,8 @@
 # release key since the rebuild signs it; latest.json stays as 0.13.28 left it, since the key
 # that signed it was lost, and Pyrs that read it are told of the new one by the server),
 # upload/install-site.sh and publish.cmd / publish.ps1 to put it on the VPS.
+# (0.16.26) OLD_RELEASES="<release folder> ...", newest first: the earlier releases' folders (as this makes
+# them) that Pyrs update from by what changed (scripts/make-parts.sh). Without it, everyone brings the whole.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
@@ -49,14 +51,14 @@ TODAY=$(LC_ALL=C date +"%B %-d, %Y")
 sed -e "s/{{VERSION}}/$VERSION/g" -e "s/{{WIN_MB}}/$WIN_MB/g" -e "s/{{DATE}}/$TODAY/g" installer/site/index.html > "$SITE/index.html"
 cp installer/site/pyr-icon.png "$SITE/"
 cp -r installer/site/assets "$SITE/"
-# (0.16.14: hard links, not copies: the same bytes twice over took half a gigabyte of a tight disk)
-cp -lf "dist/Pyr-Setup-$VERSION.exe" "$SITE/" && cp -lf "dist/Pyr-Setup-$VERSION.exe" "$SITE/Pyr-Setup.exe"
+# (0.16.14: hard links, not copies: the same bytes twice over took half a gigabyte of a tight disk.
+# 0.16.26: once each; install-site.sh copies them, on the VPS, to the names that never change.)
+cp -lf "dist/Pyr-Setup-$VERSION.exe" "$SITE/"
 if [ -f "dist/pyr_${VERSION}_amd64.deb" ]; then
-  cp -lf "dist/pyr_${VERSION}_amd64.deb" "$SITE/" && cp -lf "dist/pyr_${VERSION}_amd64.deb" "$SITE/pyr_amd64.deb"
+  cp -lf "dist/pyr_${VERSION}_amd64.deb" "$SITE/"
   DEB=(--deb "$SITE/pyr_${VERSION}_amd64.deb")
 else
   echo "no .deb for $VERSION; the Linux download keeps the last one" >&2
-  rm -f "$SITE/pyr_amd64.deb"
   DEB=()
 fi
 # (0.16.7) Pyr for your home folder, on any Linux (installer/linux/build-tar.sh): Pyr's own
@@ -64,20 +66,30 @@ fi
 # changes and checks it against the checksum beside it (`curl -fsSL https://pyr.gg/install.sh | sh`).
 TAR=dist/pyr-$VERSION-linux-x86_64.tar.gz
 if [ -f "$TAR" ]; then
-  cp -lf "$TAR" "$SITE/" && cp -lf "$TAR" "$SITE/pyr-linux-x86_64.tar.gz"
+  cp -lf "$TAR" "$SITE/"
   echo "$(sha256sum < "$TAR" | cut -d' ' -f1)  pyr-linux-x86_64.tar.gz" > "$SITE/pyr-linux-x86_64.tar.gz.sha256"
   cp installer/site/install.sh "$SITE/install.sh"
   HOME_TAR=(--linux "$SITE/pyr-$VERSION-linux-x86_64.tar.gz")
 else
   echo "no $TAR: Pyr in the home folder keeps the last one" >&2
-  rm -f "$SITE/pyr-linux-x86_64.tar.gz" "$SITE/pyr-linux-x86_64.tar.gz.sha256"
+  rm -f "$SITE/pyr-linux-x86_64.tar.gz.sha256"
   HOME_TAR=()
+fi
+# (0.16.26) The files by themselves, for the updates that bring only what changed.
+PARTS=()
+if [ -n "${OLD_RELEASES:-}" ]; then
+  # (word by word: folders with no spaces in them)
+  # shellcheck disable=SC2086
+  scripts/make-parts.sh "$SITE" $OLD_RELEASES
+  PARTS=(--windows-parts "$SITE/parts/$VERSION/windows/list.json" --linux-parts "$SITE/parts/$VERSION/linux/list.json")
+else
+  echo "no OLD_RELEASES: every Pyr brings the whole of $VERSION" >&2
 fi
 # Every version released so far (apps show how many updates they're behind).
 grep -qx "$VERSION" installer/site/releases.txt || echo "$VERSION" >> installer/site/releases.txt
 RELEASED=$(paste -sd, installer/site/releases.txt)
 cargo run -q -p pyr-proto --example release -- sign --key "$KEY" --version "$VERSION" --notes "$NOTES" --released "$RELEASED" \
-  --base-url "$BASE" --windows "$SITE/Pyr-Setup-$VERSION.exe" "${DEB[@]}" "${HOME_TAR[@]}" --out "$SITE/latest2.json"
+  --base-url "$BASE" --windows "$SITE/Pyr-Setup-$VERSION.exe" "${DEB[@]}" "${HOME_TAR[@]}" "${PARTS[@]}" --out "$SITE/latest2.json"
 # The Pyr Library (scripts/make-library.sh): its signed list and the apps' files, in one
 # tar file (its folders are too deep to copy onto a PC one by one); install-site.sh puts them at
 # /library/ on the website.

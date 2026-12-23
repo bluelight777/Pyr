@@ -897,6 +897,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
+name = "bzip2"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f3a53fac24f34a81bc9954b5d6cfce0c21e18ec6959f44f56e8e90e4bb7c346c"
+dependencies = [
+ "libbz2-rs-sys",
+]
+
+[[package]]
 name = "calloop"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -965,6 +974,16 @@ dependencies = [
  "jobserver",
  "libc",
  "shlex 2.0.1",
+]
+
+[[package]]
+name = "cdivsufsort"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "edefce019197609da416762da75bb000bbd2224b2d89a7e722c2296cbff79b8c"
+dependencies = [
+ "cc",
+ "sacabase",
 ]
 
 [[package]]
@@ -3419,6 +3438,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2"
 
 [[package]]
+name = "libbz2-rs-sys"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d7ec35daa100c021d93d843dffb47767f7a042751403fccb254424fb4ba9252"
+
+[[package]]
 name = "libc"
 version = "0.2.190"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3570,6 +3595,12 @@ name = "lz4_flex"
 version = "0.11.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
+
+[[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
 
 [[package]]
 name = "mach2"
@@ -5117,7 +5148,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "pyr"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -5137,6 +5168,7 @@ dependencies = [
  "pollster",
  "pyr-engine",
  "pyr-host",
+ "pyr-parts",
  "pyr-poker",
  "pyr-proto",
  "raw-window-handle",
@@ -5159,7 +5191,7 @@ dependencies = [
 
 [[package]]
 name = "pyr-directory"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5185,7 +5217,7 @@ dependencies = [
 
 [[package]]
 name = "pyr-engine"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -5248,7 +5280,7 @@ dependencies = [
 
 [[package]]
 name = "pyr-host"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "anyhow",
  "getrandom 0.2.17",
@@ -5267,7 +5299,7 @@ dependencies = [
 
 [[package]]
 name = "pyr-keeper"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5286,7 +5318,7 @@ dependencies = [
 
 [[package]]
 name = "pyr-mcp"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "anyhow",
  "chrono",
@@ -5299,8 +5331,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "pyr-parts"
+version = "0.16.26"
+dependencies = [
+ "anyhow",
+ "bzip2",
+ "lzma-rust2",
+ "pyr-proto",
+ "qbsdiff",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "pyr-poker"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "serde",
  "serde_json",
@@ -5309,7 +5355,7 @@ dependencies = [
 
 [[package]]
 name = "pyr-props"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "clap",
  "pyr-proto",
@@ -5321,7 +5367,7 @@ dependencies = [
 
 [[package]]
 name = "pyr-proto"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5345,7 +5391,7 @@ dependencies = [
 
 [[package]]
 name = "pyr-server"
-version = "0.16.25"
+version = "0.16.26"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -5368,6 +5414,18 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
+]
+
+[[package]]
+name = "qbsdiff"
+version = "1.4.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fdc7f24528be166f08f2c7becaca5618865499b6ded2565d5afcd795cc0d7596"
+dependencies = [
+ "byteorder",
+ "bzip2",
+ "rayon",
+ "suffix_array",
 ]
 
 [[package]]
@@ -6055,6 +6113,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "sacabase"
+version = "2.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9883fc3d6ce3d78bb54d908602f8bc1f7b5f983afe601dabe083009d86267a84"
+dependencies = [
+ "num-traits",
+]
+
+[[package]]
 name = "safe_arch"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6711,6 +6778,15 @@ name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
+
+[[package]]
+name = "suffix_array"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "907d9ca9637a22e3a7d7c7818f6105a7898857359e187ad3325d986684b9ec3f"
+dependencies = [
+ "cdivsufsort",
+]
 
 [[package]]
 name = "symphonia"

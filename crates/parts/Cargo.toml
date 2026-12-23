@@ -1,0 +1,28 @@
+[package]
+name = "pyr-parts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Updating Pyr by what changed: the list of its files, patches of them, and putting the new ones in place."
+
+[dependencies]
+pyr-proto = { path = "../proto" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.152"
+sha2 = "0.10"
+# LZMA, in plain Rust: a patch comes packed with it.
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std"] }
+qbsdiff = { version = "1.4", optional = true }
+bzip2 = { version = "0.6", optional = true }
+
+[features]
+# Making a release's patches (examples/parts.rs, from scripts/make-release.sh). Never in Pyr itself.
+make = ["dep:qbsdiff", "dep:bzip2", "lzma-rust2/encoder"]
+
+[dev-dependencies]
+anyhow = "1.0.104"
+
+[[example]]
+name = "parts"
+required-features = ["make"]

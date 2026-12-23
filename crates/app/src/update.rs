@@ -13,6 +13,9 @@
 //! push anything else. It must also be within its dates and no older than one this app has
 //! already seen (`update-seen.json`), so a hacked website can't hide a newer release by
 //! serving an old one either.
+//!
+//! (0.16.26) An update brings only what changed where it can (`quick`), and the whole download where it
+//! can't.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -24,6 +27,8 @@ use pyr_proto::control::ChannelId;
 use pyr_proto::release::{self, Asset, Manifest};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
+
+use crate::quick::{self, Undo};
 
 /// Public half of the Firelit release key. The secret half signs `latest2.json`. (A new one
 /// since the rebuild: the one before, which 0.13.28 and older Pyrs have and `latest.json` is
@@ -56,13 +61,22 @@ pub enum Status {
     Available(Manifest),
     /// Downloading the new version: bytes done, total.
     Downloading(u64, u64),
-    /// Downloaded and checked; the app should now start the installer and quit. (The file's
-    /// SHA-256 is checked once more right before it's installed.)
-    Ready(PathBuf, String),
+    /// Downloaded and checked; the app should now have it put in, and make way for the new Pyr.
+    Ready(Fetched),
     Failed(String),
     /// The release file couldn't be trusted to be the current one (past its date, or older
     /// than one seen before): something to tell the person, once.
     Stale(String),
+}
+
+/// An update that's here, ready to go in.
+#[derive(Clone, Debug)]
+pub enum Fetched {
+    /// The whole of it: the setup (on Linux the package, or the home folder's archive), and its SHA-256, which
+    /// is checked once more right before it's installed.
+    Whole(PathBuf, String),
+    /// (0.16.26) What changed, already made into the new files.
+    Files(quick::Made),
 }
 
 /// What a check someone asked for found (Check for updates, in the window or the tray icon's
@@ -177,6 +191,7 @@ impl Updater {
         let _ = std::thread::Builder::new().name("pyr-update".into()).spawn(move || {
             std::thread::sleep(Duration::from_secs(8));
             clean_old_downloads(&download_base(), Duration::from_secs(60 * 60));
+            quick::tidy(Duration::from_secs(60 * 60));
             let mut looks = Looks::default();
             loop {
                 let _ = me.check_and_apply(false);
@@ -306,8 +321,18 @@ impl Updater {
         *self.status.lock() = m.map(Status::Available).unwrap_or(Status::Idle);
     }
 
-    /// Download and check the new version in the background.
+    /// Download and check the new version in the background: what changed, where that will do (0.16.26), or
+    /// the whole of it.
     pub fn download(&self, manifest: Manifest) {
+        self.bring(manifest, true);
+    }
+
+    /// The whole of it: what changed was here, and couldn't be put in place.
+    pub fn download_whole(&self, manifest: Manifest) {
+        self.bring(manifest, false);
+    }
+
+    fn bring(&self, manifest: Manifest, only_what_changed: bool) {
         let Some(asset) = platform_asset(&manifest).cloned() else { return };
         *self.status.lock() = Status::Downloading(0, asset.size);
         let (s, r) = (self.status.clone(), self.repaint.clone());
@@ -326,12 +351,24 @@ impl Updater {
             return;
         }
         let _ = std::thread::Builder::new().name("pyr-update-dl".into()).spawn(move || {
-            let result = fetch(&asset, &manifest.version, |done| {
-                *s.lock() = Status::Downloading(done, asset.size);
+            let at = |done, total| {
+                *s.lock() = Status::Downloading(done, total);
                 r();
-            });
+            };
+            if only_what_changed && manifest.parts.is_some() {
+                match quick::get(&manifest, asset.size, at) {
+                    Ok(made) => {
+                        *s.lock() = Status::Ready(Fetched::Files(made));
+                        r();
+                        return;
+                    }
+                    Err(why) => tracing::info!("the whole of Pyr {} then: {why}", manifest.version),
+                }
+                at(0, asset.size);
+            }
+            let result = fetch(&asset, &manifest.version, |done| at(done, asset.size));
             *s.lock() = match result {
-                Ok(path) => Status::Ready(path, asset.sha256.to_lowercase()),
+                Ok(path) => Status::Ready(Fetched::Whole(path, asset.sha256.to_lowercase())),
                 Err(e) => {
                     tracing::warn!("update download failed: {e}");
                     Status::Failed(e)
@@ -425,9 +462,19 @@ fn check(dir: &Path) -> Result<Option<Manifest>, Check> {
         .body_mut()
         .read_to_string()
         .map_err(|e| Check::Failed(e.to_string()))?;
-    let m = release::open(&text, RELEASE_KEY).map_err(Check::Failed)?;
+    let m = release::open(&text, &release_key()).map_err(Check::Failed)?;
     believe(&m, dir, now_secs()).map_err(Check::Stale)?;
     Ok((release::newer(&m.version, current_version()) && platform_asset(&m).is_some()).then_some(m))
+}
+
+/// The key a release has to be signed with. (Development builds: `PYR_DEV_RELEASE_KEY` stands in for it, to
+/// try updates from a website of one's own, `PYR_UPDATE_URL`. Never in release builds.)
+fn release_key() -> String {
+    #[cfg(debug_assertions)]
+    if let Some(k) = pyr_proto::env_var("DEV_RELEASE_KEY").filter(|k| !k.is_empty()) {
+        return k;
+    }
+    RELEASE_KEY.to_string()
 }
 
 /// Development builds only: `PYR_DEV_FAKE_UPDATE` stands in for the website, to see how the
@@ -448,7 +495,7 @@ fn dev_pretend_check() -> Option<Result<Option<Manifest>, Check>> {
         v => {
             let asset = Some(Asset { url: "pretend".into(), sha256: String::new(), size: 55_000_000 });
             let released = vec![current_version().to_string(), v.to_string()];
-            Ok(Some(Manifest { version: v.into(), notes: String::new(), windows: asset.clone(), linux_deb: asset.clone(), linux: asset, released, issued: 0, expires: 0 }))
+            Ok(Some(Manifest { version: v.into(), windows: asset.clone(), linux_deb: asset.clone(), linux: asset, released, ..Default::default() }))
         }
     })
 }
@@ -667,7 +714,7 @@ pub fn not_updating(config_dir: &Path) {
 }
 
 /// This Pyr's window is up: the one that updated it can close. (On Windows, the old program
-/// file the installer put aside goes too, once the old Pyr has closed.)
+/// files that were put aside go too, once the old Pyr has closed.)
 pub fn shown(config_dir: &Path) {
     if let Ok(text) = std::fs::read_to_string(config_dir.join(UPDATING_FILE)) {
         let m: Option<Marker> = serde_json::from_str(&text).ok();
@@ -675,62 +722,66 @@ pub fn shown(config_dir: &Path) {
         not_updating(config_dir);
     }
     #[cfg(windows)]
-    if let Ok(exe) = std::env::current_exe() {
-        let old = exe.with_extension("exe.old");
-        if old.exists() {
-            let _ = std::thread::Builder::new().name("pyr-update-tidy".into()).spawn(move || {
-                // (The old Pyr closes a moment after this one's up.)
-                for _ in 0..30 {
-                    std::thread::sleep(Duration::from_secs(2));
-                    if std::fs::remove_file(&old).is_ok() || !old.exists() {
-                        break;
-                    }
-                }
-            });
-        }
-    }
+    quick::after_an_update();
 }
 
 /// An update being installed (see `install`).
 #[derive(Debug)]
-pub struct Installing {
+pub struct Installing(Going);
+
+#[derive(Debug)]
+enum Going {
+    /// Windows' setup, a program of its own: it opens the new Pyr when it's done.
     #[cfg(windows)]
-    child: std::process::Child,
-    #[cfg(not(windows))]
-    done: std::sync::mpsc::Receiver<Result<(), String>>,
+    Setup(std::process::Child),
+    /// This Pyr puts it in itself, on a thread (with what puts it back, once it's in), and opens the new one.
+    Here(std::sync::mpsc::Receiver<Result<Option<Undo>, String>>),
 }
 
 impl Installing {
-    /// Development (`PYR_DEV_UPDATING=handoff`): nothing installed, "done" after `after`.
-    #[cfg(not(windows))]
-    pub fn pretend(after: Duration) -> Installing {
+    /// Puts it in on a thread of this Pyr's.
+    fn here(go: impl FnOnce() -> Result<Option<Undo>, String> + Send + 'static) -> Result<Installing, String> {
         let (tx, done) = std::sync::mpsc::channel();
-        let _ = std::thread::Builder::new().name("pyr-update-pretend".into()).spawn(move || {
-            std::thread::sleep(after);
-            let _ = tx.send(Ok(()));
-        });
-        Installing { done }
+        std::thread::Builder::new()
+            .name("pyr-update-install".into())
+            .spawn(move || {
+                let _ = tx.send(go());
+            })
+            .map_err(|e| format!("couldn't start installing: {e}"))?;
+        Ok(Installing(Going::Here(done)))
     }
 
-    /// Whether it's done: Ok once it's installed, or why it wasn't.
-    pub fn poll(&mut self) -> Option<Result<(), String>> {
-        #[cfg(windows)]
-        {
-            match self.child.try_wait() {
-                Ok(Some(status)) if status.success() => Some(Ok(())),
+    /// This Pyr does it and opens the new one, so it lets go of nothing (your call goes on) till it's in; and
+    /// carries on as it was if it doesn't go in.
+    pub fn is_ours(&self) -> bool {
+        matches!(self.0, Going::Here(_))
+    }
+
+    /// Development (`PYR_DEV_UPDATING=handoff`): nothing installed, "done" after `after`.
+    #[cfg(not(windows))]
+    pub fn pretend(after: Duration) -> Result<Installing, String> {
+        Installing::here(move || {
+            std::thread::sleep(after);
+            Ok(None)
+        })
+    }
+
+    /// Whether it's done: Ok once it's installed (with what puts it back, if this Pyr can), or why it wasn't.
+    pub fn poll(&mut self) -> Option<Result<Option<Undo>, String>> {
+        match &mut self.0 {
+            #[cfg(windows)]
+            Going::Setup(child) => match child.try_wait() {
+                Ok(Some(status)) if status.success() => Some(Ok(None)),
                 // (The setup's own codes: 1 cancelled, 2 stopped by an error.)
                 Ok(Some(status)) => Some(Err(format!("the installer stopped (code {})", status.code().unwrap_or(-1)))),
                 Ok(None) => None,
                 Err(e) => Some(Err(format!("lost track of the installer: {e}"))),
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            match self.done.try_recv() {
+            },
+            Going::Here(done) => match done.try_recv() {
                 Ok(r) => Some(r),
                 Err(std::sync::mpsc::TryRecvError::Empty) => None,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => Some(Err("the update stopped".into())),
-            }
+            },
         }
     }
 }
@@ -741,37 +792,43 @@ impl Installing {
 /// allows while it runs, and the new one put in its place) and opens the new Pyr when it's done
 /// (/RELAUNCH). On Linux the package is installed with the system's password prompt (pkexec),
 /// or (0.16.7) Pyr in your home folder puts the new version's folder in place, no password; Pyr
-/// then opens the new one itself (`reopen`).
-pub fn install(path: &Path, sha256: &str, version: &str) -> Result<Installing, String> {
+/// then opens the new one itself (`reopen`). (0.16.26) And so it does everywhere when only what changed
+/// came (`quick`).
+pub fn install(fetched: &Fetched, version: &str) -> Result<Installing, String> {
+    // (So the new Pyr's window can come to the front when it's opened: Windows only lets a program bring
+    // itself there when the one in front allows it.)
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
+    }
+    match fetched {
+        Fetched::Files(made) => {
+            let made = made.clone();
+            Installing::here(move || made.put_in_place())
+        }
+        Fetched::Whole(path, sha256) => install_whole(path, sha256, version),
+    }
+}
+
+fn install_whole(path: &Path, sha256: &str, version: &str) -> Result<Installing, String> {
     // The very file about to run must still be the one that was checked.
     if file_sha256(path).as_deref() != Some(sha256) {
         return Err("the downloaded update changed on disk, so it wasn't installed".into());
     }
     #[cfg(windows)]
     {
-        // (So the new Pyr's window can come to the front when the installer opens it: Windows
-        // only lets a program bring itself there when the one in front allows it.)
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(u32::MAX);
-        }
+        let _ = version;
         let child = std::process::Command::new(path)
             .args(["/S", "/RELAUNCH", "/STAYOPEN"])
             .spawn()
             .map_err(|e| format!("couldn't start the installer: {e}"))?;
-        Ok(Installing { child })
+        Ok(Installing(Going::Setup(child)))
     }
     #[cfg(not(windows))]
     {
-        let (tx, done) = std::sync::mpsc::channel();
         let (path, sha256, version) = (path.to_path_buf(), sha256.to_string(), version.to_string());
         let home = how() == How::Home;
-        std::thread::Builder::new()
-            .name("pyr-update-install".into())
-            .spawn(move || {
-                let _ = tx.send(if home { install_home(&path, &sha256, &version) } else { install_linux(&path, &sha256) });
-            })
-            .map_err(|e| format!("couldn't start installing: {e}"))?;
-        Ok(Installing { done })
+        Installing::here(move || if home { install_home(&path, &sha256, &version) } else { install_linux(&path, &sha256).map(|()| None) })
     }
 }
 
@@ -780,12 +837,12 @@ pub fn install(path: &Path, sha256: &str, version: &str) -> Result<Installing, S
 /// installed for the whole PC on a PC without the Debian package, that one stays where it is
 /// (taking it away needs the password); the apps menu opens this one from now on.
 #[cfg(not(windows))]
-fn install_home(path: &Path, sha256: &str, version: &str) -> Result<(), String> {
+fn install_home(path: &Path, sha256: &str, version: &str) -> Result<Option<Undo>, String> {
     #[cfg(target_os = "linux")]
     {
         let root = crate::home_install::root().ok_or("there's no home folder to put Pyr in")?;
         let moving = crate::home_install::running().is_none();
-        let dir = crate::home_install::install(path, sha256, version, &root)?;
+        let (dir, before) = crate::home_install::install(path, sha256, version, &root)?;
         for note in crate::home_install::integrate(&root) {
             tracing::warn!("Pyr in the home folder: {note}");
         }
@@ -793,7 +850,7 @@ fn install_home(path: &Path, sha256: &str, version: &str) -> Result<(), String> 
             Ok(old) if moving => tracing::info!("Pyr {version} is in {} now; the apps menu opens it from there (the one in {} stays as it was)", dir.display(), old.display()),
             _ => tracing::info!("Pyr {version} is in {}", dir.display()),
         }
-        Ok(())
+        Ok(before.filter(|_| !moving).map(|before| Undo::Folder { root, before }))
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -831,7 +888,7 @@ fn install_linux(path: &Path, sha256: &str) -> Result<(), String> {
 /// Opens Pyr: the new one, once an update's installed (or, when it didn't install, this one as
 /// it was). This Pyr has let go of the one-copy lock by then (`instance::release`), so the one
 /// opened starts as the only copy.
-pub fn reopen() -> Result<(), String> {
+pub fn reopen() -> Result<std::process::Child, String> {
     #[cfg(windows)]
     {
         let exe = std::env::current_exe().map_err(|e| format!("couldn't find Pyr's program: {e}"))?;
@@ -845,8 +902,7 @@ pub fn reopen() -> Result<(), String> {
             }
         }
         let run = if new.exists() { new } else { exe };
-        std::process::Command::new(&run).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| format!("couldn't open Pyr again: {e}"))?;
-        Ok(())
+        std::process::Command::new(&run).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| format!("couldn't open Pyr again: {e}"))
     }
     #[cfg(not(windows))]
     {
@@ -856,8 +912,7 @@ pub fn reopen() -> Result<(), String> {
         if how() == How::Home
             && let Some(new) = crate::home_install::root().map(|r| crate::home_install::program(&r)).filter(|p| p.is_file())
         {
-            std::process::Command::new(&new).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| format!("installed, but couldn't open Pyr again: {e}"))?;
-            return Ok(());
+            return std::process::Command::new(&new).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| format!("couldn't open Pyr again: {e}"));
         }
         // The package replaced our program file, so /proc/self/exe now reads "... (deleted)".
         let exe = std::env::current_exe()
@@ -865,8 +920,7 @@ pub fn reopen() -> Result<(), String> {
             .map(|p| PathBuf::from(p.to_string_lossy().trim_end_matches(" (deleted)").to_string()))
             .filter(|p| p.exists())
             .unwrap_or_else(|| PathBuf::from("/usr/bin/pyr"));
-        std::process::Command::new(&exe).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| format!("installed, but couldn't open Pyr again: {e}"))?;
-        Ok(())
+        std::process::Command::new(&exe).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| format!("couldn't open Pyr again: {e}"))
     }
 }
 
@@ -962,7 +1016,7 @@ mod tests {
         u.heard_of("99.1.0");
         assert_eq!(rung(&u).as_deref(), Some("99.1.0"));
         let asset = Some(Asset { url: String::new(), sha256: String::new(), size: 1 });
-        let m = Manifest { version: "99.1.0".into(), notes: String::new(), windows: asset.clone(), linux_deb: asset.clone(), linux: asset, released: Vec::new(), issued: 0, expires: 0 };
+        let m = Manifest { version: "99.1.0".into(), windows: asset.clone(), linux_deb: asset.clone(), linux: asset, ..Default::default() };
         *u.status.lock() = Status::Available(m);
         u.heard_of("99.1.0");
         assert_eq!(rung(&u), None, "it's on offer already");
@@ -1053,16 +1107,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pyr-seen-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let m = |issued, expires| Manifest {
-            version: "0.8.0".into(),
-            notes: String::new(),
-            windows: None,
-            linux_deb: None,
-            linux: None,
-            released: Vec::new(),
-            issued,
-            expires,
-        };
+        let m = |issued, expires| Manifest { version: "0.8.0".into(), issued, expires, ..Default::default() };
         // The current one is believed, and remembered.
         assert!(believe(&m(1_000, 9_000), &dir, 2_000).is_ok());
         // An older one served later (the website replaying it) isn't, nor is one past its date.
@@ -1090,7 +1135,7 @@ mod tests {
         std::fs::write(&f, b"real").unwrap();
         let good = release::sha256_hex(b"real");
         std::fs::write(&f, b"evil").unwrap();
-        assert!(install(&f, &good, "9.9.9").unwrap_err().contains("changed"));
+        assert!(install(&Fetched::Whole(f, good), "9.9.9").unwrap_err().contains("changed"));
         let _ = std::fs::remove_dir_all(a);
         let _ = std::fs::remove_dir_all(b);
     }

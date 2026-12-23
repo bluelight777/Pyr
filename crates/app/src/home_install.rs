@@ -89,8 +89,9 @@ pub fn by_dpkg() -> bool {
 
 /// Installs the downloaded update (`tarball`, a .tar.gz of a version's folder) in `root`: checked
 /// against `sha256` as it's read (the bytes checked are the bytes unpacked), unpacked into a new
-/// folder beside the others, then `current` points at it. Returns the new version's folder.
-pub fn install(tarball: &Path, sha256: &str, version: &str, root: &Path) -> Result<PathBuf, String> {
+/// folder beside the others, then `current` points at it. Returns the new version's folder, and the version
+/// `current` pointed at before.
+pub fn install(tarball: &Path, sha256: &str, version: &str, root: &Path) -> Result<(PathBuf, Option<String>), String> {
     let bytes = std::fs::read(tarball).map_err(|e| format!("couldn't read the download: {e}"))?;
     if pyr_proto::release::sha256_hex(&bytes) != sha256.to_lowercase() {
         return Err("the downloaded update changed on disk, so it wasn't installed".into());
@@ -101,13 +102,30 @@ pub fn install(tarball: &Path, sha256: &str, version: &str, root: &Path) -> Resu
     make_dir(root)?;
     let incoming = root.join(format!(".incoming-{}", random()));
     std::fs::create_dir(&incoming).map_err(|e| format!("couldn't make a folder for the update: {e}"))?;
-    let done = unpack(&bytes, &incoming).and_then(|()| check(&incoming, version)).and_then(|()| put_in_place(&incoming, root, version));
+    let done = unpack(&bytes, &incoming).and_then(|()| go_in(&incoming, version, root));
     if done.is_err() {
         let _ = std::fs::remove_dir_all(&incoming);
     }
-    let previous = done?;
+    Ok((root.join(version), done?))
+}
+
+/// `incoming`, a folder of `root` with all of a version's files in it (an update unpacked, or made by what
+/// changed: quick.rs), becomes that version's, and `current` points at it. The version `current` pointed at
+/// before, whose folder stays.
+pub fn go_in(incoming: &Path, version: &str, root: &Path) -> Result<Option<String>, String> {
+    if !plain_name(version) {
+        return Err(format!("the update's version ({version}) isn't one Pyr can name a folder after"));
+    }
+    check(incoming, version)?;
+    let previous = put_in_place(incoming, root, version)?;
     tidy(root, version, previous.as_deref());
-    Ok(root.join(version))
+    Ok(previous)
+}
+
+/// `current` points at `version` again (the new one didn't open), whose folder is still there.
+pub fn go_back(root: &Path, version: &str) -> Result<(), String> {
+    check(&root.join(version), version)?;
+    point_at(root, version)
 }
 
 /// A version: digits, letters, dots and dashes (a folder's name, never a path).
@@ -221,14 +239,20 @@ fn put_in_place(incoming: &Path, root: &Path, version: &str) -> Result<Option<St
         let _ = std::fs::rename(&aside, &target);
         return Err(format!("couldn't put the update in place: {e}"));
     }
-    let link = root.join(format!(".current-{}", random()));
-    let switched = std::os::unix::fs::symlink(version, &link).and_then(|()| std::fs::rename(&link, &current));
-    if let Err(e) = switched {
-        let _ = std::fs::remove_file(&link);
-        return Err(format!("couldn't switch to the new version: {e}"));
-    }
+    point_at(root, version)?;
     let _ = std::fs::remove_dir_all(&aside);
     Ok(previous.filter(|p| p != version))
+}
+
+/// `current` points at `version`: a new link, renamed over the one there.
+fn point_at(root: &Path, version: &str) -> Result<(), String> {
+    let link = root.join(format!(".current-{}", random()));
+    let switched = std::os::unix::fs::symlink(version, &link).and_then(|()| std::fs::rename(&link, root.join("current")));
+    if let Err(e) = switched {
+        let _ = std::fs::remove_file(&link);
+        return Err(format!("couldn't switch to Pyr {version}: {e}"));
+    }
+    Ok(())
 }
 
 /// The versions' folders that aren't `current` or the one before go (and anything an update that
@@ -406,8 +430,9 @@ mod tests {
         let root = d.join("share/pyr/app");
         for (i, v) in ["0.16.7", "0.16.8", "0.16.9"].iter().enumerate() {
             let (t, sha) = put(&d, &format!("{v}.tar.gz"), &version(v));
-            let dir = install(&t, &sha, v, &root).unwrap();
+            let (dir, before) = install(&t, &sha, v, &root).unwrap();
             assert_eq!(dir, root.join(v));
+            assert_eq!(before.as_deref(), [None, Some("0.16.7"), Some("0.16.8")][i]);
             assert_eq!(std::fs::read_link(root.join("current")).unwrap(), PathBuf::from(v));
             assert_eq!(std::fs::read(program(&root)).unwrap(), format!("program {v}").as_bytes());
             let mode = |f: &str| std::fs::metadata(root.join(v).join(f)).unwrap().permissions().mode() & 0o777;
@@ -483,6 +508,33 @@ mod tests {
         let left: Vec<String> = std::fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with('.')).collect();
         assert!(left.is_empty(), "{left:?}");
         assert!(install(&t, &sha, "../0.16.8", &root).is_err(), "a version is a name, never a path");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// (0.16.26) A version's folder made by what changed (quick.rs) goes in as an unpacked one does; and if
+    /// that Pyr doesn't open, `current` goes back to the one before, whose folder stayed.
+    #[test]
+    fn a_folder_that_was_made_goes_in_and_can_go_back() {
+        let d = tmp("made");
+        let root = d.join("app");
+        let (t, sha) = put(&d, "v.tar.gz", &version("0.16.7"));
+        install(&t, &sha, "0.16.7", &root).unwrap();
+        let incoming = root.join(".incoming-1");
+        unpack(&version("0.16.8"), &incoming).unwrap();
+        assert!(go_in(&incoming, "0.16.9", &root).is_err() && go_in(&incoming, "../x", &root).is_err(), "it's 0.16.8");
+        assert_eq!(std::fs::read_link(root.join("current")).unwrap(), PathBuf::from("0.16.7"));
+        assert_eq!(go_in(&incoming, "0.16.8", &root).unwrap().as_deref(), Some("0.16.7"));
+        assert_eq!(std::fs::read(program(&root)).unwrap(), b"program 0.16.8");
+        go_back(&root, "0.16.7").unwrap();
+        assert_eq!(std::fs::read(program(&root)).unwrap(), b"program 0.16.7");
+        // (Nothing to go back to: `current` stays where it is.)
+        assert!(go_back(&root, "0.16.6").is_err());
+        assert_eq!(std::fs::read_link(root.join("current")).unwrap(), PathBuf::from("0.16.7"));
+        // The same update again.
+        let incoming = root.join(".incoming-2");
+        unpack(&version("0.16.8"), &incoming).unwrap();
+        assert_eq!(go_in(&incoming, "0.16.8", &root).unwrap().as_deref(), Some("0.16.7"));
+        assert_eq!(std::fs::read(program(&root)).unwrap(), b"program 0.16.8");
         let _ = std::fs::remove_dir_all(&d);
     }
 

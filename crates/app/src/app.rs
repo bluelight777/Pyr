@@ -2088,8 +2088,8 @@ impl PyrApp {
                 self.engine.shared.state.write().toast(format!("Couldn't check for Pyr updates: {e}."), true);
                 self.updater.dismiss_error(self.update_seen.clone());
             }
-            Status::Ready(path, sha256) => {
-                // Remember where we are, start the installer, and get out of its way.
+            Status::Ready(fetched) => {
+                // Remember where we are, have it put in, and get out of its way.
                 {
                     let st = self.engine.state();
                     match &st.call {
@@ -2110,22 +2110,23 @@ impl PyrApp {
                 // (Quitting from here on: the installer's checked and started first, which on a
                 // busy PC can take the window a few seconds.)
                 crate::watchdog::quitting();
-                match crate::update::install(&path, &sha256, &version) {
+                match crate::update::install(&fetched, &version) {
                     Ok(installing) => {
-                        // Windows: the installer puts this Pyr's program aside and opens the new
-                        // one once it's in, so everything's let go of now. Linux: the password is
-                        // asked for first (the Debian package; Pyr in your home folder asks
-                        // nothing), and if the update doesn't go in Pyr carries on as it was.
-                        let holding_on = cfg!(not(windows));
-                        let password = crate::update::asks_for_password();
+                        // Windows' setup puts this Pyr's program aside and opens the new one once it's
+                        // in, so everything's let go of now. Everywhere else, and when only what changed
+                        // came (0.16.26), this Pyr puts it in itself (with your password first, for the
+                        // Debian package) and lets go after; if it doesn't go in, it carries on as it was.
+                        let holding_on = installing.is_ours();
+                        let quick = matches!(fetched, crate::update::Fetched::Files(_));
+                        let password = !quick && crate::update::asks_for_password();
                         tracing::info!(
                             "installing the update{}",
-                            if !holding_on { ": letting go for the new Pyr" } else if password { " (asking for the password)" } else { " (in the home folder)" }
+                            if !holding_on { ": letting go for the new Pyr" } else if quick { " (what changed)" } else if password { " (asking for the password)" } else { " (in the home folder)" }
                         );
                         if !holding_on {
                             self.leave_for_update();
                         }
-                        self.updating = Some(crate::updating::Updating::new(version, installing, config_dir, holding_on, password));
+                        self.updating = Some(crate::updating::Updating::new(version, installing, config_dir, holding_on, password, quick));
                     }
                     Err(e) => {
                         crate::update::not_updating(&config_dir);

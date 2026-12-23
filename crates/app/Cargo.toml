@@ -24,6 +24,8 @@ pyr-proto = { path = "../proto" }
 pyr-poker = { path = "../poker" }
 pyr-engine = { path = "../engine" }
 pyr-host = { path = "../host" }
+# (0.16.26) Updates by what changed (quick.rs).
+pyr-parts = { path = "../parts" }
 directories = "6.0.0"
 eframe = { version = "0.33.3", features = ["wgpu"] }
 tracing = "0.1.44"
@@ -107,6 +109,8 @@ clipboard-win = { version = "5.4.1", features = ["std"] }
 embed-resource = "3.0.12"
 
 [dev-dependencies]
+# Making the patches the tests of an update by what changed apply (quick.rs).
+pyr-parts = { path = "../parts", features = ["make"] }
 # Hand-written WebAssembly for the add-on sandbox tests.
 wat = "1"
 # Animated PNGs for the moving-picture tests (the version the image crate uses).

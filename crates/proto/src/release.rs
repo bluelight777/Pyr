@@ -27,7 +27,19 @@ pub struct Asset {
     pub size: u64,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+/// (0.16.26) Where the list of a version's files is, for each system, each file by itself (`pyr_parts::List`):
+/// what a Pyr of the last few versions updates itself with, bringing only what changed. The list's SHA-256
+/// is here, signed, and every file's is in the list.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Parts {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Asset>,
+    /// Pyr in your home folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux: Option<Asset>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Manifest {
     pub version: String,
     /// What's new, shown in the app.
@@ -44,6 +56,10 @@ pub struct Manifest {
     /// with, no password asked. Pyrs before 0.16.7 don't know it and take no notice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linux: Option<Asset>,
+    /// (0.16.26) The same, file by file, for an update that brings only what changed. Pyrs before 0.16.26
+    /// don't know it and bring the whole of the above; so does any Pyr this can't be done for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parts: Option<Parts>,
     /// Every version released so far (so an app can tell how many updates it's behind).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub released: Vec<String>,
@@ -141,6 +157,7 @@ mod tests {
             windows: Some(Asset { url: "https://example.org/a.exe".into(), sha256: sha256_hex(b"x"), size: 1 }),
             linux_deb: None,
             linux: None,
+            parts: None,
             issued: 1_000,
             expires: 2_000,
         };
@@ -165,6 +182,7 @@ mod tests {
             windows: None,
             linux_deb: Some(Asset { url: "https://example.org/pyr_0.16.7_amd64.deb".into(), sha256: sha256_hex(b"d"), size: 1 }),
             linux: Some(tar.clone()),
+            parts: None,
             released: vec![],
             issued: 1_000,
             expires: 2_000,
@@ -200,17 +218,60 @@ mod tests {
         assert!(!serde_json::to_string(&Manifest { linux: None, ..m }).unwrap().contains("\"linux\""));
     }
 
+    /// (0.16.26) Where the files by themselves are: signed with the rest; 0.16.25 reads the manifest all the
+    /// same and has the whole setup from it; and a manifest without it is as it always was.
+    #[test]
+    fn the_parts_are_signed_and_older_pyrs_take_no_notice() {
+        let key = Identity::generate();
+        let a = |url: &str| Asset { url: url.into(), sha256: sha256_hex(url.as_bytes()), size: 3 };
+        let m = Manifest {
+            version: "0.16.27".into(),
+            windows: Some(a("https://example.org/Pyr-Setup-0.16.27.exe")),
+            linux: Some(a("https://example.org/pyr-0.16.27-linux-x86_64.tar.gz")),
+            parts: Some(Parts { windows: Some(a("https://example.org/parts/0.16.27/windows/list.json")), linux: None }),
+            issued: 1_000,
+            expires: 2_000,
+            ..Default::default()
+        };
+        let signed = serde_json::to_string(&sign(&key, &m)).unwrap();
+        assert_eq!(open(&signed, &key.user_id()).unwrap(), m);
+        assert!(open(&signed.replace("windows/list", "windows/evil"), &key.user_id()).is_err());
+        // 0.16.25's manifest, field for field.
+        #[derive(Deserialize)]
+        #[allow(dead_code)]
+        struct Before {
+            version: String,
+            #[serde(default)]
+            notes: String,
+            #[serde(default)]
+            windows: Option<Asset>,
+            #[serde(default)]
+            linux_deb: Option<Asset>,
+            #[serde(default)]
+            linux: Option<Asset>,
+            #[serde(default)]
+            released: Vec<String>,
+            #[serde(default)]
+            issued: i64,
+            #[serde(default)]
+            expires: i64,
+        }
+        let inner: Signed = serde_json::from_str(&signed).unwrap();
+        let old: Before = serde_json::from_str(&inner.manifest).unwrap();
+        assert_eq!((old.version.as_str(), old.windows, old.linux), ("0.16.27", m.windows.clone(), m.linux.clone()));
+        assert!(!serde_json::to_string(&Manifest { parts: None, ..m }).unwrap().contains("parts"));
+    }
+
     #[test]
     fn old_or_stale_manifests_are_refused() {
         let m = |issued, expires| Manifest {
             version: "0.8.0".into(),
             notes: String::new(),
             windows: None,
-            linux_deb: None,
-            linux: None,
             released: Vec::new(),
             issued,
             expires,
+            ..Default::default()
         };
         // Fresh, and newer than (or the same as) what was seen.
         assert!(m(1_000, 5_000).fresh(2_000, 0).is_ok());
@@ -244,11 +305,8 @@ mod tests {
             version: "0.6.3".into(),
             notes: String::new(),
             windows: None,
-            linux_deb: None,
-            linux: None,
             released: ["0.5.0", "0.6.0", "0.6.2", "0.6.3"].iter().map(|s| s.to_string()).collect(),
-            issued: 0,
-            expires: 0,
+            ..Default::default()
         };
         assert_eq!(m.missed("0.6.3"), 0);
         assert_eq!(m.missed("0.6.2"), 1);
