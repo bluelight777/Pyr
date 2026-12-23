@@ -55,7 +55,7 @@ const key = (k) => {
 /// What the corner player's over.
 #[derive(Clone, Copy, PartialEq)]
 enum Over {
-    /// A conversation: under its top edge, on the right.
+    /// A conversation, or a call: under its top edge, on the right.
     Chat,
     /// A page that isn't one: its lower right corner.
     Page,
@@ -410,7 +410,10 @@ impl PyrApp {
         if !full {
             screen.min.y += crate::titlebar::HEIGHT;
         }
-        let chat = self.ui.chat_area.filter(|a| a.0 == pass).map(|a| a.1);
+        // (A call's page has its buttons along the bottom: it's under the top there, as in a conversation.)
+        let call = self.ui.call_view && !self.ui.home && !self.ui.plugins_open;
+        let under_top = Rect::from_min_max(screen.min + vec2(0.0, 48.0), screen.max);
+        let chat = self.ui.chat_area.filter(|a| a.0 == pass).map(|a| a.1).or(call.then_some(under_top)).filter(|_| !full);
         let over = if full { Over::Full } else if chat.is_some() { Over::Chat } else { Over::Page };
         let room = chat.unwrap_or(screen);
         let k = ((room.width() - 40.0) / CORNER.x).min((room.height() - STRIP - 40.0) / CORNER.y).clamp(0.55, 1.0);
