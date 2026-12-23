@@ -145,7 +145,7 @@ impl PyrApp {
                 if manage {
                     resp.context_menu(|ui| {
                         crate::menu::style(ui);
-                        if crate::menu::danger(ui, "Remove from the server").clicked() {
+                        if crate::menu::danger_item(ui, crate::icons::trash, "Remove from the server").clicked() {
                             acts.push(Act::RemoveServerGif { key: s.key.clone(), id: g.id.clone() });
                             ui.close();
                         }

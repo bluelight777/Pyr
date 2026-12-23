@@ -636,6 +636,8 @@ pub struct UiState {
     /// The picture in chat last right-clicked (its menu is about it), and whether its menu
     /// still has to open.
     pub menu_picture: Option<(String, bool)>,
+    /// The message whose three dots (in the bar over it) are open.
+    pub more_menu: Option<MessageId>,
     /// GIFs from GIPHY being shown.
     pub gifs: crate::giphy::Downloads,
     /// (0.16.5) YouTube links' previews being shown, and whether they're shown at all
@@ -2533,7 +2535,7 @@ pub(crate) fn share_menu(share: &egui::Response, st: &AppState, call: &pyr_engin
 /// What's in it (my own share's picture has it too).
 pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
     crate::menu::style(ui);
-    if call.stream_audio_on && crate::menu::check(ui, call.stream_muted, "Mute my stream's sound", false).clicked() {
+    if call.stream_audio_on && crate::menu::check_item(ui, crate::icons::speaker_off, call.stream_muted, "Mute my stream's sound", false).clicked() {
         acts.push(Act::StreamMuted(!call.stream_muted));
         ui.close();
     }
@@ -2556,7 +2558,7 @@ pub(crate) fn share_menu_items(ui: &mut egui::Ui, st: &AppState, call: &pyr_engi
         }
         ui.separator();
     }
-    if crate::menu::check(ui, st.settings.share_draw, "Let people ask to draw on my screen", false).on_hover_text("Each of them waits for your yes, and it lasts for this call.").clicked() {
+    if crate::menu::check_item(ui, crate::icons::pencil, st.settings.share_draw, "Let people ask to draw on my screen", false).on_hover_text("Each of them waits for your yes, and it lasts for this call.").clicked() {
         acts.push(Act::Settings(pyr_engine::config::Settings { share_draw: !st.settings.share_draw, ..st.settings.clone() }));
         ui.close();
     }
@@ -3000,7 +3002,7 @@ impl PyrApp {
         let name = s.member_name(uid);
         let mut chose = false;
         let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(uid);
-        if can_dm && ui.button("Message").clicked() {
+        if can_dm && crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
             acts.push(Act::OpenDm { key: s.key.clone(), uid: uid.to_string() });
             chose = true;
         }
@@ -3009,7 +3011,7 @@ impl PyrApp {
         // 0.13.28 has it.
         if let Some((cid, cname)) = Self::my_voice_channel(st, s).filter(|_| !me && !s.is_bot(uid) && s.has(pyr_proto::control::VOICE_INVITE_FEATURE)) {
             let there = s.voice_in(cid).iter().any(|p| p.user_id == uid);
-            if !there && s.status.is_connected() && ui.button(format!("Invite to 🔊 {cname}")).clicked() {
+            if !there && s.status.is_connected() && crate::menu::item(ui, crate::icons::speaker, format!("Invite to 🔊 {cname}")).clicked() {
                 acts.push(Act::InviteToVoice { key: s.key.clone(), uid: uid.to_string() });
                 chose = true;
             }
@@ -3025,7 +3027,7 @@ impl PyrApp {
             let in_my_call = st.call.as_ref().is_some_and(|c| c.server_key == s.key && s.voice_in(c.channel_id).iter().any(|p| p.user_id == uid));
             if in_my_call {
                 let muted = st.settings.soundboard_muted.iter().any(|u| u == uid);
-                if crate::menu::check(ui, muted, "Mute their soundboard", false).clicked() {
+                if crate::menu::check_item(ui, crate::icons::soundboard, muted, "Mute their soundboard", false).clicked() {
                     acts.push(Act::MuteSoundboard { uid: uid.to_string(), muted: !muted });
                     chose = true;
                 }
@@ -3050,10 +3052,10 @@ impl PyrApp {
         if let Some(now) = now_in.filter(|_| !me && s.can(perm::MOVE_MEMBERS) && s.has(pyr_proto::control::MOVE_FEATURE)) {
             let others: Vec<(ChannelId, String)> = s.channels.iter().filter(|c| c.kind == ChannelKind::Voice && c.id != now).map(|c| (c.id, c.name.clone())).collect();
             if !others.is_empty() {
-                ui.menu_button("Move to", |ui| {
+                crate::menu::sub(ui, crate::icons::speaker, "Move to", |ui| {
                     crate::menu::style(ui);
                     for (id, name) in others {
-                        if ui.button(name).clicked() {
+                        if crate::menu::item(ui, crate::icons::speaker, name).clicked() {
                             acts.push(Act::MoveMember { key: s.key.clone(), uid: uid.to_string(), channel: id });
                             chose = true;
                             ui.close();
@@ -3063,13 +3065,13 @@ impl PyrApp {
                 ui.separator();
             }
         }
-        if ui.button("Copy safety code").clicked() {
+        if crate::menu::item(ui, crate::icons::safety, "Copy safety code").clicked() {
             acts.push(Act::Copy(pyr_proto::crypto::safety_code(uid)));
             chose = true;
         }
         if !me && s.can(perm::KICK) && s.rank(uid) < s.rank(&st.my_uid) {
             ui.separator();
-            if crate::menu::danger(ui, format!("Kick {name}")).clicked() {
+            if crate::menu::danger_item(ui, crate::icons::remove_person, format!("Kick {name}")).clicked() {
                 acts.push(Act::Kick { key: s.key.clone(), uid: uid.to_string(), ban: false });
                 chose = true;
             }
@@ -3354,25 +3356,25 @@ impl PyrApp {
                 }
                 resp.context_menu(|ui| {
                     crate::menu::style(ui);
-                    if ui.button("Invite people").clicked() {
+                    if crate::menu::item(ui, crate::icons::add_person, "Invite people").clicked() {
                         acts.extend(crate::dialogs::open_invite(&mut self.ui.dialog, &key));
                         ui.close();
                     }
-                    if let Some(tab) = settings_tab && ui.button("Server settings").clicked() {
+                    if let Some(tab) = settings_tab && crate::menu::item(ui, crate::icons::gear, "Server settings").clicked() {
                         self.ui.dialog = Some(Dialog::ServerSettings { key: key.clone(), name: name.clone(), tab });
                         ui.close();
                     }
                     let label = if server_muted { "Unmute server" } else { "Mute server" };
-                    if ui.button(label).on_hover_text("No message sounds or unread dots (mentions still ping)").clicked() {
+                    if crate::menu::item(ui, if server_muted { crate::icons::bell } else { crate::icons::bell_off }, label).on_hover_text("No message sounds or unread dots (mentions still ping)").clicked() {
                         acts.push(Act::MuteChat { key: key.clone(), channel: None, muted: !server_muted });
                         ui.close();
                     }
-                    if ui.button("Reconnect").clicked() {
+                    if crate::menu::item(ui, |p, r, c| crate::icons::refresh(p, r, c, 0.0), "Reconnect").clicked() {
                         acts.push(Act::Retry(key.clone()));
                         ui.close();
                     }
                     ui.separator();
-                    if crate::menu::danger(ui, "Leave server").clicked() {
+                    if crate::menu::danger_item(ui, crate::icons::leave, "Leave server").clicked() {
                         self.ui.dialog = Some(Dialog::LeaveServer { key: key.clone(), name: name.clone() });
                         ui.close();
                     }
@@ -3673,7 +3675,7 @@ impl PyrApp {
                         resp.context_menu(|ui| {
                             crate::menu::style(ui);
                             let label = if muted { "Unmute channel" } else { "Mute channel" };
-                            if ui.button(label).clicked() {
+                            if crate::menu::item(ui, if muted { crate::icons::bell } else { crate::icons::bell_off }, label).clicked() {
                                 acts.push(Act::MuteChat { key: key.clone(), channel: Some(cid), muted: !muted });
                                 ui.close();
                             }
@@ -3681,7 +3683,7 @@ impl PyrApp {
                                 return;
                             }
                             ui.separator();
-                            if ui.button("Edit channel").clicked() {
+                            if crate::menu::item(ui, crate::icons::pencil, "Edit channel").clicked() {
                                 self.ui.dialog = Some(Dialog::EditChannel {
                                     key: key.clone(),
                                     channel: cid,
@@ -3693,7 +3695,7 @@ impl PyrApp {
                                 });
                                 ui.close();
                             }
-                            if crate::menu::danger(ui, "Delete channel").clicked() {
+                            if crate::menu::danger_item(ui, crate::icons::trash, "Delete channel").clicked() {
                                 acts.push(Act::DeleteChannel { key: key.clone(), channel: cid });
                                 ui.close();
                             }
@@ -3843,7 +3845,7 @@ impl PyrApp {
                             // other items close it.)
                             egui::Popup::context_menu(&presp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                                 crate::menu::style(ui);
-                                if ui.button("Profile").clicked() {
+                                if crate::menu::item(ui, crate::icons::person, "Profile").clicked() {
                                     self.ui.profile_card = Some((s.key.clone(), uid.clone(), row));
                                     ui.close();
                                 }
@@ -3853,10 +3855,10 @@ impl PyrApp {
                                     let (muted, deafened) = self.engine.voice_prefs();
                                     ui.separator();
                                     let m = muted || deafened;
-                                    if crate::menu::check(ui, m, "Mute", false).clicked() {
+                                    if crate::menu::check_item(ui, |p, r, c| crate::icons::mic(p, r, c, false), m, "Mute", false).clicked() {
                                         acts.push(Act::Mute(!m));
                                     }
-                                    if crate::menu::check(ui, deafened, "Deafen", false).clicked() {
+                                    if crate::menu::check_item(ui, |p, r, c| crate::icons::headphones(p, r, c, false), deafened, "Deafen", false).clicked() {
                                         acts.push(Act::Deafen(!deafened));
                                     }
                                     ui.separator();
@@ -4030,7 +4032,7 @@ impl PyrApp {
                     }
                 }
                 ui.separator();
-                if ui.button("Turn off voice meters").on_hover_text("Turn them back on in Settings → Voice & Video").clicked() {
+                if crate::menu::item(ui, crate::icons::close, "Turn off voice meters").on_hover_text("Turn them back on in Settings → Voice & Video").clicked() {
                     let off = crate::meter::Style::off_setting(&st.settings.voice_meter);
                     acts.push(Act::Settings(pyr_engine::config::Settings { voice_meter: off, ..st.settings.clone() }));
                     acts.push(Act::Toast("Voice meters are off. Turn them back on in Settings → Voice & Video.".into(), false));
@@ -4162,17 +4164,17 @@ impl PyrApp {
                 .vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(9.0);
-                    ui.label(RichText::new(&st.my_name).font(theme::bold_font(13.5)).color(theme::TEXT()));
+                    // (As much as fits before the buttons.)
+                    let room = (ui.available_width() - crate::quick_voice::BUTTONS - 6.0).max(40.0);
+                    crate::emoji::label_line(ui, &st.my_name, theme::bold_font(13.5), theme::TEXT(), room, &mut |_| None);
                     // (AFK first, in amber: how to end it is on it, pointed at. Then what I say is going on:
                     // the panel over this one says I'm in voice.)
                     let says = crate::custom_status::mine(st, pyr_proto::now_ms()).filter(|_| me != Presence::Afk);
                     if let Some(c) = says {
-                        // (As much of it as fits before the three buttons.)
-                        let w = (ui.available_width() - 3.0 * 32.0 - 2.0 * 2.0 - 8.0).max(40.0);
-                        crate::emoji::label_line(ui, &c.text, theme::font(11.5), theme::MUTED(), w, &mut |_| None);
+                        crate::emoji::label_line(ui, &c.text, theme::font(11.5), theme::MUTED(), room, &mut |_| None);
                     } else {
-                        let sub = if me == Presence::Afk { "AFK" } else if st.call.is_some() { "In voice" } else { me.label() };
-                        ui.label(RichText::new(sub).size(11.5).color(if me == Presence::Afk { IDLE } else { theme::MUTED() }));
+                        let sub = if me == Presence::Afk { "AFK" } else if st.call.is_some() { "In voice" } else if me == Presence::Dnd { "DND" } else { me.label() };
+                        crate::emoji::label_line(ui, sub, theme::font(11.5), if me == Presence::Afk { IDLE } else { theme::MUTED() }, room, &mut |_| None);
                     }
                 })
                 .response;
@@ -4209,35 +4211,38 @@ impl PyrApp {
                     }
                 }
                 ui.separator();
-                let edit = ui.button("       Edit profile");
-                let ink = if edit.hovered() { theme::on_ember() } else { theme::MUTED() };
-                icons::pencil(ui.painter(), Rect::from_center_size(pos2(edit.rect.left() + 16.0, edit.rect.center().y), vec2(16.0, 16.0)), ink);
-                if edit.clicked() {
+                if crate::menu::item(ui, icons::pencil, "Edit profile").clicked() {
                     self.ui.dialog = Some(Dialog::Settings { tab: 0 });
                     ui.close();
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if icon_button(ui, 32.0, "User settings", false, |p, r, c| icons::gear(p, r, c)).clicked() {
+                // (Each arrow right against its button: they're one.)
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let side = crate::quick_voice::SIDE;
+                if icon_button(ui, side, "User settings", false, |p, r, c| icons::gear(p, r, c)).clicked() {
                     self.ui.dialog = Some(Dialog::Settings { tab: 1 });
                     acts.push(Act::RefreshDevices);
                 }
+                ui.add_space(2.0);
+                self.quick_voice(ui, st, false, acts);
                 let unhearing = Self::unhearing(st);
                 let deaf_tip = unhearing.map_or(if deafened { "Undeafen" } else { "Deafen" }, |(why, _)| why);
                 let deaf = unhearing.map(|(_, c)| c).or(deafened.then(theme::LIVE));
-                if icon_button(ui, 32.0, deaf_tip, false, |p, r, c| icons::headphones(p, r, deaf.unwrap_or(c), deaf.is_some())).clicked() {
+                if icon_button(ui, side, deaf_tip, false, |p, r, c| icons::headphones(p, r, deaf.unwrap_or(c), deaf.is_some())).clicked() {
                     match unhearing {
                         Some((why, _)) => acts.push(Act::Toast(why.into(), false)),
                         None => acts.push(Act::Deafen(!deafened)),
                     }
                 }
+                ui.add_space(2.0);
+                self.quick_voice(ui, st, true, acts);
                 // Deafened is muted too (unmuting undeafens), like Discord.
                 let muted = muted || deafened;
                 let unheard = Self::unheard(st);
                 let mute_tip = unheard.map_or(if muted { "Unmute" } else { "Mute" }, |(why, _)| why);
                 let off = unheard.map(|(_, c)| c).or(muted.then(theme::LIVE));
-                if icon_button(ui, 32.0, mute_tip, false, |p, r, c| icons::mic(p, r, off.unwrap_or(c), off.is_some())).clicked() {
+                if icon_button(ui, side, mute_tip, false, |p, r, c| icons::mic(p, r, off.unwrap_or(c), off.is_some())).clicked() {
                     match unheard {
                         Some((why, _)) => acts.push(Act::Toast(why.into(), false)),
                         None => acts.push(Act::Mute(!muted)),
@@ -4354,7 +4359,7 @@ impl PyrApp {
                     }
                     resp.on_hover_text(hover).context_menu(|ui| {
                         crate::menu::style(ui);
-                        if can_dm && ui.button("Message").clicked() {
+                        if can_dm && crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
                             acts.push(Act::OpenDm { key: key.clone(), uid: uid.clone() });
                             ui.close();
                         }
@@ -4370,7 +4375,7 @@ impl PyrApp {
                             ui.separator();
                         }
                         person_menu(ui, st, &uid, acts);
-                        if ui.button("Copy safety code").clicked() {
+                        if crate::menu::item(ui, crate::icons::safety, "Copy safety code").clicked() {
                             acts.push(Act::Copy(pyr_proto::crypto::safety_code(&uid)));
                             ui.close();
                         }
@@ -4378,7 +4383,7 @@ impl PyrApp {
                         // (or yourself).
                         let manageable: Vec<_> = s.roles.iter().filter(|r| s.can_manage_role(r)).collect();
                         if !manageable.is_empty() && (me || below_me || s.is_admin()) && !(role == Role::Owner && my_role != Role::Owner) {
-                            ui.menu_button("Roles", |ui| {
+                            crate::menu::sub(ui, crate::icons::people, "Roles", |ui| {
                                 crate::menu::style(ui);
                                 let current: Vec<RoleId> = s.members.get(&uid).map(|m| m.roles.clone()).unwrap_or_default();
                                 for r in &manageable {
@@ -4402,20 +4407,19 @@ impl PyrApp {
                         }
                         if !me && my_role == Role::Owner && role != Role::Owner {
                             let (label, new_role) = if role == Role::Admin { ("Remove admin", Role::Member) } else { ("Make admin", Role::Admin) };
-                            if ui.button(label).clicked() {
+                            if crate::menu::item(ui, crate::icons::crown, label).clicked() {
                                 acts.push(Act::SetRole { key: key.clone(), uid: uid.clone(), role: new_role });
                                 ui.close();
                             }
                         }
                         if !me && below_me && (s.can(perm::KICK) || s.can(perm::BAN)) {
                             ui.separator();
-                            if s.can(perm::KICK) && crate::menu::danger(ui, format!("Kick {name}")).clicked() {
+                            if s.can(perm::KICK) && crate::menu::danger_item(ui, crate::icons::remove_person, format!("Kick {name}")).clicked() {
                                 acts.push(Act::Kick { key: key.clone(), uid: uid.clone(), ban: false });
                                 ui.close();
                             }
                             if s.can(perm::BAN)
-                                && ui
-                                    .button(RichText::new(format!("Ban {name}")).color(theme::LIVE()))
+                                && crate::menu::danger_item(ui, crate::icons::block, format!("Ban {name}"))
                                     .on_hover_text("They're removed and can't come back as themselves, and the invite link they joined with stops working (make a new one for everyone else).")
                                     .clicked()
                             {
@@ -4665,13 +4669,13 @@ pub(crate) fn server_voice_items(ui: &mut egui::Ui, st: &AppState, s: &ServerVie
     // isn't said till they're out of it.)
     if can_mute && !p.afk {
         let on = p.server_mute;
-        if crate::menu::check(ui, on, "Server Mute", true).on_hover_text("Nobody hears them until a moderator unmutes them, in any voice channel here.").clicked() {
+        if crate::menu::check_item(ui, |p, r, c| crate::icons::mic(p, r, c, false), on, "Server Mute", true).on_hover_text("Nobody hears them until a moderator unmutes them, in any voice channel here.").clicked() {
             acts.push(Act::ServerMute { key: s.key.clone(), uid: uid.to_string(), muted: !on });
         }
     }
     if can_deafen {
         let on = p.server_deaf;
-        if crate::menu::check(ui, on, "Server Deafen", true).on_hover_text("They hear nobody, and nobody hears them, until a moderator undeafens them.").clicked() {
+        if crate::menu::check_item(ui, |p, r, c| crate::icons::headphones(p, r, c, false), on, "Server Deafen", true).on_hover_text("They hear nobody, and nobody hears them, until a moderator undeafens them.").clicked() {
             acts.push(Act::ServerDeafen { key: s.key.clone(), uid: uid.to_string(), deafened: !on });
         }
     }
@@ -4744,13 +4748,9 @@ pub(crate) fn is_bot(st: &AppState, uid: &str) -> bool {
 pub(crate) fn volume_items(ui: &mut egui::Ui, st: &AppState, s: &ServerView, uid: &str, acts: &mut Vec<Act>) {
     let name = s.member_name(uid);
     crate::menu::header(ui, &format!("{name}'s volume"));
-    let mut v = st.user_volumes.get(uid).copied().unwrap_or(1.0) * 100.0;
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        if ui.add(egui::Slider::new(&mut v, 0.0..=200.0).suffix("%").fixed_decimals(0)).changed() {
-            acts.push(Act::Volume { uid: uid.to_string(), volume: v / 100.0 });
-        }
-    });
+    if let Some(volume) = crate::menu::volume(ui, ("volume", uid), st.user_volumes.get(uid).copied().unwrap_or(1.0)) {
+        acts.push(Act::Volume { uid: uid.to_string(), volume });
+    }
     if let Some(p) = s.voice.values().find(|p| p.user_id == uid && p.tracks.iter().any(|t| t.id == pyr_proto::media::track::SCREEN)) {
         let has_sound = p.tracks.iter().any(|t| t.id == pyr_proto::media::track::SCREEN_AUDIO);
         let volume = st.stream_volumes.get(uid).copied().unwrap_or(1.0);
@@ -4765,27 +4765,27 @@ pub(crate) fn person_menu(ui: &mut egui::Ui, st: &AppState, uid: &str, acts: &mu
     }
     let rel = st.relation(uid);
     let bot = is_bot(st, uid);
-    let mut item = |ui: &mut egui::Ui, label: &str, act: Act| {
-        if ui.button(label).clicked() {
+    let mut item = |ui: &mut egui::Ui, icon: crate::menu::Icon, label: &str, act: Act| {
+        if crate::menu::item(ui, icon, label).clicked() {
             acts.push(act);
             ui.close();
         }
     };
     match rel {
         None if bot => {}
-        Some(RelationKind::Friend) => item(ui, "Remove Friend", Act::RemoveFriend(uid.into())),
+        Some(RelationKind::Friend) => item(ui, icons::remove_person, "Remove Friend", Act::RemoveFriend(uid.into())),
         Some(RelationKind::Incoming) => {
-            item(ui, "Accept Friend Request", Act::AcceptFriend(uid.into()));
-            item(ui, "Ignore Friend Request", Act::RemoveFriend(uid.into()));
+            item(ui, icons::tick, "Accept Friend Request", Act::AcceptFriend(uid.into()));
+            item(ui, icons::close, "Ignore Friend Request", Act::RemoveFriend(uid.into()));
         }
-        Some(RelationKind::Outgoing) => item(ui, "Cancel Friend Request", Act::RemoveFriend(uid.into())),
+        Some(RelationKind::Outgoing) => item(ui, icons::close, "Cancel Friend Request", Act::RemoveFriend(uid.into())),
         Some(RelationKind::Blocked) => {}
-        None => item(ui, "Add Friend", Act::AddFriend(uid.into())),
+        None => item(ui, icons::add_person, "Add Friend", Act::AddFriend(uid.into())),
     }
     if rel == Some(RelationKind::Blocked) {
-        item(ui, "Unblock", Act::Unblock(uid.into()));
+        item(ui, icons::tick, "Unblock", Act::Unblock(uid.into()));
     } else {
-        item(ui, "Block", Act::Block(uid.into()));
+        item(ui, icons::block, "Block", Act::Block(uid.into()));
     }
 }
 

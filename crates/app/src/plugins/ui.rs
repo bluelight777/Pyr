@@ -195,17 +195,18 @@ impl PyrApp {
                 self.show_program(&id);
             }
             resp.context_menu(|ui| {
+                crate::menu::style(ui);
                 if popped {
-                    if cfg!(windows) && ui.button("Bring into Pyr").clicked() {
+                    if cfg!(windows) && crate::menu::item(ui, crate::icons::window, "Bring into Pyr").clicked() {
                         self.plugins.programs.pop_in(&id);
                         self.show_program(&id);
                         ui.close();
                     }
-                } else if ui.button("Pop out").clicked() {
+                } else if crate::menu::item(ui, crate::icons::pop_out, "Pop out").clicked() {
                     self.plugins.programs.pop_out(&id);
                     ui.close();
                 }
-                if ui.button(RichText::new(format!("Close {name}")).color(theme::LIVE())).clicked() {
+                if crate::menu::danger_item(ui, crate::icons::close, format!("Close {name}")).clicked() {
                     self.plugins.programs.close(&id);
                     ui.close();
                 }

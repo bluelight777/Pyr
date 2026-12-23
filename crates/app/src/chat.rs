@@ -660,25 +660,24 @@ impl PyrApp {
     /// The right-click menu over the messages (what it was opened on is `UiState::sel.menu`):
     /// Copy for selected text, Copy link and Open link over a link, then the message's own.
     fn message_menu(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, log: &ChannelLog, acts: &mut Vec<Act>) {
-        ui.set_min_width(200.0);
         let Some(menu) = self.ui.sel.menu.clone() else {
             ui.close();
             return;
         };
         let mut above = false;
         if let Some(text) = &menu.copy {
-            if ui.button("Copy").clicked() {
+            if crate::menu::item(ui, icons::copy, "Copy").clicked() {
                 ui.ctx().copy_text(text.clone());
                 ui.close();
             }
             above = true;
         }
         if let Some(url) = &menu.link {
-            if ui.button("Copy link").clicked() {
+            if crate::menu::item(ui, icons::link, "Copy link").clicked() {
                 ui.ctx().copy_text(url.clone());
                 ui.close();
             }
-            if ui.button("Open link").clicked() {
+            if crate::menu::item(ui, icons::pop_out, "Open link").clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(url.clone()));
                 ui.close();
             }
@@ -693,17 +692,57 @@ impl PyrApp {
         if above {
             ui.separator();
         }
+        self.message_items(ui, st, s, m, acts);
+    }
+
+    /// What can be done with a message: right-clicked, or from the three dots over it. A few emoji to react
+    /// with at once; then answering it; what's in it; and deleting it.
+    fn message_items(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, m: &Message, acts: &mut Vec<Act>) {
         let key = s.key.clone();
         let mine = m.author == st.my_uid;
         // Moderators can't delete other people's direct messages.
         let admin = s.can(perm::MANAGE_MESSAGES) && !s.is_private(m.channel_id);
-        if !m.content.is_empty() && ui.button("Copy text").clicked() {
+        ui.horizontal(|ui| {
+            let quick = quick_emoji(st, s, 5);
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let side = ((ui.available_width() - 4.0 * 4.0) / 5.0).clamp(34.0, 44.0);
+            for (text, e, label) in quick {
+                if self.quick_react(ui, st, s, m, vec2(side, 36.0), true, (&text, &e, &label), acts) {
+                    ui.close();
+                }
+            }
+        });
+        ui.add_space(2.0);
+        if crate::menu::item(ui, icons::smile, "Add reaction").clicked() {
+            self.ui.react_picker = Some(m.id);
+            self.ui.picker.search.clear();
+            self.ui.picker.focus_search = true;
+            ui.close();
+        }
+        if crate::menu::item(ui, icons::reply, "Reply").clicked() {
+            self.ui.reply = Some((m.id, s.member_name(&m.author)));
+            ui.close();
+        }
+        if crate::forward::can(m) && crate::menu::item(ui, icons::forward, "Forward").clicked() {
+            self.open_forward(&key, m);
+            ui.close();
+        }
+        if mine && editable(m) && crate::menu::item(ui, icons::pencil, "Edit message").clicked() {
+            self.ui.editing = Some((m.id, m.content.clone()));
+            ui.close();
+        }
+        let gifs = crate::giphy::gif_links(&m.content);
+        if !m.content.is_empty() || !gifs.is_empty() || !m.attachments.is_empty() {
+            ui.separator();
+        }
+        if !m.content.is_empty() && crate::menu::item(ui, icons::copy, "Copy text").clicked() {
             ui.ctx().copy_text(m.content.clone());
             ui.close();
         }
-        if let Some(g) = crate::giphy::gif_links(&m.content).first() {
+        if let Some(g) = gifs.first() {
             let fav = crate::giphy::is_favorite(&st.settings.gif_favorites, g);
-            if ui.button(if fav { "Remove GIF from favorites" } else { "Add GIF to favorites" }).clicked() {
+            let star: crate::menu::Icon = if fav { |p, r, c| icons::star(p, r, c, true) } else { |p, r, c| icons::star(p, r, c, false) };
+            if crate::menu::item(ui, star, if fav { "Remove GIF from favorites" } else { "Add GIF to favorites" }).clicked() {
                 let shown = self.ui.gif_sizes.get(g);
                 self.toggle_gif_favorite(st, crate::giphy::favorite_from_link(g, shown), acts);
                 ui.close();
@@ -715,16 +754,16 @@ impl PyrApp {
         // A picture right-clicked: copy it, save it or open it (like Discord's Copy Image).
         if let Some(pic) = picked {
             if let pyr_engine::files::FileState::Ready(b) = self.engine.file(&s.key, &pic.id) {
-                if ui.button("Copy picture").clicked() {
+                if crate::menu::item(ui, icons::copy, "Copy picture").clicked() {
                     acts.extend(b.bytes().map(|bytes| Act::CopyPicture { name: pic.name.clone(), bytes }));
                     ui.close();
                 }
-                if ui.button("Save picture as…").clicked() {
+                if crate::menu::item(ui, |p, r, c| icons::download(p, r, c, 0.0), "Save picture as…").clicked() {
                     acts.extend(b.bytes().map(|bytes| Act::SaveImage { name: pic.name.clone(), bytes }));
                     ui.close();
                 }
             }
-            if ui.button("Open picture").clicked() {
+            if crate::menu::item(ui, icons::image, "Open picture").clicked() {
                 self.ui.viewer = Some((s.key.clone(), pic.clone()));
                 self.ui.viewer_play = ViewerPlay::default();
                 ui.close();
@@ -732,7 +771,7 @@ impl PyrApp {
         }
         let pic = picked.or(if m.attachments.len() == 1 { m.attachments.first() } else { None });
         if let (Some(pic), true) = (pic, crate::server_gifs::can_manage(s)) {
-            if ui.button("Add picture to the server's GIFs").on_hover_text(format!("For everyone on {} to send from the GIF picker", s.name)).clicked() {
+            if crate::menu::item(ui, icons::gif, "Add picture to the server's GIFs").on_hover_text(format!("For everyone on {} to send from the GIF picker", s.name)).clicked() {
                 match self.engine.file(&s.key, &pic.id) {
                     pyr_engine::files::FileState::Ready(b) => {
                         acts.extend(b.bytes().map(|b| Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&pic.name), bytes: b.to_vec() }))
@@ -742,33 +781,41 @@ impl PyrApp {
                 ui.close();
             }
         }
-        if ui.button("Add reaction").clicked() {
-            self.ui.react_picker = Some(m.id);
-            self.ui.picker.search.clear();
-            self.ui.picker.focus_search = true;
-            ui.close();
-        }
-        if ui.button("Reply").clicked() {
-            self.ui.reply = Some((m.id, s.member_name(&m.author)));
-            ui.close();
-        }
-        if crate::forward::can(m) && ui.button("Forward").clicked() {
-            self.open_forward(&key, m);
-            ui.close();
-        }
-        if mine && editable(m) && ui.button("Edit message").clicked() {
-            self.ui.editing = Some((m.id, m.content.clone()));
-            ui.close();
-        }
-        if (mine || admin) && crate::menu::danger(ui, "Delete message").clicked() {
-            // Holding Shift deletes at once, as with the trash button.
-            if ui.input(|i| i.modifiers.shift) || !st.settings.confirm_delete {
-                acts.push(Act::Delete { key, id: m.id });
-            } else {
-                self.ui.dialog = Some(crate::app::Dialog::DeleteMessage { key, channel: m.channel_id, id: m.id });
+        if mine || admin {
+            ui.separator();
+            if crate::menu::danger_item(ui, icons::trash, "Delete message").clicked() {
+                // Holding Shift deletes at once, as with the trash button.
+                if ui.input(|i| i.modifiers.shift) || !st.settings.confirm_delete {
+                    acts.push(Act::Delete { key, id: m.id });
+                } else {
+                    self.ui.dialog = Some(crate::app::Dialog::DeleteMessage { key, channel: m.channel_id, id: m.id });
+                }
+                ui.close();
             }
-            ui.close();
         }
+    }
+
+    /// One emoji to react to `m` with at a click, or to take my reaction back with (`boxed`: on a tile, as in
+    /// the menu). Returns whether it was clicked.
+    #[allow(clippy::too_many_arguments)]
+    fn quick_react(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, m: &Message, size: egui::Vec2, boxed: bool, (text, e, label): (&str, &crate::emoji::EmojiRef, &str), acts: &mut Vec<Act>) -> bool {
+        let mine = m.reactions.iter().any(|r| r.emoji == text && r.users.iter().any(|u| u == &st.my_uid));
+        let (r, resp) = ui.allocate_exact_size(size, Sense::click());
+        let hot = resp.hovered();
+        if mine {
+            ui.painter().rect_filled(r, crate::theme::r(6), theme::EMBER().gamma_multiply(if hot { 0.4 } else { 0.25 }));
+        } else if hot || boxed {
+            ui.painter().rect_filled(r, crate::theme::r(6), if hot { theme::HOVER() } else { theme::ELEV() });
+        }
+        // (It grows a little under the pointer.)
+        let side = size.min_elem() * (0.64 + 0.14 * ui.ctx().animate_bool_with_time(resp.id.with("grow"), hot, 0.08));
+        let ctx = ui.ctx().clone();
+        crate::emoji::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(side, side)), e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id));
+        let clicked = resp.on_hover_text(label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+        if clicked {
+            acts.push(Act::React { key: s.key.clone(), id: m.id, emoji: text.to_string(), add: !mine });
+        }
+        clicked
     }
 
     /// The top of a group's conversation: its picture and name.
@@ -984,7 +1031,7 @@ impl PyrApp {
         ui.add_space(2.0);
         let rect = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
         self.ui.sel.row(&(key.clone(), m.channel_id), m.id, rect);
-        let hovered = ui.rect_contains_pointer(rect) || self.ui.react_picker == Some(m.id);
+        let hovered = ui.rect_contains_pointer(rect) || self.ui.react_picker == Some(m.id) || self.ui.more_menu == Some(m.id);
         let lit = self.ui.lit.filter(|l| l.0 == m.id).map_or(0.0, |l| 1.0 - l.1.elapsed().as_secs_f32() / LIT).max(0.0);
         if lit > 0.0 {
             ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -994,7 +1041,8 @@ impl PyrApp {
             theme::EMBER().gamma_multiply(0.16 * (lit * 2.0).min(1.0))
         } else if mention {
             Color32::from_rgba_unmultiplied(0xff, 0xaa, 0x4d, 14)
-        } else if hovered {
+        } else if hovered || self.ui.sel.menu.as_ref().is_some_and(|w| w.msg == Some(m.id)) {
+            // (Its menu open: it stays lit, to see which it's about.)
             theme::HOVER()
         } else {
             Color32::TRANSPARENT
@@ -1009,45 +1057,61 @@ impl PyrApp {
             // Moderators can't delete other people's direct messages.
             let admin = s.can(perm::MANAGE_MESSAGES) && !s.is_private(m.channel_id);
             let forward = crate::forward::can(m);
-            let n = 2 + forward as usize + (mine && editable(m)) as usize + (mine || admin) as usize;
-            let w = n as f32 * 30.0 + 8.0;
-            let tools = Rect::from_min_size(pos2(rect.right() - w - 16.0, rect.top() - 10.0), vec2(w, 32.0));
-            ui.painter().rect_filled(tools, crate::theme::r(6), theme::ELEV());
-            ui.painter().rect_stroke(tools, crate::theme::r(6), Stroke::new(1.0f32, theme::LINE()), egui::StrokeKind::Inside);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(tools.shrink2(vec2(4.0, 2.0))).layout(Layout::left_to_right(Align::Center)));
+            let edit = mine && editable(m);
+            // Holding Shift, there's a bin too, that deletes at once (else deleting is under the dots).
+            let now = (mine || admin) && ui.input(|i| i.modifiers.shift);
+            let quick = quick_emoji(st, s, 3);
+            let n = quick.len() + 3 + forward as usize + edit as usize + now as usize;
+            // (Between the emoji and the rest, a line with room about it.)
+            let line = 9.0;
+            let w = n as f32 * 30.0 + line + 8.0;
+            let tools = Rect::from_min_size(pos2(rect.right() - w - 16.0, rect.top() - 12.0), vec2(w, 34.0));
+            let shadow = egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: Color32::from_black_alpha(70) };
+            ui.painter().add(shadow.as_shape(tools, crate::theme::r(8)));
+            ui.painter().rect_filled(tools, crate::theme::r(8), theme::ELEV());
+            ui.painter().rect_stroke(tools, crate::theme::r(8), Stroke::new(1.0f32, theme::LINE()), egui::StrokeKind::Inside);
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(tools.shrink2(vec2(4.0, 3.0))).layout(Layout::left_to_right(Align::Center)));
             child.spacing_mut().item_spacing.x = 2.0;
-            if icon_button(&mut child, 28.0, "Add reaction", self.ui.react_picker == Some(m.id), |p, r, c| icons::smile(p, r, c)).clicked() {
+            for (text, e, label) in &quick {
+                self.quick_react(&mut child, st, s, m, vec2(28.0, 28.0), false, (text, e, label), acts);
+            }
+            let (l, _) = child.allocate_exact_size(vec2(line - 2.0, 20.0), Sense::hover());
+            child.painter().line_segment([l.center_top(), l.center_bottom()], Stroke::new(1.0f32, theme::LINE()));
+            if icon_button(&mut child, 28.0, "Add reaction", self.ui.react_picker == Some(m.id), icons::smile).clicked() {
                 self.ui.react_picker = if self.ui.react_picker == Some(m.id) { None } else { Some(m.id) };
                 self.ui.picker.search.clear();
                 self.ui.picker.focus_search = true;
             }
-            if icon_button(&mut child, 28.0, "Reply", false, |p, r, c| icons::reply(p, r, c)).clicked() {
-                self.ui.reply = Some((m.id, name.clone()));
-            }
-            if forward && icon_button(&mut child, 28.0, "Forward", false, |p, r, c| icons::forward(p, r, c)).clicked() {
-                self.open_forward(&key, m);
-            }
-            if mine && editable(m) && icon_button(&mut child, 28.0, "Edit", false, |p, r, c| icons::pencil(p, r, c)).clicked() {
+            if edit && icon_button(&mut child, 28.0, "Edit", false, icons::pencil).clicked() {
                 self.ui.editing = Some((m.id, m.content.clone()));
             }
-            if mine || admin {
-                // Holding Shift deletes at once (no question), and the button shows it.
-                let now = ui.input(|i| i.modifiers.shift);
-                let del = if now {
-                    let (r, resp) = child.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
-                    child.painter().rect_filled(r, crate::theme::r(6), theme::LIVE());
-                    icons::trash(child.painter(), r.shrink(28.0 * 0.2), Color32::WHITE);
-                    resp.on_hover_text("Delete now")
-                } else {
-                    icon_button(&mut child, 28.0, "Delete", false, |p, r, _| icons::trash(p, r, theme::LIVE()))
-                };
-                if del.clicked() {
-                    if now || !st.settings.confirm_delete {
-                        acts.push(Act::Delete { key: key.clone(), id: m.id });
-                    } else {
-                        self.ui.dialog = Some(crate::app::Dialog::DeleteMessage { key: key.clone(), channel: m.channel_id, id: m.id });
-                    }
+            if icon_button(&mut child, 28.0, "Reply", false, icons::reply).clicked() {
+                self.ui.reply = Some((m.id, name.clone()));
+            }
+            if forward && icon_button(&mut child, 28.0, "Forward", false, icons::forward).clicked() {
+                self.open_forward(&key, m);
+            }
+            if now {
+                let (r, resp) = child.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+                child.painter().rect_filled(r, crate::theme::r(6), theme::LIVE());
+                icons::trash(child.painter(), r.shrink(28.0 * 0.2), Color32::WHITE);
+                if resp.on_hover_text("Delete now").clicked() {
+                    acts.push(Act::Delete { key: key.clone(), id: m.id });
                 }
+            }
+            let open = self.ui.more_menu == Some(m.id);
+            let more = icon_button(&mut child, 28.0, "More", open, icons::more);
+            if more.clicked() {
+                self.ui.more_menu = Some(m.id);
+                self.ui.menu_picture = None;
+            }
+            // (An id of its own: how many buttons there are changes with Shift.)
+            let shown = egui::Popup::menu(&more).id(egui::Id::new(("message-more", m.id))).align(egui::RectAlign::BOTTOM_END).gap(4.0).show(|ui| {
+                crate::menu::style(ui);
+                self.message_items(ui, st, s, m, acts);
+            });
+            if shown.is_none() && self.ui.more_menu == Some(m.id) && !more.clicked() {
+                self.ui.more_menu = None;
             }
             if self.ui.react_picker == Some(m.id) {
                 let id = ui.id().with(("react", m.id));
@@ -1638,7 +1702,7 @@ impl PyrApp {
                             }
                         }
                         ui.separator();
-                        if ui.button("Add to dictionary").clicked() {
+                        if crate::menu::item(ui, |p, r, c| icons::plus(p, r, c, 2.0), "Add to dictionary").clicked() {
                             let mut set = st.settings.clone();
                             if !set.spell_words.iter().any(|w| w.eq_ignore_ascii_case(word)) {
                                 set.spell_words.push(word.clone());
@@ -1648,20 +1712,20 @@ impl PyrApp {
                         }
                         ui.separator();
                     }
-                    if menu_check(ui, "Spellcheck", st.settings.spellcheck, false).clicked() {
+                    if menu_check(ui, Some(icons::book), "Spellcheck", st.settings.spellcheck, false).clicked() {
                         acts.push(Act::Settings(pyr_engine::config::Settings { spellcheck: !st.settings.spellcheck, ..st.settings.clone() }));
                         ui.close();
                     }
-                    if st.settings.spellcheck && menu_check(ui, "Suggest corrections as I type", st.settings.spell_offers, false).clicked() {
+                    if st.settings.spellcheck && menu_check(ui, Some(icons::pencil), "Suggest corrections as I type", st.settings.spell_offers, false).clicked() {
                         acts.push(Act::Settings(pyr_engine::config::Settings { spell_offers: !st.settings.spell_offers, ..st.settings.clone() }));
                         ui.close();
                     }
-                    ui.menu_button("Languages", |ui| {
+                    crate::menu::sub(ui, icons::globe, "Languages", |ui| {
                         crate::menu::style(ui);
                         ui.set_min_width(200.0);
                         let current = crate::spell::lang(&st.settings.spell_language).code;
                         for l in crate::spell::LANGS {
-                            if menu_check(ui, l.name, l.code == current, true).clicked() {
+                            if menu_check(ui, None, l.name, l.code == current, true).clicked() {
                                 acts.push(Act::Settings(pyr_engine::config::Settings {
                                     spell_language: l.code.to_string(),
                                     spellcheck: true,
@@ -1674,18 +1738,18 @@ impl PyrApp {
                     ui.separator();
                     if let Some(sel) = menu.selection.clone().filter(|r| r.end <= draft.chars().count()) {
                         let picked: String = draft.chars().skip(sel.start).take(sel.len()).collect();
-                        if ui.add(egui::Button::new("Cut").shortcut_text("Ctrl+X")).clicked() {
+                        if crate::menu::item_keys(ui, crate::icons::cut, "Cut", "Ctrl+X").clicked() {
                             ui.ctx().copy_text(picked.clone());
                             replace_chars(&mut draft, sel.clone(), "");
                             put_cursor(ui, sel.start);
                             ui.close();
                         }
-                        if ui.add(egui::Button::new("Copy").shortcut_text("Ctrl+C")).clicked() {
+                        if crate::menu::item_keys(ui, crate::icons::copy, "Copy", "Ctrl+C").clicked() {
                             ui.ctx().copy_text(picked);
                             ui.close();
                         }
                     }
-                    if ui.add(egui::Button::new("Paste").shortcut_text("Ctrl+V")).clicked() {
+                    if crate::menu::item_keys(ui, crate::icons::paste, "Paste", "Ctrl+V").clicked() {
                         // Text goes in at the cursor (over selected text); a picture is attached.
                         match arboard::Clipboard::new().ok().and_then(|mut c| c.get_text().ok()).filter(|t| !t.is_empty()) {
                             Some(t) => {
@@ -1931,11 +1995,38 @@ fn replace_chars(text: &mut String, range: std::ops::Range<usize>, with: &str) {
     text.replace_range(a..b, with);
 }
 
+/// `n` emoji to react with at a click: those used last that this server has, then the usual ones. Each as it's
+/// sent, its picture, and its name.
+fn quick_emoji(st: &AppState, s: &ServerView, n: usize) -> Vec<(String, crate::emoji::EmojiRef, String)> {
+    use crate::emoji::EmojiRef;
+    let mut out: Vec<(String, EmojiRef, String)> = Vec::with_capacity(n);
+    let usual = ["\u{1f44d}", "\u{2764}\u{fe0f}", "\u{1f602}", "\u{1f525}", "\u{1f389}"];
+    for t in st.settings.recent_emoji.iter().map(String::as_str).chain(usual) {
+        if out.len() == n {
+            break;
+        }
+        let chars: Vec<char> = t.chars().collect();
+        let Some((_, e)) = crate::emoji::match_at(&chars, 0) else { continue };
+        let label = match &e {
+            EmojiRef::Custom { id, .. } if !s.info.emojis.iter().any(|c| c.id == *id) => continue,
+            EmojiRef::Custom { name, .. } => format!(":{name}:"),
+            EmojiRef::Unicode(_) => crate::emoji::short_name(t).unwrap_or_else(|| t.to_string()),
+        };
+        if out.iter().all(|o| o.0 != t) {
+            out.push((t.to_string(), e, label));
+        }
+    }
+    out
+}
+
 /// A menu row with a checkbox (or, for one of several, a round radio mark) on its right, like
 /// Discord's.
-fn menu_check(ui: &mut egui::Ui, label: &str, on: bool, radio: bool) -> egui::Response {
+pub(crate) fn menu_check(ui: &mut egui::Ui, icon: Option<crate::menu::Icon>, label: &str, on: bool, radio: bool) -> egui::Response {
     // Room on the right for the box.
-    let resp = ui.add(egui::Button::new(label).right_text("      "));
+    let resp = match icon {
+        Some(icon) => crate::menu::item_keys(ui, icon, label, "      "),
+        None => ui.add(egui::Button::new(label).right_text("      ")),
+    };
     let b = Rect::from_center_size(pos2(resp.rect.right() - 16.0, resp.rect.center().y), vec2(16.0, 16.0));
     let p = ui.painter();
     match (radio, on) {
@@ -2433,11 +2524,11 @@ impl PyrApp {
             if let (Some(b), true) = (&bytes, img_rect.is_positive()) {
                 ui.interact(img_rect, egui::Id::new("viewer-picture"), Sense::click()).context_menu(|ui| {
                     crate::menu::style(ui);
-                    if ui.button("Copy picture").clicked() {
+                    if crate::menu::item(ui, icons::copy, "Copy picture").clicked() {
                         acts.extend(b.bytes().map(|bytes| Act::CopyPicture { name: a.name.clone(), bytes }));
                         ui.close();
                     }
-                    if ui.button("Save picture as…").clicked() {
+                    if crate::menu::item(ui, |p, r, c| crate::icons::download(p, r, c, 0.0), "Save picture as…").clicked() {
                         acts.extend(b.bytes().map(|bytes| Act::SaveImage { name: a.name.clone(), bytes }));
                         ui.close();
                     }

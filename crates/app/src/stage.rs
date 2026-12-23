@@ -84,13 +84,9 @@ struct Pop {
 pub(crate) fn stream_volume_slider(ui: &mut egui::Ui, uid: &str, has_sound: bool, volume: f32, acts: &mut Vec<Act>) {
     if has_sound {
         crate::menu::header(ui, "Stream volume");
-        let mut v = volume * 100.0;
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            if ui.add(egui::Slider::new(&mut v, 0.0..=200.0).suffix("%").fixed_decimals(0)).changed() {
-                acts.push(Act::StreamVolume { uid: uid.to_string(), volume: v / 100.0 });
-            }
-        });
+        if let Some(volume) = crate::menu::volume(ui, ("stream-volume", uid), volume) {
+            acts.push(Act::StreamVolume { uid: uid.to_string(), volume });
+        }
     } else {
         ui.label(RichText::new("Their stream has no sound").size(12.0).color(theme::DIM()));
     }
@@ -805,7 +801,7 @@ impl PyrApp {
             // (0.16.21) Message them, first, as in the member list's menu (Prog, on Omarchy:
             // right-clicking Blue's tile in a call had no way to message him).
             if let Some(server) = &dm_on {
-                if ui.button("Message").clicked() {
+                if crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
                     acts.push(Act::OpenDm { key: server.clone(), uid: uid.clone() });
                     ui.close();
                 }
@@ -816,10 +812,10 @@ impl PyrApp {
                 // muted too), like Discord.
                 let (muted, deafened) = self.engine.voice_prefs();
                 let m = muted || deafened;
-                if crate::menu::check(ui, m, "Mute", false).clicked() {
+                if crate::menu::check_item(ui, |p, r, c| crate::icons::mic(p, r, c, false), m, "Mute", false).clicked() {
                     acts.push(Act::Mute(!m));
                 }
-                if crate::menu::check(ui, deafened, "Deafen", false).clicked() {
+                if crate::menu::check_item(ui, |p, r, c| crate::icons::headphones(p, r, c, false), deafened, "Deafen", false).clicked() {
                     acts.push(Act::Deafen(!deafened));
                 }
                 ui.separator();
@@ -828,7 +824,7 @@ impl PyrApp {
                 // Mute this person (or just their stream's sound) on this PC, like Discord.
                 let (now, label) = if screen { (svol, "Mute stream") } else { (vol, "Mute") };
                 let muted = now <= 0.001;
-                if crate::menu::check(ui, muted, if screen && !has_sound { "Mute stream (it has no sound now)" } else { label }, false).clicked() {
+                if crate::menu::check_item(ui, crate::icons::speaker_off, muted, if screen && !has_sound { "Mute stream (it has no sound now)" } else { label }, false).clicked() {
                     let slot = (uid.clone(), screen);
                     let volume = if muted {
                         self.ui.premute_volume.remove(&slot).filter(|v| *v > 0.001).unwrap_or(1.0)
@@ -840,7 +836,7 @@ impl PyrApp {
                     ui.close();
                 }
                 // Their soundboard sounds, for me only (everyone else still hears them).
-                if !screen && crate::menu::check(ui, sb_muted, "Mute their soundboard", false).clicked() {
+                if !screen && crate::menu::check_item(ui, crate::icons::soundboard, sb_muted, "Mute their soundboard", false).clicked() {
                     acts.push(Act::MuteSoundboard { uid: uid.clone(), muted: !sb_muted });
                     ui.close();
                 }
@@ -850,13 +846,9 @@ impl PyrApp {
                 stream_volume_slider(ui, &uid, has_sound, svol, acts);
             } else if !is_me {
                 crate::menu::header(ui, &format!("{name}'s volume"));
-                let mut v = vol * 100.0;
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    if ui.add(egui::Slider::new(&mut v, 0.0..=200.0).suffix("%").fixed_decimals(0)).changed() {
-                        acts.push(Act::Volume { uid: uid.clone(), volume: v / 100.0 });
-                    }
-                });
+                if let Some(volume) = crate::menu::volume(ui, ("volume", &uid), vol) {
+                    acts.push(Act::Volume { uid: uid.clone(), volume });
+                }
                 // Sharing their screen: its sound's volume too, right here (like their voice's).
                 if streaming {
                     stream_volume_slider(ui, &uid, has_sound, svol, acts);
@@ -868,38 +860,38 @@ impl PyrApp {
                     ui.separator();
                 }
                 if let Some(on) = *mute {
-                    if crate::menu::check(ui, on, "Server Mute", true).clicked() {
+                    if crate::menu::check_item(ui, |p, r, c| crate::icons::mic(p, r, c, false), on, "Server Mute", true).clicked() {
                         acts.push(Act::ServerMute { key: server.clone(), uid: uid.clone(), muted: !on });
                     }
                 }
                 if let Some(on) = *deaf {
-                    if crate::menu::check(ui, on, "Server Deafen", true).clicked() {
+                    if crate::menu::check_item(ui, |p, r, c| crate::icons::headphones(p, r, c, false), on, "Server Deafen", true).clicked() {
                         acts.push(Act::ServerDeafen { key: server.clone(), uid: uid.clone(), deafened: !on });
                     }
                 }
                 ui.separator();
             }
-            if screen && watching && !is_me && ui.button("Stop watching").clicked() {
+            if screen && watching && !is_me && crate::menu::item(ui, crate::icons::stop, "Stop watching").clicked() {
                 acts.push(Act::Watch { session: key.session, track: track::SCREEN, on: false });
                 ui.close();
             }
-            if can_full && ui.button("Full screen").clicked() {
+            if can_full && crate::menu::item(ui, |p, r, c| crate::icons::fullscreen(p, r, c, false), "Full screen").clicked() {
                 self.ui.fullscreen = Some(key);
                 ui.close();
             }
             if can_full && zooms {
                 let now = ui.input(|i| i.time);
                 let z = self.ui.zooms.entry(key).or_default();
-                if ui.button("Zoom in").on_hover_text("The mouse wheel does it too").clicked() {
+                if crate::menu::item(ui, crate::icons::search, "Zoom in").on_hover_text("The mouse wheel does it too").clicked() {
                     z.step(true, now);
                     ui.close();
                 }
-                if z.on() && ui.button("Reset zoom").clicked() {
+                if z.on() && crate::menu::item(ui, |p, r, c| crate::icons::refresh(p, r, c, 0.0), "Reset zoom").clicked() {
                     z.reset(now);
                     ui.close();
                 }
             }
-            if ui.button(if self.ui.focus == Some(key) { "Exit focus" } else { "Focus" }).clicked() {
+            if crate::menu::item(ui, crate::icons::eye, if self.ui.focus == Some(key) { "Exit focus" } else { "Focus" }).clicked() {
                 self.ui.focus = if self.ui.focus == Some(key) { None } else { Some(key) };
                 ui.close();
             }

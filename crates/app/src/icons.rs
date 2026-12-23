@@ -260,6 +260,83 @@ pub fn trash(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "trash", c);
 }
 
+/// Two pages, one over the other (copy).
+pub fn copy(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "copy", c);
+}
+
+/// A clipboard (paste).
+pub fn paste(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "paste", c);
+}
+
+/// Scissors (cut).
+pub fn cut(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "cut", c);
+}
+
+/// A square with a dashed one round it (select all).
+pub fn select(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "select", c);
+}
+
+/// Three dots (more).
+pub fn more(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "more", c);
+}
+
+/// A ring with a line across it (block).
+pub fn block(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "block", c);
+}
+
+/// An arrow out of a window (pop out, open elsewhere).
+pub fn pop_out(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "pop-out", c);
+}
+
+/// A keyboard (a key of its own).
+pub fn keyboard(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "keyboard", c);
+}
+
+/// An open book (the dictionary).
+pub fn book(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "book", c);
+}
+
+/// The world (languages).
+pub fn globe(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "globe", c);
+}
+
+/// A person with a minus beside them (kick, unfriend).
+pub fn remove_person(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "remove-person", c);
+}
+
+/// A picture.
+pub fn image(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "image", c);
+}
+
+/// Sound, as bars (noise suppression).
+pub fn waveform(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "waveform", c);
+}
+
+/// A bell crossed out, all in the one colour (mute, in a menu).
+pub fn bell_off(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "bell-off", c);
+    put(p, mid(r), "slash", c);
+}
+
+/// A shield with a tick in it, as lines (safety codes).
+pub fn safety(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "shield-line", c);
+    put(p, mid(r), "shield-tick", c);
+}
+
 /// A smiling face (emoji).
 pub fn smile(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "smile", c);

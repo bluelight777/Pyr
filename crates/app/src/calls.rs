@@ -63,7 +63,7 @@ pub(crate) fn call_item(ui: &mut egui::Ui, st: &AppState, uid: &str, here: Optio
         return false;
     }
     let Some(key) = call_server(st, uid, here) else { return false };
-    if ui.button("Call").clicked() {
+    if crate::menu::item(ui, crate::icons::phone, "Call").clicked() {
         acts.push(Act::CallPerson { key, uid: uid.to_string(), video: false });
         ui.close();
         return true;
@@ -509,24 +509,24 @@ impl PyrApp {
         let muted = st.is_muted(&key, id);
         resp.context_menu(|ui| {
             crate::menu::style(ui);
-            if s.has(DM_CALLS_FEATURE) && ui.button("Call").clicked() {
+            if s.has(DM_CALLS_FEATURE) && crate::menu::item(ui, crate::icons::phone, "Call").clicked() {
                 acts.push(Act::CallDm { key: key.clone(), channel: id, video: false });
                 ui.close();
             }
-            if ui.button("Add people").clicked() {
+            if crate::menu::item(ui, crate::icons::add_person, "Add people").clicked() {
                 self.ui.dialog = Some(Dialog::AddPeople { key: key.clone(), channel: Some(id), picked: Vec::new(), search: String::new() });
                 ui.close();
             }
-            if ui.button("Name the group").clicked() {
+            if crate::menu::item(ui, crate::icons::pencil, "Name the group").clicked() {
                 self.ui.dialog = Some(Dialog::RenameGroup { key: key.clone(), channel: id, name: g.name.clone() });
                 ui.close();
             }
-            if ui.button(if muted { "Unmute group" } else { "Mute group" }).clicked() {
+            if crate::menu::item(ui, if muted { icons::bell } else { icons::bell_off }, if muted { "Unmute group" } else { "Mute group" }).clicked() {
                 acts.push(Act::MuteChat { key: key.clone(), channel: Some(id), muted: !muted });
                 ui.close();
             }
             ui.separator();
-            if crate::menu::danger(ui, "Leave group").clicked() {
+            if crate::menu::danger_item(ui, crate::icons::leave, "Leave group").clicked() {
                 self.ui.dialog = Some(Dialog::LeaveGroup { key: key.clone(), channel: id, name: name.clone() });
                 ui.close();
             }
@@ -577,7 +577,7 @@ impl PyrApp {
                 resp.context_menu(|ui| {
                     crate::menu::style(ui);
                     call_item(ui, st, &uid2, Some(&s.key), acts);
-                    if ui.button("Message").clicked() {
+                    if crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
                         acts.push(Act::OpenDm { key: s.key.clone(), uid: uid2.clone() });
                         ui.close();
                     }

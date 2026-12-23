@@ -217,13 +217,13 @@ impl PyrApp {
         };
         let mut chose = false;
         let menu = ui.add_enabled_ui(why_not.is_none(), |ui| {
-            ui.menu_button("Make sure it's them", |ui| {
+            crate::menu::sub(ui, crate::icons::safety, "Make sure it's them", |ui| {
                 crate::menu::style(ui);
-                if ui.button("Compare words").on_hover_text("Both of you see six words: say them to each other (in a call, on the phone or in person)").clicked() {
+                if crate::menu::item(ui, crate::icons::chat, "Compare words").on_hover_text("Both of you see six words: say them to each other (in a call, on the phone or in person)").clicked() {
                     acts.push(Act::CompareWords { key: s.key.clone(), uid: uid.to_string() });
                     chose = true;
                 }
-                if ui.button("Ask something only they'd know…").on_hover_text("When you can't talk right now").clicked() {
+                if crate::menu::item(ui, crate::icons::info, "Ask something only they'd know…").on_hover_text("When you can't talk right now").clicked() {
                     self.ui.dialog = Some(Dialog::AskThem { key: s.key.clone(), uid: uid.to_string(), question: String::new(), answer: String::new() });
                     chose = true;
                 }
