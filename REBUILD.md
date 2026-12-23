@@ -723,6 +723,14 @@ suggestive of correction words".
   is the first offered for 93% of Wikipedia's list of 3,948 common misspellings (it was 87%), 86% of Birkbeck's
   (72%), 99% of what people type in chat (77%); and they come up over the word as you type.
 - Settings, About said messages aren't end-to-end encrypted, which they have been since 0.9.
+- Built and packed Dec 23 (`pyr-lab\pyr-rel-01626.sh`), from d8d9b8b. Tests in release mode 703, all passed, and 51
+  more on Windows itself (voice's priority, YouTube's web view, updates by what changed); the release's own guild
+  server for VPSes run as a program, a forwarded message with it; the graphics card taken away from under a window
+  six times; what Escape closes, clicked through in the very program that ships. Old Pyrs with this one, the
+  programs themselves: 0.14.0 to 0.16.25, 41 pairings, all good. This release's patches from 0.16.25, 0.16.24 and
+  0.16.23, tried and thrown away, make the very files its setup has (8 to 15 MB instead of 107). Checked: 400
+  checks, all good, and its own pyr.exe opened on Blue's PC, where it finds the web view. In
+  `Downloads\pyr-release-0.16.26`, read back by SHA-256; his to publish.
 
 0.16.25 (Dec 23; never published, see 0.16.26, which has it all): Kainz's pull request (#5), with his icons
 and link previews; films play in a
