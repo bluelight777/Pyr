@@ -20,6 +20,7 @@ pub mod last_words;
 pub mod idle;
 pub mod ink;
 pub mod qos;
+pub mod rest;
 pub mod ring;
 
 /// Problems found where there's no app state at hand (saving settings, a background upload):
@@ -3389,6 +3390,9 @@ impl Engine {
 
     /// Join a voice channel (or a direct message's call), then do `after`.
     fn join_voice_with(&self, key: &str, channel_id: ChannelId, after: AfterJoin) {
+        if !self.in_call() {
+            rest::before_a_call();
+        }
         join_voice_on(&self.shared, key, channel_id, after);
     }
 

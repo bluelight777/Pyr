@@ -301,6 +301,13 @@ fn main() -> eframe::Result<()> {
                         // Writes what Pyr was doing to the log if its window ever stops
                         // responding.
                         watchdog::start(engine.clone());
+                        // (0.16.24) What Pyr has of the PC's memory and isn't using goes back to it now
+                        // and then (once, however often the window's opened again).
+                        static RESTS: std::sync::Once = std::sync::Once::new();
+                        RESTS.call_once(|| {
+                            let e = engine.clone();
+                            pyr_engine::rest::start(move || e.in_call());
+                        });
                         // A crash or a freeze the last time Pyr was open is reported by itself
                         // (once, even if a second renderer is tried).
                         static LAST_RUN: std::sync::Once = std::sync::Once::new();
