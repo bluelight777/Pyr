@@ -481,8 +481,23 @@ Pyr's over it. It's YouTube's embedded player as any website has it, spoken to a
   pictures off that (as it does a window's for a share), and they're shown as any video in Pyr is: skins'
   corners fit it, menus go over it. The mouse goes to it as positions in its picture, and it says which
   cursor it'd have. It's as big as it's seen, up to 2560 by 1440.
-- **The page is Pyr's own**, given to the browser from inside Pyr at `https://pyr.gg/player`: nothing's asked
-  of pyr.gg. YouTube wants to know who's showing a video, and won't play one for a page with no address.
+- **On Linux** (0.16.27, `webview/linux.rs`) it's a browser the PC has that's made of Chromium: Chromium,
+  Chrome, Brave, Edge or Vivaldi (not a snap: one's kept from what this takes). It's opened on the page by
+  itself, as an ordinary window, with a folder of its own, so it has nothing to do with the one that's in use.
+  - *Its window is on a screen of its own* (`webview/screen.rs`): a Wayland compositor in Pyr for that one
+    program, which finds it by a socket it's given and can find no other. Its first window fills the screen; what
+    it draws (in shared memory, by the processor) is copied out as pictures, up to 1920 by 1080, sixty a second
+    at most; the mouse over the card is that screen's; and it says which cursor it wants by name. When nobody's
+    looking it isn't told its pictures were shown, so it stops drawing them. Any other window it opens is never
+    shown: that's a link, which opens in the browser that has windows.
+  - *The page talks to Pyr through a door on this PC alone* (`webview/door.rs`), a port of 127.0.0.1 and a word
+    of 128 bits made up each time.
+  - Nothing steers that browser. The first try did, by its developers' tools and with no window at all, which is
+    less work; but YouTube takes such a browser for a robot and stops the video after 45 seconds. It's also
+    drawn better this way (nothing's packed as a JPEG), and full screen costs a third as much.
+- **The page is Pyr's own**, given to the browser from inside Pyr at `https://pyr.gg/player` (Linux: at its door):
+  nothing's asked of pyr.gg. YouTube wants to know who's showing a video, and won't play one for a page with no
+  address.
   What goes in it is the video's ID (eleven letters, digits, `-` and `_`) and a number of seconds.
 - **What it may do is play.** Private browsing, in a folder that's deleted when it's closed; no permissions,
   downloads, dialogs or developer tools; it can't leave its page, and a link in it opens in the browser.
@@ -492,8 +507,8 @@ Pyr's over it. It's YouTube's embedded player as any website has it, spoken to a
   see Pyr's window it plays on, but no pictures are taken. Its volume is the films' (`film_volume`).
 - **What it costs**: Pyr's own memory hardly changes. WebView2's processes took 220 MB with a video playing on
   Blue's PC, and end when it's closed.
-- **Without it** (Linux, a Windows with no WebView2, or the loader gone from beside pyr.exe), Play opens the
-  browser. Pyr isn't linked to that loader, so it starts either way.
+- **Without it** (a Linux with none of those browsers, a Windows with no WebView2, or the loader gone from
+  beside pyr.exe), Play opens the browser. Pyr isn't linked to that loader, so it starts either way.
 
 ## Zooming in on a share (0.16.24)
 

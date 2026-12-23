@@ -37,7 +37,7 @@ pub struct Video {
 }
 
 /// A video's ID: YouTube's are 11 letters, digits, `-` and `_`.
-fn is_id(s: &str) -> bool {
+pub fn is_id(s: &str) -> bool {
     s.len() == 11 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 

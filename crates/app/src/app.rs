@@ -581,6 +581,8 @@ pub struct UiState {
     pub chat_area: Option<(u64, Rect)>,
     /// Where a YouTube video's corner player was dragged to (tube.rs).
     pub tube_spot: Option<egui::Pos2>,
+    /// YouTube stopped a video that played here: till Pyr's opened again, they play in the browser.
+    pub tube_refused: bool,
     /// How big GIFs were, so their space is kept before they load.
     pub gif_sizes: crate::giphy::GifSizes,
     /// GIFs near the screen this frame whose size isn't known until they load.

@@ -5,14 +5,14 @@
 //! and windows go over it and a skin's corners fit it, which a window laid over Pyr's wouldn't do. The mouse is
 //! passed on to it, and it says which cursor it'd have.
 //!
-//! On Windows that's WebView2, the part of a browser that comes with Windows (`windows`). Elsewhere there's
-//! none, and a link opens in the browser as it always did.
+//! On Windows that's WebView2, the part of a browser that comes with Windows (`windows`). On Linux it's a browser
+//! made of Chromium, if the PC has one (0.16.27, `linux`), with a screen of its own to draw on (`screen`) and a
+//! door to talk through (`door`). Where there's neither, a link opens in the browser as it always did.
 //!
-//! The page is Pyr's own, given to the browser here under Pyr's address (nothing's asked of pyr.gg), with
-//! YouTube's player in it as any website has it: that's how YouTube wants it done, and how it knows who's
-//! showing the video. Nothing's kept of what it does: it's private browsing, in a folder that goes when it's
-//! closed. It can go nowhere else: a link in it opens in the browser.
-#![cfg_attr(not(windows), allow(dead_code))]
+//! The page is Pyr's own, given to the browser here (nothing's asked of pyr.gg), with YouTube's player in it as any
+//! website has it: that's how YouTube wants it done, and how it knows who's showing the video. Nothing's kept of
+//! what it does: it's in a folder that goes when it's closed. It can go nowhere else: a link in it opens in the
+//! browser.
 
 use std::sync::Arc;
 
@@ -22,11 +22,16 @@ use parking_lot::Mutex;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod own;
-#[cfg(not(windows))]
-#[path = "none.rs"]
+#[cfg(target_os = "linux")]
+mod door;
+#[cfg(target_os = "linux")]
+#[path = "linux.rs"]
 mod own;
+#[cfg(target_os = "linux")]
+mod screen;
 
 /// The page's own address (`PAGE_AT` answers with the page it was opened with, and nothing else there does).
+#[cfg(windows)]
 pub const PAGE_AT: &str = "https://pyr.gg/player";
 
 /// How big its picture is, in pixels, and how many of them go to one of the page's.
@@ -67,7 +72,7 @@ pub enum Said {
     Words(String),
     /// Its full screen button: on, or off again.
     Full(bool),
-    /// A link of its that opens elsewhere.
+    /// A link of its that opens elsewhere. (Empty where the browser doesn't say which: on Linux.)
     Link(String),
     /// It's over, and why.
     Over(String),
@@ -104,8 +109,8 @@ impl Shared {
     }
 
     /// Its next picture: on the window at the next paint, without laying anything out again.
-    fn picture(&self, w: u32, h: u32, pixels: Vec<u8>) {
-        let taken = Arc::new(Taken { size: [w, h], pixels });
+    fn picture(&self, w: u32, h: u32, pixels: impl Into<Arc<Vec<u8>>>) {
+        let taken = Arc::new(Taken { size: [w, h], pixels: pixels.into() });
         self.texture.put(taken.clone());
         let mut n = self.now.lock();
         n.pictures += 1;
@@ -121,7 +126,7 @@ impl Shared {
 /// A picture taken off it: red, green, blue and opacity for each pixel.
 struct Taken {
     size: [u32; 2],
-    pixels: Vec<u8>,
+    pixels: Arc<Vec<u8>>,
 }
 
 impl eframe::video::Frame for Taken {
@@ -130,7 +135,7 @@ impl eframe::video::Frame for Taken {
     }
 
     fn rgba(&self) -> Vec<u8> {
-        self.pixels.clone()
+        self.pixels.to_vec()
     }
 }
 
@@ -147,10 +152,15 @@ pub fn can() -> bool {
 }
 
 impl Web {
-    /// Opens `page` (HTML; `tell("...")` in it is heard here as `Said::Words`).
+    /// Opens `page` (HTML; `tell("...")` in it is heard here as `Said::Words`, and `{origin}` in it is where it's
+    /// from, as a link writes it).
     pub fn open(ctx: &egui::Context, page: String, size: Size) -> Self {
         let shared = Arc::new(Shared { texture: Default::default(), ctx: ctx.clone(), now: Mutex::default() });
-        let own = own::Own::open(page.replace("{tell}", own::TELL), size, shared.clone());
+        let page = page.replace("{tell}", own::TELL);
+        // (On Linux it's known once the door's open.)
+        #[cfg(windows)]
+        let page = page.replace("{origin}", "https%3A%2F%2Fpyr.gg");
+        let own = own::Own::open(page, size, shared.clone());
         Self { shared, own }
     }
 
@@ -183,6 +193,7 @@ impl Web {
 
 /// Blue, green, red (as Windows draws) made red, green, blue, a row of `w` pixels at a time out of rows that
 /// are `pitch` bytes apart. Whole: a page has no see-through parts here.
+#[cfg(any(windows, test))]
 fn turned(from: &[u8], w: usize, h: usize, pitch: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * h * 4];
     for (row, to) in from.chunks(pitch).zip(out.chunks_exact_mut(w * 4)) {

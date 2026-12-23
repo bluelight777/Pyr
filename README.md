@@ -48,7 +48,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   channel under its message, and Play plays it right there, in YouTube's own player, full screen
   too. Scrolled away, or with another channel or a game open, it goes on in a corner, which you
   can drag where you like; click its name to go back to its message. On Windows, with the web view
-  that comes with it; on Linux, Play opens it in your browser. A link written `<like this>` shows
+  that comes with it; on Linux (0.16.27), with Chromium, Chrome, Brave, Edge or Vivaldi if one's
+  installed (not as a snap), and in your browser otherwise. A link written `<like this>` shows
   nothing, as in Discord. The previews come straight from YouTube (only its own addresses), and
   Settings → Appearance turns them off.
 - **Link previews** (0.16.25, by Kainz): any other page linked in chat shows its title, a few

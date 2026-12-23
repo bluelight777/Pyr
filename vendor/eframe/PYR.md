@@ -39,6 +39,8 @@ show it, all the time. Now:
   window was last painted with is kept (`epi_integration::Painted`). When all that's new is a picture
   on a texture it shows (a video's next frame, a GIF's), the app puts it there and the window's painted
   with the same triangles. The app isn't run.
+- **Whether a picture's been painted** (`video::Texture::waits`, 0.16.27): it isn't while the window's out of
+  sight, which on Wayland nothing else says. The browser that plays YouTube there stops drawing by it.
 - **Live shapes** (`again::live`): shapes drawn afresh each time the window's painted, either way, in
   their own place among the rest: voice meters.
 - **The event loop sleeps, on every system** (`src/native/redraws.rs`, `run.rs`), as it has on Wayland

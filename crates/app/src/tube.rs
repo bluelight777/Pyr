@@ -24,12 +24,12 @@ use crate::{icons, theme};
 /// "error 150". The rest is how YouTube's player is spoken to: what its own IFrame API sends.)
 const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Pyr</title><meta name="referrer" content="strict-origin-when-cross-origin">
 <style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}</style></head><body>
-<iframe id="p" src="https://www.youtube.com/embed/{id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=https%3A%2F%2Fpyr.gg{start}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+<iframe id="p" src="https://www.youtube.com/embed/{id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin={origin}{start}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
 <script>
 const tell = {tell}, it = document.getElementById("p"), at = "https://www.youtube.com", now = {};
 const say = (o) => it.contentWindow.postMessage(JSON.stringify(Object.assign({ id: "p", channel: "widget" }, o)), at);
 const ask = (func, ...args) => say({ event: "command", func, args });
-let heard = false;
+let heard = false, stopped = false;
 const calling = setInterval(() => heard ? clearInterval(calling) : say({ event: "listening" }), 200);
 addEventListener("message", (e) => {
   if (e.origin !== at || e.source !== it.contentWindow) return;
@@ -40,6 +40,8 @@ addEventListener("message", (e) => {
   const was = { ...now }; Object.assign(now, i);
   if (now.playerState !== was.playerState) tell("state " + Number(now.playerState));
   if (now.volume !== was.volume || now.muted !== was.muted) tell("volume " + (now.muted ? 0 : Number(now.volume)));
+  const v = now.videoData || {};
+  if (!stopped && String(v.errorCode).includes(".sps")) { stopped = true; tell("stopped " + Math.floor(now.currentTime || 0) + " " + v.video_id); }
 });
 const key = (k) => {
   const t = now.currentTime || 0, v = now.volume ?? 100;
@@ -80,8 +82,9 @@ const CORNER: Vec2 = vec2(320.0, 180.0);
 const STRIP: f32 = 34.0;
 /// As wide as YouTube's player is drawn at its own size; narrower, it's drawn smaller.
 const ROOMY: f32 = 576.0;
-/// The most pixels its picture has: more isn't seen, and each has to be brought from the graphics card.
-const MOST: f32 = 2560.0 * 1440.0;
+/// The most pixels its picture has: more isn't seen, and each has to be brought from the graphics card (or, on
+/// Linux, drawn by the processor).
+const MOST: f32 = if cfg!(windows) { 2560.0 * 1440.0 } else { 1920.0 * 1080.0 };
 /// A window that's being dragged wider or narrower: its size once it's been the same for this long.
 const SETTLED: Duration = Duration::from_millis(120);
 
@@ -202,6 +205,13 @@ fn page(v: &Video, volume: f32) -> String {
         .replace("{volume}", &((volume.clamp(0.0, 1.0) * 100.0).round() as i32).to_string())
 }
 
+/// Where a video that YouTube stopped goes on, by what the page says of it: how many seconds in, and its ID.
+fn goes_on(said: &str) -> Option<String> {
+    let (at, id) = said.split_once(' ')?;
+    let at: u32 = at.parse().ok()?;
+    crate::youtube::is_id(id).then(|| format!("https://www.youtube.com/watch?v={id}&t={at}s"))
+}
+
 impl Tube {
     /// Whether it's this message's video.
     pub fn is(&self, v: &Video, key: &str, message: MessageId) -> bool {
@@ -229,7 +239,7 @@ impl Tube {
 impl PyrApp {
     /// Play, on a video's card. It opens where the card's picture is, `r` big.
     pub(crate) fn tube_play(&mut self, ctx: &egui::Context, st: &AppState, v: &Video, title: &str, key: &str, channel: ChannelId, message: MessageId, r: Vec2) {
-        if !crate::webview::can() {
+        if self.ui.tube_refused || !crate::webview::can() {
             ctx.open_url(egui::OpenUrl::new_tab(&v.url));
             return;
         }
@@ -318,6 +328,14 @@ impl PyrApp {
                             t.state = n as i32;
                             t.played |= t.state == 1;
                         }
+                        // (It plays three quarters of a minute for a browser it has its doubts about, and then no more:
+                        // it's to be watched in the one that's known to it, then, and so are the next ones.)
+                        ("stopped", _) => {
+                            tracing::info!("YouTube won't play on here");
+                            ctx.open_url(egui::OpenUrl::new_tab(goes_on(n).unwrap_or_else(|| t.video.url.clone())));
+                            acts.push(Act::Toast("YouTube stopped that video here, so it's open in your browser, from where it was.".into(), false));
+                            (self.ui.tube_refused, close) = (true, true);
+                        }
                         ("volume", Ok(n)) => {
                             let v = (n / 100.0).clamp(0.0, 1.0);
                             let mine = st.settings.film_volume;
@@ -329,12 +347,21 @@ impl PyrApp {
                             }
                         }
                         ("error", Ok(n)) => tracing::info!("a YouTube video can't be played here: {n}"),
+                        ("watch", _) => ctx.open_url(egui::OpenUrl::new_tab(if n.starts_with("https://www.youtube.com/") { n } else { &t.video.url })),
                         _ => {}
                     }
                 }
                 Said::Full(on) => t.full = on,
-                Said::Link(u) if u.starts_with("https://") || u.starts_with("http://") => ctx.open_url(egui::OpenUrl::new_tab(u)),
-                Said::Link(_) => {}
+                Said::Link(u) => {
+                    // (It's to be watched there, then: not here as well.)
+                    t.web.does(Do::Run("ask(\"pauseVideo\")".into()));
+                    if u.starts_with("https://") || u.starts_with("http://") {
+                        ctx.open_url(egui::OpenUrl::new_tab(u));
+                    } else if u.is_empty() {
+                        // (Which one isn't known. They mostly go to the video itself, from where it is.)
+                        t.web.does(Do::Run("tell(\"watch \" + (now.videoUrl || \"\") + \"&t=\" + Math.floor(now.currentTime || 0) + \"s\")".into()));
+                    }
+                }
                 Said::Over(why) => {
                     tracing::warn!("YouTube's player ended: {why}");
                     if !t.played {
@@ -511,6 +538,17 @@ mod tests {
         assert!(page(&v, 7.0).contains("setVolume\", 100)") && page(&v, f32::NAN).contains("setVolume\", 0)"));
     }
 
+    /// A video that YouTube stops goes on from there, and what's said of it goes nowhere else.
+    #[test]
+    fn a_stopped_video_goes_on_from_where_it_was() {
+        assert_eq!(goes_on("45 aqz-KE-bpKQ").as_deref(), Some("https://www.youtube.com/watch?v=aqz-KE-bpKQ&t=45s"));
+        for wrong in ["45", "", "x aqz-KE-bpKQ", "-1 aqz-KE-bpKQ", "45 aqz-KE-bpK", "45 aqz-KE-bpKQ&x=1", "45 undefined", "45 https://evil"] {
+            assert_eq!(goes_on(wrong), None, "{wrong}");
+        }
+        let v = Video { id: "dkvFcYBznPI".into(), url: String::new() };
+        assert!(page(&v, 0.5).contains(r#"tell("stopped " + "#));
+    }
+
     #[test]
     fn the_mouse_on_it_is_its_own() {
         let t = Instant::now();
@@ -559,8 +597,8 @@ mod tests {
         assert!((card.scale - 1.5 * 404.0 / 576.0).abs() < 0.001 && (sized(vec2(320.0, 180.0), 1.0).scale - 0.7).abs() < 0.001);
         assert_eq!(sized(vec2(900.0, 506.0), 1.25).scale, 1.25);
         let big = sized(vec2(2560.0, 1440.0), 1.5);
-        assert_eq!((big.w, big.h), (2560, 1440));
-        assert!((big.scale - 1.0).abs() < 0.001);
+        assert_eq!((big.w, big.h), if cfg!(windows) { (2560, 1440) } else { (1920, 1080) });
+        assert!((big.scale - if cfg!(windows) { 1.0 } else { 0.75 }).abs() < 0.001);
         assert!(sized(vec2(0.0, 0.0), 1.0).w >= 2);
     }
 }

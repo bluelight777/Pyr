@@ -46,6 +46,11 @@ impl Texture {
         w.frames.retain(|f| f.0 != self.0);
         w.frames.push((self.0, frame));
     }
+
+    /// Whether the last one's still to be painted. (It is till the window is, which it isn't while it's hidden.)
+    pub fn waits(&self) -> bool {
+        WAITING.lock().frames.iter().any(|f| f.0 == self.0)
+    }
 }
 
 impl Drop for Texture {

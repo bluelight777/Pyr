@@ -673,6 +673,25 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.27 (begun Dec 23, after 0.16.26 was packed): YouTube plays in the chat on Linux too, for Prog and whoever
+else is on it. Blue: "same with youtube videos, allow them to play within PYr".
+- It's a browser the PC has (Chromium, Chrome, Brave, Edge or Vivaldi) as an ordinary window on a screen that's only
+  Pyr's: a Wayland compositor for that one program, and a door on 127.0.0.1 to talk through (ARCHITECTURE.md,
+  "YouTube in the chat"; `webview/{linux,screen,door}.rs`). About 1.5 seconds from Play to the video playing. On its
+  card it takes 20 to 30% of a core here, 9 more in Pyr full screen at 1080p60, and nearly nothing on another
+  workspace. Tried with all four of those browsers from their makers, and with Arch's Chromium set up as Omarchy
+  has it, on Hyprland 0.57.2 itself: played for minutes, full screen, the corner, another workspace, a link out of
+  it, closed; its tests run on each of the four.
+- **The first way was thrown away.** A browser with no window at all, steered by its developers' tools
+  (`--headless=new`, `--remote-debugging-pipe`), was half the work and passed every test I had; and YouTube stopped
+  each video 45 seconds in. None of the tries before had run that long. It stops a browser it takes for a robot
+  (`errorCode: "ump.spsrejectfailure"`): that one was; so was an ordinary one in a small Arch whose clock said UTC,
+  hours off from where its address is, until its time zone was put right.
+- So when YouTube says that, wherever it is (Windows too), the video goes on in the person's own browser from the
+  second it stopped at, Pyr says so, and videos open there till Pyr's opened again. On Windows a video was left to
+  run for four minutes, and it hadn't stopped.
+- A link in the player (its title, "Watch on YouTube") pauses it here, since it's to be watched there.
+
 0.16.26 (Dec 23): YouTube plays in the chat; updates that bring only what changed; forwarding; corrections
 people can see; and all of 0.16.25, which never went out. Blue: "same with youtube videos, allow them to play
 within PYr"; "I want Pyr updates to work just like the Hearthbound update, speed it up by only updating what

@@ -1,0 +1,250 @@
+//! How a page in a browser and Pyr talk: a door on this PC alone, for that page alone.
+//!
+//! The page is asked of `http://127.0.0.1:<port>/<word>/player`, and answered from here; what it says comes to
+//! `say`, and what it's told is a line on `hear`, which stays open. The port's any that's free, and the word is made
+//! up each time: nothing else on the PC, a page in another browser among them, can tell what it is, and without
+//! it there's nothing here. YouTube, whose player's in the page, is told the address without the word.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use parking_lot::Mutex;
+
+/// `tell(...)` in the page: each thing it says once the one before has come.
+pub const TELL: &str = r#"(() => { let last = Promise.resolve(); return (t) => { last = last.then(() => fetch("say", { method: "POST", body: String(t) })).catch(() => {}); }; })()"#;
+/// What's added to a page: it hears what it's told, and says when something in it fills the screen.
+const EARS: &str = r#"<script>
+new EventSource("hear").onmessage = (e) => (0, eval)(JSON.parse(e.data));
+document.addEventListener("fullscreenchange", () => fetch("full", { method: "POST", body: document.fullscreenElement ? "on" : "off" }));
+</script>"#;
+/// The longest thing it can say, and as much of what comes with a request as is read.
+const LONGEST: u64 = 16 << 10;
+/// No more than this many are heard at once.
+const MOST: usize = 32;
+
+/// What came through it.
+pub enum Came {
+    /// The page was asked for.
+    Asked,
+    Said(String),
+    /// Something in it fills the screen, or doesn't any more.
+    Full(bool),
+}
+
+pub struct Door {
+    inside: Arc<Inside>,
+    port: u16,
+}
+
+struct Inside {
+    word: String,
+    page: String,
+    port: u16,
+    /// Where the page hears what it's told, once it does; and what it's to be told till then.
+    ears: Mutex<(Option<TcpStream>, Vec<String>)>,
+    shut: AtomicBool,
+    heard: AtomicUsize,
+}
+
+impl Door {
+    /// Opens it for `page`. (`{origin}` in it is the address it has here, as a link writes one.)
+    pub fn open(page: &str, came: impl Fn(Came) + Send + Sync + 'static) -> std::io::Result<Self> {
+        let at = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = at.local_addr()?.port();
+        let mut any = [0u8; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut any)?;
+        let word = any.iter().map(|b| format!("{b:02x}")).collect();
+        let page = page.replace("{origin}", &format!("http%3A%2F%2F127.0.0.1%3A{port}")) + EARS;
+        let inside = Arc::new(Inside { word, page, port, ears: Mutex::default(), shut: AtomicBool::new(false), heard: AtomicUsize::new(0) });
+        let (i, came) = (inside.clone(), Arc::new(came));
+        std::thread::Builder::new().name("pyr-web-door".into()).spawn(move || {
+            for s in at.incoming() {
+                if i.shut.load(Ordering::Acquire) {
+                    return;
+                }
+                let Ok(s) = s else { continue };
+                if i.heard.fetch_add(1, Ordering::AcqRel) >= MOST {
+                    i.heard.fetch_sub(1, Ordering::AcqRel);
+                    continue;
+                }
+                let (i, came) = (i.clone(), came.clone());
+                let _ = std::thread::Builder::new().name("pyr-web-hear".into()).spawn(move || {
+                    let _ = i.answer(s, came.as_ref());
+                    i.heard.fetch_sub(1, Ordering::AcqRel);
+                });
+            }
+        })?;
+        Ok(Self { inside, port })
+    }
+
+    /// Where the page is.
+    pub fn at(&self) -> String {
+        format!("http://127.0.0.1:{}/{}/player", self.port, self.inside.word)
+    }
+
+    /// Has a line of the page's own language run in it (once it's there, if it isn't yet).
+    pub fn tell(&self, line: &str) {
+        let line = format!("data: {}\n\n", serde_json::Value::from(line));
+        let mut ears = self.inside.ears.lock();
+        if !ears.0.as_mut().is_some_and(|s| s.write_all(line.as_bytes()).is_ok()) {
+            ears.0 = None;
+            ears.1.push(line);
+        }
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.inside.shut.store(true, Ordering::Release);
+        self.inside.ears.lock().0 = None;
+        // (It's waiting for somebody to come: that's all it takes for it to see it's shut.)
+        let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
+    }
+}
+
+impl Inside {
+    fn answer(&self, mut s: TcpStream, came: &(impl Fn(Came) + ?Sized)) -> std::io::Result<()> {
+        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        s.set_write_timeout(Some(Duration::from_secs(5)))?;
+        let mut r = BufReader::new(s.try_clone()?.take(LONGEST));
+        let (mut line, mut first, mut long, mut host) = (String::new(), String::new(), 0u64, false);
+        loop {
+            line.clear();
+            if r.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            let l = line.trim_end();
+            if first.is_empty() {
+                if l.is_empty() {
+                    return Ok(());
+                }
+                first = l.to_string();
+            } else if l.is_empty() {
+                break;
+            } else if let Some((k, v)) = l.split_once(':') {
+                match k.to_ascii_lowercase().as_str() {
+                    "content-length" => long = v.trim().parse().unwrap_or(0),
+                    // (An address of someone else's that leads here isn't this one.)
+                    "host" => host = v.trim() == format!("127.0.0.1:{}", self.port),
+                    _ => {}
+                }
+            }
+        }
+        let mut words = first.split(' ');
+        let (how, to) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+        let what = to.strip_prefix('/').and_then(|t| t.strip_prefix(self.word.as_str())).and_then(|t| t.strip_prefix('/')).filter(|_| host);
+        let mut said = String::new();
+        if how == "POST" {
+            r.take(long.min(LONGEST)).read_to_string(&mut said)?;
+        }
+        let mut reply = |code: &str, kind: &str, body: &str| write!(s, "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
+        match (how, what) {
+            ("GET", Some("player")) => {
+                came(Came::Asked);
+                reply("200 OK", "text/html; charset=utf-8", &self.page)
+            }
+            ("POST", Some("say")) => {
+                came(Came::Said(said));
+                reply("204 No Content", "text/plain", "")
+            }
+            ("POST", Some("full")) => {
+                came(Came::Full(said == "on"));
+                reply("204 No Content", "text/plain", "")
+            }
+            ("GET", Some("hear")) => {
+                let mut ears = self.ears.lock();
+                write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
+                for line in std::mem::take(&mut ears.1) {
+                    s.write_all(line.as_bytes())?;
+                }
+                ears.0 = Some(s);
+                Ok(())
+            }
+            _ => reply("404 Not Found", "text/plain", ""),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    fn ask(door: &Door, what: &str) -> String {
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, door.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let _ = s.write_all(what.as_bytes());
+        let mut all = String::new();
+        let _ = s.read_to_string(&mut all);
+        all
+    }
+
+    /// The page and what it says for whoever knows the word, and nothing for anybody else.
+    #[test]
+    fn only_who_knows_the_word_gets_in() {
+        let (tx, rx) = mpsc::channel();
+        let door = Door::open("<!doctype html><p>{origin}", move |c| {
+            let _ = tx.send(match c {
+                Came::Asked => "asked".to_string(),
+                Came::Said(s) => format!("said {s}"),
+                Came::Full(on) => format!("full {on}"),
+            });
+        })
+        .unwrap();
+        let (port, word) = (door.port, door.inside.word.clone());
+        assert_eq!((word.len(), door.at()), (32, format!("http://127.0.0.1:{port}/{word}/player")));
+        let host = format!("Host: 127.0.0.1:{port}\r\n");
+        let page = ask(&door, &format!("GET /{word}/player HTTP/1.1\r\n{host}\r\n"));
+        assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.contains(&format!("<p>http%3A%2F%2F127.0.0.1%3A{port}<script>")), "{page}");
+        assert!(ask(&door, &format!("POST /{word}/say HTTP/1.1\r\n{host}Content-Length: 7\r\n\r\nstate 1")).starts_with("HTTP/1.1 204"));
+        assert!(ask(&door, &format!("POST /{word}/full HTTP/1.1\r\n{host}content-length: 2\r\n\r\non")).starts_with("HTTP/1.1 204"));
+        for wrong in [
+            format!("GET /player HTTP/1.1\r\n{host}\r\n"),
+            format!("GET /{}/player HTTP/1.1\r\n{host}\r\n", "0".repeat(32)),
+            format!("GET /{word}player HTTP/1.1\r\n{host}\r\n"),
+            format!("GET /{word}/player HTTP/1.1\r\n\r\n"),
+            format!("GET /{word}/player HTTP/1.1\r\nHost: evil.example:{port}\r\n\r\n"),
+            format!("GET /{word}/../../etc/passwd HTTP/1.1\r\n{host}\r\n"),
+            format!("POST /0/say HTTP/1.1\r\n{host}Content-Length: 4\r\n\r\nhaha"),
+            format!("GET /{word}/say HTTP/1.1\r\n{host}\r\n"),
+        ] {
+            assert!(ask(&door, &wrong).starts_with("HTTP/1.1 404"), "{wrong}");
+        }
+        // (Nonsense, and far too much of it.)
+        assert_eq!([ask(&door, "\r\n\r\n"), ask(&door, &"x".repeat(100_000))], ["", ""]);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["asked", "said state 1", "full true"]);
+    }
+
+    /// What it's told before it listens it hears first, and each line comes whole, whatever's in it.
+    #[test]
+    fn what_its_told_comes_in_order_and_whole() {
+        let door = Door::open("", |_| {}).unwrap();
+        door.tell("one()");
+        door.tell("two(\"a\nb\")");
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, door.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(s, "GET /{}/hear HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", door.inside.word, door.port).unwrap();
+        let mut r = BufReader::new(s);
+        let mut next = || {
+            let mut l = String::new();
+            while !l.starts_with("data: ") {
+                l.clear();
+                assert!(r.read_line(&mut l).unwrap() > 0);
+            }
+            serde_json::from_str::<String>(l["data: ".len()..].trim_end()).unwrap()
+        };
+        assert_eq!([next(), next()], ["one()", "two(\"a\nb\")"]);
+        door.tell("three()");
+        assert_eq!(next(), "three()");
+        // Shut, it's let go of, and nobody else gets in.
+        let port = door.port;
+        drop(door);
+        let mut l = String::new();
+        assert!(matches!(r.read_line(&mut l), Ok(n) if n <= 2));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
+    }
+}

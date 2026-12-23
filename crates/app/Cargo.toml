@@ -122,6 +122,11 @@ raw-window-handle = "0.6.2"
 # Copy picture: a picture and its file on the clipboard at once (the one arboard uses).
 clipboard-win = { version = "5.4.1", features = ["std"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# A program with a window, for the tests of the screen it's shown on (webview/screen.rs).
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
+
 [build-dependencies]
 embed-resource = "3.0.12"
 
@@ -138,6 +143,11 @@ pollster = "0.4"
 # (0.16.7) Pyr in your home folder on Linux (home_install.rs): its update is a .tar.gz of its
 # folder. (Both already in the build: DeepFilterNet reads its model with them.)
 [target.'cfg(target_os = "linux")'.dependencies]
+# (0.16.27) YouTube's player (webview/linux.rs): the browser that draws it has a screen that's only Pyr's
+# (webview/screen.rs), a Wayland compositor. (The other side of the libraries egui's window uses there.)
+wayland-server = "0.31.14"
+wayland-protocols = { version = "0.32.13", features = ["server", "staging", "unstable"] }
+libc = "0.2"
 tar = "0.4.46"
 flate2 = "1.1"
 # (0.16.18) Files dropped on the window on Wayland: heard by egui's own Wayland clipboard (the
