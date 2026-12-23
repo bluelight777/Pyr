@@ -7,11 +7,13 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use eframe::egui;
 use image::{AnimationDecoder, ImageDecoder};
+
+use pyr_engine::files::Kept;
 
 use crate::moving::{Changes, Frames, Player};
 
@@ -203,8 +205,8 @@ impl Tex {
     }
 }
 
-/// A picture asked for: its key and bytes, how big at the most, and whether just its first frame.
-type Job = (String, Arc<Vec<u8>>, u32, bool);
+/// A picture asked for: its key and file, how big at the most, and whether just its first frame.
+type Job = (String, Kept, u32, bool);
 /// What came of it, and how big it was asked for.
 type Done = (String, u32, Result<Decoded, String>);
 
@@ -249,8 +251,9 @@ impl Default for Images {
         let (tx, jobs) = mpsc::channel::<Job>();
         let (done, rx) = mpsc::channel();
         let _ = std::thread::Builder::new().name("pyr-images".into()).spawn(move || {
-            while let Ok((key, bytes, max_side, still)) = jobs.recv() {
-                let mut r = decode(&bytes, max_side, still);
+            while let Ok((key, file, max_side, still)) = jobs.recv() {
+                // (Read back here if it was put by: never on the window's own thread.)
+                let mut r = file.bytes().ok_or_else(|| "its file couldn't be read back".to_string()).and_then(|b| decode(&b, max_side, still));
                 // A profile picture's color, for its call tile (like Discord's).
                 if key.starts_with("av:") {
                     if let Ok(d) = &mut r {
@@ -267,20 +270,20 @@ impl Default for Images {
 }
 
 impl Images {
-    /// The texture for `key`, decoding `bytes` (once) if needed, every frame of a moving
+    /// The texture for `key`, decoding `file` (once) if needed, every frame of a moving
     /// picture. `max_side` limits the size: one that's been decoded smaller than is wanted now is
     /// decoded again, and shown as it is meanwhile.
-    pub fn get(&mut self, ctx: &egui::Context, key: &str, bytes: Option<Arc<Vec<u8>>>, max_side: u32) -> &Tex {
-        self.get_as(ctx, key, bytes, max_side, false)
+    pub fn get(&mut self, ctx: &egui::Context, key: &str, file: Option<impl Into<Kept>>, max_side: u32) -> &Tex {
+        self.get_as(ctx, key, file.map(Into::into), max_side, false)
     }
 
     /// Just the first frame of a moving picture (for pictures that only move now and then:
     /// the frames are decoded under another key when they do, see `get`).
-    pub fn get_still(&mut self, ctx: &egui::Context, key: &str, bytes: Option<Arc<Vec<u8>>>, max_side: u32) -> &Tex {
-        self.get_as(ctx, key, bytes, max_side, true)
+    pub fn get_still(&mut self, ctx: &egui::Context, key: &str, file: Option<impl Into<Kept>>, max_side: u32) -> &Tex {
+        self.get_as(ctx, key, file.map(Into::into), max_side, true)
     }
 
-    fn get_as(&mut self, ctx: &egui::Context, key: &str, bytes: Option<Arc<Vec<u8>>>, max_side: u32, still: bool) -> &Tex {
+    fn get_as(&mut self, ctx: &egui::Context, key: &str, file: Option<Kept>, max_side: u32, still: bool) -> &Tex {
         self.collect(ctx);
         let pass = ctx.cumulative_pass_nr();
         if self.bytes.0 > TEX_BUDGET.0 || self.bytes.1 > TEX_BUDGET.1 || self.held.len() > TEX_MAX {
@@ -293,7 +296,7 @@ impl Images {
             }
             None => true,
         };
-        if let (true, Some(b)) = (ask, bytes) {
+        if let (true, Some(b)) = (ask, file) {
             match self.held.get_mut(key) {
                 Some(h) => h.asked = max_side,
                 None => {
@@ -1365,6 +1368,7 @@ pub fn save_as(name: &str, bytes: &[u8]) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     #[test]
     fn a_copied_picture_is_a_bitmap_and_a_file_too() {

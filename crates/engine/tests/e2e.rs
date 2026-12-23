@@ -361,7 +361,7 @@ async fn messages_are_end_to_end_encrypted() {
     let mut got = None;
     for _ in 0..100 {
         if let pyr_engine::files::FileState::Ready(bytes) = b.file(&key, &att[0].id) {
-            got = Some(bytes);
+            got = bytes.bytes();
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

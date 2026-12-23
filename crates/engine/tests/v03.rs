@@ -126,7 +126,7 @@ async fn roles_images_and_avatars() {
     let _ = b.file(&key, &png_id);
     wait_for("bob downloads the png", 10, || matches!(b.file(&key, &png_id), FileState::Ready(_))).await;
     match b.file(&key, &png_id) {
-        FileState::Ready(bytes) => assert_eq!(&bytes[..], PNG),
+        FileState::Ready(file) => assert_eq!(&file.bytes().unwrap()[..], PNG),
         other => panic!("{other:?}"),
     }
     let on_disk = data.join("files").join(&png_id);

@@ -66,47 +66,39 @@ pub fn ringtone_for(st: &AppState, from: Option<&str>) -> Ringtone {
         .unwrap_or_else(default_ringtone)
 }
 
-/// A ringtone that's one of the sounds every Pyr has (the ten ringtones, the soundboard's),
-/// decoded right here if it isn't yet: so a call's very first ring is its own ringtone, not
-/// Pyr's ring while it gets ready (the default's first of all). None for anything else.
-pub(crate) fn built_in_now(shared: &Shared, tone: &Ringtone) -> Option<Arc<Vec<f32>>> {
-    let snd = tone.sound.as_ref().filter(|s| s.server.is_empty())?;
-    let key = tone.key();
-    // (Never called with the cache's lock held: it takes it, here and below.)
-    let cached = shared.ring_clips.lock().get(&key).cloned();
-    if cached.is_some() {
-        return cached;
+/// A ringtone's sound, decoded to play it: one of the sounds every Pyr has (the ten ringtones, the
+/// soundboard's) is always here, so a call's very first ring is its own ringtone, not Pyr's ring
+/// while it gets ready; anything else once `warm` has got it.
+///
+/// (0.16.24) Its file is what's kept: decoded, a ringtone is up to 3.7 MB, for something that rings
+/// now and then. Decoding takes a few thousandths of a second.
+pub(crate) fn clip(shared: &Shared, tone: &Ringtone) -> Option<Arc<Vec<f32>>> {
+    if let Some(snd) = tone.sound.as_ref().filter(|s| s.server.is_empty()) {
+        return crate::soundboard::decode(crate::soundboard::builtin_file(&snd.id)?).ok().map(Arc::new);
     }
-    let pcm = Arc::new(crate::soundboard::decode(crate::soundboard::builtin_file(&snd.id)?).ok()?);
-    shared.ring_clips.lock().insert(key, pcm.clone());
-    Some(pcm)
+    let file = shared.ring_files.lock().get(&tone.key()).cloned()?;
+    crate::soundboard::decode(&file).ok().map(Arc::new)
 }
 
-/// Gets a ringtone's sound ready to play (fetched and decoded in the background, once).
+/// Gets a ringtone's sound ready to play (fetched in the background, once).
 pub(crate) fn warm(shared: &Arc<Shared>, tone: &Ringtone) {
-    // (Pyr's own ring is made in its code: nothing to get.)
-    if tone.is_pyr_ring() {
+    // (Pyr's own ring is made in its code, and the sounds every Pyr has are in it: nothing to get.)
+    if tone.is_pyr_ring() || tone.sound.as_ref().is_some_and(|s| s.server.is_empty()) {
         return;
     }
     let key = tone.key();
-    if shared.ring_clips.lock().contains_key(&key) {
+    if shared.ring_files.lock().contains_key(&key) {
         return;
     }
     let (s, tone) = (shared.clone(), tone.clone());
     shared.rt.spawn(async move {
-        let pcm: anyhow::Result<Arc<Vec<f32>>> = match &tone.sound {
-            Some(snd) => s.sound_pcm(&snd.server, &snd.id).await.map(|p| p.clone()),
-            None => {
-                let path = s.config_dir.join(RINGS_DIR).join(&tone.file);
-                match tokio::task::spawn_blocking(move || -> anyhow::Result<Arc<Vec<f32>>> { Ok(Arc::new(crate::soundboard::decode(&std::fs::read(path)?)?)) }).await {
-                    Ok(r) => r,
-                    Err(e) => Err(anyhow::anyhow!("{e}")),
-                }
-            }
+        let file: anyhow::Result<Arc<Vec<u8>>> = match &tone.sound {
+            Some(snd) => s.sound_file(&snd.server, &snd.id).await,
+            None => tokio::fs::read(s.config_dir.join(RINGS_DIR).join(&tone.file)).await.map(Arc::new).map_err(Into::into),
         };
-        match pcm {
-            Ok(p) => {
-                s.ring_clips.lock().insert(key, p);
+        match file.and_then(|f| if pyr_proto::sound::packets(&f).is_some() { Ok(f) } else { Err(anyhow::anyhow!("not a Pyr sound")) }) {
+            Ok(f) => {
+                s.ring_files.lock().insert(key, f);
             }
             Err(e) => tracing::warn!("couldn't get the ringtone {} ready: {e:#}", tone.name),
         }

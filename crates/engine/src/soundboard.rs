@@ -7,7 +7,7 @@
 //! be twice as long, uploads are trimmed and evened out in loudness (no sound is painfully
 //! loud), everyone gets a join sound, and you can stop or mute other people's sounds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
@@ -183,16 +183,32 @@ pub fn decode(file: &[u8]) -> Result<Vec<f32>> {
     Ok(out)
 }
 
-/// Decoded sounds, by where they're from, so each is only decoded once.
+/// Sounds, by where they're from.
+///
+/// (0.16.24) Kept as their files, which are small (a 10 second one is about 100 KB): decoded, a sound
+/// is 3.7 MB, and every sound of every board that had been opened was kept so, about 90 MB of Blue's
+/// Pyr. A sound's decoded when it's played (thousandths of a second), and the ones played last stay
+/// decoded, up to `PLAYED_LAST`.
 #[derive(Default)]
 pub struct Cache {
-    pcm: HashMap<(String, String), Pcm>,
     files: HashMap<(String, String), Arc<Vec<u8>>>,
+    /// Decoded, the last played last.
+    recent: VecDeque<((String, String), Pcm)>,
 }
 
+/// Bytes of decoded sounds kept, at most (and always the last one).
+const PLAYED_LAST: usize = 8 << 20;
+/// Bytes of sound files kept, at most.
+const FILES: usize = 24 << 20;
+
 impl Cache {
-    pub fn pcm(&self, server: &str, id: &str) -> Option<Pcm> {
-        self.pcm.get(&(server.to_string(), id.to_string())).cloned()
+    /// The sound decoded, if it was played not long ago.
+    pub fn played(&mut self, server: &str, id: &str) -> Option<Pcm> {
+        let i = self.recent.iter().position(|(k, _)| k.0 == server && k.1 == id)?;
+        let last = self.recent.remove(i)?;
+        let pcm = last.1.clone();
+        self.recent.push_back(last);
+        Some(pcm)
     }
 
     pub fn file(&self, server: &str, id: &str) -> Option<Arc<Vec<u8>>> {
@@ -202,15 +218,33 @@ impl Cache {
         self.files.get(&(server.to_string(), id.to_string())).cloned()
     }
 
-    pub fn insert(&mut self, server: &str, id: &str, file: Arc<Vec<u8>>, pcm: Pcm) {
-        // A few dozen sounds at most; a megabyte or two each once decoded.
-        if self.pcm.len() > 200 {
-            self.pcm.clear();
+    /// Whether the sound can be played at once: its file's here.
+    pub fn has(&self, server: &str, id: &str) -> bool {
+        if server.is_empty() { builtin_file(id).is_some() } else { self.files.contains_key(&(server.to_string(), id.to_string())) }
+    }
+
+    pub fn keep(&mut self, server: &str, id: &str, file: Arc<Vec<u8>>) {
+        if server.is_empty() {
+            return;
+        }
+        if self.files.values().map(|f| f.len()).sum::<usize>() + file.len() > FILES {
             self.files.clear();
         }
-        let k = (server.to_string(), id.to_string());
-        self.files.insert(k.clone(), file);
-        self.pcm.insert(k, pcm);
+        self.files.insert((server.to_string(), id.to_string()), file);
+    }
+
+    /// The sound's being played: it stays decoded for the next time.
+    pub fn play(&mut self, server: &str, id: &str, pcm: Pcm) {
+        self.recent.retain(|(k, _)| !(k.0 == server && k.1 == id));
+        self.recent.push_back(((server.to_string(), id.to_string()), pcm));
+        while self.recent.len() > 1 && self.decoded() > PLAYED_LAST {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Bytes of decoded sounds kept now.
+    fn decoded(&self) -> usize {
+        self.recent.iter().map(|(_, p)| p.len() * size_of::<f32>()).sum()
     }
 }
 
@@ -458,6 +492,37 @@ mod tests {
         let rms = |x: &[f32], c: usize| (x.iter().skip(c).step_by(2).map(|v| v * v).sum::<f32>() / (x.len() / 2) as f32).sqrt();
         assert!((rms(&back[..pcm.len()], 0) - rms(&pcm, 0)).abs() < 0.05);
         assert!((rms(&back[..pcm.len()], 1) - rms(&pcm, 1)).abs() < 0.05);
+    }
+
+    /// (0.16.24) A board of the longest sounds there can be is kept as its files, a few megabytes:
+    /// decoded, it was 3.7 MB a sound. What's played stays decoded, and only the last few.
+    #[test]
+    fn a_board_full_of_sounds_takes_little_memory() {
+        let file = Arc::new(encode(&tone(10.0, 330.0)).unwrap());
+        let mut c = Cache::default();
+        for i in 0..40 {
+            c.keep("hall", &format!("s{i}"), file.clone());
+        }
+        assert!((0..40).all(|i| c.has("hall", &format!("s{i}"))) && !c.has("hall", "s40") && !c.has("other", "s1"));
+        assert!(c.files.values().map(|f| f.len()).sum::<usize>() < 8 << 20, "their files");
+        assert_eq!(c.decoded(), 0, "nothing's decoded for being there");
+        let took = std::time::Instant::now();
+        let pcm = Arc::new(decode(&c.file("hall", "s3").unwrap()).unwrap());
+        println!("a ten second sound decoded in {:.1} ms, {} KB as a file", took.elapsed().as_secs_f64() * 1000.0, file.len() / 1024);
+        assert!(pcm.len() * 4 > 3_600_000);
+        for i in 0..20 {
+            assert!(c.played("hall", &format!("s{i}")).is_none());
+            c.play("hall", &format!("s{i}"), pcm.clone());
+            assert!(c.decoded() <= PLAYED_LAST, "{i}: {} bytes", c.decoded());
+        }
+        assert!(c.played("hall", "s19").is_some_and(|p| Arc::ptr_eq(&p, &pcm)), "the one just played plays at once again");
+        // Played again and again, it's still one.
+        for _ in 0..9 {
+            c.play("hall", "s19", pcm.clone());
+        }
+        assert_eq!(c.recent.iter().filter(|(k, _)| k.1 == "s19").count(), 1);
+        // The sounds every Pyr has are in the program.
+        assert!(c.has("", "airhorn") && c.file("", "airhorn").is_some() && !c.has("", "no-such-sound"));
     }
 
     #[test]

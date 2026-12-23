@@ -648,11 +648,11 @@ impl PyrApp {
         if let Some(pic) = picked {
             if let pyr_engine::files::FileState::Ready(b) = self.engine.file(&s.key, &pic.id) {
                 if ui.button("Copy picture").clicked() {
-                    acts.push(Act::CopyPicture { name: pic.name.clone(), bytes: b.clone() });
+                    acts.extend(b.bytes().map(|bytes| Act::CopyPicture { name: pic.name.clone(), bytes }));
                     ui.close();
                 }
                 if ui.button("Save picture as…").clicked() {
-                    acts.push(Act::SaveImage { name: pic.name.clone(), bytes: b });
+                    acts.extend(b.bytes().map(|bytes| Act::SaveImage { name: pic.name.clone(), bytes }));
                     ui.close();
                 }
             }
@@ -667,7 +667,7 @@ impl PyrApp {
             if ui.button("Add picture to the server's GIFs").on_hover_text(format!("For everyone on {} to send from the GIF picker", s.name)).clicked() {
                 match self.engine.file(&s.key, &pic.id) {
                     pyr_engine::files::FileState::Ready(b) => {
-                        acts.push(Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&pic.name), bytes: b.to_vec() })
+                        acts.extend(b.bytes().map(|b| Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&pic.name), bytes: b.to_vec() }))
                     }
                     _ => acts.push(Act::Refused("The picture hasn't loaded yet: try again in a moment.".into())),
                 }
@@ -1205,13 +1205,12 @@ impl PyrApp {
             if let Some(files) = self.ui.attach.get(&draft_key).cloned().filter(|f| !f.is_empty()) {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    for (i, (name, bytes)) in files.iter().enumerate() {
+                    for (i, Attached { name, bytes, key }) in files.iter().enumerate() {
                         let (r, _) = ui.allocate_exact_size(vec2(110.0, 96.0), Sense::hover());
                         ui.painter().rect_filled(r, crate::theme::r(6), theme::SIDE());
                         let img = r.shrink(6.0).with_max_y(r.bottom() - 20.0);
-                        let k = format!("draft:{}:{}", pyr_proto::release::sha256_hex(bytes), bytes.len());
                         let t = ui.input(|i| i.time);
-                        if let Some((tex, size)) = self.images.get(ui.ctx(), &k, Some(std::sync::Arc::new(bytes.clone())), 400).frame(t) {
+                        if let Some((tex, size)) = self.images.get(ui.ctx(), key, Some(bytes.clone()), 400).frame(t) {
                             let (fit, uv) = fit_in(img, size);
                             let mut mesh = egui::Mesh::with_texture(tex);
                             mesh.add_rect_with_uv(fit, uv, Color32::WHITE);
@@ -1660,8 +1659,9 @@ impl PyrApp {
                 } else if send && (!draft.trim().is_empty() || !files.is_empty()) {
                     let reply_to = self.ui.reply.take().map(|(id, _)| id);
                     let text = expand_shortcodes(s, draft.trim(), st.settings.emoji_tone);
-                    acts.push(Act::Send { key: key.clone(), channel: ch.id, text, reply_to, files });
                     self.ui.attach.remove(&draft_key);
+                    let files = files.into_iter().map(|a| (a.name, std::sync::Arc::unwrap_or_clone(a.bytes))).collect();
+                    acts.push(Act::Send { key: key.clone(), channel: ch.id, text, reply_to, files });
                     draft.clear();
                     resp.request_focus();
                 } else if sb.clicked() {
@@ -1799,11 +1799,22 @@ fn send_button(ui: &mut egui::Ui, ready: bool) -> egui::Response {
     }
 }
 
+/// An image waiting to be sent with a draft.
+#[derive(Clone)]
+pub struct Attached {
+    pub name: String,
+    pub bytes: std::sync::Arc<Vec<u8>>,
+    /// Its name in `Images`, worked out from what's in it. (0.16.24: once. It was every time the
+    /// window was laid out, all of it hashed and copied twice, which made typing under a big
+    /// picture heavy.)
+    key: String,
+}
+
 /// Add an image to a channel's draft, after checking it (up to `limit` bytes: see
 /// `images::upload_limit`). A picture over it is made smaller to fit, and added when it's ready
 /// (see `images::take_shrunk`), instead of being refused.
 pub fn add_attachment(
-    attach: &mut std::collections::HashMap<(String, ChannelId), Vec<(String, Vec<u8>)>>,
+    attach: &mut std::collections::HashMap<(String, ChannelId), Vec<Attached>>,
     draft: &(String, ChannelId),
     name: String,
     bytes: Vec<u8>,
@@ -1825,7 +1836,8 @@ pub fn add_attachment(
         acts.push(Act::Refused(e));
         return;
     }
-    attach.entry(draft.clone()).or_default().push((name, bytes));
+    let key = format!("draft:{}:{}", pyr_proto::release::sha256_hex(&bytes), bytes.len());
+    attach.entry(draft.clone()).or_default().push(Attached { name, bytes: std::sync::Arc::new(bytes), key });
 }
 
 /// What's on the clipboard, attached: files copied (a GIF copied in File Explorer stays
@@ -2141,13 +2153,13 @@ impl PyrApp {
                     let url = match self.ui.picture_favs.get(&k) {
                         Some(u) => u.clone(),
                         None => {
-                            let u = crate::giphy::picture_favorite_link(b);
+                            let u = b.bytes().map(|b| crate::giphy::picture_favorite_link(&b)).unwrap_or_default();
                             self.ui.picture_favs.insert(k, u.clone());
                             u
                         }
                     };
                     if !url.is_empty() && gif_star(ui, fit, ("picture-star", &a.id), crate::giphy::is_favorite(favs, &url)) {
-                        starred = Some((url, b.clone()));
+                        starred = b.bytes().map(|b| (url, b));
                     }
                 }
             }
@@ -2199,7 +2211,7 @@ impl PyrApp {
             let area = r.shrink2(vec2(r.width() * 0.05, 70.0)).translate(vec2(0.0, -10.0));
             let now = ui.input(|i| i.time);
             // (A moving one apart from its place in the chat behind this, which goes on at its own.)
-            let moves = bytes.as_ref().is_some_and(|b| crate::images::is_animated(b));
+            let moves = bytes.as_ref().is_some_and(|b| self.ui.picture_moves(&a.id, b));
             let id = if moves { format!("{}, looked at", a.id) } else { a.id.clone() };
             let tex = self.images.get(ui.ctx(), &id, bytes.clone(), crate::images::full_side());
             let mut img_rect = Rect::NOTHING;
@@ -2228,11 +2240,11 @@ impl PyrApp {
                 ui.interact(img_rect, egui::Id::new("viewer-picture"), Sense::click()).context_menu(|ui| {
                     crate::menu::style(ui);
                     if ui.button("Copy picture").clicked() {
-                        acts.push(Act::CopyPicture { name: a.name.clone(), bytes: b.clone() });
+                        acts.extend(b.bytes().map(|bytes| Act::CopyPicture { name: a.name.clone(), bytes }));
                         ui.close();
                     }
                     if ui.button("Save picture as…").clicked() {
-                        acts.push(Act::SaveImage { name: a.name.clone(), bytes: b.clone() });
+                        acts.extend(b.bytes().map(|bytes| Act::SaveImage { name: a.name.clone(), bytes }));
                         ui.close();
                     }
                 });
@@ -2289,14 +2301,14 @@ impl PyrApp {
                 }
                 if let Some(b) = &bytes {
                     if ui.button("Save as…").clicked() {
-                        acts.push(Act::SaveImage { name: a.name.clone(), bytes: b.clone() });
+                        acts.extend(b.bytes().map(|bytes| Act::SaveImage { name: a.name.clone(), bytes }));
                     }
                     if ui.button("Copy").on_hover_text("Copy the picture, to paste anywhere").clicked() {
-                        acts.push(Act::CopyPicture { name: a.name.clone(), bytes: b.clone() });
+                        acts.extend(b.bytes().map(|bytes| Act::CopyPicture { name: a.name.clone(), bytes }));
                     }
                     if let Some(server) = &gifs_of {
                         if ui.button("Add to the server's GIFs").on_hover_text(format!("For everyone on {server} to send from the GIF picker")).clicked() {
-                            acts.push(Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&a.name), bytes: b.to_vec() });
+                            acts.extend(b.bytes().map(|b| Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&a.name), bytes: b.to_vec() }));
                         }
                     }
                 }
@@ -2746,7 +2758,7 @@ impl PyrApp {
             return (false, false);
         }
         let ctx = ui.ctx().clone();
-        let dl = self.ui.gifs.get(url, move || ctx.request_repaint());
+        let dl = self.ui.gifs.get(url, self.engine.keeper(), move || ctx.request_repaint());
         // In chat, it plays by Settings → Appearance (always, pointed at, or never), and only
         // while Pyr's window is in front.
         let pointed = ui.rect_contains_pointer(Rect::from_min_size(ui.cursor().min, space));
@@ -3116,11 +3128,11 @@ impl PyrApp {
                 // Its small version, else the GIF itself.
                 let ctx = ui.ctx().clone();
                 let mut src = t.show;
-                let mut dl = self.ui.gifs.get(src, move || ctx.request_repaint());
+                let mut dl = self.ui.gifs.get(src, self.engine.keeper(), move || ctx.request_repaint());
                 if matches!(dl, crate::giphy::Dl::Failed) && t.fallback != t.show {
                     let ctx = ui.ctx().clone();
                     src = t.fallback;
-                    dl = self.ui.gifs.get(src, move || ctx.request_repaint());
+                    dl = self.ui.gifs.get(src, self.engine.keeper(), move || ctx.request_repaint());
                 }
                 if let crate::giphy::Dl::Ready(bytes) = dl {
                     let time = ui.input(|i| i.time);

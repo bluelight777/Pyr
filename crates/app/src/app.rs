@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
 use pyr_engine::Engine;
 use pyr_engine::config::Settings;
+use pyr_engine::files::Kept;
 use pyr_engine::state::{AppState, ConnStatus, ServerView, VideoKey};
 use pyr_proto::control::{Attachment, ChannelId, ChannelKind, MessageId, Role, RoleId, SessionId, perm};
 use pyr_proto::media::track;
@@ -420,6 +421,19 @@ pub struct BugsShort {
     pub said: bool,
 }
 
+impl UiState {
+    /// Whether a picture's a moving one (its file's looked at once).
+    pub fn picture_moves(&mut self, key: &str, file: &Kept) -> bool {
+        if let Some(m) = self.moves.get(key) {
+            return *m;
+        }
+        let Some(b) = file.bytes() else { return false };
+        let m = crate::images::is_animated(&b);
+        self.moves.insert(key.to_string(), m);
+        m
+    }
+}
+
 #[derive(Default)]
 pub struct UiState {
     pub server: Option<String>,
@@ -461,7 +475,7 @@ pub struct UiState {
     pub anim_on: bool,
     /// When moving pictures in chat play (`Settings::play_gifs`), as of this frame.
     pub play_gifs: String,
-    /// Which profile pictures and icons move (by file id; known once looked at).
+    /// Which pictures move (by file id; known once looked at).
     pub moves: HashMap<String, bool>,
     /// A stream filling the whole screen, and whether the window is in full screen for it.
     pub fullscreen: Option<VideoKey>,
@@ -521,7 +535,7 @@ pub struct UiState {
     pub welcome_name: Option<String>,
     pub create: Option<crate::create::CreateState>,
     /// Images waiting to be sent, per channel: (file name, bytes).
-    pub attach: HashMap<(String, ChannelId), Vec<(String, Vec<u8>)>>,
+    pub attach: HashMap<(String, ChannelId), Vec<crate::chat::Attached>>,
     /// An image open in the full-size viewer: (server key, the image), and how a moving one
     /// is playing there.
     pub viewer: Option<(String, Attachment)>,
@@ -1290,15 +1304,10 @@ impl PyrApp {
 
     /// A picture that moves only now and then (a profile picture, a server's icon): its first
     /// frame, or while `moving`, the frame for now (its frames decoded when first needed).
-    fn picture(&mut self, ctx: &egui::Context, key: &str, bytes: Option<Arc<Vec<u8>>>, moving: bool) -> Option<egui::TextureId> {
-        let moves = match (&bytes, self.ui.moves.get(key)) {
-            (_, Some(m)) => *m,
-            (Some(b), None) => {
-                let m = crate::images::is_animated(b);
-                self.ui.moves.insert(key.to_string(), m);
-                m
-            }
-            (None, None) => false,
+    fn picture(&mut self, ctx: &egui::Context, key: &str, bytes: Option<Kept>, moving: bool) -> Option<egui::TextureId> {
+        let moves = match &bytes {
+            Some(b) => self.ui.picture_moves(key, b),
+            None => self.ui.moves.get(key).is_some_and(|m| *m),
         };
         if moving && moves && self.ui.anim_on {
             let t = self.ui.anim_clock;
@@ -1339,7 +1348,7 @@ impl PyrApp {
     /// My profile picture, moving while `moving` (if it's a moving one).
     pub fn my_face_moving(&mut self, ctx: &egui::Context, moving: bool) -> Option<egui::TextureId> {
         let (key, bytes) = self.my_avatar()?;
-        self.picture(ctx, &key, Some(bytes), moving)
+        self.picture(ctx, &key, Some(bytes.into()), moving)
     }
 
     /// My profile picture's key (in `images`) and bytes. Its file is read (and hashed) again

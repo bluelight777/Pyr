@@ -158,6 +158,8 @@ pub struct Shared {
     /// Images downloaded from servers (attachments and profile pictures), by file id. Kept
     /// in memory only, so nothing deleted on a server lingers on this PC.
     pub files: Mutex<files::FileCache>,
+    /// Keeps files, the ones not wanted now off the PC's memory (0.16.24).
+    pub keeper: files::Keeper,
     sfx: Option<sfx::Sfx>,
     /// The app's window is in front (messages in the open channel then make no sound and
     /// count as read). Set from the app's frames; see `focus_probe` for when there are none.
@@ -193,7 +195,7 @@ pub struct Shared {
     pub(crate) next_line: std::sync::atomic::AtomicU32,
     /// Read marks changed that aren't saved yet (see `mark_read`).
     read_unsaved: AtomicBool,
-    /// Soundboard sounds fetched and decoded so far.
+    /// Soundboard sounds fetched so far.
     pub sounds: Mutex<soundboard::Cache>,
     /// Sound files known to be on a server: (server key, file id).
     sounds_on: Mutex<std::collections::HashSet<(String, String)>>,
@@ -202,8 +204,8 @@ pub struct Shared {
     board_playing: Mutex<Vec<(std::sync::Weak<Vec<f32>>, f32)>>,
     /// The ringer is going (see `ring`).
     ringer: AtomicBool,
-    /// Ringtones' sounds, ready to play (see `ring::warm`), by `Ringtone::key`.
-    pub(crate) ring_clips: Mutex<HashMap<String, Arc<Vec<f32>>>>,
+    /// Ringtones' sound files, here to play (see `ring::warm`), by `Ringtone::key`.
+    pub(crate) ring_files: Mutex<HashMap<String, Arc<Vec<u8>>>>,
     /// Reports sent by themselves this run: (what, when) (see `bugs::auto_report`).
     pub auto_reports: Mutex<Vec<(String, std::time::Instant)>>,
     /// The call's microphone or speaker trouble: what it is, since when, and whether it's been
@@ -480,51 +482,41 @@ impl Shared {
         }
     }
 
-    /// A sound file: built in, already here, or fetched from its server (and decoded, so it's
-    /// ready to play).
+    /// A sound file: built in, already here, or fetched from its server.
     pub(crate) async fn sound_file(self: &Arc<Self>, server: &str, id: &str) -> Result<Arc<Vec<u8>>> {
-        // One look at the cache (the lock is held to the end of an `if let`, so locking it again
-        // inside would wait on itself forever: built-in sounds always have a file).
-        let cached = {
-            let cache = self.sounds.lock();
-            cache.pcm(server, id).and_then(|_| cache.file(server, id))
-        };
-        if let Some(f) = cached {
+        // (One look at the cache: the lock is held to the end of an `if let`.)
+        let here = self.sounds.lock().file(server, id);
+        if let Some(f) = here {
             return Ok(f);
         }
-        let bytes = match soundboard::builtin_file(id).filter(|_| server.is_empty()) {
-            Some(b) => b.to_vec(),
-            None => {
-                let conn = self
-                    .servers
-                    .lock()
-                    .get(server)
-                    .and_then(|h| h.connection())
-                    .ok_or_else(|| anyhow!("not connected to that sound's server"))?;
-                let (_, b) = net::file_get(&conn, id).await?;
-                b
-            }
-        };
-        let (bytes, pcm) = tokio::task::spawn_blocking(move || {
-            let pcm = soundboard::decode(&bytes)?;
-            anyhow::Ok((bytes, pcm))
-        })
-        .await??;
+        let conn = self
+            .servers
+            .lock()
+            .get(server)
+            .and_then(|h| h.connection())
+            .ok_or_else(|| anyhow!("not connected to that sound's server"))?;
+        let (_, bytes) = net::file_get(&conn, id).await?;
+        if pyr_proto::sound::packets(&bytes).is_none() {
+            return Err(anyhow!("not a Pyr sound"));
+        }
         let file = Arc::new(bytes);
-        self.sounds.lock().insert(server, id, file.clone(), Arc::new(pcm));
+        self.sounds.lock().keep(server, id, file.clone());
         if !server.is_empty() {
             self.sounds_on.lock().insert((server.to_string(), id.to_string()));
         }
         Ok(file)
     }
 
-    /// A sound's samples (fetching it first if need be).
+    /// A sound's samples, to play it (fetching it first if need be).
     pub(crate) async fn sound_pcm(self: &Arc<Self>, server: &str, id: &str) -> Result<soundboard::Pcm> {
-        if let Some(p) = self.sounds.lock().pcm(server, id) {
+        let played = self.sounds.lock().played(server, id);
+        if let Some(p) = played {
             return Ok(p);
         }
-        self.sound_file(server, id).await?;
-        self.sounds.lock().pcm(server, id).ok_or_else(|| anyhow!("that sound couldn't be read"))
+        let file = self.sound_file(server, id).await?;
+        let pcm = Arc::new(tokio::task::spawn_blocking(move || soundboard::decode(&file)).await??);
+        self.sounds.lock().play(server, id, pcm.clone());
+        Ok(pcm)
     }
 
     /// Someone in a voice channel on server `key` played a sound: play it if that's our call
@@ -604,11 +596,7 @@ impl Shared {
         };
         if !tone.is_pyr_ring() {
             let t = tone;
-            // (The cache's lock let go first: built_in_now takes it, and a lock still held to the
-            // end of this statement would wait on itself forever, the ringer with it.)
-            let cached = self.ring_clips.lock().get(&t.key()).cloned();
-            let clip = cached.or_else(|| ring::built_in_now(self, &t));
-            match clip {
+            match ring::clip(self, &t) {
                 Some(pcm) => {
                     let secs = pcm.len() as f32 / 96_000.0;
                     self.play_ring_clip(pcm, t.sound.as_ref().map(|s| s.volume).unwrap_or(1.0));
@@ -991,6 +979,7 @@ impl Engine {
         }
         let entries = cfg.servers.clone();
         let voice_prefs = cfg.self_voice.map(|v| (v.muted, v.deafened)).unwrap_or_default();
+        let keeper = files::Keeper::new(if cfg!(windows) { std::env::temp_dir() } else { config_dir.clone() });
         let shared = Arc::new(Shared {
             bot: opts.bot,
             claude_seen: Mutex::new((None, None, 0)),
@@ -1016,7 +1005,8 @@ impl Engine {
             mic_test: Mutex::new(None),
             screen_preview: Mutex::new(None),
             last_video_bytes: Mutex::new((std::time::Instant::now(), 0)),
-            files: Mutex::new(files::FileCache::default()),
+            files: Mutex::new(files::FileCache::new(keeper.clone())),
+            keeper,
             sfx,
             window_focused: AtomicBool::new(true),
             typing: AtomicBool::new(false),
@@ -1033,7 +1023,7 @@ impl Engine {
             sounds_on: Mutex::new(Default::default()),
             board_playing: Mutex::new(Vec::new()),
             ringer: AtomicBool::new(false),
-            ring_clips: Mutex::new(HashMap::new()),
+            ring_files: Mutex::new(HashMap::new()),
             auto_reports: Mutex::new(Vec::new()),
             audio_trouble: Mutex::new(None),
             call_group: Mutex::new(None),
@@ -2314,9 +2304,7 @@ impl Engine {
                     return;
                 }
             };
-            if let Ok(pcm) = soundboard::decode(&file) {
-                shared.sounds.lock().insert(&key, &file_id, Arc::new(file), Arc::new(pcm));
-            }
+            shared.sounds.lock().keep(&key, &file_id, Arc::new(file));
             match h.request(Request::AddSound { file_id, name: name.clone(), emoji, volume }).await {
                 Ok(Event::Error { message, .. }) => shared.state.write().refused(message),
                 Ok(_) => shared.state.write().toast(format!("Added {name} to the soundboard."), false),
@@ -2362,14 +2350,14 @@ impl Engine {
         self.request(key, Request::RemoveSound { id: id.to_string() });
     }
 
-    /// Get a server's sounds ready to play (fetched and decoded in the background), so the
-    /// first time one is played it plays at once.
+    /// Get a server's sounds ready to play (fetched in the background), so the first time one is
+    /// played it plays at once.
     pub fn prefetch_sounds(&self, key: &str) {
         let ids: Vec<String> = {
             let st = self.shared.state.read_recursive();
             let Some(s) = st.server(key) else { return };
             let cache = self.shared.sounds.lock();
-            s.info.sounds.iter().filter(|x| cache.pcm(key, &x.id).is_none()).map(|x| x.id.clone()).collect()
+            s.info.sounds.iter().filter(|x| !cache.has(key, &x.id)).map(|x| x.id.clone()).collect()
         };
         if ids.is_empty() {
             return;
@@ -2385,9 +2373,14 @@ impl Engine {
         });
     }
 
-    /// A sound's samples, if they're here already (for drawing it).
-    pub fn sound_pcm(&self, sound: &SoundRef) -> Option<soundboard::Pcm> {
-        self.shared.sounds.lock().pcm(&sound.server, &sound.id)
+    /// Keeps files the app fetched itself (GIFs, YouTube's pictures) as the engine keeps servers'.
+    pub fn keeper(&self) -> files::Keeper {
+        self.shared.keeper.clone()
+    }
+
+    /// Whether a sound's here, ready to play at once.
+    pub fn sound_here(&self, sound: &SoundRef) -> bool {
+        self.shared.sounds.lock().has(&sound.server, &sound.id)
     }
 
     // ------------------------------------------------------------- friends
@@ -3010,17 +3003,16 @@ impl Engine {
             sfx.play(sfx::Sound::Ring, ember, device, volume);
             return;
         }
-        if let Some(pcm) = ring::built_in_now(&self.shared, &t) {
+        if let Some(pcm) = ring::clip(&self.shared, &t) {
             sfx.play_ring_clip(pcm, device, volume * t.sound.as_ref().map(|s| s.volume).unwrap_or(1.0));
             return;
         }
         let shared = self.shared.clone();
         ring::warm(&shared, &t);
         self.shared.rt.spawn(async move {
-            // (Fetched and decoded in a moment, the first time.)
+            // (Fetched in a moment, the first time.)
             for _ in 0..40 {
-                let clip = shared.ring_clips.lock().get(&t.key()).cloned();
-                if let Some(pcm) = clip {
+                if let Some(pcm) = ring::clip(&shared, &t) {
                     if let Some(sfx) = shared.sfx.as_ref() {
                         sfx.play_ring_clip(pcm, device, volume * t.sound.as_ref().map(|s| s.volume).unwrap_or(1.0));
                     }

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use parking_lot::Mutex;
+use pyr_engine::files::{Keeper, Kept};
 
 /// The most previews under one message.
 const PER_MESSAGE: usize = 3;
@@ -158,7 +159,7 @@ pub enum Preview {
     Loading,
     /// What could be had: the title and channel, the picture (either may be missing), and
     /// whether the picture is still coming (the title shows as soon as it's in).
-    Ready { info: Option<Info>, picture: Option<Arc<Vec<u8>>>, coming: bool },
+    Ready { info: Option<Info>, picture: Option<Kept>, coming: bool },
     /// YouTube says there's no such video (taken down, private, never was): a small card says
     /// so.
     Gone,
@@ -180,7 +181,7 @@ pub struct Previews {
 
 impl Previews {
     /// The preview of video `id`, asked for the first time it's wanted (`repaint` when it's in).
-    pub fn get(&self, id: &str, repaint: impl Fn() + Send + 'static) -> Preview {
+    pub fn get(&self, id: &str, keeper: Keeper, repaint: impl Fn() + Send + 'static) -> Preview {
         if !is_id(id) {
             return Preview::Gone;
         }
@@ -214,7 +215,7 @@ impl Previews {
         self.running.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (map, running, id) = (self.map.clone(), self.running.clone(), id.to_string());
         let _ = std::thread::Builder::new().name("pyr-youtube".into()).spawn(move || {
-            fetch(&id, &|p| {
+            fetch(&id, &keeper, &|p| {
                 if let Some(e) = map.lock().get_mut(&id) {
                     e.preview = p;
                 }
@@ -249,7 +250,7 @@ fn agent(base: &str) -> ureq::Agent {
 
 /// Asks YouTube about video `id` (already checked to be an ID, so it can go in the addresses
 /// as it is): its title and channel (told as soon as they're in), then its picture.
-fn fetch(id: &str, tell: &dyn Fn(Preview)) {
+fn fetch(id: &str, keeper: &Keeper, tell: &dyn Fn(Preview)) {
     use std::io::Read;
     let (info_base, picture_base) = bases();
     let watch = format!("https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D{id}");
@@ -278,7 +279,7 @@ fn fetch(id: &str, tell: &dyn Fn(Preview)) {
         Ok(mut r) if r.status().as_u16() == 200 => {
             let mut out = Vec::new();
             r.body_mut().as_reader().take(MAX_PICTURE + 1).read_to_end(&mut out).ok();
-            (out.len() as u64 <= MAX_PICTURE && !out.is_empty()).then(|| Arc::new(out))
+            (out.len() as u64 <= MAX_PICTURE && !out.is_empty()).then(|| keeper.keep(Arc::new(out)))
         }
         Ok(r) => {
             no_picture = r.status().as_u16() == 404;
@@ -318,7 +319,7 @@ impl crate::app::PyrApp {
             Preview::Loading
         } else {
             let ctx = ui.ctx().clone();
-            self.ui.youtube.get(&v.id, move || ctx.request_repaint())
+            self.ui.youtube.get(&v.id, self.engine.keeper(), move || ctx.request_repaint())
         };
         if matches!(preview, Preview::Unreachable) {
             return;
@@ -510,8 +511,8 @@ mod tests {
 
     #[test]
     fn only_videos_are_asked_about() {
-        let p = Previews::default();
-        assert!(matches!(p.get("../../etc/pa", || {}), Preview::Gone));
-        assert!(matches!(p.get("a b c d e f", || {}), Preview::Gone));
+        let (p, k) = (Previews::default(), Keeper::new(std::env::temp_dir()));
+        assert!(matches!(p.get("../../etc/pa", k.clone(), || {}), Preview::Gone));
+        assert!(matches!(p.get("a b c d e f", k, || {}), Preview::Gone));
     }
 }

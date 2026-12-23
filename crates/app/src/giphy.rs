@@ -7,12 +7,13 @@
 //! Only GIPHY's own addresses are ever fetched automatically. Results are cached for a while,
 //! since a free key gets 100 calls an hour for everyone using it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
 use parking_lot::Mutex;
+use pyr_engine::files::{Keeper, Kept};
 
 const API: &str = "https://api.giphy.com/v1/gifs";
 /// Biggest GIF downloaded for showing in chat.
@@ -277,7 +278,7 @@ pub enum Search {
 #[derive(Clone)]
 pub enum Dl {
     Loading,
-    Ready(Arc<Vec<u8>>),
+    Ready(Kept),
     Failed,
 }
 
@@ -510,33 +511,59 @@ pub fn gif_links(text: &str) -> Vec<String> {
 /// Downloads of GIFs shown in chat and in the search grid.
 #[derive(Clone, Default)]
 pub struct Downloads {
-    map: Arc<Mutex<HashMap<String, Dl>>>,
+    map: Arc<Mutex<Got>>,
     running: Arc<std::sync::atomic::AtomicUsize>,
 }
 
+/// What's been downloaded, by address.
+#[derive(Default)]
+struct Got {
+    all: HashMap<String, Dl>,
+    /// The ones that are here, the oldest first, and what they come to.
+    order: VecDeque<String>,
+    bytes: usize,
+}
+
+/// (0.16.24) GIFs' files kept, at most: beyond it the oldest go, and are fetched again if they're
+/// wanted. (Every GIF ever shown was kept till Pyr closed, all of it in memory.)
+const KEPT: usize = 200 << 20;
+
+impl Got {
+    fn put(&mut self, url: String, d: Dl) {
+        if let Dl::Ready(k) = &d {
+            self.bytes += k.len();
+            self.order.push_back(url.clone());
+        }
+        self.all.insert(url, d);
+        while self.bytes > KEPT && self.order.len() > 1 {
+            let Some(old) = self.order.pop_front() else { break };
+            if let Some(Dl::Ready(k)) = self.all.remove(&old) {
+                self.bytes -= k.len();
+            }
+        }
+    }
+}
+
 impl Downloads {
-    pub fn get(&self, url: &str, repaint: impl Fn() + Send + 'static) -> Dl {
+    pub fn get(&self, url: &str, keeper: Keeper, repaint: impl Fn() + Send + 'static) -> Dl {
         if media_provider(url).is_none() && local_favorite(url).is_none() {
             return Dl::Failed;
         }
         let mut m = self.map.lock();
-        if let Some(d) = m.get(url) {
+        if let Some(d) = m.all.get(url) {
             return d.clone();
         }
         // A few at a time.
         if self.running.load(std::sync::atomic::Ordering::Relaxed) >= 6 {
             return Dl::Loading;
         }
-        m.insert(url.to_string(), Dl::Loading);
+        m.put(url.to_string(), Dl::Loading);
         drop(m);
         self.running.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (map, running, url) = (self.map.clone(), self.running.clone(), url.to_string());
         let _ = std::thread::Builder::new().name("pyr-gif".into()).spawn(move || {
-            let r = fetch(&url);
-            map.lock().insert(url, match r {
-                Some(b) => Dl::Ready(Arc::new(b)),
-                None => Dl::Failed,
-            });
+            let d = fetch(&url).map_or(Dl::Failed, |b| Dl::Ready(keeper.keep(Arc::new(b))));
+            map.lock().put(url, d);
             running.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
             repaint();
         });
@@ -545,7 +572,7 @@ impl Downloads {
 
     /// Whether `url` was tried and couldn't be downloaded (without trying it).
     pub fn failed(&self, url: &str) -> bool {
-        (media_provider(url).is_none() && local_favorite(url).is_none()) || matches!(self.map.lock().get(url), Some(Dl::Failed))
+        (media_provider(url).is_none() && local_favorite(url).is_none()) || matches!(self.map.lock().all.get(url), Some(Dl::Failed))
     }
 }
 
