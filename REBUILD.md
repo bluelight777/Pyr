@@ -711,6 +711,14 @@ channels to minimize/maximize like Discord. when the channel is hidden, show the
   open, the call you're in and news in view, and folded voice channels say how many people are in them.
 - The version and the Update button are on top on Linux too, and a server tells its people's Pyrs which version
   it runs, so they look for an update the moment there's one, and ping.
+- Built and packed Dec 23 (`pyr-lab\pyr-rel-01625.sh`), from cc3294b. Tests in release mode 660, all passed (the
+  engine 224 and its programs' 11, the app 235, the server 116, pyr-proto 73, the clipboard's 1), two more run on
+  Windows itself (voice's priority, and Pyr's own); the release's own guild server for VPSes run as a program,
+  custom statuses and links' cards with it; the graphics card taken away from under a window six times. The rest of
+  the engine's test programs too, but `tests/isolation.rs`, which has failed since 0.16.19 (see 0.16.22). Old Pyrs
+  with this one, the released programs: 0.14.0, 0.15.1, 0.16.0, 0.16.4, 0.16.12, 0.16.18, 0.16.22, 0.16.23 and
+  0.16.24, 37 pairings, all good. Checked: 325 checks, all good, and its own pyr.exe opened on Blue's PC. In
+  `Downloads\pyr-release-0.16.25`, read back by SHA-256; his to publish.
 
 0.16.24 (Dec 23): less than a third of the memory and the processor; a graphics card that goes away takes
 nothing with it; a game's share that keeps its frame rate, and says what's slow; zoom on a share; the tray
