@@ -515,7 +515,7 @@ impl PyrApp {
         let style = if t.screen { crate::meter::Style::Off } else { style };
         let p = ui.painter_at(rect);
         // A watched stream's resolution and frame rate, in the corner left of its badges.
-        let mut quality: Option<String> = None;
+        let mut quality: Option<crate::share_note::Said> = None;
         // Behind them: their picture's own color, deep and darker at the top, like Discord's.
         let bg = match t.tint.filter(|_| !t.screen) {
             Some((top, bottom)) => {
@@ -541,7 +541,18 @@ impl PyrApp {
                 p.add(egui::epaint::RectShape::filled(r, egui::CornerRadius::same(radius.round() as u8), Color32::WHITE).with_texture(id, uv));
                 if t.screen && !t.is_me {
                     let fps = self.fps.get(&t.key).map(|f| f.2).unwrap_or(0.0);
-                    quality = Some(format!("{}p · {:.0} fps", size.y as u32, fps));
+                    // (0.16.24: and what's holding it back, if something is: its sender says.)
+                    let whose = |session: u32| {
+                        let call = st.call.as_ref()?;
+                        if session == call.session {
+                            return Some("your".to_string());
+                        }
+                        let s = st.server(&call.server_key)?;
+                        let p = s.voice_in(call.channel_id).into_iter().find(|p| p.session == session)?;
+                        Some(format!("{}'s", s.member_name(&p.user_id)))
+                    };
+                    let note = self.engine.video_note(t.key);
+                    quality = Some(crate::share_note::said(&t.name, size.y as u32, fps, note.as_ref(), rect.width() >= 520.0, whose));
                 }
                 if t.screen {
                     let ink = crate::draw::ShareInk {
@@ -660,10 +671,12 @@ impl PyrApp {
             right = b.left() - 6.0;
         }
         if let Some(q) = quality {
-            let g = ui.fonts_mut(|f| f.layout_no_wrap(q, theme::font(11.5), theme::MUTED()));
+            let color = if q.held { theme::EMBER2() } else { theme::MUTED() };
+            let g = ui.fonts_mut(|f| f.layout_no_wrap(q.label, theme::font(11.5), color));
             let b = Rect::from_min_size(pos2(right - g.size().x - 12.0, rect.top() + 10.0), vec2(g.size().x + 12.0, 22.0));
             p.rect_filled(b, crate::theme::r(5), Color32::from_black_alpha(150));
-            p.galley(b.min + vec2(6.0, 11.0 - g.size().y / 2.0), g, theme::MUTED());
+            p.galley(b.min + vec2(6.0, 11.0 - g.size().y / 2.0), g, color);
+            ui.interact(b, ui.id().with(("quality", t.key.session, t.key.track)), Sense::hover()).on_hover_text(q.more);
         }
         if t.screen && t.has_sound && (t.watching || t.is_me) {
             // Little speaker next to the name: this stream has sound (muted look at 0%).

@@ -100,6 +100,153 @@ impl Health {
     }
 }
 
+/// Whether a capture that gives `came` pictures a second misses what the monitor shows, `shown` of them,
+/// of the `fps` the share could send (0.16.24).
+pub fn starved(came: f32, shown: u32, fps: u32) -> bool {
+    let could = shown.min(fps) as f32;
+    could >= ENOUGH as f32 && came < could * 0.6
+}
+
+/// A screen's capture, looked at once a second (0.16.24): when few pictures come, whether there were
+/// any more to be had is counted, and when there were, the screen's captured the other way (`dupl`).
+///
+/// It's the hole that was left in what a share does about itself: few pictures from the capture were
+/// taken for a screen where not much moves, as they nearly always are.
+pub struct Eyes {
+    at: Instant,
+    arrived: u64,
+    /// Pictures in the last second.
+    came: u32,
+    now: Eye,
+    /// How long till it's counted again, when there were no more to be had.
+    rest: Duration,
+    /// What the last count said.
+    shown: Option<u32>,
+    /// More were to be had, and the other way didn't get them either (or there's none).
+    blind: bool,
+}
+
+enum Eye {
+    /// Seconds in a row with few, and when it may be counted (again).
+    Watching { few: u32, from: Instant },
+    /// Being counted, since when, and the pictures there had been.
+    Counting { since: Instant, arrived: u64 },
+    /// The other way's being tried: since when, the pictures there had been, and how many a second came
+    /// before.
+    Trying { since: Instant, arrived: u64, before: f32 },
+    /// Nothing more to be done about it.
+    Settled,
+}
+
+/// What's to be done about a capture.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    Nothing,
+    /// Count what the monitor shows.
+    Count,
+    /// Capture it the other way, and why.
+    OtherWay(String),
+    /// The other way did no better: back to the first.
+    Back(String),
+}
+
+/// Seconds of few pictures before they're counted.
+const FEW: u32 = 3;
+/// How long the other way has to do better.
+const TRIED: Duration = Duration::from_secs(4);
+
+impl Eyes {
+    pub fn new(now: Instant, arrived: u64) -> Eyes {
+        Eyes { at: now, arrived, came: 0, now: Eye::Watching { few: 0, from: now }, rest: Duration::from_secs(20), shown: None, blind: false }
+    }
+
+    /// Every so often: `arrived`, the pictures the capture has given so far; `fps`, how many a second the
+    /// share could send; `shown`, what the count said, once it has (`Some(None)`: it can't be counted).
+    pub fn look(&mut self, arrived: u64, fps: u32, shown: Option<Option<u32>>, now: Instant) -> Do {
+        let secs = now.saturating_duration_since(self.at).as_secs_f32();
+        if secs < 1.0 {
+            return Do::Nothing;
+        }
+        let each = |from: u64, since: Instant| arrived.saturating_sub(from) as f32 / now.saturating_duration_since(since).as_secs_f32().max(0.001);
+        let came = arrived.saturating_sub(self.arrived) as f32 / secs;
+        (self.at, self.arrived, self.came) = (now, arrived, came.round() as u32);
+        match &mut self.now {
+            Eye::Watching { few, from } => {
+                let low = came >= 1.5 && came < fps as f32 * 0.6;
+                if !low {
+                    // (Plenty come: what was counted when few did says nothing any more.)
+                    if came >= fps as f32 * 0.6 {
+                        self.shown = None;
+                    }
+                    *few = 0;
+                    return Do::Nothing;
+                }
+                *few += 1;
+                if *few < FEW || now < *from {
+                    return Do::Nothing;
+                }
+                self.now = Eye::Counting { since: now, arrived };
+                Do::Count
+            }
+            Eye::Counting { since, arrived: from } => {
+                let (since, from) = (*since, *from);
+                match shown {
+                    Some(Some(n)) => {
+                        let came = each(from, since);
+                        self.shown = Some(n);
+                        if starved(came, n, fps) {
+                            self.now = Eye::Trying { since: now, arrived, before: came };
+                            return Do::OtherWay(format!("Windows' capture gave {came:.0} of the {n} pictures a second the screen showed"));
+                        }
+                        self.now = Eye::Watching { few: 0, from: now + self.rest };
+                        self.rest = (self.rest * 3).min(Duration::from_secs(600));
+                    }
+                    Some(None) => self.now = Eye::Settled,
+                    None if now.saturating_duration_since(since) > Duration::from_secs(10) => self.now = Eye::Settled,
+                    None => {}
+                }
+                Do::Nothing
+            }
+            Eye::Trying { since, arrived: from, before } => {
+                let (since, from, before) = (*since, *from, *before);
+                if now.saturating_duration_since(since) < TRIED {
+                    return Do::Nothing;
+                }
+                let came = each(from, since);
+                self.now = Eye::Settled;
+                if came < before * 1.2 + 1.0 {
+                    self.blind = true;
+                    return Do::Back(format!("the screen's copy gave {came:.0} pictures a second, Windows' capture {before:.0}"));
+                }
+                Do::Nothing
+            }
+            Eye::Settled => Do::Nothing,
+        }
+    }
+
+    /// It's waiting for a count of what the monitor shows. (It looks once a second, however often it's
+    /// asked to: a count that's come stays there until this says no.)
+    pub fn counting(&self) -> bool {
+        matches!(self.now, Eye::Counting { .. })
+    }
+
+    /// The other way couldn't be had.
+    pub fn no_other_way(&mut self) {
+        (self.now, self.blind) = (Eye::Settled, true);
+    }
+
+    /// Pictures the capture gave in the last second, and what the monitor showed when that was counted.
+    pub fn saw(&self) -> (u32, Option<u32>) {
+        (self.came, self.shown)
+    }
+
+    /// Few come though there are more.
+    pub fn blind(&self, fps: u32) -> bool {
+        let short = self.shown.is_some_and(|n| starved(self.came as f32, n, fps));
+        short && (self.blind || matches!(self.now, Eye::Trying { .. }))
+    }
+}
+
 /// Pictures of each way of encoding that are played back here.
 const PLAYED: u32 = 90;
 /// Right, with this many shown and next to nothing wrong.
@@ -300,6 +447,73 @@ mod tests {
         }
         assert!((60..63).all(|k| h.second(s(60, 4, 0), 60, at(k * 1000)).is_none()));
         assert_eq!(h.second(s(60, 4, 0), 60, at(63_000)).as_deref(), Some("4 pictures came out in a second of 60"));
+    }
+
+    /// A share's seconds, one after another: `came` pictures from the capture in each, `shows` on the
+    /// monitor when that's counted (which takes two seconds). What was done, and in which second.
+    fn seen(fps: u32, secs: u32, came: impl Fn(u32, bool) -> u64, shows: impl Fn(u32) -> Option<u32>) -> (Vec<(u32, Do)>, Eyes) {
+        let t0 = Instant::now();
+        let (mut eyes, mut arrived, mut done) = (Eyes::new(t0, 0), 0, Vec::new());
+        let (mut counting, mut other) = (None, false);
+        for s in 1..=secs {
+            let new = came(s, other);
+            // (Asked as the share's loop asks, many times a second; it looks once.)
+            for k in 0..10u64 {
+                let (at, had) = (t0 + Duration::from_millis((s as u64 - 1) * 1000 + (k + 1) * 100), arrived + new * (k + 1) / 10);
+                let told = counting.filter(|from: &u32| s >= from + 2).map(|_| shows(s));
+                let what = eyes.look(had, fps, told, at);
+                if !eyes.counting() {
+                    counting = None;
+                }
+                match &what {
+                    Do::Nothing => continue,
+                    Do::Count => counting = Some(s),
+                    Do::OtherWay(_) => other = true,
+                    Do::Back(_) => other = false,
+                }
+                done.push((s, what));
+            }
+            arrived += new;
+        }
+        (done, eyes)
+    }
+
+    /// Gonz's share on 0.16.22: eight pictures a second, whichever encoder made them.
+    #[test]
+    fn a_capture_that_misses_what_the_screen_shows_is_given_up_on() {
+        let (did, eyes) = seen(60, 40, |_, other| if other { 58 } else { 8 }, |_| Some(58));
+        assert_eq!(did.len(), 2, "{did:?}");
+        assert_eq!(did[0], (3, Do::Count));
+        assert_eq!(did[1], (5, Do::OtherWay("Windows' capture gave 8 of the 58 pictures a second the screen showed".into())));
+        assert_eq!((eyes.saw(), eyes.blind(60)), ((58, Some(58)), false));
+        // At 30 pictures a second (his was set to 720p at 30), from a 144 Hz screen.
+        let (did, _) = seen(30, 40, |_, other| if other { 60 } else { 8 }, |_| Some(141));
+        assert!(matches!(did[1], (5, Do::OtherWay(_))), "{did:?}");
+    }
+
+    /// Where the other way does no better, the first is taken up again, and that's the end of it.
+    #[test]
+    fn a_way_that_does_no_better_isnt_kept() {
+        let (did, eyes) = seen(60, 200, |_, _| 9, |_| Some(60));
+        assert_eq!(did.iter().map(|d| d.0).collect::<Vec<_>>(), [3, 5, 9], "{did:?}");
+        assert_eq!(did[2].1, Do::Back("the screen's copy gave 9 pictures a second, Windows' capture 9".into()));
+        assert!(eyes.blind(60), "whoever's watching is told");
+    }
+
+    /// A screen where little moves is left alone, and seldom counted.
+    #[test]
+    fn a_still_screen_is_left_as_it_is() {
+        let (did, eyes) = seen(60, 1200, |s, _| if s % 7 == 0 { 0 } else { 8 }, |_| Some(9));
+        assert!(did.iter().all(|d| d.1 == Do::Count), "{did:?}");
+        assert!((2..=6).contains(&did.len()), "in twenty minutes: {did:?}");
+        assert!(!eyes.blind(60));
+        // A film at 24 pictures a second is all there.
+        let (did, _) = seen(60, 60, |_, _| 24, |_| Some(25));
+        assert!(did.iter().all(|d| d.1 == Do::Count), "{did:?}");
+        // A share as it should be, one with nothing on it, and a screen that can't be counted.
+        assert!(seen(60, 60, |_, _| 59, |_| panic!("not counted")).0.is_empty());
+        assert!(seen(60, 60, |_, _| 0, |_| panic!("not counted")).0.is_empty());
+        assert_eq!(seen(60, 200, |_, _| 8, |_| None).0, [(3, Do::Count)]);
     }
 
     #[test]

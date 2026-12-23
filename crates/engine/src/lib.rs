@@ -2373,6 +2373,11 @@ impl Engine {
         });
     }
 
+    /// What the sender of a share says about it (0.16.24; `None`: an older Pyr's, which says nothing).
+    pub fn video_note(&self, key: state::VideoKey) -> Option<video::note::Note> {
+        self.shared.video.said(key)
+    }
+
     /// Keeps files the app fetched itself (GIFs, YouTube's pictures) as the engine keeps servers'.
     pub fn keeper(&self) -> files::Keeper {
         self.shared.keeper.clone()
@@ -4461,11 +4466,11 @@ impl Engine {
             }
             let old = p.take();
             if let Some(source) = source {
-                let slot = Arc::new(video::FrameSlot::default());
+                let slot = Arc::new(video::FrameSlot::default().unframed());
                 *p = Some((source.to_string(), None, slot.clone()));
                 let (shared, source) = (self.shared.clone(), source.to_string());
                 self.shared.rt.spawn_blocking(move || {
-                    let cap = video::capture::start_screen(&source, 4, slot.clone()).map(|c| c.without_border());
+                    let cap = video::capture::start_screen(&source, 4, slot.clone());
                     let unwanted = {
                         let mut p = shared.screen_preview.lock();
                         match (p.as_mut(), cap) {

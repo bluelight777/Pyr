@@ -303,6 +303,7 @@ async fn rate_loop(conn: quinn::Connection, rate: Arc<Mutex<RateControl>>, link:
             let t = r.tick(now, sample);
             (t, r.oldest_late(now), r.why, r.acked_bps(now), r.base_rtt())
         };
+        *link.held_by.lock() = rate.lock().held_by();
         link.target_bps.store(target, Ordering::Relaxed);
         link.late_ms.store(late.as_millis() as u32, Ordering::Relaxed);
         link.rtt_ms.store(p.rtt.as_millis() as u32, Ordering::Relaxed);

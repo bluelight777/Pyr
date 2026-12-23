@@ -52,6 +52,11 @@ fn person(dir: &Path, name: &str, link: &str) -> Result<(Engine, String)> {
     Ok((e, key))
 }
 
+/// (A server takes only so many changes a second from one person.)
+fn slowly() {
+    std::thread::sleep(Duration::from_millis(900));
+}
+
 /// The files in `dir` whose names start with `with`, in order.
 fn files(dir: &Path, with: &str) -> Result<Vec<(String, Vec<u8>)>> {
     let mut v: Vec<PathBuf> = std::fs::read_dir(dir)?.flatten().map(|f| f.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(with))).collect();
@@ -78,11 +83,13 @@ fn main() -> Result<()> {
             .collect();
         me.add_sound(&key, &format!("Tune {i}"), "🎵", 0.8, soundboard::encode(&pcm)?);
         wait("a sound", 20, || me.state().server(&key).filter(|s| s.info.sounds.len() > i).map(|_| ()))?;
+        slowly();
     }
     let (still, moving) = (files(&assets, "emoji")?, files(&assets, "moving")?);
     for (i, (_, b)) in still.iter().chain(&moving).enumerate() {
         me.add_emoji(&key, &format!("emoji{i}"), b.clone(), i >= still.len());
         wait("an emoji", 20, || me.state().server(&key).filter(|s| s.info.emojis.len() > i).map(|_| ()))?;
+        slowly();
     }
     let emoji: Vec<String> = me.state().server(&key).map(|s| s.info.emojis.iter().map(|e| format!("<{}:{}:{}>", if e.animated { "a" } else { "" }, e.name, e.id)).collect()).unwrap_or_default();
     println!("{} sounds, {} emoji", 24, emoji.len());

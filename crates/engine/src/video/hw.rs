@@ -315,6 +315,8 @@ pub mod fault {
     pub const NO_KEYFRAMES: u8 = 4;
     /// It takes one picture in twelve.
     pub const BUSY: u8 = 5;
+    /// Windows' capture gives one picture in eight (0.16.24; the screen's copy, all of them).
+    pub const STARVED: u8 = 6;
 
     static KIND: AtomicU8 = AtomicU8::new(NONE);
     static WAYS: AtomicU8 = AtomicU8::new(0);
@@ -322,6 +324,10 @@ pub mod fault {
     pub fn put_on(kind: u8, ways: u8) {
         KIND.store(kind, Ordering::Relaxed);
         WAYS.store(ways, Ordering::Relaxed);
+    }
+
+    pub(crate) fn starved() -> bool {
+        is(STARVED, 0)
     }
 
     pub(super) fn is(kind: u8, way: usize) -> bool {

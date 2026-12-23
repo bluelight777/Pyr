@@ -55,9 +55,24 @@ pub struct FrameSlot {
     /// (Windows, and since 0.16.23 Linux; set before it starts).
     #[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
     ink: Mutex<Option<(Arc<crate::ink::Ink>, pyr_proto::control::SessionId)>>,
+    /// No "you're sharing" frame around what's captured (Pyr's green one, on Windows): it's only a preview.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    unframed: AtomicBool,
 }
 
 impl FrameSlot {
+    /// For a preview (set before it starts). (0.16.24: the frame was put up and taken down again, and
+    /// flashed round each screen looked at in the share picker.)
+    pub fn unframed(self) -> FrameSlot {
+        self.unframed.store(true, Ordering::Relaxed);
+        self
+    }
+
+    #[cfg(windows)]
+    pub(super) fn frame_round(&self, target: super::border::Target) -> Option<super::border::ShareBorder> {
+        (!self.unframed.load(Ordering::Relaxed)).then(|| super::border::ShareBorder::show(target))
+    }
+
     pub fn put(&self, f: RawFrame) {
         self.put_captured(Captured::Raw(f));
     }
@@ -105,6 +120,11 @@ impl FrameSlot {
     pub fn show_ink(&self, ink: Arc<crate::ink::Ink>, share: pyr_proto::control::SessionId) {
         *self.ink.lock() = Some((ink, share));
     }
+
+    #[cfg(windows)]
+    pub(super) fn ink(&self) -> Option<(Arc<crate::ink::Ink>, pyr_proto::control::SessionId)> {
+        self.ink.lock().clone()
+    }
 }
 
 /// A running capture; dropping it stops capturing.
@@ -116,6 +136,9 @@ pub struct CaptureHandle {
     /// What Windows' capture says about itself (see `trouble`).
     #[cfg(windows)]
     watch: Option<Arc<win::WgcWatch>>,
+    /// The monitor it captures, when that's a whole one: Windows' own number for it.
+    #[cfg(windows)]
+    monitor: Option<isize>,
     /// Our green frame in place of Windows' yellow one.
     #[cfg(windows)]
     border: Option<super::border::ShareBorder>,
@@ -140,14 +163,6 @@ pub enum Trouble {
 }
 
 impl CaptureHandle {
-    /// For a preview: no "you're sharing" frame around the screen (Pyr's green one).
-    #[cfg_attr(not(windows), allow(unused_mut))]
-    pub fn without_border(mut self) -> CaptureHandle {
-        #[cfg(windows)]
-        drop(self.border.take());
-        self
-    }
-
     pub(crate) fn thread(stop: Arc<AtomicBool>, t: std::thread::JoinHandle<()>) -> CaptureHandle {
         CaptureHandle {
             stop,
@@ -157,10 +172,25 @@ impl CaptureHandle {
             #[cfg(windows)]
             watch: None,
             #[cfg(windows)]
+            monitor: None,
+            #[cfg(windows)]
             border: None,
             #[cfg(any(windows, target_os = "linux"))]
             ink: None,
         }
+    }
+
+    /// For the screen's copy (`dupl`): the monitor, Pyr's frame around it, and what people draw on it.
+    #[cfg(windows)]
+    pub(super) fn of_monitor(mut self, monitor: isize, border: Option<super::border::ShareBorder>, ink: Option<super::ink_overlay::InkOverlay>) -> CaptureHandle {
+        (self.monitor, self.border, self.ink) = (Some(monitor), border, ink);
+        self
+    }
+
+    /// The monitor it captures, when that's a whole one, and whether it's by the screen's copy.
+    #[cfg(windows)]
+    pub fn monitor(&self) -> Option<(isize, bool)> {
+        self.monitor.map(|m| (m, self.wgc.is_none()))
     }
 
     /// Whether it has stopped working by itself (looked at about once a second while sharing).
@@ -398,6 +428,8 @@ mod win {
         /// Frames kept on the graphics card for its encoder (0.13.26), when the slot wants them:
         /// copies of Windows' frames in textures of the capture's own.
         copies: Option<crate::video::hw::Copies>,
+        /// (Passed over, while that's being tried: `hw::fault::STARVED`.)
+        missed: u32,
     }
 
     impl GraphicsCaptureApiHandler for WgcHandler {
@@ -418,7 +450,7 @@ mod win {
             } else {
                 None
             };
-            Ok(WgcHandler { slot, buf: Vec::new(), gap, last: None, watch, copies })
+            Ok(WgcHandler { slot, buf: Vec::new(), gap, last: None, watch, copies, missed: 0 })
         }
 
         fn on_closed(&mut self) -> Result<(), Self::Error> {
@@ -438,6 +470,12 @@ mod win {
                 }
             }
             self.last = Some(now);
+            if crate::video::hw::fault::starved() {
+                self.missed += 1;
+                if self.missed % 8 != 0 {
+                    return Ok(());
+                }
+            }
             if let Some(copies) = self.copies.as_mut() {
                 match copies.copy(frame.as_raw_texture(), frame.width(), frame.height()) {
                     Ok(f) => {
@@ -539,6 +577,17 @@ pub fn window_process_id(source_id: &str) -> Option<u32> {
 #[cfg(windows)]
 const START_WITHIN: Duration = Duration::from_secs(10);
 
+/// Whether whole screens are captured by their copy now (0.16.24, see `dupl`): Windows' capture was seen
+/// to miss most of what one showed (`health::Eyes`), so it's not tried again till Pyr's next started.
+#[cfg(windows)]
+static COPIES: AtomicBool = AtomicBool::new(false);
+
+/// Captures whole screens by their copy from now on, or by Windows' capture again.
+#[cfg(windows)]
+pub fn copy_screens(yes: bool) {
+    COPIES.store(yes, Ordering::Relaxed);
+}
+
 #[cfg(windows)]
 fn platform_start_screen(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureHandle> {
     let (tx, rx) = std::sync::mpsc::channel();
@@ -601,6 +650,16 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
                 .find(|m| m.device_name().is_ok_and(|d| d == device))
                 .ok_or_else(|| anyhow!("screen {idx} not found (it's gone, or not back yet)"))?
         };
+        // (The other way keeps its frames on the graphics card: not for a preview's little ones.)
+        if COPIES.load(Ordering::Relaxed) && slot.on_card() {
+            match super::dupl::start(m.as_raw_hmonitor() as isize, fps, slot.clone()) {
+                Ok(c) => return Ok(c),
+                Err(e) => {
+                    tracing::warn!("video: the screen can't be copied ({e:#}); Windows' capture it is");
+                    copy_screens(false);
+                }
+            }
+        }
         let target = Target::Monitor(m.as_raw_hmonitor() as isize);
         let watch = win::WgcWatch::new("screen");
         let card = super::hw::card_for(Some(m.as_raw_hmonitor() as isize), None);
@@ -617,7 +676,7 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
             )
             .on_card(card, FRAMES)
         };
-        (start_wgc(make, target).map_err(|e| anyhow!("screen capture failed: {e}"))?, watch, target)
+        (start_wgc(make, target, &slot).map_err(|e| anyhow!("screen capture failed: {e}"))?, watch, target)
     } else if let Some(h) = id.strip_prefix("win:") {
         let hwnd: usize = h.parse()?;
         let w = Window::from_raw_hwnd(hwnd as *mut std::ffi::c_void);
@@ -640,13 +699,14 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
             )
             .on_card(card, FRAMES)
         };
-        (start_wgc(make, target).map_err(|e| anyhow!("window capture failed: {e}"))?, watch, target)
+        (start_wgc(make, target, &slot).map_err(|e| anyhow!("window capture failed: {e}"))?, watch, target)
     } else {
         return Err(anyhow!("unknown capture source"));
     };
     let ((control, border), watch, target) = control;
-    let ink = slot.ink.lock().clone().map(|(ink, share)| super::ink_overlay::InkOverlay::show(target, ink, share));
-    Ok(CaptureHandle { stop: Arc::new(AtomicBool::new(false)), thread: None, wgc: Some(control), watch: Some(watch), border, ink })
+    let ink = slot.ink().map(|(ink, share)| super::ink_overlay::InkOverlay::show(target, ink, share));
+    let monitor = if let Target::Monitor(m) = target { Some(m) } else { None };
+    Ok(CaptureHandle { stop: Arc::new(AtomicBool::new(false)), thread: None, wgc: Some(control), watch: Some(watch), monitor, border, ink })
 }
 
 /// Starts Windows' capture without its yellow frame and puts up Pyr's green one instead.
@@ -655,13 +715,14 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
 fn start_wgc<T: TryInto<windows_capture::settings::GraphicsCaptureItemType> + Send + 'static>(
     make: impl Fn(windows_capture::settings::DrawBorderSettings) -> windows_capture::settings::Settings<(Arc<FrameSlot>, Duration, Arc<win::WgcWatch>), T>,
     target: super::border::Target,
+    slot: &FrameSlot,
 ) -> Result<(windows_capture::capture::CaptureControl<win::WgcHandler, Box<dyn std::error::Error + Send + Sync>>, Option<super::border::ShareBorder>), String> {
     use windows_capture::capture::GraphicsCaptureApiHandler;
     use windows_capture::graphics_capture_api::GraphicsCaptureApi;
     use windows_capture::settings::DrawBorderSettings;
     if GraphicsCaptureApi::is_border_settings_supported().unwrap_or(false) {
         match win::WgcHandler::start_free_threaded(make(DrawBorderSettings::WithoutBorder)) {
-            Ok(c) => return Ok((c, Some(super::border::ShareBorder::show(target)))),
+            Ok(c) => return Ok((c, slot.frame_round(target))),
             Err(e) => tracing::warn!("capture without Windows' frame failed ({e}); using its frame"),
         }
     }

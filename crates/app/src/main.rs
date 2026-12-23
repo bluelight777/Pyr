@@ -19,6 +19,8 @@ mod avatar_edit;
 mod emoji;
 mod emoji_picker;
 mod gallery;
+#[cfg(debug_assertions)]
+mod heap;
 mod game_bridge;
 mod giphy;
 mod graphics;
@@ -47,6 +49,7 @@ mod props;
 mod poker;
 mod select;
 mod settings;
+mod share_note;
 mod share_picker;
 mod stage;
 mod textbox;
@@ -182,6 +185,8 @@ fn main() -> eframe::Result<()> {
     REOPENED.store(reopened, std::sync::atomic::Ordering::Relaxed);
     let log_path = init_logging(profile.as_deref());
     install_crash_report(log_path.clone());
+    #[cfg(debug_assertions)]
+    heap::say();
     for m in &migrated {
         tracing::info!("from before the rename: {m}");
     }

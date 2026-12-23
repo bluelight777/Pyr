@@ -5,6 +5,11 @@ pub mod border;
 pub mod adapt;
 pub mod capture;
 pub mod codec;
+// The other way to capture a screen (Windows, 0.16.24), and its pointer.
+#[cfg(windows)]
+mod dupl;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pointer;
 // How a share the graphics card makes is going (0.16.23).
 #[cfg_attr(not(windows), allow(dead_code))]
 mod health;
@@ -15,6 +20,7 @@ pub mod hw;
 pub mod ink_overlay;
 #[cfg(target_os = "linux")]
 pub mod ink_overlay_linux;
+pub mod note;
 pub mod testsrc;
 #[cfg(target_os = "linux")]
 pub mod wl_capture;
@@ -43,11 +49,23 @@ pub struct VideoStore {
     /// A video that was there has another frame, as big as the one before (see
     /// `EngineOptions::next_frame`).
     next_frame: Arc<dyn Fn() + Send + Sync>,
+    /// What each share's sender last said about it, and when (see `note`).
+    notes: Mutex<HashMap<VideoKey, (note::Note, Instant)>>,
 }
 
 impl VideoStore {
     pub fn new(repaint: Arc<dyn Fn() + Send + Sync>, next_frame: Arc<dyn Fn() + Send + Sync>) -> VideoStore {
-        VideoStore { frames: Mutex::new(HashMap::new()), generation: AtomicU64::new(1), repaint, next_frame }
+        VideoStore { frames: Mutex::new(HashMap::new()), generation: AtomicU64::new(1), repaint, next_frame, notes: Default::default() }
+    }
+
+    /// What the sender of `key` says about it.
+    pub fn say(&self, key: VideoKey, note: note::Note) {
+        self.notes.lock().insert(key, (note, Instant::now()));
+    }
+
+    /// What the sender of `key` said about it in the last few seconds.
+    pub fn said(&self, key: VideoKey) -> Option<note::Note> {
+        self.notes.lock().get(&key).filter(|(_, at)| at.elapsed() < Duration::from_secs(5)).map(|(n, _)| n.clone())
     }
 
     /// My own video's next frame, made small (red, green, blue and opacity for each pixel).
@@ -78,15 +96,18 @@ impl VideoStore {
 
     pub fn remove(&self, key: VideoKey) {
         self.frames.lock().remove(&key);
+        self.notes.lock().remove(&key);
         (self.repaint)();
     }
 
     pub fn remove_session(&self, session: u32) {
         self.frames.lock().retain(|k, _| k.session != session);
+        self.notes.lock().retain(|k, _| k.session != session);
     }
 
     pub fn clear(&self) {
         self.frames.lock().clear();
+        self.notes.lock().clear();
     }
 }
 
@@ -170,6 +191,8 @@ pub struct SendLink {
     pub late_ms: AtomicU32,
     /// Our round trip to the server, ms.
     pub rtt_ms: AtomicU32,
+    /// What keeps the bitrate down, and whose road it is (see `adapt::RateControl::held_by`).
+    pub held_by: Mutex<Option<(&'static str, Option<u32>)>>,
 }
 
 /// Keyframes asked for (by new viewers, or after losses) come at most this often: in between,
@@ -262,6 +285,14 @@ impl Publisher {
                 // rest the last one again): the frame rate the stats show, once a second.
                 let mut window = Instant::now();
                 let (mut sent, mut fresh_sent) = (0u32, 0u32);
+                // What the share says about itself to whoever's watching (0.16.24, see `note`): the
+                // second being counted, and what's to go with the next picture.
+                let mut telling = Telling::new(slot.arrived(), &sts);
+                let mut said: Option<note::Note> = None;
+                // Whether the capture gives what the screen shows (0.16.24, see `health::Eyes`), and the
+                // count of what it shows while that's going on.
+                #[cfg(windows)]
+                let (mut eyes, mut count) = (health::Eyes::new(Instant::now(), slot.arrived()), None::<dupl::Count>);
                 while !st.load(Ordering::Relaxed) {
                     // The capture, looked at once a second.
                     if !over && checked.elapsed() >= Duration::from_secs(1).min(RETRY_EVERY) {
@@ -324,6 +355,50 @@ impl Publisher {
                         }
                         }
                     }
+                    // A whole screen that gives few pictures: are there more to be had? (0.16.24)
+                    #[cfg(windows)]
+                    if let Some((monitor, copied)) = capture.monitor().filter(|_| cfg.screen && slot.on_card() && !over && retrying.is_none()) {
+                        let told = count.as_ref().and_then(|c| c.read());
+                        let other = match eyes.look(slot.arrived(), rung.fps, told, Instant::now()) {
+                            health::Do::Nothing => None,
+                            health::Do::Count => {
+                                count = Some(dupl::Count::start(monitor));
+                                None
+                            }
+                            health::Do::OtherWay(why) if copied => {
+                                debug!("video: {why}, and it's the screen's copy already");
+                                eyes.no_other_way();
+                                None
+                            }
+                            health::Do::OtherWay(why) => Some((true, why)),
+                            health::Do::Back(why) => Some((false, why)),
+                        };
+                        if !eyes.counting() {
+                            count = None;
+                        }
+                        if let Some((copy, why)) = other {
+                            warn!("video: {why}; {}", if copy { "copying the screen instead" } else { "back to Windows' capture" });
+                            capture::copy_screens(copy);
+                            match restart.as_mut().map(|f| f()) {
+                                Some(Ok(c)) => {
+                                    capture = c;
+                                    kf.store(true, Ordering::Relaxed);
+                                    // (It couldn't be copied after all, so it's Windows' capture anew.)
+                                    if copy && !capture.monitor().is_some_and(|m| m.1) {
+                                        eyes.no_other_way();
+                                    } else if copy {
+                                        on_event(CaptureEvent::Restarted(why));
+                                    }
+                                }
+                                Some(Err(e)) => {
+                                    warn!("video: that didn't work ({e:#})");
+                                    capture::copy_screens(!copy);
+                                    eyes.no_other_way();
+                                }
+                                None => eyes.no_other_way(),
+                            }
+                        }
+                    }
                     // (Waiting for a new frame no longer than until the next is due, a quarter
                     // of a frame early: 0.13.26.)
                     let wait = if last.is_none() {
@@ -336,6 +411,14 @@ impl Publisher {
                     if let Some(dt) = now.checked_duration_since(window).filter(|d| d.as_secs() >= 1) {
                         sts.sent_fps.store((sent as f64 / dt.as_secs_f64()).round() as u32, Ordering::Relaxed);
                         sts.still.store(fresh_sent == 0 && sent != 0, Ordering::Relaxed);
+                        if cfg.screen {
+                            #[cfg(windows)]
+                            let (shown, blind, copied, way) = (eyes.saw().1, eyes.blind(rung.fps), capture.monitor().is_some_and(|m| m.1), card.failed.is_none().then(|| card.way_name()));
+                            #[cfg(not(windows))]
+                            let (shown, blind, copied, way) = (None, false, false, None);
+                            let size = last.as_ref().map_or((0, 0), |f| f.size());
+                            said = Some(telling.second(&sts, &lk, slot.arrived(), sent, dt, Going { cfg: &cfg, rung, shown, blind, copied, way, size }));
+                        }
                         (sent, fresh_sent, window) = (0, 0, now);
                     }
                     let have_new = fresh.is_some();
@@ -407,6 +490,7 @@ impl Publisher {
                     };
                     if behind && !want_key {
                         sts.skipped.fetch_add(1, Ordering::Relaxed);
+                        telling.held += have_new as u32;
                         #[cfg(windows)]
                         going.held(have_new);
                         continue;
@@ -465,7 +549,7 @@ impl Publisher {
                             let bps = (cfg.fps.max(1) as u64 * target_now as u64 / rung.fps.max(1) as u64).min(2 * cfg.bitrate as u64) as u32;
                             match card.frame(cf, tw, th, cfg.fps, bps, want_key) {
                                 Ok(packets) => {
-                                    for p in packets {
+                                    for mut p in packets {
                                         sts.frames.fetch_add(1, Ordering::Relaxed);
                                         sts.bytes.fetch_add(p.data.len() as u64, Ordering::Relaxed);
                                         sts.width.store(tw as u64, Ordering::Relaxed);
@@ -474,6 +558,9 @@ impl Publisher {
                                             last_key = Some(now);
                                         }
                                         going.made(p.key, &p.data);
+                                        if let Some(n) = said.take() {
+                                            n.put_in(&mut p.data);
+                                        }
                                         sink(EncodedFrame { data: p.data, keyframe: p.key }, tw, th);
                                         sent += 1;
                                     }
@@ -532,7 +619,7 @@ impl Publisher {
                                     last_encode = now;
                                     next_due = (next_due + period).max(now);
                                     if let Some(yuv) = lent {
-                                        if encode_yuv(&mut enc, &yuv, &sts, &mut sink, &mut tries, &mut last_key, now) {
+                                        if encode_yuv(&mut enc, &yuv, &sts, &mut said, &mut sink, &mut tries, &mut last_key, now) {
                                             sent += 1;
                                             going.out();
                                         }
@@ -582,7 +669,7 @@ impl Publisher {
                             continue;
                         }
                     };
-                    if encode_yuv(&mut enc, &yuv, &sts, &mut sink, &mut tries, &mut last_key, now) {
+                    if encode_yuv(&mut enc, &yuv, &sts, &mut said, &mut sink, &mut tries, &mut last_key, now) {
                         sent += 1;
                         #[cfg(windows)]
                         going.out();
@@ -607,13 +694,108 @@ impl Publisher {
     }
 }
 
-/// A picture through the processor's encoder and out: whether one went out.
-fn encode_yuv(enc: &mut H264Encoder, yuv: &codec::I420, sts: &PublisherStats, sink: &mut EncodedSink, tries: &mut std::collections::VecDeque<bool>, last_key: &mut Option<Instant>, now: Instant) -> bool {
+/// A share's second, for its note.
+struct Going<'a> {
+    cfg: &'a PublisherConfig,
+    rung: adapt::Rung,
+    /// Pictures the monitor showed, when that was counted; and that the capture misses most of them.
+    shown: Option<u32>,
+    blind: bool,
+    /// It's captured by the screen's copy (`dupl`).
+    copied: bool,
+    /// How the graphics card's encoder is asked, when that's what makes the pictures.
+    way: Option<&'static str>,
+    size: (u32, u32),
+}
+
+/// Counts a share a second at a time, for what it says about itself (0.16.24, see `note`).
+struct Telling {
+    arrived: u64,
+    bytes: u64,
+    /// New pictures kept back because the road was behind, this second.
+    held: u32,
+}
+
+impl Telling {
+    fn new(arrived: u64, sts: &PublisherStats) -> Telling {
+        Telling { arrived, bytes: sts.bytes.load(Ordering::Relaxed), held: 0 }
+    }
+
+    /// The second (`dt`) that's gone by, `sent` pictures of it sent.
+    fn second(&mut self, sts: &PublisherStats, link: &SendLink, arrived: u64, sent: u32, dt: Duration, g: Going) -> note::Note {
+        let each = |n: u64| (n as f64 / dt.as_secs_f64()).round() as u32;
+        let bytes = sts.bytes.load(Ordering::Relaxed);
+        let (came, held) = (each(arrived.saturating_sub(self.arrived)), each(self.held as u64));
+        let kbps = each(bytes.saturating_sub(self.bytes) * 8 / 1000);
+        (self.arrived, self.bytes, self.held) = (arrived, bytes, 0);
+        let sent = each(sent as u64);
+        let by_road = *link.held_by.lock();
+        let why = why_few(came, sent, held, g.rung.fps, g.cfg.fps, g.blind);
+        note::Note {
+            pyr: env!("CARGO_PKG_VERSION").into(),
+            why,
+            came,
+            sent,
+            fps: g.cfg.fps,
+            shown: g.shown,
+            eyes: if g.copied { "copy" } else { "windows" }.into(),
+            by: match sts.encoder.load(Ordering::Relaxed) {
+                ENCODER_NVIDIA => "NVIDIA",
+                ENCODER_AMD => "AMD",
+                ENCODER_INTEL => "Intel",
+                ENCODER_CARD => "the graphics card",
+                _ => "the processor",
+            }
+            .into(),
+            way: g.way.unwrap_or_default().into(),
+            size: g.size,
+            kbps,
+            of_kbps: g.cfg.bitrate / 1000,
+            road: by_road.map_or(String::new(), |r| r.0.into()),
+            whose: by_road.and_then(|r| r.1),
+        }
+    }
+}
+
+/// Why a share sends fewer pictures than it could: `came` from the capture in a second, `sent`, and `held`
+/// back for the road; `now` a second it's sent at for the road's sake, of the `fps` asked for; `blind`:
+/// the capture's known to miss most of what the screen shows.
+fn why_few(came: u32, sent: u32, held: u32, now: u32, fps: u32, blind: bool) -> note::Why {
+    if sent * 10 >= fps * 8 {
+        note::Why::Fine
+    } else if held * 5 >= came.min(now).max(1) {
+        note::Why::Road
+    } else if blind {
+        note::Why::Capture
+    } else if came * 10 >= now * 7 {
+        // Plenty to send: no more went than the road's let have, or fewer than there were.
+        if now < fps && sent * 10 >= came.min(now) * 7 { note::Why::Road } else { note::Why::Encoder }
+    } else {
+        note::Why::Still
+    }
+}
+
+/// A picture through the processor's encoder and out (with `said`, if there's something to say): whether
+/// one went out.
+#[allow(clippy::too_many_arguments)]
+fn encode_yuv(
+    enc: &mut H264Encoder,
+    yuv: &codec::I420,
+    sts: &PublisherStats,
+    said: &mut Option<note::Note>,
+    sink: &mut EncodedSink,
+    tries: &mut std::collections::VecDeque<bool>,
+    last_key: &mut Option<Instant>,
+    now: Instant,
+) -> bool {
     let skipped_before = enc.skipped;
     let went = match enc.encode(yuv) {
-        Ok(Some(e)) => {
+        Ok(Some(mut e)) => {
             sts.frames.fetch_add(1, Ordering::Relaxed);
             sts.bytes.fetch_add(e.data.len() as u64, Ordering::Relaxed);
+            if let Some(n) = said.take() {
+                n.put_in(&mut e.data);
+            }
             sts.width.store(yuv.width as u64, Ordering::Relaxed);
             sts.height.store(yuv.height as u64, Ordering::Relaxed);
             if e.keyframe {
@@ -900,6 +1082,9 @@ impl Receiver {
                             // Catching up (the next one's here already): only the newest
                             // picture is worth showing.
                             let show = old || !pending.contains_key(&(exp + 1));
+                            if let Some(n) = note::Note::read(&f.data) {
+                                store.say(key, n);
+                            }
                             match dec.decode(&f.data, show) {
                                 Ok(Some(d)) => {
                                     st.frames.fetch_add(1, Ordering::Relaxed);
@@ -975,6 +1160,31 @@ impl Drop for Receiver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.16.24) What a share tells whoever's watching it: why few pictures come, when few do.
+    #[test]
+    fn a_share_says_why_few_pictures_go_out() {
+        use note::Why::*;
+        // (came from the capture, sent, held back, a second it's sent at, asked for, misses the screen)
+        for (came, sent, held, now, fps, blind, why) in [
+            (60, 59, 0, 60, 60, false, Fine),
+            (120, 50, 0, 60, 60, false, Fine),
+            // A window sitting still, a film.
+            (8, 8, 0, 60, 60, false, Still),
+            (0, 2, 0, 60, 60, false, Still),
+            (24, 24, 0, 60, 60, false, Still),
+            // Gonz's, on 0.16.22: his screen had 58.
+            (8, 8, 0, 30, 30, true, Capture),
+            // The same on 0.16.23, at 1080p: half its frame rate for want of a road.
+            (60, 15, 0, 15, 30, false, Road),
+            (60, 30, 30, 60, 60, false, Road),
+            // Plenty captured, and it doesn't come out.
+            (60, 12, 0, 60, 60, false, Encoder),
+            (60, 45, 0, 60, 60, false, Encoder),
+        ] {
+            assert_eq!(why_few(came, sent, held, now, fps, blind), why, "{came} came, {sent} sent, {held} held, at {now} of {fps}");
+        }
+    }
 
     /// A capture that has already stopped working (its thread is done).
     fn broken() -> CaptureHandle {

@@ -55,6 +55,8 @@ struct Reading {
     react: Duration,
     level: f64,
     room: Option<f64>,
+    /// Whose road it is, when it's a viewer's.
+    whose: Option<u32>,
 }
 
 /// Our own connection's signals, or a viewer's (a cut for one shows on the other's only by
@@ -113,6 +115,7 @@ pub struct RateControl {
     /// No raising before this (after backing off, while the effect isn't visible yet).
     hold_until: Instant,
     last_cut: Option<Instant>,
+    cut_for: (&'static str, Option<u32>),
     /// What the last cut was for, and how bad it was then.
     cut_level: Option<(&'static str, f64)>,
     /// What got through when we last overshot: going past it is careful.
@@ -157,6 +160,7 @@ impl RateControl {
             target: start_bps.clamp(MIN_BPS, max_bps.max(MIN_BPS)) as f64,
             hold_until: now,
             last_cut: None,
+            cut_for: ("", None),
             cut_level: None,
             capacity: None,
             ceiling: None,
@@ -181,6 +185,13 @@ impl RateControl {
 
     pub fn target(&self) -> u32 {
         self.target as u32
+    }
+
+    /// What keeps it under the preset's bitrate, if something does (0.16.24, for `note::Note`): what it
+    /// last backed off for ("queue", "late" and "loss" on our own road, "viewer" and "viewer_loss" on a
+    /// viewer's), and whose road that is.
+    pub fn held_by(&self) -> Option<(&'static str, Option<u32>)> {
+        (self.last_cut.is_some() && self.target < 0.9 * self.max).then_some(self.cut_for)
     }
 
     /// A frame went to QUIC.
@@ -259,15 +270,16 @@ impl RateControl {
     /// What the network says now, from our connection and the viewers': the worst of them,
     /// with how long a cut takes to show there and how bad it is (ms).
     fn signal(&self, now: Instant) -> Reading {
-        let mut worst = Reading { signal: Signal::Fine, why: "fine", react: Duration::ZERO, level: 0.0, room: None };
+        let mut worst = Reading { signal: Signal::Fine, why: "fine", react: Duration::ZERO, level: 0.0, room: None, whose: None };
         // (A cut shows on our own connection a round trip later; on a viewer's, after it has
         // reached them too, and the report back (sent every half second).)
         let ours = self.srtt + Duration::from_millis(250);
-        let mut see = |signal: Signal, why: &'static str, react: Duration, level: f64, room: Option<f64>| {
+        let mut read = |signal: Signal, why: &'static str, react: Duration, level: f64, room: Option<f64>, whose: Option<u32>| {
             if signal > worst.signal || (signal == worst.signal && signal != Signal::Fine && level > worst.level) {
-                worst = Reading { signal, why, react, level, room };
+                worst = Reading { signal, why, react, level, room, whose };
             }
         };
+        let mut see = |signal, why, react, level, room| read(signal, why, react, level, room, None);
         // (Sending little, a round trip that grew is someone else's traffic: not ours to make room
         // for, 0.13.21.)
         if !self.app_limited {
@@ -297,6 +309,7 @@ impl RateControl {
             if now.duration_since(*at) > Duration::from_secs(3) {
                 continue;
             }
+            let mut see = |signal, why, react, level, room| read(signal, why, react, level, room, Some(r.session));
             let theirs = ours + Duration::from_millis(r.rtt_ms as u64 + 500);
             let (over, severe) = late_limits(Duration::from_millis(r.rtt_ms as u64));
             let (late, queue) = (Duration::from_millis(r.late_ms as u64), Duration::from_millis(r.queue_ms as u64));
@@ -460,6 +473,7 @@ impl RateControl {
     fn cut(&mut self, to: f64, room: f64, now: Instant, hold: Duration, reading: &Reading) {
         self.target = to.max(MIN_BPS as f64).min(self.target);
         self.last_cut = Some(now);
+        self.cut_for = (reading.why, reading.whose);
         self.cut_level = Some((reading.why, reading.level));
         self.cut_ever = true;
         self.hold_until = now + hold;
@@ -711,15 +725,28 @@ impl Ladder {
         v
     }
 
-    /// The bitrate a rung needs to look as good as the preset (text needs much less: most of
-    /// it doesn't change).
+    /// The bitrate a rung is worth sending at. Text: what it needs to look as good as the preset
+    /// (much less than something that moves: most of it doesn't change).
+    ///
+    /// Something that moves (0.16.24): what keeps it fit to watch. It was nearly what the preset
+    /// itself has for each picture, so a 1080p share on a road with half of that kept its pictures as
+    /// sharp as ever and sent 15 of them a second. Gonz's did, Dec 23. A game that's a little soft and
+    /// moves as it should is far better to watch than a sharp slideshow: 30 a second is kept down to
+    /// 1.4 Mbit/s at 1080p, and 60 down to 2.8.
     pub fn needs(&self, r: Rung, content: Content) -> f64 {
-        let w = r.height as f64 * 16.0 / 9.0;
-        let bpp = match content {
-            Content::Motion => self.bpp * 0.85,
-            Content::Text => self.bpp * 0.4,
-        };
-        w * r.height as f64 * r.fps as f64 * bpp
+        /// Bits for each pixel, at the least.
+        const SOFT: f64 = 0.0225;
+        let pixels = r.height as f64 * 16.0 / 9.0 * r.height as f64;
+        let fps = r.fps as f64;
+        match content {
+            Content::Text => pixels * fps * self.bpp * 0.4,
+            Content::Motion if self.sizes => pixels * fps * self.bpp * 0.85,
+            Content::Motion => {
+                // (Under 30, a picture further from the last one needs more of its own.)
+                let worth = if fps >= 30.0 { fps } else { 30.0 * (fps / 30.0).powf(0.6) };
+                (pixels * worth * SOFT).min(pixels * fps * self.bpp * 0.85)
+            }
+        }
     }
 
     /// The rung for `target` bit/s now. `struggling`: the encoder has been skipping frames
@@ -1044,6 +1071,23 @@ mod tests {
         assert_eq!(fps, [30, 25, 20, 15]);
         let fps: Vec<u32> = Ladder::new(720, 15, 1_500_000, t0).rungs(Content::Motion).iter().map(|r| r.fps).collect();
         assert_eq!(fps, [15, 13, 10, 8]);
+        // (0.16.24) Something that moves keeps its frame rate as long as it's fit to watch, whatever the
+        // preset (Gonz's 1080p at 30, on a road with half of what it's set to, went out at 15 a second);
+        // text comes down in frames sooner, and stays sharp.
+        for (max, bps, road, moving, text) in [
+            (30, 4_000_000, 2_000_000, 30, 30),
+            (30, 4_000_000, 1_450_000, 30, 25),
+            (30, 4_000_000, 1_000_000, 15, 15),
+            (60, 6_000_000, 6_000_000, 60, 60),
+            (60, 6_000_000, 3_000_000, 60, 60),
+            (60, 6_000_000, 1_900_000, 40, 40),
+            (60, 6_000_000, 1_500_000, 30, 30),
+        ] {
+            for (what, fps) in [(Content::Motion, moving), (Content::Text, text)] {
+                let r = Ladder::new(1080, max, bps, t0).place(road, what, t0);
+                assert_eq!(r, Rung { height: 1080, fps }, "{what:?} at {max} a second, a road of {road}");
+            }
+        }
         // Far short: the frame rate comes down at once, the size never.
         let mut l = Ladder::new(1080, 60, 6_000_000, t0);
         let r = l.decide(1_000_000, Content::Motion, false, t0 + Duration::from_secs(10));
