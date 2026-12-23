@@ -109,6 +109,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   (DeepFilterNet3: only your voice gets through, no keyboard, mouse, fans or machines).
   Pyr listens for your speakers in your microphone: with headphones the echo canceller stands
   aside by itself, so it never turns your voice down while others talk.
+- **Pyr hears background noise** before your friends do: a fan, typing, a TV. A card shows you your own microphone,
+  live, going through a campfire, and what comes out the other side with voice isolation on, a click away. It's only
+  in the first minutes of a call, never while you're muted, and nothing it hears leaves your PC.
 - Voice activity or **push-to-talk** with a global key that still works in your game (mouse
   buttons 4/5 too), per-person volume, mute and deafen, and a mic test. Right-click your
   name for Mute and Deafen, as in Discord (deafening mutes you too).
@@ -692,7 +695,8 @@ Open them with the gear next to your name:
   *Standard* (WebRTC), off, or *Voice isolation* (DeepFilterNet3 cleans the sound and only
   the close voice at your mic gets through: no TV, no people across the room, however long
   the call, and on Windows 11 none of what your PC plays out of its speakers; about 1.5 ms of
-  CPU per 10 ms of audio and 30 ms more delay). Also echo cancellation, automatic gain,
+  CPU per 10 ms of audio and 30 ms more delay), and whether Pyr tells you when it hears background noise.
+  Also echo cancellation, automatic gain,
   voice quality (24–192 kbps), voice priority, the camera and its quality, and the
   screen-share quality.
 - **Notifications**: sounds and their volume (with Test), whether deleting a message asks

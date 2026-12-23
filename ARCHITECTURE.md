@@ -397,6 +397,38 @@ the stream goes out bit for bit as captured. `examples/stream_echo_eval.rs` meas
 31-37 dB of the call removed after a few seconds of talk (about 20 dB if the other program
 compresses it).
 
+## Noise around you (0.16.27)
+
+Pyr starts without voice isolation, and many people never find it. So when there's noise around someone in a call,
+Pyr says so, shows them, and offers it.
+
+- **An ear of its own** (`engine::ear`). It opens the call's microphone a second time, as another program would, and
+  only reads: nothing of the call's sound goes through it, and where a device is for one at a time (bare ALSA) there's
+  no ear. It listens for the first three minutes of a call you're not muted in, on a thread that gives way to
+  everything, for one or two percent of a core; muted, it's closed. What it hears stays in memory (the last 20
+  seconds) and goes nowhere. A bot has none, nor has anyone with voice isolation on.
+- **First, cheaply** (`engine::room`): RNNoise says what's speech, a level above the rumble (200 Hz) how loud, and you
+  are the middle of the loudest speech there's been. What's left once your sentences are taken out, and whatever comes
+  while someone in the call talks (out of speakers they'd be in the microphone too; not with headphones, which the
+  call knows of), is the room: something that goes on and on within 23 dB of you, a sound a fifth of the time within
+  22, or someone who talks whenever you stop.
+- **Then voice isolation itself** (`room::Trial`) goes over those same 20 seconds, the very code a call has, with a
+  few seconds of your own voice first to know you by. Only what it takes out is told of. That's what tells a TV
+  (nothing's left of it) from you sat further back (it keeps you), and it's why nobody's advised something that
+  wouldn't help them. It's two or three seconds of a core, once, and at most three times a call.
+- **The card** (`app::noise_card`) stands on the voice panel. What moves in it is the microphone as it is now, on its
+  way through a fire: what comes out on the right is what voice isolation would send of it, both from the trial, which
+  goes on while the card's up. It's drawn afresh at each paint and nothing's laid out for it (`eframe::again`). Turned
+  on, the fire sweeps back over all of it. It waits while Settings, a dialog or the soundboard is open, and for ten
+  minutes where Pyr can't be seen.
+- **How often** (`ear::Told`, in the settings file): once a call and once a day at most, not for a week after "Not
+  now", and never after the second, or for someone who had voice isolation on and turned it off. Settings has a switch.
+- **How well**, over the made-up call starts of `examples/room_eval.rs` (eleven people from 5 to 90 cm from the
+  microphone, in a dry room and a live one; three minutes each; the rules were set with six of the voices and the
+  other five kept for this): in a quiet room it speaks up in 3 calls of 313, all of them someone who moved a long way
+  or whispered. A fan 23 dB under your voice or louder is told of in 97%, about 20 seconds in; a TV 18 dB under in
+  three of four; typing 13 dB under always, 23 dB under never.
+
 ## Video pipeline (client)
 
 ```

@@ -757,6 +757,8 @@ pub struct AppState {
     pub safety_code: String,
     pub servers: Vec<ServerView>,
     pub call: Option<CallView>,
+    /// There's noise around me in that call that voice isolation takes out (0.16.27: see `ear`).
+    pub noise: Option<crate::ear::Noise>,
     /// The connection to the server dropped mid-call (an update restarting it, say): the call
     /// is rejoined as soon as the server is back (the camera and screen share aren't: see
     /// `resume_offer`).

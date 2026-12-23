@@ -120,6 +120,8 @@ pub struct Settings {
     pub vad_auto: bool,
     pub vad_threshold_db: f32,
     pub noise_suppression: NoiseSuppression,
+    /// Pyr says so when it hears noise around you, and that voice isolation takes it out (0.16.27: see `ear`).
+    pub noise_tips: bool,
     pub echo_cancellation: bool,
     pub auto_gain: bool,
     pub voice_bitrate_kbps: u32,
@@ -364,6 +366,7 @@ impl Default for Settings {
             vad_auto: true,
             vad_threshold_db: -50.0,
             noise_suppression: NoiseSuppression::Strong,
+            noise_tips: true,
             echo_cancellation: true,
             auto_gain: true,
             voice_bitrate_kbps: 64,
@@ -472,6 +475,9 @@ pub struct Config {
     /// My Game Master certificate from the home server (see `pyr_poker::net::HOME_SERVER`),
     /// shown to every other server's casino; renewed at home, gone when I'm no longer one.
     pub gm_cert: Option<pyr_poker::net::SignedGm>,
+    /// What was answered when Pyr said there's noise around me (0.16.27).
+    #[serde(skip_serializing_if = "is_plain")]
+    pub noise_told: crate::ear::Told,
     /// What this Pyr doesn't know (a newer one's, or 0.13.28's not rebuilt yet): kept and
     /// written back as it was.
     #[serde(flatten)]
@@ -480,6 +486,10 @@ pub struct Config {
 
 fn is_zero(n: &i64) -> bool {
     *n == 0
+}
+
+fn is_plain<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 /// How a server's shown on this PC, and what it pings me for (0.16.25): the parts of its channel list

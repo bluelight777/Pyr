@@ -705,6 +705,19 @@ else is on it. Blue: "same with youtube videos, allow them to play within PYr".
     each picture); the door could be held by whoever sent a byte now and then; a picture that came just as nobody was
     looking was thrown away; and Play said "Play" where it opens the browser.
 
+- **Pyr says when it hears noise around you** (`engine::{ear, room}`, `app::noise_card`; ARCHITECTURE.md, "Noise
+  around you"). Blue: "When someone first gets on voice chat in Pyr, It doesn't start with Voice Isolation, if you
+  detect background noise, let the person know that Pyr is detecting background noise, then recommends Voice Isolation,
+  use your /game-dev skills to make it look amazing." The voice call is as it was: nothing of `audio/`, `call.rs` or
+  the rest of what's locked was touched, which is why the ear opens the microphone for itself.
+  - Measured on the voice lab's recordings (`pyr-lab\room`; `examples/room_eval.rs`, which has the figures' scenes in
+    a list of its own making: the recordings aren't Pyr's to give away). The first rules told 1 quiet room in 23; what
+    was wrong with them the tests' made-up voices found as well as the recordings did.
+  - Tried in the app on Windows (hidden desktop, 150%, a small window) and Linux, in all 24 skins, on a sound server
+    with a microphone in it (two streams while it listens, one after), on Home, on Apps, behind Settings and the
+    soundboard. In a call on Blue's PC 59 MB with the card up, 57 after it with voice isolation on.
+  - Its tests make their own sounds; the one from end to end (`tests/noise.rs`) takes 75 seconds of real time.
+
 0.16.26 (Dec 23): YouTube plays in the chat; updates that bring only what changed; forwarding; corrections
 people can see; and all of 0.16.25, which never went out. Blue: "same with youtube videos, allow them to play
 within PYr"; "I want Pyr updates to work just like the Hearthbound update, speed it up by only updating what

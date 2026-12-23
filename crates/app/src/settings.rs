@@ -1363,6 +1363,14 @@ impl PyrApp {
                 }
             },
         );
+        if draft.noise_suppression != NoiseSuppression::Isolation {
+            toggle_row(
+                ui,
+                &mut draft.noise_tips,
+                "Tell me about background noise",
+                "For the first few minutes of a call, Pyr listens for noise around you, on this PC only, and says so if voice isolation would take it out.",
+            );
+        }
         heading(ui, "Voice processing");
         toggle_row(
             ui,

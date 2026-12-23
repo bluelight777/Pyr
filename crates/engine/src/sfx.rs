@@ -358,6 +358,33 @@ pub fn volume_beep() -> Vec<f32> {
     at_test_level(ring(&[(880.0, 0.0, 150.0, 0.5)])).into_iter().flat_map(|v| [v, v]).collect()
 }
 
+/// Voice isolation turned on from the card about the noise around you (0.16.27): a breath of noise goes off to the
+/// left and down to nothing, as the fire on the card sweeps over it, and two soft notes are what's left. (48 kHz
+/// stereo.)
+pub fn calm() -> Vec<f32> {
+    let bells = ring(&[(523.3, 700.0, 170.0, 0.24), (784.0, 830.0, 520.0, 0.28)]);
+    let (mut low, mut lower, mut seed) = ([0.0f32; 2], 0.0f32, 0x2545_f491u32);
+    let goes = 0.95 * RATE;
+    let mut out = Vec::with_capacity(bells.len() * 2);
+    for (i, bell) in bells.iter().enumerate() {
+        let t = (i as f32 / goes).min(1.0);
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        // Noise through two low passes, each further down as it goes; and without its rumble.
+        let k = 1.0 - (-std::f32::consts::TAU * 4200.0 * (0.05f32).powf(t) / RATE).exp();
+        low[0] += (seed as f32 / u32::MAX as f32 * 2.0 - 1.0 - low[0]) * k;
+        low[1] += (low[0] - low[1]) * k;
+        lower += (low[1] - lower) * 0.012;
+        let swell = (t / 0.10).min(1.0) * (1.0 - t).powf(1.6);
+        let air = (low[1] - lower) * swell * 0.34;
+        let left = 0.5 + 0.38 * t;
+        out.push(air * (2.0 * left).sqrt() + bell);
+        out.push(air * (2.0 * (1.0 - left)).sqrt() + bell);
+    }
+    out
+}
+
 /// How loud a sound is while it sounds (dBFS): the power of its 10 ms blocks that are no more
 /// than 20 dB under its loudest, averaged (what's left of a bell's ring as it fades doesn't
 /// count).
@@ -552,6 +579,25 @@ mod tests {
         assert!(render(Sound::Join).len() > render(Sound::YouJoin).len() * 3 / 2);
         assert_eq!(notes(Sound::YouJoin), &[(523.3, 0.0, 140.0, 0.5), (659.3, 80.0, 140.0, 0.5), (784.0, 160.0, 260.0, 0.5)]);
         assert_eq!(notes(Sound::Join).iter().map(|n| n.0).fold(0.0f32, f32::max), 1046.5);
+    }
+
+    /// The noise that goes as voice isolation's turned on: no louder than the chimes, off to the left and gone within
+    /// a second, and two notes after it.
+    #[test]
+    fn the_noise_goes_off_to_the_left_and_is_gone() {
+        let pcm = calm();
+        let secs = pcm.len() as f32 / 2.0 / RATE;
+        assert!((1.0..1.6).contains(&secs), "{secs} s");
+        assert!(pcm.iter().all(|v| v.abs() < 0.6));
+        // How loud each side is from there to there (dBFS).
+        let loud = |from: f32, to: f32| {
+            let part = &pcm[(from * RATE) as usize * 2..(to * RATE) as usize * 2];
+            [0, 1].map(|side| 10.0 * (part.iter().skip(side).step_by(2).map(|v| v * v).sum::<f32>() / (part.len() / 2) as f32).max(1e-12).log10())
+        };
+        let (first, then, last) = (loud(0.08, 0.2), loud(0.5, 0.68), loud(secs - 0.05, secs));
+        assert!((-42.0..-20.0).contains(&first[0]) && (first[0] - first[1]).abs() < 3.0, "{first:?}");
+        assert!(then[0] > then[1] + 4.0 && then[0] < first[0] - 8.0, "{then:?}");
+        assert!(last[0] < -40.0 && (last[0] - last[1]).abs() < 1.0, "{last:?}");
     }
 
     /// Test output's tune (0.16.18): its two notes on the left alone, then on the right alone,

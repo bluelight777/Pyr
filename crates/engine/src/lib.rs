@@ -16,6 +16,7 @@ pub mod config;
 pub mod dmfiles;
 pub mod clip;
 pub mod e2ee;
+pub mod ear;
 pub mod hotkey;
 #[cfg(target_os = "linux")]
 pub mod last_words;
@@ -26,6 +27,7 @@ pub mod ink;
 pub mod qos;
 pub mod rest;
 pub mod ring;
+pub mod room;
 
 /// Problems found where there's no app state at hand (saving settings, a background upload):
 /// shown as error notices by the app (`take_errors`).
@@ -199,6 +201,8 @@ pub struct Shared {
     pub(crate) afk: afk::Afk,
     /// The last shortcut that went off (see `anywhere_key`).
     last_press: Mutex<hotkey::LastPress>,
+    /// Listens for noise around me in a call (see `ear`).
+    ear: Mutex<Option<ear::Ear>>,
     /// What people draw on the call's screen shares, and my pen (see `ink`).
     pub ink: Arc<ink::Ink>,
     pub(crate) pen: Mutex<ink::Pen>,
@@ -757,7 +761,8 @@ impl Shared {
     }
 
     /// Copy live call info (speaking, stats, E2EE status) into the UI state.
-    pub fn refresh_call_view(&self) {
+    pub fn refresh_call_view(self: &Arc<Self>) {
+        let noise = self.mind_the_ear();
         let snapshot = {
             let guard = self.call.lock();
             let Some(c) = guard.as_ref() else { return };
@@ -812,6 +817,7 @@ impl Shared {
         let mut news = false;
         let mut st = self.state.write();
         st.mic_level_db = mic_db;
+        news |= std::mem::replace(&mut st.noise, noise) != noise;
         if let Some(cv) = st.call.as_mut() {
             fn put<T: PartialEq>(to: &mut T, now: T, news: &mut bool) {
                 if *to != now {
@@ -973,6 +979,7 @@ impl Engine {
                 .map(|e| ServerView::new(e.key.clone(), e.name.clone(), format!("{}:{}", e.host, e.port)))
                 .collect(),
             call: None,
+            noise: None,
             toasts: Vec::new(),
             bug_send: Default::default(),
             bug_sends_done: 0,
@@ -1053,6 +1060,7 @@ impl Engine {
             video_rates: Arc::default(),
             afk: Default::default(),
             last_press: Default::default(),
+            ear: Mutex::default(),
             ink: Arc::default(),
             pen: Mutex::default(),
             next_line: Default::default(),
@@ -4412,6 +4420,28 @@ impl Engine {
         Some((a.controls.mic_level_db(), a.controls.transmitting.load(Ordering::Relaxed)))
     }
 
+    /// The card about the noise around me (0.16.27, see `ear`): what it shows moving...
+    pub fn noise_lanes(&self) -> Option<ear::Lanes> {
+        self.shared.noise_lanes()
+    }
+
+    /// ... that it's there to see...
+    pub fn noise_seen(&self) {
+        self.shared.noise_seen();
+    }
+
+    /// ... Turn on Voice Isolation...
+    pub fn noise_turn_on(&self) {
+        let settings = self.shared.state.read_recursive().settings.clone();
+        self.shared.noise_goes();
+        self.update_settings(Settings { noise_suppression: config::NoiseSuppression::Isolation, ..settings });
+    }
+
+    /// ... and Not now.
+    pub fn noise_not_now(&self) {
+        self.shared.noise_not_now();
+    }
+
     // ------------------------------------------------------------ settings
 
     /// The games' volume (0.13.4) as it's moved: heard at once; kept (in the settings file)
@@ -4446,6 +4476,12 @@ impl Engine {
         }
         if settings.noise_suppression == config::NoiseSuppression::Isolation && old.noise_suppression != settings.noise_suppression {
             audio::dfn::preload();
+        }
+        // (Voice isolation turned off by hand: Pyr doesn't recommend it to them any more.)
+        if old.noise_suppression == config::NoiseSuppression::Isolation && old.noise_suppression != settings.noise_suppression {
+            let mut cfg = self.shared.config.lock();
+            cfg.noise_told.knows();
+            self.shared.save_config_locked(&cfg);
         }
         // Restart audio so device/processing changes take effect.
         let audio_changed = old.input_device != settings.input_device

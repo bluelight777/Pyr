@@ -258,6 +258,8 @@ pub enum Act {
     /// How loud I'm sent (0 to 2), as the mixer's MY MIC fader moves.
     InputGain { gain: f32, save: bool },
     Settings(Settings),
+    /// What was answered to the card about the noise around me (0.16.27).
+    Noise(crate::noise_card::Answer),
     MicTest(bool),
     /// Settings → Voice & Video's Test output (0.16.18), or with `beep` the beep when Output
     /// volume is let go of.
@@ -694,6 +696,8 @@ pub struct UiState {
     /// What's drawn over everything this frame that a program open inside Pyr must keep
     /// clear of (toasts, a call ringing).
     pub overlay_rects: Vec<Rect>,
+    /// Where the voice panel is, and the pass it was drawn in: the noise card stands on it.
+    pub voice_panel: Option<(Rect, u64)>,
     /// Text selected in a conversation, and the messages' right-click menu.
     pub sel: crate::select::Selection,
     /// Settings opens this tab next frame (one tab sending you to another).
@@ -789,6 +793,8 @@ pub struct PyrApp {
     /// Everyone's voice meters in my call, eased for drawing, and how they look (Settings, as it was
     /// when the window was last laid out).
     pub meters: crate::meter::Meters,
+    /// The card about the noise around me, while it's there.
+    pub noise: Option<crate::noise_card::Card>,
     meter_style: crate::meter::Style,
     /// The videos in the window, as it was last laid out (see `paint_again`).
     videos_shown: Vec<VideoKey>,
@@ -839,6 +845,7 @@ impl PyrApp {
             title_shown: title.clone(),
             title,
             meters: Default::default(),
+            noise: None,
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
             films: Default::default(),
@@ -1063,6 +1070,7 @@ impl PyrApp {
             Act::InputGain { gain, save } => e.set_input_gain(gain, save),
             Act::BoardVolume { volume, save } => e.set_soundboard_volume(volume, save),
             Act::BoardMuted(off) => e.mute_soundboard_here(off),
+            Act::Noise(what) => self.noise_answered(what),
             Act::Settings(s) => {
                 if e.shared.config_dir == pyr_engine::config::config_dir(None) {
                     crate::autostart::apply(s.start_with_windows);
@@ -1494,6 +1502,13 @@ impl PyrApp {
         }
     }
 
+    /// And the noise card's fire.
+    fn move_noise(&self) {
+        if self.noise_moves() {
+            eframe::again::at(crate::images::next_beat(Duration::from_millis(12)));
+        }
+    }
+
     /// Moves the pictures that play in the window on (`pass`: when it was last laid out), and has it
     /// painted again when the next of them has another frame.
     fn play_pictures(&mut self, pass: u64) {
@@ -1521,6 +1536,7 @@ impl eframe::App for PyrApp {
             self.new_picture(key, &frame);
         }
         self.move_meters();
+        self.move_noise();
         self.play_pictures(ctx.cumulative_pass_nr().wrapping_sub(1));
         true
     }
@@ -1928,6 +1944,7 @@ impl eframe::App for PyrApp {
         }
         self.meter_style = crate::meter::Style::from_setting(&engine.state().settings.voice_meter);
         self.move_meters();
+        self.move_noise();
         self.videos_shown.clear();
         crate::watchdog::step("waiting to read the shared state");
         let chimes = {
@@ -2590,6 +2607,7 @@ impl PyrApp {
             self.viewer(ctx, st, acts);
             self.incoming_call_card(ctx, st, acts);
             self.invite_cards(ctx, st, acts);
+            self.noise_card(ctx, st, acts);
             self.handshake_cards(ctx, st, acts);
             self.toasts(ctx, st, acts);
             return;
@@ -2605,6 +2623,7 @@ impl PyrApp {
             self.drop_files(ctx, st, acts);
             self.incoming_call_card(ctx, st, acts);
             self.invite_cards(ctx, st, acts);
+            self.noise_card(ctx, st, acts);
             self.handshake_cards(ctx, st, acts);
             self.toasts(ctx, st, acts);
             return;
@@ -2696,6 +2715,7 @@ impl PyrApp {
         self.drop_files(ctx, st, acts);
         self.incoming_call_card(ctx, st, acts);
         self.invite_cards(ctx, st, acts);
+        self.noise_card(ctx, st, acts);
         self.handshake_cards(ctx, st, acts);
         self.toasts(ctx, st, acts);
     }
@@ -3866,6 +3886,7 @@ impl PyrApp {
     }
 
     pub(crate) fn voice_panel(&mut self, ui: &mut egui::Ui, st: &AppState, call: &pyr_engine::state::CallView, acts: &mut Vec<Act>) {
+        self.ui.voice_panel = Some((ui.max_rect().expand2(vec2(10.0, 8.0)), ui.ctx().cumulative_pass_nr()));
         let server = st.server(&call.server_key);
         // (A voice channel's name, or "@" and who you're calling.)
         let channel_name = st.call_place(&call.server_key, call.channel_id);

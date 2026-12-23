@@ -48,6 +48,7 @@ mod menu;
 mod meter;
 mod mixer;
 mod moving;
+mod noise_card;
 mod ringtone;
 mod server_card;
 mod server_gifs;
@@ -410,21 +411,33 @@ fn main() -> eframe::Result<()> {
 }
 
 /// Development builds only: `PYR_DEV_VOICE` puts a made-up voice in place of the
-/// microphone (`speech`: words and pauses, deep and bright sounds; anything else: silence),
-/// and plays nothing, to see voice meters and speaking rings on a PC without sound. Never in
-/// release builds.
+/// microphone (`speech`: words and pauses, deep and bright sounds; a WAV file, 48 kHz mono of 16
+/// bits: that, over and over; anything else: silence), and plays nothing, to see voice meters and
+/// speaking rings on a PC without sound. Never in release builds.
 #[cfg(debug_assertions)]
 fn dev_voice() -> Option<pyr_engine::AudioIoFactory> {
     use pyr_engine::audio::{AudioInput, AudioOutput};
     let v = pyr_proto::env_var("DEV_VOICE").filter(|v| !v.is_empty())?;
     let speech = v == "speech";
+    // (The sound's from the 45th byte on, in a file with nothing else in it.)
+    let file: std::sync::Arc<Vec<f32>> = std::sync::Arc::new(if v.ends_with(".wav") {
+        std::fs::read(&v).unwrap_or_default().get(44..).unwrap_or_default().chunks_exact(2).map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0).collect()
+    } else {
+        Vec::new()
+    });
     Some(Box::new(move |_settings| {
         let mut voice = DevVoice::default();
+        let (file, mut at) = (file.clone(), 0);
         let input: Box<dyn FnMut(&mut [f32]) + Send> = Box::new(move |out| {
             if speech {
                 voice.fill(out)
-            } else {
+            } else if file.is_empty() {
                 out.fill(0.0)
+            } else {
+                for o in out.iter_mut() {
+                    *o = file[at];
+                    at = (at + 1) % file.len();
+                }
             }
         });
         (AudioInput::Synthetic(input), AudioOutput::None)
