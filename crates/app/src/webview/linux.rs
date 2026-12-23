@@ -58,7 +58,12 @@ const WORDS: &[&str] = &[
     "--password-store=basic",
     // (Play was pressed in Pyr: the page needn't ask for a click of its own.)
     "--autoplay-policy=no-user-gesture-required",
+    // (Its own menus and boxes, which aren't seen here: GTK or Qt would look for a desktop to show them on, and where
+    // there's none by the usual name, on Hyprland or on X, Qt ends the browser.)
+    "--ui-toolkit=fallback",
 ];
+/// What says which desktop it's on: asked for its colors, that'd bring Qt in after all.
+const DESKTOP: &[&str] = &["XDG_CURRENT_DESKTOP", "DESKTOP_SESSION", "KDE_FULL_SESSION", "GNOME_DESKTOP_SESSION_ID", "XDG_SESSION_DESKTOP"];
 /// What Brave asks about on its first run, answered: nothing's told of how it's used.
 const ANSWERED: &str = r#"{"brave":{"p3a":{"enabled":false,"notice_acknowledged":true},"stats":{"reporting_enabled":false}}}"#;
 /// Once this many pictures in a row haven't been painted, Pyr's window is out of sight: on Wayland nothing else says
@@ -120,7 +125,9 @@ impl Own {
             std::thread::Builder::new().name("pyr-web".into()).spawn(move || {
                 let _going = going;
                 let went = folder().and_then(|f| {
-                    let went = run(&page, size, &f, &from, woken, &shared);
+                    // (Whatever happens in there, the folder goes, and it's said that it's over.)
+                    let run = std::panic::AssertUnwindSafe(|| run(&page, size, &f, &from, woken, &shared));
+                    let went = std::panic::catch_unwind(run).unwrap_or_else(|_| Err(std::io::Error::other("something went wrong in it")));
                     tidy(&f);
                     went
                 });
@@ -187,7 +194,8 @@ impl Browser {
         let mut c = Command::new(program);
         c.args(WORDS).arg(own).arg(format!("--window-size={},{}", size.w, size.h)).arg(format!("--app={at}"));
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
-        // (It can only find the one screen; and what it leaves among the temporary files is in its folder.)
+        DESKTOP.iter().for_each(|v| _ = c.env_remove(v));
+        // (It finds the one screen; and what it leaves among the temporary files is in its folder.)
         c.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env("WAYLAND_SOCKET", "3").env("TMPDIR", folder.join("tmp"));
         let screen = its.as_raw_fd();
         // SAFETY: run between the fork and the browser: only calls that may be made there.
@@ -439,6 +447,19 @@ mod tests {
         wait("the link", || {
             heard.extend(web.said());
             heard.contains(&Said::Link(String::new()))
+        });
+        // Dragged a little way, as a click can be: the page stays there too. (Till 0.16.27 went out, the browser fell
+        // over: it had nothing to drag with on this screen.)
+        for (what, x) in [(Mouse::Move, 440), (Mouse::Down, 440), (Mouse::Move, 446), (Mouse::Move, 460), (Mouse::Move, 480), (Mouse::Up, 480)] {
+            web.does(Do::Mouse(what, x, 304, what == Mouse::Down));
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        std::thread::sleep(Duration::from_millis(600));
+        web.does(Do::Run("tell('still here')".into()));
+        wait("the page, after a link was dragged", || {
+            heard.extend(web.said());
+            assert!(!heard.iter().any(|s| matches!(s, Said::Over(_))), "{heard:?}");
+            heard.contains(&Said::Words("still here".into()))
         });
         // Its own full screen, and out of it.
         std::thread::sleep(Duration::from_millis(600));

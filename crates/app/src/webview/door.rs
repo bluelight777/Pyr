@@ -10,21 +10,32 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-/// `tell(...)` in the page: each thing it says once the one before has come.
-pub const TELL: &str = r#"(() => { let last = Promise.resolve(); return (t) => { last = last.then(() => fetch("/{word}/say", { method: "POST", body: String(t) })).catch(() => {}); }; })()"#;
+/// What it says goes to `<what>` here: each thing once the one before has come.
+macro_rules! post {
+    ($what:literal) => {
+        concat!(r#"(() => { let last = Promise.resolve(); return (t) => { last = last.then(() => fetch("/{word}/"#, $what, r#"", { method: "POST", body: String(t) })).catch(() => {}); }; })()"#)
+    };
+}
+/// `tell(...)` in the page.
+pub const TELL: &str = post!("say");
 /// What's added to a page: it hears what it's told, and says when something in it fills the screen.
-const EARS: &str = r#"<script>
+const EARS: &str = concat!(
+    r#"<script>
 new EventSource("/{word}/hear").onmessage = (e) => (0, eval)(JSON.parse(e.data));
-document.addEventListener("fullscreenchange", () => fetch("/{word}/full", { method: "POST", body: document.fullscreenElement ? "on" : "off" }));
-</script>"#;
+{ const full = "#,
+    post!("full"),
+    r#"; document.addEventListener("fullscreenchange", () => full(document.fullscreenElement ? "on" : "off")); }
+</script>"#
+);
 /// The longest thing it can say, and as much of what comes with a request as is read.
 const LONGEST: u64 = 16 << 10;
-/// No more than this many are heard at once.
+/// No more than this many are heard at once, and none for longer than this.
 const MOST: usize = 32;
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// What came through it.
 pub enum Came {
@@ -69,16 +80,23 @@ impl Door {
                 if i.shut.load(Ordering::Acquire) {
                     return;
                 }
-                let Ok(s) = s else { continue };
+                // (None to be had just now, with too many files open, say: again in a moment, not at once and at once.)
+                let Ok(s) = s else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
                 if i.heard.fetch_add(1, Ordering::AcqRel) >= MOST {
                     i.heard.fetch_sub(1, Ordering::AcqRel);
                     continue;
                 }
-                let (i, came) = (i.clone(), came.clone());
-                let _ = std::thread::Builder::new().name("pyr-web-hear".into()).spawn(move || {
-                    let _ = i.answer(s, came.as_ref());
-                    i.heard.fetch_sub(1, Ordering::AcqRel);
+                let (hears, came) = (i.clone(), came.clone());
+                let heard = std::thread::Builder::new().name("pyr-web-hear".into()).spawn(move || {
+                    let _ = hears.answer(s, came.as_ref());
+                    hears.heard.fetch_sub(1, Ordering::AcqRel);
                 });
+                if heard.is_err() {
+                    i.heard.fetch_sub(1, Ordering::AcqRel);
+                }
             }
         })?;
         Ok(Self { inside, port })
@@ -109,11 +127,24 @@ impl Drop for Door {
     }
 }
 
+/// What someone asks, and not a moment after that: however slowly it comes.
+struct Till(TcpStream, Instant);
+
+impl Read for Till {
+    fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.1.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        self.0.set_read_timeout(Some(left))?;
+        self.0.read(to)
+    }
+}
+
 impl Inside {
     fn answer(&self, mut s: TcpStream, came: &(impl Fn(Came) + ?Sized)) -> std::io::Result<()> {
-        s.set_read_timeout(Some(Duration::from_secs(10)))?;
         s.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let mut r = BufReader::new(s.try_clone()?.take(LONGEST));
+        let mut r = BufReader::new(Till(s.try_clone()?, Instant::now() + PATIENCE).take(LONGEST));
         let (mut line, mut first, mut long, mut host) = (String::new(), String::new(), 0u64, false);
         loop {
             line.clear();
@@ -252,8 +283,8 @@ mod tests {
         // Shut, it's let go of, and nobody else gets in.
         let port = door.port;
         drop(door);
-        let mut l = String::new();
-        assert!(matches!(r.read_line(&mut l), Ok(n) if n <= 2));
+        let mut rest = String::new();
+        assert!(matches!(r.read_to_string(&mut rest), Ok(n) if n <= 2), "{rest:?}");
         std::thread::sleep(Duration::from_millis(100));
         assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
     }

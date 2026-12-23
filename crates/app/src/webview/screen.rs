@@ -28,6 +28,9 @@ use wayland_server::backend::{ClientData, ClientId, DisconnectReason, ObjectId};
 use wayland_server::protocol::wl_buffer::{self, WlBuffer};
 use wayland_server::protocol::wl_callback::{self, WlCallback};
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
+use wayland_server::protocol::wl_data_device::{self, WlDataDevice};
+use wayland_server::protocol::wl_data_device_manager::{self, WlDataDeviceManager};
+use wayland_server::protocol::wl_data_source::{self, WlDataSource};
 use wayland_server::protocol::wl_output::{self, WlOutput};
 use wayland_server::protocol::wl_pointer::{self, ButtonState, WlPointer};
 use wayland_server::protocol::wl_region::{self, WlRegion};
@@ -92,8 +95,8 @@ struct State {
     on: bool,
     /// Told once what it drew is on the screen.
     waiting: Vec<WlCallback>,
-    /// Memory of pictures gone by, for the next ones. (Asked for anew sixty times a second, eight megabytes at a
-    /// time, it cost more than the pictures did.)
+    /// Memory of pictures gone by, the latest first, for the next ones. (Asked for anew sixty times a second, eight
+    /// megabytes at a time, it cost more than the pictures did.)
     spare: Vec<Arc<Vec<u8>>>,
     drawn: Instant,
     changed: bool,
@@ -149,7 +152,7 @@ impl Buffer {
             return None;
         }
         let (w, h, row) = (self.w as usize, self.h as usize, self.row as usize);
-        let mut kept = spare.iter().position(|p| p.len() == w * h * 4 && Arc::strong_count(p) == 1).map_or_else(|| Arc::new(vec![0; w * h * 4]), |i| spare.swap_remove(i));
+        let mut kept = spare.iter().position(|p| p.len() == w * h * 4 && Arc::strong_count(p) == 1).map_or_else(|| Arc::new(vec![0; w * h * 4]), |i| spare.remove(i));
         let pixels = Arc::get_mut(&mut kept)?;
         if row == w * 4 {
             self.pool.0.read_exact_at(pixels, self.at as u64).ok()?;
@@ -193,6 +196,7 @@ impl Screen {
         d.create_global::<State, XdgWmBase, ()>(3, ());
         d.create_global::<State, ZxdgDecorationManagerV1, ()>(1, ());
         d.create_global::<State, WpCursorShapeManagerV1, ()>(1, ());
+        d.create_global::<State, WlDataDeviceManager, ()>(3, ());
         let (ours, its) = UnixStream::pair()?;
         let gone = Arc::new(AtomicBool::new(false));
         d.insert_client(ours, Arc::new(Alone(gone.clone())))?;
@@ -347,11 +351,11 @@ impl State {
         self.waiting.append(&mut s.next_waiting);
         match s.next.take() {
             Some(Some(b)) => {
-                // (It's copied, so it can have it back at once.)
-                if self.watched || s.picture.is_none() {
-                    if let Some(new) = b.data::<Buffer>().and_then(|b| b.read(&mut self.spare)) {
-                        self.spare.extend(s.picture.replace(new).map(|p| p.pixels));
-                        self.spare.truncate(4);
+                // (It's copied, so it can have it back at once. One that comes while nobody's looking too: it may be the
+                // last for long, and there's no more than one.)
+                if let Some(new) = b.data::<Buffer>().and_then(|b| b.read(&mut self.spare)) {
+                    if let Some(old) = s.picture.replace(new) {
+                        keep(&mut self.spare, old.pixels);
                     }
                 }
                 b.release();
@@ -366,6 +370,12 @@ impl State {
     }
 }
 
+/// Keeps a picture's memory for the next ones, and no more than four: of another size than it is now, they go.
+fn keep(spare: &mut Vec<Arc<Vec<u8>>>, old: Arc<Vec<u8>>) {
+    spare.insert(0, old);
+    spare.truncate(4);
+}
+
 /// Lays a picture on another that's `w` by `h`, at `x` and `y`. (Its colors are already as strong as it's opaque.)
 fn lay(out: &mut [u8], w: usize, h: usize, p: &Picture, x: i32, y: i32) {
     for row in 0..p.h {
@@ -375,6 +385,10 @@ fn lay(out: &mut [u8], w: usize, h: usize, p: &Picture, x: i32, y: i32) {
         }
         let (from, start) = ((-x).max(0) as usize, x.max(0) as usize);
         let n = p.w.saturating_sub(from).min(w.saturating_sub(start));
+        // (All of it off to one side.)
+        if n == 0 {
+            return;
+        }
         let (a, b) = ((row * p.w + from) * 4, (to as usize * w + start) * 4);
         let (src, dst) = (&p.pixels[a..a + n * 4], &mut out[b..b + n * 4]);
         if p.whole {
@@ -400,7 +414,7 @@ macro_rules! there {
         }
     )* };
 }
-there!(WlCompositor, WlSubcompositor, XdgWmBase, ZxdgDecorationManagerV1, WpCursorShapeManagerV1);
+there!(WlCompositor, WlSubcompositor, WlDataDeviceManager, XdgWmBase, ZxdgDecorationManagerV1, WpCursorShapeManagerV1);
 
 impl GlobalDispatch<WlShm, ()> for State {
     fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlShm>, _: &(), init: &mut DataInit<'_, Self>) {
@@ -630,6 +644,26 @@ impl Dispatch<WlPointer, ()> for State {
     }
 }
 
+/// Something dragged out of its window, a link say: there's nowhere for it to go, so it's over as soon as it's begun.
+/// (A browser takes it that there's this wherever there's a mouse: without it, one fell over.)
+impl Dispatch<WlDataDeviceManager, ()> for State {
+    fn request(_: &mut Self, _: &Client, _: &WlDataDeviceManager, r: wl_data_device_manager::Request, _: &(), _: &DisplayHandle, init: Init) {
+        match r {
+            wl_data_device_manager::Request::CreateDataSource { id } => _ = init.init(id, ()),
+            wl_data_device_manager::Request::GetDataDevice { id, .. } => _ = init.init(id, ()),
+            _ => {}
+        }
+    }
+}
+
+impl Dispatch<WlDataDevice, ()> for State {
+    fn request(_: &mut Self, _: &Client, _: &WlDataDevice, r: wl_data_device::Request, _: &(), _: &DisplayHandle, _: Init) {
+        if let wl_data_device::Request::StartDrag { source: Some(what), .. } = r {
+            what.cancelled();
+        }
+    }
+}
+
 impl Dispatch<WpCursorShapeManagerV1, ()> for State {
     fn request(_: &mut Self, _: &Client, _: &WpCursorShapeManagerV1, r: wp_cursor_shape_manager_v1::Request, _: &(), _: &DisplayHandle, init: Init) {
         match r {
@@ -659,6 +693,7 @@ macro_rules! unheard {
 unheard!(
     WlBuffer, wl_buffer::Request, Buffer;
     WlCallback, wl_callback::Request, ();
+    WlDataSource, wl_data_source::Request, ();
     WlOutput, wl_output::Request, ();
     WlRegion, wl_region::Request, ();
     XdgPopup, xdg_popup::Request, ();
@@ -667,15 +702,15 @@ unheard!(
 
 #[cfg(test)]
 mod tests {
-    use super::{Cursor, EACH, Hand, Screen, Seen, Shape};
+    use super::{Cursor, EACH, Hand, Picture, Screen, Seen, Shape, keep, lay};
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::{AsFd, AsRawFd, FromRawFd};
     use std::os::unix::net::UnixStream;
-    use std::sync::mpsc;
+    use std::sync::{Arc, mpsc};
     use std::time::{Duration, Instant};
 
-    use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface};
+    use wayland_client::protocol::{wl_buffer, wl_callback, wl_compositor, wl_data_device, wl_data_device_manager, wl_data_source, wl_pointer, wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface};
     use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
     use wayland_protocols::wp::cursor_shape::v1::client::{wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1};
     use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
@@ -730,6 +765,15 @@ mod tests {
             p.heard.push("back".into());
         }
     }
+    impl Dispatch<wl_data_source::WlDataSource, ()> for Program {
+        fn event(p: &mut Self, _: &wl_data_source::WlDataSource, e: wl_data_source::Event, _: &(), _: &Connection, _: &Q) {
+            if let wl_data_source::Event::Cancelled = e {
+                p.heard.push("nowhere to go".into());
+            }
+        }
+    }
+    delegate_noop!(Program: ignore wl_data_device_manager::WlDataDeviceManager);
+    delegate_noop!(Program: ignore wl_data_device::WlDataDevice);
     delegate_noop!(Program: ignore wl_compositor::WlCompositor);
     delegate_noop!(Program: ignore wl_subcompositor::WlSubcompositor);
     delegate_noop!(Program: ignore wl_subsurface::WlSubsurface);
@@ -837,6 +881,16 @@ mod tests {
         let blue = pen.buffer(&memory(&[0x0014_28dc; 6 * 4]), 6, 4, 24, wl_shm::Format::Xrgb8888);
         pen.draw(&main, &blue);
         next(&mut events, &mut p); // 8: and drawn again
+
+        // Something dragged off, a link say.
+        let drags: wl_data_device_manager::WlDataDeviceManager = reg.bind(9, 3, &q, ());
+        let link = drags.create_data_source(&q, ());
+        link.offer("text/uri-list".into());
+        drags.get_data_device(&seat, &q, ()).start_drag(Some(&link), &main, None, 1);
+        next(&mut events, &mut p); // 9: it goes nowhere
+        let gold = pen.buffer(&memory(&[0x00dc_a028; 6 * 4]), 6, 4, 24, wl_shm::Format::Xrgb8888);
+        pen.draw(&main, &gold);
+        next(&mut events, &mut p); // 10: drawn while nobody's looking
         assert!(main.is_alive());
     }
 
@@ -899,13 +953,44 @@ mod tests {
         go_to.send(()).unwrap();
         assert_eq!(picture(&until_said(&mut screen).1), Some((6, 4, vec![[20, 40, 220, 255]; 24])));
 
-        // Nobody's looking: nothing's handed over. And it's gone.
+        go_to.send(()).unwrap();
+        assert!(until_said(&mut screen).0.contains(&"nowhere to go".into()));
+        // Nobody's looking: nothing's handed over. Once somebody is, they see what it is by then.
         screen.watched(false);
+        go_to.send(()).unwrap();
+        assert_eq!(picture(&until_said(&mut screen).1), None);
+        screen.watched(true);
+        let now = screen.step(quiet.as_raw_fd(), Duration::from_millis(5)).unwrap().0;
+        assert_eq!(picture(&now), Some((6, 4, vec![[220, 160, 40, 255]; 24])));
+        // And it's gone.
         go_to.send(()).unwrap();
         let t = Instant::now();
         while screen.step(quiet.as_raw_fd(), Duration::from_millis(5)).unwrap().0 != [Seen::Gone] {
             assert!(t.elapsed() < Duration::from_secs(10));
         }
         its.join().unwrap();
+    }
+    /// Of pictures of another size than they're now, none stay to be in the way: the latest is always there for the next.
+    #[test]
+    fn a_pictures_memory_goes_to_the_next() {
+        let (mut spare, of) = (Vec::new(), |n: usize| Arc::new(vec![0u8; n]));
+        for n in [8, 8, 8, 8, 8, 16, 32] {
+            keep(&mut spare, of(n));
+            assert_eq!(spare[0].len(), n);
+        }
+        assert_eq!(spare.iter().map(|p| p.len()).collect::<Vec<_>>(), [32, 16, 8, 8]);
+    }
+
+    /// A picture that's all off to one side leaves the rest as it is.
+    #[test]
+    fn a_picture_off_the_screen_isnt_on_it() {
+        let p = Picture { w: 2, h: 2, pixels: Arc::new(vec![255; 16]), whole: true };
+        let mut out = vec![7u8; 6 * 4 * 4];
+        for (x, y) in [(6, 3), (7, 2), (4000, 3), (-2, 3), (-3, 2), (-4000, 2), (0, 4), (0, -2), (i32::MIN / 4, i32::MAX / 4)] {
+            lay(&mut out, 6, 4, &p, x, y);
+        }
+        assert!(out.iter().all(|v| *v == 7));
+        lay(&mut out, 6, 4, &p, 5, 3);
+        assert_eq!(out.iter().filter(|v| **v == 255).count(), 4);
     }
 }

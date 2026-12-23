@@ -2150,6 +2150,9 @@ impl PyrApp {
                 crate::watchdog::quitting();
                 match crate::update::install(&fetched, &version) {
                     Ok(installing) => {
+                        // (Nothing plays on under it.)
+                        self.tube = None;
+                        self.films.quiet(&self.engine, None);
                         // Windows' setup puts this Pyr's program aside and opens the new one once it's
                         // in, so everything's let go of now. Everywhere else, and when only what changed
                         // came (0.16.26), this Pyr puts it in itself (with your password first, for the

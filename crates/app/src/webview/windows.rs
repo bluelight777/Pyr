@@ -119,7 +119,9 @@ impl Own {
             tracing::warn!("web view: no thread for it: {e}");
             told.say(Said::Over("there's no room for it".into()));
         }
-        Self { to, thread: id.recv().unwrap_or(0), closing }
+        let thread = id.recv().unwrap_or(0);
+        *OPEN_ONE.lock() = Some((thread, closing.clone()));
+        Self { to, thread, closing }
     }
 
     pub fn does(&self, what: Do) {
@@ -129,9 +131,24 @@ impl Own {
     }
 
     fn wake(&self) {
-        // SAFETY: only wakes that thread; if it's over, nothing happens.
-        let _ = unsafe { PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0)) };
+        wake(self.thread);
     }
+}
+
+/// The last that was opened: its thread, and what tells it to close. (There's one at a time.)
+static OPEN_ONE: Mutex<Option<(u32, Arc<AtomicBool>)>> = Mutex::new(None);
+
+/// Pyr quits from the tray, with no window to close it from: `settle` waits for it then.
+pub fn close_open() {
+    if let Some((thread, closing)) = OPEN_ONE.lock().take() {
+        closing.store(true, Ordering::Release);
+        wake(thread);
+    }
+}
+
+fn wake(thread: u32) {
+    // SAFETY: only wakes that thread; if it's over, nothing happens.
+    let _ = unsafe { PostThreadMessageW(thread, WM_APP, WPARAM(0), LPARAM(0)) };
 }
 
 impl Drop for Own {

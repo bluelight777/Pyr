@@ -703,12 +703,14 @@ fn quit_now(from: &str) -> ! {
         unsafe {
             let _ = ShowWindow(main, SW_HIDE);
         }
-        // Programs open inside Pyr close with it.
+        // Programs open inside Pyr close with it, and a video of YouTube's.
         crate::plugins::programs::close_all_now();
+        crate::webview::close_open();
         // Leave voice, save settings and read markers, close server connections.
         engine.shutdown();
         // A moment for those goodbyes to go out before the process ends.
         std::thread::sleep(Duration::from_millis(300));
+        crate::webview::settle(Duration::from_millis(800));
     }
     std::process::exit(0);
 }

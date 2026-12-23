@@ -100,6 +100,9 @@ pub fn settle(most: Duration) {
     }
 }
 
+#[cfg(windows)]
+pub use own::close_open;
+
 /// How big its picture is, in pixels, and how many of them go to one of the page's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Size {
@@ -288,11 +291,11 @@ mod tests {
         there.iter().for_each(|f| std::fs::create_dir_all(f.join("in it")).unwrap());
         let mine = folder().unwrap();
         assert_eq!([&there[0], &there[1], &there[2], &mine].map(|f| f.exists()), [false, true, true, true]);
-        assert_ne!(folder().unwrap(), mine);
+        let next = folder().unwrap();
+        assert_ne!(next, mine);
         #[cfg(unix)]
         assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&mine).unwrap().permissions()) & 0o777, 0o700);
-        let n: u32 = mine.to_string_lossy().rsplit('-').next().unwrap().parse().unwrap();
-        for f in [there[1].clone(), there[2].clone(), mine, std::env::temp_dir().join(format!("{FOLDER}{}-{}", std::process::id(), n + 1))] {
+        for f in [there[1].clone(), there[2].clone(), mine, next] {
             let _ = std::fs::remove_dir_all(f);
         }
     }

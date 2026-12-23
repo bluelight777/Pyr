@@ -445,7 +445,7 @@ impl crate::app::PyrApp {
         p.circle_stroke(c, 28.0, Stroke::new(2.0f32, Color32::from_white_alpha(if hot { 230 } else { 150 })));
         crate::icons::play(&p, Rect::from_center_size(c, vec2(33.0, 33.0)), Color32::WHITE);
         if ready {
-            let here = crate::webview::can();
+            let here = crate::webview::can() && !self.ui.tube_refused;
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, if here { "Play the video" } else { "Watch on YouTube" }));
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if here { "Play" } else { "Watch on YouTube" });
             if resp.clicked() {

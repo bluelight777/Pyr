@@ -691,6 +691,19 @@ else is on it. Blue: "same with youtube videos, allow them to play within PYr".
   second it stopped at, Pyr says so, and videos open there till Pyr's opened again. On Windows a video was left to
   run for four minutes, and it hadn't stopped.
 - A link in the player (its title, "Watch on YouTube") pauses it here, since it's to be watched there.
+- **Read by someone else**, who had written none of it, before it went out. Two of what they found would have kept
+  it from playing, or stopped it, for ordinary people, and each was made to happen here first:
+  - With Qt on the PC (Omarchy's list of packages brings it) and no screen by the name `wayland-0` (Hyprland and
+    Sway don't use it, and X has none), no video would ever have played: the browser starts a toolkit for its own
+    menus, which looks for a desktop, and Qt ends the program when it finds none. In the small Arch with `qt6-base`
+    put in, the page's test failed on Hyprland, KDE, LXQt and GNOME alike; with `--ui-toolkit=fallback`, and not
+    told which desktop it's on, it passes on all four (`pyr-lab\ytlx\qt.sh`). Neither place I'd tried it in had Qt.
+  - A link in the player pressed and moved a little before it was let go of is a drag, and the browser falls over
+    where a screen has nothing to drag with. This one has now, and ends each drag as it begins.
+  - And: a video or a film went on playing under "Updating Pyr"; quitting from the tray left the player's folder
+    for the next start; the memory of pictures gone by was no use after two changes of size (8 MB asked for anew at
+    each picture); the door could be held by whoever sent a byte now and then; a picture that came just as nobody was
+    looking was thrown away; and Play said "Play" where it opens the browser.
 
 0.16.26 (Dec 23): YouTube plays in the chat; updates that bring only what changed; forwarding; corrections
 people can see; and all of 0.16.25, which never went out. Blue: "same with youtube videos, allow them to play
