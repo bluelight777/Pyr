@@ -2069,8 +2069,13 @@ impl PyrApp {
         }
     }
 
-    /// Shows a direct message conversation (on the home screen).
+    /// Shows a direct message conversation (on the home screen; a call that's answered over a film that fills
+    /// the screen, say).
     pub(crate) fn show_dm(&mut self, key: String, channel: ChannelId) {
+        self.films.leave();
+        if let Some(t) = &mut self.tube {
+            t.leave();
+        }
         self.ui.home = true;
         self.ui.plugins_open = false;
         self.ui.dm = Some((key, channel));

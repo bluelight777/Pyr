@@ -696,6 +696,11 @@ suggestive of correction words".
   while one was being scanned (`parts::place`); a message with a link lost if Pyr was closed while it waited for its
   card, and an edit overwritten by a slower one from before it; and a forwarded message's channel, and a video's
   message, that didn't open from a direct message or with the casino open (`go_to_message`).
+  A third read those fixes. They do what they say, and what they brought with them is put right too: a film that
+  was still being read (one in fragments) played over whatever had been pressed since; a call answered over a film
+  or a video that fills the screen stayed behind it; going to a message on Home gave up a place at a casino table;
+  a video that couldn't be opened took four seconds more to say so; and a film whose edits start past its end took
+  Pyr down at an arrow key in its full screen.
 - YouTube (ARCHITECTURE.md, "YouTube in the chat"): its own player, in the card, with no window of its own, so it
   scrolls, menus go over it and it can go on in a corner. About two seconds from Play to the video playing, on
   Blue's PC. The web view has a test on Windows itself with a page made for it (seen, heard, clicked, made bigger,

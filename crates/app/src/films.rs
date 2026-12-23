@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use pyr_engine::Engine;
 use pyr_engine::clip::{Player, Sent, Shape, State, Trouble, mp4};
 use pyr_engine::state::{AppState, ServerView};
 use pyr_proto::control::Attachment;
@@ -69,12 +70,27 @@ impl Films {
         self.full.is_some()
     }
 
-    /// The one that's playing waits: something else plays.
-    pub fn quiet(&self) {
-        for p in self.open.values().filter_map(|f| f.player.as_ref()).filter(|p| p.playing()) {
-            p.play(false);
+    /// The one that fills the screen goes back to its conversation.
+    pub fn leave(&mut self) {
+        self.full = None;
+    }
+
+    /// Something else plays: the one that's playing waits, and one that was to play as soon as it could
+    /// doesn't any more. (`but`: that something, when it's a film itself.)
+    pub fn quiet(&mut self, engine: &Engine, but: Option<&str>) {
+        for (_, f) in self.open.iter_mut().filter(|(id, _)| but != Some(id.as_str())) {
+            if let Some(p) = f.player.as_ref().filter(|p| p.playing()) {
+                p.play(false);
+            }
+            f.unwanted(engine);
         }
     }
+}
+
+/// One plays at a time: whether everything else waits now, for a film that was `pressed`, or that `starts` by
+/// itself (it was waited for, till all of it was read). It `plays`, or `waits` to.
+fn takes_over(pressed: bool, starts: bool, plays: bool, waits: bool) -> bool {
+    (plays && (pressed || starts)) || (waits && pressed)
 }
 
 /// "0:07", "12:30", "1:02:03".
@@ -172,6 +188,13 @@ struct Asked {
 }
 
 impl Film {
+    /// It isn't to play as soon as it can any more, if it was.
+    fn unwanted(&mut self, engine: &Engine) {
+        if std::mem::take(&mut self.wanted) && self.player.is_none() {
+            engine.film_stopped(&self.sent);
+        }
+    }
+
     /// How it's going, where it is, and how long it is.
     fn now(&self) -> (State, i64, i64) {
         let length = self.film.as_ref().map_or(0, |f| f.length);
@@ -478,14 +501,9 @@ impl PyrApp {
                 f.player = Some(self.engine.play_film(&f.sent, film, from, loud));
             }
         }
-        // One at a time.
-        if f.player.as_ref().is_some_and(Player::playing) && asked.toggle {
+        if takes_over(asked.toggle, start, f.player.as_ref().is_some_and(Player::playing), f.wanted) {
             self.tube = None;
-            for (_, other) in self.films.open.iter_mut().filter(|(id, _)| **id != a.id) {
-                if let Some(p) = &other.player {
-                    p.play(false);
-                }
-            }
+            self.films.quiet(&self.engine, Some(&a.id));
         }
     }
 
@@ -552,6 +570,10 @@ impl PyrApp {
     /// Once the window's laid out: a film that isn't on the screen any more waits where it is, and after a
     /// while it's let go of. (Not while the window itself is out of sight: then it goes on.)
     pub(crate) fn films_after(&mut self, ctx: &egui::Context) {
+        // (It's to be laid out again before it's shown: what's on it is known then.)
+        if ctx.will_discard() {
+            return;
+        }
         let pass = ctx.cumulative_pass_nr();
         let engine = self.engine.clone();
         self.films.open.retain(|_, f| {
@@ -559,9 +581,7 @@ impl PyrApp {
                 return true;
             }
             f.held = None;
-            if std::mem::take(&mut f.wanted) && f.player.is_none() {
-                engine.film_stopped(&f.sent);
-            }
+            f.unwanted(&engine);
             let away = f.drawn.elapsed();
             if let Some(p) = &f.player {
                 if p.playing() {
@@ -586,6 +606,18 @@ mod tests {
     fn times_read_as_people_say_them() {
         assert_eq!([0, 7_400_000, 750_000_000, 3_723_000_000].map(clock), ["0:00", "0:07", "12:30", "1:02:03"]);
         assert_eq!(clock(-5), "0:00");
+    }
+
+    /// One that's pressed, or starts late, is the only one that plays; one that only goes on, or is paused, or is
+    /// still waited for, leaves the rest be. (One that started late played over whatever had been pressed since.)
+    #[test]
+    fn one_film_plays_at_a_time() {
+        assert!(takes_over(true, true, true, false), "pressed, and it plays");
+        assert!(takes_over(true, true, false, true), "pressed, and it's still being read");
+        assert!(takes_over(false, true, true, false), "read at last: it starts");
+        assert!(!takes_over(false, true, false, true), "still being read");
+        assert!(!takes_over(false, false, true, false), "it only goes on");
+        assert!(!takes_over(true, false, false, false), "paused");
     }
 
     /// A film's its own shape in the chat, within its box; a tall one's box has room for its bar, and what

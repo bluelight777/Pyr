@@ -213,6 +213,13 @@ impl Tube {
         self.full
     }
 
+    /// Out of the full screen at once, whatever its page makes of it: it may have stopped answering.
+    pub fn leave(&mut self) {
+        if std::mem::take(&mut self.full) {
+            self.web.does(Do::Run("document.exitFullscreen()".into()));
+        }
+    }
+
     /// The graphics card was opened again: its picture has to go to it once more.
     pub fn again(&self) {
         self.web.again();
@@ -228,7 +235,7 @@ impl PyrApp {
         }
         // (One at a time, films and all.)
         self.tube = None;
-        self.films.quiet();
+        self.films.quiet(&self.engine, None);
         let size = sized(r, ctx.pixels_per_point());
         let web = Web::open(ctx, page(v, st.settings.film_volume), size);
         let place = Place { key: key.to_string(), channel, message, private: st.server(key).is_some_and(|s| s.is_private(channel)) };
@@ -372,17 +379,12 @@ impl PyrApp {
         }
         t.seen = ctx.cumulative_pass_nr();
         let keys = [(Key::Space, "play"), (Key::K, "play"), (Key::ArrowLeft, "back"), (Key::ArrowRight, "on"), (Key::ArrowUp, "up"), (Key::ArrowDown, "down"), (Key::M, "mute")];
-        let mut run: Vec<String> = Vec::new();
         if crate::films::leaves(ctx) {
-            // (Left at once, whatever the page makes of it: it may have stopped answering.)
-            t.full = false;
-            run.push("document.exitFullscreen()".into());
+            t.leave();
         }
-        ctx.input_mut(|i| {
-            run.extend(keys.iter().filter(|(k, _)| i.consume_key(Modifiers::NONE, *k)).map(|(_, does)| format!("key(\"{does}\")")));
-        });
-        for line in run {
-            t.web.does(Do::Run(line));
+        let pressed: Vec<&str> = ctx.input_mut(|i| keys.iter().filter(|(k, _)| i.consume_key(Modifiers::NONE, *k)).map(|(_, does)| *does).collect());
+        for does in pressed {
+            t.web.does(Do::Run(format!("key(\"{does}\")")));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
             let r = ui.max_rect();

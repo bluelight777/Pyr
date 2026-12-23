@@ -262,9 +262,10 @@ fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing
             Ok(())
         })();
         // (Its browser ends by itself now, and says so: its folder can go then. Closed while it was still opening
-        // too: what was made of it is let go of here.)
+        // too: what was made of it is let go of here. One that couldn't be opened is said at once: its browser may
+        // never end.)
         let t = Instant::now();
-        while !gone.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(4) {
+        while (went.is_ok() || closing.load(Ordering::Acquire)) && !gone.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(4) {
             messages(Duration::from_millis(50));
         }
         let _ = DestroyWindow(hwnd);

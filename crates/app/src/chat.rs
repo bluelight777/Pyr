@@ -583,7 +583,12 @@ impl PyrApp {
     /// Opens a conversation, whatever's over it now, and goes to a message in it if there's one to go to.
     /// `private`: it's a direct message or a group, which are on Home.
     pub(crate) fn go_to_message(&mut self, key: &str, channel: ChannelId, message: Option<MessageId>, private: bool) {
-        if self.poker.open.is_some() {
+        if private {
+            // (I stay at my game or my table while I'm on Home, as when Home's clicked: it only stops filling
+            // the screen, or the window.)
+            self.poker.casino.fullscreen = false;
+            self.poker.casino.stage_off |= self.staged();
+        } else if self.poker.open.is_some() {
             self.close_poker();
         }
         (self.ui.plugins_open, self.ui.call_view, self.ui.home, self.ui.fullscreen) = (false, false, private, None);

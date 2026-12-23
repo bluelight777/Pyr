@@ -350,7 +350,8 @@ fn film(tracks: Vec<Raw>, film_scale: u32) -> Film {
         Some(made.remove(i))
     };
     let (picture, sound) = (pick(b"vide"), pick(b"soun"));
-    let length = picture.iter().chain(&sound).map(|t| t.3).max().unwrap_or(0);
+    // (Never less than nothing: its edits can say to start past its end.)
+    let length = picture.iter().chain(&sound).map(|t| t.3).max().unwrap_or(0).max(0);
     Film { whole: true, length, picture: picture.map(|t| t.2), sound: sound.map(|t| t.2) }
 }
 
@@ -789,6 +790,20 @@ mod tests {
         let trak = bx(b"trak", &[&tkhd, &edts, &bx(b"mdia", &[&mdhd, &hdlr, &bx(b"minf", &[&stbl])])]);
         let mvhd = bx(b"mvhd", &[&be(&[0, 0, 0, 1000, 4000])]);
         [ftyp, mdat, bx(b"moov", &[&mvhd, &trak])].concat()
+    }
+
+    /// A film whose edits start past its last picture is no less than nothing long. (An arrow pressed in its full
+    /// screen took Pyr down when it was.)
+    #[test]
+    fn a_film_is_never_less_than_nothing_long() {
+        let mut b = small();
+        // (Its edit: from 100 of its own time. Now from 100,000.)
+        let edit = be(&[400, 100, 0x10000]);
+        let at = b.windows(edit.len()).position(|w| w == edit).unwrap() + 4;
+        b[at..at + 4].copy_from_slice(&100_000u32.to_be_bytes());
+        let f = read(&Mem(b)).unwrap();
+        assert!(f.picture.unwrap().pieces.iter().all(|p| p.when < 0));
+        assert_eq!(f.length, 0);
     }
 
     #[test]
