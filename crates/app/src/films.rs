@@ -238,15 +238,23 @@ impl PyrApp {
         let engine = self.engine.clone();
         let f = self.films.open.get_mut(id)?;
         (f.pass, f.drawn) = (ctx.cumulative_pass_nr(), Instant::now());
-        if f.film.is_none() && f.asked.is_none() {
+        // (Looked into as it's first seen; read through once it's to be played, if there's more of it than that.)
+        let more = f.film.as_ref().is_some_and(|x| !x.whole) && f.wanted;
+        if (f.film.is_none() || more) && f.asked.is_none() {
             let slot = Found::default();
             f.asked = Some(slot.clone());
-            engine.peek_film(&f.sent, move |got| *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(got));
+            let done = move |got| *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(got);
+            if more { engine.read_film(&f.sent, done) } else { engine.peek_film(&f.sent, done) }
         }
         let got = f.asked.as_ref().and_then(|a| a.lock().unwrap_or_else(|e| e.into_inner()).take());
         let trouble = match got {
             Some(Ok(film)) => {
                 (f.film, f.asked) = (Some(film), None);
+                None
+            }
+            // (Left before it was all read: it's read when it's played again.)
+            Some(Err(Trouble::Stopped)) if f.film.is_some() => {
+                f.asked = None;
                 None
             }
             Some(Err(t)) => Some(t),
@@ -270,7 +278,8 @@ impl PyrApp {
         let Some(f) = self.films.open.get(id) else { return asked };
         let (key, turn) = (f.sent.key, f.shape().map_or(0, |s| s.turn));
         let (state, at, length) = f.now();
-        let (held, wanted, ready, done) = (f.held, f.wanted, f.film.is_some(), f.sent.parts.done());
+        let (held, wanted, ready, done) = (f.held, f.wanted, f.film.as_ref().is_some_and(|x| x.whole), f.sent.parts.done());
+        let looked = f.film.is_some();
         let playing = f.player.as_ref().is_some_and(Player::playing) && state != State::Over;
         let started = f.player.is_some();
         let texture = self.texture(key);
@@ -308,9 +317,11 @@ impl PyrApp {
         }
         // Over the middle: play it, play it again, or it's coming.
         let coming = matches!(state, State::Waiting | State::Starting) && started && playing || wanted && !ready;
-        if coming || !ready {
+        if coming || !looked {
             spinner(ui, c, 20.0);
-            if !started && done > 0.0 && done < 1.0 && ready {
+            if looked && !ready {
+                p.text(c + vec2(0.0, 38.0), Align2::CENTER_CENTER, "Getting it ready…", theme::font(12.0), Color32::from_white_alpha(200));
+            } else if !started && done > 0.0 && done < 1.0 && ready {
                 p.text(c + vec2(0.0, 38.0), Align2::CENTER_CENTER, format!("{:.0}%", done * 100.0), theme::font(12.0), Color32::from_white_alpha(200));
             }
         } else if !playing && held.is_none() {
@@ -456,12 +467,13 @@ impl PyrApp {
             }
         }
         if start {
-            // (Pressed before it's known what's in it: it plays as soon as it is.)
-            f.wanted = f.film.is_none();
+            // (Pressed before it's known what's in it, all of it: it plays as soon as it is.)
+            let film = f.film.clone().filter(|x| x.whole);
+            f.wanted = film.is_none();
             if f.wanted {
                 f.sent.hurry();
             }
-            if let Some(film) = f.film.clone() {
+            if let Some(film) = film {
                 let from = if f.at >= film.length - 200_000 { 0 } else { f.at };
                 f.player = Some(self.engine.play_film(&f.sent, film, from, loud));
             }

@@ -269,6 +269,21 @@ fn all_of_them_or_none() {
     assert_eq!(c.home.all(), before);
 }
 
+/// The new program taken away once it's in place, as a virus scanner might: the old one goes back all the same.
+/// (It didn't, and there was no Pyr left to open.)
+#[test]
+fn the_old_one_goes_back_though_the_new_ones_gone() {
+    let c = case("taken");
+    let (into, old) = (Dir::new("taken-new"), Dir::new("taken-old"));
+    c.build(&into, false).unwrap();
+    let before = c.home.all();
+    let placed = place(&into.0, &c.home.0, &old.0, &["README.txt", "pyr.exe"]).unwrap();
+    assert_ne!(c.home.all(), before);
+    std::fs::remove_file(c.home.0.join("pyr.exe")).unwrap();
+    placed.undo().unwrap();
+    assert_eq!(c.home.all(), before);
+}
+
 /// What's left of earlier updates goes, once it's old enough; what isn't Pyr's own stays.
 #[test]
 fn tidied_up_after() {
@@ -333,12 +348,16 @@ fn a_file_held_for_a_moment_is_waited_for() {
     new.put("pyr.exe", b"new");
     let hold = || std::fs::OpenOptions::new().read(true).share_mode(1).open(new.0.join("pyr.exe")).unwrap();
     let h = hold();
+    let there = home.0.join("pyr.exe");
     let t = std::thread::spawn(move || {
         std::thread::sleep(Duration::from_millis(700));
+        // (All that while the old one's in its place: there's never a while with none.)
+        let was = std::fs::read(&there);
         drop(h);
+        was.unwrap()
     });
     place(&new.0, &home.0, &old.0, &["pyr.exe"]).unwrap().undo().unwrap();
-    t.join().unwrap();
+    assert_eq!(t.join().unwrap(), b"old");
     assert_eq!(home.has("pyr.exe").unwrap(), b"old");
     let old = Dir::new("held-old-2");
     new.put("pyr.exe", b"new");

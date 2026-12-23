@@ -685,10 +685,22 @@ suggestive of correction words".
   publish it: its publish command was switched off, and it never went out. `scripts/check-escape.sh` now clicks
   through nine things in the program itself, opening each and pressing Escape, in every release's run; on the
   program with the fault, all nine fail.
+- **Read again by others.** After that, two reviewers who had written none of it read everything since 0.16.24
+  (13,000 lines, one the app, one the engine, the server and the scripts). What they found, each fixed with a test:
+  every icon gone for good once a lost graphics card was opened again, since 0.16.25's icons are kept on it (they're
+  in the lost card's trial now, which fails without the fix by 2,332 pixels); a film that played on unseen with
+  Friends or Apps open; a film of 33 KB that claims a hundred tracks of 6 million pieces, which took 14 GB and Pyr
+  with it as it came on the screen (`mp4::Left`: no more than there's room for in the file); a film in fragments
+  fetched whole by being looked at, up to 2 GB for everyone in the conversation (`mp4::look`); an update's way back
+  that did nothing once a virus scanner had taken the new pyr.exe away, and up to 15 seconds with no pyr.exe at all
+  while one was being scanned (`parts::place`); a message with a link lost if Pyr was closed while it waited for its
+  card, and an edit overwritten by a slower one from before it; and a forwarded message's channel, and a video's
+  message, that didn't open from a direct message or with the casino open (`go_to_message`).
 - YouTube (ARCHITECTURE.md, "YouTube in the chat"): its own player, in the card, with no window of its own, so it
   scrolls, menus go over it and it can go on in a corner. About two seconds from Play to the video playing, on
-  Blue's PC. The web view has a test on Windows itself with a page made for it (seen, heard, clicked, made bigger, kept to its
-  page, nothing left behind).
+  Blue's PC. The web view has a test on Windows itself with a page made for it (seen, heard, clicked, made bigger,
+  kept to its page, nothing left behind). With the graphics card taken away while a video was paused, Pyr's window
+  came back the same to the pixel.
 - Updates (`crates/parts`; ARCHITECTURE.md, "Updates by what changed"): a release has its files by themselves
   too, each as patches of the last versions'. 0.16.24 to 0.16.25 would have been 8.5 MB instead of 107. Pyr makes
   the new files beside the ones in use while you carry on, puts them in place in 8 ms and opens the new one. On

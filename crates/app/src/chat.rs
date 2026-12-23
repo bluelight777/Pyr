@@ -96,11 +96,14 @@ pub struct GoTo {
     pub channel: ChannelId,
     pub message: MessageId,
     pub pages: u32,
+    pub asked: Instant,
 }
 
 /// How far back a message's looked for (50 messages a page), and how long it's lit once it's found.
 const GO_BACK: u32 = 40;
 const LIT: f32 = 2.2;
+/// How long it's looked for: past that (the server was away, say) the conversation's left where it is.
+const LOOKED_FOR: Duration = Duration::from_secs(60);
 
 /// What in a message decides its height (besides the width and the fonts).
 fn msg_sig(m: &Message) -> u64 {
@@ -577,9 +580,26 @@ impl PyrApp {
         });
     }
 
+    /// Opens a conversation, whatever's over it now, and goes to a message in it if there's one to go to.
+    /// `private`: it's a direct message or a group, which are on Home.
+    pub(crate) fn go_to_message(&mut self, key: &str, channel: ChannelId, message: Option<MessageId>, private: bool) {
+        if self.poker.open.is_some() {
+            self.close_poker();
+        }
+        (self.ui.plugins_open, self.ui.call_view, self.ui.home, self.ui.fullscreen) = (false, false, private, None);
+        if private {
+            self.ui.dm = Some((key.to_string(), channel));
+        } else {
+            self.ui.server = Some(key.to_string());
+            self.ui.channel.insert(key.to_string(), channel);
+        }
+        self.ui.go_to = message.map(|message| GoTo { key: key.to_string(), channel, message, pages: 0, asked: Instant::now() });
+    }
+
     /// Going to a message (0.16.26): where the conversation's to be scrolled for it, once it's loaded; what's
     /// before it's asked for till then. One that's gone, or too far back, is said.
     fn go_to_step(&mut self, log: &ChannelLog, here: &(String, ChannelId), placed: &[(MessageId, f32, f32)], view: f32, acts: &mut Vec<Act>) -> Option<f32> {
+        self.ui.go_to.take_if(|g| g.asked.elapsed() > LOOKED_FOR);
         let g = self.ui.go_to.as_mut().filter(|g| g.key == here.0 && g.channel == here.1)?;
         if let Some(&(id, top, bottom)) = placed.iter().find(|p| p.0 == g.message) {
             self.ui.go_to = None;

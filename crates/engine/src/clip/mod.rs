@@ -104,16 +104,23 @@ impl mp4::Film {
     }
 }
 
-/// Opens a film and makes its first picture, at most `side` across: what's shown before it's played.
+/// What a film's first picture may take to make, at most.
+const FIRST: u64 = 48 << 20;
+
+/// Looks into a film and makes its first picture, at most `side` across: what's shown before it's played.
 /// (Not for the window's own thread: it waits for what it reads.)
 pub fn peek(src: &dyn Bytes, side: u32) -> Result<Peek, Trouble> {
-    let film = Arc::new(mp4::read(src)?);
+    let film = Arc::new(mp4::look(src)?);
     let track = film.picture.as_ref().ok_or_else(|| Trouble::Broken("there's no picture in it".into()))?;
     let mut decoder = video::Decoder::new(track, true)?;
     let first = track.pieces.iter().position(|p| p.key).ok_or_else(|| Trouble::Broken("none of its pictures is whole".into()))?;
-    let mut made = None;
+    let (mut made, mut taken) = (None, 0u64);
     // A decoder keeps a few pictures back, for those that come out of order.
     for p in track.pieces[first..].iter().take(40) {
+        taken += u64::from(p.len);
+        if taken > FIRST {
+            return Err(Trouble::Broken("its first picture is too big".into()));
+        }
         let b = src.read(p.at, p.len as usize)?;
         decoder.push(&b, p.when, p.key, i64::MIN).map_err(Trouble::Broken)?;
         made = decoder.take();
@@ -170,14 +177,46 @@ mod tests {
             let p = peek(&Mem(b), 960).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             let s = p.film.shape().unwrap();
             assert_eq!((s.width, s.height, s.turn), shape, "{name}");
-            assert_eq!(p.film.picture.as_ref().unwrap().pieces.len(), pictures, "{name}");
-            assert!((1_950_000..2_200_000).contains(&p.film.length), "{name}: {}", p.film.length);
-            assert!(p.film.sound.is_some(), "{name}");
+            // (One in fragments is only looked into as far as its first pictures: the rest is read when it's played.)
+            let some = p.film.picture.as_ref().unwrap().pieces.len();
+            assert_eq!((p.film.whole, some == pictures, p.film.length > 0), if name == "fragments" { (false, false, false) } else { (true, true, true) }, "{name}: {some}");
+            let whole = mp4::read(&Mem(b)).unwrap();
+            assert!(whole.whole && whole.picture.as_ref().unwrap().pieces.len() == pictures, "{name}");
+            assert!((1_950_000..2_200_000).contains(&whole.length), "{name}: {}", whole.length);
+            assert!(whole.sound.is_some(), "{name}");
             let [y, _, _] = p.first.planes().unwrap();
             assert!(y[(20 * p.first.width + 20) as usize] > 220, "{name}: its first picture has a white corner");
             // Smaller, for a small card.
             let q = peek(&Mem(b), 100).unwrap();
             assert!(q.first.width <= 100 && q.first.height <= 100 && q.first.planes().is_some(), "{name}");
+        }
+    }
+
+    /// A film nobody's played: what's fetched for its card is its start and its index, however long it is, and
+    /// however many fragments it's in.
+    #[test]
+    fn a_film_on_the_screen_isnt_fetched_whole() {
+        // (Parts of 4 KB of a file of 60 or so.)
+        const PART: usize = 4096;
+        for (name, b) in [("small", SMALL), ("fragments", FRAGMENTS)] {
+            let asked: Arc<Mutex<Vec<u64>>> = Default::default();
+            let a = asked.clone();
+            let parts = Arc::new_cyclic(|me: &std::sync::Weak<Parts>| {
+                let me = me.clone();
+                Parts::new(b.len() as u64, PART as u64, crate::files::Keeper::new(std::env::temp_dir()), move |i| {
+                    a.lock().push(i);
+                    let me = me.clone();
+                    std::thread::spawn(move || {
+                        if let Some(p) = me.upgrade() {
+                            let at = i as usize * PART;
+                            p.came(i, b[at..(at + PART).min(b.len())].to_vec());
+                        }
+                    });
+                })
+            });
+            let film = mp4::look(parts.as_ref()).unwrap();
+            let (looked, all) = (asked.lock().len(), b.len().div_ceil(PART));
+            assert!(film.picture.is_some() && looked <= 4 && looked < all / 2, "{name}: {looked} of {all} parts");
         }
     }
 

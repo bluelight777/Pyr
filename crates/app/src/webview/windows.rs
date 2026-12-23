@@ -23,13 +23,13 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::UI::Composition::{Compositor, ContainerVisual, Visual};
-use windows::Win32::Foundation::{E_FAIL, E_POINTER, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, E_POINTER, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::Threading::{GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -89,7 +89,7 @@ impl Own {
         let (to, from) = mpsc::channel();
         let (id_to, id) = mpsc::channel();
         let closing = Arc::new(AtomicBool::new(false));
-        let stop = closing.clone();
+        let (stop, told) = (closing.clone(), shared.clone());
         let made = std::thread::Builder::new().name("pyr-web".into()).spawn(move || {
             let mut m = MSG::default();
             // SAFETY: this thread's own queue: made here, so nothing that's posted to it is lost.
@@ -108,8 +108,9 @@ impl Own {
             }
             tidy(&folder);
         });
-        if made.is_err() {
-            tracing::warn!("web view: no thread for it");
+        if let Err(e) = made {
+            tracing::warn!("web view: no thread for it: {e}");
+            told.say(Said::Over("there's no room for it".into()));
         }
         Self { to, thread: id.recv().unwrap_or(0), closing }
     }
@@ -137,13 +138,32 @@ impl Drop for Own {
 fn folder() -> PathBuf {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let all = std::env::temp_dir();
-    // (Ones a Pyr that was stopped left behind. One that's in use won't go, which is right.)
+    // (Ones a Pyr that was stopped left behind: never one of a Pyr that's still running, this or another.)
     for f in std::fs::read_dir(&all).into_iter().flatten().flatten() {
-        if f.file_name().to_string_lossy().starts_with(FOLDER) {
+        if whose(&f.file_name().to_string_lossy()).is_some_and(|pid| !running(pid)) {
             let _ = std::fs::remove_dir_all(f.path());
         }
     }
     all.join(format!("{FOLDER}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Which program a folder is of, by its name, if it's one of these.
+fn whose(name: &str) -> Option<u32> {
+    name.strip_prefix(FOLDER)?.split('-').next()?.parse().ok()
+}
+
+fn running(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    // SAFETY: only asks whether it's there; what's opened is closed.
+    unsafe {
+        OpenProcess(PROCESS_SYNCHRONIZE, false, pid).is_ok_and(|p| {
+            let there = WaitForSingleObject(p, 0) == WAIT_TIMEOUT;
+            let _ = CloseHandle(p);
+            there
+        })
+    }
 }
 
 /// Takes its folder away, once the browser has let go of it.
@@ -224,7 +244,8 @@ fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE })?;
         let hwnd = window()?;
-        let gone = Arc::new(AtomicBool::new(false));
+        // (Its browser has ended, or never began.)
+        let gone = Arc::new(AtomicBool::new(true));
         let went = (|| {
             let mut v = View::open(page, size, folder, hwnd, closing, shared, &gone)?;
             loop {
@@ -240,9 +261,10 @@ fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing
             v.close();
             Ok(())
         })();
-        // (Its browser ends by itself now, and says so: its folder can go then.)
+        // (Its browser ends by itself now, and says so: its folder can go then. Closed while it was still opening
+        // too: what was made of it is let go of here.)
         let t = Instant::now();
-        while went.is_ok() && !gone.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(4) {
+        while !gone.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(4) {
             messages(Duration::from_millis(50));
         }
         let _ = DestroyWindow(hwnd);
@@ -292,6 +314,7 @@ impl View {
             create(PCWSTR::null(), PCWSTR(HSTRING::from(folder.as_os_str()).as_ptr()), options.as_raw(), done.as_raw()).ok()?;
             let env = wait(&rx, closing)?;
             let mut token = 0i64;
+            gone.store(false, Ordering::Release);
             let g = gone.clone();
             env.cast::<ICoreWebView2Environment5>()?.add_BrowserProcessExited(
                 &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
@@ -642,6 +665,37 @@ mod tests {
     use super::super::{Do, Mouse, Said, Size, Web};
     use std::time::{Duration, Instant};
 
+    #[test]
+    fn folders_of_a_pyr_thats_running_are_left_alone() {
+        assert_eq!(super::whose("pyr-web-1234-0"), Some(1234));
+        assert_eq!(super::whose("pyr-web-x-0"), None);
+        assert_eq!(super::whose("something-1234"), None);
+        assert!(super::running(std::process::id()));
+        // (One that has ended.)
+        let mut done = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
+        let pid = done.id();
+        done.wait().unwrap();
+        assert!(!super::running(pid));
+    }
+
+    /// Closed while it's still opening, it leaves nothing behind either.
+    #[test]
+    fn a_page_closed_at_once_is_gone() {
+        if !super::can() {
+            return;
+        }
+        for after in [0u64, 30, 120, 300] {
+            let web = Web::open(&eframe::egui::Context::default(), "<!doctype html><p>hello".into(), Size { w: 64, h: 64, scale: 1.0 });
+            std::thread::sleep(Duration::from_millis(after));
+            drop(web);
+        }
+        // (Each has a thread of its own, which is over once its browser is, and its folder with it.)
+        let mine = format!("{}{}-", super::FOLDER, std::process::id());
+        let left = || std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&mine)).count();
+        std::thread::sleep(Duration::from_millis(500));
+        wait("their folders to go", || left() == 0);
+    }
+
     fn wait(what: &str, mut got: impl FnMut() -> bool) {
         let t = Instant::now();
         while !got() {
@@ -704,9 +758,10 @@ mod tests {
             heard.contains(&Said::Link("https://example.com/".into()))
         });
         assert!(!heard.iter().any(|s| matches!(s, Said::Over(_))), "{heard:?}");
-        assert_eq!(mine(), 1);
+        let there = mine();
+        assert!(there >= 1);
         drop(web);
-        wait("its folder to go", || mine() == 0);
+        wait("its folder to go", || mine() < there);
     }
 }
 

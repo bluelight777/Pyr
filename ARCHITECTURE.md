@@ -452,7 +452,9 @@ picture's in: a two-hour film starts, and jumps to its middle, without the rest 
 
 - **What's in it** (`clip::mp4`): only the boxes that say what's where are read, at the end of the
   file for a recording, at its start for one made for the web, or every few seconds for a fragmented
-  one. The file's from someone else: every size and table in it is checked against what's there.
+  one. The file's from someone else: every size and table in it is checked against what's there, and all it
+  says it has can't come to more than there's room for in it. Till it's played only its card's worth is
+  read: its start and its index, or the first fragment with a picture in it (the rest when Play's pressed).
 - **Its pictures** are the system's own decoders' to make: Media Foundation on the graphics card on
   Windows, the PC's own ffmpeg on Linux (libavcodec, found as Pyr runs, versions 58 to 75, and tried
   with a picture before it's believed), so HEVC, AV1 and VP9 play where the PC has them; OpenH264

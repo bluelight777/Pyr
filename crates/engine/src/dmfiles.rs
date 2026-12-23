@@ -178,7 +178,7 @@ fn film_size(path: &Path, name: &str) -> (u32, u32) {
     if !crate::clip::is_film(name) {
         return (0, 0);
     }
-    let shape = crate::clip::Disk::open(path).ok().and_then(|d| crate::clip::mp4::read(&d).ok()).and_then(|f| f.shape());
+    let shape = crate::clip::Disk::open(path).ok().and_then(|d| crate::clip::mp4::look(&d).ok()).and_then(|f| f.shape());
     shape.map_or((0, 0), |s| (s.width, s.height))
 }
 

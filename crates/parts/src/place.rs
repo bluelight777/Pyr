@@ -46,6 +46,12 @@ fn one(new: &Path, home: &Path, old: &Path, f: &str) -> io::Result<bool> {
     }
     // (Not here: the one in place stays where it is.)
     std::fs::metadata(&from)?;
+    // Whoever's looking the new one over is waited for first, while the old one's still in its place (it can be
+    // moved: by another name beside itself): so it goes in the moment the old one's out, and there's never a
+    // while with neither. Fifteen seconds with no pyr.exe is long enough for the power to go.
+    let ready = new.join(format!("{f}.ready"));
+    held(|| std::fs::rename(&from, &ready))?;
+    let from = ready;
     let before = match held(|| std::fs::rename(&to, &aside)) {
         Ok(()) => true,
         Err(e) if e.kind() == io::ErrorKind::NotFound => false,
@@ -78,9 +84,14 @@ impl Placed {
         let mut wrong = Vec::new();
         for (f, before) in self.done.iter().rev() {
             let (to, aside) = (self.home.join(f), self.old.join(f));
-            // (The new one may be running: moved aside too, where the old one was going.)
+            // (The new one may be running: moved aside too, where the old one was going. Or gone: a virus scanner
+            // that took it away is why there's a way back. The old one goes in its place whatever came of it.)
             let out = self.old.join(format!("{f}.new"));
-            let back = held(|| std::fs::rename(&to, &out)).and_then(|()| if *before { held(|| std::fs::rename(&aside, &to)) } else { Ok(()) });
+            let moved = match held(|| std::fs::rename(&to, &out)) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                done => done,
+            };
+            let back = if *before { held(|| std::fs::rename(&aside, &to)) } else { moved };
             if let Err(e) = back {
                 wrong.push(format!("{f} couldn't be put back: {e}"));
             }

@@ -1547,6 +1547,7 @@ impl eframe::App for PyrApp {
         self.ui.preview_tex = None;
         self.poker.cloth = None;
         crate::emoji::forget(ctx);
+        icons::forget(ctx);
         crate::casino::pics::forget();
         ctx.data_mut(|d| d.remove_by_type::<egui::TextureHandle>());
         crate::watchdog::reopening(false);
@@ -2519,21 +2520,27 @@ impl PyrApp {
         if minimized {
             return;
         }
+        self.pages(ctx, st, acts);
+        // (Whichever page it was: a film that isn't on it waits. Till 0.16.26 went out, one played on unseen
+        // with Friends, another conversation of Home's or Apps open.)
+        self.films_after(ctx);
+    }
+
+    /// The page that's open, and what goes over it.
+    fn pages(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         if self.casino_fullscreen_ui(ctx, st, acts) {
+            self.tube_corner(ctx, true);
             self.dialogs(ctx, st, acts);
             self.toasts(ctx, st, acts);
             return;
         }
         if self.fullscreen_ui(ctx, st, acts) {
+            self.tube_corner(ctx, true);
             self.toasts(ctx, st, acts);
             return;
         }
-        if self.film_full_ui(ctx, st, acts) {
-            self.films_after(ctx);
-            self.toasts(ctx, st, acts);
-            return;
-        }
-        if self.tube_full_ui(ctx) {
+        if self.film_full_ui(ctx, st, acts) || self.tube_full_ui(ctx) {
+            self.incoming_call_card(ctx, st, acts);
             self.toasts(ctx, st, acts);
             return;
         }
@@ -2561,7 +2568,7 @@ impl PyrApp {
                 Some(id) => self.program_page(ctx, &id),
                 None => self.plugins_page(ctx, st, acts),
             }
-            self.tube_corner(ctx);
+            self.tube_corner(ctx, false);
             self.soundboard_popup(ctx, st, acts);
             self.addon_panels(ctx, st);
             self.dialogs(ctx, st, acts);
@@ -2574,7 +2581,7 @@ impl PyrApp {
         }
         if self.ui.home {
             self.home_ui(ctx, st, acts);
-            self.tube_corner(ctx);
+            self.tube_corner(ctx, false);
             self.soundboard_popup(ctx, st, acts);
             self.addon_panels(ctx, st);
             self.dialogs(ctx, st, acts);
@@ -2661,7 +2668,7 @@ impl PyrApp {
             }
         }
 
-        self.tube_corner(ctx);
+        self.tube_corner(ctx, false);
         self.soundboard_popup(ctx, st, acts);
         #[cfg(feature = "shots")]
         crate::shots::parts(ctx);
@@ -2676,7 +2683,6 @@ impl PyrApp {
         self.invite_cards(ctx, st, acts);
         self.handshake_cards(ctx, st, acts);
         self.toasts(ctx, st, acts);
-        self.films_after(ctx);
     }
 
     /// After "Join and Watch": once we're in their channel, watch their stream (given up after

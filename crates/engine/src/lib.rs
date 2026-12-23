@@ -238,6 +238,9 @@ pub struct Shared {
     /// (0.16.25) The last message in each conversation that's waiting to go (for its links' cards, or
     /// for one that is), done with once it's gone: what's written after it goes after it.
     pub(crate) leaving: Mutex<HashMap<(String, ChannelId), tokio::sync::oneshot::Receiver<()>>>,
+    /// The same for messages being changed: each one's last edit, till it's gone. (One that waits for a link's
+    /// card would come after a quicker one made later, and be what stays.)
+    pub(crate) changing: Mutex<HashMap<(String, MessageId), tokio::sync::oneshot::Receiver<()>>>,
 }
 
 /// What sound files are, to the file streams.
@@ -1069,6 +1072,7 @@ impl Engine {
             verify: Mutex::new(verify::Book::default()),
             sealed: Mutex::new(sealed_book),
             leaving: Mutex::new(HashMap::new()),
+            changing: Mutex::new(HashMap::new()),
         });
         // (A bot isn't at a keyboard: it's never idle.)
         if !opts.bot {
@@ -2030,7 +2034,7 @@ impl Engine {
         let (mut before, mut gone) = (None, None);
         {
             let mut leaving = self.shared.leaving.lock();
-            leaving.retain(|_, l| matches!(l.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty)));
+            leaving.retain(|_, l| still_going(l));
             let place = (key.clone(), channel_id);
             if cards.is_some() || leaving.contains_key(&place) {
                 let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2592,11 +2596,22 @@ impl Engine {
     pub fn edit_message(&self, key: &str, message_id: MessageId, content: &str, cards: Option<sealed::Cards>) {
         let Some(h) = self.handle(key) else { return };
         let (shared, key, content) = (self.shared.clone(), key.to_string(), content.trim().to_string());
+        // In the order they're made, whatever one of them waits for.
+        let (gone, rx) = tokio::sync::oneshot::channel::<()>();
+        let before = {
+            let mut changing = self.shared.changing.lock();
+            changing.retain(|_, l| still_going(l));
+            changing.insert((key.clone(), message_id), rx)
+        };
         self.shared.rt.spawn(async move {
+            let _gone = gone;
             let cards = match cards {
                 Some(make) => tokio::task::spawn_blocking(make).await.unwrap_or_default(),
                 None => Vec::new(),
             };
+            if let Some(before) = before {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(10), before).await;
+            }
             if let Err(e) = sealed::edit(&shared, &key, &h, message_id, content, cards).await {
                 shared.state.write().refused(format!("Couldn't change that message: {e}"));
                 (shared.repaint)();
@@ -4670,16 +4685,38 @@ impl Engine {
         self.shared.config_dir.join("identity.key")
     }
 
+    /// Messages (and edits) that wait for a link's card before they go, or for its picture: gone before the
+    /// connections are closed under them, `most` at the longest. (Mostly there are none, and it's over at once.)
+    fn let_messages_go(&self, most: std::time::Duration) {
+        let until = std::time::Instant::now() + most;
+        loop {
+            let going = {
+                let (mut leaving, mut changing) = (self.shared.leaving.lock(), self.shared.changing.lock());
+                leaving.values_mut().any(still_going) || changing.values_mut().any(still_going)
+            };
+            if !going || std::time::Instant::now() >= until {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+    }
+
     /// Save config (e.g. last-read markers) before quitting.
     pub fn shutdown(&self) {
         self.leave_voice();
         self.stop_mic_test();
+        self.let_messages_go(std::time::Duration::from_secs(3));
         let cfg = self.shared.config.lock().clone();
         self.shared.save_config_locked(&cfg);
         for h in self.shared.servers.lock().values() {
             h.close();
         }
     }
+}
+
+/// Whether what `gone` tells the end of is still on its way.
+fn still_going(gone: &mut tokio::sync::oneshot::Receiver<()>) -> bool {
+    matches!(gone.try_recv(), Err(tokio::sync::oneshot::error::TryRecvError::Empty))
 }
 
 const AVATAR_FILE: &str = "avatar.png";

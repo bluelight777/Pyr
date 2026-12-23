@@ -56,6 +56,12 @@ impl Sheet {
     }
 }
 
+/// Forgets them all: they're drawn again as they're next shown. (The graphics card was opened anew, with nothing
+/// on it: what they were kept on is gone.)
+pub fn forget(ctx: &eframe::egui::Context) {
+    ctx.data_mut(|d| d.remove::<Arc<Mutex<Sheet>>>(Id::new("icon-sheet")));
+}
+
 fn sheet(p: &Painter) -> Arc<Mutex<Sheet>> {
     p.ctx().data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Sheet>>>(Id::new("icon-sheet")).clone())
 }

@@ -9,6 +9,28 @@
 #[path = "../src/graphics.rs"]
 #[allow(dead_code)]
 mod graphics;
+/// Pyr's icons, which are kept on a picture on the card too. (0.16.25's all went with it, and none came back till
+/// Pyr was opened again.)
+#[path = "../src/icons.rs"]
+#[allow(dead_code)]
+mod icons;
+#[path = "../src/icon_art.rs"]
+#[allow(dead_code)]
+mod icon_art;
+/// The colors they ask for.
+#[allow(non_snake_case)]
+mod theme {
+    use eframe::egui::Color32;
+    pub fn LIVE() -> Color32 {
+        Color32::from_rgb(0xe5, 0x48, 0x4d)
+    }
+    pub fn EMBER() -> Color32 {
+        Color32::from_rgb(0xff, 0x7a, 0x3d)
+    }
+    pub fn ONLINE() -> Color32 {
+        Color32::from_rgb(0x5f, 0xb9, 0x66)
+    }
+}
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -83,6 +105,7 @@ impl eframe::App for App {
         self.slowest = self.slowest.max(self.since.take().map_or(0.0, |t| t.elapsed().as_secs_f32()));
         self.pictures = None;
         self.letters(ctx);
+        icons::forget(ctx);
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -106,6 +129,13 @@ impl eframe::App for App {
             }
             let (r, _) = ui.allocate_exact_size(vec2(700.0, 220.0), Sense::hover());
             let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            type Icon = fn(&egui::Painter, Rect, Color32);
+            let some: [Icon; 6] = [icons::gear, icons::people, icons::send, icons::forward, icons::speaker, |p, r, _| icons::flame(p, r)];
+            for (i, icon) in some.iter().enumerate() {
+                for (k, size) in [18.0f32, 30.0].into_iter().enumerate() {
+                    icon(ui.painter(), Rect::from_min_size(r.min + vec2(i as f32 * 60.0 + k as f32 * 24.0, 172.0), vec2(size, size)), Color32::from_rgb(0xf2, 0xe6, 0xdb));
+                }
+            }
             for (i, t) in [a, b, v].into_iter().enumerate() {
                 ui.painter().image(t, Rect::from_min_size(r.min + vec2(i as f32 * 230.0, 0.0), vec2(220.0, 160.0)), whole, Color32::WHITE);
             }

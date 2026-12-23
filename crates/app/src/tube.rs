@@ -52,10 +52,24 @@ const key = (k) => {
 };
 </script></body></html>"#;
 
-/// Where the corner player's left top is: under the chat's top edge, on its right; on a page that's no chat, in
-/// its lower right corner; or where it was dragged to (`spot`), as much of it as there's room for.
-fn placed(room: Rect, chat: bool, spot: Option<Pos2>, window: Rect, size: Vec2) -> Pos2 {
-    let own = pos2(room.right() - size.x - 18.0, if chat { room.top() + 12.0 } else { room.bottom() - size.y - 18.0 });
+/// What the corner player's over.
+#[derive(Clone, Copy, PartialEq)]
+enum Over {
+    /// A conversation: under its top edge, on the right.
+    Chat,
+    /// A page that isn't one: its lower right corner.
+    Page,
+    /// A share or a game that fills the screen: the lower left, since its own buttons are on the right.
+    Full,
+}
+
+/// Where the corner player's left top is: in its corner, or where it was dragged to (`spot`), as much of it as
+/// there's room for.
+fn placed(room: Rect, over: Over, spot: Option<Pos2>, window: Rect, size: Vec2) -> Pos2 {
+    let own = pos2(
+        if over == Over::Full { room.left() + 18.0 } else { room.right() - size.x - 18.0 },
+        if over == Over::Chat { room.top() + 12.0 } else { room.bottom() - size.y - 18.0 },
+    );
     let inside = Rect::from_min_max(window.min + vec2(6.0, 6.0), (window.max - size - vec2(6.0, 6.0)).max(window.min + vec2(6.0, 6.0)));
     spot.unwrap_or(own).clamp(inside.min, inside.max)
 }
@@ -71,14 +85,13 @@ const MOST: f32 = 2560.0 * 1440.0;
 /// A window that's being dragged wider or narrower: its size once it's been the same for this long.
 const SETTLED: Duration = Duration::from_millis(120);
 
-/// Where a video was played: what was open then, and its message.
+/// Where a video was played: its message. (`private`: in a direct message or a group.)
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Place {
-    home: bool,
-    dm: Option<(String, ChannelId)>,
     key: String,
     channel: ChannelId,
     message: MessageId,
+    private: bool,
 }
 
 /// The video that's playing.
@@ -218,7 +231,7 @@ impl PyrApp {
         self.films.quiet();
         let size = sized(r, ctx.pixels_per_point());
         let web = Web::open(ctx, page(v, st.settings.film_volume), size);
-        let place = Place { home: self.ui.home, dm: self.ui.dm.clone(), key: key.to_string(), channel, message };
+        let place = Place { key: key.to_string(), channel, message, private: st.server(key).is_some_and(|s| s.is_private(channel)) };
         let seen = ctx.cumulative_pass_nr();
         self.tube = Some(Tube { video: v.clone(), title: title.to_string(), place, web, size, next: None, hand: Hand::default(), state: -1, played: false, opened: Instant::now(), heard: false, full: false, full_on: false, seen, watched: true, turned: false });
     }
@@ -361,6 +374,8 @@ impl PyrApp {
         let keys = [(Key::Space, "play"), (Key::K, "play"), (Key::ArrowLeft, "back"), (Key::ArrowRight, "on"), (Key::ArrowUp, "up"), (Key::ArrowDown, "down"), (Key::M, "mute")];
         let mut run: Vec<String> = Vec::new();
         if crate::films::leaves(ctx) {
+            // (Left at once, whatever the page makes of it: it may have stopped answering.)
+            t.full = false;
             run.push("document.exitFullscreen()".into());
         }
         ctx.input_mut(|i| {
@@ -378,7 +393,7 @@ impl PyrApp {
 
     /// Out of its card's sight: in a corner of the window, with its name, the way back to its message, and
     /// Close over it. It can be dragged elsewhere by its name, and stays there till Pyr's closed.
-    pub(crate) fn tube_corner(&mut self, ctx: &egui::Context) {
+    pub(crate) fn tube_corner(&mut self, ctx: &egui::Context, full: bool) {
         let pass = ctx.cumulative_pass_nr();
         let Some(t) = &self.tube else { return };
         if t.seen == pass {
@@ -390,14 +405,17 @@ impl PyrApp {
             return;
         }
         let title = if t.title.is_empty() { "YouTube".to_string() } else { t.title.clone() };
-        // (Under the window's own bar.)
+        // (Under the window's own bar, which full screen has none of.)
         let mut screen = ctx.content_rect();
-        screen.min.y += 24.0;
+        if !full {
+            screen.min.y += crate::titlebar::HEIGHT;
+        }
         let chat = self.ui.chat_area.filter(|a| a.0 == pass).map(|a| a.1);
+        let over = if full { Over::Full } else if chat.is_some() { Over::Chat } else { Over::Page };
         let room = chat.unwrap_or(screen);
         let k = ((room.width() - 40.0) / CORNER.x).min((room.height() - STRIP - 40.0) / CORNER.y).clamp(0.55, 1.0);
         let size = (CORNER * k).round();
-        let at = placed(room, chat.is_some(), self.ui.tube_spot, screen, size + vec2(0.0, STRIP));
+        let at = placed(room, over, self.ui.tube_spot, screen, size + vec2(0.0, STRIP));
         let (mut stop, mut back, mut moved) = (false, false, None);
         let shown = egui::Area::new(egui::Id::new("tube-corner")).order(egui::Order::Middle).fixed_pos(at).show(ctx, |ui| {
             let (all, _) = ui.allocate_exact_size(size + vec2(0.0, STRIP), Sense::hover());
@@ -446,16 +464,9 @@ impl PyrApp {
 
     /// To the message the video was played from.
     fn tube_back(&mut self) {
-        let Some(at) = self.tube.as_ref().map(|t| t.place.clone()) else { return };
-        self.ui.plugins_open = false;
-        self.ui.call_view = false;
-        self.ui.home = at.home;
-        self.ui.dm = at.dm;
-        if self.ui.dm.is_none() {
-            self.ui.server = Some(at.key.clone());
-            self.ui.channel.insert(at.key.clone(), at.channel);
+        if let Some(at) = self.tube.as_ref().map(|t| t.place.clone()) {
+            self.go_to_message(&at.key, at.channel, Some(at.message), at.private);
         }
-        self.ui.go_to = Some(crate::chat::GoTo { key: at.key, channel: at.channel, message: at.message, pages: 0 });
     }
 }
 
@@ -525,13 +536,15 @@ mod tests {
     fn the_corner_keeps_out_of_the_way_and_in_the_window() {
         let (window, size) = (Rect::from_min_max(pos2(0.0, 24.0), pos2(1200.0, 820.0)), vec2(320.0, 214.0));
         let chat = Rect::from_min_max(pos2(312.0, 72.0), pos2(890.0, 660.0));
-        assert_eq!(placed(chat, true, None, window, size), pos2(890.0 - 338.0, 84.0));
-        assert_eq!(placed(window, false, None, window, size), pos2(862.0, 820.0 - 232.0));
+        assert_eq!(placed(chat, Over::Chat, None, window, size), pos2(890.0 - 338.0, 84.0));
+        assert_eq!(placed(window, Over::Page, None, window, size), pos2(862.0, 820.0 - 232.0));
+        // (Full screen, a share's own buttons are on the right.)
+        assert_eq!(placed(window, Over::Full, None, window, size), pos2(18.0, 820.0 - 232.0));
         // Dragged somewhere, it's there on every page, and never out of the window.
-        assert_eq!(placed(chat, true, Some(pos2(400.0, 300.0)), window, size), pos2(400.0, 300.0));
-        assert_eq!(placed(window, false, Some(pos2(-90.0, 5000.0)), window, size), pos2(6.0, 820.0 - 220.0));
+        assert_eq!(placed(chat, Over::Chat, Some(pos2(400.0, 300.0)), window, size), pos2(400.0, 300.0));
+        assert_eq!(placed(window, Over::Page, Some(pos2(-90.0, 5000.0)), window, size), pos2(6.0, 820.0 - 220.0));
         // (A window with hardly any room.)
-        assert_eq!(placed(window, false, Some(pos2(50.0, 50.0)), Rect::from_min_max(pos2(0.0, 24.0), pos2(200.0, 100.0)), size), pos2(6.0, 30.0));
+        assert_eq!(placed(window, Over::Page, Some(pos2(50.0, 50.0)), Rect::from_min_max(pos2(0.0, 24.0), pos2(200.0, 100.0)), size), pos2(6.0, 30.0));
     }
 
     #[test]

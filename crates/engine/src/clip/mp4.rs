@@ -9,14 +9,25 @@
 //!
 //! A file's written by who knows what, and comes from someone else: nothing in it is believed further than
 //! it can be checked. A size past the end, a table longer than its box, or more pieces than any film has
-//! is an error, never a panic or a wait.
+//! is an error, never a panic or a wait. What it says it has can't be more than there's room for in it, all its
+//! tracks together (`Left`).
+//!
+//! Till it's played, only as much of it is read as its first picture takes (`look`).
 
 use super::{Bytes, Trouble};
 
 /// A film's index is this big at most (an hour's is a megabyte or two).
-const MAX_INDEX: u64 = 96 << 20;
-/// Pieces in a track, at most (a day of 60 pictures a second is 5 million).
-const MAX_PIECES: usize = 6_000_000;
+const MAX_INDEX: u64 = 32 << 20;
+/// Pictures in a film, and moments of sound, at most: its tracks of each kind together. (What's sent here is 2 GB at
+/// most. Ten hours of 60 pictures a second are 2 million.)
+const MAX_PIECES: usize = 3_000_000;
+/// Tracks looked at, at most (a recording with six microphones and the game apart has nine).
+const MAX_TRACKS: usize = 32;
+/// A piece is this long at most (a whole picture of 8K, hardly pressed together, is half of that).
+const MAX_PIECE: u32 = 64 << 20;
+/// How often something that isn't here yet is asked for to find out what's in a film nobody's played. (Mostly it's
+/// twice: its start, and its index at the end.)
+const LOOKS: u32 = 8;
 
 /// How a track's written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -83,7 +94,9 @@ pub struct Track {
 
 #[derive(Clone, Debug, Default)]
 pub struct Film {
-    /// How long it is, in millionths of a second.
+    /// All of it's known: where every piece is. (Only looked at, one in fragments has its first few seconds here.)
+    pub whole: bool,
+    /// How long it is, in millionths of a second. (0 till all of it's known.)
     pub length: i64,
     pub picture: Option<Track>,
     pub sound: Option<Track>,
@@ -198,10 +211,46 @@ struct Each {
 /// A piece that can't be read without others.
 const NOT_KEY: u32 = 0x0001_0000;
 
+/// What a film can still say it has, while it's read: so many pictures and moments of sound, and no more bytes in
+/// them than there are in the file (twice over, to be easy on odd ones). A hundred tracks of 6 million pieces each
+/// can be claimed in 33 KB, and would be 14 GB here.
+struct Left {
+    pictures: usize,
+    sounds: usize,
+    bytes: u64,
+}
+
+impl Left {
+    fn of(len: u64) -> Left {
+        Left { pictures: MAX_PIECES, sounds: MAX_PIECES, bytes: len.saturating_mul(2).saturating_add(64 << 10) }
+    }
+
+    /// `n` pieces more of a track of `kind`, `bytes` long together (one each, at the least).
+    fn take(&mut self, kind: &[u8; 4], n: usize, bytes: u64) -> Option<()> {
+        let left = if kind == b"vide" { &mut self.pictures } else { &mut self.sounds };
+        *left = left.checked_sub(n)?;
+        self.bytes = self.bytes.checked_sub(bytes.max(n as u64))?;
+        Some(())
+    }
+}
+
 /// What's in the film `src` holds.
 pub fn read(src: &dyn Bytes) -> Result<Film, Trouble> {
+    walk(src, false)
+}
+
+/// As much of what's in it as its first picture takes: for one nobody's played yet. A film in fragments has what's
+/// in each at its start, so reading all of it is fetching all of the film: it's the first with a picture in it here
+/// (`Film::whole` says whether there's more).
+pub fn look(src: &dyn Bytes) -> Result<Film, Trouble> {
+    walk(src, true)
+}
+
+fn walk(src: &dyn Bytes, first: bool) -> Result<Film, Trouble> {
     let bad = |why: &str| Trouble::Broken(why.into());
     let end = src.len();
+    let mut left = Left::of(end);
+    let (mut looks, mut whole_of_it) = (0u32, true);
     let mut at = 0u64;
     let mut index: Option<Vec<u8>> = None;
     let mut fragmented = false;
@@ -209,7 +258,14 @@ pub fn read(src: &dyn Bytes) -> Result<Film, Trouble> {
     let mut film_scale = 1u32;
     let mut seen = 0u32;
     while at + 8 <= end {
-        let head = src.read(at, (end - at).min(16) as usize)?;
+        let n = (end - at).min(16) as usize;
+        if first && !src.here(at, n) {
+            looks += 1;
+            if looks > LOOKS {
+                return Err(bad("it's in too many parts"));
+            }
+        }
+        let head = src.read(at, n)?;
         let mut r = Rd(&head);
         let size = u64::from(r.u32().unwrap_or(0));
         let kind: [u8; 4] = r.take(4).and_then(|k| k.try_into().ok()).unwrap_or_default();
@@ -239,7 +295,7 @@ pub fn read(src: &dyn Bytes) -> Result<Film, Trouble> {
             b"moov" => {
                 let b = whole(MAX_INDEX)?;
                 film_scale = find(&b, b"mvhd").and_then(|h| header_scale(Rd(h))).filter(|s| *s > 0).unwrap_or(1000);
-                tracks = boxes(&b).filter(|(k, _)| k == b"trak").filter_map(|(_, t)| track(t, film_scale)).collect();
+                tracks = boxes(&b).filter(|(k, _)| k == b"trak").take(MAX_TRACKS).filter_map(|(_, t)| track(t, film_scale, &mut left)).collect();
                 if let Some(x) = find(&b, b"mvex") {
                     fragmented = true;
                     for t in boxes(x).filter(|(k, _)| k == b"trex").filter_map(|(_, t)| extends(Rd(t))) {
@@ -252,11 +308,15 @@ pub fn read(src: &dyn Bytes) -> Result<Film, Trouble> {
             }
             b"moof" => {
                 let b = whole(16 << 20)?;
-                fragment(&b, at, &mut tracks).ok_or_else(|| bad("its index doesn't add up"))?;
+                fragment(&b, at, &mut tracks, &mut left).ok_or_else(|| bad("its index doesn't add up"))?;
             }
             _ => {}
         }
         if index.is_some() && !fragmented {
+            break;
+        }
+        if first && tracks.iter().any(|t| t.kind == *b"vide" && !t.pieces.is_empty()) {
+            whole_of_it = false;
             break;
         }
         at = stop;
@@ -269,7 +329,15 @@ pub fn read(src: &dyn Bytes) -> Result<Film, Trouble> {
         // (A recording that was cut off, by a crash say, never got its index.)
         return Err(bad("the recording wasn't finished"));
     }
-    Ok(film(tracks, film_scale))
+    let mut film = film(tracks, film_scale);
+    if film.picture.iter().chain(&film.sound).any(|t| t.pieces.iter().any(|p| p.len > MAX_PIECE)) {
+        return Err(bad("one of its pictures is too big"));
+    }
+    film.whole = whole_of_it;
+    if !film.whole {
+        film.length = 0;
+    }
+    Ok(film)
 }
 
 /// The tracks that'll play: the first of each kind that's on and has something in it (one Pyr can play
@@ -283,7 +351,7 @@ fn film(tracks: Vec<Raw>, film_scale: u32) -> Film {
     };
     let (picture, sound) = (pick(b"vide"), pick(b"soun"));
     let length = picture.iter().chain(&sound).map(|t| t.3).max().unwrap_or(0);
-    Film { length, picture: picture.map(|t| t.2), sound: sound.map(|t| t.2) }
+    Film { whole: true, length, picture: picture.map(|t| t.2), sound: sound.map(|t| t.2) }
 }
 
 /// A track with its times worked out, whether it's on, and when it ends.
@@ -325,7 +393,7 @@ fn extends(mut r: Rd) -> Option<(u32, Each)> {
     Some((id, Each { long: r.u32()?, len: r.u32()?, flags: r.u32()? }))
 }
 
-fn track(b: &[u8], film_scale: u32) -> Option<Raw> {
+fn track(b: &[u8], film_scale: u32, left: &mut Left) -> Option<Raw> {
     let mut t = Raw::default();
     // tkhd: whether it's on, which it is, how it's turned, how big it's shown.
     let mut r = Rd(find(b, b"tkhd")?);
@@ -357,7 +425,7 @@ fn track(b: &[u8], film_scale: u32) -> Option<Raw> {
     let _ = film_scale;
     let stbl = find(find(mdia, b"minf")?, b"stbl")?;
     describe(find(stbl, b"stsd")?, &mut t)?;
-    pieces(stbl, &mut t)?;
+    pieces(stbl, &mut t, left)?;
     Some(t)
 }
 
@@ -476,7 +544,7 @@ fn stream(b: &[u8]) -> Option<(u8, Vec<u8>)> {
 }
 
 /// Where each piece is and when, from the tables of an index that has them all.
-fn pieces(stbl: &[u8], t: &mut Raw) -> Option<()> {
+fn pieces(stbl: &[u8], t: &mut Raw, left: &mut Left) -> Option<()> {
     // How long each is.
     let mut lens: Vec<u32> = Vec::new();
     if let Some(b) = find(stbl, b"stsz") {
@@ -485,9 +553,7 @@ fn pieces(stbl: &[u8], t: &mut Raw) -> Option<()> {
         let same = r.u32()?;
         if same > 0 {
             let n = r.u32()? as usize;
-            if n > MAX_PIECES {
-                return None;
-            }
+            left.take(&t.kind, n, u64::from(same).checked_mul(n as u64)?)?;
             lens = vec![same; n];
         } else {
             let n = r.count(4)?;
@@ -495,6 +561,7 @@ fn pieces(stbl: &[u8], t: &mut Raw) -> Option<()> {
             for _ in 0..n {
                 lens.push(r.u32()?);
             }
+            left.take(&t.kind, n, lens.iter().map(|l| u64::from(*l)).sum())?;
         }
     } else if let Some(b) = find(stbl, b"stz2") {
         let mut r = Rd(b);
@@ -516,6 +583,7 @@ fn pieces(stbl: &[u8], t: &mut Raw) -> Option<()> {
             },
             _ => return None,
         }
+        left.take(&t.kind, n, lens.iter().map(|l| u64::from(*l)).sum())?;
     }
     let n = lens.len();
     if n == 0 {
@@ -615,7 +683,7 @@ impl Steps {
 }
 
 /// One `moof`: the pieces that follow it, added to their tracks. `at`: where it is in the file.
-fn fragment(b: &[u8], at: u64, tracks: &mut [Raw]) -> Option<()> {
+fn fragment(b: &[u8], at: u64, tracks: &mut [Raw], left: &mut Left) -> Option<()> {
     for (_, traf) in boxes(b).filter(|(k, _)| k == b"traf") {
         let mut r = Rd(find(traf, b"tfhd")?);
         let (_, flags) = r.full()?;
@@ -646,9 +714,7 @@ fn fragment(b: &[u8], at: u64, tracks: &mut [Raw]) -> Option<()> {
             let (_, flags) = r.full()?;
             let n = r.u32()? as usize;
             let entry = 4 * [0x100, 0x200, 0x400, 0x800].iter().filter(|f| flags & **f != 0).count();
-            if n > MAX_PIECES - t.pieces.len().min(MAX_PIECES) {
-                return None;
-            }
+            left.take(&t.kind, n, if flags & 0x200 == 0 { u64::from(each.len).checked_mul(n as u64)? } else { 0 })?;
             if flags & 1 != 0 {
                 from = base.checked_add_signed(r.i32()?.into())?;
             }
@@ -659,6 +725,9 @@ fn fragment(b: &[u8], at: u64, tracks: &mut [Raw]) -> Option<()> {
             for i in 0..n {
                 let long = if flags & 0x100 != 0 { r.u32()? } else { each.long };
                 let len = if flags & 0x200 != 0 { r.u32()? } else { each.len };
+                if flags & 0x200 != 0 {
+                    left.bytes = left.bytes.checked_sub(len.into())?;
+                }
                 let own = if flags & 0x400 != 0 { r.u32()? } else { first.filter(|_| i == 0).unwrap_or(each.flags) };
                 let shift = if flags & 0x800 != 0 { i64::from(r.i32()?) } else { 0 };
                 t.pieces.push(Made { at: from, len, when: t.now.saturating_add(shift), key: own & NOT_KEY == 0 });
@@ -733,6 +802,50 @@ mod tests {
         assert_eq!(p, [(24, 10, 500, true), (34, 20, 700, false), (54, 30, 700, true), (84, 40, 800, false)]);
         assert_eq!(f.length, 900_000);
         assert!(f.sound.is_none());
+    }
+
+    /// A film of `n` tracks, each claiming `many` pieces of `len` bytes, in a few hundred bytes of its own.
+    fn claiming(n: usize, many: u32, len: u32) -> Vec<u8> {
+        let tkhd = bx(b"tkhd", &[&be(&[1, 0, 0, 9, 0, 0, 0, 0, 0, 0]), &[0; 36], &be(&[640 << 16, 360 << 16])]);
+        let mdhd = bx(b"mdhd", &[&be(&[0, 0, 0, 1000, 4000, 0])]);
+        let hdlr = bx(b"hdlr", &[&be(&[0, 0]), b"vide", &[0; 13]]);
+        let avc1 = bx(b"avc1", &[&[0; 78], &bx(b"avcC", &[&[1, 2, 3]])]);
+        let stbl = bx(b"stbl", &[
+            &bx(b"stsd", &[&be(&[0, 1]), &avc1]),
+            &bx(b"stts", &[&be(&[0, 1, many, 100])]),
+            &bx(b"stsz", &[&be(&[0, len, many])]),
+            &bx(b"stsc", &[&be(&[0, 1, 1, many, 1])]),
+            &bx(b"stco", &[&be(&[0, 1, 24])]),
+        ]);
+        let trak = bx(b"trak", &[&tkhd, &bx(b"mdia", &[&mdhd, &hdlr, &bx(b"minf", &[&stbl])])]);
+        let traks: Vec<&[u8]> = (0..n).map(|_| trak.as_slice()).collect();
+        [bx(b"ftyp", &[b"isom", &be(&[0])]), bx(b"mdat", &[&[7; 2000]]), bx(b"moov", &traks)].concat()
+    }
+
+    /// What a film says it has is no more than there's room for in it. (A file of 33 KB with a hundred tracks, each
+    /// of 6 million pieces, took 14 GB to open, and Pyr with it, as soon as it was on the screen.)
+    #[test]
+    fn a_film_cant_claim_more_than_there_is_of_it() {
+        for (n, many, len) in [(100, 6_000_000, 1), (100, 6_000_000, 0), (1, 2_900_000, 4000), (40, 2_000_000, 1), (3, u32::MAX, 1), (1, u32::MAX, u32::MAX)] {
+            let b = claiming(n, many, len);
+            assert!(b.len() < 70_000);
+            let t = std::time::Instant::now();
+            let got = read(&Mem(b)).ok().and_then(|f| f.picture).map_or(0, |t| t.pieces.len());
+            assert!(got < 200_000 && t.elapsed().as_secs() < 5, "{n} of {many} by {len}: {got} pieces in {:?}", t.elapsed());
+        }
+        // (And one that says what's true is believed.)
+        assert_eq!(read(&Mem(claiming(2, 100, 20))).unwrap().picture.unwrap().pieces.len(), 100);
+        // A piece longer than any picture is, in a file that's as long as it says: not opened.
+        struct Long(Vec<u8>);
+        impl Bytes for Long {
+            fn len(&self) -> u64 {
+                1 << 31
+            }
+            fn read(&self, at: u64, n: usize) -> Result<Vec<u8>, Trouble> {
+                Ok((at..at + n as u64).map(|i| self.0.get(i as usize).copied().unwrap_or(0)).collect())
+            }
+        }
+        assert!(matches!(read(&Long(claiming(1, 2, 90 << 20))), Err(Trouble::Broken(w)) if w.contains("too big")));
     }
 
     /// Cut anywhere, or with any byte changed, it's an error or a film: never a panic, nor forever.

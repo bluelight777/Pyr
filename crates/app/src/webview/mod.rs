@@ -12,6 +12,7 @@
 //! YouTube's player in it as any website has it: that's how YouTube wants it done, and how it knows who's
 //! showing the video. Nothing's kept of what it does: it's private browsing, in a folder that goes when it's
 //! closed. It can go nowhere else: a link in it opens in the browser.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 use std::sync::Arc;
 
@@ -182,7 +183,6 @@ impl Web {
 
 /// Blue, green, red (as Windows draws) made red, green, blue, a row of `w` pixels at a time out of rows that
 /// are `pitch` bytes apart. Whole: a page has no see-through parts here.
-#[cfg_attr(not(windows), allow(dead_code))]
 fn turned(from: &[u8], w: usize, h: usize, pitch: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * h * 4];
     for (row, to) in from.chunks(pitch).zip(out.chunks_exact_mut(w * 4)) {

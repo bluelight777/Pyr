@@ -152,6 +152,13 @@ async fn a_links_card_comes_with_its_message() {
     wait_for("another", 5, || one(&them, ch, "only https://example.com/new now").is_some()).await;
     assert_eq!(one(&them, ch, "only https://example.com/new now").unwrap().links, now[1..]);
 
+    // ---- two edits, one soon after the other: the last is what it says, though the first waits for a card
+    me.edit_message(&key, m.id, "first https://example.com/late", after(700, vec![card("https://example.com/late", "Late", false)]));
+    me.edit_message(&key, m.id, "on second thoughts", None);
+    wait_for("the second", 5, || one(&them, ch, "on second thoughts").is_some()).await;
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(one(&them, ch, "on second thoughts").is_some() && one(&them, ch, "first https://example.com/late").is_none(), "the first edit came last");
+
     // (No faster than the server takes messages from one person.)
     tokio::time::sleep(Duration::from_secs(3)).await;
 
@@ -184,4 +191,16 @@ async fn a_links_card_comes_with_its_message() {
     let theirs = late.state().servers[0].key.clone();
     late.load_history(&theirs, ch, false);
     wait_for("the history, opened", 15, || one(&late, ch, &slow).is_some_and(|m| m.links.len() == 1)).await;
+
+    // ---- Pyr's closed right after a link's sent: it goes first, card and all
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    me.send_message_with(&key, ch, "bye https://example.com/bye", None, Vec::new(), after(700, vec![card("https://example.com/bye", "Bye", false)]));
+    let from = Instant::now();
+    tokio::task::spawn_blocking(move || me.shutdown()).await.unwrap();
+    assert!((Duration::from_millis(600)..Duration::from_millis(3200)).contains(&from.elapsed()), "{:?}", from.elapsed());
+    wait_for("the last one", 5, || one(&them, ch, "bye https://example.com/bye").is_some_and(|m| m.links.len() == 1)).await;
+    // (With nothing on its way, it closes at once.)
+    let from = Instant::now();
+    tokio::task::spawn_blocking(move || late.shutdown()).await.unwrap();
+    assert!(from.elapsed() < Duration::from_millis(500), "{:?}", from.elapsed());
 }

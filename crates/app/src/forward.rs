@@ -359,11 +359,7 @@ impl PyrApp {
             ui.painter().set(line, bar_shape(Rect::from_min_max(pos2(left, r.top() + 1.0), pos2(left + 3.0, r.bottom() - 1.0))));
         });
         if let Some(channel) = go {
-            self.ui.server = Some(s.key.clone());
-            self.ui.dm = None;
-            self.ui.channel.insert(s.key.clone(), channel);
-            self.ui.call_view = false;
-            self.ui.go_to = f.message.map(|message| crate::chat::GoTo { key: s.key.clone(), channel, message, pages: 0 });
+            self.go_to_message(&s.key, channel, f.message, false);
         }
     }
 }

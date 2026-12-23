@@ -126,6 +126,33 @@ impl Engine {
         }
     }
 
+    /// Reads all of what's in a film that was only looked into (`Film::whole` isn't): one in fragments, once it's
+    /// to be played. `done` hears what came of it: `Trouble::Stopped` if it isn't to be played any more
+    /// (`film_stopped`).
+    pub fn read_film(&self, film: &Arc<Sent>, done: impl FnOnce(Result<Arc<Film>, Trouble>) + Send + 'static) {
+        film.hurry();
+        film.parts.again();
+        let (film, repaint) = (Arc::downgrade(film), self.shared.repaint.clone());
+        let spawned = std::thread::Builder::new().name("pyr-film-index".into()).spawn(move || {
+            /// Its parts, as long as somebody's to watch it.
+            struct Wanted(Arc<Parts>, Arc<AtomicBool>);
+            impl Bytes for Wanted {
+                fn len(&self) -> u64 {
+                    Bytes::len(self.0.as_ref())
+                }
+                fn read(&self, at: u64, n: usize) -> Result<Vec<u8>, Trouble> {
+                    self.0.read_while(at, n, &|| self.1.load(Ordering::Relaxed))
+                }
+            }
+            let Some(src) = film.upgrade().map(|f| Wanted(f.parts.clone(), f.playing.clone())) else { return };
+            done(super::mp4::read(&src).map(Arc::new));
+            repaint();
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("a film can't be read: {e}");
+        }
+    }
+
     /// Plays a film from `from` (in millionths of a second), `volume` loud (0 to 1), on the speakers picked
     /// in Settings.
     pub fn play_film(&self, sent: &Arc<Sent>, film: Arc<Film>, from: i64, volume: f32) -> Player {
