@@ -21,6 +21,8 @@ pub(crate) struct Videos {
 
 struct Maker {
     program: glow::Program,
+    /// Where a video's own sums go (`Colors::sums`).
+    sums: Option<glow::UniformLocation>,
     vao: glow::VertexArray,
     onto: glow::Framebuffer,
 }
@@ -44,17 +46,18 @@ const FRAGMENT: &str = "
 uniform sampler2D brightness;
 uniform sampler2D blue;
 uniform sampler2D red;
+uniform vec4 sums[2];
 out vec4 color;
 void main() {
-    // BT.601, limited range, each color for its four pixels (see egui_wgpu's video.wgsl).
+    // Each color for its four pixels, added up as the video says (see egui_wgpu's video.wgsl).
     ivec2 p = ivec2(gl_FragCoord.xy);
-    float y = 1.16438356 * (texelFetch(brightness, p, 0).r * 255.0 - 16.0);
+    float y = sums[0].x * (texelFetch(brightness, p, 0).r * 255.0 - sums[0].y);
     float u = texelFetch(blue, p / 2, 0).r * 255.0 - 128.0;
     float v = texelFetch(red, p / 2, 0).r * 255.0 - 128.0;
     vec3 rgb = vec3(
-        y + 1.59602679 * v,
-        y - 0.81296764 * v - 0.39176229 * u,
-        y + 2.01723214 * u);
+        y + sums[1].x * v,
+        y - sums[1].y * v - sums[1].z * u,
+        y + sums[1].w * u);
     color = vec4(clamp(rgb / 255.0, 0.0, 1.0), 1.0);
 }
 ";
@@ -96,7 +99,9 @@ impl Maker {
                 gl.uniform_1_i32(gl.get_uniform_location(program, name).as_ref(), i as i32);
             }
             gl.use_program(None);
-            Ok(Self { program, vao: gl.create_vertex_array()?, onto: gl.create_framebuffer()? })
+            // (The first of an array's places is the array's.)
+            let sums = gl.get_uniform_location(program, "sums").or_else(|| gl.get_uniform_location(program, "sums[0]"));
+            Ok(Self { program, sums, vao: gl.create_vertex_array()?, onto: gl.create_framebuffer()? })
         }
     }
 }
@@ -163,6 +168,7 @@ impl Video {
             }
             gl.color_mask(true, true, true, true);
             gl.use_program(Some(maker.program));
+            gl.uniform_4_f32_slice(maker.sums.as_ref(), &frame.colors.sums());
             gl.bind_vertex_array(Some(maker.vao));
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
             gl.bind_vertex_array(None);

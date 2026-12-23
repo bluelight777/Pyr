@@ -157,6 +157,7 @@ fn open_message(book: &mut Book, server: &str, m: &mut Message) -> Option<KeyRef
                 .into_iter()
                 // Only what was sent with it here (the server links pictures to messages).
                 .filter_map(|f| {
+                    let side = |v: u32| if v <= pyr_proto::control::MAX_IMAGE_SIDE { v } else { 0 };
                     if !f.parts.is_empty() {
                         // A file (in a direct message): there while the server has all its
                         // parts, and expired (it keeps them 7 days) once it doesn't.
@@ -169,7 +170,8 @@ fn open_message(book: &mut Book, server: &str, m: &mut Message) -> Option<KeyRef
                         book.files.insert(first.clone(), key);
                         book.docs.insert(first.clone(), f.parts.clone());
                         let parts = f.parts.len() as u32;
-                        return Some(Attachment { id: first, name: f.name, mime: f.mime, size: f.size, width: 0, height: 0, parts, expired });
+                        // (A film's size, from 0.16.25 on: see `dmfiles::film_size`.)
+                        return Some(Attachment { id: first, name: f.name, mime: f.mime, size: f.size, width: side(f.width), height: side(f.height), parts, expired });
                     }
                     let on_server = from_server.iter().find(|a| a.id == f.id)?;
                     if f.key.is_empty() {
@@ -178,7 +180,6 @@ fn open_message(book: &mut Book, server: &str, m: &mut Message) -> Option<KeyRef
                     }
                     let key = b64::decode_array::<32>(&f.key)?;
                     book.files.insert(f.id.clone(), key);
-                    let side = |v: u32| if v <= pyr_proto::control::MAX_IMAGE_SIDE { v } else { 0 };
                     Some(Attachment { id: f.id, name: f.name, mime: f.mime, size: f.size, width: side(f.width), height: side(f.height), parts: 0, expired: false })
                 })
                 .collect();

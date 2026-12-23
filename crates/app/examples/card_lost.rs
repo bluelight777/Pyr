@@ -35,7 +35,7 @@ impl Frame {
 
 impl eframe::video::Frame for Frame {
     fn picture(&self) -> eframe::video::Picture<'_> {
-        eframe::video::Picture::Planes(eframe::video::Planes { size: VIDEO, y: &self.y, u: &self.u, v: &self.v })
+        eframe::video::Picture::Planes(eframe::video::Planes { size: VIDEO, y: &self.y, u: &self.u, v: &self.v, colors: Default::default() })
     }
 
     fn rgba(&self) -> Vec<u8> {

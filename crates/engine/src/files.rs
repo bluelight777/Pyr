@@ -220,7 +220,7 @@ impl Store {
     }
 }
 
-fn read_at(f: &File, into: &mut [u8], from: u64) -> std::io::Result<()> {
+pub(crate) fn read_at(f: &File, into: &mut [u8], from: u64) -> std::io::Result<()> {
     #[cfg(unix)]
     return std::os::unix::fs::FileExt::read_exact_at(f, into, from);
     #[cfg(windows)]

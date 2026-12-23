@@ -39,7 +39,7 @@ use tracing::{debug, warn};
 pub use capture::{CaptureHandle, Captured, FrameSlot, ScreenSource, SourceKind, Trouble, list_cameras, list_screens};
 use codec::{EncodedFrame, H264Decoder, H264Encoder, Scaler, fit_size, preview_rgba, to_i420};
 
-use crate::state::{Pixels, SharedFrame, VideoFrame, VideoKey};
+use crate::state::{Colors, Pixels, SharedFrame, VideoFrame, VideoKey};
 
 /// Latest decoded frame per video tile, read by the UI.
 pub struct VideoStore {
@@ -70,22 +70,32 @@ impl VideoStore {
 
     /// My own video's next frame, made small (red, green, blue and opacity for each pixel).
     pub fn put(&self, key: VideoKey, width: u32, height: u32, rgba: Vec<u8>) {
-        self.next(key, width, height, Pixels::Rgba(rgba));
+        self.next(key, width, height, Pixels::Rgba(rgba), Colors::default());
     }
 
     /// A video's next frame, as it was decoded. Back comes the room of the one before it, if nobody's
     /// showing that any more, for the frame after.
     pub fn put_decoded(&self, key: VideoKey, f: codec::DecodedFrame) -> Option<Vec<u8>> {
-        let was = self.next(key, f.width, f.height, Pixels::I420(f.i420))?;
+        self.put_colored(key, f, Colors::default())
+    }
+
+    /// The same, of a video whose colors add up as `colors` says (a film's, 0.16.25).
+    pub fn put_colored(&self, key: VideoKey, f: codec::DecodedFrame, colors: Colors) -> Option<Vec<u8>> {
+        let was = self.next(key, f.width, f.height, Pixels::I420(f.i420), colors)?;
         match Arc::into_inner(was)?.pixels {
             Pixels::I420(room) => Some(room),
             Pixels::Rgba(_) => None,
         }
     }
 
-    fn next(&self, key: VideoKey, width: u32, height: u32, pixels: Pixels) -> Option<SharedFrame> {
+    /// A picture as it is, up for `key` (a film's first, small, 0.16.25).
+    pub fn place(&self, key: VideoKey, f: VideoFrame) {
+        self.next(key, f.width, f.height, f.pixels, f.colors);
+    }
+
+    fn next(&self, key: VideoKey, width: u32, height: u32, pixels: Pixels, colors: Colors) -> Option<SharedFrame> {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
-        let was = self.frames.lock().insert(key, Arc::new(VideoFrame { width, height, pixels, generation }));
+        let was = self.frames.lock().insert(key, Arc::new(VideoFrame { width, height, pixels, colors, generation }));
         if was.as_ref().is_some_and(|f| (f.width, f.height) == (width, height)) { (self.next_frame)() } else { (self.repaint)() }
         was
     }

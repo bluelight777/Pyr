@@ -971,8 +971,19 @@ pub struct VideoFrame {
     pub width: u32,
     pub height: u32,
     pub pixels: Pixels,
+    /// How its brightness and its colors add up to its picture.
+    pub colors: Colors,
     /// Increments for every new frame in this slot.
     pub generation: u64,
+}
+
+/// How a video's brightness and colors add up. As it comes: how cameras and shares in Pyr are (Rec. 601,
+/// limited range). A film (0.16.25) can be the way HD video is, or use all of its range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Colors {
+    /// Rec. 709.
+    pub hd: bool,
+    pub full: bool,
 }
 
 /// A video's frame, row right after row.
@@ -1000,7 +1011,7 @@ impl VideoFrame {
     pub fn rgba(&self) -> Vec<u8> {
         match (&self.pixels, self.planes()) {
             (Pixels::Rgba(all), _) => all.clone(),
-            (_, Some(planes)) => crate::video::codec::rgba(planes, self.width, self.height),
+            (_, Some(planes)) => crate::video::codec::rgba(planes, self.width, self.height, self.colors),
             _ => Vec::new(),
         }
     }

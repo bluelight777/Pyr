@@ -13,6 +13,7 @@ pub mod call;
 pub mod casino;
 pub mod config;
 pub mod dmfiles;
+pub mod clip;
 pub mod e2ee;
 pub mod hotkey;
 #[cfg(target_os = "linux")]
@@ -137,6 +138,8 @@ pub struct Shared {
     claude_seen: Mutex<(Option<std::time::Instant>, Option<String>, usize)>,
     pub state: RwLock<AppState>,
     pub video: Arc<VideoStore>,
+    /// Films' pictures (0.16.25: `clip::sent`), apart from a call's: they stay when a call ends.
+    pub films: Arc<VideoStore>,
     pub repaint: Arc<dyn Fn() + Send + Sync>,
     pub identity: Identity,
     pub config_dir: PathBuf,
@@ -1011,6 +1014,7 @@ impl Engine {
             claude_seen: Mutex::new((None, None, 0)),
             state: RwLock::new(state),
             video: Arc::new(VideoStore::new(opts.repaint.clone(), opts.next_frame.clone().unwrap_or_else(|| opts.repaint.clone()))),
+            films: Arc::new(VideoStore::new(opts.repaint.clone(), opts.next_frame.clone().unwrap_or_else(|| opts.repaint.clone()))),
             repaint: opts.repaint.clone(),
             identity,
             config_dir,
@@ -1148,7 +1152,7 @@ impl Engine {
     }
 
     pub fn video_frame(&self, key: VideoKey) -> Option<SharedFrame> {
-        self.shared.video.get(key)
+        if key.track == clip::TRACK { self.shared.films.get(key) } else { self.shared.video.get(key) }
     }
 
     /// The current call's packet and frame counts (for tests and diagnostics).

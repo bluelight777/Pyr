@@ -708,7 +708,7 @@ impl eframe::video::Frame for ForCard {
             (pyr_engine::state::Pixels::Rgba(pixels), _) => eframe::video::Picture::Rgba { size, pixels },
             (_, planes) => {
                 let [y, u, v] = planes.unwrap_or_default();
-                eframe::video::Picture::Planes(eframe::video::Planes { size, y, u, v })
+                eframe::video::Picture::Planes(eframe::video::Planes { size, y, u, v, colors: eframe::video::Colors { hd: f.colors.hd, full: f.colors.full } })
             }
         }
     }
@@ -721,6 +721,8 @@ impl eframe::video::Frame for ForCard {
 pub struct PyrApp {
     pub engine: Arc<Engine>,
     pub ui: UiState,
+    /// The films in conversations that are open (films.rs).
+    pub(crate) films: crate::films::Films,
     /// The videos shown: each one's texture, and which of its frames is on it.
     pub textures: HashMap<VideoKey, OnScreen>,
     /// Per video tile: (window start, frames in window, last measured fps)
@@ -808,6 +810,7 @@ impl PyrApp {
             meters: Default::default(),
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
+            films: Default::default(),
             invite_lookups: Default::default(),
             poker: Default::default(),
         }
@@ -1878,7 +1881,7 @@ impl eframe::App for PyrApp {
             }
         }
         {
-            let covered = self.ui.fullscreen.is_some() || self.poker.casino.fullscreen;
+            let covered = self.ui.fullscreen.is_some() || self.films.covering() || self.poker.casino.fullscreen;
             let (chip, updater) = (&mut self.update_chip, &self.updater);
             crate::titlebar::show(ctx, pyr_proto::APP_NAME, covered, |ui, x, y| chip.title_chip(ui, updater, x, y));
         }
@@ -2486,6 +2489,11 @@ impl PyrApp {
             self.toasts(ctx, st, acts);
             return;
         }
+        if self.film_full_ui(ctx, st, acts) {
+            self.films_after(ctx);
+            self.toasts(ctx, st, acts);
+            return;
+        }
         self.trying_banner(ctx, acts);
         // Pick a server if none selected.
         if self.ui.server.as_ref().map(|k| st.server(k).is_none()).unwrap_or(true) {
@@ -2620,6 +2628,7 @@ impl PyrApp {
         self.invite_cards(ctx, st, acts);
         self.handshake_cards(ctx, st, acts);
         self.toasts(ctx, st, acts);
+        self.films_after(ctx);
     }
 
     /// After "Join and Watch": once we're in their channel, watch their stream (given up after

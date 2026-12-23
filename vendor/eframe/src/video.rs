@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use egui::TextureId;
 use parking_lot::Mutex;
 
-pub use egui_wgpu::video::{Picture, Planes};
+pub use egui_wgpu::video::{Colors, Picture, Planes};
 
 /// Something that has a frame of a video.
 pub trait Frame: Send + Sync {

@@ -399,7 +399,7 @@ pub struct DecodedFrame {
 impl DecodedFrame {
     /// Its picture (for trying things: what shows a video never needs it).
     pub fn rgba(self) -> Vec<u8> {
-        crate::state::VideoFrame { width: self.width, height: self.height, pixels: crate::state::Pixels::I420(self.i420), generation: 0 }.rgba()
+        crate::state::VideoFrame { width: self.width, height: self.height, pixels: crate::state::Pixels::I420(self.i420), colors: Default::default(), generation: 0 }.rgba()
     }
 }
 
@@ -452,7 +452,7 @@ impl H264Decoder {
 
 /// The picture a frame's brightness and colors make (see `VideoFrame::planes`): red, green, blue and
 /// opacity for each pixel. What shows a video has the graphics card do these sums (eframe's `video`).
-pub fn rgba(planes: [&[u8]; 3], width: u32, height: u32) -> Vec<u8> {
+pub fn rgba(planes: [&[u8]; 3], width: u32, height: u32, colors: crate::state::Colors) -> Vec<u8> {
     let color = width.div_ceil(2);
     let planar = YuvPlanarImage {
         y_plane: planes[0],
@@ -465,7 +465,9 @@ pub fn rgba(planes: [&[u8]; 3], width: u32, height: u32) -> Vec<u8> {
         height,
     };
     let mut rgba = vec![0u8; (width * height * 4) as usize];
-    if let Err(e) = yuv::yuv420_to_rgba(&planar, &mut rgba, width * 4, YuvRange::Limited, YuvStandardMatrix::Bt601) {
+    let range = if colors.full { YuvRange::Full } else { YuvRange::Limited };
+    let matrix = if colors.hd { YuvStandardMatrix::Bt709 } else { YuvStandardMatrix::Bt601 };
+    if let Err(e) = yuv::yuv420_to_rgba(&planar, &mut rgba, width * 4, range, matrix) {
         tracing::warn!("a video frame's colors couldn't be worked out: {e:?}");
     }
     rgba
@@ -525,7 +527,7 @@ mod tests {
                 left = on;
                 let Some(d) = dec.decode(frame, true).unwrap() else { continue };
                 // (With room used again from frame to frame, as a share's is.)
-                let f = crate::state::VideoFrame { width: d.width, height: d.height, pixels: crate::state::Pixels::I420(d.i420), generation: 0 };
+                let f = crate::state::VideoFrame { width: d.width, height: d.height, pixels: crate::state::Pixels::I420(d.i420), colors: Default::default(), generation: 0 };
                 made.extend_from_slice(pyr_proto::release::sha256_hex(&f.rgba()).as_bytes());
                 n += 1;
                 let crate::state::Pixels::I420(room) = f.pixels else { unreachable!() };

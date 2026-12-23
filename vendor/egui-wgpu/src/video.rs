@@ -5,6 +5,7 @@
 //! copied twice more, and sent; now the planes are sent as they are, and a small program on the card
 //! makes the picture of them, on a texture that's drawn like any other. The sums are the ones the
 //! processor did (BT.601, limited range, each color for its four pixels), so it's the same picture.
+//! (0.16.25: a film can be written another way, as HD video is or with all of its range: see `Colors`.)
 
 use crate::{Renderer, Texture};
 
@@ -15,6 +16,31 @@ pub struct Planes<'a> {
     pub y: &'a [u8],
     pub u: &'a [u8],
     pub v: &'a [u8],
+    pub colors: Colors,
+}
+
+/// How a video's brightness and colors add up (Pyr 0.16.25). As it comes: BT.601, limited range.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Colors {
+    /// BT.709, as HD video is.
+    pub hd: bool,
+    /// All of its range is used (0 is black, 255 white).
+    pub full: bool,
+}
+
+impl Colors {
+    /// The sums: its brightness less the second, times the first; then how much of the red plane goes into
+    /// red and comes out of green, and of the blue plane out of green and into blue.
+    pub fn sums(self) -> [f32; 8] {
+        let [a, b, c, d] = match (self.hd, self.full) {
+            (false, false) => [1.596_026_8, 0.812_967_64, 0.391_762_3, 2.017_232_2],
+            (true, false) => [1.792_741, 0.532_909_3, 0.213_248_6, 2.112_401_8],
+            (false, true) => [1.402, 0.714_136_3, 0.344_136_3, 1.772],
+            (true, true) => [1.5748, 0.468_124_27, 0.187_324_27, 1.8556],
+        };
+        let [light, black] = if self.full { [1.0, 0.0] } else { [1.164_383_6, 16.0] };
+        [light, black, 0.0, 0.0, a, b, c, d]
+    }
 }
 
 impl Planes<'_> {
@@ -75,6 +101,7 @@ pub(crate) struct Video {
 
 struct MadeOf {
     planes: [wgpu::Texture; 3],
+    colors: Colors,
     from: wgpu::BindGroup,
     onto: wgpu::TextureView,
 }
@@ -95,9 +122,15 @@ impl Maker {
             },
             count: None,
         };
+        let sums = wgpu::BindGroupLayoutEntry {
+            binding: 3,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+            count: None,
+        };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("egui_video"),
-            entries: &[plane(0), plane(1), plane(2)],
+            entries: &[plane(0), plane(1), plane(2), sums],
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("egui_video"),
@@ -143,7 +176,8 @@ impl Renderer {
             log::warn!("A video's frame isn't all there: {size:?}");
             return;
         }
-        let same = |v: &Video| v.size == size && v.made_of.is_some() == matches!(frame, Picture::Planes(_));
+        let colors = if let Picture::Planes(p) = frame { Some(p.colors) } else { None };
+        let same = |v: &Video| v.size == size && v.made_of.as_ref().map(|m| m.colors) == colors;
         if !self.videos.get(&id).is_some_and(same) {
             self.make_video(device, id, frame);
         }
@@ -205,17 +239,29 @@ impl Renderer {
                 let maker = self.video_maker.get_or_insert_with(|| Maker::new(device));
                 let planes = [size, p.color_size(), p.color_size()].map(|size| texture(size, TextureFormat::R8Unorm, TextureUsages::COPY_DST));
                 let views = planes.each_ref().map(|t| t.create_view(&Default::default()));
+                let sums: Vec<u8> = p.colors.sums().iter().flat_map(|v| v.to_ne_bytes()).collect();
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("egui_video"),
+                    size: sums.len() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM,
+                    mapped_at_creation: true,
+                });
+                buffer.slice(..).get_mapped_range_mut().copy_from_slice(&sums);
+                buffer.unmap();
+                let part = |i: u32, resource| wgpu::BindGroupEntry { binding: i, resource };
                 let from = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("egui_video"),
                     layout: &maker.layout,
-                    entries: &[0, 1, 2].map(|i| wgpu::BindGroupEntry {
-                        binding: i as u32,
-                        resource: wgpu::BindingResource::TextureView(&views[i]),
-                    }),
+                    entries: &[
+                        part(0, wgpu::BindingResource::TextureView(&views[0])),
+                        part(1, wgpu::BindingResource::TextureView(&views[1])),
+                        part(2, wgpu::BindingResource::TextureView(&views[2])),
+                        part(3, buffer.as_entire_binding()),
+                    ],
                 });
                 let picture = texture(size, TextureFormat::Rgba8Unorm, TextureUsages::RENDER_ATTACHMENT);
                 let onto = picture.create_view(&Default::default());
-                (picture, Some(MadeOf { planes, from, onto }))
+                (picture, Some(MadeOf { planes, colors: p.colors, from, onto }))
             }
         };
         let options = epaint::textures::TextureOptions::LINEAR;

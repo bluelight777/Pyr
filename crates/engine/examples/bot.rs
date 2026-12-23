@@ -11,7 +11,7 @@
 //!
 //! `--dm NAME` sends the `--say` lines as direct messages to that member instead, after
 //! `--wait SECONDS` (time to switch windows), `--gap SECONDS` apart. `--image PATH` sends a
-//! picture (in order with the `--say` lines). `--call` (with `--dm`) then calls them there: it
+//! picture (in order with the `--say` lines), `--file PATH` (with `--dm`) any file. `--call` (with `--dm`) then calls them there: it
 //! rings on their side (to hear their ringtone, say).
 //!
 //! `--check-isolation` only loads voice isolation's model and times it on this PC, then exits.
@@ -39,6 +39,14 @@ use pyr_engine::state::ConnStatus;
 use pyr_engine::{Engine, EngineOptions};
 use pyr_proto::control::ChannelKind;
 
+/// Something the bot sends.
+enum Say {
+    Text(String),
+    Picture(std::path::PathBuf),
+    /// A file, in a direct message.
+    File(std::path::PathBuf),
+}
+
 fn main() -> anyhow::Result<()> {
     let mut join = None;
     let mut name = "Test Bot".to_string();
@@ -47,8 +55,8 @@ fn main() -> anyhow::Result<()> {
     let mut screen = false;
     // A watching bot's last screen picture, written there (a PPM).
     let mut dump: Option<std::path::PathBuf> = None;
-    // What to send, in order: (text, a picture to attach).
-    let mut say: Vec<(String, Option<std::path::PathBuf>)> = Vec::new();
+    // What to send, in order.
+    let mut say: Vec<Say> = Vec::new();
     let mut channel = "general".to_string();
     let mut tone = 330.0f32;
     let mut seconds: Option<u64> = None;
@@ -79,8 +87,9 @@ fn main() -> anyhow::Result<()> {
             "--voice" => voice = args.next(),
             "--camera" => camera = true,
             "--screen" => screen = true,
-            "--say" => say.extend(args.next().map(|t| (t, None))),
-            "--image" => say.extend(args.next().map(|p| (String::new(), Some(std::path::PathBuf::from(p))))),
+            "--say" => say.extend(args.next().map(Say::Text)),
+            "--image" => say.extend(args.next().map(|p| Say::Picture(p.into()))),
+            "--file" => say.extend(args.next().map(|p| Say::File(p.into()))),
             "--channel" => channel = args.next().unwrap_or(channel),
             "--tone" => tone = args.next().and_then(|t| t.parse().ok()).unwrap_or(tone),
             "--seconds" => seconds = args.next().and_then(|t| t.parse().ok()),
@@ -272,14 +281,21 @@ fn main() -> anyhow::Result<()> {
     };
     if let Some(ch) = target {
         std::thread::sleep(Duration::from_secs_f32(wait));
-        for (line, image) in &say {
-            match image {
-                Some(p) => {
+        for what in &say {
+            match what {
+                Say::Picture(p) => {
                     let file = (p.file_name().and_then(|n| n.to_str()).unwrap_or("image.png").to_string(), std::fs::read(p)?);
-                    engine.send_message_with(&key, ch, line, None, vec![file]);
+                    engine.send_message_with(&key, ch, "", None, vec![file]);
                     println!("{name}: sent {}", p.display());
                 }
-                None => {
+                Say::File(p) => {
+                    let id = engine.send_dm_file(&key, ch, p.clone()).map_err(|e| anyhow::anyhow!(e))?;
+                    while engine.state().server(&key).is_some_and(|s| s.dm_sends.iter().any(|d| d.id == id && d.failed.is_none())) {
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    println!("{name}: sent the file {}", p.display());
+                }
+                Say::Text(line) => {
                     engine.send_message(&key, ch, line, None);
                     println!("{name}: said {line:?}");
                 }

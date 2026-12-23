@@ -2074,7 +2074,11 @@ impl PyrApp {
     /// say) is kept on this PC, in the GIF picker's Favorites, ready to send on any server.
     fn attachment(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, a: &Attachment, msg: MessageId, acts: &mut Vec<Act>) {
         if a.parts > 0 {
-            dm_file_card(ui, s, a, acts);
+            // (0.16.25: a film plays where it is. One that can't is a file, and says why.)
+            let why = if !a.expired && pyr_engine::clip::is_film(&a.name) { self.film_card(ui, st, s, a, acts).map(Some) } else { Some(None) };
+            if let Some(why) = why {
+                dm_file_card(ui, s, a, acts, why.as_deref());
+            }
             return;
         }
         let starred = self.attachment_sized(ui, s, a, vec2(400.0, 300.0), true, &st.settings.gif_favorites);
@@ -3502,9 +3506,54 @@ fn dm_sends_strip(ui: &mut egui::Ui, s: &ServerView, channel: ChannelId, acts: &
     }
 }
 
+/// What a file's card says under its name: its size, and how saving it goes. Whether that's trouble.
+pub(crate) fn file_line(s: &ServerView, a: &Attachment) -> (String, bool) {
+    if a.expired {
+        return (format!("{} · expired (files are kept 7 days)", size_text(a.size)), false);
+    }
+    let saving = s.dm_saves.get(&a.id);
+    let line = match saving {
+        Some(d) if d.finished => format!("{} · saved", size_text(a.size)),
+        Some(d) if d.failed.is_some() => format!("Couldn't save it: {}", d.failed.clone().unwrap_or_default()),
+        Some(d) => match &d.waiting {
+            Some(w) => format!("{} of {} · {w}", size_text(d.done), size_text(a.size)),
+            None => format!("Saving… {} of {}", size_text(d.done), size_text(a.size)),
+        },
+        None => format!("{} · end-to-end encrypted", size_text(a.size)),
+    };
+    (line, saving.is_some_and(|d| d.failed.is_some()))
+}
+
+/// A file's Save, or Cancel while it's being saved, or Show in folder once it is.
+pub(crate) fn file_save(ui: &mut egui::Ui, s: &ServerView, a: &Attachment, acts: &mut Vec<Act>) {
+    if a.expired {
+        return;
+    }
+    let saving = s.dm_saves.get(&a.id);
+    match saving {
+        Some(d) if d.finished => {
+            if ui.button("Show in folder").clicked() {
+                crate::settings::show_in_folder(&d.path);
+            }
+        }
+        Some(d) if d.failed.is_none() => {
+            if ui.button("Cancel").clicked() {
+                acts.push(Act::DismissDmSave { key: s.key.clone(), id: a.id.clone() });
+            }
+        }
+        _ => {
+            let label = if saving.is_some() { "Try again" } else { "Save" };
+            if ui.add(theme::primary_button(label)).clicked() {
+                crate::images::save_file_async(s.key.clone(), a.id.clone(), a.name.clone(), ui.ctx());
+            }
+        }
+    }
+}
+
 /// A file sent in a direct message or group (0.13.13): its name, size, and Save (it's
-/// written where you pick as it comes, with its progress); expired after 7 days.
-fn dm_file_card(ui: &mut egui::Ui, s: &ServerView, a: &Attachment, acts: &mut Vec<Act>) {
+/// written where you pick as it comes, with its progress); expired after 7 days. `note`: a line more, on
+/// why a film isn't played (0.16.25).
+fn dm_file_card(ui: &mut egui::Ui, s: &ServerView, a: &Attachment, acts: &mut Vec<Act>, note: Option<&str>) {
     let saving = s.dm_saves.get(&a.id).cloned();
     egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0_f32, theme::LINE())).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(360.0_f32.min(ui.available_width()));
@@ -3516,50 +3565,18 @@ fn dm_file_card(ui: &mut egui::Ui, s: &ServerView, a: &Attachment, acts: &mut Ve
                 ui.set_width((ui.available_width() - 80.0).max(80.0));
                 ui.add(egui::Label::new(RichText::new(&a.name).font(theme::bold_font(14.0)).color(if a.expired { theme::MUTED() } else { theme::TEXT() })).truncate())
                     .on_hover_text(&a.name);
-                let line = if a.expired {
-                    format!("{} · expired (files are kept 7 days)", size_text(a.size))
-                } else {
-                    match &saving {
-                        Some(d) if d.finished => format!("{} · saved", size_text(a.size)),
-                        Some(d) if d.failed.is_some() => format!("Couldn't save it: {}", d.failed.clone().unwrap_or_default()),
-                        Some(d) => match &d.waiting {
-                            Some(w) => format!("{} of {} · {w}", size_text(d.done), size_text(a.size)),
-                            None => format!("Saving… {} of {}", size_text(d.done), size_text(a.size)),
-                        },
-                        None => format!("{} · end-to-end encrypted", size_text(a.size)),
-                    }
-                };
-                let bad = saving.as_ref().is_some_and(|d| d.failed.is_some());
+                let (line, bad) = file_line(s, a);
                 ui.add(egui::Label::new(RichText::new(line).size(12.0).color(if bad { theme::LIVE() } else { theme::DIM() })).wrap());
+                if let Some(why) = note {
+                    ui.add(egui::Label::new(RichText::new(why).size(12.0).color(theme::MUTED())).wrap());
+                }
                 if let Some(d) = saving.as_ref().filter(|d| !d.finished && d.failed.is_none()) {
                     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::hover());
                     progress_bar(ui.painter(), r, d.done as f32 / a.size.max(1) as f32, theme::EMBER());
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if a.expired {
-                    return;
-                }
-                match &saving {
-                    Some(d) if d.finished => {
-                        if ui.button("Show in folder").clicked() {
-                            crate::settings::show_in_folder(&d.path);
-                        }
-                    }
-                    Some(d) if d.failed.is_none() => {
-                        if ui.button("Cancel").clicked() {
-                            acts.push(Act::DismissDmSave { key: s.key.clone(), id: a.id.clone() });
-                        }
-                    }
-                    _ => {
-                        let label = if saving.is_some() { "Try again" } else { "Save" };
-                        if ui.add(theme::primary_button(label)).clicked() {
-                            crate::images::save_file_async(s.key.clone(), a.id.clone(), a.name.clone(), ui.ctx());
-                        }
-                    }
-                }
-            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| file_save(ui, s, a, acts));
         });
     });
 }

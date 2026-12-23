@@ -251,42 +251,49 @@ mod tests {
     fn the_card_makes_the_picture_the_processor_did() {
         let Some((device, queue)) = card() else { return println!("no graphics card here") };
         let mut r = painter(&device);
-        for (n, size) in [[640u32, 360u32], [321, 181], [1920, 1080], [1920, 1080], [2560, 1440], [2, 2]].into_iter().enumerate() {
+        // (0.16.25: and a film's, written as HD video is, or with all of its range. A share's come as they did.)
+        let (sd, hd) = (pyr_engine::state::Colors::default(), pyr_engine::state::Colors { hd: true, full: false });
+        let (all, hd_all) = (pyr_engine::state::Colors { hd: false, full: true }, pyr_engine::state::Colors { hd: true, full: true });
+        for (n, (size, colors)) in [([640u32, 360u32], sd), ([321, 181], sd), ([1920, 1080], sd), ([1920, 1080], sd), ([1920, 1080], hd), ([640, 360], all), ([640, 360], hd_all), ([2560, 1440], sd), ([2, 2], sd)].into_iter().enumerate() {
             let [w, h] = size;
             let color = (w.div_ceil(2) * h.div_ceil(2)) as usize;
             let (y, u, v) = (noise(n as u32, (w * h) as usize), noise(n as u32 + 100, color), noise(n as u32 + 200, color));
             // (The same place on the card for one video after another, as when a share changes size.)
             let id = egui::TextureId::User(1 << 40);
             let mut enc = device.create_command_encoder(&Default::default());
-            let picture = egui_wgpu::video::Picture::Planes(egui_wgpu::video::Planes { size, y: &y, u: &u, v: &v });
+            let picture = egui_wgpu::video::Picture::Planes(egui_wgpu::video::Planes { size, y: &y, u: &u, v: &v, colors: egui_wgpu::video::Colors { hd: colors.hd, full: colors.full } });
             r.put_video(&device, &queue, &mut enc, id, &picture);
             r.submit(&queue, [enc.finish()]);
             let got = shown(&device, &queue, &mut r, id, size);
             // What it should be, by the sums themselves, and what the processor made of it (which
             // rounds a little on its way, and takes no brightness below 16: no video has any).
-            let processor = pyr_engine::video::codec::rgba([&y, &u, &v], w, h);
+            let processor = pyr_engine::video::codec::rgba([&y, &u, &v], w, h, colors);
             assert_eq!(got.len(), processor.len());
             let (mut off, mut processors) = (0f64, 0);
             for (i, light) in y.iter().enumerate() {
                 let c = i / w as usize / 2 * w.div_ceil(2) as usize + i % w as usize / 2;
-                let (l, cb, cr) = ((*light as f64 - 16.0) * 255.0 / 219.0, (u[c] as f64 - 128.0) * 255.0 / 224.0, (v[c] as f64 - 128.0) * 255.0 / 224.0);
-                let exactly = [l + 1.402 * cr, l - 0.299 / 0.587 * 1.402 * cr - 0.114 / 0.587 * 1.772 * cb, l + 1.772 * cb];
+                let (black, light_by, color_by) = if colors.full { (0.0, 1.0, 1.0) } else { (16.0, 255.0 / 219.0, 255.0 / 224.0) };
+                let (l, cb, cr) = ((*light as f64 - black) * light_by, (u[c] as f64 - 128.0) * color_by, (v[c] as f64 - 128.0) * color_by);
+                // (How much of the brightness each of red, green and blue is: Rec. 601's, and Rec. 709's.)
+                let (red, green, blue) = if colors.hd { (0.2126, 0.7152, 0.0722) } else { (0.299, 0.587, 0.114) };
+                let (r2, b2) = (2.0 * (1.0 - red), 2.0 * (1.0 - blue));
+                let exactly = [l + r2 * cr, l - red / green * r2 * cr - blue / green * b2 * cb, l + b2 * cb];
                 for (k, want) in exactly.into_iter().enumerate() {
                     off = off.max((got[i * 4 + k] as f64 - want.clamp(0.0, 255.0)).abs());
-                    if (16..=235).contains(light) {
+                    if colors.full || (16..=235).contains(light) {
                         processors = processors.max(got[i * 4 + k].abs_diff(processor[i * 4 + k]));
                     }
                 }
                 assert_eq!(got[i * 4 + 3], 255);
             }
-            println!("{w} by {h}: off by {off:.3} at the most, and by {processors} from what the processor made");
+            println!("{w} by {h}, {colors:?}: off by {off:.3} at the most, and by {processors} from what the processor made");
             assert!(off < 0.6, "{w} by {h}: off by {off}");
             assert!(processors <= 3, "{w} by {h}: {processors} from the processor's");
         }
         // One that isn't all there is let be; and once it's over, it's gone.
         let id = egui::TextureId::User((1 << 40) + 1);
         let mut enc = device.create_command_encoder(&Default::default());
-        let cut = egui_wgpu::video::Picture::Planes(egui_wgpu::video::Planes { size: [64, 64], y: &[0; 100], u: &[], v: &[] });
+        let cut = egui_wgpu::video::Picture::Planes(egui_wgpu::video::Planes { size: [64, 64], y: &[0; 100], u: &[], v: &[], colors: Default::default() });
         r.put_video(&device, &queue, &mut enc, id, &cut);
         assert!(r.texture(&id).is_none());
         let made = noise(7, 64 * 48 * 4);

@@ -86,6 +86,11 @@ async fn put_part(conn: &quinn::Connection, ct: &[u8]) -> Result<String, Fail> {
 }
 
 async fn get_part(conn: &quinn::Connection, id: &str) -> Result<Vec<u8>, Fail> {
+    get_part_at(conn, id, &|| None).await
+}
+
+/// `get_part`, no faster than `pace` says as it comes (bytes a second; none: as fast as it can).
+async fn get_part_at(conn: &quinn::Connection, id: &str, pace: &(impl Fn() -> Option<u64> + Sync)) -> Result<Vec<u8>, Fail> {
     let net = |e: anyhow::Error| Fail::Net(format!("{e:#}"));
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| net(e.into()))?;
     send.write_all(FILE_PREAMBLE).await.map_err(|e| net(e.into()))?;
@@ -102,10 +107,25 @@ async fn get_part(conn: &quinn::Connection, id: &str) -> Result<Vec<u8>, Fail> {
     if reply.size > DM_FILE_PART_BYTES + 16 {
         return Err(Fail::Refused("the server sent the wrong part of it".into()));
     }
-    let bytes = tokio::time::timeout(Duration::from_secs(300), recv.read_to_end(reply.size as usize + 1))
-        .await
-        .map_err(|_| Fail::Net("it took too long to come".into()))?
-        .map_err(|e| net(anyhow!(e)))?;
+    let bytes = if pace().is_none() {
+        tokio::time::timeout(Duration::from_secs(300), recv.read_to_end(reply.size as usize + 1))
+            .await
+            .map_err(|_| Fail::Net("it took too long to come".into()))?
+            .map_err(|e| net(anyhow!(e)))?
+    } else {
+        // (What isn't read holds the server back: no more of it's sent than there's room for here.)
+        let mut all = Vec::with_capacity(reply.size as usize);
+        while let Some(c) = tokio::time::timeout(Duration::from_secs(60), recv.read_chunk(64 << 10, true)).await.map_err(|_| Fail::Net("it took too long to come".into()))?.map_err(|e| net(anyhow!(e)))? {
+            all.extend_from_slice(&c.bytes);
+            if all.len() as u64 > reply.size {
+                break;
+            }
+            if let Some(rate) = pace() {
+                tokio::time::sleep(Duration::from_secs_f64(c.bytes.len() as f64 / rate.max(1) as f64)).await;
+            }
+        }
+        all
+    };
     if bytes.len() as u64 != reply.size {
         return Err(Fail::Net("it didn't arrive whole".into()));
     }
@@ -131,6 +151,35 @@ async fn connection(h: &ServerHandle, go: &impl Fn() -> bool, waiting: &impl Fn(
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+}
+
+/// One part of a file sent in a conversation, fetched and opened (0.16.25: a film's played as it comes).
+/// None: `go` says it isn't wanted any more.
+pub(crate) async fn part(h: &ServerHandle, file_key: &[u8; 32], id: &str, i: u64, last: bool, go: &(impl Fn() -> bool + Sync), pace: &(impl Fn() -> Option<u64> + Sync)) -> Result<Option<Vec<u8>>, String> {
+    let mut attempt = 0u32;
+    loop {
+        let Some(conn) = connection(h, go, &|_| {}).await else { return Ok(None) };
+        match get_part_at(&conn, id, pace).await {
+            Ok(ct) => return sealed::open_part(file_key, i, last, &ct).map(Some).ok_or_else(|| "A part of it didn't check out: it was changed or damaged on the way.".into()),
+            Err(Fail::Refused(e)) if e.contains("gone") => return Err("It has expired: files are kept 7 days.".into()),
+            Err(Fail::Refused(e)) => return Err(e),
+            Err(Fail::Net(e)) => {
+                attempt += 1;
+                tracing::info!(attempt, "a film: a part didn't come, trying again: {e}");
+                tokio::time::sleep(Duration::from_millis((250u64 << attempt.min(5)).min(8_000))).await;
+            }
+        }
+    }
+}
+
+/// How big a film's picture is, for the message it's sent with (0.16.25): whoever gets it has the right
+/// place for it from the start. (Nothing, for a file that isn't one.)
+fn film_size(path: &Path, name: &str) -> (u32, u32) {
+    if !crate::clip::is_film(name) {
+        return (0, 0);
+    }
+    let shape = crate::clip::Disk::open(path).ok().and_then(|d| crate::clip::mp4::read(&d).ok()).and_then(|f| f.shape());
+    shape.map_or((0, 0), |s| (s.width, s.height))
 }
 
 /// Starts sending the file at `path` in this direct message or group.
@@ -240,13 +289,15 @@ async fn upload(shared: &Arc<Shared>, key: &str, h: &ServerHandle, id: u64, chan
         });
     }
     // Everything's there: the message that says what it is.
+    let (at, called) = (path.to_path_buf(), name.to_string());
+    let (width, height) = tokio::task::spawn_blocking(move || film_size(&at, &called)).await.unwrap_or_default();
     let file = SealedFile {
         id: parts[0].clone(),
         name: name.to_string(),
         mime: mime_for(name).to_string(),
         size,
-        width: 0,
-        height: 0,
+        width,
+        height,
         key: b64::encode(&file_key),
         parts: parts.clone(),
     };

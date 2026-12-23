@@ -175,6 +175,8 @@ pub struct Settings {
     /// The soundboard muted here (0.16.23): none of its sounds are heard, anyone's, and its volume
     /// stays where it was for when it's not.
     pub soundboard_off: bool,
+    /// How loud films in conversations play here, 0 to 1 (0.16.25).
+    pub film_volume: f32,
     /// The soundboard's favorites (★), in the order they were starred.
     pub sound_favorites: Vec<SoundRef>,
     /// Sounds played most recently, newest first.
@@ -387,6 +389,7 @@ impl Default for Settings {
             confirm_delete: true,
             soundboard_volume: 0.7,
             soundboard_off: false,
+            film_volume: 0.8,
             sound_favorites: Vec::new(),
             sound_recent: Vec::new(),
             join_sound: None,
