@@ -4,8 +4,8 @@
 //! draws goes on a visual that's on no screen, and Windows.Graphics.Capture takes its pictures off that.
 
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -37,14 +37,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, s, w};
 use windows_numerics::Vector2;
 
-use super::{Do, Mouse, PAGE_AT, Said, Shared, Size, turned};
+use super::{Do, Going, Mouse, PAGE_AT, Said, Shared, Size, folder, turned};
 
 /// `tell(...)` in the page.
 pub const TELL: &str = "(t) => chrome.webview.postMessage(String(t))";
 /// The longest any of its steps may take to start.
 const LONGEST: Duration = Duration::from_secs(25);
-/// The name its folders start with, among Windows' temporary ones.
-const FOLDER: &str = "pyr-web-";
 
 /// Windows' own loader of it, which ships beside Pyr's program. (It isn't linked: Pyr has to start without it
 /// too.) `None` when it isn't there.
@@ -90,14 +88,23 @@ impl Own {
         let (id_to, id) = mpsc::channel();
         let closing = Arc::new(AtomicBool::new(false));
         let (stop, told) = (closing.clone(), shared.clone());
+        let going = Going::new();
         let made = std::thread::Builder::new().name("pyr-web".into()).spawn(move || {
+            let _going = going;
             let mut m = MSG::default();
             // SAFETY: this thread's own queue: made here, so nothing that's posted to it is lost.
             unsafe {
                 let _ = PeekMessageW(&mut m, None, WM_USER, WM_USER, PM_NOREMOVE);
                 let _ = id_to.send(GetCurrentThreadId());
             }
-            let folder = folder();
+            let folder = match folder() {
+                Ok(f) => f,
+                Err(e) => {
+                    tracing::warn!("web view: no folder for it: {e}");
+                    shared.say(Said::Over("there's no room for it".into()));
+                    return;
+                }
+            };
             match run(&page, size, &folder, &from, &stop, &shared) {
                 Ok(()) => {}
                 Err(e) if stop.load(Ordering::Acquire) => tracing::debug!("web view: closed as it opened ({e})"),
@@ -134,25 +141,8 @@ impl Drop for Own {
     }
 }
 
-/// A folder for what the browser keeps while it's open.
-fn folder() -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let all = std::env::temp_dir();
-    // (Ones a Pyr that was stopped left behind: never one of a Pyr that's still running, this or another.)
-    for f in std::fs::read_dir(&all).into_iter().flatten().flatten() {
-        if whose(&f.file_name().to_string_lossy()).is_some_and(|pid| !running(pid)) {
-            let _ = std::fs::remove_dir_all(f.path());
-        }
-    }
-    all.join(format!("{FOLDER}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
-}
-
-/// Which program a folder is of, by its name, if it's one of these.
-fn whose(name: &str) -> Option<u32> {
-    name.strip_prefix(FOLDER)?.split('-').next()?.parse().ok()
-}
-
-fn running(pid: u32) -> bool {
+/// Whether a program's still running.
+pub fn running(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }
@@ -666,19 +656,6 @@ mod tests {
     use super::super::{Do, Mouse, Said, Size, Web};
     use std::time::{Duration, Instant};
 
-    #[test]
-    fn folders_of_a_pyr_thats_running_are_left_alone() {
-        assert_eq!(super::whose("pyr-web-1234-0"), Some(1234));
-        assert_eq!(super::whose("pyr-web-x-0"), None);
-        assert_eq!(super::whose("something-1234"), None);
-        assert!(super::running(std::process::id()));
-        // (One that has ended.)
-        let mut done = std::process::Command::new("cmd").args(["/c", "exit"]).spawn().unwrap();
-        let pid = done.id();
-        done.wait().unwrap();
-        assert!(!super::running(pid));
-    }
-
     /// Closed while it's still opening, it leaves nothing behind either.
     #[test]
     fn a_page_closed_at_once_is_gone() {
@@ -691,7 +668,7 @@ mod tests {
             drop(web);
         }
         // (Each has a thread of its own, which is over once its browser is, and its folder with it.)
-        let mine = format!("{}{}-", super::FOLDER, std::process::id());
+        let mine = format!("{}{}-", super::super::FOLDER, std::process::id());
         let left = || std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&mine)).count();
         std::thread::sleep(Duration::from_millis(500));
         wait("their folders to go", || left() == 0);
@@ -716,7 +693,7 @@ mod tests {
             return;
         }
         let mine = || {
-            let here = format!("{}{}-", super::FOLDER, std::process::id());
+            let here = format!("{}{}-", super::super::FOLDER, std::process::id());
             std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&here)).count()
         };
         let page = "<!doctype html><body style='margin:0;background:rgb(200,30,40)'><script>const tell = {tell}; tell('hello'); \

@@ -809,6 +809,8 @@ impl PyrApp {
         title: String,
     ) -> PyrApp {
         engine.refresh_devices();
+        // (What a video's browser kept, if Pyr was stopped while one played.)
+        let _ = std::thread::Builder::new().name("pyr-tidy".into()).spawn(crate::webview::sweep);
         let resume = crate::update::take_resume(&engine.shared.config_dir).map(|r| (r, Instant::now()));
         let gif_sizes = crate::giphy::GifSizes::load(&engine.shared.config_dir);
         crate::giphy::set_favorites_dir(&engine.shared.config_dir);
@@ -2019,8 +2021,11 @@ impl eframe::App for PyrApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.ui.gif_sizes.save(true);
+        self.tube = None;
         self.plugins.programs.close_all();
         self.engine.shutdown();
+        // (A video that was playing: its browser and its folder go with Pyr.)
+        crate::webview::settle(Duration::from_millis(800));
     }
 }
 

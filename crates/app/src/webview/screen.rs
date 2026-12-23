@@ -479,7 +479,10 @@ impl Dispatch<WlSubcompositor, ()> for State {
     fn request(s: &mut Self, _: &Client, _: &WlSubcompositor, r: wl_subcompositor::Request, _: &(), _: &DisplayHandle, init: Init) {
         if let wl_subcompositor::Request::GetSubsurface { id, surface, parent } = r {
             init.init(id, (surface.id(), parent.id()));
-            // (Never over itself, however roundabout: it'd have no end.)
+            // (Never over itself, however roundabout, nor over two at once: it'd have no end.)
+            if s.surfaces.values().any(|x| x.over.contains(&surface.id())) {
+                return;
+            }
             let (mut up, mut n) = (Some(parent.id()), 0);
             while let Some(u) = up.filter(|_| n < 32) {
                 if u == surface.id() {

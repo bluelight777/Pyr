@@ -14,7 +14,10 @@
 //! what it does: it's in a folder that goes when it's closed. It can go nowhere else: a link in it opens in the
 //! browser.
 
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use parking_lot::Mutex;
@@ -33,6 +36,69 @@ mod screen;
 /// The page's own address (`PAGE_AT` answers with the page it was opened with, and nothing else there does).
 #[cfg(windows)]
 pub const PAGE_AT: &str = "https://pyr.gg/player";
+
+/// The name the browser's folders start with, among the temporary ones.
+const FOLDER: &str = "pyr-web-";
+
+/// A new folder for what the browser keeps while it's open, for nobody else to look into.
+fn folder() -> std::io::Result<PathBuf> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    sweep();
+    loop {
+        let f = std::env::temp_dir().join(format!("{FOLDER}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut new = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut new, 0o700);
+        match new.create(&f) {
+            // (One of that name that isn't ours: the next, then.)
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            made => return made.map(|()| f),
+        }
+    }
+}
+
+/// Takes away the folders a Pyr that was stopped left behind: never one of a Pyr that's still running, this or
+/// another.
+pub fn sweep() {
+    for f in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+        if whose(&f.file_name().to_string_lossy()).is_some_and(|pid| !own::running(pid)) {
+            let _ = std::fs::remove_dir_all(f.path());
+        }
+    }
+}
+
+/// Which program a folder is of, by its name, if it's one of these.
+fn whose(name: &str) -> Option<u32> {
+    name.strip_prefix(FOLDER)?.split('-').next()?.parse().ok()
+}
+
+/// How many are open, or still closing: each has a thread, which ends once its browser and its folder are gone.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+/// One of those.
+struct Going;
+
+impl Going {
+    fn new() -> Self {
+        OPEN.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Pyr's closing: the ones that were closed get this long to be gone. (What's left goes when Pyr's next opened.)
+pub fn settle(most: Duration) {
+    let t = Instant::now();
+    while OPEN.load(Ordering::Acquire) > 0 && t.elapsed() < most {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
 
 /// How big its picture is, in pixels, and how many of them go to one of the page's.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -208,6 +274,28 @@ fn turned(from: &[u8], w: usize, h: usize, pitch: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_of_a_pyr_thats_running_are_left_alone() {
+        assert_eq!((whose("pyr-web-1234-0"), whose("pyr-web-x-0"), whose("something-1234")), (Some(1234), None, None));
+        assert!(own::running(std::process::id()));
+        // One of a Pyr that has ended, one of this one's, and one that's something else's.
+        let mut done = std::process::Command::new(if cfg!(windows) { "whoami" } else { "true" }).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let pid = done.id();
+        done.wait().unwrap();
+        assert!(!own::running(pid));
+        let there = [format!("{FOLDER}{pid}-7"), format!("{FOLDER}{}-7000", std::process::id()), format!("pyr-webs-{pid}-7")].map(|n| std::env::temp_dir().join(n));
+        there.iter().for_each(|f| std::fs::create_dir_all(f.join("in it")).unwrap());
+        let mine = folder().unwrap();
+        assert_eq!([&there[0], &there[1], &there[2], &mine].map(|f| f.exists()), [false, true, true, true]);
+        assert_ne!(folder().unwrap(), mine);
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&mine).unwrap().permissions()) & 0o777, 0o700);
+        let n: u32 = mine.to_string_lossy().rsplit('-').next().unwrap().parse().unwrap();
+        for f in [there[1].clone(), there[2].clone(), mine, std::env::temp_dir().join(format!("{FOLDER}{}-{}", std::process::id(), n + 1))] {
+            let _ = std::fs::remove_dir_all(f);
+        }
+    }
 
     #[test]
     fn colors_come_out_the_right_way_round() {

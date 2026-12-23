@@ -14,7 +14,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_device_v1::
 
 use super::door::{Came, Door};
 use super::screen::{Cursor, Hand, Screen, Seen};
-use super::{Do, Mouse, Said, Shared, Size};
+use super::{Do, Going, Mouse, Said, Shared, Size, folder};
 
 pub use super::door::TELL;
 
@@ -67,8 +67,6 @@ const UNSEEN: u32 = 60;
 const LOOK: Duration = Duration::from_millis(250);
 /// The longest it may take to open the page.
 const LONGEST: Duration = Duration::from_secs(20);
-/// The name its folders start with, among the temporary ones.
-const FOLDER: &str = "pyr-web-";
 
 /// The first of them that's here. (Not a snap: one is kept from everything it needs here.)
 fn browser() -> Option<&'static Path> {
@@ -113,13 +111,23 @@ impl Own {
         let (to, from) = mpsc::channel();
         let told = shared.clone();
         let made = std::io::pipe().and_then(|(woken, wake)| {
+            // (The window's never held up by it: a full pipe wakes it as well as one byte more would.)
+            // SAFETY: a flag of a pipe of ours.
+            if unsafe { libc::fcntl(wake.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK) } < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let going = Going::new();
             std::thread::Builder::new().name("pyr-web".into()).spawn(move || {
-                let folder = folder();
-                if let Err(e) = run(&page, size, &folder, &from, woken, &shared) {
+                let _going = going;
+                let went = folder().and_then(|f| {
+                    let went = run(&page, size, &f, &from, woken, &shared);
+                    tidy(&f);
+                    went
+                });
+                if let Err(e) = went {
                     tracing::warn!("web view: {e}");
                     shared.say(Said::Over(e.to_string()));
                 }
-                tidy(&folder);
             })?;
             Ok(wake)
         });
@@ -138,7 +146,6 @@ impl Own {
 
     fn send(&self, m: Msg) {
         if self.to.send(m).is_ok() {
-            // (Never held up by it: a full pipe wakes it as well as one byte more would.)
             let _ = self.wake.as_ref().map(|mut w| w.write(&[1]));
         }
     }
@@ -150,25 +157,8 @@ impl Drop for Own {
     }
 }
 
-/// A folder for what the browser keeps while it's open.
-fn folder() -> PathBuf {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let all = std::env::temp_dir();
-    // (Ones a Pyr that was stopped left behind: never one of a Pyr that's still running, this or another.)
-    for f in std::fs::read_dir(&all).into_iter().flatten().flatten() {
-        if whose(&f.file_name().to_string_lossy()).is_some_and(|pid| !running(pid)) {
-            let _ = std::fs::remove_dir_all(f.path());
-        }
-    }
-    all.join(format!("{FOLDER}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
-}
-
-/// Which program a folder is of, by its name, if it's one of these.
-fn whose(name: &str) -> Option<u32> {
-    name.strip_prefix(FOLDER)?.split('-').next()?.parse().ok()
-}
-
-fn running(pid: u32) -> bool {
+/// Whether a program's still running.
+pub fn running(pid: u32) -> bool {
     Path::new(&format!("/proc/{pid}")).exists()
 }
 
@@ -190,7 +180,7 @@ impl Browser {
     /// Opens it at `at`, on the screen that `its` is the other end of.
     fn start(at: &str, size: Size, folder: &Path, its: &impl AsRawFd) -> std::io::Result<Self> {
         let program = browser().ok_or_else(|| std::io::Error::other("there's no browser here for it"))?;
-        std::fs::create_dir_all(folder.join("tmp"))?;
+        std::fs::create_dir(folder.join("tmp"))?;
         std::fs::write(folder.join("Local State"), ANSWERED)?;
         let mut own = OsString::from("--user-data-dir=");
         own.push(folder);
@@ -338,19 +328,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn folders_of_a_pyr_thats_running_are_left_alone() {
-        assert_eq!(super::whose("pyr-web-1234-0"), Some(1234));
-        assert_eq!(super::whose("pyr-web-x-0"), None);
-        assert_eq!(super::whose("something-1234"), None);
-        assert!(super::running(std::process::id()));
-        // (One that has ended.)
-        let mut done = std::process::Command::new("true").spawn().unwrap();
-        let pid = done.id();
-        done.wait().unwrap();
-        assert!(!super::running(pid));
-    }
-
-    #[test]
     fn a_snap_isnt_taken_for_a_browser() {
         let d = std::env::temp_dir().join(format!("pyr-snap-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
@@ -380,7 +357,7 @@ mod tests {
 
     /// How many of its folders there are, and of its browser's processes.
     fn left() -> (usize, usize) {
-        let mine = format!("{}{}-", super::FOLDER, std::process::id());
+        let mine = format!("{}{}-", super::super::FOLDER, std::process::id());
         let folders = std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&mine)).count();
         let browsers = std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|p| std::fs::read(p.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&mine))).count();
         (folders, browsers)
