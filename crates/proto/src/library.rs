@@ -316,10 +316,10 @@ impl Library {
     /// Whether to believe it now, having already seen one signed at `newest_seen` (0: none).
     pub fn fresh(&self, now: i64, newest_seen: i64) -> Result<(), String> {
         if now > self.expires {
-            return Err("the plugin list is past its date (it should have been signed again)".into());
+            return Err("the app list is past its date (it should have been signed again)".into());
         }
         if self.issued < newest_seen {
-            return Err("the plugin list is older than one this app has already seen".into());
+            return Err("the app list is older than one this Pyr has already seen".into());
         }
         Ok(())
     }
@@ -405,22 +405,22 @@ pub fn sign_as_keeper(key: &Identity, cert: &KeeperCert, library: &Library) -> S
 /// Checks the signature against `key` (the release key's public half), parses, and checks
 /// every entry (ids, file paths, hashes). Entries that don't pass are dropped, not trusted.
 pub fn open(signed_json: &str, key: &str) -> Result<Library, String> {
-    let signed: Signed = serde_json::from_str(signed_json).map_err(|e| format!("not a plugin list: {e}"))?;
+    let signed: Signed = serde_json::from_str(signed_json).map_err(|e| format!("not an app list: {e}"))?;
     let sig = b64::decode(&signed.sig).map_err(|_| "bad signature encoding".to_string())?;
     // Signed by the release key, or by a Keeper it certified.
     let signer = match &signed.cert {
         None => key,
         Some(c) if cert_ok(c, key) => c.key.as_str(),
-        Some(_) => return Err("the plugin list's signer isn't certified by Firelit Games".into()),
+        Some(_) => return Err("the app list's signer isn't certified by Firelit Games".into()),
     };
     if !crypto::verify(signer, &message(&signed.index), &sig) {
-        return Err("the plugin list isn't signed by Firelit Games".into());
+        return Err("the app list isn't signed by Firelit Games".into());
     }
-    let mut lib: Library = serde_json::from_str(&signed.index).map_err(|e| format!("bad plugin list: {e}"))?;
+    let mut lib: Library = serde_json::from_str(&signed.index).map_err(|e| format!("bad app list: {e}"))?;
     if let Some(c) = &signed.cert {
         // Only within the certificate's dates; and programs only as the release key endorsed them.
         if lib.issued > c.not_after {
-            return Err("the plugin list was signed after its signer's certificate ran out".into());
+            return Err("the app list was signed after its signer's certificate ran out".into());
         }
         lib.expires = lib.expires.min(c.not_after);
         lib.plugins.retain(|p| p.kind != Kind::Program || endorsed(p, key));

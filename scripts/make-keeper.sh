@@ -19,9 +19,9 @@ OLD_PUB=${OLD_PUB:-J0EGQDSoDplSzp3aFrK7EA8C5Of4w4D40kaO-g7iJcE}
 OUT=dist/keeper
 rm -rf "$OUT" && mkdir -p "$OUT"
 cp dist/vps/pyr-keeper-linux-x86_64 dist/vps/pyr-keeper-linux-aarch64 "$OUT/"
-# The plugin kit and the Dice add-on (the sandbox's test build), without build folders.
+# The app kit and the Dice add-on (the sandbox's test build), without build folders.
 for d in kit dice; do
-  cp -r "plugins/$d" "$OUT/$d" && rm -rf "$OUT/$d/target"
+  cp -r "apps/$d" "$OUT/$d" && rm -rf "$OUT/$d/target"
   find "$OUT/$d" -name '.*' -mindepth 1 -prune -exec rm -rf {} +
 done
 LIB="cargo run -q -p pyr-proto --example library --"

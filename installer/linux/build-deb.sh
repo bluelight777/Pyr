@@ -15,6 +15,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 PKG=$WORK/pyr_${VERSION}_${ARCH}
 L=installer/linux
+scripts/check-fast-video.sh "$REL/pyr"
 
 install -Dm755 "$REL/pyr" "$PKG/usr/bin/pyr"
 # Pyr's name before 0.8.0 (see pyr_proto::legacy): a copy from then updating itself reopens

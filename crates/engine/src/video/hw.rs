@@ -7,9 +7,11 @@
 //! comes back to the processor. While a share is on the card, the card gives Pyr a higher
 //! priority (`priority`).
 //!
-//! When any of it doesn't work, the share goes on the processor's way (each frame read back and
-//! encoded by OpenH264, as before 0.13.26) and stays there; a new graphics device for the
-//! capture (a driver restart) tries the card again. `PYR_AB=hwenc`: the processor's way always.
+//! When any of it doesn't work, the card's encoder is asked another way (`Way`, 0.16.23), and when
+//! none of them do, the share goes on the processor's way (each frame scaled on the card, read back
+//! and encoded by OpenH264) and stays there; a new graphics device for the capture (a driver
+//! restart) tries the card again. Not working is told by the publisher too (`super::health`): too few
+//! pictures coming out, or pictures that wouldn't play. `PYR_AB=hwenc`: the processor's way always.
 //!
 //! What 0.13.28 does, read from its program (rebuild/notes-hw.md). This only runs on a Windows
 //! PC with a graphics card: it's checked there, A/B against 0.13.28.
@@ -20,12 +22,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Direct3D10::ID3D10Multithread;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
-use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice};
+use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ERROR_WAS_STILL_DRAWING, IDXGIDevice, IDXGIFactory1};
+use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -33,7 +36,7 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 use windows::Win32::System::Variant::{VARIANT, VT_BOOL, VT_UI4, VariantClear};
 use windows::core::{GUID, Interface, PWSTR};
 
-use super::codec::{PixelFormat, RawFrame};
+use super::codec::{I420, PixelFormat, RawFrame};
 
 /// The encoder's maker, for the call's stats (`PublisherStats::encoder` is this plus one).
 pub const VENDOR_NVIDIA: u8 = 0;
@@ -74,10 +77,14 @@ static ON_CARD: AtomicUsize = AtomicUsize::new(0);
 
 /// Raises the card's priority for Pyr (`on`, the first share on the card) or puts it back
 /// (the last one ending). With a device, its work on the card gets the highest priority too.
+/// (0.16.23: the highest class there is but on NVIDIA's, as Sunshine and OBS do it: a game that
+/// keeps an AMD card busy left a share waiting its turn. On NVIDIA's the highest can hang their
+/// encoder, and high has done well.)
 pub fn priority(device: Option<&ID3D11Device>, on: bool) {
-    // D3DKMT_SCHEDULINGPRIORITYCLASS: 2 normal, 4 high.
+    let nvidia = device.is_some_and(|d| card_of_device(d).is_some_and(|c| c.vendor == 0x10de));
+    // D3DKMT_SCHEDULINGPRIORITYCLASS: 2 normal, 4 high, 5 realtime.
     let class = if on {
-        (ON_CARD.fetch_add(1, Ordering::SeqCst) == 0).then_some(4)
+        (ON_CARD.fetch_add(1, Ordering::SeqCst) == 0).then_some(if nvidia { 4 } else { 5 })
     } else {
         (ON_CARD.fetch_sub(1, Ordering::SeqCst) == 1).then_some(2)
     };
@@ -100,6 +107,101 @@ pub fn priority(device: Option<&ID3D11Device>, on: bool) {
         }
     }
 }
+
+// --- The cards ----------------------------------------------------------------------------------
+
+/// A graphics card, as Windows has it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardInfo {
+    pub name: String,
+    pub vendor: u32,
+    /// Windows' own number for it (a LUID's low and high parts).
+    pub luid: (u32, i32),
+    /// Whether a screen's plugged into it.
+    pub screens: usize,
+}
+
+/// This PC's graphics cards (Windows' own drawing in software left out), and which of them the
+/// monitor `on` is plugged into.
+fn cards(on: Option<HMONITOR>) -> (Vec<CardInfo>, Option<(u32, i32)>) {
+    let (mut v, mut found) = (Vec::new(), None);
+    unsafe {
+        let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() else { return (v, found) };
+        for a in (0..16).map_while(|i| factory.EnumAdapters1(i).ok()) {
+            let Ok(d) = a.GetDesc1() else { continue };
+            let luid = (d.AdapterLuid.LowPart, d.AdapterLuid.HighPart);
+            let mut screens = 0;
+            for o in (0..16).map_while(|i| a.EnumOutputs(i).ok()) {
+                screens += 1;
+                if on.is_some() && o.GetDesc().ok().map(|d| d.Monitor) == on {
+                    found = Some(luid);
+                }
+            }
+            // (DXGI_ADAPTER_FLAG_SOFTWARE)
+            if d.Flags & 2 == 0 {
+                let name = String::from_utf16_lossy(&d.Description).trim_end_matches('\0').trim().to_string();
+                v.push(CardInfo { name, vendor: d.VendorId, luid, screens });
+            }
+        }
+    }
+    (v, found)
+}
+
+/// The card to capture a screen or a window on (0.16.23): the one its screen is plugged into. On a PC
+/// with two (a Radeon, and the graphics built into its processor), Windows' default can be the other,
+/// and then every frame goes across from one to the other. (`None`: Windows' default.)
+pub fn card_for(screen: Option<isize>, window: Option<isize>) -> Option<(u32, i32)> {
+    let on = match (screen, window) {
+        (Some(m), _) => Some(HMONITOR(m as *mut std::ffi::c_void)),
+        (_, Some(w)) => Some(unsafe { MonitorFromWindow(windows::Win32::Foundation::HWND(w as *mut std::ffi::c_void), MONITOR_DEFAULTTONEAREST) }),
+        _ => None,
+    };
+    let (all, found) = cards(on);
+    let is = |l: (u32, i32)| found == Some(l);
+    info!("video: the graphics cards: {}", all.iter().map(|c| format!("{}{}", c.name, if is(c.luid) { " (what's shared is on it)" } else { "" })).collect::<Vec<_>>().join(", "));
+    found.filter(|l| all.iter().any(|c| c.luid == *l))
+}
+
+fn card_of_device(d: &ID3D11Device) -> Option<CardInfo> {
+    unsafe {
+        let a = d.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok()?;
+        let name = String::from_utf16_lossy(&a.Description).trim_end_matches('\0').trim().to_string();
+        Some(CardInfo { name, vendor: a.VendorId, luid: (a.AdapterLuid.LowPart, a.AdapterLuid.HighPart), screens: 0 })
+    }
+}
+
+// --- The ways of encoding -----------------------------------------------------------------------
+
+/// One way of asking a card's encoder for a share (0.16.23).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    /// For the log.
+    pub name: &'static str,
+    /// A steady bitrate with room for a harder picture, nothing sent for padding; else a constant
+    /// one (which AMD's encoder keeps to by padding every picture out).
+    peaks: bool,
+    /// How much it works at each picture, 0 (quick) to 100 (as good as it can); its own choice
+    /// otherwise.
+    effort: Option<u32>,
+    /// H.264's High profile; else Baseline, which has no pictures that lean on later ones.
+    high: bool,
+    /// Each picture out before the next goes in; else it may have a few under way at once, which a
+    /// card kept busy by a game needs to keep up.
+    one_by_one: bool,
+    /// What it's asked for said again once it knows the picture's size (some forget).
+    twice: bool,
+}
+
+/// As every card's was asked before 0.16.23, and NVIDIA's and Intel's still are.
+const STEADY: Way = Way { name: "steady", peaks: false, effort: None, high: true, one_by_one: true, twice: false };
+/// AMD's best: nothing padded, as good a picture as it can make.
+const BEST: Way = Way { name: "best", peaks: true, effort: Some(85), high: true, one_by_one: true, twice: true };
+/// The plainest there is, with room to keep several pictures under way: when one before it stalls or
+/// makes what Pyr can't play.
+const PLAIN: Way = Way { name: "plain", peaks: true, effort: None, high: false, one_by_one: false, twice: true };
+
+const AMD_WAYS: &[Way] = &[BEST, PLAIN];
+const OTHER_WAYS: &[Way] = &[STEADY, PLAIN];
 
 // --- The capture's side: frames kept on the card ------------------------------------------------
 
@@ -168,6 +270,65 @@ impl Drop for Copies {
     }
 }
 
+/// Pictures made on the processor put on the graphics card, as a screen capture's are (the synthetic
+/// screens, for trying the card's way with no screen captured: 0.16.23).
+pub struct Uploads {
+    copies: Copies,
+    picture: Option<(ID3D11Texture2D, u32, u32)>,
+}
+
+impl Uploads {
+    /// On Windows' default card.
+    pub fn new() -> Result<Uploads> {
+        let (device, context) = windows_capture::d3d11::create_d3d_device_on(None).map_err(|e| anyhow!("{e}"))?;
+        Ok(Uploads { copies: Copies::new(&device, &context)?, picture: None })
+    }
+
+    /// `rgba`, `w` by `h`, as a frame on the card.
+    pub fn put(&mut self, rgba: &mut [u8], w: u32, h: u32) -> Result<CardFrame> {
+        if self.picture.as_ref().is_none_or(|p| (p.1, p.2) != (w, h)) {
+            let d = D3D11_TEXTURE2D_DESC { BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32, CPUAccessFlags: 0, Usage: D3D11_USAGE_DEFAULT, ..staging_desc(w, h) };
+            self.picture = Some((texture2d(&self.copies.device, &d)?, w, h));
+        }
+        for p in rgba.chunks_exact_mut(4) {
+            p.swap(0, 2);
+        }
+        let t = self.picture.as_ref().expect("made above").0.clone();
+        unsafe { self.copies.context.UpdateSubresource(&t, 0, None, rgba.as_ptr().cast(), w * 4, 0) };
+        self.copies.copy(&t, w, h)
+    }
+}
+
+/// Faults put on for trying what a share does about them (0.16.23; `examples/share_card.rs`): in
+/// the ways up to `ways`, one of these.
+pub mod fault {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    pub const NONE: u8 = 0;
+    /// Pictures that lean on later ones, whatever's asked.
+    pub const B_FRAMES: u8 = 1;
+    /// A quarter of a second at every picture.
+    pub const STALLS: u8 = 2;
+    /// It won't start.
+    pub const REFUSES: u8 = 3;
+    /// Keyframes asked for never come.
+    pub const NO_KEYFRAMES: u8 = 4;
+    /// It takes one picture in twelve.
+    pub const BUSY: u8 = 5;
+
+    static KIND: AtomicU8 = AtomicU8::new(NONE);
+    static WAYS: AtomicU8 = AtomicU8::new(0);
+
+    pub fn put_on(kind: u8, ways: u8) {
+        KIND.store(kind, Ordering::Relaxed);
+        WAYS.store(ways, Ordering::Relaxed);
+    }
+
+    pub(super) fn is(kind: u8, way: usize) -> bool {
+        KIND.load(Ordering::Relaxed) == kind && way < WAYS.load(Ordering::Relaxed) as usize
+    }
+}
+
 // --- The encoder's side -------------------------------------------------------------------------
 
 /// What one share does on the card: its encoder, the video engine that feeds it, and the small
@@ -181,11 +342,26 @@ pub struct Card {
     small_readback: Readback,
     /// For reading a whole frame back (the processor's way, after the card's stopped working).
     readback: Option<(ID3D11Texture2D, u32, u32)>,
+    /// For the processor's way: frames at the share's size, made NV12 by the card and read back
+    /// without waiting (0.16.23).
+    lent: Option<Processor>,
+    lent_readback: Nv12Readback,
+    no_lending: bool,
     /// Why the card's way stopped working, once it has (the share stays on the processor's way).
     pub failed: Option<String>,
-    /// This card's encoders don't make keyframes when asked: a new encoder for each.
+    /// How the card's encoder is asked: which of `ways` (0.16.23).
+    way: usize,
+    ways: Option<&'static [Way]>,
+    /// This card's encoders don't make keyframes when asked: a new encoder for each, `ANEW_GAP`
+    /// apart at least, one that's due meanwhile waiting its turn.
     new_for_keyframes: bool,
+    made_at: Option<Instant>,
+    keyframe_due: bool,
 }
+
+/// An encoder made anew for a keyframe is a moment's work for the card, and a share that did it for
+/// every one asked for could do little else (0.16.23).
+const ANEW_GAP: Duration = Duration::from_secs(4);
 
 impl Card {
     /// The maker of the encoder in use (`VENDOR_*`), if there is one.
@@ -193,17 +369,49 @@ impl Card {
         self.encoder.as_ref().map(|e| e.vendor)
     }
 
+    /// Which of the ways the card's encoder is asked (see `back_to`).
+    pub fn way(&self) -> usize {
+        self.way
+    }
+
+    /// One of the ways again, that did better than those after it and the processor.
+    pub fn back_to(&mut self, way: usize) {
+        (self.encoder, self.processor, self.failed) = (None, None, None);
+        (self.new_for_keyframes, self.keyframe_due, self.made_at) = (false, true, None);
+        self.way = way;
+    }
+
+    /// The way the card's encoder is asked now, for the log.
+    pub fn way_name(&self) -> &'static str {
+        self.ways.and_then(|w| w.get(self.way)).map_or("none", |w| w.name)
+    }
+
+    /// Asks the card's encoder another way from the next frame on, since this one isn't working out
+    /// (`why`): false when there's none left, and the share's the processor's (`failed`).
+    pub fn next_way(&mut self, why: &str) -> bool {
+        let was = self.way_name();
+        (self.encoder, self.processor) = (None, None);
+        (self.new_for_keyframes, self.keyframe_due, self.made_at) = (false, true, None);
+        self.way += 1;
+        let left = self.ways.is_some_and(|w| self.way < w.len());
+        if left {
+            warn!("video: the graphics card's encoder, asked the {was} way, isn't working out ({why}); the {} way from now on", self.way_name());
+        } else {
+            self.failed = Some(why.to_string());
+        }
+        left
+    }
+
     /// Encodes `frame` at `w`x`h`: the encoder made for that size, frame rate and bitrate (or the
     /// one in use), the frame scaled and made NV12 by the card's video engine, then encoded. On
-    /// an error the encoder and video engine are let go and `failed` says why.
+    /// an error the card's asked the next way (this frame passed over); when there's none left, the
+    /// error comes back and `failed` says why.
     pub fn frame(&mut self, frame: &CardFrame, w: u32, h: u32, fps: u32, bitrate: u32, keyframe: bool) -> Result<Vec<Packet>> {
-        let r = self.try_frame(frame, w, h, fps, bitrate, keyframe);
-        if let Err(e) = &r {
-            self.failed = Some(format!("{e:#}"));
-            self.encoder = None;
-            self.processor = None;
+        match self.try_frame(frame, w, h, fps, bitrate, keyframe) {
+            Ok(p) => Ok(p),
+            Err(e) if self.next_way(&format!("{e:#}")) => Ok(Vec::new()),
+            Err(e) => Err(e),
         }
-        r
     }
 
     fn try_frame(&mut self, frame: &CardFrame, w: u32, h: u32, fps: u32, bitrate: u32, mut keyframe: bool) -> Result<Vec<Packet>> {
@@ -214,18 +422,28 @@ impl Card {
         if self.encoder.as_ref().is_some_and(|e| !e.can_ask_keyframe) {
             self.new_for_keyframes = true;
         }
-        let anew = keyframe && self.new_for_keyframes;
+        self.keyframe_due |= keyframe && self.new_for_keyframes;
+        let anew = self.keyframe_due && self.new_for_keyframes && self.made_at.is_none_or(|t| t.elapsed() >= ANEW_GAP);
         let fits = self.encoder.as_ref().is_some_and(|e| (e.fps, e.width, e.height) == (fps.max(1), w, h));
         if anew || !fits {
             self.encoder = None;
-            let mut e = Encoder::new(&device, w, h, fps, bitrate)?;
+            let ways = *self.ways.get_or_insert_with(|| if card_of_device(&device).is_some_and(|c| matches!(c.vendor, 0x1002 | 0x1022)) { AMD_WAYS } else { OTHER_WAYS });
+            let way = *ways.get(self.way).ok_or_else(|| anyhow!("no way of encoding left"))?;
+            if fault::is(fault::REFUSES, self.way) {
+                bail!("made not to start");
+            }
+            let mut e = Encoder::new(&device, w, h, fps, bitrate, way)?;
+            if fault::is(fault::B_FRAMES, self.way) {
+                e.lean_on_later_ones();
+            }
             e.can_ask_keyframe = !self.new_for_keyframes;
             if anew {
                 debug!("video: a new encoder for a keyframe ({})", e.name);
             } else {
-                info!("video: encoding on the graphics card ({}), {w}x{h} at {fps} fps", e.name);
+                info!("video: encoding on the graphics card ({}, the {} way), {w}x{h} at {fps} fps, {} kbps", e.name, way.name, bitrate / 1000);
             }
             self.encoder = Some(e);
+            (self.made_at, self.keyframe_due) = (Some(Instant::now()), false);
             // (A new encoder starts with one.)
             keyframe = false;
         }
@@ -234,7 +452,19 @@ impl Card {
             self.processor = Some(Processor::new(&device, frame.width, frame.height, w, h, DXGI_FORMAT_NV12, 8)?);
         }
         let nv12 = self.processor.as_mut().expect("made above").convert(frame)?;
+        if fault::is(fault::STALLS, self.way) {
+            std::thread::sleep(Duration::from_millis(250));
+        }
         let e = self.encoder.as_mut().expect("made above");
+        if fault::is(fault::BUSY, self.way) {
+            e.skipped += 1;
+            if e.skipped % 12 != 0 {
+                return Ok(Vec::new());
+            }
+        }
+        if fault::is(fault::NO_KEYFRAMES, self.way) && keyframe && e.frames > 0 {
+            (keyframe, e.can_ask_keyframe) = (false, false);
+        }
         e.set_bitrate(bitrate);
         e.encode(&nv12, keyframe)
     }
@@ -253,7 +483,30 @@ impl Card {
         self.small_readback.read(&t)
     }
 
-    /// `frame` read back into memory, whole (for the processor's way).
+    /// `frame` at `w`x`h` for the processor's encoder (0.16.23): scaled and made NV12 on the card, and
+    /// read back without waiting for it, so a card a game keeps busy costs a little delay, not
+    /// frames. (`None`: the first ones are still on their way.)
+    pub fn lend(&mut self, frame: &CardFrame, w: u32, h: u32) -> Result<Option<I420>> {
+        let (w, h) = (w & !1, h & !1);
+        let same = self.lent.as_ref().is_some_and(|p| (p.in_w, p.in_h, p.out_w, p.out_h) == (frame.width, frame.height, w, h));
+        if !same {
+            let device = frame.device()?;
+            self.lent = Some(Processor::new(&device, frame.width, frame.height, w, h, DXGI_FORMAT_NV12, 3)?);
+        }
+        let t = self.lent.as_mut().expect("made above").convert(frame)?;
+        self.lent_readback.read(&t)
+    }
+
+    /// Whether the card scales the processor's frames (until it won't).
+    pub fn lends(&self) -> bool {
+        !self.no_lending
+    }
+
+    pub fn stop_lending(&mut self) {
+        (self.no_lending, self.lent) = (true, None);
+    }
+
+    /// `frame` read back into memory, whole (for the processor's way, where `lend` won't work).
     pub fn read_back(&mut self, frame: &CardFrame) -> Result<RawFrame> {
         let t = &frame.texture.0;
         let device = unsafe { t.GetDevice()? };
@@ -353,6 +606,80 @@ impl Readback {
         }
         Ok(out)
     }
+}
+
+/// NV12 frames read back the same way, more of them under way at once. The newest that's come is the
+/// one that's given, and any before it are passed over: a delay the card had once doesn't stay.
+#[derive(Default)]
+struct Nv12Readback {
+    staging: Vec<ID3D11Texture2D>,
+    pending: VecDeque<usize>,
+    width: u32,
+    height: u32,
+}
+
+impl Nv12Readback {
+    fn read(&mut self, t: &ID3D11Texture2D) -> Result<Option<I420>> {
+        let device = unsafe { t.GetDevice()? };
+        let context = unsafe { device.GetImmediateContext()? };
+        let d = desc(t);
+        if (self.width, self.height) != (d.Width, d.Height) || self.staging.is_empty() {
+            let mut sd = staging_desc(d.Width, d.Height);
+            sd.Format = DXGI_FORMAT_NV12;
+            self.staging = (0..8).map(|_| texture2d(&device, &sd)).collect::<Result<_>>()?;
+            self.pending.clear();
+            (self.width, self.height) = (d.Width, d.Height);
+        }
+        let map = |i: usize, flags: u32| {
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            match unsafe { context.Map(&self.staging[i], 0, D3D11_MAP_READ, flags, Some(&mut m)) } {
+                Ok(()) => Ok(Some(m)),
+                Err(e) if e.code() == DXGI_ERROR_WAS_STILL_DRAWING => Ok(None),
+                Err(e) => Err(anyhow::Error::from(e).context("couldn't read the frame back")),
+            }
+        };
+        let mut come = None;
+        for k in (0..self.pending.len()).rev() {
+            if let Some(m) = map(self.pending[k], D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32)? {
+                come = Some((k, m));
+                break;
+            }
+        }
+        // (All of them under way: the oldest is waited for.)
+        if come.is_none() && self.pending.len() == self.staging.len() {
+            come = map(self.pending[0], 0)?.map(|m| (0, m));
+        }
+        let mut out = None;
+        if let Some((k, m)) = come {
+            out = Some(unsafe { i420_of(&m, d.Width, d.Height) });
+            unsafe { context.Unmap(&self.staging[self.pending[k]], 0) };
+            self.pending.drain(..=k);
+        }
+        if let Some(free) = (0..self.staging.len()).find(|i| !self.pending.contains(i)) {
+            unsafe { context.CopyResource(&self.staging[free], t) };
+            self.pending.push_back(free);
+        }
+        Ok(out)
+    }
+}
+
+/// A mapped NV12 texture (the brightness, then the two colours side by side) as three planes.
+unsafe fn i420_of(m: &D3D11_MAPPED_SUBRESOURCE, w: u32, h: u32) -> I420 {
+    let (w, h, pitch) = (w as usize, h as usize, m.RowPitch as usize);
+    let (cw, ch) = (w / 2, h / 2);
+    let (mut y, mut u, mut v) = (vec![0u8; w * h], vec![0u8; cw * ch], vec![0u8; cw * ch]);
+    let base = m.pData as *const u8;
+    for (r, row) in y.chunks_exact_mut(w).enumerate() {
+        row.copy_from_slice(unsafe { std::slice::from_raw_parts(base.add(r * pitch), w) });
+    }
+    for r in 0..ch {
+        let src = unsafe { std::slice::from_raw_parts(base.add((h + r) * pitch), cw * 2) };
+        let (us, vs) = (&mut u[r * cw..(r + 1) * cw], &mut v[r * cw..(r + 1) * cw]);
+        for ((s, a), b) in src.chunks_exact(2).zip(us).zip(vs) {
+            (*a, *b) = (s[0], s[1]);
+        }
+    }
+    I420 { width: w as u32, height: h as u32, y, u, v }
 }
 
 // --- The card's video engine --------------------------------------------------------------------
@@ -497,8 +824,8 @@ thread_local! {
 
 /// An H.264 encoder on the graphics card, for one size and frame rate.
 struct Encoder {
-    /// A keyframe asked for: the count of frames handed in then (it's to come within six).
-    asked: Option<u64>,
+    /// A keyframe asked for: the count of frames handed in then, and when (see `LATE`).
+    asked: Option<(u64, Instant)>,
     /// The stream's SPS and PPS (Annex B), put before a keyframe that comes without them.
     header: Vec<u8>,
     name: String,
@@ -527,6 +854,39 @@ struct Encoder {
     provides_samples: bool,
     can_ask_keyframe: bool,
     vendor: u8,
+    way: Way,
+}
+
+/// A keyframe asked for and not made in this many frames and this long won't be (0.16.23: it was six
+/// frames, a tenth of a second at 60; a card kept busy by a game takes longer than that at times, and
+/// from then on its encoder was made anew for every keyframe anyone needed).
+const LATE: (u64, Duration) = (45, Duration::from_millis(1500));
+
+/// What an encoder's asked for, `way`: its bitrate and how it keeps to it, no pictures that lean on
+/// later ones, a keyframe every minute by itself.
+unsafe fn ask(c: &ICodecAPI, way: &Way, bitrate: u32, fps: u32) {
+    unsafe {
+        let mode = if way.peaks { eAVEncCommonRateControlMode_PeakConstrainedVBR } else { eAVEncCommonRateControlMode_CBR };
+        let _ = set_value(c, &CODECAPI_AVEncCommonRateControlMode, var_u32(mode.0 as u32));
+        if let Some(e) = way.effort {
+            let _ = set_value(c, &CODECAPI_AVEncCommonQualityVsSpeed, var_u32(e));
+        }
+        let _ = ask_bitrate(c, way, bitrate);
+        let _ = set_value(c, &CODECAPI_AVLowLatencyMode, if way.one_by_one { var_true() } else { var_false() });
+        let _ = set_value(c, &CODECAPI_AVEncMPVDefaultBPictureCount, var_u32(0));
+        let _ = set_value(c, &CODECAPI_AVEncMPVGOPSize, var_u32(fps * 60));
+    }
+}
+
+/// Its bitrate: with peaks, a quarter over it at the most, evened out over half a second.
+unsafe fn ask_bitrate(c: &ICodecAPI, way: &Way, bitrate: u32) -> windows::core::Result<()> {
+    unsafe {
+        if way.peaks {
+            let _ = set_value(c, &CODECAPI_AVEncCommonMaxBitRate, var_u32(bitrate / 4 * 5));
+            let _ = set_value(c, &CODECAPI_AVEncCommonBufferSize, var_u32(bitrate / 16));
+        }
+        set_value(c, &CODECAPI_AVEncCommonMeanBitRate, var_u32(bitrate))
+    }
 }
 
 /// Sets one of ICodecAPI's settings (an encoder takes the ones it knows).
@@ -556,10 +916,16 @@ fn var_true() -> VARIANT {
     v
 }
 
+fn var_false() -> VARIANT {
+    let mut v = var_true();
+    unsafe { (*v.Anonymous.Anonymous).Anonymous.boolVal = windows::Win32::Foundation::VARIANT_FALSE };
+    v
+}
+
 impl Encoder {
     /// The first of the card's hardware H.264 encoders that starts for `w`x`h` at `fps` and
-    /// `bitrate`, reading NV12 textures off the capture's `device`.
-    fn new(device: &ID3D11Device, w: u32, h: u32, fps: u32, bitrate: u32) -> Result<Encoder> {
+    /// `bitrate`, asked `way`, reading NV12 textures off the capture's `device`.
+    fn new(device: &ID3D11Device, w: u32, h: u32, fps: u32, bitrate: u32, way: Way) -> Result<Encoder> {
         if !MF_STARTED.with(|s| s.get()) {
             unsafe {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
@@ -579,7 +945,7 @@ impl Encoder {
         }
         let mut errors = Vec::new();
         for a in list {
-            match Encoder::start(&a, device, w, h, fps, bitrate, vendor_id) {
+            match Encoder::start(&a, device, w, h, fps, bitrate, vendor_id, way) {
                 Ok(e) => return Ok(e),
                 Err(e) => {
                     unsafe {
@@ -593,7 +959,7 @@ impl Encoder {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn start(activate: &IMFActivate, device: &ID3D11Device, w: u32, h: u32, fps: u32, bitrate: u32, vendor_id: u32) -> Result<Encoder> {
+    fn start(activate: &IMFActivate, device: &ID3D11Device, w: u32, h: u32, fps: u32, bitrate: u32, vendor_id: u32, way: Way) -> Result<Encoder> {
         unsafe {
             let name = friendly_name(activate).unwrap_or_else(|| "hardware encoder".to_string());
             let transform: IMFTransform = activate
@@ -605,7 +971,7 @@ impl Encoder {
                     attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1).context("couldn't unlock the asynchronous encoder")?;
                     is_async = true;
                 }
-                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, way.one_by_one as u32);
             }
             // It reads the frames straight off the capture's graphics device.
             let mut token = 0u32;
@@ -622,12 +988,7 @@ impl Encoder {
             let (in_id, out_id) = (in_id[0], out_id[0]);
             let fps1 = fps.max(1);
             if let Some(c) = &codec {
-                // Constant bitrate, low latency, no B-frames, a keyframe every minute by itself.
-                let _ = set_value(c, &CODECAPI_AVEncCommonRateControlMode, var_u32(eAVEncCommonRateControlMode_CBR.0 as u32));
-                let _ = set_value(c, &CODECAPI_AVEncCommonMeanBitRate, var_u32(bitrate));
-                let _ = set_value(c, &CODECAPI_AVLowLatencyMode, var_true());
-                let _ = set_value(c, &CODECAPI_AVEncMPVDefaultBPictureCount, var_u32(0));
-                let _ = set_value(c, &CODECAPI_AVEncMPVGOPSize, var_u32(fps1 * 60));
+                ask(c, &way, bitrate, fps1);
             }
             let out = MFCreateMediaType()?;
             out.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
@@ -637,16 +998,26 @@ impl Encoder {
             out.SetUINT64(&MF_MT_FRAME_RATE, ((fps1 as u64) << 32) | 1)?;
             out.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)?;
             out.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1)?;
-            out.SetUINT32(&MF_MT_VIDEO_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
+            // (Not every encoder knows Baseline by its stricter name.)
+            let profiles = if way.high { [eAVEncH264VProfile_High, eAVEncH264VProfile_Main] } else { [eAVEncH264VProfile_ConstrainedBase, eAVEncH264VProfile_Base] };
             let _ = out.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT601.0 as u32);
             let _ = out.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235.0 as u32);
-            transform
-                .SetOutputType(out_id, &out, 0)
-                .map_err(|e| windows::core::Error::new(e.code(), format!("{name} won't encode {w}x{h} at {fps} fps")))?;
+            let mut took = Ok(());
+            for p in profiles {
+                out.SetUINT32(&MF_MT_VIDEO_PROFILE, p.0 as u32)?;
+                took = transform.SetOutputType(out_id, &out, 0);
+                if took.is_ok() {
+                    break;
+                }
+            }
+            took.map_err(|e| windows::core::Error::new(e.code(), format!("{name} won't encode {w}x{h} at {fps} fps")))?;
             let input = nv12_type(&transform, in_id, w, h, fps)?;
             transform
                 .SetInputType(in_id, &input, 0)
                 .map_err(|e| windows::core::Error::new(e.code(), format!("{name} won't take NV12 frames")))?;
+            if let Some(c) = codec.as_ref().filter(|_| way.twice) {
+                ask(c, &way, bitrate, fps1);
+            }
             let events = if is_async { Some(transform.cast::<IMFMediaEventGenerator>().context("the asynchronous encoder has no events")?) } else { None };
             transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)?;
             transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
@@ -678,7 +1049,16 @@ impl Encoder {
                 bitrate,
                 provides_samples: info.dwFlags & provides != 0,
                 can_ask_keyframe: true,
+                way,
             })
+        }
+    }
+
+    /// For trying what a share does about it (`fault::B_FRAMES`).
+    fn lean_on_later_ones(&mut self) {
+        if let Some(c) = &self.codec {
+            let r = unsafe { set_value(c, &CODECAPI_AVLowLatencyMode, var_false()).and(set_value(c, &CODECAPI_AVEncMPVDefaultBPictureCount, var_u32(2))) };
+            debug!("video: B-frames asked for: {r:?}");
         }
     }
 
@@ -690,7 +1070,7 @@ impl Encoder {
         }
         self.bitrate = bps;
         if let Some(c) = &self.codec {
-            if let Err(e) = unsafe { set_value(c, &CODECAPI_AVEncCommonMeanBitRate, var_u32(bps)) } {
+            if let Err(e) = unsafe { ask_bitrate(c, &self.way, bps) } {
                 debug!("video: {} wouldn't change its bitrate: {e}", self.name);
             }
         }
@@ -714,7 +1094,7 @@ impl Encoder {
                 self.can_ask_keyframe = false;
             }
             if self.asked.is_none() {
-                self.asked = Some(self.frames);
+                self.asked = Some((self.frames, Instant::now()));
             }
         }
         unsafe {
@@ -734,7 +1114,7 @@ impl Encoder {
             }
         }
         self.frames += 1;
-        if self.asked.is_some_and(|n| self.frames > n + 6) {
+        if self.asked.is_some_and(|(n, at)| self.frames > n + LATE.0 && at.elapsed() > LATE.1) {
             debug!("video: {} didn't make the keyframe asked for; it's made anew for each", self.name);
             self.can_ask_keyframe = false;
             self.asked = None;

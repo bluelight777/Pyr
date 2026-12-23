@@ -11,10 +11,11 @@ use openh264::encoder::{
 use openh264::formats::{YUVSlices, YUVSource};
 use openh264_sys2::{
     ENCODER_OPTION_BITRATE, ENCODER_OPTION_FRAME_RATE, ENCODER_OPTION_MAX_BITRATE, ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, PRO_HIGH, SBitrateInfo,
-    SEncParamExt, SPATIAL_LAYER_0, SPATIAL_LAYER_ALL,
+    SEncParamExt, SM_FIXEDSLCNUM_SLICE, SPATIAL_LAYER_0, SPATIAL_LAYER_ALL,
 };
 use std::ptr::addr_of_mut;
-use yuv::{YuvChromaSubsampling, YuvConversionMode, YuvPlanarImage, YuvPlanarImageMut, YuvRange, YuvStandardMatrix};
+use std::time::{Duration, Instant};
+use yuv::{BufferStoreMut, YuvChromaSubsampling, YuvConversionMode, YuvPlanarImage, YuvPlanarImageMut, YuvRange, YuvStandardMatrix};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PixelFormat {
@@ -130,13 +131,12 @@ pub fn to_i420(frame: &RawFrame) -> Result<I420> {
         PixelFormat::Rgb => yuv::rgb_to_yuv420(&mut img, &frame.data, stride, r, m, mode),
     }
     .map_err(|e| anyhow!("color conversion failed: {e:?}"))?;
-    Ok(I420 {
-        width: w,
-        height: h,
-        y: img.y_plane.borrow().to_vec(),
-        u: img.u_plane.borrow().to_vec(),
-        v: img.v_plane.borrow().to_vec(),
-    })
+    // (Its own three planes, as they are: they were copied, three megabytes a picture.)
+    let own = |b: BufferStoreMut<'_, u8>| match b {
+        BufferStoreMut::Owned(v) => v,
+        BufferStoreMut::Borrowed(v) => v.to_vec(),
+    };
+    Ok(I420 { width: w, height: h, y: own(img.y_plane), u: own(img.u_plane), v: own(img.v_plane) })
 }
 
 pub struct EncodedFrame {
@@ -170,6 +170,27 @@ pub struct H264Encoder {
     /// H.264's High profile with CABAC (0.13.21: 1 to 3.5 dB better for the same bitrate, far
     /// fewer frames skipped on slow roads; `PYR_AB=cabac`: Baseline's CAVLC, as before).
     cabac: bool,
+    /// The slices each picture's made in, every one on a processor core of its own (0.16.23): one
+    /// till a single core can't keep up with the frame rate (see `timed`), so a fast enough PC's
+    /// shares are as they were.
+    pub slices: u32,
+    /// How long the last pictures took altogether, and how many they were.
+    took: (Duration, u32),
+}
+
+/// Pictures timed before a share's given more cores, after the first few (a new encoder's first
+/// ones take longer).
+const TIMED: u32 = 30;
+const WARMS_UP: u32 = 10;
+/// Cores a share's pictures are made on, at most (half the PC's, up to this many).
+const MOST_SLICES: u32 = 8;
+
+/// Slices for pictures that take `each` in `now` of them, at `fps`: when they take most of the time
+/// there is (over six tenths), as many as bring that to under half of it.
+fn slices_for(now: u32, each: Duration, fps: f32, cores: u32) -> u32 {
+    let most = (cores / 2).clamp(1, MOST_SLICES);
+    let part = each.as_secs_f64() * fps.max(1.0) as f64;
+    if part > 0.6 { ((now as f64 * part / 0.45).ceil() as u32).clamp(now + 1, most.max(now + 1)).min(most).max(now) } else { now }
 }
 
 impl H264Encoder {
@@ -192,6 +213,8 @@ impl H264Encoder {
             height: 0,
             skipped: 0,
             cabac: !pyr_proto::ab::old("cabac"),
+            slices: 1,
+            took: (Duration::ZERO, 0),
         };
         // (Checked now, so a broken encoder shows when the share starts.)
         e.enc = Some(e.make()?);
@@ -285,6 +308,11 @@ impl H264Encoder {
             api.get_option(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, addr_of_mut!(p).cast()) == 0 && {
                 p.iEntropyCodingModeFlag = 1;
                 p.sSpatialLayers[0].uiProfileIdc = PRO_HIGH;
+                if self.slices > 1 {
+                    p.sSpatialLayers[0].sSliceArgument.uiSliceMode = SM_FIXEDSLCNUM_SLICE;
+                    p.sSpatialLayers[0].sSliceArgument.uiSliceNum = self.slices;
+                    p.iMultipleThreadIdc = self.slices as _;
+                }
                 api.set_option(ENCODER_OPTION_SVC_ENCODE_PARAM_EXT, addr_of_mut!(p).cast()) == 0
             }
         };
@@ -324,7 +352,9 @@ impl H264Encoder {
         let w = img.width as usize;
         let h = img.height as usize;
         let src = YUVSlices::new((&img.y, &img.u, &img.v), (w, h), (w, w.div_ceil(2), w.div_ceil(2)));
+        let began = Instant::now();
         let bs = enc.encode(&src)?;
+        self.took = (if self.took.1 < WARMS_UP { Duration::ZERO } else { self.took.0 + began.elapsed() }, self.took.1 + 1);
         self.fresh = false;
         let kind = bs.frame_type();
         if matches!(kind, FrameType::Skip | FrameType::Invalid) {
@@ -332,10 +362,30 @@ impl H264Encoder {
             return Ok(None);
         }
         let data = bs.to_vec();
+        self.timed();
         if data.is_empty() {
             return Ok(None);
         }
         Ok(Some(EncodedFrame { data, keyframe: matches!(kind, FrameType::IDR | FrameType::I) }))
+    }
+
+    /// More cores for the next pictures, when the last few took most of the time there is for them
+    /// (0.16.23: 1080p at 60 frames a second is more than one core of most PCs can do, and the rest of
+    /// the frames never went out). It costs a keyframe, once or twice in a share.
+    fn timed(&mut self) {
+        if self.took.1 < WARMS_UP + TIMED || !self.cabac {
+            return;
+        }
+        let each = self.took.0 / TIMED;
+        self.took = (Duration::ZERO, WARMS_UP);
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
+        let slices = slices_for(self.slices, each, self.fps, cores);
+        if slices != self.slices {
+            tracing::info!("video: a picture took {:.1} ms on {} of the processor's cores; {slices} from now on", each.as_secs_f64() * 1000.0, self.slices);
+            self.slices = slices;
+            self.remake = true;
+            self.took = (Duration::ZERO, 0);
+        }
     }
 }
 
@@ -420,6 +470,54 @@ mod tests {
         }
         assert_eq!(first_key, Some(true), "first frame must be a keyframe");
         assert!(decoded >= 15, "decoded only {decoded}");
+    }
+
+    #[test]
+    fn a_share_gets_more_cores_only_when_it_needs_them() {
+        let ms = Duration::from_millis;
+        // A sixtieth of a second's 16.7 ms: 13 is too near it, 9 isn't. As many as it needs, at once.
+        assert_eq!(slices_for(1, ms(11), 60.0, 16), 2);
+        assert_eq!(slices_for(1, ms(13), 60.0, 16), 2);
+        assert_eq!(slices_for(1, ms(25), 60.0, 16), 4);
+        assert_eq!(slices_for(1, ms(50), 60.0, 16), 7);
+        assert_eq!(slices_for(2, ms(13), 60.0, 16), 4);
+        assert_eq!(slices_for(1, ms(9), 60.0, 16), 1);
+        assert_eq!(slices_for(4, ms(2), 60.0, 16), 4);
+        // At 30 a second there's twice the time; and half the PC's cores at most, one at least, never
+        // fewer than it has.
+        assert_eq!(slices_for(1, ms(13), 30.0, 16), 1);
+        assert_eq!(slices_for(1, ms(30), 60.0, 2), 1);
+        assert_eq!(slices_for(6, ms(40), 60.0, 12), 6);
+        assert_eq!(slices_for(8, ms(30), 60.0, 64), 8);
+    }
+
+    /// In slices, on several cores: every picture's there, whole, right down to the edges between
+    /// the slices, and plays in the decoder everyone has.
+    #[test]
+    fn a_share_made_on_several_cores_plays_as_one_made_on_one() {
+        let mut worst = Vec::new();
+        for slices in [1, 2, 4, 8] {
+            let mut enc = H264Encoder::new(true, 6_000_000, 60).unwrap();
+            enc.set_motion(true);
+            enc.slices = slices;
+            let mut dec = H264Decoder::new().unwrap();
+            let (mut shown, mut off) = (0, 0u64);
+            for i in 0..40u64 {
+                let frame = test_pattern(1280, 720, i);
+                let Some(e) = enc.encode(&to_i420(&frame).unwrap()).unwrap() else { continue };
+                assert_eq!(enc.slices, slices.max(enc.slices), "it only ever gets more");
+                // The picture's slices are really there: as many NAL units as slices.
+                let nals = e.data.windows(4).filter(|w| w[..3] == [0, 0, 1] && matches!(w[3] & 0x1f, 1 | 5)).count() as u32;
+                assert!(nals >= slices, "{nals} slices of {slices}");
+                let d = dec.decode(&e.data, true).unwrap().expect("it plays");
+                assert_eq!((d.width, d.height), (1280, 720));
+                shown += 1;
+                off = off.max(d.rgba.chunks_exact(4).zip(frame.data.chunks_exact(4)).map(|(a, b)| a[1].abs_diff(b[1]) as u64).sum::<u64>() / (1280 * 720));
+            }
+            assert!(shown >= 35, "{shown} shown in {slices}");
+            worst.push(off);
+        }
+        assert!(worst.iter().all(|w| *w <= worst[0] + 2), "the green's off by {worst:?} on average, by slices");
     }
 
     #[test]

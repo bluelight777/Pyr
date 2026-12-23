@@ -674,7 +674,9 @@ scripts that put it up the repository's). On Blue's PC in
 only the first time, and adds to the Keeper's list after.
 
 0.16.23 (Dec 22): the microphone picks you up wherever you sit; the soundboard's volume and mute; a
-quiet AFK channel; the rest of the shortcuts, the idle moon and the drawings on Linux. Blue:
+quiet AFK channel; the rest of the shortcuts, the idle moon and the drawings on Linux; video at its
+full speed again, and a share from any graphics card that looks after itself; Plugins called Apps.
+Blue:
 "sometimes I have to get very close to my mic for Pyr to pick up my voice. I can even see with the
 voice visualizer that my voice isn't registering. please solve this"; "make it so the AFK channel in
 Pyr functions just like it does in Discord. I don't want people to be able to talk in the AFK
@@ -715,8 +717,43 @@ left for Omarchy, "Mute shortcut and soundboard keys, Idle moon".
   drawings a quarter turn round on a turned monitor, and Hyprland's binds made three times over.
 - Server settings' Done is at its right edge (`dialogs.rs`, `server_settings_head`): with every tab,
   it was in the middle of the window. Blue: "Yes, fix it".
+- Video three times slower since 0.16.19, and why: the builds moved to Blue's PC on Dec 10, whose
+  Linux had no NASM, and `openh264-sys2` makes its library without its assembly then, saying so only
+  in a build log nobody read ("Failed to compile NASM files, not using any assembly."); `mozjpeg-sys`
+  the same. Found through Gonz's share on an AMD card ("he's getting like 3-5 FPS"): the processor's
+  way, which a card that won't encode falls back to and every Linux share goes by, made 18 to 28
+  pictures a second at 1080p60 on an i7-14700KF. With the assembly, 60. Out of the released programs
+  themselves, a share watched by a real Pyr: 0.16.18's 60 a second, 0.16.22's 12 to 24. Watching one
+  costs a third too. The installers' scripts now refuse a Pyr without it
+  (`scripts/check-fast-video.sh`, which looks for the assembly's own tables in the program).
+- The processor's way can use several cores (`codec::slices_for`): a picture's made in slices, each on
+  a core, once one core takes more than six tenths of the time there is; a PC that's fast enough makes
+  them as it did. And `to_i420` no longer copies its picture (2.8 ms -> 0.8 at 1080p).
+- A share the graphics card makes looks after itself (Blue: "Can you make the screen sharing on AMD as
+  good as it currently is on Nvidia for Mag and me", "at a good framerate too", "fix Gonz's screen
+  share yourself, I'm not having him enter any info"; ARCHITECTURE.md has how it works). Nobody here
+  has an AMD card, so what its encoder did on his PC isn't known, and every way it could go wrong is
+  seen to: the card is asked in the way Chrome and FFmpeg found AMD's does best, its first pictures
+  are played back with the decoder everyone has, each second's counted, and when either's wrong it's
+  asked another way, then the processor makes them, by itself, in three seconds or so. NVIDIA's is
+  asked as it was, and only given up on when it all but stops.
+- What the old code could do wrong there, all put right: a capture that held one frame at a time (three
+  now, `vendor/windows-capture`); captured on Windows' default card, not the one the screen's plugged
+  into (a Ryzen's own graphics beside a Radeon); a keyframe that took longer than a tenth of a second
+  made a new encoder for every keyframe from then on; pictures that lean on later ones (B-frames),
+  which Pyr's decoder can't play; every picture padded out to the bitrate.
+- Tried on Blue's card with each fault put on by hand (`examples/share_card.rs`, no window and nothing
+  captured): an encoder that stalls, takes one picture in twelve, won't start or makes no keyframes
+  comes back to 60 shown a second.
+- Plugins are called Apps (Blue: "rename Plugins in Pyr to Apps", "rename it everywhere even the
+  github", "and webpage"): in Pyr, on pyr.gg, in Claude's connector (`app_guide`, `check_app` and
+  `send_app`; the names before still work) and in the repository (`apps/`). What other programs go by
+  stays: the folders on people's PCs, the signed list's words, the protocol's and the database's, and
+  the kit's crate, `pyr-plugin`, which the Keeper builds with. `plugins/` keeps a page that points to
+  `apps/`, for the links in Pyr 0.16.22 and before. A test reads every piece of text in the code for
+  the old word.
 - `tests/isolation.rs` fails as it did (see 0.16.22), typing alone letting some frames through; the
-  rest of the tests pass: pyr-proto 69, the server 116, the engine 217, the app 179.
+  rest of the tests pass.
 
 0.16.22 (Dec 22): drawing on someone's screen share, once they allow it; the AFK key. Blue: "Allow
 people to draw on someone's screen in Pyr. I want a couple different options: 1) I want 3

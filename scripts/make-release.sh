@@ -78,7 +78,7 @@ grep -qx "$VERSION" installer/site/releases.txt || echo "$VERSION" >> installer/
 RELEASED=$(paste -sd, installer/site/releases.txt)
 cargo run -q -p pyr-proto --example release -- sign --key "$KEY" --version "$VERSION" --notes "$NOTES" --released "$RELEASED" \
   --base-url "$BASE" --windows "$SITE/Pyr-Setup-$VERSION.exe" "${DEB[@]}" "${HOME_TAR[@]}" --out "$SITE/latest2.json"
-# The Pyr Library (scripts/make-library.sh): its signed list and the plugins' files, in one
+# The Pyr Library (scripts/make-library.sh): its signed list and the apps' files, in one
 # tar file (its folders are too deep to copy onto a PC one by one); install-site.sh puts them at
 # /library/ on the website.
 if [ -f dist/library/index.json ]; then

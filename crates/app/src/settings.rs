@@ -61,7 +61,7 @@ const PAGES: &[Page] = &[
         group: "App settings",
         words: "appearance skin skins theme colors colours fonts picture background gallery moving pictures gif gifs animated animation play",
     },
-    Page { id: 6, name: "Claude", group: "App settings", words: "claude connector mcp plugins add-ons addons skins make ai code" },
+    Page { id: 6, name: "Claude", group: "App settings", words: "claude connector mcp apps plugins add-ons addons skins make ai code" },
     Page { id: 3, name: "Windows", group: "App settings", words: "windows tray clock icon start startup boot login quit exit minimize close" },
     Page {
         id: 2,

@@ -48,7 +48,7 @@ mkdir -p "$WEB"
 find "$HERE/pyr" -maxdepth 1 -type f ! -name latest.json ! -name latest2.json -exec cp -f {} "$WEB/" \;
 # The page's pictures and fonts (and any other folders), into folders of the same names.
 find "$HERE/pyr" -mindepth 1 -maxdepth 1 -type d -exec cp -rf {} "$WEB/" \;
-# The Pyr Library (library.tar, from make-release.sh): the plugins' files first, then the
+# The Pyr Library (library.tar, from make-release.sh): the apps' files first, then the
 # signed list that names them.
 if [ -f "$HERE/library.tar" ]; then
   mkdir -p "$HERE/library-x" "$WEB/library"
@@ -316,7 +316,7 @@ if [ -d "$HERE/keeper" ] && [ -f "$HERE/setup-keeper.sh" ]; then
     bash "$KS/setup-keeper.sh" || echo "The Library Keeper wasn't updated (above); the release itself is published." >&2
   else
     echo
-    echo "The Pyr Library Keeper (new versions of Library plugins and skins go up once Claude has"
+    echo "The Pyr Library Keeper (new versions of Library apps and skins go up once Claude has"
     echo "checked them) isn't on yet. To turn it on, run this (it asks for a Claude API key):"
     echo "  ssh -t root@2.24.121.231 bash /root/pyr-keeper-setup/setup-keeper.sh"
     echo

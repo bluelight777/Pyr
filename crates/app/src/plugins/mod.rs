@@ -187,12 +187,12 @@ fn remove_pyrs_own(dir: &std::path::Path, installed: &mut Installed) {
             continue;
         }
         match install::uninstall(dir, id) {
-            Ok(()) => tracing::info!(id, "plugins: a program Pyr took over was removed"),
-            Err(e) => tracing::warn!(id, "plugins: a program Pyr took over couldn't be removed: {e}"),
+            Ok(()) => tracing::info!(id, "apps: a program Pyr took over was removed"),
+            Err(e) => tracing::warn!(id, "apps: a program Pyr took over couldn't be removed: {e}"),
         }
         installed.plugins.retain(|p| p.id != *id);
         if let Err(e) = installed.save(dir) {
-            tracing::warn!("plugins: couldn't save the list of installed plugins: {e}");
+            tracing::warn!("apps: couldn't save the list of installed apps: {e}");
         }
     }
 }
@@ -583,7 +583,7 @@ impl Plugins {
                     }
                 }
                 Err(e) => {
-                    tracing::info!("plugin list: {e}");
+                    tracing::info!("app list: {e}");
                     self.library_error = Some(e);
                 }
             }
@@ -595,7 +595,7 @@ impl Plugins {
                     let kind = p.kind;
                     self.installed.put(p.clone());
                     if let Err(e) = self.installed.save(&self.dir) {
-                        out.push(Outcome::Toast(format!("Couldn't save the list of installed plugins: {e}"), true));
+                        out.push(Outcome::Toast(format!("Couldn't save the list of installed apps: {e}"), true));
                     }
                     if kind == Kind::Addon {
                         self.broken.remove(&id);
@@ -675,7 +675,7 @@ impl Plugins {
                     }
                 }
                 (waiting, Err(e)) => {
-                    out.push(Outcome::Toast(format!("{name} stopped: {e}. Turn it off and on again (Plugins → Installed) to restart it."), true));
+                    out.push(Outcome::Toast(format!("{name} stopped: {e}. Turn it off and on again (Apps → Installed) to restart it."), true));
                     if let Waiting::Panel { .. } = waiting {
                         if let Some(panel) = self.panels.iter_mut().find(|x| x.id == p.id) {
                             panel.error = Some(e.clone());
@@ -742,6 +742,80 @@ mod tests {
     /// Dominó Cubano is dealt in Pyr Casino: its old program is taken off this PC as Pyr
     /// starts (its files, its data and its line in the list, as 0.13.28 does), and never shown
     /// from the Library, whatever list it gives (0.13.12, 0.13.25).
+    /// (Dec 22, 0.16.23, Blue: "rename Plugins in Pyr to Apps", "rename it everywhere") Nothing Pyr
+    /// says has the old word in it: every piece of text in the app's, the engine's, the server's and
+    /// the connector's code, but for the names other programs go by (folders, ids, the kit's crate,
+    /// what's in the protocol and the database) and the one sentence older Pyrs look for.
+    #[test]
+    fn pyr_says_apps_not_plugins() {
+        fn texts(src: &str) -> Vec<(usize, String)> {
+            let (b, mut out, mut i, mut line) = (src.as_bytes(), Vec::new(), 0, 1);
+            while i < b.len() {
+                match b[i] {
+                    b'\n' => line += 1,
+                    b'/' if b.get(i + 1) == Some(&b'/') => {
+                        while i < b.len() && b[i] != b'\n' {
+                            i += 1;
+                        }
+                        continue;
+                    }
+                    // (A quote as a character, '"'.)
+                    b'\'' if b.get(i + 1) == Some(&b'"') && b.get(i + 2) == Some(&b'\'') => i += 2,
+                    b'"' => {
+                        let (from, at) = (i + 1, line);
+                        i += 1;
+                        while i < b.len() && b[i] != b'"' {
+                            line += (b[i] == b'\n') as usize;
+                            i += if b[i] == b'\\' && b.get(i + 1) != Some(&b'\n') { 2 } else { 1 };
+                        }
+                        out.push((at, src.get(from..i).unwrap_or_default().to_string()));
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            out
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut said = Vec::new();
+        let mut looked = 0;
+        let mut dirs: Vec<std::path::PathBuf> = ["app", "engine", "server", "mcp"].iter().map(|c| root.join(c).join("src")).collect();
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    dirs.push(p);
+                } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("tests.rs") {
+                    let src = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
+                    let src = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+                    for (line, t) in texts(src) {
+                        looked += 1;
+                        // (Words with a letter, a slash, a dash, a dot or an underscore against them
+                        // are names.)
+                        let low = t.to_lowercase();
+                        let word = low.match_indices("plugin").any(|(at, _)| {
+                            let near = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || "/\\-._".contains(c));
+                            let rest = low[at + 6..].strip_prefix('s').unwrap_or(&low[at + 6..]);
+                            let ends = rest.chars().next();
+                            !near(low[..at].chars().next_back()) && !(near(ends) && !(ends == Some('.') && rest[1..].chars().next().is_none_or(|c| c == ' ')))
+                        });
+                        let a_name = ["plugin", "plugins"].contains(&t.as_str())
+                            || t.contains("CREATE TABLE")
+                            || t.starts_with("claude connector mcp")
+                            || t == "This server doesn't collect plugins or skins."
+                            || t == "doesn't collect plugins"
+                            || t == "bad plugin id {:?}";
+                        if word && !a_name {
+                            said.push(format!("{}:{line}: {t}", p.display()));
+                        }
+                    }
+                }
+            }
+        }
+        assert!(looked > 5_000, "only {looked} looked at");
+        assert!(said.is_empty(), "still says plugin:\n{}", said.join("\n"));
+    }
+
     #[test]
     fn a_program_pyr_does_itself_goes() {
         let dir = library::temp_dir("pyrs-own");

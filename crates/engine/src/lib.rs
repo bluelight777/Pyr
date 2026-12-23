@@ -3751,7 +3751,7 @@ impl Engine {
     pub fn submit_plugin(&self, mut submission: pyr_proto::control::PluginSubmission, turn_on: Option<&str>) {
         let shared = self.shared.clone();
         submission.app_version = env!("CARGO_PKG_VERSION").to_string();
-        let what = if submission.kind == pyr_proto::control::SKIN_KIND { "skin" } else { "plugin" };
+        let what = if submission.kind == pyr_proto::control::SKIN_KIND { "skin" } else { "app" };
         let mine = turn_on.and_then(|k| self.handle(k));
         shared.state.write().plugin_send = BugSend::Sending;
         self.shared.rt.spawn(async move {
@@ -3761,7 +3761,7 @@ impl Engine {
                     match answer {
                         Ok(Ok(Event::Ok)) => {}
                         Ok(Ok(Event::Error { message, .. })) => anyhow::bail!("couldn't switch on collecting: {message}"),
-                        _ => anyhow::bail!("your server didn't answer when asked to collect plugins"),
+                        _ => anyhow::bail!("your server didn't answer when asked to collect apps"),
                     }
                 }
                 plugins::send(shared.clone(), submission).await
@@ -3776,7 +3776,7 @@ impl Engine {
                 }
                 Err(e) => {
                     let message = format!("{e:#}");
-                    warn!("plugin not sent: {message}");
+                    warn!("app not sent: {message}");
                     st.plugin_send = BugSend::Failed { not_collecting: plugins::is_not_collecting(&message), message };
                 }
             }
@@ -3820,7 +3820,7 @@ impl Engine {
         use pyr_proto::control::SubmissionStatus;
         let Some(h) = self.handle(key) else { return };
         let (shared, k) = (self.shared.clone(), key.to_string());
-        let what = |kind: &str| if kind == pyr_proto::control::SKIN_KIND { "skin" } else { "plugin" };
+        let what = |kind: &str| if kind == pyr_proto::control::SKIN_KIND { "skin" } else { "app" };
         let kind = {
             let mut st = self.shared.state.write();
             let e = st.submissions.get_mut(key).and_then(|l| l.iter_mut().find(|e| e.id == id));
@@ -3861,7 +3861,7 @@ impl Engine {
         let shared = self.shared.clone();
         self.shared.rt.spawn(async move {
             let r = match plugins::server() {
-                None => Err("This copy of Pyr has nowhere to send plugins.".to_string()),
+                None => Err("This copy of Pyr has nowhere to send apps.".to_string()),
                 Some(server) => plugins::mine(&shared.endpoints, server, &shared.identity).await.map_err(|e| format!("{e:#}")),
             };
             shared.state.write().my_submissions = Some(r);

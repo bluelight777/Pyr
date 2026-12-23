@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
-description = "Pyr's Claude connector: an MCP server that lets Claude make skins and plugins with you, show a skin on your Pyr as it goes, send them to the Pyr Library for review, and chat in your servers as a bot."
+description = "Pyr's Claude connector: an MCP server that lets Claude make skins and apps with you, show a skin on your Pyr as it goes, send them to the Pyr Library for review, and chat in your servers as a bot."
 
 [[bin]]
 name = "pyr-mcp"

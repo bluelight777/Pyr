@@ -29,6 +29,9 @@ fn err<T>(code: ErrorCode, msg: impl Into<String>) -> Result<T, (ErrorCode, Stri
 /// Most bytes of control frames waiting to go out to one connection. A client that stops
 /// reading (or can't keep up) is disconnected rather than letting the queue grow forever.
 pub const MAX_QUEUED_BYTES: usize = 16 << 20;
+/// Said to who sends an app or a skin in where they aren't collected. In the words of before 0.16.23,
+/// when apps were called plugins: Pyrs of then look for them (`plugins::is_not_collecting`).
+const NOT_COLLECTING: &str = "This server doesn't collect plugins or skins.";
 /// Connections at once: from one place (an IPv4 address, or an IPv6 /64), from one wider
 /// network (an IPv6 /48), by one member, and in all.
 pub const MAX_CONNECTIONS_PER_IP: usize = 32;
@@ -2526,7 +2529,7 @@ impl Hub {
     /// skin's files are read, so nobody's files are taken in for nothing.
     pub fn may_take_submission(&self, ip: IpAddr) -> Result<(), String> {
         if self.db.get_meta("plugin_submissions").as_deref() != Some("1") {
-            return Err("This server doesn't collect plugins or skins.".into());
+            return Err(NOT_COLLECTING.into());
         }
         let place = Place::of(ip, 64);
         let hour = Duration::from_secs(3600);
@@ -2534,7 +2537,7 @@ impl Hub {
         let (per_ip, all) = &*g;
         let mine = per_ip.get(&place).map(|v| v.iter().filter(|t| t.elapsed() < hour).count()).unwrap_or(0);
         if mine >= SUBMISSIONS_PER_PLACE || all.iter().filter(|t| t.elapsed() < hour).count() >= SUBMISSIONS_IN_ALL {
-            return Err("Lots of plugins and skins sent just now. Please try again in a while.".into());
+            return Err("Lots of apps and skins sent just now. Please try again in a while.".into());
         }
         Ok(())
     }
@@ -2548,12 +2551,12 @@ impl Hub {
     pub fn take_plugin_submission(&self, ip: IpAddr, mut sub: PluginSubmission, signed: bool) -> Result<i64, String> {
         let place = Place::of(ip, 64);
         if self.db.get_meta("plugin_submissions").as_deref() != Some("1") {
-            return Err("This server doesn't collect plugins or skins.".into());
+            return Err(NOT_COLLECTING.into());
         }
         if !signed {
             sub.author_id.clear();
             if sub.update_of != 0 {
-                return Err("Only a signed plugin or skin can be a new version of one (the Claude connector signs them).".into());
+                return Err("Only a signed app or skin can be a new version of one (the Claude connector signs them).".into());
             }
         }
         sub.sig.clear();
@@ -2568,7 +2571,7 @@ impl Hub {
             });
             let mine = per_ip.entry(place).or_default();
             if mine.len() >= SUBMISSIONS_PER_PLACE || all.len() >= SUBMISSIONS_IN_ALL {
-                return Err("Lots of plugins and skins sent just now. Please try again in a while.".into());
+                return Err("Lots of apps and skins sent just now. Please try again in a while.".into());
             }
             if !sub.author_id.is_empty() {
                 let mut by = self.submission_senders.lock();
@@ -2586,7 +2589,7 @@ impl Hub {
             all.push(Instant::now());
         }
         if self.db.new_submission_count(false) + self.db.new_submission_count(true) >= 300 {
-            return Err("The inbox for plugins and skins is full right now.".into());
+            return Err("The inbox for apps and skins is full right now.".into());
         }
         let clip = |s: &mut String, max: usize| {
             let s2: String = s.chars().filter(|c| !c.is_control()).collect();
@@ -2607,7 +2610,7 @@ impl Hub {
         }
         let skin = sub.kind == SKIN_KIND;
         if !skin && sub.kind != "program" && sub.kind != "addon" {
-            return Err("A plugin is a program or an add-on (or it's a skin).".into());
+            return Err("An app is a program or an add-on (or it's a skin).".into());
         }
         let (max_files, max_size) = if skin { (pyr_proto::skin::MAX_FILES, pyr_proto::skin::MAX_TOTAL) } else { (SUBMISSION_FILES_MAX, SUBMISSION_MAX) };
         if sub.files.is_empty() || sub.files.len() > max_files {
@@ -2640,7 +2643,7 @@ impl Hub {
                 return Err(format!("The skin isn't right yet: {why}"));
             }
         } else if !paths.contains("Cargo.toml") {
-            return Err("Plugins are Rust projects: a Cargo.toml goes at the top.".into());
+            return Err("Apps are Rust projects: a Cargo.toml goes at the top.".into());
         }
         drop(decoded);
         // The names it's sent in under: whoever has one, has it (see `author_names`).
@@ -2659,7 +2662,7 @@ impl Hub {
                 return Err(format!("#{} was sent by someone else: only whoever sent it can send a new version.", sub.update_of));
             }
             if (before.kind == SKIN_KIND) != skin {
-                return Err(format!("#{} is a {}: a new version of it is one too.", sub.update_of, if skin { "plugin" } else { "skin" }));
+                return Err(format!("#{} is {}: a new version of it is one too.", sub.update_of, if skin { "an app" } else { "a skin" }));
             }
             let before_files: Vec<SourceFile> = serde_json::from_str(&before_files).unwrap_or_default();
             changes = describe_changes(&manifest_of(&before_files), &manifest_of(&sub.files));
@@ -2788,7 +2791,7 @@ const SUBMISSIONS_IN_ALL: usize = 60;
 
 /// Why a plugin or skin sent in under someone else's author name isn't taken.
 fn name_taken(name: &str) -> String {
-    format!("The author name \u{201c}{}\u{201d} is taken: someone else sends plugins and skins in under it. Use a name of your own.", name.trim())
+    format!("The author name \u{201c}{}\u{201d} is taken: someone else sends apps and skins in under it. Use a name of your own.", name.trim())
 }
 
 /// Author names that are the library owner's (Firelit Games') alone: Pyr's own, and any

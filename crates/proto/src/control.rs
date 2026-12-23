@@ -508,7 +508,7 @@ impl AuditAction {
             AuditAction::SoundEdit => "changed the sound",
             AuditAction::SoundRemove => "removed the sound",
             AuditAction::BugReview => "reviewed the report",
-            AuditAction::SubmissionReview => "reviewed the plugin or skin",
+            AuditAction::SubmissionReview => "reviewed the app or skin",
             AuditAction::Unknown => "did something this Pyr doesn't know yet",
         }
     }
@@ -548,7 +548,7 @@ impl AuditAction {
             AuditAction::SoundEdit => "Sound changed",
             AuditAction::SoundRemove => "Sound removed",
             AuditAction::BugReview => "Bug report reviewed",
-            AuditAction::SubmissionReview => "Plugin or skin reviewed",
+            AuditAction::SubmissionReview => "App or skin reviewed",
             AuditAction::Unknown => "Something else",
         }
     }

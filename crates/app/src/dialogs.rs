@@ -708,20 +708,20 @@ impl PyrApp {
                             s.has(pyr_proto::control::BUGS_FEATURE) && s.me.as_ref().map(|m| m.role == pyr_proto::control::Role::Owner).unwrap_or(false)
                         }) {
                             let plugins = s.has(pyr_proto::control::PLUGINS_FEATURE);
-                            field_label(ui, if plugins { "Pyr bug reports and plugins" } else { "Pyr bug reports" });
+                            field_label(ui, if plugins { "Pyr bug reports and apps" } else { "Pyr bug reports" });
                             let mut on = s.info.bug_reports;
                             if ui.checkbox(&mut on, "Collect Pyr bug reports on this server").changed() {
                                 acts.push(Act::SetBugReports { key: key.clone(), on });
                             }
                             if plugins {
                                 let mut on = s.info.plugin_submissions;
-                                if ui.checkbox(&mut on, "Collect plugins and skins for the Pyr Library on this server").changed() {
+                                if ui.checkbox(&mut on, "Collect apps and skins for the Pyr Library on this server").changed() {
                                     acts.push(Act::SetPluginSubmissions { key: key.clone(), on });
                                 }
                             }
                             ui.label(
                                 RichText::new(if plugins {
-                                    "For the server Pyr's own Report a bug and Send for review go to (and Claude's connector, for plugins and skins). What's sent shows under Bug reports, Plugins sent in and Skins sent in, at the top of the channel list, only for you."
+                                    "For the server Pyr's own Report a bug and Send for review go to (and Claude's connector, for apps and skins). What's sent shows under Bug reports, Apps sent in and Skins sent in, at the top of the channel list, only for you."
                                 } else {
                                     "For the server Pyr's own Report a bug sends to. Reports show under Bug reports in the channel list, only for you."
                                 })

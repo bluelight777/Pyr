@@ -1,4 +1,4 @@
-# The Pyr plugin kit and the plugins made with it. Add-ons are built to WebAssembly:
+# The Pyr app kit and the add-ons made with it. Add-ons are built to WebAssembly:
 #   cargo build --release --target wasm32-unknown-unknown -p pyr-dice
 # (once: rustup target add wasm32-unknown-unknown). The kit's own tests run on your PC:
 #   cargo test -p pyr-plugin

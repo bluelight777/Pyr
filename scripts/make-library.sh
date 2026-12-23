@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Assemble the Pyr Library for pyr.gg/library from plugins built from their
+# Assemble the Pyr Library for pyr.gg/library from apps built from their
 # reviewed source, and skins:
 #   KEY=path/to/pyr-release-key.txt scripts/make-library.sh
-# The plugins' files must already be under dist/library/files, in the layout
-# installer/site/library/plugins.json names them (Dice: built from plugins/dice for
+# The apps' files must already be under dist/library/files, in the layout
+# installer/site/library/apps.json names them (Dice: built from apps/dice for
 # wasm32-unknown-unknown; programs such as Chimbrowser: built from their own source). Signs
 # the list with the release key into dist/library/index2.json (and index.json, the list Pyr
 # 0.8.0 and older read, without the skins they can't wear); make-release.sh puts
@@ -17,7 +17,7 @@ mkdir -p dist/library
 python3 - "$FILES" <<'PY'
 import json, os, shutil, sys
 files = sys.argv[1]
-for s in json.load(open("installer/site/library/plugins.json")).get("skins", []):
+for s in json.load(open("installer/site/library/apps.json")).get("skins", []):
     src = os.path.join("skins", s["id"])
     if not os.path.isdir(src):
         continue
@@ -26,4 +26,4 @@ for s in json.load(open("installer/site/library/plugins.json")).get("skins", [])
     shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".*"))
     print(f"skin {s['id']}: {', '.join(sorted(os.listdir(dst)))}")
 PY
-cargo run -q -p pyr-proto --example library -- sign --key "$KEY" --in installer/site/library/plugins.json --files "$FILES" --out dist/library/index2.json --older-out dist/library/index.json
+cargo run -q -p pyr-proto --example library -- sign --key "$KEY" --in installer/site/library/apps.json --files "$FILES" --out dist/library/index2.json --older-out dist/library/index.json

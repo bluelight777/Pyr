@@ -47,7 +47,7 @@ fn both_kinds_of_mcp_are_spoken() {
     assert_eq!(
         names,
         [
-            "skin_guide", "new_skin", "check_skin", "preview_skin", "stop_preview", "make_sound", "send_skin", "plugin_guide", "new_addon", "check_plugin", "send_plugin", "my_submissions",
+            "skin_guide", "new_skin", "check_skin", "preview_skin", "stop_preview", "make_sound", "send_skin", "app_guide", "new_addon", "check_app", "send_app", "my_submissions",
             "list_servers", "read_messages", "send_message", "react", "edit_message", "delete_message", "list_members", "join_server"
         ]
     );
@@ -224,25 +224,27 @@ fn a_skin_and_a_plugin_are_made_shown_and_sent_and_new_versions_follow() {
     let c3 = tools::Ctx::with_server(temp_dir("never"), Some(("127.0.0.1".into(), server.local_addr.port(), server.fingerprint))).unwrap();
     assert!(call(&c3, "send_skin", json!({ "folder": skin.display().to_string() })).unwrap_err().contains("open Pyr once"));
 
-    // A plugin: started from the kit, checked, sent; its built files are never sent.
+    // An app: started from the kit, checked, sent; its built files are never sent.
     let said = call(&c, "new_addon", json!({ "folder": w(""), "name": "Coin Flip" })).unwrap();
     assert!(said.contains("coin-flip"), "{said}");
     let addon = work.join("coin-flip");
-    assert!(call(&c, "check_plugin", json!({ "folder": addon.display().to_string() })).unwrap().contains("Coin Flip (addon)"));
+    assert!(call(&c, "check_app", json!({ "folder": addon.display().to_string() })).unwrap().contains("Coin Flip (addon)"));
     std::fs::write(addon.join("helper.dll"), b"MZ").unwrap();
-    assert!(call(&c, "send_plugin", json!({ "folder": addon.display().to_string() })).unwrap_err().contains("can't be sent yet"));
+    assert!(call(&c, "send_app", json!({ "folder": addon.display().to_string() })).unwrap_err().contains("can't be sent yet"));
     std::fs::remove_file(addon.join("helper.dll")).unwrap();
-    let said = call(&c, "send_plugin", json!({ "folder": addon.display().to_string(), "summary": "Flips a coin: /flip" })).unwrap();
+    let said = call(&c, "send_app", json!({ "folder": addon.display().to_string(), "summary": "Flips a coin: /flip" })).unwrap();
     assert!(said.starts_with("Sent Coin Flip "), "{said}");
     owner.list_submissions(&key);
-    wait_for("the plugin", 10, || owner.state().submissions.get(&key).is_some_and(|l| l.iter().any(|e| e.name == "Coin Flip")));
+    wait_for("the app", 10, || owner.state().submissions.get(&key).is_some_and(|l| l.iter().any(|e| e.name == "Coin Flip")));
     let coin = owner.state().submissions[&key].iter().find(|e| e.name == "Coin Flip").cloned().unwrap();
     assert_eq!((coin.kind.as_str(), coin.author.as_str(), coin.summary.as_str()), ("addon", "Mara", "Flips a coin: /flip"));
-    // A plugin can't be sent as a new version of a skin.
+    // An app can't be sent as a new version of a skin. (By the name the tool had before 0.16.23.)
     let said = call(&c, "send_plugin", json!({ "folder": addon.display().to_string(), "update_of": 2 })).unwrap_err();
     assert!(said.contains("is a skin"), "{said}");
     // The guides are there.
-    assert!(call(&c, "plugin_guide", json!({})).unwrap().contains("wasm32-unknown-unknown"));
+    for guide in ["app_guide", "plugin_guide"] {
+        assert!(call(&c, guide, json!({})).unwrap().contains("wasm32-unknown-unknown"), "{guide}");
+    }
     drop(owner);
     drop(rt);
 }

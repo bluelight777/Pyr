@@ -17,6 +17,7 @@ L=installer/linux
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 D=$WORK/pyr
+scripts/check-fast-video.sh "$REL/pyr"
 
 mkdir -p "$D"
 install -m755 "$REL/pyr" "$REL/pyr-mcp" "$REL/pyr-server" "$D/"

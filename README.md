@@ -186,7 +186,7 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   codes (never its messages or who's in it); the owner can turn short links off. The full
   link (`pyr://…`, or `https://pyr.gg/#n=…&join=…`) works without pyr.gg, as before.
 
-**Plugins**
+**Apps**
 
 - The **Pyr Library** (the puzzle piece in the server list) has programs and add-ons, each
   built by Firelit Games from its source after someone read it. Pyr checks every file
@@ -201,7 +201,7 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   click a die in its panel.
 - **Skins** change how Pyr looks and sounds: its colors, a picture behind it, fonts and the
   sounds for messages, people joining and calls. They have a place of their own, **Skins** (the
-  palette under Plugins): a Gallery of every skin in the Pyr Library with a big picture of
+  palette under Apps): a Gallery of every skin in the Pyr Library with a big picture of
   Pyr wearing each, the ones that are yours to wear (and Campfire, Pyr's own), and making
   your own. Pyr made twenty to start: Aurora, Neon Drive, Abyss, Sakura Night, Elven Grove,
   Nebula, Terminal, Hallow's Eve, Obsidian & Gold and Stormcaller, next to Blood Moon, and ten
@@ -210,24 +210,24 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   Since Pyr 0.8.1 a skin can change Pyr's shapes too: how round corners are, the shape of
   people's pictures, how what's selected is marked, and outlines on buttons and boxes. Skins
   have no code, and Pyr checks every file (fonts included) before it uses one.
-- Every plugin and skin shows **who made it** (a skin someone sends in is listed under the
+- Every app and skin shows **who made it** (a skin someone sends in is listed under the
   name they gave it): click their name for everything they made. **Star** the ones you like,
   and sort by favorites, name, author or newest.
-- **Make your own with Claude**: Plugins → Make your own starts an add-on in a folder with the
-  plugin kit and a `CLAUDE.md` that explains Pyr add-ons to Claude. Say what it should do,
+- **Make your own with Claude**: Apps → Make your own starts an add-on in a folder with the
+  app kit and a `CLAUDE.md` that explains Pyr add-ons to Claude. Say what it should do,
   try the `.wasm` it builds right there in Pyr, then **send it for review**: choose its folder
   or a `.zip` of it, or drop either on Make your own, or ask Claude to send it. Pyr sends its
   Rust source (never a built file), and nothing is built or listed until it's been looked at.
-  The kit, a template and Dice are in [`plugins/`](plugins).
+  The kit, a template and Dice are in [`apps/`](apps).
 - **The Claude connector** (`pyr-mcp`, installed with Pyr; Settings → Claude adds it to
-  the Claude app, or gives the line for Claude Code) lets Claude make skins and plugins with
+  the Claude app, or gives the line for Claude Code) lets Claude make skins and apps with
   you: it starts one, puts a skin on your Pyr as you talk it over, checks it the way the
   Library will, and sends it in for review, and new versions of yours later. What it sends is
   signed with your Pyr identity, so only you can send a new version of what you sent, and
-  Make your own (on the Plugins or Skins page) shows whether yours were approved, with the
+  Make your own (on the Apps or Skins page) shows whether yours were approved, with the
   reviewer's note. How to make a skin: [`skins/`](skins).
 
-![The Pyr Library: Chimbrowser, Dice, Dominó Cubano and Pyr Casino, with Dice's panel open](docs/screenshots/plugins.jpg)
+![The Pyr Library: Chimbrowser, Dice, Dominó Cubano and Pyr Casino, with Dice's panel open](docs/screenshots/apps.jpg)
 
 **Pyr Casino** (0.10; all new art in 0.12; Stake-style slots in 0.13)
 
@@ -661,7 +661,7 @@ Open them with the gear next to your name:
 - **Appearance**: the skin Pyr wears (Campfire, Pyr's own, or one from the Library), and
   trying one you're making in a folder.
 - **Claude**: sets up the Claude connector in the Claude app (or gives the line for Claude
-  Code), for making skins and plugins with Claude.
+  Code), for making skins and apps with Claude.
 - **About**: the version, **Report a bug**, whether error reports go by themselves (on unless
   you switch them off: when screen sharing or the camera won't start or stops working, or Pyr
   crashed or froze last time, Pyr sends what happened and its log, never your messages), and
@@ -734,9 +734,10 @@ and to mute its sound.
 Requirements: Rust 1.91 or newer (`rustup`). On Windows, also the Visual Studio Build
 Tools with "Desktop development with C++", and CMake on the `PATH` for libopus
 (`winget install Kitware.CMake`).
-[NASM](https://www.nasm.us/) on the `PATH` is optional and makes H.264 encoding about 3×
-faster. On Linux: `cmake`, `clang` (bindgen needs libclang), `libasound2-dev` and
-`libx11-dev`.
+[NASM](https://www.nasm.us/) on the `PATH` makes video (shares, cameras, and watching them)
+about 3× faster: without it Pyr works, but the installers' scripts refuse it
+(`scripts/check-fast-video.sh`). On Linux: `cmake`, `nasm`, `clang` (bindgen needs libclang),
+`libasound2-dev` and `libx11-dev`.
 
 ```
 cargo build --release                  # target/release/pyr(.exe), pyr-server(.exe), pyr-mcp(.exe)
@@ -748,10 +749,10 @@ installer/linux/build-tar.sh           # dist/pyr-<version>-linux-x86_64.tar.gz 
 installer/windows/build.sh             # dist/Pyr-Setup-<version>.exe (needs NSIS)
 ```
 
-Plugins (see [plugins/README.md](plugins/README.md)): in `plugins/`, `cargo build --release
+Apps (see [apps/README.md](apps/README.md)): in `apps/`, `cargo build --release
 --target wasm32-unknown-unknown -p pyr-dice` builds the Dice add-on (once: `rustup target
 add wasm32-unknown-unknown`), and `scripts/make-library.sh` signs the Pyr Library's list
-from `installer/site/library/plugins.json`.
+from `installer/site/library/apps.json`.
 
 The icons and installer artwork are drawn by `tools/make-icons.py` (needs Pillow). Build the
 Linux binaries on the oldest distribution you want to support (the released .deb is built
@@ -776,7 +777,7 @@ crates/host     server setup: renting from DigitalOcean, installing over SSH, re
 crates/app      pyr: the egui desktop app
 crates/mcp      pyr-mcp: the Claude connector (an MCP server on stdin and stdout)
 crates/directory pyr-directory: the invite directory behind short links (runs on pyr.gg)
-plugins         the plugin kit (pyr-plugin), a template for new add-ons, and Dice
+apps            the app kit (pyr-plugin), a template for new add-ons, and Dice
 skins           how to make a skin: the format, the colors and the checks
 ```
 
@@ -795,9 +796,9 @@ group), friends and blocking, unread marks, backups restored on another server, 
 reports, the soundboard heard by everyone in the call, server mute and deafen enforced by
 the server, backups whose server key only their owner can open, release files that expire);
 for voice, the echo canceller standing aside when your speakers can't be heard in your
-microphone (headphones) and stepping in when they can; for plugins, the library's signed
+microphone (headphones) and stepping in when they can; for apps, the library's signed
 list, installs checked file by file, add-ons that reach outside or run away being stopped,
-plugins and skins sent in kept for the library's owner, signed so only their sender can
+apps and skins sent in kept for the library's owner, signed so only their sender can
 send new versions, a skin's big files sent in parts and fetched one by one; the Claude
 connector's tools over both kinds of MCP; and for Pyr Casino, each game's return to player
 worked out exactly and over many played rounds, every round replayed from its seeds and

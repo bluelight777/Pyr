@@ -84,7 +84,7 @@ impl Ctx {
     }
 
     fn library(&self) -> Result<(String, u16, [u8; 32])> {
-        self.server.clone().ok_or_else(|| anyhow!("This copy of the connector has nowhere to send plugins and skins."))
+        self.server.clone().ok_or_else(|| anyhow!("This copy of the connector has nowhere to send apps and skins."))
     }
 
     /// Sends a plugin or skin in, signed. Its number there.
@@ -164,16 +164,16 @@ pub fn list() -> Value {
             "annotations": sends,
         },
         {
-            "name": "plugin_guide",
-            "title": "How Pyr plugins are made",
-            "description": "How Pyr plugins are made: add-ons (Rust built to WebAssembly, run in Pyr's sandbox, with /commands and a panel) and programs, the plugin kit, building and trying one, and sending it in. Read it before making or changing a plugin.",
+            "name": "app_guide",
+            "title": "How Pyr apps are made",
+            "description": "How Pyr apps are made: add-ons (Rust built to WebAssembly, run in Pyr's sandbox, with /commands and a panel) and programs, the app kit, building and trying one, and sending it in. Read it before making or changing an app.",
             "inputSchema": none,
             "annotations": read_only,
         },
         {
             "name": "new_addon",
             "title": "Start an add-on",
-            "description": "Starts a new Pyr add-on: makes a folder named after it inside `folder` with the plugin kit, a /hello command and a panel to change, and a CLAUDE.md about add-ons. Returns the new folder's path.",
+            "description": "Starts a new Pyr add-on: makes a folder named after it inside `folder` with the app kit, a /hello command and a panel to change, and a CLAUDE.md about add-ons. Returns the new folder's path.",
             "inputSchema": { "type": "object", "properties": {
                 "folder": folder("The whole path of the folder to make it in."),
                 "name": { "type": "string", "description": "The add-on's name, like Coin Flip." },
@@ -181,30 +181,30 @@ pub fn list() -> Value {
             "annotations": makes,
         },
         {
-            "name": "check_plugin",
-            "title": "Check a plugin",
-            "description": "Checks a plugin the way the Pyr Library will before it's sent, from its folder or a .zip of it (its Cargo.toml at the top, or in the one folder inside that has it): written in Rust (a Cargo.toml and .rs files; no built files, C code or scripts), with any art, sound, fonts or data it needs alongside, 100 MB at most. Says what would be sent and what to fix.",
-            "inputSchema": { "type": "object", "properties": { "folder": folder("The whole path of the plugin's folder (the one with Cargo.toml, or the folder it's in), or of a .zip of it.") }, "required": ["folder"] },
+            "name": "check_app",
+            "title": "Check an app",
+            "description": "Checks an app the way the Pyr Library will before it's sent, from its folder or a .zip of it (its Cargo.toml at the top, or in the one folder inside that has it): written in Rust (a Cargo.toml and .rs files; no built files, C code or scripts), with any art, sound, fonts or data it needs alongside, 100 MB at most. Says what would be sent and what to fix.",
+            "inputSchema": { "type": "object", "properties": { "folder": folder("The whole path of the app's folder (the one with Cargo.toml, or the folder it's in), or of a .zip of it.") }, "required": ["folder"] },
             "annotations": read_only,
         },
         {
-            "name": "send_plugin",
-            "title": "Send a plugin to the Pyr Library",
-            "description": "Sends the plugin in a folder or a .zip (its Rust source, never a built file) to the Pyr Library for review, signed with the person's Pyr identity: Firelit Games reads and builds a first version before anyone can install it. A new version of one that's listed (update_of: its number, from my_submissions; only this Pyr can send one) is checked, built in a sandbox and reviewed by the Pyr Library Keeper, and listed within minutes when it passes (an add-on that asks for new permissions, or uses crates beyond the plugin kit, serde and serde_json, waits for a person). Only when the person asks you to send it. Returns its number.",
+            "name": "send_app",
+            "title": "Send an app to the Pyr Library",
+            "description": "Sends the app in a folder or a .zip (its Rust source, never a built file) to the Pyr Library for review, signed with the person's Pyr identity: Firelit Games reads and builds a first version before anyone can install it. A new version of one that's listed (update_of: its number, from my_submissions; only this Pyr can send one) is checked, built in a sandbox and reviewed by the Pyr Library Keeper, and listed within minutes when it passes (an add-on that asks for new permissions, or uses crates beyond the app kit, serde and serde_json, waits for a person). Only when the person asks you to send it. Returns its number.",
             "inputSchema": { "type": "object", "properties": {
-                "folder": folder("The whole path of the plugin's folder (the one with Cargo.toml, or the folder it's in), or of a .zip of it."),
+                "folder": folder("The whole path of the app's folder (the one with Cargo.toml, or the folder it's in), or of a .zip of it."),
                 "author": { "type": "string", "description": "Who made it, shown under it in the Library. The person's Pyr name if left out." },
                 "contact": { "type": "string", "description": "How the reviewer can reach them with questions (optional)." },
                 "kind": { "type": "string", "enum": ["addon", "program"], "description": "What it is, if its Cargo.toml doesn't say." },
                 "summary": { "type": "string", "description": "One line on what it does, if its Cargo.toml doesn't say." },
-                "update_of": { "type": "integer", "description": "The number of a plugin they sent before that this is a new version of (optional)." },
+                "update_of": { "type": "integer", "description": "The number of an app they sent before that this is a new version of (optional)." },
             }, "required": ["folder"] },
             "annotations": sends,
         },
         {
             "name": "my_submissions",
             "title": "What was sent to the Pyr Library",
-            "description": "Lists the plugins and skins sent from this Pyr (by its identity) to the Pyr Library: their numbers, versions, whether they were approved, and the reviewer's note if there is one.",
+            "description": "Lists the apps and skins sent from this Pyr (by its identity) to the Pyr Library: their numbers, versions, whether they were approved, and the reviewer's note if there is one.",
             "inputSchema": none,
             "annotations": { "readOnlyHint": true, "openWorldHint": true },
         },
@@ -229,10 +229,11 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<String>> {
         "stop_preview" => stop_preview(ctx),
         "make_sound" => make_sound(args),
         "send_skin" => send_skin(ctx, args),
-        "plugin_guide" => Ok(plugin_source::guide()),
+        // (What apps' three were called before 0.16.23 too, for a conversation that has them so.)
+        "app_guide" | "plugin_guide" => Ok(plugin_source::guide()),
         "new_addon" => new_addon(args),
-        "check_plugin" => check_plugin(args),
-        "send_plugin" => send_plugin(ctx, args),
+        "check_app" | "check_plugin" => check_plugin(args),
+        "send_app" | "send_plugin" => send_plugin(ctx, args),
         "my_submissions" => my_submissions(ctx),
         _ => return None,
     })
@@ -407,9 +408,9 @@ fn new_addon(args: &Value) -> Result<String> {
     let name = text(args, "name").ok_or_else(|| anyhow!("Give the add-on a name."))?;
     let dir = plugin_source::start_addon(&folder, &name).map_err(|e| anyhow!(e))?;
     Ok(format!(
-        "Made {}: a Pyr add-on with the plugin kit, a /hello command and a panel to change. Its CLAUDE.md explains add-ons. \
+        "Made {}: a Pyr add-on with the app kit, a /hello command and a panel to change. Its CLAUDE.md explains add-ons. \
          Build it with `cargo build --release --target wasm32-unknown-unknown` (once: `rustup target add wasm32-unknown-unknown`); \
-         the person can try the .wasm in Pyr (Plugins → Make your own → Try an add-on file).",
+         the person can try the .wasm in Pyr (Apps → Make your own → Try an add-on file).",
         dir.display()
     ))
 }

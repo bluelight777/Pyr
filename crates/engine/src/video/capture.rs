@@ -47,6 +47,8 @@ impl Captured {
 pub struct FrameSlot {
     frame: Mutex<Option<Captured>>,
     cv: Condvar,
+    /// Frames that have come, ever (a share's own check goes by it: `health`).
+    arrived: std::sync::atomic::AtomicU64,
     /// The capture may keep its frames on the graphics card (set before it starts).
     on_card: AtomicBool,
     /// What people draw on this share (0.16.22): shown over what's captured, on this screen
@@ -61,8 +63,14 @@ impl FrameSlot {
     }
 
     pub fn put_captured(&self, f: Captured) {
+        self.arrived.fetch_add(1, Ordering::Relaxed);
         *self.frame.lock() = Some(f);
         self.cv.notify_one();
+    }
+
+    /// How many frames have come so far.
+    pub fn arrived(&self) -> u64 {
+        self.arrived.load(Ordering::Relaxed)
     }
 
     /// The newest frame in memory. (Frames kept on the card only go to a slot that asked for
@@ -548,6 +556,12 @@ fn platform_start_screen(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<Cap
     }
 }
 
+/// Frames Windows' capture can have ready or in use at once (0.16.23). It was one: the next couldn't
+/// come until the graphics card had copied the last, and on a card a game keeps busy that was a few
+/// frames a second.
+#[cfg(windows)]
+const FRAMES: i32 = 3;
+
 #[cfg(windows)]
 fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureHandle> {
     use windows_capture::monitor::Monitor;
@@ -589,6 +603,7 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
         };
         let target = Target::Monitor(m.as_raw_hmonitor() as isize);
         let watch = win::WgcWatch::new("screen");
+        let card = super::hw::card_for(Some(m.as_raw_hmonitor() as isize), None);
         let make = |border| {
             Settings::new(
                 m,
@@ -600,6 +615,7 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
                 ColorFormat::Bgra8,
                 (slot.clone(), gap, watch.clone()),
             )
+            .on_card(card, FRAMES)
         };
         (start_wgc(make, target).map_err(|e| anyhow!("screen capture failed: {e}"))?, watch, target)
     } else if let Some(h) = id.strip_prefix("win:") {
@@ -610,6 +626,7 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
         }
         let target = Target::Window(hwnd as isize);
         let watch = win::WgcWatch::new("window");
+        let card = super::hw::card_for(None, Some(hwnd as isize));
         let make = |border| {
             Settings::new(
                 w,
@@ -621,6 +638,7 @@ fn start_wgc_source(id: &str, fps: u32, slot: Arc<FrameSlot>) -> Result<CaptureH
                 ColorFormat::Bgra8,
                 (slot.clone(), gap, watch.clone()),
             )
+            .on_card(card, FRAMES)
         };
         (start_wgc(make, target).map_err(|e| anyhow!("window capture failed: {e}"))?, watch, target)
     } else {

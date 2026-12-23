@@ -88,7 +88,7 @@ pub fn gather(path: &Path) -> Gathered {
             Err(e) => g.problems.push(format!("the .zip can't be opened ({e})")),
         }
     } else if path.exists() {
-        g.problems.push("that's a file: choose the plugin's folder, or a .zip of it".into());
+        g.problems.push("that's a file: choose the app's folder, or a .zip of it".into());
     } else {
         g.problems.push(format!("there's nothing at {}", path.display()));
     }
@@ -110,7 +110,7 @@ fn list_folder(folder: &Path, g: &mut Gathered) -> Vec<Found> {
         for e in entries {
             walked += 1;
             if walked > LIST_MAX {
-                g.problems.push(format!("more than {LIST_MAX} files in it: choose the plugin's own folder"));
+                g.problems.push(format!("more than {LIST_MAX} files in it: choose the app's own folder"));
                 return out;
             }
             let path = e.path();
@@ -141,7 +141,7 @@ fn list_folder(folder: &Path, g: &mut Gathered) -> Vec<Found> {
 fn list_zip<R: Read + Seek>(z: &mut zip::ZipArchive<R>, g: &mut Gathered) -> Vec<Found> {
     let mut out = Vec::new();
     if z.len() > LIST_MAX {
-        g.problems.push(format!("{} files in the .zip: a plugin's source is far fewer (leave out its target folder)", z.len()));
+        g.problems.push(format!("{} files in the .zip: an app's source is far fewer (leave out its target folder)", z.len()));
         return out;
     }
     for i in 0..z.len() {
@@ -187,13 +187,13 @@ fn find_root(found: &[Found], g: &mut Gathered) -> Option<String> {
     }
     let tomls: Vec<&str> = found.iter().filter(|f| !f.link).filter_map(|f| f.rel.strip_suffix("/Cargo.toml")).collect();
     let Some(depth) = tomls.iter().map(|d| d.matches('/').count()).min() else {
-        g.problems.push("no Cargo.toml in it: choose the plugin's own folder (the one with its Cargo.toml), or a .zip of it".into());
+        g.problems.push("no Cargo.toml in it: choose the app's own folder (the one with its Cargo.toml), or a .zip of it".into());
         return None;
     };
     let top: Vec<&str> = tomls.into_iter().filter(|d| d.matches('/').count() == depth).collect();
     if top.len() > 1 {
         let some = top.iter().take(3).copied().collect::<Vec<_>>().join(", ");
-        g.problems.push(format!("{} projects in it ({some}{}): choose the plugin's own folder", top.len(), if top.len() > 3 { ", …" } else { "" }));
+        g.problems.push(format!("{} projects in it ({some}{}): choose the app's own folder", top.len(), if top.len() > 3 { ", …" } else { "" }));
         return None;
     }
     g.notes.push(format!("its Cargo.toml is in {}, so that folder is what's sent", top[0]));
@@ -205,7 +205,7 @@ fn take(mut found: Vec<Found>, g: &mut Gathered, mut read: impl FnMut(&Found) ->
     let Some(root) = find_root(&found, g) else {
         // (Nothing read: just whether there's any Rust at all.)
         if !found.iter().any(|f| f.rel.ends_with(".rs")) {
-            g.problems.push("no Rust (.rs) files: plugins are written in Rust".into());
+            g.problems.push("no Rust (.rs) files: apps are written in Rust".into());
         }
         return;
     };
@@ -230,18 +230,18 @@ fn take(mut found: Vec<Found>, g: &mut Gathered, mut read: impl FnMut(&Found) ->
         }
         let e = ext(Path::new(rel));
         if BINARIES.contains(&e.as_str()) {
-            g.problems.push(format!("{rel}: a built file. Plugins are sent as source only (Rust that's built from it)."));
+            g.problems.push(format!("{rel}: a built file. Apps are sent as source only (Rust that's built from it)."));
             continue;
         }
         if OTHER_CODE.contains(&e.as_str()) {
-            g.problems.push(format!("{rel}: not Rust. Plugins are Rust only."));
+            g.problems.push(format!("{rel}: not Rust. Apps are Rust only."));
             continue;
         }
         if e == "rs" {
             seen_rs = true;
         }
         if rel.rsplit('/').next() == Some("build.rs") {
-            g.notes.push(format!("{rel}: a build script (it runs while the plugin is built, so it's looked at closely)"));
+            g.notes.push(format!("{rel}: a build script (it runs while the app is built, so it's looked at closely)"));
         }
         if f.locked {
             g.problems.push(format!("{rel}: locked with a password in the .zip"));
@@ -262,17 +262,17 @@ fn take(mut found: Vec<Found>, g: &mut Gathered, mut read: impl FnMut(&Found) ->
     }
     g.files.sort_by(|a, b| a.path.cmp(&b.path));
     if g.files.len() > SUBMISSION_FILES_MAX {
-        g.problems.push(format!("{} files: a plugin can have up to {SUBMISSION_FILES_MAX}", g.files.len()));
+        g.problems.push(format!("{} files: an app can have up to {SUBMISSION_FILES_MAX}", g.files.len()));
     }
     if g.size > SUBMISSION_MAX {
         g.problems.push(format!(
-            "{} MB: a plugin (its source and everything with it) can be up to {} MB (leave out files it doesn't use)",
+            "{} MB: an app (its source and everything with it) can be up to {} MB (leave out files it doesn't use)",
             g.size / 1_000_000,
             SUBMISSION_MAX / 1_000_000
         ));
     }
     if !seen_rs {
-        g.problems.push("no Rust (.rs) files: plugins are written in Rust".into());
+        g.problems.push("no Rust (.rs) files: apps are written in Rust".into());
     }
     match g.files.iter().find(|f| f.path == "Cargo.toml") {
         // (Only when it couldn't be read: find_root saw it.)
@@ -334,19 +334,19 @@ impl Gathered {
 
 /// The plugin kit and the starter add-on, as files (for "Start an add-on").
 const KIT: &[(&str, &str)] = &[
-    ("pyr-plugin/Cargo.toml", include_str!("../../../plugins/kit/Cargo.toml")),
-    ("pyr-plugin/src/lib.rs", include_str!("../../../plugins/kit/src/lib.rs")),
-    ("src/lib.rs", include_str!("../../../plugins/template/src/lib.rs")),
-    ("CLAUDE.md", include_str!("../../../plugins/template/CLAUDE.md")),
-    ("README.md", include_str!("../../../plugins/template/README.md")),
+    ("pyr-plugin/Cargo.toml", include_str!("../../../apps/kit/Cargo.toml")),
+    ("pyr-plugin/src/lib.rs", include_str!("../../../apps/kit/src/lib.rs")),
+    ("src/lib.rs", include_str!("../../../apps/template/src/lib.rs")),
+    ("CLAUDE.md", include_str!("../../../apps/template/CLAUDE.md")),
+    ("README.md", include_str!("../../../apps/template/README.md")),
 ];
 
-const TEMPLATE_MANIFEST: &str = include_str!("../../../plugins/template/Cargo.toml");
+const TEMPLATE_MANIFEST: &str = include_str!("../../../apps/template/Cargo.toml");
 
 /// How plugins are made: the plugin kit's README, then the CLAUDE.md that teaches Claude how
 /// add-ons work (for the Claude connector's guide).
 pub fn guide() -> String {
-    format!("{}\n\n---\n\n{}", include_str!("../../../plugins/README.md"), include_str!("../../../plugins/template/CLAUDE.md"))
+    format!("{}\n\n---\n\n{}", include_str!("../../../apps/README.md"), include_str!("../../../apps/template/CLAUDE.md"))
 }
 
 /// Writes a new add-on project (the kit included, so it builds without fetching it) into
@@ -371,7 +371,7 @@ pub fn start_addon(folder: &Path, name: &str) -> Result<PathBuf, String> {
         .replace("name = \"pyr-hello\"", &format!("name = \"{slug}\""))
         .replace("pyr-plugin = { path = \"../kit\" }", "pyr-plugin = { path = \"pyr-plugin\" }")
         .replace("name = \"Hello\"", &format!("name = \"{}\"", name.replace('"', "'")))
-        .replace("# The kit (Pyr's \"Start an add-on\" puts a copy of it in a pyr-plugin folder next to this).\n", "# The plugin kit (a copy of it, in the pyr-plugin folder).\n");
+        .replace("# The kit (Pyr's \"Start an add-on\" puts a copy of it in a pyr-plugin folder next to this).\n", "# The app kit (a copy of it, in the pyr-plugin folder).\n");
     // A project of its own, outside any other Cargo workspace, built small.
     let manifest = format!(
         "{manifest}\n[workspace]\n\n# A small .wasm.\n[profile.release]\nopt-level = \"s\"\nlto = true\ncodegen-units = 1\npanic = \"abort\"\nstrip = true\n"

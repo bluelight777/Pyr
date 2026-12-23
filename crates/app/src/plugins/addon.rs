@@ -151,7 +151,7 @@ fn start(bytes: &[u8], data_path: Option<PathBuf>) -> Result<Running, String> {
     let linker = <Linker<StoreLimits>>::new(&engine);
     let instance = linker.instantiate_and_start(&mut store, &module).map_err(|e| format!("the add-on didn't start: {e}"))?;
     let memory = instance.get_memory(&store, "memory").ok_or("the add-on has no memory to talk through")?;
-    let need = |e: wasmi::Error| format!("it isn't a Pyr add-on (made with the plugin kit): {e}");
+    let need = |e: wasmi::Error| format!("it isn't a Pyr add-on (made with the app kit): {e}");
     // `pyr_alloc`, `pyr_free` and `pyr_call` (the kit since 0.9.1), or the same under the name
     // from before the rename (every add-on made before; see `pyr_proto::legacy`).
     let export = |f: &str| {

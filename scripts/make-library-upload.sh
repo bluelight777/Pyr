@@ -9,7 +9,7 @@
 # install-library.sh, and publish-library.cmd / publish-library.ps1 to put them on the VPS (the
 # Keeper takes the listing in: install-library.sh).
 # Or a skin (0.16.13, Static's, sent in and approved: listed between releases the same way): LIST
-# is {"plugins": [], "skins": [one, as plugins.json lists it, with its "dir"]} and FILES left out: its folder in
+# is {"plugins": [], "skins": [one, as apps.json lists it, with its "dir"]} and FILES left out: its folder in
 # skins/<id>/ is what goes up, under its "dir". The Keeper takes skins in as it does add-ons.
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -98,7 +98,7 @@ pub fn fetch(dir: &Path) -> Result<Library, String> {
         .with_config()
         .limit(4 << 20)
         .read_to_string()
-        .map_err(|e| format!("couldn't read the plugin list: {e}"))?;
+        .map_err(|e| format!("couldn't read the app list: {e}"))?;
     let lib = believe(&text, dir, now_secs())?;
     let _ = std::fs::write(dir.join(CACHE_FILE), &text);
     Ok(lib)

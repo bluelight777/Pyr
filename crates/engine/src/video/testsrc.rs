@@ -393,8 +393,24 @@ pub fn start(id: &str, w: u32, h: u32, fps: u32, slot: Arc<FrameSlot>) -> Option
         .spawn(move || {
             let start = Instant::now();
             let mut i = 0u64;
+            // (On the graphics card, as a screen capture's frames are, for a share that wants them
+            // there: 0.16.23.)
+            #[cfg(windows)]
+            let mut card = slot.on_card().then(|| super::hw::Uploads::new().ok()).flatten();
             while !st.load(Ordering::Relaxed) {
-                slot.put(scene.frame(i, fps, now_ms() as u32));
+                #[cfg_attr(not(windows), allow(unused_mut))]
+                let mut f = scene.frame(i, fps, now_ms() as u32);
+                #[cfg(windows)]
+                let on = card.as_mut().and_then(|c| c.put(&mut f.data, f.width, f.height).ok());
+                #[cfg(not(windows))]
+                let on: Option<super::capture::Captured> = None;
+                match on {
+                    #[cfg(windows)]
+                    Some(c) => slot.put_captured(super::capture::Captured::Card(c)),
+                    #[cfg(not(windows))]
+                    Some(c) => slot.put_captured(c),
+                    None => slot.put(f),
+                }
                 i += 1;
                 let next = start + Duration::from_secs_f64(i as f64 / fps.max(1) as f64);
                 match next.checked_duration_since(Instant::now()) {

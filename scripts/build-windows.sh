@@ -2,7 +2,8 @@
 # Cross-compile the Windows binaries from Linux (x86_64-pc-windows-gnu, MinGW-w64).
 # On a Windows PC you don't need this: run `cargo build --release` there.
 #
-# Needs: the MinGW-w64 toolchain (Debian/Ubuntu: `apt install mingw-w64 cmake`).
+# Needs: the MinGW-w64 toolchain, and NASM for the fast video code (Debian/Ubuntu: `apt install
+# mingw-w64 cmake nasm`; the installer's script makes nothing of a pyr.exe built without it).
 #
 #   ./scripts/build-windows.sh -p pyr -p pyr-server
 #   ./scripts/build-windows.sh -p pyr-engine --example bot
@@ -18,6 +19,7 @@ ROOT=$(pwd)
 # What a released Pyr has built in (unless already set, as tests set it to a dead address).
 [ -n "${PYR_BUG_SERVER:-}" ] || . scripts/release-env.sh
 TARGET=x86_64-pc-windows-gnu
+command -v nasm > /dev/null || echo "warning: no NASM: Pyr's video code will be three times slower, and not for a release" >&2
 
 export CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc-win32
 export CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++-win32

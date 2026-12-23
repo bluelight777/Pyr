@@ -7,6 +7,6 @@
 # Signing keys never go in the repository.
 *release-key*
 *.key
-/plugins/target
+/apps/target
 # The release build environment holds the bug server key: never in the repository.
 scripts/release-env.sh

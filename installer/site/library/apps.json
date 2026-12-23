@@ -25,7 +25,7 @@
       "description": "Type /roll and some dice (2d6+1, d20, 3d8-2 and so on; just /roll is a d20) and the roll goes to the channel as your message, with every die shown. Its panel has a button for each common die, a box for any other roll, and your last few rolls.",
       "author": "Firelit Games",
       "license": "MIT OR Apache-2.0",
-      "source": "https://github.com/bluelight777/pyr/tree/main/plugins/dice",
+      "source": "https://github.com/bluelight777/pyr/tree/main/apps/dice",
       "icon": "dice/icon.png",
       "permissions": [
         "commands",

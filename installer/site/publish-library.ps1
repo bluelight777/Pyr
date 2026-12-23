@@ -22,4 +22,4 @@ $index = $lib.index | ConvertFrom-Json
 $names = ($index.plugins | ForEach-Object { "$($_.name) $($_.version)" }) -join ", "
 $skins = @($index.skins).Count
 Write-Host ""
-Write-Host "Done: the Pyr Library now lists $names, and $skins skins. Pyr shows it next time its Plugins page is opened (or Refresh is clicked)."
+Write-Host "Done: the Pyr Library now lists $names, and $skins skins. Pyr shows it next time its Apps page is opened (or Refresh is clicked)."

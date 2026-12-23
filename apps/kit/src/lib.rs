@@ -1,4 +1,4 @@
-//! # The Pyr plugin kit
+//! # The Pyr app kit
 //!
 //! Make an **add-on** for [Pyr](https://pyr.gg) in Rust. An add-on is built
 //! to WebAssembly and runs inside Pyr in a sandbox: it can't reach the internet, your files
@@ -27,7 +27,7 @@
 //! ```
 //!
 //! Build it with `cargo build --release --target wasm32-unknown-unknown` (once:
-//! `rustup target add wasm32-unknown-unknown`), and try the `.wasm` file in Pyr: Plugins →
+//! `rustup target add wasm32-unknown-unknown`), and try the `.wasm` file in Pyr: Apps →
 //! Make your own → Try an add-on file.
 //!
 //! ## How Pyr talks to an add-on

@@ -7,7 +7,7 @@
 #   /usr/local/bin/pyr-keeper            the program
 #   /etc/pyr-keeper/                     its key, the release key's certificate for it, the
 #                                        Claude API key (asked for the first time), keeper.json
-#   /opt/pyr-keeper/                     the Rust toolchain for WebAssembly, the plugin kit and
+#   /opt/pyr-keeper/                     the Rust toolchain for WebAssembly, the app kit and
 #                                        its crates (vendored: builds have no network)
 #   /var/lib/pyr-keeper/                 its state, log (log.jsonl) and build folder
 #   pyr-keeper.service                   as the guild server's own user (it reads and updates
@@ -91,7 +91,7 @@ fi
 "$OPT/cargo/bin/rustup" target add wasm32-unknown-unknown >/dev/null
 note "$("$OPT/cargo/bin/rustc" --version)"
 
-say "The plugin kit and its crates"
+say "The app kit and its crates"
 rm -rf "$OPT/kit" && cp -r "$HERE/keeper/kit" "$OPT/kit"
 # A little workspace using what add-ons may use, to vendor exactly that.
 VW=$(mktemp -d)
@@ -227,7 +227,7 @@ fi
 
 cat > /etc/systemd/system/pyr-keeper.service <<EOF
 [Unit]
-Description=Pyr Library Keeper (lists new versions of Library plugins and skins once they pass)
+Description=Pyr Library Keeper (lists new versions of Library apps and skins once they pass)
 After=network-online.target $SVC.service
 Wants=network-online.target
 

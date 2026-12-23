@@ -338,7 +338,7 @@ section { position: relative; }
 .sources { margin-top: 14px; font-size: 13px; color: var(--dim); }
 .sources a { color: var(--dim); }
 
-/* plugins */
+/* apps */
 .plug-grid { margin-top: 52px; display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
 .plug-side code { font: 600 .9em var(--mono); color: var(--text); background: rgba(255, 255, 255, .07); padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
 .plug-hero { padding: 0; display: flex; flex-direction: column; }
@@ -539,7 +539,7 @@ dialog[open] { animation: pop .35s var(--ease); }
       <a href="#features">Features</a>
       <a href="#how">How it works</a>
       <a href="#compare">Compare</a>
-      <a href="#plugins">Plugins</a>
+      <a href="#apps">Apps</a>
       <a href="#casino">Casino</a>
       <a href="#faq">FAQ</a>
     </nav>
@@ -837,12 +837,13 @@ dialog[open] { animation: pop .35s var(--ease); }
   </div>
 </section>
 
-<section class="sec" id="plugins" aria-labelledby="plugins-title">
+<section class="sec" id="apps" aria-labelledby="apps-title">
+  <span id="plugins"></span>
   <div class="wrap">
     <div class="head" data-reveal>
-      <span class="eyebrow">New: Plugins and skins</span>
-      <h2 id="plugins-title">Make Pyr do <span class="serif fire-text">more.</span></h2>
-      <p>Install programs, add-ons and skins from the Pyr Library, right inside Pyr. Every plugin is built from its Rust source code, and only after someone has read it.</p>
+      <span class="eyebrow">New: Apps and skins</span>
+      <h2 id="apps-title">Make Pyr do <span class="serif fire-text">more.</span></h2>
+      <p>Install programs, add-ons and skins from the Pyr Library, right inside Pyr. Every app is built from its Rust source code, and only after someone has read it.</p>
     </div>
     <div class="plug-grid">
       <article class="card plug-hero" data-reveal>
@@ -863,12 +864,12 @@ dialog[open] { animation: pop .35s var(--ease); }
         <article class="card" data-reveal>
           <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></div>
           <h3>Make your own with Claude</h3>
-          <p>Add Pyr's Claude connector in Settings → Claude, and Claude can build a skin or a plugin with you, show the skin on your Pyr while you talk it over, and send it to the Pyr Library, where it's reviewed before anyone else sees it. The <a href="https://github.com/bluelight777/pyr/tree/main/plugins" rel="noopener">plugin kit</a> has everything Claude needs.</p>
+          <p>Add Pyr's Claude connector in Settings → Claude, and Claude can build a skin or an app with you, show the skin on your Pyr while you talk it over, and send it to the Pyr Library, where it's reviewed before anyone else sees it. The <a href="https://github.com/bluelight777/pyr/tree/main/apps" rel="noopener">app kit</a> has everything Claude needs.</p>
         </article>
         <article class="card" data-reveal>
           <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6v6c0 4.4 3.2 8.1 7.5 9 4.3-.9 7.5-4.6 7.5-9V6z"/><path d="m8.6 12.2 2.4 2.4 4.4-4.8"/></svg></div>
           <h3>Checked every time</h3>
-          <p>Pyr checks every file against the library's signed list before it installs a plugin or a skin, and again each time a program opens.</p>
+          <p>Pyr checks every file against the library's signed list before it installs an app or a skin, and again each time a program opens.</p>
         </article>
       </div>
     </div>
@@ -1039,7 +1040,7 @@ dialog[open] { animation: pop .35s var(--ease); }
         <h4>More</h4>
         <ul>
           <li><a href="#compare">Pyr and Discord</a></li>
-          <li><a href="#plugins">Plugins</a></li>
+          <li><a href="#apps">Apps</a></li>
           <li><a href="https://firelitgames.com/">Firelit Games</a></li>
         </ul>
       </div>

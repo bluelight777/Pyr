@@ -333,10 +333,26 @@ capture → latest-frame slot (never queues stale frames) → encoder thread:
   → seal → one QUIC stream per frame
 ```
 
-- Capture: Windows Graphics Capture (monitors and windows, via `windows-capture`); X11
+- Capture: Windows Graphics Capture (monitors and windows, via `vendor/windows-capture`); X11
   `GetImage` on Linux; cameras via `nokhwa` (Media Foundation, V4L2, AVFoundation).
 - OpenH264 runs in real-time mode (`CameraVideoRealTime` or `ScreenContentRealTime`),
-  bitrate rate control with frame skipping, a keyframe every 10 s and on request.
+  bitrate rate control with frame skipping, a keyframe every minute and on request. A picture's
+  made in one piece until one processor core can't keep up with the frame rate; then in slices,
+  each on a core of its own (`codec::slices_for`). Its x86 assembly goes in when NASM's there at
+  build time, and it's three times slower without (`scripts/check-fast-video.sh`).
+- On Windows a screen share's made on the graphics card (`video/hw.rs`): captured on the card its
+  screen is plugged into, scaled and made NV12 there, and encoded by the card's own H.264 encoder
+  through Media Foundation; only the H.264 comes back.
+- **A share looks after itself** (0.16.23, `video/health.rs`). Each second the publisher counts the
+  pictures captured, made and held back for the network; and the first ninety pictures of each way of
+  encoding are played back on a thread of their own with the decoder everyone watching has. Too few
+  coming out (fewer than seven in ten for three seconds, or four in ten for two), pictures that
+  wouldn't play, or pictures too big for a road that's behind: the card's encoder is asked another way
+  (`hw::Way`: AMD's *best*, everyone else's *steady*, then *plain*: Baseline, several pictures under
+  way), and then the processor makes them, the card still scaling them and handing them over
+  without anyone waiting for it. If the processor does worse than the card's best did, it goes back to
+  that. NVIDIA's encoder is only given up on when it all but stops. `examples/share_card.rs` puts
+  faults on to try it.
 - Backpressure: at most ~0.12 s of frames in flight; a static screen is re-sent at least
   every 500 ms, so a new viewer sees it.
 - Receive: frames are reordered for up to 120 ms; after a gap the decoder waits for the
@@ -449,18 +465,18 @@ or screen went away, or Windows removed the capture's Direct3D device) and start
 up to three times a minute, before giving up and taking the share down with a notice. A
 capture that doesn't start within 10 seconds counts as failed.
 
-## Plugins
+## Apps
 
 **The Pyr Library** is a list on the website (`https://pyr.gg/library/index.json`) of programs and
 add-ons, with every file's SHA-256 and size, signed with the release key under its own
 context (its own label, so an update signature can't pass as a list or the other
 way round) and dated like a release: the app takes no list past its date or older than one it
 has seen (`proto/src/library.rs`, `app/src/plugins/library.rs`). It's made offline with
-`scripts/make-library.sh` from `installer/site/library/plugins.json` and the built files.
+`scripts/make-library.sh` from `installer/site/library/apps.json` and the built files.
 
-**Installing** (`app/src/plugins/install.rs`) downloads a plugin's files into a new folder,
+**Installing** (`app/src/plugins/install.rs`) downloads an app's files into a new folder,
 checks each against the list, and swaps the folder in whole; a program's files are checked
-again before every launch. A plugin taken out of the list stops (an add-on) or won't open (a
+again before every launch. An app taken out of the list stops (an add-on) or won't open (a
 program).
 
 **Add-ons** (`app/src/plugins/addon.rs`) are WebAssembly modules run by wasmi, an
@@ -470,7 +486,7 @@ million instructions) and the module 64 MB of memory, and one that runs out is s
 add /commands, draw a panel from a few kinds of widgets, and keep up to 64 KB of data of its
 own. What it sends (4,000 characters at most) goes only to the channel that's open, as the
 person's message, and only if the add-on asked for the commands permission when it was
-listed. The plugin kit (`plugins/kit`) writes the module's side.
+listed. The app kit (`apps/kit`) writes the module's side.
 
 **Programs** are apps of their own, run with the user's rights like anything else they
 install: the protection is that the library only lists programs Firelit Games has read and
@@ -483,18 +499,18 @@ anyway (an undecorated one that keeps room round itself for its shadow, say) is 
 bigger and cut down to the part it draws in, so that part fills the page to its edges.
 **Pop out** gives it its frame back.
 
-**Plugins and skins sent in** (`engine/src/plugins.rs`): anyone's Pyr (or the Claude
-connector) sends a plugin's Rust source (never a built file) or a skin's files to the library
+**Apps and skins sent in** (`engine/src/plugins.rs`): anyone's Pyr (or the Claude
+connector) sends an app's Rust source (never a built file) or a skin's files to the library
 server, which is the bug report server unless Pyr was built with `PYR_LIBRARY_SERVER`,
 before logging in and with no account. What's sent is signed with the sender's Pyr
 identity over the server's nonce, the connection's TLS exporter and a digest of everything
 in it, file by file (`crypto::submission_transcript`, `control::submission_digest`), so a
 signature can't be replayed, relayed or moved to other files. A skin's files that don't fit
 the first frame follow in parts, checked against the signed list of them. The server keeps
-them only while its owner has *Collect plugins for the Pyr Library* on, after checking
-them (a plugin: a Cargo.toml, plain relative paths, 600 KB and 400 files at most; a skin: the
+them only while its owner has *Collect apps for the Pyr Library* on, after checking
+them (an app: a Cargo.toml, plain relative paths, 600 KB and 400 files at most; a skin: the
 skin checks below; a few an hour per address and per sender, a cap on how many wait), and
-only the owner sees them, under Plugins sent in and Skins sent in. A **new version** names
+only the owner sees them, under Apps sent in and Skins sent in. A **new version** names
 the one it replaces and is only taken from the same signed sender, of the same kind; the
 owner sees which files it adds, changes and takes out. The owner can try a skin on before
 approving it and write the sender a note with Approve or Reject; senders see where theirs
@@ -514,7 +530,7 @@ Library's list, installing, wearing): plain paths, known fields, colors that kee
 readable (WCAG contrast 4.5 for text on the chat and side panels, 3 for secondary text),
 pictures that are PNG, JPEG or WebP no bigger than 4096 pixels a side, sounds that are Pyr
 sound files, and fonts that parse (the app's text renderer would stop the app on a bad one,
-so it's only ever handed fonts that load). The Library lists skins apart from plugins (older
+so it's only ever handed fonts that load). The Library lists skins apart from apps (older
 apps don't see them), and installing one checks every file against the signed list, then the
 whole as a skin, then swaps its folder in; wearing one checks it again (`app/src/looks.rs`).
 A skin can be tried without installing it: one Claude is making (the connector writes it to
@@ -528,7 +544,7 @@ owner.
 person's PC, speaking JSON-RPC a line at a time on stdin and stdout; it answers both the
 stateless kind of MCP (2026-07-28: `server/discover`, the version in every request) and the
 older kind that begins with `initialize`. Its tools start, check, show and send skins and
-plugins, make sounds, and list what was sent. It reads Pyr's identity and name from Pyr's
+apps, make sounds, and list what was sent. It reads Pyr's identity and name from Pyr's
 settings folder to sign what it sends, writes nothing there but the skin being previewed,
 and can't reach the person's servers or messages. Settings → Claude adds it to the Claude
 app's `claude_desktop_config.json` (keeping everything else there, with a copy of the file
@@ -706,7 +722,7 @@ What one person, or one place, can use up on a server (`server/src/hub.rs`, `con
   folder only root can write, and installed from there.
 - **Bug reports** carry the end of the app's log, with DigitalOcean tokens, GIF keys and the
   codes in invite links taken out first.
-- **Plugins**: an add-on can't reach anything outside its sandbox, and only sends what the
+- **Apps**: an add-on can't reach anything outside its sandbox, and only sends what the
   person asked for to the channel they have open. A program runs with the user's rights, so
   what keeps a bad one out is the review before it's built and the signed list Pyr checks
   its files against. Whoever holds the release key could list a harmful program, as they
@@ -718,8 +734,7 @@ In rough priority order:
 
 1. Field-test on Windows hardware: device hot-plug, Bluetooth headsets, multi-monitor
    capture, high-DPI, firewall prompts.
-2. Hardware video encoding (Media Foundation → NVENC/AMF/QuickSync) and AV1 screen
-   content coding: much better quality per bit, lower CPU.
+2. AV1 screen content coding: much better quality per bit.
 3. Simulcast or SVC (AV1 L1T3/L3T3) so each viewer gets a quality that fits their
    connection.
 4. GPU path: capture texture → encoder without CPU copies; render video with native wgpu
@@ -730,8 +745,8 @@ In rough priority order:
 7. Opus 1.5/1.6 neural features (deep PLC, NoLACE) and DRED once its format is final;
    RED (redundant audio) under heavy loss.
 8. MLS (`openmls`) for key management in big calls and big encrypted conversations.
-9. Bots as members; attachments beyond pictures, threads, search. (Plugins came in 0.7.2,
-   Rust only: the kit is a Rust crate, and plugins come as Rust source that's built from it.)
+9. Bots as members; attachments beyond pictures, threads, search. (Apps came in 0.7.2,
+   Rust only: the kit is a Rust crate, and apps come as Rust source that's built from it.)
 10. A web client over WebTransport + WebCodecs, then mobile.
 11. H.264 licensing: OpenH264 here is compiled from source, which Cisco's patent license
     doesn't cover. Before shipping widely, either download Cisco's prebuilt OpenH264 at

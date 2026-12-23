@@ -138,7 +138,7 @@ impl PyrApp {
 
     pub(crate) fn claude_tab(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
         let _ = (st, acts);
-        field_label(ui, "Make plugins and skins with Claude");
+        field_label(ui, "Make apps and skins with Claude");
         ui.add(
             egui::Label::new(
                 RichText::new(

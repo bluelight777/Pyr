@@ -2452,20 +2452,20 @@ impl Ctx<'_> {
                 Ok(Event::Ok)
             }
             Request::ReportBug { .. } => bad("send bug reports instead of logging in"),
-            Request::SubmitPlugin { .. } | Request::SubmissionPart { .. } => bad("send plugins and skins instead of logging in"),
+            Request::SubmitPlugin { .. } | Request::SubmissionPart { .. } => bad("send apps and skins instead of logging in"),
             Request::MySubmissions { .. } => bad("ask for your own submissions instead of logging in"),
             Request::ListPluginSubmissions => {
                 if self.role() != Role::Owner {
-                    return Err((ErrorCode::Forbidden, "Only the server's owner can see plugins sent in.".into()));
+                    return Err((ErrorCode::Forbidden, "Only the server's owner can see apps sent in.".into()));
                 }
                 Ok(Event::PluginSubmissions { list: db.submissions(1000) })
             }
             Request::GetPluginSubmission { id } => {
                 if self.role() != Role::Owner {
-                    return Err((ErrorCode::Forbidden, "Only the server's owner can see plugins sent in.".into()));
+                    return Err((ErrorCode::Forbidden, "Only the server's owner can see apps sent in.".into()));
                 }
                 let Some((entry, files)) = db.submission(id) else {
-                    return Err((ErrorCode::NotFound, "That plugin is gone.".into()));
+                    return Err((ErrorCode::NotFound, "That app is gone.".into()));
                 };
                 let files: Arc<Vec<SourceFile>> = Arc::new(serde_json::from_str(&files).unwrap_or_default());
                 // As much as fits one reply comes along; the rest (bigger files) is fetched one
@@ -2520,7 +2520,7 @@ impl Ctx<'_> {
             }
             Request::SetPluginSubmissionStatus { id, status, note } => {
                 if self.role() != Role::Owner {
-                    return Err((ErrorCode::Forbidden, "Only the server's owner can approve plugins.".into()));
+                    return Err((ErrorCode::Forbidden, "Only the server's owner can approve apps.".into()));
                 }
                 let mut note: String = note.chars().filter(|c| !c.is_control() || *c == '\n').collect::<String>().trim().to_string();
                 while note.len() > SUBMISSION_NOTE_MAX {
@@ -2528,7 +2528,7 @@ impl Ctx<'_> {
                 }
                 let was = db.submission(id).map(|(e, _)| e);
                 if !db.set_submission_status(id, status, &note).map_err(|e| (ErrorCode::Internal, e.to_string()))? {
-                    return Err((ErrorCode::NotFound, "That plugin is gone.".into()));
+                    return Err((ErrorCode::NotFound, "That app is gone.".into()));
                 }
                 let (name, before) = was.map(|e| (format!("{} {}", e.name, e.version).trim().to_string(), e.status.as_str())).unwrap_or_default();
                 self.audit(AuditAction::SubmissionReview, &id.to_string(), &name, vec![AuditChange::new("Status", before, status.as_str())]);
@@ -2540,7 +2540,7 @@ impl Ctx<'_> {
                     return Err((ErrorCode::Forbidden, "Only the server's owner can do that.".into()));
                 }
                 db.set_meta("plugin_submissions", if on { "1" } else { "" }).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
-                self.audit(AuditAction::ServerSetting, "", "Collect plugins and skins for the Pyr Library", vec![AuditChange::new("Now", "", if on { "on" } else { "off" })]);
+                self.audit(AuditAction::ServerSetting, "", "Collect apps and skins for the Pyr Library", vec![AuditChange::new("Now", "", if on { "on" } else { "off" })]);
                 hub.broadcast_info();
                 Ok(Event::Ok)
             }

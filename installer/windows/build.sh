@@ -10,6 +10,7 @@ if grep -q "pyr.gg/library/index3.json" "$REL/pyr.exe"; then
   echo "$REL/pyr.exe is a test copy (test-old-library): build it again without the feature" >&2
   exit 1
 fi
+scripts/check-fast-video.sh "$REL/pyr.exe"
 mkdir -p dist/windows
 cp "$REL/pyr.exe" "$REL/pyr-mcp.exe" "$REL/pyr-server.exe" dist/windows/
 cp "$REL/examples/bot.exe" dist/windows/pyr-bot.exe

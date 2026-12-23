@@ -3189,7 +3189,7 @@ impl PyrApp {
                     } else {
                         icons::puzzle(ui.painter(), icon, theme::MUTED());
                     }
-                    let label = if skins { "Skins sent in" } else { "Plugins sent in" };
+                    let label = if skins { "Skins sent in" } else { "Apps sent in" };
                     ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::font(15.0), theme::MUTED());
                     let n = if skins { s.info.new_skin_submissions } else { s.info.new_plugin_submissions };
                     if n > 0 {
@@ -3198,7 +3198,7 @@ impl PyrApp {
                         ui.painter().rect_filled(b, crate::theme::r(9), theme::LIVE());
                         ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
                     }
-                    let tip = if skins { "Skins people sent in for the Pyr Library. Only you see this." } else { "Plugins people sent in for the Pyr Library. Only you see this." };
+                    let tip = if skins { "Skins people sent in for the Pyr Library. Only you see this." } else { "Apps people sent in for the Pyr Library. Only you see this." };
                     if resp.on_hover_text(tip).clicked() {
                         crate::plugins::ui::open_submissions(self, &s.key, acts, skins);
                     }

@@ -102,7 +102,7 @@ async fn plugins_reach_only_the_owner_and_approved_ones_are_saved() {
     // below are Mara's.)
     let owners = PluginSubmission { author: "Firelit Games".into(), ..plugin("Owner's tool") };
     assert_eq!(send(&owner, owners, Some(&key)).await, BugSend::Sent);
-    assert!(toast(&owner, "Your plugin will be looked at before it's listed"));
+    assert!(toast(&owner, "Your app will be looked at before it's listed"));
     wait_for("on", 10, || owner.state().servers[0].info.plugin_submissions).await;
     // A stranger with no account sends one.
     assert_eq!(send(&stranger, plugin("Dice"), None).await, BugSend::Sent);
@@ -112,7 +112,7 @@ async fn plugins_reach_only_the_owner_and_approved_ones_are_saved() {
 
     // Only the owner sees them.
     member.list_submissions(&key);
-    wait_for("member can't see", 10, || toast(&member, "Only the server's owner can see plugins")).await;
+    wait_for("member can't see", 10, || toast(&member, "Only the server's owner can see apps")).await;
     assert!(member.state().submissions.is_empty());
     owner.list_submissions(&key);
     wait_for("owner sees them", 10, || owner.state().submissions.get(&key).map(|l| l.len() == 2).unwrap_or(false)).await;

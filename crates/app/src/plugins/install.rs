@@ -406,7 +406,7 @@ pub fn launch(dir: &Path, p: &InstalledPlugin) -> Result<(), String> {
 /// Removes a plugin's files and data.
 pub fn uninstall(dir: &Path, id: &str) -> Result<(), String> {
     if !pyr_proto::library::valid_id(id) {
-        return Err("not a plugin".into());
+        return Err("not an app".into());
     }
     let home = dir.join(id);
     if home.exists() {

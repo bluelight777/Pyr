@@ -24,7 +24,7 @@ pub struct SubmitForm {
     pub scroll: bool,
 }
 
-const KIT_URL: &str = "https://github.com/bluelight777/pyr/tree/main/plugins";
+const KIT_URL: &str = "https://github.com/bluelight777/pyr/tree/main/apps";
 const SKINS_URL: &str = "https://github.com/bluelight777/pyr/tree/main/skins";
 
 /// How many pixels a side a picture shown `size` points big is decoded at: enough for this
@@ -149,7 +149,7 @@ impl PyrApp {
     pub(crate) fn plugins_button(&mut self, ui: &mut egui::Ui) {
         let here = self.ui.plugins_open && self.plugins.program_page.is_none();
         let updates = self.plugins.plugin_updates();
-        let tip = if updates > 0 { format!("Plugins ({updates} to update)") } else { "Plugins: programs and add-ons for Pyr".to_string() };
+        let tip = if updates > 0 { format!("Apps ({updates} to update)") } else { "Apps: programs and add-ons for Pyr".to_string() };
         if self.rail_place(ui, here && self.plugins.page == Page::Plugins, updates, &tip, |p, r, c, _| icons::puzzle(p, r, c)) {
             self.open_place(Page::Plugins);
         }
@@ -314,7 +314,7 @@ impl PyrApp {
                 ui.painter().rect_filled(b, crate::theme::r(14), theme::EMBER());
                 let ink = Color32::from_rgb(0x1b, 0x14, 0x11);
                 ui.painter().text(b.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, "Drop it to check it for sending", theme::bold_font(20.0), ink);
-                ui.painter().text(b.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "a plugin's folder, or a .zip of it", theme::font(14.0), Color32::from_rgb(0x3a, 0x22, 0x14));
+                ui.painter().text(b.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "an app's folder, or a .zip of it", theme::font(14.0), Color32::from_rgb(0x3a, 0x22, 0x14));
             });
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -338,7 +338,7 @@ impl PyrApp {
                 icons::puzzle(ui.painter(), r.shrink(8.0), theme::EMBER());
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new("Plugins").font(theme::bold_font(22.0)).color(theme::TEXT()));
+                    ui.label(RichText::new("Apps").font(theme::bold_font(22.0)).color(theme::TEXT()));
                     ui.label(RichText::new("Programs and add-ons from the Pyr Library, each one built from its source after someone looked at it.").color(theme::MUTED()));
                 });
             });
@@ -359,7 +359,7 @@ impl PyrApp {
                         } else if ui.button("Refresh").on_hover_text("Get the latest list from the Pyr Library").clicked() {
                             self.plugins.refresh(true);
                         }
-                        ui.add(egui::TextEdit::singleline(&mut self.plugins.search).hint_text("Search plugins").desired_width(220.0));
+                        ui.add(egui::TextEdit::singleline(&mut self.plugins.search).hint_text("Search apps").desired_width(220.0));
                     });
                 }
             });
@@ -803,7 +803,7 @@ impl PyrApp {
         if items.is_empty() {
             let why = match (self.plugins.show, q.is_empty()) {
                 (_, false) => "Nothing matches that.",
-                (Show::Favorites, _) => "No favorites yet: star a plugin to keep it here.",
+                (Show::Favorites, _) => "No favorites yet: star an app to keep it here.",
                 _ => "The library is empty for now.",
             };
             ui.label(RichText::new(why).color(theme::MUTED()));
@@ -951,7 +951,7 @@ impl PyrApp {
             ui.painter().hline(resp.rect.x_range(), resp.rect.bottom() - 1.0, Stroke::new(1.0f32, theme::MUTED()));
         }
         let skins = self.plugins.page == Page::Skins;
-        let tip = format!("Every {} by {author}", if skins { "skin" } else { "plugin" });
+        let tip = format!("Every {} by {author}", if skins { "skin" } else { "app" });
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
             if skins {
                 self.plugins.skins_author = Some(author.trim().to_string());
@@ -1109,7 +1109,7 @@ impl PyrApp {
         };
         // Lines that span a wide window are hard to read.
         ui.set_max_width(860.0);
-        if ui.add(egui::Button::new(RichText::new("← All plugins").color(theme::LINK())).frame(false)).clicked() {
+        if ui.add(egui::Button::new(RichText::new("← All apps").color(theme::LINK())).frame(false)).clicked() {
             self.plugins.detail = None;
         }
         ui.add_space(10.0);
@@ -1255,7 +1255,7 @@ impl PyrApp {
             return;
         }
         if list.is_empty() {
-            ui.label(RichText::new("No plugins installed yet. Have a look in the Library.").color(theme::MUTED()));
+            ui.label(RichText::new("No apps installed yet. Have a look in the Library.").color(theme::MUTED()));
             return;
         }
         for p in list {
@@ -1402,7 +1402,7 @@ impl PyrApp {
                 acts.push(Act::MySubmissions);
             }
         });
-        let what = if skins { "Skins" } else { "Plugins" };
+        let what = if skins { "Skins" } else { "Apps" };
         ui.add(egui::Label::new(RichText::new(format!("{what} sent from this Pyr (or by Claude through its connector), and whether they were approved.")).color(theme::MUTED())).wrap());
         ui.add_space(6.0);
         let mine: Option<Result<Vec<SubmissionEntry>, String>> =
@@ -1456,9 +1456,9 @@ impl PyrApp {
         ui.set_max_width(760.0);
         section(
             ui,
-            "Make a plugin with Claude",
-            "Plugins are written in Rust. Add-ons run inside Pyr in a sandbox and can add /commands to chat, show a panel and keep a little data; \
-             programs are apps of their own, like Chimbrowser. Start an add-on here, open its folder with Claude (Claude Code or Cowork) and say \
+            "Make an app with Claude",
+            "Apps are written in Rust. Add-ons run inside Pyr in a sandbox and can add /commands to chat, show a panel and keep a little data; \
+             programs are bigger, each with a window of its own, like Chimbrowser. Start an add-on here, open its folder with Claude (Claude Code or Cowork) and say \
              what you'd like it to do: the folder's CLAUDE.md explains Pyr add-ons to Claude. With the Claude connector set up, Claude can \
              also send it in for review, and send new versions of it later.",
         );
@@ -1467,7 +1467,7 @@ impl PyrApp {
             if ui.add(theme::primary_button("Set up the Claude connector…")).clicked() {
                 self.ui.dialog = Some(Dialog::Settings { tab: 6 });
             }
-            if ui.add(egui::Button::new(RichText::new("The plugin kit on GitHub").color(theme::LINK())).frame(false)).clicked() {
+            if ui.add(egui::Button::new(RichText::new("The app kit on GitHub").color(theme::LINK())).frame(false)).clicked() {
                 ui.ctx().open_url(egui::OpenUrl::new_tab(KIT_URL));
             }
         });
@@ -1493,21 +1493,21 @@ impl PyrApp {
         ui.add_space(22.0);
         section(
             ui,
-            "Send a plugin for review",
-            "Choose the plugin's folder or a .zip of it (its Cargo.toml at the top, or in the one folder inside that has it), or drop either \
-             here. Pyr sends its source, not a built file: every plugin in the library is built from its source, after someone has looked at \
+            "Send an app for review",
+            "Choose the app's folder or a .zip of it (its Cargo.toml at the top, or in the one folder inside that has it), or drop either \
+             here. Pyr sends its source, not a built file: every app in the library is built from its source, after someone has looked at \
              it. Written in Rust, with all the art, sound, fonts and data it needs: up to 100 MB.",
         );
         if !pyr_engine::plugins::can_submit() {
-            note(ui, "This copy of Pyr has nowhere to send plugins.", true);
+            note(ui, "This copy of Pyr has nowhere to send apps.", true);
             return;
         }
         ui.horizontal(|ui| {
             if ui.add(theme::primary_button("Choose its folder…")).clicked() {
-                crate::images::pick_folder_async(crate::images::FolderFor::PluginSource, "Choose the plugin's folder (with its Cargo.toml)", ui.ctx());
+                crate::images::pick_folder_async(crate::images::FolderFor::PluginSource, "Choose the app's folder (with its Cargo.toml)", ui.ctx());
             }
             if ui.button("Choose a .zip…").clicked() {
-                crate::images::pick_folder_async(crate::images::FolderFor::PluginZip, "Choose a .zip of the plugin", ui.ctx());
+                crate::images::pick_folder_async(crate::images::FolderFor::PluginZip, "Choose a .zip of the app", ui.ctx());
             }
         });
         // Or with Claude: the connector checks it the same way and sends it signed as them.
@@ -1519,7 +1519,7 @@ impl PyrApp {
             ui.add(
                 egui::Label::new(
                     RichText::new(
-                        "With Pyr's Claude connector set up (in Claude, or Claude Code), Claude checks your plugin the way the Pyr Library will and \
+                        "With Pyr's Claude connector set up (in Claude, or Claude Code), Claude checks your app the way the Pyr Library will and \
                          sends it for review, signed as you, and can send new versions of it later. Tell Claude where it is, like this:",
                     )
                     .color(theme::MUTED()),
@@ -1527,9 +1527,9 @@ impl PyrApp {
                 .wrap(),
             );
             let at = self.plugins.form.as_ref().map(|f| f.gathered.folder.display().to_string()).unwrap_or_else(|| {
-                if cfg!(windows) { "C:\\Users\\you\\my-plugin".to_string() } else { "~/my-plugin".to_string() }
+                if cfg!(windows) { "C:\\Users\\you\\my-app".to_string() } else { "~/my-app".to_string() }
             });
-            let say = format!("Send my Pyr plugin in {at} to the Pyr Library for review.");
+            let say = format!("Send my Pyr app in {at} to the Pyr Library for review.");
             ui.add_space(4.0);
             ui.add(egui::Label::new(RichText::new(&say).font(theme::mono(12.5)).color(theme::BODY())).wrap().selectable(true));
             ui.add_space(6.0);
@@ -1613,7 +1613,7 @@ impl PyrApp {
                     // (Not collecting: nothing the sender did, so said so.)
                     BugSend::Failed { not_collecting: true, .. } => {
                         ui.label(
-                            RichText::new("Not sent: the Pyr Library isn't taking plugins or skins right now. What you filled in is kept here: try again later.")
+                            RichText::new("Not sent: the Pyr Library isn't taking apps or skins right now. What you filled in is kept here: try again later.")
                                 .color(theme::LIVE()),
                         );
                     }
@@ -1709,7 +1709,7 @@ impl PyrApp {
     ) {
         ui.set_width(780.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if skins { "Skins sent in" } else { "Plugins sent in" }).font(theme::bold_font(20.0)).color(theme::TEXT()));
+            ui.label(RichText::new(if skins { "Skins sent in" } else { "Apps sent in" }).font(theme::bold_font(20.0)).color(theme::TEXT()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Done").clicked() {
                     *close = true;

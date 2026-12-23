@@ -4,7 +4,7 @@ A skin changes how [Pyr](https://pyr.gg) looks and sounds: its colors, a
 picture behind the chat, its fonts, and the sounds it plays for messages, people joining and
 calls. Skins are made with Claude through the **Claude connector**, tried live in Pyr, and
 sent in for the Pyr Library. Once Firelit Games looks one over and approves it, it's in the
-Library for everyone, in the Skins page's Gallery (the palette under Plugins, at the bottom of
+Library for everyone, in the Skins page's Gallery (the palette under Apps, at the bottom of
 the server list), shown under the name its maker gave it.
 
 A skin is a folder with a `skin.json` and the files it uses:

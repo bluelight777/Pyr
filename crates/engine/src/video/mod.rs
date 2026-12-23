@@ -5,6 +5,9 @@ pub mod border;
 pub mod adapt;
 pub mod capture;
 pub mod codec;
+// How a share the graphics card makes is going (0.16.23).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod health;
 // Encoding a screen share on the graphics card (Windows only; the processor's way otherwise).
 #[cfg(windows)]
 pub mod hw;
@@ -23,6 +26,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+#[cfg(windows)]
+use tracing::info;
 use tracing::{debug, warn};
 
 pub use capture::{CaptureHandle, Captured, FrameSlot, ScreenSource, SourceKind, Trouble, list_cameras, list_screens};
@@ -219,6 +224,10 @@ impl Publisher {
                 let mut card_device: Option<windows::Win32::Graphics::Direct3D11::ID3D11Device> = None;
                 #[cfg(windows)]
                 let mut last_small: Option<Instant> = None;
+                // How that's going (0.16.23, see `health`): the second being counted, and its first
+                // pictures played back as everyone watching will play them.
+                #[cfg(windows)]
+                let mut going = CardShare::new(slot.arrived());
                 let mut last_encode = Instant::now();
                 let mut scaler = Scaler::default();
                 let mut preview_scaler = Scaler::default();
@@ -379,6 +388,8 @@ impl Publisher {
                     };
                     if behind && !want_key {
                         sts.skipped.fetch_add(1, Ordering::Relaxed);
+                        #[cfg(windows)]
+                        going.held(have_new);
                         continue;
                     }
                     fresh_sent += have_new as u32;
@@ -408,7 +419,26 @@ impl Publisher {
                                 }
                                 card = hw::Card::default();
                                 card_device = Some(d);
+                                going.next_way();
                             }
+                        }
+                        // (Too few pictures coming out, or pictures nobody could play: another
+                        // way of making them, the processor's in the end; and back to the card's
+                        // best if the processor does worse than that.)
+                        if card.failed.is_none() {
+                            if let Some(why) = going.look(&card, slot.arrived(), rung.fps, target_now, now) {
+                                if !card.next_way(&why) {
+                                    warn!("video: the graphics card's encoder isn't working out ({why}); encoding on the processor from now on");
+                                    sts.encoder.store(ENCODER_PROCESSOR, Ordering::Relaxed);
+                                }
+                                going.next_way();
+                                kf.store(true, Ordering::Relaxed);
+                            }
+                        } else if let Some((way, does, did)) = going.back(slot.arrived(), rung.fps, target_now, now) {
+                            card.back_to(way);
+                            warn!("video: the processor makes {does:.0}% of the pictures, the graphics card's encoder made {did:.0}%: back to it, asked the {} way", card.way_name());
+                            going.next_way();
+                            kf.store(true, Ordering::Relaxed);
                         }
                         if card.failed.is_none() {
                             // (Its frame rate stays the preset's, so its bitrate's raised for the
@@ -424,6 +454,7 @@ impl Publisher {
                                         if p.key {
                                             last_key = Some(now);
                                         }
+                                        going.made(p.key, &p.data);
                                         sink(EncodedFrame { data: p.data, keyframe: p.key }, tw, th);
                                         sent += 1;
                                     }
@@ -457,6 +488,42 @@ impl Publisher {
                                     warn!("video: the graphics card's encoder isn't working ({e:#}); encoding on the processor from now on");
                                     sts.encoder.store(ENCODER_PROCESSOR, Ordering::Relaxed);
                                     kf.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        // The processor's way, the card still scaling the frames and making them
+                        // the encoder's kind (0.16.23): a game keeping it busy costs a moment's
+                        // delay, not frames.
+                        if card.lends() {
+                            match card.lend(cf, tw, th) {
+                                Ok(lent) => {
+                                    if last_small.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(62)) {
+                                        last_small = Some(now);
+                                        if let Ok(Some(mut small)) = card.small_copy(cf, 960, 540) {
+                                            if adapting && cfg.screen {
+                                                content.feed(&small, now);
+                                            }
+                                            if let Some(p) = preview.as_mut() {
+                                                if let Some((w, h, px)) = preview_rgba(&mut preview_scaler, &mut small, 960, 540) {
+                                                    p(w, h, px);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    last_encode = now;
+                                    next_due = (next_due + period).max(now);
+                                    if let Some(yuv) = lent {
+                                        if encode_yuv(&mut enc, &yuv, &sts, &mut sink, &mut tries, &mut last_key, now) {
+                                            sent += 1;
+                                            going.out();
+                                        }
+                                        n += 1;
+                                    }
+                                    continue;
+                                }
+                                Err(e) => {
+                                    warn!("video: the graphics card won't scale the frames ({e:#}); reading them back whole");
+                                    card.stop_lending();
                                 }
                             }
                         }
@@ -496,25 +563,10 @@ impl Publisher {
                             continue;
                         }
                     };
-                    let skipped_before = enc.skipped;
-                    match enc.encode(&yuv) {
-                        Ok(Some(e)) => {
-                            sts.frames.fetch_add(1, Ordering::Relaxed);
-                            sts.bytes.fetch_add(e.data.len() as u64, Ordering::Relaxed);
-                            sts.width.store(tw as u64, Ordering::Relaxed);
-                            sts.height.store(th as u64, Ordering::Relaxed);
-                            if e.keyframe {
-                                last_key = Some(now);
-                            }
-                            sink(e, tw, th);
-                            sent += 1;
-                        }
-                        Ok(None) => {}
-                        Err(e) => warn!("encode failed: {e:#}"),
-                    }
-                    tries.push_back(enc.skipped > skipped_before);
-                    if tries.len() > 90 {
-                        tries.pop_front();
+                    if encode_yuv(&mut enc, &yuv, &sts, &mut sink, &mut tries, &mut last_key, now) {
+                        sent += 1;
+                        #[cfg(windows)]
+                        going.out();
                     }
                     last_encode = now;
                     next_due = (next_due + period).max(now);
@@ -533,6 +585,160 @@ impl Publisher {
                 drop(capture);
             })?;
         Ok(Publisher { stop, thread: Some(thread), keyframe, link, stats })
+    }
+}
+
+/// A picture through the processor's encoder and out: whether one went out.
+fn encode_yuv(enc: &mut H264Encoder, yuv: &codec::I420, sts: &PublisherStats, sink: &mut EncodedSink, tries: &mut std::collections::VecDeque<bool>, last_key: &mut Option<Instant>, now: Instant) -> bool {
+    let skipped_before = enc.skipped;
+    let went = match enc.encode(yuv) {
+        Ok(Some(e)) => {
+            sts.frames.fetch_add(1, Ordering::Relaxed);
+            sts.bytes.fetch_add(e.data.len() as u64, Ordering::Relaxed);
+            sts.width.store(yuv.width as u64, Ordering::Relaxed);
+            sts.height.store(yuv.height as u64, Ordering::Relaxed);
+            if e.keyframe {
+                *last_key = Some(now);
+            }
+            sink(e, yuv.width, yuv.height);
+            true
+        }
+        Ok(None) => false,
+        Err(e) => {
+            warn!("encode failed: {e:#}");
+            false
+        }
+    };
+    tries.push_back(enc.skipped > skipped_before);
+    if tries.len() > 90 {
+        tries.pop_front();
+    }
+    went
+}
+
+/// A share the graphics card makes, looked after (0.16.23, see `health`): its pictures counted a
+/// second at a time, and the first of them played back.
+#[cfg(windows)]
+struct CardShare {
+    health: health::Health,
+    playback: health::Playback,
+    second: Instant,
+    arrived: u64,
+    now: health::Second,
+    /// The pictures made in the second being counted that aren't keyframes, and their bytes.
+    small: (u32, u64),
+    /// That it plays has been said (in the log).
+    said: bool,
+    /// The card's way that made the most of its pictures before it was given up on for being slow,
+    /// and the part of them it made.
+    best: Option<(usize, f32)>,
+    /// Every way's been tried and the best of them settled on: nothing's changed any more.
+    settled: bool,
+}
+
+/// The processor's way is judged against the card's best on this many pictures.
+#[cfg(windows)]
+const COMPARED: u32 = 240;
+
+#[cfg(windows)]
+impl CardShare {
+    fn new(arrived: u64) -> CardShare {
+        let mut playback = health::Playback::default();
+        playback.next_way();
+        CardShare {
+            health: health::Health::new(Instant::now(), false),
+            playback,
+            second: Instant::now(),
+            arrived,
+            now: Default::default(),
+            small: (0, 0),
+            said: false,
+            best: None,
+            settled: false,
+        }
+    }
+
+    /// The card's asked another way from now on: looked at afresh.
+    fn next_way(&mut self) {
+        self.health = health::Health::new(Instant::now(), false);
+        self.playback.next_way();
+        self.said = false;
+    }
+
+    /// A picture came out of the card's encoder.
+    fn made(&mut self, key: bool, data: &[u8]) {
+        self.now.made += 1;
+        if !key {
+            self.small = (self.small.0 + 1, self.small.1 + data.len() as u64);
+        }
+        self.playback.push(key, data);
+    }
+
+    /// One came out of the processor's.
+    fn out(&mut self) {
+        self.now.made += 1;
+    }
+
+    /// One was held back for the network (`new`: a new picture, not the last one again).
+    fn held(&mut self, new: bool) {
+        self.now.held += new as u32;
+    }
+
+    /// The second that's just gone by, once a second (`arrived`: frames captured so far;
+    /// `asked_bps`: the bitrate the share's to go out at).
+    fn count(&mut self, arrived: u64, fps: u32, asked_bps: u32, now: Instant) -> Option<health::Second> {
+        let secs = now.saturating_duration_since(self.second).as_secs_f64();
+        if secs < 1.0 {
+            return None;
+        }
+        let each = |n: u64| (n as f64 / secs).round() as u32;
+        let s = health::Second {
+            captured: each(arrived.saturating_sub(self.arrived)),
+            made: each(self.now.made as u64),
+            held: each(self.now.held as u64),
+            size: self.small.1 as f32 * 8.0 / 1000.0 / self.small.0.max(1) as f32,
+            asked: asked_bps as f32 / 1000.0 / fps.max(1) as f32,
+        };
+        (self.second, self.arrived, self.now, self.small) = (now, arrived, Default::default(), (0, 0));
+        Some(s)
+    }
+
+    /// How the card's way in use is doing: why it's to be given up on, if it is.
+    fn look(&mut self, card: &hw::Card, arrived: u64, fps: u32, asked_bps: u32, now: Instant) -> Option<String> {
+        if self.settled {
+            return None;
+        }
+        if let Some(why) = self.playback.wrong() {
+            return Some(why);
+        }
+        if !self.said && self.playback.right() {
+            self.said = true;
+            info!("video: the share plays back as it should");
+        }
+        let s = self.count(arrived, fps, asked_bps, now)?;
+        self.health.trusted = card.vendor() == Some(hw::VENDOR_NVIDIA);
+        let why = self.health.second(s, fps, now)?;
+        let did = self.health.share().0;
+        if self.best.is_none_or(|b| did > b.1) {
+            self.best = Some((card.way(), did));
+        }
+        Some(why)
+    }
+
+    /// Now that the processor makes them, how it does against the card's best: that way again, if it
+    /// did better (with the parts of the pictures each made, of a hundred). Once, either way.
+    fn back(&mut self, arrived: u64, fps: u32, asked_bps: u32, now: Instant) -> Option<(usize, f32, f32)> {
+        if self.settled {
+            return None;
+        }
+        let s = self.count(arrived, fps, asked_bps, now)?;
+        let _ = self.health.second(s, fps, now);
+        let (does, of) = self.health.share();
+        if of < COMPARED {
+            return None;
+        }
+        self.settled = true;
+        self.best.filter(|b| b.1 > does + 0.1).map(|b| (b.0, does * 100.0, b.1 * 100.0))
     }
 }
 

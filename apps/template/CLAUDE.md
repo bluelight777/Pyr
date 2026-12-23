@@ -57,7 +57,7 @@ In `Cargo.toml`, keep `[package.metadata.pyr]` up to date: `name` (what people s
 1. Once: `rustup target add wasm32-unknown-unknown`.
 2. `cargo build --release --target wasm32-unknown-unknown`
 3. The add-on is `target/wasm32-unknown-unknown/release/<package name with _>.wasm`.
-4. In Pyr: the puzzle-piece **Plugins** button on the left → **Make your own** → **Try an
+4. In Pyr: the puzzle-piece **Apps** button on the left → **Make your own** → **Try an
    add-on file**, and pick that `.wasm`. Its commands work in chat and its panel opens, until
    Pyr closes. Rebuild and try again as you change it.
 
@@ -75,10 +75,10 @@ strip = true
 
 ## Send it in
 
-In Pyr: **Plugins → Make your own → Send a plugin for review**, and pick this folder. Pyr
-sends the source (not the `.wasm`: the library builds every plugin from its source), after
+In Pyr: **Apps → Make your own → Send an app for review**, and pick this folder. Pyr
+sends the source (not the `.wasm`: the library builds every app from its source), after
 checking it's written in Rust: no built files, no C or other languages. Art, sound, fonts and
-data files come along with it (up to 100 MB in all; leave out `target/`, Pyr skips it anyway). Someone looks at every plugin before it's built and listed,
+data files come along with it (up to 100 MB in all; leave out `target/`, Pyr skips it anyway). Someone looks at every app before it's built and listed,
 so write clear code with a `README.md` saying what it does.
 
 ## Rules for the library
