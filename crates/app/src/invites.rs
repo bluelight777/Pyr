@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use parking_lot::Mutex;
+use pyr_engine::files::{Keeper, Kept};
 use pyr_proto::directory;
 use pyr_proto::invite::InviteLink;
 
@@ -28,7 +29,19 @@ pub struct Lookups {
     map: Arc<Mutex<HashMap<String, Known>>>,
     /// How a code is looked up: `fetch` (tests use a stand-in).
     fetcher: Arc<dyn Fn(&str) -> Lookup + Send + Sync>,
+    icons: Arc<Mutex<HashMap<String, Icon>>>,
 }
+
+/// The picture of an invite's server, once pyr.gg gave it, and when it was asked for.
+struct Icon {
+    file: Option<Kept>,
+    asked: Instant,
+}
+
+/// How long a server's picture (or that it couldn't be had) is good for.
+const ICON_KEEP: Duration = Duration::from_secs(1800);
+/// The most a server's picture weighs.
+const ICON_MOST: u64 = 2 << 20;
 
 /// One short link: what's known, when to ask again, and since when pyr.gg is being asked (if
 /// it is).
@@ -51,7 +64,7 @@ fn keep(l: &Lookup) -> Duration {
 
 impl Default for Lookups {
     fn default() -> Self {
-        Lookups { map: Default::default(), fetcher: Arc::new(fetch) }
+        Lookups { map: Default::default(), fetcher: Arc::new(fetch), icons: Default::default() }
     }
 }
 
@@ -107,6 +120,34 @@ impl Lookups {
         });
     }
 
+    /// The picture of the server `code` opens (pyr.gg says it has one), once it's here: asked of pyr.gg in
+    /// the background the first time, and again when it's old.
+    fn icon(&self, code: &str, keeper: impl FnOnce() -> Keeper, ctx: &egui::Context) -> Option<Kept> {
+        let mut m = self.icons.lock();
+        if let Some(i) = m.get(code).filter(|i| i.asked.elapsed() < ICON_KEEP) {
+            return i.file.clone();
+        }
+        if m.len() > 100 {
+            m.retain(|_, i| i.asked.elapsed() < ICON_KEEP);
+        }
+        let old = m.get(code).and_then(|i| i.file.clone());
+        m.insert(code.to_string(), Icon { file: old.clone(), asked: Instant::now() });
+        drop(m);
+        let (icons, keeper, code, ctx) = (self.icons.clone(), keeper(), code.to_string(), ctx.clone());
+        std::thread::spawn(move || {
+            let base = base();
+            let Some(b) = agent(&base).get(&format!("{base}/api/v1/icons/{code}.png")).call().ok().filter(|r| r.status().as_u16() == 200).and_then(|mut r| r.body_mut().with_config().limit(ICON_MOST).read_to_vec().ok()) else { return };
+            if crate::images::dimensions(&b).is_none() {
+                return;
+            }
+            if let Some(i) = icons.lock().get_mut(&code) {
+                i.file = Some(keeper.keep(Arc::new(b)));
+            }
+            ctx.request_repaint();
+        });
+        old
+    }
+
     /// Asks again next time (Try again).
     pub fn forget(&self, code: &str) {
         self.map.lock().remove(code);
@@ -121,9 +162,8 @@ pub fn base() -> String {
         .unwrap_or_else(|| directory::DIRECTORY.to_string())
 }
 
-fn fetch(code: &str) -> Lookup {
-    let base = base();
-    let host = base.split_once("://").map_or(base.as_str(), |(_, h)| h);
+fn agent(base: &str) -> ureq::Agent {
+    let host = base.split_once("://").map_or(base, |(_, h)| h);
     let mut cfg = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(10)))
         .http_status_as_error(false)
@@ -131,8 +171,12 @@ fn fetch(code: &str) -> Lookup {
     if host.starts_with("127.0.0.1") || host.starts_with("localhost") {
         cfg = cfg.proxy(None);
     }
-    let agent: ureq::Agent = cfg.build().into();
-    match agent.get(&format!("{base}/api/v1/invites/{code}")).call() {
+    cfg.build().into()
+}
+
+fn fetch(code: &str) -> Lookup {
+    let base = base();
+    match agent(&base).get(&format!("{base}/api/v1/invites/{code}")).call() {
         Err(e) => Lookup::Failed(format!("Couldn't reach pyr.gg ({e}).")),
         Ok(mut r) => match r.status().as_u16() {
             200 => match r.body_mut().with_config().limit(64 * 1024).read_json::<directory::Lookup>() {
@@ -249,9 +293,14 @@ impl crate::app::PyrApp {
         use crate::theme;
         use egui::{Align, Align2, Layout, RichText, Sense, vec2};
         // What it opens: (what to say instead of a server, the server's name, counts, its full link).
+        // And its picture's code, where pyr.gg has one.
+        let mut icon = None;
         let (status, name, online, members, full) = match directory::short_code(link) {
             Some(code) => match self.invite_lookups.get(&code, ui.ctx()) {
-                Lookup::Found(l) => (None, Some(l.name), l.online, l.members, Some(l.link)),
+                Lookup::Found(l) => {
+                    icon = l.icon.then_some(code);
+                    (None, Some(l.name), l.online, l.members, Some(l.link))
+                }
                 Lookup::Pending => (Some("Looking up the invite…"), None, None, None, None),
                 Lookup::Missing => (Some("This invite isn't valid any more"), None, None, None, None),
                 Lookup::Failed(_) => (Some("Couldn't look this invite up right now"), None, None, None, None),
@@ -261,8 +310,16 @@ impl crate::app::PyrApp {
                 (None, name_in(link).or(host), None, None, Some(link.to_string()))
             }
         };
-        let joined = full.as_deref().and_then(|f| InviteLink::parse(f).ok()).is_some_and(|l| {
-            st.servers.iter().any(|s| pyr_proto::b64::decode_array::<32>(&s.key).is_some_and(|fp| l.matches(&fp)))
+        let mine = full.as_deref().and_then(|f| InviteLink::parse(f).ok()).and_then(|l| {
+            st.servers.iter().find(|s| pyr_proto::b64::decode_array::<32>(&s.key).is_some_and(|fp| l.matches(&fp)))
+        });
+        let joined = mine.is_some();
+        // (One I'm on: the picture it has now, from itself. Else pyr.gg's, and its initials till it's here.)
+        let face = mine.and_then(|s| self.server_icon(ui.ctx(), s)).or_else(|| {
+            let code = icon?;
+            let file = self.invite_lookups.icon(&code, || self.engine.keeper(), ui.ctx())?;
+            let side = crate::images::side_for(50.0, ui.ctx().pixels_per_point());
+            Some(self.images.get_still(ui.ctx(), &format!("invite:{code}"), Some(file), side).frame(0.0)?.0)
         });
         egui::Frame::new().fill(theme::ELEV()).corner_radius(8).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
             ui.set_width(ui.available_width().min(432.0));
@@ -277,7 +334,12 @@ impl crate::app::PyrApp {
                     None if status == Some("This invite isn't valid any more") => "×".into(),
                     None => "…".into(),
                 };
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, mark, theme::bold_font(17.0), theme::TEXT());
+                if let Some(t) = face {
+                    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                    ui.painter().add(egui::epaint::RectShape::filled(r, theme::r(15), egui::Color32::WHITE).with_texture(t, uv));
+                } else {
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, mark, theme::bold_font(17.0), theme::TEXT());
+                }
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
@@ -487,6 +549,7 @@ mod tests {
         let answer = found.clone();
         let lookups = Lookups {
             map: Default::default(),
+            icons: Default::default(),
             fetcher: Arc::new(move |_: &str| match n.fetch_add(1, Ordering::SeqCst) {
                 0 => Lookup::Found(answer.clone()),
                 1 => Lookup::Failed("no network".into()),

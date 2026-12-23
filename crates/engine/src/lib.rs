@@ -9,6 +9,7 @@ pub mod audio;
 pub mod backup;
 pub mod bugs;
 pub mod files;
+pub mod songs;
 pub mod forward;
 pub mod call;
 pub mod casino;
@@ -168,6 +169,8 @@ pub struct Shared {
     /// Keeps files, the ones not wanted now off the PC's memory (0.16.24).
     pub keeper: files::Keeper,
     sfx: Option<sfx::Sfx>,
+    /// Sound files played in conversations.
+    pub(crate) songs: songs::Songs,
     /// The app's window is in front (messages in the open channel then make no sound and
     /// count as read). Set from the app's frames; see `focus_probe` for when there are none.
     pub window_focused: AtomicBool,
@@ -1045,6 +1048,7 @@ impl Engine {
             files: Mutex::new(files::FileCache::new(keeper.clone())),
             keeper,
             sfx,
+            songs: Default::default(),
             window_focused: AtomicBool::new(true),
             newer_pyr: Mutex::new((None, None)),
             typing: AtomicBool::new(false),

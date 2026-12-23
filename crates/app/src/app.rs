@@ -750,6 +750,8 @@ pub struct PyrApp {
     pub ui: UiState,
     /// The films in conversations that are open (films.rs).
     pub(crate) films: crate::films::Films,
+    /// Where a song was played: it stops when that's left.
+    pub(crate) song_place: Option<crate::songs::Place>,
     /// The YouTube video that's playing (tube.rs).
     pub(crate) tube: Option<crate::tube::Tube>,
     /// The videos shown: each one's texture, and which of its frames is on it.
@@ -842,6 +844,7 @@ impl PyrApp {
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
             films: Default::default(),
+            song_place: None,
             tube: None,
             invite_lookups: Default::default(),
             poker: Default::default(),
@@ -2536,6 +2539,7 @@ impl PyrApp {
         // (Whichever page it was: a film that isn't on it waits. Till 0.16.26 went out, one played on unseen
         // with Friends, another conversation of Home's or Apps open.)
         self.films_after(ctx);
+        self.songs_after(st);
     }
 
     /// The page that's open, and what goes over it.

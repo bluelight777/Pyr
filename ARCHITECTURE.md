@@ -470,6 +470,14 @@ picture's in: a two-hour film starts, and jumps to its middle, without the rest 
   it and the speakers (a PC doesn't go to sleep while a sound stream's open); played on, it starts them
   again from the last whole picture, and nothing's shown twice or left out.
 
+## Songs in a conversation (0.16.27)
+
+A sound file sent as a file plays where it was sent too (`engine::songs`; in the app, `songs.rs`). It comes as a
+film does (`clip::Sent`), whole: once here, all of it's decoded once, on a thread, for its length and its 72
+bars (not past twenty minutes). Up to 10 MB comes by itself, up to 50 MB outside a call, and the rest when it's
+played, up to 100 MB. It plays on while the conversation's read, and stops where it is when that's left; a song,
+a film and YouTube never play at once. Paused for twenty seconds it lets go of its file, its decoder and the speakers.
+
 ## YouTube in the chat (0.16.26)
 
 Play on a YouTube link's card, and YouTube's own player runs in the card (`app::tube`), with nothing of

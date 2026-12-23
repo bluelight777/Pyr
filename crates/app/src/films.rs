@@ -39,9 +39,9 @@ pub struct Films {
     /// The one filling the screen: its server, and the file.
     full: Option<(String, Attachment)>,
     full_on: bool,
-    muted: bool,
+    pub(crate) muted: bool,
     /// How loud, while it's being turned (then it's in the settings).
-    turning: Option<f32>,
+    pub(crate) turning: Option<f32>,
 }
 
 /// What came of looking into a film.
@@ -78,6 +78,7 @@ impl Films {
     /// Something else plays: the one that's playing waits, and one that was to play as soon as it could
     /// doesn't any more. (`but`: that something, when it's a film itself.)
     pub fn quiet(&mut self, engine: &Engine, but: Option<&str>) {
+        engine.quiet_songs();
         for (_, f) in self.open.iter_mut().filter(|(id, _)| but != Some(id.as_str())) {
             if let Some(p) = f.player.as_ref().filter(|p| p.playing()) {
                 p.play(false);
@@ -94,7 +95,7 @@ fn takes_over(pressed: bool, starts: bool, plays: bool, waits: bool) -> bool {
 }
 
 /// "0:07", "12:30", "1:02:03".
-fn clock(us: i64) -> String {
+pub fn clock(us: i64) -> String {
     let s = us.max(0) / 1_000_000;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
@@ -151,11 +152,11 @@ fn shade(p: &egui::Painter, r: Rect, how: f32) {
     p.add(egui::Shape::mesh(m));
 }
 
-fn play_sign(p: &egui::Painter, c: egui::Pos2, s: f32, ink: Color32) {
+pub fn play_sign(p: &egui::Painter, c: egui::Pos2, s: f32, ink: Color32) {
     p.add(egui::Shape::convex_polygon(vec![c + vec2(-0.72 * s, -s), c + vec2(s, 0.0), c + vec2(-0.72 * s, s)], ink, Stroke::NONE));
 }
 
-fn pause_sign(p: &egui::Painter, c: egui::Pos2, s: f32, ink: Color32) {
+pub fn pause_sign(p: &egui::Painter, c: egui::Pos2, s: f32, ink: Color32) {
     for x in [-0.55, 0.55] {
         p.rect_filled(Rect::from_center_size(c + vec2(x * s, 0.0), vec2(0.5 * s, 1.8 * s)), 1.0, ink);
     }
