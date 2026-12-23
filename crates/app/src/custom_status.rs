@@ -284,13 +284,15 @@ impl PyrApp {
             if ui.button("Cancel").clicked() {
                 *close = true;
             }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let b = ui.add(egui::Button::new(RichText::new("Clear status").color(theme::LIVE())).frame(false));
-                if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                    acts.push(Act::SayCustom { text: None, until: None });
-                    *close = true;
-                }
-            });
+            if mine(st, now).is_some() {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let b = ui.add(egui::Button::new(RichText::new("Clear status").color(theme::LIVE())).frame(false));
+                    if b.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        acts.push(Act::SayCustom { text: None, until: None });
+                        *close = true;
+                    }
+                });
+            }
         });
         if let Some(note) = crate::app::not_yet_on(st, CUSTOM_STATUS_FEATURE) {
             ui.add_space(8.0);
@@ -324,7 +326,8 @@ impl PyrApp {
         let id = egui::Id::new("custom-status-text");
         let was_picking = crate::dialogs::picking_emoji(ui.ctx(), "custom-status");
         ui.horizontal(|ui| {
-            let w = (ui.available_width() - 44.0).max(80.0);
+            // (The box's own margins are around its width.)
+            let w = (ui.available_width() - 44.0 - 20.0).max(80.0);
             let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                 let job = crate::chat::composer_job(buf.as_str(), wrap);
                 ui.fonts_mut(|f| f.layout_job(job))

@@ -20,13 +20,21 @@ use parking_lot::{Condvar, Mutex};
 
 use super::mp4::{Film, Track};
 use super::sound::Sound;
-use super::video::{Decoder, Picture, colors};
+use super::video::{Decoder, Picture, SPARE, colors};
 use super::{Bytes, Trouble};
 use crate::audio::device::OutputDevice;
 use crate::state::Colors;
 
-/// Pictures decoded ahead.
-const AHEAD: usize = 5;
+/// Pictures decoded ahead: this many, or as many as this much holds of them (three at the least).
+const AHEAD: usize = 4;
+const AHEAD_HOLDS: usize = 16 << 20;
+/// Left paused this long, or at its end this long, what decodes it is let go of, and what's open of it (a
+/// hundred megabytes, and the graphics card's decoder). It starts again when it's played on, from where it
+/// was.
+const PAUSED: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(20) };
+const ENDED: Duration = if cfg!(test) { Duration::from_millis(400) } else { Duration::from_secs(2) };
+/// And the speakers, after this long with nothing to say: a PC doesn't go to sleep while they're open.
+const QUIET: Duration = Duration::from_secs(3);
 /// Sound handed to the speakers ahead, in milliseconds: enough for a busy moment, little enough that
 /// Pause is at once.
 const FED: f32 = 60.0;
@@ -60,6 +68,8 @@ pub struct Seen {
     pub late: u32,
     /// What decodes it.
     pub decoder: String,
+    /// Left alone, it has let go of that till it's played on.
+    pub at_rest: bool,
 }
 
 struct Wish {
@@ -159,7 +169,7 @@ impl Player {
     ) -> Player {
         let from = from.clamp(0, film.length.max(0));
         let wish = Arc::new((Mutex::new(Wish { playing: true, go: None, volume, over: false }), Condvar::new()));
-        let seen = Arc::new(Mutex::new(Seen { state: State::Starting, at: from, silent: None, late: 0, decoder: String::new() }));
+        let seen = Arc::new(Mutex::new(Seen { state: State::Starting, at: from, silent: None, late: 0, decoder: String::new(), at_rest: false }));
         let length = film.length;
         let q = Arc::new(Queue { st: Mutex::new(Ahead { from, ..Default::default() }), changed: Condvar::new(), now: AtomicI64::new(from) });
         let (f, s, d) = (film.clone(), src.clone(), q.clone());
@@ -243,7 +253,20 @@ struct Ahead {
     failed: Option<Trouble>,
     spare: Vec<Vec<u8>>,
     decoder: String,
+    /// What decodes them has been let go of (see `PAUSED`).
+    at_rest: bool,
+    /// It's starting again after that, and has none to show yet: it's waited for.
+    waking: bool,
     over: bool,
+}
+
+impl Ahead {
+    /// Room of a picture that's been shown, for one to come.
+    fn give(&mut self, room: Vec<u8>) {
+        if self.spare.len() < SPARE {
+            self.spare.push(room);
+        }
+    }
 }
 
 /// The first piece to read to show what's at `from`: the last whole picture shown before it.
@@ -265,15 +288,15 @@ fn decode(film: &Film, src: &dyn Bytes, q: &Queue) {
         q.changed.notify_all();
     };
     let Some(track) = &film.picture else { return fail(Trouble::Broken("there's no picture in it".into())) };
-    let mut decoder = match Decoder::new(track, false) {
-        Ok(d) => d,
-        Err(e) => return fail(e),
-    };
-    q.st.lock().decoder = decoder.name();
+    let most = (AHEAD_HOLDS / (track.size.0 as usize * track.size.1 as usize * 3 / 2).max(1)).clamp(3, AHEAD);
+    // (None: it's at rest, or hasn't started.)
+    let mut decoding: Option<Decoder> = None;
     let (mut epoch, mut from) = (0u64, q.st.lock().from);
     let (mut i, mut ended) = (whole_before(track, from), false);
     // (Pictures decoded since it was last sent somewhere: none yet, a mistake there's the decoder's.)
     let mut fresh = true;
+    // When the last picture that's gone ahead is shown.
+    let mut last: Option<i64> = None;
     loop {
         // Something to do: sent elsewhere, or there's room for another.
         let sent = {
@@ -286,26 +309,66 @@ fn decode(film: &Film, src: &dyn Bytes, q: &Queue) {
                     (epoch, from) = (st.epoch, st.from);
                     break true;
                 }
-                if st.done || st.failed.is_some() || st.pictures.len() >= AHEAD {
-                    q.changed.wait(&mut st);
+                if st.done || st.failed.is_some() || st.pictures.len() >= most {
+                    let alone = if st.done && st.pictures.is_empty() { ENDED } else { PAUSED };
+                    if decoding.is_none() {
+                        q.changed.wait(&mut st);
+                    } else if q.changed.wait_for(&mut st, alone).timed_out() {
+                        st.spare = Vec::new();
+                        st.at_rest = true;
+                        parking_lot::MutexGuard::unlocked(&mut st, || {
+                            decoding = None;
+                            src.rest();
+                        });
+                    }
                     continue;
                 }
-                while let Some(room) = st.spare.pop() {
-                    decoder.reuse(room);
+                if let Some(d) = &mut decoding {
+                    while let Some(room) = st.spare.pop() {
+                        d.reuse(room);
+                    }
                 }
                 break false;
             }
         };
         if sent {
-            (i, ended, fresh) = (whole_before(track, from), false, true);
-            if let Err(e) = decoder.reset() {
+            (i, ended, fresh, last) = (whole_before(track, from), false, true, None);
+            if let Some(Err(e)) = decoding.as_mut().map(Decoder::reset) {
                 fail(Trouble::Broken(e));
             }
+        }
+        let decoder = match &mut decoding {
+            Some(d) => d,
+            None => {
+                q.st.lock().waking = last.is_some();
+                let d = match Decoder::new(track, false) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        fail(e);
+                        // (Nothing to do till it's sent somewhere, and tried again then.)
+                        continue;
+                    }
+                };
+                // Woken up in the middle: on from the picture after the last there was, from the whole one
+                // before it.
+                if let Some(t) = last {
+                    (i, from, ended, fresh) = (whole_before(track, t), t + 1, false, true);
+                }
+                let mut st = q.st.lock();
+                st.decoder = d.name();
+                st.at_rest = false;
+                drop(st);
+                decoding.insert(d)
+            }
+        };
+        if sent {
             continue;
         }
         if let Some(p) = decoder.take() {
             let mut st = q.st.lock();
             if st.epoch == epoch {
+                last = Some(p.when);
+                st.waking = false;
                 st.pictures.push_back(p);
                 fresh = false;
                 q.changed.notify_all();
@@ -316,7 +379,7 @@ fn decode(film: &Film, src: &dyn Bytes, q: &Queue) {
             if ended {
                 let mut st = q.st.lock();
                 if st.epoch == epoch {
-                    st.done = true;
+                    (st.done, st.waking) = (true, false);
                     q.changed.notify_all();
                 }
             } else {
@@ -508,8 +571,9 @@ struct Clocked<'a> {
 
 impl Clocked<'_> {
     fn say(&self, state: State, at: i64) {
+        let at_rest = self.q.st.lock().at_rest;
         let mut s = self.seen.lock();
-        (s.at, s.late) = (at, self.late);
+        (s.at, s.late, s.at_rest) = (at, self.late, at_rest);
         if s.state != state {
             s.state = state;
             s.decoder = self.q.st.lock().decoder.clone();
@@ -528,7 +592,7 @@ impl Clocked<'_> {
         st.epoch += 1;
         st.from = to;
         let old: Vec<_> = st.pictures.drain(..).map(|p| p.i420).collect();
-        st.spare.extend(old);
+        old.into_iter().for_each(|room| st.give(room));
         st.done = false;
         if !matches!(st.failed, Some(Trouble::Cant(_))) {
             st.failed = None;
@@ -548,6 +612,8 @@ impl Clocked<'_> {
         // They take sound faster than it plays (a stand-in for a sound card there isn't): no clock.
         let mut free = false;
         let mut opened: Option<Instant> = None;
+        // Since when they've had nothing to say.
+        let mut quiet: Option<Instant> = None;
         // Up to where the speakers have been fed.
         let mut fed = from;
         let mut clock = Clock { at: from as f64, since: None };
@@ -579,13 +645,17 @@ impl Clocked<'_> {
             }
             let (ahead, done, reading, failed) = {
                 let st = self.q.st.lock();
-                (st.pictures.len(), st.done, st.reading, st.failed.clone())
+                (st.pictures.len(), st.done, st.reading || st.waking, st.failed.clone())
             };
             if let Some(t) = failed {
                 clock.run(false);
                 self.say(State::Failed(t), clock.now());
                 self.rest(Duration::from_millis(200));
                 continue;
+            }
+            if out.is_some() && quiet.is_some_and(|t| t.elapsed() > QUIET) {
+                crate::drop_later(out.take());
+                opened = None;
             }
             let now = clock.now();
             // More of it's asked for before it's needed.
@@ -598,6 +668,7 @@ impl Clocked<'_> {
                 clock.run(false);
                 clock.set(length);
                 self.say(State::Over, length);
+                quiet = quiet.or_else(|| Some(Instant::now()));
                 self.rest(Duration::from_millis(500));
                 continue;
             }
@@ -609,6 +680,7 @@ impl Clocked<'_> {
             let hungry = if waiting { ahead < 3 && !done } else { ahead == 0 && !done && reading };
             waiting = !first && (hungry || sound_waits.is_some());
             let running = playing && !first && !waiting;
+            quiet = if running { None } else { quiet.or_else(|| Some(Instant::now())) };
 
             // The speakers.
             if running && heard.is_some() {
@@ -671,7 +743,7 @@ impl Clocked<'_> {
                 while st.pictures.front().is_some_and(|p| first && due.is_none() || p.when <= now + 2_000 && !first) {
                     if let Some(p) = std::mem::replace(&mut due, st.pictures.pop_front()) {
                         self.late += 1;
-                        st.spare.push(p.i420);
+                        st.give(p.i420);
                     }
                 }
                 if due.is_some() {
@@ -682,7 +754,7 @@ impl Clocked<'_> {
             if let Some(p) = due {
                 first = false;
                 if let Some(room) = show(p, colors) {
-                    self.q.st.lock().spare.push(room);
+                    self.q.st.lock().give(room);
                 }
             } else if first && done {
                 // (Sent past its last picture: there's nothing more to show.)

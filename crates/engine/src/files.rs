@@ -283,14 +283,27 @@ impl Keeper {
                 over.push(old);
             }
         }
-        if !over.is_empty() {
-            let mut by = self.0.by.lock();
-            let tx = by.get_or_insert_with(|| putting_by(self.0.dir.clone()));
-            for old in over {
-                let _ = tx.send(old);
-            }
-        }
+        self.send_by(over);
         k
+    }
+
+    /// (0.16.25) The same for a piece of something big (a film's part): put by at once, not kept in memory
+    /// for being the newest. Whoever has it open still does.
+    pub fn keep_by(&self, bytes: Arc<Vec<u8>>) -> Kept {
+        let k = Kept::from(bytes);
+        self.send_by(vec![k.clone()]);
+        k
+    }
+
+    fn send_by(&self, files: Vec<Kept>) {
+        if files.is_empty() {
+            return;
+        }
+        let mut by = self.0.by.lock();
+        let tx = by.get_or_insert_with(|| putting_by(self.0.dir.clone()));
+        for f in files {
+            let _ = tx.send(f);
+        }
     }
 }
 
@@ -420,6 +433,22 @@ mod tests {
         assert!(here(&c) <= FRESH, "reading one doesn't keep it in memory");
         drop(c);
         std::fs::remove_dir_all(&dir).expect("nothing's left holding the folder");
+    }
+
+    /// (0.16.25) A piece of something big is put by at once, and is there as it was; while someone has it
+    /// open, that's the one copy of it.
+    #[test]
+    fn a_big_piece_is_put_by_at_once() {
+        let dir = folder("big");
+        let keeper = Keeper::new(dir.clone());
+        let b = Arc::new(file(7, 8 << 20));
+        let k = keeper.keep_by(b.clone());
+        until("it's put by", || !k.in_memory());
+        assert!(Arc::ptr_eq(&b, &k.bytes().unwrap()));
+        drop(b);
+        assert!(*k.bytes().unwrap() == file(7, 8 << 20));
+        drop((k, keeper));
+        until("nothing's left there", || std::fs::remove_dir_all(&dir).is_ok());
     }
 
     /// What's on the disk is nobody's to read, and nothing's there once Pyr has closed.

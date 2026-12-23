@@ -5,7 +5,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 
@@ -62,9 +62,12 @@ struct Here {
     failed: Option<String>,
     /// The part read last, open: pieces are read one after another out of the same one.
     open: Option<(u64, Arc<Vec<u8>>)>,
-    /// And the one before it: the picture's pieces and the sound's can be in two.
-    before: Option<(u64, Arc<Vec<u8>>)>,
+    /// And the one before it, and when it was last read: the picture's pieces and the sound's can be in
+    /// two. It's let go of once nothing's been in it for `LATELY`.
+    before: Option<(u64, Arc<Vec<u8>>, Instant)>,
 }
+
+const LATELY: Duration = Duration::from_millis(1500);
 
 impl Parts {
     /// A file of `len` bytes in parts of `part`; `ask` has one fetched (and returns at once).
@@ -82,7 +85,7 @@ impl Parts {
         if bytes.len() as u64 != self.size_of(i) {
             return self.failed("A part of it came out a different size than was sent.".into());
         }
-        let kept = self.keeper.keep(Arc::new(bytes));
+        let kept = self.keeper.keep_by(Arc::new(bytes));
         let mut st = self.st.lock();
         st.asked.remove(&i);
         st.parts.insert(i, kept);
@@ -140,14 +143,21 @@ impl Parts {
             if self.stopped() || !go() {
                 return Err(Trouble::Stopped);
             }
-            if let Some((_, b)) = st.open.iter().chain(&st.before).find(|(n, _)| *n == i) {
+            if let Some(b) = st.open.as_ref().filter(|(n, _)| *n == i).map(|(_, b)| b.clone()) {
+                if st.before.as_ref().is_some_and(|(_, _, read)| read.elapsed() > LATELY) {
+                    st.before = None;
+                }
+                return Ok(b);
+            }
+            if let Some((_, b, read)) = st.before.as_mut().filter(|(n, ..)| *n == i) {
+                *read = Instant::now();
                 return Ok(b.clone());
             }
             if let Some(kept) = st.parts.get(&i).cloned() {
                 drop(st);
                 let b = kept.bytes().ok_or_else(|| Trouble::Gone("It couldn't be read back.".into()))?;
                 let mut st = self.st.lock();
-                st.before = st.open.take();
+                st.before = st.open.take().map(|(n, b)| (n, b, Instant::now()));
                 st.open = Some((i, b.clone()));
                 return Ok(b);
             }
@@ -172,6 +182,10 @@ impl Parts {
 impl Bytes for Parts {
     fn len(&self) -> u64 {
         self.len
+    }
+
+    fn rest(&self) {
+        Parts::rest(self);
     }
 
     fn read(&self, at: u64, n: usize) -> Result<Vec<u8>, Trouble> {

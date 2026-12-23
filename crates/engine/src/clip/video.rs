@@ -24,6 +24,8 @@ pub struct Picture {
 
 /// Bigger than this isn't played (8K's as big as it goes).
 const MOST: usize = 8192;
+/// Room of pictures shown already that's kept for the next ones, at the most.
+pub(super) const SPARE: usize = 2;
 
 pub struct Decoder {
     how: How,
@@ -150,7 +152,7 @@ impl Decoder {
 
     /// Room for the next pictures: one's that nobody shows any more.
     pub fn reuse(&mut self, room: Vec<u8>) {
-        if self.spare.len() < 8 {
+        if self.spare.len() < SPARE {
             self.spare.push(room);
         }
     }

@@ -34,6 +34,12 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - Markdown, replies, **@mentions** (people, roles, @everyone and @here, suggested as you
   type), reactions, edits, typing indicators and history. Deleting a message asks first,
   showing the message and what goes with it (hold Shift to delete straight away).
+- **Channel lists fold** (0.16.25), like Discord's: click Text channels or Voice channels to put
+  a list away. What you have open, the call you're in and unread news stay in view, and folded
+  voice channels say how many people are in them.
+- **The menu under a server's name** (0.16.25): invite people, its settings, a new channel, what
+  it pings you for, muting it, hiding the channels you've muted, copying its info for a bug
+  report, leaving.
 - **Pictures**: PNG, JPEG, GIF or WebP, up to 10 per message and 10 MB each. Add them with
   the **+** button, drag them in, or paste them with Ctrl+V. Animated GIFs play.
 - **GIF search**: type `/giphy` or `/klipy`, or click the GIF button (powered by GIPHY and
@@ -42,6 +48,10 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   title and channel under its message; click it to watch on YouTube. A link written
   `<like this>` shows none, as in Discord. They come straight from YouTube (only its own
   addresses), and Settings → Appearance turns them off.
+- **Link previews** (0.16.25, by Kainz): any other page linked in chat shows its title, a few
+  lines and its picture. They come inside the message, encrypted like the rest of it: the Pyr of
+  whoever writes the link asks the page, and the people reading ask it nothing, so posting a
+  link never tells anyone who looked. `<like this>` shows none here too.
 - **Favorites**, like Discord's, for GIFs from GIPHY and KLIPY and for pictures people post
   (memes): point at one, in chat or in the GIF picker, and click the star in its corner.
   They wait in the GIF picker's first tab, ready to send on any server (a favorite picture is
@@ -64,6 +74,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **Direct messages** with anyone you share a server with. Other members can't see them,
   and like everything written in Pyr they're end-to-end encrypted (0.9): the server keeps
   only ciphertext, so whoever runs it can't read them.
+- **Send any file** in a direct message or group, up to 2 GB (the server keeps it 7 days). An
+  **MP4 or MOV plays right there** (0.16.25), full screen too, and jumps to where you click
+  without downloading the rest.
 - **Call friends**, like Discord: the call and video buttons at the top of a direct message,
   or **Call** when you right-click someone's name. It rings them for 30 seconds, about as long
   as Discord does (with Accept and Decline, a Windows notice and a flashing taskbar button if
@@ -152,8 +165,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **End-to-end encryption** of all voice, video, screen and stream sound. Keys rotate
   whenever someone joins or leaves; the server only relays what it can't read. Everyone
   sees a *call code*: if the codes match, nobody (not even the server) can listen in.
-- Text messages and pictures are stored on your server (like Discord's), not end-to-end
-  encrypted.
+- **Text messages, pictures and files** are end-to-end encrypted too (0.9): your server keeps
+  them, and can't read them.
 - **No accounts**: your identity is a key pair on your PC, and the same identity works on
   every server.
 - **Make sure it's them**, without reading out codes: right-click someone (or click their
@@ -320,6 +333,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   Pyr** once there's one) looks right away instead of waiting.
 - On Windows it lives by the clock (closing the window keeps you in voice), and can start
   with Windows, straight into the tray.
+- **A custom status** (0.16.25), like Discord's: a few words, an emoji or both, by your name and
+  on your card, until you clear it or for as long as you pick.
 - **Idle**, like Discord: five minutes away from the keyboard and mouse (and quiet in calls)
   and you show with a yellow moon instead of the green dot, back to green the moment you
   return. Click your name at the bottom left to say you're idle yourself.
@@ -828,7 +843,7 @@ through it. Renting is tested against a stand-in for DigitalOcean's API that fol
 documented requests and answers. **Not tested here: the real DigitalOcean API and
 payment** (the sandbox can't reach DigitalOcean), and real cloud firewalls.
 
-Known gaps: pictures are the only attachments (no other files yet), no message search or threads, no macOS app, screen sharing on
+Known gaps: files other than pictures go in direct messages and groups only, no message search or threads, no macOS app, screen sharing on
 GNOME's and KDE's Wayland isn't implemented (Hyprland, Sway and X11 work), stream sound is Windows-only, software H.264 only (no GPU
 encoding yet), no simulcast, no mobile or web client. The roadmap is in
 [ARCHITECTURE.md](ARCHITECTURE.md#roadmap).

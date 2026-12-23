@@ -136,8 +136,21 @@ read (as before), and whoever it lets in gets the keys: a server owner who adds 
 gives someone a role, lets them read what came before. Messages from before 0.9 stay as
 they were stored (not encrypted). There's no forward secrecy against a stolen identity: with
 someone's identity file, their history can be fetched and opened, as it could be read
-before. Third parties: GIF links and pyr.gg invite cards in messages are fetched by the
-reading Pyrs, as before.
+before. Third parties: GIF links, YouTube links and pyr.gg invite cards in messages are fetched
+by the reading Pyrs, as before, each only from its own site.
+
+**Links' cards** (0.16.25, `app::links`; Kainz's): what a page says of itself (its Open Graph and
+Twitter tags) and its picture. The Pyr of whoever writes the link reads the page, starting as it's
+pasted or finished; the message waits for it 2.5 s at the most, and what's written after it waits
+with it (`Shared::leaving`), so nothing changes places. The card goes inside the message
+(`sealed::LinkCard`), its picture (at most 200 KB, no bigger than it's shown) as one more of its
+sealed attachments, named only in the card, so an older Pyr shows the link alone. Readers ask
+nothing of the page: anyone can post a link, and asked by its readers a site would learn who they
+are and when they looked. A reader shows what came as what someone wrote: each part on one line and
+cut to length, only for a link that's in the message, and always with the link's real address. The
+writer's Pyr asks no address on its own PC or network, at any step a page sends it on to
+(`Outside`), reads 1 MB of a page and 8 MB of a picture at the most, and nothing's asked for what an
+add-on sends. An edit keeps the cards of the links still in it.
 
 ## Making sure it's them (0.7.6)
 
@@ -198,6 +211,13 @@ mouse, nor at what was held as it was set, nor at Win+L (the PC locked on the wa
 counts for a second and a half after the Windows key goes down); from any of a person's PCs, on
 all of them. It moves nobody to the AFK channel (that goes by being away) and lasts no longer
 than Pyr's open.
+
+**A custom status** (0.16.25, `app::custom_status`): words and emoji, and until when if a time was
+picked. The app keeps it and says it to each server it connects to (`SetCustomStatus`,
+`CUSTOM_STATUS_FEATURE`, a rate limit of its own); the server shows it as `Member::custom` while a
+connection of theirs is up and they aren't invisible, the last one said when it's said from two
+PCs, and it's gone from everyone's Pyr the moment its time is up, by their own clock as well as the
+server's word.
 
 **Shortcuts that work anywhere** (`engine::hotkey`): push-to-talk, the mute shortcut, the
 soundboard's keys and the AFK key. On Windows and X11 the keys held are read every 8 to 12 ms,
@@ -413,6 +433,30 @@ capture → latest-frame slot (never queues stale frames) → encoder thread:
 - Receive: a frame that's missing is waited for (0.45 to 1.2 s, it's being sent again), then the
   decoder waits for the next keyframe and asks for one. Decoded frames land in a store that holds only
   the newest, as their decoder made them; the graphics card works out the picture.
+
+## Films in a conversation (0.16.25)
+
+An MP4 or a MOV sent as a file plays where it was sent (`engine::clip`; in the app, `films.rs`).
+The server keeps it in parts of 8 MB, each sealed, so what's asked for is the part the next
+picture's in: a two-hour film starts, and jumps to its middle, without the rest of it.
+
+- **What's in it** (`clip::mp4`): only the boxes that say what's where are read, at the end of the
+  file for a recording, at its start for one made for the web, or every few seconds for a fragmented
+  one. The file's from someone else: every size and table in it is checked against what's there.
+- **Its pictures** are the system's own decoders' to make: Media Foundation on the graphics card on
+  Windows, the PC's own ffmpeg on Linux (libavcodec, found as Pyr runs, versions 58 to 75, and tried
+  with a picture before it's believed), so HEVC, AV1 and VP9 play where the PC has them; OpenH264
+  otherwise, for H.264. Its sound is Symphonia's and Opus's, and 5.1 AAC Windows'.
+- **In step** (`clip::player`): the sound card's clock leads, and each picture goes up as the sound
+  gets to it (within 2 ms), on a stream of its own as notification sounds are: a call's sound has
+  nothing to do with it. A sound card that takes sound faster than it's played isn't believed, and
+  the PC's clock leads instead.
+- **Before it's played**, only what its first picture takes is fetched (one or two parts), and in a
+  call at 3 MB/s at the most. What's come is put by on the disk at once, encrypted again with a key
+  that's only in memory. One that can't be played says why, and can be saved as before.
+- **Left alone**, two seconds after its end or twenty paused, it lets go of its decoder, what's open of
+  it and the speakers (a PC doesn't go to sleep while a sound stream's open); played on, it starts them
+  again from the last whole picture, and nothing's shown twice or left out.
 
 ## Zooming in on a share (0.16.24)
 
@@ -768,8 +812,9 @@ What one person, or one place, can use up on a server (`server/src/hub.rs`, `con
 
 ## Threat model in short
 
-- A malicious **server** can read and alter text chat, see metadata, drop or delay media,
-  and refuse service. It can't decrypt or forge voice/video/stream sound, can't
+- A malicious **server** can see metadata (who wrote when and where), drop or delay messages
+  and media, and refuse service. It can't read or change messages, pictures and files (0.9), can't
+  decrypt or forge voice/video/stream sound, can't
   impersonate an identity (logins are signatures), and can't substitute call keys without
   the call code changing. It can show you someone else under a name you know, which is what
   making sure of people (and its red shield) is for; it can withhold vouches, never forge one.
@@ -780,6 +825,9 @@ What one person, or one place, can use up on a server (`server/src/hub.rs`, `con
   GIF loads to go through a server ("Do not proxy requests to GIPHY"), and KLIPY also wants
   each app to search it directly, so the owner's keys are sent to every member's app. An
   owner should use keys made just for their server, and change them if they're misused.
+- **Hearing of an update** (0.16.25): a server says which Pyr it runs (`Ready::version`), so the
+  moment one's updated, everyone on it looks for the new version instead of at the next few hours'
+  turn. It's only a nudge to look: what's found is checked as below, whoever said so.
 - **Updates** are signed (Ed25519) release files with dates: an app takes no file past its
   date or older than one it has seen. On Linux the package is checked again as root, in a
   folder only root can write, and installed from there.
@@ -808,7 +856,7 @@ In rough priority order:
 7. Opus 1.5/1.6 neural features (deep PLC, NoLACE) and DRED once its format is final;
    RED (redundant audio) under heavy loss.
 8. MLS (`openmls`) for key management in big calls and big encrypted conversations.
-9. Bots as members; attachments beyond pictures, threads, search. (Apps came in 0.7.2,
+9. Bots as members; files in channels, threads, search. (Apps came in 0.7.2,
    Rust only: the kit is a Rust crate, and apps come as Rust source that's built from it.)
 10. A web client over WebTransport + WebCodecs, then mobile.
 11. H.264 licensing: OpenH264 here is compiled from source, which Cisco's patent license

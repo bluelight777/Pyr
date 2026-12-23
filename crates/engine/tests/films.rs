@@ -82,8 +82,10 @@ async fn a_film_sent_in_a_direct_message_plays_there() {
     let first = b.video_frame(sent.key).expect("its picture's up");
     assert_eq!((first.width, first.height), (320, 180), "as it's stored: its card turns it");
 
-    // Played: one picture after another, to its end.
+    // Played: one picture after another, to its end. (And saved while it is.)
     let p = b.play_film(&sent, opened, 0, 0.0);
+    let to = temp_dir("saved").join("turned.mp4");
+    b.save_dm_file(&key, &film.id, to.clone()).unwrap();
     let mut shown = std::collections::BTreeSet::new();
     let t = Instant::now();
     while p.seen().state != State::Over {
@@ -97,8 +99,6 @@ async fn a_film_sent_in_a_direct_message_plays_there() {
     b.film_stopped(&sent);
 
     // It's a file all the same: saved, it's what was sent.
-    let to = temp_dir("saved").join("turned.mp4");
-    b.save_dm_file(&key, &film.id, to.clone()).unwrap();
     wait_for("it saved", 20, || b.state().servers[0].dm_saves.get(&film.id).is_some_and(|d| d.finished)).await;
     assert_eq!(std::fs::read(&to).unwrap(), real);
 

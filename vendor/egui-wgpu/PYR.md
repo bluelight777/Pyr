@@ -23,6 +23,10 @@ Pyr's app tries it against the sums themselves and against what the processor ma
 rounding. eframe's `video.rs` is what the app uses, and its `native/video_gl.rs` does the same with
 OpenGL.
 
+(0.16.25) How brightness and colors add up goes with the frame (`Colors`): a screen share's or a camera's is
+BT.601 with limited range, as it was, and a film's is whatever its file says (HD video is BT.709, and some
+films use all of the range). The sums go to the card as they are for each (`Colors::sums`).
+
 ## A graphics card that goes away (`src/winit.rs`)
 
 It doesn't stop the program: the painter says so (`Painter::gone`), and can be closed and opened again on the

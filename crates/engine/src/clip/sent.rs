@@ -39,6 +39,13 @@ pub struct Sent {
     shared: Arc<Shared>,
 }
 
+impl Sent {
+    /// Play was pressed: what's still to come of it comes as fast as it can.
+    pub fn hurry(&self) {
+        self.playing.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Drop for Sent {
     fn drop(&mut self) {
         self.parts.stop();
@@ -122,7 +129,7 @@ impl Engine {
     /// Plays a film from `from` (in millionths of a second), `volume` loud (0 to 1), on the speakers picked
     /// in Settings.
     pub fn play_film(&self, sent: &Arc<Sent>, film: Arc<Film>, from: i64, volume: f32) -> Player {
-        sent.playing.store(true, Ordering::Relaxed);
+        sent.hurry();
         sent.parts.again();
         let (store, key) = (self.shared.films.clone(), sent.key);
         let (shared, repaint) = (self.shared.clone(), self.shared.repaint.clone());

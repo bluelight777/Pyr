@@ -673,6 +673,46 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.25 (Dec 23): Kainz's pull request (#5), with his icons and link previews; films play in a
+conversation; a custom status; lists that fold; the menu under a server's name; a ping the moment an update's
+out; and voice that keeps its place on a busy PC (Kainz's issue #6). Blue: "we have a pull request from
+[Kainz] please merge and push out a pyr update in the next version"; "make it so I can see the .mp4"; "Prog is
+on Omachy and he his version number and update button is on the left, it should be on the top. Also, I want you
+to ping people's Pyr with the update once it lands."; "make sure the update show's on Windows too"; "allow
+channels to minimize/maximize like Discord. when the channel is hidden, show the number of people in the call";
+"make this menu under the server name."; of Discord's custom status, "add this too."
+- The pull request is merged as he wrote it, his three commits in the history: every icon drawn again from one
+  set of shapes (`icon_art.rs`), cards for pages linked in chat, Edit Profile on my own card, a plain slider for
+  the soundboard. Where both sides had built the same thing (the menu, the folding, the status) it's one, with
+  the best of both.
+- One thing of it works another way: a page linked in chat was asked by the PC of everyone who read the message.
+  Anyone can post a link, so anyone could have learned the address of whoever looked at it, and when. Now the
+  Pyr of whoever writes the link asks, and the card goes inside their message, its picture with it, encrypted
+  as the rest is (ARCHITECTURE.md, "Links' cards"). It looks the same. Tried with pages made up for it, served
+  on the same PC: only the writer's Pyr asked them anything; 0.16.24 beside it shows the link as it always did.
+- Voice on a busy PC (issue #6, Kainz's find and his fix). Blue, of it: "add this into it too, and give Kain
+  credit". That's the voice call's lock opened for one line of `audio/mod.rs`, and nothing of what makes the
+  sound: Pyr asks Windows to run its audio thread as "Pro Audio", and the next line set a priority by hand,
+  which takes that back. So it ran at 10 of Windows' 31, or at 8 in a Pyr started at a low priority, where Pro
+  Audio is 24. Measured on Blue's PC, a thread with 3 ms of work every 10 ms sharing a core with a busy program:
+    beside an ordinary one, Pyr at a low priority    246 of 400 turns missed  ->  0
+    beside a game that asks for high priority         39 of 400, up to 135 ms late  ->  0, 3 ms at the worst
+    the same with 8.5 ms of work (a slow PC)         395 of 400, over a second late  ->  0
+  A low priority Pyr was started at (an update's new Pyr is started by the old one, and has its priority) ends
+  as it starts now, so its window and its shares aren't behind everything either. What he saw besides is left as
+  it was: voice isolation turning him down now and then, and Opus told to expect 10% of packets lost (Discord
+  says 30, and asks for lost ones again), are how calls sound.
+- Films (`engine::clip`): an MP4 or MOV sent in a direct message shows its first picture and plays there, full
+  screen too, from anywhere in it. Every test film comes out byte for byte as ffmpeg decodes it, sound within
+  2 ms of the picture. A 1080p60 recording plays in 92 MB on Blue's PC, 99 in a call with voice isolation, and
+  Pyr is back at 15 (32 in the call) half a minute after its end: what decodes it, its parts and the speakers
+  are let go of, and start again when it's played on. ARCHITECTURE.md, "Films in a conversation".
+- A custom status, for as long as you pick; a server without it says so in its window. Folded lists keep what's
+  open, the call you're in and news in view, and folded voice channels say how many people are in them.
+- The version and the Update button are on top on Linux too, and a server tells its people's Pyrs which version
+  it runs, so they look for an update the moment there's one, and ping.
+@@RELEASED@@
+
 0.16.24 (Dec 23): less than a third of the memory and the processor; a graphics card that goes away takes
 nothing with it; a game's share that keeps its frame rate, and says what's slow; zoom on a share; the tray
 fire; one soundboard volume; what the AFK channel does. Blue:

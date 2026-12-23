@@ -117,7 +117,9 @@ impl PyrApp {
         let mut done = false;
         let area = egui::Area::new(egui::Id::new("server-menu")).order(egui::Order::Foreground).fixed_pos(pos2(under.left() + 8.0, under.bottom() + 6.0)).constrain(true).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).fill(theme::SIDE_DARK()).inner_margin(6).corner_radius(8).show(ui, |ui| {
-                ui.set_width(under.width() - 16.0 - 14.0);
+                // (As wide as the channel list, or as its longest words need: some skins' letters are wide.)
+                let need = ["Notification settings", "Hide muted channels"].map(|t| ui.painter().layout_no_wrap(t.into(), theme::font(14.0), theme::TEXT()).size().x + 56.0);
+                ui.set_width((under.width() - 16.0 - 14.0).max(need[0]).max(need[1]));
                 ui.spacing_mut().item_spacing.y = 1.0;
                 if row(ui, "Invite people", false, icons::add_person) {
                     acts.extend(crate::dialogs::open_invite(&mut self.ui.dialog, &key));

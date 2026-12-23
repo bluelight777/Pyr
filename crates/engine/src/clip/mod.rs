@@ -44,6 +44,8 @@ pub trait Bytes: Send + Sync {
     }
     /// These will be read before long: they may be asked for.
     fn soon(&self, _at: u64, _n: usize) {}
+    /// Nobody's reading it for now: what's open of it needn't be.
+    fn rest(&self) {}
 }
 
 /// Why a film doesn't play.
@@ -308,6 +310,35 @@ mod tests {
         p.play(true);
         wait(&p, "it from the start", 5, |s| s.state == State::Playing && s.at < 500_000);
         assert!(played.lock().pictures.last().unwrap().0 < 700_000);
+    }
+
+    /// Left paused, or at its end, it lets go of what decodes it and what plays its sound, and goes on from
+    /// where it was all the same: every picture once, and in order.
+    #[test]
+    fn a_film_left_alone_rests_and_goes_on() {
+        let (p, played) = start(SMALL, 0);
+        wait(&p, "it playing", 10, |s| s.state == State::Playing && s.at > 700_000);
+        assert!(!p.seen().at_rest);
+        p.play(false);
+        wait(&p, "it to rest", 10, |s| s.state == State::Paused && s.at_rest);
+        let (at, n) = (p.seen().at, played.lock().pictures.len());
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!((p.seen().at, played.lock().pictures.len()), (at, n), "it stays where it was");
+        p.play(true);
+        wait(&p, "its end", 10, |s| s.state == State::Over);
+        {
+            let played = played.lock();
+            assert!(played.pictures.len() + p.seen().late as usize >= 58, "{} pictures, {} late", played.pictures.len(), p.seen().late);
+            assert!(played.pictures.windows(2).all(|w| w[0].0 < w[1].0 && w[1].0 - w[0].0 < 200_000), "each once, in order, none left out");
+        }
+        wait(&p, "it to rest at its end", 10, |s| s.at_rest);
+        // From the start again, and sent elsewhere while it rests.
+        p.play(true);
+        wait(&p, "it from the start", 5, |s| s.state == State::Playing && s.at < 500_000 && !s.at_rest);
+        p.play(false);
+        wait(&p, "it to rest again", 10, |s| s.at_rest);
+        p.go_to(1_500_000);
+        wait(&p, "the picture there", 5, |s| s.state == State::Paused && played.lock().pictures.last().is_some_and(|q| (1_500_000..1_570_000).contains(&q.0)));
     }
 
     /// One that's damaged says so or plays what there is of it, and never takes anything down with it.

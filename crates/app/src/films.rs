@@ -444,6 +444,9 @@ impl PyrApp {
         if start {
             // (Pressed before it's known what's in it: it plays as soon as it is.)
             f.wanted = f.film.is_none();
+            if f.wanted {
+                f.sent.hurry();
+            }
             if let Some(film) = f.film.clone() {
                 let from = if f.at >= film.length - 200_000 { 0 } else { f.at };
                 f.player = Some(self.engine.play_film(&f.sent, film, from, loud));
@@ -530,7 +533,9 @@ impl PyrApp {
                 return true;
             }
             f.held = None;
-            f.wanted = false;
+            if std::mem::take(&mut f.wanted) && f.player.is_none() {
+                engine.film_stopped(&f.sent);
+            }
             let away = f.drawn.elapsed();
             if let Some(p) = &f.player {
                 if p.playing() {
