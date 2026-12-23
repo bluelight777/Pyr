@@ -673,6 +673,54 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.24 (Dec 23): less than a third of the memory and the processor; a graphics card that goes away takes
+nothing with it; a game's share that keeps its frame rate, and says what's slow; zoom on a share; the tray
+fire; one soundboard volume; what the AFK channel does. Blue:
+"Discord is now using Rust in a version called Phoenix, It only uses 100MB/ram Pyr uses double that on
+average, make Pyr more efficient than the new Discord and make it uses less ram than Discord. Also solve
+Leif's issue where Pyr uses 100% when he maximizes the window and such."; "we want to lower it to less than
+100MB/s"; "also, do not degrade the quality or function of any of the features in Pyr."; "Leif keeps cutting
+out it seems to happen more when he's screen sharing. please solve"; of Gonz's share, "he's getting like 3-5
+FPS", "fix Gonz's screen share yourself"; "allow people to scroll in and out / zoom in and out while watching
+a screen sharing."; "I want Pyr to light up in the bottom right tray icon when I'm speaking. I want it to
+look amazing."; of the soundboard's button, "make it a circle like the rest", and "one bar that sets the
+volume of the soundboard no matter who's playing sounds ... but only on my end"; "Put an AFK channel:
+Deafen/Mute channel options. Make it make sense."
+- The same evening in a full server (12 members, 40 photos, 16 GIFs, 24 sounds, 38 emoji), 0.16.23 and
+  0.16.24 side by side on Blue's PC, what Task Manager shows and how much of one core:
+    in its chat                     248.6 MB, 11.9%  ->  21.1 MB, 1.0%
+    its photos and GIFs scrolled    293.8 MB, 7.8%   ->  43.8 MB, 1.6%
+    in a call                       299.6 MB, 42.2%  ->  20.7 MB, 24.2%
+    watching a 1080p60 share        343.1 MB, 120.5% ->  56.1 MB, 55.6%
+    minimized, still watching       335.1 MB, 83.2%  ->  56.5 MB, 51.5%
+    sharing a screen (another run)  424 MB, 57%      ->  124 MB, 33% (most of it NVIDIA's encoder)
+  Before what isn't in use is handed back (`engine::rest`), an empty server is 60 MB, 70 in a call.
+- Where it went: DirectX 12 alone for the window, its memory as it's needed (Windows opened the card three
+  ways at once, and set 128 MB blocks aside); the window laid out when something changes and only painted
+  again when a picture moves (eframe's `again.rs`); minimized or in the tray, asleep (its thread went round
+  and round a whole core for a hidden window: Le1f's 100%); files put by, encrypted, and sounds decoded when
+  they play; GIFs kept packed; emoji unpacked as they're shown; videos' frames to the card as their decoder
+  made them. ARCHITECTURE.md, "Staying small". The voice call isn't touched: one line of `call.rs` is
+  different, the video rate's, for the share's label.
+- Le1f cutting out: his picture was "Pyr ran into a problem and has to close ... Failed to create staging
+  buffer". That's the graphics card gone from under the window, which 0.16.23 met by starting Pyr again, out
+  of the call and back in, three times at the most however far apart, and then the message. Now eframe opens
+  the card again on the same window, in 0.1 to 0.4 s, and the call and the share carry on. Tried on Blue's PC
+  with the card taken away for real (`ID3D12Device5::RemoveDevice`) in a call and sharing, over a chat full of
+  pictures, minimized, and watching a share: the window's the same to the pixel, and nobody left the call.
+  0.16.23 beside it logged in again each time, and stayed closed the fourth. What took his card away can't be
+  seen from here; a share asks it for 223 MB now, 398 before.
+- Gonz's share (an AMD card): it was 0.16.22's; on 0.16.23 he came to 30 at 720p, 15 to 30 at 1080p, the
+  rate control's own steps on a slow road. Now what moves keeps its frame rate and gets softer; a capture
+  that misses most of what the screen shows is swapped for a copy of the screen (`video/dupl.rs`); and the
+  label on a share says what holds it back, from its sender (`video/note.rs`), so nobody has to run
+  anything to find out.
+- Zoom (`app/src/zoom.rs`): the wheel, where you point; drag; a magnifier with Reset; a small map.
+- The tray's flame flares while you're speaking (`app/src/tray_fire.rs`; the art's Higgsfield's, 28 credits,
+  Blue's OK).
+- The AFK channel: "While they're in it": Muted, Muted and deafened, or Neither, in its own Edit and in
+  Server settings (`AfkDoes`). Servers before 0.16.24 mute, and say so.
+
 0.16.23 (Dec 22): the microphone picks you up wherever you sit; the soundboard's volume and mute; a
 quiet AFK channel; the rest of the shortcuts, the idle moon and the drawings on Linux; video at its
 full speed again, and a share from any graphics card that looks after itself; Plugins called Apps.

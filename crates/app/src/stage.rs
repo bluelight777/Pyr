@@ -894,7 +894,7 @@ impl PyrApp {
                     z.step(true, now);
                     ui.close();
                 }
-                if z.on() && ui.button("Show all of it").clicked() {
+                if z.on() && ui.button("Reset zoom").clicked() {
                     z.reset(now);
                     ui.close();
                 }

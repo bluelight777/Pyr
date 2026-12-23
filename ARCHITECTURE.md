@@ -241,6 +241,18 @@ more of the processor than Discord's own).
 `examples/full_house.rs` fills a server as one is after some months, to measure in: an empty one says
 little.
 
+## When the graphics card goes away (0.16.24)
+
+Its driver is restarted or updated, a game takes the last of its memory, Windows takes it back: a graphics
+card can go from under a window at any time, and a busy PC that's sharing its screen sees it most. Pyr used
+to close and start again then, out of the call and back in. Now the window opens the card again itself, on
+the same window (`vendor/eframe/PYR.md`), and `PyrApp::card_back` has every picture made again as it's next
+shown: the fonts, the skin, emoji, chat pictures, the casino's, videos' next frames. A new cache of
+textures has to be forgotten there too. The call and a screen share never notice: they're on threads of
+their own, and the capture and its encoder look after their own graphics devices (`video::health`).
+`examples/card_lost.rs` takes the card away for real and compares pictures of the window; in a development
+build, `PYR_DEV_GPU_LOST=<seconds>` does it to all of Pyr every so often.
+
 ## The relay (SFU)
 
 - **Voice**: datagrams fan out to everyone in the channel except the sender and deafened
@@ -401,6 +413,14 @@ capture → latest-frame slot (never queues stale frames) → encoder thread:
 - Receive: a frame that's missing is waited for (0.45 to 1.2 s, it's being sent again), then the
   decoder waits for the next keyframe and asks for one. Decoded frames land in a store that holds only
   the newest, as their decoder made them; the graphics card works out the picture.
+
+## Zooming in on a share (0.16.24)
+
+The wheel over a share you're watching goes in where the pointer is, to eight times (`app::zoom`). It's this
+window's alone: nothing's sent, and nobody else's view changes. A share's `Zoom` is how many times as big,
+and which spot of the picture is in the middle, so it's the same place in it whatever size the share comes in
+or is shown at, in its tile or full screen. What's drawn on it goes by where the whole picture would be
+(`ShareInk::img`, past the tile's edges), so it lands on the same spot of the sharer's screen.
 
 ## Drawing on a screen share (0.16.22)
 

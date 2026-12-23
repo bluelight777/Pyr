@@ -132,6 +132,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - A game keeps its frame rate when a connection's slow, and gets a little softer instead
   (0.16.24); text stays sharp. The label on a share you're watching says what's holding it back,
   if anything is: point at it for the rest.
+- **Zoom in on a share** (0.16.24): roll the mouse wheel over it, and it goes in where you point;
+  drag to move around. The magnifier by the full screen button does it with clicks, and Reset
+  shows all of it again. In the call and full screen, and only for you.
 - Grid or speaker view (the big tile follows whoever talks unless you pick one), full
   screen, a volume for each stream, and right-click to mute a person or a stream's sound.
 - **Draw on someone's screen** (0.16.22): watching a share, click the pencil by its full
@@ -693,7 +696,9 @@ and to mute its sound.
 - **"mfplat.dll was not found"**: Windows "N" editions ship without Media Foundation.
   Install the *Media Feature Pack* from Windows Settings → Apps → Optional features.
 - **Blank or broken window**: the app draws with DirectX 12/Vulkan (wgpu) and falls back to
-  OpenGL by itself. To force OpenGL: `pyr.exe --renderer glow`.
+  OpenGL by itself. To force OpenGL: `pyr.exe --renderer glow`. If the graphics driver restarts
+  or runs out of memory, Pyr's window comes back by itself in a moment, and your call and your
+  screen share carry on meanwhile (0.16.24).
 - **Stream has no sound / "Sharing without sound"**: capturing app audio needs Windows 10
   build 20348 or newer (Windows 11 is fine). Otherwise the stream works without sound.
 - **Friends can't connect**: for a VPS, see [Firewalls](#using-any-vps-you-already-have)
