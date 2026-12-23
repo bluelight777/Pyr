@@ -762,7 +762,8 @@ suggestive of correction words".
   programs themselves: 0.14.0 to 0.16.25, 41 pairings, all good. This release's patches from 0.16.25, 0.16.24 and
   0.16.23, tried and thrown away, make the very files its setup has (8 to 15 MB instead of 107). Checked: 400
   checks, all good, and its own pyr.exe opened on Blue's PC, where it finds the web view. In
-  `Downloads\pyr-release-0.16.26`, read back by SHA-256; his to publish.
+  `Downloads\pyr-release-0.16.26`, read back by SHA-256. Blue published it the same day at 17:30, and pyr.gg serves
+  what was built (`pyr-lab\live-01626.py`): the downloads under both their names, the update file and the page.
 
 0.16.25 (Dec 23; never published, see 0.16.26, which has it all): Kainz's pull request (#5), with his icons
 and link previews; films play in a
