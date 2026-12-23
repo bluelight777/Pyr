@@ -8,10 +8,11 @@
 #   scripts/check-fast-video.sh <pyr or pyr.exe> ...
 set -euo pipefail
 for f in "$@"; do
-  # (Three of the assembly's own tables of numbers: a shuffle of its transform's, one of its motion's
-  # and the signs its differences are summed with.)
+  # (Three of the assembly's own tables of numbers: a shuffle of its transform's, the weights its
+  # motion's in-between pixels are made with, and the signs its differences are summed with. None may
+  # hold a \x0a: that's a line's end, and grep looks within a line.)
   for mark in '\x00\x80\x03\x80\x01\x80\x02\x80\x04\x80\x07\x80\x05\x80\x06\x80' \
-              '\x03\x02\x04\x03\x05\x04\x06\x05\x07\x06\x08\x07\x09\x08\x0a\x09' \
+              '\x01\xfb\x01\xfb\xfb\x01\xfb\x01\x01\xfb\x01\xfb\xfb\x01\xfb\x01' \
               '\x01\x01\x01\x01\x01\x01\x01\x01\x01\xff\x01\xff\x01\xff\x01\xff'; do
     LC_ALL=C grep -qaP "$mark" "$f" || {
       echo "$f was built without its fast video code: install NASM, take away the old build of" >&2
