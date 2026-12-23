@@ -24,6 +24,7 @@ mod avatar_edit;
 mod emoji;
 mod emoji_picker;
 mod films;
+mod fixes;
 mod forward;
 mod gallery;
 #[cfg(debug_assertions)]

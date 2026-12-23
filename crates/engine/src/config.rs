@@ -163,6 +163,8 @@ pub struct Settings {
     pub giphy_key: String,
     /// Underline misspelled words in the message box (right-click it to switch off).
     pub spellcheck: bool,
+    /// (0.16.26) And offer corrections over one as it's typed (the same menu switches that off alone).
+    pub spell_offers: bool,
     /// Its dictionary: "en-US", "en-GB", "es" or "fr".
     pub spell_language: String,
     /// Words added to the dictionary (right-click one → Add to dictionary).
@@ -388,6 +390,7 @@ impl Default for Settings {
             emoji_tone: 0,
             giphy_key: String::new(),
             spellcheck: true,
+            spell_offers: true,
             spell_language: "en-US".into(),
             spell_words: Vec::new(),
             confirm_delete: true,

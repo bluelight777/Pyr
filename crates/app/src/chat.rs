@@ -965,7 +965,7 @@ impl PyrApp {
         }
         let bg = if lit > 0.0 {
             // (Just gone to: it stays a moment, and fades.)
-            theme::EMBER().gamma_multiply(0.22 * (lit * 2.0).min(1.0))
+            theme::EMBER().gamma_multiply(0.16 * (lit * 2.0).min(1.0))
         } else if mention {
             Color32::from_rgba_unmultiplied(0xff, 0xaa, 0x4d, 14)
         } else if hovered {
@@ -1445,6 +1445,18 @@ impl PyrApp {
                     ui.ctx().memory_mut(|m| m.request_focus(composer_id));
                 }
             }
+            // A correction offered over a word: Tab takes the first, Escape waves them away.
+            if suggestions.is_empty() && self.ui.offer.is_some() {
+                // (Escape takes the focus from the box before anything's asked: so it's not asked for here.)
+                let focused = ui.ctx().memory(|m| m.focused()) == Some(composer_id);
+                let (tab, esc) = ui.input_mut(|i| (focused && i.consume_key(Modifiers::NONE, Key::Tab), i.consume_key(Modifiers::NONE, Key::Escape)));
+                if let Some(o) = self.ui.offer.take_if(|_| tab || esc) {
+                    match o.fixes.first().filter(|_| tab) {
+                        Some(fix) => correct(ui.ctx(), composer_id, &mut draft, &o, fix),
+                        None => self.ui.spell.leave(&o.word),
+                    }
+                }
+            }
             ui.horizontal(|ui| {
                 // (The hint is plain text, which can't show emoji: they're left out of the name.)
                 let name = crate::emoji::without_emoji(&ch.name);
@@ -1499,6 +1511,8 @@ impl PyrApp {
                             .font(theme::font(14.5))
                             .layouter(&mut layouter)
                             .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+                            // (While Tab takes what's offered, it doesn't go on to the next button too.)
+                            .lock_focus(self.ui.offer.is_some() || !suggestions.is_empty())
                             .show(ui)
                     })
                     .inner;
@@ -1518,10 +1532,45 @@ impl PyrApp {
                 let spell_on = st.settings.spellcheck && self.ui.spell.ready(&st.settings.spell_language, ui.ctx());
                 if spell_on && !out.galley.text().is_empty() {
                     self.ui.spell.know(s, &st.settings.spell_words);
-                    let typing_at = out.cursor_range.filter(|_| resp.has_focus()).map(|c| c.primary.index);
-                    let bad = self.ui.spell.misspelled(out.galley.text(), typing_at);
+                    let at = out.cursor_range.filter(|_| resp.has_focus()).map(|c| c.primary.index);
+                    // (A word you clicked, or went back to, isn't being typed.)
+                    let typing = self.ui.typed.typing(&draft_key, out.galley.text(), at);
+                    let bad = self.ui.spell.misspelled(out.galley.text(), at.filter(|_| typing));
                     let painter = ui.painter().with_clip_rect(out.text_clip_rect.expand(3.0));
                     crate::spell::paint_squiggles(&painter, &out.galley, out.galley_pos, &bad);
+                    // (0.16.26) And over the one you've just finished, or gone to, what it was likely meant to be.
+                    let busy = self.ui.composer_emoji || self.ui.gif_picker || self.ui.dialog.is_some() || self.ui.composer_menu.is_some();
+                    let over = self.ui.offer.as_ref().is_some_and(|o| ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| o.rect.expand(4.0).contains(p)));
+                    if at.is_some() || !over {
+                        let alone = out.cursor_range.is_some_and(|c| c.is_empty());
+                        let word = at.filter(|_| alone && !busy && st.settings.spell_offers).and_then(|at| self.ui.spell.offered(out.galley.text(), &bad, at));
+                        let was = self.ui.offer.take().map_or(Rect::NOTHING, |o| o.rect);
+                        self.ui.offer = word.and_then(|(range, word)| {
+                            let fixes = self.ui.spell.suggest(&word, ui.ctx())?.iter().take(4).cloned().collect::<Vec<_>>();
+                            (!fixes.is_empty()).then_some(crate::spell::Offer { range, word, fixes, rect: was })
+                        });
+                    }
+                    if let Some(o) = self.ui.offer.as_mut() {
+                        let word = out.galley.pos_from_cursor(egui::text::CCursor::new(o.range.start)).translate(out.galley_pos.to_vec2());
+                        let took = crate::spell::offer(ui, o, pos2(word.left().max(out.text_clip_rect.left()), word.top().max(out.text_clip_rect.top())));
+                        match took {
+                            Some(crate::spell::Took::Fix(fix)) => {
+                                if let Some(o) = self.ui.offer.take() {
+                                    correct(ui.ctx(), composer_id, &mut draft, &o, &fix);
+                                }
+                            }
+                            Some(crate::spell::Took::Word) => {
+                                let mut set = st.settings.clone();
+                                set.spell_words.push(o.word.clone());
+                                acts.push(Act::Settings(set));
+                                self.ui.offer = None;
+                                ui.ctx().memory_mut(|m| m.request_focus(composer_id));
+                            }
+                            None => {}
+                        }
+                    }
+                } else {
+                    self.ui.offer = None;
                 }
                 // Right-click: what's under the pointer decides the menu (corrections for a
                 // misspelled word, Cut and Copy for selected text).
@@ -1536,16 +1585,12 @@ impl PyrApp {
                         .filter(|_| spell_on)
                         .and_then(|at| crate::spell::word_at(&text, at))
                         .map(|r| (r.clone(), chars[r].iter().collect::<String>()))
-                        .filter(|(_, w)| !self.ui.spell.correct(w))
-                        .map(|(r, w)| {
-                            let fixes = self.ui.spell.suggest(&w);
-                            (r, w, fixes)
-                        });
+                        .filter(|(_, w)| !self.ui.spell.correct(w));
                     self.ui.composer_menu = Some(ComposerMenu { word, selection });
                 }
-                resp.context_menu(|ui| {
+                let menu = resp.context_menu(|ui| {
                     crate::menu::style(ui);
-                    ui.set_min_width(220.0);
+                    ui.set_min_width(240.0);
                     let menu = self.ui.composer_menu.clone().unwrap_or_default();
                     let put_cursor = |ui: &egui::Ui, at: usize| {
                         let mut state = egui::text_edit::TextEditState::load(ui.ctx(), composer_id).unwrap_or_default();
@@ -1553,13 +1598,14 @@ impl PyrApp {
                         state.store(ui.ctx(), composer_id);
                         ui.ctx().memory_mut(|m| m.request_focus(composer_id));
                     };
-                    if let Some((range, word, fixes)) = &menu.word {
-                        if fixes.is_empty() {
-                            ui.label(RichText::new("No spelling suggestions").color(theme::DIM()));
+                    if let Some((range, word)) = &menu.word {
+                        let fixes = self.ui.spell.suggest(word, ui.ctx()).map(<[String]>::to_vec);
+                        if fixes.as_ref().is_none_or(|f| f.is_empty()) {
+                            ui.label(RichText::new(if fixes.is_none() { "…" } else { "No spelling suggestions" }).color(theme::DIM()));
                         }
-                        for fix in fixes {
+                        for fix in &fixes.unwrap_or_default() {
                             let still_there = draft.chars().skip(range.start).take(range.len()).collect::<String>() == *word;
-                            if ui.button(RichText::new(fix).strong()).clicked() && still_there {
+                            if crate::menu::bold(ui, fix).clicked() && still_there {
                                 replace_chars(&mut draft, range.clone(), fix);
                                 put_cursor(ui, range.start + fix.chars().count());
                                 ui.close();
@@ -1577,6 +1623,10 @@ impl PyrApp {
                     }
                     if menu_check(ui, "Spellcheck", st.settings.spellcheck, false).clicked() {
                         acts.push(Act::Settings(pyr_engine::config::Settings { spellcheck: !st.settings.spellcheck, ..st.settings.clone() }));
+                        ui.close();
+                    }
+                    if st.settings.spellcheck && menu_check(ui, "Suggest corrections as I type", st.settings.spell_offers, false).clicked() {
+                        acts.push(Act::Settings(pyr_engine::config::Settings { spell_offers: !st.settings.spell_offers, ..st.settings.clone() }));
                         ui.close();
                     }
                     ui.menu_button("Languages", |ui| {
@@ -1632,6 +1682,9 @@ impl PyrApp {
                         ui.close();
                     }
                 });
+                if menu.is_none() {
+                    self.ui.composer_menu = None;
+                }
                 // Color emoji over the spaces the layout left for them.
                 {
                     let found = crate::emoji::find_all(out.galley.text());
@@ -1823,10 +1876,25 @@ impl PyrApp {
 /// What the message box's right-click menu was opened on.
 #[derive(Clone, Default)]
 pub struct ComposerMenu {
-    /// The misspelled word under the pointer: where it is (chars), the word, its corrections.
-    pub word: Option<(std::ops::Range<usize>, String, Vec<String>)>,
+    /// The misspelled word under the pointer: where it is (chars), and the word.
+    pub word: Option<(std::ops::Range<usize>, String)>,
     /// Selected text (chars), for Cut and Copy.
     pub selection: Option<std::ops::Range<usize>>,
+}
+
+/// Puts `fix` in place of the word it's offered for in the box `id`, if that's still there. The cursor stays where
+/// it was in what's written.
+fn correct(ctx: &egui::Context, id: egui::Id, draft: &mut String, o: &crate::spell::Offer, fix: &str) {
+    if draft.chars().skip(o.range.start).take(o.range.len()).collect::<String>() == o.word {
+        let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+        let at = state.cursor.char_range().map_or(o.range.end, |c| c.primary.index);
+        let end = o.range.start + fix.chars().count();
+        let at = if at > o.range.end { at - o.range.end + end } else { end };
+        replace_chars(draft, o.range.clone(), fix);
+        state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(at))));
+        state.store(ctx, id);
+    }
+    ctx.memory_mut(|m| m.request_focus(id));
 }
 
 /// Put `with` in place of the characters `range` of `text`.

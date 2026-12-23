@@ -45,9 +45,12 @@ pub fn can(m: &Message) -> bool {
     matches!(m.lock, Lock::Plain | Lock::Open) && (!m.content.trim().is_empty() || m.attachments.iter().any(|a| !a.expired))
 }
 
+/// A server's people are all listed when there are this many at most; on a bigger one they're found by name.
+const FEW: usize = 60;
+
 /// Where a message of server `from` can go, what `q` looks for in it: conversations first, the latest at the
-/// top, then the channels, then friends I haven't written to. While something's looked for, what starts with
-/// it comes first, and everyone I share a server with is there too.
+/// top, then the channels, then friends I haven't written to and the rest of the people on its server. While
+/// something's looked for, what starts with it comes first, and everyone I share a server with is there too.
 pub fn places(st: &AppState, from: &str, q: &str) -> Vec<Row> {
     let q = q.trim().trim_start_matches(['#', '@']).to_lowercase();
     let mut out: Vec<(i64, i64, String, Row)> = Vec::new();
@@ -75,7 +78,8 @@ pub fn places(st: &AppState, from: &str, q: &str) -> Vec<Row> {
             put(rank + far, i as i64, Place::Channel(c.id), c.name.clone(), what, false);
         }
     }
-    // Everyone else, once each: friends, and when someone's looked for, whoever's on a server with me.
+    // Everyone else, once each: friends, the people it's among, and when someone's looked for, whoever's on a
+    // server with me.
     let first = servers().filter(|s| s.key == from).chain(servers().filter(|s| s.key != from));
     let mut met: Vec<&str> = Vec::new();
     for s in first {
@@ -84,7 +88,8 @@ pub fn places(st: &AppState, from: &str, q: &str) -> Vec<Row> {
             let known = m.user_id == st.my_uid || m.bot || st.blocked.contains(&m.user_id) || met.contains(&m.user_id.as_str());
             // (A conversation of ours that's been written in is listed already.)
             let listed = have.contains(&m.user_id.as_str()) && servers().any(|s| s.dm_with(&m.user_id).is_some_and(|d| d.last_message.is_some()));
-            if known || listed || !(friend || !q.is_empty()) || !s.has(pyr_proto::control::DMS_FEATURE) {
+            let near = s.key == from && s.members.len() <= FEW;
+            if known || listed || !(friend || near || !q.is_empty()) || !s.has(pyr_proto::control::DMS_FEATURE) {
                 continue;
             }
             met.push(&m.user_id);
@@ -159,17 +164,19 @@ impl PyrApp {
         title(ui, "Forward to");
         let has_files = message.attachments.iter().any(|a| a.parts > 0);
         let find = input(ui, &mut search, "Find a channel, a person or a group");
+        // Enter ticks the first one found; with nothing being looked for, it sends. (Enter takes the box's
+        // focus away, which is how it's known to have been pressed there.)
+        let enter = ui.input(|i| i.key_pressed(Key::Enter));
+        let entered = enter && find.lost_focus();
         if ui.memory(|m| m.focused().is_none()) {
             find.request_focus();
         }
         ui.add_space(6.0);
         let rows = places(st, &key, &search);
         let several = st.servers.iter().filter(|s| s.status.is_connected()).count() > 1;
-        // Enter ticks the first one found; with nothing being looked for, it sends.
-        let enter = ui.input(|i| i.key_pressed(Key::Enter));
         let mut send = false;
         let mut toggle = None;
-        if enter && find.lost_focus() {
+        if entered {
             if search.trim().is_empty() {
                 send = !picked.is_empty();
             } else {
@@ -373,11 +380,15 @@ fn place_name(st: &AppState, p: &(String, Place)) -> String {
 
 /// "Forwarded", over a message from somewhere else.
 pub(crate) fn forwarded_label(ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        let (r, _) = ui.allocate_exact_size(vec2(13.0, 16.0), Sense::hover());
-        icons::forward(ui.painter(), Rect::from_center_size(r.center(), vec2(13.0, 13.0)), theme::MUTED());
-        ui.label(RichText::new("Forwarded").italics().size(12.5).color(theme::MUTED()));
+    // (A line of its own height, not a row of buttons'.)
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 16.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            let (r, _) = ui.allocate_exact_size(vec2(13.0, 16.0), Sense::hover());
+            icons::forward(ui.painter(), Rect::from_center_size(r.center(), vec2(13.0, 13.0)), theme::MUTED());
+            ui.label(RichText::new("Forwarded").italics().size(12.5).color(theme::MUTED()));
+        });
     });
 }
 
@@ -470,15 +481,22 @@ mod tests {
     }
 
     /// Conversations first (this server's, the latest at the top), then channels I can write in, then friends
-    /// I've no conversation with; nothing of a server that isn't connected, no bots, nobody blocked, each once.
+    /// I've no conversation with and the others here; nothing of a server that isn't connected, no bots, nobody
+    /// blocked, each once.
     #[test]
     fn everywhere_it_can_go() {
         let mut st = state();
         assert_eq!(
             names(&places(&st, "camp", "")),
-            ["Bob@Camp", "Ann@Camp", "Ann@Cove", "#\u{1F525} general@Camp", "#clips@Camp", "#general@Cove", "Lounge@Camp", "Cat@Camp"]
+            ["Bob@Camp", "Ann@Camp", "Ann@Cove", "#\u{1F525} general@Camp", "#clips@Camp", "#general@Cove", "Lounge@Camp", "Cat@Camp", "Dan@Camp"]
         );
+        // From Cove, Dan (only on Camp) is there to be looked for; and in a crowd, only friends are listed.
         assert_eq!(names(&places(&st, "cove", ""))[0], "Ann@Cove");
+        assert!(!names(&places(&st, "cove", "")).contains(&"Dan@Camp".to_string()) && names(&places(&st, "cove", "dan")) == ["Dan@Camp"]);
+        for i in 0..FEW {
+            st.servers[1].members.insert(format!("u{i}"), member(&format!("u{i}"), &format!("Someone {i}")));
+        }
+        assert_eq!(names(&places(&st, "camp", "")).last().unwrap(), "Cat@Camp");
         let cat = places(&st, "cove", "").pop().unwrap();
         assert_eq!((cat.place, cat.key.as_str(), cat.files), (Place::Person("cat".into()), "cove", true));
         // Files go to people and groups alone.

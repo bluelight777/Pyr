@@ -37,6 +37,13 @@ pub fn style(ui: &mut egui::Ui) {
     ui.set_min_width(210.0);
 }
 
+/// A row in bold: what's likeliest wanted. (Never `RichText::strong` in a menu: its color is a pressed button's
+/// words', which here are dark, for the accent color behind them. The corrections of a misspelled word were
+/// written so, dark on dark, till 0.16.26: nobody could see there were any.)
+pub fn bold(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add(egui::Button::new(egui::RichText::new(text).font(theme::bold_font(14.0))))
+}
+
 /// A row for what can't be undone (delete, kick, leave): red, and red all over under the
 /// pointer.
 pub fn danger(ui: &mut egui::Ui, text: impl Into<String>) -> egui::Response {
@@ -92,4 +99,50 @@ pub fn check(ui: &mut egui::Ui, on: bool, text: impl Into<String>, red: bool) ->
 pub fn header(ui: &mut egui::Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.min_rect().width().max(120.0), 22.0), Sense::hover());
     ui.painter().text(pos2(r.left() + 10.0, r.center().y + 2.0), Align2::LEFT_CENTER, text.to_uppercase(), theme::bold_font(10.5), theme::DIM());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kind of row can be read as it stands: its words stand out from the menu behind them (4.5 to 1, as
+    /// small text should). The corrections of a misspelled word didn't, till 0.16.26.
+    #[test]
+    fn rows_can_be_read() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))), ..Default::default() };
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = ctx
+                .run(input.clone(), |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        style(ui);
+                        bold(ui, "correction");
+                        let _ = ui.button("Add to dictionary");
+                        danger(ui, "Delete message");
+                        check(ui, true, "Mute", false);
+                    });
+                })
+                .shapes;
+        }
+        let light = |c: Color32| {
+            let lin = |c: u8| (c as f32 / 255.0).powf(2.2);
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let menu = light(theme::SIDE());
+        let mut read = Vec::new();
+        for s in &shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                let own = t.galley.job.sections.first().map_or(Color32::PLACEHOLDER, |s| s.format.color);
+                let c = t.override_text_color.unwrap_or(if own == Color32::PLACEHOLDER { t.fallback_color } else { own });
+                let (a, b) = (light(c).max(menu), light(c).min(menu));
+                read.push((t.galley.text().to_string(), (a + 0.05) / (b + 0.05)));
+            }
+        }
+        for word in ["correction", "Add to dictionary", "Delete message", "Mute"] {
+            let r = read.iter().find(|r| r.0 == word).unwrap_or_else(|| panic!("{word} isn't drawn: {read:?}")).1;
+            assert!(r >= 4.5, "{word}: {r:.1} to 1");
+        }
+    }
 }

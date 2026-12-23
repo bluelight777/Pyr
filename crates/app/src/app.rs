@@ -643,6 +643,9 @@ pub struct UiState {
     pub spell: crate::spell::Speller,
     /// What the message box's right-click menu was opened on.
     pub composer_menu: Option<crate::chat::ComposerMenu>,
+    /// (0.16.26) The corrections offered over a word in it, and what tells typing from moving about in it.
+    pub offer: Option<crate::spell::Offer>,
+    pub typed: crate::spell::Typed,
     /// The soundboard: its picker over the call buttons and the add-a-sound dialog.
     pub sb: crate::soundboard::SoundboardUi,
     /// A dialog to open once this frame's dialog is done with (one dialog opening another).
