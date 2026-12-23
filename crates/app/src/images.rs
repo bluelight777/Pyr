@@ -1,14 +1,19 @@
 //! Images in the UI: attachments (still and animated GIFs) and profile pictures.
 //!
 //! Decoding happens on a background thread so a big GIF never stalls the window; the UI
-//! uploads the finished frames as textures and plays them back by time.
+//! uploads the finished pictures as textures. A picture's decoded about as big as it's shown
+//! (0.16.24: every photo in a chat was kept 1600 across, for a place 500 across), and a moving
+//! one keeps its frames packed and has one texture for the frame it's at (see `moving`).
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use eframe::egui;
 use image::{AnimationDecoder, ImageDecoder};
+
+use crate::moving::{Changes, Frames, Player};
 
 /// Largest side kept for chat images (the viewer shows them up to this size too).
 const MAX_SIDE: u32 = 1600;
@@ -16,105 +21,232 @@ const MAX_SIDE: u32 = 1600;
 const MAX_ANIM_SIDE: u32 = 640;
 const MAX_FRAMES: usize = 600;
 
+/// The sizes pictures are decoded at, the first that's big enough for its place.
+const SIDES: [u32; 5] = [256, 512, 768, 1100, MAX_SIDE];
+
+/// How big a picture's decoded for a place `points` across or down (the longer), on a screen of
+/// `pixels` to the point: never smaller than the pixels it's shown on.
+pub fn side_for(points: f32, pixels: f32) -> u32 {
+    let need = (points * pixels).ceil();
+    SIDES.into_iter().find(|s| *s as f32 >= need).unwrap_or(MAX_SIDE)
+}
+
 pub struct Decoded {
-    pub frames: Vec<(egui::ColorImage, Duration)>,
+    /// The picture, or a moving one's first frame.
+    pub first: egui::ColorImage,
+    /// A moving one's frames.
+    pub moves: Option<Frames>,
+    /// It's been made smaller than it is.
+    pub smaller: bool,
     /// A profile picture's own color (see `accent_of`), for what's behind it in a call.
     pub accent: Option<egui::Color32>,
 }
 
 pub enum Tex {
     Loading,
-    Ready { frames: Vec<(egui::TextureHandle, Duration)>, size: egui::Vec2, total: Duration },
+    Ready(Picture),
     /// Not a picture (or none we can read).
     Failed,
+}
+
+/// A picture that's ready to show.
+pub struct Picture {
+    first: egui::TextureHandle,
+    size: egui::Vec2,
+    moves: Option<Moving>,
+}
+
+/// What a moving picture has beside its first frame's texture.
+struct Moving {
+    ctx: egui::Context,
+    frames: Frames,
+    show: RefCell<Show>,
+}
+
+/// The frame a moving picture's at, and the texture it's on (made when it first moves).
+#[derive(Default)]
+struct Show {
+    player: Player,
+    tex: Option<egui::TextureHandle>,
+    /// When it was last put on another frame (egui's pass number): once a pass, since what's drawn
+    /// with the texture shows what's on it at the end.
+    pass: u64,
+    /// The pass it was last shown playing in, and how far ahead of `clock` it was: it plays on by
+    /// itself from there (see `Images::play_on`).
+    plays: Option<(u64, f64)>,
+}
+
+/// Seconds since Pyr opened (what moving pictures and voice meters go by between the window's passes).
+pub fn clock() -> f64 {
+    static OPENED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    OPENED.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
+}
+
+/// When the window's painted next, for something due in `left`: on a beat, sixty to the second, so
+/// a chat full of GIFs has it painted no oftener than that.
+pub fn next_beat(left: Duration) -> std::time::Instant {
+    let at = clock() + left.as_secs_f64();
+    std::time::Instant::now() + left + Duration::from_secs_f64(((at * 60.0).ceil() / 60.0 - at).max(0.0))
+}
+
+impl Moving {
+    /// Its texture, with frame `i` on it.
+    fn texture(&self, i: usize, first: &egui::TextureHandle) -> egui::TextureId {
+        if i == 0 {
+            return first.id();
+        }
+        let mut show = self.show.borrow_mut();
+        let now = self.ctx.cumulative_pass_nr();
+        if show.pass != now || show.tex.is_none() {
+            show.pass = now;
+            if !self.put(&mut show, i, first) {
+                return first.id();
+            }
+        }
+        show.tex.as_ref().map_or(first.id(), |t| t.id())
+    }
+
+    /// Its texture, playing on from `t` seconds in. (One in two places at once plays in both as in the
+    /// first of them: there's one of it.)
+    fn playing(&self, t: f64, first: &egui::TextureHandle) -> egui::TextureId {
+        let mut show = self.show.borrow_mut();
+        let now = self.ctx.cumulative_pass_nr();
+        if show.plays.is_none_or(|p| p.0 != now) || show.tex.is_none() {
+            (show.pass, show.plays) = (now, Some((now, t - clock())));
+            if !self.put(&mut show, self.frames.at(t).0, first) {
+                show.plays = None;
+                return first.id();
+            }
+        }
+        show.tex.as_ref().map_or(first.id(), |t| t.id())
+    }
+
+    /// Frame `i` onto its texture. (`false`: it couldn't be unpacked.)
+    fn put(&self, show: &mut Show, i: usize, first: &egui::TextureHandle) -> bool {
+        let Show { player, tex, .. } = show;
+        if player.at() == Some(i) && tex.is_some() {
+            return true;
+        }
+        if !player.go_to(&self.frames, i) {
+            return false;
+        }
+        match tex {
+            Some(t) => t.set(player.now(), egui::TextureOptions::LINEAR),
+            None => *tex = Some(self.ctx.load_texture(format!("{}, moving", first.name()), player.now(), egui::TextureOptions::LINEAR)),
+        }
+        true
+    }
 }
 
 impl Tex {
     /// How many frames (0 while loading; 1 for a still picture).
     pub fn frame_count(&self) -> usize {
         match self {
-            Tex::Ready { frames, .. } => frames.len(),
+            Tex::Ready(p) => p.moves.as_ref().map_or(1, |m| m.frames.len()),
             _ => 0,
         }
     }
 
     /// Frame `i` (wrapping around), its size and how long it shows.
     pub fn frame_at(&self, i: usize) -> Option<(egui::TextureId, egui::Vec2, Duration)> {
-        let Tex::Ready { frames, size, .. } = self else { return None };
-        let (tex, d) = &frames[i % frames.len()];
-        Some((tex.id(), *size, *d))
+        let Tex::Ready(p) = self else { return None };
+        match &p.moves {
+            Some(m) => {
+                let i = i % m.frames.len();
+                Some((m.texture(i, &p.first), p.size, m.frames.shows(i)))
+            }
+            None => Some((p.first.id(), p.size, Duration::ZERO)),
+        }
+    }
+
+    /// How long frame `i` shows (without showing it).
+    pub fn shows(&self, i: usize) -> Duration {
+        match self {
+            Tex::Ready(Picture { moves: Some(m), .. }) => m.frames.shows(i % m.frames.len()),
+            _ => Duration::ZERO,
+        }
     }
 
     /// Which frame shows `t` seconds in (they loop).
     pub fn index_at(&self, t: f64) -> usize {
-        let Tex::Ready { frames, total, .. } = self else { return 0 };
-        if frames.len() < 2 || total.is_zero() {
-            return 0;
+        match self {
+            Tex::Ready(Picture { moves: Some(m), .. }) => m.frames.at(t).0,
+            _ => 0,
         }
-        let mut at = Duration::from_secs_f64(t.max(0.0) % total.as_secs_f64());
-        for (i, (_, d)) in frames.iter().enumerate() {
-            if at < *d {
-                return i;
-            }
-            at -= *d;
-        }
-        0
     }
 
-    /// The frame to show now (animated images loop).
-    pub fn frame(&self, t: f64) -> Option<(egui::TextureId, egui::Vec2, Option<Duration>)> {
-        let Tex::Ready { frames, size, total } = self else { return None };
-        if frames.len() == 1 || total.is_zero() {
-            return Some((frames[0].0.id(), *size, None));
-        }
-        let mut at = Duration::from_secs_f64(t % total.as_secs_f64());
-        for (tex, d) in frames {
-            if at < *d {
-                return Some((tex.id(), *size, Some(*d - at)));
-            }
-            at -= *d;
-        }
-        Some((frames[0].0.id(), *size, Some(frames[0].1)))
+    /// Its texture and size. A moving one plays from `t` seconds in (they loop), and goes on by
+    /// itself: nothing has to be laid out for it (see `Images::play_on`). At 0, it's its first frame,
+    /// still.
+    pub fn frame(&self, t: f64) -> Option<(egui::TextureId, egui::Vec2)> {
+        let Tex::Ready(p) = self else { return None };
+        Some(match &p.moves {
+            Some(m) if t > 0.0 => (m.playing(t, &p.first), p.size),
+            _ => (p.first.id(), p.size),
+        })
     }
+
+    /// Its texture as it is `t` seconds in, stopped there.
+    pub fn stopped_at(&self, t: f64) -> Option<(egui::TextureId, egui::Vec2)> {
+        self.frame_at(self.index_at(t)).map(|(id, size, _)| (id, size))
+    }
+
+    /// What it takes: of the graphics card's memory, and of the PC's own.
+    fn bytes(&self) -> (usize, usize) {
+        let Tex::Ready(p) = self else { return (0, 0) };
+        let one = (p.size.x as usize).max(1) * (p.size.y as usize).max(1) * 4;
+        match &p.moves {
+            // (The frame it's at, in both.)
+            Some(m) => (one * 2, m.frames.bytes + one),
+            None => (one, 0),
+        }
+    }
+}
+
+/// A picture asked for: its key and bytes, how big at the most, and whether just its first frame.
+type Job = (String, Arc<Vec<u8>>, u32, bool);
+/// What came of it, and how big it was asked for.
+type Done = (String, u32, Result<Decoded, String>);
+
+struct Held {
+    tex: Tex,
+    /// How big it was decoded at the most, and whether it's smaller than the picture for it.
+    side: u32,
+    smaller: bool,
+    /// Asked for bigger, and on its way.
+    asked: u32,
+    /// When it was last shown (egui's pass number), to let go of ones not seen in a while.
+    used: u64,
 }
 
 /// Decodes images on a worker thread and keeps the textures, keyed by an id (a file id, or
 /// "avatar:" + file id for the small round version).
 pub struct Images {
-    tex: HashMap<String, Tex>,
-    /// When each was last shown (egui pass number), to let go of ones not seen in a while.
-    used: HashMap<String, u64>,
-    /// Bytes of decoded pictures held as textures.
-    bytes: usize,
-    tx: mpsc::Sender<(String, std::sync::Arc<Vec<u8>>, u32, bool)>,
-    rx: mpsc::Receiver<(String, Result<Decoded, String>)>,
+    held: HashMap<String, Held>,
+    /// What they take altogether: of the graphics card's memory, and of the PC's own.
+    bytes: (usize, usize),
+    tx: mpsc::Sender<Job>,
+    rx: mpsc::Receiver<Done>,
     /// Profile pictures' own colors (see `accent_of`), by key; kept when their textures go.
     accents: HashMap<String, egui::Color32>,
     /// Decoded pictures waiting to become textures (a few each frame, see `UPLOAD_PER_FRAME`).
-    waiting: std::collections::VecDeque<(String, Result<Decoded, String>)>,
+    waiting: std::collections::VecDeque<Done>,
     /// Bytes made into textures this pass, and which pass that is.
     uploaded: (u64, usize),
 }
 
 /// Picture bytes made into textures in one frame at most (always at least one picture): many
 /// finishing together are spread over a few frames, so none of them stalls the window.
-const UPLOAD_PER_FRAME: usize = 16 << 20;
+const UPLOAD_PER_FRAME: usize = 6 << 20;
 
-/// Pictures kept decoded at most (beyond this, the least recently shown are let go and
-/// decoded again if they come back into view).
-const TEX_BUDGET: usize = 512 << 20;
+/// Pictures kept ready at most, on the graphics card and in the PC's memory (moving ones' frames):
+/// beyond this, the least recently shown are let go and decoded again if they come back into view.
+const TEX_BUDGET: (usize, usize) = (128 << 20, 48 << 20);
 const TEX_MAX: usize = 1500;
-
-fn tex_bytes(t: &Tex) -> usize {
-    match t {
-        Tex::Ready { frames, size, .. } => frames.len() * (size.x as usize).max(1) * (size.y as usize).max(1) * 4,
-        _ => 0,
-    }
-}
 
 impl Default for Images {
     fn default() -> Self {
-        let (tx, jobs) = mpsc::channel::<(String, std::sync::Arc<Vec<u8>>, u32, bool)>();
+        let (tx, jobs) = mpsc::channel::<Job>();
         let (done, rx) = mpsc::channel();
         let _ = std::thread::Builder::new().name("pyr-images".into()).spawn(move || {
             while let Ok((key, bytes, max_side, still)) = jobs.recv() {
@@ -122,46 +254,73 @@ impl Default for Images {
                 // A profile picture's color, for its call tile (like Discord's).
                 if key.starts_with("av:") {
                     if let Ok(d) = &mut r {
-                        d.accent = d.frames.first().and_then(|f| accent_of(&f.0));
+                        d.accent = accent_of(&d.first);
                     }
                 }
-                if done.send((key, r)).is_err() {
+                if done.send((key, max_side, r)).is_err() {
                     break;
                 }
             }
         });
-        Images { tex: HashMap::new(), used: HashMap::new(), bytes: 0, tx, rx, accents: HashMap::new(), waiting: Default::default(), uploaded: (0, 0) }
+        Images { held: HashMap::new(), bytes: (0, 0), tx, rx, accents: HashMap::new(), waiting: Default::default(), uploaded: (0, 0) }
     }
 }
 
 impl Images {
     /// The texture for `key`, decoding `bytes` (once) if needed, every frame of a moving
-    /// picture. `max_side` limits the size.
-    pub fn get(&mut self, ctx: &egui::Context, key: &str, bytes: Option<std::sync::Arc<Vec<u8>>>, max_side: u32) -> &Tex {
+    /// picture. `max_side` limits the size: one that's been decoded smaller than is wanted now is
+    /// decoded again, and shown as it is meanwhile.
+    pub fn get(&mut self, ctx: &egui::Context, key: &str, bytes: Option<Arc<Vec<u8>>>, max_side: u32) -> &Tex {
         self.get_as(ctx, key, bytes, max_side, false)
     }
 
     /// Just the first frame of a moving picture (for pictures that only move now and then:
     /// the frames are decoded under another key when they do, see `get`).
-    pub fn get_still(&mut self, ctx: &egui::Context, key: &str, bytes: Option<std::sync::Arc<Vec<u8>>>, max_side: u32) -> &Tex {
+    pub fn get_still(&mut self, ctx: &egui::Context, key: &str, bytes: Option<Arc<Vec<u8>>>, max_side: u32) -> &Tex {
         self.get_as(ctx, key, bytes, max_side, true)
     }
 
-    fn get_as(&mut self, ctx: &egui::Context, key: &str, bytes: Option<std::sync::Arc<Vec<u8>>>, max_side: u32, still: bool) -> &Tex {
+    fn get_as(&mut self, ctx: &egui::Context, key: &str, bytes: Option<Arc<Vec<u8>>>, max_side: u32, still: bool) -> &Tex {
         self.collect(ctx);
         let pass = ctx.cumulative_pass_nr();
-        self.used.insert(key.to_string(), pass);
-        if self.bytes > TEX_BUDGET || self.tex.len() > TEX_MAX {
+        if self.bytes.0 > TEX_BUDGET.0 || self.bytes.1 > TEX_BUDGET.1 || self.held.len() > TEX_MAX {
             self.evict(pass);
         }
-        if !self.tex.contains_key(key) {
-            if let Some(b) = bytes {
-                self.tex.insert(key.to_string(), Tex::Loading);
-                let _ = self.tx.send((key.to_string(), b, max_side, still));
-                ctx.request_repaint_after(Duration::from_millis(50));
+        let ask = match self.held.get_mut(key) {
+            Some(h) => {
+                h.used = pass;
+                h.smaller && max_side > h.side.max(h.asked)
+            }
+            None => true,
+        };
+        if let (true, Some(b)) = (ask, bytes) {
+            match self.held.get_mut(key) {
+                Some(h) => h.asked = max_side,
+                None => {
+                    self.held.insert(key.to_string(), Held { tex: Tex::Loading, side: 0, smaller: false, asked: max_side, used: pass });
+                }
+            }
+            let _ = self.tx.send((key.to_string(), b, max_side, still));
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+        self.held.get(key).map_or(&Tex::Loading, |h| &h.tex)
+    }
+
+    /// (0.16.24) Puts every picture that was playing on the window in `pass` on the frame it's at by
+    /// now, on the texture it's shown with: all it takes for the window to be painted again without
+    /// laying it out (see `eframe::again`). How long until the next of them has another.
+    pub fn play_on(&self, pass: u64) -> Option<Duration> {
+        let mut next: Option<Duration> = None;
+        for h in self.held.values() {
+            let Tex::Ready(Picture { first, moves: Some(m), .. }) = &h.tex else { continue };
+            let mut show = m.show.borrow_mut();
+            let Some((_, ahead)) = show.plays.filter(|p| p.0 == pass) else { continue };
+            let (i, left) = m.frames.at(clock() + ahead);
+            if m.put(&mut show, i, first) {
+                next = Some(next.map_or(left, |n| n.min(left)));
             }
         }
-        self.tex.get(key).unwrap_or(&Tex::Loading)
+        next
     }
 
     /// Picture `key`'s own color, once it's been decoded (profile pictures only: "av:" keys).
@@ -171,33 +330,32 @@ impl Images {
 
     /// Whether `key` is ready to show (without asking for it).
     pub fn has(&self, key: &str) -> bool {
-        matches!(self.tex.get(key), Some(Tex::Ready { .. }))
+        matches!(self.held.get(key), Some(Held { tex: Tex::Ready(_), .. }))
     }
 
     /// Whether `key`'s bytes turned out not to be a picture (without asking for it).
     pub fn failed(&self, key: &str) -> bool {
-        matches!(self.tex.get(key), Some(Tex::Failed))
+        matches!(self.held.get(key), Some(Held { tex: Tex::Failed, .. }))
     }
 
     pub fn forget(&mut self, key: &str) {
-        if let Some(t) = self.tex.remove(key) {
-            self.bytes = self.bytes.saturating_sub(tex_bytes(&t));
+        if let Some(h) = self.held.remove(key) {
+            self.count(&h.tex, false);
         }
-        self.used.remove(key);
+    }
+
+    fn count(&mut self, t: &Tex, more: bool) {
+        let (card, own) = t.bytes();
+        self.bytes = if more { (self.bytes.0 + card, self.bytes.1 + own) } else { (self.bytes.0.saturating_sub(card), self.bytes.1.saturating_sub(own)) };
     }
 
     /// Lets go of the pictures shown longest ago (never ones on screen right now) until well
     /// under the budget.
     fn evict(&mut self, pass: u64) {
-        let mut old: Vec<(u64, String)> = self
-            .tex
-            .keys()
-            .map(|k| (self.used.get(k).copied().unwrap_or(0), k.clone()))
-            .filter(|(at, _)| pass.saturating_sub(*at) > 2)
-            .collect();
+        let mut old: Vec<(u64, String)> = self.held.iter().filter(|(_, h)| pass.saturating_sub(h.used) > 2).map(|(k, h)| (h.used, k.clone())).collect();
         old.sort();
         for (_, k) in old {
-            if self.bytes <= TEX_BUDGET * 3 / 4 && self.tex.len() <= TEX_MAX * 3 / 4 {
+            if self.bytes.0 <= TEX_BUDGET.0 * 3 / 4 && self.bytes.1 <= TEX_BUDGET.1 * 3 / 4 && self.held.len() <= TEX_MAX * 3 / 4 {
                 break;
             }
             self.forget(&k);
@@ -214,33 +372,32 @@ impl Images {
             self.uploaded = (pass, 0);
         }
         while self.uploaded.1 < UPLOAD_PER_FRAME {
-            let Some((key, r)) = self.waiting.pop_front() else { break };
+            let Some((key, side, r)) = self.waiting.pop_front() else { break };
             if let Some(a) = r.as_ref().ok().and_then(|d| d.accent) {
                 self.accents.insert(key.clone(), a);
             }
             if let Ok(d) = &r {
-                self.uploaded.1 += d.frames.iter().map(|f| f.0.size[0] * f.0.size[1] * 4).sum::<usize>().max(1);
+                self.uploaded.1 += (d.first.size[0] * d.first.size[1] * 4).max(1);
             }
-            let t = match r {
+            let mut smaller = false;
+            let tex = match r {
                 Ok(d) => {
-                    let size = d.frames.first().map(|f| egui::vec2(f.0.size[0] as f32, f.0.size[1] as f32)).unwrap_or_default();
-                    let total = d.frames.iter().map(|f| f.1).sum();
-                    let frames = d
-                        .frames
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, (img, delay))| (ctx.load_texture(format!("{key}#{i}"), img, egui::TextureOptions::LINEAR), delay))
-                        .collect::<Vec<_>>();
-                    if frames.is_empty() { Tex::Failed } else { Tex::Ready { frames, size, total } }
+                    smaller = d.smaller;
+                    let size = egui::vec2(d.first.size[0] as f32, d.first.size[1] as f32);
+                    let first = ctx.load_texture(&key, d.first, egui::TextureOptions::LINEAR);
+                    let moves = d.moves.map(|frames| Moving { ctx: ctx.clone(), frames, show: Default::default() });
+                    Tex::Ready(Picture { first, size, moves })
                 }
                 Err(e) => {
                     tracing::debug!("couldn't show picture {key}: {e}");
                     Tex::Failed
                 }
             };
-            self.bytes += tex_bytes(&t);
-            if let Some(old) = self.tex.insert(key, t) {
-                self.bytes = self.bytes.saturating_sub(tex_bytes(&old));
+            self.count(&tex, true);
+            // (Let go of while it was being decoded: kept all the same, as if shown now.)
+            let (used, asked) = self.held.get(&key).map_or((pass, 0), |h| (h.used, h.asked));
+            if let Some(old) = self.held.insert(key, Held { tex, side, smaller, asked: if asked > side { asked } else { 0 }, used }) {
+                self.count(&old.tex, false);
             }
             ctx.request_repaint();
         }
@@ -352,8 +509,8 @@ fn gif_decoder(bytes: &[u8]) -> Result<image::codecs::gif::GifDecoder<std::io::C
     Ok(dec)
 }
 
-/// Most memory one moving picture's decoded frames take: past it, they're made smaller.
-const ANIM_BUDGET: usize = 192 << 20;
+/// Most memory one moving picture's frames take, packed: past it, they're made smaller.
+const ANIM_BUDGET: usize = 40 << 20;
 
 /// A moving picture's frames, within [`limits`]: a GIF, an animated WebP or an animated PNG
 /// (`None`: a still picture).
@@ -388,11 +545,10 @@ fn animation(bytes: &[u8]) -> Result<Option<image::Frames<'_>>, String> {
     }
 }
 
-/// How long a frame shows. Browsers treat very short delays as 100 ms; so do we.
+/// How long a frame shows.
 fn delay_of(f: &image::Frame) -> Duration {
     let (n, d) = f.delay().numer_denom_ms();
-    let ms = if d == 0 { 100 } else { n / d };
-    Duration::from_millis(if ms < 20 { 100 } else { ms as u64 })
+    crate::moving::shows(if d == 0 { 100 } else { n / d })
 }
 
 /// Whether a picture moves: a GIF of more than one frame, an animated WebP or an animated PNG
@@ -464,45 +620,71 @@ fn gif_frames(b: &[u8]) -> usize {
     frames
 }
 
-/// Decode a PNG, JPEG, WebP or GIF into textures-to-be: every frame of a moving one (GIF,
-/// animated WebP or animated PNG), made smaller if they'd take too much memory, or with
+/// Decode a PNG, JPEG, WebP or GIF, `max_side` across or down at the most: every frame of a moving one
+/// (GIF, animated WebP or animated PNG), made smaller if they'd take too much memory, or with
 /// `still`, just its first.
 pub fn decode(bytes: &[u8], max_side: u32, still: bool) -> Result<Decoded, String> {
     if !still {
-        if let Some(frames) = animation(bytes)? {
-            let mut side = max_side.min(MAX_ANIM_SIDE);
-            let mut kept: Vec<(image::RgbaImage, Duration)> = Vec::new();
-            let mut used = 0usize;
-            for f in frames.take(MAX_FRAMES) {
-                let f = f.map_err(|e| e.to_string())?;
-                let delay = delay_of(&f);
-                let img = shrink(f.into_buffer(), side);
-                used += img.as_raw().len();
-                kept.push((img, delay));
-                if used > ANIM_BUDGET {
-                    if side <= 96 {
-                        // As small as they go: the rest is left out.
-                        break;
-                    }
-                    side = (side * 2 / 3).max(96);
-                    for (img, _) in kept.iter_mut() {
-                        let big = std::mem::replace(img, image::RgbaImage::new(1, 1));
-                        *img = shrink(big, side);
-                    }
-                    used = kept.iter().map(|(i, _)| i.as_raw().len()).sum();
-                }
-            }
-            if kept.len() > 1 {
-                return Ok(Decoded { frames: kept.into_iter().map(|(i, d)| (to_color_image(&i), d)).collect(), accent: None });
-            }
-            // One frame: as sharp as any still picture (below).
+        if let Some((first, frames, smaller)) = moving(bytes, max_side.min(MAX_ANIM_SIDE))? {
+            return Ok(Decoded { first, moves: Some(frames), smaller, accent: None });
         }
+        // One frame: as sharp as any still picture (below).
     }
     let img = load_limited(bytes)?.to_rgba8();
-    Ok(Decoded { frames: vec![(to_color_image(&shrink(img, max_side)), Duration::ZERO)], accent: None })
+    let smaller = img.width().max(img.height()) > max_side;
+    Ok(Decoded { first: to_color_image(&shrink(img, max_side)), moves: None, smaller, accent: None })
 }
 
-pub fn max_side_for_chat() -> u32 {
+/// A moving picture's frames, `side` across or down at the most, its first by itself, and whether
+/// they're smaller than they were (`None`: it doesn't move).
+fn moving(bytes: &[u8], side: u32) -> Result<Option<(egui::ColorImage, Frames, bool)>, String> {
+    if !pyr_proto::control::image_dimensions_ok(bytes) {
+        return Err("That picture is too large.".into());
+    }
+    let mut player = Player::default();
+    let mut opened = |f: Frames, smaller| player.go_to(&f, 0).then(|| ((*player.now()).clone(), f, smaller)).ok_or_else(|| "its frames don't open".to_string());
+    // A GIF small enough already, as it is.
+    if let Some(f) = crate::moving::gif(bytes, side, MAX_FRAMES).filter(|f| f.bytes <= ANIM_BUDGET) {
+        return opened(f, false).map(Some);
+    }
+    let mut side = side;
+    'smaller: loop {
+        let Some(frames) = animation(bytes)? else { return Ok(None) };
+        let mut kept: Option<Changes> = None;
+        let mut n = 0;
+        let mut smaller = false;
+        for f in frames.take(MAX_FRAMES) {
+            // (One that breaks off part way plays as far as it goes.)
+            let f = match f {
+                Ok(f) => f,
+                Err(_) if n > 1 => break,
+                Err(e) => return Err(e.to_string()),
+            };
+            let shows = delay_of(&f);
+            let b = f.into_buffer();
+            smaller |= b.width().max(b.height()) > side;
+            let img = to_color_image(&shrink(b, side));
+            let kept = kept.get_or_insert_with(|| Changes::new(img.size));
+            kept.push(&img, shows);
+            n += 1;
+            if kept.bytes() > ANIM_BUDGET {
+                if side <= 96 {
+                    // As small as they go: the rest is left out.
+                    break;
+                }
+                side = (side * 2 / 3).max(96);
+                continue 'smaller;
+            }
+        }
+        return match kept {
+            Some(k) if n > 1 => opened(k.done(), smaller).map(Some),
+            _ => Ok(None),
+        };
+    }
+}
+
+/// As big as pictures are ever kept (the viewer's).
+pub fn full_side() -> u32 {
     MAX_SIDE
 }
 
@@ -1255,8 +1437,9 @@ mod tests {
     #[test]
     fn decodes_and_shrinks() {
         let d = decode(&png(3200, 100), 1600, false).unwrap();
-        assert_eq!(d.frames.len(), 1);
-        assert_eq!(d.frames[0].0.size, [1600, 50]);
+        assert!(d.moves.is_none() && d.smaller);
+        assert_eq!(d.first.size, [1600, 50]);
+        assert!(!decode(&png(300, 100), 1600, false).unwrap().smaller);
     }
 
     #[test]
@@ -1271,9 +1454,8 @@ mod tests {
                 enc.encode_frame(f).unwrap();
             }
         }
-        let d = decode(&out, 1600, false).unwrap();
-        assert_eq!(d.frames.len(), 3);
-        assert_eq!(d.frames[1].1, Duration::from_millis(70));
+        let f = decode(&out, 1600, false).unwrap().moves.unwrap();
+        assert_eq!((f.len(), f.shows(1)), (3, Duration::from_millis(70)));
         assert_eq!(pyr_proto::control::image_size(&out), Some((20, 10)));
     }
 
@@ -1338,19 +1520,20 @@ mod tests {
     fn webp_and_png_pictures_move_too() {
         let webp = animated_webp(3);
         assert!(is_animated(&webp));
-        let d = decode(&webp, 1600, false).unwrap();
-        assert_eq!(d.frames.len(), 3, "every frame of an animated WebP");
-        assert_eq!(d.frames[1].1, Duration::from_millis(30));
-        let px = d.frames[2].0.pixels[0];
+        let f = decode(&webp, 1600, false).unwrap().moves.unwrap();
+        assert_eq!(f.len(), 3, "every frame of an animated WebP");
+        assert_eq!(f.shows(1), Duration::from_millis(30));
+        let mut p = Player::default();
+        assert!(p.go_to(&f, 2));
+        let px = p.now().pixels[0];
         assert!((px.r() as i32 - 120).abs() <= 2 && (px.g() as i32 - 40).abs() <= 2 && px.b() <= 2, "frame 3's color: {px:?}");
         // Just the first, when that's all that's wanted.
-        assert_eq!(decode(&webp, 1600, true).unwrap().frames.len(), 1);
+        assert!(decode(&webp, 1600, true).unwrap().moves.is_none());
 
         let moving = apng(4);
         assert!(is_animated(&moving));
-        let d = decode(&moving, 1600, false).unwrap();
-        assert_eq!(d.frames.len(), 4, "every frame of an animated PNG");
-        assert_eq!(d.frames[3].1, Duration::from_millis(40));
+        let f = decode(&moving, 1600, false).unwrap().moves.unwrap();
+        assert_eq!((f.len(), f.shows(3)), (4, Duration::from_millis(40)), "every frame of an animated PNG");
 
         // Still pictures don't count as moving.
         assert!(!is_animated(&png(4, 4)));
@@ -1359,23 +1542,150 @@ mod tests {
         assert!(!is_animated(&one), "a GIF of one frame");
     }
 
-    #[test]
-    fn a_huge_animation_is_made_smaller_to_fit_in_memory() {
-        // 130 frames kept 640×640 would take 213 MB decoded: they're shrunk until they fit.
-        use image::codecs::gif::GifEncoder;
+    /// A GIF of `n` frames `side` across: of one color each, or of noise, which packs into nothing less.
+    fn big_gif(n: u32, side: u32, noise: bool) -> Vec<u8> {
         let mut out = Vec::new();
-        {
-            let mut enc = GifEncoder::new_with_speed(&mut out, 30);
-            for i in 0..130u32 {
-                let img = image::RgbaImage::from_pixel(700, 700, image::Rgba([(i * 2) as u8, 0, 0, 255]));
-                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(50, 1))).unwrap();
-            }
+        let mut enc = image::codecs::gif::GifEncoder::new_with_speed(&mut out, 30);
+        let mut r = 1u32;
+        for i in 0..n {
+            let img = image::RgbaImage::from_fn(side, side, |_, _| {
+                r ^= r << 13;
+                r ^= r >> 17;
+                r ^= r << 5;
+                if noise { image::Rgba([r as u8, (r >> 8) as u8, (r >> 16) as u8, 255]) } else { image::Rgba([(i * 2) as u8, 0, 0, 255]) }
+            });
+            enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(50, 1))).unwrap();
         }
-        let d = decode(&out, 1600, false).unwrap();
-        let bytes: usize = d.frames.iter().map(|f| f.0.pixels.len() * 4).sum();
-        assert!(bytes <= ANIM_BUDGET, "{bytes}");
-        assert_eq!(d.frames.len(), 130, "every frame kept, smaller");
-        assert!(d.frames[0].0.size[0] < MAX_ANIM_SIDE as usize);
+        drop(enc);
+        out
+    }
+
+    /// (They were each a texture: 130 frames kept 640 by 640 are 213 MB, and were made smaller till they
+    /// came to 192.) Now a big one keeps its size, unless it really is that much to keep.
+    #[test]
+    fn a_huge_animation_keeps_its_size_and_takes_little() {
+        let d = decode(&big_gif(130, 700, false), 1600, false).unwrap();
+        let f = d.moves.unwrap();
+        assert_eq!((f.len(), f.size), (130, [MAX_ANIM_SIDE as usize; 2]), "every frame, as big as they're shown");
+        assert!(d.smaller && f.bytes < 4 << 20, "{} bytes", f.bytes);
+        let d = decode(&big_gif(40, 640, true), 1600, false).unwrap();
+        let f = d.moves.unwrap();
+        assert!(f.len() == 40 && f.bytes <= ANIM_BUDGET && f.size[0] <= 640, "{} bytes, {:?}", f.bytes, f.size);
+        // One that won't fit in what a picture's given is made smaller, and all of it kept.
+        let d = decode(&big_gif(130, 660, true), 1600, false).unwrap();
+        let f = d.moves.unwrap();
+        assert!(f.len() == 130 && f.bytes <= ANIM_BUDGET && f.size[0] < 640, "{} bytes, {:?}", f.bytes, f.size);
+    }
+
+    /// A picture's decoded as big as its place wants, and again, bigger, when a bigger one does: what's
+    /// there is shown meanwhile. Never again for a smaller place, or when it's all there is.
+    #[test]
+    fn a_picture_is_decoded_as_big_as_its_shown() {
+        assert_eq!([side_for(100.0, 1.0), side_for(256.0, 1.0), side_for(256.1, 1.0), side_for(400.0, 1.5), side_for(550.0, 2.0), side_for(9000.0, 2.0)], [256, 256, 512, 768, 1100, 1600]);
+        let ctx = egui::Context::default();
+        let mut images = Images::default();
+        let photo = Arc::new(png(2000, 1000));
+        let wait = |images: &mut Images, side: u32, wide: f32| {
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let mut now = None;
+                let _ = ctx.run(Default::default(), |ctx| now = images.get(ctx, "a", Some(photo.clone()), side).frame(0.0).map(|f| f.1.x));
+                if now == Some(wide) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < until, "still {now:?}, not {wide}");
+                // (Once it's been there, it's never gone.)
+                assert!(now.is_some() || side == 512);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        wait(&mut images, 512, 512.0);
+        assert_eq!(images.bytes, (512 * 256 * 4, 0));
+        wait(&mut images, 1600, 1600.0);
+        assert_eq!(images.bytes, (1600 * 800 * 4, 0), "one of it");
+        wait(&mut images, 256, 1600.0);
+        assert!(images.has("a"));
+        images.forget("a");
+        assert_eq!((images.bytes, images.has("a")), ((0, 0), false));
+    }
+
+    /// (0.16.24) A picture that's playing goes on by itself between the window's passes, on the same
+    /// texture, and only while it's shown playing: that's all the window's painted again for.
+    #[test]
+    fn a_playing_picture_goes_on_by_itself() {
+        let ctx = egui::Context::default();
+        let mut images = Images::default();
+        let gif = Arc::new(big_gif(30, 64, false));
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !images.has("g") && std::time::Instant::now() < until {
+            let _ = ctx.run(Default::default(), |ctx| {
+                images.get(ctx, "g", Some(gif.clone()), 640);
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut pass = 0;
+        let mut show = |images: &mut Images, t: f64| {
+            let mut id = None;
+            let _ = ctx.run(Default::default(), |ctx| {
+                pass = ctx.cumulative_pass_nr();
+                id = images.get(ctx, "g", Some(gif.clone()), 640).frame(t).map(|f| f.0);
+            });
+            (id.unwrap(), pass)
+        };
+        // (Its frames are 50 ms each: from 10 ms into the first.)
+        let (id, pass) = show(&mut images, 0.01);
+        let t0 = std::time::Instant::now();
+        let (mut changes, mut asleep) = (0, Duration::ZERO);
+        while t0.elapsed() < Duration::from_millis(600) {
+            let left = images.play_on(pass).expect("it's playing");
+            assert!(left <= Duration::from_millis(50));
+            let delta = ctx.tex_manager().write().take_delta();
+            assert!(delta.set.iter().all(|d| d.0 == id) && delta.free.is_empty(), "on the texture it's shown with");
+            changes += delta.set.len();
+            std::thread::sleep(left);
+            asleep += left;
+        }
+        assert!((8..=13).contains(&changes), "{changes} frames in 600 ms, asleep for {asleep:?}");
+        // Shown still, or not at all: it rests.
+        let (_, pass) = show(&mut images, 0.0);
+        assert_eq!(images.play_on(pass), None);
+        let (_, shown) = show(&mut images, 0.2);
+        assert!(images.play_on(shown).is_some() && images.play_on(shown + 1).is_none());
+        // What's due is put on a beat, so many at once don't have the window painted for each.
+        let beats: std::collections::HashSet<_> = (0..40).map(|i| (next_beat(Duration::from_micros(20_000 + i * 100)).duration_since(t0).as_secs_f64() * 600.0).round() as i64).collect();
+        assert!(beats.len() <= 2, "{beats:?}");
+    }
+
+    /// A moving picture shown still in one place and moving in another, in the same frame of the window:
+    /// each as it should be; and the frames that aren't shown aren't on the graphics card.
+    #[test]
+    fn a_moving_picture_has_two_textures() {
+        let ctx = egui::Context::default();
+        let mut images = Images::default();
+        let gif = Arc::new(big_gif(30, 64, false));
+        let until = std::time::Instant::now() + Duration::from_secs(20);
+        while !images.has("g") && std::time::Instant::now() < until {
+            let _ = ctx.run(Default::default(), |ctx| {
+                images.get(ctx, "g", Some(gif.clone()), 640);
+            });
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let before = ctx.tex_manager().read().num_allocated();
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..90 {
+            let out = ctx.run(Default::default(), |ctx| {
+                let t = images.get(ctx, "g", Some(gif.clone()), 640);
+                let (still, moving) = (t.frame(0.0).unwrap().0, t.frame(i as f64 * 0.05 + 0.001).unwrap().0);
+                // (At its first frame too: the next goes on the same texture, with nothing laid out.)
+                assert_ne!(still, moving, "at {i}");
+                seen.insert(moving);
+                assert_eq!(t.index_at(i as f64 * 0.05 + 0.001), i % 30);
+            });
+            // One picture's worth goes to the graphics card a frame, however long the GIF.
+            assert!(out.textures_delta.set.len() <= 1);
+        }
+        assert_eq!(seen.len(), 1);
+        assert_eq!(ctx.tex_manager().read().num_allocated(), before + 1);
     }
 
     #[test]
@@ -1384,9 +1694,8 @@ mod tests {
         let gif = make_avatar_crop(&webp, 0.5, 0.5, 1.0).unwrap();
         assert!(is_animated(&gif), "still moving");
         assert!(gif.len() as u64 <= pyr_proto::control::MAX_AVATAR_BYTES);
-        let d = decode(&gif, 256, false).unwrap();
-        assert_eq!(d.frames.len(), 4);
-        assert_eq!(d.frames[0].0.size, [8, 8], "the square of a 16×8 picture");
+        let f = decode(&gif, 256, false).unwrap().moves.unwrap();
+        assert_eq!((f.len(), f.size), (4, [8, 8]), "the square of a 16×8 picture");
         // A still one is still the usual PNG.
         let still = make_avatar_crop(&png(40, 20), 0.5, 0.5, 1.0).unwrap();
         assert!(still.starts_with(b"\x89PNG"));

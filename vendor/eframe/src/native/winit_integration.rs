@@ -57,11 +57,38 @@ pub enum UserEvent {
 
         /// What the cumulative pass number was when the repaint was _requested_.
         cumulative_pass_nr: u64,
+
+        /// (Pyr, 0.16.24) Something happened: asked for at once, by a thread other than the
+        /// window's (see `redraws.rs`).
+        soon: bool,
     },
+
+    /// (Pyr, 0.16.24) The window's to be painted again as it is (see `crate::again`, which has when).
+    PaintAgain,
 
     /// A request related to [`accesskit`](https://accesskit.dev/).
     #[cfg(feature = "accesskit")]
     AccessKitActionRequest(accesskit_winit::Event),
+}
+
+/// (Pyr, 0.16.24) What's told when egui asks for a repaint, and `again` for its own: the same for
+/// both renderers (`tell`: the event loop). Called on the window's thread.
+pub fn wake_for_repaints(
+    egui_ctx: &egui::Context,
+    tell: impl Fn(UserEvent) + Clone + Send + Sync + 'static,
+) {
+    let window_thread = std::thread::current().id();
+    let again = tell.clone();
+    crate::again::set_waker(move || again(UserEvent::PaintAgain));
+    egui_ctx.set_request_repaint_callback(move |info| {
+        log::trace!("request_repaint_callback: {info:?}");
+        tell(UserEvent::RequestRepaint {
+            when: Instant::now() + info.delay,
+            cumulative_pass_nr: info.current_cumulative_pass_nr,
+            viewport_id: info.viewport_id,
+            soon: info.delay.is_zero() && std::thread::current().id() != window_thread,
+        });
+    });
 }
 
 #[cfg(feature = "accesskit")]
@@ -90,6 +117,10 @@ pub trait WinitApp {
         window_id: WindowId,
         present: bool,
     ) -> crate::Result<EventResult>;
+
+    /// (Pyr, 0.16.24) Paints the window again as it was last laid out, with the app's new pictures
+    /// (see `crate::again`). `false`: it can't be, the app has to be run.
+    fn paint_again(&mut self, window_id: WindowId) -> crate::Result<bool>;
 
     fn suspended(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult>;
 
@@ -130,7 +161,8 @@ pub enum EventResult {
     /// cause any delay like `RepaintNow`.
     RepaintNext(WindowId),
 
-    RepaintAt(WindowId, Instant),
+    /// (Pyr, 0.16.24: and whether something happened, see `redraws.rs`.)
+    RepaintAt(WindowId, Instant, bool),
 
     /// Causes a save of the client state when the persistence feature is enabled.
     Save,

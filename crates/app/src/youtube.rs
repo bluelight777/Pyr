@@ -398,7 +398,7 @@ impl crate::app::PyrApp {
         y += 29.0;
         // The picture (the 16:9 band out of YouTube's 4:3 one), and a play button over it.
         let pic = Rect::from_min_size(pos2(x, y), vec2(inner, pic_h));
-        let tex = picture.as_ref().and_then(|bytes| self.images.get(ui.ctx(), &key, Some(bytes.clone()), 480).frame(0.0).map(|(t, _, _)| t));
+        let tex = picture.as_ref().and_then(|bytes| self.images.get(ui.ctx(), &key, Some(bytes.clone()), 480).frame(0.0).map(|(t, _)| t));
         match tex {
             Some(t) => {
                 let uv = Rect::from_min_max(pos2(0.0, 0.125), pos2(1.0, 0.875));

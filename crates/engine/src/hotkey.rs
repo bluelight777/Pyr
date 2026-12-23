@@ -18,12 +18,20 @@ pub mod presses;
 pub(crate) mod stand_in;
 #[cfg(target_os = "linux")]
 pub mod wayland;
+#[cfg(windows)]
+pub mod win_keys;
 #[cfg(target_os = "linux")]
 pub mod x11keys;
+
+/// How often the keys are looked at when none of them matters now (a moment, no more, before one that
+/// starts to is heard).
+const RESTS: Duration = Duration::from_millis(100);
 
 pub struct PttWatcher {
     stop: Arc<AtomicBool>,
     pub key: Arc<Mutex<String>>,
+    /// Push to talk's the input mode now: nobody asks for its key otherwise (0.16.24).
+    on: Arc<AtomicBool>,
     /// The key held in Pyr's own window (the app says, each frame). Heard on Wayland only, where
     /// nothing else sees keys while Pyr's window has them unless the desktop passes them on (X11,
     /// Windows and macOS see them there already).
@@ -75,7 +83,8 @@ impl PttWatcher {
         }
         let first = key.clone();
         let key = Arc::new(Mutex::new(key));
-        let (st, k) = (stop.clone(), key.clone());
+        let wanted = Arc::new(AtomicBool::new(on));
+        let (st, k, wants) = (stop.clone(), key.clone(), wanted.clone());
         let thread = std::thread::Builder::new()
             .name("pyr-ptt".into())
             .spawn(move || {
@@ -86,10 +95,12 @@ impl PttWatcher {
                 let mut state = x11keys::X11Input::new();
                 #[cfg(target_os = "linux")]
                 let here_at_all = state.here();
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", windows)))]
                 let state = device_query::DeviceState::checked_new();
-                #[cfg(not(target_os = "linux"))]
+                #[cfg(not(any(target_os = "linux", windows)))]
                 let here_at_all = state.is_some();
+                #[cfg(windows)]
+                let here_at_all = true;
                 if !here_at_all {
                     if also.is_empty() {
                         tracing::warn!("push-to-talk unavailable: can't read keyboard state");
@@ -99,6 +110,14 @@ impl PttWatcher {
                 }
                 let mut was = false;
                 while !st.load(Ordering::Relaxed) {
+                    if !wants.load(Ordering::Relaxed) {
+                        if std::mem::take(&mut was) {
+                            down.store(false, Ordering::Relaxed);
+                            on_change();
+                        }
+                        std::thread::sleep(RESTS);
+                        continue;
+                    }
                     let name = k.lock().clone();
                     #[cfg(target_os = "linux")]
                     let here = match name.as_str() {
@@ -107,7 +126,13 @@ impl PttWatcher {
                         "Mouse5" => state.button(9),
                         other => Keycode::from_str(other).is_ok_and(|code| state.keys().contains(&code)),
                     };
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(windows)]
+                    let here = match name.as_str() {
+                        "Mouse4" => win_keys::side_button(false),
+                        "Mouse5" => win_keys::side_button(true),
+                        other => Keycode::from_str(other).ok().and_then(|c| win_keys::number(&c)).is_some_and(win_keys::held),
+                    };
+                    #[cfg(not(any(target_os = "linux", windows)))]
                     let here = match &state {
                         None => false,
                         Some(state) => match name.as_str() {
@@ -135,6 +160,7 @@ impl PttWatcher {
         let w = PttWatcher {
             stop,
             key,
+            on: wanted,
             window,
             #[cfg(target_os = "linux")]
             wayland,
@@ -152,12 +178,11 @@ impl PttWatcher {
     /// bound only then).
     pub fn set(&self, key: &str, on: bool) {
         self.set_key(key);
+        self.on.store(on, Ordering::Relaxed);
         #[cfg(target_os = "linux")]
         if let Some(w) = &self.wayland {
             w.set(on.then_some(key));
         }
-        #[cfg(not(target_os = "linux"))]
-        let _ = on;
     }
 
     /// On Wayland, what the desktop does with the key, for the settings (None elsewhere).
@@ -196,9 +221,9 @@ pub enum WaylandNote {
     Without(String),
 }
 
-/// A mouse side button held: Windows' and macOS's 4 and 5 (on Linux X11's 8 and 9, see `x11keys`:
-/// what device_query calls 4 and 5 there are the wheel's).
-#[cfg(not(target_os = "linux"))]
+/// A mouse side button held: macOS's 4 and 5 (on Linux X11's 8 and 9, see `x11keys`: what
+/// device_query calls 4 and 5 there are the wheel's).
+#[cfg(not(any(target_os = "linux", windows)))]
 fn mouse_side(state: &device_query::DeviceState, forward: bool) -> bool {
     use device_query::DeviceQuery;
     state.get_mouse().button_pressed.get(if forward { 5 } else { 4 }).copied().unwrap_or(false)
@@ -283,6 +308,17 @@ impl Recording {
     pub fn now(&self) -> bool {
         self.on.load(Ordering::Relaxed) || self.done.lock().is_some_and(|t| t.elapsed() < SAME_PRESS)
     }
+}
+
+/// Every key in `combos`, once.
+fn keys_of(combos: &[Vec<device_query::Keycode>]) -> Vec<device_query::Keycode> {
+    let mut all: Vec<device_query::Keycode> = Vec::new();
+    for k in combos.iter().flatten() {
+        if !all.contains(k) {
+            all.push(k.clone());
+        }
+    }
+    all
 }
 
 /// Which of `combos` go off when the keys `now` are held, `new` of them just pressed: every one
@@ -406,14 +442,36 @@ impl ComboWatcher {
                     return;
                 };
                 let mut was: Vec<device_query::Keycode> = Vec::new();
+                let mut every_before = false;
                 while !st.load(Ordering::Relaxed) {
+                    // (0.16.24) The keys that matter: those of the combinations set, or, for setting
+                    // one, every key. With none set, nothing's asked.
+                    let every = rec.on.load(Ordering::Relaxed);
+                    let matter = if every { Vec::new() } else { keys_of(&cs.lock()) };
+                    if !every && matter.is_empty() {
+                        (was, every_before) = (Vec::new(), false);
+                        std::thread::sleep(RESTS);
+                        continue;
+                    }
                     #[cfg(target_os = "linux")]
                     let now = state.keys();
-                    #[cfg(not(target_os = "linux"))]
+                    #[cfg(windows)]
+                    let now: Vec<device_query::Keycode> = if every {
+                        use device_query::DeviceQuery;
+                        state.get_keys()
+                    } else {
+                        matter.iter().filter(|k| win_keys::number(k).is_some_and(win_keys::held)).cloned().collect()
+                    };
+                    #[cfg(not(any(target_os = "linux", windows)))]
                     let now = {
                         use device_query::DeviceQuery;
                         state.get_keys()
                     };
+                    // (What's held already as setting one begins, Enter on its button say, isn't it.)
+                    if every && !every_before {
+                        was = now.clone();
+                    }
+                    every_before = every;
                     let new: Vec<_> = now.iter().filter(|k| !was.contains(k)).cloned().collect();
                     if !new.is_empty() {
                         if rec.on.load(Ordering::Relaxed) {

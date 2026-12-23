@@ -253,3 +253,82 @@ async fn soundboard_end_to_end() {
     camp.shutdown().await;
     other.shutdown().await;
 }
+
+/// (0.16.24, Blue: "I want one bar that sets the volume of the soundboard no matter who's playing sounds",
+/// "but only on my end") Three people each play a sound of their own, mine among them: one volume turns
+/// all of them for me, one mute stops them all, sounds already playing too; and someone else in the call
+/// hears every one of them as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_volume_turns_everyones_sounds() {
+    let camp = pyr_server::start(pyr_server::ServerConfig {
+        data_dir: temp_dir("one-volume"),
+        bind: "127.0.0.1:0".parse().unwrap(),
+        public_host: Some("127.0.0.1".into()),
+        name: Some("One Volume".into()),
+    })
+    .await
+    .unwrap();
+    let ears: Vec<_> = (0..4).map(|_| Arc::new(Mutex::new(Vec::new()))).collect();
+    let all: Vec<Engine> = ["Me", "Mag", "Ember", "Birch"].iter().zip(&ears).map(|(n, e)| bot(n, e.clone())).collect();
+    let me = &all[0];
+    me.add_server(&camp.owner_link().unwrap()).unwrap();
+    wait_for("me on", 10, || me.state().servers.first().is_some_and(|s| s.status == ConnStatus::Connected)).await;
+    let key = me.state().servers[0].key.clone();
+    let lounge = me.state().servers[0].channels.iter().find(|c| c.kind == ChannelKind::Voice).unwrap().id;
+    for e in &all[1..] {
+        e.add_server(&camp.invite_link()).unwrap();
+        wait_for("them on", 10, || e.state().servers.first().is_some_and(|s| s.status == ConnStatus::Connected)).await;
+    }
+    // (Three tones, a second and a half each, told apart in what's heard.)
+    let tones = [("Low", 500.0f32), ("Middle", 900.0), ("High", 1700.0)];
+    for (name, hz) in tones {
+        me.add_sound_from(&key, name, "🔔", 1.0, tone(1.5, hz), 0.0, 1.5);
+        wait_for(name, 15, || all[3].state().server(&key).unwrap().info.sounds.iter().any(|x| x.name == name)).await;
+    }
+    for e in &all {
+        e.join_voice(&key, lounge);
+        wait_for("in the call", 10, || e.state().call.is_some()).await;
+    }
+    wait_for("keys", 10, || all.iter().all(|e| e.state().call.as_ref().is_some_and(|c| c.e2ee_ready))).await;
+    // How loud each tone is in `x`.
+    let each = |x: &[f32]| tones.map(|(_, hz)| rms(x) * tone_ratio(x, hz).max(0.0).sqrt());
+    let played = |e: &Engine, name: &str| {
+        let s = e.state().server(&key).unwrap().info.sounds.iter().find(|x| x.name == name).cloned().unwrap();
+        e.play_soundboard(SoundRef { server: key.clone(), id: s.id, name: s.name, emoji: s.emoji, volume: 1.0 });
+    };
+    // I play one, and two of the others one each; what I hear, and what the fourth does.
+    let round = || async {
+        for (e, (name, _)) in all.iter().zip(tones) {
+            played(e, name);
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        ears.iter().for_each(|h| h.lock().clear());
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (mine, theirs) = (ears[0].lock().clone(), ears[3].lock().clone());
+        wait_for("over", 10, || !all.iter().any(|e| e.sounds_playing())).await;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        (each(&mine), each(&theirs))
+    };
+    me.set_soundboard_volume(0.8, true);
+    let (full, other) = round().await;
+    assert!(full.iter().chain(&other).all(|v| *v > 0.01), "all three heard: {full:.4?}, {other:.4?}");
+    me.set_soundboard_volume(0.2, true);
+    let (low, other_after) = round().await;
+    println!("at 80%: {full:.4?}; at 20%: {low:.4?}; someone else: {other:.4?}, then {other_after:.4?}");
+    for i in 0..3 {
+        assert!((low[i] / full[i] - 0.25).abs() < 0.04, "{}: a quarter as loud ({:.3})", tones[i].0, low[i] / full[i]);
+        assert!((other_after[i] / other[i] - 1.0).abs() < 0.1, "{}: as it was for the others", tones[i].0);
+    }
+    // Muted: none of them, anyone's.
+    me.mute_soundboard_here(true);
+    let (none, other_still) = round().await;
+    assert!(none.iter().all(|v| *v < 0.001), "{none:.5?}");
+    assert!((0..3).all(|i| (other_still[i] / other[i] - 1.0).abs() < 0.1), "the others hear them all the same: {other_still:.4?}");
+    // Turned up again, it's back, and kept for next time.
+    me.set_soundboard_volume(1.2, true);
+    let s = me.state().settings.clone();
+    assert_eq!((s.soundboard_volume, s.soundboard_off), (1.2, false));
+    let (loud, _) = round().await;
+    assert!((0..3).all(|i| (loud[i] / full[i] - 1.5).abs() < 0.2), "{loud:.4?} of {full:.4?}");
+    camp.shutdown().await;
+}

@@ -5,7 +5,10 @@
 //! The text keeps the real characters (so copy and paste work); they're set in one of two
 //! placeholder fonts — "blank" for the first character of an emoji (1em wide, invisible) and
 //! "zero" for the rest (no width) — and the picture is painted where the blank one landed.
-//! See `scripts/make-emoji.py` for how the assets are made.
+//! See `scripts/make-emoji.py` for how the assets are made, and `scripts/pack-emoji.py`.
+//!
+//! Only the emoji that have been drawn are in memory (0.16.24): each picture's unpacked when it's first
+//! wanted and put on a sheet (`Sheets`). All 3,720 of them were, from the start: 35 MB.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -14,7 +17,8 @@ use eframe::egui::{self, Color32, FontFamily, FontId, Pos2, Rect, pos2};
 use serde::Deserialize;
 
 static INDEX: &[u8] = include_bytes!("../assets/emoji/index.json");
-static ATLAS_PNG: &[u8] = include_bytes!("../assets/emoji/atlas.png");
+/// Every emoji's picture by itself (scripts/pack-emoji.py packs them, and says how).
+static CELLS: &[u8] = include_bytes!("../assets/emoji/cells.bin");
 pub static BLANK_TTF: &[u8] = include_bytes!("../assets/emoji/blank.ttf");
 pub static ZERO_TTF: &[u8] = include_bytes!("../assets/emoji/zero.ttf");
 
@@ -34,7 +38,6 @@ pub fn zero_family() -> FontFamily {
 #[derive(Deserialize)]
 struct RawIndex {
     cell: u32,
-    cols: u32,
     files: Vec<String>,
     text_default: Vec<String>,
     groups: Vec<Group>,
@@ -73,9 +76,8 @@ impl Item {
 }
 
 pub struct Data {
+    /// How many pixels an emoji's picture is on a side.
     pub cell: u32,
-    pub cols: u32,
-    pub rows: u32,
     cells: HashMap<String, u16>,
     text_default: HashSet<String>,
     first: HashSet<char>,
@@ -107,11 +109,8 @@ pub fn data() -> &'static Data {
                 }
             }
         }
-        let rows = (raw.files.len() as u32).div_ceil(raw.cols);
         Data {
             cell: raw.cell,
-            cols: raw.cols,
-            rows,
             cells,
             text_default: raw.text_default.into_iter().collect(),
             first,
@@ -296,68 +295,85 @@ pub fn placed(galley: &egui::Galley, starts: &[usize]) -> Vec<Rect> {
     out
 }
 
-// ------------------------------------------------------------------ the atlas texture
+// ------------------------------------------------------------------ the pictures
 
-struct Atlas {
-    image: Mutex<Option<egui::ColorImage>>,
-    tex: OnceLock<egui::TextureHandle>,
+/// Emoji on a sheet: across, and down.
+const ACROSS: usize = 16;
+const DOWN: usize = 8;
+/// Pictures unpacked in one frame at most (a few milliseconds of them: the picker opened, a page of
+/// them at once); the rest are there in the next.
+const UNPACK_PER_FRAME: usize = 64;
+
+/// The emoji drawn so far, on textures of `ACROSS` by `DOWN` of them.
+#[derive(Default)]
+struct Sheets {
+    /// Where each is: its sheet and its place there (`None`: it couldn't be unpacked).
+    at: HashMap<u16, Option<(usize, usize)>>,
+    sheets: Vec<egui::TextureHandle>,
+    /// Places taken on the last sheet.
+    taken: usize,
+    /// Unpacked in this frame.
+    pass: (u64, usize),
 }
 
-fn atlas_state() -> &'static Arc<Atlas> {
-    static A: OnceLock<Arc<Atlas>> = OnceLock::new();
-    A.get_or_init(|| {
-        let a = Arc::new(Atlas { image: Mutex::new(None), tex: OnceLock::new() });
-        let a2 = a.clone();
-        let _ = std::thread::Builder::new().name("pyr-emoji".into()).spawn(move || {
-            if let Ok(img) = image::load_from_memory(ATLAS_PNG) {
-                let rgba = img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                *a2.image.lock().unwrap() = Some(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()));
-            }
-        });
-        a
-    })
+/// Emoji `cell`'s picture as it's packed (WebP, nothing lost).
+fn packed(cell: u16) -> Option<&'static [u8]> {
+    let n = |i: usize| CELLS.get(i * 4..i * 4 + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let i = cell as usize;
+    (i < n(0)?).then(|| CELLS.get(n(1 + i)?..n(2 + i)?)).flatten()
 }
 
-/// Start decoding the emoji pictures (call early so they're ready when first needed).
-pub fn preload() {
-    let _ = atlas_state();
-    let _ = data();
+fn unpacked(cell: u16) -> Option<egui::ColorImage> {
+    let img = image::load_from_memory_with_format(packed(cell)?, image::ImageFormat::WebP).ok()?.to_rgba8();
+    let side = data().cell;
+    (img.dimensions() == (side, side)).then(|| egui::ColorImage::from_rgba_unmultiplied([side as usize; 2], img.as_raw()))
 }
 
-/// The atlas texture, once decoded.
-pub fn atlas(ctx: &egui::Context) -> Option<egui::TextureId> {
-    let a = atlas_state();
-    if let Some(t) = a.tex.get() {
-        return Some(t.id());
-    }
-    let img = a.image.lock().unwrap().take();
-    match img {
-        Some(img) => {
-            let t = ctx.load_texture("emoji-atlas", img, egui::TextureOptions::LINEAR);
-            let id = t.id();
-            let _ = a.tex.set(t);
-            Some(id)
-        }
+/// Emoji `cell`'s picture: the texture it's on and where (`None`: it's there in the next frame).
+///
+/// Half a pixel in from each side of its place: the emoji sit edge to edge on the sheet and most touch
+/// their place's edge, so smooth sampling right at the edge would blend in the emoji beside it, thin
+/// lines around the picture.
+fn picture(ctx: &egui::Context, cell: u16) -> Option<(egui::TextureId, Rect)> {
+    let all = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Sheets>>>(egui::Id::new("emoji-sheets")).clone());
+    let mut all = all.lock().unwrap_or_else(|e| e.into_inner());
+    let side = data().cell as usize;
+    let place = match all.at.get(&cell) {
+        Some(p) => (*p)?,
         None => {
-            ctx.request_repaint_after(std::time::Duration::from_millis(60));
-            None
+            let pass = ctx.cumulative_pass_nr();
+            if all.pass.0 != pass {
+                all.pass = (pass, 0);
+            }
+            if all.pass.1 >= UNPACK_PER_FRAME {
+                ctx.request_repaint();
+                return None;
+            }
+            all.pass.1 += 1;
+            let Some(img) = unpacked(cell) else {
+                all.at.insert(cell, None);
+                return None;
+            };
+            if all.sheets.is_empty() || all.taken == ACROSS * DOWN {
+                let blank = egui::ColorImage::filled([ACROSS * side, DOWN * side], Color32::TRANSPARENT);
+                let t = ctx.load_texture(format!("emoji-{}", all.sheets.len()), blank, egui::TextureOptions::LINEAR);
+                all.sheets.push(t);
+                all.taken = 0;
+            }
+            let (sheet, i) = (all.sheets.len() - 1, all.taken);
+            all.taken += 1;
+            all.sheets[sheet].set_partial([i % ACROSS * side, i / ACROSS * side], img, egui::TextureOptions::LINEAR);
+            all.at.insert(cell, Some((sheet, i)));
+            (sheet, i)
         }
-    }
-}
-
-/// Where an emoji's picture is in the atlas, half a pixel in from each side of its cell. The
-/// emoji sit edge to edge in the atlas and most touch their cell's edge, so smooth sampling
-/// right at the edge blends in the neighbouring emoji: thin lines around the picture.
-pub fn uv(cell: u16) -> Rect {
-    let d = data();
-    let (c, r) = ((cell as u32 % d.cols) as f32, (cell as u32 / d.cols) as f32);
-    let (w, h) = ((d.cols * d.cell) as f32, (d.rows * d.cell) as f32);
-    let cs = d.cell as f32;
-    Rect::from_min_max(
+    };
+    let (w, h, cs) = ((ACROSS * side) as f32, (DOWN * side) as f32, side as f32);
+    let (c, r) = ((place.1 % ACROSS) as f32, (place.1 / ACROSS) as f32);
+    let uv = Rect::from_min_max(
         pos2((c * cs + 0.5) / w, (r * cs + 0.5) / h),
         pos2(((c + 1.0) * cs - 0.5) / w, ((r + 1.0) * cs - 0.5) / h),
-    )
+    );
+    Some((all.sheets[place.0].id(), uv))
 }
 
 /// Draws one emoji filling `rect`. `custom` turns a server emoji's file id into a texture.
@@ -381,11 +397,11 @@ pub fn paint_faded(
     let tint = Color32::WHITE.gamma_multiply(alpha.clamp(0.0, 1.0));
     match e {
         EmojiRef::Unicode(cell) => {
-            if let Some(t) = atlas(painter.ctx()) {
+            if let Some((t, uv)) = picture(painter.ctx(), *cell) {
                 // A plain textured quad: egui's image shape adds a soft half-pixel rim whose
-                // texture coordinates reach past this cell into the next emoji in the atlas.
+                // texture coordinates reach past this place into the next emoji on the sheet.
                 let mut mesh = egui::Mesh::with_texture(t);
-                mesh.add_rect_with_uv(rect, uv(*cell), tint);
+                mesh.add_rect_with_uv(rect, uv, tint);
                 painter.add(egui::Shape::mesh(mesh));
             }
         }
@@ -668,14 +684,58 @@ mod tests {
                 assert!(cell_of(&it.e).is_some() || d.cells.contains_key(&it.k), "{} {}", it.n, it.e);
             }
         }
-        // Each picture stays inside its own cell, half a pixel in from every side.
-        let (w, h) = ((d.cols * d.cell) as f32, (d.rows * d.cell) as f32);
-        for cell in [0u16, 1, (d.cols + 1) as u16, (d.cols * (d.rows - 1)) as u16] {
-            let (c, r) = ((cell as u32 % d.cols) as f32, (cell as u32 / d.cols) as f32);
-            let u = uv(cell);
-            let cs = d.cell as f32;
-            assert!((u.min.x * w - (c * cs + 0.5)).abs() < 1e-3 && (u.min.y * h - (r * cs + 0.5)).abs() < 1e-3);
-            assert!((u.max.x * w - ((c + 1.0) * cs - 0.5)).abs() < 1e-3 && (u.max.y * h - ((r + 1.0) * cs - 0.5)).abs() < 1e-3);
+    }
+
+    /// Each emoji's own picture is the one on the sheet they're all made on (assets/emoji/atlas.png,
+    /// which isn't in Pyr itself), to the pixel.
+    #[test]
+    fn every_emoji_unpacks_to_its_picture() {
+        let sheet = image::open(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/emoji/atlas.png")).unwrap().to_rgba8();
+        let raw: serde_json::Value = serde_json::from_slice(INDEX).unwrap();
+        let (cols, n, side) = (raw["cols"].as_u64().unwrap() as u32, raw["files"].as_array().unwrap().len(), data().cell);
+        assert_eq!(u32::from_le_bytes(CELLS[..4].try_into().unwrap()) as usize, n, "as many as there are names");
+        for i in 0..n as u32 {
+            let part = image::imageops::crop_imm(&sheet, i % cols * side, i / cols * side, side, side).to_image();
+            let want = egui::ColorImage::from_rgba_unmultiplied([side as usize; 2], part.as_raw());
+            assert_eq!(unpacked(i as u16).expect("unpacks").pixels, want.pixels, "emoji {i}");
         }
+        assert!(packed(n as u16).is_none() && unpacked(u16::MAX).is_none());
+    }
+
+    /// Only what's drawn is unpacked, each once, on a sheet with room for more of them; a page of them
+    /// at once comes over a few frames.
+    #[test]
+    fn only_the_emoji_drawn_are_in_memory() {
+        let ctx = egui::Context::default();
+        let sheets = |ctx: &egui::Context| {
+            let s = ctx.data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Sheets>>>(egui::Id::new("emoji-sheets")).clone());
+            let s = s.lock().unwrap();
+            (s.at.len(), s.sheets.len())
+        };
+        let _ = ctx.run(Default::default(), |ctx| {
+            assert_eq!(sheets(ctx), (0, 0), "nothing until one's drawn");
+            let (t, a) = picture(ctx, 7).expect("there at once");
+            assert_eq!(picture(ctx, 7), Some((t, a)), "the same again");
+            let (u, b) = picture(ctx, 9).unwrap();
+            assert_eq!(t, u, "one sheet for both");
+            assert!(!a.intersects(b), "each in its own place: {a:?} {b:?}");
+            // Its place is a cell's, half a pixel in from every side.
+            let (w, h, cs) = ((ACROSS as u32 * data().cell) as f32, (DOWN as u32 * data().cell) as f32, data().cell as f32);
+            assert!((a.min.x * w - 0.5).abs() < 1e-3 && (a.max.x * w - (cs - 0.5)).abs() < 1e-3 && (a.max.y * h - (cs - 0.5)).abs() < 1e-3);
+            assert_eq!(sheets(ctx), (2, 1));
+        });
+        // The picker, a page of 200: 64 a frame, the rest soon after, two sheets.
+        let mut frames = 0;
+        loop {
+            let mut waiting = 0;
+            let _ = ctx.run(Default::default(), |ctx| waiting = (100..300).filter(|c| picture(ctx, *c).is_none()).count());
+            frames += 1;
+            if waiting == 0 {
+                break;
+            }
+            assert!(frames < 10);
+        }
+        assert_eq!(frames, 4);
+        assert_eq!(sheets(&ctx), (202, 2));
     }
 }

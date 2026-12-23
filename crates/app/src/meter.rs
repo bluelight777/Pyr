@@ -4,10 +4,13 @@
 //! (quick to rise and slow to fall, like a real meter's) and painted: by my name in the voice
 //! panel, by each person in my voice channel, and on call tiles.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Mesh, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
 use pyr_engine::audio::Meter;
 use pyr_engine::audio::spectrum::BANDS;
@@ -127,6 +130,8 @@ fn hold_and_fall(v: &mut f32, speed: &mut f32, hold: &mut f32, now: f32, dt: f32
     }
 }
 
+type Tracks = Arc<Mutex<HashMap<SessionId, Track>>>;
+
 /// One person's meter, eased for drawing.
 #[derive(Clone, Debug, Default)]
 pub struct Track {
@@ -189,7 +194,8 @@ impl Track {
 /// Everyone's meters.
 #[derive(Default)]
 pub struct Meters {
-    tracks: HashMap<SessionId, Track>,
+    /// (Shared with the shapes that show them, see `show`.)
+    tracks: Tracks,
     last: Option<f64>,
     /// The made-up voice the previews in Settings show.
     demo: Track,
@@ -198,7 +204,7 @@ pub struct Meters {
 
 impl Meters {
     /// The latest readings (`Engine::voice_meters`) at `t` (seconds). True while a meter is
-    /// still moving, so the window keeps drawing.
+    /// still moving, so the window keeps being painted.
     pub fn update(&mut self, readings: Vec<(SessionId, Meter)>, t: f64) -> bool {
         let dt = self.last.map(|l| (t - l) as f32).unwrap_or(0.0).clamp(0.0, 0.1);
         self.last = Some(t);
@@ -206,11 +212,12 @@ impl Meters {
         for (s, m) in readings {
             now.entry(s).and_modify(|e| e.merge(&m)).or_insert(m);
         }
+        let mut tracks = self.tracks.lock().unwrap_or_else(|e| e.into_inner());
         for s in now.keys() {
-            self.tracks.entry(*s).or_default();
+            tracks.entry(*s).or_default();
         }
         let mut busy = false;
-        self.tracks.retain(|s, tr| {
+        tracks.retain(|s, tr| {
             tr.step(now.get(s), dt);
             let b = tr.busy();
             busy |= b;
@@ -219,8 +226,47 @@ impl Meters {
         busy
     }
 
-    pub fn get(&self, s: SessionId) -> Option<&Track> {
-        self.tracks.get(&s)
+    #[cfg(test)]
+    pub fn get(&self, s: SessionId) -> Option<Track> {
+        self.tracks.lock().unwrap().get(&s).cloned()
+    }
+
+    /// (0.16.24) `who`'s meter in `rect`, in `style`: it moves by itself, drawn afresh each time the
+    /// window's painted, so nothing's laid out for it (see `eframe::again`). With `idle`, a quiet meter
+    /// still shows faintly (so you can see where it is); without, nothing shows until there's a sound.
+    pub fn show(&self, p: &egui::Painter, rect: Rect, style: Style, who: SessionId, idle: bool) {
+        if style != Style::Off {
+            let c = colors();
+            self.live(&p.with_clip_rect(rect.expand(4.0).intersect(p.clip_rect())), rect, who, move |pen, t| {
+                if idle || t.busy() {
+                    draw(pen, rect, style, t, &c);
+                }
+            });
+        }
+    }
+
+    /// Around `who`'s picture (Glow), as `show`: a soft light that swells with the voice, and a ring
+    /// going out on each word. Put it before the picture, so it's behind.
+    pub fn show_halo(&self, p: &egui::Painter, center: Pos2, radius: f32, who: SessionId) {
+        let c = colors();
+        let reach = Rect::from_center_size(center, vec2(radius, radius) * 4.5);
+        self.live(p, reach, who, move |pen, t| halo(pen, center, radius, t, &c));
+    }
+
+    fn live(&self, p: &egui::Painter, rect: Rect, who: SessionId, draw: impl Fn(&Pen, &Track) + Send + Sync + 'static) {
+        let (tracks, seen) = (self.tracks.clone(), p.opacity());
+        p.add(eframe::again::live(rect, move || {
+            let pen = Pen::default();
+            {
+                let tracks = tracks.lock().unwrap_or_else(|e| e.into_inner());
+                draw(&pen, tracks.get(&who).unwrap_or(&Track::default()));
+            }
+            let mut shape = Shape::Vec(pen.0.into_inner());
+            if seen < 1.0 {
+                egui::epaint::shape_transform::adjust_colors(&mut shape, move |c| *c = c.gamma_multiply(seen));
+            }
+            shape
+        }));
     }
 
     /// The previews' made-up voice, moved on to `t`.
@@ -279,30 +325,55 @@ fn colors() -> Colors {
     Colors { core: theme::EMBER(), tip: theme::EMBER2(), glow: theme::GLOW(), ok: theme::ONLINE(), hot: theme::LIVE(), dim: theme::DIM(), text: theme::TEXT() }
 }
 
-/// The meter for `track` (none: quiet) in `rect`, in `style`. With `idle`, a quiet meter still
-/// shows faintly (so you can see where it is); without, nothing shows until there's a sound.
-pub fn paint(p: &egui::Painter, rect: Rect, style: Style, track: Option<&Track>, idle: bool) {
-    let quiet = Track::default();
-    let t = track.unwrap_or(&quiet);
-    if style == Style::Off || (!idle && !t.busy()) {
-        return;
+/// What meters are drawn with: a painter's own ways to draw, its shapes kept.
+#[derive(Default)]
+struct Pen(RefCell<Vec<Shape>>);
+
+impl Pen {
+    fn add(&self, s: impl Into<Shape>) {
+        self.0.borrow_mut().push(s.into());
     }
-    let p = p.with_clip_rect(rect.expand(4.0).intersect(p.clip_rect()));
-    let c = colors();
+
+    fn rect_filled(&self, r: Rect, round: impl Into<CornerRadius>, c: Color32) {
+        self.add(RectShape::filled(r, round, c));
+    }
+
+    fn rect_stroke(&self, r: Rect, round: impl Into<CornerRadius>, s: Stroke, kind: StrokeKind) {
+        self.add(RectShape::stroke(r, round, s, kind));
+    }
+
+    fn circle_filled(&self, at: Pos2, r: f32, c: Color32) {
+        self.add(Shape::circle_filled(at, r, c));
+    }
+
+    fn circle_stroke(&self, at: Pos2, r: f32, s: Stroke) {
+        self.add(Shape::circle_stroke(at, r, s));
+    }
+
+    fn line_segment(&self, points: [Pos2; 2], s: Stroke) {
+        self.add(Shape::line_segment(points, s));
+    }
+}
+
+/// The meter for a voice that isn't anyone's in a call (Settings' previews), as `Meters::show`.
+pub fn paint(p: &egui::Painter, rect: Rect, style: Style, t: &Track) {
+    let pen = Pen::default();
+    draw(&pen, rect, style, t, &colors());
+    p.with_clip_rect(rect.expand(4.0).intersect(p.clip_rect())).extend(pen.0.into_inner());
+}
+
+fn draw(p: &Pen, rect: Rect, style: Style, t: &Track, c: &Colors) {
     match style {
-        Style::Bars => bars(&p, rect, t, &c),
-        Style::Spectrum => spectrum(&p, rect, t, &c),
-        Style::Wave => wave(&p, rect, t, &c),
-        Style::Dots => dots(&p, rect, t, &c),
-        Style::Glow => glow(&p, rect, t, &c),
+        Style::Bars => bars(p, rect, t, c),
+        Style::Spectrum => spectrum(p, rect, t, c),
+        Style::Wave => wave(p, rect, t, c),
+        Style::Dots => dots(p, rect, t, c),
+        Style::Glow => glow(p, rect, t, c),
         Style::Off => {}
     }
 }
 
-/// Around a picture (Glow): a soft light that swells with the voice, and a ring going out on
-/// each word. Paint it before the picture, so it's behind.
-pub fn halo(p: &egui::Painter, center: Pos2, radius: f32, t: &Track) {
-    let c = colors();
+fn halo(p: &Pen, center: Pos2, radius: f32, t: &Track, c: &Colors) {
     if t.level > 0.01 {
         let reach = radius * (0.3 + 0.75 * t.level) + 4.0;
         glow_ring(p, center, radius * 0.92, radius + reach, c.glow.gamma_multiply(0.55 * t.level.sqrt()));
@@ -316,7 +387,7 @@ pub fn halo(p: &egui::Painter, center: Pos2, radius: f32, t: &Track) {
 }
 
 /// A soft ring of light around `center`: `color` at radius `r0`, fading out by `r1`.
-fn glow_ring(p: &egui::Painter, center: Pos2, r0: f32, r1: f32, color: Color32) {
+fn glow_ring(p: &Pen, center: Pos2, r0: f32, r1: f32, color: Color32) {
     let n = (r1 as usize).clamp(24, 96);
     let mut m = Mesh::default();
     for i in 0..=n {
@@ -334,7 +405,7 @@ fn glow_ring(p: &egui::Painter, center: Pos2, r0: f32, r1: f32, color: Color32) 
 
 /// Bars growing out of a line through the middle, like the website's: deep sounds in the
 /// middle, bright ones out to the sides.
-fn bars(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
+fn bars(p: &Pen, r: Rect, t: &Track, c: &Colors) {
     let bw = (r.height() * 0.16).clamp(2.0, 4.5);
     let gap = (bw * 0.8).max(1.6);
     let mut n = ((r.width() + gap) / (bw + gap)).floor().max(3.0) as usize;
@@ -366,7 +437,7 @@ fn bars(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
 
 /// An equalizer: a bar for each band (or pairs of them, when it's small), deep on the left,
 /// rising from the bottom, green to amber to red, with caps that fall back slowly.
-fn spectrum(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
+fn spectrum(p: &Pen, r: Rect, t: &Track, c: &Colors) {
     let n = ((r.width() + 1.0) / 4.0).floor().clamp(6.0, BANDS as f32) as usize;
     let gap = if r.width() / n as f32 >= 6.0 { 2.0 } else { 1.0 };
     let bw = (r.width() - gap * (n - 1) as f32) / n as f32;
@@ -391,7 +462,7 @@ fn spectrum(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
 
 /// A bar from `bottom` up to `top`, colored by how high each part of it is (of `full`):
 /// green, then amber, then red near the top.
-fn gradient_bar(p: &egui::Painter, x0: f32, x1: f32, bottom: f32, top: f32, full: f32, c: &Colors) {
+fn gradient_bar(p: &Pen, x0: f32, x1: f32, bottom: f32, top: f32, full: f32, c: &Colors) {
     let stops = [(0.0, c.ok), (0.55, c.tip), (0.85, c.hot), (1.0, c.hot)];
     let color_at = |f: f32| {
         let f = f.clamp(0.0, 1.0);
@@ -423,7 +494,7 @@ fn gradient_bar(p: &egui::Painter, x0: f32, x1: f32, bottom: f32, top: f32, full
 
 /// Glowing waves: three lines that swell with the voice, the deep sounds making the big slow
 /// one, the bright sounds the small quick ones.
-fn wave(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
+fn wave(p: &Pen, r: Rect, t: &Track, c: &Colors) {
     let mid = r.center().y;
     p.line_segment([pos2(r.left(), mid), pos2(r.right(), mid)], Stroke::new(1.0f32, c.dim.gamma_multiply(0.45)));
     let amp = (r.height() / 2.0 - 1.0) * t.level.powf(0.8);
@@ -466,7 +537,7 @@ fn wave(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
 
 /// A row of lights, green to amber to red, lit up to how loud it is, the loudest lately held a
 /// moment.
-fn dots(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
+fn dots(p: &Pen, r: Rect, t: &Track, c: &Colors) {
     let d = (r.height() * 0.42).clamp(3.0, 7.0);
     let gap = (d * 0.45).max(1.5);
     let n = ((r.width() + gap) / (d + gap)).floor().clamp(4.0, 14.0) as usize;
@@ -489,7 +560,7 @@ fn dots(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
 }
 
 /// A light like a neon tube, longer and brighter the louder, sending out a ring on each word.
-fn glow(p: &egui::Painter, r: Rect, t: &Track, c: &Colors) {
+fn glow(p: &Pen, r: Rect, t: &Track, c: &Colors) {
     let mid = r.center();
     let round = |h: f32| CornerRadius::same((h / 2.0).clamp(0.0, 255.0) as u8);
     p.rect_filled(Rect::from_center_size(mid, vec2(r.width() * 0.9, 1.5)), crate::theme::r(1), c.dim.gamma_multiply(0.4));
@@ -549,12 +620,14 @@ pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, chosen: &mut String) {
                     // A picture with its light, and the light by a name.
                     let face = pos2(screen.left() + 20.0, screen.center().y);
                     let p2 = p.with_clip_rect(screen);
-                    halo(&p2, face, 9.0, &demo);
+                    let ring = Pen::default();
+                    halo(&ring, face, 9.0, &demo, &colors());
+                    p2.extend(ring.0.into_inner());
                     p2.circle_filled(face, 9.0, theme::mix(theme::EMBER(), theme::SIDE_DARK(), 0.35));
                     let tube = Rect::from_min_max(pos2(screen.left() + 38.0, screen.top() + 9.0), pos2(screen.right() - 6.0, screen.bottom() - 9.0));
-                    paint(&p2, tube, s, Some(&demo), true);
+                    paint(&p2, tube, s, &demo);
                 }
-                _ => paint(p, screen.shrink2(vec2(7.0, 6.0)), s, Some(&demo), true),
+                _ => paint(p, screen.shrink2(vec2(7.0, 6.0)), s, &demo),
             }
             p.text(pos2(r.center().x, r.bottom() - 15.0), Align2::CENTER_CENTER, s.name(), theme::bold_font(12.5), if on { theme::TEXT() } else { theme::MUTED() });
             let about = if shown { s.about().to_string() } else { format!("{} (click to turn voice meters back on with this look)", s.about()) };

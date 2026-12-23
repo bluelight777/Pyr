@@ -6,9 +6,10 @@ use winit::{
     window::WindowId,
 };
 
-use ahash::HashMap;
-
-use super::winit_integration::{UserEvent, WinitApp};
+use super::{
+    redraws::{Draw, Redraws, Sight},
+    winit_integration::{UserEvent, WinitApp},
+};
 use crate::{
     Result, epi,
     native::{event_loop_context, winit_integration::EventResult},
@@ -35,7 +36,12 @@ fn create_event_loop(native_options: &mut epi::NativeOptions) -> Result<EventLoo
     }
 
     profiling::scope!("EventLoopBuilder::build");
-    Ok(builder.build()?)
+    let event_loop = builder.build()?;
+    // (Pyr, 0.16.24) Every motion of the mouse itself, up to thousands a second, came to the window
+    // while it had the focus, wherever the pointer was, and had it laid out again. Nothing in Pyr goes
+    // by them: the pointer over the window is heard of as ever.
+    event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
+    Ok(event_loop)
 }
 
 /// Access a thread-local event loop.
@@ -66,11 +72,8 @@ fn with_event_loop<R>(
 /// Wraps a [`WinitApp`] to implement [`ApplicationHandler`]. This handles redrawing, exit states, and
 /// some events, but otherwise forwards events to the [`WinitApp`].
 struct WinitAppWrapper<T: WinitApp> {
-    windows_next_repaint_times: HashMap<WindowId, Instant>,
-
-    /// (Pyr, 0.16.21) Windows asked to redraw on Wayland, and when to stop waiting for their
-    /// `RedrawRequested` and run the app without painting (see `check_redraw_requests`).
-    windows_redraw_deadlines: HashMap<WindowId, Instant>,
+    /// (Pyr, 0.16.24) When each window's to be drawn, and how.
+    redraws: Redraws<WindowId>,
 
     /// (Pyr, 0.16.21) Whether the windows are Wayland's (known at the first redraw asked for).
     wayland: Option<bool>,
@@ -80,15 +83,21 @@ struct WinitAppWrapper<T: WinitApp> {
     run_and_return: bool,
 }
 
-/// (Pyr, 0.16.21) How long a window asked to redraw on Wayland waits for its `RedrawRequested`
-/// before the app is run without painting, as eframe 0.37 has it (egui#5136).
-const MISSED_REDRAW_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+/// (Pyr, 0.16.24) Whether anyone can see a window, as far as can be told. (Wayland says nothing of it;
+/// and an X11 one that was never told it's visible would be taken for hidden, so only Windows is asked.)
+fn sight(window: Option<&winit::window::Window>) -> Sight {
+    match window {
+        None => Sight::Gone,
+        Some(w) if w.is_minimized() == Some(true) => Sight::Unseen,
+        Some(w) if cfg!(target_os = "windows") && w.is_visible() == Some(false) => Sight::Unseen,
+        Some(_) => Sight::Seen,
+    }
+}
 
 impl<T: WinitApp> WinitAppWrapper<T> {
     fn new(winit_app: T, run_and_return: bool) -> Self {
         Self {
-            windows_next_repaint_times: HashMap::default(),
-            windows_redraw_deadlines: HashMap::default(),
+            redraws: Redraws::default(),
             wayland: None,
             winit_app,
             return_result: Ok(()),
@@ -112,10 +121,10 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             && let Ok(EventResult::RepaintNow(window_id)) = event_result
         {
             log::trace!("RepaintNow of {window_id:?}");
-            self.windows_next_repaint_times
-                .insert(window_id, Instant::now());
+            self.redraws.run_at(window_id, Instant::now(), false);
 
             // Fix flickering on Windows, see https://github.com/emilk/egui/pull/2280
+            self.redraws.painted(window_id);
             event_result = self.winit_app.run_ui_and_paint(event_loop, window_id, true);
         }
 
@@ -126,23 +135,16 @@ impl<T: WinitApp> WinitAppWrapper<T> {
             }
             EventResult::RepaintNow(window_id) => {
                 log::trace!("RepaintNow of {window_id:?}",);
-                self.windows_next_repaint_times
-                    .insert(window_id, Instant::now());
+                self.redraws.run_at(window_id, Instant::now(), false);
                 event_result
             }
             EventResult::RepaintNext(window_id) => {
                 log::trace!("RepaintNext of {window_id:?}",);
-                self.windows_next_repaint_times
-                    .insert(window_id, Instant::now());
+                self.redraws.run_at(window_id, Instant::now(), false);
                 event_result
             }
-            EventResult::RepaintAt(window_id, repaint_time) => {
-                self.windows_next_repaint_times.insert(
-                    window_id,
-                    self.windows_next_repaint_times
-                        .get(&window_id)
-                        .map_or(repaint_time, |last| (*last).min(repaint_time)),
-                );
+            EventResult::RepaintAt(window_id, repaint_time, soon) => {
+                self.redraws.run_at(window_id, repaint_time, soon);
                 event_result
             }
             EventResult::Save => {
@@ -188,76 +190,60 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         self.check_redraw_requests(event_loop);
     }
 
+    /// Asks winit for the redraws that are due, runs the app for windows nobody can see, and sleeps
+    /// till the next (see `redraws.rs`).
     fn check_redraw_requests(&mut self, event_loop: &ActiveEventLoop) {
-        let now = Instant::now();
-
         // (Pyr, 0.16.21) On Wayland, winit holds a window's `RedrawRequested` back until the
         // compositor's frame callback (see `pre_present_notify`), and a compositor sends none to
-        // a window it doesn't show: Hyprland, to one on another workspace. Polling meanwhile
-        // would keep a core busy, so the loop sleeps; and a window whose redraw is overdue has
-        // the app run without painting, so it carries on unseen. As eframe 0.37 does (egui#5136,
-        // #8326). Elsewhere, as before.
+        // a window it doesn't show: Hyprland, to one on another workspace. A window whose redraw is
+        // overdue there has the app run without painting, so it carries on unseen. As eframe 0.37
+        // does (egui#5136, #8326).
         let wayland = *self
             .wayland
             .get_or_insert_with(|| super::winit_integration::is_wayland(event_loop));
 
-        self.windows_next_repaint_times
-            .retain(|window_id, repaint_time| {
-                if now < *repaint_time {
-                    return true; // not yet ready
-                }
-
-                if !wayland {
-                    event_loop.set_control_flow(ControlFlow::Poll);
-                }
-
-                if let Some(window) = self.winit_app.window(*window_id) {
-                    log::trace!("request_redraw for {window_id:?}");
-                    window.request_redraw();
-                    if wayland {
-                        self.windows_redraw_deadlines
-                            .entry(*window_id)
-                            .or_insert(now + MISSED_REDRAW_TIMEOUT);
-                    }
-                } else {
-                    log::trace!("No window found for {window_id:?}");
-                }
-                false
-            });
-
-        if !wayland {
-            let next_repaint_time = self.windows_next_repaint_times.values().min().copied();
-            if let Some(next_repaint_time) = next_repaint_time {
-                event_loop.set_control_flow(ControlFlow::WaitUntil(next_repaint_time));
-            }
-            return;
-        }
-
-        let overdue: Vec<WindowId> = self
-            .windows_redraw_deadlines
-            .iter()
-            .filter(|(_, deadline)| **deadline <= now)
-            .map(|(window_id, _)| *window_id)
-            .collect();
-        for window_id in overdue {
-            // (`handle_event_result` comes back here, and may have run this window already.)
-            if self.windows_redraw_deadlines.remove(&window_id).is_some() {
-                log::trace!("RedrawRequested is overdue for {window_id:?}: the app runs unpainted");
-                let event_result = self.winit_app.run_ui_and_paint(event_loop, window_id, false);
-                self.handle_event_result(event_loop, event_result);
-            }
-        }
-
-        let next = self
-            .windows_next_repaint_times
-            .values()
-            .chain(self.windows_redraw_deadlines.values())
-            .min()
-            .copied();
-        event_loop.set_control_flow(match next {
-            Some(next) => ControlFlow::WaitUntil(next),
-            None => ControlFlow::Wait,
+        let winit_app = &self.winit_app;
+        let due = self.redraws.due(Instant::now(), |window_id| {
+            sight(winit_app.window(window_id).as_deref())
         });
+        for window_id in &due.redraw {
+            if let Some(window) = self.winit_app.window(*window_id) {
+                log::trace!("request_redraw for {window_id:?}");
+                window.request_redraw();
+            }
+        }
+        let mut ran = false;
+        for (window_id, overdue) in due.run {
+            log::trace!("the app runs for {window_id:?} ({})", if overdue { "its redraw is overdue" } else { "nobody can see it" });
+            // (One that's on the screen, its redraw held up by other events: painted.)
+            let present = overdue && !wayland;
+            if present {
+                self.redraws.painted(window_id);
+            }
+            let event_result = self.winit_app.run_ui_and_paint(event_loop, window_id, present);
+            // (Comes back here, and says how long to sleep.)
+            self.handle_event_result(event_loop, event_result);
+            ran = true;
+        }
+        if !ran {
+            event_loop.set_control_flow(match due.wake {
+                Some(next) => ControlFlow::WaitUntil(next),
+                None => ControlFlow::Wait,
+            });
+        }
+    }
+
+    /// (Pyr, 0.16.24) A window's redraw, for what it was asked for.
+    fn redraw(&mut self, event_loop: &ActiveEventLoop, window_id: WindowId) -> Result<EventResult> {
+        let sight = sight(self.winit_app.window(window_id).as_deref());
+        match self.redraws.came(window_id, sight, Instant::now()) {
+            Draw::Nothing => return Ok(EventResult::Wait),
+            Draw::RunUnseen => return self.winit_app.run_ui_and_paint(event_loop, window_id, false),
+            Draw::Again if self.winit_app.paint_again(window_id)? => return Ok(EventResult::Wait),
+            Draw::Again | Draw::Run => {}
+        }
+        self.redraws.painted(window_id);
+        self.winit_app.run_ui_and_paint(event_loop, window_id, true)
     }
 }
 
@@ -308,6 +294,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         profiling::function_scope!(match &event {
             UserEvent::RequestRepaint { .. } => "UserEvent::RequestRepaint",
+            UserEvent::PaintAgain => "UserEvent::PaintAgain",
             #[cfg(feature = "accesskit")]
             UserEvent::AccessKitActionRequest(_) => "UserEvent::AccessKitActionRequest",
         });
@@ -318,6 +305,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                     when,
                     cumulative_pass_nr,
                     viewport_id,
+                    soon,
                 } => {
                     let current_pass_nr = self
                         .winit_app
@@ -330,7 +318,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         if let Some(window_id) =
                             self.winit_app.window_id_from_viewport_id(viewport_id)
                         {
-                            Ok(EventResult::RepaintAt(window_id, when))
+                            Ok(EventResult::RepaintAt(window_id, when, soon))
                         } else {
                             Ok(EventResult::Wait)
                         }
@@ -338,6 +326,16 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                         log::trace!("Got outdated UserEvent::RequestRepaint");
                         Ok(EventResult::Wait) // old request - we've already repainted
                     }
+                }
+                UserEvent::PaintAgain => {
+                    // (Pyr, 0.16.24, see `crate::again`)
+                    let root = self
+                        .winit_app
+                        .window_id_from_viewport_id(egui::ViewportId::ROOT);
+                    if let (Some(when), Some(window_id)) = (crate::again::take(), root) {
+                        self.redraws.again_at(window_id, when);
+                    }
+                    Ok(EventResult::Wait)
                 }
                 #[cfg(feature = "accesskit")]
                 UserEvent::AccessKitActionRequest(request) => {
@@ -367,10 +365,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         // Nb: Make sure this guard is dropped after this function returns.
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = match event {
-                winit::event::WindowEvent::RedrawRequested => {
-                    self.windows_redraw_deadlines.remove(&window_id);
-                    self.winit_app.run_ui_and_paint(event_loop, window_id, true)
-                }
+                winit::event::WindowEvent::RedrawRequested => self.redraw(event_loop, window_id),
                 _ => self.winit_app.window_event(event_loop, window_id, event),
             };
 

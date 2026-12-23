@@ -298,6 +298,12 @@ impl EpiIntegration {
         std::mem::take(&mut self.pending_full_output)
     }
 
+    /// (Pyr, 0.16.24) Textures' changes that were taken and couldn't be painted with: the next frame
+    /// the app's run for has them, before its own.
+    pub fn keep_textures(&mut self, delta: egui::TexturesDelta) {
+        self.pending_full_output.textures_delta.append(delta);
+    }
+
     pub fn report_frame_time(&mut self, seconds: f32) {
         self.frame.info.cpu_usage = Some(seconds);
     }
@@ -356,6 +362,47 @@ impl EpiIntegration {
             profiling::scope!("Storage::flush");
             storage.flush();
         }
+    }
+}
+
+/// (Pyr, 0.16.24) What a window was last painted with, to be painted with again (see `crate::again`).
+pub struct Painted {
+    pub primitives: Vec<egui::ClippedPrimitive>,
+    pub lives: crate::again::Lives,
+    pub pixels_per_point: f32,
+    pub size: winit::dpi::PhysicalSize<u32>,
+}
+
+impl Painted {
+    /// `None` if something on it was let go of in the same breath (`freed`): it'd leave a hole.
+    pub fn new(
+        primitives: Vec<egui::ClippedPrimitive>,
+        lives: crate::again::Lives,
+        pixels_per_point: f32,
+        size: winit::dpi::PhysicalSize<u32>,
+        freed: &[egui::TextureId],
+    ) -> Option<Self> {
+        let painted = Self {
+            primitives,
+            lives,
+            pixels_per_point,
+            size,
+        };
+        (!painted.shows_any(freed)).then_some(painted)
+    }
+
+    /// Its live shapes, as they are now.
+    pub fn draw_live(&mut self, egui_ctx: &egui::Context) {
+        self.lives
+            .draw(egui_ctx, &mut self.primitives, self.pixels_per_point);
+    }
+
+    pub fn shows_any(&self, textures: &[egui::TextureId]) -> bool {
+        !textures.is_empty()
+            && self.primitives.iter().any(|p| match &p.primitive {
+                egui::epaint::Primitive::Mesh(m) => textures.contains(&m.texture_id),
+                egui::epaint::Primitive::Callback(_) => false,
+            })
     }
 }
 

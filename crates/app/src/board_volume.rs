@@ -1,10 +1,12 @@
 //! The soundboard's volume and mute, wherever they show (0.16.23, Blue: "allow people to mute, turn
 //! up or turn down the soundboard, make it easy to find and easy to use and make it look
-//! amazing"): beside the soundboard's button in the call, along the top of the soundboard, on a
-//! strip of the mixer's desk, and on the voice panel's button (right-click it, or turn the wheel
-//! over it). One look everywhere: a speaker that mutes, and a fader that lights up as it goes, hot
-//! past 100%. It's heard as it moves, sounds already playing too, and it's for me only: what I
-//! play, the others still hear.
+//! amazing"): at the top of the soundboard, first thing there (0.16.24, Blue: "When I click the
+//! soundboard button I want to be able to adjust the global volume", "one bar that sets the volume of
+//! the soundboard no matter who's playing sounds", "but only on my end"), on a strip of the mixer's
+//! desk, and on the buttons that open it (right-click one, or turn the wheel over it). One look
+//! everywhere: a speaker that mutes, and a fader that lights up as it goes, hot past 100%. It's heard
+//! as it moves, sounds already playing too, anyone's; and it's for me only: what I play, the others
+//! still hear.
 
 use std::time::Duration;
 
@@ -20,6 +22,8 @@ const MAX: f32 = 2.0;
 const NOTCH: f32 = 0.05;
 /// What it's for, said wherever it's pointed at.
 const FOR_ME: &str = "For you only: what you play, the others still hear.";
+/// How high `board` is.
+pub(crate) const BOARD_H: f32 = 80.0;
 
 /// What was done with it this frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -100,10 +104,36 @@ fn speaker(p: &egui::Painter, r: Rect, v: f32, off: bool, c: Color32) {
     }
 }
 
+/// (0.16.24) The one volume of everything anyone plays, in `r` at the top of the soundboard
+/// (`BOARD_H` high): what it is and how loud in words, and its fader all the way across.
+pub(crate) fn board(ui: &mut egui::Ui, r: Rect, volume: f32, off: bool, playing: bool) -> Option<Turned> {
+    ui.painter().rect_filled(r, crate::theme::r(10), theme::ELEV());
+    let line = Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 27.0), pos2(r.right() - 6.0, r.top() + 59.0));
+    let did = fader(ui, egui::Id::new("soundboard-volume"), line, volume, off, playing, false);
+    // (What it's just been turned to, not what it was.)
+    let (v, off) = match did {
+        Some(Turned::To(v) | Turned::Set(v)) => (v, false),
+        Some(Turned::Muted(m)) => (volume, m),
+        None => (volume, off),
+    };
+    let p = ui.painter();
+    p.text(pos2(r.left() + 14.0, r.top() + 17.0), Align2::LEFT_CENTER, "Soundboard volume", theme::bold_font(14.0), theme::TEXT());
+    let (says, c) = if off { ("Muted".to_string(), theme::LIVE()) } else { (crate::mixer::percent(v), if (v - 1.0).abs() < 0.001 { theme::TEXT() } else { theme::EMBER2() }) };
+    p.text(pos2(r.right() - 14.0, r.top() + 17.0), Align2::RIGHT_CENTER, says, theme::bold_font(14.0), c);
+    let whose = if off { "Muted for you, whoever plays. The others still hear the sounds you play." } else { "Every sound, whoever plays it. Only you hear the difference." };
+    p.text(pos2(r.left() + 14.0, r.bottom() - 13.0), Align2::LEFT_CENTER, whose, theme::font(11.5), theme::MUTED());
+    did
+}
+
 /// The volume and its mute in `r` (about 30 high): the speaker at the left, with room for it the
 /// fader beside it, and past 200 wide its percentage too. `playing`: a sound is, and it shimmers.
 /// Returns what was done with it.
 pub(crate) fn bar(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bool, playing: bool) -> Option<Turned> {
+    fader(ui, id, r, volume, off, playing, r.width() > 200.0)
+}
+
+/// `bar`, its percentage beside it if `readout`.
+fn fader(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bool, playing: bool, readout: bool) -> Option<Turned> {
     let mut did = None;
     let side = r.height().min(34.0);
     let now = ui.input(|i| i.time) as f32;
@@ -126,7 +156,6 @@ pub(crate) fn bar(ui: &mut egui::Ui, id: egui::Id, r: Rect, volume: f32, off: bo
 
     // ---- the fader
     let left = sr.right() + 12.0;
-    let readout = r.width() > 200.0;
     let right = r.right() - if readout { 56.0 } else { 12.0 };
     if right - left < 40.0 {
         return did;

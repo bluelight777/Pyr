@@ -14,7 +14,7 @@ use pyr_engine::audio::{AudioInput, AudioOutput};
 use pyr_engine::config::{NoiseSuppression, Settings};
 use pyr_engine::state::ConnStatus;
 use pyr_engine::{AFK_NOTHING, AFK_QUIET, Engine, EngineOptions, soundboard};
-use pyr_proto::control::{AFK_QUIET_FEATURE, ChannelId, ChannelKind, VoiceParticipant};
+use pyr_proto::control::{AFK_DOES_FEATURE, AFK_QUIET_FEATURE, AfkDoes, ChannelId, ChannelKind, VoiceParticipant};
 
 fn temp_dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("pyr-afkquiet-{}-{}", name, pyr_proto::now_ms()));
@@ -135,7 +135,7 @@ async fn nobody_talks_in_the_afk_channel() {
     let find = |e: &Engine| e.state().servers[0].channels.iter().find(|c| c.kind == ChannelKind::Voice && c.id != lounge).map(|c| c.id);
     wait_for("the channel made", 10, || find(&a).is_some() && find(&b).is_some()).await;
     let quiet = find(&a).unwrap();
-    a.set_afk(&key, Some(quiet), 15);
+    a.set_afk(&key, Some(quiet), 15, AfkDoes::Mutes);
     wait_for("the AFK channel set", 10, || [&a, &b].iter().all(|e| e.state().servers[0].info.afk_channel == Some(quiet))).await;
 
     // ---- In the lounge, they talk.
@@ -188,15 +188,40 @@ async fn nobody_talks_in_the_afk_channel() {
     // shares over; and as it was once it isn't any more.
     b.start_screen("test:pattern");
     wait_for("bob shares", 20, || seen(&a, &bob).is_some_and(|p| !p.tracks.is_empty()) && b.state().call.as_ref().is_some_and(|c| c.screen_on)).await;
-    a.set_afk(&key, Some(lounge), 15);
+    a.set_afk(&key, Some(lounge), 15, AfkDoes::Mutes);
     wait_for("the lounge is quiet", 10, || [(&a, &bob), (&b, &alice), (&a, &alice), (&b, &bob)].iter().all(|(e, u)| seen(e, u).is_some_and(|p| p.afk && p.tracks.is_empty()))).await;
     wait_for("bob's own share ends too", 10, || b.state().call.as_ref().is_some_and(|c| !c.screen_on)).await;
     silent_for(&ha, "alice, the lounge made the AFK channel").await;
     silent_for(&hb, "bob, the lounge made the AFK channel").await;
-    a.set_afk(&key, None, 15);
+    a.set_afk(&key, None, 15, AfkDoes::Mutes);
     wait_for("no AFK channel", 10, || [(&a, &bob), (&b, &alice), (&a, &alice), (&b, &bob)].iter().all(|(e, u)| seen(e, u).is_some_and(|p| !p.afk && !p.server_mute))).await;
     hears(&ha, "alice hears bob, no AFK channel").await;
     hears(&hb, "bob hears alice, no AFK channel").await;
     // (What the microphone button says there.)
     assert!(AFK_QUIET.contains("AFK channel"));
+
+    // ---- (0.16.24) What it does is its owner's pick, changed with people in it. Deafened too:
+    // everyone sees it so, and what a server from before knows of (`afk`, muted) is as it was.
+    assert!(a.state().servers[0].has(AFK_DOES_FEATURE));
+    let all = [(&a, &bob), (&b, &alice), (&a, &alice), (&b, &bob)];
+    a.set_afk(&key, Some(lounge), 15, AfkDoes::Deafens);
+    wait_for("muted and deafened there", 10, || all.iter().all(|(e, u)| seen(e, u).is_some_and(|p| p.afk && p.afk_deaf && p.server_mute && !p.server_deaf && !p.self_deaf))).await;
+    wait_for("the window's told", 10, || a.state().deafened_in_afk() && b.state().deafened_in_afk() && a.state().servers[0].info.afk_does == AfkDoes::Deafens).await;
+    silent_for(&ha, "alice, deafened there").await;
+    // Muted only: they hear again (there's nobody to hear).
+    a.set_afk(&key, Some(lounge), 15, AfkDoes::Mutes);
+    wait_for("muted there", 10, || all.iter().all(|(e, u)| seen(e, u).is_some_and(|p| p.afk && !p.afk_deaf && p.server_mute))).await;
+    assert!(!b.state().deafened_in_afk() && b.state().in_afk_channel());
+    // Neither: a voice channel like any other, that's still where people away are moved.
+    a.set_afk(&key, Some(lounge), 15, AfkDoes::Nothing);
+    wait_for("free to talk there", 10, || all.iter().all(|(e, u)| seen(e, u).is_some_and(|p| !p.afk && !p.afk_deaf && !p.server_mute))).await;
+    assert_eq!((a.state().servers[0].info.afk_channel, a.state().servers[0].info.afk_does), (Some(lounge), AfkDoes::Nothing));
+    hears(&ha, "alice hears bob in an AFK channel that does nothing").await;
+    hears(&hb, "bob hears alice there").await;
+    // Someone coming into it is as everyone there is.
+    goes(&b, &a, &bob, &key, quiet, false).await;
+    goes(&b, &a, &bob, &key, lounge, false).await;
+    a.set_afk(&key, Some(quiet), 15, AfkDoes::Deafens);
+    goes(&b, &a, &bob, &key, quiet, true).await;
+    assert!(seen(&a, &bob).is_some_and(|p| p.afk_deaf), "deafened as he comes in");
 }

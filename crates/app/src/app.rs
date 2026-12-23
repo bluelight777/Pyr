@@ -47,7 +47,7 @@ pub enum Act {
     /// The server's KLIPY app key (owner only; "" turns KLIPY off).
     SetKlipyKey { key: String, klipy: String },
     /// The server's AFK channel and its minutes (None: off).
-    SetAfk { key: String, channel: Option<pyr_proto::control::ChannelId>, minutes: u32 },
+    SetAfk { key: String, channel: Option<pyr_proto::control::ChannelId>, minutes: u32, does: pyr_proto::control::AfkDoes },
     /// Quit for real (Settings → Quit Pyr).
     Quit,
     /// Look for a newer Pyr right away (Check for updates).
@@ -298,8 +298,9 @@ pub enum Dialog {
     /// The create-a-server wizard (its state is in `UiState::create`).
     Create,
     CreateChannel { key: String, kind: ChannelKind, name: String, access: ChannelAccess },
-    /// `before`: who could see and post in it when the dialog opened (to tell what changed).
-    EditChannel { key: String, channel: ChannelId, name: String, topic: String, access: ChannelAccess, before: ChannelAccess },
+    /// `before`: who could see and post in it when the dialog opened (to tell what changed). `afk`:
+    /// whether it's the AFK channel, now and then too (None: it can't be, or that's not mine to say).
+    EditChannel { key: String, channel: ChannelId, name: String, topic: String, access: ChannelAccess, before: ChannelAccess, afk: Option<[crate::dialogs::AfkEdit; 2]> },
     /// Invite People: `expire` and `uses` index `invites::EXPIRE` and `invites::USES`;
     /// `editing` shows those choices.
     Invite { key: String, expire: usize, uses: usize, editing: bool },
@@ -384,13 +385,14 @@ impl VoiceMark {
     }
 
     /// Drawn in its room, which starts at `at.x` (centered on `at.y`).
-    fn paint(&self, p: &egui::Painter, at: egui::Pos2, track: Option<&crate::meter::Track>, style: crate::meter::Style) {
+    /// (`meter`: everyone's, whose this is, and how it looks.)
+    fn paint(&self, p: &egui::Painter, at: egui::Pos2, (meters, who, style): (&crate::meter::Meters, SessionId, crate::meter::Style)) {
         let y = at.y;
         let icon = |x: f32| Rect::from_center_size(pos2(x + 10.0, y), vec2(16.0, 16.0));
         match *self {
             VoiceMark::Meter => {
                 let m = Rect::from_min_max(pos2(at.x + 4.0, y - 7.0), pos2(at.x + 32.0, y + 7.0));
-                crate::meter::paint(p, m, style, track, false);
+                meters.show(p, m, style, who, false);
             }
             VoiceMark::Afk => afk_tag(p, pos2(at.x + 3.0, y)),
             VoiceMark::Live => {
@@ -692,8 +694,12 @@ pub struct PyrApp {
     title_shown: String,
     /// The skin on now (or one being tried), its picture and fonts.
     pub looks: crate::looks::Looks,
-    /// Everyone's voice meters in my call, eased for drawing.
+    /// Everyone's voice meters in my call, eased for drawing, and how they look (Settings, as it was
+    /// when the window was last laid out).
     pub meters: crate::meter::Meters,
+    meter_style: crate::meter::Style,
+    /// The videos in the window, as it was last laid out (see `paint_again`).
+    videos_shown: Vec<VideoKey>,
     /// What short invite links (pyr.gg/<code>) open.
     pub invite_lookups: crate::invites::Lookups,
     /// The poker room and table (when one's open).
@@ -739,6 +745,8 @@ impl PyrApp {
             title_shown: title.clone(),
             title,
             meters: Default::default(),
+            meter_style: crate::meter::Style::Off,
+            videos_shown: Vec::new(),
             invite_lookups: Default::default(),
             poker: Default::default(),
         }
@@ -854,7 +862,7 @@ impl PyrApp {
                     self.go_to_table(&key, table);
                 }
             }
-            Act::SetAfk { key, channel, minutes } => e.set_afk(&key, channel, minutes),
+            Act::SetAfk { key, channel, minutes, does } => e.set_afk(&key, channel, minutes, does),
             Act::StreamMuted(m) => e.set_stream_muted(m),
             Act::DrawStart { on, color, width, at } => e.draw_start(on, color, width, at),
             Act::DrawTo(points) => points.into_iter().for_each(|at| e.draw_to(at)),
@@ -1294,10 +1302,7 @@ impl PyrApp {
         };
         if moving && moves && self.ui.anim_on {
             let t = self.ui.anim_clock;
-            if let Some((tex, _, next)) = self.images.get(ctx, &format!("{key}#moving"), bytes.clone(), 256).frame(t) {
-                if let Some(n) = next {
-                    ctx.request_repaint_after(n);
-                }
+            if let Some((tex, _)) = self.images.get(ctx, &format!("{key}#moving"), bytes.clone(), 256).frame(t) {
                 return Some(tex);
             }
         }
@@ -1311,12 +1316,9 @@ impl PyrApp {
             _ => None,
         };
         // (By the moving pictures' clock: they wait while Pyr's in the background.)
-        let t = self.ui.anim_clock;
-        let (tex, _, next) = self.images.get(ctx, &format!("emoji:{id}"), bytes, 128).frame(t)?;
-        if let (Some(n), true) = (next, self.ui.anim_on) {
-            ctx.request_repaint_after(n);
-        }
-        Some(tex)
+        let (t, plays) = (self.ui.anim_clock, self.ui.anim_on);
+        let tex = self.images.get(ctx, &format!("emoji:{id}"), bytes, 128);
+        if plays { tex.frame(t) } else { tex.stopped_at(t) }.map(|f| f.0)
     }
 
     /// A server's icon, once downloaded (still).
@@ -1363,36 +1365,81 @@ impl PyrApp {
     /// unmultiplied looked at each of a 1080p frame's two million pixels first.)
     pub fn texture(&mut self, ctx: &egui::Context, key: VideoKey) -> Option<(egui::TextureId, egui::Vec2)> {
         let frame = self.engine.video_frame(key)?;
-        let size = [frame.width as usize, frame.height as usize];
-        match self.textures.get_mut(&key) {
-            Some((tex, generation)) => {
-                if *generation != frame.generation {
-                    tex.set(egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba), egui::TextureOptions::LINEAR);
-                    *generation = frame.generation;
-                    let e = self.fps.entry(key).or_insert((Instant::now(), 0, 0.0));
-                    e.1 += 1;
-                    let dt = e.0.elapsed().as_secs_f32();
-                    if dt >= 1.0 {
-                        e.2 = e.1 as f32 / dt;
-                        *e = (Instant::now(), 0, e.2);
-                    }
-                }
-            }
-            None => {
-                let tex = ctx.load_texture(
-                    format!("video-{}-{}", key.session, key.track),
-                    egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba),
-                    egui::TextureOptions::LINEAR,
-                );
-                self.textures.insert(key, (tex, frame.generation));
-            }
+        if !self.new_picture(key, &frame) {
+            let size = [frame.width as usize, frame.height as usize];
+            let tex = ctx.load_texture(
+                format!("video-{}-{}", key.session, key.track),
+                egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba),
+                egui::TextureOptions::LINEAR,
+            );
+            self.textures.insert(key, (tex, frame.generation));
+        }
+        if !self.videos_shown.contains(&key) {
+            self.videos_shown.push(key);
         }
         let (tex, _) = self.textures.get(&key)?;
         Some((tex.id(), vec2(frame.width as f32, frame.height as f32)))
     }
+
+    /// Puts a video's new frame on its texture, if it isn't on it yet. (`false`: it has none.)
+    fn new_picture(&mut self, key: VideoKey, frame: &pyr_engine::state::VideoFrame) -> bool {
+        let Some((tex, generation)) = self.textures.get_mut(&key) else { return false };
+        if *generation != frame.generation {
+            let size = [frame.width as usize, frame.height as usize];
+            tex.set(egui::ColorImage::from_rgba_premultiplied(size, &frame.rgba), egui::TextureOptions::LINEAR);
+            *generation = frame.generation;
+            let e = self.fps.entry(key).or_insert((Instant::now(), 0, 0.0));
+            e.1 += 1;
+            let dt = e.0.elapsed().as_secs_f32();
+            if dt >= 1.0 {
+                e.2 = e.1 as f32 / dt;
+                *e = (Instant::now(), 0, e.2);
+            }
+        }
+        true
+    }
+
+    /// Voice meters: how everyone in my call sounds, eased for drawing; and the window painted again
+    /// while any of them moves. (Not while the state's held: it takes the call's lock, see
+    /// Engine::state.)
+    fn move_meters(&mut self) {
+        let readings = if self.meter_style == crate::meter::Style::Off { Vec::new() } else { self.engine.voice_meters() };
+        if self.meters.update(readings, crate::images::clock()) {
+            eframe::again::at(crate::images::next_beat(Duration::from_millis(12)));
+        }
+    }
+
+    /// Moves the pictures that play in the window on (`pass`: when it was last laid out), and has it
+    /// painted again when the next of them has another frame.
+    fn play_pictures(&mut self, pass: u64) {
+        if let Some(left) = self.images.play_on(pass) {
+            eframe::again::at(crate::images::next_beat(left));
+        }
+    }
 }
 
 impl eframe::App for PyrApp {
+    /// (0.16.24) The window's painted again with what's new in the pictures it shows (videos' frames,
+    /// moving pictures') and in its voice meters, and nothing's laid out: see `eframe::again`. Before,
+    /// each of those had the whole window laid out twice.
+    fn paint_again(&mut self, ctx: &egui::Context) -> bool {
+        if self.updating.is_some() {
+            return false;
+        }
+        for i in 0..self.videos_shown.len() {
+            let key = self.videos_shown[i];
+            // (Gone, or another size than its place was made for: laid out.)
+            let Some(frame) = self.engine.video_frame(key) else { return false };
+            let same = self.textures.get(&key).is_some_and(|(t, _)| t.size() == [frame.width as usize, frame.height as usize]);
+            if !same || !self.new_picture(key, &frame) {
+                return false;
+            }
+        }
+        self.move_meters();
+        self.play_pictures(ctx.cumulative_pass_nr().wrapping_sub(1));
+        true
+    }
+
     /// (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
     /// them there on X11 and Windows (see `images::wayland_drops`).
     #[cfg(target_os = "linux")]
@@ -1745,15 +1792,9 @@ impl eframe::App for PyrApp {
             let (chip, updater) = (&mut self.update_chip, &self.updater);
             crate::titlebar::show(ctx, pyr_proto::APP_NAME, |ui, x, y| chip.title_chip(ui, updater, x, y));
         }
-        // Voice meters: how everyone in my call sounds, eased for drawing (read before the
-        // state: it takes the call's lock, see Engine::state).
-        {
-            let style = crate::meter::Style::from_setting(&engine.state().settings.voice_meter);
-            let readings = if style == crate::meter::Style::Off { Vec::new() } else { engine.voice_meters() };
-            if self.meters.update(readings, ctx.input(|i| i.time)) {
-                ctx.request_repaint_after(Duration::from_millis(30));
-            }
-        }
+        self.meter_style = crate::meter::Style::from_setting(&engine.state().settings.voice_meter);
+        self.move_meters();
+        self.videos_shown.clear();
         crate::watchdog::step("waiting to read the shared state");
         let chimes = {
             let st = engine.state();
@@ -1836,6 +1877,7 @@ impl eframe::App for PyrApp {
             }
         }
         self.ui.gif_sizes.save(false);
+        self.play_pictures(ctx.cumulative_pass_nr());
         // Keep animating while toasts/typing indicators/speaking rings are visible.
         ctx.request_repaint_after(Duration::from_millis(250));
         // eframe paints the frame after this returns, then waits for the next one.
@@ -2779,6 +2821,15 @@ impl PyrApp {
         Self::moderated_me(st).0.then(|| (SERVER_MUTED, theme::LIVE()))
     }
 
+    /// And why I hear nobody, whatever I do with my headphones: a moderator server deafened me, or
+    /// I'm in an AFK channel that deafens everyone (0.16.24, `VoiceParticipant::afk_deaf`).
+    pub(crate) fn unhearing(st: &AppState) -> Option<(&'static str, Color32)> {
+        if st.deafened_in_afk() {
+            return Some((pyr_engine::AFK_DEAF, theme::DIM()));
+        }
+        Self::moderated_me(st).1.then(|| (SERVER_DEAFENED, theme::LIVE()))
+    }
+
     /// Images dragged onto the window go to the open channel's composer.
     fn drop_files(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         let key = if self.ui.home { self.ui.dm.as_ref().map(|d| d.0.clone()) } else { self.ui.server.clone() };
@@ -3365,6 +3416,7 @@ impl PyrApp {
                                     topic: ctopic.clone(),
                                     access: caccess.clone(),
                                     before: caccess.clone(),
+                                    afk: crate::dialogs::AfkEdit::of(s, cid).map(|a| [a, a]),
                                 });
                                 ui.close();
                             }
@@ -3402,11 +3454,13 @@ impl PyrApp {
                             }
                             // Deafened (red: by a moderator), and muted (red: by a moderator), like
                             // Discord's; deafening yourself mutes you too, so that shows just the one.
-                            if p.server_deaf || p.self_deaf {
+                            if p.server_deaf || p.self_deaf || p.afk_deaf {
                                 marks.push(VoiceMark::Deaf(if p.server_deaf { theme::LIVE() } else { theme::DIM() }));
                             }
-                            // (Nobody's heard in the AFK channel: that's no moderator's doing.)
-                            if p.server_mute {
+                            // (Nobody's heard in the AFK channel: that's no moderator's doing. Where
+                            // it deafens them too, that shows just the one.)
+                            if p.afk_deaf {
+                            } else if p.server_mute {
                                 marks.push(VoiceMark::Mute(if p.afk { theme::DIM() } else { theme::LIVE() }));
                             } else if p.self_mute && !p.self_deaf {
                                 marks.push(VoiceMark::Mute(theme::DIM()));
@@ -3445,10 +3499,10 @@ impl PyrApp {
                             let center = pos2(indent + 13.5, r.center().y);
                             // (A moving picture moves while they talk, or while it's pointed at.)
                             let face = self.face_moving(ui.ctx(), s, &uid, speaking.contains(&p.session) || pointer_in);
-                            let track = if style == crate::meter::Style::Off { None } else { self.meters.get(p.session) };
-                            if let (crate::meter::Style::Glow, Some(t)) = (style, track) {
-                                crate::meter::halo(ui.painter(), center, 12.0, t);
+                            if style == crate::meter::Style::Glow {
+                                self.meters.show_halo(ui.painter(), center, 12.0, p.session);
                             }
+                            let meter = (&self.meters, p.session, style);
                             avatar(ui.painter(), center, 12.0, &uid, &name, speaking.contains(&p.session), theme::SIDE(), face);
                             // (Names a step brighter than Discord's grey, so they stand out over a
                             // skin's picture too; the one talking or pointed at, brightest.)
@@ -3461,17 +3515,17 @@ impl PyrApp {
                                 // Under the name, left to right (the meter stays at the right).
                                 let mut mx = indent + 36.0;
                                 for m in marks.iter().rev().filter(|m| !matches!(m, VoiceMark::Meter)) {
-                                    m.paint(ui.painter(), pos2(mx, marks_y), track, style);
+                                    m.paint(ui.painter(), pos2(mx, marks_y), meter);
                                     mx += m.width();
                                 }
                                 if meter_on {
-                                    VoiceMark::Meter.paint(ui.painter(), pos2(right - VoiceMark::Meter.width(), marks_y), track, style);
+                                    VoiceMark::Meter.paint(ui.painter(), pos2(right - VoiceMark::Meter.width(), marks_y), meter);
                                 }
                             } else {
                                 let mut mx = right;
                                 for m in &marks {
                                     mx -= m.width();
-                                    m.paint(ui.painter(), pos2(mx, marks_y), track, style);
+                                    m.paint(ui.painter(), pos2(mx, marks_y), meter);
                                 }
                             }
                             let x = if two_lines { right } else { right - marks_w };
@@ -3682,7 +3736,7 @@ impl PyrApp {
         if style != crate::meter::Style::Off {
             ui.add_space(3.0);
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), METER_STRIP_H), Sense::click());
-            crate::meter::paint(ui.painter(), r.shrink2(vec2(2.0, 0.0)), style, self.meters.get(call.session), true);
+            self.meters.show(ui.painter(), r.shrink2(vec2(2.0, 0.0)), style, call.session, true);
             let tip = format!(
                 "Your voice meter ({}): it moves with everything you send: your voice, your screen's sound and your soundboard sounds. \
                  Right-click to change its look or turn voice meters off.",
@@ -3870,14 +3924,13 @@ impl PyrApp {
                     self.ui.dialog = Some(Dialog::Settings { tab: 1 });
                     acts.push(Act::RefreshDevices);
                 }
-                let server_deafened = Self::moderated_me(st).1;
-                let deaf_tip = if server_deafened { SERVER_DEAFENED } else if deafened { "Undeafen" } else { "Deafen" };
-                let deaf = deafened || server_deafened;
-                if icon_button(ui, 32.0, deaf_tip, false, |p, r, c| icons::headphones(p, r, if deaf { theme::LIVE() } else { c }, deaf)).clicked() {
-                    if server_deafened {
-                        acts.push(Act::Toast(SERVER_DEAFENED.into(), false));
-                    } else {
-                        acts.push(Act::Deafen(!deafened));
+                let unhearing = Self::unhearing(st);
+                let deaf_tip = unhearing.map_or(if deafened { "Undeafen" } else { "Deafen" }, |(why, _)| why);
+                let deaf = unhearing.map(|(_, c)| c).or(deafened.then(theme::LIVE));
+                if icon_button(ui, 32.0, deaf_tip, false, |p, r, c| icons::headphones(p, r, deaf.unwrap_or(c), deaf.is_some())).clicked() {
+                    match unhearing {
+                        Some((why, _)) => acts.push(Act::Toast(why.into(), false)),
+                        None => acts.push(Act::Deafen(!deafened)),
                     }
                 }
                 // Deafened is muted too (unmuting undeafens), like Discord.

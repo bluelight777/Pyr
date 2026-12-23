@@ -125,7 +125,7 @@ impl PyrApp {
         let tex = bytes.and_then(|b| self.images.get(ui.ctx(), &format!("skin-preview:{id}:{side}"), Some(b), side).frame(0.0));
         let rounding = crate::theme::r(8);
         match tex {
-            Some((tex, ts, _)) => {
+            Some((tex, ts)) => {
                 let uv = crate::plugins::ui::cover_uv(ts, r.size());
                 ui.painter().add(egui::epaint::RectShape::filled(r, rounding, Color32::WHITE).with_texture(tex, uv));
             }

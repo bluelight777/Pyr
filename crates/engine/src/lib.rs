@@ -271,6 +271,8 @@ fn anywhere_key(shared: &Arc<Shared>, i: usize, by: hotkey::HeardBy) {
 /// Why nobody's heard in a server's AFK channel (0.16.23, Blue: "make it so the AFK channel in Pyr
 /// functions just like it does in Discord. I don't want people to be able to talk in the AFK channel").
 pub const AFK_QUIET: &str = "Nobody can talk in the AFK channel. Join another channel to talk.";
+/// And why nobody hears anything in one that deafens them (0.16.24).
+pub const AFK_DEAF: &str = "Everyone in this AFK channel is deafened. Join another channel to hear again.";
 /// And why nothing's shared or played there.
 pub const AFK_NOTHING: &str = "Cameras, screens and sounds are off in the AFK channel. Join another channel first.";
 
@@ -783,30 +785,40 @@ impl Shared {
                 None
             }
         };
+        // (0.16.24) The window's told only when something it shows is another than it was: this is
+        // asked eight times a second all through a call, and each time had the whole window laid out
+        // twice. (The numbers, a ping among them, it looks at by itself a few times a second.)
+        let mut news = false;
         let mut st = self.state.write();
         st.mic_level_db = mic_db;
         if let Some(cv) = st.call.as_mut() {
+            fn put<T: PartialEq>(to: &mut T, now: T, news: &mut bool) {
+                if *to != now {
+                    *to = now;
+                    *news = true;
+                }
+            }
             let mut sp: std::collections::HashSet<SessionId> = speaking.into_iter().collect();
-            if transmitting && mic_db > -55.0 {
+            if transmitting && mic_db > SPEAKING_DB {
                 sp.insert(session);
             }
-            cv.speaking = sp;
-            cv.transmitting = transmitting;
-            cv.call_code = code;
-            cv.e2ee_ready = ready;
-            cv.watching = watching;
-            cv.camera_on = cam;
-            cv.screen_on = scr;
+            put(&mut cv.speaking, sp, &mut news);
+            put(&mut cv.transmitting, transmitting, &mut news);
+            put(&mut cv.call_code, code, &mut news);
+            put(&mut cv.e2ee_ready, ready, &mut news);
+            put(&mut cv.watching, watching, &mut news);
+            put(&mut cv.camera_on, cam, &mut news);
+            put(&mut cv.screen_on, scr, &mut news);
             qos::set_video(cam || scr);
-            cv.stream_audio_on = scr_audio;
-            cv.stream_muted = scr_muted;
+            put(&mut cv.stream_audio_on, scr_audio, &mut news);
+            put(&mut cv.stream_muted, scr_muted, &mut news);
             // A microphone or speaker problem: on the call screen at once, and said (once) if
             // it lasts.
             let trouble = audio_err.as_deref().filter(|e| *e != "audio not running");
             if let Some(e) = audio_trouble_to_say(&mut self.audio_trouble.lock(), now, trouble) {
                 errors::report(format!("Sound problem in the call: {e}"));
             }
-            cv.audio_error = audio_err;
+            put(&mut cv.audio_error, audio_err, &mut news);
             cv.stats.rtt_ms = rtt;
             cv.stats.audio_sent = self.call_counters.audio_sent.load(Ordering::Relaxed);
             cv.stats.undecryptable = self.call_counters.undecryptable.load(Ordering::Relaxed);
@@ -815,7 +827,7 @@ impl Shared {
             if let Some(k) = kbps {
                 cv.stats.video_send_kbps = k;
             }
-            cv.stats.sending = sending;
+            put(&mut cv.stats.sending, sending, &mut news);
             if let Some(j) = jitter {
                 cv.stats.audio_received = j.received;
                 cv.stats.audio_lost = j.lost;
@@ -826,16 +838,25 @@ impl Shared {
             }
         }
         drop(st);
-        (self.repaint)();
+        if news {
+            (self.repaint)();
+        }
     }
 }
+
+/// My voice going out louder than this is me speaking (the ring round me, the icon by the clock).
+const SPEAKING_DB: f32 = -55.0;
 
 pub struct EngineOptions {
     /// Use a separate identity/config (lets you run two copies on one PC).
     pub profile: Option<String>,
     /// Override the config directory entirely.
     pub config_dir: Option<PathBuf>,
+    /// Something the window shows has changed.
     pub repaint: Arc<dyn Fn() + Send + Sync>,
+    /// A video in a call has its next frame, as big as the last: all that's new is a picture, so
+    /// nothing has to be laid out for it (0.16.24; `None`: `repaint` is told).
+    pub next_frame: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Audio I/O factory for tests/bots; `None` uses the sound card.
     pub audio: Option<AudioIoFactory>,
     /// Watch the global push-to-talk key.
@@ -847,7 +868,7 @@ pub struct EngineOptions {
 
 impl Default for EngineOptions {
     fn default() -> Self {
-        EngineOptions { profile: None, config_dir: None, repaint: Arc::new(|| {}), audio: None, push_to_talk: true, bot: false }
+        EngineOptions { profile: None, config_dir: None, repaint: Arc::new(|| {}), next_frame: None, audio: None, push_to_talk: true, bot: false }
     }
 }
 
@@ -974,7 +995,7 @@ impl Engine {
             bot: opts.bot,
             claude_seen: Mutex::new((None, None, 0)),
             state: RwLock::new(state),
-            video: Arc::new(VideoStore::new(opts.repaint.clone())),
+            video: Arc::new(VideoStore::new(opts.repaint.clone(), opts.next_frame.clone().unwrap_or_else(|| opts.repaint.clone()))),
             repaint: opts.repaint.clone(),
             identity,
             config_dir,
@@ -3330,9 +3351,10 @@ impl Engine {
         self.request(key, Request::MoveMember { user_id: user_id.into(), channel_id });
     }
 
-    /// The AFK channel and how long away before the move there (None: off).
-    pub fn set_afk(&self, key: &str, channel: Option<ChannelId>, minutes: u32) {
-        self.request(key, Request::SetAfk { channel_id: channel, minutes });
+    /// The AFK channel, how long away before the move there and what it does to whoever's in it (None:
+    /// off).
+    pub fn set_afk(&self, key: &str, channel: Option<ChannelId>, minutes: u32, does: AfkDoes) {
+        self.request(key, Request::SetAfk { channel_id: channel, minutes, does: Some(does) });
     }
 
     pub fn kick(&self, key: &str, user_id: &str, ban: bool) {
@@ -4084,6 +4106,20 @@ impl Engine {
             }
         }
         v
+    }
+
+    /// How loud I am while my voice is going out, 0 to 1 (`None`: it isn't, or I'm not in a call): by
+    /// what lights the ring round me, for the icon by the clock (0.16.24). It only looks.
+    pub fn my_voice(&self) -> Option<f32> {
+        let call = self.shared.call.lock();
+        let c = &call.as_ref()?.audio.as_ref()?.controls;
+        let db = c.mic_level_db();
+        (c.transmitting.load(Ordering::Relaxed) && db > SPEAKING_DB).then(|| ((db + 48.0) / 36.0).clamp(0.0, 1.0))
+    }
+
+    /// Whether I'm in a call.
+    pub fn in_call(&self) -> bool {
+        self.shared.call.lock().is_some()
     }
 
     /// Volume of someone's screen-share sound, separate from their voice.

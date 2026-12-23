@@ -76,7 +76,8 @@ impl VoiceSounds {
                 (Some(_), None) => out.push(Sound::YouLeave),
                 (None, None) => {}
             }
-        } else if same_call {
+        // (In an AFK channel that deafens everyone (0.16.24), nobody hears people come and go either.)
+        } else if same_call && !st.deafened_in_afk() {
             let my_session = call.as_ref().map(|c| c.2);
             let joined = people.keys().any(|s| !self.people.contains_key(s) && Some(*s) != my_session);
             let left = self.people.keys().any(|s| !people.contains_key(s) && Some(*s) != my_session);

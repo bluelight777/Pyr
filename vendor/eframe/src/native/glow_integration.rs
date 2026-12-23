@@ -118,6 +118,9 @@ struct Viewport {
     gl_surface: Option<glutin::surface::Surface<glutin::surface::WindowSurface>>,
     window: Option<Arc<Window>>,
     egui_winit: Option<egui_winit::State>,
+
+    /// (Pyr, 0.16.24) What it was last painted with (the root window's alone).
+    painted: Option<epi_integration::Painted>,
 }
 
 // ----------------------------------------------------------------------------
@@ -243,24 +246,10 @@ impl<'app> GlowWinitApp<'app> {
             None,
         );
 
-        {
-            let event_loop_proxy = self.repaint_proxy.clone();
-            integration
-                .egui_ctx
-                .set_request_repaint_callback(move |info| {
-                    log::trace!("request_repaint_callback: {info:?}");
-                    let when = Instant::now() + info.delay;
-                    let cumulative_pass_nr = info.current_cumulative_pass_nr;
-                    event_loop_proxy
-                        .lock()
-                        .send_event(UserEvent::RequestRepaint {
-                            viewport_id: info.viewport_id,
-                            when,
-                            cumulative_pass_nr,
-                        })
-                        .ok();
-                });
-        }
+        let proxy = self.repaint_proxy.clone();
+        super::winit_integration::wake_for_repaints(&integration.egui_ctx, move |event| {
+            proxy.lock().send_event(event).ok();
+        });
 
         #[cfg(feature = "accesskit")]
         {
@@ -409,6 +398,13 @@ impl WinitApp for GlowWinitApp<'_> {
         }
     }
 
+    fn paint_again(&mut self, window_id: WindowId) -> Result<bool> {
+        match &mut self.running {
+            Some(running) => running.paint_again(window_id),
+            None => Ok(false),
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult> {
         log::debug!("Event::Resumed");
 
@@ -438,26 +434,10 @@ impl WinitApp for GlowWinitApp<'_> {
         &mut self,
         _: &ActiveEventLoop,
         _: winit::event::DeviceId,
-        event: winit::event::DeviceEvent,
+        _: winit::event::DeviceEvent,
     ) -> crate::Result<EventResult> {
-        if let winit::event::DeviceEvent::MouseMotion { delta } = event
-            && let Some(running) = &mut self.running
-        {
-            let mut glutin = running.glutin.borrow_mut();
-            if let Some(viewport) = glutin
-                .focused_viewport
-                .and_then(|viewport| glutin.viewports.get_mut(&viewport))
-            {
-                if let Some(egui_winit) = viewport.egui_winit.as_mut() {
-                    egui_winit.on_mouse_motion(delta);
-                }
-
-                if let Some(window) = viewport.window.as_ref() {
-                    return Ok(EventResult::RepaintNext(window.id()));
-                }
-            }
-        }
-
+        // (Pyr, 0.16.24) The mouse's own motion isn't listened to: Pyr goes by where the pointer is
+        // (see `create_event_loop`).
         Ok(EventResult::Wait)
     }
 
@@ -542,6 +522,8 @@ impl GlowWinitRunning<'_> {
             let Some(viewport) = glutin.viewports.get_mut(&viewport_id) else {
                 return Ok(EventResult::Wait);
             };
+            // (Pyr, 0.16.24) Everything's laid out afresh.
+            viewport.painted = None;
             let Some(window) = viewport.window.as_ref() else {
                 return Ok(EventResult::Wait);
             };
@@ -681,7 +663,12 @@ impl GlowWinitRunning<'_> {
             });
         }
 
-        let clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
+        let mut clipped_primitives = integration.egui_ctx.tessellate(shapes, pixels_per_point);
+        let lives = crate::again::Lives::of(
+            &integration.egui_ctx,
+            &mut clipped_primitives,
+            pixels_per_point,
+        );
 
         {
             // We may need to switch contexts again, because of immediate viewports:
@@ -740,6 +727,17 @@ impl GlowWinitRunning<'_> {
             integration.post_rendering(&window);
         }
 
+        // (Pyr, 0.16.24) Kept, to be painted with again.
+        if viewport_id == ViewportId::ROOT {
+            viewport.painted = epi_integration::Painted::new(
+                clipped_primitives,
+                lives,
+                pixels_per_point,
+                screen_size_in_pixels.into(),
+                &textures_delta.free,
+            );
+        }
+
         {
             // vsync - don't count as frame-time:
             frame_timer.pause();
@@ -772,18 +770,80 @@ impl GlowWinitRunning<'_> {
 
         integration.maybe_autosave(app.as_mut(), Some(&window));
 
-        if window.is_minimized() == Some(true) {
-            // On Mac, a minimized Window uses up all CPU:
-            // https://github.com/emilk/egui/issues/325
-            profiling::scope!("minimized_sleep");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        // (Pyr, 0.16.24: a minimized window slept 10 ms here; `redraws.rs` paces it now.)
 
         if integration.should_close() {
             Ok(EventResult::CloseRequested)
         } else {
             Ok(EventResult::Wait)
         }
+    }
+
+    /// (Pyr, 0.16.24) Paints the window again as it was last laid out, with the app's new pictures
+    /// (see `crate::again`). `false`: it can't be (it hasn't been painted, its size is another, there's
+    /// more than one window, or the app says there's something to lay out).
+    fn paint_again(&mut self, window_id: WindowId) -> Result<bool> {
+        profiling::function_scope!();
+        const ROOT: ViewportId = ViewportId::ROOT;
+        {
+            let glutin = self.glutin.borrow();
+            let as_it_was = |v: &Viewport| {
+                let size = v.window.as_ref().map(|w| w.inner_size());
+                v.actions_requested.is_empty()
+                    && v.painted.as_ref().is_some_and(|p| Some(p.size) == size)
+            };
+            if glutin.viewport_from_window.get(&window_id) != Some(&ROOT)
+                || glutin.viewports.len() != 1
+                || !glutin.viewports.get(&ROOT).is_some_and(as_it_was)
+            {
+                return Ok(false);
+            }
+        }
+        let egui_ctx = self.integration.egui_ctx.clone();
+        if !self.app.paint_again(&egui_ctx) {
+            return Ok(false);
+        }
+        let textures_delta = egui_ctx.tex_manager().write().take_delta();
+        let mut glutin = self.glutin.borrow_mut();
+        let GlutinWindowContext {
+            viewports,
+            current_gl_context,
+            not_current_gl_context,
+            ..
+        } = &mut *glutin;
+        let Some(Viewport {
+            gl_surface: Some(gl_surface),
+            window: Some(window),
+            painted: Some(painted),
+            ..
+        }) = viewports.get_mut(&ROOT)
+        else {
+            self.integration.keep_textures(textures_delta);
+            return Ok(false);
+        };
+        if painted.shows_any(&textures_delta.free) {
+            self.integration.keep_textures(textures_delta);
+            return Ok(false);
+        }
+        painted.draw_live(&egui_ctx);
+        change_gl_context(current_gl_context, not_current_gl_context, gl_surface);
+        let size: [u32; 2] = painted.size.into();
+        let mut painter = self.painter.borrow_mut();
+        painter.clear(size, self.app.clear_color(&egui_ctx.style().visuals));
+        painter.paint_and_update_textures(
+            size,
+            painted.pixels_per_point,
+            &painted.primitives,
+            &textures_delta,
+        );
+        let context = current_gl_context
+            .as_ref()
+            .ok_or(egui_glow::PainterError::from(
+                "failed to get current context to swap buffers".to_owned(),
+            ))?;
+        window.pre_present_notify();
+        gl_surface.swap_buffers(context)?;
+        Ok(true)
     }
 
     fn on_window_event(
@@ -1109,6 +1169,7 @@ impl GlutinWindowContext {
                 gl_surface: None,
                 window: window.map(Arc::new),
                 egui_winit: None,
+                painted: None,
             },
         );
 
@@ -1425,6 +1486,7 @@ fn initialize_or_update_viewport(
                 window: None,
                 egui_winit: None,
                 gl_surface: None,
+                painted: None,
             })
         }
 
@@ -1535,7 +1597,8 @@ fn render_immediate_viewport(
 
     // ---------------------------------------------------
 
-    let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+    let mut clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+    crate::again::Lives::of(&egui_ctx, &mut clipped_primitives, pixels_per_point);
 
     let mut glutin = glutin.borrow_mut();
 

@@ -619,6 +619,29 @@ pub const AFK_FEATURE: &str = "afk_channel";
 /// The AFK channel is quiet, as Discord's is (0.16.23; [`VoiceParticipant::afk`]): nobody's heard
 /// there, and no camera, screen or soundboard sound goes out.
 pub const AFK_QUIET_FEATURE: &str = "afk_quiet";
+/// What the AFK channel does to whoever's in it is its owner's to pick (0.16.24 servers):
+/// [`ServerInfo::afk_does`], set with `Request::SetAfk`.
+pub const AFK_DOES_FEATURE: &str = "afk_does";
+
+/// What the AFK channel does to whoever's in it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AfkDoes {
+    /// Nobody can talk, and nobody hears anything there, not even people coming and going.
+    Deafens,
+    /// Nothing: people can talk there, as in any voice channel.
+    Nothing,
+    /// Nobody can talk there, and cameras, screens and sounds are off, as in Discord's
+    /// ([`AFK_QUIET_FEATURE`]). (And whatever a server from after this one says.)
+    #[default]
+    #[serde(other)]
+    Mutes,
+}
+
+fn afk_mutes(d: &AfkDoes) -> bool {
+    *d == AfkDoes::Mutes
+}
+
 /// How long away in voice before the move to the AFK channel, to pick from (minutes); the
 /// first is what a server has until its owner picks (0.13.25: an hour; half an hour before).
 pub const AFK_MINUTES: [u32; 5] = [60, 15, 30, 120, 5];
@@ -1447,6 +1470,9 @@ pub struct ServerInfo {
     pub afk_channel: Option<ChannelId>,
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub afk_minutes: u32,
+    /// What it does to whoever's in it ([`AFK_DOES_FEATURE`]).
+    #[serde(default, skip_serializing_if = "afk_mutes")]
+    pub afk_does: AfkDoes,
 }
 
 /// An invite that still works ([`INVITES_FEATURE`], `Event::Invites`).
@@ -1693,8 +1719,12 @@ pub struct VoiceParticipant {
     /// Discord's is: the server passes on nobody's voice there, takes no camera or screen share,
     /// and plays no soundboard sounds. `server_mute` is said with it, so an app from before shows
     /// them muted too; whether a moderator muted them besides isn't said till they're out of it.
+    /// (Not said in one that does nothing: [`AfkDoes::Nothing`].)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub afk: bool,
+    /// And one where they hear nothing either (0.16.24, [`AfkDoes::Deafens`]): said with `afk`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub afk_deaf: bool,
     #[serde(default)]
     pub tracks: Vec<TrackInfo>,
     /// Per-session X25519 public key used for E2EE key exchange (base64url).
@@ -2202,6 +2232,9 @@ pub enum Request {
         channel_id: Option<ChannelId>,
         #[serde(default)]
         minutes: u32,
+        /// What it does to whoever's in it ([`AFK_DOES_FEATURE`]). Left out (older Pyrs): what it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        does: Option<AfkDoes>,
     },
     /// Ring the other person in a direct message whose call you're in ([`DM_CALLS_FEATURE`]),
     /// or everyone else in a group's: they get `Ringing`, on every device they're on.

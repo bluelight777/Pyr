@@ -609,7 +609,7 @@ impl PyrApp {
         let key = format!("plugin-icon:{id}");
         let tex = bytes.and_then(|b| self.images.get(ui.ctx(), &key, Some(b), 128).frame(0.0));
         match tex {
-            Some((tex, _, _)) => {
+            Some((tex, _)) => {
                 ui.painter().image(tex, r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
             }
             None => {
@@ -973,7 +973,7 @@ impl PyrApp {
         let side = picture_side(ui.ctx(), size);
         let tex = bytes.and_then(|b| self.images.get(ui.ctx(), &format!("skin-preview:{id}:{side}"), Some(b), side).frame(0.0));
         match tex {
-            Some((tex, ts, _)) => {
+            Some((tex, ts)) => {
                 // Cover the box, cut evenly.
                 let uv = cover_uv(ts, r.size());
                 let rounding = CornerRadius::same((size.y / 4.5).min(14.0) as u8);
@@ -1803,7 +1803,7 @@ impl PyrApp {
                             let (r, _) = ui.allocate_exact_size(vec2(224.0, 126.0), Sense::hover());
                             let img_key = format!("sub-picture:{key}:{}:{path}", e.id);
                             match self.images.get(ui.ctx(), &img_key, Some(std::sync::Arc::new(bytes)), 512).frame(0.0) {
-                                Some((tex, ts, _)) => {
+                                Some((tex, ts)) => {
                                     let uv = cover_uv(ts, r.size());
                                     ui.painter().add(egui::epaint::RectShape::filled(r, crate::theme::r(8), Color32::WHITE).with_texture(tex, uv));
                                 }
@@ -1894,7 +1894,7 @@ impl PyrApp {
                         let side = ui.available_width().min(560.0);
                         let (r, _) = ui.allocate_exact_size(vec2(side, side * 9.0 / 16.0), Sense::hover());
                         let img_key = format!("sub-file:{key}:{}:{}", e.id, f.path);
-                        if let Some((tex, ts, _)) = self.images.get(ui.ctx(), &img_key, Some(std::sync::Arc::new(bytes)), 1024).frame(0.0) {
+                        if let Some((tex, ts)) = self.images.get(ui.ctx(), &img_key, Some(std::sync::Arc::new(bytes)), 1024).frame(0.0) {
                             // The whole picture, fitted in.
                             let scale = (r.width() / ts.x).min(r.height() / ts.y);
                             let shown = Rect::from_center_size(r.center(), ts * scale);

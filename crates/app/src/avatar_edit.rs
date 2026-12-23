@@ -111,12 +111,9 @@ impl PyrApp {
                 // A moving picture moves here too (it'll be a moving profile picture or icon).
                 let moving = crate::images::is_animated(&c.bytes);
                 let tex = if moving {
-                    let t = self.ui.anim_clock;
-                    let f = self.images.get(ui.ctx(), &format!("{}#moving", c.key), Some(c.bytes.clone()), 640).frame(t);
-                    if let Some((_, _, Some(next))) = f {
-                        ui.ctx().request_repaint_after(next);
-                    }
-                    f.map(|f| f.0)
+                    let (t, plays) = (self.ui.anim_clock, self.ui.anim_on);
+                    let tex = self.images.get(ui.ctx(), &format!("{}#moving", c.key), Some(c.bytes.clone()), 640);
+                    if plays { tex.frame(t) } else { tex.stopped_at(t) }.map(|f| f.0)
                 } else {
                     self.images.get_still(ui.ctx(), &c.key, Some(c.bytes.clone()), 2048).frame(0.0).map(|f| f.0)
                 };

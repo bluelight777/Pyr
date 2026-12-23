@@ -11,6 +11,8 @@
 //! light for the rest) with where they are in its tooltip, and the same dot on the taskbar
 //! button while the window is open.
 //!
+//! While you talk, the icon's campfire burns (0.16.24, see [`crate::tray_fire`]).
+//!
 //! egui only runs frames while the window is visible, so nothing here waits for one. The icon's
 //! clicks go to a small hidden window of our own, whose window procedure runs on the UI thread
 //! inside winit's message loop and shows the main window, talks to the engine or quits right
@@ -235,7 +237,9 @@ impl Tray {
             })
         });
         TRAY.store(tray.0 as isize, Ordering::Relaxed);
-        watch_unread(engine);
+        *REST.lock().unwrap_or_else(|e| e.into_inner()) = unsafe { icon_pixels(icon) }.filter(|(_, w, h)| w == h).map(|(px, w, _)| (px, w));
+        watch_unread(engine.clone());
+        watch_voice(engine);
         if add_icon() {
             tracing::info!("tray icon added");
         } else {
@@ -342,17 +346,82 @@ fn watch_unread(engine: Arc<Engine>) {
     });
 }
 
-/// Show what's unread on the icon (its dot and tooltip) and on the taskbar button (UI thread).
-fn show_unread() {
-    let Some(u) = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-    // 0: nothing, 1: unread messages, 2: mentions or direct messages.
-    let level = if u.pings > 0 {
+/// The icon as it rests, and how many pixels it is across, for the fire that's drawn over it.
+static REST: std::sync::Mutex<Option<(Vec<u8>, usize)>> = std::sync::Mutex::new(None);
+/// The icon's fire is lit: what's unread shows on it, and leaves the icon itself alone.
+static BURNING: AtomicBool = AtomicBool::new(false);
+
+/// (0.16.24) Lights the icon's fire while my voice is going out. From a thread of its own, with
+/// nothing of the window's: it's lit just the same while Pyr's hidden, minimized or busy drawing.
+fn watch_voice(engine: Arc<Engine>) {
+    // (The window can be opened again, with the icon; this carries on.)
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("pyr-tray-fire".into()).spawn(move || {
+        let mut fire = crate::tray_fire::Fire::default();
+        let mut frames: Option<crate::tray_fire::Frames> = None;
+        let mut last = std::time::Instant::now();
+        loop {
+            // (Burning, twelve pictures a second; in a call, my voice is looked for twenty times; else
+            // only whether there's a call.)
+            std::thread::sleep(Duration::from_millis(if !fire.out() { 83 } else if engine.in_call() { 50 } else { 400 }));
+            let voice = engine.my_voice().filter(|_| SHOWN.load(Ordering::Relaxed));
+            let dt = last.elapsed().as_secs_f32();
+            last = std::time::Instant::now();
+            if fire.out() && voice.is_none() {
+                continue;
+            }
+            // (The frames are cut to the icon's size the first time they're wanted.)
+            if frames.is_none() {
+                frames = REST.lock().unwrap_or_else(|e| e.into_inner()).take().and_then(|(px, side)| crate::tray_fire::Frames::new(px, side));
+            }
+            let Some(f) = &frames else { continue };
+            fire.step(dt.min(0.083), voice);
+            let tray = HWND(TRAY.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+            if fire.out() || tray.is_invalid() {
+                // Settled: the icon as it was, its dot as it is now.
+                fire = Default::default();
+                BURNING.store(false, Ordering::Relaxed);
+                unsafe {
+                    let _ = PostMessageW(Some(tray), WM_PYR_UNREAD, WPARAM(0), LPARAM(0));
+                }
+                continue;
+            }
+            BURNING.store(true, Ordering::Relaxed);
+            let (mut px, side) = (f.draw(&fire), f.side());
+            let level = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, unread_level);
+            if level > 0 {
+                put_dot(&mut px, side, side, level == 2);
+            }
+            unsafe {
+                if let Some(icon) = icon_from_pixels(&px, side, side) {
+                    let nid = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: tray, uID: ICON_ID, uFlags: NIF_ICON, hIcon: icon, ..Default::default() };
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                    // (Explorer has its own copy by now.)
+                    let _ = DestroyIcon(icon);
+                }
+            }
+        }
+    });
+}
+
+/// 0: nothing, 1: unread messages, 2: mentions or direct messages.
+fn unread_level(u: &crate::unread::Unread) -> usize {
+    if u.pings > 0 {
         2
     } else if u.any() {
         1
     } else {
         0
-    };
+    }
+}
+
+/// Show what's unread on the icon (its dot and tooltip) and on the taskbar button (UI thread).
+fn show_unread() {
+    let Some(u) = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+    let level = unread_level(&u);
     let what = if u.pings > 0 {
         format!("{} mention{} or direct message{}", u.pings, if u.pings == 1 { "" } else { "s" }, if u.pings == 1 { "" } else { "s" })
     } else {
@@ -385,7 +454,9 @@ fn show_unread() {
     let Some((mut nid, main, dot, taskbar)) = todo else { return };
     unsafe {
         if SHOWN.load(Ordering::Relaxed) {
-            nid.uFlags = NIF_ICON | NIF_TIP | NIF_SHOWTIP;
+            // (While the icon's fire burns, the next of its pictures has the dot.)
+            let icon = if BURNING.load(Ordering::Relaxed) { Default::default() } else { NIF_ICON };
+            nid.uFlags = icon | NIF_TIP | NIF_SHOWTIP;
             let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
         }
         if let Some(t) = taskbar {
@@ -499,12 +570,17 @@ unsafe fn icon_from_pixels(px: &[u8], w: usize, h: usize) -> Option<HICON> {
 unsafe fn dotted_icon(icon: HICON, red: bool) -> Option<HICON> {
     unsafe {
         let (mut px, w, h) = icon_pixels(icon)?;
-        let unit = w as f32 / 16.0;
-        let (r, ring) = (3.4 * unit, 1.0 * unit);
-        let c = (w as f32 - r - ring, h as f32 - r - ring);
-        crate::unread::paint_dot(&mut px, w, h, c, r, ring, if red { crate::unread::RED } else { crate::unread::LIGHT });
+        put_dot(&mut px, w, h, red);
         icon_from_pixels(&px, w, h)
     }
+}
+
+/// The dot, on the icon's pixels.
+fn put_dot(px: &mut [u8], w: usize, h: usize, red: bool) {
+    let unit = w as f32 / 16.0;
+    let (r, ring) = (3.4 * unit, 1.0 * unit);
+    let c = (w as f32 - r - ring, h as f32 - r - ring);
+    crate::unread::paint_dot(px, w, h, c, r, ring, if red { crate::unread::RED } else { crate::unread::LIGHT });
 }
 
 /// Just a dot, for the taskbar button's corner.

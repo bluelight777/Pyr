@@ -1115,7 +1115,7 @@ impl PyrApp {
                             let t = ui.input(|i| i.time);
                             let (r, _) = ui.allocate_exact_size(vec2(120.0, 90.0), Sense::hover());
                             match self.images.get(ui.ctx(), &k, Some(bytes.clone()), 400).frame(t) {
-                                Some((tex, size, _)) => {
+                                Some((tex, size)) => {
                                     let (fit, uv) = fit_in(r, size);
                                     let mut mesh = egui::Mesh::with_texture(tex);
                                     mesh.add_rect_with_uv(fit, uv, Color32::WHITE.gamma_multiply(0.6));
@@ -1211,14 +1211,11 @@ impl PyrApp {
                         let img = r.shrink(6.0).with_max_y(r.bottom() - 20.0);
                         let k = format!("draft:{}:{}", pyr_proto::release::sha256_hex(bytes), bytes.len());
                         let t = ui.input(|i| i.time);
-                        if let Some((tex, size, next)) = self.images.get(ui.ctx(), &k, Some(std::sync::Arc::new(bytes.clone())), 400).frame(t) {
+                        if let Some((tex, size)) = self.images.get(ui.ctx(), &k, Some(std::sync::Arc::new(bytes.clone())), 400).frame(t) {
                             let (fit, uv) = fit_in(img, size);
                             let mut mesh = egui::Mesh::with_texture(tex);
                             mesh.add_rect_with_uv(fit, uv, Color32::WHITE);
                             ui.painter().add(egui::Shape::mesh(mesh));
-                            if let Some(n) = next {
-                                ui.ctx().request_repaint_after(n);
-                            }
                         }
                         let label = ui.fonts_mut(|f| {
                             f.layout(name.clone(), theme::font(11.0), theme::MUTED(), r.width() - 10.0)
@@ -2125,17 +2122,14 @@ impl PyrApp {
                 "hover" => pointed,
                 _ => true,
             };
-        let tex = self.images.get(ui.ctx(), &a.id, bytes.clone(), crate::images::max_side_for_chat());
+        let tex = self.images.get(ui.ctx(), &a.id, bytes.clone(), crate::images::side_for(size.max_elem(), ui.ctx().pixels_per_point()));
         let moving = tex.frame_count() > 1;
         match (tex.frame(if plays { self.ui.anim_clock } else { 0.0 }), &state) {
-            (Some((id, isize, next)), _) => {
+            (Some((id, isize)), _) => {
                 let (fit, uv) = fit_in(rect, isize);
                 ui.painter().add(
                     egui::epaint::RectShape::filled(fit, crate::theme::r(6), Color32::WHITE).with_texture(id, uv),
                 );
-                if let (Some(n), true) = (next, plays) {
-                    ui.ctx().request_repaint_after(n);
-                }
                 // Waiting to be played: say it moves.
                 if moving && !plays {
                     gif_badge(ui.painter(), fit);
@@ -2204,7 +2198,10 @@ impl PyrApp {
             ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(215));
             let area = r.shrink2(vec2(r.width() * 0.05, 70.0)).translate(vec2(0.0, -10.0));
             let now = ui.input(|i| i.time);
-            let tex = self.images.get(ui.ctx(), &a.id, bytes.clone(), crate::images::max_side_for_chat());
+            // (A moving one apart from its place in the chat behind this, which goes on at its own.)
+            let moves = bytes.as_ref().is_some_and(|b| crate::images::is_animated(b));
+            let id = if moves { format!("{}, looked at", a.id) } else { a.id.clone() };
+            let tex = self.images.get(ui.ctx(), &id, bytes.clone(), crate::images::full_side());
             let mut img_rect = Rect::NOTHING;
             // A moving picture plays here whatever Settings say, at the speed picked, and can
             // be paused and stepped through a frame at a time.
@@ -2245,7 +2242,7 @@ impl PyrApp {
                 let starts: Vec<f64> = (0..n)
                     .scan(0.0f64, |at, i| {
                         let here = *at;
-                        *at += tex.frame_at(i).map(|f| f.2.as_secs_f64()).unwrap_or(0.1);
+                        *at += tex.shows(i).as_secs_f64();
                         Some(here)
                     })
                     .collect();
@@ -2776,15 +2773,12 @@ impl PyrApp {
             crate::giphy::Dl::Failed => return (false, false),
         };
         match shown {
-            Some((tex, size, next)) => {
+            Some((tex, size)) => {
                 self.ui.gif_sizes.set(url, size);
                 // In the space it was given (fitted), or at its own size.
                 let (r, resp) = ui.allocate_exact_size(if known.is_some() { space } else { fit(size) }, Sense::click());
                 let (img, uv) = fit_in(r, size);
                 ui.painter().add(egui::epaint::RectShape::filled(img, crate::theme::r(8), Color32::WHITE).with_texture(tex, uv));
-                if let (Some(n), true) = (next, plays) {
-                    ui.ctx().request_repaint_after(n);
-                }
                 if moving && !plays {
                     gif_badge(ui.painter(), img);
                 }
@@ -3130,14 +3124,11 @@ impl PyrApp {
                 }
                 if let crate::giphy::Dl::Ready(bytes) = dl {
                     let time = ui.input(|i| i.time);
-                    if let Some((tex, size, next)) = self.images.get(ui.ctx(), &format!("gif:{src}"), Some(bytes), 260).frame(time) {
+                    if let Some((tex, size)) = self.images.get(ui.ctx(), &format!("gif:{src}"), Some(bytes), 260).frame(time) {
                         if t.w <= 0.0 || t.h <= 0.0 {
                             self.ui.gif_sizes.set(t.fallback, size);
                         }
                         ui.painter().add(egui::epaint::RectShape::filled(r, crate::theme::r(6), Color32::WHITE).with_texture(tex, cover_uv(r, size)));
-                        if let Some(nx) = next {
-                            ui.ctx().request_repaint_after(nx);
-                        }
                     }
                 }
                 let inside = ui.rect_contains_pointer(r);

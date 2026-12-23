@@ -31,6 +31,10 @@ serde_json = "1.0.152"
 ureq = { version = "3.4.2", default-features = false, features = ["rustls", "json"] }
 # Images in chat and profile pictures.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# (0.16.24) Moving pictures kept packed (moving.rs): a GIF's frames as it has them (the crate `image`
+# reads them with), and LZ4.
+gif = "0.14.2"
+lz4_flex = { version = "0.11", default-features = false, features = ["std", "safe-encode", "safe-decode"] }
 # The taskbar badge's number (drawn into its icon with Pyr's own font).
 ab_glyph = "0.2.32"
 # Drawing curved marks (Pyr Poker's, on the cloth) once into a picture.

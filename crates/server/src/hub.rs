@@ -344,6 +344,27 @@ struct Voice {
 const DRAW_ASK_EVERY: Duration = Duration::from_secs(20);
 const DRAW_ASKS_REFUSED: u32 = 2;
 
+/// A server's AFK channel ([`Hub::afk`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Afk {
+    pub channel: ChannelId,
+    /// How long someone's away before they're moved there.
+    pub minutes: u32,
+    pub does: AfkDoes,
+}
+
+impl Afk {
+    /// Whether nobody's heard in `channel`, and whether nobody hears anything there either
+    /// (`VoiceParticipant::afk` and `afk_deaf`), `afk` being the server's AFK channel.
+    fn quiet(afk: Option<Afk>, channel: ChannelId) -> (bool, bool) {
+        match afk.filter(|a| a.channel == channel).map(|a| a.does) {
+            Some(AfkDoes::Mutes) => (true, false),
+            Some(AfkDoes::Deafens) => (true, true),
+            Some(AfkDoes::Nothing) | None => (false, false),
+        }
+    }
+}
+
 /// What someone's told who'd play a sound, or show something, in the AFK channel (0.16.23).
 const AFK_NO_SOUNDS: &str = "The AFK channel is quiet: sounds don't play here.";
 const AFK_NO_VIDEO: &str = "The AFK channel is quiet: join another channel to share or turn on your camera.";
@@ -902,15 +923,16 @@ impl Hub {
             plugin_submissions: self.db.get_meta("plugin_submissions").as_deref() == Some("1"),
             new_plugin_submissions: self.db.new_submission_count(false),
             new_skin_submissions: self.db.new_submission_count(true),
-            afk_channel: self.afk().map(|a| a.0),
-            afk_minutes: self.afk().map(|a| a.1).unwrap_or(0),
+            afk_channel: self.afk().map(|a| a.channel),
+            afk_minutes: self.afk().map(|a| a.minutes).unwrap_or(0),
+            afk_does: self.afk().map(|a| a.does).unwrap_or_default(),
         }
     }
 
-    /// The AFK channel and its minutes: as the owner set them (`afk` in meta: "id minutes",
-    /// or "off"), or, never set, a voice channel called AFK with an hour (half an hour before
+    /// The AFK channel: as the owner set it (`afk` in meta: "id minutes does", its last word since
+    /// 0.16.24, or "off"), or, never set, a voice channel called AFK with an hour (half an hour before
     /// 0.13.25).
-    pub fn afk(&self) -> Option<(ChannelId, u32)> {
+    pub fn afk(&self) -> Option<Afk> {
         let voice = |id: ChannelId| self.db.channel(id).filter(|c| c.kind == ChannelKind::Voice && !c.private).is_some();
         match self.db.get_meta("afk") {
             Some(v) if v == "off" => None,
@@ -918,9 +940,10 @@ impl Hub {
                 let mut it = v.split_whitespace();
                 let id = it.next()?.parse::<ChannelId>().ok()?;
                 let mins = it.next().and_then(|m| m.parse::<u32>().ok()).unwrap_or(pyr_proto::control::AFK_MINUTES[0]);
-                voice(id).then_some((id, mins.max(1)))
+                let does = it.next().and_then(|d| serde_json::from_value(d.into()).ok()).unwrap_or_default();
+                voice(id).then_some(Afk { channel: id, minutes: mins.max(1), does })
             }
-            None => self.db.channels().into_iter().find(|c| c.kind == ChannelKind::Voice && !c.private && c.name.trim().eq_ignore_ascii_case("afk")).map(|c| (c.id, pyr_proto::control::AFK_MINUTES[0])),
+            None => self.db.channels().into_iter().find(|c| c.kind == ChannelKind::Voice && !c.private && c.name.trim().eq_ignore_ascii_case("afk")).map(|c| Afk { channel: c.id, minutes: pyr_proto::control::AFK_MINUTES[0], does: Default::default() }),
         }
     }
 
@@ -942,7 +965,7 @@ impl Hub {
     /// an hour of a film isn't being away, and their hour starts again once it's over. (`now`:
     /// when it is; tests look ahead.)
     pub fn afk_check(&self, now: Instant) {
-        let Some((afk, mins)) = self.afk() else { return };
+        let Some(Afk { channel: afk, minutes: mins, .. }) = self.afk() else { return };
         let mut inner = self.inner.lock();
         let watching: HashSet<SessionId> = inner.voice.values().filter_map(|o| o.subs.get(&track::SCREEN)).flat_map(|m| m.keys().copied()).collect();
         let mut busy = Vec::new();
@@ -969,7 +992,7 @@ impl Hub {
     /// Everyone's told the server's info again when a change to a channel changed the AFK
     /// channel (one called AFK made, renamed, made private or removed, while the owner hasn't
     /// picked one; `before` is what it was): Pyr goes by its minutes.
-    pub fn afk_changed_since(&self, before: Option<(ChannelId, u32)>) {
+    pub fn afk_changed_since(&self, before: Option<Afk>) {
         if self.afk() != before {
             self.broadcast_info();
             self.afk_quiet();
@@ -978,18 +1001,18 @@ impl Hub {
 
     /// Everyone in voice is as quiet as their channel is (0.16.23): it's the AFK channel now
     /// (nothing of theirs is passed on, their camera and screen share end), or it isn't any more
-    /// (they're heard again, if a moderator hasn't muted them).
+    /// (they're heard again, if a moderator hasn't muted them); or what it does was changed (0.16.24).
     fn afk_quiet(&self) {
-        let afk = self.afk().map(|a| a.0);
+        let afk = self.afk();
         let muted = self.moderated(ModeratedVoice::Muted);
         let mut inner = self.inner.lock();
         let mut now = Vec::new();
         for v in inner.voice.values_mut().filter(|v| !v.conversation) {
-            let quiet = Some(v.p.channel_id) == afk;
-            if v.p.afk == quiet {
+            let (quiet, deaf) = Afk::quiet(afk, v.p.channel_id);
+            if (v.p.afk, v.p.afk_deaf) == (quiet, deaf) {
                 continue;
             }
-            v.p.afk = quiet;
+            (v.p.afk, v.p.afk_deaf) = (quiet, deaf);
             v.p.server_mute = quiet || muted.contains(&v.p.user_id);
             if quiet {
                 v.p.tracks.clear();
@@ -1687,7 +1710,7 @@ impl Hub {
             // (Private conversations' calls only for their own people.)
             voice: inner.voice.values().filter(|v| v.audience.as_ref().is_none_or(|who| who.iter().any(|w| w == uid))).map(|v| v.p.clone()).collect(),
             roles: self.db.roles(),
-            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, AFK_QUIET_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
+            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, AFK_QUIET_FEATURE, AFK_DOES_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
             dms: self.db.dms_of(uid),
             relations: self.db.relations_of(uid),
             groups: if groups { self.db.groups_of(uid) } else { Vec::new() },
@@ -1883,7 +1906,7 @@ impl Hub {
         // A moderator's mute or deafen follows them from channel to channel, and visit to visit
         // (but not into a private conversation's call: that isn't the server's to moderate).
         // (0.16.23) Nobody's heard in the AFK channel, whoever they are (`VoiceParticipant::afk`).
-        let afk = !conversation && self.afk().is_some_and(|(c, _)| c == channel_id);
+        let (afk, afk_deaf) = if conversation { (false, false) } else { Afk::quiet(self.afk(), channel_id) };
         let server_mute = afk || (!conversation && self.moderated(ModeratedVoice::Muted).contains(&uid));
         let server_deaf = !conversation && self.moderated(ModeratedVoice::Deafened).contains(&uid);
         let p = VoiceParticipant {
@@ -1896,6 +1919,7 @@ impl Hub {
             server_mute,
             server_deaf,
             afk,
+            afk_deaf,
             tracks: Vec::new(),
             e2ee_pub,
             e2ee_sig,

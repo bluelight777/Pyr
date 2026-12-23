@@ -346,7 +346,8 @@ pub fn install(ctx: &egui::Context) {
         o.input_options.line_scroll_speed = wheel_step();
     });
     install_fonts(ctx, None);
-    crate::emoji::preload();
+    // (The emoji's names, so the first message with one doesn't wait for them.)
+    let _ = crate::emoji::data();
     // Always the warm dark theme, even when Windows is set to light mode (egui would
     // otherwise switch to its light style on the first frame).
     ctx.set_theme(egui::ThemePreference::Dark);

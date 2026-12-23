@@ -338,6 +338,7 @@ mod tests {
                 self_deaf: false,
                 server_mute: false,
                 afk: false,
+                afk_deaf: false,
                 server_deaf: false,
                 tracks: Vec::new(),
                 e2ee_pub: String::new(),

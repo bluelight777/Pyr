@@ -48,12 +48,9 @@ impl PyrApp {
         let tex = self.images.get(ui.ctx(), &format!("sgif:{id}"), bytes, 480);
         let moving = tex.frame_count() > 1;
         match tex.frame(t) {
-            Some((tex, size, next)) => {
+            Some((tex, size)) => {
                 let uv = if fill { crate::chat::cover_uv(r, size) } else { Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)) };
                 ui.painter().add(egui::epaint::RectShape::filled(r, crate::theme::r(8), Color32::WHITE).with_texture(tex, uv));
-                if let (Some(n), true) = (next, plays && self.ui.anim_on) {
-                    ui.ctx().request_repaint_after(n);
-                }
                 if moving && !plays {
                     crate::chat::gif_badge(ui.painter(), r);
                 }

@@ -244,6 +244,18 @@ pub trait App {
     ///
     /// This function does not return a value. Any changes to the input should be made directly to `_raw_input`.
     fn raw_input_hook(&mut self, _ctx: &egui::Context, _raw_input: &mut egui::RawInput) {}
+
+    /// (Pyr, 0.16.24) The window's about to be painted again as it was last laid out, because something
+    /// asked for that (see [`crate::again`]): put the new pictures there are on the textures it shows,
+    /// and ask for the next that's due (`again::at`).
+    ///
+    /// `false`: something has to be laid out (a picture of another size, one that's gone): [`Self::update`]
+    /// is run instead.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(any(feature = "glow", feature = "wgpu"))]
+    fn paint_again(&mut self, _ctx: &egui::Context) -> bool {
+        false
+    }
 }
 
 /// Selects the level of hardware graphics acceleration.

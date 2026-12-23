@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, pos2, vec2};
 use pyr_engine::state::{AppState, BugSend, ConnStatus};
-use pyr_proto::control::{ChannelKind, ROLES_FEATURE, perm};
+use pyr_proto::control::{AfkDoes, ChannelKind, ROLES_FEATURE, perm};
 
 use crate::app::{Act, Dialog, PyrApp, RoleEdit, rgb};
 use crate::{icons, theme};
@@ -19,7 +19,8 @@ fn modal_frame() -> egui::Frame {
 
 /// Who can see a channel, and (`posting`) who can send messages in it: like Discord's
 /// private channels, by role. Admins and the owner always can.
-fn access_editor(ui: &mut egui::Ui, s: &pyr_engine::state::ServerView, access: &mut crate::app::ChannelAccess, posting: bool) {
+/// (`open`: it's the AFK channel, which everyone can see, so there's no making it private.)
+fn access_editor(ui: &mut egui::Ui, s: &pyr_engine::state::ServerView, access: &mut crate::app::ChannelAccess, posting: bool, open: bool) {
     // The roles to pick from, in their colors (like the Roles menu on a member).
     let roles = |ui: &mut egui::Ui, salt: &str, picked: &mut Vec<pyr_proto::control::RoleId>| {
         if s.roles.is_empty() {
@@ -44,8 +45,12 @@ fn access_editor(ui: &mut egui::Ui, s: &pyr_engine::state::ServerView, access: &
             }
         });
     };
-    ui.checkbox(&mut access.private, RichText::new("Private channel").font(theme::bold_font(14.0)).color(theme::TEXT()));
-    ui.label(RichText::new("Only the roles you pick (and admins and the owner) can see it. Nobody else even sees it's there.").size(12.5).color(theme::MUTED()));
+    if open {
+        access.private = false;
+    }
+    ui.add_enabled(!open, egui::Checkbox::new(&mut access.private, RichText::new("Private channel").font(theme::bold_font(14.0)).color(theme::TEXT())));
+    let what = if open { "Not for the AFK channel: anyone can be moved to it, so everyone has to see it." } else { "Only the roles you pick (and admins and the owner) can see it. Nobody else even sees it's there." };
+    ui.label(RichText::new(what).size(12.5).color(theme::MUTED()));
     if access.private {
         ui.add_space(4.0);
         roles(ui, "view-roles", &mut access.view_roles);
@@ -57,6 +62,69 @@ fn access_editor(ui: &mut egui::Ui, s: &pyr_engine::state::ServerView, access: &
         if access.read_only {
             ui.add_space(4.0);
             roles(ui, "post-roles", &mut access.post_roles);
+        }
+    }
+}
+
+/// A voice channel as the server's AFK channel (0.16.24, Blue, in Edit channel: "Put an AFK channel:
+/// Deafen/Mute channel options. Make it make sense."): whether it is, how long someone's away before
+/// they're moved there, and what happens to them in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AfkEdit {
+    pub on: bool,
+    pub minutes: u32,
+    pub does: AfkDoes,
+}
+
+impl AfkEdit {
+    /// Channel `id` of `s`, as it is (None: a text channel, or not mine to change).
+    pub(crate) fn of(s: &pyr_engine::state::ServerView, id: pyr_proto::control::ChannelId) -> Option<AfkEdit> {
+        let voice = s.channel(id).is_some_and(|c| c.kind == ChannelKind::Voice);
+        (voice && s.has(pyr_proto::control::AFK_FEATURE) && s.can(pyr_proto::control::perm::MANAGE_SERVER)).then(|| AfkEdit {
+            on: s.info.afk_channel == Some(id),
+            minutes: if s.info.afk_minutes > 0 { s.info.afk_minutes } else { pyr_proto::control::AFK_MINUTES[0] },
+            does: s.info.afk_does,
+        })
+    }
+}
+
+/// "5 minutes", "2 hours".
+fn away_for(m: u32) -> String {
+    if m >= 60 && m % 60 == 0 { format!("{} hour{}", m / 60, if m >= 120 { "s" } else { "" }) } else { format!("{m} minute{}", if m == 1 { "" } else { "s" }) }
+}
+
+/// How long away before the move to the AFK channel, picked from a list.
+fn afk_minutes(ui: &mut egui::Ui, salt: impl std::hash::Hash, minutes: &mut u32) {
+    let mut opts = pyr_proto::control::AFK_MINUTES.to_vec();
+    opts.sort();
+    egui::ComboBox::from_id_salt(salt).selected_text(away_for(*minutes)).width(120.0).show_ui(ui, |ui| {
+        for m in opts {
+            ui.selectable_value(minutes, m, away_for(m));
+        }
+    });
+}
+
+/// What happens to people in the AFK channel, one of three, each saying what it means. (`s`'s server
+/// says whether it's its owner's pick: before 0.16.24 it was always the first, and before 0.16.23 the
+/// last.)
+fn afk_does(ui: &mut egui::Ui, s: &pyr_engine::state::ServerView, does: &mut AfkDoes) {
+    if !s.has(pyr_proto::control::AFK_DOES_FEATURE) {
+        let is = if s.has(pyr_proto::control::AFK_QUIET_FEATURE) {
+            "Nobody can talk there, and cameras, screens and sounds are off. Update the server to Pyr 0.16.24 to pick whether they're deafened too, or free to talk."
+        } else {
+            "People can talk there, as in any voice channel. Update the server to Pyr 0.16.24 to have it mute or deafen them."
+        };
+        ui.label(RichText::new(is).size(12.5).color(theme::MUTED()));
+        return;
+    }
+    field_label(ui, "While they're there, they're");
+    for (is, title, about) in [
+        (AfkDoes::Mutes, "Muted", "Nobody can talk, and cameras, screens and sounds are off."),
+        (AfkDoes::Deafens, "Muted and deafened", "Nobody can talk, and nobody hears anything either, not even people coming and going."),
+        (AfkDoes::Nothing, "Neither", "They can talk and hear, as in any voice channel."),
+    ] {
+        if crate::settings::choice_row(ui, *does == is, title, about) {
+            *does = is;
         }
     }
 }
@@ -399,7 +467,7 @@ impl PyrApp {
                     }
                     if let Some(s) = st.server(&key).filter(|s| s.has(pyr_proto::control::PRIVATE_CHANNELS_FEATURE)) {
                         ui.add_space(6.0);
-                        access_editor(ui, s, &mut access, false);
+                        access_editor(ui, s, &mut access, false, false);
                     }
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
@@ -421,16 +489,38 @@ impl PyrApp {
                         self.ui.dialog = Some(Dialog::CreateChannel { key, kind: k, name, access });
                     }
                 }
-                Dialog::EditChannel { key, channel, mut name, mut topic, mut access, before } => {
+                Dialog::EditChannel { key, channel, mut name, mut topic, mut access, before, mut afk } => {
                     ui.set_width(460.0);
                     title(ui, "Edit channel");
                     field_label(ui, "Name");
                     self.channel_name_input(ui, st, "edit", &mut name, "", acts);
                     field_label(ui, "Topic");
                     input(ui, &mut topic, "What's this channel about?");
+                    if let (Some([now, was]), Some(s)) = (&mut afk, st.server(&key)) {
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut now.on, RichText::new("AFK channel").font(theme::bold_font(14.0)).color(theme::TEXT()));
+                        let other = s.info.afk_channel.filter(|c| *c != channel).and_then(|c| s.channel(c)).map(|c| c.name.clone());
+                        let about = match other {
+                            Some(o) if now.on => format!("Where people in voice are moved when they've walked away. It takes over from {o}."),
+                            _ => "Where people in voice are moved when they've walked away.".to_string(),
+                        };
+                        ui.label(RichText::new(about).size(12.5).color(theme::MUTED()));
+                        if now.on {
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Move people here after").color(theme::BODY()));
+                                afk_minutes(ui, ("edit-afk", channel), &mut now.minutes);
+                                ui.label(RichText::new("away").color(theme::BODY()));
+                            });
+                            afk_does(ui, s, &mut now.does);
+                        } else if was.on {
+                            ui.label(RichText::new("With it off, nobody's moved anywhere for being away.").size(12.5).color(theme::DIM()));
+                        }
+                        ui.add_space(2.0);
+                    }
                     if let Some(s) = st.server(&key).filter(|s| s.has(pyr_proto::control::PRIVATE_CHANNELS_FEATURE)) {
                         ui.add_space(6.0);
-                        access_editor(ui, s, &mut access, true);
+                        access_editor(ui, s, &mut access, true, afk.is_some_and(|a| a[0].on));
                     }
                     ui.add_space(14.0);
                     ui.horizontal(|ui| {
@@ -439,6 +529,10 @@ impl PyrApp {
                             if access != before {
                                 acts.push(Act::SetChannelAccess { key: key.clone(), channel, access: access.clone() });
                             }
+                            // (Told only when it changed, and there's an AFK channel here to change.)
+                            if let Some([now, _]) = afk.filter(|a| a[0] != a[1] && (a[0].on || a[1].on)) {
+                                acts.push(Act::SetAfk { key: key.clone(), channel: now.on.then_some(channel), minutes: now.minutes, does: now.does });
+                            }
                             close = true;
                         }
                         if ui.button("Cancel").clicked() {
@@ -446,7 +540,7 @@ impl PyrApp {
                         }
                     });
                     if !close {
-                        self.ui.dialog = Some(Dialog::EditChannel { key, channel, name, topic, access, before });
+                        self.ui.dialog = Some(Dialog::EditChannel { key, channel, name, topic, access, before, afk });
                     }
                 }
                 Dialog::Invite { key, mut expire, mut uses, mut editing } => {
@@ -812,7 +906,8 @@ impl PyrApp {
                             let voice: Vec<(pyr_proto::control::ChannelId, String)> = s.channels.iter().filter(|c| c.kind == pyr_proto::control::ChannelKind::Voice && !c.private).map(|c| (c.id, c.name.clone())).collect();
                             let mut ch = s.info.afk_channel;
                             let mut mins = if s.info.afk_minutes > 0 { s.info.afk_minutes } else { pyr_proto::control::AFK_MINUTES[0] };
-                            let (ch0, mins0) = (ch, mins);
+                            let mut does = s.info.afk_does;
+                            let was = (ch, mins, does);
                             ui.horizontal(|ui| {
                                 let shown = ch.and_then(|id| voice.iter().find(|(v, _)| *v == id)).map(|(_, n)| n.clone()).unwrap_or_else(|| "No AFK channel".into());
                                 egui::ComboBox::from_id_salt(("afk-ch", key.clone())).selected_text(shown).width(200.0).show_ui(ui, |ui| {
@@ -822,22 +917,17 @@ impl PyrApp {
                                     }
                                 });
                                 ui.label(RichText::new("after").color(theme::MUTED()));
-                                let mut opts = pyr_proto::control::AFK_MINUTES.to_vec();
-                                opts.sort();
-                                let label = |m: u32| if m >= 60 { format!("{} hour{}", m / 60, if m >= 120 { "s" } else { "" }) } else { format!("{m} minutes") };
-                                egui::ComboBox::from_id_salt(("afk-min", key.clone())).selected_text(label(mins)).width(120.0).show_ui(ui, |ui| {
-                                    for m in opts {
-                                        ui.selectable_value(&mut mins, m, label(m));
-                                    }
-                                });
+                                afk_minutes(ui, ("afk-min", key.clone()), &mut mins);
                                 ui.label(RichText::new("away").color(theme::MUTED()));
                             });
-                            if (ch, mins) != (ch0, mins0) {
-                                acts.push(Act::SetAfk { key: key.clone(), channel: ch, minutes: mins });
+                            ui.label(RichText::new("Someone in a voice channel who's been away that long (no keys, no mouse, not talking) is moved there. Setting yourself to Idle doesn't count, and nobody's moved while they're sharing a screen or watching one.").size(12.0).color(theme::DIM()));
+                            // (The channel's own Edit has the same.)
+                            if ch.is_some() {
+                                afk_does(ui, s, &mut does);
                             }
-                            // (Quiet on servers since 0.16.23 only.)
-                            let there = if s.has(pyr_proto::control::AFK_QUIET_FEATURE) { ", where nobody can talk and cameras, screens and sounds are off" } else { "" };
-                            ui.label(RichText::new(format!("Like Discord's: someone in a voice channel who's been away that long (no keys, no mouse, not talking) is moved to the AFK channel{there}. Setting yourself to Idle doesn't count, and nobody's moved while they're sharing a screen or watching one.")).size(12.0).color(theme::DIM()));
+                            if (ch, mins, does) != was {
+                                acts.push(Act::SetAfk { key: key.clone(), channel: ch, minutes: mins, does });
+                            }
                             ui.add_space(12.0);
                         }
                         field_label(ui, "Server name");

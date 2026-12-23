@@ -21,6 +21,7 @@ mod emoji_picker;
 mod gallery;
 mod game_bridge;
 mod giphy;
+mod graphics;
 mod klipy;
 mod home;
 mod soundboard;
@@ -36,6 +37,7 @@ mod markdown;
 mod menu;
 mod meter;
 mod mixer;
+mod moving;
 mod ringtone;
 mod server_card;
 mod server_gifs;
@@ -51,6 +53,8 @@ mod textbox;
 mod theme;
 #[cfg(windows)]
 mod tray;
+#[cfg(any(windows, test))]
+mod tray_fire;
 mod trust;
 
 /// The icon by the clock is Windows-only for now; elsewhere the close button quits as before.
@@ -71,6 +75,10 @@ mod tray {
     pub fn prepare_exit() {}
 }
 mod unread;
+/// (eframe's schedule of the window's redraws, here for its tests: see vendor/eframe/PYR.md.)
+#[cfg(test)]
+#[path = "../../../vendor/eframe/src/native/redraws.rs"]
+mod eframes_redraws;
 mod update;
 // (0.16.7) Pyr in your home folder on Linux, updating itself without a password.
 #[cfg(target_os = "linux")]
@@ -135,7 +143,7 @@ fn main() -> eframe::Result<()> {
                 println!("{} — voice, video, screen share and chat\n", pyr_proto::APP_NAME);
                 println!("  --profile NAME   use a separate identity (run two copies on one PC)");
                 println!("  --join LINK      join a server from an invite link on start");
-                println!("  --renderer wgpu|glow");
+                println!("  --renderer {}wgpu|glow", if cfg!(windows) { "dx12|" } else { "" });
                 println!("  --quit           ask a running Pyr to quit (the installer uses this)");
                 return Ok(());
             }
@@ -217,13 +225,8 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([960.0, 600.0])
         .with_icon(Arc::new(theme::app_icon()));
 
-    // wgpu (DirectX 12 / Vulkan / Metal) is the default; fall back to OpenGL if it fails.
-    let order: Vec<eframe::Renderer> = match renderer.as_deref() {
-        Some("glow") => vec![eframe::Renderer::Glow],
-        Some("wgpu") => vec![eframe::Renderer::Wgpu],
-        _ if cfg!(windows) || cfg!(target_os = "macos") => vec![eframe::Renderer::Wgpu, eframe::Renderer::Glow],
-        _ => vec![eframe::Renderer::Glow, eframe::Renderer::Wgpu],
-    };
+    // The graphics card, opened one way, and another if that doesn't work.
+    let order = graphics::ways(renderer.as_deref());
     // What lives on if the window has to be opened again (the graphics card went away: its
     // driver restarted, or Windows took it back), so a call carries on: the engine and the
     // updater. And where repaints go: the window there is now.
@@ -241,7 +244,8 @@ fn main() -> eframe::Result<()> {
     let mut join = join;
     'renderers: for r in order {
         loop {
-            let mut options = eframe::NativeOptions { viewport: viewport.clone(), renderer: r, ..Default::default() };
+            let mut options = eframe::NativeOptions { viewport: viewport.clone(), renderer: r.renderer(), ..Default::default() };
+            r.setup(&mut options.wgpu_options);
             options.wgpu_options.on_surface_error = std::sync::Arc::new(surface_error);
             let (profile_now, join, handoff, app_title) = (profile.clone(), join.take(), handoff.clone(), title.clone());
             let (kept_now, window_now, repaint_now) = (kept.clone(), window.clone(), repaint.clone());
@@ -264,6 +268,8 @@ fn main() -> eframe::Result<()> {
                         watchdog::reopening(false);
                         // (For `surface_error`: the graphics card's queue.)
                         if let Some(rs) = &cc.wgpu_render_state {
+                            let card = rs.adapter.get_info();
+                            tracing::info!("the window's drawn by {} ({:?}, {} {})", card.name, card.backend, card.driver, card.driver_info);
                             *GPU_QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = Some(rs.queue.clone());
                         }
                         *window_now.lock().unwrap_or_else(|e| e.into_inner()) = Some(cc.egui_ctx.clone());
@@ -272,7 +278,7 @@ fn main() -> eframe::Result<()> {
                         let (engine, updater) = match slot.as_ref() {
                             Some((e, u)) => (e.clone(), u.clone()),
                             None => {
-                                let engine = Engine::start(EngineOptions { profile: profile_now, repaint: repaint_now.clone(), audio: dev_voice(), ..Default::default() })
+                                let engine = Engine::start(EngineOptions { profile: profile_now, repaint: repaint_now.clone(), next_frame: Some(Arc::new(eframe::again::now)), audio: dev_voice(), ..Default::default() })
                                     .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.to_string().into() })?;
                                 let engine = Arc::new(engine);
                                 let updater = update::Updater::start(repaint_now.clone(), engine.shared.config_dir.clone());
@@ -329,7 +335,7 @@ fn main() -> eframe::Result<()> {
             match run {
                 Ok(Ok(())) => return Ok(()),
                 Ok(Err(e)) => {
-                    tracing::warn!("renderer {r:?} failed: {e}");
+                    tracing::warn!("the window couldn't be drawn with {r:?}: {e}");
                     last_err = Some(e);
                     continue 'renderers;
                 }

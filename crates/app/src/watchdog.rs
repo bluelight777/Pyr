@@ -143,7 +143,7 @@ mod win {
         (u64::from(f.dwHighDateTime) << 32) | u64::from(f.dwLowDateTime)
     }
 
-    /// CPU time used so far (100 ns ticks), by the PC and by Pyr and each of its threads.
+    /// CPU time used so far (100 ns ticks), by the PC and by Pyr and, when asked, each of its threads.
     struct Sample {
         at: Instant,
         sys_busy: u64,
@@ -152,7 +152,10 @@ mod win {
         threads: HashMap<u32, u64>,
     }
 
-    fn sample() -> Sample {
+    /// (`threads`: Windows only lists every thread of every program there is, some thousands, and
+    /// that takes a twentieth of a second. It was done every two seconds all day, 4% of a processor
+    /// core: 0.16.24. Now only when there's something to say about them.)
+    fn sample(each: bool) -> Sample {
         let at = Instant::now();
         let (mut idle, mut kernel, mut user) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
         let (sys_busy, sys_total) = unsafe {
@@ -169,6 +172,9 @@ mod win {
             if GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).is_ok() { ticks(k) + ticks(u) } else { 0 }
         };
         let mut threads = HashMap::new();
+        if !each {
+            return Sample { at, sys_busy, sys_total, process, threads };
+        }
         unsafe {
             let me = GetCurrentProcessId();
             if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) {
@@ -225,9 +231,15 @@ mod win {
         }
     }
 
-    /// One line about CPU and memory between two samples; with `threads`, Pyr's busiest
-    /// threads too (the window's own marked).
-    fn describe(a: &Sample, b: &Sample, ui_thread: u32, threads: bool) -> String {
+    /// What Pyr and the PC are doing right now, over a second: a line about CPU and memory, with Pyr's
+    /// busiest threads (the window's own marked).
+    fn doing(ui_thread: u32) -> String {
+        let a = sample(true);
+        std::thread::sleep(Duration::from_secs(1));
+        describe(&a, &sample(true), ui_thread)
+    }
+
+    fn describe(a: &Sample, b: &Sample, ui_thread: u32) -> String {
         let wall = b.at.duration_since(a.at).as_secs_f64().max(0.001) * 1e7;
         let pc = if b.sys_total > a.sys_total { 100.0 * (b.sys_busy - a.sys_busy) as f64 / (b.sys_total - a.sys_total) as f64 } else { 0.0 };
         let pyr = 100.0 * b.process.saturating_sub(a.process) as f64 / wall;
@@ -235,24 +247,22 @@ mod win {
         let mut line = format!(
             "Pyr used {pyr:.0}% of a CPU core (the PC {pc:.0}% of all), {ws} MB of memory ({private} MB its own); the PC's memory {load}% in use, {free} MB free"
         );
-        if threads {
-            let mut busy: Vec<(u32, f64)> =
-                b.threads.iter().map(|(id, t)| (*id, 100.0 * t.saturating_sub(*a.threads.get(id).unwrap_or(t)) as f64 / wall)).collect();
-            busy.sort_by(|x, y| y.1.total_cmp(&x.1));
-            let ui = busy.iter().find(|(id, _)| *id == ui_thread).map(|x| x.1).unwrap_or(0.0);
-            let top: Vec<String> = busy.iter().filter(|(_, p)| *p >= 1.0).take(6).map(|(id, p)| format!("{} {p:.0}%", thread_name(*id))).collect();
-            line.push_str(&format!(
-                "; the window's thread {ui:.0}% ({}); busiest: {}",
-                if ui < 5.0 { "waiting" } else { "working" },
-                if top.is_empty() { "none".to_string() } else { top.join(", ") }
-            ));
-        }
+        let mut busy: Vec<(u32, f64)> =
+            b.threads.iter().map(|(id, t)| (*id, 100.0 * t.saturating_sub(*a.threads.get(id).unwrap_or(t)) as f64 / wall)).collect();
+        busy.sort_by(|x, y| y.1.total_cmp(&x.1));
+        let ui = busy.iter().find(|(id, _)| *id == ui_thread).map(|x| x.1).unwrap_or(0.0);
+        let top: Vec<String> = busy.iter().filter(|(_, p)| *p >= 1.0).take(6).map(|(id, p)| format!("{} {p:.0}%", thread_name(*id))).collect();
+        line.push_str(&format!(
+            "; the window's thread {ui:.0}% ({}); busiest: {}",
+            if ui < 5.0 { "waiting" } else { "working" },
+            if top.is_empty() { "none".to_string() } else { top.join(", ") }
+        ));
         line
     }
 
     fn run(main: HWND, engine: Arc<Engine>) {
         let ui_thread = unsafe { GetWindowThreadProcessId(main, None) };
-        let mut prev = sample();
+        let mut prev = sample(false);
         let mut hung_since: Option<Instant> = None;
         let mut last_report = Instant::now();
         let mut last_health = Instant::now();
@@ -275,7 +285,7 @@ mod win {
             if super::QUITTING.load(std::sync::atomic::Ordering::SeqCst) || super::REOPENING.load(std::sync::atomic::Ordering::SeqCst) {
                 continue;
             }
-            let now = sample();
+            let now = sample(false);
             let (drawing, count) = super::showing(frames.0, frames.1);
             match (answered, hung_since) {
                 (false, None) => {
@@ -287,12 +297,12 @@ mod win {
                         "Pyr's window stopped responding (it was {step}; shared state {}, call {}; {drawing}). {}",
                         if sh.state.is_locked_exclusive() { "being written" } else if sh.state.is_locked() { "being read" } else { "free" },
                         if sh.call.is_locked() { "busy" } else { "free" },
-                        describe(&prev, &now, ui_thread, true)
+                        doing(ui_thread)
                     );
                 }
                 (false, Some(_)) if last_report.elapsed() >= Duration::from_secs(20) => {
                     last_report = Instant::now();
-                    tracing::warn!("still not responding: {}", describe(&prev, &now, ui_thread, true));
+                    tracing::warn!("still not responding: {}", doing(ui_thread));
                 }
                 (true, Some(t)) => {
                     tracing::info!("Pyr's window responds again after {} s", t.elapsed().as_secs());
@@ -316,7 +326,7 @@ mod win {
                 let (_, private, load, _) = memory();
                 let pyr = 100.0 * now.process.saturating_sub(prev.process) as f64 / (now.at.duration_since(prev.at).as_secs_f64().max(0.001) * 1e7);
                 if pyr > 60.0 || load > 90 || private > 1500 {
-                    tracing::info!("busy ({drawing}): {}", describe(&prev, &now, ui_thread, true));
+                    tracing::info!("busy ({drawing}): {}", doing(ui_thread));
                 }
                 last_health = Instant::now();
             }

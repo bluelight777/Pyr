@@ -93,6 +93,9 @@ pub struct Viewport {
 
     /// `window` and `egui_winit` are initialized together.
     egui_winit: Option<egui_winit::State>,
+
+    /// (Pyr, 0.16.24) What it was last painted with (the root window's alone).
+    painted: Option<epi_integration::Painted>,
 }
 
 // ----------------------------------------------------------------------------
@@ -237,24 +240,10 @@ impl<'app> WgpuWinitApp<'app> {
             wgpu_render_state.clone(),
         );
 
-        {
-            let event_loop_proxy = self.repaint_proxy.clone();
-
-            egui_ctx.set_request_repaint_callback(move |info| {
-                log::trace!("request_repaint_callback: {info:?}");
-                let when = Instant::now() + info.delay;
-                let cumulative_pass_nr = info.current_cumulative_pass_nr;
-
-                event_loop_proxy
-                    .lock()
-                    .send_event(UserEvent::RequestRepaint {
-                        when,
-                        cumulative_pass_nr,
-                        viewport_id: info.viewport_id,
-                    })
-                    .ok();
-            });
-        }
+        let proxy = self.repaint_proxy.clone();
+        winit_integration::wake_for_repaints(&egui_ctx, move |event| {
+            proxy.lock().send_event(event).ok();
+        });
 
         #[allow(unused_mut, clippy::allow_attributes)] // used for accesskit
         let mut egui_winit = egui_winit::State::new(
@@ -307,6 +296,7 @@ impl<'app> WgpuWinitApp<'app> {
                 viewport_ui_cb: None,
                 window: Some(window),
                 egui_winit: Some(egui_winit),
+                painted: None,
             },
         );
 
@@ -399,6 +389,13 @@ impl WinitApp for WgpuWinitApp<'_> {
         }
     }
 
+    fn paint_again(&mut self, window_id: WindowId) -> Result<bool> {
+        Ok(self
+            .running
+            .as_mut()
+            .is_some_and(|running| running.paint_again(window_id)))
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) -> crate::Result<EventResult> {
         log::debug!("Event::Resumed");
 
@@ -446,26 +443,10 @@ impl WinitApp for WgpuWinitApp<'_> {
         &mut self,
         _: &ActiveEventLoop,
         _: winit::event::DeviceId,
-        event: winit::event::DeviceEvent,
+        _: winit::event::DeviceEvent,
     ) -> crate::Result<EventResult> {
-        if let winit::event::DeviceEvent::MouseMotion { delta } = event
-            && let Some(running) = &mut self.running
-        {
-            let mut shared = running.shared.borrow_mut();
-            if let Some(viewport) = shared
-                .focused_viewport
-                .and_then(|viewport| shared.viewports.get_mut(&viewport))
-            {
-                if let Some(egui_winit) = viewport.egui_winit.as_mut() {
-                    egui_winit.on_mouse_motion(delta);
-                }
-
-                if let Some(window) = viewport.window.as_ref() {
-                    return Ok(EventResult::RepaintNext(window.id()));
-                }
-            }
-        }
-
+        // (Pyr, 0.16.24) The mouse's own motion isn't listened to: Pyr goes by where the pointer is
+        // (see `create_event_loop`).
         Ok(EventResult::Wait)
     }
 
@@ -594,6 +575,9 @@ impl WgpuWinitRunning<'_> {
                 return Ok(EventResult::Wait);
             };
 
+            // (Pyr, 0.16.24) Everything's laid out afresh.
+            viewport.painted = None;
+
             let Viewport {
                 viewport_ui_cb,
                 window,
@@ -682,7 +666,9 @@ impl WgpuWinitRunning<'_> {
         // made or let go of, so the next frame painted has them; what's asked of a painted frame
         // (a screenshot, cut, copy, paste) waits for it.
         let vsync_secs = if present {
-            let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+            let mut clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+            let lives =
+                crate::again::Lives::of(egui_ctx, &mut clipped_primitives, pixels_per_point);
 
             let mut screenshot_commands = vec![];
             viewport.actions_requested.retain(|cmd| {
@@ -697,14 +683,24 @@ impl WgpuWinitRunning<'_> {
             // compositor's frame callback, so presenting can't wait on a hidden window (eframe
             // 0.37's egui-wgpu does this too). Nothing elsewhere.
             window.pre_present_notify();
-            painter.paint_and_update_textures(
+            let vsync_secs = painter.paint_and_update_textures(
                 viewport_id,
                 pixels_per_point,
                 app.clear_color(&egui_ctx.style().visuals),
                 &clipped_primitives,
                 &textures_delta,
                 screenshot_commands,
-            )
+            );
+            if viewport_id == ViewportId::ROOT {
+                viewport.painted = epi_integration::Painted::new(
+                    clipped_primitives,
+                    lives,
+                    pixels_per_point,
+                    window.inner_size(),
+                    &textures_delta.free,
+                );
+            }
+            vsync_secs
         } else {
             if let Some(render_state) = painter.render_state() {
                 let mut renderer = render_state.renderer.write();
@@ -776,20 +772,72 @@ impl WgpuWinitRunning<'_> {
 
         integration.maybe_autosave(app.as_mut(), window.map(|w| w.as_ref()));
 
-        if let Some(window) = window
-            && window.is_minimized() == Some(true)
-        {
-            // On Mac, a minimized Window uses up all CPU:
-            // https://github.com/emilk/egui/issues/325
-            profiling::scope!("minimized_sleep");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        // (Pyr, 0.16.24: a minimized window slept 10 ms here; `redraws.rs` paces it now.)
 
         if integration.should_close() {
             Ok(EventResult::CloseRequested)
         } else {
             Ok(EventResult::Wait)
         }
+    }
+
+    /// (Pyr, 0.16.24) Paints the window again as it was last laid out, with the app's new pictures
+    /// (see `crate::again`). `false`: it can't be (it hasn't been painted, its size is another, there's
+    /// more than one window, or the app says there's something to lay out).
+    fn paint_again(&mut self, window_id: WindowId) -> bool {
+        profiling::function_scope!();
+        const ROOT: ViewportId = ViewportId::ROOT;
+        let Self {
+            integration,
+            app,
+            shared,
+        } = self;
+        {
+            let shared = shared.borrow();
+            let as_it_was = |v: &Viewport| {
+                let size = v.window.as_ref().map(|w| w.inner_size());
+                v.actions_requested.is_empty()
+                    && v.painted.as_ref().is_some_and(|p| Some(p.size) == size)
+            };
+            if shared.viewport_from_window.get(&window_id) != Some(&ROOT)
+                || shared.viewports.len() != 1
+                || !shared.viewports.get(&ROOT).is_some_and(as_it_was)
+            {
+                return false;
+            }
+        }
+        if !app.paint_again(&integration.egui_ctx) {
+            return false;
+        }
+        let textures_delta = integration.egui_ctx.tex_manager().write().take_delta();
+        let mut shared = shared.borrow_mut();
+        let SharedState {
+            viewports, painter, ..
+        } = &mut *shared;
+        let Some(Viewport {
+            window: Some(window),
+            painted: Some(painted),
+            ..
+        }) = viewports.get_mut(&ROOT)
+        else {
+            integration.keep_textures(textures_delta);
+            return false;
+        };
+        if painted.shows_any(&textures_delta.free) {
+            integration.keep_textures(textures_delta);
+            return false;
+        }
+        painted.draw_live(&integration.egui_ctx);
+        window.pre_present_notify();
+        painter.paint_and_update_textures(
+            ROOT,
+            painted.pixels_per_point,
+            app.clear_color(&integration.egui_ctx.style().visuals),
+            &painted.primitives,
+            &textures_delta,
+            vec![],
+        );
+        true
     }
 
     fn on_window_event(
@@ -1088,7 +1136,8 @@ fn render_immediate_viewport(
         }
     }
 
-    let clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+    let mut clipped_primitives = egui_ctx.tessellate(shapes, pixels_per_point);
+    crate::again::Lives::of(&egui_ctx, &mut clipped_primitives, pixels_per_point);
     painter.paint_and_update_textures(
         ids.this,
         pixels_per_point,
@@ -1212,6 +1261,7 @@ fn initialize_or_update_viewport<'a>(
                 viewport_ui_cb,
                 window: None,
                 egui_winit: None,
+                painted: None,
             })
         }
 

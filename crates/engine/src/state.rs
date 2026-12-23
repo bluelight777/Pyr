@@ -805,6 +805,11 @@ impl AppState {
         self.call.as_ref().and_then(|c| self.server(&c.server_key)?.voice.get(&c.session)).is_some_and(|p| p.afk)
     }
 
+    /// And it's one where nobody hears anything either (0.16.24, `VoiceParticipant::afk_deaf`).
+    pub fn deafened_in_afk(&self) -> bool {
+        self.call.as_ref().and_then(|c| self.server(&c.server_key)?.voice.get(&c.session)).is_some_and(|p| p.afk_deaf)
+    }
+
     /// What a call's place is called: its voice channel's name, for a direct message's call
     /// "@" and the other person's name, and a group's name.
     pub fn call_place(&self, key: &str, channel_id: ChannelId) -> String {

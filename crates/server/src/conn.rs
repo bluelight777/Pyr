@@ -2603,7 +2603,7 @@ impl Ctx<'_> {
                 }
                 r
             }
-            Request::SetAfk { channel_id, minutes } => {
+            Request::SetAfk { channel_id, minutes, does } => {
                 self.require(perm::MANAGE_SERVER, "set the AFK channel")?;
                 let before = hub.afk();
                 let v = match channel_id {
@@ -2613,13 +2613,23 @@ impl Ctx<'_> {
                             return Err((ErrorCode::BadRequest, "The AFK channel has to be a voice channel everyone can see.".into()));
                         }
                         let mins = if minutes == 0 { pyr_proto::control::AFK_MINUTES[0] } else { minutes.clamp(1, 24 * 60) };
-                        format!("{id} {mins}")
+                        // (An older Pyr doesn't say what it does: that stays as it was.)
+                        let does = does.or(before.map(|b| b.does)).unwrap_or_default();
+                        let does = serde_json::to_value(does).ok().and_then(|d| Some(d.as_str()?.to_string())).unwrap_or_default();
+                        format!("{id} {mins} {does}").trim_end().to_string()
                     }
                 };
                 db.set_meta("afk", &v).map_err(|e| (ErrorCode::Internal, e.to_string()))?;
-                let afk = match channel_id.and_then(|id| db.channel(id)) {
-                    Some(c) => format!("#{} after {} minutes", c.name, v.split(' ').nth(1).unwrap_or("")),
-                    None => "off".to_string(),
+                let afk = match (channel_id.and_then(|id| db.channel(id)), hub.afk()) {
+                    (Some(c), Some(a)) => {
+                        let does = match a.does {
+                            AfkDoes::Mutes => "muted there",
+                            AfkDoes::Deafens => "muted and deafened there",
+                            AfkDoes::Nothing => "free to talk there",
+                        };
+                        format!("#{} after {} minutes, {does}", c.name, a.minutes)
+                    }
+                    _ => "off".to_string(),
                 };
                 self.audit(AuditAction::ServerSetting, "", "AFK channel", vec![AuditChange::new("Now", "", afk)]);
                 // (Everyone's told, and whoever's in it, or was, is as quiet as it is now.)
@@ -2744,16 +2754,20 @@ mod tests {
         let general = hub.db.create_channel("General", ChannelKind::Text).unwrap();
         assert_eq!(hub.info().afk_channel, None);
         let afk = hub.db.create_channel("AFK", ChannelKind::Voice).unwrap();
-        assert_eq!((hub.info().afk_channel, hub.info().afk_minutes), (Some(afk.id), 60));
-        assert!(forbidden(ctx(&hub, &bob).handle(Request::SetAfk { channel_id: Some(lounge.id), minutes: 60 })));
+        assert_eq!((hub.info().afk_channel, hub.info().afk_minutes, hub.info().afk_does), (Some(afk.id), 60, AfkDoes::Mutes));
+        assert!(forbidden(ctx(&hub, &bob).handle(Request::SetAfk { channel_id: Some(lounge.id), minutes: 60, does: None })));
         let mut o = ctx(&hub, &owner);
         // Only a voice channel everyone can see.
-        assert!(o.handle(Request::SetAfk { channel_id: Some(general.id), minutes: 60 }).is_err());
-        assert!(o.handle(Request::SetAfk { channel_id: Some(lounge.id), minutes: 60 }).is_ok());
-        assert_eq!((hub.info().afk_channel, hub.info().afk_minutes), (Some(lounge.id), 60));
-        assert!(o.handle(Request::SetAfk { channel_id: Some(lounge.id), minutes: 15 }).is_ok());
-        assert_eq!(hub.info().afk_minutes, 15);
-        assert!(o.handle(Request::SetAfk { channel_id: None, minutes: 0 }).is_ok());
+        assert!(o.handle(Request::SetAfk { channel_id: Some(general.id), minutes: 60, does: None }).is_err());
+        assert!(o.handle(Request::SetAfk { channel_id: Some(lounge.id), minutes: 60, does: Some(AfkDoes::Deafens) }).is_ok());
+        assert_eq!((hub.info().afk_channel, hub.info().afk_minutes, hub.info().afk_does), (Some(lounge.id), 60, AfkDoes::Deafens));
+        // (From a Pyr before 0.16.24, which can't say what it does: that stays.)
+        assert!(o.handle(Request::SetAfk { channel_id: Some(lounge.id), minutes: 15, does: None }).is_ok());
+        assert_eq!((hub.info().afk_minutes, hub.info().afk_does), (15, AfkDoes::Deafens));
+        assert_eq!(hub.db.get_meta("afk").as_deref(), Some(format!("{} 15 deafens", lounge.id).as_str()), "a server from before reads its first two");
+        assert!(o.handle(Request::SetAfk { channel_id: Some(lounge.id), minutes: 15, does: Some(AfkDoes::Nothing) }).is_ok());
+        assert_eq!(hub.info().afk_does, AfkDoes::Nothing);
+        assert!(o.handle(Request::SetAfk { channel_id: None, minutes: 0, does: None }).is_ok());
         assert_eq!(hub.info().afk_channel, None, "off, even with a channel called AFK");
     }
 

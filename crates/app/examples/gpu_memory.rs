@@ -3,7 +3,7 @@
 //! frame that changes sixty times a second. Prints what Task Manager calls the program's memory (its
 //! private working set) and what it has set aside in all, after each step.
 //!
-//!   gpu_memory <default|dx12|vulkan|gl> <perf|memory> [seconds]
+//!   gpu_memory <default|dx12|vulkan|gl> <perf|memory> [seconds] [most bindings]
 
 #[cfg(windows)]
 fn main() {
@@ -22,6 +22,7 @@ fn main() {
     };
     let little = arg(1, "perf") == "memory";
     let secs: u64 = arg(2, "3").parse().unwrap();
+    let bindings: Option<u32> = a.get(3).map(|n| n.parse().unwrap());
 
     let was = std::cell::Cell::new(memory());
     let say = |what: &str| {
@@ -47,7 +48,7 @@ fn main() {
     say("an instance");
     let surface = unsafe {
         let mut h = raw_window_handle::Win32WindowHandle::new(std::num::NonZeroIsize::new(hwnd.0 as isize).unwrap());
-        h.hinstance = None;
+        h.hinstance = std::num::NonZeroIsize::new(windows::Win32::System::LibraryLoader::GetModuleHandleW(None).unwrap().0 as isize);
         instance
             .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle { raw_display_handle: raw_window_handle::WindowsDisplayHandle::new().into(), raw_window_handle: h.into() })
             .unwrap()
@@ -58,6 +59,9 @@ fn main() {
     let mut d = (setup.device_descriptor)(&adapter);
     if little {
         d.memory_hints = wgpu::MemoryHints::MemoryUsage;
+    }
+    if let Some(n) = bindings {
+        d.required_limits.max_non_sampler_bindings = n;
     }
     let (device, queue) = pollster::block_on(adapter.request_device(&d)).expect("a device");
     say("a device");

@@ -31,7 +31,7 @@ fn main() {
     let slot = Arc::new(FrameSlot::default());
     slot.keep_on_card(true);
     let capture = capture::start_screen(&arg(3, testsrc::MOTION_ID), 60, slot.clone()).unwrap();
-    let store = Arc::new(VideoStore::new(Arc::new(|| {})));
+    let store = Arc::new(VideoStore::new(Arc::new(|| {}), Arc::new(|| {})));
     let key = VideoKey { session: 1, track: pyr_proto::media::track::SCREEN };
     let want = Arc::new(std::sync::OnceLock::<Arc<std::sync::atomic::AtomicBool>>::new());
     let w = want.clone();

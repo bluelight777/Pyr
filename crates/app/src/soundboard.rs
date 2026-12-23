@@ -364,7 +364,17 @@ impl PyrApp {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
         }
 
-        // Search, volume, stop.
+        // How loud it all is, first of all: anyone's sounds, for me (0.16.24, see board_volume).
+        {
+            let (r, _) = ui.allocate_exact_size(vec2(WIDTH, crate::board_volume::BOARD_H), Sense::hover());
+            let set = &st.settings;
+            if let Some(t) = crate::board_volume::board(ui, r, set.soundboard_volume, set.soundboard_off, self.engine.sounds_playing()) {
+                acts.push(t.act());
+            }
+        }
+        ui.add_space(2.0);
+
+        // Search, stop.
         let mut play_first = false;
         ui.horizontal(|ui| {
             let r = ui.add(
@@ -392,18 +402,6 @@ impl PyrApp {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
             }
         });
-        // How loud it all is, always in sight (0.16.23): its speaker mutes it.
-        {
-            let (r, _) = ui.allocate_exact_size(vec2(WIDTH, 40.0), Sense::hover());
-            ui.painter().rect_filled(r, crate::theme::r(10), theme::ELEV());
-            let (v, off) = (st.settings.soundboard_volume, st.settings.soundboard_off);
-            if let Some(t) = crate::board_volume::bar(ui, Id::new("soundboard-volume"), r.shrink2(vec2(6.0, 3.0)), v, off, self.engine.sounds_playing()) {
-                acts.push(t.act());
-            }
-            if off {
-                ui.label(RichText::new("Muted for you: nobody's sounds play here. The others still hear the ones you play.").size(11.5).color(theme::MUTED()));
-            }
-        }
         if let Some(sound) = &sbui.recording {
             egui::Frame::new().fill(Color32::from_rgb(0x3a, 0x2a, 0x20)).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.set_width(WIDTH - 16.0);

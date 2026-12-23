@@ -40,17 +40,20 @@ pub struct VideoStore {
     frames: Mutex<HashMap<VideoKey, SharedFrame>>,
     generation: AtomicU64,
     repaint: Arc<dyn Fn() + Send + Sync>,
+    /// A video that was there has another frame, as big as the one before (see
+    /// `EngineOptions::next_frame`).
+    next_frame: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl VideoStore {
-    pub fn new(repaint: Arc<dyn Fn() + Send + Sync>) -> VideoStore {
-        VideoStore { frames: Mutex::new(HashMap::new()), generation: AtomicU64::new(1), repaint }
+    pub fn new(repaint: Arc<dyn Fn() + Send + Sync>, next_frame: Arc<dyn Fn() + Send + Sync>) -> VideoStore {
+        VideoStore { frames: Mutex::new(HashMap::new()), generation: AtomicU64::new(1), repaint, next_frame }
     }
 
     pub fn put(&self, key: VideoKey, width: u32, height: u32, rgba: Vec<u8>) {
         let generation = self.generation.fetch_add(1, Ordering::Relaxed);
-        self.frames.lock().insert(key, Arc::new(VideoFrame { width, height, rgba, generation }));
-        (self.repaint)();
+        let was = self.frames.lock().insert(key, Arc::new(VideoFrame { width, height, rgba, generation }));
+        if was.is_some_and(|f| (f.width, f.height) == (width, height)) { (self.next_frame)() } else { (self.repaint)() }
     }
 
     pub fn get(&self, key: VideoKey) -> Option<SharedFrame> {
