@@ -48,4 +48,4 @@ if ($LASTEXITCODE -ne 0) { throw "Putting the files on the website didn't work."
 $f = Invoke-RestMethod -Uri "https://pyr.gg/latest2.json" -Headers @{ "Cache-Control" = "no-cache" }
 $m = $f.manifest | ConvertFrom-Json
 Write-Host ""
-Write-Host "Done: pyr.gg now offers Pyr $($m.version). Running copies will offer the update within a few hours (or right away when reopened); copies of 0.13.28 and older are told by the server to get it from pyr.gg."
+Write-Host "Done: pyr.gg now offers Pyr $($m.version). Running copies offer the update by themselves, most of them at once and the rest within ten minutes (0.16.24 and older within a few hours, or right away when reopened); copies of 0.13.28 and older are told by the server to get it from pyr.gg."

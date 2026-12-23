@@ -4,8 +4,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// How long something may hold on to a file (a virus scanner looking at a new one) before it's given up.
-const HELD: Duration = Duration::from_secs(4);
+/// How long something may hold on to a file (a virus scanner looking a new program over) before it's given up.
+const HELD: Duration = Duration::from_secs(15);
 
 /// New files put in place, and where the ones before them are.
 #[derive(Debug)]

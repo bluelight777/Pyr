@@ -17,7 +17,8 @@ trap 'rm -rf "$WORK"' EXIT
 unpack() { # <release's site folder> <version> <into>
   mkdir -p "$3/windows" "$3/linux"
   7z x -y -o"$3/windows" "$1/Pyr-Setup-$2.exe" > /dev/null
-  rm -rf "$3/windows/\$PLUGINSDIR"
+  # (Nor the test bot: the setup only puts it in when it's asked to by hand, so an update leaves it be.)
+  rm -rf "$3/windows/\$PLUGINSDIR" "$3/windows/pyr-bot.exe"
   tar -C "$3/linux" -xzf "$1/pyr-$2-linux-x86_64.tar.gz"
   for f in "windows/pyr.exe" "windows/pyr-mcp.exe" "windows/Uninstall Pyr.exe" linux/pyr linux/pyr-home.json; do
     [ -s "$3/$f" ] || { echo "$1: no $f in it" >&2; exit 1; }
@@ -41,6 +42,6 @@ cargo build -q --release -p pyr-parts --features make --example parts
 T=${CARGO_TARGET_DIR:-target}/release/examples/parts
 rm -rf "$SITE/parts" && mkdir -p "$SITE/parts/$VERSION"
 "$T" --version "$VERSION" --new "$WORK/new/windows" "${WIN[@]}" --url "https://pyr.gg/parts/$VERSION/windows" --out "$SITE/parts/$VERSION/windows" \
-  --optional pyr-server.exe,pyr-bot.exe --setup icons/
+  --optional pyr-server.exe --setup icons/
 "$T" --version "$VERSION" --new "$WORK/new/linux" "${LIN[@]}" --url "https://pyr.gg/parts/$VERSION/linux" --out "$SITE/parts/$VERSION/linux"
 du -sh "$SITE/parts/$VERSION/windows" "$SITE/parts/$VERSION/linux"

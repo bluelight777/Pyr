@@ -542,6 +542,38 @@ out, whoever else has answered; the one calling sees those still ringing in the 
 *Calling…*. Apps say they understand
 groups when they log in (`GROUPS_CAP`), and the server tells older apps nothing about them.
 
+## Updates by what changed (0.16.26)
+
+An update was the whole setup, 107 MB, though a new pyr.exe is nearly all of the old one: its code
+moves along a little, and the addresses in it change by the same few numbers. So a release has its
+files by themselves too (`crates/parts`):
+
+- **The list.** `latest2.json` (signed) says where each system's list is and its SHA-256
+  (`Manifest::parts`). The list has every file of Pyr's folder: its place, SHA-256 and size, the
+  whole of it packed if it's small, and for the programs a patch from each of the last few versions'
+  (by the old file's SHA-256, so nobody has to say which version they have). Pyrs before 0.16.26
+  don't know of it and go on with the setup.
+- **A patch** is bsdiff's idea in a format of Pyr's own (`patch.rs`): stretches of the old file with a
+  byte added to each of theirs (nearly all of them zero), and new bytes between, packed with LZMA.
+  0.16.24 to 0.16.25: pyr.exe 4.9 MB of its 114, everything 8.5 of 107.
+- **Making it ready** (`Plan::build`), while you carry on: the files here are looked at against the
+  list, what's missing comes a few pieces at once, and each new file is made in a folder beside the
+  ones in use (`update\new-…`; on Linux the new version's own folder, what didn't change linked from
+  the last one's), checked against its SHA-256 and written to the disk for good.
+- **In place** (`place`): each old file is moved to `update\old-…` and the new one takes its place,
+  Pyr's own program last. Windows won't replace the file of a program that's running, but lets it be
+  moved. All of them go in or none does. A few milliseconds; then Pyr lets go of its call and opens
+  the new one, which takes a second or so and joins it again. On Linux the new folder is `current`.
+- **Back again.** If the new Pyr can't be opened, or closes with an error before its window's up, the
+  old files go back and Pyr says so.
+- **Anything else** (a file that's none of the versions there's a patch of, a new icon, which the
+  shortcuts have to be told of, no room, a virus scanner that won't let go) and it's the whole setup,
+  as it always was. The setup is still what installs Pyr, and what an update more than five versions
+  behind brings.
+
+`scripts/make-parts.sh` makes them from the release's own setup and archive and the last releases',
+and applies every patch before keeping it. pyr.gg keeps the last two versions'.
+
 ## Bug reports
 
 Every copy of Pyr sends its bug reports to one central inbox, the server named when Pyr
@@ -830,7 +862,9 @@ What one person, or one place, can use up on a server (`server/src/hub.rs`, `con
   turn. It's only a nudge to look: what's found is checked as below, whoever said so.
 - **Updates** are signed (Ed25519) release files with dates: an app takes no file past its
   date or older than one it has seen. On Linux the package is checked again as root, in a
-  folder only root can write, and installed from there.
+  folder only root can write, and installed from there. An update by what changed (0.16.26,
+  below) is as sure: the list of files is signed by way of its SHA-256, every file made is the
+  list's to the byte before any is put in place, and what a patch was made of doesn't matter.
 - **Bug reports** carry the end of the app's log, with DigitalOcean tokens, GIF keys and the
   codes in invite links taken out first.
 - **Apps**: an add-on can't reach anything outside its sandbox, and only sends what the

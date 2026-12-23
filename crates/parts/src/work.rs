@@ -159,8 +159,14 @@ impl Plan<'_> {
                             if bytes.len() as u64 != piece.size || sha256_hex(&bytes) != piece.sha256 {
                                 return Err(format!("what came for {} isn't what the list says", f.path));
                             }
-                            let _one = making.lock();
-                            self.make(f, step, &bytes, into)
+                            let one = making.lock();
+                            let made = self.make(f, step, &bytes, into)?;
+                            drop(one);
+                            // (On the disk for good before it takes the old one's place, so a power cut can't
+                            // leave half a program there. It takes as long as the rest: the next is made meanwhile.)
+                            made.sync_all().map_err(|e| format!("couldn't write the new {}: {e}", f.path))?;
+                            drop(made);
+                            runnable(&into.join(&f.path), f)
                         });
                         if let Err(e) = done {
                             if let Ok(mut first) = failed.lock() {
@@ -193,8 +199,8 @@ impl Plan<'_> {
         }
     }
 
-    /// One new file, from what came for it: on the disk for good, and the list's to the byte.
-    fn make(&self, f: &File, step: &Step, came: &[u8], into: &Path) -> Result<(), String> {
+    /// One new file, from what came for it: the list's to the byte.
+    fn make(&self, f: &File, step: &Step, came: &[u8], into: &Path) -> Result<std::fs::File, String> {
         let to = into.join(&f.path);
         room_for(&to)?;
         let say = |e: io::Error| format!("couldn't make the new {}: {e}", f.path);
@@ -216,9 +222,7 @@ impl Plan<'_> {
         if size != f.size || hex(hash) != f.sha256 {
             return Err(format!("the new {} didn't come out as it should", f.path));
         }
-        file.sync_all().map_err(say)?;
-        drop(file);
-        runnable(&to, f)
+        Ok(file)
     }
 }
 

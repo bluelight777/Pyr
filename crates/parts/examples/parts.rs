@@ -3,7 +3,7 @@
 //!   cargo run --release -p pyr-parts --features make --example parts -- --version 0.16.27 \
 //!       --new <the new version's folder> --old <0.16.26's> [--old <0.16.25's> ...] \
 //!       --url https://pyr.gg/parts/0.16.27/windows --out <upload>/parts/0.16.27/windows \
-//!       [--optional pyr-server.exe,pyr-bot.exe] [--setup icons/]
+//!       [--optional pyr-server.exe] [--setup icons/]
 //!
 //! Writes list.json (its SHA-256 goes in the signed release file) and the pieces it names. Every patch is
 //! made into the new file here, by Pyr's own code, before it's kept.

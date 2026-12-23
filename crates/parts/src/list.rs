@@ -20,7 +20,7 @@ pub struct File {
     /// A program (on Linux, a file that may be run).
     #[serde(default, skip_serializing_if = "is_false")]
     pub run: bool,
-    /// Only where there's one already: what the setup lets you leave out (Pyr Server, the test bot).
+    /// Only where there's one already: what the setup lets you leave out (Pyr Server).
     #[serde(default, skip_serializing_if = "is_false")]
     pub optional: bool,
     /// Where there's none, there's more to do than put it there, and the setup does it (the icon, whose name

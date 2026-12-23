@@ -330,7 +330,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   channel you were in. Pyr hears of one the moment it lands (0.16.25): it pings, and with its
   window minimized or by the clock, Windows or your Linux desktop says so. **Check for updates**
   (click the version, Settings → About, or the tray icon's menu, which also has **Update
-  Pyr** once there's one) looks right away instead of waiting.
+  Pyr** once there's one) looks right away instead of waiting. An update brings only what
+  changed (0.16.26): some 10 MB where the setup is over 100, made ready while your call goes on,
+  so Pyr's gone for a second or two.
 - On Windows it lives by the clock (closing the window keeps you in voice), and can start
   with Windows, straight into the tray.
 - **A custom status** (0.16.25), like Discord's: a few words, an emoji or both, by your name and
@@ -357,11 +359,14 @@ your own). The installer isn't code-signed yet, so Windows SmartScreen may say "
 protected your PC": click **More info → Run anyway**. Uninstalling keeps your identity and
 settings in `%APPDATA%\Pyr`.
 
-After that, Pyr updates itself. It looks for a new version when it starts and every few
-hours; when there is one, a green **Update to …** button appears at the top of the window,
-next to Pyr's version (pointing at it says if you've missed several). Click it: Pyr
-downloads the update, checks it against Firelit Games' signature, installs it and opens
-again where you were. The signed release information has dates, and Pyr never takes one
+After that, Pyr updates itself. It looks for a new version when it starts and every ten
+minutes, and at once when a server you're on has one; when there is one, a green **Update
+to …** button appears at the top of the window, next to Pyr's version (pointing at it says if
+you've missed several). Click it: Pyr downloads the update, checks it against Firelit Games'
+signature, installs it and opens again where you were. From 0.16.26 on it downloads only what
+changed since the version you have, as patches of its files, and puts the old files back if the
+new Pyr doesn't open; more than five versions behind, or if anything's in the way, it downloads
+the whole setup. The signed release information has dates, and Pyr never takes one
 past its date or older than one it has already seen, so a hacked website can't hide a newer
 release by serving an old one.
 Running a newer setup by hand also works: it closes a running Pyr by itself, even one in
@@ -790,6 +795,8 @@ The released Windows `.exe` files are cross-compiled from Linux with MinGW
 (`scripts/build-windows.sh`) and only depend on DLLs that ship with Windows. Building
 natively with MSVC should work but hasn't been tried yet. Releases are signed with
 `scripts/make-release.sh`; the app only installs updates signed with Firelit Games' key.
+Given the last releases' folders (`OLD_RELEASES`), it also makes the patches that updates from
+them bring (`scripts/make-parts.sh`, `crates/parts`; it needs 7-Zip).
 A signed `latest.json` counts for 180 days; with no release in that time, sign it again
 (`cargo run -p pyr-proto --example release -- refresh --key KEY --in latest.json`) and
 put it on the website.
@@ -804,6 +811,7 @@ crates/host     server setup: renting from DigitalOcean, installing over SSH, re
 crates/app      pyr: the egui desktop app
 crates/mcp      pyr-mcp: the Claude connector (an MCP server on stdin and stdout)
 crates/directory pyr-directory: the invite directory behind short links (runs on pyr.gg)
+crates/parts    updates by what changed: the list of a version's files, patches, putting them in place
 apps            the app kit (pyr-plugin), a template for new add-ons, and Dice
 skins           how to make a skin: the format, the colors and the checks
 ```

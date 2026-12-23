@@ -26,3 +26,6 @@ anyhow = "1.0.104"
 [[example]]
 name = "parts"
 required-features = ["make"]
+
+[[example]]
+name = "update"

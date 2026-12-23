@@ -48,7 +48,9 @@ pub struct Updating {
     pub password: bool,
     /// (0.16.26) Only what changed came (`quick`): if it can't be put in place, the whole of it comes next.
     pub quick: bool,
-    /// (0.16.26) The new Pyr, once this one's opened it, and what puts this one back if that closes as it opens.
+    /// (0.16.26) The new Pyr being opened, on a thread (Windows has a new program looked over first, which can
+    /// take a few seconds on a slow PC), then that Pyr; and what puts this one back if it closes as it opens.
+    opening: Option<std::sync::mpsc::Receiver<Result<std::process::Child, String>>>,
     opened: Option<std::process::Child>,
     undo: Option<Undo>,
     /// Development builds' preview (`PYR_DEV_UPDATING`): nothing's installed and nothing closes.
@@ -57,7 +59,35 @@ pub struct Updating {
 
 impl Updating {
     pub fn new(version: String, installing: Installing, dir: PathBuf, holding_on: bool, password: bool, quick: bool) -> Updating {
-        Updating { version, installing: Some(installing), since: Instant::now(), stage: Stage::Installing, dir, holding_on, password, quick, opened: None, undo: None, preview: false }
+        Updating { version, installing: Some(installing), since: Instant::now(), stage: Stage::Installing, dir, holding_on, password, quick, opening: None, opened: None, undo: None, preview: false }
+    }
+
+    /// Opens Pyr: the new one (or, when that didn't go in, this one as it was).
+    fn open(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _ = std::thread::Builder::new().name("pyr-reopen".into()).spawn(move || {
+            let _ = tx.send(crate::update::reopen());
+        });
+        (self.opening, self.opened) = (Some(rx), None);
+        self.stage = Stage::Opening(Instant::now());
+    }
+
+    /// How the new Pyr's opening went, and whether it's still there. One that couldn't be opened, or that
+    /// closed with an error before its window was up: back to this one.
+    fn watch_it_open(&mut self) {
+        if let Some(done) = self.opening.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.opening = None;
+            match done {
+                Ok(new) => self.opened = Some(new),
+                Err(e) => self.put_back(e),
+            }
+        }
+        if let Some(status) = self.opened.as_mut().and_then(|new| new.try_wait().ok().flatten()) {
+            self.opened = None;
+            if !status.success() && crate::update::still_updating(&self.dir) {
+                self.put_back(format!("the new {} closed as it opened ({status})", pyr_proto::APP_NAME));
+            }
+        }
     }
 
     /// The new Pyr couldn't be opened, or closed as it opened: the one before (this one) goes back, where it
@@ -97,7 +127,7 @@ impl Updating {
             "failed" => (Stage::Failed("the installer stopped with code 2".into()), false),
             _ => (Stage::Installing, false),
         };
-        Some(Updating { version: "0.14.1".into(), installing: None, since: now, stage, dir, holding_on, password: holding_on, quick: false, opened: None, undo: None, preview: true })
+        Some(Updating { version: "0.14.1".into(), installing: None, since: now, stage, dir, holding_on, password: holding_on, quick: false, opening: None, opened: None, undo: None, preview: true })
     }
 }
 
@@ -126,14 +156,7 @@ impl PyrApp {
                         u.holding_on = false;
                         u.undo = undo;
                         self.leave_for_update();
-                        let u = self.updating.as_mut().expect("still updating");
-                        match crate::update::reopen() {
-                            Ok(new) => {
-                                u.opened = Some(new);
-                                u.stage = Stage::Opening(now);
-                            }
-                            Err(e) => u.put_back(e),
-                        }
+                        self.updating.as_mut().expect("still updating").open();
                     }
                     Ok(_) => u.stage = Stage::Opening(now),
                     // (Still holding on: nothing was let go of, so Pyr just carries on.)
@@ -156,13 +179,7 @@ impl PyrApp {
                 }
             }
             let u = self.updating.as_mut().expect("still updating");
-            // The new Pyr closed as it opened, its window never up: back to this one.
-            if let Some(status) = u.opened.as_mut().and_then(|new| new.try_wait().ok().flatten()) {
-                u.opened = None;
-                if !status.success() && crate::update::still_updating(&u.dir) {
-                    u.put_back(format!("the new {} closed as it opened ({status})", pyr_proto::APP_NAME));
-                }
-            }
+            u.watch_it_open();
             // The new Pyr's window is up (it took the file away): this one goes.
             if matches!(u.stage, Stage::Installing | Stage::Opening(_) | Stage::Late) && !u.holding_on && !crate::update::still_updating(&u.dir) {
                 u.stage = Stage::Done(now);
@@ -249,17 +266,9 @@ impl PyrApp {
             }
             let _ = ui.allocate_rect(full, Sense::hover());
         });
-        if open_pyr {
-            match crate::update::reopen() {
-                Ok(new) => {
-                    // (That Pyr takes the file away when it's up; this one goes then.)
-                    if let Some(u) = self.updating.as_mut() {
-                        u.opened = Some(new);
-                        u.stage = Stage::Opening(Instant::now());
-                    }
-                }
-                Err(e) => self.engine.shared.state.write().toast(e, true),
-            }
+        if open_pyr && let Some(u) = self.updating.as_mut() {
+            // (That Pyr takes the file away when it's up; this one goes then.)
+            u.open();
         }
         if close && !self.updating.as_ref().is_some_and(|u| u.preview) {
             std::process::exit(0);
