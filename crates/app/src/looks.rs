@@ -4,14 +4,16 @@
 //! Pyr's settings, see [`PREVIEW_DIR`]), one you're making in a folder of your own (worn
 //! again whenever its files change), or one sent in that the owner of a server collecting them
 //! is looking at. Putting a skin on sets the palette (`theme`), its fonts (each parsed first),
-//! the picture behind the chat and its sounds.
+//! the picture behind the chat, its sounds and its mouse pointers. Each of those pieces can be
+//! turned off or worn from another skin (`Settings::outfit` says which comes from where).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui::{self, Color32, Rect, pos2};
 use pyr_engine::Engine;
-use pyr_proto::skin::Use;
+use pyr_engine::config::Settings;
+use pyr_proto::skin::{self, Manifest, Piece};
 
 use crate::theme;
 
@@ -83,6 +85,167 @@ struct Worn {
     what: String,
     picture: Option<egui::TextureHandle>,
     fonts: bool,
+    pointers: Vec<Pointer>,
+    /// The scale (the screen's, and mine) the pointers were last made for.
+    pointers_at: f32,
+}
+
+/// A skin's mouse pointer: its picture as it came, and how it's shown.
+struct Pointer {
+    icons: &'static [egui::CursorIcon],
+    picture: image::RgbaImage,
+    at: [u32; 2],
+    /// The longer side, at a screen's 100%.
+    size: f32,
+    /// To show it in Pyr's own pages.
+    texture: egui::TextureHandle,
+}
+
+/// A skin's files, checked.
+struct Read {
+    files: Vec<(String, Vec<u8>)>,
+    manifest: Manifest,
+}
+
+impl Read {
+    fn new(files: Vec<(String, Vec<u8>)>) -> Result<Read, String> {
+        let report = pyr_engine::skins::check(&files);
+        if !report.ok() {
+            return Err(report.problems.join(" "));
+        }
+        Ok(Read { files, manifest: report.manifest })
+    }
+
+    fn file(&self, path: &str) -> Option<&[u8]> {
+        self.files.iter().find(|(p, _)| p == path).map(|(_, b)| b.as_slice())
+    }
+}
+
+/// Everything decoded, before any of it's put on.
+struct Ready {
+    palette: Option<[[u8; 3]; 25]>,
+    look: Option<skin::Look>,
+    picture: Option<(egui::ColorImage, f32, bool)>,
+    fonts: Option<theme::SkinFonts>,
+    sounds: Vec<(pyr_engine::sfx::Sound, std::sync::Arc<Vec<f32>>)>,
+    pointers: Vec<(&'static str, image::RgbaImage, [u32; 2], f32)>,
+}
+
+impl Ready {
+    /// Each piece from the skin it's worn from (none: Pyr's own).
+    fn new<'a>(from: impl Fn(Piece) -> Option<&'a Read>) -> Result<Ready, String> {
+        let from = |p: Piece| from(p).filter(|r| r.manifest.has(p));
+        let picture = match from(Piece::Background).and_then(|r| r.manifest.background.as_ref().map(|b| (r, b))) {
+            Some((r, b)) => {
+                let img = image::load_from_memory(r.file(&b.file).ok_or("its picture is missing")?).map_err(|e| format!("its picture can't be read: {e}"))?;
+                // (At most the size of a big screen.)
+                let img = if img.width() > 2560 || img.height() > 2560 { img.resize(2560, 2560, image::imageops::FilterType::Triangle) } else { img };
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                Some((egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), b.show, b.whole_window()))
+            }
+            None => None,
+        };
+        let mut sounds = Vec::new();
+        if let Some(r) = from(Piece::Sounds) {
+            for (name, path) in &r.manifest.sounds {
+                let (Some(sound), Some(bytes)) = (pyr_engine::sfx::Sound::from_name(name), r.file(path)) else { continue };
+                let pcm = pyr_engine::soundboard::decode(bytes).map_err(|e| format!("its {name} sound can't be played: {e:#}"))?;
+                sounds.push((sound, std::sync::Arc::new(pcm)));
+            }
+        }
+        let mut pointers = Vec::new();
+        if let Some(r) = from(Piece::Cursor) {
+            for (name, c) in r.manifest.cursors.each() {
+                let img = image::load_from_memory(r.file(&c.file).ok_or("a pointer's picture is missing")?).map_err(|e| format!("its {name} pointer can't be read: {e}"))?.to_rgba8();
+                if !can_be_seen(&img, c.at) {
+                    return Err(format!("its {name} pointer can't be seen where it clicks"));
+                }
+                pointers.push((name, img, c.at, r.manifest.cursors.size));
+            }
+        }
+        Ok(Ready {
+            palette: from(Piece::Colors).map(|r| r.manifest.palette()),
+            look: from(Piece::Shapes).map(|r| r.manifest.look.clone()),
+            picture,
+            fonts: from(Piece::Fonts).map(|r| {
+                let f = &r.manifest.fonts;
+                let file = |p: &Option<String>| p.as_deref().and_then(|p| r.file(p)).map(<[u8]>::to_vec);
+                theme::SkinFonts { body: file(&f.body), bold: file(&f.bold), scale: f.scale }
+            }),
+            sounds,
+            pointers,
+        })
+    }
+}
+
+/// A pointer nobody could aim with isn't put on: one with next to nothing in its picture, or that
+/// clicks somewhere away from it.
+fn can_be_seen(img: &image::RgbaImage, at: [u32; 2]) -> bool {
+    let (mut n, mut x, mut y) = (0u32, (u32::MAX, 0), (u32::MAX, 0));
+    for (px, py, p) in img.enumerate_pixels() {
+        if p[3] >= 128 {
+            n += 1;
+            x = (x.0.min(px), x.1.max(px));
+            y = (y.0.min(py), y.1.max(py));
+        }
+    }
+    let near = img.width().max(img.height()) / 8;
+    let inside = |v: u32, (from, to): (u32, u32)| v + near >= from && v <= to + near;
+    n * 50 >= img.width() * img.height() && inside(at[0], x) && inside(at[1], y)
+}
+
+/// Which of egui's pointers a skin's stand in for. The rest (resizing, waiting, not allowed) say
+/// something of their own, and stay the system's.
+fn stands_for(name: &str) -> &'static [egui::CursorIcon] {
+    use egui::CursorIcon as C;
+    match name {
+        "normal" => &[C::Default],
+        "pointing" => &[C::PointingHand],
+        "typing" => &[C::Text, C::VerticalText],
+        "dragging" => &[C::Grab, C::Grabbing, C::Move, C::AllScroll],
+        _ => &[],
+    }
+}
+
+/// A pointer at the size a screen shows it (its longer side `side` pixels), and where it clicks.
+fn at_size(img: &image::RgbaImage, at: [u32; 2], side: f32) -> (image::RgbaImage, [u16; 2]) {
+    let (w, h) = img.dimensions();
+    let k = side / w.max(h) as f32;
+    let (nw, nh) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+    // (A pixel's middle, so it's still the same spot.)
+    let to = |v: u32, n: u32| (((v as f32 + 0.5) * k) as u32).min(n - 1) as u16;
+    let at = [to(at[0], nw), to(at[1], nh)];
+    if (nw, nh) == (w, h) {
+        return (img.clone(), at);
+    }
+    if nw % w == 0 && nh % h == 0 {
+        // Pixel art stays sharp.
+        return (image::imageops::resize(img, nw, nh, image::imageops::FilterType::Nearest), at);
+    }
+    // Resized with its colors weighed by how solid they are, or the edges come out dark.
+    let mut f = image::Rgba32FImage::from_fn(w, h, |x, y| {
+        let p = img.get_pixel(x, y).0.map(|v| v as f32 / 255.0);
+        image::Rgba([p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]])
+    });
+    f = image::imageops::resize(&f, nw, nh, image::imageops::FilterType::CatmullRom);
+    let out = image::RgbaImage::from_fn(nw, nh, |x, y| {
+        let p = f.get_pixel(x, y).0;
+        let a = p[3].clamp(0.0, 1.0);
+        let c = |v: f32| if a > 0.0 { (v / a * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
+        image::Rgba([c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8])
+    });
+    (out, at)
+}
+
+/// A pointer's longer side on the screen, at most (in its pixels: Windows shows none bigger).
+const MAX_POINTER: f32 = 256.0;
+
+/// How many of a pointer's pixels make one of the screen's at 100%. (macOS and Wayland take a
+/// pointer in points, and make it bigger themselves.)
+fn pointer_scale(ctx: &egui::Context) -> f32 {
+    let points = cfg!(target_os = "macos") || (cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some());
+    if points { 1.0 } else { ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0).clamp(0.5, 4.0) }
 }
 
 pub struct Looks {
@@ -91,6 +254,10 @@ pub struct Looks {
     worn: Option<Worn>,
     /// Why the skin wanted couldn't be put on (it's Campfire meanwhile).
     pub problem: Option<String>,
+    /// How big I have a skin's pointers, in percent (`Settings::cursor_size`), and as it's being
+    /// changed, before it's kept.
+    pub pointer_size: u32,
+    pub sizing: Option<u32>,
     preview_checked: Option<Instant>,
     preview_stamp: Option<String>,
 }
@@ -102,7 +269,7 @@ impl Looks {
         let stamp = config_dir.join(PREVIEW_STAMP);
         let recent = std::fs::metadata(&stamp).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(600));
         let preview_stamp = if recent { None } else { std::fs::read_to_string(&stamp).ok().map(|s| s.trim().to_string()) };
-        Looks { config_dir, trying: None, worn: None, problem: None, preview_checked: None, preview_stamp }
+        Looks { config_dir, trying: None, worn: None, problem: None, pointer_size: 100, sizing: None, preview_checked: None, preview_stamp }
     }
 
     /// The graphics card was opened again, with nothing on it: the skin (its picture, its fonts) is put on
@@ -125,9 +292,9 @@ impl Looks {
     }
 
     /// Every frame, before the panels: picks up a preview from Claude, puts on the skin that
-    /// should be on (`skin`: the id of the one in use, from settings; `files_of` reads an
-    /// installed one), and paints its picture.
-    pub fn step(&mut self, ctx: &egui::Context, engine: &Engine, skin: &str, files_of: impl Fn(&str) -> Option<Result<Vec<(String, Vec<u8>)>, String>>) -> Option<String> {
+    /// should be on (`skin`: the id of the one in use, from settings; `outfit`: whose each of its pieces
+    /// is, see `Settings::outfit`; `own`: no skin's pointer; `files_of` reads an installed one), and paints its picture.
+    pub fn step(&mut self, ctx: &egui::Context, engine: &Engine, skin: &str, outfit: &[String; 6], own: bool, files_of: impl Fn(&str) -> Option<Result<Vec<(String, Vec<u8>)>, String>>) -> Option<String> {
         let mut toast = None;
         // A preview from the Claude connector (looked for every second).
         if self.preview_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
@@ -179,105 +346,138 @@ impl Looks {
                 }
             }
         }
-        // What should be on.
+        // What should be on. (One being tried is worn whole, but for the pointer of someone who
+        // wants their own.)
         let want = match &self.trying {
-            Some(t) => format!("try:{:?}:{}", t.what, t.rev),
-            None if skin.is_empty() => String::new(),
-            None => format!("skin:{skin}"),
+            Some(t) => format!("try:{:?}:{}:{own}", t.what, t.rev),
+            None if outfit.iter().all(String::is_empty) => String::new(),
+            None => format!("skin:{skin}:{}", outfit.join(",")),
         };
         if self.worn.as_ref().is_none_or(|w| w.what != want) {
-            let files = match &self.trying {
-                Some(t) => Some(Ok(t.files.clone())),
-                None if skin.is_empty() => None,
-                None => Some(files_of(skin).unwrap_or_else(|| Err("it isn't installed".into()))),
-            };
             self.problem = None;
-            match files {
-                None => self.take_off(ctx, engine),
-                Some(Ok(files)) => match self.put_on(ctx, engine, &files) {
-                    Ok(()) => {}
-                    Err(e) => {
-                        self.take_off(ctx, engine);
-                        self.problem = Some(e.clone());
-                        toast = Some(format!("That skin couldn't be put on: {e}"));
+            let ready = match &self.trying {
+                Some(t) => Read::new(t.files.clone()).and_then(|r| Ready::new(|p| (p != Piece::Cursor || !own).then_some(&r))),
+                None => {
+                    let read = |id: &str| files_of(id).unwrap_or_else(|| Err("it isn't installed".into())).and_then(Read::new);
+                    let mut skins: Vec<(&str, Read)> = Vec::new();
+                    let mut without: Vec<&str> = Vec::new();
+                    let mut wrong = None;
+                    for id in outfit.iter().map(String::as_str).filter(|id| !id.is_empty()) {
+                        if wrong.is_some() || without.contains(&id) || skins.iter().any(|(i, _)| *i == id) {
+                            continue;
+                        }
+                        match read(id) {
+                            Ok(r) => skins.push((id, r)),
+                            Err(e) if id == skin => wrong = Some(e),
+                            // A borrowed piece that can't be had doesn't cost the rest.
+                            Err(e) => {
+                                toast = Some(format!("A piece borrowed from another skin couldn't be put on: {e}"));
+                                without.push(id);
+                            }
+                        }
                     }
-                },
-                Some(Err(e)) => {
-                    self.take_off(ctx, engine);
-                    self.problem = Some(e.clone());
-                    toast = Some(format!("Your skin couldn't be put on: {e}"));
+                    match wrong {
+                        Some(e) => Err(e),
+                        None => {
+                            let of = |id: &str| skins.iter().find(|(i, _)| *i == id).map(|(_, r)| r);
+                            let from = |p: Piece| outfit.get(p as usize).and_then(|id| of(id));
+                            Ready::new(from).or_else(|e| {
+                                // One of the pictures or sounds borrowed can't be read: the skin by itself.
+                                if of(skin).is_none() || outfit.iter().all(|id| id == skin || id.is_empty()) {
+                                    return Err(e);
+                                }
+                                toast = Some(format!("A piece borrowed from another skin couldn't be put on: {e}"));
+                                Ready::new(|p| from(p).filter(|_| outfit[p as usize] == skin))
+                            })
+                        }
+                    }
+                }
+            };
+            match ready {
+                Ok(r) => self.put_on(ctx, engine, r),
+                Err(e) => {
+                    self.put_on(ctx, engine, Ready { palette: None, look: None, picture: None, fonts: None, sounds: Vec::new(), pointers: Vec::new() });
+                    toast = Some(if self.trying.is_some() { format!("That skin couldn't be put on: {e}") } else { format!("Your skin couldn't be put on: {e}") });
+                    self.problem = Some(e);
                 }
             }
             if let Some(w) = &mut self.worn {
                 w.what = want;
             }
         }
+        self.size_pointers(ctx);
         self.paint(ctx);
         toast
     }
 
-    /// Campfire again: Pyr's colors, fonts and sounds, no picture.
-    fn take_off(&mut self, ctx: &egui::Context, engine: &Engine) {
+    /// Puts on what's ready, in place of all that was on (what it hasn't is Campfire's).
+    fn put_on(&mut self, ctx: &egui::Context, engine: &Engine, r: Ready) {
         let had_fonts = self.worn.as_ref().is_some_and(|w| w.fonts);
-        theme::set_palette(None);
-        theme::set_picture(0.0, false);
-        theme::set_look(None);
+        theme::set_palette(r.palette);
+        theme::set_look(r.look.as_ref());
+        let picture = match r.picture {
+            Some((image, show, whole_window)) => {
+                theme::set_picture(show, whole_window);
+                Some(ctx.load_texture("skin-picture", image, egui::TextureOptions::LINEAR))
+            }
+            None => {
+                theme::set_picture(0.0, false);
+                None
+            }
+        };
         theme::apply_style(ctx);
-        if had_fonts {
-            theme::install_fonts(ctx, None);
+        let fonts = r.fonts.is_some();
+        if fonts || had_fonts {
+            theme::install_fonts(ctx, r.fonts);
         }
-        engine.set_skin_sounds(Vec::new());
-        self.worn = Some(Worn { what: String::new(), picture: None, fonts: false });
+        engine.set_skin_sounds(r.sounds);
+        let pointers = r
+            .pointers
+            .into_iter()
+            .map(|(name, picture, at, size)| {
+                let image = egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw());
+                // (Small enough to be pixel art: kept sharp.)
+                let how = if picture.width().max(picture.height()) <= 32 { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+                let texture = ctx.load_texture(format!("skin-pointer-{name}"), image, how);
+                Pointer { icons: stands_for(name), picture, at, size, texture }
+            })
+            .collect();
+        self.worn = Some(Worn { what: String::new(), picture, fonts, pointers, pointers_at: 0.0 });
     }
 
-    /// Puts a skin's files on (checked first, its fonts parsed).
-    fn put_on(&mut self, ctx: &egui::Context, engine: &Engine, files: &[(String, Vec<u8>)]) -> Result<(), String> {
-        let report = pyr_engine::skins::check(files);
-        if !report.ok() {
-            return Err(report.problems.join(" "));
+    /// Hands the pointers over at the size I want on the screen Pyr's on (again when either changes).
+    fn size_pointers(&mut self, ctx: &egui::Context) {
+        let Some(w) = &mut self.worn else { return };
+        let mine = self.sizing.unwrap_or(self.pointer_size).clamp(*Settings::CURSOR_SIZE.start(), *Settings::CURSOR_SIZE.end());
+        let scale = pointer_scale(ctx) * mine as f32 / 100.0;
+        if w.pointers_at == scale {
+            return;
         }
-        let m = &report.manifest;
-        let file = |p: &str| files.iter().find(|(q, _)| q == p).map(|(_, b)| b.clone());
-        // The picture, at most the size of a big screen.
-        let picture = match &m.background {
-            Some(b) => {
-                let bytes = file(&b.file).ok_or("its picture is missing")?;
-                let img = image::load_from_memory(&bytes).map_err(|e| format!("its picture can't be read: {e}"))?;
-                let img = if img.width() > 2560 || img.height() > 2560 { img.resize(2560, 2560, image::imageops::FilterType::Triangle) } else { img };
-                let rgba = img.to_rgba8();
-                let size = [rgba.width() as usize, rgba.height() as usize];
-                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                Some(ctx.load_texture("skin-picture", color, egui::TextureOptions::LINEAR))
-            }
-            None => None,
-        };
-        // Its sounds, decoded.
-        let mut sounds = Vec::new();
-        for (name, path) in &m.sounds {
-            let (Some(sound), Some(bytes)) = (pyr_engine::sfx::Sound::from_name(name), file(path)) else { continue };
-            let pcm = pyr_engine::soundboard::decode(&bytes).map_err(|e| format!("its {name} sound can't be played: {e:#}"))?;
-            sounds.push((sound, std::sync::Arc::new(pcm)));
-        }
-        let had_fonts = self.worn.as_ref().is_some_and(|w| w.fonts);
-        let fonts = m.uses().iter().any(|(_, u)| *u == Use::Font);
-        theme::set_palette(Some(m.palette()));
-        theme::set_look(Some(&m.look));
-        match &m.background {
-            Some(b) => theme::set_picture(b.show, b.whole_window()),
-            None => theme::set_picture(0.0, false),
-        }
-        theme::apply_style(ctx);
-        if fonts {
-            theme::install_fonts(
-                ctx,
-                Some(theme::SkinFonts { body: m.fonts.body.as_deref().and_then(file), bold: m.fonts.bold.as_deref().and_then(file), scale: m.fonts.scale }),
-            );
-        } else if had_fonts {
-            theme::install_fonts(ctx, None);
-        }
-        engine.set_skin_sounds(sounds);
-        self.worn = Some(Worn { what: String::new(), picture, fonts });
-        Ok(())
+        w.pointers_at = scale;
+        eframe::cursors::set(
+            w.pointers
+                .iter()
+                .map(|p| {
+                    let (img, at) = at_size(&p.picture, p.at, (p.size * scale).round().clamp(8.0, MAX_POINTER));
+                    eframe::cursors::Pointer { icons: p.icons, size: [img.width() as u16, img.height() as u16], rgba: img.into_raw(), at }
+                })
+                .collect(),
+        );
+    }
+
+    /// The picture behind the chat, if there's one now.
+    pub fn picture(&self) -> Option<&egui::TextureHandle> {
+        self.worn.as_ref()?.picture.as_ref()
+    }
+
+    /// The first of the pointers worn now, and how long its longer side is at 100%.
+    pub fn pointer_shown(&self) -> Option<(egui::TextureHandle, f32)> {
+        self.worn.as_ref()?.pointers.first().map(|p| (p.texture.clone(), p.size))
+    }
+
+    /// The pointers worn now, to show.
+    pub fn pointers(&self) -> impl Iterator<Item = &egui::TextureHandle> {
+        self.worn.iter().flat_map(|w| w.pointers.iter().map(|p| &p.texture))
     }
 
     /// The skin's picture over the whole window, under everything (the panels' colors let it
@@ -301,5 +501,64 @@ impl Looks {
     /// off), and where it's from.
     pub fn trying_name(&self) -> Option<(&str, &str, &Trial)> {
         self.trying.as_ref().map(|t| (t.name.as_str(), t.author.as_str(), &t.what))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arrow(side: u32) -> image::RgbaImage {
+        image::RgbaImage::from_fn(side, side, |x, y| if x <= y && y < side * 3 / 4 { image::Rgba([255, 120, 60, 255]) } else { image::Rgba([0, 0, 0, 0]) })
+    }
+
+    fn a_skin(json: &str, more: Vec<(&str, Vec<u8>)>) -> Read {
+        let mut files = vec![("skin.json".to_string(), json.as_bytes().to_vec())];
+        files.extend(more.into_iter().map(|(p, b)| (p.to_string(), b)));
+        Read::new(files).unwrap()
+    }
+
+    fn png(img: &image::RgbaImage) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn each_piece_comes_from_its_own_skin() {
+        let red = a_skin(r##"{ "name": "Red", "version": "1", "colors": { "ember": "#d4202c" }, "look": { "corners": 0 } }"##, vec![]);
+        let mouse = a_skin(r#"{ "name": "Mouse", "version": "1", "cursors": { "normal": { "file": "n.png", "at": [0, 0] } } }"#, vec![("n.png", png(&arrow(64)))]);
+        let r = Ready::new(|p| match p {
+            Piece::Cursor => Some(&mouse),
+            Piece::Shapes => None,
+            _ => Some(&red),
+        })
+        .unwrap();
+        assert_eq!(r.palette.unwrap()[13], [0xd4, 0x20, 0x2c]);
+        assert!(r.look.is_none(), "turned off");
+        assert_eq!(r.pointers.len(), 1);
+        // A skin without a piece leaves it Pyr's own, whoever's asked.
+        assert!(Ready::new(|_| Some(&mouse)).unwrap().palette.is_none());
+    }
+
+    #[test]
+    fn a_pointer_has_to_be_seen_where_it_clicks() {
+        assert!(can_be_seen(&arrow(32), [0, 0]));
+        assert!(!can_be_seen(&arrow(32), [31, 31]), "clicks away from it");
+        assert!(!can_be_seen(&image::RgbaImage::new(32, 32), [0, 0]), "nothing there");
+    }
+
+    #[test]
+    fn a_pointer_is_made_for_the_screen() {
+        let (same, at) = at_size(&arrow(32), [4, 2], 32.0);
+        assert_eq!((same.dimensions(), at), ((32, 32), [4, 2]));
+        let (twice, at) = at_size(&arrow(32), [4, 2], 64.0);
+        assert_eq!((twice.dimensions(), at), ((64, 64), [9, 5]));
+        let (small, _) = at_size(&arrow(128), [0, 0], 48.0);
+        assert_eq!(small.dimensions(), (48, 48));
+        // No dark edge: every pixel that shows is still the arrow's color.
+        assert!(small.pixels().filter(|p| p[3] > 40).all(|p| p[0] > 235), "a dark fringe");
+        let (wide, at) = at_size(&image::RgbaImage::new(64, 32), [63, 31], 32.0);
+        assert_eq!((wide.dimensions(), at), ((32, 16), [31, 15]));
     }
 }

@@ -240,6 +240,12 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   Since Pyr 0.8.1 a skin can change Pyr's shapes too: how round corners are, the shape of
   people's pictures, how what's selected is marked, and outlines on buttons and boxes. Skins
   have no code, and Pyr checks every file (fonts included) before it uses one.
+- **A skin's pieces are yours to mix** (Skins → Yours, or Settings → Appearance): colors,
+  background, fonts, sounds, shapes and cursor can each be turned off or swapped for another
+  skin's, for each skin on its own. Save as my mix keeps the look under a name.
+- Skins can bring a **mouse pointer** (over Pyr's window only), as big or small as you like
+  it (50 to 300%). Always use my normal cursor, in
+  Settings → Appearance, turns them all off.
 - Every app and skin shows **who made it** (a skin someone sends in is listed under the
   name they gave it): click their name for everything they made. **Star** the ones you like,
   and sort by favorites, name, author or newest.

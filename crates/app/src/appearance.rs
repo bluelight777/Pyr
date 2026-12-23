@@ -46,8 +46,12 @@ impl PyrApp {
             notice(ui, &format!("Your skin couldn't be put on, so Pyr looks like Campfire for now: {p}"), true);
             ui.add_space(6.0);
         }
+        field_label(ui, "What Pyr's wearing");
+        self.pieces_card(ui, st, acts);
+        ui.add_space(12.0);
+        self.own_cursor_row(ui, st, acts);
         field_label(ui, "Skin");
-        ui.label(RichText::new("Colors, a picture behind the chat, fonts and sounds. Skins have no code, and Pyr checks every file before it uses one.").color(theme::MUTED()));
+        ui.label(RichText::new("Colors, a picture behind the chat, fonts, sounds and a mouse pointer. Skins have no code, and Pyr checks every file before it uses one.").color(theme::MUTED()));
         ui.add_space(6.0);
         let worn = st.settings.skin.clone();
         let row = |ui: &mut egui::Ui, app: &mut PyrApp, id: &str, name: &str, by: &str, version: &str, acts: &mut Vec<Act>| {
@@ -92,6 +96,7 @@ impl PyrApp {
                 });
             ui.add_space(6.0);
         };
+        self.mixes_list(ui, st, acts);
         row(ui, self, "", "Campfire", "Pyr's own look, by Firelit Games", "", acts);
         let installed = self.plugins.skins.skins.clone();
         for s in &installed {

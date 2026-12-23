@@ -8,12 +8,19 @@
 //!   "background": { "file": "background.webp", "show": 0.3, "under": "chat" },
 //!   "fonts": { "body": "fonts/Body.ttf", "bold": "fonts/Bold.ttf", "scale": 1.0 },
 //!   "sounds": { "message": "sounds/message.ings" },
-//!   "look": { "corners": 0.5, "avatars": "rounded", "selected": "bar", "outlines": true } }
+//!   "look": { "corners": 0.5, "avatars": "rounded", "selected": "bar", "outlines": true },
+//!   "cursors": { "size": 32, "normal": { "file": "cursors/normal.png", "at": [4, 2] } } }
 //! ```
 //!
 //! `look` (Pyr 0.8.1 and newer) changes Pyr's shapes, not just its colors: how round corners
 //! are, the shape of people's pictures, how what's selected is marked, and thin outlines on
 //! buttons and boxes. A skin that sets it is listed in the Library for 0.8.1 and newer only.
+//!
+//! `cursors` (Pyr 0.16.28 and newer) are the mouse's pointer while it's over Pyr's window. Listed
+//! for those Pyrs only, as `look` is.
+//!
+//! A skin is in [`Piece`]s (its colors, its picture, its cursor...), and a person can turn each
+//! off or wear another skin's in its place. A skin can be a single piece: a cursor by itself, say.
 //!
 //! Colors left out stay Campfire's (Pyr's own). Skins are sent in through the Claude
 //! connector, looked at and approved like plugins, and listed in the Pyr Library for anyone
@@ -133,6 +140,95 @@ pub struct Manifest {
     /// Sound name → file.
     pub sounds: BTreeMap<String, String>,
     pub look: Look,
+    pub cursors: Cursors,
+}
+
+/// A part of a skin that can be worn without the rest of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Piece {
+    Colors,
+    Background,
+    Fonts,
+    Sounds,
+    Shapes,
+    Cursor,
+}
+
+impl Piece {
+    pub const ALL: [Piece; 6] = [Piece::Colors, Piece::Background, Piece::Fonts, Piece::Sounds, Piece::Shapes, Piece::Cursor];
+
+    /// What it's called in the settings file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Piece::Colors => "colors",
+            Piece::Background => "background",
+            Piece::Fonts => "fonts",
+            Piece::Sounds => "sounds",
+            Piece::Shapes => "shapes",
+            Piece::Cursor => "cursor",
+        }
+    }
+
+    /// What people see it called.
+    pub fn name(self) -> &'static str {
+        match self {
+            Piece::Colors => "Colors",
+            Piece::Background => "Background",
+            Piece::Fonts => "Fonts",
+            Piece::Sounds => "Sounds",
+            Piece::Shapes => "Shapes",
+            Piece::Cursor => "Cursor",
+        }
+    }
+}
+
+/// The mouse's pointer over Pyr's window (Pyr 0.16.28 and newer). One left out stays the
+/// person's own.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
+pub struct Cursors {
+    /// How big a picture's longer side shows, at a screen's 100%.
+    pub size: f32,
+    pub normal: Option<Cursor>,
+    /// Over what can be clicked.
+    pub pointing: Option<Cursor>,
+    /// Over text and boxes to type in.
+    pub typing: Option<Cursor>,
+    /// Over what can be dragged, and while it is.
+    pub dragging: Option<Cursor>,
+}
+
+/// One pointer: its picture, and the pixel of it that clicks (from its top left).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Cursor {
+    pub file: String,
+    pub at: [u32; 2],
+}
+
+impl Default for Cursors {
+    fn default() -> Cursors {
+        Cursors { size: 32.0, normal: None, pointing: None, typing: None, dragging: None }
+    }
+}
+
+impl Cursors {
+    pub const SIZE: std::ops::RangeInclusive<f32> = 16.0..=64.0;
+    /// Largest side of a pointer's picture.
+    pub const MAX_SIDE: u32 = 256;
+    /// The first Pyr that knows `cursors`.
+    pub const SINCE: &str = "0.16.28";
+
+    /// The ones it has, by name.
+    pub fn each(&self) -> impl Iterator<Item = (&'static str, &Cursor)> {
+        [("normal", &self.normal), ("pointing", &self.pointing), ("typing", &self.typing), ("dragging", &self.dragging)]
+            .into_iter()
+            .filter_map(|(n, c)| c.as_ref().map(|c| (n, c)))
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.each().next().is_some()
+    }
 }
 
 /// A skin's shapes (Pyr 0.8.1 and newer). Left out: Campfire's.
@@ -241,7 +337,31 @@ impl Manifest {
         p
     }
 
-    /// Every file it uses (picture, fonts, sounds), with what each is for.
+    /// Whether it has this piece (what it doesn't have is Campfire's).
+    pub fn has(&self, p: Piece) -> bool {
+        match p {
+            Piece::Colors => !self.colors.is_empty(),
+            Piece::Background => self.background.is_some(),
+            Piece::Fonts => self.fonts.body.is_some() || self.fonts.bold.is_some(),
+            Piece::Sounds => !self.sounds.is_empty(),
+            Piece::Shapes => self.look.is_set(),
+            Piece::Cursor => self.cursors.is_set(),
+        }
+    }
+
+    /// The first Pyr that takes it ("": any with skins): older ones refuse a skin.json with
+    /// something in it they don't know, so the Library doesn't list it for them.
+    pub fn needs(&self) -> &'static str {
+        if self.cursors.is_set() {
+            Cursors::SINCE
+        } else if self.look.is_set() {
+            Look::SINCE
+        } else {
+            ""
+        }
+    }
+
+    /// Every file it uses (picture, fonts, sounds, pointers), with what each is for.
     pub fn uses(&self) -> Vec<(&str, Use)> {
         let mut out = Vec::new();
         if let Some(b) = &self.background {
@@ -253,6 +373,9 @@ impl Manifest {
         for f in self.sounds.values() {
             out.push((f.as_str(), Use::Sound));
         }
+        for (_, c) in self.cursors.each() {
+            out.push((c.file.as_str(), Use::Cursor));
+        }
         out
     }
 }
@@ -262,6 +385,7 @@ pub enum Use {
     Picture,
     Font,
     Sound,
+    Cursor,
 }
 
 /// The palette index of a color name.
@@ -420,6 +544,17 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
     if !Look::SELECTED.contains(&m.look.selected.as_str()) {
         r.problems.push(format!("look.selected is \"fill\", \"bar\" or \"outline\", not {:?}.", m.look.selected));
     }
+    if !Cursors::SIZE.contains(&m.cursors.size) {
+        r.problems.push(format!("cursors.size is {}: it goes from 16 to 64.", m.cursors.size));
+    }
+    for (name, c) in m.cursors.each() {
+        // (What isn't a picture is told of below, with the other files.)
+        if let Some((w, h)) = find(&c.file).and_then(crate::control::image_size) {
+            if c.at[0] >= w || c.at[1] >= h {
+                r.problems.push(format!("cursors.{name}: it clicks at {}, {}, outside its picture ({w}×{h}).", c.at[0], c.at[1]));
+            }
+        }
+    }
     for k in m.sounds.keys() {
         if !SOUNDS.iter().any(|(n, _)| n == k) {
             r.problems.push(format!("sounds: Pyr has no sound called {k:?} (see the list in the guide)."));
@@ -442,6 +577,16 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
                     }
                 }
                 _ => r.problems.push(format!("{path}: the picture has to be a PNG, JPEG or WebP.")),
+            },
+            Use::Cursor => match sniff_image(b) {
+                Some("image/png" | "image/webp") if image_dimensions_ok(b) => {
+                    if let Some((w, h)) = crate::control::image_size(b) {
+                        if w > Cursors::MAX_SIDE || h > Cursors::MAX_SIDE {
+                            r.problems.push(format!("{path}: {w}×{h}; a pointer's picture is {} pixels a side at most.", Cursors::MAX_SIDE));
+                        }
+                    }
+                }
+                _ => r.problems.push(format!("{path}: a pointer's picture has to be a PNG or WebP (they can be see-through).")),
             },
             Use::Font => {
                 if !is_font(b) {
@@ -494,7 +639,11 @@ fn unknown_keys(v: &serde_json::Value, problems: &mut Vec<String>) {
             }
         }
     };
-    known(v, &["name", "version", "summary", "author", "colors", "background", "fonts", "sounds", "look"], "", problems);
+    known(v, &["name", "version", "summary", "author", "colors", "background", "fonts", "sounds", "look", "cursors"], "", problems);
+    known(&v["cursors"], &["size", "normal", "pointing", "typing", "dragging"], " cursors", problems);
+    for k in ["normal", "pointing", "typing", "dragging"] {
+        known(&v["cursors"][k], &["file", "at"], &format!(" cursors.{k}"), problems);
+    }
     known(&v["look"], &["corners", "avatars", "selected", "outlines"], " look", problems);
     known(&v["background"], &["file", "show", "under"], " background", problems);
     known(&v["fonts"], &["body", "bold", "scale"], " fonts", problems);
@@ -620,6 +769,27 @@ mod tests {
         // Some of it set, the rest Campfire's.
         let r = check(&skin(r#"{ "name": "X", "version": "1", "look": { "outlines": true } }"#, vec![]));
         assert!(r.ok() && r.manifest.look.corners == 1.0 && r.manifest.look.selected == "fill");
+    }
+
+    #[test]
+    fn a_skin_that_is_only_a_cursor() {
+        let json = |more: &str| format!(r#"{{ "name": "X", "version": "1", "cursors": {{ {more} }} }}"#);
+        let ok = json(r#""size": 28, "normal": { "file": "n.png", "at": [3, 2] }, "typing": { "file": "t.png", "at": [16, 16] }"#);
+        let files = |a: (u32, u32)| vec![("n.png", png(a.0, a.1)), ("t.png", png(32, 32))];
+        let r = check(&skin(&ok, files((64, 64))));
+        assert!(r.ok(), "{:?}", r.problems);
+        let has: Vec<Piece> = Piece::ALL.into_iter().filter(|p| r.manifest.has(*p)).collect();
+        assert_eq!(has, vec![Piece::Cursor]);
+        assert_eq!(r.manifest.needs(), Cursors::SINCE);
+        assert_eq!(check(&skin(&starter("X", ""), vec![])).manifest.needs(), "");
+        let bad = |json: &str, files: Vec<(&str, Vec<u8>)>| check(&skin(json, files)).problems.join(" | ");
+        assert!(bad(&ok, files((300, 300))).contains("256 pixels"));
+        assert!(bad(&ok, files((3, 3))).contains("outside its picture"));
+        assert!(bad(&ok, vec![("t.png", png(32, 32))]).contains("isn't in the skin"));
+        assert!(bad(&json(r#""size": 200"#), vec![]).contains("16 to 64"));
+        assert!(bad(&json(r#""sparkle": {}"#), vec![]).contains("sparkle"));
+        assert!(bad(&json(r#""normal": { "file": "n.png", "hot": [0, 0] }"#), vec![("n.png", png(32, 32))]).contains("hot"));
+        assert!(bad(&json(r#""normal": { "file": "n.gif" }"#), vec![("n.gif", b"GIF89a....".to_vec())]).contains("PNG or WebP"));
     }
 
     #[test]

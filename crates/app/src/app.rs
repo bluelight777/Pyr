@@ -103,6 +103,18 @@ pub enum Act {
     StopTryingSkin,
     /// Wear an installed skin ("": Campfire, Pyr's own).
     WearSkin(String),
+    /// A piece of the skin in use, turned off or worn from another skin.
+    ChangePiece(pyr_proto::skin::Piece, pyr_engine::config::PieceChange),
+    /// Every piece of the skin in use as the skin has it.
+    ResetPieces,
+    /// The look worn now, kept under a name; one kept, worn again; and one let go of.
+    KeepMix(String),
+    WearMix(String),
+    DropMix(String),
+    /// My own mouse pointer, whatever the skin (kept in the settings).
+    OwnCursor(bool),
+    /// How big a skin's mouse pointer is, in percent (kept in the settings).
+    CursorSize(u32),
     /// My status: Online (idle worked out from the keyboard and mouse), Idle by my own say-so,
     /// Do Not Disturb, or Invisible.
     SetStatus(pyr_engine::idle::Status),
@@ -634,6 +646,8 @@ pub struct UiState {
     pub link_previews: bool,
     #[cfg(feature = "shots")]
     pub shots: crate::shots::Shots,
+    /// The name being typed for the look worn now (see `pieces`).
+    pub mix_name: Option<String>,
     /// Folded runs of blocked messages that were opened (by their first message).
     pub shown_blocked: std::collections::HashSet<MessageId>,
     /// Friends page tab: 0 online, 1 all, 2 pending, 3 blocked, 4 add friend.
@@ -1183,6 +1197,40 @@ impl PyrApp {
                 let settings = e.state().settings.clone();
                 e.update_settings(pyr_engine::config::Settings { skin: id, ..settings });
             }
+            Act::ChangePiece(piece, to) => {
+                let mut settings = e.state().settings.clone();
+                settings.change_piece(piece, to);
+                e.update_settings(settings);
+            }
+            Act::ResetPieces => {
+                let mut settings = e.state().settings.clone();
+                settings.skin_changes.remove(&settings.skin);
+                e.update_settings(settings);
+            }
+            Act::KeepMix(name) => {
+                let mut settings = e.state().settings.clone();
+                settings.keep_mix(&name);
+                e.update_settings(settings);
+                self.toast(format!("{name} is kept: it's with your skins."), false);
+            }
+            Act::WearMix(name) => {
+                let mut settings = e.state().settings.clone();
+                settings.wear_mix(&name);
+                e.update_settings(settings);
+            }
+            Act::DropMix(name) => {
+                let mut settings = e.state().settings.clone();
+                settings.skin_mixes.retain(|m| m.name != name);
+                e.update_settings(settings);
+            }
+            Act::OwnCursor(own_cursor) => {
+                let settings = e.state().settings.clone();
+                e.update_settings(pyr_engine::config::Settings { own_cursor, ..settings });
+            }
+            Act::CursorSize(cursor_size) => {
+                let settings = e.state().settings.clone();
+                e.update_settings(pyr_engine::config::Settings { cursor_size, ..settings });
+            }
             Act::SetStatus(status) => e.set_status(status),
             Act::SayCustom { text, until } => e.say_custom_status(text.as_deref(), until),
             Act::SetRingtone { uid, tone } => e.set_ringtone(uid.as_deref(), tone),
@@ -1228,9 +1276,11 @@ impl PyrApp {
             Act::RefreshVouches(key) => e.refresh_vouches(&key),
             Act::InstallSkin(entry) => self.plugins.install_skin(&entry),
             Act::RemoveSkin(id) => {
-                let settings = e.state().settings.clone();
-                if settings.skin == id {
-                    e.update_settings(pyr_engine::config::Settings { skin: String::new(), ..settings });
+                let before = e.state().settings.clone();
+                let mut settings = before.clone();
+                settings.forget_skin(&id);
+                if settings != before {
+                    e.update_settings(settings);
                 }
                 if let Err(err) = self.plugins.uninstall_skin(&id) {
                     e.shared.state.write().toast(err, true);
@@ -1566,6 +1616,11 @@ impl eframe::App for PyrApp {
         }
     }
 
+    #[cfg(all(feature = "shots", not(target_os = "linux")))]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.ui.shots.click(raw_input);
+    }
+
     /// (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
     /// them there on X11 and Windows (see `images::wayland_drops`).
     #[cfg(target_os = "linux")]
@@ -1777,6 +1832,18 @@ impl eframe::App for PyrApp {
                 acts.push(Act::WearSkin(String::new()));
                 acts.push(Act::Refused(format!("{name} was taken out of the Pyr Library, so Pyr went back to Campfire.")));
             }
+            // (So does a piece borrowed from one.)
+            let borrowed = {
+                let st = engine.state();
+                pyr_proto::skin::Piece::ALL.map(|p| (p, st.settings.piece(p).from))
+            };
+            for (piece, from) in borrowed {
+                let gone = !from.is_empty() && self.plugins.library.as_ref().is_some_and(|l| l.find_skin(&from).is_none());
+                if let Some(s) = self.plugins.skins.get(&from).filter(|_| gone) {
+                    acts.push(Act::Refused(format!("{} was taken out of the Pyr Library, so its {} came off.", s.name, piece.name().to_lowercase())));
+                    acts.push(Act::ChangePiece(piece, Default::default()));
+                }
+            }
         }
         if crate::images::dialog_closed() {
             ctx.input_mut(|i| i.keys_down.clear());
@@ -1904,19 +1971,34 @@ impl eframe::App for PyrApp {
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         // The skin: what Pyr looks like (its picture goes under everything, so first).
         {
-            let mut skin = engine.state().settings.skin.clone();
+            let worn = || {
+                let s = &engine.state().settings;
+                (s.skin.clone(), s.outfit(), s.own_cursor)
+            };
+            let forget = |id: &str| {
+                let mut settings = engine.state().settings.clone();
+                settings.forget_skin(id);
+                engine.update_settings(settings);
+            };
+            let (mut skin, mut outfit, own_cursor) = worn();
             // A skin that isn't installed (its folder removed, or, with 0.8.0, left behind in
             // the folder from before the rename): back to Campfire for good, said once, not as an error.
             if !skin.is_empty() && self.plugins.skins.get(&skin).is_none() {
                 let name = self.plugins.library.as_ref().and_then(|l| l.find_skin(&skin)).map(|s| s.name.clone()).unwrap_or_else(|| skin.clone());
                 tracing::info!("the skin being worn ({skin}) isn't installed; back to Campfire");
-                let settings = engine.state().settings.clone();
-                engine.update_settings(pyr_engine::config::Settings { skin: String::new(), ..settings });
+                forget(&skin);
                 engine.shared.state.write().toast(format!("{name} isn't installed any more, so Pyr is back to Campfire. Get it again from Skins."), false);
-                skin.clear();
+                (skin, outfit, _) = worn();
             }
+            // (Nor does a piece borrowed from one that's gone.)
+            while let Some(id) = outfit.iter().find(|id| !id.is_empty() && self.plugins.skins.get(id).is_none()).cloned() {
+                forget(&id);
+                engine.shared.state.write().toast(format!("{id} isn't installed any more, so what you'd borrowed from it is off."), false);
+                (skin, outfit, _) = worn();
+            }
+            self.looks.pointer_size = engine.state().settings.cursor_size;
             let plugins = &self.plugins;
-            if let Some(msg) = self.looks.step(ctx, &engine, &skin, |id| plugins.skin_files(id)) {
+            if let Some(msg) = self.looks.step(ctx, &engine, &skin, &outfit, own_cursor, |id| plugins.skin_files(id)) {
                 let error = !msg.starts_with("Trying");
                 engine.shared.state.write().toast(msg, error);
             }

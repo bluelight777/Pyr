@@ -52,6 +52,7 @@ mod ringtone;
 mod server_card;
 mod server_gifs;
 mod server_menu;
+mod pieces;
 mod play_invites;
 mod plugins;
 mod props;

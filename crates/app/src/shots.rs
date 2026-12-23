@@ -19,6 +19,29 @@ pub struct Shots {
     set: Option<Instant>,
     asked: bool,
     dir: PathBuf,
+    /// Clicks still to make, in Pyr's own window (the mouse isn't touched).
+    clicks: Vec<egui::Pos2>,
+    /// Of the first: moved to, pressed, let go. (Moved and pressed at once, it's a drag.)
+    part: u8,
+    next: Option<Instant>,
+}
+
+impl Shots {
+    pub fn click(&mut self, raw: &mut egui::RawInput) {
+        let Some(&at) = self.clicks.first() else { return };
+        if self.next.is_some_and(|t| Instant::now() < t) {
+            return;
+        }
+        raw.events.push(egui::Event::PointerMoved(at));
+        if self.part > 0 {
+            raw.events.push(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: self.part == 1, modifiers: Default::default() });
+        }
+        self.part = (self.part + 1) % 3;
+        if self.part == 0 {
+            self.clicks.remove(0);
+        }
+        self.next = Some(Instant::now() + Duration::from_millis(if self.part == 0 { 400 } else { 60 }));
+    }
 }
 
 pub fn step(app: &mut PyrApp, ctx: &egui::Context) {
@@ -48,6 +71,8 @@ fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
     };
     let Some(since) = s.set else {
         set_up(app, ctx, &now);
+        s.clicks = now["click"].as_array().into_iter().flatten().filter_map(|p| Some(egui::pos2(p[0].as_f64()? as f32, p[1].as_f64()? as f32))).collect();
+        s.next = Some(Instant::now() + Duration::from_millis(600));
         s.set = Some(Instant::now());
         s.asked = false;
         return;
@@ -71,7 +96,9 @@ fn run(app: &mut PyrApp, s: &mut Shots, ctx: &egui::Context, file: &PathBuf) {
 
 /// `channel`, `say` (a message sent there), `members`, `home`, `settings` (a page), `profile`
 /// (someone's card), `status` (set mine) and `status_dialog`, `menu` (the server's), `closed`
-/// (categories: "text", "voice"), `parts` (the soundboard's pieces).
+/// (categories: "text", "voice"), `skins` (a tab of the Skins page: "gallery", "yours"), `wear` (a
+/// skin), `swap` (its pieces, by whose they are; "off" for none), `mix` (kept under this name),
+/// `own_cursor`, `cursor_size` (percent), `click` (places in the window, one after another), `parts` (the soundboard's pieces).
 fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     let text = |k: &str| v[k].as_str().map(str::to_string);
     if let Some(m) = v["members"].as_bool() {
@@ -104,6 +131,31 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
     drop(st);
     if let (Some(t), Some(c)) = (text("say"), to) {
         engine.send_message(&key, c, &t, None);
+    }
+    let mut settings = engine.state().settings.clone();
+    if let Some(id) = text("wear") {
+        settings.skin = id;
+    }
+    for p in pyr_proto::skin::Piece::ALL {
+        if let Some(from) = v["swap"][p.key()].as_str() {
+            let off = from == "off";
+            settings.change_piece(p, pyr_engine::config::PieceChange { off, from: if off { String::new() } else { from.into() } });
+        }
+    }
+    if let Some(on) = v["own_cursor"].as_bool() {
+        settings.own_cursor = on;
+    }
+    if let Some(n) = v["cursor_size"].as_u64() {
+        settings.cursor_size = n as u32;
+    }
+    if let Some(n) = text("mix") {
+        settings.keep_mix(&n);
+    }
+    engine.update_settings(settings);
+    app.ui.plugins_open = false;
+    if let Some(tab) = text("skins") {
+        app.open_place(crate::plugins::Page::Skins);
+        app.plugins.skins_tab = if tab == "yours" { crate::plugins::SkinsTab::Yours } else { crate::plugins::SkinsTab::Gallery };
     }
     egui::Popup::close_all(ctx);
     app.ui.server_menu = v["menu"].as_bool().filter(|on| *on).map(|_| key);

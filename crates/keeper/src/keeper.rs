@@ -435,7 +435,7 @@ impl<'a> Keeper<'a> {
                 preview,
                 review: whats_new(&v),
                 updated: now(),
-                needs: if m.look.is_set() { pyr_proto::skin::Look::SINCE.to_string() } else { String::new() },
+                needs: m.needs().to_string(),
                 ..current
             };
             entry.check().map_err(anyhow::Error::msg)?;

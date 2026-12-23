@@ -4,6 +4,14 @@ crates.io's eframe 0.33.3 (MIT OR Apache-2.0), with what eframe 0.37 does on Way
 (Pyr 0.16.21, egui#5136 and #8326), the window laid out and painted no more than it has to be, and a
 graphics card that goes away opened again (Pyr 0.16.24). Patched in by Pyr's Cargo.toml.
 
+## The app's own mouse pointer (0.16.28)
+
+`src/cursors.rs`: the app hands over pictures for some of egui's pointers (`cursors::set`), and the window
+shows them in place of the system's, as real pointers of the system (winit's `CustomCursor`), so they
+don't trail a frame behind as one drawn in the window would. Both integrations call `cursors::show` right
+after egui-winit's `handle_platform_output`. Until the app has set any, nothing's different.
+`crates/app/examples/cursor.rs` asks Windows what its pointer is then, without the mouse.
+
 ## The graphics card goes away, and the window stays (0.16.24)
 
 A graphics card can go away under a window: its driver's restarted or updated, Windows takes it back, or

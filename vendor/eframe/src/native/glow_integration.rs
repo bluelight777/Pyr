@@ -646,7 +646,11 @@ impl GlowWinitRunning<'_> {
         let gl_surface = viewport.gl_surface.as_ref().unwrap();
         let egui_winit = viewport.egui_winit.as_mut().unwrap();
 
+        let icon = platform_output.cursor_icon;
         egui_winit.handle_platform_output(&window, platform_output);
+        // (Pyr, 0.16.28) The app's own pointer in place of the system's.
+        let over = integration.egui_ctx.input_for(viewport_id, |i| i.pointer.latest_pos().is_some());
+        crate::cursors::show(&window, icon, over);
 
         if !present {
             // (Pyr, 0.16.21) The app run without painting (see `run.rs`): only the textures egui
@@ -1670,7 +1674,10 @@ fn render_immediate_viewport(
         }
     }
 
+    let icon = platform_output.cursor_icon;
     egui_winit.handle_platform_output(window, platform_output);
+    let over = egui_ctx.input_for(ids.this, |i| i.pointer.latest_pos().is_some());
+    crate::cursors::show(window, icon, over);
 
     event_loop_context::with_current_event_loop(|event_loop| {
         glutin.handle_viewport_output(event_loop, egui_ctx, &viewport_output);

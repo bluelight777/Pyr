@@ -1,0 +1,37 @@
+{
+  "name": "Pixel Cursors",
+  "version": "1.0",
+  "summary": "A crisp 16-bit pointer, hand and text beam.",
+  "author": "Pyr",
+  "cursors": {
+    "size": 32,
+    "normal": {
+      "file": "cursors/normal.png",
+      "at": [
+        0,
+        0
+      ]
+    },
+    "pointing": {
+      "file": "cursors/pointing.png",
+      "at": [
+        5,
+        0
+      ]
+    },
+    "typing": {
+      "file": "cursors/typing.png",
+      "at": [
+        7,
+        7
+      ]
+    },
+    "dragging": {
+      "file": "cursors/dragging.png",
+      "at": [
+        8,
+        8
+      ]
+    }
+  }
+}

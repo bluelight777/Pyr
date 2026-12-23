@@ -388,7 +388,7 @@ impl PyrApp {
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new("Skins").font(theme::bold_font(22.0)).color(theme::TEXT()));
-                    ui.label(RichText::new("Change how Pyr looks: its colors, a picture behind it, its fonts and sounds. Skins have no code, and Pyr checks every file first.").color(theme::MUTED()));
+                    ui.label(RichText::new("Change how Pyr looks: its colors, a picture behind it, its fonts, sounds and mouse pointer. Skins have no code, and Pyr checks every file first.").color(theme::MUTED()));
                 });
             });
             ui.add_space(14.0);
@@ -1326,6 +1326,9 @@ impl PyrApp {
             ui.add_space(8.0);
         };
         let worn = st.settings.skin.clone();
+        self.pieces_card(ui, st, acts);
+        ui.add_space(16.0);
+        self.mixes_list(ui, st, acts);
         row(ui, &mut |ui| {
             crate::appearance::campfire_swatch(ui, vec2(96.0, 54.0));
             ui.add_space(4.0);

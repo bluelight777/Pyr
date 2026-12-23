@@ -760,7 +760,11 @@ impl WgpuWinitRunning<'_> {
             return Ok(EventResult::Wait);
         };
 
+        let icon = platform_output.cursor_icon;
         egui_winit.handle_platform_output(window, platform_output);
+        // (Pyr, 0.16.28) The app's own pointer in place of the system's.
+        let over = egui_ctx.input_for(viewport_id, |i| i.pointer.latest_pos().is_some());
+        crate::cursors::show(window, icon, over);
 
         // (Pyr, 0.16.21) The app run without painting (see `run.rs`): the window's surface isn't
         // touched (taking its next texture can wait as presenting does), only the textures egui
@@ -1252,7 +1256,10 @@ fn render_immediate_viewport(
         vec![],
     );
 
+    let icon = platform_output.cursor_icon;
     egui_winit.handle_platform_output(window, platform_output);
+    let over = egui_ctx.input_for(ids.this, |i| i.pointer.latest_pos().is_some());
+    crate::cursors::show(window, icon, over);
 
     handle_viewport_output(
         &egui_ctx,
