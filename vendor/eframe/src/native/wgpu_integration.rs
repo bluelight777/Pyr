@@ -762,7 +762,7 @@ impl WgpuWinitRunning<'_> {
 
         let icon = platform_output.cursor_icon;
         egui_winit.handle_platform_output(window, platform_output);
-        // (Pyr, 0.16.28) The app's own pointer in place of the system's.
+        // (Pyr, 0.16.27) The app's own pointer in place of the system's.
         let over = egui_ctx.input_for(viewport_id, |i| i.pointer.latest_pos().is_some());
         crate::cursors::show(window, icon, over);
 

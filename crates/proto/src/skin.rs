@@ -16,7 +16,7 @@
 //! are, the shape of people's pictures, how what's selected is marked, and thin outlines on
 //! buttons and boxes. A skin that sets it is listed in the Library for 0.8.1 and newer only.
 //!
-//! `cursors` (Pyr 0.16.28 and newer) are the mouse's pointer while it's over Pyr's window. Listed
+//! `cursors` (Pyr 0.16.27 and newer) are the mouse's pointer while it's over Pyr's window. Listed
 //! for those Pyrs only, as `look` is.
 //!
 //! A skin is in [`Piece`]s (its colors, its picture, its cursor...), and a person can turn each
@@ -182,7 +182,7 @@ impl Piece {
     }
 }
 
-/// The mouse's pointer over Pyr's window (Pyr 0.16.28 and newer). One left out stays the
+/// The mouse's pointer over Pyr's window (Pyr 0.16.27 and newer). One left out stays the
 /// person's own.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -217,7 +217,7 @@ impl Cursors {
     /// Largest side of a pointer's picture.
     pub const MAX_SIDE: u32 = 256;
     /// The first Pyr that knows `cursors`.
-    pub const SINCE: &str = "0.16.28";
+    pub const SINCE: &str = "0.16.27";
 
     /// The ones it has, by name.
     pub fn each(&self) -> impl Iterator<Item = (&'static str, &Cursor)> {

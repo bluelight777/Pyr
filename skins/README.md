@@ -142,7 +142,7 @@ A skin that sets `look` is listed in the Pyr Library for 0.8.1 and newer only.
 
 ### cursors
 
-Pyr 0.16.28 and newer: the mouse pointer while it's over Pyr's window. Set any of these; one left
+Pyr 0.16.27 and newer: the mouse pointer while it's over Pyr's window. Set any of these; one left
 out stays the person's own.
 
 | Name | When it shows |
@@ -162,7 +162,7 @@ out stays the person's own.
 Give a pointer an outline: it goes over dark panels and bright pictures alike. Pointers for resizing,
 waiting and "not allowed" stay the system's. `ember-cursors` and `pixel-cursors` here are two to look at.
 
-A skin that sets `cursors` is listed in the Pyr Library for 0.16.28 and newer only.
+A skin that sets `cursors` is listed in the Pyr Library for 0.16.27 and newer only.
 
 ## Limits
 

@@ -1,4 +1,4 @@
-//! Whether Windows takes the app's own mouse pointer (0.16.28, see vendor/eframe/PYR.md), without the
+//! Whether Windows takes the app's own mouse pointer (0.16.27, see vendor/eframe/PYR.md), without the
 //! mouse: a window that says the pointer's over it, and what the system says its pointer is then: a
 //! picture, its size and where it clicks. Then with the pictures taken away again: the system's own.
 //! (It shows a small window, off the screen and without the focus.)

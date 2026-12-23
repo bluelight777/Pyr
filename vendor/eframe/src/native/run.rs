@@ -351,7 +351,7 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
             log::trace!("Woke up to check next_repaint_time");
         }
 
-        // (Pyr, 0.16.28: with the event loop at hand, as everywhere else the app's run from: its
+        // (Pyr, 0.16.27: with the event loop at hand, as everywhere else the app's run from: its
         // pointers are made by it, see `crate::cursors`.)
         event_loop_context::with_event_loop_context(event_loop, move || {
             self.check_redraw_requests(event_loop);

@@ -1,4 +1,4 @@
-//! (Pyr, 0.16.28) The window's mouse pointer from pictures of the app's own, by the system (so it
+//! (Pyr, 0.16.27) The window's mouse pointer from pictures of the app's own, by the system (so it
 //! moves as the system's does, not a frame behind). The app says which of egui's pointers have one
 //! ([`set`]); the rest stay the system's. egui-winit goes on setting the system's, and right after
 //! it, this puts the app's in its place.
