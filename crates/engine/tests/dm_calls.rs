@@ -16,7 +16,10 @@ use pyr_proto::control::{ChannelId, ChannelKind, DM_CALLS_FEATURE};
 use parking_lot::Mutex;
 
 fn temp_dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("pyr-dmcalls-{}-{}", name, pyr_proto::now_ms()));
+    // (A number of its own: two tests that begin in the same millisecond had the same folder.)
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("pyr-dmcalls-{}-{}-{n}", name, pyr_proto::now_ms()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }

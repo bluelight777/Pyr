@@ -11,7 +11,10 @@ use pyr_engine::{Engine, EngineOptions};
 use pyr_proto::control::ChannelKind;
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("pyr-letsgo-{}-{}", name, pyr_proto::now_ms()));
+    // (A number of its own: two tests that begin in the same millisecond had the same folder.)
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("pyr-letsgo-{}-{}-{n}", name, pyr_proto::now_ms()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
