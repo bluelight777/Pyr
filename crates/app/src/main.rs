@@ -69,6 +69,7 @@ mod tray;
 #[cfg(any(windows, test))]
 mod tray_fire;
 mod trust;
+mod tube;
 
 /// The icon by the clock is Windows-only for now; elsewhere the close button quits as before.
 #[cfg(not(windows))]
@@ -103,6 +104,7 @@ mod home_install;
 mod quick;
 mod update_chip;
 mod watchdog;
+mod webview;
 mod youtube;
 mod zoom;
 

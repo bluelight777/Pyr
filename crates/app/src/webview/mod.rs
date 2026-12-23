@@ -1,0 +1,211 @@
+//! A web page that plays in Pyr's window (0.16.26): YouTube's own player, for `tube`.
+//!
+//! The page is run by the browser the PC has already, in processes of its own, with no window: what it draws
+//! is taken off it as pictures, which are shown like any video in Pyr. So it scrolls with the chat, Pyr's menus
+//! and windows go over it and a skin's corners fit it, which a window laid over Pyr's wouldn't do. The mouse is
+//! passed on to it, and it says which cursor it'd have.
+//!
+//! On Windows that's WebView2, the part of a browser that comes with Windows (`windows`). Elsewhere there's
+//! none, and a link opens in the browser as it always did.
+//!
+//! The page is Pyr's own, given to the browser here under Pyr's address (nothing's asked of pyr.gg), with
+//! YouTube's player in it as any website has it: that's how YouTube wants it done, and how it knows who's
+//! showing the video. Nothing's kept of what it does: it's private browsing, in a folder that goes when it's
+//! closed. It can go nowhere else: a link in it opens in the browser.
+
+use std::sync::Arc;
+
+use eframe::egui;
+use parking_lot::Mutex;
+
+#[cfg(windows)]
+#[path = "windows.rs"]
+mod own;
+#[cfg(not(windows))]
+#[path = "none.rs"]
+mod own;
+
+/// The page's own address (`PAGE_AT` answers with the page it was opened with, and nothing else there does).
+pub const PAGE_AT: &str = "https://pyr.gg/player";
+
+/// How big its picture is, in pixels, and how many of them go to one of the page's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Size {
+    pub w: u32,
+    pub h: u32,
+    pub scale: f32,
+}
+
+/// What the mouse did over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mouse {
+    Move,
+    Down,
+    /// Pressed again, soon after and in the same place.
+    Twice,
+    Up,
+    Leave,
+}
+
+/// What it's told.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Do {
+    Size(Size),
+    /// Where in its picture, in pixels, and whether the button's held.
+    Mouse(Mouse, i32, i32, bool),
+    /// A line of the page's own language, run in it.
+    Run(String),
+    /// Whether anyone can see it (it plays on, but no pictures are taken).
+    Watched(bool),
+}
+
+/// What it says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// The page's own words (`tell(...)` in it).
+    Words(String),
+    /// Its full screen button: on, or off again.
+    Full(bool),
+    /// A link of its that opens elsewhere.
+    Link(String),
+    /// It's over, and why.
+    Over(String),
+}
+
+/// What the two sides share.
+struct Shared {
+    texture: eframe::video::Texture,
+    ctx: egui::Context,
+    now: Mutex<Now>,
+}
+
+#[derive(Default)]
+struct Now {
+    said: Vec<Said>,
+    cursor: egui::CursorIcon,
+    /// Its last picture, and how many there have been.
+    picture: Option<Arc<Taken>>,
+    pictures: u64,
+}
+
+impl Shared {
+    fn say(&self, s: Said) {
+        self.now.lock().said.push(s);
+        self.ctx.request_repaint();
+    }
+
+    fn cursor(&self, c: egui::CursorIcon) {
+        let mut n = self.now.lock();
+        if std::mem::replace(&mut n.cursor, c) != c {
+            drop(n);
+            self.ctx.request_repaint();
+        }
+    }
+
+    /// Its next picture: on the window at the next paint, without laying anything out again.
+    fn picture(&self, w: u32, h: u32, pixels: Vec<u8>) {
+        let taken = Arc::new(Taken { size: [w, h], pixels });
+        self.texture.put(taken.clone());
+        let mut n = self.now.lock();
+        n.pictures += 1;
+        // (The first, or one of another size: what's around it may change too.)
+        if n.picture.replace(taken).is_some_and(|was| was.size == [w, h]) {
+            eframe::again::now();
+        } else {
+            self.ctx.request_repaint();
+        }
+    }
+}
+
+/// A picture taken off it: red, green, blue and opacity for each pixel.
+struct Taken {
+    size: [u32; 2],
+    pixels: Vec<u8>,
+}
+
+impl eframe::video::Frame for Taken {
+    fn picture(&self) -> eframe::video::Picture<'_> {
+        eframe::video::Picture::Rgba { size: self.size, pixels: &self.pixels }
+    }
+
+    fn rgba(&self) -> Vec<u8> {
+        self.pixels.clone()
+    }
+}
+
+/// A page that's open. It's closed when this is dropped.
+pub struct Web {
+    shared: Arc<Shared>,
+    own: own::Own,
+}
+
+/// Whether this PC can (asked once; it takes a millisecond).
+pub fn can() -> bool {
+    static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CAN.get_or_init(own::can)
+}
+
+impl Web {
+    /// Opens `page` (HTML; `tell("...")` in it is heard here as `Said::Words`).
+    pub fn open(ctx: &egui::Context, page: String, size: Size) -> Self {
+        let shared = Arc::new(Shared { texture: Default::default(), ctx: ctx.clone(), now: Mutex::default() });
+        let own = own::Own::open(page.replace("{tell}", own::TELL), size, shared.clone());
+        Self { shared, own }
+    }
+
+    pub fn does(&self, what: Do) {
+        self.own.does(what);
+    }
+
+    /// What it's said since this was last asked.
+    pub fn said(&self) -> Vec<Said> {
+        std::mem::take(&mut self.shared.now.lock().said)
+    }
+
+    /// Its picture and that one's size, once there's one.
+    pub fn picture(&self) -> Option<(egui::TextureId, [u32; 2])> {
+        self.shared.now.lock().picture.as_ref().map(|p| (self.shared.texture.id(), p.size))
+    }
+
+    /// Its last picture put on its texture again: the graphics card was opened anew, with nothing on it. (One
+    /// that's paused has no next.)
+    pub fn again(&self) {
+        if let Some(p) = self.shared.now.lock().picture.clone() {
+            self.shared.texture.put(p);
+        }
+    }
+
+    pub fn cursor(&self) -> egui::CursorIcon {
+        self.shared.now.lock().cursor
+    }
+}
+
+/// Blue, green, red (as Windows draws) made red, green, blue, a row of `w` pixels at a time out of rows that
+/// are `pitch` bytes apart. Whole: a page has no see-through parts here.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn turned(from: &[u8], w: usize, h: usize, pitch: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    for (row, to) in from.chunks(pitch).zip(out.chunks_exact_mut(w * 4)) {
+        for (p, q) in row[..w * 4].chunks_exact(4).zip(to.chunks_exact_mut(4)) {
+            let v = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
+            q.copy_from_slice(&((v & 0x0000_ff00) | (v >> 16 & 0xff) | (v & 0xff) << 16 | 0xff00_0000).to_le_bytes());
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_come_out_the_right_way_round() {
+        // Two rows of two pixels, with three bytes after each that aren't part of it.
+        let mut from = Vec::new();
+        for row in [[[1u8, 2, 3, 4], [5, 6, 7, 8]], [[9, 10, 11, 12], [13, 14, 15, 16]]] {
+            from.extend(row.concat());
+            from.extend([99, 99, 99]);
+        }
+        assert_eq!(turned(&from, 2, 2, 11), [3, 2, 1, 255, 7, 6, 5, 255, 11, 10, 9, 255, 15, 14, 13, 255]);
+    }
+}

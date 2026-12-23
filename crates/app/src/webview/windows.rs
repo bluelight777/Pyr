@@ -1,0 +1,726 @@
+//! WebView2 with no window: a page's pictures, its sounds, and the mouse for it (see the module above).
+//!
+//! Everything about it is on a thread of its own, which waits for Windows' messages as WebView2 asks. What it
+//! draws goes on a visual that's on no screen, and Windows.Graphics.Capture takes its pictures off that.
+
+use std::ffi::c_void;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+
+use eframe::egui::CursorIcon;
+use parking_lot::Mutex;
+use webview2_com::Microsoft::Web::WebView2::Win32::*;
+use webview2_com::{
+    BrowserProcessExitedEventHandler, ContainsFullScreenElementChangedEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2CompositionControllerCompletedHandler,
+    CreateCoreWebView2EnvironmentCompletedHandler, CursorChangedEventHandler, DownloadStartingEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
+};
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
+use windows::UI::Composition::{Compositor, ContainerVisual, Visual};
+use windows::Win32::Foundation::{E_FAIL, E_POINTER, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
+use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{BOOL, Error, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, s, w};
+use windows_numerics::Vector2;
+
+use super::{Do, Mouse, PAGE_AT, Said, Shared, Size, turned};
+
+/// `tell(...)` in the page.
+pub const TELL: &str = "(t) => chrome.webview.postMessage(String(t))";
+/// The longest any of its steps may take to start.
+const LONGEST: Duration = Duration::from_secs(25);
+/// The name its folders start with, among Windows' temporary ones.
+const FOLDER: &str = "pyr-web-";
+
+/// Windows' own loader of it, which ships beside Pyr's program. (It isn't linked: Pyr has to start without it
+/// too.) `None` when it isn't there.
+fn loader() -> Option<HMODULE> {
+    static LOADER: OnceLock<Option<usize>> = OnceLock::new();
+    let found = LOADER.get_or_init(|| {
+        let file = std::env::current_exe().ok()?.with_file_name("WebView2Loader.dll");
+        if !file.is_file() {
+            return None;
+        }
+        // SAFETY: a file of Pyr's own folder, by its whole path; it's never let go of.
+        let got = unsafe { LoadLibraryExW(&HSTRING::from(file.as_os_str()), None, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        got.inspect_err(|e| tracing::info!("web view: its loader didn't load: {e}")).ok().map(|m| m.0 as usize)
+    });
+    found.map(|m| HMODULE(m as *mut c_void))
+}
+
+/// Whether the loader's there, and WebView2 on this PC.
+pub fn can() -> bool {
+    type Version = unsafe extern "system" fn(PCWSTR, *mut PWSTR) -> HRESULT;
+    let Some(l) = loader() else { return false };
+    // SAFETY: the loader's own call, as WebView2's documentation has it.
+    let there = unsafe {
+        let Some(f) = GetProcAddress(l, s!("GetAvailableCoreWebView2BrowserVersionString")) else { return false };
+        let version: Version = std::mem::transmute(f);
+        let mut v = PWSTR::null();
+        (version(PCWSTR::null(), &mut v).is_ok() && !v.is_null()).then(|| take_pwstr(v))
+    };
+    tracing::info!("web view: {}", there.as_deref().map_or("none on this PC".into(), |v| format!("WebView2 {v}")));
+    there.is_some()
+}
+
+/// A page that's open, from the window's side.
+pub struct Own {
+    to: mpsc::Sender<Do>,
+    thread: u32,
+    closing: Arc<AtomicBool>,
+}
+
+impl Own {
+    pub fn open(page: String, size: Size, shared: Arc<Shared>) -> Self {
+        let (to, from) = mpsc::channel();
+        let (id_to, id) = mpsc::channel();
+        let closing = Arc::new(AtomicBool::new(false));
+        let stop = closing.clone();
+        let made = std::thread::Builder::new().name("pyr-web".into()).spawn(move || {
+            let mut m = MSG::default();
+            // SAFETY: this thread's own queue: made here, so nothing that's posted to it is lost.
+            unsafe {
+                let _ = PeekMessageW(&mut m, None, WM_USER, WM_USER, PM_NOREMOVE);
+                let _ = id_to.send(GetCurrentThreadId());
+            }
+            let folder = folder();
+            match run(&page, size, &folder, &from, &stop, &shared) {
+                Ok(()) => {}
+                Err(e) if stop.load(Ordering::Acquire) => tracing::debug!("web view: closed as it opened ({e})"),
+                Err(e) => {
+                    tracing::warn!("web view: {e}");
+                    shared.say(Said::Over(e.message()));
+                }
+            }
+            tidy(&folder);
+        });
+        if made.is_err() {
+            tracing::warn!("web view: no thread for it");
+        }
+        Self { to, thread: id.recv().unwrap_or(0), closing }
+    }
+
+    pub fn does(&self, what: Do) {
+        if self.to.send(what).is_ok() {
+            self.wake();
+        }
+    }
+
+    fn wake(&self) {
+        // SAFETY: only wakes that thread; if it's over, nothing happens.
+        let _ = unsafe { PostThreadMessageW(self.thread, WM_APP, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+impl Drop for Own {
+    fn drop(&mut self) {
+        self.closing.store(true, Ordering::Release);
+        self.wake();
+    }
+}
+
+/// A folder for what the browser keeps while it's open.
+fn folder() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let all = std::env::temp_dir();
+    // (Ones a Pyr that was stopped left behind. One that's in use won't go, which is right.)
+    for f in std::fs::read_dir(&all).into_iter().flatten().flatten() {
+        if f.file_name().to_string_lossy().starts_with(FOLDER) {
+            let _ = std::fs::remove_dir_all(f.path());
+        }
+    }
+    all.join(format!("{FOLDER}{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)))
+}
+
+/// Takes its folder away, once the browser has let go of it.
+fn tidy(folder: &Path) {
+    for _ in 0..20 {
+        if !folder.exists() || std::fs::remove_dir_all(folder).is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    tracing::debug!("web view: its folder is still held; it goes next time");
+}
+
+fn nothing() -> Error {
+    Error::from(E_POINTER)
+}
+
+/// Runs this thread's messages till `rx` has something. (An error when it's being closed, or takes too long.)
+fn wait<T>(rx: &mpsc::Receiver<Result<T>>, closing: &AtomicBool) -> Result<T> {
+    let t = Instant::now();
+    loop {
+        if let Ok(got) = rx.try_recv() {
+            return got;
+        }
+        if closing.load(Ordering::Acquire) {
+            return Err(Error::new(E_FAIL, "it was closed"));
+        }
+        if t.elapsed() > LONGEST {
+            return Err(Error::new(E_FAIL, "Windows took too long to open it"));
+        }
+        messages(Duration::from_millis(100));
+    }
+}
+
+/// Runs the messages there are, waiting up to `most` for one. False once the thread's told to end.
+fn messages(most: Duration) -> bool {
+    let mut m = MSG::default();
+    // SAFETY: this thread's own messages.
+    unsafe {
+        MsgWaitForMultipleObjectsEx(None, most.as_millis() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+            if m.message == WM_QUIT {
+                return false;
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    true
+}
+
+/// What's said of a COM call that gives a text.
+fn text(get: impl FnOnce(&mut PWSTR) -> Result<()>) -> Result<String> {
+    let mut p = PWSTR::null();
+    get(&mut p)?;
+    Ok(take_pwstr(p))
+}
+
+/// A window for it to belong to, which nobody ever sees.
+fn window() -> Result<HWND> {
+    unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // SAFETY: as Windows calls it.
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    // SAFETY: a class and a window of Pyr's own.
+    unsafe {
+        let here = GetModuleHandleW(None)?;
+        let class = WNDCLASSW { lpfnWndProc: Some(proc), hInstance: here.into(), lpszClassName: w!("PyrWeb"), ..Default::default() };
+        RegisterClassW(&class);
+        CreateWindowExW(WINDOW_EX_STYLE(0), w!("PyrWeb"), w!(""), WS_POPUP, 0, 0, 16, 16, Some(HWND_MESSAGE), None, Some(here.into()), None)
+    }
+}
+
+/// Opens it, and does what it's told till it's closed.
+fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing: &AtomicBool, shared: &Arc<Shared>) -> Result<()> {
+    // SAFETY: this thread is COM's from here to its end, and everything of COM's goes before that.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE })?;
+        let hwnd = window()?;
+        let gone = Arc::new(AtomicBool::new(false));
+        let went = (|| {
+            let mut v = View::open(page, size, folder, hwnd, closing, shared, &gone)?;
+            loop {
+                while let Ok(what) = from.try_recv() {
+                    if let Err(e) = v.does(what) {
+                        tracing::debug!("web view: {e}");
+                    }
+                }
+                if closing.load(Ordering::Acquire) || v.over.load(Ordering::Acquire) || !messages(Duration::from_secs(5)) {
+                    break;
+                }
+            }
+            v.close();
+            Ok(())
+        })();
+        // (Its browser ends by itself now, and says so: its folder can go then.)
+        let t = Instant::now();
+        while went.is_ok() && !gone.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(4) {
+            messages(Duration::from_millis(50));
+        }
+        let _ = DestroyWindow(hwnd);
+        let _ = queue.ShutdownQueueAsync();
+        messages(Duration::from_millis(20));
+        drop(queue);
+        CoUninitialize();
+        went
+    }
+}
+
+struct View {
+    ctl: ICoreWebView2Controller,
+    comp: ICoreWebView2CompositionController,
+    view: ICoreWebView2,
+    root: ContainerVisual,
+    on: ContainerVisual,
+    pictures: Pictures,
+    size: Size,
+    /// Its browser ended by itself.
+    over: Arc<AtomicBool>,
+}
+
+impl View {
+    fn open(page: &str, size: Size, folder: &Path, hwnd: HWND, closing: &AtomicBool, shared: &Arc<Shared>, gone: &Arc<AtomicBool>) -> Result<Self> {
+        type Create = unsafe extern "system" fn(PCWSTR, PCWSTR, *mut c_void, *mut c_void) -> HRESULT;
+        let t = Instant::now();
+        // SAFETY: WebView2's own calls, on its thread, as its documentation has them.
+        unsafe {
+            let l = loader().ok_or_else(nothing)?;
+            let create: Create = std::mem::transmute(GetProcAddress(l, s!("CreateCoreWebView2EnvironmentWithOptions")).ok_or_else(nothing)?);
+            let options = CoreWebView2EnvironmentOptions::default();
+            // (Play was pressed in Pyr: the page needn't ask for a click of its own.)
+            let mut words = "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion".to_string();
+            #[cfg(debug_assertions)]
+            if pyr_proto::env_var("DEV_VOICE").is_some() {
+                // (A test Pyr makes no sound.)
+                words.push_str(" --mute-audio");
+            }
+            options.set_additional_browser_arguments(std::mem::take(&mut words));
+            let options: ICoreWebView2EnvironmentOptions = options.into();
+            let (tx, rx) = mpsc::channel();
+            let done = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |e, env| {
+                let _ = tx.send(e.and_then(|()| env.ok_or_else(nothing)));
+                Ok(())
+            }));
+            create(PCWSTR::null(), PCWSTR(HSTRING::from(folder.as_os_str()).as_ptr()), options.as_raw(), done.as_raw()).ok()?;
+            let env = wait(&rx, closing)?;
+            let mut token = 0i64;
+            let g = gone.clone();
+            env.cast::<ICoreWebView2Environment5>()?.add_BrowserProcessExited(
+                &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
+                    g.store(true, Ordering::Release);
+                    Ok(())
+                })),
+                &mut token,
+            )?;
+
+            // Private browsing: nothing it does is kept.
+            let env10: ICoreWebView2Environment10 = env.cast()?;
+            let how = env10.CreateCoreWebView2ControllerOptions()?;
+            how.SetIsInPrivateModeEnabled(true)?;
+            let (tx, rx) = mpsc::channel();
+            let done = CreateCoreWebView2CompositionControllerCompletedHandler::create(Box::new(move |e, c| {
+                let _ = tx.send(e.and_then(|()| c.ok_or_else(nothing)));
+                Ok(())
+            }));
+            env10.CreateCoreWebView2CompositionControllerWithOptions(hwnd, &how, &done)?;
+            let comp = wait(&rx, closing)?;
+            let ctl: ICoreWebView2Controller = comp.cast()?;
+
+            let compositor = Compositor::new()?;
+            let (root, on) = (compositor.CreateContainerVisual()?, compositor.CreateContainerVisual()?);
+            root.Children()?.InsertAtTop(&on)?;
+            comp.SetRootVisualTarget(&on)?;
+            let ctl3: ICoreWebView2Controller3 = ctl.cast()?;
+            ctl3.SetBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS)?;
+            ctl3.SetShouldDetectMonitorScaleChanges(false)?;
+            ctl3.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0, G: 0, B: 0 })?;
+            ctl.SetIsVisible(true)?;
+            let view = ctl.CoreWebView2()?;
+            let over = Arc::new(AtomicBool::new(false));
+            settings(&view)?;
+            listen(&env, &view, &comp, page, shared, &over)?;
+            let v = View { pictures: Pictures::of(&root, size, shared)?, ctl, comp, view, root, on, size, over };
+            v.sized()?;
+            v.view.Navigate(&HSTRING::from(PAGE_AT))?;
+            tracing::info!("web view: open in {} ms", t.elapsed().as_millis());
+            Ok(v)
+        }
+    }
+
+    /// Puts its size in place.
+    fn sized(&self) -> Result<()> {
+        let Size { w, h, scale } = self.size;
+        let v = Vector2 { X: w as f32, Y: h as f32 };
+        self.root.SetSize(v)?;
+        self.on.SetSize(v)?;
+        // SAFETY: WebView2's own calls, on its thread.
+        unsafe {
+            self.ctl.cast::<ICoreWebView2Controller3>()?.SetRasterizationScale(f64::from(scale))?;
+            self.ctl.SetBounds(RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 })
+        }
+    }
+
+    fn does(&mut self, what: Do) -> Result<()> {
+        // SAFETY: WebView2's own calls, on its thread.
+        unsafe {
+            match what {
+                Do::Size(s) if s != self.size => {
+                    self.size = s;
+                    self.sized()?;
+                    self.pictures.size(s)
+                }
+                Do::Size(_) => Ok(()),
+                Do::Mouse(what, x, y, held) => {
+                    let kind = match what {
+                        Mouse::Move => COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE,
+                        Mouse::Down => COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOWN,
+                        Mouse::Twice => COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_DOUBLE_CLICK,
+                        Mouse::Up => COREWEBVIEW2_MOUSE_EVENT_KIND_LEFT_BUTTON_UP,
+                        Mouse::Leave => COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE,
+                    };
+                    let keys = if held { COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_LEFT_BUTTON } else { COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE };
+                    // (Leaving has no place, and has to say so.)
+                    let at = if what == Mouse::Leave { POINT::default() } else { POINT { x, y } };
+                    self.comp.SendMouseInput(kind, keys, 0, at)
+                }
+                Do::Run(line) => self.view.ExecuteScript(&HSTRING::from(line), None),
+                Do::Watched(on) => {
+                    self.pictures.wanted.store(on, Ordering::Release);
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    fn close(self) {
+        self.pictures.close();
+        // SAFETY: WebView2's own call, on its thread. (Its browser ends once this is all let go of.)
+        let _ = unsafe { self.ctl.Close() };
+    }
+}
+
+/// What it may do: play, and nothing else a browser does.
+fn settings(view: &ICoreWebView2) -> Result<()> {
+    // SAFETY: WebView2's own calls, on its thread.
+    unsafe {
+        let s = view.Settings()?;
+        s.SetAreDevToolsEnabled(false)?;
+        s.SetAreDefaultContextMenusEnabled(false)?;
+        s.SetAreDefaultScriptDialogsEnabled(false)?;
+        s.SetAreHostObjectsAllowed(false)?;
+        s.SetIsStatusBarEnabled(false)?;
+        s.SetIsZoomControlEnabled(false)?;
+        // (These came later: a PC whose WebView2 hasn't them does without.)
+        if let Ok(s) = s.cast::<ICoreWebView2Settings3>() {
+            s.SetAreBrowserAcceleratorKeysEnabled(false)?;
+        }
+        if let Ok(s) = s.cast::<ICoreWebView2Settings4>() {
+            s.SetIsPasswordAutosaveEnabled(false)?;
+            s.SetIsGeneralAutofillEnabled(false)?;
+        }
+        if let Ok(s) = s.cast::<ICoreWebView2Settings5>() {
+            s.SetIsPinchZoomEnabled(false)?;
+        }
+        if let Ok(s) = s.cast::<ICoreWebView2Settings6>() {
+            s.SetIsSwipeNavigationEnabled(false)?;
+        }
+        if let Ok(s) = s.cast::<ICoreWebView2Settings8>() {
+            // (Where it goes is Pyr's to say, so Microsoft needn't be asked about it.)
+            s.SetIsReputationCheckingRequired(false)?;
+        }
+        Ok(())
+    }
+}
+
+/// Hears what it says, and answers what it asks.
+fn listen(env: &ICoreWebView2Environment, view: &ICoreWebView2, comp: &ICoreWebView2CompositionController, page: &str, shared: &Arc<Shared>, over: &Arc<AtomicBool>) -> Result<()> {
+    let mut token = 0i64;
+    let token = &mut token;
+    // SAFETY: WebView2's own calls, on its thread; it holds what's given here till it's closed.
+    unsafe {
+        // Pyr's page, from here; there's nothing else at that address.
+        view.AddWebResourceRequestedFilter(w!("https://pyr.gg/*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        let (e, page) = (env.clone(), page.to_string());
+        view.add_WebResourceRequested(
+            &WebResourceRequestedEventHandler::create(Box::new(move |_, a| {
+                let Some(a) = a else { return Ok(()) };
+                let r = a.Request()?;
+                let ours = text(|p| r.Uri(p))? == PAGE_AT;
+                let body = SHCreateMemStream(Some(if ours { page.as_bytes() } else { b"" }));
+                let (code, word) = if ours { (200, w!("OK")) } else { (404, w!("Not Found")) };
+                a.SetResponse(&e.CreateWebResourceResponse(body.as_ref(), code, word, w!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store"))?)
+            })),
+            token,
+        )?;
+        // It stays on that page. A link opens in the browser.
+        let s = shared.clone();
+        view.add_NavigationStarting(
+            &NavigationStartingEventHandler::create(Box::new(move |_, a| {
+                let Some(a) = a else { return Ok(()) };
+                let to = text(|p| a.Uri(p))?;
+                if to != PAGE_AT {
+                    a.SetCancel(true)?;
+                    s.say(Said::Link(to));
+                }
+                Ok(())
+            })),
+            token,
+        )?;
+        let s = shared.clone();
+        view.add_NewWindowRequested(
+            &NewWindowRequestedEventHandler::create(Box::new(move |_, a| {
+                let Some(a) = a else { return Ok(()) };
+                a.SetHandled(true)?;
+                let mut pressed = BOOL(0);
+                a.IsUserInitiated(&mut pressed)?;
+                if pressed.as_bool() {
+                    s.say(Said::Link(text(|p| a.Uri(p))?));
+                }
+                Ok(())
+            })),
+            token,
+        )?;
+        let (s, o) = (shared.clone(), over.clone());
+        view.add_NavigationCompleted(
+            &NavigationCompletedEventHandler::create(Box::new(move |_, a| {
+                let Some(a) = a else { return Ok(()) };
+                let (mut ok, mut why) = (BOOL(0), COREWEBVIEW2_WEB_ERROR_STATUS::default());
+                a.IsSuccess(&mut ok)?;
+                a.WebErrorStatus(&mut why)?;
+                if !ok.as_bool() && why != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
+                    s.say(Said::Over(format!("the page didn't open ({})", why.0)));
+                    o.store(true, Ordering::Release);
+                }
+                Ok(())
+            })),
+            token,
+        )?;
+        let s = shared.clone();
+        view.add_WebMessageReceived(
+            &WebMessageReceivedEventHandler::create(Box::new(move |_, a| {
+                let Some(a) = a else { return Ok(()) };
+                if text(|p| a.Source(p))? == PAGE_AT {
+                    s.say(Said::Words(text(|p| a.TryGetWebMessageAsString(p))?));
+                }
+                Ok(())
+            })),
+            token,
+        )?;
+        let s = shared.clone();
+        view.add_ContainsFullScreenElementChanged(
+            &ContainsFullScreenElementChangedEventHandler::create(Box::new(move |v, _| {
+                let mut on = BOOL(0);
+                if let Some(v) = v {
+                    v.ContainsFullScreenElement(&mut on)?;
+                }
+                s.say(Said::Full(on.as_bool()));
+                Ok(())
+            })),
+            token,
+        )?;
+        // It may use nothing of the PC's, and nothing's downloaded.
+        view.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, a| match a {
+                Some(a) => a.SetState(COREWEBVIEW2_PERMISSION_STATE_DENY),
+                None => Ok(()),
+            })),
+            token,
+        )?;
+        view.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
+            &DownloadStartingEventHandler::create(Box::new(move |_, a| match a {
+                Some(a) => a.SetCancel(true).and_then(|()| a.SetHandled(true)),
+                None => Ok(()),
+            })),
+            token,
+        )?;
+        let (s, o) = (shared.clone(), over.clone());
+        view.add_ProcessFailed(
+            &ProcessFailedEventHandler::create(Box::new(move |_, a| {
+                let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+                if let Some(a) = a {
+                    a.ProcessFailedKind(&mut kind)?;
+                }
+                tracing::warn!("web view: a part of its browser ended ({})", kind.0);
+                if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
+                    s.say(Said::Over("its browser ended".into()));
+                    o.store(true, Ordering::Release);
+                }
+                Ok(())
+            })),
+            token,
+        )?;
+        let s = shared.clone();
+        comp.add_CursorChanged(
+            &CursorChangedEventHandler::create(Box::new(move |c, _| {
+                let Some(c) = c else { return Ok(()) };
+                let (mut id, mut there) = (0u32, HCURSOR::default());
+                c.SystemCursorId(&mut id)?;
+                c.Cursor(&mut there)?;
+                s.cursor(cursor(id, there.is_invalid()));
+                Ok(())
+            })),
+            token,
+        )?;
+    }
+    Ok(())
+}
+
+/// Windows' cursor as egui has it. (`hidden`: there's none.)
+fn cursor(id: u32, hidden: bool) -> CursorIcon {
+    match PCWSTR(id as usize as *const u16) {
+        _ if hidden => CursorIcon::None,
+        i if i == IDC_HAND => CursorIcon::PointingHand,
+        i if i == IDC_IBEAM => CursorIcon::Text,
+        i if i == IDC_SIZEWE => CursorIcon::ResizeHorizontal,
+        i if i == IDC_SIZENS => CursorIcon::ResizeVertical,
+        i if i == IDC_NO => CursorIcon::NotAllowed,
+        i if i == IDC_WAIT => CursorIcon::Wait,
+        _ => CursorIcon::Default,
+    }
+}
+
+/// Takes its pictures.
+struct Pictures {
+    device: IDirect3DDevice,
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    wanted: Arc<AtomicBool>,
+}
+
+/// A copy of a picture that the processor can read, and its size.
+type Copied = Option<([u32; 2], ID3D11Texture2D)>;
+
+impl Pictures {
+    fn of(what: &ContainerVisual, size: Size, shared: &Arc<Shared>) -> Result<Self> {
+        let (d, c) = device()?;
+        let device: IDirect3DDevice = {
+            let dxgi: IDXGIDevice = d.cast()?;
+            // SAFETY: a device of Pyr's own.
+            unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi)? }.cast()?
+        };
+        let item = GraphicsCaptureItem::CreateFromVisual(&what.cast::<Visual>()?)?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: size.w as i32, Height: size.h as i32 })?;
+        let session = pool.CreateCaptureSession(&item)?;
+        let wanted = Arc::new(AtomicBool::new(true));
+        let (s, on) = (shared.clone(), wanted.clone());
+        // (The device's one hand: only one of Windows' threads at a time takes a picture.)
+        let hand: Mutex<(ID3D11DeviceContext, Copied)> = Mutex::new((c, None));
+        pool.FrameArrived(&TypedEventHandler::new(move |p: Ref<Direct3D11CaptureFramePool>, _| {
+            let Some(p) = p.as_ref() else { return Ok(()) };
+            let frame = p.TryGetNextFrame()?;
+            if !on.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            let mut hand = hand.lock();
+            // SAFETY: the frame's own texture, copied to one of ours, read within its rows.
+            unsafe {
+                let from: ID3D11Texture2D = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+                let mut is = D3D11_TEXTURE2D_DESC::default();
+                from.GetDesc(&mut is);
+                let size = [is.Width, is.Height];
+                if hand.1.as_ref().is_none_or(|c| c.0 != size) {
+                    let ours = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..is };
+                    let mut made = None;
+                    d.CreateTexture2D(&ours, None, Some(&mut made))?;
+                    hand.1 = made.map(|m| (size, m));
+                }
+                let (c, Some((_, copy))) = (&hand.0, &hand.1) else { return Ok(()) };
+                c.CopyResource(copy, &from);
+                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                c.Map(copy, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+                let (w, h, pitch) = (size[0] as usize, size[1] as usize, m.RowPitch as usize);
+                let pixels = turned(std::slice::from_raw_parts(m.pData.cast::<u8>(), pitch * (h - 1) + w * 4), w, h, pitch);
+                c.Unmap(copy, 0);
+                s.picture(size[0], size[1], pixels);
+            }
+            Ok(())
+        }))?;
+        session.StartCapture()?;
+        Ok(Self { device, pool, session, wanted })
+    }
+
+    fn size(&self, s: Size) -> Result<()> {
+        self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: s.w as i32, Height: s.h as i32 })
+    }
+
+    fn close(&self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Do, Mouse, Said, Size, Web};
+    use std::time::{Duration, Instant};
+
+    fn wait(what: &str, mut got: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !got() {
+            assert!(t.elapsed() < Duration::from_secs(30), "not in 30 s: {what}");
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    /// A page of our own, with nothing asked of the internet: its colors come out of it, it's heard, it's
+    /// clicked, it's made bigger, it goes nowhere else, and closed it leaves nothing behind. (On a Windows with
+    /// WebView2, and its loader beside this program: `PYR_WEB_TEST=must` where there has to be.)
+    #[test]
+    fn a_page_is_seen_heard_and_clicked() {
+        if !super::can() {
+            assert!(std::env::var_os("PYR_WEB_TEST").is_none(), "there's no web view here, and there should be");
+            eprintln!("no web view here: not tried");
+            return;
+        }
+        let mine = || {
+            let here = format!("{}{}-", super::FOLDER, std::process::id());
+            std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten().filter(|f| f.file_name().to_string_lossy().starts_with(&here)).count()
+        };
+        let page = "<!doctype html><body style='margin:0;background:rgb(200,30,40)'><script>const tell = {tell}; tell('hello'); \
+            addEventListener('click', (e) => { document.body.style.background = 'rgb(10,200,60)'; tell('clicked ' + e.clientX + ',' + e.clientY); });</script>";
+        let web = Web::open(&eframe::egui::Context::default(), page.into(), Size { w: 320, h: 180, scale: 1.0 });
+        let middle = || {
+            let n = web.shared.now.lock();
+            n.picture.as_ref().map(|p| {
+                let [w, h] = p.size;
+                let i = ((h / 2 * w + w / 2) * 4) as usize;
+                ([w, h], [p.pixels[i], p.pixels[i + 1], p.pixels[i + 2]])
+            })
+        };
+        let mut heard = Vec::new();
+        wait("its color", || middle().is_some_and(|m| m == ([320, 180], [200, 30, 40])));
+        wait("its word", || {
+            heard.extend(web.said());
+            heard.contains(&Said::Words("hello".into()))
+        });
+        for what in [Mouse::Move, Mouse::Down, Mouse::Up] {
+            web.does(Do::Mouse(what, 100, 50, what == Mouse::Down));
+        }
+        wait("the click, where it was", || {
+            heard.extend(web.said());
+            heard.contains(&Said::Words("clicked 100,50".into()))
+        });
+        wait("what the click did", || middle().is_some_and(|m| m.1 == [10, 200, 60]));
+        // Twice as big, in half as many of its own pixels to one of these.
+        web.does(Do::Size(Size { w: 640, h: 360, scale: 2.0 }));
+        wait("its new size", || middle().is_some_and(|m| m == ([640, 360], [10, 200, 60])));
+        web.does(Do::Run("tell(innerWidth + ' by ' + innerHeight)".into()));
+        wait("its new size, as it has it", || {
+            heard.extend(web.said());
+            heard.contains(&Said::Words("320 by 180".into()))
+        });
+        // It stays where it is: a link opens elsewhere.
+        web.does(Do::Run("location.href = 'https://example.com/'".into()));
+        wait("the link", || {
+            heard.extend(web.said());
+            heard.contains(&Said::Link("https://example.com/".into()))
+        });
+        assert!(!heard.iter().any(|s| matches!(s, Said::Over(_))), "{heard:?}");
+        assert_eq!(mine(), 1);
+        drop(web);
+        wait("its folder to go", || mine() == 0);
+    }
+}
+
+/// A graphics card to copy pictures with, or the processor in its place.
+fn device() -> Result<(ID3D11Device, ID3D11DeviceContext)> {
+    let make = |kind| {
+        let (mut d, mut c) = (None, None);
+        // SAFETY: as Direct3D's documentation has it.
+        unsafe { D3D11CreateDevice(None, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d), None, Some(&mut c))? };
+        let (d, c): (ID3D11Device, ID3D11DeviceContext) = (d.ok_or_else(nothing)?, c.ok_or_else(nothing)?);
+        // (Windows' own threads use it as well.)
+        // SAFETY: a call of its own.
+        let _ = unsafe { c.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true) };
+        Ok((d, c))
+    };
+    make(D3D_DRIVER_TYPE_HARDWARE).or_else(|_: Error| make(D3D_DRIVER_TYPE_WARP))
+}

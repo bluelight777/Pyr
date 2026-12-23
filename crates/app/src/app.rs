@@ -577,6 +577,10 @@ pub struct UiState {
     /// While drawing a conversation: pictures load only inside this (near the screen); `None`
     /// elsewhere, where they always load.
     pub load_rect: Option<Rect>,
+    /// The messages' own part of the window, and the pass it was last drawn in.
+    pub chat_area: Option<(u64, Rect)>,
+    /// Where a YouTube video's corner player was dragged to (tube.rs).
+    pub tube_spot: Option<egui::Pos2>,
     /// How big GIFs were, so their space is kept before they load.
     pub gif_sizes: crate::giphy::GifSizes,
     /// GIFs near the screen this frame whose size isn't known until they load.
@@ -744,6 +748,8 @@ pub struct PyrApp {
     pub ui: UiState,
     /// The films in conversations that are open (films.rs).
     pub(crate) films: crate::films::Films,
+    /// The YouTube video that's playing (tube.rs).
+    pub(crate) tube: Option<crate::tube::Tube>,
     /// The videos shown: each one's texture, and which of its frames is on it.
     pub textures: HashMap<VideoKey, OnScreen>,
     /// Per video tile: (window start, frames in window, last measured fps)
@@ -832,6 +838,7 @@ impl PyrApp {
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
             films: Default::default(),
+            tube: None,
             invite_lookups: Default::default(),
             poker: Default::default(),
         }
@@ -1534,6 +1541,9 @@ impl eframe::App for PyrApp {
         self.looks.wear_again();
         self.images.forget_all();
         self.textures.clear();
+        if let Some(t) = &self.tube {
+            t.again();
+        }
         self.ui.preview_tex = None;
         self.poker.cloth = None;
         crate::emoji::forget(ctx);
@@ -1907,7 +1917,7 @@ impl eframe::App for PyrApp {
             }
         }
         {
-            let covered = self.ui.fullscreen.is_some() || self.films.covering() || self.poker.casino.fullscreen;
+            let covered = self.ui.fullscreen.is_some() || self.films.covering() || self.tube.as_ref().is_some_and(crate::tube::Tube::covering) || self.poker.casino.fullscreen;
             let (chip, updater) = (&mut self.update_chip, &self.updater);
             crate::titlebar::show(ctx, pyr_proto::APP_NAME, covered, |ui, x, y| chip.title_chip(ui, updater, x, y));
         }
@@ -2504,6 +2514,8 @@ impl PyrApp {
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         #[cfg(windows)]
         let minimized = minimized || crate::tray::window_hidden();
+        self.tube_hear(ctx, st, acts);
+        self.tube_watched(!minimized);
         if minimized {
             return;
         }
@@ -2518,6 +2530,10 @@ impl PyrApp {
         }
         if self.film_full_ui(ctx, st, acts) {
             self.films_after(ctx);
+            self.toasts(ctx, st, acts);
+            return;
+        }
+        if self.tube_full_ui(ctx) {
             self.toasts(ctx, st, acts);
             return;
         }
@@ -2545,6 +2561,7 @@ impl PyrApp {
                 Some(id) => self.program_page(ctx, &id),
                 None => self.plugins_page(ctx, st, acts),
             }
+            self.tube_corner(ctx);
             self.soundboard_popup(ctx, st, acts);
             self.addon_panels(ctx, st);
             self.dialogs(ctx, st, acts);
@@ -2557,6 +2574,7 @@ impl PyrApp {
         }
         if self.ui.home {
             self.home_ui(ctx, st, acts);
+            self.tube_corner(ctx);
             self.soundboard_popup(ctx, st, acts);
             self.addon_panels(ctx, st);
             self.dialogs(ctx, st, acts);
@@ -2643,6 +2661,7 @@ impl PyrApp {
             }
         }
 
+        self.tube_corner(ctx);
         self.soundboard_popup(ctx, st, acts);
         #[cfg(feature = "shots")]
         crate::shots::parts(ctx);

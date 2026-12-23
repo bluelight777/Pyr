@@ -673,11 +673,22 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
-0.16.26 (Dec 23): updates that bring only what changed; forwarding; corrections people can see. Blue: "I want
-Pyr updates to work just like the Hearthbound update, speed it up by only updating what has changed. Make
-updates faster, just like we did in Hearthbound."; "give me the ability to forward messages, make it work
-similar to Discord for Pyr"; and, from prognostic by way of him, "I wish Pyr's spellcheck was more suggestive of
-correction words".
+0.16.26 (Dec 23): YouTube plays in the chat; updates that bring only what changed; forwarding; corrections
+people can see; and all of 0.16.25, which never went out. Blue: "same with youtube videos, allow them to play
+within PYr"; "I want Pyr updates to work just like the Hearthbound update, speed it up by only updating what
+has changed. Make updates faster, just like we did in Hearthbound."; "give me the ability to forward messages,
+make it work similar to Discord for Pyr"; and, from prognostic by way of him, "I wish Pyr's spellcheck was more
+suggestive of correction words".
+- **Escape.** 0.16.25 as it was packed took Escape away from everything in Pyr: the films' full screen asked for
+  it in every frame, film or not (`film_full_ui`), so no window, menu, picker or picture closed with it. Its 325
+  checks all passed. Found by hand on Dec 23, trying YouTube's full screen, with 0.16.25 waiting for Blue to
+  publish it: its publish command was switched off, and it never went out. `scripts/check-escape.sh` now clicks
+  through nine things in the program itself, opening each and pressing Escape, in every release's run; on the
+  program with the fault, all nine fail.
+- YouTube (ARCHITECTURE.md, "YouTube in the chat"): its own player, in the card, with no window of its own, so it
+  scrolls, menus go over it and it can go on in a corner. About two seconds from Play to the video playing, on
+  Blue's PC. The web view has a test on Windows itself with a page made for it (seen, heard, clicked, made bigger, kept to its
+  page, nothing left behind).
 - Updates (`crates/parts`; ARCHITECTURE.md, "Updates by what changed"): a release has its files by themselves
   too, each as patches of the last versions'. 0.16.24 to 0.16.25 would have been 8.5 MB instead of 107. Pyr makes
   the new files beside the ones in use while you carry on, puts them in place in 8 ms and opens the new one. On
@@ -696,7 +707,8 @@ correction words".
   (72%), 99% of what people type in chat (77%); and they come up over the word as you type.
 - Settings, About said messages aren't end-to-end encrypted, which they have been since 0.9.
 
-0.16.25 (Dec 23): Kainz's pull request (#5), with his icons and link previews; films play in a
+0.16.25 (Dec 23; never published, see 0.16.26, which has it all): Kainz's pull request (#5), with his icons
+and link previews; films play in a
 conversation; a custom status; lists that fold; the menu under a server's name; a ping the moment an update's
 out; and voice that keeps its place on a busy PC (Kainz's issue #6). Blue: "we have a pull request from
 [Kainz] please merge and push out a pyr update in the next version"; "make it so I can see the .mp4"; "Prog is

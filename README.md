@@ -44,10 +44,13 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   the **+** button, drag them in, or paste them with Ctrl+V. Animated GIFs play.
 - **GIF search**: type `/giphy` or `/klipy`, or click the GIF button (powered by GIPHY and
   KLIPY, each in its own tab; each server's owner turns them on with a free key).
-- **YouTube previews**, like Discord's: a YouTube link in chat shows the video's picture,
-  title and channel under its message; click it to watch on YouTube. A link written
-  `<like this>` shows none, as in Discord. They come straight from YouTube (only its own
-  addresses), and Settings → Appearance turns them off.
+- **YouTube plays in the chat** (0.16.26): a YouTube link shows the video's picture, title and
+  channel under its message, and Play plays it right there, in YouTube's own player, full screen
+  too. Scrolled away, or with another channel or a game open, it goes on in a corner, which you
+  can drag where you like; click its name to go back to its message. On Windows, with the web view
+  that comes with it; on Linux, Play opens it in your browser. A link written `<like this>` shows
+  nothing, as in Discord. The previews come straight from YouTube (only its own addresses), and
+  Settings → Appearance turns them off.
 - **Link previews** (0.16.25, by Kainz): any other page linked in chat shows its title, a few
   lines and its picture. They come inside the message, encrypted like the rest of it: the Pyr of
   whoever writes the link asks the page, and the people reading ask it nothing, so posting a
@@ -874,5 +877,6 @@ model (MIT OR Apache-2.0, run with tract, MIT OR Apache-2.0), spellbook (MPL-2.0
 spellcheck dictionaries (SCOWL, MIT AND BSD; RLA-ES, used under MPL-1.1; Grammalecte,
 MPL-2.0; see `crates/app/assets/dict/README.md`), its lists of everyday words (put in order by
 Tatoeba's sentences, CC BY 2.0 FR), lzma-rust2 for unpacking updates (Apache-2.0), Symphonia for
-reading sound files (MPL-2.0). GIF search is powered by GIPHY and KLIPY. Pyr's own soundboard sounds are made
+reading sound files (MPL-2.0), and on Windows webview2-com (MIT) and Microsoft's WebView2 loader
+(BSD, `installer/windows/WebView2Loader license.txt`) for YouTube's player. GIF search is powered by GIPHY and KLIPY. Pyr's own soundboard sounds are made
 by the app itself.

@@ -99,7 +99,24 @@ windows = { version = "0.62", features = [
     "Win32_Security",
     # Taking the graphics card away from the window, in development builds (graphics.rs).
     "Win32_Graphics_Direct3D12",
+    # (0.16.26) YouTube's player (webview/windows.rs): a page with no window, its pictures taken off it.
+    "Foundation",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "System",
+    "UI_Composition",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Direct3D11",
 ] }
+windows-numerics = "0.3"
+# (0.16.26) WebView2's calls. (Only its declarations: its loader is WebView2Loader.dll beside pyr.exe, opened
+# when a video's played, so Pyr starts without it too.)
+webview2-com = "0.39.1"
 # The window's HWND, for the tray icon to show and hide it.
 raw-window-handle = "0.6.2"
 # Copy picture: a picture and its file on the clipboard at once (the one arboard uses).

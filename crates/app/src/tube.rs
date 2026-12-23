@@ -1,0 +1,548 @@
+//! YouTube's videos, played in Pyr (0.16.26, Blue, once films sent in a conversation did: "same with youtube
+//! videos, allow them to play within PYr").
+//!
+//! Play on a link's card (`youtube`), and YouTube's own player opens in the picture's place, with its own
+//! buttons, bar, captions and quality: Pyr puts nothing over it, as YouTube asks. Its full screen button fills
+//! the screen. One plays at a time. Scrolled out of sight, or with another conversation open, it goes on in a
+//! corner, from where a click goes back to its message.
+//!
+//! What runs it is the PC's own browser part, with no window (`webview`). Where there's none (Linux, or a
+//! Windows without WebView2) the video opens in the browser, as it did before.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align2, Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
+use pyr_engine::state::AppState;
+use pyr_proto::control::{ChannelId, MessageId};
+
+use crate::app::{Act, PyrApp};
+use crate::webview::{Do, Mouse, Said, Size, Web};
+use crate::youtube::Video;
+use crate::{icons, theme};
+
+/// Pyr's page with YouTube's player in it. (`tell` is heard as `Said::Words`: "state 1", "volume 70",
+/// "error 150". The rest is how YouTube's player is spoken to: what its own IFrame API sends.)
+const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>Pyr</title><meta name="referrer" content="strict-origin-when-cross-origin">
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden}iframe{border:0;width:100%;height:100%;display:block}</style></head><body>
+<iframe id="p" src="https://www.youtube.com/embed/{id}?autoplay=1&playsinline=1&rel=0&enablejsapi=1&origin=https%3A%2F%2Fpyr.gg{start}" allow="autoplay; encrypted-media; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+<script>
+const tell = {tell}, it = document.getElementById("p"), at = "https://www.youtube.com", now = {};
+const say = (o) => it.contentWindow.postMessage(JSON.stringify(Object.assign({ id: "p", channel: "widget" }, o)), at);
+const ask = (func, ...args) => say({ event: "command", func, args });
+let heard = false;
+const calling = setInterval(() => heard ? clearInterval(calling) : say({ event: "listening" }), 200);
+addEventListener("message", (e) => {
+  if (e.origin !== at || e.source !== it.contentWindow) return;
+  let m; try { m = JSON.parse(e.data); } catch { return; }
+  if (!heard) { heard = true; ask("setVolume", {volume}); }
+  if (m.event === "onError") tell("error " + Number(m.info));
+  const i = m.info; if (!i || typeof i !== "object") return;
+  const was = { ...now }; Object.assign(now, i);
+  if (now.playerState !== was.playerState) tell("state " + Number(now.playerState));
+  if (now.volume !== was.volume || now.muted !== was.muted) tell("volume " + (now.muted ? 0 : Number(now.volume)));
+});
+const key = (k) => {
+  const t = now.currentTime || 0, v = now.volume ?? 100;
+  if (k === "play") ask(now.playerState === 1 || now.playerState === 3 ? "pauseVideo" : "playVideo");
+  if (k === "back") ask("seekTo", Math.max(0, t - 5), true);
+  if (k === "on") ask("seekTo", t + 5, true);
+  if (k === "up") { ask("unMute"); ask("setVolume", Math.min(100, v + 10)); }
+  if (k === "down") ask("setVolume", Math.max(0, v - 10));
+  if (k === "mute") ask(now.muted ? "unMute" : "mute");
+};
+</script></body></html>"#;
+
+/// Where the corner player's left top is: under the chat's top edge, on its right; on a page that's no chat, in
+/// its lower right corner; or where it was dragged to (`spot`), as much of it as there's room for.
+fn placed(room: Rect, chat: bool, spot: Option<Pos2>, window: Rect, size: Vec2) -> Pos2 {
+    let own = pos2(room.right() - size.x - 18.0, if chat { room.top() + 12.0 } else { room.bottom() - size.y - 18.0 });
+    let inside = Rect::from_min_max(window.min + vec2(6.0, 6.0), (window.max - size - vec2(6.0, 6.0)).max(window.min + vec2(6.0, 6.0)));
+    spot.unwrap_or(own).clamp(inside.min, inside.max)
+}
+
+/// The corner player's picture.
+const CORNER: Vec2 = vec2(320.0, 180.0);
+/// Its strip, over that.
+const STRIP: f32 = 34.0;
+/// As wide as YouTube's player is drawn at its own size; narrower, it's drawn smaller.
+const ROOMY: f32 = 576.0;
+/// The most pixels its picture has: more isn't seen, and each has to be brought from the graphics card.
+const MOST: f32 = 2560.0 * 1440.0;
+/// A window that's being dragged wider or narrower: its size once it's been the same for this long.
+const SETTLED: Duration = Duration::from_millis(120);
+
+/// Where a video was played: what was open then, and its message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Place {
+    home: bool,
+    dm: Option<(String, ChannelId)>,
+    key: String,
+    channel: ChannelId,
+    message: MessageId,
+}
+
+/// The video that's playing.
+pub struct Tube {
+    video: Video,
+    title: String,
+    place: Place,
+    web: Web,
+    size: Size,
+    /// The size it's to have, and since when.
+    next: Option<(Size, Instant)>,
+    hand: Hand,
+    /// YouTube's word for how it's going: 1 playing, 2 paused, 0 over, 3 loading; -1 not begun.
+    state: i32,
+    /// It's played at all.
+    played: bool,
+    /// When it was opened, and whether YouTube's player has said anything yet: till it does there's only black.
+    opened: Instant,
+    heard: bool,
+    /// Its full screen button's on, and Pyr's window fills the screen for it.
+    full: bool,
+    full_on: bool,
+    /// The pass its card was last drawn in.
+    seen: u64,
+    /// Whether it's told that it's watched.
+    watched: bool,
+    /// The volume it began with has been taken: from then on, what it says is what was turned.
+    turned: bool,
+}
+
+/// Tells the page what the mouse does over it.
+#[derive(Default)]
+struct Hand {
+    at: Option<(i32, i32)>,
+    held: bool,
+    /// The last press: when, where, and whether it was the second of two.
+    down: Option<(Instant, (i32, i32), bool)>,
+}
+
+impl Hand {
+    /// The pointer's at `at` (in the page's pixels; `over`: with nothing of Pyr's between them), and the button
+    /// was pressed or let go of in this frame.
+    fn does(&mut self, at: Option<(i32, i32)>, over: bool, pressed: bool, released: bool, now: Instant) -> Vec<Do> {
+        let mut out = Vec::new();
+        let on = at.filter(|_| over || self.held);
+        if let Some((x, y)) = on {
+            if self.at != on {
+                out.push(Do::Mouse(Mouse::Move, x, y, self.held));
+            }
+            if pressed && over && !self.held {
+                let twice = self.down.is_some_and(|(t, (a, b), second)| !second && now.duration_since(t) < Duration::from_millis(500) && (a - x).abs() <= 5 && (b - y).abs() <= 5);
+                out.push(Do::Mouse(if twice { Mouse::Twice } else { Mouse::Down }, x, y, true));
+                (self.down, self.held) = (Some((now, (x, y), twice)), true);
+            }
+        }
+        if released && self.held {
+            let (x, y) = on.or(self.at).unwrap_or_default();
+            out.push(Do::Mouse(Mouse::Up, x, y, false));
+            self.held = false;
+        }
+        if !over && !self.held && self.at.is_some() {
+            out.push(Do::Mouse(Mouse::Leave, 0, 0, false));
+            self.at = None;
+        } else if on.is_some() {
+            self.at = on;
+        }
+        out
+    }
+}
+
+/// How big the page is in a picture `r` big, where a point is `scale` pixels. (In a small one everything of its
+/// is drawn a little smaller: its buttons would cover most of the video.)
+fn sized(r: Vec2, scale: f32) -> Size {
+    let (w, h) = ((r.x * scale).round().max(2.0), (r.y * scale).round().max(2.0));
+    let k = (MOST / (w * h)).sqrt().min(1.0);
+    let smaller = (r.x / ROOMY).clamp(0.7, 1.0);
+    Size { w: (w * k).round() as u32, h: (h * k).round() as u32, scale: scale * k * smaller }
+}
+
+/// How far into its video a link starts, in seconds ("t=90", "t=1m30s", "start=90", an old one's "#t=90").
+pub fn start_of(url: &str) -> Option<u32> {
+    let tail = url.split_once(['?', '#']).map_or("", |(_, q)| q).split('#');
+    let said = tail.flat_map(|p| p.split('&')).find_map(|kv| kv.strip_prefix("t=").or_else(|| kv.strip_prefix("start=")))?;
+    let (mut all, mut n) = (0u32, 0u32);
+    let mut any = false;
+    for c in said.chars() {
+        match c.to_ascii_lowercase() {
+            d @ '0'..='9' => (n, any) = (n.checked_mul(10)?.checked_add(u32::from(d) - 48)?, true),
+            u @ ('h' | 'm' | 's') if any => {
+                let each = match u {
+                    'h' => 3600,
+                    'm' => 60,
+                    _ => 1,
+                };
+                (all, n) = (all.checked_add(n.checked_mul(each)?)?, 0);
+            }
+            _ => return None,
+        }
+    }
+    let all = all.checked_add(n)?;
+    (any && all > 0 && all < 360_000).then_some(all)
+}
+
+/// The page for a video: `v`'s ID has been looked at already (eleven letters, digits, `-` and `_`).
+fn page(v: &Video, volume: f32) -> String {
+    PAGE.replace("{id}", &v.id)
+        .replace("{start}", &start_of(&v.url).map_or(String::new(), |s| format!("&start={s}")))
+        .replace("{volume}", &((volume.clamp(0.0, 1.0) * 100.0).round() as i32).to_string())
+}
+
+impl Tube {
+    /// Whether it's this message's video.
+    pub fn is(&self, v: &Video, key: &str, message: MessageId) -> bool {
+        self.video.id == v.id && self.place.key == key && self.place.message == message
+    }
+
+    /// Whether it fills the screen.
+    pub fn covering(&self) -> bool {
+        self.full
+    }
+
+    /// The graphics card was opened again: its picture has to go to it once more.
+    pub fn again(&self) {
+        self.web.again();
+    }
+}
+
+impl PyrApp {
+    /// Play, on a video's card. It opens where the card's picture is, `r` big.
+    pub(crate) fn tube_play(&mut self, ctx: &egui::Context, st: &AppState, v: &Video, title: &str, key: &str, channel: ChannelId, message: MessageId, r: Vec2) {
+        if !crate::webview::can() {
+            ctx.open_url(egui::OpenUrl::new_tab(&v.url));
+            return;
+        }
+        // (One at a time, films and all.)
+        self.tube = None;
+        self.films.quiet();
+        let size = sized(r, ctx.pixels_per_point());
+        let web = Web::open(ctx, page(v, st.settings.film_volume), size);
+        let place = Place { home: self.ui.home, dm: self.ui.dm.clone(), key: key.to_string(), channel, message };
+        let seen = ctx.cumulative_pass_nr();
+        self.tube = Some(Tube { video: v.clone(), title: title.to_string(), place, web, size, next: None, hand: Hand::default(), state: -1, played: false, opened: Instant::now(), heard: false, full: false, full_on: false, seen, watched: true, turned: false });
+    }
+
+    /// The video's picture in `r`, on its card (the card's own picture, `still`, till there's one).
+    pub(crate) fn tube_here(&mut self, ui: &mut egui::Ui, r: Rect, round: CornerRadius, still: Option<(egui::TextureId, Rect)>) {
+        let pass = ui.ctx().cumulative_pass_nr();
+        if let Some(t) = &mut self.tube {
+            t.seen = pass;
+        }
+        self.tube_picture(ui, r, round, still, "card");
+    }
+
+    fn tube_picture(&mut self, ui: &mut egui::Ui, r: Rect, round: CornerRadius, still: Option<(egui::TextureId, Rect)>, wher: &'static str) {
+        let Some(t) = &mut self.tube else { return };
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+        p.rect_filled(r, round, Color32::BLACK);
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        // (If it says nothing for long, what it shows may say why.)
+        let there = t.heard || t.opened.elapsed() > Duration::from_secs(4);
+        match (t.web.picture().filter(|_| there), still) {
+            (Some((tex, _)), _) => {
+                p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex, whole));
+            }
+            (None, still) => {
+                if let Some((tex, uv)) = still {
+                    p.add(egui::epaint::RectShape::filled(r, round, Color32::from_gray(150)).with_texture(tex, uv));
+                }
+                crate::films::spinner(ui, r.center(), 20.0);
+            }
+        }
+        // The size it's to have. (While a window's being dragged, that's another each frame.)
+        let want = sized(r.size(), ctx.pixels_per_point());
+        if want == t.size {
+            t.next = None;
+        } else {
+            let since = t.next.filter(|n| n.0 == want).map_or_else(Instant::now, |n| n.1);
+            t.next = Some((want, since));
+            if since.elapsed() >= SETTLED {
+                (t.size, t.next) = (want, None);
+                t.web.does(Do::Size(want));
+            } else {
+                ctx.request_repaint_after(SETTLED - since.elapsed().min(SETTLED));
+            }
+        }
+        // The mouse on it is its own.
+        let resp = ui.interact(r, ui.id().with(("tube", wher)), Sense::click_and_drag());
+        let over = resp.contains_pointer() || resp.is_pointer_button_down_on();
+        let k = vec2(t.size.w as f32 / r.width().max(1.0), t.size.h as f32 / r.height().max(1.0));
+        let within = |q: Pos2| (((q.x - r.left()) * k.x).round() as i32, ((q.y - r.top()) * k.y).round() as i32);
+        let (at, pressed, released) = ctx.input(|i| {
+            let (down, up) = (i.pointer.primary_pressed(), i.pointer.primary_released());
+            // (A tap is over within a frame, and the pointer's gone with it: where it was, then.)
+            (if down || up { i.pointer.interact_pos() } else { i.pointer.latest_pos() }.map(within), down, up)
+        });
+        for what in t.hand.does(at, over, pressed, released, Instant::now()) {
+            t.web.does(what);
+        }
+        if over {
+            ctx.set_cursor_icon(t.web.cursor());
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("YouTube: {}", t.title)));
+    }
+
+    /// Hears what it says. Once a frame, before anything's drawn.
+    pub(crate) fn tube_hear(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        let Some(t) = &mut self.tube else { return };
+        let mut close = false;
+        for said in t.web.said() {
+            match said {
+                Said::Words(w) => {
+                    t.heard = true;
+                    let (what, n) = w.split_once(' ').unwrap_or((&w, ""));
+                    match (what, n.parse::<f32>()) {
+                        ("state", Ok(n)) => {
+                            t.state = n as i32;
+                            t.played |= t.state == 1;
+                        }
+                        ("volume", Ok(n)) => {
+                            let v = (n / 100.0).clamp(0.0, 1.0);
+                            let mine = st.settings.film_volume;
+                            // (It says how loud it is by itself first, before Pyr's word reaches it.)
+                            if !t.turned {
+                                t.turned = (v - mine).abs() < 0.011;
+                            } else if (v - mine).abs() > 0.011 && v > 0.0 {
+                                acts.push(Act::Settings(pyr_engine::config::Settings { film_volume: v, ..st.settings.clone() }));
+                            }
+                        }
+                        ("error", Ok(n)) => tracing::info!("a YouTube video can't be played here: {n}"),
+                        _ => {}
+                    }
+                }
+                Said::Full(on) => t.full = on,
+                Said::Link(u) if u.starts_with("https://") || u.starts_with("http://") => ctx.open_url(egui::OpenUrl::new_tab(u)),
+                Said::Link(_) => {}
+                Said::Over(why) => {
+                    tracing::warn!("YouTube's player ended: {why}");
+                    if !t.played {
+                        // (It was to be watched: in the browser, then.)
+                        ctx.open_url(egui::OpenUrl::new_tab(&t.video.url));
+                        acts.push(Act::Toast("Pyr couldn't play that video here, so it's open in your browser.".into(), false));
+                    }
+                    close = true;
+                }
+            }
+        }
+        if close {
+            self.tube_stop(ctx);
+        }
+    }
+
+    pub(crate) fn tube_stop(&mut self, ctx: &egui::Context) {
+        if self.tube.take().is_some_and(|t| t.full_on) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+        }
+    }
+
+    /// Whether anyone can see Pyr's window: it plays on without, but its pictures aren't taken.
+    pub(crate) fn tube_watched(&mut self, on: bool) {
+        if let Some(t) = self.tube.as_mut().filter(|t| t.watched != on) {
+            t.watched = on;
+            t.web.does(Do::Watched(on));
+        }
+    }
+
+    /// Filling the screen, once its own button for that is pressed. False (and out of it) otherwise.
+    pub(crate) fn tube_full_ui(&mut self, ctx: &egui::Context) -> bool {
+        let Some(t) = &mut self.tube else { return false };
+        if !t.full {
+            if std::mem::take(&mut t.full_on) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            }
+            return false;
+        }
+        if !std::mem::replace(&mut t.full_on, true) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+        }
+        t.seen = ctx.cumulative_pass_nr();
+        let keys = [(Key::Space, "play"), (Key::K, "play"), (Key::ArrowLeft, "back"), (Key::ArrowRight, "on"), (Key::ArrowUp, "up"), (Key::ArrowDown, "down"), (Key::M, "mute")];
+        let mut run: Vec<String> = Vec::new();
+        if crate::films::leaves(ctx) {
+            run.push("document.exitFullscreen()".into());
+        }
+        ctx.input_mut(|i| {
+            run.extend(keys.iter().filter(|(k, _)| i.consume_key(Modifiers::NONE, *k)).map(|(_, does)| format!("key(\"{does}\")")));
+        });
+        for line in run {
+            t.web.does(Do::Run(line));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
+            let r = ui.max_rect();
+            self.tube_picture(ui, r, CornerRadius::ZERO, None, "full");
+        });
+        true
+    }
+
+    /// Out of its card's sight: in a corner of the window, with its name, the way back to its message, and
+    /// Close over it. It can be dragged elsewhere by its name, and stays there till Pyr's closed.
+    pub(crate) fn tube_corner(&mut self, ctx: &egui::Context) {
+        let pass = ctx.cumulative_pass_nr();
+        let Some(t) = &self.tube else { return };
+        if t.seen == pass {
+            return;
+        }
+        // (Over when nobody could see its card: done with.)
+        if t.state == 0 && t.played {
+            self.tube = None;
+            return;
+        }
+        let title = if t.title.is_empty() { "YouTube".to_string() } else { t.title.clone() };
+        // (Under the window's own bar.)
+        let mut screen = ctx.content_rect();
+        screen.min.y += 24.0;
+        let chat = self.ui.chat_area.filter(|a| a.0 == pass).map(|a| a.1);
+        let room = chat.unwrap_or(screen);
+        let k = ((room.width() - 40.0) / CORNER.x).min((room.height() - STRIP - 40.0) / CORNER.y).clamp(0.55, 1.0);
+        let size = (CORNER * k).round();
+        let at = placed(room, chat.is_some(), self.ui.tube_spot, screen, size + vec2(0.0, STRIP));
+        let (mut stop, mut back, mut moved) = (false, false, None);
+        let shown = egui::Area::new(egui::Id::new("tube-corner")).order(egui::Order::Middle).fixed_pos(at).show(ctx, |ui| {
+            let (all, _) = ui.allocate_exact_size(size + vec2(0.0, STRIP), Sense::hover());
+            let p = ui.painter().clone();
+            p.add(egui::Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(all, theme::r(10)));
+            p.rect(all, theme::r(10), theme::SIDE(), Stroke::new(1.0f32, theme::LINE()), egui::StrokeKind::Outside);
+            let strip = Rect::from_min_size(all.min, vec2(all.width(), STRIP));
+            let button = |ui: &mut egui::Ui, x: f32, name: &'static str| {
+                let r = Rect::from_center_size(pos2(x, strip.center().y), vec2(26.0, 26.0));
+                let b = ui.interact(r, ui.id().with(name), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name);
+                if b.hovered() {
+                    ui.painter().rect_filled(r, theme::r(6), theme::HOVER());
+                }
+                b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
+                let ink = if b.hovered() { theme::TEXT() } else { theme::MUTED() };
+                (r.shrink(7.0), ink, b.clicked())
+            };
+            let (r, ink, hit) = button(ui, strip.right() - 18.0, "Close");
+            icons::close(&p, r, ink);
+            stop = hit;
+            let words = Rect::from_min_max(strip.min + vec2(12.0, 0.0), pos2(strip.right() - 38.0, strip.bottom()));
+            let b = ui.interact(words, ui.id().with("back"), Sense::click_and_drag());
+            b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Go to the video's message"));
+            if b.dragged() {
+                moved = Some(at + b.drag_delta());
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            }
+            let b = b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Go to its message. Drag to move it.");
+            back = b.clicked();
+            let ink = if b.hovered() { theme::LINK() } else { theme::TEXT() };
+            crate::emoji::paint_text(&p, pos2(words.left(), words.center().y), Align2::LEFT_CENTER, &title, theme::font(13.0), ink, Some(words.width()));
+            let low = CornerRadius { nw: 0, ne: 0, ..theme::r(10) };
+            self.tube_picture(ui, Rect::from_min_max(strip.left_bottom(), all.max), low, None, "corner");
+        });
+        // (Over a program that's open in Pyr's window too: that makes room for it.)
+        self.ui.overlay_rects.push(shown.response.rect);
+        if moved.is_some() {
+            self.ui.tube_spot = moved;
+        }
+        if stop {
+            self.tube_stop(ctx);
+        } else if back {
+            self.tube_back();
+        }
+    }
+
+    /// To the message the video was played from.
+    fn tube_back(&mut self) {
+        let Some(at) = self.tube.as_ref().map(|t| t.place.clone()) else { return };
+        self.ui.plugins_open = false;
+        self.ui.call_view = false;
+        self.ui.home = at.home;
+        self.ui.dm = at.dm;
+        if self.ui.dm.is_none() {
+            self.ui.server = Some(at.key.clone());
+            self.ui.channel.insert(at.key.clone(), at.channel);
+        }
+        self.ui.go_to = Some(crate::chat::GoTo { key: at.key, channel: at.channel, message: at.message, pages: 0 });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_links_time_is_where_it_starts() {
+        for (url, at) in [
+            ("https://youtu.be/dkvFcYBznPI?t=42", Some(42)),
+            ("https://www.youtube.com/watch?v=dkvFcYBznPI&t=1m30s", Some(90)),
+            ("https://www.youtube.com/watch?v=dkvFcYBznPI&t=1h2m3s&list=x", Some(3723)),
+            ("https://www.youtube.com/embed/dkvFcYBznPI?start=7", Some(7)),
+            ("https://www.youtube.com/watch?v=dkvFcYBznPI#t=15", Some(15)),
+            ("https://youtu.be/dkvFcYBznPI#t=1m", Some(60)),
+            ("https://www.youtube.com/watch?v=dkvFcYBznPI", None),
+            ("https://youtu.be/dkvFcYBznPI?t=0", None),
+            ("https://youtu.be/dkvFcYBznPI?t=1%22onload", None),
+            ("https://youtu.be/dkvFcYBznPI?t=99999999999", None),
+            ("https://youtu.be/dkvFcYBznPI?t=s", None),
+        ] {
+            assert_eq!(start_of(url), at, "{url}");
+        }
+    }
+
+    /// Nothing of what somebody wrote gets into the page but an ID that's been looked at and a number.
+    #[test]
+    fn the_page_has_only_the_video_and_when() {
+        let v = Video { id: "dkvFcYBznPI".into(), url: "https://youtu.be/dkvFcYBznPI?t=90&x=\"><script>alert(1)</script>".into() };
+        let p = page(&v, 0.7);
+        assert!(p.contains("/embed/dkvFcYBznPI?autoplay=1&") && p.contains("&start=90\"") && p.contains("ask(\"setVolume\", 70)"));
+        assert!(!p.contains("alert(1)") && p.matches("<script>").count() == 1);
+        for left in ["{id}", "{start}", "{volume}"] {
+            assert!(!p.contains(left), "{left}");
+        }
+        assert!(page(&v, 7.0).contains("setVolume\", 100)") && page(&v, f32::NAN).contains("setVolume\", 0)"));
+    }
+
+    #[test]
+    fn the_mouse_on_it_is_its_own() {
+        let t = Instant::now();
+        let mut h = Hand::default();
+        let said = |h: &mut Hand, at, over, down, up, ms| h.does(at, over, down, up, t + Duration::from_millis(ms)).iter().map(|d| if let Do::Mouse(m, x, y, held) = d { format!("{m:?} {x},{y}{}", if *held { " held" } else { "" }) } else { unreachable!() }).collect::<Vec<_>>();
+        // Nothing while it's elsewhere; once it's over it, where it goes, once each.
+        assert!(said(&mut h, Some((5, 5)), false, false, false, 0).is_empty());
+        assert_eq!(said(&mut h, Some((10, 10)), true, false, false, 10), ["Move 10,10"]);
+        assert!(said(&mut h, Some((10, 10)), true, false, false, 20).is_empty());
+        // A click, all in one frame.
+        assert_eq!(said(&mut h, Some((10, 11)), true, true, true, 30), ["Move 10,11", "Down 10,11 held", "Up 10,11"]);
+        // Another soon after is the second of two; the one after that isn't.
+        assert_eq!(said(&mut h, Some((11, 11)), true, true, true, 230), ["Move 11,11", "Twice 11,11 held", "Up 11,11"]);
+        assert_eq!(said(&mut h, Some((11, 11)), true, true, true, 330), ["Down 11,11 held", "Up 11,11"]);
+        // Dragged off its edge, it's still held; let go of out there, it's left.
+        assert_eq!(said(&mut h, Some((20, 11)), true, true, false, 1330), ["Move 20,11", "Down 20,11 held"]);
+        assert_eq!(said(&mut h, Some((-30, 11)), false, false, false, 1340), ["Move -30,11 held"]);
+        assert_eq!(said(&mut h, Some((-31, 11)), false, false, true, 1350), ["Move -31,11 held", "Up -31,11", "Leave 0,0"]);
+        assert!(said(&mut h, Some((-40, 11)), false, false, false, 1360).is_empty());
+        // The pointer gone from the window altogether.
+        assert_eq!(said(&mut h, Some((3, 3)), true, false, false, 1370), ["Move 3,3"]);
+        assert_eq!(said(&mut h, None, false, false, false, 1380), ["Leave 0,0"]);
+        // A press that began elsewhere isn't its.
+        assert!(said(&mut h, Some((3, 3)), false, true, false, 1390).is_empty());
+    }
+
+    #[test]
+    fn the_corner_keeps_out_of_the_way_and_in_the_window() {
+        let (window, size) = (Rect::from_min_max(pos2(0.0, 24.0), pos2(1200.0, 820.0)), vec2(320.0, 214.0));
+        let chat = Rect::from_min_max(pos2(312.0, 72.0), pos2(890.0, 660.0));
+        assert_eq!(placed(chat, true, None, window, size), pos2(890.0 - 338.0, 84.0));
+        assert_eq!(placed(window, false, None, window, size), pos2(862.0, 820.0 - 232.0));
+        // Dragged somewhere, it's there on every page, and never out of the window.
+        assert_eq!(placed(chat, true, Some(pos2(400.0, 300.0)), window, size), pos2(400.0, 300.0));
+        assert_eq!(placed(window, false, Some(pos2(-90.0, 5000.0)), window, size), pos2(6.0, 820.0 - 220.0));
+        // (A window with hardly any room.)
+        assert_eq!(placed(window, false, Some(pos2(50.0, 50.0)), Rect::from_min_max(pos2(0.0, 24.0), pos2(200.0, 100.0)), size), pos2(6.0, 30.0));
+    }
+
+    #[test]
+    fn its_as_big_as_its_seen_and_no_bigger_than_it_need_be() {
+        let card = sized(vec2(404.0, 227.0), 1.5);
+        assert_eq!((card.w, card.h), (606, 341));
+        assert!((card.scale - 1.5 * 404.0 / 576.0).abs() < 0.001 && (sized(vec2(320.0, 180.0), 1.0).scale - 0.7).abs() < 0.001);
+        assert_eq!(sized(vec2(900.0, 506.0), 1.25).scale, 1.25);
+        let big = sized(vec2(2560.0, 1440.0), 1.5);
+        assert_eq!((big.w, big.h), (2560, 1440));
+        assert!((big.scale - 1.0).abs() < 0.001);
+        assert!(sized(vec2(0.0, 0.0), 1.0).w >= 2);
+    }
+}

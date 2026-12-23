@@ -1623,7 +1623,8 @@ impl PyrApp {
             "Emoji graphics: Twemoji by Twitter, Inc. and other contributors, licensed CC-BY 4.0. Emoji names: Emojibase (MIT). GIF search \
              powered by GIPHY and KLIPY. Voice isolation: DeepFilterNet (MIT/Apache-2.0) and RNNoise (BSD). Spellcheck: spellbook (MPL-2.0) \
              with dictionaries from SCOWL (MIT/BSD), RLA-ES (MPL-1.1) and Grammalecte (MPL-2.0), and how often words are used from \
-             Tatoeba's sentences (CC BY 2.0 FR). Reading sound files for the soundboard: \
+             Tatoeba's sentences (CC BY 2.0 FR). YouTube's player on Windows runs in Microsoft's WebView2 (its loader BSD, webview2-com \
+             MIT). Reading sound files for the soundboard: \
              Symphonia (MPL-2.0). Pyr's own soundboard sounds are synthesized by Pyr (no recordings).",
         );
         report
@@ -1655,8 +1656,13 @@ fn moving_pictures(ui: &mut egui::Ui, draft: &mut Settings) {
         ui,
         &mut draft.youtube_previews,
         "Show previews of YouTube links",
-        "A YouTube link in chat shows the video's picture, title and channel under its message; click it to watch on YouTube. Pyr \
-         asks YouTube for them, so YouTube sees your PC's address asking.",
+        if crate::webview::can() {
+            "A YouTube link in chat shows the video's picture, title and channel under its message. Play plays it right there, and its \
+             title opens it on YouTube. Pyr asks YouTube for them, so YouTube sees your PC's address asking."
+        } else {
+            "A YouTube link in chat shows the video's picture, title and channel under its message; click it to watch on YouTube. Pyr \
+             asks YouTube for them, so YouTube sees your PC's address asking."
+        },
     );
     toggle_row(
         ui,

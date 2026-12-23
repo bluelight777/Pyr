@@ -427,6 +427,7 @@ impl PyrApp {
                     // messages, set right after), so none load from it.
                     let clip = ui.clip_rect();
                     self.ui.load_rect = Some(if memo.is_some() { clip.expand2(vec2(0.0, clip.height())) } else { Rect::NOTHING });
+                    self.ui.chat_area = Some((ui.ctx().cumulative_pass_nr(), clip));
                     if room > 0.0 {
                         ui.add_space(room);
                     }
@@ -1128,7 +1129,7 @@ impl PyrApp {
                 // (0.16.5) And YouTube links, the video's preview (unless turned off).
                 if self.ui.youtube_previews {
                     for v in crate::youtube::links_in(&content) {
-                        self.youtube_embed(ui, &v);
+                        self.youtube_embed(ui, st, &v, &key, m.channel_id, m.id);
                     }
                 }
                 // And any other page, what it says about itself.

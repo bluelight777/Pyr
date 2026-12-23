@@ -68,6 +68,13 @@ impl Films {
     pub fn covering(&self) -> bool {
         self.full.is_some()
     }
+
+    /// The one that's playing waits: something else plays.
+    pub fn quiet(&self) {
+        for p in self.open.values().filter_map(|f| f.player.as_ref()).filter(|p| p.playing()) {
+            p.play(false);
+        }
+    }
 }
 
 /// "0:07", "12:30", "1:02:03".
@@ -109,6 +116,13 @@ fn paint(p: &egui::Painter, r: Rect, tex: egui::TextureId, turn: u8, round: Corn
     p.add(egui::Shape::mesh(m));
 }
 
+/// Whether what fills the screen is being left: Escape, or F. (The key's taken: ask only while something does.
+/// 0.16.25 asked in every frame, film or not, so Escape closed nothing else in Pyr; it was caught before it went
+/// out.)
+pub fn leaves(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::F))
+}
+
 /// The shade behind a film's bar: darker towards its bottom.
 fn shade(p: &egui::Painter, r: Rect, how: f32) {
     let dark = Color32::from_black_alpha((190.0 * how) as u8);
@@ -140,7 +154,7 @@ fn again_sign(p: &egui::Painter, c: egui::Pos2, s: f32, ink: Color32) {
     p.add(egui::Shape::convex_polygon(vec![tip + vec2(-0.62 * s, -0.12 * s), tip + vec2(0.16 * s, -0.62 * s), tip + vec2(0.24 * s, 0.34 * s)], ink, Stroke::NONE));
 }
 
-fn spinner(ui: &egui::Ui, c: egui::Pos2, r: f32) {
+pub fn spinner(ui: &egui::Ui, c: egui::Pos2, r: f32) {
     let a0 = ui.input(|i| i.time) as f32 * 4.5;
     ui.painter().add(egui::Shape::line((0..16).map(|i| c + r * egui::Vec2::angled(a0 + i as f32 * 0.28)).collect(), Stroke::new(3.0f32, Color32::from_white_alpha(225))));
     ui.ctx().request_repaint_after(Duration::from_millis(33));
@@ -454,6 +468,7 @@ impl PyrApp {
         }
         // One at a time.
         if f.player.as_ref().is_some_and(Player::playing) && asked.toggle {
+            self.tube = None;
             for (_, other) in self.films.open.iter_mut().filter(|(id, _)| **id != a.id) {
                 if let Some(p) = &other.player {
                     p.play(false);
@@ -482,8 +497,7 @@ impl PyrApp {
     /// A film filling the whole screen. False (and out of it) when there's none.
     pub(crate) fn film_full_ui(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) -> bool {
         let there = self.films.full.clone().filter(|(k, a)| self.films.open.contains_key(&a.id) && st.server(k).is_some());
-        let leave = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape) || i.consume_key(Modifiers::NONE, Key::F));
-        let Some((server, a)) = there.filter(|_| !leave) else {
+        let Some((server, a)) = there.filter(|_| !leaves(ctx)) else {
             self.films.full = None;
             if std::mem::take(&mut self.films.full_on) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));

@@ -137,7 +137,7 @@ gives someone a role, lets them read what came before. Messages from before 0.9 
 they were stored (not encrypted). There's no forward secrecy against a stolen identity: with
 someone's identity file, their history can be fetched and opened, as it could be read
 before. Third parties: GIF links, YouTube links and pyr.gg invite cards in messages are fetched
-by the reading Pyrs, as before, each only from its own site.
+by the reading Pyrs, as before, each only from its own site, and a YouTube video only once it's played.
 
 **Links' cards** (0.16.25, `app::links`; Kainz's): what a page says of itself (its Open Graph and
 Twitter tags) and its picture. The Pyr of whoever writes the link reads the page, starting as it's
@@ -467,6 +467,31 @@ picture's in: a two-hour film starts, and jumps to its middle, without the rest 
 - **Left alone**, two seconds after its end or twenty paused, it lets go of its decoder, what's open of
   it and the speakers (a PC doesn't go to sleep while a sound stream's open); played on, it starts them
   again from the last whole picture, and nothing's shown twice or left out.
+
+## YouTube in the chat (0.16.26)
+
+Play on a YouTube link's card, and YouTube's own player runs in the card (`app::tube`), with nothing of
+Pyr's over it. It's YouTube's embedded player as any website has it, spoken to as its IFrame API does.
+
+- **It has no window** (`app::webview`). On Windows the browser is WebView2, which comes with Windows and
+  runs in processes of its own. A window laid over Pyr's wouldn't scroll with the chat, and Pyr's menus
+  would be under it. So the page draws onto a visual that's on no screen, Windows.Graphics.Capture takes its
+  pictures off that (as it does a window's for a share), and they're shown as any video in Pyr is: skins'
+  corners fit it, menus go over it. The mouse goes to it as positions in its picture, and it says which
+  cursor it'd have. It's as big as it's seen, up to 2560 by 1440.
+- **The page is Pyr's own**, given to the browser from inside Pyr at `https://pyr.gg/player`: nothing's asked
+  of pyr.gg. YouTube wants to know who's showing a video, and won't play one for a page with no address.
+  What goes in it is the video's ID (eleven letters, digits, `-` and `_`) and a number of seconds.
+- **What it may do is play.** Private browsing, in a folder that's deleted when it's closed; no permissions,
+  downloads, dialogs or developer tools; it can't leave its page, and a link in it opens in the browser.
+  YouTube sees what it'd see from a browser that isn't signed in.
+- **One at a time**, films included. With less than half of its card in sight it's drawn in a corner instead
+  (the same picture, so it doesn't stop), over a program that's open in Pyr's window too. While nobody can
+  see Pyr's window it plays on, but no pictures are taken. Its volume is the films' (`film_volume`).
+- **What it costs**: Pyr's own memory hardly changes. WebView2's processes took 220 MB with a video playing on
+  Blue's PC, and end when it's closed.
+- **Without it** (Linux, a Windows with no WebView2, or the loader gone from beside pyr.exe), Play opens the
+  browser. Pyr isn't linked to that loader, so it starts either way.
 
 ## Zooming in on a share (0.16.24)
 

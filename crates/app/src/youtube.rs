@@ -1,6 +1,6 @@
 //! YouTube links in chat show a preview under their message (0.16.5), like Discord's: the
-//! video's picture with a play button, its title and its channel. Clicking it opens the video
-//! in the browser.
+//! video's picture with a play button, its title and its channel. Play plays it right there where it can
+//! (`tube`, 0.16.26); its title opens it in the browser, and so does Play where it can't.
 //!
 //! What's shown comes straight from YouTube: the title and channel from its oEmbed address
 //! (no key needed), the picture from its picture server. Only YouTube's own addresses are
@@ -301,11 +301,11 @@ const CARD_W: f32 = 432.0;
 
 impl crate::app::PyrApp {
     /// A YouTube link's preview under its message: a card with "YouTube", the channel, the
-    /// title (click it, or the picture, to open the video in the browser) and the picture with a
-    /// play button. It's that size from the start (nothing in the chat moves when it comes in),
+    /// title (click it to open the video in the browser) and the picture with a play button (click it
+    /// to play it here). It's that size from the start (nothing in the chat moves when it comes in),
     /// unless YouTube says the video's gone (then it's a small card that says so), won't say
     /// what it's called (no channel line) or can't be reached (no card).
-    pub(crate) fn youtube_embed(&mut self, ui: &mut egui::Ui, v: &Video) {
+    pub(crate) fn youtube_embed(&mut self, ui: &mut egui::Ui, st: &pyr_engine::state::AppState, v: &Video, server: &str, channel: pyr_proto::control::ChannelId, message: pyr_proto::control::MessageId) {
         use crate::theme;
         use egui::{Color32, CursorIcon, Rect, Sense, Stroke, pos2, vec2};
         let w = ui.available_width().min(CARD_W);
@@ -348,6 +348,20 @@ impl crate::app::PyrApp {
         let x = card.left() + 4.0 + 12.0;
         let mut y = card.top() + 12.0;
         p.text(pos2(x, y), egui::Align2::LEFT_TOP, "YouTube", theme::font(12.0), theme::DIM());
+        // (0.16.26) While it plays here: Close, clear of the player (YouTube wants nothing over that).
+        let playing = self.tube.as_ref().is_some_and(|t| t.is(v, server, message));
+        if playing {
+            let r = Rect::from_center_size(pos2(card.right() - 23.0, card.top() + 20.0), vec2(24.0, 24.0));
+            let resp = ui.interact(r, ui.id().with(("yt-close", &v.id, message)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Close");
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close the video"));
+            if resp.hovered() {
+                p.rect_filled(r, theme::r(6), theme::HOVER());
+            }
+            crate::icons::close(&p, r.shrink(6.5), if resp.hovered() { theme::TEXT() } else { theme::MUTED() });
+            if resp.clicked() {
+                self.tube_stop(ui.ctx());
+            }
+        }
         if gone {
             p.text(pos2(x, y + 20.0), egui::Align2::LEFT_TOP, "This video isn't available", theme::bold_font(15.0), theme::MUTED());
             ui.add_space(4.0);
@@ -400,10 +414,22 @@ impl crate::app::PyrApp {
         // The picture (the 16:9 band out of YouTube's 4:3 one), and a play button over it.
         let pic = Rect::from_min_size(pos2(x, y), vec2(inner, pic_h));
         let tex = picture.as_ref().and_then(|bytes| self.images.get(ui.ctx(), &key, Some(bytes.clone()), 480).frame(0.0).map(|(t, _)| t));
+        let band = Rect::from_min_max(pos2(0.0, 0.125), pos2(1.0, 0.875));
+        // It plays there, while enough of it can be seen. (Otherwise it's in the corner: see `tube`.)
+        let shown = pic.intersect(ui.clip_rect());
+        if self.tube.as_ref().is_some_and(|t| t.is(v, server, message)) {
+            if shown.is_positive() && shown.area() >= pic.area() * 0.5 {
+                self.tube_here(ui, pic, theme::r(6), tex.map(|t| (t, band)));
+            } else {
+                p.rect_filled(pic, theme::r(6), theme::SIDE());
+                p.text(pic.center(), egui::Align2::CENTER_CENTER, "Playing in the corner", theme::font(13.0), theme::MUTED());
+            }
+            ui.add_space(4.0);
+            return;
+        }
         match tex {
             Some(t) => {
-                let uv = Rect::from_min_max(pos2(0.0, 0.125), pos2(1.0, 0.875));
-                p.add(egui::epaint::RectShape::filled(pic, theme::r(6), Color32::WHITE).with_texture(t, uv));
+                p.add(egui::epaint::RectShape::filled(pic, theme::r(6), Color32::WHITE).with_texture(t, band));
             }
             None => {
                 p.rect_filled(pic, theme::r(6), theme::SIDE());
@@ -419,9 +445,12 @@ impl crate::app::PyrApp {
         p.circle_stroke(c, 28.0, Stroke::new(2.0f32, Color32::from_white_alpha(if hot { 230 } else { 150 })));
         crate::icons::play(&p, Rect::from_center_size(c, vec2(33.0, 33.0)), Color32::WHITE);
         if ready {
-            let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Watch on YouTube");
+            let here = crate::webview::can();
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, if here { "Play the video" } else { "Watch on YouTube" }));
+            let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if here { "Play" } else { "Watch on YouTube" });
             if resp.clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(&v.url));
+                let title = info.as_ref().map_or("", |i| i.title.as_str());
+                self.tube_play(ui.ctx(), st, v, title, server, channel, message, pic.size());
             }
         }
         ui.add_space(4.0);

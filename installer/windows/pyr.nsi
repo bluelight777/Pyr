@@ -358,6 +358,11 @@ Section "Pyr" SecApp
   SetOutPath "$INSTDIR"
   File "/oname=README.txt" "../../README.md"
   File "/oname=Inter font license.txt" "../../crates/app/assets/fonts/OFL.txt"
+  ; (0.16.26) What opens Windows' own web view, for YouTube's player (Microsoft's, from its WebView2 package). A
+  ; Pyr that's played a video holds it, so it's set aside like the connector.
+  !insertmacro SetAsideFile "WebView2Loader.dll"
+  File "WebView2Loader.dll"
+  File "WebView2Loader license.txt"
   ; (0.16.26) What updates that brought only what changed left in the folder they work in (crates/parts);
   ; what's still running from there stays for another time.
   RMDir /r "$INSTDIR\update"
@@ -466,6 +471,9 @@ Section "Uninstall"
   Delete "$INSTDIR\pyr-mcp.exe.old"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\Inter font license.txt"
+  Delete "$INSTDIR\WebView2Loader.dll"
+  Delete "$INSTDIR\WebView2Loader.dll.old"
+  Delete "$INSTDIR\WebView2Loader license.txt"
   Delete "$INSTDIR\vps\pyr-server-linux-x86_64"
   Delete "$INSTDIR\vps\pyr-server-linux-aarch64"
   RMDir "$INSTDIR\vps"
