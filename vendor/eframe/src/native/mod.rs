@@ -1,4 +1,6 @@
 mod app_icon;
+#[cfg(feature = "wgpu")]
+mod away;
 mod epi_integration;
 mod event_loop_context;
 mod redraws;

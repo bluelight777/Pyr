@@ -1468,6 +1468,43 @@ impl eframe::App for PyrApp {
         true
     }
 
+    /// (0.16.24) The graphics card went away under the window: its driver was restarted, Windows took it
+    /// back, or it had no memory left. eframe opens it again on the same window (see vendor/eframe's
+    /// `away.rs`), and nothing else notices: the call, a screen share and what's typed carry on. Before,
+    /// Pyr closed and started again, out of the call and back, and the fourth time it stayed closed
+    /// (Le1f, Dec 23: "keeps cutting out", more when he shared his screen).
+    fn card_gone(&mut self, why: &str) {
+        crate::watchdog::reopening(true);
+        let memory = crate::watchdog::pc_memory_in_use().map(|m| format!(", the PC's memory {m}% in use")).unwrap_or_default();
+        tracing::warn!("the graphics card went away under the window ({why}{memory}); opening it again");
+        // (Not a trace of it may be left: see `Painter::close`.)
+        crate::the_cards_queue(None);
+    }
+
+    fn card_back(&mut self, ctx: &egui::Context, card: &eframe::egui_wgpu::RenderState) {
+        crate::the_cards_queue(Some(card.queue.clone()));
+        // There's nothing on it: every picture's made again as it's next shown, the letters first.
+        theme::install_fonts(ctx, None);
+        self.looks.wear_again();
+        self.images.forget_all();
+        self.textures.clear();
+        self.ui.preview_tex = None;
+        self.poker.cloth = None;
+        crate::emoji::forget(ctx);
+        crate::casino::pics::forget();
+        ctx.data_mut(|d| d.remove_by_type::<egui::TextureHandle>());
+        crate::watchdog::reopening(false);
+        let is = card.adapter.get_info();
+        tracing::info!("the window's drawn by {} again ({:?})", is.name, is.backend);
+        // (Why, once, when it's the PC that's full: bug reports 105 and 108, 98% in use.)
+        static TOLD: std::sync::Once = std::sync::Once::new();
+        if let Some(load) = crate::watchdog::pc_memory_in_use().filter(|m| *m >= 90) {
+            TOLD.call_once(|| {
+                self.ui.toasts_waiting.push((format!("Your PC's memory is {load}% full, and the graphics card had none left for Pyr's window for a moment. Closing programs you aren't using helps."), false));
+            });
+        }
+    }
+
     /// (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
     /// them there on X11 and Windows (see `images::wayland_drops`).
     #[cfg(target_os = "linux")]
@@ -1475,16 +1512,20 @@ impl eframe::App for PyrApp {
         crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` makes the window crash once the
-        // way it does when the graphics card goes away, to see it opened again (see `main`).
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))]
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` takes the graphics card away from the
+        // window every so many seconds, for real, to see it opened again.
         #[cfg(debug_assertions)]
-        {
-            static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-            if let Some(secs) = pyr_proto::env_var("DEV_GPU_LOST").and_then(|v| v.parse::<f64>().ok()) {
-                if ctx.input(|i| i.time) > secs && !FIRED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    panic!("Error in Surface::present: Parent device is lost (made up: PYR_DEV_GPU_LOST)");
-                }
+        if let (Some(every), Some(card)) = (pyr_proto::env_var("DEV_GPU_LOST").and_then(|v| v.parse::<f64>().ok()), frame.wgpu_render_state()) {
+            static NEXT: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
+            let (now, mut next) = (ctx.input(|i| i.time), NEXT.lock().unwrap_or_else(|e| e.into_inner()));
+            if *next == 0.0 {
+                *next = now + every;
+            } else if now >= *next {
+                *next = now + every;
+                tracing::warn!("PYR_DEV_GPU_LOST: taking the graphics card away");
+                crate::graphics::take_away(card);
             }
         }
         crate::watchdog::step("starting a frame");

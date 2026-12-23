@@ -426,8 +426,11 @@ pub fn display_font(name: &str, size: f32) -> egui::FontId {
 }
 
 pub fn install_fonts(ctx: &egui::Context, skin: Option<SkinFonts>) {
-    FONTS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let made = FONTS_MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut fonts = FontDefinitions::default();
+    // (A family nothing's written in: egui keeps the fonts it has when it's given the same ones, and
+    // after the graphics card's been opened again their letters have to go to it once more.)
+    fonts.families.insert(FontFamily::Name(format!("made-{made}").into()), vec!["inter".into()]);
     fonts
         .font_data
         .insert("inter".into(), Arc::new(FontData::from_static(include_bytes!("../assets/fonts/Inter-Regular.otf"))));

@@ -105,6 +105,12 @@ impl Looks {
         Looks { config_dir, trying: None, worn: None, problem: None, preview_checked: None, preview_stamp }
     }
 
+    /// The graphics card was opened again, with nothing on it: the skin (its picture, its fonts) is put on
+    /// again at the next `step`.
+    pub fn wear_again(&mut self) {
+        self.worn = None;
+    }
+
     /// Try `files` (a skin sent in) instead of the one in use, until `stop_trying`.
     pub fn try_on(&mut self, what: Trial, name: String, files: Vec<(String, Vec<u8>)>) {
         self.trying = Some(Trying::new(what, name, files));

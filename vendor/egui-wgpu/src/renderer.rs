@@ -664,16 +664,17 @@ impl Renderer {
 
         let (texture, to, bind_group) = if let Some(pos) = image_delta.pos {
             // update the existing texture
-            let Texture {
-                texture,
+            // (Pyr 0.16.24: none, once the graphics card's been opened again: see
+            // `winit::Painter::open_again`. It was a panic.)
+            let Some(Texture {
+                texture: Some(texture),
                 bind_group,
-                options,
-            } = self
-                .textures
-                .remove(&id)
-                .expect("Tried to update a texture that has not been allocated yet.");
-            let texture = texture.expect("Tried to update user texture.");
-            let options = options.expect("Tried to update user texture.");
+                options: Some(options),
+            }) = self.textures.remove(&id)
+            else {
+                log::warn!("there's no texture {id:?} to put part of a picture on");
+                return;
+            };
 
             (
                 texture,

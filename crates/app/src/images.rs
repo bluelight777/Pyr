@@ -270,6 +270,13 @@ impl Default for Images {
 }
 
 impl Images {
+    /// The graphics card was opened again, with nothing on it: each picture's made into a texture again
+    /// when it's next shown.
+    pub fn forget_all(&mut self) {
+        let accents = std::mem::take(&mut self.accents);
+        *self = Images { accents, ..Images::default() };
+    }
+
     /// The texture for `key`, decoding `file` (once) if needed, every frame of a moving
     /// picture. `max_side` limits the size: one that's been decoded smaller than is wanted now is
     /// decoded again, and shown as it is meanwhile.

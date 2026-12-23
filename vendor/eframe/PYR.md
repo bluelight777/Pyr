@@ -1,8 +1,33 @@
 # Pyr's copy of eframe 0.33.3
 
 crates.io's eframe 0.33.3 (MIT OR Apache-2.0), with what eframe 0.37 does on Wayland backported
-(Pyr 0.16.21, egui#5136 and #8326), and the window laid out and painted no more than it has to be
-(Pyr 0.16.24). Patched in by Pyr's Cargo.toml.
+(Pyr 0.16.21, egui#5136 and #8326), the window laid out and painted no more than it has to be, and a
+graphics card that goes away opened again (Pyr 0.16.24). Patched in by Pyr's Cargo.toml.
+
+## The graphics card goes away, and the window stays (0.16.24)
+
+A graphics card can go away under a window: its driver's restarted or updated, Windows takes it back, or
+it has no memory left for something. wgpu's way to say so is a panic in the middle of a frame, and
+textures and buffers that aren't there. Pyr closed and started again then, out of the call and back in,
+three times at the most (Le1f, Dec 23: "keeps cutting out", more when he shared his screen; the fourth
+time, "Pyr ran into a problem and has to close"). Now, with wgpu:
+
+- everything the painter does with the card is caught (`Painter::guarded`, vendor/egui-wgpu/src/winit.rs),
+  and why it went is kept (`Painter::gone`: wgpu's device lost callback, its uncaptured errors, a panic);
+- before the next frame, all of it's let go of and opened anew on the same window (`WgpuWinitRunning::card`
+  in `src/native/wgpu_integration.rs`), at once, then less and less often for half a minute
+  (`src/native/away.rs`). The app runs on meanwhile, and nothing's painted. After that, or gone eight
+  times in a minute, it panics as it did, and whoever runs the window can start the program again;
+- the app hears of both: `App::card_gone` (let go of any `RenderState`: DirectX gives a program one device
+  for a card, the old one for as long as anything has it) and `App::card_back` (make every texture again,
+  the fonts' too).
+
+`crates/app/examples/card_lost.rs` takes the card away for real (`ID3D12Device5::RemoveDevice`, this program's
+hold on it alone) and compares pictures of the window: the same to the pixel, back in under 0.4 s on Blue's
+PC. A development build of Pyr with `PYR_DEV_GPU_LOST=<seconds>` has it happen every so many seconds. With
+OpenGL (`glow`) it's as it was.
+
+`away.rs` has tests of its own, run among Pyr's app's (`eframes_away`), as `redraws.rs` has.
 
 ## The window rests (0.16.24)
 

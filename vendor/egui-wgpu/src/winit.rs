@@ -7,7 +7,26 @@ use crate::{
     capture::{CaptureReceiver, CaptureSender, CaptureState, capture_channel},
 };
 use egui::{Context, Event, UserData, ViewportId, ViewportIdMap, ViewportIdSet};
-use std::{num::NonZeroU32, sync::Arc};
+use std::{cell::Cell, num::NonZeroU32, sync::Arc};
+
+thread_local! {
+    static PAINTING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// (Pyr, 0.16.24) Whether this thread's at work with the graphics card for a [`Painter`]. A panic then is
+/// caught by it: the card went away (see [`Painter::gone`]), and the program carries on.
+pub fn painting() -> bool {
+    PAINTING.get()
+}
+
+/// (Pyr, 0.16.24) Why the card's gone, once it is: said by wgpu, whenever and wherever it finds out.
+type Gone = Arc<std::sync::Mutex<Option<String>>>;
+
+fn say(gone: &Gone, why: String) {
+    if let Ok(mut g) = gone.lock() {
+        g.get_or_insert(why);
+    }
+}
 
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
@@ -41,6 +60,8 @@ pub struct Painter {
 
     /// Videos' next frames, for the next paint (Pyr 0.16.24).
     videos: Vec<(epaint::TextureId, Arc<dyn crate::video::Frame>)>,
+
+    gone: Gone,
 }
 
 impl Painter {
@@ -82,13 +103,96 @@ impl Painter {
             capture_tx,
             capture_rx,
             videos: Vec::new(),
+            gone: Gone::default(),
         }
+    }
+
+    /// (Pyr, 0.16.24) Why the graphics card's gone, if it is: its driver was restarted, Windows took it
+    /// back, or it had no memory left for something. Nothing's painted then, until it's been opened again
+    /// ([`Self::close`], [`Self::open_again`] and [`Self::set_window`]).
+    pub fn gone(&self) -> Option<String> {
+        self.gone.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Something done with the card, which wgpu may stop with a panic when it's gone (presenting on one
+    /// that's gone does): `None` then, and [`Self::gone`] says why.
+    pub fn guarded<R>(&mut self, what: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let was = PAINTING.replace(true);
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| what(self)));
+        PAINTING.set(was);
+        match done {
+            Ok(r) => Some(r),
+            Err(panic) => {
+                let said = panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()));
+                say(&self.gone, said.unwrap_or_else(|| "it stopped".to_owned()));
+                None
+            }
+        }
+    }
+
+    /// Lets go of the card and everything on it: the textures, the windows' surfaces, all of it. (Clones
+    /// of [`Self::render_state`] kept elsewhere have to go first: DirectX gives a program one device for a
+    /// card, and it's the old one for as long as anything still has it.)
+    pub fn close(&mut self) {
+        self.videos.clear();
+        let capture = self.screen_capture_state.take();
+        let (depth, msaa) = (
+            std::mem::take(&mut self.depth_texture_view),
+            std::mem::take(&mut self.msaa_texture_view),
+        );
+        let surfaces = std::mem::take(&mut self.surfaces);
+        let state = self.render_state.take();
+        self.guarded(|_| drop((capture, depth, msaa)));
+        self.guarded(|_| drop(surfaces));
+        self.guarded(|_| drop(state));
+    }
+
+    /// Ready to open a card anew, after [`Self::close`]: the next [`Self::set_window`] does.
+    pub async fn open_again(&mut self) {
+        // (Which cards there are is asked again: the old answer's from before.)
+        self.instance = self.configuration.wgpu_setup.new_instance().await;
+        self.gone = Gone::default();
+    }
+
+    /// wgpu says when the card's gone, and what went wrong with it; neither stops the program.
+    fn watch(&self, state: &RenderState) {
+        let gone = self.gone.clone();
+        state
+            .device
+            .set_device_lost_callback(move |why, said| say(&gone, format!("{why:?}: {said}")));
+        let gone = self.gone.clone();
+        state
+            .device
+            .on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+                log::error!("the graphics card: {e}");
+                say(&gone, e.to_string());
+            }));
     }
 
     /// A video's next frame, onto its texture at the next paint (Pyr 0.16.24, see `video`).
     pub fn put_video(&mut self, id: epaint::TextureId, frame: Arc<dyn crate::video::Frame>) {
         self.videos.retain(|v| v.0 != id);
         self.videos.push((id, frame));
+    }
+
+    /// (Pyr, 0.16.24) Textures egui made or let go of, when the window isn't being painted.
+    pub fn update_textures(&mut self, delta: &epaint::textures::TexturesDelta) {
+        if self.gone().is_some() {
+            return;
+        }
+        self.guarded(|p| {
+            let Some(state) = &p.render_state else { return };
+            let mut renderer = state.renderer.write();
+            for (id, image) in &delta.set {
+                renderer.update_texture(&state.device, &state.queue, *id, image);
+            }
+            for id in &delta.free {
+                renderer.free_texture(id);
+            }
+        });
     }
 
     /// A video that's over: its textures go.
@@ -223,6 +327,7 @@ impl Painter {
                 self.options,
             )
             .await?;
+            self.watch(&render_state);
             self.render_state.get_or_insert(render_state)
         };
         let alpha_mode = if self.support_transparent_backbuffer {
@@ -408,11 +513,15 @@ impl Painter {
         profiling::function_scope!();
 
         if self.surfaces.contains_key(&viewport_id) {
-            self.resize_and_generate_depth_texture_view_and_msaa_view(
-                viewport_id,
-                width_in_pixels,
-                height_in_pixels,
-            );
+            self.guarded(|p| {
+                p.resize_and_generate_depth_texture_view_and_msaa_view(
+                    viewport_id,
+                    width_in_pixels,
+                    height_in_pixels,
+                );
+            });
+        } else if self.render_state.is_none() || self.gone().is_some() {
+            // (Pyr, 0.16.24: the card's gone. The window gets its size when it's opened again.)
         } else {
             log::warn!(
                 "Ignoring window resize notification with no surface created via Painter::set_window()"
@@ -427,6 +536,32 @@ impl Painter {
     ///
     /// If `capture_data` isn't empty, a screenshot will be captured.
     pub fn paint_and_update_textures(
+        &mut self,
+        viewport_id: ViewportId,
+        pixels_per_point: f32,
+        clear_color: [f32; 4],
+        clipped_primitives: &[epaint::ClippedPrimitive],
+        textures_delta: &epaint::textures::TexturesDelta,
+        capture_data: Vec<UserData>,
+    ) -> f32 {
+        // (Pyr, 0.16.24: a card that goes away in the middle of it doesn't take the program with it.)
+        if self.gone().is_some() {
+            return 0.0;
+        }
+        self.guarded(|p| {
+            p.paint(
+                viewport_id,
+                pixels_per_point,
+                clear_color,
+                clipped_primitives,
+                textures_delta,
+                capture_data,
+            )
+        })
+        .unwrap_or(0.0)
+    }
+
+    fn paint(
         &mut self,
         viewport_id: ViewportId,
         pixels_per_point: f32,

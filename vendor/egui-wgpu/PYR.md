@@ -1,6 +1,6 @@
 # Pyr's copy of egui-wgpu 0.33.3
 
-crates.io's egui-wgpu 0.33.3 (MIT OR Apache-2.0), with two things of Pyr's (0.16.24). Patched in by
+crates.io's egui-wgpu 0.33.3 (MIT OR Apache-2.0), with three things of Pyr's (0.16.24). Patched in by
 Pyr's Cargo.toml; keep it at the version eframe takes (`vendor/eframe`).
 
 ## What goes to the card goes by way of a few buffers (`src/uploads.rs`)
@@ -22,3 +22,9 @@ Pyr's app tries it against the sums themselves and against what the processor ma
 (`the_card_makes_the_picture_the_processor_did` in crates/app/src/graphics.rs): off by no more than
 rounding. eframe's `video.rs` is what the app uses, and its `native/video_gl.rs` does the same with
 OpenGL.
+
+## A graphics card that goes away (`src/winit.rs`)
+
+It doesn't stop the program: the painter says so (`Painter::gone`), and can be closed and opened again on the
+same windows (`close`, `open_again`, `set_window`). See vendor/eframe/PYR.md. Part of a picture for a texture
+that isn't there is passed over (`Renderer::update_texture_with`); it was a panic.

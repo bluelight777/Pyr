@@ -30,7 +30,11 @@ use crate::{
     native::{epi_integration::EpiIntegration, winit_integration::EventResult},
 };
 
-use super::{epi_integration, event_loop_context, winit_integration, winit_integration::WinitApp};
+use super::{
+    away::{Away, Next},
+    epi_integration, event_loop_context, winit_integration,
+    winit_integration::WinitApp,
+};
 
 // ----------------------------------------------------------------------------
 // Types:
@@ -58,6 +62,9 @@ struct WgpuWinitRunning<'app> {
 
     /// Wrapped in an `Rc<RefCell<…>>` so it can be re-entrantly shared via a weak-pointer.
     shared: Rc<RefCell<SharedState>>,
+
+    /// (Pyr, 0.16.24) The graphics card, gone away under the window.
+    away: Away,
 }
 
 /// Everything needed by the immediate viewport renderer.\
@@ -327,6 +334,7 @@ impl<'app> WgpuWinitApp<'app> {
             integration,
             app,
             shared,
+            away: Away::default(),
         }))
     }
 }
@@ -521,6 +529,95 @@ impl WgpuWinitRunning<'_> {
         shared.painter.destroy();
     }
 
+    /// (Pyr, 0.16.24) Whether there's a graphics card to paint with. One that went away under the window
+    /// is let go of and opened again, on the same window, now or when it's next due (see `away.rs`); the
+    /// app hears of both, and makes its textures again.
+    ///
+    /// It was a panic, and the program had to start again to have a window.
+    fn card(&mut self) -> bool {
+        let gone = if self.away.is() {
+            None
+        } else {
+            self.shared.borrow().painter.gone()
+        };
+        if let Some(why) = gone {
+            log::warn!("the graphics card went away under the window ({why}): opening it again");
+            self.integration.frame.wgpu_render_state = None;
+            self.app.card_gone(&why);
+            self.shared.borrow_mut().painter.close();
+            self.away.went(Instant::now());
+        }
+        let mut next = self.away.next(Instant::now());
+        if next == Next::Open {
+            let opened = {
+                let mut shared = self.shared.borrow_mut();
+                let SharedState {
+                    viewports, painter, ..
+                } = &mut *shared;
+                let windows: Vec<_> = viewports
+                    .iter()
+                    .filter_map(|(id, v)| Some((*id, v.window.clone()?)))
+                    .collect();
+                let done = painter.guarded(|p| {
+                    pollster::block_on(async {
+                        p.open_again().await;
+                        for (id, window) in windows {
+                            p.set_window(id, Some(window)).await?;
+                        }
+                        Ok::<_, egui_wgpu::WgpuError>(())
+                    })
+                });
+                let opened = match (done, painter.gone(), painter.render_state()) {
+                    (Some(Err(e)), ..) => Err(e.to_string()),
+                    (_, Some(why), _) => Err(why),
+                    (Some(Ok(())), None, Some(card)) => Ok(card),
+                    _ => Err("there's none".to_owned()),
+                };
+                match &opened {
+                    Ok(_) => {
+                        for viewport in viewports.values_mut() {
+                            if let (Some(side), Some(input)) =
+                                (painter.max_texture_side(), &mut viewport.egui_winit)
+                            {
+                                input.set_max_texture_side(side);
+                            }
+                            viewport.painted = None;
+                        }
+                    }
+                    Err(_) => painter.close(),
+                }
+                opened
+            };
+            match opened {
+                Ok(card) => {
+                    let away = self.away.back(Instant::now());
+                    log::warn!("the graphics card's open again after {} ms", away.as_millis());
+                    self.integration.frame.wgpu_render_state = Some(card.clone());
+                    self.app.card_back(&self.integration.egui_ctx, &card);
+                    return true;
+                }
+                Err(e) => {
+                    log::warn!("the graphics card couldn't be opened again yet: {e}");
+                    self.away.failed(Instant::now());
+                    next = self.away.next(Instant::now());
+                }
+            }
+        }
+        match next {
+            Next::There => true,
+            Next::Open => {
+                self.integration.egui_ctx.request_repaint();
+                false
+            }
+            Next::Wait(due) => {
+                self.integration.egui_ctx.request_repaint_after(due);
+                false
+            }
+            // (As it was before: whoever runs the window hears of it, and may start the program again.)
+            Next::GiveUp => panic!("the graphics card went away (device lost), and couldn't be opened again"),
+        }
+    }
+
     /// This is called both for the root viewport, and all deferred viewports
     fn run_ui_and_paint(&mut self, window_id: WindowId, present: bool) -> Result<EventResult> {
         profiling::function_scope!();
@@ -537,10 +634,13 @@ impl WgpuWinitRunning<'_> {
 
         profiling::finish_frame!();
 
+        let card = self.card();
+
         let Self {
             app,
             integration,
             shared,
+            ..
         } = self;
 
         let mut frame_timer = crate::stopwatch::Stopwatch::new();
@@ -593,7 +693,8 @@ impl WgpuWinitRunning<'_> {
             };
             egui_winit::update_viewport_info(info, &integration.egui_ctx, window, false);
 
-            {
+            // (Pyr, 0.16.24: while the graphics card's away, there's nothing to have a surface of.)
+            if card {
                 profiling::scope!("set_window");
                 pollster::block_on(painter.set_window(viewport_id, Some(window.clone())))?;
             }
@@ -704,22 +805,13 @@ impl WgpuWinitRunning<'_> {
             }
             vsync_secs
         } else {
-            if let Some(render_state) = painter.render_state() {
-                let mut renderer = render_state.renderer.write();
-                for (id, image_delta) in &textures_delta.set {
-                    renderer.update_texture(
-                        &render_state.device,
-                        &render_state.queue,
-                        *id,
-                        image_delta,
-                    );
-                }
-                for id in &textures_delta.free {
-                    renderer.free_texture(id);
-                }
-            }
+            painter.update_textures(&textures_delta);
             0.0
         };
+        // (Pyr, 0.16.24: opened again at once.)
+        if painter.gone().is_some() {
+            egui_ctx.request_repaint();
+        }
 
         if present {
             for action in viewport.actions_requested.drain(..) {
@@ -793,9 +885,13 @@ impl WgpuWinitRunning<'_> {
             integration,
             app,
             shared,
+            away,
         } = self;
         {
             let shared = shared.borrow();
+            if away.is() || shared.painter.gone().is_some() {
+                return false;
+            }
             let as_it_was = |v: &Viewport| {
                 let size = v.window.as_ref().map(|w| w.inner_size());
                 v.actions_requested.is_empty()
@@ -841,6 +937,9 @@ impl WgpuWinitRunning<'_> {
             &textures_delta,
             vec![],
         );
+        if painter.gone().is_some() {
+            integration.egui_ctx.request_repaint();
+        }
         true
     }
 

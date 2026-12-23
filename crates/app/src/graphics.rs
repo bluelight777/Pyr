@@ -94,6 +94,36 @@ fn best(cards: &[(wgpu::DeviceType, bool)]) -> Option<usize> {
     (0..cards.len()).filter(|&i| cards[i].1 && cards[i].0 != Cpu).min_by_key(|&i| place(cards[i].0))
 }
 
+/// Takes the graphics card away from the window as Windows does when its driver's restarted (this
+/// program's hold on it only: no other program notices). Elsewhere than on DirectX 12, wgpu's word that
+/// it's gone. For trying what comes after: development builds (`PYR_DEV_GPU_LOST`) and
+/// `examples/card_lost.rs`.
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+pub fn take_away(card: &egui_wgpu::RenderState) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12Device5};
+        use windows::core::Interface;
+        // SAFETY: the device's borrowed while `card` has it. wgpu's `windows` is another version than
+        // Pyr's: the same pointer to the same interface, which is all an interface is in either.
+        let done = unsafe {
+            card.device.as_hal::<wgpu::hal::api::Dx12>().map(|d| {
+                let raw: *mut std::ffi::c_void = std::mem::transmute_copy(d.raw_device());
+                let device = ID3D12Device::from_raw_borrowed(&raw).ok_or("no device")?;
+                let device: ID3D12Device5 = device.cast().map_err(|_| "it can't be removed")?;
+                device.RemoveDevice();
+                Ok::<_, &str>(device.GetDeviceRemovedReason())
+            })
+        };
+        match done {
+            Some(Ok(why)) => return tracing::warn!("taken away: {why:?}"),
+            Some(Err(e)) => tracing::warn!("{e}"),
+            None => {}
+        }
+    }
+    card.device.destroy();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

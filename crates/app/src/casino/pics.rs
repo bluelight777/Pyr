@@ -178,6 +178,13 @@ fn cache() -> &'static Mutex<HashMap<(&'static str, u32), Slot>> {
     C.get_or_init(Default::default)
 }
 
+/// The graphics card was opened again, with nothing on it: they're read again as they're shown.
+pub fn forget() {
+    if let Ok(mut c) = cache().lock() {
+        c.retain(|_, slot| !matches!(slot, Slot::Ready(..)));
+    }
+}
+
 /// Prop bets' pictures (Meshy's, cut by hand for the cards: see `props`).
 const PROP_PICS: &[(&str, &[u8])] = &[
     ("props-banner", include_bytes!("../../assets/props/banner.webp")),

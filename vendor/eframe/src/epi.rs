@@ -256,6 +256,21 @@ pub trait App {
     fn paint_again(&mut self, _ctx: &egui::Context) -> bool {
         false
     }
+
+    /// (Pyr, 0.16.24) The graphics card went away under the window (its driver was restarted, Windows
+    /// took it back, or it had no memory left), and it's about to be opened again: let go of any
+    /// [`egui_wgpu::RenderState`] (or anything of one) kept from [`CreationContext`] or [`Frame`]. The app
+    /// runs on meanwhile, and nothing's painted.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "wgpu")]
+    fn card_gone(&mut self, _why: &str) {}
+
+    /// It's open again, on the same window, with nothing on it: every texture there was is gone, the
+    /// fonts' too. Make them all again: forget each `egui::TextureHandle`, and give egui its fonts anew
+    /// (others than it has: it keeps the ones it has already). Called just before [`Self::update`].
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(feature = "wgpu")]
+    fn card_back(&mut self, _ctx: &egui::Context, _card: &egui_wgpu::RenderState) {}
 }
 
 /// Selects the level of hardware graphics acceleration.

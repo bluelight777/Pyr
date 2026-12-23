@@ -316,6 +316,12 @@ struct Sheets {
     pass: (u64, usize),
 }
 
+/// The graphics card was opened again, with nothing on it: the emoji are put on new sheets as they're
+/// shown.
+pub fn forget(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<Arc<Mutex<Sheets>>>(egui::Id::new("emoji-sheets")));
+}
+
 /// Emoji `cell`'s picture as it's packed (WebP, nothing lost).
 fn packed(cell: u16) -> Option<&'static [u8]> {
     let n = |i: usize| CELLS.get(i * 4..i * 4 + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);

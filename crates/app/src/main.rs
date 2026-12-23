@@ -82,6 +82,10 @@ mod unread;
 #[cfg(test)]
 #[path = "../../../vendor/eframe/src/native/redraws.rs"]
 mod eframes_redraws;
+/// (And when it opens the graphics card again after it went away.)
+#[cfg(test)]
+#[path = "../../../vendor/eframe/src/native/away.rs"]
+mod eframes_away;
 mod update;
 // (0.16.7) Pyr in your home folder on Linux, updating itself without a password.
 #[cfg(target_os = "linux")]
@@ -184,6 +188,8 @@ fn main() -> eframe::Result<()> {
         }
     };
     REOPENED.store(reopened, std::sync::atomic::Ordering::Relaxed);
+    // (From here on: see `in_a_row`.)
+    images::clock();
     let log_path = init_logging(profile.as_deref());
     install_crash_report(log_path.clone());
     #[cfg(debug_assertions)]
@@ -276,7 +282,7 @@ fn main() -> eframe::Result<()> {
                         if let Some(rs) = &cc.wgpu_render_state {
                             let card = rs.adapter.get_info();
                             tracing::info!("the window's drawn by {} ({:?}, {} {})", card.name, card.backend, card.driver, card.driver_info);
-                            *GPU_QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = Some(rs.queue.clone());
+                            the_cards_queue(Some(rs.queue.clone()));
                         }
                         *window_now.lock().unwrap_or_else(|e| e.into_inner()) = Some(cc.egui_ctx.clone());
                         // The engine and updater: started the first time, the same ones after.
@@ -355,7 +361,7 @@ fn main() -> eframe::Result<()> {
                 // The graphics card went away under the window (its driver restarted, or Windows
                 // took it back): Pyr starts again by itself, back in the call it was in (a few
                 // times in a row at most).
-                Err(panic) if reopened < 3 && gpu_lost(&panic_text(&*panic)) => {
+                Err(panic) if in_a_row() < 3 && gpu_lost(&panic_text(&*panic)) => {
                     tracing::warn!("the graphics card went away under the window ({}); starting Pyr again", panic_text(&*panic));
                     let engine = kept.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|(e, _)| e.clone());
                     if let Some(engine) = &engine {
@@ -366,7 +372,7 @@ fn main() -> eframe::Result<()> {
                     }
                     // (The new copy must find no Pyr already running.)
                     instance::release();
-                    relaunch(profile.as_deref(), renderer.as_deref(), reopened + 1);
+                    relaunch(profile.as_deref(), renderer.as_deref(), in_a_row() + 1);
                     std::process::exit(0);
                 }
                 Err(panic) => std::panic::resume_unwind(panic),
@@ -502,6 +508,12 @@ fn init_logging(profile: Option<&str>) -> Option<std::path::PathBuf> {
 /// The graphics card's queue (wgpu), for `surface_error`.
 static GPU_QUEUE: std::sync::Mutex<Option<eframe::wgpu::Queue>> = std::sync::Mutex::new(None);
 
+/// (Let go of when the card goes away, and the new one's kept once it's back: `PyrApp::card_gone`.)
+pub(crate) fn the_cards_queue(q: Option<eframe::wgpu::Queue>) {
+    let old = std::mem::replace(&mut *GPU_QUEUE.lock().unwrap_or_else(|e| e.into_inner()), q);
+    drop(old);
+}
+
 /// A frame that couldn't be shown: the window minimized, the screen off or locked, the
 /// graphics card busy. egui has handed the frame's pictures and shapes to the graphics card's
 /// queue by then, and there they waited for the next frame that could be shown: at a casino
@@ -529,9 +541,16 @@ fn install_crash_report(log_path: Option<std::path::PathBuf>) {
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         let what = info.to_string();
+        // (0.16.24) The graphics card went away in the middle of a frame: that's caught, and it's opened
+        // again on the same window (see `PyrApp::card_gone`).
+        if eframe::egui_wgpu::winit::painting() {
+            tracing::warn!("the graphics card stopped in the middle of a frame: {what}");
+            return;
+        }
         let main = thread == "main";
-        // (The graphics card going away under the window: Pyr starts again, see `main`.)
-        let recovered = main && gpu_lost(&what) && REOPENED.load(std::sync::atomic::Ordering::Relaxed) < 3;
+        // (The graphics card going away for good, or with a window that isn't wgpu's: Pyr starts again,
+        // see `main`.)
+        let recovered = main && gpu_lost(&what) && in_a_row() < 3;
         if recovered {
             watchdog::reopening(true);
             let memory = watchdog::pc_memory_in_use().map(|m| format!(" (the PC's memory {m}% in use)")).unwrap_or_default();
@@ -560,6 +579,12 @@ fn install_crash_report(log_path: Option<std::path::PathBuf>) {
 
 /// How many times in a row Pyr was started again after the graphics card went away.
 static REOPENED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The same now: none, once it's been open for ten minutes. (Until 0.16.24 they added up however far
+/// apart they were, and the fourth of an evening closed Pyr for good.)
+fn in_a_row() -> u32 {
+    if images::clock() > 600.0 { 0 } else { REOPENED.load(std::sync::atomic::Ordering::Relaxed) }
+}
 
 /// Whether a crash is the graphics card going away under the window (its driver restarted, or
 /// Windows took it back): drawing or showing a frame failed for that.
