@@ -504,11 +504,23 @@ picture's in: a two-hour film starts, and jumps to its middle, without the rest 
 
 ## Songs in a conversation (0.16.27)
 
-A sound file sent as a file plays where it was sent too (`engine::songs`; in the app, `songs.rs`). It comes as a
-film does (`clip::Sent`), whole: once here, all of it's decoded once, on a thread, for its length and its 72
-bars (not past twenty minutes). Up to 10 MB comes by itself, up to 50 MB outside a call, and the rest when it's
-played, up to 100 MB. It plays on while the conversation's read, and stops where it is when that's left; a song,
-a film and YouTube never play at once. Paused for twenty seconds it lets go of its file, its decoder and the speakers.
+A sound file sent as a file plays where it was sent too (`engine::songs`; in the app, `songs.rs`; Kainz's). It comes
+as a film does (`clip::Sent`), whole: once here, all of it's decoded once, on a thread that gives way to everything
+else, for its length and its 72 bars (not past twenty minutes). Up to 10 MB comes by itself, up to 50 MB outside a
+call, and the rest when it's played, up to 100 MB. It plays on while the conversation's read, and stops where it is
+when that's left; a song, a film and YouTube never play at once. Paused for twenty seconds it lets go of its file, its
+decoder and the speakers. It's read from its parts as it plays, 8 MB of it open at a time.
+
+**Nothing such a file says of itself is believed** (`songs::read`): it's somebody else's, and it's opened as soon as it's
+on the window. Symphonia, which decodes them, sets memory aside by what a file claims to hold. An M4A of 15 KB that says
+four thousand million pieces has it ask for 16 GB, and a program that can't have what it asks for is stopped there and
+then, each time the conversation's opened. So Symphonia's own search for what a file is isn't used. MP3s go to its
+reader without their tags, and FLACs after a start that's made here; M4As are read as films are (`clip::mp4`), and WAVs,
+AACs and Oggs (Opus, Vorbis, FLAC) here, so its decoders get the pieces of sound and nothing else. The tables a Vorbis
+file brings are measured before a decoder sees them. What comes to grief all the same is caught, and isn't reported as
+Pyr's; a file that keeps its reader busy for ten seconds is let go of. `tests/song_files.rs` plays every kind, and
+thousands of files broken in every way while it counts what they take: of 400,000, 4 MB at the most, and a fifth of a
+second. (The soundboard still reads files by Symphonia's search: those are your own, or a skin's that's been looked at.)
 
 ## YouTube in the chat (0.16.26)
 

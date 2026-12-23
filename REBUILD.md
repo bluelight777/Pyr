@@ -717,6 +717,21 @@ else is on it. Blue: "same with youtube videos, allow them to play within PYr".
     with a microphone in it (two streams while it listens, one after), on Home, on Apps, behind Settings and the
     soundboard. In a call on Blue's PC 59 MB with the card up, 57 after it with voice isolation on.
   - Its tests make their own sounds; the one from end to end (`tests/noise.rs`) takes 75 seconds of real time.
+- **Three of Kainz's pull requests**, each read whole before it was merged; none touches what's locked. Blue: "merge
+  and compile"; "add this too"; "merge this please".
+  - *#7: songs play in the chat, and invites show the server's picture* (ARCHITECTURE.md, "Songs in a conversation").
+  - *#8: a skin's pieces are yours to mix, and skins can bring a mouse pointer* (`app::pieces`, `vendor/eframe`'s
+    `cursors.rs`; two to go with it, `skins/ember-cursors` and `skins/pixel-cursors`). It said 0.16.28 for when a
+    skin's pointers begin: it's in this one.
+  - *#9: pictures in the menus, emoji to react with at a click, and the microphone's and headphones' options by their
+    buttons* (`app::{menu, quick_voice}`). Deleting a message is under the three dots now; with Shift held, the bin's on
+    the bar.
+- **A song's file can't take Pyr with it.** #7 gave every sound file somebody sends to Symphonia's search as soon as it
+  was on the window, and that believes a file's word for how much memory it needs. An M4A of 15 KB made for it stopped
+  the program at once (tried: "memory allocation of 17179869180 bytes failed"), and would have every time that
+  conversation was opened. So how a file is read was written again, under his player and his card, which are as they were
+  (`songs::read`). It also goes where it's told to in an ADPCM WAV (Symphonia's reader goes past the end of one), knows
+  how long an AAC file is, and plays a song from the disk instead of keeping all of it in memory.
 
 0.16.26 (Dec 23): YouTube plays in the chat; updates that bring only what changed; forwarding; corrections
 people can see; and all of 0.16.25, which never went out. Blue: "same with youtube videos, allow them to play

@@ -4,33 +4,25 @@
 //! A song's file comes as a film's does (`clip::Sent`: in parts, at its ease in a call till it's played,
 //! put by encrypted). All of it is read once, for how long it is and how loud along its length; then it
 //! plays from anywhere in it, on a stream of its own as a film's sound does: a call's sound has nothing to
-//! do with it. One plays at a time.
+//! do with it. One plays at a time. (By Kainz. How a file that somebody sent is read: `read`.)
 
 use std::collections::HashMap;
-use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, anyhow, bail};
 use parking_lot::Mutex;
 use pyr_proto::control::Attachment;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{CODEC_TYPE_NULL, CODEC_TYPE_OPUS, Decoder, DecoderOptions};
-use symphonia::core::errors::Error as SymErr;
-use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
-use symphonia::core::units::{Time, TimeBase};
 
 use crate::audio::device::OutputDevice;
-use crate::audio::resample::Resampler;
-use crate::clip::{Bytes as _, Sent, Trouble};
+use crate::clip::Sent;
 use crate::{Engine, Shared};
+use read::Sound;
+
+pub mod read;
 
 const RATE: usize = 48_000;
-/// The biggest file played (it's all in memory while it plays); a bigger one is only saved.
+/// The biggest file played; a bigger one is only saved.
 pub const MAX: u64 = 100 << 20;
 /// Songs open at once, before the one played longest ago is let go.
 const KEEP: usize = 24;
@@ -38,6 +30,8 @@ const KEEP: usize = 24;
 pub const BARS: usize = 72;
 /// Longer ones than this have no picture (it's made by decoding all of it).
 const BARS_MAX_SECS: f64 = 1200.0;
+/// Nor one that takes this long to go through (a slow PC, or a file that's made to).
+const LOOK: Duration = Duration::from_secs(20);
 /// Paused this long, a song lets go of its file, its decoder and the speakers.
 const REST: Duration = Duration::from_secs(20);
 
@@ -193,7 +187,13 @@ impl Engine {
         songs.make_room();
         let (shared, id, ext) = (self.shared.clone(), a.id.clone(), extension(&a.name));
         let spawned = std::thread::Builder::new().name("pyr-song-look".into()).spawn(move || {
-            let looked = whole(&sent).and_then(|b| Sound::open(b, &ext).and_then(|mut s| measure(&mut s)).map_err(|e| format!("{e:#}")));
+            // All of it comes first: a song never waits for the rest of itself. (Going through it gives way to
+            // everything else, on a thread of its own: what that starts would give way too, and the song mustn't.)
+            let look = || {
+                crate::ear::gently();
+                measure(&mut Sound::open(sent.parts.clone(), &ext)?)
+            };
+            let looked = sent.parts.all().map_err(|t| t.words()).and_then(|()| std::thread::scope(|s| s.spawn(look).join()).unwrap_or_else(|_| Err("Pyr can't read that sound file.".into())));
             sent.parts.rest();
             let mut play = false;
             if let Some(c) = shared.songs.map.lock().get_mut(&id) {
@@ -259,17 +259,9 @@ impl Engine {
     }
 }
 
-/// All of a song's file, once it's come.
-fn whole(sent: &Sent) -> Result<Arc<Vec<u8>>, String> {
-    let n = sent.parts.len() as usize;
-    sent.parts.read(0, n).map(Arc::new).map_err(|t| match t {
-        Trouble::Gone(why) => why,
-        t => t.words(),
-    })
-}
-
 /// How long a sound is, and its bars. (All of it is decoded, unless it says it's a long one.)
-fn measure(s: &mut Sound) -> Result<(f64, Vec<f32>)> {
+pub fn measure(s: &mut Sound) -> Result<(f64, Vec<f32>), String> {
+    let began = Instant::now();
     if s.length.is_some_and(|l| l > BARS_MAX_SECS) {
         return Ok((s.length.unwrap_or(0.0), Vec::new()));
     }
@@ -282,13 +274,14 @@ fn measure(s: &mut Sound) -> Result<(f64, Vec<f32>)> {
         let whole = left.len() / STEP * STEP;
         levels.extend(left[..whole].chunks(STEP).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / STEP as f32).sqrt()));
         left.drain(..whole);
-        if frames as f64 / RATE as f64 > BARS_MAX_SECS {
+        let so_far = frames as f64 / RATE as f64;
+        if so_far > BARS_MAX_SECS || began.elapsed() > LOOK {
             // (It didn't say, and it's long: where it ends is only known once it's played.)
-            return Ok((s.length.unwrap_or(0.0), Vec::new()));
+            return Ok((s.length.unwrap_or(so_far), Vec::new()));
         }
     }
     if frames == 0 {
-        bail!("There's no sound in that file.");
+        return Err(read::NO_SOUND.into());
     }
     Ok((frames as f64 / RATE as f64, bars(&levels)))
 }
@@ -326,14 +319,11 @@ fn start(shared: &Arc<Shared>, id: &str, from: f64, paused: bool) {
     let shared2 = shared.clone();
     let spawned = std::thread::Builder::new().name("pyr-song".into()).spawn(move || {
         let shared = shared2;
-        match whole(&sent).and_then(|b| Sound::open(b, &ext).map_err(|e| format!("{e:#}"))) {
-            Ok(sound) => {
-                // (What's open of it is in the decoder now.)
-                sent.parts.rest();
-                play(&shared, &p, sound, length);
-            }
+        match Sound::open(sent.parts.clone(), &ext) {
+            Ok(sound) => play(&shared, &p, sound, length),
             Err(e) => tracing::warn!("a song didn't play: {e}"),
         }
+        sent.parts.rest();
         // (Over by itself, or left paused: it goes on from there when it's played again.)
         let mine = {
             let mut now = shared.songs.now.lock();
@@ -368,7 +358,10 @@ fn play(shared: &Arc<Shared>, p: &Playing, mut sound: Sound, length: f64) {
     if handed > 0.0 {
         sound.seek(handed);
     }
-    let (mut last, mut told) = (Instant::now(), Instant::now());
+    // How often the window hears where it is: as each bar's played, but the time beside it has to keep up.
+    let tell = Duration::from_secs_f64((length / BARS as f64).clamp(0.1, 0.25));
+    let (mut last, mut told, mut asked) = (Instant::now(), Instant::now(), None::<Instant>);
+    let mut device = None;
     let mut paused: Option<Instant> = None;
     let mut chunk = [0f32; 960];
     while !p.stop.load(Ordering::Relaxed) {
@@ -394,18 +387,22 @@ fn play(shared: &Arc<Shared>, p: &Playing, mut sound: Sound, length: f64) {
             continue;
         }
         paused = None;
-        if told.elapsed() > Duration::from_millis(100) {
+        if told.elapsed() > tell {
             told = Instant::now();
             (shared.repaint)();
         }
-        let device = shared.state.read_recursive().settings.output_device.clone();
+        // (Other speakers picked in Settings.)
+        if asked.is_none_or(|t| t.elapsed() > Duration::from_millis(200)) {
+            asked = Some(Instant::now());
+            device = shared.state.read_recursive().settings.output_device.clone();
+        }
         if let Some(why) = out.as_mut().and_then(|(d, _)| d.trouble(Duration::from_secs(1))) {
             tracing::warn!("a song: the speakers stopped ({why}); opening them again");
             crate::drop_later(out.take());
         }
         // (Where Pyr's own sounds are off, a test's say, a song's are too.)
         if shared.sfx.is_some() && out.as_ref().is_none_or(|(_, d)| *d != device) && Instant::now() >= try_again {
-            out = OutputDevice::open(device.as_deref()).ok().map(|d| (d, device));
+            out = OutputDevice::open(device.as_deref()).ok().map(|d| (d, device.clone()));
             try_again = Instant::now() + Duration::from_secs(2);
             // (Opening them took a moment that wasn't played.)
             last = Instant::now();
@@ -447,140 +444,23 @@ fn play(shared: &Arc<Shared>, p: &Playing, mut sound: Sound, length: f64) {
     }
 }
 
-/// A file's bytes to read from, without a copy.
-struct Bytes(Arc<Vec<u8>>);
-impl AsRef<[u8]> for Bytes {
-    fn as_ref(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-enum Decoding {
-    Symphonia(Box<dyn Decoder>),
-    /// (Symphonia reads Ogg Opus but doesn't decode it; calls' own decoder does.)
-    Opus(opus::Decoder, usize),
-}
-
-/// A sound file, a little at a time as 48 kHz stereo.
-struct Sound {
-    format: Box<dyn FormatReader>,
-    decoding: Decoding,
-    track: u32,
-    base: Option<TimeBase>,
-    rate: usize,
-    to_48k: Option<(Resampler, Resampler)>,
-    /// Sound before this is passed over (after a jump).
-    from: Option<f64>,
-    /// How long it says it is.
-    length: Option<f64>,
-}
-
-impl Sound {
-    fn open(bytes: Arc<Vec<u8>>, ext: &str) -> Result<Sound> {
-        let mss = MediaSourceStream::new(Box::new(Cursor::new(Bytes(bytes))), Default::default());
-        let mut hint = Hint::new();
-        hint.with_extension(ext);
-        let format = symphonia::default::get_probe()
-            .format(&hint, mss, &FormatOptions { enable_gapless: true, ..Default::default() }, &MetadataOptions::default())
-            .map_err(|_| anyhow!("Pyr can't read that sound file."))?
-            .format;
-        // (A video's other tracks have no codec Symphonia knows.)
-        let known = |t: &&symphonia::core::formats::Track| {
-            let c = t.codec_params.codec;
-            c == CODEC_TYPE_OPUS || (c != CODEC_TYPE_NULL && symphonia::default::get_codecs().get_codec(c).is_some())
-        };
-        let t = format.tracks().iter().find(known).ok_or_else(|| anyhow!("There's no sound in that file Pyr can play."))?;
-        let (track, params) = (t.id, t.codec_params.clone());
-        let decoding = if params.codec == CODEC_TYPE_OPUS {
-            let ch = params.channels.map_or(2, |c| c.count());
-            if !(1..=2).contains(&ch) {
-                bail!("Pyr can't play Opus sound with more than two channels.");
-            }
-            Decoding::Opus(opus::Decoder::new(RATE as u32, if ch == 2 { opus::Channels::Stereo } else { opus::Channels::Mono })?, ch)
-        } else {
-            Decoding::Symphonia(symphonia::default::get_codecs().make(&params, &DecoderOptions::default()).map_err(|_| anyhow!("Pyr can't play that kind of sound."))?)
-        };
-        let length = params.time_base.zip(params.n_frames).map(|(b, n)| seconds(b.calc_time(n)));
-        Ok(Sound { format, decoding, track, base: params.time_base, rate: RATE, to_48k: None, from: None, length })
-    }
-
-    fn seek(&mut self, secs: f64) {
-        let time = Time::new(secs.max(0.0) as u64, secs.max(0.0).fract());
-        if let Err(e) = self.format.seek(SeekMode::Accurate, SeekTo::Time { time, track_id: Some(self.track) }) {
-            tracing::debug!("a clip's sound didn't go to {secs:.1} s: {e}");
-        }
-        match &mut self.decoding {
-            Decoding::Symphonia(d) => d.reset(),
-            Decoding::Opus(d, _) => drop(d.reset_state()),
-        }
-        self.to_48k = None;
-        self.from = Some(secs);
-    }
-
-    /// The next of it (stereo, 48 kHz), or that it's over.
-    fn next(&mut self) -> Option<Vec<f32>> {
-        loop {
-            let packet = match self.format.next_packet() {
-                Ok(p) => p,
-                Err(_) => return None,
-            };
-            if packet.track_id() != self.track {
-                continue;
-            }
-            let mut out = Vec::new();
-            match &mut self.decoding {
-                Decoding::Symphonia(d) => match d.decode(&packet) {
-                    Ok(b) if b.frames() > 0 => {
-                        let spec = *b.spec();
-                        let ch = spec.channels.count().max(1);
-                        self.rate = spec.rate as usize;
-                        let mut s = SampleBuffer::<f32>::new(b.capacity() as u64, spec);
-                        s.copy_interleaved_ref(b);
-                        out.extend(s.samples().chunks_exact(ch).flat_map(|f| [f[0], *f.get(1).unwrap_or(&f[0])]));
-                    }
-                    // (A damaged bit: past it.)
-                    Ok(_) | Err(SymErr::DecodeError(_)) => continue,
-                    Err(_) => return None,
-                },
-                Decoding::Opus(d, ch) => {
-                    // (Opus packets hold up to 120 ms.)
-                    let mut b = vec![0f32; 5760 * *ch];
-                    let Ok(n) = d.decode_float(&packet.data, &mut b, false) else { continue };
-                    out.extend(b[..n * *ch].chunks_exact(*ch).flat_map(|f| [f[0], *f.get(1).unwrap_or(&f[0])]));
-                }
-            }
-            if let (Some(from), Some(base)) = (self.from, self.base) {
-                let skip = ((from - seconds(base.calc_time(packet.ts()))) * self.rate as f64).round();
-                if skip >= (out.len() / 2) as f64 {
-                    continue;
-                }
-                out.drain(..skip.max(0.0) as usize * 2);
-                self.from = None;
-            }
-            if self.rate == RATE || !(8_000..=384_000).contains(&self.rate) {
-                return Some(out);
-            }
-            let rate = self.rate as u32;
-            let (l, r) = self.to_48k.get_or_insert_with(|| (Resampler::new(rate, RATE as u32), Resampler::new(rate, RATE as u32)));
-            let side = |i: usize| out.iter().skip(i).step_by(2).copied().collect::<Vec<f32>>();
-            let (mut a, mut b) = (Vec::new(), Vec::new());
-            l.process(&side(0), &mut a);
-            r.process(&side(1), &mut b);
-            return Some(a.into_iter().zip(b).flat_map(|(l, r)| [l, r]).collect());
-        }
-    }
-}
-
-fn seconds(t: Time) -> f64 {
-    t.seconds as f64 + t.frac
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip::{Bytes, Trouble};
+
+    struct Mem(Vec<u8>);
+    impl Bytes for Mem {
+        fn len(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read(&self, at: u64, n: usize) -> Result<Vec<u8>, Trouble> {
+            self.0.get(at as usize..at as usize + n).map(<[u8]>::to_vec).ok_or(Trouble::Broken("past its end".into()))
+        }
+    }
 
     /// A second and a half: half a second of nothing, then a tone (a WAV file, 44.1 kHz stereo).
-    fn wav() -> Arc<Vec<u8>> {
+    fn wav() -> Arc<Mem> {
         let n = 66_150u32;
         let mut b = Vec::new();
         b.extend_from_slice(b"RIFF");
@@ -596,7 +476,7 @@ mod tests {
             b.extend_from_slice(&v.to_le_bytes());
             b.extend_from_slice(&v.to_le_bytes());
         }
-        Arc::new(b)
+        Arc::new(Mem(b))
     }
 
     #[test]
@@ -630,6 +510,8 @@ mod tests {
 
     #[test]
     fn what_isnt_a_sound_says_so() {
-        assert!(Sound::open(Arc::new(b"not a sound at all".repeat(100)), "mp3").is_err());
+        for ext in ["mp3", "wav", "ogg", "opus", "flac", "m4a", "aac", ""] {
+            assert!(Sound::open(Arc::new(Mem(b"not a sound at all".repeat(100))), ext).is_err(), "{ext}");
+        }
     }
 }

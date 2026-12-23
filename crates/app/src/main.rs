@@ -605,6 +605,11 @@ fn install_crash_report(log_path: Option<std::path::PathBuf>) {
             tracing::warn!("the graphics card stopped in the middle of a frame: {what}");
             return;
         }
+        // (0.16.27) Somebody's sound file that can't be read: that's caught too, and it's the file's fault.
+        if pyr_engine::songs::read::reading() {
+            tracing::info!("a sound file came to nothing: {what}");
+            return;
+        }
         let main = thread == "main";
         // (The graphics card going away for good, or with a window that isn't wgpu's: Pyr starts again,
         // see `main`.)

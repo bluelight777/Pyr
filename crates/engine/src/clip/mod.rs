@@ -20,7 +20,7 @@ mod media;
 mod parts;
 mod player;
 mod sent;
-mod sound;
+pub(crate) mod sound;
 mod video;
 
 use std::sync::Arc;

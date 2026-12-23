@@ -169,11 +169,12 @@ fn make(p: &CodecParameters, what: &str) -> Result<How, String> {
 }
 
 /// An AAC stream's own few bytes: its kind, its rate, and how many channels it's in.
-pub(super) fn asc(b: &[u8]) -> Option<(u8, u32, u8)> {
-    let bits = b.iter().take(8).fold(0u64, |n, x| (n << 8) | u64::from(*x)) << (8 * (8 - b.len().min(8)));
+pub(crate) fn asc(b: &[u8]) -> Option<(u8, u32, u8)> {
+    // (Before anything else: none at all would be moved up by all of its 64 bits. Kainz found that.)
     if b.len() < 2 {
         return None;
     }
+    let bits = b.iter().take(8).fold(0u64, |n, x| (n << 8) | u64::from(*x)) << (8 * (8 - b.len().min(8)));
     let get = |at: u32, n: u32| (bits >> (64 - at - n)) & ((1 << n) - 1);
     let (kind, mut at) = if get(0, 5) == 31 { (32 + get(5, 6), 11) } else { (get(0, 5), 5) };
     const RATES: [u32; 13] = [96_000, 88_200, 64_000, 48_000, 44_100, 32_000, 24_000, 22_050, 16_000, 12_000, 11_025, 8_000, 7_350];
@@ -192,7 +193,7 @@ pub(super) fn asc(b: &[u8]) -> Option<(u8, u32, u8)> {
 
 /// Samples of `n` channels, one after another, to left and right. (Middle and sides go into both a little
 /// quieter, as every player does it, and the whole a little quieter for that, so it doesn't clip.)
-fn fold(all: &[f32], n: usize, left: &mut Vec<f32>, right: &mut Vec<f32>) {
+pub(crate) fn fold(all: &[f32], n: usize, left: &mut Vec<f32>, right: &mut Vec<f32>) {
     const HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
     match n {
         0 => {}

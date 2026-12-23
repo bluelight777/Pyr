@@ -124,6 +124,11 @@ impl Parts {
         self.over.load(Ordering::Relaxed)
     }
 
+    /// Has all of it come, a part after another, and waits for it.
+    pub fn all(&self) -> Result<(), Trouble> {
+        (0..self.len.div_ceil(self.part)).try_for_each(|i| self.part(i, &|| true).map(drop))
+    }
+
     /// How much of it has come, of all of it (0 to 1).
     pub fn done(&self) -> f32 {
         let st = self.st.lock();

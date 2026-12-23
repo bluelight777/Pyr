@@ -481,7 +481,7 @@ fn try_it(settings: &Settings, past: &Past, told: impl Fn(&crate::room::Opinion)
 }
 
 /// This thread gives way to everything else.
-fn gently() {
+pub(crate) fn gently() {
     #[cfg(windows)]
     // SAFETY: this thread's own priority.
     unsafe {
