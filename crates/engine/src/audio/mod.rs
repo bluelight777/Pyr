@@ -587,13 +587,19 @@ impl<T: Device> Link<T> {
 
 /// Ask the OS to schedule the audio thread like other real-time audio (MMCSS "Pro Audio"
 /// on Windows), so a busy PC doesn't make voice crackle.
+///
+/// (0.16.25, found by Kainz: a priority set by hand after that takes the boost back, and one was, on the
+/// next line. So voice ran at 10 of Windows' 31, or 8 in a Pyr started at a low priority, where "Pro
+/// Audio" is 24, and waited its turn behind a busy game. By hand is only for a Windows that won't boost it.)
 fn boost_audio_thread() {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Threading::{AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST};
         let mut index = 0u32;
-        let _ = AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut index);
-        let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        if let Err(e) = AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut index) {
+            warn!("Windows won't run voice as Pro Audio, so it runs a little over the rest: {e}");
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+        }
     }
 }
 
@@ -847,6 +853,27 @@ fn worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.16.25, Kainz) The audio thread keeps the boost it asks Windows for: nothing after that sets its
+    /// priority, which takes it back. (Windows says 15 or more of a boosted thread, 2 of one set by hand as
+    /// it was, and 0 of any other. A Windows without its scheduler for sound, Wine say, doesn't boost it.)
+    #[cfg(windows)]
+    #[test]
+    fn the_audio_threads_boost_stands() {
+        use windows::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+        let asked = || unsafe { GetThreadPriority(GetCurrentThread()) };
+        let (before, at_once, later) = std::thread::spawn(move || {
+            let before = asked();
+            boost_audio_thread();
+            let at_once = asked();
+            std::thread::sleep(Duration::from_millis(300));
+            (before, at_once, asked())
+        })
+        .join()
+        .unwrap();
+        assert_eq!(before, 0);
+        assert!(at_once >= 15 && later >= 15, "{at_once}, then {later}");
+    }
 
     /// Mic → processing → Opus → jitter buffer → mixer → speaker, all in-process.
     #[test]

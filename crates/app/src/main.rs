@@ -200,6 +200,10 @@ fn main() -> eframe::Result<()> {
     images::clock();
     let log_path = init_logging(profile.as_deref());
     install_crash_report(log_path.clone());
+    #[cfg(windows)]
+    if at_an_ordinary_priority() {
+        tracing::info!("started at a low priority (by what started it): at the ordinary one now");
+    }
     #[cfg(debug_assertions)]
     heap::say();
     for m in &migrated {
@@ -646,6 +650,19 @@ fn gpu_lost(what: &str) -> bool {
     SIGNS.iter().any(|s| what.contains(s))
 }
 
+/// (0.16.25, Kainz's find) A program started by one that runs at a low priority runs at it too, and so does
+/// what it starts: a Pyr that ever was goes on being, update after update, its window and its screen shares
+/// behind everything else on a busy PC. So Pyr starts at the ordinary one. (One set while it's open stays.)
+#[cfg(windows)]
+fn at_an_ordinary_priority() -> bool {
+    use windows::Win32::System::Threading::{BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass};
+    unsafe {
+        let me = GetCurrentProcess();
+        let low = [BELOW_NORMAL_PRIORITY_CLASS.0, IDLE_PRIORITY_CLASS.0].contains(&GetPriorityClass(me));
+        low && SetPriorityClass(me, NORMAL_PRIORITY_CLASS).is_ok()
+    }
+}
+
 /// Starts Pyr again (after the graphics card went away under its window): the same profile
 /// and renderer, and how many times in a row it's been started again.
 fn relaunch(profile: Option<&str>, renderer: Option<&str>, reopened: u32) {
@@ -685,6 +702,19 @@ fn fatal_message(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::gpu_lost;
+
+    /// (0.16.25) A low priority it was started at isn't Pyr's, nor passed on; one that's higher is left.
+    #[cfg(windows)]
+    #[test]
+    fn a_low_priority_isnt_carried_on() {
+        use windows::Win32::System::Threading::{ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, SetPriorityClass};
+        let normal = NORMAL_PRIORITY_CLASS;
+        for (at, then) in [(BELOW_NORMAL_PRIORITY_CLASS, normal), (IDLE_PRIORITY_CLASS, normal), (ABOVE_NORMAL_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS), (normal, normal)] {
+            unsafe { SetPriorityClass(GetCurrentProcess(), at).unwrap() };
+            assert_eq!(super::at_an_ordinary_priority(), at != then);
+            assert_eq!(unsafe { GetPriorityClass(GetCurrentProcess()) }, then.0);
+        }
+    }
 
     /// The crashes in bug reports 8, 13 and 14 were the graphics card going away (Pyr starts
     /// again, back where it was); a bug in Pyr isn't.
