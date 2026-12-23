@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::{PublicKey as XPublicKey, StaticSecret};
 
 use crate::b64;
-use crate::control::{ChannelId, UserId};
+use crate::control::{ChannelId, MessageId, UserId};
 use crate::crypto::{self, Identity};
 
 /// What an older Pyr shows for an encrypted message (the server puts it in `content`).
@@ -160,6 +160,29 @@ pub struct Body {
     /// (0.16.25) The cards of the pages it links to. An older Pyr shows the links alone.
     #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "cards_leniently")]
     pub links: Vec<LinkCard>,
+    /// (0.16.26) It's a message from somewhere else, forwarded here. An older Pyr shows it as one of the
+    /// forwarder's own.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "forward_leniently")]
+    pub forward: Option<Forwarded>,
+}
+
+/// (0.16.26) What a forwarded message says of the one it's of: when that was written, and where it is, if
+/// that's a channel of the server this one is on (whoever can read there can go to it). Who wrote it isn't
+/// said, as Discord doesn't: it's the forwarder who sends it, and only they are vouched for.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Forwarded {
+    /// Unix ms.
+    pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel: Option<ChannelId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<MessageId>,
+}
+
+/// One this Pyr can't make out (a newer Pyr's, say) is a message like any other.
+fn forward_leniently<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Forwarded>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
 /// (0.16.25) What shows under a message for a page it links to: what the page says of itself, read
@@ -469,6 +492,32 @@ pub fn new_file_key() -> [u8; 32] {
 mod tests {
     use super::*;
 
+    /// (0.16.26) A forwarded message says so inside the encryption; a Pyr from before it reads the message all the
+    /// same, one that isn't forwarded is as it always was, and a newer Pyr's way of saying it that this one
+    /// can't make out leaves an ordinary message.
+    #[test]
+    fn a_forward_is_a_message_like_any_other_to_older_pyrs() {
+        let f = Forwarded { at: 1_798_012_444_000, channel: Some(3), message: Some(41) };
+        let body = Body { text: "meet at the fire".into(), forward: Some(f.clone()), ..Default::default() };
+        let text = serde_json::to_string(&body).unwrap();
+        assert_eq!(serde_json::from_str::<Body>(&text).unwrap(), body);
+        #[derive(Deserialize)]
+        struct Before {
+            text: String,
+            #[serde(default)]
+            files: Vec<SealedFile>,
+        }
+        let old: Before = serde_json::from_str(&text).unwrap();
+        assert_eq!((old.text.as_str(), old.files.len()), ("meet at the fire", 0));
+        assert!(!serde_json::to_string(&Body { forward: None, ..body.clone() }).unwrap().contains("forward"));
+        for (odd, reads) in [(r#""yes""#, None), ("null", None), (r#"{"at":5,"by":"a newer Pyr"}"#, Some(Forwarded { at: 5, ..Default::default() })), (r#"{"at":"then"}"#, None)] {
+            let b: Body = serde_json::from_str(&format!(r#"{{"text":"hi","forward":{odd}}}"#)).unwrap();
+            assert_eq!((b.text.as_str(), b.forward), ("hi", reads), "{odd}");
+        }
+        // Where it isn't said, nothing's written of it.
+        assert_eq!(serde_json::to_string(&Forwarded { at: 5, ..Default::default() }).unwrap(), r#"{"at":5}"#);
+    }
+
     /// A file's parts open with its key, each only as itself: not as another part, not as the
     /// last when it isn't (so a file can't be cut short), and not with another key.
     #[test]
@@ -516,7 +565,7 @@ mod tests {
             picture: Some(picture(864, 454)),
             ..card("https://example.com/a?b=c", "A page")
         };
-        let body = Body { text: "see https://example.com/a?b=c".into(), files: vec![], links: vec![there.clone()] };
+        let body = Body { text: "see https://example.com/a?b=c".into(), links: vec![there.clone()], ..Default::default() };
         let s = seal(&id, 1, &kref, &key, &body);
         assert_eq!(s.ct.len(), sealed_len(&body));
         let got = open(1, &id.user_id(), &key, &s).unwrap();
@@ -561,7 +610,7 @@ mod tests {
         // No more of them than there's room for.
         let id = Identity::generate();
         let (kref, key) = (KeyRef { owner: id.user_id(), id: new_key_id() }, [3u8; 32]);
-        let body = Body { text: "x".into(), files: vec![], links: (0..9).map(|i| card(&format!("https://{i}.example"), "T")).collect() };
+        let body = Body { text: "x".into(), links: (0..9).map(|i| card(&format!("https://{i}.example"), "T")).collect(), ..Default::default() };
         assert_eq!(open(1, &id.user_id(), &key, &seal(&id, 1, &kref, &key, &body)).unwrap().links.len(), MAX_LINK_CARDS);
     }
 

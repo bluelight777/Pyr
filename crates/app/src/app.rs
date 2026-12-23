@@ -28,6 +28,10 @@ pub enum Act {
     /// (`cards`: its links' cards, being made: for what I wrote myself, never for what a plugin sends,
     /// or it could have any page asked.)
     Send { key: String, channel: ChannelId, text: String, reply_to: Option<MessageId>, files: Vec<(String, Vec<u8>)>, cards: Option<pyr_engine::sealed::Cards> },
+    /// One of mine that didn't go, sent again as it was.
+    SendAgain { key: String, channel: ChannelId, nonce: String, cards: Option<pyr_engine::sealed::Cards> },
+    /// (0.16.26) A message sent on to other places, with a note after it (forward.rs).
+    Forward { key: String, message: Arc<pyr_proto::control::Message>, to: Vec<(String, pyr_engine::forward::Place)>, note: String },
     Edit { key: String, id: MessageId, text: String, cards: Option<pyr_engine::sealed::Cards> },
     Delete { key: String, id: MessageId },
     React { key: String, id: MessageId, emoji: String, add: bool },
@@ -311,6 +315,8 @@ pub enum Dialog {
     CreateChannel { key: String, kind: ChannelKind, name: String, access: ChannelAccess },
     /// What a server pings me for (its Notification settings, from the menu under its name).
     ServerPings { key: String },
+    /// Forward to (forward.rs): the message, of which server, where it's to go, what's looked for and the note.
+    Forward { key: String, message: Arc<pyr_proto::control::Message>, picked: Vec<(String, pyr_engine::forward::Place)>, search: String, note: String },
     /// Set a custom status (custom_status.rs): what's being typed, and how long it'll stay.
     CustomStatus { text: String, after: crate::custom_status::After },
     /// `before`: who could see and post in it when the dialog opened (to tell what changed). `afk`:
@@ -461,6 +467,10 @@ pub struct UiState {
     /// their stream (server, channel, their session, when it was asked).
     pub watch_after_join: Option<(String, ChannelId, SessionId, Instant)>,
     pub channel: HashMap<String, ChannelId>,
+    /// (0.16.26) A message to go to in a conversation, loading what's before it if need be; and the one last
+    /// gone to, which lights up for a moment.
+    pub go_to: Option<crate::chat::GoTo>,
+    pub lit: Option<(MessageId, Instant)>,
     /// A channel being dragged into another place in the list: (server, channel).
     pub channel_drag: Option<(String, ChannelId)>,
     /// The menu under a server's name is open (which server's), and where the name is (0.16.25:
@@ -882,6 +892,8 @@ impl PyrApp {
             }
             Act::Retry(k) => e.retry_server(&k),
             Act::Send { key, channel, text, reply_to, files, cards } => e.send_message_with(&key, channel, &text, reply_to, files, cards),
+            Act::SendAgain { key, channel, nonce, cards } => e.send_again(&key, channel, &nonce, cards),
+            Act::Forward { key, message, to, note } => e.forward(&key, Arc::unwrap_or_clone(message), to, &note),
             Act::Edit { key, id, text, cards } => e.edit_message(&key, id, &text, cards),
             Act::Delete { key, id } => e.delete_message(&key, id),
             Act::React { key, id, emoji, add } => e.react(&key, id, &emoji, add),

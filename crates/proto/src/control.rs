@@ -1671,6 +1671,9 @@ pub struct Message {
     /// in `sealed`).
     #[serde(skip)]
     pub links: Vec<crate::sealed::LinkCard>,
+    /// (0.16.26) It was forwarded here (never sent like this: it's in `sealed`).
+    #[serde(skip)]
+    pub forward: Option<crate::sealed::Forwarded>,
 }
 
 /// Whether a message was encrypted, and whether it could be opened (the app's, never sent).

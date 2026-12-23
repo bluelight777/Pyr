@@ -89,6 +89,19 @@ pub struct MsgHeight {
     fonts: u64,
 }
 
+/// (0.16.26) A message to go to in a conversation, and how many pages before it have been asked for.
+#[derive(Clone, Debug)]
+pub struct GoTo {
+    pub key: String,
+    pub channel: ChannelId,
+    pub message: MessageId,
+    pub pages: u32,
+}
+
+/// How far back a message's looked for (50 messages a page), and how long it's lit once it's found.
+const GO_BACK: u32 = 40;
+const LIT: f32 = 2.2;
+
 /// What in a message decides its height (besides the width and the fonts).
 fn msg_sig(m: &Message) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -105,6 +118,7 @@ fn msg_sig(m: &Message) -> u64 {
         (a.parts, a.expired).hash(&mut h);
     }
     m.lost.hash(&mut h);
+    m.forward.is_some().hash(&mut h);
     std::mem::discriminant(&m.lock).hash(&mut h);
     h.finish()
 }
@@ -518,7 +532,11 @@ impl PyrApp {
             // The conversation itself, the room the next pass leaves above it, and where it's
             // scrolled to (see `bottom_fit`).
             let view = out.inner_rect.height();
-            let (body, room_next, offset) = bottom_fit(out.content_size.y, room, view, steady_scroll(&out, drawn, memo.as_ref(), &placed));
+            let at = match self.go_to_step(log, &memo_key, &placed, view, acts) {
+                Some(at) => at,
+                None => steady_scroll(&out, drawn, memo.as_ref(), &placed),
+            };
+            let (body, room_next, offset) = bottom_fit(out.content_size.y, room, view, at);
             // Laid out differently next time: drawn again before anything shows, as when misplaced.
             let relaid = (room_next - room).abs() > 0.5;
             if (offset - out.state.offset.y).abs() > 0.5 {
@@ -556,6 +574,30 @@ impl PyrApp {
                 acts.push(Act::LoadHistory { key: key.clone(), channel, older: true });
             }
         });
+    }
+
+    /// Going to a message (0.16.26): where the conversation's to be scrolled for it, once it's loaded; what's
+    /// before it's asked for till then. One that's gone, or too far back, is said.
+    fn go_to_step(&mut self, log: &ChannelLog, here: &(String, ChannelId), placed: &[(MessageId, f32, f32)], view: f32, acts: &mut Vec<Act>) -> Option<f32> {
+        let g = self.ui.go_to.as_mut().filter(|g| g.key == here.0 && g.channel == here.1)?;
+        if let Some(&(id, top, bottom)) = placed.iter().find(|p| p.0 == g.message) {
+            self.ui.go_to = None;
+            self.ui.lit = Some((id, Instant::now()));
+            // (A third of the way down, or its top at the top when it's taller than there's room for.)
+            return Some((top - ((view - (bottom - top)) * 0.35).max(0.0)).max(0.0));
+        }
+        if !log.loaded || log.loading {
+            return None;
+        }
+        let before = log.messages.first().is_some_and(|m| m.id > g.message) && !log.complete;
+        if before && g.pages < GO_BACK {
+            g.pages += 1;
+            acts.push(Act::LoadHistory { key: g.key.clone(), channel: g.channel, older: true });
+            return None;
+        }
+        acts.push(Act::Toast(if before { "That message is a long way back: scroll up to look for it." } else { "That message isn't there any more." }.into(), false));
+        self.ui.go_to = None;
+        None
     }
 
     /// A message; or, far off the screen with its height known, just the room it takes (see
@@ -684,6 +726,10 @@ impl PyrApp {
             self.ui.reply = Some((m.id, s.member_name(&m.author)));
             ui.close();
         }
+        if crate::forward::can(m) && ui.button("Forward").clicked() {
+            self.open_forward(&key, m);
+            ui.close();
+        }
         if mine && editable(m) && ui.button("Edit message").clicked() {
             self.ui.editing = Some((m.id, m.content.clone()));
             ui.close();
@@ -805,7 +851,7 @@ impl PyrApp {
         let mine = m.author == st.my_uid;
         let author = s.members.get(&m.author);
         let name = s.member_name(&m.author);
-        let mention = !mine && s.pings_me(&m.author, &m.content);
+        let mention = !mine && s.message_pings_me(m);
         let bg_idx = ui.painter().add(egui::Shape::Noop);
         let top = ui.cursor().top();
         ui.add_space(if grouped { 1.0 } else { 10.0 });
@@ -878,113 +924,10 @@ impl PyrApp {
                         ui.label(RichText::new(crate::chat::when(m.created_at)).size(11.5).color(theme::DIM()));
                     });
                 }
-                match editing {
-                    Some(mut text) => {
-                        let resp = ui.add(
-                            egui::TextEdit::multiline(&mut text)
-                                .desired_rows(1)
-                                .desired_width(f32::INFINITY)
-                                .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
-                        );
-                        if self.ui.editing.as_ref().map(|(_, t)| t != &text).unwrap_or(false) {
-                            self.ui.editing = Some((m.id, text.clone()));
-                        }
-                        if !resp.has_focus() && !resp.lost_focus() {
-                            resp.request_focus();
-                        }
-                        let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
-                        ui.label(RichText::new("escape to cancel • enter to save").size(11.0).color(theme::DIM()));
-                        if ui.input(|i| i.key_pressed(Key::Escape)) {
-                            self.ui.editing = None;
-                        } else if enter {
-                            if text.trim() != m.content.trim() && !text.trim().is_empty() {
-                                let cards = self.cards_for(text.trim(), &m.links);
-                                acts.push(Act::Edit { key: key.clone(), id: m.id, text: text.trim().to_string(), cards });
-                            }
-                            self.ui.editing = None;
-                        }
-                    }
-                    None if locked_note(m).is_some() => {
-                        // End-to-end encrypted, and not opened (yet).
-                        let (note, bad) = locked_note(m).unwrap_or_default();
-                        let color = if bad { theme::LIVE() } else { theme::DIM() };
-                        ui.horizontal(|ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(12.0, 14.0), egui::Sense::hover());
-                            icons::lock(ui.painter(), r, color);
-                            ui.label(RichText::new(note).italics().size(13.0).color(color));
-                        });
-                    }
-                    None => {
-                        // The server's own GIFs it sends show as pictures (their tokens left out
-                        // of the text).
-                        let (rest, server_gifs) = crate::server_gifs::split(&m.content);
-                        let content = if server_gifs.is_empty() { m.content.clone() } else { rest };
-                        // A prop's message is its card (with Pyr Prop Bets installed): its lines aren't
-                        // shown as text too. Without it, its line and Install.
-                        let props_here = s.has(pyr_proto::control::PROPS_FEATURE) && !crate::props::ids_in(&content).is_empty();
-                        let cards = props_here && self.prop_bets_installed();
-                        let shown_text = if cards {
-                            crate::props::without_links(&content)
-                        } else if props_here {
-                            crate::props::without_link_lines(&content)
-                        } else {
-                            content.clone()
-                        };
-                        let gifs = crate::giphy::gif_links(&content);
-                        let only_gif = self.only_gif(&content, &gifs);
-                        if !shown_text.is_empty() && !only_gif {
-                            let ctx = ui.ctx().clone();
-                            // (Out of `self` while drawn: the emoji lookup borrows it too.)
-                            let mut sel = std::mem::take(&mut self.ui.sel);
-                            let chat = (key.clone(), m.channel_id);
-                            let at = markdown::Selectable { sel: &mut sel, chat: &chat, msg: m.id };
-                            markdown::show_selectable(ui, &shown_text, theme::BODY(), names, &mut |id| self.custom_emoji_tex(&ctx, &key, id), at);
-                            self.ui.sel = sel;
-                        }
-                        for (name, id) in &server_gifs {
-                            self.server_gif_embed(ui, s, name, id);
-                        }
-                        for g in &gifs {
-                            self.gif_embed(ui, st, g, m.id, acts);
-                        }
-                        // Invite links get a card with Join, like Discord's.
-                        for link in crate::invites::links_in(&content) {
-                            self.invite_embed(ui, st, &link, acts);
-                        }
-                        // (0.16.5) And YouTube links, the video's preview (unless turned off).
-                        if self.ui.youtube_previews {
-                            for v in crate::youtube::links_in(&content) {
-                                self.youtube_embed(ui, &v);
-                            }
-                        }
-                        // And any other page, what it says about itself.
-                        self.link_cards(ui, s, m);
-                        // And games' invites: the game's card with Join (0.13.18).
-                        for (game, room) in crate::play_invites::links_in(&content).into_iter().take(2) {
-                            self.play_invite_embed(ui, st, &game, &room, mine, acts);
-                        }
-                        // And prop bets: the prop's card (the server keeps it), or Install.
-                        if cards {
-                            for id in crate::props::ids_in(&content).into_iter().take(2) {
-                                self.prop_card(ui, st, s, id, acts);
-                            }
-                        } else if props_here {
-                            self.prop_install_line(ui);
-                        }
-                        if m.edited_at.is_some() {
-                            ui.label(RichText::new("(edited)").size(10.5).color(theme::DIM()));
-                        }
-                    }
+                match m.forward.as_ref().filter(|_| m.lock == pyr_proto::control::Lock::Open) {
+                    Some(f) => self.forwarded(ui, s, f, |app, ui| app.message_body(ui, st, s, m, names, None, acts)),
+                    None => self.message_body(ui, st, s, m, names, editing, acts),
                 }
-                if !m.attachments.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
-                        for a in &m.attachments {
-                            self.attachment(ui, st, s, a, m.id, acts);
-                        }
-                    });
-                }
-                lost_note(ui, m);
                 if !m.reactions.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1016,7 +959,14 @@ impl PyrApp {
         let rect = Rect::from_min_max(pos2(ui.max_rect().left(), top), pos2(ui.max_rect().right(), ui.cursor().top()));
         self.ui.sel.row(&(key.clone(), m.channel_id), m.id, rect);
         let hovered = ui.rect_contains_pointer(rect) || self.ui.react_picker == Some(m.id);
-        let bg = if mention {
+        let lit = self.ui.lit.filter(|l| l.0 == m.id).map_or(0.0, |l| 1.0 - l.1.elapsed().as_secs_f32() / LIT).max(0.0);
+        if lit > 0.0 {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        let bg = if lit > 0.0 {
+            // (Just gone to: it stays a moment, and fades.)
+            theme::EMBER().gamma_multiply(0.22 * (lit * 2.0).min(1.0))
+        } else if mention {
             Color32::from_rgba_unmultiplied(0xff, 0xaa, 0x4d, 14)
         } else if hovered {
             theme::HOVER()
@@ -1032,7 +982,8 @@ impl PyrApp {
         if hovered && self.ui.editing.as_ref().map(|(id, _)| *id != m.id).unwrap_or(true) {
             // Moderators can't delete other people's direct messages.
             let admin = s.can(perm::MANAGE_MESSAGES) && !s.is_private(m.channel_id);
-            let n = 2 + mine as usize + (mine || admin) as usize;
+            let forward = crate::forward::can(m);
+            let n = 2 + forward as usize + (mine && editable(m)) as usize + (mine || admin) as usize;
             let w = n as f32 * 30.0 + 8.0;
             let tools = Rect::from_min_size(pos2(rect.right() - w - 16.0, rect.top() - 10.0), vec2(w, 32.0));
             ui.painter().rect_filled(tools, crate::theme::r(6), theme::ELEV());
@@ -1046,6 +997,9 @@ impl PyrApp {
             }
             if icon_button(&mut child, 28.0, "Reply", false, |p, r, c| icons::reply(p, r, c)).clicked() {
                 self.ui.reply = Some((m.id, name.clone()));
+            }
+            if forward && icon_button(&mut child, 28.0, "Forward", false, |p, r, c| icons::forward(p, r, c)).clicked() {
+                self.open_forward(&key, m);
             }
             if mine && editable(m) && icon_button(&mut child, 28.0, "Edit", false, |p, r, c| icons::pencil(p, r, c)).clicked() {
                 self.ui.editing = Some((m.id, m.content.clone()));
@@ -1092,6 +1046,121 @@ impl PyrApp {
         }
     }
 
+    /// What a message says: its words (or the box they're being changed in: `editing`) and what they show,
+    /// and its pictures and files.
+    #[allow(clippy::too_many_arguments)]
+    fn message_body(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, m: &Message, names: &[String], editing: Option<String>, acts: &mut Vec<Act>) {
+        let key = s.key.clone();
+        let mine = m.author == st.my_uid;
+        match editing {
+            Some(mut text) => {
+                let resp = ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .desired_rows(1)
+                        .desired_width(f32::INFINITY)
+                        .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)),
+                );
+                if self.ui.editing.as_ref().map(|(_, t)| t != &text).unwrap_or(false) {
+                    self.ui.editing = Some((m.id, text.clone()));
+                }
+                if !resp.has_focus() && !resp.lost_focus() {
+                    resp.request_focus();
+                }
+                let enter = ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
+                ui.label(RichText::new("escape to cancel • enter to save").size(11.0).color(theme::DIM()));
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    self.ui.editing = None;
+                } else if enter {
+                    if text.trim() != m.content.trim() && !text.trim().is_empty() {
+                        let cards = self.cards_for(text.trim(), &m.links);
+                        acts.push(Act::Edit { key: key.clone(), id: m.id, text: text.trim().to_string(), cards });
+                    }
+                    self.ui.editing = None;
+                }
+            }
+            None if locked_note(m).is_some() => {
+                // End-to-end encrypted, and not opened (yet).
+                let (note, bad) = locked_note(m).unwrap_or_default();
+                let color = if bad { theme::LIVE() } else { theme::DIM() };
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(12.0, 14.0), egui::Sense::hover());
+                    icons::lock(ui.painter(), r, color);
+                    ui.label(RichText::new(note).italics().size(13.0).color(color));
+                });
+            }
+            None => {
+                // The server's own GIFs it sends show as pictures (their tokens left out
+                // of the text).
+                let (rest, server_gifs) = crate::server_gifs::split(&m.content);
+                let content = if server_gifs.is_empty() { m.content.clone() } else { rest };
+                // A prop's message is its card (with Pyr Prop Bets installed): its lines aren't
+                // shown as text too. Without it, its line and Install.
+                let props_here = s.has(pyr_proto::control::PROPS_FEATURE) && !crate::props::ids_in(&content).is_empty();
+                let cards = props_here && self.prop_bets_installed();
+                let shown_text = if cards {
+                    crate::props::without_links(&content)
+                } else if props_here {
+                    crate::props::without_link_lines(&content)
+                } else {
+                    content.clone()
+                };
+                let gifs = crate::giphy::gif_links(&content);
+                let only_gif = self.only_gif(&content, &gifs);
+                if !shown_text.is_empty() && !only_gif {
+                    let ctx = ui.ctx().clone();
+                    // (Out of `self` while drawn: the emoji lookup borrows it too.)
+                    let mut sel = std::mem::take(&mut self.ui.sel);
+                    let chat = (key.clone(), m.channel_id);
+                    let at = markdown::Selectable { sel: &mut sel, chat: &chat, msg: m.id };
+                    markdown::show_selectable(ui, &shown_text, theme::BODY(), names, &mut |id| self.custom_emoji_tex(&ctx, &key, id), at);
+                    self.ui.sel = sel;
+                }
+                for (name, id) in &server_gifs {
+                    self.server_gif_embed(ui, s, name, id);
+                }
+                for g in &gifs {
+                    self.gif_embed(ui, st, g, m.id, acts);
+                }
+                // Invite links get a card with Join, like Discord's.
+                for link in crate::invites::links_in(&content) {
+                    self.invite_embed(ui, st, &link, acts);
+                }
+                // (0.16.5) And YouTube links, the video's preview (unless turned off).
+                if self.ui.youtube_previews {
+                    for v in crate::youtube::links_in(&content) {
+                        self.youtube_embed(ui, &v);
+                    }
+                }
+                // And any other page, what it says about itself.
+                self.link_cards(ui, s, m);
+                // And games' invites: the game's card with Join (0.13.18).
+                for (game, room) in crate::play_invites::links_in(&content).into_iter().take(2) {
+                    self.play_invite_embed(ui, st, &game, &room, mine, acts);
+                }
+                // And prop bets: the prop's card (the server keeps it), or Install.
+                if cards {
+                    for id in crate::props::ids_in(&content).into_iter().take(2) {
+                        self.prop_card(ui, st, s, id, acts);
+                    }
+                } else if props_here {
+                    self.prop_install_line(ui);
+                }
+                if m.edited_at.is_some() {
+                    ui.label(RichText::new("(edited)").size(10.5).color(theme::DIM()));
+                }
+            }
+        }
+        if !m.attachments.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                for a in &m.attachments {
+                    self.attachment(ui, st, s, a, m.id, acts);
+                }
+            });
+        }
+        lost_note(ui, m);
+    }
+
     fn pending_message(
         &mut self,
         ui: &mut egui::Ui,
@@ -1106,6 +1175,9 @@ impl PyrApp {
             ui.add_space(62.0);
             ui.vertical(|ui| {
                 let col = if p.failed.is_some() { theme::LIVE() } else { theme::DIM() };
+                if p.forward.is_some() {
+                    crate::forward::forwarded_label(ui);
+                }
                 if !p.content.is_empty() {
                     let ctx = ui.ctx().clone();
                     let k = key.to_string();
@@ -1142,10 +1214,8 @@ impl PyrApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("Not sent: {err}")).size(11.5).color(theme::LIVE()));
                         if ui.small_button("Retry").clicked() {
-                            acts.push(Act::DiscardPending { key: key.to_string(), channel, nonce: p.nonce.clone() });
-                            let files = p.files.iter().map(|(n, b)| (n.clone(), b.to_vec())).collect();
-                            let cards = self.cards_for(&p.content, &[]);
-                            acts.push(Act::Send { key: key.to_string(), channel, text: p.content.clone(), reply_to: p.reply_to, files, cards });
+                            let cards = if p.forward.is_none() { self.cards_for(&p.content, &[]) } else { None };
+                            acts.push(Act::SendAgain { key: key.to_string(), channel, nonce: p.nonce.clone(), cards });
                         }
                         if ui.small_button("Discard").clicked() {
                             acts.push(Act::DiscardPending { key: key.to_string(), channel, nonce: p.nonce.clone() });
@@ -2039,6 +2109,9 @@ impl PyrApp {
                     ui.label(RichText::new(&name).font(theme::bold_font(14.5)).color(col));
                     ui.label(RichText::new(when(m.created_at)).size(11.5).color(theme::DIM()));
                 });
+                if m.forward.is_some() {
+                    crate::forward::forwarded_label(ui);
+                }
                 let gifs = crate::giphy::gif_links(&m.content);
                 let only_gif = self.only_gif(&m.content, &gifs);
                 if !m.content.is_empty() && !only_gif {
@@ -3257,6 +3330,7 @@ mod delete_tests {
             held: Vec::new(),
             lost: 0,
             links: Vec::new(),
+            forward: None,
         }
     }
 
@@ -3427,7 +3501,8 @@ mod emoji_text_tests {
 
 /// Whether a message can be edited here: not one that's encrypted and wasn't opened.
 fn editable(m: &Message) -> bool {
-    matches!(m.lock, pyr_proto::control::Lock::Plain | pyr_proto::control::Lock::Open)
+    // (Nor one forwarded: it says what somebody wrote somewhere else.)
+    matches!(m.lock, pyr_proto::control::Lock::Plain | pyr_proto::control::Lock::Open) && m.forward.is_none()
 }
 
 /// Whether files of any kind can be sent here: a direct message or group, on a server that

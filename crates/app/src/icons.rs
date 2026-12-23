@@ -228,6 +228,11 @@ pub fn reply(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "reply", c);
 }
 
+/// The same arrow going on (forward).
+pub fn forward(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "forward", c);
+}
+
 /// A pencil (edit).
 pub fn pencil(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "pencil", c);

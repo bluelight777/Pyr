@@ -36,6 +36,15 @@ pub struct PendingMessage {
     pub files: Vec<(String, Arc<Vec<u8>>)>,
     /// "Uploading 1 of 2…" while the images go up.
     pub progress: Option<String>,
+    /// (0.16.26) It's one from somewhere else, on its way here (with its links' cards as they were there).
+    pub forward: Option<Onward>,
+}
+
+/// (0.16.26) What a forwarded message has besides its words and pictures.
+#[derive(Clone, Debug, Default)]
+pub struct Onward {
+    pub of: pyr_proto::sealed::Forwarded,
+    pub cards: Vec<crate::sealed::NewCard>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -452,6 +461,11 @@ impl ServerView {
             return true;
         }
         (has_mention(&lower, "everyone") || has_mention(&lower, "here")) && self.perms_of(author) & perm::MENTION_EVERYONE != 0
+    }
+
+    /// Whether this message pings me: one forwarded here doesn't, whoever's named in it.
+    pub fn message_pings_me(&self, m: &Message) -> bool {
+        m.forward.is_none() && self.pings_me(&m.author, &m.content)
     }
 
     pub fn can(&self, p: u64) -> bool {

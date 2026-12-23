@@ -508,6 +508,9 @@ impl PyrApp {
                 Dialog::CustomStatus { text, after } => {
                     self.custom_status_dialog(ui, st, text, after, acts, &mut close);
                 }
+                Dialog::Forward { key, message, picked, search, note } => {
+                    self.forward_dialog(ui, st, key, message, picked, search, note, acts, &mut close);
+                }
                 Dialog::EditChannel { key, channel, mut name, mut topic, mut access, before, mut afk } => {
                     ui.set_width(460.0);
                     title(ui, "Edit channel");

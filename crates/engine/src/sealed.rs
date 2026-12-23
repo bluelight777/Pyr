@@ -14,7 +14,7 @@ use pyr_proto::b64;
 use pyr_proto::control::{Attachment, ChannelId, Event, FileKind, Lock, Message, MessageId, Request, SEALED_FEATURE, UserId};
 use pyr_proto::crypto::Identity;
 use pyr_proto::control::MAX_ATTACHMENTS_PER_MESSAGE;
-use pyr_proto::sealed::{self, Body, KeyRef, KeyShare, LinkCard, MAX_KEYS_ASKED, MAX_LINK_CARDS, MAX_SEALED_CT, MAX_SHARES, MessageKey, MessageKeys, NewShare, OpenError, SealedFile};
+use pyr_proto::sealed::{self, Body, Forwarded, KeyRef, KeyShare, LinkCard, MAX_KEYS_ASKED, MAX_LINK_CARDS, MAX_SEALED_CT, MAX_SHARES, MessageKey, MessageKeys, NewShare, OpenError, SealedFile};
 
 use crate::Shared;
 use crate::net;
@@ -128,6 +128,7 @@ impl Book {
 /// The key it needs, when this Pyr doesn't have it.
 fn open_message(book: &mut Book, server: &str, m: &mut Message) -> Option<KeyRef> {
     m.links.clear();
+    m.forward = None;
     let Some(s) = m.sealed.clone() else {
         m.lock = Lock::Plain;
         return None;
@@ -165,6 +166,7 @@ fn open_message(book: &mut Book, server: &str, m: &mut Message) -> Option<KeyRef
     match result {
         Ok(body) => {
             m.content = body.text;
+            m.forward = body.forward;
             // Its links' cards. A picture of one is among the message's on the server, or there's none.
             m.links = body
                 .links
@@ -473,7 +475,8 @@ fn with_cards<'a>(body: &mut Body, cards: impl Iterator<Item = &'a NewCard>) {
 }
 
 /// Sends a message (with pictures: file name, bytes, and its links' `cards`), encrypted where the
-/// server encrypts. `progress` hears "Uploading 1 of 2…" and such.
+/// server encrypts. `forward`: it's one from somewhere else. `progress` hears "Uploading 1 of 2…" and
+/// such.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn send(
     shared: &Arc<Shared>,
@@ -485,6 +488,7 @@ pub(crate) async fn send(
     nonce: String,
     files: Vec<(String, Arc<Vec<u8>>)>,
     cards: Vec<NewCard>,
+    forward: Option<Forwarded>,
     progress: &(dyn Fn(Option<String>) + Send + Sync),
 ) -> Result<(), String> {
     let on = on_for(shared, server);
@@ -496,7 +500,7 @@ pub(crate) async fn send(
     let conn = if files.is_empty() { None } else { Some(h.connection().ok_or("not connected")?) };
     let key = if on { Some(outbound(shared, server, h, channel).await?) } else { None };
     let mut ids = Vec::new();
-    let mut body = Body { text: text.clone(), ..Default::default() };
+    let mut body = Body { text: text.clone(), forward, ..Default::default() };
     for (i, (name, bytes)) in files.iter().enumerate() {
         progress(Some(format!("Uploading {} of {}…", i + 1, files.len())));
         let conn = conn.as_ref().expect("connected for files");
@@ -547,14 +551,15 @@ pub(crate) async fn send(
 }
 
 /// Sends a file whose parts are on the server already (see `dmfiles`), in a direct message or
-/// group: the message says what it is and lists its parts, which go as its attachments.
-pub(crate) async fn send_file(shared: &Arc<Shared>, server: &str, h: &ServerHandle, channel: ChannelId, file: SealedFile, nonce: String) -> Result<(), String> {
+/// group: the message says what it is and lists its parts, which go as its attachments. `forward`: it's one
+/// from somewhere else.
+pub(crate) async fn send_file(shared: &Arc<Shared>, server: &str, h: &ServerHandle, channel: ChannelId, file: SealedFile, forward: Option<Forwarded>, nonce: String) -> Result<(), String> {
     if !on_for(shared, server) {
         return Err("This server doesn't encrypt messages, so files can't be sent on it.".into());
     }
     let (key_ref, key) = outbound(shared, server, h, channel).await?;
     let ids = file.parts.clone();
-    let body = Body { files: vec![file], ..Default::default() };
+    let body = Body { files: vec![file], forward, ..Default::default() };
     let s = sealed::seal(&shared.identity, channel, &key_ref, &key, &body);
     ask(h, Request::SendMessage { channel_id: channel, content: String::new(), reply_to: None, nonce, attachments: ids, sealed: Some(s) }).await.map(|_| ())
 }
@@ -595,7 +600,7 @@ pub(crate) async fn edit(shared: &Arc<Shared>, server: &str, h: &ServerHandle, m
     let mut links = m.links.clone();
     links.retain(|c| text.contains(&c.url));
     let new: Vec<NewCard> = cards.into_iter().filter(|n| !links.iter().any(|l| l.url == n.card.url)).map(|n| NewCard { card: LinkCard { wide: false, ..n.card }, picture: None }).collect();
-    let mut body = Body { text, files, links };
+    let mut body = Body { text, files, links, forward: m.forward.clone() };
     with_cards(&mut body, new.iter());
     let s = sealed::seal(&shared.identity, m.channel_id, &key_ref, &key, &body);
     ask(h, Request::EditMessage { message_id, content: String::new(), sealed: Some(s) }).await.map(|_| ())
@@ -672,7 +677,7 @@ mod tests {
         };
         let cards: Vec<NewCard> = (0..5).map(card).collect();
         for (c, fit) in [('\u{1F525}', 3), ('\u{1}', 1)] {
-            let full = Body { text: c.to_string().repeat(pyr_proto::MAX_MESSAGE_CHARS), files: (0..10).map(file).collect(), links: Vec::new() };
+            let full = Body { text: c.to_string().repeat(pyr_proto::MAX_MESSAGE_CHARS), files: (0..10).map(file).collect(), ..Default::default() };
             assert!(sealed::sealed_len(&full) < MAX_SEALED_CT);
             let mut body = full.clone();
             with_cards(&mut body, cards.iter());
@@ -720,6 +725,7 @@ mod tests {
             held: Vec::new(),
             lost: 0,
             links: Vec::new(),
+            forward: None,
         };
         let mut book = Book::new(&me);
         // No key yet: waiting, nothing shown.
@@ -762,6 +768,7 @@ mod tests {
             held: Vec::new(),
             lost: 0,
             links: Vec::new(),
+            forward: None,
         };
         let mut book = Book::new(&alice);
         book.add_key("srv", channel, &key_ref, secret);

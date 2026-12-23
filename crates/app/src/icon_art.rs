@@ -207,7 +207,7 @@ fn arc(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> String {
 #[cfg(any(test, feature = "shots"))]
 pub const NAMES: &[&str] = &[
     "mic", "mic-off", "headphones", "headphones-off", "camera", "camera-off", "slash", "screen", "gear", "hangup", "phone", "speaker", "speaker-off", "speaker-body",
-    "wave-1", "wave-2", "wave-3", "hash", "plus", "close", "lock", "chat", "people", "person", "bell", "info", "search", "add-person", "signal", "reply", "pencil",
+    "wave-1", "wave-2", "wave-3", "hash", "plus", "close", "lock", "chat", "people", "person", "bell", "info", "search", "add-person", "signal", "reply", "forward", "pencil",
     "pen", "scribble", "chevron", "trash", "smile", "crown", "cloud", "server", "server-lamp", "link", "send", "refresh", "arrow-down", "tray", "leave", "alert",
     "puzzle", "tick", "disc", "disc-tick", "disc-cross", "fullscreen", "fullscreen-exit", "star", "star-line", "palette", "dab-0", "dab-1", "dab-2", "dab-3",
     "stop", "soundboard", "mixer", "clock", "gif", "eye", "monitor", "window", "play", "shield", "shield-tick", "shield-line", "shield-warn", "page", "page-line",
@@ -304,6 +304,11 @@ pub fn draw(a: &mut Art, name: &str, w: f32) {
         "reply" => {
             a.line("M9.4 5 L3.7 10.6 L9.4 16.2", 2.4);
             a.line("M4.2 10.6 H13.6 C17.7 10.6 20.4 13.4 20.4 17.4 V18.8", 2.4);
+        }
+        // (Reply's, the other way round.)
+        "forward" => {
+            a.line("M14.6 5 L20.3 10.6 L14.6 16.2", 2.4);
+            a.line("M19.8 10.6 H10.4 C6.3 10.6 3.6 13.4 3.6 17.4 V18.8", 2.4);
         }
         "pencil" => {
             a.soft("M3.6 20.4 L4.6 16.2 L13.6 7.2 L16.8 10.4 L7.8 19.4 Z", 1.5);

@@ -9,6 +9,7 @@ pub mod audio;
 pub mod backup;
 pub mod bugs;
 pub mod files;
+pub mod forward;
 pub mod call;
 pub mod casino;
 pub mod config;
@@ -1975,11 +1976,36 @@ impl Engine {
         files: Vec<(String, Vec<u8>)>,
         cards: Option<sealed::Cards>,
     ) {
+        self.put(key, channel_id, content, reply_to, files.into_iter().map(|(n, b)| (n, Arc::new(b))).collect(), cards, None);
+    }
+
+    /// Sends one that didn't go again, with all it had (and its links' cards made again, unless it was
+    /// forwarded here: then it has them).
+    pub fn send_again(&self, key: &str, channel_id: ChannelId, nonce: &str, cards: Option<sealed::Cards>) {
+        let failed = self.shared.state.write().server_mut(key).and_then(|s| s.logs.get_mut(&channel_id)).and_then(|l| {
+            let i = l.pending.iter().position(|p| p.nonce == nonce && p.failed.is_some())?;
+            Some(l.pending.remove(i))
+        });
+        let Some(p) = failed else { return };
+        let cards = cards.filter(|_| p.forward.is_none());
+        self.put(key, channel_id, &p.content, p.reply_to, p.files, cards, p.forward);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn put(
+        &self,
+        key: &str,
+        channel_id: ChannelId,
+        content: &str,
+        reply_to: Option<MessageId>,
+        files: Vec<(String, Arc<Vec<u8>>)>,
+        cards: Option<sealed::Cards>,
+        forward: Option<state::Onward>,
+    ) {
         let content = content.trim();
         if content.is_empty() && files.is_empty() {
             return;
         }
-        let files: Vec<(String, Arc<Vec<u8>>)> = files.into_iter().map(|(n, b)| (n, Arc::new(b))).collect();
         let nonce = pyr_proto::b64::encode(&crypto::random_bytes::<9>());
         {
             let mut st = self.shared.state.write();
@@ -1992,6 +2018,7 @@ impl Engine {
                     failed: None,
                     files: files.clone(),
                     progress: (!files.is_empty()).then(|| "Uploading…".to_string()),
+                    forward: forward.clone(),
                 });
             }
         }
@@ -2012,9 +2039,10 @@ impl Engine {
             }
         }
         self.shared.rt.spawn(async move {
+            let (of, had) = forward.map(|f| (f.of, f.cards)).unzip();
             let cards = match cards {
                 Some(make) => tokio::task::spawn_blocking(make).await.unwrap_or_default(),
-                None => Vec::new(),
+                None => had.unwrap_or_default(),
             };
             if let Some(before) = before {
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(10), before).await;
@@ -2037,12 +2065,18 @@ impl Engine {
                 (shared.repaint)();
             };
             let progress = |p: Option<String>| set(&shared, p, None);
-            if let Err(e) = sealed::send(&shared, &key, &h, channel_id, content, reply_to, nonce.clone(), files, cards, &progress).await {
+            if let Err(e) = sealed::send(&shared, &key, &h, channel_id, content, reply_to, nonce.clone(), files, cards, of, &progress).await {
                 set(&shared, None, Some(e));
             }
             drop(gone);
         });
         (self.shared.repaint)();
+    }
+
+    /// Forwards a message of server `from` to up to five places (servers' keys, and where there), with a
+    /// `note` after it (0.16.26, see `forward`).
+    pub fn forward(&self, from: &str, message: Message, to: Vec<(String, forward::Place)>, note: &str) {
+        forward::start(&self.shared, from, message, to, note);
     }
 
     // ---------------------------------------------------------------- files
@@ -2578,7 +2612,7 @@ impl Engine {
         let shared = self.shared.clone();
         self.shared
             .rt
-            .block_on(async { tokio::time::timeout(wait, sealed::send(&shared, key, &h, channel_id, text.trim().to_string(), reply_to, nonce, Vec::new(), Vec::new(), &|_| {})).await })
+            .block_on(async { tokio::time::timeout(wait, sealed::send(&shared, key, &h, channel_id, text.trim().to_string(), reply_to, nonce, Vec::new(), Vec::new(), None, &|_| {})).await })
             .map_err(|_| anyhow!("The server didn't answer in time."))?
             .map_err(|e| anyhow!(e))
     }
@@ -2907,20 +2941,10 @@ impl Engine {
             let r = async {
                 let dm = match dm {
                     Some(id) => id,
-                    None => match h.request(Request::OpenDm { user_id: uid.clone() }).await {
-                        Ok(Event::DmOpened { dm }) => {
-                            let id = dm.id;
-                            if let Some(s) = shared.state.write().server_mut(&key) {
-                                s.upsert_dm(dm);
-                            }
-                            id
-                        }
-                        Ok(Event::Error { message, .. }) => return Err(message),
-                        _ => return Err("the server didn't open the conversation".to_string()),
-                    },
+                    None => forward::conversation_with(&shared, &key, &h, &uid).await?,
                 };
                 let nonce = pyr_proto::b64::encode(&crypto::random_bytes::<9>());
-                sealed::send(&shared, &key, &h, dm, text, None, nonce, Vec::new(), Vec::new(), &|_| {}).await
+                sealed::send(&shared, &key, &h, dm, text, None, nonce, Vec::new(), Vec::new(), None, &|_| {}).await
             }
             .await;
             done(r);

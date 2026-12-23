@@ -328,6 +328,9 @@ fn show(s: &ServerView, m: &Message, others: &[Message], me: &str) -> String {
             None => out.push_str(&format!(" (replying to [{r}])")),
         }
     }
+    if m.forward.is_some() {
+        out.push_str(" (forwarded, so written by someone else)");
+    }
     out.push_str(": ");
     match m.lock {
         Lock::Waiting => out.push_str("(encrypted: Claude hasn't been given its key yet)"),

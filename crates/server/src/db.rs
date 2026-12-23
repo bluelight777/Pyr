@@ -2233,6 +2233,7 @@ impl Db {
             held: Vec::new(),
             lost: 0,
             links: Vec::new(),
+            forward: None,
         })
     }
 
@@ -2277,6 +2278,7 @@ impl Db {
             held: Vec::new(),
             lost: 0,
             links: Vec::new(),
+            forward: None,
         })
     }
 

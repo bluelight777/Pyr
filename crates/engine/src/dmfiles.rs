@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use pyr_proto::b64;
-use pyr_proto::control::{ChannelId, DM_FILE_NAME, DM_FILES_FEATURE, FILE_PREAMBLE, FileKind, FileReply, FileRequest, MAX_DM_FILE_BYTES, SEALED_FEATURE};
+use pyr_proto::control::{Attachment, ChannelId, DM_FILE_NAME, DM_FILES_FEATURE, FILE_PREAMBLE, FileKind, FileReply, FileRequest, MAX_DM_FILE_BYTES, SEALED_FEATURE};
 use pyr_proto::framing;
-use pyr_proto::sealed::{self, DM_FILE_PART_BYTES, SealedFile};
+use pyr_proto::sealed::{self, DM_FILE_PART_BYTES, Forwarded, SealedFile};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
 use crate::Shared;
@@ -182,48 +182,86 @@ fn film_size(path: &Path, name: &str) -> (u32, u32) {
     shape.map_or((0, 0), |s| (s.width, s.height))
 }
 
+/// Whether files can go in a conversation, and if not, why.
+fn takes_files(shared: &Shared, key: &str, channel: ChannelId) -> Result<(), String> {
+    let st = shared.state.read_recursive();
+    let s = st.server(key).ok_or("Not connected to that server.")?;
+    if !s.has(DM_FILES_FEATURE) {
+        return Err("This server needs updating before files can be sent on it.".into());
+    }
+    if !s.has(SEALED_FEATURE) {
+        return Err("This server doesn't encrypt messages, so files can't be sent on it.".into());
+    }
+    if s.dm(channel).is_none() && s.group(channel).is_none() {
+        return Err("Files can only be sent in direct messages and groups.".into());
+    }
+    Ok(())
+}
+
+/// Where a file being sent is.
+enum Source {
+    /// On this PC.
+    Disk(PathBuf),
+    /// (0.16.26) In another conversation, forwarded from there: its server, its key and its parts, taken one
+    /// at a time.
+    There { h: ServerHandle, key: [u8; 32], parts: Vec<String>, of: Forwarded, size: (u32, u32) },
+}
+
 /// Starts sending the file at `path` in this direct message or group.
 pub(crate) fn send(shared: &Arc<Shared>, key: &str, h: ServerHandle, channel: ChannelId, path: PathBuf) -> Result<u64, String> {
-    {
-        let st = shared.state.read_recursive();
-        let s = st.server(key).ok_or("Not connected to that server.")?;
-        if !s.has(DM_FILES_FEATURE) {
-            return Err("This server needs updating before files can be sent on it.".into());
-        }
-        if !s.has(SEALED_FEATURE) {
-            return Err("This server doesn't encrypt messages, so files can't be sent on it.".into());
-        }
-        if s.dm(channel).is_none() && s.group(channel).is_none() {
-            return Err("Files can only be sent in direct messages and groups.".into());
-        }
-    }
+    takes_files(shared, key, channel)?;
     let meta = std::fs::metadata(&path).map_err(|e| format!("Couldn't read that file: {e}"))?;
     if !meta.is_file() {
         return Err("That isn't a file (a folder can be zipped first).".into());
     }
     check_size(meta.len())?;
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let size = meta.len();
-    if let Some(s) = shared.state.write().server_mut(key) {
-        s.dm_sends.push(DmSend { id, channel_id: channel, name: name.clone(), size, sent: 0, waiting: None, failed: None });
-    }
-    (shared.repaint)();
+    let id = going(shared, key, channel, &name, size);
     let shared = shared.clone();
     let key = key.to_string();
     shared.rt.clone().spawn(async move {
-        if let Err(e) = upload(&shared, &key, &h, id, channel, &path, &name, size).await {
-            tracing::warn!(file = %name, "a file for a direct message didn't go: {e}");
-            if let Some(s) = shared.state.write().server_mut(&key) {
-                if let Some(d) = s.dm_sends.iter_mut().find(|d| d.id == id) {
-                    d.failed = Some(e);
-                    d.waiting = None;
-                }
-            }
-        }
-        (shared.repaint)();
+        let _ = go(&shared, &key, &h, id, channel, Source::Disk(path), &name, size).await;
     });
     Ok(id)
+}
+
+/// (0.16.26) Sends a file that's in a message of server `from` in this direct message or group too, and waits
+/// till it's there: each part taken from there, opened, sealed with a new key and put here.
+pub(crate) async fn forward(shared: &Arc<Shared>, from: &str, a: &Attachment, key: &str, h: &ServerHandle, channel: ChannelId, of: Forwarded) -> Result<(), String> {
+    takes_files(shared, key, channel)?;
+    if a.expired {
+        return Err("It has expired: files are kept 7 days.".into());
+    }
+    let (file_key, parts) = shared.sealed.lock().doc(&a.id).ok_or("That file hasn't been opened here.")?;
+    let there = shared.servers.lock().get(from).cloned().ok_or("Its server isn't connected.")?;
+    let id = going(shared, key, channel, &a.name, a.size);
+    go(shared, key, h, id, channel, Source::There { h: there, key: file_key, parts, of, size: (a.width, a.height) }, &a.name, a.size).await
+}
+
+/// A file on its way, for the strip over the message box.
+fn going(shared: &Shared, key: &str, channel: ChannelId, name: &str, size: u64) -> u64 {
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    if let Some(s) = shared.state.write().server_mut(key) {
+        s.dm_sends.push(DmSend { id, channel_id: channel, name: name.to_string(), size, sent: 0, waiting: None, failed: None });
+    }
+    (shared.repaint)();
+    id
+}
+
+/// `upload`, and what stopped it said in the strip.
+#[allow(clippy::too_many_arguments)]
+async fn go(shared: &Arc<Shared>, key: &str, h: &ServerHandle, id: u64, channel: ChannelId, from: Source, name: &str, size: u64) -> Result<(), String> {
+    let went = upload(shared, key, h, id, channel, from, name, size).await;
+    if let Err(e) = &went {
+        tracing::warn!(file = %name, "a file for a direct message didn't go: {e}");
+        if let Some(d) = shared.state.write().server_mut(key).and_then(|s| s.dm_sends.iter_mut().find(|d| d.id == id)) {
+            d.failed = Some(e.clone());
+            d.waiting = None;
+        }
+    }
+    (shared.repaint)();
+    went
 }
 
 /// Stops sending a file (or dismisses one that stopped).
@@ -235,7 +273,7 @@ pub(crate) fn cancel(shared: &Shared, key: &str, id: u64) {
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn upload(shared: &Arc<Shared>, key: &str, h: &ServerHandle, id: u64, channel: ChannelId, path: &Path, name: &str, size: u64) -> Result<(), String> {
+async fn upload(shared: &Arc<Shared>, key: &str, h: &ServerHandle, id: u64, channel: ChannelId, from: Source, name: &str, size: u64) -> Result<(), String> {
     // Still wanted (not cancelled, and the server's still one of mine).
     let go = || shared.state.read_recursive().server(key).is_some_and(|s| s.dm_sends.iter().any(|d| d.id == id));
     let update = |f: &dyn Fn(&mut DmSend)| {
@@ -249,7 +287,10 @@ async fn upload(shared: &Arc<Shared>, key: &str, h: &ServerHandle, id: u64, chan
     let waiting = |why: Option<String>| update(&|d| d.waiting = why.clone());
     let file_key = sealed::new_file_key();
     let n = sealed::part_count(size);
-    let mut file = tokio::fs::File::open(path).await.map_err(|e| format!("Couldn't read {name} (was it changed or moved?): {e}"))?;
+    let mut file = match &from {
+        Source::Disk(path) => Some(tokio::fs::File::open(path).await.map_err(|e| format!("Couldn't read {name} (was it changed or moved?): {e}"))?),
+        Source::There { .. } => None,
+    };
     let mut parts: Vec<String> = Vec::with_capacity(n as usize);
     for i in 0..n {
         if !go() {
@@ -257,12 +298,26 @@ async fn upload(shared: &Arc<Shared>, key: &str, h: &ServerHandle, id: u64, chan
         }
         let at = i * DM_FILE_PART_BYTES;
         let len = DM_FILE_PART_BYTES.min(size - at) as usize;
-        let mut buf = vec![0u8; len];
-        let read = async {
-            file.seek(std::io::SeekFrom::Start(at)).await?;
-            file.read_exact(&mut buf).await
+        let buf = match (&mut file, &from) {
+            (Some(file), _) => {
+                let mut buf = vec![0u8; len];
+                let read = async {
+                    file.seek(std::io::SeekFrom::Start(at)).await?;
+                    file.read_exact(&mut buf).await
+                };
+                read.await.map_err(|e| format!("Couldn't read {name} (was it changed or moved?): {e}"))?;
+                buf
+            }
+            (None, Source::There { h, key, parts, .. }) => {
+                let there = parts.get(i as usize).ok_or("It isn't whole.")?;
+                match part(h, key, there, i, i + 1 == n, &go, &|| None).await? {
+                    Some(b) if b.len() == len => b,
+                    Some(_) => return Err("It isn't whole.".into()),
+                    None => return Ok(()),
+                }
+            }
+            (None, Source::Disk(_)) => unreachable!("opened above"),
         };
-        read.await.map_err(|e| format!("Couldn't read {name} (was it changed or moved?): {e}"))?;
         let ct = sealed::seal_part(&file_key, i, i + 1 == n, &buf);
         drop(buf);
         let mut attempt = 0u32;
@@ -289,8 +344,13 @@ async fn upload(shared: &Arc<Shared>, key: &str, h: &ServerHandle, id: u64, chan
         });
     }
     // Everything's there: the message that says what it is.
-    let (at, called) = (path.to_path_buf(), name.to_string());
-    let (width, height) = tokio::task::spawn_blocking(move || film_size(&at, &called)).await.unwrap_or_default();
+    let ((width, height), of) = match from {
+        Source::Disk(at) => {
+            let called = name.to_string();
+            (tokio::task::spawn_blocking(move || film_size(&at, &called)).await.unwrap_or_default(), None)
+        }
+        Source::There { size, of, .. } => (size, Some(of)),
+    };
     let file = SealedFile {
         id: parts[0].clone(),
         name: name.to_string(),
@@ -307,7 +367,7 @@ async fn upload(shared: &Arc<Shared>, key: &str, h: &ServerHandle, id: u64, chan
         if connection(h, &go, &waiting).await.is_none() {
             return Ok(());
         }
-        match crate::sealed::send_file(shared, key, h, channel, file.clone(), nonce.clone()).await {
+        match crate::sealed::send_file(shared, key, h, channel, file.clone(), of.clone(), nonce.clone()).await {
             Ok(()) => break,
             // (The connection dropped as it went: again, once it's back. The server takes the
             // same parts again: they aren't anyone's message yet.)

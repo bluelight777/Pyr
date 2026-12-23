@@ -495,16 +495,7 @@ mod tests {
         let tampered = signed.replace("A browser", "A virus");
         assert!(open(&tampered, &key.user_id()).is_err());
         // Nor is a release manifest's signature (another context).
-        let m = crate::release::sign(&key, &crate::release::Manifest {
-            version: "1".into(),
-            notes: String::new(),
-            windows: None,
-            linux_deb: None,
-            linux: None,
-            released: vec![],
-            issued: 1,
-            expires: 2,
-        });
+        let m = crate::release::sign(&key, &crate::release::Manifest { version: "1".into(), issued: 1, expires: 2, ..Default::default() });
         let as_list = serde_json::json!({ "index": m.manifest, "sig": m.sig }).to_string();
         assert!(open(&as_list, &key.user_id()).unwrap_err().contains("isn't signed"));
         // Dates.

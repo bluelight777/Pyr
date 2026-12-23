@@ -612,7 +612,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
             }
             Event::MessageCreated { message, nonce } => {
                 let cid = message.channel_id;
-                let mention = message.author != my_uid && s.pings_me(&message.author, &message.content);
+                let mention = message.author != my_uid && s.message_pings_me(&message);
                 let log = s.logs.entry(cid).or_default();
                 if !nonce.is_empty() {
                     log.pending.retain(|p| p.nonce != nonce);
