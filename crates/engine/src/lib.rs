@@ -149,6 +149,8 @@ pub struct Shared {
     pub identity: Identity,
     pub config_dir: PathBuf,
     pub config: Mutex<Config>,
+    /// Puts them on the disk (see `save_config_locked`).
+    saver: config::Saver,
     pub servers: Mutex<HashMap<String, ServerHandle>>,
     pub call: Mutex<Option<Call>>,
     pub call_events: Mutex<Option<(String, tokio::sync::mpsc::UnboundedSender<CallEvent>)>>,
@@ -676,11 +678,9 @@ impl Shared {
         }
     }
 
+    /// Has the settings saved as they are (they're held as this is asked: it doesn't wait for the disk).
     pub fn save_config_locked(&self, cfg: &Config) {
-        if let Err(e) = config::save_config(&self.config_dir, cfg) {
-            warn!("couldn't save settings: {e:#}");
-            errors::report(format!("Couldn't save your settings: {e:#}"));
-        }
+        self.saver.save(cfg);
     }
 
     /// Mute and deafen as they are now (in `voice_prefs`): saved, so a restart (an update,
@@ -1035,6 +1035,7 @@ impl Engine {
             films: Arc::new(VideoStore::new(opts.repaint.clone(), opts.next_frame.clone().unwrap_or_else(|| opts.repaint.clone()))),
             repaint: opts.repaint.clone(),
             identity,
+            saver: config::Saver::new(config_dir.clone()),
             config_dir,
             config: Mutex::new(cfg),
             servers: Mutex::new(HashMap::new()),
@@ -1854,8 +1855,15 @@ impl Engine {
                 s.new_since.remove(&channel_id);
             }
         }
-        // (Saved at once: the connector can be closed any moment, with Claude.)
+        // (Saved before it goes on: the connector can be closed any moment, with Claude.)
         self.shared.mark_read(key, channel_id, id, true);
+        self.settings_saved();
+    }
+
+    /// Waits till the settings are on the disk as they are now. (Twenty seconds at the most: a disk that busy may never say so,
+    /// and what was saved before is still whole.)
+    pub fn settings_saved(&self) -> bool {
+        self.shared.saver.settled(std::time::Duration::from_secs(20))
     }
 
     /// How far I've read in a channel, on this PC.
@@ -4752,6 +4760,7 @@ impl Engine {
         for h in self.shared.servers.lock().values() {
             h.close();
         }
+        self.settings_saved();
     }
 }
 

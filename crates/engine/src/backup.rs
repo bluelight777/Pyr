@@ -21,6 +21,10 @@
 //!
 //! Everything in it is written readable only by you (on Linux; on Windows it's as private as
 //! the folder it's in).
+//!
+//! (0.16.28) It's made beside whatever else is going on, a call above all: every hour, and it can be a hundred megabytes.
+//! Nothing here waits for the disk on the threads everything from the network comes in on (`on_disk`), what comes goes
+//! straight there without being held in memory, and in a call it comes no faster than leaves room for voices (`IN_CALL`).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +42,10 @@ use crate::Shared;
 
 /// How often a server you own is backed up while you're connected to it.
 pub const EVERY: Duration = Duration::from_secs(60 * 60);
+/// What's written to the disk at a time, and how much a second comes from the server while you're in a call: less than a
+/// screen share does.
+const PART: usize = 256 * 1024;
+const IN_CALL: f64 = 1_500_000.0;
 
 /// A backup's `server.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -134,11 +142,15 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         .get(key)
         .and_then(|h| h.connection())
         .ok_or_else(|| anyhow!("Not connected to the server right now."))?;
-    let dir = folder(shared, key, &name);
-    private_dir(&dir).with_context(|| format!("making the backup folder {}", dir.display()))?;
-    for sub in ["identity", "files", "database"] {
-        private_dir(&dir.join(sub)).with_context(|| format!("making the backup folder {}", dir.display()))?;
-    }
+    let (s, k, n) = (shared.clone(), key.to_string(), name.clone());
+    let dir = on_disk(move || {
+        let dir = folder(&s, &k, &n);
+        for d in [dir.clone(), dir.join("identity"), dir.join("files"), dir.join("database")] {
+            private_dir(&d).with_context(|| format!("making the backup folder {}", dir.display()))?;
+        }
+        Ok(dir)
+    })
+    .await?;
     let manifest: BackupManifest =
         serde_json::from_slice(&get(&conn, BACKUP_MANIFEST).await.context("the list of what to back up")?).context("reading the list")?;
 
@@ -146,41 +158,42 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
     // key sealed to me (a backup folder that leaks, a synced cloud folder say, then can't be
     // used to pass for the server).
     let cert = get(&conn, BACKUP_CERT).await.context("the server's certificate")?;
-    write_private(&dir.join("identity").join(BACKUP_CERT), &cert)?;
     let private = get(&conn, BACKUP_KEY).await.context("the server's private key")?;
     let sealed = pyr_proto::crypto::seal(&pyr_proto::crypto::backup_key(&shared.identity), &private);
-    write_private(&dir.join("identity").join(format!("{BACKUP_KEY}.sealed")), &sealed)?;
-    // (Backups before 0.8 kept it as it is.)
-    let _ = std::fs::remove_file(dir.join("identity").join(BACKUP_KEY));
     // Files: only the new ones.
-    let mut bytes_total = 0u64;
-    for (id, size) in &manifest.files {
-        bytes_total += size;
-        if !(id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())) {
-            continue;
-        }
-        let path = dir.join("files").join(id);
-        if std::fs::metadata(&path).map(|m| m.len() == *size).unwrap_or(false) {
-            continue;
-        }
-        match get(&conn, &format!("{BACKUP_FILE_PREFIX}{id}")).await {
-            Ok(b) => write_private(&path, &b)?,
+    let mut bytes_total = manifest.files.iter().map(|(_, size)| size).sum::<u64>();
+    let (at, files) = (dir.clone(), manifest.files.clone());
+    let new = on_disk(move || {
+        write_private(&at.join("identity").join(BACKUP_CERT), &cert)?;
+        write_private(&at.join("identity").join(format!("{BACKUP_KEY}.sealed")), &sealed)?;
+        // (Backups before 0.8 kept it as it is.)
+        let _ = std::fs::remove_file(at.join("identity").join(BACKUP_KEY));
+        let id = |id: &str| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit());
+        let here = |id: &str, size: u64| std::fs::metadata(at.join("files").join(id)).is_ok_and(|m| m.len() == size);
+        Ok(files.into_iter().filter(|(f, size)| id(f) && !here(f, *size)).map(|(f, _)| f).collect::<Vec<_>>())
+    })
+    .await?;
+    for id in &new {
+        match fetch(shared, &conn, &format!("{BACKUP_FILE_PREFIX}{id}"), &dir.join("files").join(id), b"").await {
+            Ok(_) => {}
             // Deleted on the server meanwhile: fine.
             Err(e) if e.to_string().contains("gone") => {}
             Err(e) => return Err(e.context(format!("file {id}"))),
         }
     }
     // The database, last (so it never points at files the backup doesn't have yet).
-    let db = get(&conn, BACKUP_DATABASE).await.context("the database")?;
-    if !db.starts_with(b"SQLite format 3\0") {
-        bail!("the server sent something that isn't a database");
-    }
-    bytes_total += db.len() as u64;
     let now = chrono::Local::now();
     let stamp = now.format("%Y-%m-%d %H-%M").to_string();
-    write_private(&dir.join("database").join(format!("{stamp}.db")), &db)?;
-    write_private(&dir.join("database").join("latest.db"), &db)?;
-    prune(&dir.join("database"));
+    let newest = dir.join("database").join(format!("{stamp}.db"));
+    bytes_total += fetch(shared, &conn, BACKUP_DATABASE, &newest, b"SQLite format 3\0").await.context("the database")?;
+    let at = dir.join("database");
+    on_disk(move || {
+        let (latest, tmp) = (at.join("latest.db"), at.join("latest.partial"));
+        std::fs::copy(&newest, &tmp).and_then(|_| std::fs::rename(&tmp, &latest)).with_context(|| format!("writing {}", latest.display()))?;
+        prune(&at);
+        Ok(())
+    })
+    .await?;
 
     let info = BackupInfo {
         key: key.to_string(),
@@ -192,23 +205,31 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
         bytes: bytes_total,
         server_version: manifest.version.clone(),
     };
-    write_private(&dir.join("server.json"), &serde_json::to_vec_pretty(&info)?)?;
-    write_private(
-        &dir.join("READ ME.txt"),
-        b"This is a backup of a Pyr server you own: every message, channel, member, role, emoji, picture and file,\n\
-         and the server's identity (the identity folder; its private key is sealed to your Pyr identity, so only your Pyr\n\
-         can put it back: keep a copy of your identity.key somewhere safe too). Keep this folder to yourself.\n\n\
-         To put the server back (on a new VPS, say): in Pyr, + (Add a server) > Create my own > Restore from a backup,\n\
-         and pick this folder. Or by hand, as a server with a new identity (everyone needs a new invite link then), before\n\
-         the server first starts: copy database/latest.db to <data folder>/pyr.db and files/ to <data folder>/files/.\n",
-    )
-    .ok();
+    let (at, said) = (dir.clone(), serde_json::to_vec_pretty(&info)?);
+    on_disk(move || {
+        write_private(&at.join("server.json"), &said)?;
+        let _ = write_private(&at.join("READ ME.txt"), READ_ME);
+        Ok(())
+    })
+    .await?;
     tracing::info!(server = %info.name, files = info.files, "backed up to {}", dir.display());
     Ok(info)
 }
 
-/// One part of a backup from the server.
-async fn get(conn: &quinn::Connection, item: &str) -> Result<Vec<u8>> {
+const READ_ME: &[u8] = b"This is a backup of a Pyr server you own: every message, channel, member, role, emoji, picture and file,\n\
+         and the server's identity (the identity folder; its private key is sealed to your Pyr identity, so only your Pyr\n\
+         can put it back: keep a copy of your identity.key somewhere safe too). Keep this folder to yourself.\n\n\
+         To put the server back (on a new VPS, say): in Pyr, + (Add a server) > Create my own > Restore from a backup,\n\
+         and pick this folder. Or by hand, as a server with a new identity (everyone needs a new invite link then), before\n\
+         the server first starts: copy database/latest.db to <data folder>/pyr.db and files/ to <data folder>/files/.\n";
+
+/// Does `f` on a thread that may wait for the disk.
+async fn on_disk<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| anyhow!("{e}"))?
+}
+
+/// Asks the server for one part of a backup: what it's sent on, and how big it is.
+async fn ask(conn: &quinn::Connection, item: &str) -> Result<(quinn::RecvStream, u64)> {
     let (mut send, mut recv) = conn.open_bi().await?;
     send.write_all(FILE_PREAMBLE).await?;
     send.write_all(&framing::encode(&FileRequest::Backup { item: item.to_string() })).await?;
@@ -223,21 +244,85 @@ async fn get(conn: &quinn::Connection, item: &str) -> Result<Vec<u8>> {
     if reply.size > 8 << 30 {
         bail!("too big ({} bytes)", reply.size);
     }
-    let bytes = tokio::time::timeout(Duration::from_secs(1800), recv.read_to_end(reply.size as usize + 1))
-        .await
-        .map_err(|_| anyhow!("the download took too long"))??;
-    if bytes.len() as u64 != reply.size {
+    Ok((recv, reply.size))
+}
+
+/// A small part of a backup, in memory.
+async fn get(conn: &quinn::Connection, item: &str) -> Result<Vec<u8>> {
+    let (mut recv, size) = ask(conn, item).await?;
+    let bytes = tokio::time::timeout(Duration::from_secs(1800), recv.read_to_end(size as usize + 1)).await.map_err(|_| anyhow!("the download took too long"))??;
+    if bytes.len() as u64 != size {
         bail!("the download was cut short");
     }
     Ok(bytes)
 }
 
-/// Writes a file readable only by you from the moment it exists (on Linux: on Windows, as the
-/// folder allows), whole or not at all.
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let tmp = path.with_extension("partial");
-    let _ = std::fs::remove_file(&tmp);
+/// A part of a backup straight into the file `path`, whole or not at all; it has to start with `starts`. How big it was.
+async fn fetch(shared: &Shared, conn: &quinn::Connection, item: &str, path: &Path, starts: &[u8]) -> Result<u64> {
+    let (recv, size) = ask(conn, item).await?;
+    let (tmp, to) = (path.with_extension("partial"), path.to_path_buf());
+    let whole = take_in(shared, recv, size, &tmp, starts).await;
+    on_disk(move || {
+        if whole.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        whole?;
+        std::fs::rename(&tmp, &to).with_context(|| format!("writing {}", to.display()))
+    })
+    .await?;
+    Ok(size)
+}
+
+/// What comes, into a new file at `tmp`, a part at a time.
+async fn take_in(shared: &Shared, mut recv: quinn::RecvStream, size: u64, tmp: &Path, starts: &[u8]) -> Result<()> {
+    let at = tmp.to_path_buf();
+    let mut file = on_disk(move || new_private(&at)).await?;
+    let (mut part, mut done) = (Vec::with_capacity(PART), 0u64);
+    loop {
+        // (Nothing at all for a minute: it isn't coming.)
+        let next = tokio::time::timeout(Duration::from_secs(60), recv.read_chunk(PART - part.len(), true)).await;
+        let next = next.map_err(|_| anyhow!("the download took too long"))??;
+        let last = next.is_none();
+        part.extend_from_slice(next.as_ref().map_or(&[][..], |c| &c.bytes));
+        if part.len() < PART && !last {
+            continue;
+        }
+        if done == 0 && !part.starts_with(starts) {
+            bail!("the server sent something that isn't a database");
+        }
+        let n = part.len();
+        done += n as u64;
+        (file, part) = on_disk(move || {
+            use std::io::Write;
+            crate::config::slow_disk();
+            file.write_all(&part)?;
+            part.clear();
+            Ok((file, part))
+        })
+        .await
+        .with_context(|| format!("writing {}", tmp.display()))?;
+        if last {
+            break;
+        }
+        if shared.call.lock().is_some() {
+            tokio::time::sleep(Duration::from_secs_f64(n as f64 / IN_CALL)).await;
+        }
+    }
+    // (Closing a file can take its time too: whatever looks through new ones for viruses has a look then.)
+    on_disk(move || {
+        drop(file);
+        Ok(())
+    })
+    .await?;
+    if done != size {
+        bail!("the download was cut short");
+    }
+    Ok(())
+}
+
+/// A new file, readable only by you from the moment it exists (on Linux: on Windows, as the folder allows).
+fn new_private(path: &Path) -> Result<std::fs::File> {
+    let _ = std::fs::remove_file(path);
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -245,7 +330,14 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
+    opts.open(path).with_context(|| format!("writing {}", path.display()))
+}
+
+/// Writes a file readable only by you, whole or not at all.
+fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("partial");
+    let mut f = new_private(&tmp)?;
     f.write_all(data).with_context(|| format!("writing {}", tmp.display()))?;
     drop(f);
     std::fs::rename(&tmp, path).with_context(|| format!("writing {}", path.display()))?;
@@ -307,15 +399,16 @@ pub fn spawn_schedule(shared: Arc<Shared>, key: String, conn: quinn::Connection)
                 return;
             }
             if can_back_up(&shared, &key) {
-                let due = {
+                let (mut last, name) = {
                     let st = shared.state.read_recursive();
-                    let last = st.backups.get(&key).and_then(|b| b.last_ok).or_else(|| {
-                        let name = st.server(&key).map(|s| s.info.name.clone()).unwrap_or_default();
-                        info(&folder(&shared, &key, &name)).map(|i| i.last_backup)
-                    });
-                    last.map(|t| pyr_proto::now_ms() - t >= EVERY.as_millis() as i64).unwrap_or(true)
+                    (st.backups.get(&key).and_then(|b| b.last_ok), st.server(&key).map(|s| s.info.name.clone()).unwrap_or_default())
                 };
-                if due {
+                // (Not since Pyr started: what the backup itself says.)
+                if last.is_none() {
+                    let (s, k) = (shared.clone(), key.clone());
+                    last = on_disk(move || Ok(info(&folder(&s, &k, &name)).map(|i| i.last_backup))).await.ok().flatten();
+                }
+                if last.is_none_or(|t| pyr_proto::now_ms() - t >= EVERY.as_millis() as i64) {
                     let failing = shared.state.read_recursive().backups.get(&key).map(|b| b.error.is_some()).unwrap_or(false);
                     if let Err(e) = run(shared.clone(), key.clone()).await {
                         tracing::warn!("backup failed: {e:#}");

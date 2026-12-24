@@ -503,8 +503,20 @@ pub fn skin_author(files: &[pyr_proto::control::SourceFile]) -> String {
 /// After deleting or editing: copy the zeroed pages into the database file and empty the
 /// write-ahead log, so the old text isn't left in the log either.
 fn scrub(c: &Connection) {
+    // (A backup's copy being made just now holds the log: that's not waited for, and does this itself when it's done.)
+    let _ = c.busy_timeout(std::time::Duration::ZERO);
+    let _again = Waits(c);
     if let Err(e) = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
         tracing::warn!("couldn't flush the database log after a delete: {e}");
+    }
+}
+
+/// A connection that waits for its turn again, as rusqlite opens one, once this goes.
+struct Waits<'a>(&'a Connection);
+
+impl Drop for Waits<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.busy_timeout(std::time::Duration::from_secs(5));
     }
 }
 
@@ -1516,13 +1528,22 @@ impl Db {
             .unwrap_or_default()
     }
 
-    /// A consistent copy of the whole database at `path` (for backups), taken in one go
-    /// while nothing else writes.
+    /// A consistent copy of the whole database at `path` (for backups), as it is at one moment. Everyone else goes on reading
+    /// and writing meanwhile: it's read through a connection of its own (0.16.28; they waited for all of it, seconds of a big
+    /// one). What's deleted while it's read stays in the log till it's done: it's out of there then.
     pub fn snapshot(&self, path: &Path) -> Result<()> {
         let _ = std::fs::remove_file(path);
         let target = path.to_str().context("backup path isn't text")?;
-        self.conn.lock().execute("VACUUM INTO ?1", [target]).context("copying the database")?;
-        Ok(())
+        let copy = |c: &Connection| c.execute("VACUUM INTO ?1", [target]).context("copying the database").map(drop);
+        let at = self.conn.lock().path().filter(|p| !p.is_empty()).map(str::to_string);
+        // (One in memory, a test's, has only the one.)
+        let Some(at) = at else { return copy(&self.conn.lock()) };
+        let own = Connection::open_with_flags(&at, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).context("opening the database to copy it")?;
+        own.busy_timeout(std::time::Duration::from_secs(10))?;
+        let r = copy(&own);
+        drop(own);
+        scrub(&self.conn.lock());
+        r
     }
 
     /// Total bytes stored (for the storage limit).
@@ -2876,6 +2897,46 @@ fn fit_logs(list: &mut [pyr_proto::control::BugEntry], room: usize, waiting: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backup's copy is made beside everything else (0.16.28): who reads and writes meanwhile doesn't wait for it, and what's
+    /// deleted while it's made isn't left in the log. (On a server of 80 MB everybody waited for all of it, every hour, those
+    /// in a call too.)
+    #[test]
+    fn a_copy_for_a_backup_holds_up_nobody() {
+        let dir = std::env::temp_dir().join(format!("pyr-snapshot-{}-{}", std::process::id(), now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = std::sync::Arc::new(Db::open(&dir.join(DB_FILE)).unwrap());
+        {
+            let c = db.conn.lock();
+            c.execute_batch("CREATE TABLE filler(n INTEGER PRIMARY KEY, what BLOB); BEGIN").unwrap();
+            for n in 0..1500 {
+                c.execute("INSERT INTO filler VALUES (?1, randomblob(40000))", [n]).unwrap();
+            }
+            c.execute_batch("COMMIT").unwrap();
+        }
+        let copied = dir.join("copy.db");
+        let (d, to) = (db.clone(), copied.clone());
+        let copying = std::thread::spawn(move || d.snapshot(&to).unwrap());
+        let mut said = 0;
+        while !copying.is_finished() {
+            let c = db.conn.lock();
+            c.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('trial', ?1)", [said]).unwrap();
+            scrub(&c);
+            drop(c);
+            said += 1;
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        copying.join().unwrap();
+        assert!(said >= 5, "written {said} times while it was copied");
+        let c = Connection::open(&copied).unwrap();
+        assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        assert_eq!(c.query_row("SELECT COUNT(*) FROM filler", [], |r| r.get::<_, i64>(0)).unwrap(), 1500);
+        // The log's empty again, and a deletion's waited for as before.
+        assert_eq!(std::fs::metadata(dir.join(format!("{DB_FILE}-wal"))).map_or(0, |m| m.len()), 0);
+        assert_eq!(db.conn.lock().query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 5000);
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// The audit log keeps 90 days, and at most its last `AUDIT_KEEP_MAX` entries.
     #[test]

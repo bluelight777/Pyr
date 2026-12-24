@@ -194,6 +194,7 @@ async fn mute_and_deafen_survive_updates() {
     a.set_mute(false);
     hb.lock().clear();
     wait_for("bob hears alice again", 10, || loud(&hb.lock())).await;
+    assert!(a.settings_saved());
     assert_eq!(pyr_engine::config::load_config(&adir).self_voice, Some(SelfVoice { muted: false, deafened: false }));
 
     // 4. The update from a version that didn't remember (0.6.0): its settings say nothing about
@@ -216,6 +217,7 @@ async fn mute_and_deafen_survive_updates() {
     assert!(a.state().call.as_ref().unwrap().muted);
     wait_for("bob sees alice muted (4b)", 10, || seen(&b, &alice).map(|p| p.self_mute && !p.self_deaf).unwrap_or(false)).await;
     silent_for(&hb, "bob, alice muted after updating from 0.6.0").await;
+    assert!(a.settings_saved());
     assert_eq!(pyr_engine::config::load_config(&adir).self_voice, Some(SelfVoice { muted: true, deafened: false }));
 
     // 5. Once this PC remembers, it's what counts: unmuting while out of the call isn't undone

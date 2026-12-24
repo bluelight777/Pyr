@@ -2,8 +2,12 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
+use parking_lot::{Condvar, Mutex};
 use pyr_proto::control::{ChannelId, ChannelKind, CustomStatus, MessageId, UserId};
 use pyr_proto::crypto::Identity;
 use pyr_proto::skin::Piece;
@@ -754,9 +758,108 @@ pub fn load_config(dir: &Path) -> Config {
 }
 
 pub fn save_config(dir: &Path, cfg: &Config) -> Result<()> {
+    write_config(dir, &serde_json::to_vec_pretty(cfg)?)
+}
+
+fn write_config(dir: &Path, data: &[u8]) -> Result<()> {
     create_private_dir(dir)?;
-    let data = serde_json::to_vec_pretty(cfg)?;
-    write_atomic(&dir.join("config.json"), &data)
+    write_atomic(&dir.join("config.json"), data)
+}
+
+/// Puts the settings on the disk from a thread of its own (0.16.28), so that nobody waits for it. A disk that's busy (a game
+/// going in, a big download) can take a second and more to say that something's on it, and that used to be waited for with
+/// the settings held, by the two threads that everything from the network comes in on. In a call, nobody was heard for
+/// that long, and then in skips till it had caught up (Blue, Dec 24: "skip, skip, skip, it's very bad sometimes. Then it
+/// goes away").
+pub struct Saver(Arc<Saving>);
+
+struct Saving {
+    dir: PathBuf,
+    todo: Mutex<Todo>,
+    /// All that was asked for is written.
+    settled: Condvar,
+}
+
+#[derive(Default)]
+struct Todo {
+    /// The settings as they're to be on the disk (only ever the newest).
+    next: Option<Vec<u8>>,
+    /// Its thread's at it (it goes when there's nothing left to write).
+    going: bool,
+}
+
+impl Saver {
+    pub fn new(dir: PathBuf) -> Saver {
+        Saver(Arc::new(Saving { dir, todo: Default::default(), settled: Condvar::new() }))
+    }
+
+    /// Has `cfg` written, as it is now: at once, but not here.
+    pub fn save(&self, cfg: &Config) {
+        let data = match serde_json::to_vec_pretty(cfg) {
+            Ok(d) => d,
+            Err(e) => return cant_save(&e.into()),
+        };
+        {
+            let mut todo = self.0.todo.lock();
+            todo.next = Some(data);
+            if std::mem::replace(&mut todo.going, true) {
+                return;
+            }
+        }
+        let s = self.0.clone();
+        // (No thread to be had: here, then.)
+        if std::thread::Builder::new().name("pyr-save".into()).spawn(move || s.write()).is_err() {
+            self.0.write();
+        }
+    }
+
+    /// Waits till what was to be saved is on the disk, for `most` at the most: Pyr's closing, or something reads it there.
+    pub fn settled(&self, most: Duration) -> bool {
+        let till = Instant::now() + most;
+        let mut todo = self.0.todo.lock();
+        while todo.going {
+            if self.0.settled.wait_until(&mut todo, till).timed_out() {
+                return !todo.going;
+            }
+        }
+        true
+    }
+}
+
+impl Saving {
+    fn write(&self) {
+        loop {
+            let data = {
+                let mut todo = self.todo.lock();
+                let Some(d) = todo.next.take() else {
+                    todo.going = false;
+                    self.settled.notify_all();
+                    return;
+                };
+                d
+            };
+            if let Err(e) = write_config(&self.dir, &data) {
+                cant_save(&e);
+            }
+        }
+    }
+}
+
+fn cant_save(e: &anyhow::Error) {
+    tracing::warn!("couldn't save settings: {e:#}");
+    crate::errors::report(format!("Couldn't save your settings: {e:#}"));
+}
+
+/// For tests: how much longer every write takes to be on the disk (ms), as on a PC whose disk is busy.
+#[doc(hidden)]
+pub static SLOW_DISK_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Before something's written: takes that much longer, in a test.
+pub(crate) fn slow_disk() {
+    match SLOW_DISK_MS.load(Ordering::Relaxed) {
+        0 => {}
+        ms => std::thread::sleep(Duration::from_millis(ms)),
+    }
 }
 
 /// Writes a file in one go (a new file renamed over the old), readable only by this user on
@@ -775,6 +878,7 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     }
     let mut f = opts.open(&tmp).with_context(|| format!("writing {}", tmp.display()))?;
     f.write_all(data).with_context(|| format!("writing {}", tmp.display()))?;
+    slow_disk();
     let _ = f.sync_all();
     drop(f);
     std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;

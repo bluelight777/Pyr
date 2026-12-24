@@ -395,6 +395,7 @@ fn main() -> eframe::Result<()> {
                         if let Some((key, channel)) = call {
                             update::save_resume(&engine.shared.config_dir, &key, Some(channel));
                         }
+                        engine.settings_saved();
                     }
                     // (The new copy must find no Pyr already running.)
                     instance::release();

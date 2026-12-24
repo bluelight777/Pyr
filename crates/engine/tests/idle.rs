@@ -70,6 +70,7 @@ async fn idle_shows_as_a_moon_on_everyone_elses_pyr() {
     a.set_idle_by_hand(true);
     wait_for("bob sees alice idle", 10, || alice_on_bobs() == Some((true, true))).await;
     assert!(a.state().my_idle);
+    assert!(a.settings_saved());
     let saved = std::fs::read_to_string(a_dir.join("config.json")).unwrap();
     assert!(saved.contains("\"idle_by_hand\": true"), "{saved}");
 
@@ -121,6 +122,7 @@ async fn do_not_disturb_shows_to_everyone() {
 
     a.set_dnd(true);
     wait_for("bob sees alice's do not disturb", 10, || alice_dnd() == Some(true)).await;
+    assert!(a.settings_saved());
     let saved = std::fs::read_to_string(a_dir.join("config.json")).unwrap();
     assert!(saved.contains("\"dnd\": true"), "{saved}");
     // Her second PC hasn't said so: she still is (it's said somewhere).
@@ -204,6 +206,7 @@ async fn invisible_shows_as_offline_to_everyone() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(stop(), vec![Some((true, false, true)), Some((false, false, false))], "nothing in between");
     assert_eq!(a.status(), Status::Invisible);
+    assert!(a.settings_saved());
     let saved = std::fs::read_to_string(a_dir.join("config.json")).unwrap();
     assert!(saved.contains("\"invisible\": true") && saved.contains("\"dnd\": false"), "{saved}");
     // (Still connected: she can do everything.)
@@ -229,6 +232,7 @@ async fn invisible_shows_as_offline_to_everyone() {
     // Online: seen as before.
     a2.set_status(Status::Online);
     wait_for("online", 10, || shown() == Some((true, false, false))).await;
+    assert!(a2.settings_saved());
     let saved = std::fs::read_to_string(a_dir.join("config.json")).unwrap();
     assert!(saved.contains("\"invisible\": false") && saved.contains("\"dnd\": false") && saved.contains("\"idle_by_hand\": false"), "{saved}");
     a2.shutdown();

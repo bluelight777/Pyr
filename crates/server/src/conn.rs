@@ -603,7 +603,7 @@ fn hidden_from(hub: &Hub, uid: &str, row: &crate::db::FileRow) -> bool {
     }
 }
 
-async fn file_stream(hub: &Hub, uid: &str, mut send: quinn::SendStream, mut recv: quinn::RecvStream) -> Result<()> {
+async fn file_stream(hub: &Arc<Hub>, uid: &str, mut send: quinn::SendStream, mut recv: quinn::RecvStream) -> Result<()> {
     let mut preamble = [0u8; 4];
     timeout(Duration::from_secs(10), recv.read_exact(&mut preamble)).await??;
     if &preamble != FILE_PREAMBLE {
@@ -4128,7 +4128,7 @@ mod tests {
 
 /// One part of a backup (see [`pyr_proto::control::BACKUP_MANIFEST`]), for the owner only:
 /// it's everything on the server, direct messages and the server's own key included.
-async fn backup_item(hub: &Hub, uid: &str, item: &str, send: &mut quinn::SendStream) -> Result<()> {
+async fn backup_item(hub: &Arc<Hub>, uid: &str, item: &str, send: &mut quinn::SendStream) -> Result<()> {
     use pyr_proto::control::{BACKUP_CERT, BACKUP_DATABASE, BACKUP_FILE_PREFIX, BACKUP_KEY, BACKUP_MANIFEST, BackupManifest};
     let reply = |r: FileReply| framing::encode(&r);
     let fail = |msg: &str| reply(FileReply { ok: false, id: String::new(), mime: String::new(), size: 0, error: msg.to_string() });
@@ -4151,10 +4151,15 @@ async fn backup_item(hub: &Hub, uid: &str, item: &str, send: &mut quinn::SendStr
         BACKUP_DATABASE => {
             let tag: String = pyr_proto::crypto::random_bytes::<8>().iter().map(|b| format!("{b:02x}")).collect();
             let tmp = data_dir.join(format!("backup-{tag}.db"));
-            // Quick (it copies pages), and nothing may write meanwhile anyway.
-            let r = hub.db.snapshot(&tmp).and_then(|()| Ok(std::fs::read(&tmp)?));
-            crate::hub::wipe_file(&tmp);
-            r.map_err(|e| format!("{e:#}"))
+            // On a thread of its own (0.16.28): a big database takes seconds to copy, read, and write over with zeros after,
+            // and every hour one of the few threads that pass on everyone's voices was at it for all of that.
+            let hub = hub.clone();
+            let copied = tokio::task::spawn_blocking(move || {
+                let r = hub.db.snapshot(&tmp).and_then(|()| Ok(std::fs::read(&tmp)?));
+                crate::hub::wipe_file(&tmp);
+                r
+            });
+            copied.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| format!("{e:#}")))
         }
         BACKUP_CERT | BACKUP_KEY => tokio::fs::read(data_dir.join(item)).await.map_err(|e| e.to_string()),
         other => match other.strip_prefix(BACKUP_FILE_PREFIX).and_then(|id| hub.file_path(id)) {

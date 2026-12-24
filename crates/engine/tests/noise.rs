@@ -144,6 +144,7 @@ async fn noise_around_you_is_told_of_and_voice_isolation_takes_it_out() {
     wait_for("the other fan told of", 60, || mine(&off).is_some()).await;
     off.noise_not_now();
     assert_eq!(mine(&off), None);
+    assert!(off.settings_saved() && fan.settings_saved() && quiet.settings_saved());
     assert_eq!((told(&off_dir).no, told(&fan_dir).no, told(&quiet_dir).no), (1, 0, 0));
     off.leave_voice();
     wait_for("out of voice", 5, || off.state().call.is_none()).await;
