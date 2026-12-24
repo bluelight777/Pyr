@@ -1162,6 +1162,14 @@ fn render_immediate_viewport(
         mut viewport_ui_cb,
     } = immediate_viewport;
 
+    // (Pyr, 0.16.29: a page inside the window)
+    {
+        let egui_ctx = shared.borrow().egui_ctx.clone();
+        if crate::inner::render(&egui_ctx, ids.this, &mut *viewport_ui_cb) {
+            return;
+        }
+    }
+
     let input = {
         let SharedState {
             egui_ctx,

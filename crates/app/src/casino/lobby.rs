@@ -51,12 +51,15 @@ fn corner(i: usize) -> (Color32, Piece, &'static str) {
     match i {
         0 => (Chapter::Poker.color(), Piece::Cards, "TODAY AT POKER"),
         1 => (Chapter::Tables.color(), Piece::Dice, "TODAY AT THE TABLES"),
-        _ => (Chapter::Slots.color(), Piece::Seven, "TODAY ON SLOTS & ORIGINALS"),
+        _ => (Chapter::Slots.color(), Piece::Seven, "SLOTS & ORIGINALS"),
     }
 }
 
 /// How much bigger each tier's medal is drawn, so they weigh the same (some have wings, some a ring of rays).
 const WEIGHT: [f32; 10] = [1.0, 1.0, 1.16, 1.0, 1.12, 1.12, 1.28, 1.16, 1.08, 1.24];
+
+/// How far out each medal's round rim is, of how big its picture is.
+const DISC: [f32; 10] = [0.462, 0.462, 0.355, 0.462, 0.335, 0.375, 0.265, 0.255, 0.40, 0.255];
 
 /// A tier's medal, `big` across, about `c`: rays of its colour turning slowly behind it (inside `card`), a gleam across it now
 /// and then, and the level on a small plate at its foot.
@@ -88,26 +91,50 @@ pub fn medal(p: &Painter, card: Rect, c: Pos2, big: f32, tier: usize, level: u32
     p.add(egui::epaint::RectShape::filled(Rect::from_center_size(c + vec2(0.0, 6.0), vec2(big * 0.78, big * 0.78)), CornerRadius::same((big * 0.39).min(255.0) as u8), Color32::from_black_alpha(170)).with_blur_width(16.0));
     let Some((tex, at)) = sharp::tex(p, "tier-medals", (tier as u32, 10), at, (0.5, 0.5)) else { return };
     p.image(tex.id(), at, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-    // The gleam: the medal itself again, only its light, in a band that goes over it.
-    if let Some(k) = look::gleam(t, 6.0, 2.0) {
-        let mut m = egui::Mesh::with_texture(tex.id());
-        const N: usize = 18;
-        for j in 0..=N {
-            for i in 0..=N {
-                let (x, y) = (i as f32 / N as f32, j as f32 / N as f32);
-                let d = ((x + (1.0 - y) * 0.45) - (k * 1.9 - 0.2)).abs() / 0.17;
-                let l = (150.0 * (1.0 - d).max(0.0)) as u8;
-                m.vertices.push(egui::epaint::Vertex { pos: at.min + vec2(x, y) * side, uv: pos2(x, y), color: Color32::from_rgba_premultiplied(l, l, l, 0) });
-            }
+    // Its shine: the medal itself again, only its light, brightest under the light and in a gleam that goes over it now and then.
+    let gleam = look::gleam(t, 7.0, 2.0);
+    let mut m = egui::Mesh::with_texture(tex.id());
+    const N: usize = 26;
+    for j in 0..=N {
+        for i in 0..=N {
+            let (x, y) = (i as f32 / N as f32, j as f32 / N as f32);
+            let swept = gleam.map_or(0.0, |k| (1.0 - ((x + (1.0 - y) * 0.45) - (k * 1.9 - 0.2)).abs() / 0.15).max(0.0));
+            let l = (255.0 * (0.62 * look::sheen(at, x, y) + 0.75 * swept).min(1.0)) as u8;
+            m.vertices.push(egui::epaint::Vertex { pos: at.min + vec2(x, y) * side, uv: pos2(x, y), color: Color32::from_rgba_premultiplied(l, l, l, 0) });
         }
-        for j in 0..N as u32 {
-            for i in 0..N as u32 {
-                let a = j * (N as u32 + 1) + i;
-                m.indices.extend([a, a + 1, a + N as u32 + 1, a + 1, a + N as u32 + 2, a + N as u32 + 1]);
-            }
-        }
-        p.add(Shape::mesh(m));
     }
+    for j in 0..N as u32 {
+        for i in 0..N as u32 {
+            let a = j * (N as u32 + 1) + i;
+            m.indices.extend([a, a + 1, a + N as u32 + 1, a + 1, a + N as u32 + 2, a + N as u32 + 1]);
+        }
+    }
+    p.add(Shape::mesh(m));
+    // And on its rim, the light itself, sliding round as that moves; a fainter one where it's thrown back from below.
+    let ring = side * DISC[tier];
+    let to = ((look::light() - c.x) / 260.0).clamp(-1.6, 1.6);
+    let up = -std::f32::consts::FRAC_PI_2 + to * 0.62;
+    let mut m = egui::Mesh::default();
+    const ROUND_IT: usize = 96;
+    for i in 0..=ROUND_IT {
+        let a = i as f32 / ROUND_IT as f32 * std::f32::consts::TAU;
+        let l = (a - up).cos().max(0.0).powi(26) + 0.45 * (a - up - std::f32::consts::PI + 0.25).cos().max(0.0).powi(40);
+        let v = (250.0 * l.min(1.0)) as u8;
+        let lit = Color32::from_rgba_premultiplied(v, (v as f32 * 0.96) as u8, (v as f32 * 0.84) as u8, 0);
+        let d = vec2(a.cos(), a.sin());
+        for (far, col) in [(ring * 0.915, Color32::TRANSPARENT), (ring * 0.965, lit), (ring * 1.015, Color32::TRANSPARENT)] {
+            m.colored_vertex(c + d * far, col);
+        }
+        if i > 0 {
+            let (a, b) = (3 * (i as u32 - 1), 3 * i as u32);
+            for k in 0..2 {
+                m.add_triangle(a + k, b + k, a + k + 1);
+                m.add_triangle(b + k, b + k + 1, a + k + 1);
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+    look::glint(p, c + vec2(up.cos(), up.sin()) * ring * 0.965, big * 0.17, 0.8 + 0.2 * (t * 4.1).sin() as f32);
     // The level, on its plate.
     let size = (big * 0.155).clamp(12.0, 22.0);
     let g = p.layout_no_wrap(level.to_string(), theme::display_font("anton", size), Color32::WHITE);
@@ -123,13 +150,18 @@ pub fn plate(p: &Painter, at: Pos2, words: &str, metal: Color32, room: f32) -> R
     let g = p.layout_no_wrap(words.to_string(), theme::display_font("bebas", 19.5), Color32::PLACEHOLDER);
     let r = Rect::from_min_size(at - vec2(0.0, 14.5), vec2(g.size().x + 26.0 + (room - 8.0).max(0.0), 29.0));
     p.add(egui::epaint::RectShape::filled(r.translate(vec2(0.0, 2.0)), CornerRadius::same(6), Color32::from_black_alpha(150)).with_blur_width(5.0));
-    let (light, dark) = (mix(metal, Color32::WHITE, 0.5), mix(metal, Color32::BLACK, 0.34));
-    look::fill(p, r, 6.0, 12, |x, y| {
-        let base = look::along(&[(0.0, light), (0.12, mix(metal, Color32::WHITE, 0.22)), (0.5, metal), (0.55, mix(metal, Color32::BLACK, 0.14)), (1.0, dark)], y);
-        // (A sheen across it, where the light falls.)
-        mix(base, Color32::WHITE, 0.20 * (1.0 - ((x - 0.28) + (y - 0.5) * 0.1).abs() / 0.2).max(0.0))
-    });
-    look::rim(p, r, 6.0, 1.0, |_, out, _| mix(mix(metal, Color32::BLACK, 0.6), mix(metal, Color32::WHITE, 0.75), 0.5 - 0.5 * out.y));
+    // (Polished: pale where it faces the light above, a dark band where it turns to the room, light again from below.)
+    let w = |k: f32| mix(metal, Color32::WHITE, k);
+    let d = |k: f32| mix(metal, Color32::BLACK, k);
+    let face = [(0.0, w(0.72)), (0.10, w(0.34)), (0.44, w(0.06)), (0.52, d(0.26)), (0.62, d(0.12)), (0.88, w(0.20)), (1.0, d(0.30))];
+    look::fill(p, r, 6.0, 44, |x, y| mix(look::along(&face, y), Color32::from_rgb(255, 254, 248), 0.94 * look::sheen(r, x, y)));
+    look::rim(p, r, 6.0, 1.25, |at, out, _| mix(mix(d(0.62), w(0.85), 0.5 - 0.5 * out.y), Color32::WHITE, 0.8 * look::sheen(r, (at.x - r.left()) / r.width(), 0.5)));
+    // Where the light meets its top edge.
+    let at = r.center().x + (look::light() - r.center().x) * r.width() / (r.width() * 0.5 + 190.0);
+    if r.x_range().contains(at) {
+        let k = 1.0 - ((at - r.center().x).abs() / (r.width() * 0.5)).powi(4);
+        look::glint(p, pos2(at + 3.0, r.top() + 1.0), 13.0, 0.95 * k);
+    }
     let ink = pos2(r.left() + 13.0 + (room - 8.0).max(0.0), r.center().y - g.size().y / 2.0 + 1.0);
     p.galley(ink + vec2(0.0, 1.0), g.clone(), mix(metal, Color32::WHITE, 0.7).gamma_multiply(0.7));
     p.galley(ink, g, mix(metal, Color32::BLACK, 0.86));
@@ -195,7 +227,7 @@ pub(super) struct Quick {
 
 /// A game by its statistics key: its name, its poster, its kind's colour, and where it is.
 fn place(key: &str) -> Option<(String, &'static str, Color32, Opens)> {
-    if let Some(m) = key.strip_prefix("reels:") {
+    if let Some(m) = key.strip_prefix(Game::Reels.id()).and_then(|k| k.strip_prefix(':')) {
         let m: u8 = m.parse().ok()?;
         let th = THEMES.get(m as usize)?;
         return Some((th.name.to_string(), super::floor::poster(&format!("reels-{}-tile", th.id)), Chapter::Slots.color(), Opens::Machine(m)));
@@ -206,11 +238,11 @@ fn place(key: &str) -> Option<(String, &'static str, Color32, Opens)> {
         Game::Plinko | Game::Dice | Game::Keno => Chapter::Originals,
         _ => Chapter::Tables,
     };
-    (g != Game::Reels).then(|| (g.name().to_string(), super::floor::poster(&format!("tile-{}", if g == Game::Slots { "sevens" } else { g.id() })), kind.color(), Opens::Game(g)))
+    (g != Game::Reels).then(|| (g.name().to_string(), super::floor::poster(&format!("tile-{}", match g { Game::Slots => "sevens", Game::Dragon => "dragon", _ => g.id() })), kind.color(), Opens::Game(g)))
 }
 
 /// "Mara", "Mara and Theo", "Mara, Theo and 2 more".
-fn names(all: &[String]) -> String {
+pub(super) fn names(all: &[String]) -> String {
     match all {
         [] => String::new(),
         [a] => a.clone(),
@@ -220,20 +252,20 @@ fn names(all: &[String]) -> String {
     }
 }
 
-/// What a game's like in a few words, for somebody who's never been at it.
+/// What a game's like in a few words, for somebody who's never been at it (short enough to be read whole on its card).
 fn in_a_few_words(key: &str) -> &'static str {
     match key {
         "blackjack" => "Beat the dealer to 21",
-        "slots" => "One spin can win the Phoenix",
-        "plinko" => "Drop a ball, see where it lands",
-        "roulette" => "Pick a number, or just a colour",
-        "craps" => "Two dice and a loud table",
-        "baccarat" => "Back the player or the banker",
-        "domino" => "Double nines, two against two",
-        "dice" => "Pick your odds and roll",
-        "keno" => "Pick ten numbers, catch twenty balls",
-        "dragon" => "Feed the dragon till it's grown",
-        _ => "Twelve machines, each its own game",
+        "slots" => "A spin can win it all",
+        "plinko" => "Drop a ball, and hope",
+        "roulette" => "Red, black or a number",
+        "craps" => "Two dice, loud table",
+        "baccarat" => "Player, or banker?",
+        "domino" => "Two against two",
+        "dice" => "Pick your odds, roll",
+        "keno" => "Pick ten, catch twenty",
+        "ember_dragon" => "Feed it till it grows",
+        _ => "With its own mini game",
     }
 }
 
@@ -243,11 +275,11 @@ pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String,
     let others = |key: &str| -> Vec<String> { here.get(key).map(|w| w.iter().filter(|u| *u != me).cloned().collect()).unwrap_or_default() };
     let mut out: Vec<Quick> = Vec::new();
     let mut had: Vec<String> = Vec::new();
-    let line = |who: &[String], or: &str| if who.is_empty() { or.to_string() } else { format!("{} {} here now", names(&who.iter().map(|u| name(u)).collect::<Vec<_>>()), if who.len() == 1 { "is" } else { "are" }) };
+    let line = |who: &[String], or: &str| if who.is_empty() { or.to_string() } else { format!("With {}", names(&who.iter().map(|u| name(u)).collect::<Vec<_>>())) };
     for key in recent.iter().filter(|k| place(k).is_some()).take(2) {
         let Some((called, art, colour, opens)) = place(key) else { continue };
         let who = others(key);
-        out.push(Quick { label: "CARRY ON", colour, name: called, line: line(&who, "Right where you left off"), art, who, opens });
+        out.push(Quick { label: "CARRY ON", colour, name: called, line: line(&who, "Where you left off"), art, who, opens });
         had.push(key.clone());
     }
     // Tables with people at them and a seat to spare.
@@ -274,7 +306,7 @@ pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String,
     }
     // Something new to me: another each day; at the very first, what's easiest to begin with.
     const FIRST: [&str; 4] = ["blackjack", "slots", "plinko", "roulette"];
-    const REST: [&str; 10] = ["blackjack", "slots", "plinko", "roulette", "craps", "dragon", "baccarat", "domino", "dice", "keno"];
+    const REST: [&str; 10] = ["blackjack", "slots", "plinko", "roulette", "craps", "ember_dragon", "baccarat", "domino", "dice", "keno"];
     let fresh: Vec<&str> = if recent.is_empty() { FIRST.to_vec() } else { (0..REST.len()).map(|i| REST[(i + day as usize) % REST.len()]).collect() };
     let untried: Vec<&str> = fresh.iter().copied().filter(|k| !tried(k) && !had.iter().any(|h| h == k)).collect();
     for key in untried {
@@ -285,10 +317,34 @@ pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String,
         out.push(Quick { label: if recent.is_empty() { "GOOD TO START WITH" } else { "NEW TO YOU" }, colour, name: called, line: in_a_few_words(key).to_string(), art, who: Vec::new(), opens });
     }
     if out.len() < n && tables.iter().all(|t| t.players == 0) {
-        out.push(Quick { label: "NO WAITING", colour: Chapter::Poker.color(), name: "Poker with bots".into(), line: "Start a table, friends can join any time".into(), art: "hero-tables", who: Vec::new(), opens: Opens::NewTable });
+        out.push(Quick { label: "NO WAITING", colour: Chapter::Poker.color(), name: "Poker with bots".into(), line: "Friends can join later".into(), art: "hero-tables", who: Vec::new(), opens: Opens::NewTable });
     }
     out.truncate(n);
     out
+}
+
+/// Where the lobby's three big cards go in `w`, from their top left: the Poker Room, the Bonfire (nowhere, on a server that has none)
+/// and the Phoenix. Poker's the biggest, the others one over the other beside it; in a narrower window under it, side by side while
+/// there's room for that.
+fn heroes_at(w: f32, fire: bool) -> [Rect; 3] {
+    let at = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+    if w >= 980.0 {
+        let h = (w * 0.335).clamp(392.0, 500.0).round();
+        let a = ((w - GAP) * 0.62).round();
+        let (x, b) = (a + GAP, w - a - GAP);
+        let half = ((h - GAP) / 2.0).round();
+        return [at(0.0, 0.0, a, h), if fire { at(x, 0.0, b, half) } else { Rect::NOTHING }, if fire { at(x, half + GAP, b, h - half - GAP) } else { at(x, 0.0, b, h) }];
+    }
+    let h = (w * 0.52).clamp(350.0, 420.0).round();
+    let y = h + GAP;
+    match (fire, w >= 680.0) {
+        (true, true) => {
+            let half = ((w - GAP) / 2.0).round();
+            [at(0.0, 0.0, w, h), at(0.0, y, half, 206.0), at(half + GAP, y, w - half - GAP, 206.0)]
+        }
+        (true, false) => [at(0.0, 0.0, w, h), at(0.0, y, w, 206.0), at(0.0, y + 206.0 + GAP, w, 206.0)],
+        (false, _) => [at(0.0, 0.0, w, h), Rect::NOTHING, at(0.0, y, w, 206.0)],
+    }
 }
 
 /// `n` posters in rows of at most `most`, shared out evenly, the fuller rows first.
@@ -430,8 +486,8 @@ impl PyrApp {
         let p = ui.painter().clone();
         let ready = me.ember_back > 0;
         look::panel(&p, c, 14.0, col::EMBER, if ready { 0.35 } else { 0.0 });
-        piece(&p, Piece::Ember, Rect::from_center_size(pos2(c.left() + 47.0, c.center().y), vec2(74.0, 74.0)), Color32::from_gray(if ready { 255 } else { 190 }));
-        let x = c.left() + 94.0;
+        piece(&p, Piece::Ember, Rect::from_center_size(pos2(c.left() + 53.0, c.center().y), vec2(86.0, 86.0)), Color32::from_gray(if ready { 255 } else { 190 }));
+        let x = c.left() + 106.0;
         let tier = levels::TIERS[(me.tier as usize).min(9)].0;
         p.text(pos2(x, c.top() + 24.0), Align2::LEFT_CENTER, format!("EMBER BACK · {} AT {}", super::levels::percent(me.ember_bp), tier.to_uppercase()), theme::display_font("bebas", 16.0), col::EMBER);
         let b = Rect::from_min_size(pos2(c.right() - 98.0, c.center().y - 15.0), vec2(84.0, 38.0));
@@ -439,7 +495,7 @@ impl PyrApp {
         if have.right() + 44.0 < b.left() {
             p.text(pos2(have.right() + 8.0, c.center().y + 3.0), Align2::LEFT_CENTER, "chips", theme::font(14.5), col::MUTED);
         }
-        let under = fitted(&p, "back from every bet you make", theme::font(14.0), col::MUTED, c.right() - 14.0 - x, 1);
+        let under = fitted(&p, "back from every bet", theme::font(14.5), col::MUTED, c.right() - 14.0 - x, 1);
         p.galley(pos2(x, c.bottom() - 23.0 - under.size().y / 2.0), under, col::MUTED);
         let about = "A share of the house's edge on everything you play, win or lose: the higher your tier, the bigger your share. Claim it any time.";
         if ready {
@@ -454,23 +510,17 @@ impl PyrApp {
     /// What the whole house plays for: the Bonfire, and the Phoenix beside it (under it in a narrow window).
     pub(super) fn heroes(&mut self, ui: &mut egui::Ui, s: &ServerView, w: f32) {
         self.bonfire_keep(s);
-        let fire = s.poker.bonfire.is_some();
-        let beside = fire && w >= 980.0;
-        let h = if beside { (w * 0.28).clamp(316.0, 420.0) } else { (w * 0.36).clamp(268.0, 320.0) };
         ui.horizontal(|ui| {
             ui.add_space(SIDE);
-            let all = if beside || !fire { h } else { 2.0 * h + GAP };
-            let (r, _) = ui.allocate_exact_size(vec2(w, all), Sense::hover());
-            let (a, b) = if beside {
-                let k = r.left() + ((w - GAP) * 0.52).round();
-                (Rect::from_min_max(r.min, pos2(k, r.bottom())), Rect::from_min_max(pos2(k + GAP, r.top()), r.max))
-            } else {
-                (Rect::from_min_size(r.min, vec2(w, h)), Rect::from_min_size(pos2(r.left(), r.bottom() - h), vec2(w, h)))
-            };
-            if fire {
-                self.bonfire_hero(ui, s, a);
+            let [room, fire, bird] = heroes_at(w, s.poker.bonfire.is_some());
+            let all = room.union(bird).size();
+            let (r, _) = ui.allocate_exact_size(all, Sense::hover());
+            let by = r.min.to_vec2();
+            self.poker_hero(ui, s, room.translate(by));
+            if fire.is_positive() {
+                self.bonfire_hero(ui, s, fire.translate(by));
             }
-            self.jackpot_hero(ui, s, b);
+            self.jackpot_hero(ui, s, bird.translate(by));
         });
         if let Some((v, at)) = s.poker.bonfire.clone() {
             self.bonfire_panel(ui.ctx(), s, &v, at);
@@ -512,24 +562,34 @@ impl PyrApp {
         let resp = ui.interact(r, ui.id().with("phoenix"), Sense::click());
         let p = ui.painter().clone();
         let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.15);
-        self.backdrop(&p, "hero-phoenix", r, (if r.width() < r.height() * 1.7 { 0.62 } else { 0.56 }, 0.4), 2.3, Color32::from_rgb(9, 6, 7));
+        // (Beside the Poker Room there's no room to say what it is: its name, its pool and the way to it.)
+        let small = r.height() < 262.0;
+        self.backdrop(&p, "hero-phoenix", r, (if r.width() < r.height() * 1.7 { 0.62 } else { 0.56 }, 0.4), if small { 1.9 } else { 2.3 }, Color32::from_rgb(9, 6, 7));
         look::gold_rim(&p, r, ROUND, 1.5, 0.25 + 0.75 * lit);
         let t = ui.input(|i| i.time);
         let x = r.left() + 26.0;
-        look::metal(&p, pos2(x, r.top() + 38.0), Align2::LEFT_CENTER, "PHOENIX JACKPOT", theme::display_font("anton", 25.0), &look::GOLD, 0.5, None);
+        let top = if small { 31.0 } else { 38.0 };
+        look::metal(&p, pos2(x, r.top() + top), Align2::LEFT_CENTER, "PHOENIX JACKPOT", theme::display_font("anton", if small { 23.0 } else { 25.0 }), &look::GOLD, 0.5, None);
         let shown = self.poker.casino.slots.shown_jackpot(s.poker.casino.jackpot);
         // (As big as fits beside the phoenix.)
-        let (words, most) = (chips_text(shown), r.width() * 0.46);
-        let mut size = (r.height() * 0.19).clamp(44.0, 66.0);
+        let (words, most) = (chips_text(shown), r.width() * if small { 0.50 } else { 0.46 });
+        let mut size = (r.height() * if small { 0.25 } else { 0.19 }).clamp(40.0, 66.0);
         let wide = p.layout_no_wrap(words.clone(), theme::display_font("anton", size), col::GOLD).size().x;
         if wide > most {
             size *= most / wide;
         }
-        let n = look::metal(&p, pos2(x, r.top() + 58.0 + size * 0.72), Align2::LEFT_CENTER, &words, theme::display_font("anton", size), &look::EMBER, 1.0, look::gleam(t, 7.0, 3.5));
-        let g = p.layout("Five wild flames on one line of Pyr Sevens take it all. Every spin makes it bigger.".into(), theme::font(15.5), col::TEXT, (r.width() * 0.44).max(170.0));
-        p.galley(pos2(x, n.bottom() + 14.0), g, col::TEXT);
-        let b = Rect::from_min_size(pos2(x, r.bottom() - 22.0 - 46.0), vec2(168.0, 46.0));
-        let spin = look::gold_button(ui, b, "spin-for-it", "Spin for it  ›", 17.0);
+        let about = "Five wild flames on one line of Pyr Sevens take it all. Every spin makes it bigger.";
+        let high = if small { 42.0 } else { 46.0 };
+        let b = Rect::from_min_size(pos2(x, r.bottom() - if small { 20.0 } else { 22.0 } - high), vec2(if small { 150.0 } else { 168.0 }, high));
+        // (In the middle of what's between its name and the way to it, or under its name with what it is after it.)
+        let at = if small { (r.top() + top + 14.0 + b.top()) / 2.0 } else { r.top() + 58.0 + size * 0.72 };
+        let n = look::metal(&p, pos2(x, at), Align2::LEFT_CENTER, &words, theme::display_font("anton", size), &look::EMBER, 1.0, look::gleam(t, 7.0, 3.5));
+        if !small {
+            let g = p.layout(about.into(), theme::font(15.5), col::TEXT, (r.width() * 0.44).max(170.0));
+            p.galley(pos2(x, n.bottom() + 14.0), g, col::TEXT);
+        }
+        let resp = if small { resp.on_hover_text(about) } else { resp };
+        let spin = look::gold_button(ui, b, "spin-for-it", "Spin for it  ›", if small { 16.0 } else { 17.0 });
         if spin.clicked() || resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             self.poker.casino.game = Some(Game::Slots);
         }
@@ -737,8 +797,8 @@ fn mission_card(p: &Painter, c: Rect, i: usize, m: Option<&MissionView>, hot: f3
     let done = m.is_some_and(|m| m.done);
     // (Nearly there, or there: it's lit.)
     look::panel(p, c, 14.0, colour, (if done { 0.7 } else if k >= 0.6 { 0.35 } else { 0.0f32 }).max(0.6 * hot));
-    piece(p, which, Rect::from_center_size(pos2(c.left() + 47.0, c.center().y), vec2(72.0, 72.0)), Color32::WHITE);
-    let (x, right) = (c.left() + 94.0, c.right() - 16.0);
+    piece(p, which, Rect::from_center_size(pos2(c.left() + 53.0, c.center().y), vec2(86.0, 86.0)), Color32::WHITE);
+    let (x, right) = (c.left() + 106.0, c.right() - 16.0);
     let Some(m) = m else {
         p.text(pos2(x, c.top() + 24.0), Align2::LEFT_CENTER, label, theme::display_font("bebas", 16.0), colour);
         return;
@@ -828,6 +888,25 @@ mod tests {
     use super::*;
 
     /// A kind's posters fill its rows: none's left by itself at the end of a page with room beside it.
+    /// Poker's the biggest of the three, they don't overlap, they fill the width, and nothing's too small for what's on it.
+    #[test]
+    fn poker_comes_first() {
+        for w in (320..2_600).step_by(7).map(|w| w as f32) {
+            for has in [true, false] {
+                let [room, fire, bird] = heroes_at(w, has);
+                assert_eq!((room.min, fire.is_positive()), (pos2(0.0, 0.0), has), "{w}");
+                let all = room.union(bird);
+                assert!((all.width() - w).abs() < 0.6 && all.min == pos2(0.0, 0.0), "{w}: {all:?}");
+                let them: Vec<Rect> = [room, fire, bird].into_iter().filter(|r| r.is_positive()).collect();
+                for (i, a) in them.iter().enumerate() {
+                    assert!(i == 0 || room.area() > 1.5 * a.area(), "{w}: something's as big as poker");
+                    assert!(a.height() >= 180.0 && a.width() >= 300.0, "{w}: {a:?}");
+                    assert!(them[..i].iter().all(|b| !a.shrink(1.0).intersects(*b)), "{w}: one over another");
+                }
+            }
+        }
+    }
+
     #[test]
     fn posters_fill_their_rows() {
         assert_eq!(rows(14, 7), [7, 7]);
@@ -860,14 +939,14 @@ mod tests {
     #[test]
     fn whats_next_is_where_i_was_and_where_they_are() {
         use pyr_poker::net::TableSummary;
-        let here: std::collections::BTreeMap<String, Vec<String>> = [("dragon".to_string(), vec!["me".into(), "u1".into()]), ("reels:3".to_string(), vec!["u2".into(), "u1".into()]), ("keno".to_string(), vec!["me".into()])].into();
+        let here: std::collections::BTreeMap<String, Vec<String>> = [("ember_dragon".to_string(), vec!["me".into(), "u1".into()]), (pyr_poker::casino::reels_key(3), vec!["u2".into(), "u1".into()]), ("keno".to_string(), vec!["me".into()])].into();
         let name = |u: &str| match u { "u1" => "Mara", "u2" => "Theo", _ => "Blue" }.to_string();
-        let recent = ["dragon".to_string(), "blackjack".to_string(), "craps".to_string()];
+        let recent = ["ember_dragon".to_string(), "blackjack".to_string(), "craps".to_string()];
         let got = quick(&recent, &here, &[], |_| true, "me", name, 5, 4);
         assert_eq!((got[0].label, got[0].name.as_str(), got[0].opens), ("CARRY ON", "Ember Dragon", Opens::Game(Game::Dragon)));
-        assert_eq!((got[0].line.as_str(), got[0].who.len()), ("Mara is here now", 1), "not me");
-        assert_eq!((got[1].name.as_str(), got[1].line.as_str()), ("Blackjack", "Right where you left off"));
-        assert_eq!((got[2].label, got[2].opens, got[2].line.as_str()), ("PLAYING NOW", Opens::Machine(3), "Theo and Mara are here now"));
+        assert_eq!((got[0].line.as_str(), got[0].who.len()), ("With Mara", 1), "not me");
+        assert_eq!((got[1].name.as_str(), got[1].line.as_str()), ("Blackjack", "Where you left off"));
+        assert_eq!((got[2].label, got[2].opens, got[2].line.as_str()), ("PLAYING NOW", Opens::Machine(3), "With Theo and Mara"));
         assert!(!got.iter().any(|q| q.name == "Keno"), "there's only me at it");
         // Somebody new, with nobody about: where to begin, and poker with bots.
         let first = quick(&[], &Default::default(), &[], |_| false, "me", name, 5, 4);
@@ -886,6 +965,10 @@ mod tests {
     /// Every game there is has a place, a poster of its own, and a few words.
     #[test]
     fn every_game_has_its_place() {
+        // (What fits under a name on the narrowest of the four cards, 1,120 across.)
+        for k in ["blackjack", "slots", "plinko", "roulette", "craps", "baccarat", "domino", "dice", "keno", "ember_dragon", &pyr_poker::casino::reels_key(3)] {
+            assert!(in_a_few_words(k).chars().count() <= 22, "{k}: {}", in_a_few_words(k));
+        }
         let mut posters = std::collections::BTreeSet::new();
         for g in Game::ALL {
             if g != Game::Reels {
@@ -898,7 +981,7 @@ mod tests {
             assert!(crate::casino::pics::has(art) && posters.insert(art), "{name}: {art}");
             assert_eq!(opens, Opens::Machine(m as u8));
         }
-        assert!(place("reels:99").is_none() && place("nothing").is_none());
+        assert!(place(&pyr_poker::casino::reels_key(99)).is_none() && place("nothing").is_none());
     }
 
     /// The missions fit side by side, with room for what they say; narrower, two and two, then one under the other.

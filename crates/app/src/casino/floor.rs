@@ -182,15 +182,17 @@ impl PyrApp {
         // The Bonfire and the Phoenix, wins as they happen, and the way to each kind of game.
         self.heroes(ui, s, w);
         ui.add_space(lobby::GAP);
+        if let Some(me) = s.poker.me.clone().filter(|_| lobby::across(w) < 4) {
+            self.levels_row(ui, s, &me);
+            ui.add_space(lobby::GAP);
+        }
         self.quick_row(ui, s, w);
         ui.add_space(lobby::GAP);
         self.live_wins(ui, s, w);
         ui.add_space(lobby::GAP);
         let poker = 3 + usize::from(s.has(pyr_proto::control::BOUNTY_POKER_FEATURE));
-        self.chapter_bar(ui, [slots.len(), poker, tables.len(), originals.len()]);
+        self.chapter_bar(ui, [poker, slots.len(), tables.len(), originals.len()]);
         ui.add_space(26.0);
-        self.chapter(ui, s, w, Chapter::Slots, &format!("{} game{}, and every one pays back about 99%", slots.len(), if slots.len() == 1 { "" } else { "s" }), &slots, note);
-        ui.add_space(22.0);
         // Poker, like every other game here: its tables, Bomb Pots and tournaments.
         self.chapter_head(ui, w, Chapter::Poker, "Cash tables, sit & go and tournaments, with friends and bots");
         ui.add_space(14.0);
@@ -204,6 +206,8 @@ impl PyrApp {
         }
         self.poker_sections(ui, s);
         ui.add_space(30.0);
+        self.chapter(ui, s, w, Chapter::Slots, &format!("{} game{}, and every one pays back about 99%", slots.len(), if slots.len() == 1 { "" } else { "s" }), &slots, note);
+        ui.add_space(22.0);
         self.chapter(ui, s, w, Chapter::Tables, "Dealt and rolled by the house, checked by your Pyr", &tables, None);
         ui.add_space(22.0);
         self.chapter(ui, s, w, Chapter::Originals, "Quick games: pick your odds", &originals, None);

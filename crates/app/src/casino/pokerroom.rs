@@ -1,0 +1,332 @@
+//! The Poker Room: the first thing in the casino's lobby, and the biggest (0.16.30). Blue, Dec 24, 2026: "I want an Emphasis on Poker in the
+//! Pyr Casino. Poker will be the meta."
+//!
+//! A room, a table in it, and people behind that: whoever I play as in the middle and some of the others beside them, another few each day.
+//! It's three layers and the people between them, each moving a little with the mouse, the nearer the more. Over it, what there is to do (sit
+//! down: where there's company and a seat, else at a table of my own, bots in the other seats), and what there is to climb: my rank.
+
+use std::time::Duration;
+
+use eframe::egui::{self, Align2, Color32, CornerRadius, Painter, Pos2, Rect, Sense, pos2, vec2};
+use pyr_engine::state::ServerView;
+use pyr_poker::avatars::{self, Avatar};
+use pyr_poker::net::TableSummary;
+use pyr_poker::rating::Tier;
+
+use super::look::{self, ROUND};
+use super::{chips_text, col, lobby, sharp};
+use crate::app::PyrApp;
+use crate::poker::cast::{self, One};
+use crate::theme;
+
+/// The last one painted: they're in the middle till I've picked somebody to be.
+const NEWEST: &str = "fatso";
+/// The room's picture, as high as this for its width; and the foot of its lamp, down it.
+const ROOM: f32 = 771.0 / 1800.0;
+const LAMP: f32 = 0.262;
+/// The table's.
+const TABLE: f32 = 431.0 / 1800.0;
+/// Where they stand: from the middle (in the card's heights), how much of them's over the table's edge (in the same), and how far they
+/// move with the mouse. The first's the middle one; the nearer to it, the further in front.
+const PLACES: [(f32, f32, f32); 7] = [(0.0, 0.485, 9.0), (-0.40, 0.43, 7.0), (0.40, 0.435, 7.0), (0.76, 0.40, 5.5), (-0.76, 0.395, 5.5), (1.10, 0.37, 4.5), (-1.10, 0.365, 4.5)];
+
+/// A number made of another, nothing like its neighbours'.
+fn mixed(n: u64) -> u64 {
+    let x = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    let x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Who's round the table today: `mine` (whoever I play as) in the middle, or the newest of them; then others, no two of one company and
+/// never one of them twice, another few each day.
+fn round_the_table(day: u64, mine: Option<&'static Avatar>, n: usize) -> Vec<&'static Avatar> {
+    let mut out: Vec<&'static Avatar> = mine.or_else(|| avatars::find(NEWEST)).into_iter().collect();
+    let sets = avatars::SETS.len() as u64;
+    for k in 0..sets {
+        // (A stride of three goes through all eight companies.)
+        let set = (day + k * 3) % sets;
+        if out.len() >= n {
+            break;
+        }
+        if out.iter().any(|a| a.set == Some(set as u8)) {
+            continue;
+        }
+        let them: Vec<&'static Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(set as u8)).collect();
+        out.push(them[(mixed(day * 8 + set) % them.len() as u64) as usize]);
+    }
+    out.truncate(n);
+    out
+}
+
+/// Where I'd sit down: a table I can buy in at with a seat free, the one with the most company first.
+fn seat_for_me(tables: &[TableSummary], chips: u64) -> Option<&TableSummary> {
+    tables.iter().filter(|t| t.players + t.bots < t.seats && t.buy_in.min_bb.saturating_mul(t.rules.big_blind) <= chips).max_by_key(|t| (t.players, std::cmp::Reverse(t.id)))
+}
+
+/// The seat to offer me at a table I've come to sit down at: the first that's free, unless I'm at it already.
+pub(crate) fn free_seat(v: &pyr_poker::net::TableView, me: &str) -> Option<usize> {
+    if v.tourney.is_some() || v.seats.iter().flatten().any(|s| s.player == me) {
+        return None;
+    }
+    v.seats.iter().position(|s| s.is_none())
+}
+
+/// What's going on in there, in a line; and whether that's now.
+fn going_on(tables: &[TableSummary]) -> (bool, String) {
+    let names: Vec<String> = tables.iter().filter(|t| t.players > 0).flat_map(|t| t.names.iter().cloned()).collect();
+    let people: usize = tables.iter().map(|t| t.players).sum();
+    match (people, tables.len()) {
+        (0, 0) => (false, "HOLD'EM · OMAHA · BOUNTY · TOURNAMENTS".into()),
+        (0, 1) => (false, "ONE TABLE OPEN".into()),
+        (0, n) => (false, format!("{n} TABLES OPEN")),
+        (n, _) if names.is_empty() => (true, format!("{n} AT THE TABLES NOW")),
+        (n, _) => (true, format!("{} {} PLAYING NOW", lobby::names(&names), if n == 1 { "IS" } else { "ARE" }).to_uppercase()),
+    }
+}
+
+/// `whole` of a picture that goes at `at`, only as much of it as is in `r`, `r`'s corners rounded by `round`.
+fn part_of(p: &Painter, tex: egui::TextureId, at: Rect, r: Rect, round: CornerRadius, tint: Color32) {
+    let uv = |q: Pos2| pos2((q.x - at.left()) / at.width(), (q.y - at.top()) / at.height());
+    p.add(egui::epaint::RectShape::filled(r, round, tint).with_texture(tex, Rect::from_min_max(uv(r.min), uv(r.max))));
+}
+
+impl PyrApp {
+    /// Straight to a seat.
+    fn sit_down(&mut self, s: &ServerView) {
+        let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
+        self.poker.sit_soon = true;
+        match s.poker.lobby.as_deref().and_then(|t| seat_for_me(t, chips)).map(|t| t.id) {
+            Some(id) => self.open_table(&s.key, id),
+            None => self.table_of_my_own(s),
+        }
+    }
+
+    /// The Poker Room, in `r`.
+    pub(super) fn poker_hero(&mut self, ui: &mut egui::Ui, s: &ServerView, r: Rect) {
+        let ctx = ui.ctx().clone();
+        let t = ui.input(|i| i.time);
+        let (w, h) = (r.width(), r.height());
+        let id = ui.id().with("poker-room");
+        let resp = ui.interact(r, id, Sense::click());
+        let lit = ctx.animate_bool_with_time(id.with("lit"), resp.hovered(), 0.15);
+        let p = ui.painter().clone();
+        let inside = p.with_clip_rect(r.intersect(p.clip_rect()));
+        let dark = Color32::from_rgb(10, 7, 8);
+        look::shadow(&p, r, ROUND, 1.0);
+        look::fill(&p, r, ROUND, 1, |_, _| dark);
+
+        // How far the light (and the mouse) is to one side of it: everything in there moves the other way.
+        let side = ((look::light() - r.center().x) / (w * 0.5)).clamp(-1.0, 1.0);
+        let words = (w * 0.40).clamp(210.0, 400.0);
+        let cx = r.left() + (words + (w - words) * 0.46).max(w * 0.60);
+        let edge = r.top() + h * 0.60;
+
+        // The room, its lamp over their heads.
+        let bw = (2.0 * (cx - r.left()).max(r.right() - cx) + 24.0).max(h * 1.22 / ROOM);
+        let bh = bw * ROOM;
+        let back = Rect::from_min_size(pos2(cx - bw / 2.0, r.top() + h * 0.135 - bh * LAMP), vec2(bw, bh));
+        if let Some((tex, at)) = sharp::tex(&p, "room-back", (0, 1), back, (0.5, 0.5)) {
+            part_of(&p, tex.id(), Rect::from_min_size(back.min - vec2(side * 4.0, 0.0), at.size()), r, CornerRadius::same(ROUND as u8), Color32::from_gray(226));
+        }
+        let flicker = 0.85 + 0.10 * (t as f32 * 5.1).sin() * (t as f32 * 2.3).cos();
+        super::radial(&inside, pos2(cx - side * 4.0, r.top() + h * 0.14), h * 0.62, Color32::from_rgba_premultiplied((52.0 * flicker) as u8, (34.0 * flicker) as u8, 14, 0), Color32::TRANSPARENT);
+
+        // The people, the furthest first.
+        let day = pyr_proto::now_ms().max(0) as u64 / 86_400_000;
+        let plays = self.plays_as(s);
+        let mine = plays.flatten();
+        let there: Vec<(usize, (f32, f32, f32))> = PLACES.iter().copied().enumerate().filter(|(i, (dx, ..))| *i == 0 || (cx + dx * h > r.left() + words + 0.10 * h && cx + dx * h < r.right() + 0.04 * h)).collect();
+        let who = round_the_table(day, mine, there.len());
+        let (tw, k) = (w * 1.32, 0.17 * h);
+        let mut look_at = None;
+        for (n, (i, (dx, high, far))) in there.iter().enumerate().rev() {
+            let Some(who) = who.get(n) else { continue };
+            // (The table's far edge falls away to its ends.)
+            let along = (dx * h / tw).abs();
+            let foot = pos2(cx + dx * h - side * far, edge + tw * TABLE * 2.6 * (along - 0.24).max(0.0).powi(2));
+            let body = Rect::from_min_max(pos2(foot.x - k, foot.y - high * h), pos2(foot.x + k, foot.y));
+            let over = ui.interact(body.intersect(r), id.with(("one", *i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let near = ctx.animate_bool_with_time(over.id.with("near"), over.hovered(), 0.14);
+            cast::standing(&inside, who, foot, high * h * (1.0 + 0.035 * near), (0.6 * side - 1.1 * dx).clamp(-1.0, 1.0) * 0.5, 40 + *i as u32);
+            let about = if *i == 0 && mine.is_some() { format!("You're {} tonight. Click to look closer.", who.name) } else { format!("{}\n{}", who.name, who.line) };
+            if over.on_hover_text(about).clicked() {
+                look_at = Some(*who);
+            }
+        }
+
+        // The table in front of them.
+        let table = Rect::from_min_size(pos2(cx - tw / 2.0, edge - tw * TABLE * 0.014), vec2(tw, tw * TABLE));
+        if let Some((tex, at)) = sharp::tex(&p, "room-table", (0, 1), table, (0.5, 0.5)) {
+            let at = Rect::from_min_size(table.min - vec2(side * 14.0, 0.0), at.size());
+            let foot = Rect::from_min_max(pos2(r.left(), at.top()), pos2(r.right(), r.bottom().min(at.bottom())));
+            let round = if at.bottom() >= r.bottom() { CornerRadius { nw: 0, ne: 0, sw: ROUND as u8, se: ROUND as u8 } } else { CornerRadius::ZERO };
+            part_of(&p, tex.id(), at, foot, round, Color32::WHITE);
+            // (The gold round its cloth, where the light's on it.)
+            let on = look::light();
+            if r.x_range().contains(on) {
+                let u = ((on - at.center().x) / tw).abs();
+                look::glint(&inside, pos2(on, at.top() + at.height() * (0.105 + 2.0 * (u - 0.24).max(0.0).powi(2))), 15.0, 0.85 * (1.0 - (2.0 * u).powi(6)));
+            }
+        }
+
+        // Dark where the words go, melting into it.
+        let span = (words + 0.20 * w) / w;
+        look::fill(&p, r, ROUND, 32, |x, y| {
+            let k = 1.0 - ((x - 0.42 * span) / (0.62 * span)).clamp(0.0, 1.0);
+            let foot = ((y - 0.72) / 0.28).clamp(0.0, 1.0) * 0.55 * (1.0 - 0.7 * x);
+            dark.gamma_multiply((0.96 * k * k * (3.0 - 2.0 * k)).max(foot))
+        });
+        look::gold_rim(&p, r, ROUND, 2.0, 0.30 + 0.70 * lit);
+
+        // What's going on, its name, what it's about.
+        let x = r.left() + 30.0;
+        let tables = s.poker.lobby.clone().unwrap_or_default();
+        let (live, line) = going_on(&tables);
+        let green = Color32::from_rgb(0x3a, 0xe0, 0x7a);
+        let y = r.top() + 36.0;
+        let lx = if live {
+            let beat = 0.5 + 0.5 * (t as f32 * 3.0).sin();
+            p.circle_filled(pos2(x + 5.0, y), 4.0 + 5.0 * beat, green.gamma_multiply(0.3 * (1.0 - beat)));
+            p.circle_filled(pos2(x + 5.0, y), 4.0, green);
+            17.0
+        } else {
+            0.0
+        };
+        let g = lobby::fitted(&p, &line, theme::display_font("bebas", 18.0), if live { green } else { super::mix(super::games_menu::Chapter::Poker.color(), Color32::WHITE, 0.30) }, words - lx, 1);
+        p.galley(pos2(x + lx, y - g.size().y / 2.0), g, green);
+        let mut size = (h * 0.128).clamp(34.0, 56.0);
+        let wide = p.layout_no_wrap("THE POKER ROOM".into(), theme::display_font("anton", size), col::GOLD).size().x;
+        if wide > words {
+            size *= words / wide;
+        }
+        let name = look::metal(&p, pos2(x, y + 20.0 + size * 0.60), Align2::LEFT_CENTER, "THE POKER ROOM", theme::display_font("anton", size), &look::GOLD, 1.0, look::gleam(t, 8.0, 1.0));
+        let about = p.layout("Every hand moves your rank. Climb from Bronze to Grandmaster.".into(), theme::font(16.5), col::TEXT, words.min(320.0));
+        let under = name.bottom() + 14.0;
+        let foot = under + about.size().y;
+        p.galley(pos2(x, under), about, col::TEXT);
+
+        // What there is to do.
+        let b = Rect::from_min_size(pos2(x, r.bottom() - 28.0 - 54.0), vec2(168.0, 54.0));
+        let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
+        let tip = match seat_for_me(&tables, chips) {
+            Some(t) if t.players > 0 => format!("At {}, with {}", t.name, lobby::names(&t.names)),
+            Some(t) => format!("At {}", t.name),
+            None => "At a table of your own, with three bots and two seats for your friends".to_string(),
+        };
+        let sit = look::gold_button(ui, b, "sit-down", "Sit down", 20.0).on_hover_text(tip).clicked();
+        let c = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(128.0, 54.0));
+        let all = look::dark_button(ui, c, "all-tables", "All tables", 16.5).on_hover_text("Every table, Sit & Go and tournament").clicked();
+
+        // My rank, and how far the next one is.
+        if let Some(me) = s.poker.me.as_ref().filter(|_| s.has(pyr_proto::control::CASINO_012_FEATURE))
+            && b.top() - foot > 74.0
+        {
+            let tier = Tier::of(me.mmr as f64);
+            let colour = crate::poker::rank::color(tier);
+            let mid = (foot + b.top()) / 2.0 - 1.0;
+            let c = pos2(x + 25.0, mid);
+            super::radial(&p, c, 44.0, colour.gamma_multiply(0.30), Color32::TRANSPARENT);
+            crate::poker::rank::emblem(&p, c, 25.0, tier);
+            let tx = c.x + 40.0;
+            let g = p.text(pos2(tx, mid - 15.0), Align2::LEFT_CENTER, tier.name(), theme::bold_font(20.0), super::mix(colour, Color32::WHITE, 0.25));
+            p.text(pos2(g.right() + 9.0, mid - 14.0), Align2::LEFT_CENTER, chips_text(me.mmr as u64), theme::font(16.0), col::MUTED);
+            let bar = Rect::from_min_size(pos2(tx, mid + 5.0), vec2((words - (tx - x)).clamp(110.0, 210.0), 14.0));
+            let next = Tier::ALL.iter().copied().find(|t| *t > tier);
+            let (from, to) = (tier.floor(), next.map_or(tier.floor() + 1.0, Tier::floor));
+            lobby::level_bar(&p, bar, ((me.mmr as f64 - from) / (to - from)) as f32, colour, t as f32);
+            if let Some(next) = next {
+                let more = format!("{} to {}", chips_text((to - me.mmr as f64).max(0.0) as u64), next.name());
+                let room = words - (g.right() - x) - 66.0;
+                if room > 90.0 {
+                    let g = lobby::fitted(&p, &more, theme::bold_font(15.0), super::mix(crate::poker::rank::color(next), Color32::WHITE, 0.2), room, 1);
+                    p.galley(pos2(bar.right() - g.size().x, mid - 14.0 - g.size().y / 2.0), g, col::TEXT);
+                }
+            }
+            let about = "Your rank at poker, by your rating (MMR): up when you beat good players, down when you don't. Everybody who plays is on the ladder, bots too.";
+            ui.interact(Rect::from_min_max(pos2(x, mid - 28.0), pos2(bar.right(), mid + 24.0)), id.with("rank"), Sense::hover()).on_hover_text(about);
+        }
+
+        // Who I'll be there.
+        if plays.is_some() && w > 560.0 {
+            let words = match mine {
+                Some(me) => format!("You're {}  ›", me.name),
+                None => "Pick your character  ›".to_string(),
+            };
+            let g = p.layout_no_wrap(words.clone(), theme::bold_font(15.5), col::TEXT);
+            let c = Rect::from_min_max(pos2(r.right() - 22.0 - g.size().x - 34.0, b.center().y - 19.0), pos2(r.right() - 22.0, b.center().y + 19.0));
+            if look::dark_button(ui, c, "who-i-am", &words, 15.5).on_hover_text(format!("{} people to play as, each with a story", avatars::ALL.len())).clicked() {
+                self.poker.cast.all = true;
+            }
+        }
+
+        if let Some(who) = look_at {
+            self.poker.cast.one = Some(One::new(who, None));
+        } else if sit {
+            self.sit_down(s);
+        } else if all || resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            self.poker.casino.jump = Some(super::games_menu::Jump::Chapter(super::games_menu::Chapter::Poker));
+        }
+        // (They breathe, and the lamp flickers.)
+        ctx.request_repaint_after(Duration::from_millis(if self.ui.anim_on { 33 } else { 250 }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn table(id: u64, players: usize, bots: usize, big_blind: u64) -> TableSummary {
+        TableSummary {
+            id,
+            name: format!("Table {id}"),
+            rules: pyr_poker::game::Rules { variant: pyr_poker::game::Variant::Holdem, limit: pyr_poker::game::Limit::NoLimit, small_blind: big_blind / 2, big_blind, ante: 0, seats: 6 },
+            buy_in: Default::default(),
+            players,
+            bots,
+            seats: 6,
+            average_pot: 0,
+            hands_per_hour: 0,
+            names: (0..players).map(|i| format!("Player {i}")).collect(),
+            owner: String::new(),
+        }
+    }
+
+    /// Whoever I am is in the middle, nobody's there twice, no two are of one company, and it's somebody else tomorrow.
+    #[test]
+    fn another_few_each_day() {
+        let me = avatars::find("whale");
+        let mut seen = HashSet::new();
+        for day in 20_000..20_060u64 {
+            for mine in [None, me] {
+                let them = round_the_table(day, mine, 7);
+                assert_eq!(them.len(), 7);
+                assert_eq!(them[0].key, mine.map_or(NEWEST, |m| m.key));
+                assert_eq!(them.iter().map(|a| a.set).collect::<HashSet<_>>().len(), 7, "two of one company on day {day}");
+                seen.extend(them.iter().map(|a| a.key));
+            }
+            assert_ne!(round_the_table(day, None, 4)[1].key, round_the_table(day + 1, None, 4)[1].key);
+        }
+        assert!(seen.len() > 50, "only {} of them ever turn up", seen.len());
+        assert_eq!(round_the_table(3, None, 1).len(), 1);
+    }
+
+    /// Sit down goes where there's company and a seat I can pay for; one with no seat left isn't it, whoever has them.
+    #[test]
+    fn a_seat_with_company_first() {
+        let all = [table(1, 0, 5, 100), table(2, 2, 3, 100), table(3, 6, 0, 100), table(4, 5, 0, 1_000_000), table(5, 3, 3, 100)];
+        assert_eq!(seat_for_me(&all, 100_000).map(|t| t.id), Some(2));
+        assert_eq!(seat_for_me(&all[..1], 100_000).map(|t| t.id), Some(1));
+        assert_eq!(seat_for_me(&all[4..], 100_000).map(|t| t.id), None, "bots have the rest of it");
+        assert_eq!(seat_for_me(&all, 10).map(|t| t.id), None, "a table I can't buy in at");
+        assert_eq!(seat_for_me(&[], 100_000).map(|t| t.id), None);
+    }
+
+    #[test]
+    fn whats_going_on() {
+        assert_eq!(going_on(&[]), (false, "HOLD'EM · OMAHA · BOUNTY · TOURNAMENTS".to_string()));
+        assert_eq!(going_on(&[table(1, 0, 5, 100)]), (false, "ONE TABLE OPEN".to_string()));
+        assert_eq!(going_on(&[table(1, 1, 5, 100)]), (true, "PLAYER 0 IS PLAYING NOW".to_string()));
+        assert_eq!(going_on(&[table(1, 2, 0, 100), table(2, 1, 0, 100)]).1, "PLAYER 0, PLAYER 1 AND PLAYER 0 ARE PLAYING NOW");
+    }
+}

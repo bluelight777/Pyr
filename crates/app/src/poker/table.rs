@@ -189,7 +189,7 @@ impl PyrApp {
             self.bounty_overlay(ui, s, tid, top, k);
         }
         self.table_sounds(&lay, t);
-        self.sit_dialogs(ui.ctx(), s, t);
+        self.sit_dialogs(ui.ctx(), ui.max_rect(), s, t);
         self.history_window(ui.ctx(), s);
         self.player_window(ui.ctx(), s, t);
         self.prize_dialog(ui.ctx(), s, t.view.id, t.view.prize.is_some());
@@ -525,6 +525,10 @@ impl PyrApp {
                 clicked = Some("stream");
                 ui.close();
             }
+            if ui.button("Size…").on_hover_text("Bigger or smaller: the table, the cards and everything else in the casino").clicked() {
+                clicked = Some("size");
+                ui.close();
+            }
             if ui.button("Keys…").on_hover_text("Fold, call, raise and the rest on keys of your own").clicked() {
                 clicked = Some("keys");
                 ui.close();
@@ -543,6 +547,7 @@ impl PyrApp {
                 ui.close();
             }
         });
+        self.size_menu(ui.ctx(), menu.rect);
         match clicked {
             Some("muck") => self.engine.set_auto_muck(!self.engine.auto_muck()),
             Some("prize") => {
@@ -550,6 +555,7 @@ impl PyrApp {
                 self.engine.poker(&s.key, ToServer::Staff);
             }
             Some("stream") => self.poker.casino.stream_menu = if self.poker.casino.stream_menu.is_some() { None } else { Some(menu.rect) },
+            Some("size") => self.poker.casino.size_menu = true,
             Some("keys") => self.ui.dialog = Some(crate::app::Dialog::CasinoKeys(crate::casino::keys::KeysWindow::new(Some(crate::casino::keys::Section::Poker)))),
             Some("leave") => self.engine.poker(&s.key, ToServer::Stand { table: v.id }),
             Some("auto top-up") => {
@@ -1612,7 +1618,7 @@ impl PyrApp {
         }
     }
 
-    fn sit_dialogs(&mut self, ctx: &egui::Context, s: &ServerView, t: &TableLive) {
+    fn sit_dialogs(&mut self, ctx: &egui::Context, page: Rect, s: &ServerView, t: &TableLive) {
         let v = &t.view;
         // Which bot, for an empty seat (whoever's sitting already can't be picked twice).
         if let Some((table, mut pk)) = self.poker.seat_picker.clone() {
@@ -1634,28 +1640,49 @@ impl PyrApp {
         // (A tournament's table takes any stack: its most is a quarter of u64's, so this saturates.)
         let (lo, hi) = (v.rules.big_blind.saturating_mul(v.buy_in.min_bb), v.rules.big_blind.saturating_mul(v.buy_in.max_bb));
         if let Some((table, seat, mut chips)) = self.poker.buy_in {
-            let mut open = true;
+            use crate::casino::{col, look};
             let mut sit = false;
-            egui::Window::new("Sit down").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).open(&mut open).show(ctx, |ui| {
-                ui.set_width(if self.plays_as(s).is_some() { 430.0 } else { 340.0 });
-                if self.plays_as(s).is_some() {
-                    ui.add_space(22.0);
-                    self.who_i_am(ui, s, 430.0);
-                    ui.add_space(12.0);
+            let known = self.plays_as(s).is_some();
+            let top = hi.min(bank);
+            let enough = top >= lo;
+            let bb = v.rules.big_blind.max(1);
+            let size = vec2(480.0, 90.0 + if known { 132.0 } else { 0.0 } + if enough { 214.0 } else { 120.0 });
+            let open = look::window(ctx, page, "sit-down", size, "TAKE A SEAT", &format!("{} · {}", v.name, v.rules.name()), |ui, r| {
+                let mut y = r.top();
+                if known {
+                    // (Whoever I play as rises out of their row, a little over its top.)
+                    let row = Rect::from_min_size(pos2(r.left(), y + 22.0), vec2(r.width(), 92.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| self.who_i_am(ui, s, r.width()));
+                    y = row.bottom() + 18.0;
                 }
-                let top = hi.min(bank);
-                if top < lo {
-                    ui.label(RichText::new(format!("This table needs {} chips to sit down, and you have {}. Take the daily chips in the lobby, or find a table with smaller blinds.", chips_text(lo), chips_text(bank))).color(theme::MUTED()));
+                let p = ui.painter().clone();
+                if !enough {
+                    let words = format!("This table needs {} chips to sit down, and you have {}. Take the daily chips in the lobby, or find a table with smaller blinds.", chips_text(lo), chips_text(bank));
+                    let g = p.layout(words, theme::font(15.5), col::TEXT, r.width());
+                    p.galley(pos2(r.left(), y + 6.0), g, col::TEXT);
                     return;
                 }
                 chips = chips.clamp(lo, top);
-                ui.label(RichText::new(format!("How many chips? You have {}.", chips_text(bank))).color(theme::MUTED()));
-                ui.add(egui::Slider::new(&mut chips, lo..=top).step_by(v.rules.big_blind as f64));
-                ui.label(RichText::new(format!("{} big blinds", chips / v.rules.big_blind)).size(12.5).color(theme::DIM()));
-                ui.add_space(8.0);
-                if ui.add(theme::primary_button(&format!("Sit with {}", chips_text(chips)))).clicked() {
-                    sit = true;
+                let n = look::metal(&p, pos2(r.left(), y + 20.0), Align2::LEFT_CENTER, &chips_text(chips), theme::display_font("anton", 36.0), &look::GOLD, 0.5, None);
+                p.text(pos2(n.right() + 12.0, y + 24.0), Align2::LEFT_CENTER, format!("chips · {} big blinds", chips / bb), theme::font(15.0), col::MUTED);
+                p.text(pos2(r.right(), y + 24.0), Align2::RIGHT_CENTER, format!("You have {}", chips_text(bank)), theme::font(15.0), col::MUTED);
+                // As many as I like, in whole big blinds.
+                let span = (top - lo).max(1) as f32;
+                let mut k = (chips - lo) as f32 / span;
+                if look::slider(ui, Rect::from_min_size(pos2(r.left() + 12.0, y + 50.0), vec2(r.width() - 24.0, 24.0)), "chips", &mut k) {
+                    chips = (((lo as f32 + k * span) / bb as f32).round() as u64 * bb).clamp(lo, top);
                 }
+                // Or the least, the usual, the most.
+                let usual = (100 * bb).clamp(lo, top);
+                let w = (r.width() - 20.0) / 3.0;
+                for (i, (name, much)) in [("Least", lo), ("100 big blinds", usual), ("Most", top)].into_iter().enumerate() {
+                    let b = Rect::from_min_size(pos2(r.left() + i as f32 * (w + 10.0), y + 88.0), vec2(w, 38.0));
+                    if look::dark_button(ui, b, ("chips", i), name, 15.0).on_hover_text(format!("{} chips", chips_text(much))).clicked() {
+                        chips = much;
+                    }
+                }
+                let b = Rect::from_min_max(pos2(r.left(), r.bottom() - 52.0), r.max);
+                sit = look::gold_button(ui, b, "sit", &format!("Sit down with {}", chips_text(chips)), 18.0).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
             if sit {
                 self.engine.poker(&s.key, ToServer::Sit { table, seat, chips });

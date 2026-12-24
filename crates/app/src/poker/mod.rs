@@ -124,6 +124,8 @@ pub struct PokerUi {
     pub burst: Option<crate::casino::levels::Burst>,
     /// A table was just asked for: open it when it comes.
     pub awaiting_new: bool,
+    /// I asked for a seat (the lobby's Sit down): offered one as soon as the table's here.
+    pub sit_soon: bool,
     /// Everybody there is to play as, and one of them being looked at (0.16.29).
     pub cast: cast::Cast,
     /// The cloth's picture, for the felt it's made for.
@@ -216,7 +218,17 @@ impl PyrApp {
     }
 
     /// The poker room page (the main area).
+    /// The casino, as big as I like it (see `casino::size`).
+    pub(crate) fn casino_page(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
+        let by = self.casino_by(ui.max_rect().size());
+        crate::casino::size::page_at(ui, by, |ui| self.poker_page(ui, st, s, acts));
+    }
+
     pub fn poker_page(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
+        // (The one light over it all moves, while Pyr's in front.)
+        if self.ui.anim_on {
+            crate::casino::look::move_light(ui.ctx(), ui.max_rect());
+        }
         let whole = ui.max_rect();
         self.poker.casino.games_volume = st.settings.games_volume;
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
@@ -333,6 +345,12 @@ impl PyrApp {
                 Some(t) => {
                     let t = t.clone();
                     self.poker.table_tourney = t.view.tourney;
+                    // (Come here by the lobby's Sit down: the first free seat's asked about at once.)
+                    if std::mem::take(&mut self.poker.sit_soon)
+                        && let Some(seat) = crate::casino::pokerroom::free_seat(&t.view, s.me.as_ref().map_or("", |m| m.user_id.as_str()))
+                    {
+                        self.poker.buy_in = Some((id, seat, t.view.rules.big_blind * 100));
+                    }
                     // (Streamer mode: room kept for a camera, the table in the rest.)
                     let (rect, room) = self.stream_split(ui.max_rect());
                     if let Some(r) = room {
@@ -449,8 +467,8 @@ impl PyrApp {
             Tab::Staff => Item::Staff,
             Tab::Cms => Item::Cms,
         });
-        let open = self.poker.casino.games_menu.then_some(Item::Games);
-        let out = menubar::bar(ui, bar, &left, &[Item::Keys, Item::Fairness], on, open);
+        let open = if self.poker.casino.games_menu { Some(Item::Games) } else { self.poker.casino.size_menu.then_some(Item::Size) };
+        let out = menubar::bar(ui, bar, &left, &[Item::Size, Item::Keys, Item::Fairness], on, open);
         if let Some(item) = out.clicked {
             let tab = match item {
                 Item::Lobby => Some(Tab::Floor),
@@ -465,6 +483,10 @@ impl PyrApp {
                 }
                 Item::Fairness => {
                     self.poker.casino.fairness_open = true;
+                    None
+                }
+                Item::Size => {
+                    self.poker.casino.size_menu = !self.poker.casino.size_menu;
                     None
                 }
                 Item::Keys => {
@@ -486,6 +508,10 @@ impl PyrApp {
                 }
             }
         }
+        // (Its light's seen moving, see `poker_page`.)
+        if self.ui.anim_on {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
         let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(page));
         let mut scroll = egui::ScrollArea::vertical().id_salt(("casino-page", self.poker.tab as u8)).auto_shrink([false, false]);
         if self.poker.casino.jump == Some(crate::casino::games_menu::Jump::Top) {
@@ -500,9 +526,12 @@ impl PyrApp {
             ui.add_space(30.0);
             if let Some(me) = &s.poker.me {
                 self.me_card(ui, s, me.clone());
-                // (Today's missions and Ember Back on every page, as 0.13.28 has them.)
-                ui.add_space(10.0);
-                self.levels_row(ui, s, &me.clone());
+                // (Today's missions and Ember Back on every page, as 0.13.28 has them. In the lobby, where they'd be two over two, they're
+                // under the Poker Room: that's the first thing there is.)
+                if self.poker.tab != Tab::Floor || crate::casino::lobby::across(page_w - 56.0) == 4 {
+                    ui.add_space(10.0);
+                    self.levels_row(ui, s, &me.clone());
+                }
             }
             ui.add_space(18.0);
             let page = Rect::from_min_size(ui.cursor().min, vec2(page_w, f32::INFINITY));
@@ -522,6 +551,9 @@ impl PyrApp {
         // Someone's big win, at the bar's foot (3 points higher than on a game's page under its
         // own bar, as 0.13.28's: y 61 to 97 at the top of a window).
         self.big_win_banner(ui, s, Rect::from_min_max(pos2(page.left(), page.top() - 3.0), page.max));
+        if let Some(button) = out.size {
+            self.size_menu(ui.ctx(), button);
+        }
         if self.poker.casino.games_menu
             && let Some(button) = out.games
         {
@@ -564,6 +596,27 @@ impl PyrApp {
         let mut n = NewTable::default();
         n.name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
         self.poker.new_table = Some(n);
+    }
+
+    /// The table asked for in its window; it's opened as soon as it's there.
+    fn make_table(&mut self, s: &ServerView, n: &NewTable) {
+        let (sb, bb) = newtable::STAKES[n.stakes];
+        let rules = Rules { variant: n.variant, limit: n.limit, small_blind: sb, big_blind: bb, ante: 0, seats: n.seats };
+        let bots = n.bots.iter().enumerate().filter_map(|(i, b)| Some((i, b.as_ref()?.level))).collect();
+        let who = n.bots.iter().enumerate().filter_map(|(i, b)| Some((i, b.as_ref()?.who.clone()?))).collect();
+        self.engine.poker(&s.key, ToServer::Create { name: n.name.clone(), rules, bots, buy_in: BuyIn::default(), who });
+        self.poker.awaiting_new = true;
+    }
+
+    /// The same with nothing asked (0.16.30, the Poker Room's Sit down): as the window has it to begin with, at stakes I can pay for.
+    pub(crate) fn table_of_my_own(&mut self, s: &ServerView) {
+        let mut n = NewTable::default();
+        n.name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
+        let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
+        while n.stakes > 0 && newtable::STAKES[n.stakes].1 * BuyIn::default().min_bb > chips {
+            n.stakes -= 1;
+        }
+        self.make_table(s, &n);
     }
 
     /// Pyr Friday Night: the free tournament every Friday, its prize the week's rake.
@@ -964,13 +1017,8 @@ impl PyrApp {
             }
         }
         if create {
-            let (sb, bb) = newtable::STAKES[n.stakes];
-            let rules = Rules { variant: n.variant, limit: n.limit, small_blind: sb, big_blind: bb, ante: 0, seats: n.seats };
-            let bots = n.bots.iter().enumerate().filter_map(|(i, b)| Some((i, b.as_ref()?.level))).collect();
-            let who = n.bots.iter().enumerate().filter_map(|(i, b)| Some((i, b.as_ref()?.who.clone()?))).collect();
-            self.engine.poker(&s.key, ToServer::Create { name: n.name.clone(), rules, bots, buy_in: BuyIn::default(), who });
+            self.make_table(s, &n);
             self.poker.new_table = None;
-            self.poker.awaiting_new = true;
             return;
         }
         self.poker.new_table = if open { Some(n) } else { None };

@@ -1554,6 +1554,11 @@ fn render_immediate_viewport(
 
     let viewport_id = ids.this;
 
+    // (Pyr, 0.16.29: a page inside the window)
+    if crate::inner::render(egui_ctx, viewport_id, &mut *viewport_ui_cb) {
+        return;
+    }
+
     {
         let mut glutin = glutin.borrow_mut();
 

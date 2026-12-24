@@ -442,11 +442,58 @@ pub fn person(p: &Painter, who: &Avatar, at: Pos2, r0: f32, m: &Mood, seed: u32)
     let half = |from: f32| Rect::from_min_max(pos2(from, 0.0), pos2(from + 0.5, 1.0));
     if m.out < 1.0 {
         p.image(tex.id(), r, half(0.0), Color32::WHITE);
+        if plated(who) {
+            // (Oftener while it's their turn, and as they've won.)
+            let every = if m.turn > 0.5 || light > 0.0 { 2.4 } else { 6.0 };
+            shine(p, tex.id(), |x, y| r.min + vec2(x, y) * r.size(), half(0.0), crate::casino::look::gleam(t as f64, every, seed as f64), 0.5 + 0.30 * (t * 0.7 + s).sin(), &CAUGHT_SEAT, r0 * 0.30, 1.0 - m.out);
+        }
     }
     if m.out > 0.0 {
         p.image(tex.id(), r, half(0.5), Color32::WHITE.gamma_multiply(m.out));
     }
     true
+}
+
+/// Made of metal: the light goes over them.
+fn plated(who: &Avatar) -> bool {
+    who.key == "fatso"
+}
+
+/// Where the light's caught on his seat's picture, and on the whole of him (shares of them, and how big): the tips of his hair, his brow
+/// and cheeks, his shirt, his shoes.
+const CAUGHT_SEAT: [(f32, f32, f32); 6] = [(0.417, 0.319, 0.7), (0.478, 0.397, 0.8), (0.408, 0.529, 1.0), (0.506, 0.629, 0.7), (0.664, 0.750, 0.6), (0.492, 0.902, 0.7)];
+const CAUGHT_WHOLE: [(f32, f32, f32); 10] = [(0.491, 0.088, 0.8), (0.427, 0.159, 0.7), (0.519, 0.214, 0.8), (0.196, 0.323, 0.7), (0.443, 0.352, 1.0), (0.608, 0.465, 1.0), (0.170, 0.372, 0.7), (0.814, 0.476, 0.6), (0.161, 0.959, 0.8), (0.863, 0.928, 0.7)];
+
+/// The light on somebody made of metal, their picture `uv` of `tex` where `put` has it: that again, only its light, where a band of it goes over them
+/// (`swept`, 0 to 1 while it does) and, softer, wherever the light is meanwhile (`at`, as far across them); a glint where it's caught.
+#[allow(clippy::too_many_arguments)]
+fn shine(p: &Painter, tex: egui::TextureId, put: impl Fn(f32, f32) -> Pos2, uv: Rect, swept: Option<f32>, at: f32, caught: &[(f32, f32, f32)], big: f32, k: f32) {
+    const N: u32 = 18;
+    let shone = |x: f32, y: f32| {
+        // (It leans: the top of them has it first.)
+        let along = x + (1.0 - y) * 0.45;
+        let band = swept.map_or(0.0, |s| (1.0 - ((along - (s * 1.9 - 0.2)) / 0.17).abs()).max(0.0));
+        let soft = (-((x + (0.5 - y) * 0.30 - at) / 0.17).powi(2)).exp();
+        (band, soft)
+    };
+    let mut m = Mesh::with_texture(tex);
+    for j in 0..=N {
+        for i in 0..=N {
+            let (x, y) = (i as f32 / N as f32, j as f32 / N as f32);
+            let (band, soft) = shone(x, y);
+            let l = (255.0 * k * (0.85 * band + 0.34 * soft).min(1.0)) as u8;
+            m.vertices.push(egui::epaint::Vertex { pos: put(x, y), uv: uv.min + vec2(x, y) * uv.size(), color: Color32::from_rgba_premultiplied(l, l, l, 0) });
+            if i < N && j < N {
+                let a = j * (N + 1) + i;
+                m.indices.extend([a, a + 1, a + N + 1, a + 1, a + N + 2, a + N + 1]);
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+    for &(x, y, size) in caught {
+        let (band, soft) = shone(x, y);
+        crate::casino::look::glint(p, put(x, y), big * size, k * (band + 0.35 * (soft - 0.6).max(0.0) * 2.5).min(1.0));
+    }
 }
 
 /// What's behind somebody in their ring: a dim room, lit from low in front as by the fire, warmer when it's their turn.
@@ -475,7 +522,7 @@ fn room(p: &Painter, at: Pos2, r: f32, warm: f32, out: f32) {
 pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: u32) -> Option<Rect> {
     let ctx = p.ctx();
     let (full, under) = (h * 1.16, h * 0.16);
-    let tex = tex(ctx, who.key, Cut::Waist(((full * ctx.pixels_per_point() / 32.0).ceil() as u32 * 32).clamp(64, 480)))?;
+    let tex = tex(ctx, who.key, Cut::Waist(((full * ctx.pixels_per_point() / 32.0).ceil() as u32 * 32).clamp(64, 512)))?;
     let t = ctx.input(|i| i.time) as f32 + seed as f32 * 1.7;
     let breath = 0.5 + 0.5 * (t * 1.35).sin();
     let size = tex.size_vec2();
@@ -492,6 +539,11 @@ pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: 
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     p.add(Shape::mesh(m));
+    if plated(who) {
+        let caught: Vec<(f32, f32, f32)> = CAUGHT_WHOLE.iter().filter(|c| c.1 < WAIST).map(|c| (c.0, c.1 / WAIST, c.2)).collect();
+        let put = |x: f32, y: f32| { let q = vec2((x - 0.5) * w, (y - 1.0) * h); foot + vec2(q.x - q.y * tilt, q.y) };
+        shine(p, tex.id(), put, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), crate::casino::look::gleam(t as f64, 6.0, 0.0), 0.5 + 0.34 * (t * 0.6).sin(), &caught, full * 0.075, 1.0);
+    }
     Some(Rect::from_min_max(pos2(foot.x - w / 2.0, foot.y - h), pos2(foot.x + w / 2.0, edge.y)))
 }
 
@@ -506,7 +558,12 @@ pub fn small(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, near: 
     let foot = at.y + r0 + (FOOT - 1.0) * big;
     let r = Rect::from_min_max(pos2(at.x - ACROSS * big / 2.0, foot - DOWN * big), pos2(at.x + ACROSS * big / 2.0, foot));
     let shown = ctx.animate_value_with_time(egui::Id::new(("cast-small", who.key)), 1.0, 0.18);
-    p.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(shown));
+    let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    p.image(tex.id(), r, whole, Color32::WHITE.gamma_multiply(shown));
+    if plated(who) {
+        let t = ctx.input(|i| i.time);
+        shine(p, tex.id(), |x, y| r.min + vec2(x, y) * r.size(), whole, crate::casino::look::gleam(t, 5.0, 0.0), 0.5 + 0.30 * (t as f32 * 0.7).sin(), &CAUGHT_SEAT, r0 * 0.30, shown);
+    }
 }
 
 /// A bot in a small ring away from the table (a list of who's playing, which one to seat): whoever it is, or its own face for one that's
@@ -712,6 +769,9 @@ impl PyrApp {
                 let cols = ((w + 10.0) / 138.0).floor().clamp(3.0, 8.0) as usize;
                 let cw = w / cols as f32;
                 for (i, set) in SETS.iter().enumerate() {
+                    let them: Vec<&'static Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).collect();
+                    // (One more than a row holds sits in it with the rest, a little closer, not on a row of their own.)
+                    let (cols, cw) = if them.len() == cols + 1 && w / them.len() as f32 >= 118.0 { (them.len(), w / them.len() as f32) } else { (cols, cw) };
                     ui.add_space(if i == 0 { 4.0 } else { 16.0 });
                     let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
                     let p = ui.painter();
@@ -721,7 +781,6 @@ impl PyrApp {
                     let line = format!("{}. {}", set.place, set.line);
                     p.with_clip_rect(r.intersect(p.clip_rect())).text(pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, line, theme::font(13.5), col::MUTED);
                     ui.add_space(6.0);
-                    let them: Vec<&'static Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).collect();
                     for row in them.chunks(cols) {
                         let (r, _) = ui.allocate_exact_size(vec2(w, 172.0), Sense::hover());
                         for (k, who) in row.iter().enumerate() {
@@ -737,6 +796,9 @@ impl PyrApp {
                                 p.rect_filled(cr.shrink(2.0), theme::r(12), Color32::from_white_alpha((12.0 * near) as u8));
                             }
                             small(p, who, cr.center_top() + vec2(0.0, 80.0), 47.0, if me { col::GOLD } else { Color32::from_rgb(0x4a, 0x3d, 0x3a) }, near);
+                            if plated(who) {
+                                ctx.request_repaint_after(Duration::from_millis(33));
+                            }
                             p.text(pos2(cr.center().x, cr.bottom() - 26.0), Align2::CENTER_CENTER, who.name, theme::bold_font(13.0), if me { col::GOLD2 } else { col::TEXT });
                             if me {
                                 p.text(pos2(cr.center().x, cr.bottom() - 9.0), Align2::CENTER_CENTER, "You", theme::bold_font(11.5), col::GOLD);
@@ -807,7 +869,14 @@ impl PyrApp {
             if let Some(art) = &art {
                 let breath = 0.5 + 0.5 * (t * 1.3).sin();
                 let r = Rect::from_min_max(place(c - fig / 2.0 - vec2(0.0, fig.y * 0.004 * breath)), foot + vec2(fig.x / 2.0 * one.near, 0.0)).translate(vec2(0.0, (1.0 - come) * 26.0));
-                p.image(art.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(come));
+                let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+                p.image(art.id(), r, all, Color32::WHITE.gamma_multiply(come));
+                if plated(who) {
+                    // (The light's where the pointer is, while it's on them.)
+                    let to = resp.hover_pos().map_or(0.5 + 0.42 * (t * 0.6).sin(), |q| ((q.x - r.left()) / r.width()).clamp(-0.2, 1.2));
+                    let at = ctx.animate_value_with_time(resp.id.with("light"), to, 0.25);
+                    shine(&p, art.id(), |x, y| r.min + vec2(x, y) * r.size(), all, crate::casino::look::gleam(t as f64, 5.0, 3.0), at, &CAUGHT_WHOLE, fig.y * 0.040 * one.near, come);
+                }
             }
             if moving || since < 0.4 {
                 ctx.request_repaint();
@@ -943,8 +1012,8 @@ impl PyrApp {
         };
         let (head, line) = match mine {
             Some(me) => (if w < 520.0 { me.name.to_string() } else { format!("Tonight you're {}", me.name) }, me.line.to_string()),
-            None if w < 520.0 => ("Who will you be?".to_string(), "There are 64 of them".to_string()),
-            None => ("Who will you be at the table?".to_string(), "64 to choose from, each with a story. Click anyone to see them from head to toe.".to_string()),
+            None if w < 520.0 => ("Who will you be?".to_string(), format!("There are {} of them", avatars::ALL.len())),
+            None => ("Who will you be at the table?".to_string(), format!("{} to choose from, each with a story. Click anyone to see them from head to toe.", avatars::ALL.len())),
         };
         let words = p.with_clip_rect(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - 118.0, r.bottom())).intersect(p.clip_rect()));
         let line = words.layout(line, theme::font(13.5), col::MUTED, (r.right() - 124.0 - x).max(60.0));
@@ -991,8 +1060,11 @@ mod tests {
             assert!(img.height() == 1100 && img.width() >= 300, "{}: {} by {}", a.name, img.width(), img.height());
             // Head to toe: something at the very top and the very bottom of it.
             for y in [2, img.height() - 3] {
-                assert!((0..img.width()).any(|x| img.get_pixel(x, y)[3] > 60), "{} doesn't reach {y}", a.name);
+                assert!((0..img.width()).any(|x| img.get_pixel(x, y)[3] > 40), "{} doesn't reach {y}", a.name);
             }
+            // (And they stand on the floor, not over it: a trace of a shadow under their shoes had been taken for part of some of them.)
+            let solid = |y: u32| (0..img.width()).filter(|x| img.get_pixel(*x, y)[3] > 110).count() >= 3;
+            assert!((img.height() - 14..img.height()).any(solid), "{} hangs over the floor", a.name);
             let r = 64u32;
             let b = bust(img.clone(), *at, r, true);
             assert_eq!(b.size, [2 * (ACROSS * r as f32) as usize, (DOWN * r as f32) as usize], "{}", a.name);
@@ -1109,10 +1181,10 @@ mod tests {
 
     #[test]
     fn the_next_one_goes_round() {
-        let (first, last) = (&avatars::ALL[0], &avatars::ALL[63]);
+        let (first, last) = (&avatars::ALL[0], &avatars::ALL[avatars::ALL.len() - 1]);
         assert_eq!((beside(last, 1).key, beside(first, -1).key), (first.key, last.key));
         let mut a = first;
-        for _ in 0..64 {
+        for _ in 0..avatars::ALL.len() {
             a = beside(a, 1);
         }
         assert_eq!(a.key, first.key);

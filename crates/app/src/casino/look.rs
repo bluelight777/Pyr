@@ -6,6 +6,7 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::hash::Hash;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Vec2, pos2, vec2};
 
@@ -19,6 +20,61 @@ pub const FOOT: Color32 = Color32::from_rgb(13, 8, 10);
 pub const INK: Color32 = Color32::from_rgb(0x2a, 0x10, 0x04);
 /// How round a panel's corners are.
 pub const ROUND: f32 = 16.0;
+
+// ---- The light ----
+
+/// Where the light over the casino is, across the window: one light, that everything metal answers. (Blue, Dec 24, of a medal
+/// and two plates: "if these are metallic why aren't they shining".)
+static LIGHT: AtomicU32 = AtomicU32::new(0);
+
+pub fn light() -> f32 {
+    f32::from_bits(LIGHT.load(Ordering::Relaxed))
+}
+
+/// Moves it on: it drifts from one side of `page` to the other by itself, and comes after the mouse while that's moving.
+pub fn move_light(ctx: &egui::Context, page: Rect) {
+    let (t, dt, mouse) = ctx.input(|i| (i.time, i.stable_dt.min(0.1), (i.pointer.time_since_last_movement() < 2.5).then(|| i.pointer.latest_pos()).flatten()));
+    let drift = page.left() + page.width() * (0.5 + 0.46 * (t * 0.37).sin() as f32);
+    let (to, quick) = mouse.filter(|m| page.contains(*m)).map_or((drift, 0.9), |m| (m.x, 5.0));
+    let was = light();
+    let was = if page.x_range().contains(was) { was } else { drift };
+    LIGHT.store((was + (to - was) * (1.0 - (-dt * quick).exp())).to_bits(), Ordering::Relaxed);
+}
+
+/// How brightly a streak `wide` across shows `far` from its middle.
+fn streak(far: f32, wide: f32) -> f32 {
+    (-(far / wide).powi(2)).exp()
+}
+
+/// The light on a piece of metal in `r`, a fraction across and down it: a hard streak, a softer one round it, and a thin one
+/// beside them, all leaning a little (0 to 1).
+pub fn sheen(r: Rect, x: f32, y: f32) -> f32 {
+    // (A small piece is crossed by it in the time a big one is: it's a good way off.)
+    let at = 0.5 + (light() - r.center().x) / (r.width() * 0.5 + 190.0);
+    let far = x + (0.5 - y) * 0.30 * (r.height() / r.width()).min(1.0).max(0.25) - at;
+    (0.95 * streak(far, 0.055) + 0.42 * streak(far, 0.19) + 0.45 * streak(far - 0.15, 0.022)).min(1.0)
+}
+
+/// Four thin points of light, `k` bright: where an edge catches it.
+pub fn glint(p: &Painter, at: Pos2, size: f32, k: f32) {
+    if k <= 0.02 {
+        return;
+    }
+    let white = |a: f32| { let v = (255.0 * a * k.min(1.0)) as u8; Color32::from_rgba_premultiplied(v, (v as f32 * 0.98) as u8, (v as f32 * 0.90) as u8, 0) };
+    let long = size * (0.55 + 0.45 * k.min(1.0));
+    for d in [vec2(1.0, 0.0), vec2(0.0, 1.0)] {
+        let mut m = egui::Mesh::default();
+        let n = d.rot90() * (size * 0.085);
+        for (q, a) in [(at, 1.0), (at + d * long, 0.0), (at + n, 0.25), (at - d * long, 0.0), (at - n, 0.25)] {
+            m.colored_vertex(q, white(a));
+        }
+        for (a, b) in [(1, 2), (2, 3), (3, 4), (4, 1)] {
+            m.add_triangle(0, a, b);
+        }
+        p.add(Shape::mesh(m));
+    }
+    super::radial(p, at, size * 0.42, white(0.75), Color32::TRANSPARENT);
+}
 
 /// `c` with `k` of `light` added to it.
 pub fn add(c: Color32, light: Color32, k: f32) -> Color32 {
@@ -58,7 +114,8 @@ fn filled(r: Rect, round: f32, cols: usize, c: impl Fn(f32, f32) -> Color32) -> 
         rows.push((r.top() + round * (1.0 - k), round * (1.0 - s)));
     }
     let middle = r.height() - 2.0 * round;
-    let steps = (middle / 22.0).ceil().clamp(1.0, 14.0) as usize;
+    // (Something low, a plate or a button, has its whole shape in a few points: a row for each two and a half of them.)
+    let steps = if r.height() < 64.0 { (middle / 2.5).ceil().clamp(1.0, 24.0) } else { (middle / 22.0).ceil().clamp(1.0, 14.0) } as usize;
     rows.extend((1..steps).map(|i| (r.top() + round + middle * i as f32 / steps as f32, 0.0)));
     for i in (0..=BEND).rev() {
         let (s, k) = bend(i);
@@ -140,10 +197,10 @@ pub fn rim(p: &Painter, r: Rect, round: f32, width: f32, c: impl Fn(Pos2, Vec2, 
 /// The gold line round things: the light's from above, so its top's bright about the middle and its foot's in shadow. `lit`:
 /// how brightly (0 as it is, 1 pointed at).
 pub fn gold_rim(p: &Painter, r: Rect, round: f32, width: f32, lit: f32) {
+    let reach = r.width() * 0.32 + 130.0;
     rim(p, r, round, width, |at, out, _| {
-        let x = ((at.x - r.left()) / r.width().max(1.0)).clamp(0.0, 1.0);
-        let mid = 1.0 - (2.0 * x - 1.0).powi(2);
-        let k = 0.06 + 0.62 * (-out.y).max(0.0) * mid + 0.12 * out.y.max(0.0) * mid;
+        let near = streak(at.x - light(), reach);
+        let k = 0.08 + (-out.y).max(0.0) * (0.18 + 0.62 * near) + out.y.max(0.0) * 0.30 * near + 0.10 * near;
         mix(col::GOLD_DARK, col::GOLD2, (k + 0.5 * lit).min(1.0)).gamma_multiply(0.8 + 0.2 * lit)
     });
 }
@@ -269,8 +326,12 @@ pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: 
     }
     // Its face, cut across where its colour turns, and down where the gleam is.
     let high = (foot - top).max(1.0);
+    let lit = if glow > 0.0 { 0.62 } else { 0.40 };
     let face = |x: f32, y: f32| {
         let base = along(m.face, ((y - top) / high).clamp(0.0, 1.0));
+        // (The light over it, leaning as the letters' own shine does.)
+        let far = x + (foot - y) * 0.35 - light();
+        let base = mix(base, Color32::from_rgb(255, 255, 246), lit * streak(far, size * 0.55) + 0.3 * lit * streak(far, size * 1.7));
         match gleam {
             Some(k) => {
                 let slant = (x - left) + (foot - y) * 0.5;
@@ -281,7 +342,7 @@ pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: 
             None => base,
         }
     };
-    let cols = if gleam.is_some() { 4 } else { 1 };
+    let cols = 4;
     for (q, uv) in &letters {
         let mut ys = vec![q.top()];
         ys.extend(m.face.iter().map(|s| top + s.0 * high).filter(|y| *y > q.top() + 0.01 && *y < q.bottom() - 0.01));
@@ -346,13 +407,14 @@ pub fn gold_face(p: &Painter, resp: &Response, r: Rect, round: f32) {
     // A gleam across it as it's pointed at.
     let swept = ctx.animate_value_with_time(resp.id.with("swept"), if resp.hovered() { 1.0 } else { 0.0 }, 0.55);
     let gleam = resp.hovered() && swept < 1.0;
-    fill(p, r, round, if gleam { 24 } else { 1 }, |x, y| {
+    fill(p, r, round, 28, |x, y| {
         let mut k = along(&FACE, y);
         if down {
             k = mix(k, c(150, 92, 22), 0.28);
         } else if hot > 0.0 {
             k = mix(k, c(255, 246, 214), 0.16 * hot);
         }
+        k = mix(k, Color32::from_rgb(255, 253, 240), 0.42 * sheen(r, x, y));
         if gleam {
             let d = ((x + (1.0 - y) * 0.12) - (swept * 1.5 - 0.2)).abs() / 0.12;
             k = mix(k, Color32::WHITE, 0.6 * (1.0 - d).max(0.0));
@@ -395,6 +457,63 @@ fn said(resp: &Response, text: &str) {
     let on = resp.enabled();
     let text = text.to_string();
     resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, on, &text));
+}
+
+// ---- Windows ----
+
+/// A window of the casino's in the middle of `page`, `size` big, the page dimmed behind it: its name in metal, a line under that, a cross to
+/// shut it (or Esc, or a click beside it), and `inside` in what's left. Whether it's still open.
+pub fn window(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec2, name: &str, about: &str, inside: impl FnOnce(&mut egui::Ui, Rect)) -> bool {
+    let size = size.min(page.size() - vec2(16.0, 16.0)).max(vec2(260.0, 160.0));
+    let come = ctx.animate_bool_with_time(egui::Id::new((id, "come")), true, 0.14);
+    let r = Rect::from_center_size(page.center() + vec2(0.0, 10.0 * (1.0 - come)), size);
+    let mut open = true;
+    egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
+        ui.set_clip_rect(page);
+        // (What's beside it can't be clicked through to.)
+        let beside = ui.interact(page, ui.id().with("beside"), Sense::click());
+        ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::from_black_alpha((150.0 * come) as u8));
+        ui.interact(r, ui.id().with("body"), Sense::click());
+        ui.set_opacity(come);
+        let p = ui.painter().clone();
+        panel(&p, r, ROUND, col::GOLD, 0.30);
+        metal(&p, r.left_top() + vec2(26.0, 38.0), Align2::LEFT_CENTER, name, theme::display_font("anton", 28.0), &GOLD, 0.7, None);
+        let g = super::lobby::fitted(&p, about, theme::font(15.0), col::MUTED, r.width() - 52.0, 1);
+        p.galley(r.left_top() + vec2(26.0, 66.0 - g.size().y / 2.0), g, col::MUTED);
+        let x = Rect::from_center_size(r.right_top() + vec2(-32.0, 32.0), vec2(34.0, 34.0));
+        let cross = ui.interact(x, ui.id().with("shut"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close (Esc)");
+        let hot = dark_face(&p, &cross, x, 9.0);
+        let ink = mix(col::MUTED, Color32::WHITE, hot);
+        for d in [vec2(5.0, 5.0), vec2(5.0, -5.0)] {
+            p.line_segment([x.center() - d, x.center() + d], egui::Stroke::new(2.0f32, ink));
+        }
+        inside(ui, Rect::from_min_max(r.min + vec2(26.0, 90.0), r.max - vec2(26.0, 26.0)));
+        if cross.clicked() || beside.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            open = false;
+        }
+    });
+    open
+}
+
+/// Something to slide: a groove filled with gold as far as `k` (0 to 1), and a knob on it. Whether it was moved.
+pub fn slider(ui: &mut egui::Ui, r: Rect, id: impl Hash, k: &mut f32) -> bool {
+    let resp = ui.interact(r.expand2(vec2(10.0, 8.0)), ui.id().with(("slide", id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let was = *k;
+    if let Some(q) = resp.interact_pointer_pos() {
+        *k = ((q.x - r.left()) / r.width()).clamp(0.0, 1.0);
+    }
+    let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered() || resp.dragged(), 0.12);
+    let p = ui.painter();
+    let groove = Rect::from_center_size(r.center(), vec2(r.width(), 10.0));
+    progress(p, groove, (*k).max(0.02), col::GOLD);
+    let c = pos2(r.left() + r.width() * *k, r.center().y);
+    let big = 12.0 + 1.5 * hot;
+    p.circle_filled(c + vec2(0.0, 2.0), big + 1.0, Color32::from_black_alpha(140));
+    let knob = Rect::from_center_size(c, vec2(2.0 * big, 2.0 * big));
+    fill(p, knob, big, 8, |x, y| mix(mix(Color32::from_rgb(255, 244, 206), Color32::from_rgb(196, 122, 30), y), Color32::WHITE, 0.6 * sheen(knob, x, y)));
+    rim(p, knob, big, 1.25, |_, out, _| mix(Color32::from_rgb(96, 50, 8), Color32::from_rgb(255, 250, 226), 0.5 - 0.5 * out.y));
+    resp.widget_info(|| egui::WidgetInfo::slider(true, *k as f64, ""));
+    (*k - was).abs() > f32::EPSILON
 }
 
 // ---- Small things ----
@@ -486,6 +605,8 @@ mod tests {
     /// the other.
     #[test]
     fn lettering_is_light_above_and_dark_below() {
+        // (The light well away from it.)
+        LIGHT.store(9_000.0f32.to_bits(), Ordering::Relaxed);
         let at = std::cell::Cell::new(Rect::NOTHING);
         let face = |gleam: Option<f32>| {
             drawn(|p| at.set(metal(p, pos2(40.0, 60.0), Align2::LEFT_CENTER, "1,000,000", theme::display_font("anton", 60.0), &GOLD, 1.0, gleam))).pop().unwrap()
@@ -501,6 +622,31 @@ mod tests {
         let (early, late) = (face(Some(0.12)), face(Some(0.88)));
         let (l, rt) = (r.left()..r.left() + 0.25 * r.width(), r.right() - 0.25 * r.width()..r.right());
         assert!(bright(&early, l.clone()) > bright(&late, l) && bright(&late, rt.clone()) > bright(&early, rt));
+    }
+
+    /// The light goes from one side to the other by itself, and a plate's brightest where it is.
+    #[test]
+    fn metal_is_brightest_under_the_light() {
+        let r = Rect::from_min_size(pos2(100.0, 0.0), vec2(120.0, 28.0));
+        let brightest = |at: f32| {
+            LIGHT.store(at.to_bits(), Ordering::Relaxed);
+            (0..=100).map(|i| i as f32 / 100.0).max_by(|a, b| sheen(r, *a, 0.5).total_cmp(&sheen(r, *b, 0.5))).unwrap()
+        };
+        let (left, middle, right) = (brightest(90.0), brightest(160.0), brightest(230.0));
+        assert!(left < middle && (middle - 0.5).abs() < 0.03 && right > middle, "{left} {middle} {right}");
+        LIGHT.store(4_000.0f32.to_bits(), Ordering::Relaxed);
+        assert!((0..=10).all(|i| sheen(r, i as f32 / 10.0, 0.5) < 0.02), "nothing shines with the light away");
+        // By itself, over a while, it's been to both sides of the page.
+        let ctx = egui::Context::default();
+        let page = Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 600.0));
+        let mut seen = Vec::new();
+        for i in 0..1200 {
+            let _ = ctx.run(egui::RawInput { time: Some(i as f64 * 0.05), screen_rect: Some(page), ..Default::default() }, |ctx| move_light(ctx, page));
+            seen.push(light());
+        }
+        let (least, most) = (seen.iter().copied().fold(f32::MAX, f32::min), seen.iter().copied().fold(f32::MIN, f32::max));
+        assert!(least < 300.0 && most > 700.0 && seen.windows(2).all(|w| (w[1] - w[0]).abs() < 60.0), "{least} to {most}");
+        LIGHT.store(9_000.0f32.to_bits(), Ordering::Relaxed);
     }
 
     /// Words can be read on what they're written on (4.5 to 1).

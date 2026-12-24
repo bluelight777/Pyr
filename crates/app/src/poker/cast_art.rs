@@ -2,10 +2,10 @@
 
 /// Everybody painted head to toe, and how a seat's picture is cut from it: the middle of what's shown (how far across, how far down, as
 /// shares of the figure), how wide it is (a share of the figure's height), and how high over the ring's middle it may stand (in rings).
-static ART: [(&str, &[u8], [f32; 4]); 69] = [
+static ART: [(&str, &[u8], [f32; 4]); 70] = [
     ("granite", include_bytes!("../../assets/avatars/granite.webp"), [0.499, 0.17, 0.36, 1.6]),
     ("grinder", include_bytes!("../../assets/avatars/grinder.webp"), [0.494, 0.17, 0.36, 1.6]),
-    ("luck", include_bytes!("../../assets/avatars/luck.webp"), [0.37, 0.17, 0.36, 1.6]),
+    ("luck", include_bytes!("../../assets/avatars/luck.webp"), [0.477, 0.17, 0.367, 1.6]),
     ("professor", include_bytes!("../../assets/avatars/professor.webp"), [0.567, 0.17, 0.36, 1.6]),
     ("tourist", include_bytes!("../../assets/avatars/tourist.webp"), [0.555, 0.17, 0.36, 1.6]),
     ("grandma", include_bytes!("../../assets/avatars/grandma.webp"), [0.465, 0.17, 0.36, 1.6]),
@@ -19,8 +19,9 @@ static ART: [(&str, &[u8], [f32; 4]); 69] = [
     ("admiral", include_bytes!("../../assets/avatars/admiral.webp"), [0.49, 0.18, 0.38, 1.6]),
     ("jeweler", include_bytes!("../../assets/avatars/jeweler.webp"), [0.52, 0.17, 0.36, 1.6]),
     ("couturier", include_bytes!("../../assets/avatars/couturier.webp"), [0.499, 0.17, 0.36, 1.6]),
+    ("fatso", include_bytes!("../../assets/avatars/fatso.webp"), [0.515, 0.178, 0.45, 1.6]),
     ("gunslinger", include_bytes!("../../assets/avatars/gunslinger.webp"), [0.554, 0.17, 0.36, 1.6]),
-    ("don", include_bytes!("../../assets/avatars/don.webp"), [0.434, 0.17, 0.36, 1.6]),
+    ("don", include_bytes!("../../assets/avatars/don.webp"), [0.497, 0.176, 0.372, 1.6]),
     ("pirate", include_bytes!("../../assets/avatars/pirate.webp"), [0.508, 0.17, 0.36, 1.6]),
     ("bandit", include_bytes!("../../assets/avatars/bandit.webp"), [0.45, 0.17, 0.38, 1.6]),
     ("cardsharp", include_bytes!("../../assets/avatars/cardsharp.webp"), [0.47, 0.18, 0.38, 1.6]),
@@ -47,7 +48,7 @@ static ART: [(&str, &[u8], [f32; 4]); 69] = [
     ("dragon", include_bytes!("../../assets/avatars/dragon.webp"), [0.5, 0.26, 0.56, 1.6]),
     ("smith", include_bytes!("../../assets/avatars/smith.webp"), [0.51, 0.17, 0.4, 1.6]),
     ("ashqueen", include_bytes!("../../assets/avatars/ashqueen.webp"), [0.53, 0.17, 0.36, 1.6]),
-    ("dancer", include_bytes!("../../assets/avatars/dancer.webp"), [0.43, 0.15, 0.34, 1.6]),
+    ("dancer", include_bytes!("../../assets/avatars/dancer.webp"), [0.461, 0.161, 0.366, 1.6]),
     ("golem", include_bytes!("../../assets/avatars/golem.webp"), [0.5, 0.17, 0.38, 1.6]),
     ("salamander", include_bytes!("../../assets/avatars/salamander.webp"), [0.52, 0.17, 0.38, 1.6]),
     ("lamplighter", include_bytes!("../../assets/avatars/lamplighter.webp"), [0.46, 0.195, 0.42, 1.6]),
@@ -56,11 +57,11 @@ static ART: [(&str, &[u8], [f32; 4]); 69] = [
     ("hacker", include_bytes!("../../assets/avatars/hacker.webp"), [0.575, 0.17, 0.36, 1.6]),
     ("envoy", include_bytes!("../../assets/avatars/envoy.webp"), [0.49, 0.17, 0.38, 1.6]),
     ("ronin", include_bytes!("../../assets/avatars/ronin.webp"), [0.52, 0.17, 0.38, 1.6]),
-    ("hologram", include_bytes!("../../assets/avatars/hologram.webp"), [0.54, 0.17, 0.36, 1.6]),
+    ("hologram", include_bytes!("../../assets/avatars/hologram.webp"), [0.552, 0.163, 0.363, 1.6]),
     ("pilot", include_bytes!("../../assets/avatars/pilot.webp"), [0.48, 0.17, 0.38, 1.6]),
     ("b1uff", include_bytes!("../../assets/avatars/b1uff.webp"), [0.5, 0.2, 0.46, 1.6]),
     ("pharaoh", include_bytes!("../../assets/avatars/pharaoh.webp"), [0.56, 0.185, 0.4, 1.6]),
-    ("viking", include_bytes!("../../assets/avatars/viking.webp"), [0.559, 0.17, 0.36, 1.6]),
+    ("viking", include_bytes!("../../assets/avatars/viking.webp"), [0.515, 0.175, 0.372, 1.6]),
     ("oracle", include_bytes!("../../assets/avatars/oracle.webp"), [0.47, 0.165, 0.36, 1.6]),
     ("gorgon", include_bytes!("../../assets/avatars/gorgon.webp"), [0.552, 0.17, 0.36, 1.6]),
     ("trickster", include_bytes!("../../assets/avatars/trickster.webp"), [0.58, 0.175, 0.38, 1.6]),

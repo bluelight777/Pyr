@@ -293,7 +293,7 @@ pub const MISSIONS: [Mission; 12] = [
     Mission { corner: Corner::Poker, what: "Win 2 showdowns", goal: 2, counts: Counts::Showdowns, xp: 250, chips: 6_000 },
     Mission { corner: Corner::Tables, what: "Play 25 hands of blackjack", goal: 25, counts: Counts::Plays(Play::Blackjack), xp: 200, chips: 5_000 },
     Mission { corner: Corner::Tables, what: "Spin roulette 20 times", goal: 20, counts: Counts::Plays(Play::Roulette), xp: 200, chips: 5_000 },
-    Mission { corner: Corner::Tables, what: "Play 15 coups of baccarat", goal: 15, counts: Counts::Plays(Play::Baccarat), xp: 200, chips: 5_000 },
+    Mission { corner: Corner::Tables, what: "Play 15 rounds of baccarat", goal: 15, counts: Counts::Plays(Play::Baccarat), xp: 200, chips: 5_000 },
     Mission { corner: Corner::Tables, what: "Roll 20 times at craps", goal: 20, counts: Counts::Plays(Play::Craps), xp: 200, chips: 5_000 },
     Mission { corner: Corner::Slots, what: "Spin any slot 50 times", goal: 50, counts: Counts::Plays(Play::Slots), xp: 200, chips: 5_000 },
     Mission { corner: Corner::Slots, what: "Land a 10× win on a slot", goal: 1, counts: Counts::SlotTenX, xp: 300, chips: 8_000 },

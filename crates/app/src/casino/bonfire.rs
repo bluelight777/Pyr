@@ -125,32 +125,42 @@ impl PyrApp {
         let resp = ui.interact(r, ui.id().with("bonfire"), Sense::click());
         let lit = ctx.animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.15);
         let p = ui.painter().clone();
-        self.backdrop(&p, "hero-bonfire", r, (0.55, 0.6), 2.3, Color32::from_rgb(7, 7, 12));
+        // (Beside the Poker Room there's no room to say what it is: its name, what's in it, and when.)
+        let small = r.height() < 262.0;
+        self.backdrop(&p, "hero-bonfire", r, (0.55, 0.6), if small { 1.75 } else { 2.3 }, Color32::from_rgb(7, 7, 12));
         look::gold_rim(&p, r, look::ROUND, 1.5, 0.25 + 0.75 * lit);
         // The words: the name, what it is, the pool.
         let x = r.left() + 26.0;
         let words = (r.width() * 0.44).max(190.0);
-        look::metal(&p, pos2(x, r.top() + 40.0), Align2::LEFT_CENTER, "THE BONFIRE", theme::display_font("anton", 31.0), &look::EMBER, 0.9, None);
-        let g = p.layout("Every bet you make feeds the fire. Once a day it's lit, and up to fourteen of you share what's in it.".into(), theme::font(15.5), col::TEXT, words.min(370.0));
-        let under = r.top() + 64.0;
-        let gh = g.size().y;
-        p.galley(pos2(x, under), g, col::TEXT);
+        look::metal(&p, pos2(x, r.top() + if small { 31.0 } else { 40.0 }), Align2::LEFT_CENTER, "THE BONFIRE", theme::display_font("anton", if small { 23.0 } else { 31.0 }), &look::EMBER, 0.9, None);
+        let (under, gh) = if small {
+            (r.top() + 48.0, 0.0)
+        } else {
+            let g = p.layout("Every bet you make feeds the fire. Once a day it's lit, and up to fourteen of you share what's in it.".into(), theme::font(15.5), col::TEXT, words.min(370.0));
+            let gh = g.size().y;
+            p.galley(pos2(x, r.top() + 64.0), g, col::TEXT);
+            (r.top() + 64.0, gh)
+        };
         let pool = chips_text(v.pool);
-        let mut size = (r.height() * 0.21).clamp(44.0, 76.0);
+        let mut size = (r.height() * if small { 0.25 } else { 0.21 }).clamp(40.0, 76.0);
         let wide = p.layout_no_wrap(pool.clone(), theme::display_font("anton", size), col::GOLD).size().x;
-        if wide > r.width() * 0.52 {
-            size *= r.width() * 0.52 / wide;
+        let most = r.width() * if small { 0.46 } else { 0.52 };
+        if wide > most {
+            size *= most / wide;
         }
         // (In the middle of what's left between the words and the clock.)
-        let foot = r.bottom() - 66.0;
-        let mid = (under + gh + foot) / 2.0 - 6.0;
+        let foot = r.bottom() - if small { 60.0 } else { 66.0 };
+        let mid = (under + gh + foot) / 2.0 - if small { 9.0 } else { 6.0 };
         let n = look::metal(&p, pos2(x, mid), Align2::LEFT_CENTER, &pool, theme::display_font("anton", size), &look::GOLD, 1.0, look::gleam(time, 7.0, 0.0));
-        p.text(pos2(x, n.bottom() + 15.0), Align2::LEFT_CENTER, "chips in the fire", theme::bold_font(15.0), col::MUTED);
+        p.text(pos2(x, n.bottom() + if small { 13.0 } else { 15.0 }), Align2::LEFT_CENTER, "chips in the fire", theme::bold_font(if small { 14.0 } else { 15.0 }), col::MUTED);
+        if small {
+            look::fill(&p, r.shrink(2.0), look::ROUND - 2.0, 1, |_, y| Color32::from_rgb(7, 7, 12).gamma_multiply(0.80 * ((y - 0.58) / 0.30).clamp(0.0, 1.0)));
+        }
         // The clock.
         let left = v.ms_left.saturating_sub(at.elapsed().as_millis() as u64);
         let soon = left < 10 * 60_000;
-        let g = p.layout_no_wrap(format!("LIT IN {}", clock(left)), theme::bold_font(17.0), Color32::WHITE);
-        let pill = Rect::from_min_size(pos2(x, r.bottom() - 20.0 - 42.0), vec2(g.size().x + 50.0, 42.0));
+        let g = p.layout_no_wrap(format!("LIT IN {}", clock(left)), theme::bold_font(if small { 15.5 } else { 17.0 }), Color32::WHITE);
+        let pill = Rect::from_min_size(pos2(x, r.bottom() - if small { 18.0 + 38.0 } else { 20.0 + 42.0 }), vec2(g.size().x + 50.0, if small { 38.0 } else { 42.0 }));
         look::lacquer(&p, pill, 21.0, EMBER, if soon { 3.0 + 2.0 * (t * 4.0).sin().abs() } else { 1.4 });
         look::rim(&p, pill, 21.0, 1.0, |_, out, _| super::mix(EMBER, FLAME, 0.5 - 0.5 * out.y).gamma_multiply(if soon { 1.0 } else { 0.75 }));
         flame(&p, pill.left_center() + vec2(19.0, 0.0), 7.0, t);
@@ -160,7 +170,11 @@ impl PyrApp {
         let room = r.right() - 20.0 - mx;
         if room > 150.0 {
             let chance = if v.total_embers > 0 { v.my_embers as f64 / v.total_embers as f64 } else { 0.0 };
-            let (mine, more) = if v.my_embers > 0 {
+            let (mine, more) = if small {
+                // (Short, over the dark that comes up from the foot.)
+                let in_it = if v.entrants > 0 { format!("{} in so far", people(v.entrants)) } else { "Nobody's in it yet".to_string() };
+                (if v.my_embers > 0 { format!("Your chance: {}", percent(chance)) } else { "Play any game to be in it".to_string() }, in_it)
+            } else if v.my_embers > 0 {
                 (format!("Your embers: {} · {} chance at half of it", chips_text(v.my_embers), percent(chance)), format!("{}, {} so far", people(v.entrants), ember_count(v.total_embers)))
             } else if v.entrants > 0 {
                 ("Play any game to throw your first ember".to_string(), format!("{}, {} so far", people(v.entrants), ember_count(v.total_embers)))
@@ -179,7 +193,7 @@ impl PyrApp {
             glow_text(&p, pos2(mx + 40.0, pill.center().y - 24.0 - 20.0 * ease_out(k)), Align2::LEFT_CENTER, &format!("+{}", ember_count(n)), theme::bold_font(16.0), FLAME.gamma_multiply(1.0 - k), Color32::from_black_alpha((150.0 * (1.0 - k)) as u8));
             ctx.request_repaint();
         }
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Half of it goes to one of you, a tenth each to three more, and a fiftieth each to ten. Click for how it works, and who's thrown the most.").clicked() {
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Every bet you make feeds the fire. Once a day it's lit: half of it goes to one of you, a tenth each to three more, and a fiftieth each to ten. Click for how it works, and who's thrown the most.").clicked() {
             self.poker.casino.bonfire.panel = true;
         }
         ctx.request_repaint_after(Duration::from_millis(if soon { 33 } else { 250 }));

@@ -27,6 +27,8 @@ const PICS: &[(&str, &[u8])] = pics![
     "felt-green",
     "card-back",
     "chip",
+    "room-back",
+    "room-table",
     "tile-sevens",
     "tile-blackjack",
     "tile-dragon",

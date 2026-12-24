@@ -35,8 +35,8 @@ impl Chapter {
         }
     }
 
-    /// The four, in the lobby's order.
-    pub const ALL: [Chapter; 4] = [Chapter::Slots, Chapter::Poker, Chapter::Tables, Chapter::Originals];
+    /// The four, in the lobby's order. (Poker first, since 0.16.30: "Poker will be the meta".)
+    pub const ALL: [Chapter; 4] = [Chapter::Poker, Chapter::Slots, Chapter::Tables, Chapter::Originals];
 
     /// Its name on the lobby (its heading, its button on the bar over the chapters).
     pub fn name(self) -> &'static str {

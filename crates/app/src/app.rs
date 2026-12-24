@@ -835,6 +835,8 @@ pub struct PyrApp {
     pub ui: UiState,
     /// The casino's games I was last at (`Settings::casino_recent`), as of this frame.
     pub(crate) casino_recent: Vec<String>,
+    /// How big the casino's drawn (`Settings::casino_size`), the same way.
+    pub(crate) casino_size: u16,
     /// The films in conversations that are open (films.rs).
     pub(crate) films: crate::films::Films,
     /// Where a song was played: it stops when that's left.
@@ -939,6 +941,7 @@ impl PyrApp {
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
             casino_recent: Vec::new(),
+            casino_size: 100,
             films: Default::default(),
             song_place: None,
             tube: None,
@@ -1818,6 +1821,9 @@ impl eframe::App for PyrApp {
             if self.poker.casino.recent_set.is_none() {
                 self.casino_recent = engine.state().settings.casino_recent.clone();
             }
+            if self.poker.casino.size_set.is_none() {
+                self.casino_size = engine.state().settings.casino_size;
+            }
             self.ui.youtube_previews = engine.state().settings.youtube_previews;
             self.ui.link_previews = engine.state().settings.link_previews;
         }
@@ -2221,6 +2227,10 @@ impl eframe::App for PyrApp {
         if let Some(casino_recent) = self.poker.casino.recent_set.take() {
             let settings = self.engine.state().settings.clone();
             self.engine.update_settings(pyr_engine::config::Settings { casino_recent, ..settings });
+        }
+        if let Some(casino_size) = self.poker.casino.size_set.take() {
+            let settings = self.engine.state().settings.clone();
+            self.engine.update_settings(pyr_engine::config::Settings { casino_size, ..settings });
         }
         crate::watchdog::step("in a file dialog");
         crate::images::run_wanted_dialog();
@@ -2883,7 +2893,7 @@ impl PyrApp {
                     }
                     egui::CentralPanel::default()
                         .frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true)))
-                        .show(ctx, |ui| self.poker_page(ui, st, &server, acts));
+                        .show(ctx, |ui| self.casino_page(ui, st, &server, acts));
                 } else if self.ui.call_view && in_call_here {
                     let call = st.call.as_ref().expect("checked");
                     if self.ui.call_chat_open {

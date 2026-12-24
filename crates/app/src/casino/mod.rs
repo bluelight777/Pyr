@@ -37,6 +37,7 @@ pub mod levels;
 pub mod keys;
 pub mod lobby;
 pub mod look;
+pub(crate) mod pokerroom;
 pub mod picker;
 pub mod menubar;
 pub mod plinko;
@@ -46,6 +47,7 @@ pub mod reels;
 pub mod rmshow;
 pub mod roulette;
 pub mod scene;
+pub mod size;
 pub mod sharp;
 pub mod slots;
 pub mod spin;
@@ -237,6 +239,9 @@ pub struct CasinoUi {
     /// The game that's open, by its statistics key, and since when; and what I was last at, to be kept after the frame.
     pub at: Option<(String, Instant)>,
     pub recent_set: Option<Vec<String>>,
+    /// The size picked for it, to be kept once the frame's over; and whether the way to pick one is open.
+    pub size_set: Option<u16>,
+    pub size_menu: bool,
     /// The lobby's pictures that move (0.16.30).
     pub scenes: scene::Scenes,
 }
@@ -299,6 +304,8 @@ impl Default for CasinoUi {
             info_asked: None,
             at: None,
             recent_set: None,
+            size_set: None,
+            size_menu: false,
             scenes: Default::default(),
         }
     }
@@ -892,6 +899,13 @@ impl PyrApp {
         if resp.clicked() {
             self.ui.dialog = Some(crate::app::Dialog::CasinoKeys(keys::KeysWindow::new(Some(keys::Section::of(game)))));
         }
+        let sized = self.poker.casino.size_menu;
+        let (resp, r) = button(ui, 38.0, sized, "Bigger or smaller: everything in the casino");
+        size::letters(&p, r, if sized { col::NIGHT } else { col::TEXT });
+        if resp.clicked() {
+            self.poker.casino.size_menu = !sized;
+        }
+        self.size_menu(ui.ctx(), r);
         // How many rounds this Pyr checked.
         let problems = !c.problems.is_empty();
         let text = if problems { format!("⚠ {} round{} didn't check out", c.problems.len(), if c.problems.len() == 1 { "" } else { "s" }) } else { format!("✓ {} checked", chips_text(c.checked)) };
@@ -1264,7 +1278,7 @@ impl PyrApp {
         }
         let server = server.expect("checked");
         let menu_open = self.poker.casino.stream_menu.is_some();
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(col::NIGHT)).show(ctx, |ui| self.poker_page(ui, st, &server, acts));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(col::NIGHT)).show(ctx, |ui| self.casino_page(ui, st, &server, acts));
         // (Esc closes the streaming menu first.)
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !menu_open {
             if self.poker.casino.fullscreen {

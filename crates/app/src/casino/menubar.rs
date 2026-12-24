@@ -46,6 +46,7 @@ pub enum Item {
     Profile,
     Staff,
     Cms,
+    Size,
     Keys,
     Fairness,
 }
@@ -60,6 +61,7 @@ impl Item {
             Item::Profile => "Profile",
             Item::Staff => "Staff",
             Item::Cms => "Control room",
+            Item::Size => "Size",
             Item::Keys => "Keys",
             Item::Fairness => "Fairness",
         }
@@ -71,6 +73,8 @@ impl Item {
 pub struct Bar {
     pub clicked: Option<Item>,
     pub games: Option<Rect>,
+    /// And its Size button, the same way.
+    pub size: Option<Rect>,
 }
 
 /// The bar, across `bar` (`BAR_H` tall): `left` are the items from Lobby on, `right` the ones at
@@ -104,7 +108,7 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
             BUTTON.x
         }
     };
-    let mut out = Bar { clicked: None, games: None };
+    let mut out = Bar { clicked: None, games: None, size: None };
     let mut button = |ui: &mut egui::Ui, item: Item, r: Rect| {
         let id = ui.id().with(("casino-bar", item as u8));
         let mut resp = ui.interact(r, id, Sense::click());
@@ -115,6 +119,9 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
         // as 0.13.28 shows it.)
         if item == Item::Keys {
             resp = resp.on_hover_text("Every game's keys: set them as you like");
+        }
+        if item == Item::Size {
+            resp = resp.on_hover_text("Bigger or smaller: everything in the casino");
         }
         let lit = on == Some(item);
         let opened = open == Some(item);
@@ -149,6 +156,9 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
         }
         if item == Item::Games {
             out.games = Some(r);
+        }
+        if item == Item::Size {
+            out.size = Some(r);
         }
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             out.clicked = Some(item);
@@ -274,6 +284,8 @@ fn icon(p: &egui::Painter, item: Item, c: Pos2, ink: Color32) {
                 p.line_segment([g + d * 7.0, g + d * 9.3], Stroke::new(3.0f32, ink));
             }
         }
+        // (0.16.29: a small A and a big one)
+        Item::Size => super::size::letters(p, Rect::from_center_size(at(-1.0, 0.0), vec2(24.0, 20.0)), ink),
         Item::Keys => {
             // A keyboard: its edge, two rows of four keys (the first gold), the space bar.
             p.rect_stroke(rect(-11.2, -6.2, 7.2, 6.2), CornerRadius::same(3), Stroke::new(1.6f32, ink), egui::StrokeKind::Middle);

@@ -1,4 +1,4 @@
-//! Who plays at Pyr Poker: 64 people (and a dragon, a whale, a slot machine...) anyone can sit down as, and the five who deal. Blue,
+//! Who plays at Pyr Poker: 65 people (and a dragon, a whale, a slot machine...) anyone can sit down as, and the five who deal. Blue,
 //! Dec 24, 2026: "Create 64 avatars that people can play as at a Pyr Poker table. Make them beautiful, make them make sense with the
 //! table"; "add some fantastical characters, but don't make them all fantastical, however make them all exceptional or funny in some
 //! way"; "Create 5 Dealers, and I want those dealers to change randomly"; "Create a fantasy world that ties all these characters
@@ -57,8 +57,8 @@ pub const SETS: [Set; 8] = [
     Set { key: "legends", name: "Legends", place: "The old stories", line: "They got tired of being told, and came to see for themselves." },
 ];
 
-/// Everyone, eight to a company, in the order they're shown.
-pub static ALL: [Avatar; 64] = [
+/// Everyone, eight to a company (nine High Rollers: the last of them came a day later), in the order they're shown.
+pub static ALL: [Avatar; 65] = [
     Avatar {
         key: "granite",
         set: Some(0),
@@ -218,6 +218,18 @@ pub static ALL: [Avatar; 64] = [
         from: "the Gilt Coast",
         brought: "scissors",
         plays: "for the look of it",
+    },
+    // (Blue, Dec 24, with a picture of a big lad in a striped shirt: "Make this a character in Pyr Poker, but make him gold plated, name him
+    // Golden Fatso".)
+    Avatar {
+        key: "fatso",
+        set: Some(1),
+        name: "Golden Fatso",
+        line: "Fell in the gold. Saved the donut.",
+        story: "He only leaned over the blacksmith's pot to get his donut back. She offered to scrape the gold off. But gold keeps the heat, he'd noticed: an hour by the fire, and he's warm till morning. So at closing time he walks the small ones home through the snow, and they argue about who gets to hold his hand.",
+        from: "Tallow Lane, then a Gilt Coast plinth",
+        brought: "most of a donut",
+        plays: "big, with crumbs",
     },
     Avatar {
         key: "gunslinger",
@@ -836,9 +848,9 @@ mod tests {
     fn everyone_is_there_and_has_their_say() {
         let keys: HashSet<&str> = ALL.iter().chain(&DEALERS).map(|a| a.key).collect();
         let names: HashSet<&str> = ALL.iter().chain(&DEALERS).map(|a| a.name).collect();
-        assert_eq!((keys.len(), names.len()), (69, 69), "two are called the same");
+        assert_eq!((keys.len(), names.len()), (70, 70), "two are called the same");
         for (i, _) in SETS.iter().enumerate() {
-            assert_eq!(ALL.iter().filter(|a| a.set == Some(i as u8)).count(), 8, "{} isn't eight", SETS[i].name);
+            assert_eq!(ALL.iter().filter(|a| a.set == Some(i as u8)).count(), if SETS[i].key == "rollers" { 9 } else { 8 }, "{} isn't all there", SETS[i].name);
         }
         for a in ALL.iter().chain(&DEALERS) {
             assert!(a.key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()), "{}", a.key);

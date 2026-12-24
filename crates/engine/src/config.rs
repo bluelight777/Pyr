@@ -370,6 +370,8 @@ pub struct Settings {
     pub games_volume: f32,
     /// The casino's games I was last at, by their statistics keys, the last one first (0.16.30: the lobby's Carry on).
     pub casino_recent: Vec<String>,
+    /// How big the casino's drawn, in hundredths of its own size (0.16.29).
+    pub casino_size: u16,
     /// (0.16.28) Compact mode: Pyr's window is a slim one, to keep beside a game (the app's `compact`).
     pub compact: bool,
     /// The slim window stays over other programs' windows.
@@ -551,6 +553,7 @@ impl Default for Settings {
             mute_key: String::new(),
             afk_key: String::new(),
             casino_recent: Vec::new(),
+            casino_size: 100,
             compact: false,
             compact_on_top: false,
             compact_size: None,
