@@ -210,7 +210,8 @@ fn inset_from(screen: Rect, r: Rect, m: f32) -> Rect {
 /// With no system frame, resizing is done by pressing near the window's edges.
 fn resize_edges(ctx: &egui::Context) {
     let screen = ctx.viewport_rect();
-    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    // (In it: a window that's just been made smaller may have left the pointer behind, off its edge.)
+    let Some(pos) = ctx.input(|i| i.pointer.hover_pos()).filter(|p| screen.contains(*p)) else { return };
     let (l, r) = (pos.x - screen.left() < GRIP, screen.right() - pos.x < GRIP);
     let (t, b) = (pos.y - screen.top() < GRIP, screen.bottom() - pos.y < GRIP);
     let dir = match (l, r, t, b) {
