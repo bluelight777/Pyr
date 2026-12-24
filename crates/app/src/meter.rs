@@ -331,7 +331,11 @@ impl Meters {
         self.live(p, Rect::from_center_size(center, egui::Vec2::splat(radius * 2.0 + 14.0)), who, move |pen, t| {
             if t.level > 0.01 {
                 let on = (t.level * 8.0).min(1.0);
-                pen.circle_stroke(center, radius + 1.0 + 2.6 * t.level, Stroke::new(1.3 + 1.7 * t.level, c.gamma_multiply(on * (0.35 + 0.65 * t.level))));
+                // (As round as the button is: a skin may have it square, and a circle was cut in four by its corners.)
+                let (out, own) = (1.0 + 2.6 * t.level, theme::rf(radius));
+                let round = if own < 1.0 { 0.0 } else { own + out };
+                let r = Rect::from_center_size(center, egui::Vec2::splat(2.0 * (radius + out)));
+                pen.rect_stroke(r, CornerRadius::same(round.min(radius + out).round() as u8), Stroke::new(1.3 + 1.7 * t.level, c.gamma_multiply(on * (0.35 + 0.65 * t.level))), StrokeKind::Middle);
             }
         });
     }
