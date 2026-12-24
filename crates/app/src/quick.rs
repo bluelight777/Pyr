@@ -125,6 +125,12 @@ fn get_for(parts: &Asset, version: &str, here: &Path, home: &Path, whole: u64, m
 }
 
 impl Made {
+    /// (0.16.29) The program among them, to see whether it'd open here; the one that's here already, if it hasn't changed.
+    pub fn program(&self) -> PathBuf {
+        let new = self.new.join(PROGRAM);
+        if new.is_file() { new } else { self.home.join(PROGRAM) }
+    }
+
     /// The new files in their places, all of them or (an error) none; what puts it back.
     pub fn put_in_place(&self) -> Result<Option<Undo>, String> {
         let start = Instant::now();

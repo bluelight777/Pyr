@@ -279,25 +279,7 @@ impl CrapsTableUi {
 
 /// A button on the controls; true when it's clicked.
 fn button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, sub: Option<String>, fill: Color32, enabled: bool) -> bool {
-    let resp = ui.interact(r, ui.id().with(("crt", id)), Sense::click());
-    let p = ui.painter();
-    let bg = if !enabled { Color32::from_white_alpha(16) } else if resp.hovered() { fill.gamma_multiply(1.18) } else { fill };
-    p.rect_filled(r, theme::r(12), bg);
-    if enabled {
-        p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, Color32::from_white_alpha(40)), StrokeKind::Inside);
-    }
-    let dark = enabled && (fill == col::GOLD || fill == col::GOLD2);
-    let tc = if dark { Color32::from_rgb(0x2a, 0x10, 0x04) } else if enabled { Color32::WHITE } else { Color32::from_white_alpha(70) };
-    match sub {
-        Some(sub) => {
-            p.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, theme::bold_font(15.0), tc);
-            p.text(r.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, sub, theme::font(11.5), tc.gamma_multiply(0.8));
-        }
-        None => {
-            p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), tc);
-        }
-    }
-    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    super::look::action(ui, r, ("crt", id), text, sub.as_deref(), fill, enabled)
 }
 
 impl PyrApp {
@@ -464,13 +446,13 @@ impl PyrApp {
             let mut x = felt.right() - 10.0;
             for (a, b) in c.rolls.iter().take(12).skip(if since.is_some_and(|k| k < ROLL_SECS) { 1 } else { 0 }) {
                 let t = format!("{}", a + b);
-                let r = Rect::from_min_size(pos2(x - 28.0, felt.top() - 30.0), vec2(28.0, 20.0));
+                let r = Rect::from_min_size(pos2(x - 32.0, felt.top() - 32.0), vec2(32.0, 24.0));
                 p.rect_filled(r, theme::r(6), if a + b == 7 { col::RED } else { Color32::from_black_alpha(140) });
-                p.text(r.center(), Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
-                x -= 32.0;
+                p.text(r.center(), Align2::CENTER_CENTER, t, theme::bold_font(15.0), Color32::WHITE);
+                x -= 36.0;
             }
             if v.streak > 0 {
-                p.text(pos2(x - 6.0, felt.top() - 20.0), Align2::RIGHT_CENTER, format!("Shooter's points: {}", v.streak), theme::bold_font(12.0), col::GOLD);
+                p.text(pos2(x - 6.0, felt.top() - 20.0), Align2::RIGHT_CENTER, format!("Shooter's points: {}", v.streak), theme::bold_font(15.0), col::GOLD2);
             }
         }
         self.crt_controls(ui, s, &live, bar, now);
@@ -496,7 +478,7 @@ impl PyrApp {
             let size = (place_h * 0.24).min(bw * 0.22);
             let ink = if *n == 6 || *n == 8 { col::RED } else { col::GOLD2 };
             let pays = ["9:5", "7:5", "7:6", "7:6", "7:5", "9:5"][i];
-            let pays_font = theme::bold_font((bw * 0.1).clamp(9.0, 12.0));
+            let pays_font = theme::bold_font((bw * 0.13).clamp(12.5, 17.0));
             let num = if strips {
                 let lay = Rect::from_min_max(r.min, pos2(r.right(), r.top() + place_h * 0.2));
                 let buy = Rect::from_min_max(pos2(r.left(), r.top() + place_h * 0.78), r.max);
@@ -507,8 +489,8 @@ impl PyrApp {
                 spots.push((Spot::Buy(i), buy));
                 p.hline(r.x_range(), lay.bottom(), thin);
                 p.hline(r.x_range(), buy.top(), thin);
-                p.text(lay.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "LAY", theme::bold_font(11.0), Color32::from_white_alpha(150));
-                p.text(buy.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "BUY", theme::bold_font(11.0), col::GOLD2);
+                p.text(lay.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "LAY", theme::bold_font(13.0), Color32::from_white_alpha(180));
+                p.text(buy.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "BUY", theme::bold_font(13.0), col::GOLD2);
                 p.text(num.center_top() + vec2(0.0, num.height() * 0.24), Align2::CENTER_CENTER, label, theme::bold_font(size), ink);
                 p.text(num.center_top() + vec2(0.0, num.height() * 0.44), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(140));
                 num
@@ -524,7 +506,7 @@ impl PyrApp {
                 p.circle_filled(pc + vec2(1.0, 2.0), 15.0, Color32::from_black_alpha(120));
                 p.circle_filled(pc, 15.0, Color32::WHITE);
                 p.circle_stroke(pc, 15.0, Stroke::new(2.0f32, Color32::BLACK));
-                p.text(pc, Align2::CENTER_CENTER, "ON", theme::bold_font(10.5), Color32::BLACK);
+                p.text(pc, Align2::CENTER_CENTER, "ON", theme::bold_font(13.0), Color32::BLACK);
             }
         }
         let rest = Rect::from_min_max(pos2(main.left(), main.top() + place_h), main.max);
@@ -534,7 +516,7 @@ impl PyrApp {
         let pass = Rect::from_min_max(pos2(rest.left(), rest.top() + band * 1.8), rest.max);
         p.rect_stroke(field, 0, line, StrokeKind::Inside);
         p.text(field.left_top() + vec2(16.0, band * 0.3), Align2::LEFT_CENTER, "FIELD", theme::bold_font(20.0), col::GOLD2);
-        p.text(field.left_top() + vec2(16.0, band * 0.62), Align2::LEFT_CENTER, "2 double · 12 triple", theme::font(11.0), Color32::from_white_alpha(190));
+        p.text(field.left_top() + vec2(16.0, band * 0.62), Align2::LEFT_CENTER, "2 double · 12 triple", theme::font(14.0), Color32::from_white_alpha(210));
         p.text(field.center_top() + vec2(field.width() * 0.12, band * 0.26), Align2::CENTER_CENTER, "2 · 3 · 4 · 9 · 10 · 11 · 12", theme::bold_font(15.0), Color32::from_white_alpha(230));
         spots.push((Spot::Field, field));
         if v.point.is_none() {
@@ -542,7 +524,7 @@ impl PyrApp {
             let pc = field.right_top() + vec2(-24.0, 24.0);
             p.circle_filled(pc, 15.0, Color32::from_rgb(0x18, 0x18, 0x1c));
             p.circle_stroke(pc, 15.0, Stroke::new(2.0f32, Color32::WHITE));
-            p.text(pc, Align2::CENTER_CENTER, "OFF", theme::bold_font(9.5), Color32::WHITE);
+            p.text(pc, Align2::CENTER_CENTER, "OFF", theme::bold_font(11.5), Color32::WHITE);
         }
         // Don't pass, and its lay odds beside it once there's a point.
         p.rect_stroke(dont, 0, line, StrokeKind::Inside);
@@ -553,7 +535,7 @@ impl PyrApp {
         if lay_odds {
             let behind = Rect::from_min_max(pos2(dont_label.right(), dont.top()), dont.max);
             p.rect_stroke(behind.shrink(5.0), theme::r(10), Stroke::new(1.5f32, col::GOLD), StrokeKind::Inside);
-            p.text(behind.center_top() + vec2(0.0, dont.height() * 0.26), Align2::CENTER_CENTER, "LAY ODDS", theme::bold_font(13.0), col::GOLD2);
+            p.text(behind.center_top() + vec2(0.0, dont.height() * 0.26), Align2::CENTER_CENTER, "LAY ODDS", theme::bold_font(15.0), col::GOLD2);
             spots.push((Spot::DontOdds, behind));
         }
         p.rect_stroke(pass, 0, line, StrokeKind::Inside);
@@ -563,7 +545,7 @@ impl PyrApp {
         let odds = Rect::from_min_max(pos2(pass_label.right(), pass.top()), pass.max);
         if v.point.is_some() {
             p.rect_stroke(odds.shrink(5.0), theme::r(10), Stroke::new(1.5f32, col::GOLD), StrokeKind::Inside);
-            p.text(odds.center_top() + vec2(0.0, odds.height() * 0.24), Align2::CENTER_CENTER, "ODDS", theme::bold_font(13.0), col::GOLD2);
+            p.text(odds.center_top() + vec2(0.0, odds.height() * 0.24), Align2::CENTER_CENTER, "ODDS", theme::bold_font(15.0), col::GOLD2);
             spots.push((Spot::Odds, odds));
         }
         let props = Rect::from_min_max(pos2(main.right() + 18.0, main.top()), pos2(felt.right() - 18.0, felt.bottom() - 16.0));
@@ -580,7 +562,7 @@ impl PyrApp {
             let d = (r.height() * 0.24).min(r.width() * 0.2);
             art::die(p, r.center_top() + vec2(-d * 0.62, d * 0.9), d, half, 0.0, Color32::from_rgb(0xf4, 0xf0, 0xe8));
             art::die(p, r.center_top() + vec2(d * 0.62, d * 0.9), d, half, 0.0, Color32::from_rgb(0xf4, 0xf0, 0xe8));
-            p.text(r.center_top() + vec2(0.0, d * 1.9), Align2::CENTER_CENTER, format!("{} to 1", if *n == 4 || *n == 10 { 7 } else { 9 }), theme::bold_font(11.0), col::GOLD2);
+            p.text(r.center_top() + vec2(0.0, d * 1.9), Align2::CENTER_CENTER, format!("{} to 1", if *n == 4 || *n == 10 { 7 } else { 9 }), theme::bold_font(14.0), col::GOLD2);
             spots.push((Spot::Hard(i), r));
         }
         let crapsr = Rect::from_min_max(pos2(props.left(), props.top() + ph * 3.0), props.max);
@@ -658,7 +640,7 @@ impl PyrApp {
         }
         if let Some(t) = tip {
             // By the pointer, wrapped, and kept on the screen (0.13.23).
-            let g = p.layout(t, theme::bold_font(13.0), col::GOLD2, 420.0);
+            let g = p.layout(t, theme::bold_font(15.0), col::GOLD2, 460.0);
             let size = g.size() + vec2(16.0, 10.0);
             let screen = ui.ctx().content_rect().shrink(6.0);
             let at = ui.ctx().pointer_hover_pos().unwrap_or_default() + vec2(14.0, 18.0);
@@ -706,20 +688,20 @@ impl PyrApp {
                 p.rect_stroke(plate, theme::r(16), Stroke::new(if me { 2.0f32 } else { 1.2 }, color.gamma_multiply(if me { 1.0 } else { 0.7 })), StrokeKind::Inside);
                 let face_c = plate.left_center() + vec2(26.0, 0.0);
                 if x.bot {
-                    crate::poker::table::bot_face(&p, face_c, 17.0, &x.name, pyr_poker::bots::Level::Regular);
+                    crate::poker::cast::bot_face(&p, face_c, 17.0, &x.name, pyr_poker::bots::Level::Regular);
                 } else {
                     let face = self.face(ui.ctx(), s, &x.player);
                     crate::app::avatar(&p, face_c, 17.0, &x.player, &x.name, false, Color32::BLACK, face);
                 }
                 let name: String = if x.name.chars().count() > 13 { format!("{}…", x.name.chars().take(12).collect::<String>()) } else { x.name.clone() };
-                p.text(face_c + vec2(24.0, -9.0), Align2::LEFT_CENTER, &name, theme::bold_font(13.5), if me { col::GOLD2 } else { col::TEXT });
+                p.text(face_c + vec2(24.0, -9.0), Align2::LEFT_CENTER, &name, theme::bold_font(15.5), if me { col::GOLD2 } else { col::TEXT });
                 let on = x.bets.total();
                 let sub = if on > 0 { format!("{} on the layout", chips_text(on)) } else { "no bets".into() };
-                p.text(face_c + vec2(24.0, 10.0), Align2::LEFT_CENTER, sub, theme::font(11.0), col::MUTED);
+                p.text(face_c + vec2(24.0, 10.0), Align2::LEFT_CENTER, sub, theme::font(13.5), col::MUTED);
                 if x.bot {
                     let tag = Rect::from_min_size(pos2(plate.right() - 40.0, plate.top() + 6.0), vec2(32.0, 15.0));
                     p.rect_filled(tag, theme::r(5), Color32::from_rgb(0x3d, 0x5f, 0xc4));
-                    p.text(tag.center(), Align2::CENTER_CENTER, "BOT", theme::bold_font(9.0), Color32::WHITE);
+                    p.text(tag.center(), Align2::CENTER_CENTER, "BOT", theme::bold_font(11.0), Color32::WHITE);
                     let resp = ui.interact(plate, ui.id().with(("crt-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that bets {}. It plays with the house's chips.", x.name, x.style));
                     resp.context_menu(|ui| {
                         crate::menu::style(ui);
@@ -734,13 +716,13 @@ impl PyrApp {
                     let d = pos2(plate.right() - 22.0, plate.bottom() - 16.0);
                     art::die(&p, d - vec2(9.0, 0.0), 15.0, 5, -0.2, Color32::from_rgb(0xd8, 0x1f, 0x2e));
                     art::die(&p, d + vec2(8.0, 2.0), 15.0, 2, 0.3, Color32::from_rgb(0xd8, 0x1f, 0x2e));
-                    let tag = Rect::from_center_size(plate.center_top() - vec2(0.0, 2.0), vec2(74.0, 18.0));
+                    let tag = Rect::from_center_size(plate.center_top() - vec2(0.0, 2.0), vec2(86.0, 21.0));
                     p.rect_filled(tag, theme::r(9), col::RED);
-                    p.text(tag.center(), Align2::CENTER_CENTER, "SHOOTER", theme::bold_font(10.5), Color32::WHITE);
+                    p.text(tag.center(), Align2::CENTER_CENTER, "SHOOTER", theme::bold_font(12.5), Color32::WHITE);
                 } else if x.ready && v.stage == CrapsStage::Betting {
-                    let tag = Rect::from_center_size(plate.center_top() - vec2(0.0, 2.0), vec2(56.0, 16.0));
+                    let tag = Rect::from_center_size(plate.center_top() - vec2(0.0, 2.0), vec2(64.0, 19.0));
                     p.rect_filled(tag, theme::r(8), Color32::from_rgb(0x1e, 0x5a, 0x34));
-                    p.text(tag.center(), Align2::CENTER_CENTER, "READY", theme::bold_font(9.5), col::WIN);
+                    p.text(tag.center(), Align2::CENTER_CENTER, "READY", theme::bold_font(12.0), col::WIN);
                 }
                 if let Some(n) = result.filter(|n| *n != 0) {
                     let (text, fill) = if n > 0 { (format!("+{}", chips_text(n as u64)), col::WIN) } else { (format!("−{}", chips_text(n.unsigned_abs())), col::LOSE) };
@@ -755,18 +737,14 @@ impl PyrApp {
                 let sitting = v.my_seat.is_some();
                 if !sitting {
                     let sr = Rect::from_center_size(plate.center() - vec2(w * 0.22, 0.0), vec2(w * 0.38, 30.0));
-                    let resp = ui.interact(sr, ui.id().with(("crt-sit", i)), Sense::click());
-                    p.rect_filled(sr, theme::r(10), if resp.hovered() { col::GOLD } else { Color32::from_black_alpha(170) });
-                    p.text(sr.center(), Align2::CENTER_CENTER, "SIT", theme::bold_font(12.0), if resp.hovered() { Color32::BLACK } else { col::GOLD });
+                    let resp = super::look::seat_button(ui, sr, ("crt-sit", i), false);
                     if resp.on_hover_text("Sit here").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.poker.casino.crt.desired = None;
                         self.engine.poker(&s.key, ToServer::CrapsSit { table: v.id, seat: i });
                     }
                 }
                 let br = Rect::from_center_size(plate.center() + vec2(if sitting { 0.0 } else { w * 0.22 }, 0.0), vec2(w * 0.38, 30.0));
-                let bresp = ui.interact(br, ui.id().with(("crt-addbot", i)), Sense::click());
-                p.rect_filled(br, theme::r(10), if bresp.hovered() { Color32::from_rgb(0x3d, 0x5f, 0xc4) } else { Color32::from_black_alpha(150) });
-                p.text(br.center(), Align2::CENTER_CENTER, "+ BOT", theme::bold_font(11.5), if bresp.hovered() { Color32::WHITE } else { Color32::from_white_alpha(150) });
+                let bresp = super::look::seat_button(ui, br, ("crt-addbot", i), true);
                 if bresp.on_hover_text("Seat a bot here: each bets its own way, with the house's chips").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.engine.poker(&s.key, ToServer::CrapsBot { table: v.id, seat: i, add: true });
                 }
@@ -818,12 +796,11 @@ impl PyrApp {
     fn crt_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<CrapsView>, bar: Rect, now: Instant) {
         let p = ui.painter().clone();
         let v = &live.view;
-        p.rect_filled(bar, theme::r(18), Color32::from_black_alpha(185));
-        p.rect_stroke(bar, theme::r(18), Stroke::new(1.0f32, Color32::from_white_alpha(22)), StrokeKind::Inside);
+        super::look::tray(&p, bar);
         let left = v.ms_left.saturating_sub(live.at.elapsed().as_millis() as u64);
         let secs = left.div_ceil(1000);
         let say = |text: String, color: Color32| {
-            p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(15.0), color);
+            p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(17.0), color);
         };
         let Some(me) = v.my_seat else {
             let free = v.seats.iter().position(|x| x.is_none());
@@ -924,7 +901,7 @@ impl PyrApp {
             String::new()
         };
         if !hint.is_empty() {
-            p.text(pos2(bar.center().x, bar.top() - 12.0), Align2::CENTER_CENTER, hint, theme::font(12.5), col::MUTED);
+            p.text(pos2(bar.center().x, bar.top() - 14.0), Align2::CENTER_CENTER, hint, theme::font(15.0), col::TEXT);
         }
         if betting {
             let frac = (left as f32 / BET_MS as f32).clamp(0.0, 1.0);

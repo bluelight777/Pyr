@@ -36,6 +36,7 @@ mod game_bridge;
 mod giphy;
 mod graphics;
 mod klipy;
+mod held;
 mod home;
 mod soundboard;
 mod sounds;

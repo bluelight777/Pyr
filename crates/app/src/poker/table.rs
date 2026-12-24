@@ -15,21 +15,21 @@ use pyr_poker::net::{SeatView, ToServer};
 use super::cards::{self, chips_short, chips_text};
 use super::{PreAction, arc};
 use crate::app::PyrApp;
+use crate::casino::{col, look};
 use crate::theme;
 
 const TAU: f32 = std::f32::consts::TAU;
 
 /// The felt's two colors (center, edge) for each look.
-pub fn felt_colors(id: &str) -> (Color32, Color32) {
-    super::felt::cloth(id)
-}
-
 pub fn frame_color(id: &str) -> Option<Color32> {
     match id {
         "frame_bronze" => Some(Color32::from_rgb(0xc0, 0x7a, 0x3e)),
         "frame_silver" => Some(Color32::from_rgb(0xd6, 0xdc, 0xe4)),
         "frame_gold" => Some(Color32::from_rgb(0xff, 0xcf, 0x4a)),
         "frame_shark" => Some(Color32::from_rgb(0x4f, 0xc8, 0xff)),
+        // (0.16.29) The two that only come out of a prize box: they'd had no colour, so whoever won one had nothing to show for it.
+        "frame_ember" => Some(Color32::from_rgb(0xff, 0x7a, 0x2a)),
+        "frame_diamond" => Some(Color32::from_rgb(0xb6, 0xe6, 0xff)),
         // Each tier's (0.13.5): a ring in its color.
         "tier_ember" => Some(crate::casino::levels::tier_color(1)),
         "tier_flame" => Some(crate::casino::levels::tier_color(2)),
@@ -122,10 +122,10 @@ impl PyrApp {
         let full = ui.max_rect();
         let p = ui.painter().clone();
         // The bar along the top: the table, what it plays, the checks, and leaving.
-        let top = Rect::from_min_size(full.min, vec2(full.width(), 50.0));
+        let top = Rect::from_min_size(full.min, vec2(full.width(), 56.0));
         let log_w = if self.poker.log_open { 300.0 } else { 0.0 };
         let k = scale(full.width() - log_w, full.height());
-        let bar_h = 124.0 * k;
+        let bar_h = 136.0 * k;
         let area = Rect::from_min_max(pos2(full.left(), top.bottom()), pos2(full.right() - log_w, full.bottom() - bar_h));
         // As big as fits, leaving room for the seats round it.
         let b = ((area.height() / 2.0 - 78.0 * k) / 1.2).max(90.0);
@@ -135,6 +135,10 @@ impl PyrApp {
         let felt_id = me.as_ref().map(|m| m.felt.clone()).unwrap_or_default();
         let (lamp, _) = super::felt::cloth(&felt_id);
         super::felt::room(&p, full, lay.c, mix(Color32::from_rgb(0x0b, 0x0a, 0x0c), lamp, 0.22));
+        // (0.16.29: the poker room's carpet under it, in the lamp's light about the table and dark out to the walls.)
+        if crate::casino::sharp::draw(&p, "poker-floor", (0, 1), full, (0.5, 0.5), 0.0, Color32::from_gray(150)) {
+            super::felt::dusk(&p, full, lay.c);
+        }
         self.table_top_bar(ui, s, t, top);
         if self.poker.cloth.as_ref().is_none_or(|(id, _)| *id != felt_id) {
             self.poker.cloth = Some((felt_id.clone(), super::felt::cloth_texture(ui.ctx(), &felt_id)));
@@ -156,11 +160,10 @@ impl PyrApp {
             let s0 = lay.seat(bt);
             let dir = (lay.c - s0).normalized();
             let side = vec2(-dir.y, dir.x);
+            // (Mine's on my other side: my cards were over it.)
+            let side = if v.my_seat == Some(bt) { side * -1.25 } else { side };
             let at = s0 + dir * (lay.b * 0.42) + side * 46.0 * k;
-            p.circle_filled(at + vec2(0.0, 2.0 * k), 13.0 * k, Color32::from_black_alpha(90));
-            p.circle_filled(at, 13.0 * k, Color32::from_rgb(0xf6, 0xf3, 0xec));
-            p.circle_stroke(at, 10.0 * k, Stroke::new(1.0f32, Color32::from_rgb(0xc8, 0xc0, 0xb0)));
-            p.text(at, Align2::CENTER_CENTER, "D", theme::bold_font(13.0 * k), Color32::from_rgb(0x22, 0x1c, 0x18));
+            crate::casino::chips::button(&p, at, 16.0 * k);
         }
         self.winners(&p, &lay, t);
         // My cards, big, and how my hand stands.
@@ -317,11 +320,10 @@ impl PyrApp {
     fn table_top_bar(&mut self, ui: &mut egui::Ui, s: &ServerView, t: &TableLive, r: Rect) {
         let v = &t.view;
         let p = ui.painter().clone();
-        p.rect_filled(r, 0, Color32::from_black_alpha(90));
-        let back = Rect::from_min_size(r.left_top() + vec2(12.0, 9.0), vec2(96.0, 32.0));
-        let back_label = if v.tourney.is_some() { "‹ Tournament" } else { "‹ Lobby" };
-        let back = if v.tourney.is_some() { Rect::from_min_size(back.min, vec2(122.0, 32.0)) } else { back };
-        if ui.put(back, egui::Button::new(RichText::new(back_label).font(theme::bold_font(13.5))).corner_radius(theme::r(8))).clicked() {
+        look::top_bar(&p, r);
+        let (back_label, back_w) = if v.tourney.is_some() { ("‹ Tournament", 136.0) } else { ("‹ Lobby", 100.0) };
+        let back = Rect::from_min_size(r.left_top() + vec2(12.0, 9.0), vec2(back_w, 38.0));
+        if look::dark_button(ui, back, "table-back", back_label, 16.0).clicked() {
             // (At my own tournament table I stay seated: it's only out of sight.)
             if v.my_seat.is_none() {
                 self.engine.poker(&s.key, ToServer::Unwatch { table: v.id });
@@ -336,15 +338,12 @@ impl PyrApp {
         // tournament's table (a Bomb Pot's has none on its screen: its seats are the entrants').
         let mut left_end = back.right();
         if s.has(pyr_proto::control::VOICE_INVITE_FEATURE) && v.tourney.is_none() {
-            let at = Rect::from_min_size(pos2(back.right() + 8.0, back.top()), vec2(84.0, 32.0));
-            let resp = ui.interact(at, ui.id().with("poker-invite"), Sense::click());
-            p.rect_filled(at, theme::r(8), Color32::from_white_alpha(if resp.hovered() { 30 } else { 14 }));
-            p.text(at.center(), Align2::CENTER_CENTER, "+ Invite", theme::bold_font(13.0), theme::TEXT());
-            let resp = resp.on_hover_text("Invite someone here to this table");
+            let at = Rect::from_min_size(pos2(back.right() + 8.0, back.top()), vec2(98.0, 38.0));
+            let resp = look::dark_button(ui, at, "poker-invite", "+ Invite", 15.0).on_hover_text("Invite someone here to this table");
             self.invite_list(&resp, s, pyr_poker::net::TableRef::Poker(v.id));
             left_end = at.right();
         }
-        let name_g = p.layout_no_wrap(v.name.clone(), theme::bold_font(15.5), theme::TEXT());
+        let name_g = p.layout_no_wrap(v.name.clone(), theme::bold_font(17.5), col::GOLD2);
         let hand = v.hand.map(|h| format!(" · hand #{h}")).unwrap_or_default();
         let sub = match v.tourney.and_then(|tid| s.poker.tourney.get(&tid)) {
             Some(tv) => {
@@ -355,7 +354,7 @@ impl PyrApp {
             }
             None => format!("{}{hand}", v.rules.name()),
         };
-        let sub_g = p.layout_no_wrap(sub, theme::font(12.0), theme::MUTED());
+        let sub_g = p.layout_no_wrap(sub, theme::font(14.0), col::MUTED);
         // On the right, as 0.13.22 has it: Sit out and + Add chips while I'm sitting, then icons for
         // the hand log and the last hand, the sound and fullscreen, and a menu with the rest
         // (measured off 0.13.28: 32 high, the icons 38 wide and 6 apart, the words' buttons 8
@@ -369,16 +368,14 @@ impl PyrApp {
         let owner = s.me.as_ref().is_some_and(|m| m.user_id == v.owner) || s.can(pyr_proto::control::perm::MANAGE_SERVER);
         let mut x = r.right() - 12.0;
         let icon = |ui: &mut egui::Ui, x: &mut f32, id: &str, tip: &str| -> (egui::Response, Rect) {
-            let at = Rect::from_min_size(pos2(*x - 38.0, r.top() + 9.0), vec2(38.0, 32.0));
-            *x -= 38.0 + 6.0;
-            let resp = ui.interact(at, ui.id().with(("table-bar", id)), Sense::click());
+            let at = Rect::from_min_size(pos2(*x - 40.0, r.top() + 9.0), vec2(40.0, 38.0));
+            *x -= 40.0 + 6.0;
+            let (resp, _) = look::icon_button(ui, at, ("table-bar", id), false, "");
             let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-            let fill = if open || resp.hovered() { theme::ELEV2() } else { theme::ELEV() };
-            ui.painter().rect_filled(at, theme::r(8), fill);
             let resp = if tip.is_empty() || open { resp } else { resp.on_hover_text(tip) };
-            (resp, Rect::from_center_size(at.center(), vec2(18.0, 18.0)))
+            (resp, Rect::from_center_size(at.center(), vec2(19.0, 19.0)))
         };
-        let ink = |resp: &egui::Response| if resp.hovered() { theme::TEXT() } else { theme::MUTED() };
+        let ink = |resp: &egui::Response| if resp.hovered() { Color32::WHITE } else { col::TEXT };
         // The menu: what's mine to set here, then the rest.
         let (menu, ir) = icon(ui, &mut x, "menu", "");
         for dy in [-6.0, 0.0, 6.0] {
@@ -423,14 +420,9 @@ impl PyrApp {
         x += 6.0;
         // (`gold`: + Add chips when I'm out of chips, as 0.13.28 has it.)
         let mut text_button = |ui: &mut egui::Ui, w: f32, label: &str, tip: &str, gold: bool| -> egui::Response {
-            let at = Rect::from_min_size(pos2(x - 6.0 - w, r.top() + 9.0), vec2(w, 32.0));
+            let at = Rect::from_min_size(pos2(x - 6.0 - w, r.top() + 9.0), vec2(w, 38.0));
             x -= w + 8.0;
-            let b = if gold {
-                egui::Button::new(RichText::new(label).font(theme::font(13.0)).color(Color32::from_rgb(42, 28, 5))).fill(Color32::from_rgb(242, 194, 76))
-            } else {
-                egui::Button::new(RichText::new(label).font(theme::font(13.0)))
-            };
-            let resp = ui.put(at, b.corner_radius(theme::r(8)));
+            let resp = if gold { look::gold_button(ui, at, ("bar", label), label, 15.0) } else { look::dark_button(ui, at, ("bar", label), label, 15.0) };
             if tip.is_empty() { resp } else { resp.on_hover_text(tip) }
         };
         // (In a hand only where the server keeps chips added then: `poker_top_up_anytime`.)
@@ -439,7 +431,7 @@ impl PyrApp {
         if mine.is_some() {
             // (Gold when I'm out of chips, as 0.13.28's.)
             let broke = mine.is_some_and(|x| x.stack == 0 && x.pending == 0 && !x.in_hand);
-            if !tourney && (anytime || !in_hand) && text_button(ui, 104.0, "+ Add chips", "Top up your stack from your chips", broke).clicked() {
+            if !tourney && (anytime || !in_hand) && text_button(ui, 118.0, "+ Add chips", "Top up your stack from your chips", broke).clicked() {
                 self.poker.top_up = Some((v.id, 0));
             }
             // (The words on it are the sitting out's, on I'm back too: 0.13.28's, pointed at.)
@@ -449,7 +441,7 @@ impl PyrApp {
                 (true, false) => "Away",
                 (false, false) => "Sit out",
             };
-            if text_button(ui, 86.0, label, tip, false).clicked() {
+            if text_button(ui, 90.0, label, tip, out).clicked() {
                 self.engine.poker(&s.key, ToServer::SitOut { table: v.id, out: !out });
             }
         }
@@ -581,8 +573,8 @@ impl PyrApp {
         }
         // The table's name and what it is, cut short where the buttons start.
         let words = p.with_clip_rect(Rect::from_min_max(pos2(left_end + 8.0, r.top()), pos2(x - 4.0, r.bottom())).intersect(p.clip_rect()));
-        let name_at = pos2(left_end + 16.0, r.center().y - 8.0 - name_g.size().y / 2.0);
-        let sub_at = pos2(left_end + 16.0, r.center().y + 10.0 - sub_g.size().y / 2.0);
+        let name_at = pos2(left_end + 16.0, r.center().y - 10.0 - name_g.size().y / 2.0);
+        let sub_at = pos2(left_end + 16.0, r.center().y + 11.5 - sub_g.size().y / 2.0);
         let words_end = (left_end + 16.0 + name_g.size().x.max(sub_g.size().x)).min(x - 4.0) + 16.0;
         words.galley(name_at, name_g, theme::TEXT());
         words.galley(sub_at, sub_g, theme::MUTED());
@@ -600,7 +592,7 @@ impl PyrApp {
             ("Shuffles are checked".to_string(), theme::MUTED(), "Sit down: your Pyr adds to each shuffle and checks it when the hand is over.".to_string())
         };
         // Between the table's name and the buttons: in full if it fits, else just the count.
-        let full_w = label.chars().count() as f32 * 7.6;
+        let full_w = label.chars().count() as f32 * 8.4;
         let label = if x - 14.0 - full_w > words_end {
             label
         } else if fair > 0 && problems.is_empty() {
@@ -610,9 +602,9 @@ impl PyrApp {
         } else {
             String::new()
         };
-        if !label.is_empty() && x - 14.0 - label.chars().count() as f32 * 7.6 > words_end {
-            let at = pos2((r.center().x).min(x - 14.0 - label.chars().count() as f32 * 3.8).max(words_end + label.chars().count() as f32 * 3.8), r.center().y);
-            let tr = p.text(at, Align2::CENTER_CENTER, label, theme::bold_font(13.0), col);
+        if !label.is_empty() && x - 14.0 - label.chars().count() as f32 * 8.4 > words_end {
+            let at = pos2((r.center().x).min(x - 14.0 - label.chars().count() as f32 * 4.2).max(words_end + label.chars().count() as f32 * 4.2), r.center().y);
+            let tr = p.text(at, Align2::CENTER_CENTER, label, theme::bold_font(14.5), col);
             ui.interact(tr.expand(4.0), ui.id().with("checks"), Sense::hover()).on_hover_text(tip);
         }
     }
@@ -658,10 +650,15 @@ impl PyrApp {
         let middle = v.pot.saturating_sub(in_front);
         if middle > 0 && t.ended_at.is_none() {
             let (at, k) = (lay.pot(), lay.k);
-            cards::pile(p, at + vec2(-40.0, 8.0) * k, middle, 9.0 * k, "");
-            let label = Rect::from_center_size(at + vec2(36.0, 0.0) * k, vec2(150.0, 32.0) * k);
-            p.rect_filled(label, theme::r(16), Color32::from_black_alpha(140));
-            p.text(label.center(), Align2::CENTER_CENTER, format!("Pot {}", chips_text(v.pot)), theme::bold_font(17.0 * k), Color32::from_rgb(0xff, 0xe2, 0x9a));
+            // (The chips, and what they come to beside them, the two of them in the middle.)
+            let r = 12.5 * k;
+            let words = p.layout_no_wrap(format!("Pot {}", chips_text(v.pot)), theme::bold_font(19.0 * k), Color32::from_rgb(0xff, 0xe2, 0x9a));
+            let (heap, tag) = (cards::pile_width(middle, r), words.size().x + 30.0 * k);
+            let left = at.x - (heap + 9.0 * k + tag) / 2.0;
+            cards::pile(p, pos2(left + heap / 2.0, at.y + 13.0 * k), middle, r, "");
+            let label = Rect::from_min_size(pos2(left + heap + 9.0 * k, at.y - 18.0 * k), vec2(tag, 36.0 * k));
+            p.rect_filled(label, theme::r((18.0 * k) as u8), Color32::from_black_alpha(150));
+            p.galley(label.center() - words.size() / 2.0, words, Color32::WHITE);
         }
     }
 
@@ -803,7 +800,8 @@ impl PyrApp {
             _ if who.is_some() && frame_color(&seat.frame).is_none() => Color32::from_rgb(0x6a, 0x54, 0x46),
             _ => ring,
         };
-        p.circle_filled(at, r0 + 3.5 * k, ring.gamma_multiply(fade.max(0.6)));
+        p.circle_filled(at, r0 + 1.0 * k, Color32::from_rgb(0x12, 0x0d, 0x0e));
+        look::ring(&p, at, r0 + 4.5 * k, 5.0 * k, ring.gamma_multiply(fade.max(0.6)));
         // (Their clock, behind them as everything of their seat's is.)
         let left = t.clock.filter(|c| c.0 == i && turn).map(|(_, deadline, total, _)| deadline.saturating_duration_since(Instant::now()).as_secs_f32() / total.as_secs_f32().max(0.01));
         let mood = super::cast::Mood { clock: left.map(|l| (l.clamp(0.0, 1.0), clock_color(l))), ..mood };
@@ -890,14 +888,15 @@ impl PyrApp {
             their_cards(&p);
         }
         // Name and chips on a plate under the picture.
-        let plate = Rect::from_center_size(at + vec2(0.0, r0 + 16.0 * k), vec2(164.0, 50.0) * k);
-        let round = theme::r(25);
-        p.rect_filled(plate.translate(vec2(0.0, 3.0)), round, Color32::from_black_alpha(110));
-        p.rect_filled(plate, round, Color32::from_rgba_unmultiplied(0x12, 0x11, 0x16, 238));
-        p.rect_stroke(plate, round, Stroke::new(1.0f32, if turn { theme::GLOW() } else { Color32::from_white_alpha(22) }), StrokeKind::Inside);
-        p.line_segment([plate.left_top() + vec2(18.0 * k, 1.0), plate.right_top() + vec2(-18.0 * k, 1.0)], Stroke::new(1.0f32, Color32::from_white_alpha(28)));
+        let plate = Rect::from_center_size(at + vec2(0.0, r0 + 17.0 * k), vec2(170.0, 54.0) * k);
+        let round = 14.0 * k;
+        look::shadow(&p, plate, round, 0.55);
+        look::fill(&p, plate, round, 1, |_, y| mix(look::TOP, look::FOOT, y).gamma_multiply(0.97));
+        look::gold_rim(&p, plate, round, if turn { 2.0 } else { 1.25 }, if turn { 1.0 } else { 0.0 });
         let name: String = seat.name.chars().take(15).collect();
-        p.text(plate.center() + vec2(0.0, -10.0 * k), Align2::CENTER_CENTER, name, theme::bold_font(15.5 * k), Color32::from_rgb(0xf2, 0xee, 0xe8).gamma_multiply(fade.max(0.7)));
+        // (All of it, on the plate.)
+        let name = crate::casino::lobby::fitted(&p, &name, theme::bold_font(16.5 * k), Color32::from_rgb(0xf6, 0xf0, 0xe6).gamma_multiply(fade.max(0.7)), plate.width() - 16.0 * k, 1);
+        p.galley(plate.center() + vec2(0.0, -10.0 * k) - name.size() / 2.0, name, Color32::WHITE);
         let (stack, stack_col) = if seat.sitting_out {
             ("Sitting out".to_string(), theme::MUTED())
         } else if seat.all_in && seat.stack == 0 {
@@ -905,11 +904,11 @@ impl PyrApp {
         } else {
             (chips_text(seat.stack), Color32::from_rgb(0xff, 0xd2, 0x5e))
         };
-        p.text(plate.center() + vec2(0.0, 11.0 * k), Align2::CENTER_CENTER, stack, theme::bold_font(15.5 * k), stack_col.gamma_multiply(fade.max(0.7)));
+        p.text(plate.center() + vec2(0.0, 12.0 * k), Align2::CENTER_CENTER, stack, theme::bold_font(17.0 * k), stack_col.gamma_multiply(fade.max(0.7)));
         // Chips added in this hand, waiting (0.13.22): small and green at the plate's right; what
         // they are when pointed at (0.13.28's words).
         if seat.pending > 0 {
-            let r = p.text(pos2(plate.right() - 7.0 * k, plate.center().y + 12.0 * k), Align2::RIGHT_CENTER, format!("+{}", chips_text(seat.pending)), theme::bold_font(10.0 * k), Color32::from_rgb(0x5f, 0xd3, 0x7e));
+            let r = p.text(pos2(plate.right() - 7.0 * k, plate.center().y + 12.0 * k), Align2::RIGHT_CENTER, format!("+{}", chips_text(seat.pending)), theme::bold_font(12.5 * k), Color32::from_rgb(0x5f, 0xd3, 0x7e));
             ui.interact(r, ui.id().with(("pending", i)), Sense::hover()).on_hover_text("Chips on their way: they join the stack when this hand is over.");
         }
         // Level, on the picture's edge; and for bots, how good they are. (Not while their cards
@@ -918,12 +917,12 @@ impl PyrApp {
         let lv = if who.is_some() { at + vec2(-side * r0 * 0.96, r0 * 0.36) } else { at + vec2(-r0 * 0.8, -r0 * 0.6) };
         let badges = who.is_some() || !(theirs && shown);
         if badges {
-            p.circle_filled(lv, 11.5 * k, Color32::from_rgb(0x16, 0x14, 0x1a));
+            p.circle_filled(lv, 13.0 * k, Color32::from_rgb(0x16, 0x10, 0x12));
             // (Its ring in the colour of their tier, as 0.13.28's: bronze for Ember, silver for
             // Flame, gold for Blaze...)
             let ring = crate::casino::levels::tier_color(pyr_poker::levels::tier(seat.level));
-            p.circle_stroke(lv, 11.5 * k, Stroke::new(1.5 * k, ring.gamma_multiply(fade.max(0.6))));
-            p.text(lv, Align2::CENTER_CENTER, seat.level.to_string(), theme::bold_font(10.5 * k), Color32::WHITE.gamma_multiply(fade.max(0.6)));
+            look::ring(&p, lv, 14.5 * k, 2.25 * k, ring.gamma_multiply(fade.max(0.6)));
+            p.text(lv, Align2::CENTER_CENTER, seat.level.to_string(), theme::bold_font(if seat.level > 99 { 11.0 } else { 13.0 } * k), Color32::WHITE.gamma_multiply(fade.max(0.6)));
         }
         if let Some(mmr) = seat.mmr.filter(|_| badges) {
             let tier = pyr_poker::rating::Tier::of(mmr as f64);
@@ -940,9 +939,11 @@ impl PyrApp {
         }
         if let Some(level) = seat.bot {
             let (label, col) = level_tag(level);
-            let tag = Rect::from_center_size(plate.center_top() + vec2(0.0, -1.0 * k), vec2(8.0 + 6.6 * label.len() as f32, 15.0) * k);
-            p.rect_filled(tag, theme::r(8), col.gamma_multiply(fade.max(0.6)));
-            p.text(tag.center(), Align2::CENTER_CENTER, label, theme::bold_font(9.5 * k), Color32::WHITE);
+            let words = p.layout_no_wrap(label.to_string(), theme::bold_font(11.0 * k), Color32::WHITE);
+            let tag = Rect::from_center_size(plate.center_top() + vec2(0.0, -2.0 * k), words.size() + vec2(16.0, 4.0) * k);
+            let col = col.gamma_multiply(fade.max(0.6));
+            look::fill(&p, tag, tag.height() / 2.0, 1, |_, y| mix(mix(col, Color32::WHITE, 0.16), mix(col, Color32::BLACK, 0.18), y));
+            p.galley(tag.center() - words.size() / 2.0, words, Color32::WHITE);
         }
         // Bounty Poker: the price on their head, on a pill at the plate's foot (0.13.6).
         if let Some(tv) = v.tourney.and_then(|tid| s.poker.tourney.get(&tid)).filter(|tv| tv.rules.bounty.is_some())
@@ -954,11 +955,16 @@ impl PyrApp {
         if seat.bet > 0 {
             // (In the middle of either side it's straight up or down from them: past their name, or over their head and what's said there.)
             let straight = who.is_some() && (lay.c.x - at.x).abs() < lay.a * 0.2;
-            let b = lay.toward(i, if !straight { 0.36 } else if at.y > lay.c.y { 0.50 } else { 0.45 });
-            cards::pile(&p, b + vec2(-14.0, 6.0) * k, seat.bet, 8.0 * k, "");
-            let lr = Rect::from_min_size(b + vec2(4.0, -9.0) * k, vec2(14.0 + 7.4 * chips_short(seat.bet).len() as f32, 18.0) * k);
-            p.rect_filled(lr, theme::r(9), Color32::from_black_alpha(120));
-            p.text(lr.center(), Align2::CENTER_CENTER, chips_short(seat.bet), theme::bold_font(12.0 * k), Color32::from_rgb(0xff, 0xe9, 0xb0));
+            let b = lay.toward(i, if !straight { 0.36 } else if at.y > lay.c.y { 0.50 } else { 0.48 });
+            // (The chips, and how much beside them: never one over the other, however many stacks there are.)
+            let r = 11.0 * k;
+            let words = p.layout_no_wrap(chips_short(seat.bet), theme::bold_font(16.0 * k), Color32::from_rgb(0xff, 0xe9, 0xb0));
+            let (heap, tag) = (cards::pile_width(seat.bet, r), words.size().x + 18.0 * k);
+            let left = b.x - (heap + 6.0 * k + tag) / 2.0;
+            cards::pile(&p, pos2(left + heap / 2.0, b.y + 11.0 * k), seat.bet, r, "");
+            let lr = Rect::from_min_size(pos2(left + heap + 6.0 * k, b.y - 13.0 * k), vec2(tag, 26.0 * k));
+            p.rect_filled(lr, theme::r((13.0 * k) as u8), Color32::from_black_alpha(140));
+            p.galley(lr.center() - words.size() / 2.0, words, Color32::WHITE);
         }
         // What they just did.
         if let Some((text, col, age)) = last_action(t, i)
@@ -1062,7 +1068,7 @@ impl PyrApp {
                 let to = lay.seat(*s);
                 if k < WIN_HOLD + WIN_FLY + 0.1 {
                     let f = ease((k - WIN_HOLD) / WIN_FLY);
-                    cards::pile(p, from + (to - from) * f, *amt, 9.0 * z, "");
+                    cards::pile(p, from + (to - from) * f + vec2(0.0, 13.0 * z), *amt, 12.5 * z, "");
                 }
                 // (The ring and "+N" come in as the chips near the picture, and the "+N" rises
                 // slowly for a couple of seconds; both fade out over a second.)
@@ -1228,7 +1234,7 @@ impl PyrApp {
         }
         let Some(me) = v.my_seat else {
             let msg = if v.tourney.is_some() { "Watching this tournament table." } else { "Watching. Click an empty seat to sit down." };
-            p.text(bar.center(), Align2::CENTER_CENTER, msg, theme::font(14.0), theme::MUTED());
+            p.text(bar.center(), Align2::CENTER_CENTER, msg, theme::font(17.0), col::TEXT);
             return;
         };
         let hand = v.hand.unwrap_or(0);
@@ -1255,20 +1261,20 @@ impl PyrApp {
             let rebuy = most.min(bank);
             let r = Rect::from_min_max(pos2(bar.right() - 16.0 - 544.0, bar.top() + 14.0), pos2(bar.right() - 16.0, bar.bottom() - 14.0));
             // (Corners 14, the buttons' 10: measured.)
-            p.rect_filled(r, theme::r(14), Color32::from_rgb(19, 16, 10));
-            p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, Color32::from_rgb(138, 106, 42)), StrokeKind::Inside);
+            look::panel(&p, r, 14.0, col::EMBER, 0.3);
             let mid = r.center().y;
-            p.text(pos2(r.left() + 20.0, mid - 23.0), Align2::LEFT_TOP, "Out of chips", theme::bold_font(18.0), Color32::from_rgb(255, 226, 154));
+            p.text(pos2(r.left() + 20.0, mid - 26.0), Align2::LEFT_TOP, "Out of chips", theme::bold_font(20.0), Color32::from_rgb(255, 226, 154));
             // (None left: where to get more, as 0.13.28 says it.)
             let have = if bank == 0 { "You have none left: take the daily chips in the lobby.".to_string() } else { format!("You have {} chips.", chips_text(bank)) };
-            p.text(pos2(r.left() + 20.0, mid + 5.0), Align2::LEFT_TOP, have, theme::font(13.0), Color32::from_rgb(168, 153, 140));
-            let leave = Rect::from_min_size(pos2(r.right() - 12.0 - 120.0, mid - 27.0), vec2(120.0, 54.0));
-            if ui.put(leave, egui::Button::new(RichText::new("Leave seat").font(theme::bold_font(15.0)).color(theme::TEXT())).fill(theme::ELEV()).corner_radius(theme::r(10))).clicked() {
+            let leave = Rect::from_min_size(pos2(r.right() - 14.0 - 124.0, mid - 27.0), vec2(124.0, 54.0));
+            let room = if rebuy > 0 { leave.left() - 200.0 } else { leave.left() } - 12.0 - r.left() - 20.0;
+            let have = crate::casino::lobby::fitted(&p, &have, theme::font(14.5), col::MUTED, room, 2);
+            p.galley(pos2(r.left() + 20.0, mid + 4.0), have, col::MUTED);
+            if look::dark_button(ui, leave, "leave-seat", "Leave seat", 16.0).clicked() {
                 self.engine.poker(&s.key, ToServer::Stand { table: v.id });
             }
             if rebuy > 0 {
                 let at = Rect::from_min_size(pos2(leave.left() - 10.0 - 190.0, mid - 27.0), vec2(190.0, 54.0));
-                let b = egui::Button::new(RichText::new(format!("Rebuy {}", chips_text(rebuy))).font(theme::bold_font(16.0)).color(Color32::from_rgb(42, 28, 5))).fill(Color32::from_rgb(242, 194, 76)).corner_radius(theme::r(10));
                 // (0.13.28's words on it: short of the table's usual buy-in it still plays.)
                 let usual = v.rules.big_blind.saturating_mul(v.buy_in.min_bb);
                 let tip = if rebuy < usual {
@@ -1276,7 +1282,7 @@ impl PyrApp {
                 } else {
                     "Turn on Auto top-up (in the table's menu) to be bought back in by itself".to_string()
                 };
-                if ui.put(at, b).on_hover_text(tip).clicked() {
+                if look::gold_button(ui, at, "rebuy", &format!("Rebuy {}", chips_text(rebuy)), 17.0).on_hover_text(tip).clicked() {
                     self.engine.poker(&s.key, ToServer::TopUp { table: v.id, chips: rebuy });
                 }
             }
@@ -1284,7 +1290,7 @@ impl PyrApp {
         }
         if v.bomb {
             // (A Bomb Pot gone off: nothing to choose.)
-            p.text(pos2(bar.right() - 16.0, bar.center().y), Align2::RIGHT_CENTER, "The Bomb Pot's gone off: everyone's all in, every hand", theme::bold_font(15.0), Color32::from_rgb(0xff, 0x8a, 0x6a));
+            p.text(pos2(bar.right() - 16.0, bar.center().y), Align2::RIGHT_CENTER, "The Bomb Pot's gone off: everyone's all in, every hand", theme::bold_font(17.0), Color32::from_rgb(0xff, 0x8a, 0x6a));
             return;
         }
         let legal = v.legal;
@@ -1336,21 +1342,19 @@ impl PyrApp {
                 };
                 // 176 by 54.5 (k), 10 apart, the bar's 16 from the right; 41 under its top; the
                 // words over them 12 (MUTED), right-aligned.
-                let (bw, bh, gap) = (176.0 * z, 54.5 * z, 10.0 * z);
-                let top_y = bar.top() + 41.0 * z;
-                p.text(pos2(right, bar.top() + 22.0 * z), Align2::RIGHT_CENTER, "Before your turn: tick one and it plays itself", theme::font(12.0 * z), theme::MUTED());
+                let (bw, bh, gap) = (176.0 * z, 58.0 * z, 10.0 * z);
+                let top_y = bar.bottom() - bh - 16.0;
+                p.text(pos2(right, top_y - 19.0 * z), Align2::RIGHT_CENTER, "Before your turn: tick one and it plays itself", theme::font(14.5 * z), col::TEXT);
                 let mut x = right - 3.0 * bw - 2.0 * gap;
                 for (pa, label, tip) in opts {
                     let r = Rect::from_min_size(pos2(x, top_y), vec2(bw, bh));
                     x += bw + gap;
                     let on = self.poker.pre == pa;
-                    let resp = ui.interact(r, ui.id().with(("pre", label.as_str())), Sense::click()).on_hover_text(tip);
+                    let resp = ui.interact(r, ui.id().with(("pre", label.as_str())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
                     if on {
-                        p.rect_filled(r, theme::r(12), Color32::from_rgb(42, 138, 74));
-                        p.rect_stroke(r, theme::r(12), Stroke::new(2.0f32, Color32::from_rgb(159, 202, 173)), StrokeKind::Inside);
+                        look::enamel(&p, &resp, r, 12.0 * z, Color32::from_rgb(42, 138, 74));
                     } else {
-                        p.rect_filled(r, theme::r(12), if resp.hovered() { theme::ELEV2() } else { theme::ELEV() });
-                        p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
+                        look::dark_face(&p, &resp, r, 12.0 * z);
                     }
                     // (Half a pixel over the middle, as 0.13.28's falls.)
                     let box_r = Rect::from_center_size(pos2(r.left() + 23.9 * z, r.center().y - 0.5), Vec2::splat(19.6 * z));
@@ -1359,7 +1363,7 @@ impl PyrApp {
                         let at = |fx: f32, fy: f32| box_r.left_top() + box_r.size() * vec2(fx, fy);
                         p.add(Shape::line(vec![at(0.32, 0.525), at(0.44, 0.66), at(0.71, 0.345)], Stroke::new(box_r.width() * 0.105, Color32::from_rgb(42, 138, 74))));
                     } else {
-                        p.rect_stroke(box_r, theme::r(5), Stroke::new(2.0f32, theme::MUTED()), StrokeKind::Inside);
+                        p.rect_stroke(box_r, theme::r(5), Stroke::new(2.0f32, col::MUTED), StrokeKind::Inside);
                     }
                     let ink = if on { Color32::WHITE } else { Color32::from_rgb(235, 234, 233) };
                     p.text(pos2(r.left() + 44.2 * z, r.center().y - 0.5), Align2::LEFT_CENTER, &label, theme::bold_font(17.0 * z), ink);
@@ -1368,7 +1372,7 @@ impl PyrApp {
                     }
                 }
             } else if seat.is_some_and(|s| s.sitting_out) {
-                p.text(pos2(right, bar.center().y), Align2::RIGHT_CENTER, "You're sitting out. Click I'm back to be dealt in.", theme::font(14.0), theme::MUTED());
+                p.text(pos2(right, bar.center().y), Align2::RIGHT_CENTER, "You're sitting out. Click I'm back to be dealt in.", theme::font(17.0), col::TEXT);
             } else {
                 // The hand's over: my cards, mucked, folded or won without a showdown, can be
                 // turned over for everyone until the next one's dealt.
@@ -1376,14 +1380,13 @@ impl PyrApp {
                 let shown = t.events.iter().any(|(_, e)| matches!(e, Event::Shown { seat, .. } if *seat == me));
                 let mine_known = seat.is_some_and(|x| x.in_hand && !x.cards.is_empty());
                 if v13 && over && !shown && mine_known && v.hand.is_some() {
-                    let r = Rect::from_min_size(pos2(right - 160.0 * z, bar.center().y - 22.0 * z), vec2(160.0, 44.0) * z);
-                    let b = egui::Button::new(RichText::new("Show cards").font(theme::bold_font(16.0 * z)).color(Color32::WHITE)).fill(Color32::from_rgb(0x2e, 0x6a, 0xb0)).corner_radius(theme::r(12));
-                    if ui.put(r, b).on_hover_text("Turn your cards over for everyone (until the next hand's dealt)").clicked() {
+                    let r = Rect::from_min_size(pos2(right - 168.0 * z, bar.center().y - 25.0 * z), vec2(168.0, 50.0) * z);
+                    if look::gold_button(ui, r, "show-cards", "Show cards", 17.0 * z).on_hover_text("Turn your cards over for everyone (until the next hand's dealt)").clicked() {
                         self.engine.poker(&s.key, ToServer::ShowCards { table: v.id, hand });
                     }
-                    p.text(pos2(r.left() - 14.0, bar.center().y), Align2::RIGHT_CENTER, "Nobody saw your cards. Show them?", theme::font(13.5), theme::MUTED());
+                    p.text(pos2(r.left() - 14.0, bar.center().y), Align2::RIGHT_CENTER, "Nobody saw your cards. Show them?", theme::font(16.0), col::TEXT);
                 } else {
-                    p.text(pos2(right, bar.center().y), Align2::RIGHT_CENTER, "Waiting for the next hand…", theme::font(14.0), theme::MUTED());
+                    p.text(pos2(right, bar.center().y), Align2::RIGHT_CENTER, "Waiting for the next hand…", theme::font(17.0), col::MUTED);
                 }
             }
             return;
@@ -1402,57 +1405,40 @@ impl PyrApp {
             self.poker.raise_text = l.min_to.to_string();
         }
         let mut act: Option<Action> = None;
-        let h = 58.0 * z;
+        let h = 62.0 * z;
         let y = bar.bottom() - h - 16.0;
         let btn = |ui: &mut egui::Ui, r: Rect, top: &str, bottom: &str, fill: Color32, id: &str, key: &str| -> bool {
-            let resp = ui.interact(r, ui.id().with(("act", id)), Sense::click());
-            let f = if resp.hovered() { mix(fill, Color32::WHITE, 0.12) } else { fill };
-            let press = if resp.is_pointer_button_down_on() { 2.0 } else { 0.0 };
-            let r = r.translate(vec2(0.0, press));
-            let round = theme::r(14);
-            p.rect_filled(r.translate(vec2(0.0, 4.0 - press)), round, mix(fill, Color32::BLACK, 0.5));
-            // Lit from the top.
-            let mut m = egui::Mesh::default();
-            let top_c = mix(f, Color32::WHITE, 0.16);
-            let bot_c = mix(f, Color32::BLACK, 0.12);
-            let inner = r.shrink2(vec2(0.0, 0.0));
-            p.rect_filled(inner, round, bot_c);
-            let hi = Rect::from_min_max(inner.min + vec2(3.0, 2.0), pos2(inner.max.x - 3.0, inner.center().y));
-            m.colored_vertex(hi.left_top(), top_c.gamma_multiply(0.55));
-            m.colored_vertex(hi.right_top(), top_c.gamma_multiply(0.55));
-            m.colored_vertex(hi.right_bottom(), Color32::TRANSPARENT);
-            m.colored_vertex(hi.left_bottom(), Color32::TRANSPARENT);
-            m.add_triangle(0, 1, 2);
-            m.add_triangle(0, 2, 3);
-            p.rect_filled(Rect::from_min_max(inner.min, pos2(inner.max.x, inner.center().y + 6.0)), round, f);
-            p.add(Shape::mesh(m));
-            p.rect_stroke(r, round, Stroke::new(1.0f32, mix(f, Color32::WHITE, 0.25)), StrokeKind::Inside);
-            // (0.13.28's words: bigger than 0.13.0's.)
+            let resp = ui.interact(r, ui.id().with(("act", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            look::enamel(&p, &resp, r, 13.0 * z, fill);
+            let r = r.translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
+            // (0.13.28's words: bigger than 0.13.0's; 0.16.29's bigger again.)
             if bottom.is_empty() {
-                p.text(r.center(), Align2::CENTER_CENTER, top, theme::bold_font(20.0 * z), Color32::WHITE);
+                look::on_enamel(&p, r.center(), top, 22.0 * z, Color32::WHITE);
             } else {
-                p.text(r.center() + vec2(0.0, -10.0 * z), Align2::CENTER_CENTER, top, theme::bold_font(17.5 * z), Color32::WHITE);
-                p.text(r.center() + vec2(0.0, 12.0 * z), Align2::CENTER_CENTER, bottom, theme::bold_font(15.5 * z), Color32::from_rgb(0xff, 0xec, 0xc0));
+                look::on_enamel(&p, r.center() + vec2(0.0, -12.5 * z), top, 18.5 * z, Color32::WHITE);
+                look::on_enamel(&p, r.center() + vec2(0.0, 12.5 * z), bottom, 19.0 * z, Color32::from_rgb(0xff, 0xe9, 0xb0));
             }
-            p.text(r.right_top() + vec2(-8.0, 6.0), Align2::RIGHT_TOP, key, theme::font(10.0 * z), Color32::from_white_alpha(90));
+            p.text(r.right_top() + vec2(-10.0, 7.0) * z, Align2::RIGHT_TOP, key, theme::bold_font(12.0 * z), Color32::from_white_alpha(150));
+            let said = if bottom.is_empty() { top.to_string() } else { format!("{top} {bottom}") };
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &said));
             resp.clicked()
         };
         // (Each button's key in its corner, as set in the Keys window.)
         use crate::casino::keys::Move;
         let key_of = |mv| crate::casino::keys::first_key(mv).unwrap_or_default();
-        let (w, fold_w, gap) = (184.0 * z, 144.0 * z, 12.0 * z);
+        let (w, fold_w, gap) = (192.0 * z, 150.0 * z, 12.0 * z);
         let span = 2.0 * w + fold_w + 2.0 * gap;
         let left = right - span;
         // Fold, Check or Call, Bet or Raise: left to right.
         let r = Rect::from_min_size(pos2(left, y), vec2(fold_w, h));
-        if btn(ui, r, if armed { "Fold anyway" } else { "Fold" }, "", Color32::from_rgb(0xb0, 0x2e, 0x38), "fold", &key_of(Move::PokerFold)) {
+        if btn(ui, r, if armed { "Fold anyway" } else { "Fold" }, "", Color32::from_rgb(0xa0, 0x24, 0x30), "fold", &key_of(Move::PokerFold)) {
             act = Some(Action::Fold);
         }
         // Checking's free: Fold said so once (a click on it again folds).
         if armed {
-            let above = if l.can_raise && l.max_to > l.min_to { y - 54.0 * z } else { y - 8.0 * z };
+            let above = if l.can_raise && l.max_to > l.min_to { y - 62.0 * z } else { y - 8.0 * z };
             let text = "Checking is free. Click Fold again to fold anyway.";
-            let g = p.layout_no_wrap(text.to_string(), theme::bold_font(13.5 * z), Color32::from_rgb(0xff, 0xe2, 0x9a));
+            let g = p.layout_no_wrap(text.to_string(), theme::bold_font(15.0 * z), Color32::from_rgb(0xff, 0xe2, 0x9a));
             let br = Rect::from_min_size(pos2(left - 8.0, above - 8.0 * z - g.size().y - 16.0 * z), vec2(g.size().x + 28.0 * z, g.size().y + 16.0 * z));
             p.rect_filled(br, theme::r(12), Color32::from_rgba_unmultiplied(0x2a, 0x12, 0x0c, 240));
             p.rect_stroke(br, theme::r(12), Stroke::new(1.5 * z, Color32::from_rgb(0xff, 0xb0, 0x5a)), StrokeKind::Inside);
@@ -1483,41 +1469,47 @@ impl PyrApp {
             let presets: [(&str, u64); 5] = [("Min", l.min_to), ("½ Pot", l.call + pot / 2), ("¾ Pot", l.call + pot * 3 / 4), ("Pot", l.call + pot), ("All in", l.max_to)];
             let in_front = v.seats[me].as_ref().map(|s| s.bet).unwrap_or(0);
             // (0.13.28's: taller than 0.13.0's, everything in it 28 high.)
-            let row_h = 28.0 * z;
-            let row_y = y - 44.0 * z;
-            let panel = Rect::from_min_max(pos2(left - 8.0, row_y - 8.0 * z), pos2(right + 8.0, y - 8.0 * z));
-            p.rect_filled(panel, theme::r(12), Color32::from_rgba_unmultiplied(0x10, 0x0e, 0x12, 210));
+            // (0.16.29: 36.)
+            let row_h = 36.0 * z;
+            let row_y = y - 50.0 * z;
+            let panel = Rect::from_min_max(pos2(left - 9.0 * z, row_y - 8.0 * z), pos2(right + 9.0 * z, y - 7.0 * z));
+            look::fill(&p, panel, 12.0 * z, 1, |_, y| mix(look::TOP, look::FOOT, y).gamma_multiply(0.92));
+            look::gold_rim(&p, panel, 12.0 * z, 1.0, 0.0);
             let mut px = left;
             let mut lit = false;
             // (1 to 5 set them too.)
             let keyed = [Move::PokerMin, Move::PokerHalf, Move::PokerThree, Move::PokerPot, Move::PokerAllin].iter().position(|m| crate::casino::keys::pressed(ui.ctx(), *m));
             for (n, (label, amt)) in presets.into_iter().enumerate() {
                 let to = if label == "Min" || label == "All in" { amt } else { (in_front + amt).clamp(l.min_to, l.max_to) };
-                let r = Rect::from_min_size(pos2(px, row_y), vec2(56.0 * z, row_h));
-                px += 60.0 * z;
+                let r = Rect::from_min_size(pos2(px, row_y), vec2(62.0 * z, row_h));
+                px += 66.0 * z;
                 let on = !lit && self.poker.raise == to;
                 lit |= on;
-                let resp = ui.interact(r, ui.id().with(("preset", label)), Sense::click());
-                p.rect_filled(r, theme::r(14), if on { Color32::from_rgb(0xdc, 0x6c, 0x1a) } else if resp.hovered() { Color32::from_white_alpha(34) } else { Color32::from_white_alpha(14) });
-                p.text(r.center(), Align2::CENTER_CENTER, label, theme::bold_font(12.0 * z), if on { Color32::WHITE } else { theme::TEXT() });
+                let resp = if on { look::gold_button(ui, r, ("preset", label), label, 14.0 * z) } else { look::dark_button(ui, r, ("preset", label), label, 14.0 * z) };
                 if resp.clicked() || keyed == Some(n) {
                     self.poker.raise = to;
                     self.poker.raise_text = to.to_string();
                 }
             }
-            let box_w = 78.0 * z;
-            let sr = Rect::from_min_max(pos2(px + 6.0 * z, row_y), pos2(right - box_w, row_y + row_h));
-            let mut val = self.poker.raise as f64;
-            let resp = ui.put(sr, egui::Slider::new(&mut val, l.min_to as f64..=l.max_to as f64).show_value(false).logarithmic(l.max_to > 20 * l.min_to.max(1)));
-            if resp.changed() {
+            let box_w = 96.0 * z;
+            let sr = Rect::from_min_max(pos2(px + 14.0 * z, row_y), pos2(right - box_w - 18.0 * z, row_y + row_h));
+            // (By how many times over where there's a long way to go, so the small amounts can be told apart.)
+            let (lo, hi) = (l.min_to.max(1) as f64, l.max_to.max(2) as f64);
+            let bent = l.max_to > 20 * l.min_to.max(1);
+            let is = self.poker.raise.clamp(l.min_to, l.max_to).max(1) as f64;
+            let mut along = (if bent { (is / lo).ln() / (hi / lo).ln() } else { (is - lo) / (hi - lo).max(1.0) }).clamp(0.0, 1.0) as f32;
+            if look::slider(ui, sr, "raise", &mut along) {
+                let val = if bent { lo * (hi / lo).powf(along as f64) } else { lo + (hi - lo) * along as f64 };
                 // Rounded to the small blind, so amounts read nicely.
                 let step = v.rules.small_blind.max(1);
                 let rounded = ((val as u64).div_ceil(step) * step).clamp(l.min_to, l.max_to);
-                self.poker.raise = if val as u64 >= l.max_to { l.max_to } else { rounded };
+                self.poker.raise = if along >= 0.999 { l.max_to } else { rounded };
                 self.poker.raise_text = self.poker.raise.to_string();
             }
             let tr = Rect::from_min_size(pos2(right - box_w, row_y), vec2(box_w, row_h));
-            let te = ui.put(tr, egui::TextEdit::singleline(&mut self.poker.raise_text).horizontal_align(egui::Align::Center).desired_width(box_w));
+            look::fill(&p, tr, 9.0 * z, 1, |_, y| mix(Color32::from_rgb(10, 6, 7), Color32::from_rgb(32, 21, 19), y));
+            look::gold_rim(&p, tr, 9.0 * z, 1.25, 0.2);
+            let te = ui.put(tr.shrink2(vec2(6.0, 4.0) * z), egui::TextEdit::singleline(&mut self.poker.raise_text).frame(false).font(theme::bold_font(17.0 * z)).text_color(col::GOLD2).horizontal_align(egui::Align::Center).vertical_align(egui::Align::Center).desired_width(box_w));
             if te.changed()
                 && let Ok(n) = self.poker.raise_text.trim().replace(',', "").parse::<u64>()
             {
@@ -1539,10 +1531,10 @@ impl PyrApp {
             let left = deadline.saturating_duration_since(Instant::now()).as_secs();
             let txt = if bank > 0 { format!("{left}s · time bank {}s", bank / 1000) } else { format!("{left}s") };
             let lx = right - span - 24.0;
-            p.text(pos2(lx, y + h / 2.0), Align2::RIGHT_CENTER, txt, theme::bold_font(13.0 * z), if left < 6 { Color32::from_rgb(0xff, 0x8a, 0x6a) } else { theme::MUTED() });
+            p.text(pos2(lx, y + h / 2.0), Align2::RIGHT_CENTER, txt, theme::bold_font(16.0 * z), if left < 6 { Color32::from_rgb(0xff, 0x8a, 0x6a) } else { col::TEXT });
             if bank > 0 && left < 6 {
-                let r = Rect::from_min_size(pos2(lx - 120.0 * z, y + h / 2.0 - 40.0 * z), vec2(120.0, 26.0) * z);
-                if ui.put(r, egui::Button::new(RichText::new("Use time bank").size(12.0 * z))).clicked() {
+                let r = Rect::from_min_size(pos2(lx - 146.0 * z, y + h / 2.0 - 54.0 * z), vec2(146.0, 38.0) * z);
+                if look::gold_button(ui, r, "time-bank", "Use time bank", 15.0 * z).clicked() {
                     self.engine.poker(&s.key, ToServer::TimeBank { table: v.id });
                 }
             }
@@ -1565,12 +1557,12 @@ impl PyrApp {
         let p = ui.painter();
         p.rect_filled(r, 0, Color32::from_rgb(0x14, 0x11, 0x10));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r.shrink(12.0)));
-        child.label(RichText::new("This hand").font(theme::bold_font(15.0)).color(theme::TEXT()));
+        child.label(RichText::new("THIS HAND").font(theme::display_font("bebas", 24.0)).color(col::GOLD2));
         child.add_space(6.0);
         egui::ScrollArea::vertical().stick_to_bottom(true).show(&mut child, |ui| {
             for (_, e) in &t.events {
                 if let Some(line) = describe_event(e, &v.seats, streamer) {
-                    ui.label(RichText::new(line).size(12.5).color(theme::BODY()));
+                    ui.label(RichText::new(line).size(14.5).color(col::TEXT));
                 }
             }
         });
@@ -1593,7 +1585,7 @@ impl PyrApp {
             let ink = Color32::from_rgb(0x22, 0x1c, 0x28);
             // (Never smaller than at a full-size table, as 0.13.28's, measured.)
             let z = lay.k.max(1.0);
-            let g = p.layout(text.clone(), theme::font(13.0 * z), ink, 230.0 * z);
+            let g = p.layout(text.clone(), theme::font(15.0 * z), ink, 250.0 * z);
             let size = (g.size() + vec2(26.0, 16.0) * z) * pop;
             let at_seat = lay.seat(*seat);
             // (Lower seats talk upwards, upper seats downwards: always over the felt.)
@@ -2172,8 +2164,8 @@ fn last_action(t: &TableLive, seat: usize) -> Option<(String, Color32, f32)> {
 /// a bar that fills and colours with it (red when it's weak, gold in between, green when strong).
 fn meter(p: &egui::Painter, r: Rect, what: &str, eq: f64, live: usize, z: f32) {
     let eq = eq.clamp(0.0, 1.0) as f32;
-    p.rect_filled(r, theme::r(14), Color32::from_rgba_unmultiplied(0x14, 0x10, 0x0a, 232));
-    p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, Color32::from_rgb(0x8a, 0x6a, 0x2a)), StrokeKind::Inside);
+    look::fill(p, r, 13.0 * z, 1, |_, y| self::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
+    look::gold_rim(p, r, 13.0 * z, 1.25, 0.1);
     // Red, through gold, to green; an even share of the pot sits in the gold.
     let fair = 1.0 / (live.max(1) + 1) as f32;
     let t = if eq < fair { 0.5 * eq / fair } else { 0.5 + 0.5 * (eq - fair) / (1.0 - fair).max(0.01) };
@@ -2184,7 +2176,7 @@ fn meter(p: &egui::Painter, r: Rect, what: &str, eq: f64, live: usize, z: f32) {
     );
     let col = if t < 0.5 { mix([0xe0, 0x4a, 0x2e], [0xf2, 0xb8, 0x2e], t * 2.0) } else { mix([0xf2, 0xb8, 0x2e], [0x4c, 0xd0, 0x6a], (t - 0.5) * 2.0) };
     let inner = r.shrink2(vec2(12.0, 8.0) * z);
-    p.text(inner.left_top(), Align2::LEFT_TOP, what, theme::bold_font(15.5 * z), Color32::from_rgb(0xff, 0xe2, 0x9a));
+    p.text(inner.left_top(), Align2::LEFT_TOP, what, theme::bold_font(16.5 * z), Color32::from_rgb(0xff, 0xe2, 0x9a));
     p.text(inner.right_top() + vec2(0.0, -3.0 * z), Align2::RIGHT_TOP, format!("{:.0}%", eq * 100.0), theme::bold_font(26.0 * z), col);
     // The bar, with a tick at an even share.
     let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 14.0 * z), pos2(inner.right(), inner.bottom()));
@@ -2196,7 +2188,7 @@ fn meter(p: &egui::Painter, r: Rect, what: &str, eq: f64, live: usize, z: f32) {
     let x = bar.left() + bar.width() * fair;
     p.line_segment([pos2(x, bar.top() - 3.0 * z), pos2(x, bar.bottom() + 3.0 * z)], Stroke::new(2.0 * z, Color32::from_white_alpha(150)));
     let vs = match live { 0 | 1 => "to win vs 1 player".to_string(), n => format!("to win vs {n} players") };
-    p.text(inner.left_top() + vec2(0.0, 21.0 * z), Align2::LEFT_TOP, vs, theme::font(12.5 * z), Color32::from_rgb(0xc8, 0xb8, 0x98));
+    p.text(inner.left_top() + vec2(0.0, 21.0 * z), Align2::LEFT_TOP, vs, theme::font(14.0 * z), Color32::from_rgb(0xd8, 0xc8, 0xa8));
 }
 
 /// My hand in words: "Pair of Kings", or before the flop "Ace-King suited".

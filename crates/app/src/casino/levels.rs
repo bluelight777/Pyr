@@ -7,10 +7,9 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, pos2, vec2};
 use pyr_poker::levels;
-use pyr_engine::state::ServerView;
-use pyr_poker::net::{RecordView, ToServer};
+use pyr_poker::net::RecordView;
 
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
@@ -68,48 +67,6 @@ pub fn next_line(me: &RecordView) -> (String, String) {
     (title, format!("{lead}{} XP to level {} (pays {})", chips_text(to_go), me.level + 1, chips_text(me.next_reward)))
 }
 
-/// The dark inside of a crest's ring and of its level's pill.
-const CREST_DARK: Color32 = Color32::from_rgb(20, 16, 22);
-
-/// The crest in its ring (the level's progress around it) with the level on a pill under it, as
-/// 0.13.28 draws it (read off its screen at 6x): `size` sets the picture (half again as wide),
-/// its glow and where the pill sits (the player card's 32, the VIP card's 62); `ring` is the
-/// radius of the dark disc, its faint ring and the progress round it (32 and 60). `halo`: the
-/// VIP card's wide soft glow of the tier's color, over all that's under it.
-pub fn crest_badge(p: &egui::Painter, ctx: &egui::Context, me: &RecordView, c: Pos2, size: f32, ring: f32, halo: bool) {
-    let t = me.tier as usize;
-    let tc = tier_color(t);
-    if halo {
-        crate::casino::radial(p, c, 220.0, tc.gamma_multiply(0.18), Color32::TRANSPARENT);
-    }
-    // Its glow: four faint discs of the tier's color, a step apart.
-    for i in 0..4 {
-        p.circle_filled(c, size * 1.17 * (1.0 - 0.0483 * i as f32), tc.gamma_multiply(0.035));
-    }
-    p.circle_filled(c, ring, CREST_DARK);
-    p.circle_stroke(c, ring, Stroke::new(3.0f32, tc.gamma_multiply(0.3)));
-    let span = (me.level_to.saturating_sub(me.level_from)).max(1) as f32;
-    let frac = (me.xp.saturating_sub(me.level_from) as f32 / span).clamp(0.0, 1.0);
-    crate::poker::arc(p, c, ring, frac, Stroke::new(4.0f32, tc));
-    let s = size * 1.5;
-    crest(p, ctx, t, Rect::from_center_size(c - vec2(0.0, size * 0.0775), vec2(s, s)));
-    // The level on a pill, edged in the tier's color.
-    let level = p.layout_no_wrap(me.level.to_string(), theme::bold_font(11.5), Color32::WHITE);
-    let pill = Rect::from_center_size(c + vec2(0.0, size * 0.890625), vec2(level.size().x + 14.0, 17.0));
-    p.rect_filled(pill, egui::CornerRadius::same(9), CREST_DARK);
-    p.rect_stroke(pill, egui::CornerRadius::same(9), Stroke::new(1.5f32, tc), StrokeKind::Inside);
-    p.galley(pill.center() - level.size() / 2.0, level, Color32::WHITE);
-}
-
-/// A Claim button as 0.13.28's: the accent with dark letters when there's something to claim,
-/// grey with muted ones when there isn't (its letters `size`: Ember Back's 13.5, the weekly
-/// bonus's 13).
-fn claim_button(ready: bool, size: f32) -> egui::Button<'static> {
-    egui::Button::new(RichText::new("Claim").font(theme::bold_font(size)).color(if ready { theme::on_ember() } else { theme::MUTED() }))
-        .fill(if ready { theme::EMBER() } else { theme::ELEV2() })
-        .corner_radius(theme::r(10))
-}
-
 /// A level reached, shown big for a few seconds: the crest bursting onto the screen with the
 /// chips it paid (a whole new tier, bigger still).
 pub struct Burst {
@@ -122,82 +79,6 @@ pub struct Burst {
 const BURST_SECS: f32 = 3.6;
 
 impl PyrApp {
-    /// The Pyr VIP Club: where I am, its perks, the weekly bonus, and every tier.
-    pub(crate) fn vip_page(&mut self, ui: &mut egui::Ui, s: &ServerView, me: &RecordView) {
-        let ctx = ui.ctx().clone();
-        // (Kept fresh: the lobby, and my record with it, is asked for every few seconds.)
-        ctx.request_repaint_after(std::time::Duration::from_secs(1));
-        let t = (me.tier as usize).min(9);
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            let w = (ui.available_width() - 28.0).max(600.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 170.0), Sense::hover());
-            let p = ui.painter().clone();
-            // The same dark for every tier, edged in the tier's color (0.13.28's).
-            let tc = tier_color(t);
-            crate::casino::vgrad_round(&p, r, theme::rf(16.0), Color32::from_rgb(36, 16, 24), Color32::from_rgb(14, 8, 12));
-            p.rect_stroke(r, theme::r(16), Stroke::new(1.5f32, tc.gamma_multiply(0.8)), StrokeKind::Inside);
-            crest_badge(&p, &ctx, me, pos2(r.left() + 110.0, r.center().y), 62.0, 60.0, true);
-            let x = r.left() + 210.0;
-            p.text(pos2(x, r.top() + 30.0), Align2::LEFT_CENTER, "PYR VIP CLUB", theme::bold_font(12.0), tc);
-            crate::casino::glow_text(&p, pos2(x, r.top() + 64.0), Align2::LEFT_CENTER, &levels::title(me.level), theme::bold_font(30.0), Color32::WHITE, tc.gamma_multiply(0.6));
-            let next = if t + 1 < levels::TIERS.len() {
-                let (first, _) = levels::tier_levels(t + 1);
-                let n = first - me.level;
-                format!("Level {} · {} more level{} to {}", me.level, n, if n == 1 { "" } else { "s" }, levels::TIERS[t + 1].0)
-            } else {
-                format!("Level {} · ★ {}", me.level, me.stars)
-            };
-            p.text(pos2(x, r.top() + 98.0), Align2::LEFT_CENTER, next, theme::font(14.0), theme::MUTED());
-            p.text(
-                pos2(x, r.top() + 124.0),
-                Align2::LEFT_CENTER,
-                format!("Ember Back {} of the house's edge · daily chips ×{:.2}", percent(me.ember_bp), levels::daily_x100(t) as f64 / 100.0),
-                theme::font(12.5),
-                theme::DIM(),
-            );
-            // The weekly VIP bonus: a darker box edged in the tier's color.
-            let wb = Rect::from_min_size(pos2(r.right() - 250.0, r.top() + 40.0), vec2(226.0, 90.0));
-            p.rect_filled(wb, theme::r(12), Color32::from_black_alpha(110));
-            p.rect_stroke(wb, theme::r(12), Stroke::new(1.0f32, tc.gamma_multiply(0.6)), StrokeKind::Inside);
-            p.text(pos2(wb.left() + 14.0, wb.top() + 16.0), Align2::LEFT_CENTER, "WEEKLY VIP BONUS", theme::bold_font(10.5), tc);
-            p.text(pos2(wb.left() + 14.0, wb.top() + 42.0), Align2::LEFT_CENTER, format!("{} chips", chips_text(me.weekly_ready)), theme::bold_font(19.0), crate::casino::col::GOLD2);
-            let under = if t == 0 { "from Ember tier up".to_string() } else { format!("this week's so far: {}", chips_text(me.weekly_building)) };
-            p.text(pos2(wb.left() + 14.0, wb.bottom() - 22.0), Align2::LEFT_CENTER, under, theme::font(11.0), theme::MUTED());
-            let b = Rect::from_min_size(pos2(wb.right() - 78.0, wb.top() + 26.0), vec2(66.0, 30.0));
-            let ready = me.weekly_ready > 0;
-            let resp = ui.put(b, claim_button(ready, 13.0));
-            // (No words on it: 0.13.28 has none, pointed at.)
-            if resp.clicked() && ready {
-                self.engine.poker(&s.key, ToServer::ClaimWeekly);
-            }
-        });
-        // (24 under it, as 0.13.28's: egui's own spacing makes up the rest.)
-        ui.add_space(18.0);
-        // Every tier.
-        let cols = 4;
-        for row in 0..levels::TIERS.len().div_ceil(cols) {
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                let w = (ui.available_width() - 28.0).max(600.0);
-                let gap = 12.0;
-                let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-                // (Tall enough for every perk: 0.13.28's ran out past the card's bottom.)
-                let (r, _) = ui.allocate_exact_size(vec2(w, 284.0), Sense::hover());
-                let p = ui.painter().clone();
-                for c in 0..cols {
-                    let i = row * cols + c;
-                    if i >= levels::TIERS.len() {
-                        break;
-                    }
-                    tier_card(&p, &ctx, Rect::from_min_size(pos2(r.left() + c as f32 * (cw + gap), r.top()), vec2(cw, r.height())), i, t);
-                }
-            });
-            // (12 between rows, as 0.13.28's.)
-            ui.add_space(6.0);
-        }
-    }
-
     /// The level-up burst, over the casino (as 0.13.28's: the crest with "LEVEL 13" and the
     /// level's title, the chips it paid counting up; a new tier bigger, "EMBER!").
     pub(crate) fn level_burst(&mut self, ctx: &egui::Context, area: Rect) {
@@ -394,59 +275,3 @@ fn outlined(p: &egui::Painter, at: Pos2, text: &str, font: egui::FontId, color: 
     p.text(at, Align2::CENTER_CENTER, text, font, color);
 }
 
-/// One tier on the VIP Club page: its crest, its levels, its perks.
-fn tier_card(p: &egui::Painter, ctx: &egui::Context, r: Rect, i: usize, mine: usize) {
-    let (first, last) = levels::tier_levels(i);
-    let here = i == mine;
-    let next = i == mine + 1;
-    let reached = i <= mine;
-    let tc = tier_color(i);
-    // (As 0.13.28's: the tiers reached a little of their color, edged in it, mine edged thicker;
-    // the next a plain card edged in its color; the rest plain, their crests dimmed.)
-    let (fill, stroke) = if reached {
-        (tc.gamma_multiply(0.16), Stroke::new(if here { 2.5f32 } else { 1.0 }, tc))
-    } else if next {
-        (theme::ELEV(), Stroke::new(1.0f32, tc))
-    } else {
-        (theme::ELEV(), Stroke::new(1.0f32, theme::LINE()))
-    };
-    p.rect_filled(r, theme::r(14), fill);
-    p.rect_stroke(r, theme::r(14), stroke, StrokeKind::Inside);
-    let open = reached || next;
-    if next {
-        // The next tier's crest glows softly, breathing (0.13.28's: a breath every second and a
-        // half or so).
-        let t = ctx.input(|i| i.time) as f32;
-        crate::casino::radial(p, pos2(r.center().x, r.top() + 56.0), 60.0, tc.gamma_multiply(0.205 + 0.045 * (t * 4.0).sin()), Color32::TRANSPARENT);
-        ctx.request_repaint_after(std::time::Duration::from_millis(100));
-    }
-    let tint = if open { Color32::WHITE } else { Color32::from_gray(89) };
-    crest_tinted(p, ctx, i, Rect::from_center_size(pos2(r.center().x, r.top() + 56.0), vec2(92.0, 92.0)), tint);
-    let name_col = if open { tc } else { theme::MUTED() };
-    p.text(pos2(r.center().x, r.top() + 112.0), Align2::CENTER_CENTER, levels::TIERS[i].0, theme::bold_font(17.0), name_col);
-    let (label, label_col) = if here {
-        ("YOU ARE HERE".to_string(), Color32::WHITE)
-    } else if next {
-        ("NEXT".to_string(), theme::DIM())
-    } else if first == last {
-        (format!("LEVEL {first}"), theme::DIM())
-    } else {
-        (format!("LEVELS {first}–{last}"), theme::DIM())
-    };
-    p.text(pos2(r.center().x, r.top() + 132.0), Align2::CENTER_CENTER, label, theme::bold_font(10.0), label_col);
-    let mut perks = vec![format!("Ember Back {} of the house's edge", percent(levels::ember_bp(i))), format!("Daily chips ×{:.2}", levels::daily_x100(i) as f64 / 100.0)];
-    if i >= 1 {
-        perks.push("Weekly bonus: +20% of your Ember Back".into());
-        let felt = matches!(i, 3 | 5 | 8);
-        perks.push(format!("The {} frame{}", levels::TIERS[i].0, if felt { " and felt" } else { "" }));
-        perks.push("A 100,000-chip chest on arrival".into());
-    }
-    let text_col = if reached { theme::TEXT() } else { theme::MUTED() };
-    let mut y = r.top() + 148.0;
-    for perk in perks {
-        let g = p.layout(format!("• {perk}"), theme::font(11.5), text_col, r.width() - 28.0);
-        let h = g.size().y;
-        p.galley(pos2(r.left() + 14.0, y), g, text_col);
-        y += h + 4.0;
-    }
-}

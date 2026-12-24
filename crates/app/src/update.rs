@@ -28,6 +28,7 @@ use pyr_proto::release::{self, Asset, Manifest};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
+use crate::held::{self, Held};
 use crate::quick::{self, Undo};
 
 /// Public half of the Firelit release key. The secret half signs `latest2.json`. (A new one
@@ -64,6 +65,8 @@ pub enum Status {
     /// Downloaded and checked; the app should now have it put in, and make way for the new Pyr.
     Ready(Fetched),
     Failed(String),
+    /// (0.16.29) This PC's Windows won't open it yet (its version): something to tell the person, once.
+    Held(String),
     /// The release file couldn't be trusted to be the current one (past its date, or older
     /// than one seen before): something to tell the person, once.
     Stale(String),
@@ -87,6 +90,8 @@ pub enum Checked {
     UpToDate,
     /// A newer version (the Update button, and the tray icon's Update item, have it now).
     Found(String),
+    /// (0.16.29) A newer version that Windows won't open on this PC yet.
+    Held(String),
     Failed(String),
 }
 
@@ -117,6 +122,9 @@ pub struct Updater {
     landed: Arc<dyn Fn(&str) + Send + Sync>,
     /// When something being off with the release file was last said.
     stale_said: Arc<Mutex<Option<Instant>>>,
+    /// (0.16.29) The release Windows wouldn't open here (see `held`), and whether one's being tried.
+    held: Arc<Mutex<Option<Held>>>,
+    trying: Arc<AtomicBool>,
 }
 
 /// What the updater's own thread waits on between its looks: a release heard of.
@@ -176,7 +184,17 @@ impl Updater {
     /// (`heard_of`). `dir` is where what's been seen is kept (Pyr's settings folder). `landed` is told of a
     /// release nobody asked about, once on this PC (from the updater's own thread).
     pub fn start(repaint: Arc<dyn Fn() + Send + Sync>, dir: PathBuf, landed: impl Fn(&str) + Send + Sync + 'static) -> Updater {
+        // (One that's this Pyr or older by now was let in after all.)
+        let held = Held::read(&dir).filter(|h| {
+            let still = release::newer(&h.version, current_version());
+            if !still {
+                Held::forget(&dir);
+            }
+            still
+        });
         let u = Updater {
+            held: Arc::new(Mutex::new(held)),
+            trying: Arc::default(),
             status: Arc::new(Mutex::new(Status::Idle)),
             repaint,
             dir,
@@ -247,6 +265,7 @@ impl Updater {
         let me = self.clone();
         let _ = std::thread::Builder::new().name("pyr-update-check".into()).spawn(move || {
             let answer = match me.check_and_apply(true) {
+                Ok(Some(version)) if me.held.lock().is_some() => Checked::Held(version),
                 Ok(Some(version)) => Checked::Found(version),
                 Ok(None) => Checked::UpToDate,
                 Err(e) => Checked::Failed(e),
@@ -278,6 +297,22 @@ impl Updater {
         let answer = match found {
             Ok(Some(m)) => {
                 let version = m.version.clone();
+                // (0.16.29) On a PC whose Windows has turned a release away, one's only offered once that would open it.
+                let held = self.held.lock().clone();
+                match held::found(held.as_ref(), &version, now_secs(), asked) {
+                    held::Found::Offer => {}
+                    held::Found::Wait => return self.checked(Ok(Some(version))),
+                    held::Found::TryFirst => {
+                        if self.trying.swap(true, Ordering::AcqRel) {
+                            return self.checked(Ok(Some(version)));
+                        }
+                        let opens = self.try_first(&m);
+                        self.trying.store(false, Ordering::Release);
+                        if opens != Some(true) {
+                            return self.checked(Ok(Some(version)));
+                        }
+                    }
+                }
                 let mut st = self.status.lock();
                 // Don't interrupt a download, or undo a failure the person hasn't seen.
                 if matches!(*st, Status::Idle | Status::Available(_)) {
@@ -312,8 +347,38 @@ impl Updater {
                 Err(e)
             }
         };
+        self.checked(answer)
+    }
+
+    fn checked(&self, answer: Result<Option<String>, String>) -> Result<Option<String>, String> {
         (self.repaint)();
         answer
+    }
+
+    /// (0.16.29) Whether Windows would open that release here: it's brought (what changed, or all of it) and tried, quietly. None: it
+    /// couldn't be brought, so there's no saying.
+    fn try_first(&self, m: &Manifest) -> Option<bool> {
+        let asset = platform_asset(m)?.clone();
+        let program = match m.parts.is_some().then(|| quick::get(m, asset.size, |_, _| {})) {
+            Some(Ok(made)) => made.program(),
+            _ => fetch(&asset, &m.version, |_| {}).inspect_err(|e| tracing::info!("Pyr {} couldn't be tried: {e}", m.version)).ok()?,
+        };
+        let opens = held::will_open(&program);
+        tracing::info!("Pyr {} {} on this PC", m.version, if opens { "opens" } else { "still isn't let in by Windows" });
+        if opens {
+            *self.held.lock() = None;
+            Held::forget(&self.dir);
+        } else {
+            self.hold(&m.version);
+        }
+        Some(opens)
+    }
+
+    /// (0.16.29) Windows won't open that one here.
+    fn hold(&self, version: &str) {
+        let held = Held { version: version.to_string(), tried: now_secs() };
+        held.keep(&self.dir);
+        *self.held.lock() = Some(held);
     }
 
     /// Back to "available" after the person has seen an error.
@@ -350,7 +415,17 @@ impl Updater {
             });
             return;
         }
+        let me = self.clone();
         let _ = std::thread::Builder::new().name("pyr-update-dl".into()).spawn(move || {
+            // (0.16.29: Windows is asked whether it'd open it, before anything's replaced.)
+            let ready = |program: &Path, fetched: Fetched| {
+                let opens = held::will_open(program);
+                if !opens {
+                    me.hold(&manifest.version);
+                }
+                *s.lock() = if opens { Status::Ready(fetched) } else { Status::Held(manifest.version.clone()) };
+                r();
+            };
             let at = |done, total| {
                 *s.lock() = Status::Downloading(done, total);
                 r();
@@ -358,23 +433,21 @@ impl Updater {
             if only_what_changed && manifest.parts.is_some() {
                 match quick::get(&manifest, asset.size, at) {
                     Ok(made) => {
-                        *s.lock() = Status::Ready(Fetched::Files(made));
-                        r();
+                        ready(&made.program(), Fetched::Files(made));
                         return;
                     }
                     Err(why) => tracing::info!("the whole of Pyr {} then: {why}", manifest.version),
                 }
                 at(0, asset.size);
             }
-            let result = fetch(&asset, &manifest.version, |done| at(done, asset.size));
-            *s.lock() = match result {
-                Ok(path) => Status::Ready(Fetched::Whole(path, asset.sha256.to_lowercase())),
+            match fetch(&asset, &manifest.version, |done| at(done, asset.size)) {
+                Ok(path) => ready(&path.clone(), Fetched::Whole(path, asset.sha256.to_lowercase())),
                 Err(e) => {
                     tracing::warn!("update download failed: {e}");
-                    Status::Failed(e)
+                    *s.lock() = Status::Failed(e);
+                    r();
                 }
-            };
-            r();
+            }
         });
     }
 }
@@ -902,7 +975,10 @@ pub fn reopen() -> Result<std::process::Child, String> {
             }
         }
         let run = if new.exists() { new } else { exe };
-        std::process::Command::new(&run).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| format!("couldn't open Pyr again: {e}"))
+        std::process::Command::new(&run).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| {
+            // (0.16.29: asked for before it went in, so this is one that's changed its mind.)
+            if held::refuses(&e) { "Windows won't open the new Pyr yet: it's brand new, and Smart App Control only lets in programs Microsoft already knows".to_string() } else { format!("couldn't open Pyr again: {e}") }
+        })
     }
     #[cfg(not(windows))]
     {
@@ -1000,6 +1076,8 @@ mod tests {
             bell: Arc::default(),
             landed: Arc::new(|_| {}),
             stale_said: Arc::default(),
+            held: Arc::default(),
+            trying: Arc::default(),
         }
     }
 

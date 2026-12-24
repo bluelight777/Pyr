@@ -18,12 +18,12 @@ pub mod tourneys;
 
 use std::time::Instant;
 
-use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
 use pyr_engine::state::{AppState, ServerView};
 use pyr_poker::bots::Level;
 use pyr_poker::game::{Limit, Rules, Variant};
 use pyr_poker::net::{BuyIn, TableId, TableSummary, ToServer};
-use pyr_poker::progress::{self, ACHIEVEMENTS, COSMETICS, Kind};
+use pyr_poker::progress;
 
 use crate::app::{Act, PyrApp};
 use crate::theme;
@@ -233,6 +233,8 @@ impl PyrApp {
         self.poker.casino.games_volume = st.settings.games_volume;
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
         cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color);
+        // (0.16.29: the chips I've unlocked and picked are the ones I see on every table. Till now they were only on my own page.)
+        crate::casino::chips::set_mine(s.poker.me.as_ref().map(|m| m.chip_set.as_str()).unwrap_or(""));
         self.cast_escape(ui.ctx());
         self.poker_page_inner(ui, st, s, acts);
         self.cast_windows(ui.ctx(), s, whole);
@@ -526,9 +528,9 @@ impl PyrApp {
             ui.add_space(30.0);
             if let Some(me) = &s.poker.me {
                 self.me_card(ui, s, me.clone());
-                // (Today's missions and Ember Back on every page, as 0.13.28 has them. In the lobby, where they'd be two over two, they're
-                // under the Poker Room: that's the first thing there is.)
-                if self.poker.tab != Tab::Floor || crate::casino::lobby::across(page_w - 56.0) == 4 {
+                // (Today's missions and Ember Back: in the lobby, where what to play is. Where they'd be two over two they're under the Poker
+                // Room: that's the first thing there is. The other pages begin with their own things; the VIP Club has Ember Back in it.)
+                if self.poker.tab == Tab::Floor && crate::casino::lobby::across(page_w - 56.0) == 4 {
                     ui.add_space(10.0);
                     self.levels_row(ui, s, &me.clone());
                 }
@@ -741,193 +743,6 @@ impl PyrApp {
                     }
                 }
             }
-        });
-    }
-
-    fn leaderboard(&mut self, ui: &mut egui::Ui, s: &ServerView) {
-        // MMR (everyone rated, bots too) or chips.
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            for (chips, name) in [(false, "MMR ranking"), (true, "Most chips")] {
-                let on = self.poker.board_chips == chips;
-                let b = egui::Button::new(RichText::new(name).font(theme::bold_font(13.0)).color(if on { Color32::from_rgb(0x22, 0x10, 0x04) } else { theme::TEXT() }))
-                    .fill(if on { crate::casino::col::GOLD } else { theme::ELEV() })
-                    .corner_radius(theme::r(16))
-                    .min_size(vec2(0.0, 30.0));
-                if ui.add(b).clicked() {
-                    self.poker.board_chips = chips;
-                    if chips {
-                        self.engine.poker(&s.key, ToServer::Leaderboard);
-                    }
-                }
-            }
-        });
-        ui.add_space(12.0);
-        if !self.poker.board_chips {
-            self.ladder(ui, s);
-            return;
-        }
-        let Some(rows) = s.poker.leaderboard.clone() else {
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                ui.label(RichText::new("Loading…").color(theme::MUTED()));
-            });
-            return;
-        };
-        for (i, row) in rows.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                let w = (ui.available_width() - 28.0).max(300.0);
-                let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
-                let p = ui.painter();
-                let mine = s.me.as_ref().is_some_and(|m| m.user_id == row.uid);
-                p.rect_filled(r, theme::r(8), if mine { theme::row(theme::ELEV2()) } else if i % 2 == 0 { theme::row(theme::ELEV()) } else { Color32::TRANSPARENT });
-                let medal = match i {
-                    0 => Some(Color32::from_rgb(0xff, 0xd2, 0x4a)),
-                    1 => Some(Color32::from_rgb(0xd6, 0xdc, 0xe4)),
-                    2 => Some(Color32::from_rgb(0xd0, 0x8a, 0x4c)),
-                    _ => None,
-                };
-                let c = r.left_center() + vec2(22.0, 0.0);
-                match medal {
-                    Some(m) => {
-                        p.circle_filled(c, 12.0, m);
-                        p.text(c, egui::Align2::CENTER_CENTER, (i + 1).to_string(), theme::bold_font(12.0), Color32::from_rgb(0x22, 0x1a, 0x10));
-                    }
-                    None => {
-                        p.text(c, egui::Align2::CENTER_CENTER, (i + 1).to_string(), theme::bold_font(13.0), theme::MUTED());
-                    }
-                }
-                p.text(r.left_center() + vec2(48.0, 0.0), egui::Align2::LEFT_CENTER, &row.name, theme::bold_font(14.5), theme::TEXT());
-                p.text(pos2(r.left() + w * 0.36, r.center().y), egui::Align2::LEFT_CENTER, format!("Level {}", row.level), theme::font(13.0), theme::MUTED());
-                p.text(pos2(r.left() + w * 0.5, r.center().y), egui::Align2::LEFT_CENTER, crate::poker::cards::count(row.hands, "hand", "hands"), theme::font(13.0), theme::DIM());
-                p.text(pos2(r.left() + w * 0.66, r.center().y), egui::Align2::LEFT_CENTER, if row.best_hand.is_empty() { "—".into() } else { row.best_hand.clone() }, theme::font(13.0), theme::DIM());
-                p.text(r.right_center() - vec2(16.0, 0.0), egui::Align2::RIGHT_CENTER, chips_text(row.chips), theme::bold_font(15.0), theme::OWNER());
-            });
-        }
-    }
-
-    fn profile(&mut self, ui: &mut egui::Ui, s: &ServerView) {
-        let Some(me) = s.poker.me.clone() else { return };
-        if s.has(pyr_proto::control::CASINO_012_FEATURE) {
-            self.rank_card(ui, &me);
-            ui.add_space(14.0);
-        }
-        let pct = |a: u64, b: u64| if b > 0 { format!("{}%", a * 100 / b) } else { "—".into() };
-        let stats = [
-            ("Hands played", chips_text(me.hands)),
-            ("Hands won", format!("{} ({})", chips_text(me.hands_won), pct(me.hands_won, me.hands))),
-            ("Showdowns won", format!("{} of {}", me.showdowns_won, me.showdowns)),
-            ("Plays before the flop (VPIP)", pct(me.vpip, me.hands)),
-            ("Raises before the flop (PFR)", pct(me.pfr, me.hands)),
-            ("Biggest pot", chips_text(me.biggest_pot)),
-            ("Best hand", if me.best_hand.is_empty() { "—".into() } else { me.best_hand.clone() }),
-        ];
-        section(ui, "Your numbers");
-        egui::Grid::new("poker-stats").num_columns(2).spacing(vec2(40.0, 8.0)).show(ui, |ui| {
-            for (k, v) in stats {
-                ui.horizontal(|ui| {
-                    ui.add_space(28.0);
-                    ui.label(RichText::new(k).color(theme::MUTED()));
-                });
-                ui.label(RichText::new(v).font(theme::bold_font(14.0)).color(theme::TEXT()));
-                ui.end_row();
-            }
-        });
-        section(ui, &format!("Achievements · {} of {}", me.achievements.len(), ACHIEVEMENTS.len()));
-        let cols = ((ui.available_width() - 56.0) / 250.0).floor().max(1.0) as usize;
-        for row in ACHIEVEMENTS.chunks(cols) {
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                for a in row {
-                    let got = me.achievements.iter().any(|x| x == a.id);
-                    let (r, resp) = ui.allocate_exact_size(vec2(240.0, 58.0), Sense::hover());
-                    let p = ui.painter();
-                    p.rect_filled(r, theme::r(10), if got { theme::ELEV2() } else { theme::ELEV() });
-                    if got {
-                        p.rect_stroke(r, theme::r(10), Stroke::new(1.5f32, theme::OWNER()), StrokeKind::Inside);
-                    }
-                    let ic = Rect::from_center_size(r.left_center() + vec2(24.0, 0.0), vec2(22.0, 22.0));
-                    crate::icons::star(p, ic, if got { theme::OWNER() } else { theme::DIM() }, got);
-                    p.text(r.left_top() + vec2(46.0, 14.0), egui::Align2::LEFT_TOP, a.name, theme::bold_font(13.5), if got { theme::TEXT() } else { theme::MUTED() });
-                    p.text(r.left_top() + vec2(46.0, 34.0), egui::Align2::LEFT_TOP, format!("+{} XP", a.xp), theme::font(11.5), theme::DIM());
-                    resp.on_hover_text(a.about);
-                    ui.add_space(8.0);
-                }
-            });
-            ui.add_space(8.0);
-        }
-        if self.plays_as(s).is_some() {
-            section(ui, "Who you play as");
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                let w = (ui.available_width() - 28.0).clamp(300.0, 560.0);
-                self.who_i_am(ui, s, w);
-            });
-            ui.add_space(12.0);
-        }
-        section(ui, "Looks · unlocked by playing, never bought");
-        for (kind, title) in [(Kind::Felt, "Table felt"), (Kind::CardBack, "Card back"), (Kind::Chips, "Chips"), (Kind::Frame, "Picture frame")] {
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                ui.label(RichText::new(title).font(theme::bold_font(13.0)).color(theme::MUTED()));
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(28.0);
-                for c in COSMETICS.iter().filter(|c| c.kind == kind) {
-                    let have = me.unlocked.iter().any(|u| u == c.id);
-                    let on = [&me.felt, &me.card_back, &me.chip_set, &me.frame].iter().any(|x| x.as_str() == c.id);
-                    let (r, resp) = ui.allocate_exact_size(vec2(118.0, 96.0), Sense::click());
-                    let p = ui.painter();
-                    p.rect_filled(r, theme::r(10), theme::ELEV());
-                    if on {
-                        p.rect_stroke(r, theme::r(10), Stroke::new(2.0f32, theme::EMBER()), StrokeKind::Inside);
-                    }
-                    let sw = Rect::from_center_size(r.center() + vec2(0.0, -12.0), vec2(56.0, 48.0));
-                    match kind {
-                        Kind::Felt => {
-                            let (a, b) = table::felt_colors(c.id);
-                            p.rect_filled(sw, theme::r(22), b);
-                            p.rect_filled(sw.shrink(8.0), theme::r(16), a);
-                        }
-                        Kind::CardBack => cards::back(p, Rect::from_center_size(sw.center(), vec2(34.0, 48.0)), c.id),
-                        Kind::Chips => cards::pile(p, sw.center() + vec2(0.0, 18.0), 1630, 9.0, c.id),
-                        Kind::Frame => {
-                            p.circle_filled(sw.center(), 20.0, theme::ELEV2());
-                            p.circle_stroke(sw.center(), 22.0, Stroke::new(4.0f32, table::frame_color(c.id).unwrap_or(theme::LINE())));
-                        }
-                    }
-                    p.text(pos2(r.center().x, r.bottom() - 18.0), egui::Align2::CENTER_CENTER, c.name, theme::font(12.0), if have { theme::TEXT() } else { theme::DIM() });
-                    if !have {
-                        p.rect_filled(r, theme::r(10), Color32::from_black_alpha(110));
-                        crate::icons::lock(p, Rect::from_center_size(sw.center(), vec2(18.0, 18.0)), theme::MUTED());
-                    }
-                    let tip = if have { format!("{}: click to use it", c.name) } else { format!("{}: {}", c.name, c.unlock.describe()) };
-                    if resp.on_hover_text(tip).clicked() && have {
-                        self.engine.poker(&s.key, ToServer::Equip { id: c.id.into() });
-                    }
-                }
-            });
-            ui.add_space(10.0);
-        }
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            ui.checkbox(&mut self.poker.four_color, "Four-color deck (clubs green, diamonds blue)");
-            ui.add_space(20.0);
-            let mut show = !self.poker.hide_odds;
-            ui.checkbox(&mut show, "Hand strength meter (my chance of winning)");
-            self.poker.hide_odds = !show;
-            ui.add_space(20.0);
-            if s.has(pyr_proto::control::CASINO_013_FEATURE) {
-                let mut muck = self.engine.auto_muck();
-                if ui.checkbox(&mut muck, "Auto-muck").on_hover_text("At a showdown, a hand of yours that can't win goes in face down instead of being shown. You can still show it after the hand.").changed() {
-                    self.engine.set_auto_muck(muck);
-                }
-                ui.add_space(20.0);
-            }
-            let mut talk = !self.poker.bots_quiet;
-            ui.checkbox(&mut talk, "Bots' table talk").on_hover_text("Bots say a word now and then: trash talk, mostly friendly, sometimes with teeth. Only ever about what everyone saw happen.");
-            self.poker.bots_quiet = !talk;
         });
     }
 

@@ -3,7 +3,8 @@
 //! the graphics card as they went on the screen: it looks at the nearest few points alone, and what's between them is lost.
 //! Here each is made smaller beforehand, every point of it counted, for the very pixels it's going on.
 //!
-//! While a window's being pulled bigger or smaller the ones there are stretched, and they're made afresh once it's let go.
+//! One picture may be on a page at several sizes (a medal in the VIP Club: on its road, on its panel, in the list), each of them made
+//! for itself. While a window's being pulled bigger or smaller the nearest there is is stretched, and they're made afresh once it's let go.
 
 use std::collections::HashMap;
 use std::sync::mpsc::{Sender, channel};
@@ -22,21 +23,23 @@ type Size = [u32; 2];
 
 #[derive(Default)]
 struct Made {
-    /// The one there is, and how big.
-    now: Option<(TextureHandle, Size)>,
-    /// The size it's wanted at, and since when.
-    want: Size,
-    since: Option<Instant>,
+    /// The ones there are, how big, and when each was last drawn.
+    have: Vec<(TextureHandle, Size, Instant)>,
+    /// The sizes it's wanted at besides: since when, and when it was last asked for.
+    want: Vec<(Size, Instant, Instant)>,
     /// One that's being made.
     making: Option<Size>,
     came: Option<(ColorImage, Size)>,
-    used: Option<Instant>,
 }
 
 /// A size is settled once it's been the same this long.
 const SETTLED: Duration = Duration::from_millis(160);
 /// Not drawn for this long, a picture's let go.
 const UNUSED: Duration = Duration::from_secs(60);
+/// And one size of it, while others are being drawn.
+const SPARE: Duration = Duration::from_secs(3);
+/// Not asked for again in this long, a size isn't wanted any more (the window was being pulled through it).
+const PASSED: Duration = Duration::from_millis(400);
 
 fn made() -> &'static Mutex<HashMap<Key, Made>> {
     static MADE: OnceLock<Mutex<HashMap<Key, Made>>> = OnceLock::new();
@@ -122,29 +125,52 @@ pub fn tex(p: &Painter, name: &str, cell: (u32, u32), r: Rect, focus: (f32, f32)
     let key: Key = (name, cell.0, cell.1, (focus.0 * 1000.0) as u16, (focus.1 * 1000.0) as u16);
     let mut m = made().lock().ok()?;
     let now = Instant::now();
-    if m.len() > 8 && m.values().any(|i| i.used.is_some_and(|u| now.duration_since(u) > UNUSED)) {
-        m.retain(|_, i| i.making.is_some() || i.used.is_none_or(|u| now.duration_since(u) <= UNUSED));
+    let old = |i: &Made| i.making.is_none() && i.have.iter().all(|h| now.duration_since(h.2) > UNUSED) && i.want.iter().all(|w| now.duration_since(w.2) > UNUSED);
+    if m.len() > 8 && m.values().any(old) {
+        m.retain(|_, i| !old(i));
     }
     let it = m.entry(key).or_default();
-    it.used = Some(now);
     if let Some((img, size)) = it.came.take() {
-        it.now = Some((ctx.load_texture(format!("casino-sharp-{name}-{}", cell.0), img, TextureOptions::LINEAR), size));
+        it.have.push((ctx.load_texture(format!("casino-sharp-{name}-{}", cell.0), img, TextureOptions::LINEAR), size, now));
+        it.want.retain(|w| w.0 != size);
         it.making = None;
     }
-    if it.want != size {
-        (it.want, it.since) = (size, Some(now));
-    }
-    let have = it.now.as_ref().map(|n| n.1);
-    if have != Some(size) && it.making.is_none() {
-        let waited = it.since.map_or(Duration::ZERO, |s| now.duration_since(s));
-        if have.is_none() || waited >= SETTLED {
-            it.making = Some(size);
-            let _ = maker().send((key, data, size, focus, ctx.clone()));
-        } else {
-            ctx.request_repaint_after(SETTLED - waited);
+    let t = match it.have.iter_mut().find(|h| h.1 == size) {
+        Some(h) => {
+            h.2 = now;
+            h.0.clone()
         }
+        None => {
+            it.want.retain(|w| w.0 == size || now.duration_since(w.2) <= PASSED);
+            let since = match it.want.iter_mut().find(|w| w.0 == size) {
+                Some(w) => {
+                    w.2 = now;
+                    w.1
+                }
+                None => {
+                    it.want.push((size, now, now));
+                    now
+                }
+            };
+            if it.making.is_none() {
+                let waited = now.duration_since(since);
+                if it.have.is_empty() || waited >= SETTLED {
+                    it.making = Some(size);
+                    let _ = maker().send((key, data, size, focus, ctx.clone()));
+                } else {
+                    ctx.request_repaint_after(SETTLED - waited);
+                }
+            }
+            // (Meanwhile, the one that's nearest it.)
+            let far = |h: &Size| (h[0] as f32 / size[0] as f32).ln().abs() + (h[1] as f32 / size[1] as f32).ln().abs();
+            let near = it.have.iter_mut().min_by(|a, b| far(&a.1).total_cmp(&far(&b.1)))?;
+            near.2 = now;
+            near.0.clone()
+        }
+    };
+    if it.have.len() > 1 {
+        it.have.retain(|h| now.duration_since(h.2) <= SPARE);
     }
-    let t = it.now.as_ref()?.0.clone();
     let min = pos2((r.left() * ppp).round() / ppp, (r.top() * ppp).round() / ppp);
     Some((t, Rect::from_min_size(min, vec2(size[0] as f32, size[1] as f32) / ppp)))
 }
@@ -182,6 +208,32 @@ mod tests {
         let new = |x: usize, y: usize| { let c = sharp.pixels[y * 62 + x]; [c.r() as f32, c.g() as f32, c.b() as f32] };
         let (new, old) = (steps(&new), steps(&old));
         assert!(new > 1.12 * old, "no sharper: {new} against {old}");
+    }
+
+    /// One picture on a page at three sizes: each comes to be drawn from one made for it, and stays; and one that isn't drawn any more is let go.
+    #[test]
+    fn one_picture_at_several_sizes() {
+        let ctx = egui::Context::default();
+        let sizes = [120.0f32, 84.0, 42.0];
+        let drawn = |sizes: &[f32]| {
+            let mut out = Vec::new();
+            let _ = ctx.run(Default::default(), |ctx| {
+                let p = ctx.layer_painter(egui::LayerId::background());
+                out = sizes.iter().map(|s| tex(&p, "tier-medals", (3, 10), Rect::from_min_size(pos2(5.0, 5.0), vec2(*s, *s)), (0.5, 0.25)).map(|(t, _)| t.size()[0] as f32)).collect();
+            });
+            out
+        };
+        let started = Instant::now();
+        while drawn(&sizes) != sizes.map(Some) {
+            assert!(started.elapsed() < Duration::from_secs(60), "{:?}", drawn(&sizes));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!((0..20).all(|_| drawn(&sizes) == sizes.map(Some)), "they don't take each other's place");
+        // Another size: the nearest there is until its own is made.
+        assert_eq!(drawn(&[90.0]), [Some(84.0)]);
+        std::thread::sleep(SPARE + Duration::from_millis(100));
+        drawn(&sizes[..1]);
+        assert_eq!(drawn(&[50.0]), [Some(120.0)], "the others were let go");
     }
 
     /// Nothing's brighter than it's solid (a light line round a piece that's cut out), and a picture's the size it was asked.

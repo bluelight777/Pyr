@@ -7,6 +7,8 @@ use std::sync::Mutex;
 use eframe::egui::{self, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pyr_poker::cards::Card;
 
+use crate::casino::chips;
+
 /// My deck: the back I picked and the four-color deck (set as the casino's drawn, from my
 /// record and settings). Cards that are nobody else's come in it: blackjack's and baccarat's,
 /// the shoes, and mine at a poker table.
@@ -517,32 +519,12 @@ fn drawn_back(p: &Painter, r: Rect, design: &str) {
 
 /// Chip colors by value: white 1, red 5, green 25, black 100, purple 500, yellow 1,000,
 /// orange 5,000, blue 25,000 (the set's look tints them).
-fn chip_color(value: u64, set: &str) -> (Color32, Color32) {
-    let base = match value {
-        0..=4 => Color32::from_rgb(0xee, 0xee, 0xea),
-        5..=24 => Color32::from_rgb(0xd0, 0x2b, 0x3a),
-        25..=99 => Color32::from_rgb(0x1e, 0x9a, 0x55),
-        100..=499 => Color32::from_rgb(0x24, 0x24, 0x28),
-        500..=999 => Color32::from_rgb(0x7b, 0x3f, 0xc6),
-        1000..=4999 => Color32::from_rgb(0xf0, 0xc0, 0x2e),
-        5000..=24_999 => Color32::from_rgb(0xf0, 0x7a, 0x1e),
-        _ => Color32::from_rgb(0x2a, 0x6c, 0xe0),
-    };
-    let edge = match set {
-        "chips_gold" => Color32::from_rgb(0xff, 0xd7, 0x6a),
-        "chips_neon" => Color32::from_rgb(0x5f, 0xf4, 0xff),
-        _ => Color32::from_rgb(0xf5, 0xf2, 0xea),
-    };
-    (base, edge)
-}
-
-const DENOMS: [u64; 8] = [25_000, 5_000, 1_000, 500, 100, 25, 5, 1];
 
 /// The stacks a pile of `amount` is made of: which chips, and how many of each.
 fn stacks_of(amount: u64) -> Vec<(u64, u32)> {
     let mut left = amount;
     let mut stacks: Vec<(u64, u32)> = Vec::new();
-    for d in DENOMS {
+    for d in chips::VALUES.into_iter().rev() {
         let n = (left / d) as u32;
         if n > 0 {
             stacks.push((d, n.min(12)));
@@ -555,38 +537,18 @@ fn stacks_of(amount: u64) -> Vec<(u64, u32)> {
     stacks
 }
 
-/// A pile of chips for `amount` (a few stacks side by side, bottom center at `at`), sized `r`.
+/// How wide a pile for `amount` is, `r` a chip's half.
+pub fn pile_width(amount: u64, r: f32) -> f32 {
+    stacks_of(amount).len() as f32 * r * 2.08
+}
+
+/// A pile of chips for `amount` (a few stacks side by side, bottom center at `at`), sized `r`; in `set` (empty: mine).
 pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, set: &str) {
-    let stacks = stacks_of(amount);
-    let w = stacks.len() as f32 * r * 2.1;
-    let mut x = at.x - w / 2.0 + r;
-    for (d, n) in stacks {
-        for i in 0..n {
-            chip(p, pos2(x, at.y - r * 0.45 - i as f32 * r * 0.28), r, d, set);
-        }
-        x += r * 2.1;
+    let mut x = at.x - pile_width(amount, r) / 2.0 + r * 1.04;
+    for (d, n) in stacks_of(amount) {
+        chips::stack(p, pos2(x, at.y - r * (chips::FOOT - 0.24)), r, &[d; 12][..n as usize], chips::STEP, set);
+        x += r * 2.08;
     }
-}
-
-/// One chip seen from a little above.
-pub fn chip(p: &Painter, c: Pos2, r: f32, value: u64, set: &str) {
-    let (base, edge) = chip_color(value, set);
-    let squash = 0.55;
-    // The side, then the top: an ellipse with stripes on its edge.
-    let side = Rect::from_center_size(c + vec2(0.0, r * 0.14), vec2(r * 2.0, r * 2.0 * squash));
-    p.add(egui::epaint::EllipseShape::filled(side.center(), side.size() / 2.0, darker(base)));
-    let top = Rect::from_center_size(c, vec2(r * 2.0, r * 2.0 * squash));
-    p.add(egui::epaint::EllipseShape::filled(top.center(), top.size() / 2.0, base));
-    for k in 0..6 {
-        let a = k as f32 * std::f32::consts::TAU / 6.0;
-        let pt = c + vec2(a.cos() * r * 0.85, a.sin() * r * 0.85 * squash);
-        p.add(egui::epaint::EllipseShape::filled(pt, vec2(r * 0.16, r * 0.16 * squash), edge));
-    }
-    p.add(egui::epaint::EllipseShape::stroke(c, vec2(r * 0.55, r * 0.55 * squash), Stroke::new(1.0f32, edge.gamma_multiply(0.7))));
-}
-
-fn darker(c: Color32) -> Color32 {
-    Color32::from_rgb((c.r() as f32 * 0.62) as u8, (c.g() as f32 * 0.62) as u8, (c.b() as f32 * 0.62) as u8)
 }
 
 /// "12,500"

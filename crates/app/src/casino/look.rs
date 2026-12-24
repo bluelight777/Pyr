@@ -205,6 +205,39 @@ pub fn gold_rim(p: &Painter, r: Rect, round: f32, width: f32, lit: f32) {
     });
 }
 
+/// A ring of metal round `c`, its outer edge `r` out and `wide` across, in `colour`: round in section, so it's light where it looks up and
+/// dark where it looks down, with the light over the casino across it.
+pub fn ring(p: &Painter, c: Pos2, r: f32, wide: f32, colour: Color32) {
+    const N: usize = 64;
+    let soft = 0.75 / p.ctx().pixels_per_point().max(0.5);
+    let solid = colour.a() as f32 / 255.0;
+    let own = Color32::from_rgba_unmultiplied(colour.to_srgba_unmultiplied()[0], colour.to_srgba_unmultiplied()[1], colour.to_srgba_unmultiplied()[2], 255);
+    let (light, dark) = (mix(own, Color32::from_rgb(255, 250, 236), 0.62), mix(own, Color32::BLACK, 0.62));
+    let all = Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r));
+    let mut m = egui::Mesh::default();
+    for i in 0..=N {
+        let (y, x) = (i as f32 / N as f32 * TAU).sin_cos();
+        let out = vec2(x, y);
+        // (`face`: how far the metal looks out there, 1 at its outer edge and -1 at its inner.)
+        let shade = |face: f32| {
+            let up = (-y * face * 0.75 - x * face * 0.35 + 0.30).clamp(-1.0, 1.0);
+            let base = if up > 0.0 { mix(own, light, up) } else { mix(own, dark, -up) };
+            mix(base, Color32::WHITE, 0.75 * sheen(all, 0.5 + x / 2.0, 0.5 + y / 2.0) * (1.0 - 0.5 * face.abs())).gamma_multiply(solid)
+        };
+        for (far, colour) in [(r + soft, Color32::TRANSPARENT), (r, shade(0.95)), (r - wide * 0.5, shade(0.0)), (r - wide, shade(-0.95)), (r - wide - soft, Color32::TRANSPARENT)] {
+            m.colored_vertex(c + out * far.max(0.0), colour);
+        }
+        if i > 0 {
+            let (a, b) = (5 * (i as u32 - 1), 5 * i as u32);
+            for k in 0..4 {
+                m.add_triangle(a + k, b + k, a + k + 1);
+                m.add_triangle(b + k, b + k + 1, a + k + 1);
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+}
+
 /// A panel of the casino's lacquer over a soft shadow, lit from its top left by `glow`, with its gold line.
 pub fn panel(p: &Painter, r: Rect, round: f32, glow: Color32, lit: f32) {
     shadow(p, r, round, 0.75 + 0.25 * lit);
@@ -257,6 +290,27 @@ pub static EMBER: Metal = Metal {
     face: &[(0.0, c(255, 244, 200)), (0.3, c(255, 206, 104)), (0.55, c(255, 138, 40)), (0.6, c(214, 78, 18)), (0.82, c(255, 146, 46)), (1.0, c(255, 206, 120))],
     edge: c(66, 16, 4),
     glow: c(255, 92, 20),
+};
+/// The ranks' names, each in its own metal.
+pub static BRONZE: Metal = Metal {
+    face: &[(0.0, c(255, 226, 200)), (0.30, c(236, 164, 112)), (0.53, c(192, 116, 66)), (0.57, c(132, 70, 32)), (0.80, c(206, 132, 82)), (1.0, c(255, 214, 180))],
+    edge: c(46, 20, 8),
+    glow: c(220, 120, 60),
+};
+pub static SILVER: Metal = Metal {
+    face: &[(0.0, c(255, 255, 255)), (0.30, c(226, 232, 242)), (0.53, c(172, 182, 198)), (0.57, c(116, 126, 144)), (0.80, c(192, 202, 218)), (1.0, c(250, 252, 255))],
+    edge: c(22, 26, 36),
+    glow: c(150, 176, 220),
+};
+pub static PLATINUM: Metal = Metal {
+    face: &[(0.0, c(236, 255, 252)), (0.30, c(158, 240, 228)), (0.53, c(84, 200, 186)), (0.57, c(36, 134, 124)), (0.80, c(104, 214, 200)), (1.0, c(222, 255, 250))],
+    edge: c(6, 40, 38),
+    glow: c(70, 220, 200),
+};
+pub static DIAMOND: Metal = Metal {
+    face: &[(0.0, c(240, 248, 255)), (0.30, c(170, 208, 255)), (0.53, c(98, 154, 246)), (0.57, c(46, 92, 188)), (0.80, c(118, 170, 250)), (1.0, c(228, 242, 255))],
+    edge: c(8, 22, 58),
+    glow: c(90, 150, 255),
 };
 /// The posters' names.
 pub static PEARL: Metal = Metal {
@@ -446,6 +500,122 @@ pub fn dark_face(p: &Painter, resp: &Response, r: Rect, round: f32) -> f32 {
     hot
 }
 
+/// Enamel in `colour`, set in gold and pressed out of the page as gold is: what to do at a table, each in its own colour.
+pub fn enamel(p: &Painter, resp: &Response, r: Rect, round: f32, colour: Color32) {
+    let hot = p.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+    let down = resp.is_pointer_button_down_on();
+    let r = r.translate(vec2(0.0, if down { 1.0 } else { 0.0 }));
+    if hot > 0.0 {
+        p.add(egui::epaint::RectShape::filled(r.expand(1.0), CornerRadius::same(round as u8 + 2), mix(colour, Color32::WHITE, 0.15).gamma_multiply(0.45 * hot)).with_blur_width(16.0));
+    }
+    if !down {
+        p.add(egui::epaint::RectShape::filled(r.translate(vec2(0.0, 3.0)), CornerRadius::same(round as u8), Color32::from_black_alpha(170)).with_blur_width(6.0));
+    }
+    let (white, black) = (Color32::from_rgb(255, 250, 240), Color32::BLACK);
+    let face = [(0.0, mix(colour, white, 0.50)), (0.08, mix(colour, white, 0.24)), (0.48, mix(colour, white, 0.03)), (0.53, mix(colour, black, 0.13)), (0.90, mix(colour, black, 0.24)), (1.0, mix(colour, black, 0.48))];
+    fill(p, r, round, 24, |x, y| {
+        let k = along(&face, y);
+        let k = if down { mix(k, black, 0.18) } else { mix(k, white, 0.10 * hot) };
+        mix(k, Color32::WHITE, 0.26 * sheen(r, x, y))
+    });
+    gold_rim(p, r, round, 1.25, 0.25 + 0.75 * hot);
+}
+
+/// Words on enamel: white, with a dark edge under them.
+pub fn on_enamel(p: &Painter, at: Pos2, text: &str, size: f32, ink: Color32) {
+    p.text(at + vec2(0.0, 1.25), Align2::CENTER_CENTER, text, theme::bold_font(size), Color32::from_black_alpha(130));
+    p.text(at, Align2::CENTER_CENTER, text, theme::bold_font(size), ink);
+}
+
+/// What there is to press at a table: gold for the one thing to do, lacquer for what's beside it (`face` a see-through white), enamel for a
+/// choice with a colour of its own. `sub`: a line under its words. Whether it was pressed.
+pub fn action(ui: &mut egui::Ui, r: Rect, id: impl Hash, text: &str, sub: Option<&str>, face: Color32, enabled: bool) -> bool {
+    let resp = ui.interact(r, ui.id().with(("action", id)), if enabled { Sense::click() } else { Sense::hover() });
+    let p = ui.painter().clone();
+    let gold = face == col::GOLD || face == col::GOLD2;
+    let ink = if !enabled {
+        fill(&p, r, 12.0, 1, |_, y| mix(c(34, 24, 22), c(26, 18, 17), y));
+        rim(&p, r, 12.0, 1.0, |_, _, _| col::GOLD_DARK.gamma_multiply(0.45));
+        col::MUTED.gamma_multiply(0.75)
+    } else if gold {
+        gold_face(&p, &resp, r, 12.0);
+        INK
+    } else if face.a() < 255 {
+        dark_face(&p, &resp, r, 12.0);
+        col::GOLD2
+    } else {
+        enamel(&p, &resp, r, 12.0, face);
+        Color32::WHITE
+    };
+    let at = r.center() + vec2(0.0, if enabled && resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
+    // (As big as fits.)
+    let words = |text: &str, size: f32, bold: bool, ink: Color32| {
+        let font = |s: f32| if bold { theme::bold_font(s) } else { theme::font(s) };
+        let g = p.layout_no_wrap(text.to_string(), font(size), ink);
+        let room = r.width() - 12.0;
+        if g.size().x <= room { g } else { p.layout_no_wrap(text.to_string(), font((size * room / g.size().x).max(10.0)), ink) }
+    };
+    match sub {
+        Some(sub) => {
+            let (a, b) = (words(text, 17.0, true, ink), words(sub, 13.5, false, ink.gamma_multiply(if gold { 0.9 } else { 0.85 })));
+            p.galley(at + vec2(-a.size().x / 2.0, -9.0 - a.size().y / 2.0), a, ink);
+            p.galley(at + vec2(-b.size().x / 2.0, 11.5 - b.size().y / 2.0), b, ink);
+        }
+        None => {
+            let a = words(text, 17.0, true, ink);
+            p.galley(at - a.size() / 2.0, a, ink);
+        }
+    }
+    said(&resp, text);
+    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// The tray along a table's foot: the chips to bet with, and what there is to press.
+pub fn tray(p: &Painter, r: Rect) {
+    shadow(p, r, 18.0, 0.6);
+    fill(p, r, 18.0, 1, |_, y| mix(TOP, FOOT, y).gamma_multiply(0.97));
+    gold_rim(p, r, 18.0, 1.5, 0.0);
+}
+
+/// An open seat's: to sit in it, or (`bot`) to have a bot sit in it.
+pub fn seat_button(ui: &mut egui::Ui, r: Rect, id: impl Hash, bot: bool) -> Response {
+    let resp = ui.interact(r, ui.id().with(("seat", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter();
+    let hot = dark_face(p, &resp, r, r.height() / 2.0);
+    let ink = if bot { mix(Color32::from_rgb(0xc8, 0xbc, 0xb0), Color32::WHITE, hot) } else { mix(col::GOLD2, Color32::WHITE, 0.5 * hot) };
+    let text = if bot { "+ Bot" } else { "Sit" };
+    p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font((r.height() * 0.56).clamp(12.5, 17.0)), ink);
+    said(&resp, text);
+    resp
+}
+
+/// Who's in a seat, under it: the plate their name's on (`lit`: mine, or whose turn it is).
+pub fn name_plate(p: &Painter, r: Rect, lit: bool) {
+    let round = (r.height() / 2.0).min(12.0);
+    fill(p, r, round, 1, |_, y| mix(TOP, FOOT, y).gamma_multiply(0.95));
+    gold_rim(p, r, round, if lit { 1.75 } else { 1.0 }, if lit { 1.0 } else { 0.0 });
+}
+
+/// A small button with a picture on it (`on` while what it opens is open): what colour to draw that in.
+pub fn icon_button(ui: &mut egui::Ui, r: Rect, id: impl Hash, on: bool, tip: &str) -> (Response, Color32) {
+    let resp = ui.interact(r, ui.id().with(("icon", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let ink = if on {
+        gold_face(ui.painter(), &resp, r, 9.0);
+        INK
+    } else {
+        let hot = dark_face(ui.painter(), &resp, r, 9.0);
+        mix(col::TEXT, Color32::WHITE, hot)
+    };
+    said(&resp, tip);
+    (if tip.is_empty() { resp } else { resp.on_hover_text(tip) }, ink)
+}
+
+/// The dark a bar along the top of a page is on, down from it, with its gold line.
+pub fn top_bar(p: &Painter, bar: Rect) {
+    super::vgrad(p, bar, Color32::from_rgb(28, 16, 16), Color32::from_rgb(14, 8, 10));
+    p.rect_filled(Rect::from_min_max(pos2(bar.left(), bar.bottom() - 1.0), bar.max), CornerRadius::ZERO, col::GOLD_DARK);
+}
+
 /// Nothing to press just now: its words, and why it's quiet.
 pub fn quiet_button(p: &Painter, r: Rect, text: &str, size: f32) {
     fill(p, r, 10.0, 1, |_, y| mix(c(34, 24, 22), c(26, 18, 17), y));
@@ -480,19 +650,26 @@ pub fn window(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec2, nam
         metal(&p, r.left_top() + vec2(26.0, 38.0), Align2::LEFT_CENTER, name, theme::display_font("anton", 28.0), &GOLD, 0.7, None);
         let g = super::lobby::fitted(&p, about, theme::font(15.0), col::MUTED, r.width() - 52.0, 1);
         p.galley(r.left_top() + vec2(26.0, 66.0 - g.size().y / 2.0), g, col::MUTED);
-        let x = Rect::from_center_size(r.right_top() + vec2(-32.0, 32.0), vec2(34.0, 34.0));
-        let cross = ui.interact(x, ui.id().with("shut"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close (Esc)");
-        let hot = dark_face(&p, &cross, x, 9.0);
-        let ink = mix(col::MUTED, Color32::WHITE, hot);
-        for d in [vec2(5.0, 5.0), vec2(5.0, -5.0)] {
-            p.line_segment([x.center() - d, x.center() + d], egui::Stroke::new(2.0f32, ink));
-        }
+        let shut = cross(ui, Rect::from_center_size(r.right_top() + vec2(-32.0, 32.0), vec2(34.0, 34.0)));
         inside(ui, Rect::from_min_max(r.min + vec2(26.0, 90.0), r.max - vec2(26.0, 26.0)));
-        if cross.clicked() || beside.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if shut.clicked() || beside.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             open = false;
         }
     });
     open
+}
+
+/// The cross that shuts something.
+pub fn cross(ui: &mut egui::Ui, x: Rect) -> Response {
+    let resp = ui.interact(x, ui.id().with("shut"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close (Esc)");
+    let p = ui.painter();
+    let ink = mix(col::MUTED, Color32::WHITE, dark_face(p, &resp, x, 9.0));
+    let far = x.width() * 0.15;
+    for d in [vec2(far, far), vec2(far, -far)] {
+        p.line_segment([x.center() - d, x.center() + d], egui::Stroke::new(2.0f32, ink));
+    }
+    said(&resp, "Close");
+    resp
 }
 
 /// Something to slide: a groove filled with gold as far as `k` (0 to 1), and a knob on it. Whether it was moved.
@@ -514,6 +691,32 @@ pub fn slider(ui: &mut egui::Ui, r: Rect, id: impl Hash, k: &mut f32) -> bool {
     rim(p, knob, big, 1.25, |_, out, _| mix(Color32::from_rgb(96, 50, 8), Color32::from_rgb(255, 250, 226), 0.5 - 0.5 * out.y));
     resp.widget_info(|| egui::WidgetInfo::slider(true, *k as f64, ""));
     (*k - was).abs() > f32::EPSILON
+}
+
+/// Something that's on or off: what it is, a line about it, and a switch at its right end, on a panel of its own (all of it's pressed).
+pub fn switch(ui: &mut egui::Ui, r: Rect, id: impl Hash, on: &mut bool, name: &str, about: &str) {
+    let resp = ui.interact(r, ui.id().with(("switch", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        *on = !*on;
+    }
+    let ctx = ui.ctx().clone();
+    let k = ctx.animate_bool_with_time(resp.id.with("on"), *on, 0.14);
+    let hot = ctx.animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+    let p = ui.painter();
+    panel(p, r, 12.0, col::GOLD, 0.25 * k + 0.35 * hot);
+    let s = Rect::from_center_size(pos2(r.right() - 46.0, r.center().y), vec2(56.0, 30.0));
+    fill(p, s, 15.0, 1, |_, y| mix(mix(c(10, 6, 7), c(38, 26, 23), y), mix(c(255, 206, 104), c(200, 124, 30), y), k));
+    rim(p, s, 15.0, 1.25, |_, out, _| mix(col::GOLD_DARK, col::GOLD2, 0.25 + 0.5 * k * (-out.y).max(0.0)));
+    let knob = Rect::from_center_size(pos2(egui::lerp(s.left() + 15.0..=s.right() - 15.0, k), s.center().y), vec2(24.0, 24.0));
+    p.circle_filled(knob.center() + vec2(0.0, 1.5), 12.5, Color32::from_black_alpha(130));
+    fill(p, knob, 12.0, 6, |x, y| mix(mix(mix(c(170, 150, 138), Color32::WHITE, k), mix(c(110, 92, 84), c(226, 206, 170), k), y), Color32::WHITE, 0.5 * sheen(knob, x, y)));
+    let room = s.left() - 14.0 - r.left() - 18.0;
+    let g = super::lobby::fitted(p, name, theme::bold_font(16.5), col::TEXT, room, 1);
+    p.galley(pos2(r.left() + 18.0, r.center().y - 11.0 - g.size().y / 2.0), g, col::TEXT);
+    let g = super::lobby::fitted(p, about, theme::font(14.5), col::MUTED, room, 1);
+    p.galley(pos2(r.left() + 18.0, r.center().y + 12.0 - g.size().y / 2.0), g, col::MUTED);
+    let on = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, on, name));
 }
 
 // ---- Small things ----

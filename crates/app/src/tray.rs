@@ -869,6 +869,8 @@ fn tell_update_answers() {
                 &format!("Pyr {v} is out"),
                 &format!("Click Update at the top of Pyr's window, or right-click the Pyr icon by the clock and choose Update Pyr to {v}."),
             ),
+            // (Windows has room for a couple of lines: the window says it all.)
+            Checked::Held(v) => notify(&format!("Pyr {v} is out, but not for this PC yet"), "Windows won't open it until Microsoft knows it. Your Pyr works as ever, and it keeps checking."),
             Checked::Failed(e) => notify("Couldn't check for updates", &e),
         }
     }

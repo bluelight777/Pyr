@@ -2346,6 +2346,10 @@ impl PyrApp {
             match answer {
                 Checked::UpToDate => self.update_chip.told_up_to_date(),
                 Checked::Found(_) => self.update_chip.told_found(),
+                Checked::Held(v) => {
+                    self.engine.shared.state.write().toast(crate::held::words(&v), false);
+                    self.update_chip.told_up_to_date();
+                }
                 Checked::Failed(e) => {
                     self.engine.shared.state.write().toast(format!("Couldn't check for updates: {e}"), true);
                     self.update_chip.told_failed(e);
@@ -2366,6 +2370,12 @@ impl PyrApp {
             Status::Failed(e) => {
                 self.engine.shared.state.write().toast(format!("Update failed: {e}"), true);
                 self.updater.dismiss_error(self.update_seen.clone());
+            }
+            // (0.16.29) Windows won't open it on this PC yet: nothing was replaced, and Pyr's as it was.
+            Status::Held(version) => {
+                self.engine.shared.state.write().toast(crate::held::words(&version), false);
+                self.updater.dismiss_error(None);
+                self.update_seen = None;
             }
             // Something's off with the website (or Firelit hasn't signed the release file again
             // in a long while): say so, once each time it's found.

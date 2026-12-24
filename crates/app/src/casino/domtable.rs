@@ -309,25 +309,7 @@ fn back(p: &egui::Painter, r: Rect) {
 
 /// A button on the controls; true when it's clicked.
 fn button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, sub: Option<String>, fill: Color32, enabled: bool) -> bool {
-    let resp = ui.interact(r, ui.id().with(("domt", id)), Sense::click());
-    let p = ui.painter();
-    let bg = if !enabled { Color32::from_white_alpha(16) } else if resp.hovered() { fill.gamma_multiply(1.18) } else { fill };
-    p.rect_filled(r, theme::r(12), bg);
-    if enabled {
-        p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, Color32::from_white_alpha(40)), StrokeKind::Inside);
-    }
-    let dark = enabled && (fill == col::GOLD || fill == col::GOLD2);
-    let tc = if dark { Color32::from_rgb(0x2a, 0x10, 0x04) } else if enabled { Color32::WHITE } else { Color32::from_white_alpha(70) };
-    match sub {
-        Some(sub) => {
-            p.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, theme::bold_font(15.0), tc);
-            p.text(r.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, sub, theme::font(11.5), tc.gamma_multiply(0.8));
-        }
-        None => {
-            p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), tc);
-        }
-    }
-    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    super::look::action(ui, r, ("domt", id), text, sub.as_deref(), fill, enabled)
 }
 
 /// Solo's pozo, what's left to draw from (0.13.28's, measured): five tiles face down, fanned up
@@ -528,65 +510,18 @@ impl PyrApp {
     fn dom_strip(&mut self, ui: &mut egui::Ui, s: &ServerView, strip: Rect, tables: &[pyr_poker::net::DomSummary], at: Option<u64>) {
         let p = ui.painter().clone();
         vgrad(&p, strip, Color32::from_rgb(0x19, 0x10, 0x0a), Color32::from_rgb(0x0a, 0x07, 0x04));
-        p.text(pos2(strip.left() + 16.0, strip.top() + 21.0), Align2::LEFT_TOP, "TABLES", theme::bold_font(12.0), col::GOLD2);
-        p.text(pos2(strip.left() + 16.0, strip.top() + 39.0), Align2::LEFT_TOP, "pick one", theme::font(11.0), col::MUTED);
-        const CARD: Vec2 = vec2(170.0, 56.0);
-        let new_w = 120.0;
-        let new_r = Rect::from_min_size(pos2(strip.right() - 12.0 - new_w, strip.top() + 14.0), vec2(new_w, 44.0));
-        let mut x = strip.left() + 86.0;
-        let mut go = None;
-        for t in tables {
-            let r = Rect::from_min_size(pos2(x, strip.top() + 8.0), CARD);
-            x += CARD.x + 10.0;
-            if r.right() > new_r.left() - 6.0 {
-                break;
-            }
-            let on = Some(t.id) == at;
-            let resp = ui.interact(r, ui.id().with(("dom-table", t.id)), Sense::click());
-            if on {
-                super::vgrad_round(&p, r, 14.0, col::GOLD.gamma_multiply(0.40), col::GOLD.gamma_multiply(0.17));
-                p.rect_stroke(r, theme::r(14), Stroke::new(2.0f32, col::GOLD2), StrokeKind::Inside);
-            } else {
-                p.rect_filled(r, theme::r(14), Color32::from_white_alpha(if resp.hovered() { 22 } else { 11 }));
-                p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, Color32::from_white_alpha(50)), StrokeKind::Inside);
-            }
-            // YOU'RE HERE, or the seats open.
-            let seated = t.people + t.bots;
-            let open = SEATS.saturating_sub(seated);
-            let (words, fill, ink) = if on {
-                ("YOU'RE HERE".to_string(), col::GOLD2, Color32::from_rgb(0x2a, 0x10, 0x04))
-            } else if open == 0 {
-                ("FULL".to_string(), Color32::from_rgb(0x8a, 0x24, 0x1c), Color32::WHITE)
-            } else {
-                (format!("{open} OPEN"), Color32::from_rgb(0x1e, 0x6a, 0x3e), Color32::WHITE)
-            };
-            let g = p.layout_no_wrap(words, theme::bold_font(10.0), ink);
-            let pill = Rect::from_min_size(pos2(r.right() - 12.0 - g.size().x - 14.0, r.top() + 9.0), vec2(g.size().x + 14.0, 17.0));
-            // The name, as far as the pill (a long one goes under it, as 0.13.28's).
-            let name_color = if on { col::GOLD2 } else { Color32::WHITE };
-            let cut = p.with_clip_rect(Rect::from_min_max(r.min, pos2(pill.left() - 1.0, r.bottom())).intersect(p.clip_rect()));
-            cut.text(r.left_top() + vec2(14.0, 9.0), Align2::LEFT_TOP, &t.name, theme::bold_font(16.0), name_color);
-            p.rect_filled(pill, egui::CornerRadius::same(9), fill);
-            p.galley(pos2(pill.left() + 7.0, r.top() + 12.0), g, ink);
-            let dot = |i: usize| pos2(r.right() - 14.0 - (SEATS - 1 - i) as f32 * 13.0, r.top() + 40.0);
-            for i in 0..SEATS {
-                if i < seated {
-                    p.circle_filled(dot(i), 4.5, Color32::from_rgb(0x3a, 0xe0, 0x7a));
-                } else {
-                    p.circle_stroke(dot(i), 4.0, Stroke::new(1.0f32, Color32::from_white_alpha(110)));
-                }
-            }
-            // Its kind and ante (shorter where they'd run into the dots).
-            let room = dot(0).x - 4.5 - 6.0 - (r.left() + 14.0);
-            let color = if on { Color32::from_rgb(0xff, 0xe6, 0xa8) } else { Color32::from_rgb(0xdf, 0xb2, 0x4c) };
-            let kind = if t.kind == Kind::Pairs { "Pairs" } else { "Solo" };
-            let says = [format!("{kind} · ante {}", chips_text(t.ante)), format!("{kind} · {}", chips_text(t.ante)), format!("{kind} · {}", crate::poker::cards::chips_short(t.ante))];
-            let g = says.iter().map(|w| p.layout_no_wrap(w.clone(), theme::bold_font(12.5), color)).find(|g| g.size().x <= room).unwrap_or_else(|| p.layout_no_wrap(says[2].clone(), theme::bold_font(12.5), color));
-            p.galley(r.left_top() + vec2(14.0, 33.0), g, color);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
-                go = Some(t.id);
-            }
-        }
+        let new_w = 136.0;
+        let new_r = Rect::from_min_size(pos2(strip.right() - 14.0 - new_w, strip.center().y - 22.0), vec2(new_w, 44.0));
+        let cards: Vec<super::picker::Card> = tables
+            .iter()
+            .map(|t| {
+                // (Its kind and ante, shorter where they'd run into the dots.)
+                let kind = if t.kind == Kind::Pairs { "Pairs" } else { "Solo" };
+                let says = vec![format!("{kind} · ante {}", chips_text(t.ante)), format!("{kind} · {}", chips_text(t.ante)), format!("{kind} · {}", crate::poker::cards::chips_short(t.ante))];
+                super::picker::Card { id: t.id, name: t.name.clone(), says, seated: t.people + t.bots }
+            })
+            .collect();
+        let go = super::picker::row(ui, strip, &cards, SEATS, at, "dom-table", new_w + 24.0);
         if let Some(id) = go {
             self.dom_table_leave();
             self.poker.casino.domt.at = Some((s.key.clone(), id));
@@ -594,30 +529,27 @@ impl PyrApp {
             self.poker.casino.domt.watch_asked = Some(Instant::now());
         }
         // A new table: Pairs or Solo, at an ante I can put up.
-        let resp = ui.interact(new_r, ui.id().with("dom-new"), Sense::click());
+        let resp = super::look::dark_button(ui, new_r, "dom-new", "+ New table", 15.5);
         let open = self.poker.casino.domt.new_menu;
-        p.rect_filled(new_r, theme::r(12), Color32::from_white_alpha(if resp.hovered() || open { 40 } else { 26 }));
-        p.rect_stroke(new_r, theme::r(12), Stroke::new(1.0f32, Color32::from_white_alpha(40)), StrokeKind::Inside);
-        p.text(new_r.center(), Align2::CENTER_CENTER, "+ New table", theme::bold_font(15.0), col::TEXT);
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        if resp.clicked() {
             self.poker.casino.domt.new_menu = !open;
         }
         if self.poker.casino.domt.new_menu {
             let chips = chips_now(s);
             let mut picked = None;
             let menu = egui::Area::new(ui.id().with("dom-new-menu")).order(egui::Order::Foreground).fixed_pos(pos2(new_r.right() - 300.0, new_r.bottom() + 9.0)).show(ui.ctx(), |ui| {
-                egui::Frame::new().fill(Color32::from_rgb(0x1c, 0x18, 0x14)).stroke(Stroke::new(1.0f32, Color32::from_white_alpha(30))).corner_radius(theme::r(10)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                egui::Frame::new().fill(super::look::TOP).stroke(Stroke::new(1.5f32, col::GOLD_DARK)).corner_radius(theme::r(12)).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
                     ui.set_width(276.0);
-                    ui.label(egui::RichText::new("A new dominó table").font(theme::bold_font(14.5)).color(col::GOLD2));
-                    ui.label(egui::RichText::new("Pairs: two against two, partners facing. Solo: each for themselves.").font(theme::font(11.5)).color(col::MUTED));
+                    ui.label(egui::RichText::new("A new dominó table").font(theme::bold_font(18.0)).color(col::GOLD2));
+                    ui.label(egui::RichText::new("Pairs: two against two, partners facing. Solo: each for themselves.").font(theme::font(14.0)).color(col::MUTED));
                     for kind in [Kind::Pairs, Kind::Solo] {
                         ui.add_space(6.0);
-                        ui.label(egui::RichText::new(if kind == Kind::Pairs { "Pairs" } else { "Solo" }).font(theme::bold_font(12.5)).color(col::TEXT));
+                        ui.label(egui::RichText::new(if kind == Kind::Pairs { "Pairs" } else { "Solo" }).font(theme::bold_font(15.0)).color(col::TEXT));
                         ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                             for ante in pyr_poker::domroom::ANTES {
                                 let ok = ante <= chips;
-                                let b = egui::Button::new(egui::RichText::new(chips_text(ante)).font(theme::font(13.0)).color(if ok { col::TEXT } else { Color32::from_white_alpha(70) })).fill(Color32::from_white_alpha(if ok { 18 } else { 8 })).corner_radius(theme::r(6)).min_size(vec2(40.0, 28.0));
+                                let b = egui::Button::new(egui::RichText::new(chips_text(ante)).font(theme::bold_font(15.0)).color(if ok { col::TEXT } else { Color32::from_white_alpha(70) })).fill(Color32::from_white_alpha(if ok { 18 } else { 8 })).corner_radius(theme::r(6)).min_size(vec2(52.0, 34.0));
                                 if ui.add_enabled(ok, b).clicked() {
                                     picked = Some((kind, ante));
                                 }
@@ -640,16 +572,17 @@ impl PyrApp {
     /// The plate by the table: the kind and the table's name, the ante (the pot in a hand); in a
     /// hand, the doubling cube under it.
     fn dom_info(&self, p: &egui::Painter, v: &DomView, table: Rect, k: f32) {
-        let r = Rect::from_min_size(pos2(table.left() - 22.0 * k - 150.0, table.top() + 53.0 * k), vec2(150.0, 54.0));
-        p.rect_filled(r, theme::r(10), Color32::from_black_alpha(190));
+        let r = Rect::from_min_size(pos2(table.left() - 22.0 * k - 172.0, table.top() + 53.0 * k), vec2(172.0, 60.0));
+        super::look::name_plate(p, r, false);
         let kind = if v.kind == Kind::Pairs { "PAIRS" } else { "SOLO" };
-        p.text(r.left_top() + vec2(10.0, 8.0), Align2::LEFT_TOP, format!("{kind} · {}", v.name), theme::bold_font(11.0), col::MUTED);
+        let name = super::lobby::fitted(p, &format!("{kind} · {}", v.name), theme::bold_font(14.0), col::MUTED, r.width() - 24.0, 1);
+        p.galley(r.left_top() + vec2(12.0, 9.0), name, col::MUTED);
         let playing = v.hand.as_ref().is_some_and(|h| h.over.is_none()) || v.stage == DomStage::Settled;
         let big = match (&v.hand, playing) {
             (Some(h), true) => format!("Pot {}", chips_text(v.ante * h.seats.len() as u64 * h.mult as u64)),
             _ => format!("Ante {}", chips_text(v.ante)),
         };
-        p.text(r.left_top() + vec2(10.0, 25.0), Align2::LEFT_TOP, big, theme::bold_font(17.0), col::GOLD2);
+        p.text(r.left_top() + vec2(12.0, 28.0), Align2::LEFT_TOP, big, theme::bold_font(19.0), col::GOLD2);
         // The cube: what a ¡Doblo! would take the stake to, and whose it is to turn.
         let Some(h) = &v.hand else { return };
         if h.kind == Kind::Solo && h.seats.len() > 2 {
@@ -677,7 +610,7 @@ impl PyrApp {
                 if mine == Some(side) { format!("×{} · yours to double", h.mult) } else { format!("×{} · theirs", h.mult) }
             }
         };
-        p.text(c + vec2(0.0, 29.0), Align2::CENTER_CENTER, who, theme::font(10.5), col::MUTED);
+        p.text(c + vec2(0.0, 29.0), Align2::CENTER_CENTER, who, theme::font(13.0), col::MUTED);
     }
 
     /// The line on the felt: each tile where it lies (the newest sliding in from whoever laid it,
@@ -785,38 +718,31 @@ impl PyrApp {
             (Some(h), Some(_)) if h.kind == Kind::Pairs => if place % 2 == 0 { col::GOLD } else { TEAL },
             _ => SEAT_COLORS[seat as usize],
         };
-        p.rect_filled(boxed, theme::r(10), Color32::from_black_alpha(185));
-        let border = if turn { Stroke::new(2.5f32, col::GOLD2) } else { Stroke::new(1.0f32, Color32::from_white_alpha(28)) };
-        p.rect_stroke(boxed, theme::r(10), border, StrokeKind::Inside);
+        super::look::name_plate(&p, boxed, turn);
         p.rect_filled(Rect::from_min_size(pos2(plate.left() + 6.5, c.y - 20.0), vec2(4.0, 40.0)), theme::r(2), color);
         let face_c = plate.left_center() + vec2(39.0, 0.0);
         let fr = 20.0;
         let Some(x) = x else {
             // An open seat.
-            p.text(pos2(plate.left() + 19.0, c.y), Align2::LEFT_CENTER, "Open seat", theme::font(13.5), Color32::from_white_alpha(110));
             let sitting = v.my_seat.is_some();
-            let bot = Rect::from_min_size(pos2(plate.left() + 109.0, c.y - 12.0), vec2(57.0, 24.0));
-            if !sitting {
-                let sit = Rect::from_min_size(pos2(plate.left() + 56.0, c.y - 12.0), vec2(46.0, 24.0));
-                let resp = ui.interact(sit, ui.id().with(("dom-sit", seat)), Sense::click());
-                p.rect_filled(sit, theme::r(8), Color32::from_black_alpha(if resp.hovered() { 120 } else { 200 }));
-                p.rect_stroke(sit, theme::r(8), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.8)), StrokeKind::Inside);
-                p.text(sit.center(), Align2::CENTER_CENTER, "SIT", theme::bold_font(11.5), col::GOLD2);
+            let bot = Rect::from_center_size(pos2(plate.left() + 129.0, c.y), vec2(74.0, 32.0));
+            if sitting {
+                p.text(pos2(plate.left() + 19.0, c.y), Align2::LEFT_CENTER, "Open", theme::font(15.0), Color32::from_white_alpha(150));
+            } else {
+                let resp = super::look::seat_button(ui, Rect::from_center_size(pos2(plate.left() + 53.0, c.y), vec2(62.0, 32.0)), ("dom-sit", seat), false);
                 // (No words on SIT: 0.13.28 has none, pointed at.)
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.engine.poker(&s.key, ToServer::DomSit { table: v.id, seat });
                 }
             }
-            let resp = ui.interact(bot, ui.id().with(("dom-bot", seat)), Sense::click());
-            p.rect_filled(bot, theme::r(8), if resp.hovered() { Color32::from_rgb(0x3d, 0x5f, 0xc4) } else { Color32::from_white_alpha(22) });
-            p.text(bot.center(), Align2::CENTER_CENTER, "+ BOT", theme::bold_font(11.5), Color32::WHITE);
+            let resp = super::look::seat_button(ui, bot, ("dom-bot", seat), true);
             if resp.on_hover_text("Seat a Havana regular here: they play with the house's chips").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 self.engine.poker(&s.key, ToServer::DomBot { table: v.id, seat, add: true });
             }
             return;
         };
         if x.bot {
-            crate::poker::table::bot_face(&p, face_c, fr, &x.name, pyr_poker::bots::Level::Regular);
+            crate::poker::cast::bot_face(&p, face_c, fr, &x.name, pyr_poker::bots::Level::Regular);
             let resp = ui.interact(plate, ui.id().with(("dom-botplate", seat)), Sense::click()).on_hover_text(format!("{}: a Havana regular, playing with the house's chips. Right-click to ask them to leave.", x.name));
             if v.stage != DomStage::Playing {
                 resp.context_menu(|ui| {
@@ -839,9 +765,9 @@ impl PyrApp {
             arc(&p, face_c, fr + 4.0, frac, Stroke::new(2.5f32, ring));
         }
         let name = if x.name.chars().count() > 13 { format!("{}…", x.name.chars().take(12).collect::<String>()) } else { x.name.clone() };
-        p.text(face_c + vec2(29.0, -9.0), Align2::LEFT_CENTER, name, theme::bold_font(14.0), if me { col::GOLD2 } else { col::TEXT });
+        p.text(face_c + vec2(29.0, -9.0), Align2::LEFT_CENTER, name, theme::bold_font(15.5), if me { col::GOLD2 } else { col::TEXT });
         let (status, tint) = self.dom_status(v, seat, &x, pos);
-        p.text(face_c + vec2(29.0, 11.0), Align2::LEFT_CENTER, status, theme::font(12.0), tint);
+        p.text(face_c + vec2(29.0, 11.0), Align2::LEFT_CENTER, status, theme::font(13.5), tint);
         // Their tiles, face down beside them (mine are along the bottom); everyone's at the end.
         let (Some(h), Some(i)) = (hand, pos) else { return };
         // (Mine are along the bottom, and not shown again at the end: 0.13.28's; everyone else's
@@ -958,15 +884,29 @@ impl PyrApp {
     /// The words on the felt between hands.
     fn dom_welcome(&self, p: &egui::Painter, v: &DomView, table: Rect, k: f32) {
         let c = pos2(table.center().x, table.center().y + 7.0 * k);
-        let box_r = Rect::from_center_size(c, vec2(274.0, 95.0));
-        // (0.13.28's box is darker: black at 170, measured against the felt beside it.)
-        p.rect_filled(box_r, theme::r(12), Color32::from_black_alpha(170));
         // (A hand's coming: 0.13.28 says so while it gathers.)
         let title = if v.stage == DomStage::Gathering { "Next hand: put up your chips" } else { "Sit down and put up the ante to play" };
-        super::glow_text(p, c - vec2(0.0, 21.0), Align2::CENTER_CENTER, title, theme::bold_font(20.0), col::GOLD2, Color32::from_black_alpha(200));
         let rules = if v.kind == Kind::Pairs { "Two against two, partners facing. Double-nine, ten tiles each." } else { "Each for themselves. Double-nine, ten tiles each; three or fewer draw from the pozo." };
-        p.text(c + vec2(0.0, 9.0), Align2::CENTER_CENTER, rules, theme::font(13.0), col::MUTED);
-        p.text(c + vec2(0.0, 29.0), Align2::CENTER_CENTER, "Capicúa pays half again · Chiva pays double · ¡Doblo! up to ×8", theme::font(12.5), Color32::from_rgb(0xe8, 0xb7, 0x52));
+        // (0.16.29: its panel as big as its words, which ran out of 0.13.28's on both sides; and they're cut into lines where the felt's narrow.)
+        let room = (table.width() * (FELT.max.x - FELT.min.x) - 48.0).max(240.0);
+        let lay = |text: &str, font: egui::FontId, ink: Color32| {
+            let mut job = egui::text::LayoutJob::simple(text.to_string(), font, ink, room);
+            job.halign = egui::Align::Center;
+            p.layout_job(job)
+        };
+        let lines = [
+            lay(title, theme::bold_font(21.0), col::GOLD2),
+            lay(rules, theme::font(15.0), col::TEXT),
+            lay("Capicúa pays half again · Chiva pays double · ¡Doblo! up to ×8", theme::font(15.0), Color32::from_rgb(0xe8, 0xb7, 0x52)),
+        ];
+        let size = lines.iter().fold(vec2(0.0, 0.0), |a, g| vec2(a.x.max(g.size().x), a.y + g.size().y)) + vec2(0.0, 12.0);
+        super::look::panel(p, Rect::from_center_size(c, size + vec2(40.0, 30.0)), 14.0, col::GOLD, 0.2);
+        let mut y = c.y - size.y / 2.0;
+        for g in lines {
+            let h = g.size().y;
+            p.galley(pos2(c.x, y), g, col::TEXT);
+            y += h + 6.0;
+        }
     }
 
     /// The hand over: how it ended and who won, on the felt; mine called out big.
@@ -984,12 +924,12 @@ impl PyrApp {
         p.rect_stroke(r_box, theme::r(14), Stroke::new(2.0f32, if bonus { col::EMBER } else { col::GOLD }), StrokeKind::Inside);
         let (size, edge) = if bonus { (28.0, col::EMBER) } else { (24.0, Color32::from_black_alpha(120)) };
         super::glow_text(&p, r_box.center() - vec2(0.0, 12.5), Align2::CENTER_CENTER, &r.how, theme::bold_font(size), col::GOLD2, edge);
-        p.text(r_box.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, result_line(&names, r.pot, r.bonus_pct, r.mult), theme::font(13.0), col::TEXT);
+        p.text(r_box.center() + vec2(0.0, 18.0), Align2::CENTER_CENTER, result_line(&names, r.pot, r.bonus_pct, r.mult), theme::font(15.0), col::TEXT);
         // A tranque: who had the fewest pips.
         if let Some(Over::Blocked { pips, .. }) = &h.over {
             // (Each side, or in Solo each player by their place: "P1: 52  ·  P2: 15", 0.13.28's.)
             let each: Vec<String> = pips.iter().enumerate().map(|(i, n)| format!("{}{}: {n}", if h.kind == Kind::Pairs { "Side " } else { "P" }, i + 1)).collect();
-            p.text(pos2(r_box.center().x, r_box.bottom() + 14.0), Align2::CENTER_CENTER, format!("Tranque: fewest pips wins  ({})", each.join("  ·  ")), theme::font(12.0), col::MUTED);
+            p.text(pos2(r_box.center().x, r_box.bottom() + 14.0), Align2::CENTER_CENTER, format!("Tranque: fewest pips wins  ({})", each.join("  ·  ")), theme::font(14.5), col::TEXT);
         }
         // Mine, once.
         if self.poker.casino.domt.told == Some(v.round_no) {
@@ -1146,12 +1086,11 @@ impl PyrApp {
     fn dom_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<DomView>, bar: Rect, clock: u64, now: Instant) {
         let p = ui.painter().clone();
         let v = &live.view;
-        p.rect_filled(bar, theme::r(18), Color32::from_black_alpha(216));
-        p.rect_stroke(bar, theme::r(18), Stroke::new(1.0f32, Color32::from_white_alpha(22)), StrokeKind::Inside);
+        super::look::tray(&p, bar);
         let typing = ui.ctx().wants_keyboard_input();
         let go = super::keys::pressed(ui.ctx(), super::keys::Move::DomGo) && !typing;
         let say = |text: String, color: Color32| {
-            p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(15.0), color);
+            p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(17.0), color);
         };
         let kind = if v.kind == Kind::Pairs { "Pairs" } else { "Solo" };
         let Some(me) = v.my_seat else {

@@ -11,7 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, ColorImage, Key, Mesh, Modifiers, Order, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, ColorImage, Key, Mesh, Modifiers, Order, Painter, Pos2, Rect, Sense, Shape, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use image::RgbaImage;
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
@@ -20,7 +20,8 @@ use pyr_poker::bots::Level;
 use pyr_poker::net::{SeatView, ToServer};
 
 use crate::app::PyrApp;
-use crate::casino::col;
+use crate::casino::lobby::fitted;
+use crate::casino::{col, look};
 use crate::theme;
 
 include!("cast_art.rs");
@@ -549,9 +550,14 @@ pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: 
 
 /// A small one of somebody, in a ring of their own (`r0` across the half), a little bigger as they're pointed at (`near`, 0 to 1).
 pub fn small(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, near: f32) {
-    p.circle_filled(at + vec2(0.0, 2.0), r0 + 3.5, Color32::from_black_alpha(110));
-    p.circle_filled(at, r0 + 2.5 + near, ring);
+    framed(p, who, at, r0, ring, 4.0, near);
+}
+
+/// The same, their ring `wide` across.
+pub fn framed(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, wide: f32, near: f32) {
+    p.circle_filled(at + vec2(0.0, 2.0), r0 + wide, Color32::from_black_alpha(110));
     room(p, at, r0, near, 0.0);
+    look::ring(p, at, r0 + 0.75 * wide + near, wide + near, ring);
     let ctx = p.ctx();
     let Some(tex) = tex(ctx, who.key, Cut::Small(step(r0 * 1.06 * ctx.pixels_per_point()))) else { return };
     let big = r0 * (1.0 + 0.06 * near);
@@ -668,25 +674,10 @@ fn beside(who: &Avatar, by: i32) -> &'static Avatar {
     &avatars::ALL[(i + by).rem_euclid(n) as usize]
 }
 
-/// A wide button of the casino's: gold, or quiet.
-fn button(ui: &mut egui::Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, words: &str, gold: bool) -> egui::Response {
-    let resp = ui.interact(r, ui.id().with(("cast", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let near = ui.ctx().animate_bool_with_time(resp.id.with("near"), resp.hovered(), 0.1);
-    let down = resp.is_pointer_button_down_on();
-    let p = ui.painter();
-    let r = r.translate(vec2(0.0, if down { 1.0 } else { -near }));
-    let round = theme::r((r.height() / 2.0).min(14.0) as u8);
-    if gold {
-        glow(p, r.center(), r.width() * 0.62, GOLD, 0.10 + 0.12 * near);
-        p.rect_filled(r.translate(vec2(0.0, 2.5)), round, Color32::from_rgb(0x6e, 0x42, 0x0c));
-        p.rect_filled(r, round, crate::casino::mix(Color32::from_rgb(0xe9, 0xa2, 0x35), Color32::from_rgb(0xff, 0xc4, 0x5c), near));
-        p.text(r.center(), Align2::CENTER_CENTER, words, theme::bold_font(15.0), Color32::from_rgb(0x2a, 0x17, 0x04));
-    } else {
-        p.rect_filled(r, round, Color32::from_white_alpha(14 + (16.0 * near) as u8));
-        p.rect_stroke(r, round, Stroke::new(1.0f32, Color32::from_white_alpha(34)), StrokeKind::Inside);
-        p.text(r.center(), Align2::CENTER_CENTER, words, theme::bold_font(14.0), col::TEXT);
-    }
-    resp
+/// A button of the casino's: gold, or its lacquer.
+fn button(ui: &mut egui::Ui, r: Rect, id: impl std::hash::Hash, words: &str, gold: bool) -> egui::Response {
+    let size = if words.chars().count() == 1 { 24.0 } else if r.height() > 40.0 { 17.5 } else { 15.5 };
+    if gold { look::gold_button(ui, r, ("cast", id), words, size) } else { look::dark_button(ui, r, ("cast", id), words, size) }
 }
 
 /// The dark of the house behind either window, the fire low in it. Whether what's behind it was clicked.
@@ -749,20 +740,20 @@ impl PyrApp {
             let left = whole.center().x - w / 2.0;
             let p = ui.painter().clone();
             let top = whole.top() + 26.0;
-            p.text(pos2(left, top), Align2::LEFT_TOP, "Who are you tonight?", theme::bold_font(30.0), col::TEXT);
+            look::metal(&p, pos2(left, top + 18.0), Align2::LEFT_CENTER, "WHO ARE YOU TONIGHT?", theme::display_font("anton", 36.0), &look::GOLD, 0.7, None);
             let close = Rect::from_center_size(pos2(left + w - 18.0, top + 18.0), vec2(36.0, 36.0));
-            if button(ui, close, "close", "×", false).on_hover_text("Close (Esc)").clicked() {
+            if look::cross(ui, close).clicked() {
                 self.poker.cast.all = false;
             }
             if let Some(Some(_)) = mine {
-                let r = Rect::from_min_size(pos2(close.left() - 172.0, top + 2.0), vec2(158.0, 32.0));
+                let r = Rect::from_min_size(pos2(close.left() - 182.0, top), vec2(168.0, 36.0));
                 if button(ui, r, "myself", "My own picture", false).on_hover_text("Play as yourself again, with your picture from Pyr").clicked() {
                     self.play_as(s, None);
                 }
             }
-            let words = p.layout(WORLD.join("\n"), theme::font(14.5), col::MUTED, (w - 330.0).max(300.0));
-            let list_top = top + 48.0 + words.size().y + 16.0;
-            p.galley(pos2(left, top + 46.0), words, col::MUTED);
+            let words = p.layout(WORLD.join("\n"), theme::font(16.0), col::TEXT, (w - 330.0).max(300.0));
+            let list_top = top + 54.0 + words.size().y + 16.0;
+            p.galley(pos2(left, top + 52.0), words, col::TEXT);
             let list = Rect::from_min_max(pos2(left, list_top), pos2(left + w + 14.0, whole.bottom()));
             let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(list));
             egui::ScrollArea::vertical().id_salt("cast-list").auto_shrink([false, false]).show(&mut ui2, |ui| {
@@ -773,13 +764,13 @@ impl PyrApp {
                     // (One more than a row holds sits in it with the rest, a little closer, not on a row of their own.)
                     let (cols, cw) = if them.len() == cols + 1 && w / them.len() as f32 >= 118.0 { (them.len(), w / them.len() as f32) } else { (cols, cw) };
                     ui.add_space(if i == 0 { 4.0 } else { 16.0 });
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
                     let p = ui.painter();
-                    let g = p.layout_no_wrap(set.name.to_string(), theme::bold_font(17.0), col::GOLD2);
+                    let g = p.layout_no_wrap(set.name.to_uppercase(), theme::display_font("bebas", 26.0), col::GOLD2);
                     let x = r.left() + g.size().x + 14.0;
                     p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, col::GOLD2);
-                    let line = format!("{}. {}", set.place, set.line);
-                    p.with_clip_rect(r.intersect(p.clip_rect())).text(pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, line, theme::font(13.5), col::MUTED);
+                    let line = fitted(p, &format!("{}. {}", set.place, set.line), theme::font(15.0), col::MUTED, r.right() - x, 1);
+                    p.galley(pos2(x, r.center().y + 1.0 - line.size().y / 2.0), line, col::MUTED);
                     ui.add_space(6.0);
                     for row in them.chunks(cols) {
                         let (r, _) = ui.allocate_exact_size(vec2(w, 172.0), Sense::hover());
@@ -799,9 +790,10 @@ impl PyrApp {
                             if plated(who) {
                                 ctx.request_repaint_after(Duration::from_millis(33));
                             }
-                            p.text(pos2(cr.center().x, cr.bottom() - 26.0), Align2::CENTER_CENTER, who.name, theme::bold_font(13.0), if me { col::GOLD2 } else { col::TEXT });
+                            let name = fitted(p, who.name, theme::bold_font(14.5), if me { col::GOLD2 } else { col::TEXT }, cw - 4.0, 1);
+                            p.galley(pos2(cr.center().x - name.size().x / 2.0, cr.bottom() - 27.0 - name.size().y / 2.0), name, col::TEXT);
                             if me {
-                                p.text(pos2(cr.center().x, cr.bottom() - 9.0), Align2::CENTER_CENTER, "You", theme::bold_font(11.5), col::GOLD);
+                                p.text(pos2(cr.center().x, cr.bottom() - 8.0), Align2::CENTER_CENTER, "You", theme::bold_font(13.5), col::GOLD);
                             }
                             if resp.on_hover_text(who.line).clicked() {
                                 self.poker.cast.one = Some(One::new(who, None));
@@ -927,10 +919,19 @@ impl PyrApp {
                 ui.set_opacity(come);
                 let set = who.set.map(|i| &SETS[i as usize]);
                 let company = set.map_or("The dealers", |s| s.name);
-                ui.label(egui::RichText::new(company).font(theme::bold_font(13.5)).color(col::GOLD));
+                ui.label(egui::RichText::new(company.to_uppercase()).font(theme::display_font("bebas", 21.0)).color(col::GOLD));
                 ui.add_space(2.0);
-                ui.label(egui::RichText::new(who.name).font(theme::bold_font(34.0)).color(col::TEXT));
-                ui.add_space(2.0);
+                // (Their name in gold, as big as the column takes.)
+                let mut size = 42.0;
+                let room = ui.available_width() - 6.0;
+                let wide = ui.painter().layout_no_wrap(who.name.to_uppercase(), theme::display_font("anton", size), col::TEXT).size().x;
+                if wide > room {
+                    size *= room / wide;
+                }
+                let (r, name) = ui.allocate_exact_size(vec2(ui.available_width(), size * 1.35), Sense::hover());
+                look::metal(ui.painter(), pos2(r.left() + 2.0, r.center().y), Align2::LEFT_CENTER, &who.name.to_uppercase(), theme::display_font("anton", size), &look::GOLD, 0.6, look::gleam(t as f64, 7.0, 0.0));
+                name.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, who.name));
+                ui.add_space(4.0);
                 ui.label(egui::RichText::new(who.line).font(theme::font(16.5)).color(col::GOLD2));
                 if let Some(by) = &one.played_by {
                     ui.add_space(6.0);
@@ -943,20 +944,19 @@ impl PyrApp {
                     if words.is_empty() {
                         continue;
                     }
-                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
                     let p = ui.painter();
-                    p.text(r.left_center(), Align2::LEFT_CENTER, what, theme::font(14.0), col::MUTED);
-                    p.text(r.left_center() + vec2(78.0, 0.0), Align2::LEFT_CENTER, words, theme::bold_font(14.5), col::TEXT);
+                    p.text(r.left_center(), Align2::LEFT_CENTER, what, theme::font(15.0), col::MUTED);
+                    p.text(r.left_center() + vec2(78.0, 0.0), Align2::LEFT_CENTER, words, theme::bold_font(15.5), col::TEXT);
                 }
                 ui.add_space(22.0);
                 let w = ui.available_width().min(330.0);
                 if who.set.is_none() {
                     ui.label(egui::RichText::new("One of the five who deal here. Whoever's free takes a new table, so you never know who you'll get.").font(theme::font(14.0)).color(col::MUTED));
                 } else if let Some(mine) = mine {
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 50.0), Sense::hover());
                     if mine.is_some_and(|m| m.key == who.key) {
-                        ui.painter().rect_stroke(r, theme::r(14), Stroke::new(1.5f32, col::GOLD.gamma_multiply(0.6)), StrokeKind::Inside);
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "This is you tonight", theme::bold_font(15.0), col::GOLD2);
+                        look::quiet_button(ui.painter(), r, "This is you tonight", 16.5);
                     } else if button(ui, r, "be", &format!("Play as {}", who.name), true).clicked() {
                         self.play_as(s, Some(who));
                     }
@@ -964,7 +964,7 @@ impl PyrApp {
                     ui.label(egui::RichText::new("This server's Pyr is an older one: nobody can sit down as them here until it's updated.").font(theme::font(14.0)).color(col::MUTED));
                 }
                 ui.add_space(12.0);
-                let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+                let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
                 if self.poker.cast.all {
                     close |= button(ui, r, "back", "Everybody", false).clicked();
                 } else if button(ui, r, "all", "See everybody", false).clicked() {
@@ -973,7 +973,7 @@ impl PyrApp {
                 }
             });
             let x = Rect::from_center_size(pos2(whole.right() - 36.0, whole.top() + 36.0), vec2(36.0, 36.0));
-            if button(ui, x, "close", "×", false).on_hover_text("Close (Esc)").clicked() {
+            if look::cross(ui, x).clicked() {
                 close = true;
                 self.poker.cast.all = false;
             }
@@ -992,8 +992,7 @@ impl PyrApp {
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         let near = ui.ctx().animate_bool_with_time(resp.id.with("near"), resp.hovered(), 0.12);
         let p = ui.painter().with_clip_rect(Rect::from_min_max(r.min - vec2(0.0, 24.0), r.max).intersect(ui.clip_rect()));
-        p.rect_filled(r, theme::r(14), crate::casino::mix(Color32::from_rgb(0x24, 0x18, 0x16), Color32::from_rgb(0x36, 0x22, 0x1a), near));
-        p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.30 + 0.35 * near)), StrokeKind::Inside);
+        look::panel(&p, r, 14.0, col::GOLD, 0.6 * near);
         let x = match mine {
             Some(me) => {
                 small(&p, me, pos2(r.left() + 58.0, r.center().y + 6.0), 32.0, col::GOLD, near);
@@ -1015,12 +1014,12 @@ impl PyrApp {
             None if w < 520.0 => ("Who will you be?".to_string(), format!("There are {} of them", avatars::ALL.len())),
             None => ("Who will you be at the table?".to_string(), format!("{} to choose from, each with a story. Click anyone to see them from head to toe.", avatars::ALL.len())),
         };
-        let words = p.with_clip_rect(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - 118.0, r.bottom())).intersect(p.clip_rect()));
-        let line = words.layout(line, theme::font(13.5), col::MUTED, (r.right() - 124.0 - x).max(60.0));
-        let top = r.center().y - (24.0 + line.size().y) / 2.0;
-        words.text(pos2(x, top), Align2::LEFT_TOP, head, theme::bold_font(16.0), col::TEXT);
-        words.galley(pos2(x, top + 24.0), line, col::MUTED);
-        let b = Rect::from_center_size(pos2(r.right() - 62.0, r.center().y), vec2(94.0, 34.0));
+        let room = (r.right() - 138.0 - x).max(60.0);
+        let (head, line) = (fitted(&p, &head, theme::bold_font(17.5), col::TEXT, room, 1), fitted(&p, &line, theme::font(15.0), col::MUTED, room, 2));
+        let top = r.center().y - (head.size().y + 3.0 + line.size().y) / 2.0;
+        p.galley(pos2(x, top + head.size().y + 3.0), line, col::MUTED);
+        p.galley(pos2(x, top), head, col::TEXT);
+        let b = Rect::from_center_size(pos2(r.right() - 72.0, r.center().y), vec2(108.0, 40.0));
         let change = button(ui, b, "who", if mine.is_some() { "Change" } else { "Choose" }, mine.is_none());
         if resp.clicked() || change.clicked() {
             self.poker.cast.all = true;

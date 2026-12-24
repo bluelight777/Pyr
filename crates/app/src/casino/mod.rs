@@ -20,6 +20,7 @@ pub mod bjtable;
 pub mod blackjack;
 pub mod bonfire;
 pub mod chat;
+pub mod chips;
 pub mod cheer;
 pub mod craps;
 pub mod crapstable;
@@ -37,6 +38,7 @@ pub mod levels;
 pub mod keys;
 pub mod lobby;
 pub mod look;
+mod pages;
 pub(crate) mod pokerroom;
 pub mod picker;
 pub mod menubar;
@@ -242,6 +244,8 @@ pub struct CasinoUi {
     /// The size picked for it, to be kept once the frame's over; and whether the way to pick one is open.
     pub size_set: Option<u16>,
     pub size_menu: bool,
+    /// The tier picked on the VIP Club's road, to see what it gives.
+    pub vip_pick: Option<usize>,
     /// The lobby's pictures that move (0.16.30).
     pub scenes: scene::Scenes,
 }
@@ -306,6 +310,7 @@ impl Default for CasinoUi {
             recent_set: None,
             size_set: None,
             size_menu: false,
+            vip_pick: None,
             scenes: Default::default(),
         }
     }
@@ -520,38 +525,9 @@ pub fn glow_text(p: &egui::Painter, at: Pos2, align: Align2, text: &str, font: e
     p.text(at, align, text, font, color);
 }
 
-/// A chip seen from above, with its value on it.
+/// A chip, with its value on it: by itself, `lift` for one that's off the felt.
 pub fn flat_chip(p: &egui::Painter, c: Pos2, r: f32, value: u64, lift: bool) {
-    let (base, edge) = chip_colors(value);
-    if lift {
-        p.circle_filled(c + vec2(0.0, 3.0), r, Color32::from_black_alpha(110));
-    }
-    p.circle_filled(c, r, base);
-    for k in 0..8 {
-        let a = k as f32 / 8.0 * std::f32::consts::TAU;
-        let q = c + vec2(a.cos(), a.sin()) * r * 0.82;
-        p.add(Shape::convex_polygon(
-            {
-                let w = 0.16;
-                let (a1, a2) = (a - w, a + w);
-                vec![c + vec2(a1.cos(), a1.sin()) * r * 0.98, c + vec2(a2.cos(), a2.sin()) * r * 0.98, c + vec2(a2.cos(), a2.sin()) * r * 0.66, c + vec2(a1.cos(), a1.sin()) * r * 0.66]
-            },
-            edge,
-            Stroke::NONE,
-        ));
-        let _ = q;
-    }
-    p.circle_filled(c, r * 0.62, base);
-    p.circle_stroke(c, r * 0.62, Stroke::new(1.0f32, edge.gamma_multiply(0.8)));
-    let label = chip_label(value);
-    let text = if base.r() as u32 + base.g() as u32 + base.b() as u32 > 500 { Color32::from_rgb(0x20, 0x1a, 0x14) } else { Color32::WHITE };
-    // (A long one smaller, to fit across the chip, but never under 7: 0.13.28's.)
-    let mut size = (r * 0.62).max(8.0);
-    let w = p.layout_no_wrap(label.clone(), theme::bold_font(size), text).size().x;
-    if w > r * 1.1 {
-        size = (size * r * 1.1 / w).max(7.0);
-    }
-    p.text(c, Align2::CENTER_CENTER, label, theme::bold_font(size), text);
+    chips::one(p, c, r, value, lift);
 }
 
 /// What a chip says on it: 1, 5, 25, 100, 500, then 1K, 5K, 25K, 100K, 500K, 1000K, 5000K (as
@@ -604,7 +580,7 @@ pub fn chip_stack_centred(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
         return;
     }
     let n = stack_of(amount).len() as f32;
-    chip_stack(p, c + vec2(0.0, (n - 1.0) * r * 0.22 / 2.0), r, amount);
+    chip_stack(p, c + vec2(0.0, (n - 1.0) * r * chips::STEP / 2.0), r, amount);
 }
 
 /// Chips for an amount, stacked (biggest at the bottom), drawn from above at `c`.
@@ -612,12 +588,10 @@ pub fn chip_stack(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
     if amount == 0 {
         return;
     }
-    let chips = stack_of(amount);
-    for (i, v) in chips.iter().enumerate() {
-        flat_chip(p, c + vec2(0.0, -(i as f32) * r * 0.22), r, *v, i == 0);
-    }
-    if chips.len() > 1 || amount != chips[0] {
-        chips_tag(p, c + vec2(0.0, -(chips.len() as f32) * r * 0.22 - r - 9.0), amount);
+    let them = stack_of(amount);
+    chips::stack(p, c, r, &them, chips::STEP, "");
+    if them.len() > 1 || amount != them[0] {
+        chips_tag(p, c + vec2(0.0, -(them.len() as f32) * r * chips::STEP - r - 9.0), amount);
     }
 }
 
@@ -634,18 +608,16 @@ fn chips_tag(p: &egui::Painter, at: Pos2, amount: u64) {
 pub const PILE_SHOWN: usize = 12;
 
 /// How much higher each chip of a pile sits than the one under it, in chip radii (0.13.26: "the
-/// chips in a pile stand a little taller, so a pile reads as a pile"; a stack worked out from an
-/// amount keeps 0.22).
-const PILE_STEP: f32 = 0.3;
+/// chips in a pile stand a little taller, so a pile reads as a pile"; 0.16.29's chips are as thick
+/// as that by themselves).
+const PILE_STEP: f32 = chips::STEP;
 
 /// A pile of chips as they were put down (0.13.24's, measured off 0.13.28's screen): the first
 /// at the bottom, each chip its own (a stack of 25s stays a stack of 25s), the last twelve drawn
 /// when there are more, and what they all come to on a tag once there's more than one.
 pub fn chip_pile(p: &egui::Painter, c: Pos2, r: f32, chips: &[u64]) {
     let shown = &chips[chips.len().saturating_sub(PILE_SHOWN)..];
-    for (i, v) in shown.iter().enumerate() {
-        flat_chip(p, c + vec2(0.0, -(i as f32) * r * PILE_STEP), r, *v, i == 0);
-    }
+    self::chips::stack(p, c, r, shown, PILE_STEP, "");
     if chips.len() > 1 {
         chips_tag(p, c + vec2(0.0, -(shown.len() as f32) * r * PILE_STEP - r - 9.0), chips.iter().sum());
     }
@@ -848,10 +820,9 @@ impl PyrApp {
 
     fn casino_top_bar(&mut self, ui: &mut egui::Ui, s: &ServerView, game: Game, bar: Rect) {
         let p = ui.painter().clone();
-        vgrad(&p, bar, Color32::from_rgb(0x1b, 0x16, 0x24), Color32::from_rgb(0x0e, 0x0c, 0x14));
-        p.line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0f32, col::GOLD_DARK));
-        let back = Rect::from_min_size(bar.left_top() + vec2(12.0, 11.0), vec2(104.0, 34.0));
-        if ui.put(back, egui::Button::new(RichText::new("‹ Casino").font(theme::bold_font(13.5)).color(col::TEXT)).fill(Color32::from_white_alpha(14)).corner_radius(theme::r(8))).clicked() {
+        look::top_bar(&p, bar);
+        let back = Rect::from_min_size(bar.left_top() + vec2(12.0, 9.0), vec2(106.0, 38.0));
+        if look::dark_button(ui, back, "back", "‹ Casino", 16.0).clicked() {
             self.poker.casino.game = None;
             self.poker.casino.hold = None;
             self.poker.tab = crate::poker::Tab::Floor;
@@ -863,45 +834,43 @@ impl PyrApp {
         }
         let c = &s.poker.casino;
         let mut x = bar.right() - 12.0;
-        let mut button = |ui: &mut egui::Ui, w: f32, on: bool, tip: &str| -> (egui::Response, Rect) {
-            let r = Rect::from_min_size(pos2(x - w, bar.top() + 11.0), vec2(w, 34.0));
+        let mut button = |ui: &mut egui::Ui, w: f32, on: bool, tip: &str| -> (egui::Response, Rect, Color32) {
+            let r = Rect::from_min_size(pos2(x - w, bar.top() + 9.0), vec2(w, 38.0));
             x -= w + 8.0;
-            let resp = ui.interact(r, ui.id().with(("casino-bar", tip)), Sense::click());
-            let fill = if on { col::GOLD.gamma_multiply(0.85) } else if resp.hovered() { Color32::from_white_alpha(30) } else { Color32::from_white_alpha(14) };
-            ui.painter().rect_filled(r, theme::r(8), fill);
-            (resp.on_hover_text(tip), r)
+            let (resp, ink) = look::icon_button(ui, r, ("casino-bar", tip), on, tip);
+            (resp, r, ink)
         };
         // Fullscreen, streamer mode, sound, keys (as 0.13.28 has them, from the right).
         let fs = self.poker.casino.fullscreen;
-        let (resp, r) = button(ui, 38.0, fs, if fs { "Leave fullscreen (Esc)" } else { "Fullscreen: just the casino, the whole screen (F11)" });
-        crate::icons::fullscreen(&p, r.shrink(10.0), if fs { col::NIGHT } else { col::TEXT }, fs);
+        let (resp, r, ink) = button(ui, 40.0, fs, if fs { "Leave fullscreen (Esc)" } else { "Fullscreen: just the casino, the whole screen (F11)" });
+        crate::icons::fullscreen(&p, r.shrink(11.0), ink, fs);
         if resp.clicked() {
             self.poker.casino.fullscreen = !fs;
         }
         let streamer = self.streamer_mode();
-        let (resp, r) = button(ui, 38.0, streamer, if streamer { "Streamer mode is on: your cards at poker stay face down until you peek, invite links are hidden, and the game is laid out for a stream. Click for its layout." } else { "Streamer mode, for when you're live: click to set it up" });
-        crate::icons::eye(&p, r.shrink(10.0), if streamer { col::NIGHT } else { col::TEXT });
+        let (resp, r, ink) = button(ui, 40.0, streamer, if streamer { "Streamer mode is on: your cards at poker stay face down until you peek, invite links are hidden, and the game is laid out for a stream. Click for its layout." } else { "Streamer mode, for when you're live: click to set it up" });
+        crate::icons::eye(&p, r.shrink(10.5), ink);
         if resp.clicked() {
             self.poker.casino.stream_menu = if self.poker.casino.stream_menu.is_some() { None } else { Some(r) };
         }
         // The games' volume (0.13.4): its slider and Sound off, under the speaker.
         let mute = self.poker.casino.mute;
-        let (resp, r) = button(ui, 38.0, false, if mute { "Sound off: click for the volume" } else { "Volume" });
+        let (resp, r, ink) = button(ui, 40.0, false, if mute { "Sound off: click for the volume" } else { "Volume" });
         if mute {
-            crate::icons::speaker_off(&p, r.shrink(9.0), col::MUTED);
+            crate::icons::speaker_off(&p, r.shrink(10.0), ink);
         } else {
-            crate::icons::speaker(&p, r.shrink(9.0), col::TEXT);
+            crate::icons::speaker(&p, r.shrink(10.0), ink);
         }
         self.games_volume_menu(&resp);
         let keys_open = matches!(self.ui.dialog, Some(crate::app::Dialog::CasinoKeys(_)));
-        let (resp, r) = button(ui, 38.0, keys_open, "Keys: this game's (and every game's), set as you like");
-        menubar::top_bar_keyboard_icon(&p, r.center(), if keys_open { col::NIGHT } else { col::TEXT });
+        let (resp, r, ink) = button(ui, 40.0, keys_open, "Keys: this game's (and every game's), set as you like");
+        menubar::top_bar_keyboard_icon(&p, r.center(), ink);
         if resp.clicked() {
             self.ui.dialog = Some(crate::app::Dialog::CasinoKeys(keys::KeysWindow::new(Some(keys::Section::of(game)))));
         }
         let sized = self.poker.casino.size_menu;
-        let (resp, r) = button(ui, 38.0, sized, "Bigger or smaller: everything in the casino");
-        size::letters(&p, r, if sized { col::NIGHT } else { col::TEXT });
+        let (resp, r, ink) = button(ui, 40.0, sized, "Bigger or smaller: everything in the casino");
+        size::letters(&p, r, ink);
         if resp.clicked() {
             self.poker.casino.size_menu = !sized;
         }
@@ -909,16 +878,17 @@ impl PyrApp {
         // How many rounds this Pyr checked.
         let problems = !c.problems.is_empty();
         let text = if problems { format!("⚠ {} round{} didn't check out", c.problems.len(), if c.problems.len() == 1 { "" } else { "s" }) } else { format!("✓ {} checked", chips_text(c.checked)) };
-        let w = 26.0 + text.chars().count() as f32 * 7.4;
-        let (resp, r) = button(ui, w, false, "Every round is played from the house's secret seed and one from your Pyr. Afterwards the house shows its seed, and your Pyr plays the round again to be sure. Click to see how.");
-        p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(12.5), if problems { col::LOSE } else { col::WIN });
+        let text = p.layout_no_wrap(text, theme::bold_font(14.5), if problems { col::LOSE } else { col::WIN });
+        let w = 26.0 + text.size().x;
+        let (resp, r, _) = button(ui, w, false, "Every round is played from the house's secret seed and one from your Pyr. Afterwards the house shows its seed, and your Pyr plays the round again to be sure. Click to see how.");
+        p.galley(r.center() - text.size() / 2.0, text, col::WIN);
         if resp.clicked() {
             self.poker.casino.fairness_open = true;
         }
         // At a table: invite someone to it (0.13.6).
         if let Some(table) = self.casino_invite_table(s, game) {
-            let (resp, r) = button(ui, 92.0, false, "Invite someone here to this table");
-            p.text(r.center(), Align2::CENTER_CENTER, "+ Invite", theme::bold_font(13.0), col::TEXT);
+            let (resp, r, ink) = button(ui, 98.0, false, "Invite someone here to this table");
+            p.text(r.center(), Align2::CENTER_CENTER, "+ Invite", theme::bold_font(15.0), ink);
             self.invite_list(&resp, s, table);
         }
         // My chips: a bet comes off at once; a win goes on as the round settles, counting up.
@@ -948,14 +918,14 @@ impl PyrApp {
         let t = chips_text(shown.round() as u64);
         // (Bigger in streamer mode: the bankroll is what a stream's viewers watch.)
         let streaming = self.streamer_mode();
-        let (fs, ph) = if streaming { (22.0, 42.0) } else { (17.0, 38.0) };
-        let w = 52.0 + chips_text(target.max(real)).len() as f32 * fs * 0.56;
+        let (fs, ph) = if streaming { (24.0, 44.0) } else { (19.0, 40.0) };
+        let w = 56.0 + chips_text(target.max(real)).len() as f32 * fs * 0.57;
         let r = Rect::from_min_size(pos2(x - w, bar.center().y - ph / 2.0), vec2(w, ph));
         let counting = (shown.round() as u64) < target;
-        p.rect_filled(r, theme::r(19), Color32::from_black_alpha(140));
-        p.rect_stroke(r, theme::r(19), Stroke::new(if counting { 1.5f32 } else { 1.0 }, if counting { col::GOLD } else { col::GOLD_DARK }), StrokeKind::Inside);
-        flat_chip(&p, r.left_center() + vec2(19.0, 0.0), 12.0, 1_000, false);
-        p.text(r.left_center() + vec2(38.0, 0.0), Align2::LEFT_CENTER, t, theme::bold_font(fs), if counting { col::WIN } else { col::GOLD2 });
+        look::fill(&p, r, ph / 2.0, 1, |_, y| mix(Color32::from_rgb(10, 6, 7), Color32::from_rgb(32, 21, 19), y));
+        look::gold_rim(&p, r, ph / 2.0, 1.25, if counting { 1.0 } else { 0.15 });
+        flat_chip(&p, r.left_center() + vec2(22.0, -1.0), 13.0, 1_000, false);
+        p.text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, t, theme::bold_font(fs), if counting { col::WIN } else { col::GOLD2 });
         let bal = r;
         // Streamer mode: how the session's going, since streamer mode came on (chips up or
         // down), beside the balance.
@@ -1000,9 +970,16 @@ impl PyrApp {
             }
             _ => (game.name().to_string(), game.pitch().to_string()),
         };
+        // (As much of what it is as there's room for; none of it, and the name by itself, where that'd be a word or two.)
+        let x = back.right() + 16.0;
+        let room = r.left() - 14.0 - x;
         let words = p.with_clip_rect(Rect::from_min_max(bar.min, pos2(r.left() - 14.0, bar.max.y)));
-        words.text(pos2(back.right() + 16.0, bar.center().y - 8.0), Align2::LEFT_CENTER, name, theme::bold_font(17.0), col::GOLD2);
-        words.text(pos2(back.right() + 16.0, bar.center().y + 11.0), Align2::LEFT_CENTER, pitch, theme::font(12.0), col::MUTED);
+        let about = room > 220.0;
+        look::metal(&words, pos2(x, bar.center().y - if about { 9.0 } else { 0.0 }), Align2::LEFT_CENTER, &name.to_uppercase(), theme::display_font("anton", 20.0), &look::GOLD, 0.35, None);
+        if about {
+            let g = lobby::fitted(&p, &pitch, theme::font(14.0), col::MUTED, room, 1);
+            p.galley(pos2(x, bar.center().y + 13.0 - g.size().y / 2.0), g, col::MUTED);
+        }
         // The gain, floating up off the balance.
         if let Some((g, since)) = self.poker.casino.gain {
             let k = since.elapsed().as_secs_f32() / 1.8;

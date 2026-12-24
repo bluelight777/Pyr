@@ -57,25 +57,7 @@ pub struct RlTableUi {
 
 /// A button on the controls; true when it's clicked.
 fn button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, sub: Option<String>, fill: Color32, enabled: bool) -> bool {
-    let resp = ui.interact(r, ui.id().with(("rlt", id)), Sense::click());
-    let p = ui.painter();
-    let bg = if !enabled { Color32::from_white_alpha(16) } else if resp.hovered() { fill.gamma_multiply(1.18) } else { fill };
-    p.rect_filled(r, theme::r(12), bg);
-    if enabled {
-        p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, Color32::from_white_alpha(40)), StrokeKind::Inside);
-    }
-    let dark = enabled && (fill == col::GOLD || fill == col::GOLD2);
-    let tc = if dark { Color32::from_rgb(0x2a, 0x10, 0x04) } else if enabled { Color32::WHITE } else { Color32::from_white_alpha(70) };
-    match sub {
-        Some(sub) => {
-            p.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, theme::bold_font(15.0), tc);
-            p.text(r.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, sub, theme::font(11.5), tc.gamma_multiply(0.8));
-        }
-        None => {
-            p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), tc);
-        }
-    }
-    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    super::look::action(ui, r, ("rlt", id), text, sub.as_deref(), fill, enabled)
 }
 
 /// Where each seat's chips sit on a spot shared with others: mine in the middle, the others
@@ -264,7 +246,7 @@ impl PyrApp {
                 y += big * 1.95 + 14.0;
             }
         }
-        p.text(pos2(side.left(), y), Align2::LEFT_CENTER, "LAST NUMBERS", theme::bold_font(12.5), col::MUTED);
+        p.text(pos2(side.left(), y), Align2::LEFT_CENTER, "LAST NUMBERS", theme::display_font("bebas", 19.0), col::GOLD2);
         y += 12.0;
         let ball = (side.width() / 16.0).clamp(14.0, 22.0);
         let step = ball * 2.0 + 6.0;
@@ -278,7 +260,7 @@ impl PyrApp {
             p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(ball * 0.82), Color32::WHITE);
         }
         if hist.is_empty() {
-            p.text(pos2(side.left(), y + 16.0), Align2::LEFT_CENTER, "None yet", theme::font(14.0), theme::DIM());
+            p.text(pos2(side.left(), y + 16.0), Align2::LEFT_CENTER, "None yet", theme::font(15.5), col::MUTED);
             y += 40.0;
         } else {
             y += if hist.len() > per_row { step * 2.0 } else { step } + 8.0;
@@ -297,7 +279,7 @@ impl PyrApp {
                 }
                 x += w;
             }
-            p.text(pos2(bar.left(), bar.bottom() + 13.0), Align2::LEFT_CENTER, format!("Red {:.0}%  ·  Zero {:.0}%  ·  Black {:.0}%   (last {})", reds / total * 100.0, zeros / total * 100.0, blacks / total * 100.0, hist.len()), theme::font(13.0), col::MUTED);
+            p.text(pos2(bar.left(), bar.bottom() + 13.0), Align2::LEFT_CENTER, format!("Red {:.0}%  ·  Zero {:.0}%  ·  Black {:.0}%   (last {})", reds / total * 100.0, zeros / total * 100.0, blacks / total * 100.0, hist.len()), theme::font(14.5), col::TEXT);
         }
     }
 
@@ -464,13 +446,13 @@ impl PyrApp {
         p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, if me { col::GOLD } else { Color32::from_white_alpha(26) }), StrokeKind::Inside);
         let mark = Rect::from_min_size(r.left_top() + vec2(8.0, 8.0), vec2(5.0, r.height() - 16.0));
         p.rect_filled(mark, theme::r(3), color);
-        let f = (r.height() * 0.3).clamp(11.0, 14.5);
+        let f = (r.height() * 0.32).clamp(13.0, 16.5);
         match seat {
             Some(x) => {
                 let face_c = pos2(mark.right() + 8.0 + r.height() * 0.32, r.center().y);
                 let fr = r.height() * 0.32;
                 if x.bot {
-                    crate::poker::table::bot_face(&p, face_c, fr, &x.name, pyr_poker::bots::Level::Regular);
+                    crate::poker::cast::bot_face(&p, face_c, fr, &x.name, pyr_poker::bots::Level::Regular);
                 } else {
                     let face = self.face(ui.ctx(), s, &x.player);
                     crate::app::avatar(&p, face_c, fr, &x.player, &x.name, false, Color32::BLACK, face);
@@ -492,7 +474,7 @@ impl PyrApp {
                 } else {
                     ("no chips down".to_string(), Color32::from_white_alpha(110))
                 };
-                p.text(pos2(nx, r.center().y + f * 0.62), Align2::LEFT_CENTER, line, theme::font(f * 0.82), lc);
+                p.text(pos2(nx, r.center().y + f * 0.62), Align2::LEFT_CENTER, line, theme::font(f * 0.88), lc);
                 let mut right = r.right() - 10.0;
                 if x.ready && v.stage == RlStage::Betting {
                     let g = p.layout_no_wrap("READY".into(), theme::bold_font(f * 0.72), col::WIN);
@@ -515,22 +497,17 @@ impl PyrApp {
                 }
             }
             None => {
-                p.text(pos2(mark.right() + 14.0, r.center().y), Align2::LEFT_CENTER, "Open seat", theme::font(f * 0.9), Color32::from_white_alpha(110));
+                p.text(pos2(mark.right() + 14.0, r.center().y), Align2::LEFT_CENTER, "Open seat", theme::font(f * 0.95), Color32::from_white_alpha(150));
                 let sitting = v.my_seat.is_some();
                 let h = (r.height() - 16.0).min(30.0);
                 let br = Rect::from_min_size(pos2(r.right() - 10.0 - 76.0, r.center().y - h / 2.0), vec2(76.0, h));
-                let bresp = ui.interact(br, ui.id().with(("rl-addbot", i)), Sense::click());
-                p.rect_filled(br, theme::r(8), if bresp.hovered() { Color32::from_rgb(0x3d, 0x5f, 0xc4) } else { Color32::from_white_alpha(18) });
-                p.text(br.center(), Align2::CENTER_CENTER, "+ BOT", theme::bold_font(12.0), if bresp.hovered() { Color32::WHITE } else { Color32::from_white_alpha(150) });
+                let bresp = super::look::seat_button(ui, br, ("rl-addbot", i), true);
                 if bresp.on_hover_text("Seat a bot here: each bets its own way, with the house's chips").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.engine.poker(&s.key, ToServer::RlBot { table: v.id, seat: i, add: true });
                 }
                 if !sitting {
                     let sr = Rect::from_min_size(pos2(br.left() - 8.0 - 64.0, br.top()), vec2(64.0, h));
-                    let resp = ui.interact(sr, ui.id().with(("rl-sit", i)), Sense::click());
-                    p.rect_filled(sr, theme::r(8), if resp.hovered() { col::GOLD } else { Color32::from_black_alpha(170) });
-                    p.rect_stroke(sr, theme::r(8), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.6)), StrokeKind::Inside);
-                    p.text(sr.center(), Align2::CENTER_CENTER, "SIT", theme::bold_font(12.5), if resp.hovered() { Color32::BLACK } else { col::GOLD });
+                    let resp = super::look::seat_button(ui, sr, ("rl-sit", i), false);
                     if resp.on_hover_text("Sit here").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.poker.casino.rlt.desired = None;
                         self.engine.poker(&s.key, ToServer::RlSit { table: v.id, seat: i });
@@ -556,12 +533,11 @@ impl PyrApp {
     fn rl_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<RlView>, bar: Rect, settling: bool) {
         let p = ui.painter().clone();
         let v = &live.view;
-        p.rect_filled(bar, theme::r(18), Color32::from_black_alpha(185));
-        p.rect_stroke(bar, theme::r(18), Stroke::new(1.0f32, Color32::from_white_alpha(22)), StrokeKind::Inside);
+        super::look::tray(&p, bar);
         let left = v.ms_left.saturating_sub(live.at.elapsed().as_millis() as u64);
         let secs = left.div_ceil(1000);
         let say = |text: String, color: Color32| {
-            p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(15.0), color);
+            p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(17.0), color);
         };
         let Some(me) = v.my_seat else {
             let free = v.seats.iter().position(|x| x.is_none());
@@ -648,7 +624,7 @@ impl PyrApp {
             String::new()
         };
         if !hint.is_empty() {
-            p.text(pos2(bar.center().x, bar.top() - 12.0), Align2::CENTER_CENTER, hint, theme::font(12.5), col::MUTED);
+            p.text(pos2(bar.center().x, bar.top() - 14.0), Align2::CENTER_CENTER, hint, theme::font(15.0), col::TEXT);
         }
         // How long's left to bet: a line along the top of the controls.
         if v.stage == RlStage::Betting {

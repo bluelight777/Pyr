@@ -56,7 +56,7 @@ fn corner(i: usize) -> (Color32, Piece, &'static str) {
 }
 
 /// How much bigger each tier's medal is drawn, so they weigh the same (some have wings, some a ring of rays).
-const WEIGHT: [f32; 10] = [1.0, 1.0, 1.16, 1.0, 1.12, 1.12, 1.28, 1.16, 1.08, 1.24];
+pub(super) const WEIGHT: [f32; 10] = [1.0, 1.0, 1.16, 1.0, 1.12, 1.12, 1.28, 1.16, 1.08, 1.24];
 
 /// How far out each medal's round rim is, of how big its picture is.
 const DISC: [f32; 10] = [0.462, 0.462, 0.355, 0.462, 0.335, 0.375, 0.265, 0.255, 0.40, 0.255];

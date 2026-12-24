@@ -216,25 +216,7 @@ fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Card, appear:
 
 /// A button on the controls; true when it's clicked.
 fn button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, sub: Option<String>, fill: Color32, enabled: bool) -> bool {
-    let resp = ui.interact(r, ui.id().with(("bac", id)), Sense::click());
-    let p = ui.painter();
-    let bg = if !enabled { Color32::from_white_alpha(16) } else if resp.hovered() { fill.gamma_multiply(1.18) } else { fill };
-    p.rect_filled(r, theme::r(12), bg);
-    if enabled {
-        p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, Color32::from_white_alpha(40)), StrokeKind::Inside);
-    }
-    let dark = enabled && (fill == col::GOLD || fill == col::GOLD2);
-    let tc = if dark { Color32::from_rgb(0x2a, 0x10, 0x04) } else if enabled { Color32::WHITE } else { Color32::from_white_alpha(70) };
-    match sub {
-        Some(sub) => {
-            p.text(r.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, text, theme::bold_font(15.0), tc);
-            p.text(r.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, sub, theme::font(11.5), tc.gamma_multiply(0.8));
-        }
-        None => {
-            p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), tc);
-        }
-    }
-    enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    super::look::action(ui, r, ("bac", id), text, sub.as_deref(), fill, enabled)
 }
 
 /// The winner, called: "BANKER WINS", "PLAYER WINS", "TIE".
@@ -382,7 +364,7 @@ impl PyrApp {
                 glow_text(&p, at, Align2::CENTER_CENTER, &text, theme::bold_font(f), Color32::WHITE.gamma_multiply(a), color.gamma_multiply(0.7 * a));
                 let pairs: Vec<&str> = [(r.player_pair, "PLAYER PAIR"), (r.banker_pair, "BANKER PAIR")].iter().filter(|x| x.0).map(|x| x.1).collect();
                 if !pairs.is_empty() {
-                    p.text(plate.center_bottom() + vec2(0.0, 13.0 * k.max(0.8)), Align2::CENTER_CENTER, pairs.join("  ·  "), theme::bold_font((13.0 * k).max(10.0)), col::GOLD2.gamma_multiply(a));
+                    p.text(plate.center_bottom() + vec2(0.0, 13.0 * k.max(0.8)), Align2::CENTER_CENTER, pairs.join("  ·  "), theme::bold_font((16.0 * k).max(13.0)), col::GOLD2.gamma_multiply(a));
                 }
             }
         }
@@ -408,7 +390,7 @@ impl PyrApp {
             p.rect_stroke(r.shrink(5.0 * k), theme::r(14), Stroke::new(1.0f32, color.gamma_multiply(0.35)), StrokeKind::Inside);
             glow_text(p, c - vec2(0.0, 84.0 * k), Align2::CENTER_CENTER, name, theme::bold_font((22.0 * k).max(11.0)), color, color.gamma_multiply(0.35 + 0.1 * (time * 1.3).sin()));
         }
-        p.text(fit.at((688.0, 168.0)), Align2::CENTER_CENTER, "PUNTO BANCO", theme::bold_font((13.0 * k).max(9.0)), col::GOLD.gamma_multiply(0.5));
+        p.text(fit.at((688.0, 168.0)), Align2::CENTER_CENTER, "PUNTO BANCO", theme::bold_font((16.0 * k).max(12.0)), col::GOLD.gamma_multiply(0.6));
         // The shoe.
         let shoe = fit.at(SHOE_AT);
         let shoe_r = Rect::from_center_size(shoe, vec2(92.0, 62.0) * k);
@@ -431,7 +413,7 @@ impl PyrApp {
         let cell = (grid.width() / cols as f32).min(grid.height() / rows as f32);
         let count = |s: Side| history.iter().filter(|m| m.winner == s).count();
         let words = [(format!("BANKER {}", count(Side::Banker)), BANKER_RED), (format!("PLAYER {}", count(Side::Player)), PLAYER_BLUE), (format!("TIE {}", count(Side::Tie)), TIE_GREEN)];
-        let f = (11.0 * k).max(8.5);
+        let f = (13.5 * k).max(12.0);
         let mut x = r.left() + 12.0 * k;
         for (w, c) in words {
             let g = p.layout_no_wrap(w, theme::bold_font(f), c);
@@ -580,7 +562,7 @@ impl PyrApp {
             }
             let hit = hit.on_hover_text(spot.tip());
             let chips_r = (sr * if rad > 20.0 { 0.62 } else { 0.8 }).max(7.0);
-            let label_f = (if rad > 20.0 { 9.5 } else { 8.0 } * k).max(7.0);
+            let label_f = (if rad > 20.0 { 11.5 } else { 10.0 } * k).max(9.5);
             match (revealing, result_t) {
                 (true, Some((r, t, res))) => {
                     let stake = spot.of(&last);
@@ -610,9 +592,9 @@ impl PyrApp {
                                 let to = sc + vec2(sr * 0.45, sr * 0.2);
                                 chip_stack(&p, from + (to - from) * ease_out(u), chips_r, paid - stake);
                                 let lift = 10.0 * k * ease_out(u);
-                                glow_text(&p, sc - vec2(0.0, sr + 14.0 * k + lift), Align2::CENTER_CENTER, &format!("+{}", chips_text(paid - stake)), theme::bold_font((13.0 * k).max(10.0)), col::GOLD2, Color32::from_black_alpha(160));
+                                glow_text(&p, sc - vec2(0.0, sr + 14.0 * k + lift), Align2::CENTER_CENTER, &format!("+{}", chips_text(paid - stake)), theme::bold_font((17.0 * k).max(14.0)), col::GOLD2, Color32::from_black_alpha(160));
                             } else {
-                                p.text(sc - vec2(0.0, sr + 10.0 * k), Align2::CENTER_CENTER, "PUSH", theme::bold_font((10.0 * k).max(8.0)), Color32::from_white_alpha(200));
+                                p.text(sc - vec2(0.0, sr + 10.0 * k), Align2::CENTER_CENTER, "PUSH", theme::bold_font((13.0 * k).max(12.0)), Color32::from_white_alpha(200));
                             }
                         }
                     }
@@ -656,16 +638,15 @@ impl PyrApp {
         match seat {
             Some(x) => {
                 let name = if x.name.chars().count() > 12 { format!("{}…", x.name.chars().take(11).collect::<String>()) } else { x.name.clone() };
-                let f = (12.5 * k).clamp(10.5, 14.0);
+                let f = (14.0 * k).clamp(13.0, 18.0);
                 let w = f * 2.6 + name.chars().count() as f32 * f * 0.6 + if x.bot { f * 2.6 } else { 0.0 };
                 let plate = Rect::from_center_size(plate_c, vec2(w, f * 2.0));
-                p.rect_filled(plate, theme::r((f as u8).max(6)), Color32::from_black_alpha(if me { 230 } else { 200 }));
                 let ready = x.ready && v.stage == BacStage::Betting;
-                p.rect_stroke(plate, theme::r((f as u8).max(6)), Stroke::new(1.0f32, if me { col::GOLD } else if ready { col::WIN.gamma_multiply(0.7) } else { Color32::from_white_alpha(36) }), StrokeKind::Inside);
+                super::look::name_plate(&p, plate, me);
                 let face_c = plate.left_center() + vec2(f * 0.95, 0.0);
                 let fr = f * 0.72;
                 if x.bot {
-                    crate::poker::table::bot_face(&p, face_c, fr, &x.name, pyr_poker::bots::Level::Regular);
+                    crate::poker::cast::bot_face(&p, face_c, fr, &x.name, pyr_poker::bots::Level::Regular);
                 } else {
                     let face = self.face(ui.ctx(), s, &x.player);
                     crate::app::avatar(&p, face_c, fr, &x.player, &x.name, false, Color32::BLACK, face);
@@ -685,25 +666,19 @@ impl PyrApp {
                     });
                 }
                 if ready {
-                    p.text(plate.center_bottom() + vec2(0.0, 10.0 * k.max(0.8)), Align2::CENTER_CENTER, "READY", theme::bold_font((9.5 * k).max(8.0)), col::WIN.gamma_multiply(0.85));
+                    p.text(plate.center_bottom() + vec2(0.0, 10.0 * k.max(0.8)), Align2::CENTER_CENTER, "READY", theme::bold_font((12.0 * k).max(12.0)), col::WIN);
                 }
             }
             None => {
-                let f = (11.0 * k).clamp(9.5, 12.5);
+                let f = (13.0 * k).clamp(12.5, 17.0);
                 if !sitting {
-                    let sr = Rect::from_center_size(plate_c - vec2(f * 3.3, 0.0), vec2(f * 5.2, f * 1.9));
-                    let resp = ui.interact(sr, ui.id().with(("bac-sit", i)), Sense::click());
-                    p.rect_filled(sr, theme::r((f as u8).max(6)), if resp.hovered() { col::GOLD } else { Color32::from_black_alpha(170) });
-                    p.text(sr.center(), Align2::CENTER_CENTER, "SIT", theme::bold_font(f * 0.95), if resp.hovered() { Color32::BLACK } else { col::GOLD });
+                    let resp = super::look::seat_button(ui, Rect::from_center_size(plate_c - vec2(f * 2.8, 0.0), vec2(f * 4.6, f * 1.9)), ("bac-sit", i), false);
                     if resp.on_hover_text("Sit here").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         self.poker.casino.bact.desired = None;
                         self.engine.poker(&s.key, ToServer::BacSit { table: v.id, seat: i });
                     }
                 }
-                let br = Rect::from_center_size(plate_c + vec2(if sitting { 0.0 } else { f * 3.3 }, 0.0), vec2(f * 5.4, f * 1.9));
-                let bresp = ui.interact(br, ui.id().with(("bac-addbot", i)), Sense::click());
-                p.rect_filled(br, theme::r((f as u8).max(6)), if bresp.hovered() { Color32::from_rgb(0x3d, 0x5f, 0xc4) } else { Color32::from_black_alpha(150) });
-                p.text(br.center(), Align2::CENTER_CENTER, "+ BOT", theme::bold_font(f * 0.9), if bresp.hovered() { Color32::WHITE } else { Color32::from_white_alpha(140) });
+                let bresp = super::look::seat_button(ui, Rect::from_center_size(plate_c + vec2(if sitting { 0.0 } else { f * 2.8 }, 0.0), vec2(f * 5.2, f * 1.9)), ("bac-addbot", i), true);
                 if bresp.on_hover_text("Seat a bot here: each bets its own way, with the house's chips").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     self.engine.poker(&s.key, ToServer::BacBot { table: v.id, seat: i, add: true });
                 }
@@ -728,12 +703,11 @@ impl PyrApp {
     fn bac_controls(&mut self, ui: &mut egui::Ui, s: &ServerView, live: &pyr_engine::poker::SharedLive<BacView>, bar: Rect, now: Instant) {
         let p = ui.painter().clone();
         let v = &live.view;
-        p.rect_filled(bar, theme::r(18), Color32::from_black_alpha(185));
-        p.rect_stroke(bar, theme::r(18), Stroke::new(1.0f32, Color32::from_white_alpha(22)), StrokeKind::Inside);
+        super::look::tray(&p, bar);
         let left = v.ms_left.saturating_sub(live.at.elapsed().as_millis() as u64);
         let secs = left.div_ceil(1000);
         let say = |text: String, color: Color32| {
-            p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(15.0), color);
+            p.text(pos2(bar.left() + 22.0, bar.center().y), Align2::LEFT_CENTER, text, theme::bold_font(17.0), color);
         };
         let Some(me) = v.my_seat else {
             let free = v.seats.iter().position(|x| x.is_none());
@@ -813,7 +787,7 @@ impl PyrApp {
             String::new()
         };
         if !hint.is_empty() {
-            p.text(pos2(bar.center().x, bar.top() - 12.0), Align2::CENTER_CENTER, hint, theme::font(12.5), col::MUTED);
+            p.text(pos2(bar.center().x, bar.top() - 14.0), Align2::CENTER_CENTER, hint, theme::font(15.0), col::TEXT);
         }
         // How long's left to bet: a line along the top of the controls.
         if v.stage == BacStage::Betting {
