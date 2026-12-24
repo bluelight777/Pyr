@@ -159,7 +159,7 @@ impl PyrApp {
         acts: &mut Vec<Act>,
         close: &mut bool,
     ) {
-        ui.set_width(440.0);
+        crate::compact::dialog_width(ui, 440.0);
         let Some(s) = st.server(&key) else {
             *close = true;
             return;

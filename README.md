@@ -245,8 +245,10 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   people's pictures, how what's selected is marked, and outlines on buttons and boxes. Skins
   have no code, and Pyr checks every file (fonts included) before it uses one.
 - **A skin's pieces are yours to mix** (Skins → Yours, or Settings → Appearance): colors,
-  background, fonts, sounds, shapes and cursor can each be turned off or swapped for another
-  skin's, for each skin on its own. Save as my mix keeps the look under a name.
+  background, fonts, sounds, shapes, cursor and audio visualizer can each be turned off or swapped
+  for another skin's, for each skin on its own. Save as my mix keeps the look under a name.
+- **The audio visualizer** (0.16.28, there too) is how voices look by people's names: bars, a
+  spectrum, a wave, dots or a glow, each shown moving, or one a skin brings in its own colors.
 - Skins can bring a **mouse pointer** (over Pyr's window only), as big or small as you like
   it (50 to 300%). Always use my normal cursor, in
   Settings → Appearance, turns them all off.
@@ -353,6 +355,11 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   Pyr** once there's one) looks right away instead of waiting. An update brings only what
   changed (0.16.26): some 10 MB where the setup is over 100, made ready while your call goes on,
   so Pyr's gone for a second or two.
+- **Compact mode** (0.16.28): the button at the top of the window folds Pyr to a slim one, to keep
+  beside a game. Who's in your call and who's talking, a friend's screen, your chats and messages,
+  and your mic, headphones, soundboard, screen and camera buttons, all in it; a pin keeps it over
+  your other windows. The same button opens Pyr out again, and each window goes back to where you
+  had it. What has no room in it (Settings, apps) opens the full window meanwhile.
 - On Windows it lives by the clock (closing the window keeps you in voice), and can start
   with Windows, straight into the tray.
 - **A custom status** (0.16.25), like Discord's: a few words, an emoji or both, by your name and
@@ -709,8 +716,8 @@ Open them with the gear next to your name:
 - **Notifications**: sounds and their volume (with Test), whether deleting a message asks
   first, and what you've muted.
 - **Windows** (on Windows): the icon by the clock, starting with Windows, and **Quit Pyr**.
-- **Appearance**: the skin Pyr wears (Campfire, Pyr's own, or one from the Library), and
-  trying one you're making in a folder.
+- **Appearance**: the full window or the compact one, the skin Pyr wears (Campfire, Pyr's own,
+  or one from the Library), and trying one you're making in a folder.
 - **Claude**: sets up the Claude connector in the Claude app (or gives the line for Claude
   Code), for making skins and apps with Claude.
 - **About**: the version, **Report a bug**, whether error reports go by themselves (on unless

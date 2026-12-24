@@ -111,7 +111,8 @@ impl PyrApp {
             return None;
         }
         const GAP: f32 = 6.0;
-        let col_w = (crate::chat::PICKER_W - GAP) / 2.0;
+        let picker = crate::chat::picker_w(ui.ctx());
+        let col_w = (picker - GAP) / 2.0;
         let gifs: Vec<ServerGif> = s.info.gifs.clone();
         egui::ScrollArea::vertical().id_salt("server-gifs").max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
             // Two columns, each GIF at its own height, each going under the shorter column.
@@ -127,7 +128,7 @@ impl PyrApp {
                 })
                 .collect();
             let total = heights[0].max(heights[1]);
-            let (area, _) = ui.allocate_exact_size(vec2(crate::chat::PICKER_W, total), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(vec2(picker, total), Sense::hover());
             for (g, &(c, y, h)) in gifs.iter().zip(&places) {
                 let r = Rect::from_min_size(area.min + vec2(c as f32 * (col_w + GAP), y), vec2(col_w, h));
                 if !ui.is_rect_visible(r) {

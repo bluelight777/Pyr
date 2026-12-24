@@ -109,7 +109,7 @@ impl PyrApp {
         // (Calling: a moving picture moves.)
         let face = self.face_moving(ctx, s, &c.from, true);
         let screen = ctx.content_rect();
-        let w = 340.0;
+        let w = 340f32.min(screen.width() - 16.0);
         // Slides in from above as it starts ringing.
         let age = c.since.elapsed().as_secs_f32();
         let ease = 1.0 - (1.0 - (age / 0.28).clamp(0.0, 1.0)).powi(3);
@@ -260,6 +260,8 @@ impl PyrApp {
             .frame(egui::Frame::new().fill(CALL_TINT).inner_margin(egui::Margin::symmetric(16, 0)))
             .show_inside(ui, |ui| {
                 let r = ui.max_rect();
+                // (Compact mode's window: who, and the one button.)
+                let slim = r.width() < 440.0;
                 let t = ui.input(|i| i.time) as f32;
                 let center = pos2(r.left() + 16.0, r.center().y);
                 let face = self.face(ui.ctx(), s, &with);
@@ -270,13 +272,13 @@ impl PyrApp {
                     (None, 1) => format!("{name} is in a call, waiting for you"),
                     (None, n) => format!("{n} people are in a call: {name} and {}", if n == 2 { "one more".to_string() } else { format!("{} more", n - 1) }),
                 };
-                crate::emoji::paint_text(ui.painter(), pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, &text, theme::bold_font(14.0), theme::TEXT(), Some(r.width() - 260.0));
+                crate::emoji::paint_text(ui.painter(), pos2(r.left() + 42.0, r.center().y), Align2::LEFT_CENTER, &text, theme::bold_font(14.0), theme::TEXT(), Some(r.width() - if slim { 138.0 } else { 260.0 }));
                 let mut x = r.right();
                 let key = s.key.clone();
                 // (0.16.16: no Join with video with the camera chosen as Off)
                 let camera_off = st.settings.camera_off();
                 for (label, video, fill, hot) in [("Join with video", true, theme::ELEV2(), theme::LINE()), ("Join call", false, GREEN, GREEN_HOT)] {
-                    if video && camera_off {
+                    if video && (camera_off || slim) {
                         continue;
                     }
                     let galley = ui.painter().layout_no_wrap(label.to_string(), theme::bold_font(13.0), Color32::WHITE);
@@ -311,7 +313,7 @@ impl PyrApp {
         acts: &mut Vec<Act>,
         close: &mut bool,
     ) {
-        ui.set_width(440.0);
+        crate::compact::dialog_width(ui, 440.0);
         let Some(s) = st.server(&key) else {
             *close = true;
             return;
@@ -431,7 +433,7 @@ impl PyrApp {
     }
 
     pub(crate) fn rename_group_dialog(&mut self, ui: &mut egui::Ui, key: String, channel: ChannelId, mut name: String, acts: &mut Vec<Act>, close: &mut bool) {
-        ui.set_width(400.0);
+        crate::compact::dialog_width(ui, 400.0);
         title(ui, "Name the group");
         field_label(ui, "Name");
         let r = input(ui, &mut name, "Leave empty to name it after who's in it");
@@ -455,7 +457,7 @@ impl PyrApp {
     }
 
     pub(crate) fn leave_group_dialog(&mut self, ui: &mut egui::Ui, key: String, channel: ChannelId, name: &str, acts: &mut Vec<Act>, close: &mut bool) {
-        ui.set_width(420.0);
+        crate::compact::dialog_width(ui, 420.0);
         title(ui, &format!("Leave {name}?"));
         ui.label(RichText::new("You won't see what's said in it any more, and can only come back if someone in it adds you.").color(theme::MUTED()));
         ui.add_space(14.0);

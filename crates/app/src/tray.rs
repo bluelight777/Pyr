@@ -85,6 +85,8 @@ const CMD_ONLINE: usize = 8;
 const CMD_IDLE: usize = 9;
 const CMD_DND: usize = 10;
 const CMD_INVISIBLE: usize = 11;
+/// Compact mode, on or off (compact.rs).
+const CMD_COMPACT: usize = 12;
 
 struct State {
     tray: HWND,
@@ -745,6 +747,7 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
     };
     let leave = leave.map(|s| wide(&s));
     let check = |on: bool| -> MENU_ITEM_FLAGS { if on { MF_CHECKED } else { MF_UNCHECKED } };
+    let compact = engine.state().settings.compact;
     // My status, as my status menu in the window has it (Online: idle by itself when I'm away).
     // (`Mine`: `Status` here is the updater's.)
     use pyr_engine::idle::Status as Mine;
@@ -758,6 +761,7 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
         let Ok(menu) = CreatePopupMenu() else { return };
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN, w!("Open Pyr"));
         let _ = SetMenuDefaultItem(menu, CMD_OPEN as u32, 0);
+        let _ = AppendMenuW(menu, MF_STRING | check(compact), CMD_COMPACT, w!("Compact mode"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_ONLINE, w!("Online"));
         let _ = AppendMenuW(menu, MF_STRING, CMD_IDLE, w!("Idle"));
@@ -792,6 +796,12 @@ fn show_menu(tray: HWND, x: i32, y: i32) {
     };
     match cmd {
         CMD_OPEN => show_main(),
+        // (The window folds, or opens out, as it's next drawn.)
+        CMD_COMPACT => {
+            let settings = engine.state().settings.clone();
+            engine.update_settings(pyr_engine::config::Settings { compact: !compact, ..settings });
+            show_main();
+        }
         CMD_ONLINE => engine.set_status(Mine::Online),
         CMD_IDLE => engine.set_status(Mine::Idle),
         CMD_DND => engine.set_status(Mine::Dnd),

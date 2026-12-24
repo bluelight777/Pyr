@@ -211,7 +211,7 @@ pub const NAMES: &[&str] = &[
     "pen", "scribble", "chevron", "trash", "smile", "crown", "cloud", "server", "server-lamp", "link", "send", "refresh", "arrow-down", "tray", "leave", "alert",
     "puzzle", "tick", "disc", "disc-tick", "disc-cross", "fullscreen", "fullscreen-exit", "star", "star-line", "palette", "dab-0", "dab-1", "dab-2", "dab-3",
     "stop", "soundboard", "mixer", "clock", "gif", "eye", "monitor", "window", "play", "shield", "shield-tick", "shield-line", "shield-warn", "page", "page-line",
-    "copy", "paste", "cut", "select", "more", "block", "pop-out", "keyboard", "book", "globe", "remove-person", "image", "waveform",
+    "copy", "paste", "cut", "select", "more", "block", "pop-out", "compact", "expand", "pin", "keyboard", "book", "globe", "remove-person", "image", "waveform",
 ];
 
 /// `name`'s shapes, in white. `w`: how thick its line is, for the few that are asked for one.
@@ -479,6 +479,20 @@ pub fn draw(a: &mut Art, name: &str, w: f32) {
         "pop-out" => {
             a.line("M11 4 H6.4 C4.5 4 3.2 5.3 3.2 7.2 V17.6 C3.2 19.5 4.5 20.8 6.4 20.8 H16.8 C18.7 20.8 20 19.5 20 17.6 V13", 2.2);
             a.line("M14.6 3.2 H20.8 V9.4 M20.4 3.6 L11.6 12.4", 2.3);
+        }
+        // (A window, and the slim one it folds to in its corner.)
+        "compact" => {
+            a.line("R 2 4 20 16 3", 2.1);
+            a.cut("R 11.2 1 14 22 2");
+            a.fill("R 13.2 3 8.8 18 2.4");
+        }
+        "expand" => {
+            a.line("M14 3.4 H20.6 V10 M20.2 3.8 L13.6 10.4", 2.4);
+            a.line("M10 20.6 H3.4 V14 M3.8 20.2 L10.4 13.6", 2.4);
+        }
+        "pin" => {
+            a.soft("M8.6 3.2 H15.4 L14.6 10 L17.8 14 H6.2 L9.4 10 Z", 1.7);
+            a.line("M12 15 V21.6", 2.1);
         }
         "keyboard" => {
             a.line("R 1.8 5 20.4 14 3", 2.0);

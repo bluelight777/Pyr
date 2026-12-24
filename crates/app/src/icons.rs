@@ -700,6 +700,21 @@ pub fn eye(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "eye", c);
 }
 
+/// Compact mode: a window, and the slim one it folds to.
+pub fn compact(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "compact", c);
+}
+
+/// Back to the full window.
+pub fn expand(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "expand", c);
+}
+
+/// A pin: upright once it's in, leaning while it isn't.
+pub fn pin(p: &Painter, r: Rect, c: Color32, is_in: bool) {
+    put_as(p, mid(r), "pin", c, 0.0, if is_in { 0.0 } else { PI / 4.0 });
+}
+
 /// A monitor on its stand (the share picker's).
 pub fn monitor(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "monitor", c);

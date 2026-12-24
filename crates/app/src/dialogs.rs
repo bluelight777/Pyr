@@ -385,7 +385,7 @@ impl PyrApp {
             }
             let body = |ui: &mut egui::Ui| match dialog {
                 Dialog::AddServer { mut link, error } => {
-                    ui.set_width(460.0);
+                    crate::compact::dialog_width(ui, 460.0);
                     title(ui, "Join a server");
                     ui.label(RichText::new("Paste an invite link someone shared with you.").color(theme::MUTED()));
                     field_label(ui, "Invite link");
@@ -426,7 +426,7 @@ impl PyrApp {
                     }
                 }
                 Dialog::AddChoice => {
-                    ui.set_width(500.0);
+                    crate::compact::dialog_width(ui, 500.0);
                     title(ui, "Add a server");
                     ui.add_space(6.0);
                     if crate::create::choice_card(
@@ -459,7 +459,7 @@ impl PyrApp {
                     self.create_dialog(ui, st, acts, &mut close);
                 }
                 Dialog::CreateChannel { key, kind, mut name, mut access } => {
-                    ui.set_width(440.0);
+                    crate::compact::dialog_width(ui, 440.0);
                     title(ui, "Create channel");
                     let mut k = kind;
                     field_label(ui, "Channel type");
@@ -512,7 +512,7 @@ impl PyrApp {
                     self.forward_dialog(ui, st, key, message, picked, search, note, acts, &mut close);
                 }
                 Dialog::EditChannel { key, channel, mut name, mut topic, mut access, before, mut afk } => {
-                    ui.set_width(460.0);
+                    crate::compact::dialog_width(ui, 460.0);
                     title(ui, "Edit channel");
                     field_label(ui, "Name");
                     self.channel_name_input(ui, st, "edit", &mut name, "", acts);
@@ -566,7 +566,7 @@ impl PyrApp {
                     }
                 }
                 Dialog::Invite { key, mut expire, mut uses, mut editing } => {
-                    ui.set_width(520.0);
+                    crate::compact::dialog_width(ui, 520.0);
                     let streamer = self.streamer_mode();
                     let s = st.server(&key);
                     let name = s.map(|s| s.name.clone()).unwrap_or_else(|| "this server".into());
@@ -964,7 +964,7 @@ impl PyrApp {
                     }
                 }
                 Dialog::ConfirmJoin { link } => {
-                    ui.set_width(440.0);
+                    crate::compact::dialog_width(ui, 440.0);
                     // A short link is looked up at pyr.gg first: its full link is what joins.
                     let (full, name, counts, inviter) = match pyr_proto::directory::short_code(&link) {
                         Some(code) => match self.invite_lookups.get(&code, ui.ctx()) {
@@ -1063,7 +1063,7 @@ impl PyrApp {
                     }
                 }
                 Dialog::LeaveServer { key, name } => {
-                    ui.set_width(400.0);
+                    crate::compact::dialog_width(ui, 400.0);
                     title(ui, &format!("Leave '{name}'?"));
                     ui.label(RichText::new("You'll need a new invite to come back.").color(theme::MUTED()));
                     ui.add_space(14.0);
@@ -1081,7 +1081,7 @@ impl PyrApp {
                     self.delete_dialog(ui, st, &key, channel, id, acts, &mut close);
                 }
                 Dialog::ReportBug { mut title, mut body, mut include_log } => {
-                    ui.set_width(520.0);
+                    crate::compact::dialog_width(ui, 520.0);
                     super::dialogs::title(ui, "Report a bug");
                     ui.label(RichText::new("It goes to Pyr's developers. Nothing else about you is sent: no name, no account.").color(theme::MUTED()));
                     let sending = st.bug_send == BugSend::Sending;
@@ -1173,7 +1173,7 @@ impl PyrApp {
                     }
                 }
                 Dialog::SuggestIdea { mut title, mut body } => {
-                    ui.set_width(520.0);
+                    crate::compact::dialog_width(ui, 520.0);
                     super::dialogs::title(ui, "Suggest a feature");
                     ui.label(
                         RichText::new("Your idea goes to Pyr's developers, with nothing else about you. If someone asked for the same thing already, yours counts as one more for it.")

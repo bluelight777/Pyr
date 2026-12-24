@@ -796,10 +796,6 @@ impl PyrApp {
         let body = Rect::from_min_max(pos2(side.right(), sheet.top()), sheet.max);
         let title_y = body.top() + 44.0;
         let name = pages().find(|p| p.id == t).map(|p| p.name).unwrap_or("Settings");
-        ui.painter().text(pos2(body.left() + 40.0, title_y), Align2::LEFT_CENTER, name, theme::bold_font(22.0), theme::TEXT());
-        if close_button(ui, pos2(body.right() - 46.0, title_y)) {
-            *close = true;
-        }
         let scroll = Rect::from_min_max(pos2(body.left(), title_y + 10.0), pos2(body.right() - 4.0, body.bottom() - 4.0));
         let mut page_ui = ui.new_child(UiBuilder::new().max_rect(scroll).layout(Layout::top_down(Align::Min)));
         egui::ScrollArea::vertical().id_salt(("settings-page", t)).auto_shrink([false, false]).show(&mut page_ui, |ui| {
@@ -835,6 +831,11 @@ impl PyrApp {
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
         ui.painter().add(egui::Shape::mesh(mesh));
+        // (Over the fade: under it, the tails of the title's letters were cut off, and the ring round the cross.)
+        ui.painter().text(pos2(body.left() + 40.0, title_y), Align2::LEFT_CENTER, name, theme::bold_font(22.0), theme::TEXT());
+        if close_button(ui, pos2(body.right() - 46.0, title_y)) {
+            *close = true;
+        }
         // The sheet's edge, crisp over the list's color.
         ui.painter().rect_stroke(sheet, CornerRadius::same(ROUND), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
 
@@ -1400,7 +1401,7 @@ impl PyrApp {
 
         divider(ui);
         heading(ui, "Voice meter");
-        crate::meter::picker(ui, &mut self.meters, &mut draft.voice_meter);
+        crate::meter::picker(ui, &mut self.meters, draft);
         fine(
             ui,
             "Shows across the voice panel (yours), by each person in your voice channel and on call tiles. It moves with any sound someone \

@@ -201,7 +201,7 @@ fn sources(ui: &mut egui::Ui, screens: &[ScreenSource], chosen: &mut Option<Stri
 impl PyrApp {
     /// The share picker's dialog (`room`: the most its contents can take up).
     pub(crate) fn share_picker(&mut self, ui: &mut egui::Ui, st: &AppState, selected: Option<String>, room: f32, acts: &mut Vec<Act>, close: &mut bool) {
-        ui.set_width(WIDTH);
+        crate::compact::dialog_width(ui, WIDTH);
         crate::dialogs::title(ui, "Share your screen");
         ui.label(RichText::new("Pick a whole screen or one window.").size(13.0).color(theme::readable(theme::MUTED(), theme::SIDE(), 5.0)));
         // What's between the title and the buttons, and of that, the preview as big as fits

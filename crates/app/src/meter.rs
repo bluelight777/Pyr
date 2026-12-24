@@ -98,6 +98,59 @@ impl Style {
             Style::Off => "No voice meters (the speaking rings still show)",
         }
     }
+
+    /// The same in a few words.
+    pub fn brief(self) -> &'static str {
+        match self {
+            Style::Bars => "From the middle out, like a waveform",
+            Style::Spectrum => "An equalizer, with caps that fall",
+            Style::Wave => "Glowing waves that ripple",
+            Style::Dots => "Lights, from green to red",
+            Style::Glow => "A light that pulses on each word",
+            Style::Off => "Voices don't show",
+        }
+    }
+}
+
+/// The visualizer worn from a skin (0.16.28: looks.rs puts it on): its look, and its own colors from quiet to loud.
+/// None: the look picked in Settings, in the colors in use.
+static WORN: Mutex<Option<(Style, Vec<Color32>)>> = Mutex::new(None);
+
+pub fn wear(v: Option<&pyr_proto::skin::Visualizer>) {
+    *WORN.lock().unwrap_or_else(|e| e.into_inner()) = v.filter(|v| v.is_set()).map(look_and_colors);
+}
+
+fn look_and_colors(v: &pyr_proto::skin::Visualizer) -> (Style, Vec<Color32>) {
+    (Style::look_of(&v.style), v.palette().into_iter().map(|[r, g, b]| Color32::from_rgb(r, g, b)).collect())
+}
+
+fn worn() -> Option<(Style, Vec<Color32>)> {
+    WORN.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+impl Style {
+    /// How voices look now: as the skin's visualizer has them, if it brings one (or one's borrowed), else as
+    /// picked in Settings; and not at all while they're off.
+    pub fn now(set: &pyr_engine::config::Settings) -> Style {
+        if set.voice_meters_on() { worn().map_or_else(|| Style::look_of(&set.voice_meter), |w| w.0) } else { Style::Off }
+    }
+
+    /// The settings with this look picked: over a skin's visualizer too (it comes back with its switch).
+    pub fn picked(self, set: &pyr_engine::config::Settings) -> pyr_engine::config::Settings {
+        use pyr_engine::config::PieceChange;
+        use pyr_proto::skin::Piece::Visualizer;
+        let mut set = pyr_engine::config::Settings { voice_meter: self.setting().to_string(), ..set.clone() };
+        if self != Style::Off && worn().is_some() {
+            let was = set.piece(Visualizer);
+            set.change_piece(Visualizer, PieceChange { off: true, ..was });
+        }
+        set
+    }
+}
+
+/// Whether a skin's visualizer is worn now, and which look it is.
+pub fn of_the_skin() -> Option<Style> {
+    worn().map(|w| w.0)
 }
 
 /// How long a ring sent out on a word lasts (s).
@@ -253,14 +306,45 @@ impl Meters {
         self.live(p, reach, who, move |pen, t| halo(pen, center, radius, t, &c));
     }
 
+    /// Compact mode's call (compact.rs): the light of the fire by its name, which flares up as any of `who` talks.
+    pub fn show_fire(&self, p: &egui::Painter, center: Pos2, reach: f32, who: Vec<SessionId>) {
+        let c = theme::EMBER();
+        self.live_all(p, Rect::from_center_size(center, vec2(reach, reach) * 2.0), move |pen, tracks| {
+            let loud = who.iter().filter_map(|w| tracks.get(w)).map(|t| t.level).fold(0.0, f32::max);
+            light(pen, center, reach * (0.72 + 0.28 * loud), c, 0.13 + 0.24 * loud);
+        });
+    }
+
+    /// And behind someone's row there: a light from their picture that comes up with their voice.
+    pub fn show_wash(&self, p: &egui::Painter, rect: Rect, from: f32, who: SessionId) {
+        let c = theme::GLOW();
+        self.live(p, rect, who, move |pen, t| {
+            if t.level > 0.01 {
+                wash(pen, rect, from, c.gamma_multiply((t.level * 10.0).min(1.0) * (0.07 + 0.2 * t.level)));
+            }
+        });
+    }
+
+    /// A ring round a button that grows with `who`'s voice (my microphone's there).
+    pub fn show_ring(&self, p: &egui::Painter, center: Pos2, radius: f32, who: SessionId) {
+        let c = theme::EMBER2();
+        self.live(p, Rect::from_center_size(center, egui::Vec2::splat(radius * 2.0 + 14.0)), who, move |pen, t| {
+            if t.level > 0.01 {
+                let on = (t.level * 8.0).min(1.0);
+                pen.circle_stroke(center, radius + 1.0 + 2.6 * t.level, Stroke::new(1.3 + 1.7 * t.level, c.gamma_multiply(on * (0.35 + 0.65 * t.level))));
+            }
+        });
+    }
+
     fn live(&self, p: &egui::Painter, rect: Rect, who: SessionId, draw: impl Fn(&Pen, &Track) + Send + Sync + 'static) {
+        self.live_all(p, rect, move |pen, tracks| draw(pen, tracks.get(&who).unwrap_or(&Track::default())));
+    }
+
+    fn live_all(&self, p: &egui::Painter, rect: Rect, draw: impl Fn(&Pen, &HashMap<SessionId, Track>) + Send + Sync + 'static) {
         let (tracks, seen) = (self.tracks.clone(), p.opacity());
         p.add(eframe::again::live(rect, move || {
             let pen = Pen::default();
-            {
-                let tracks = tracks.lock().unwrap_or_else(|e| e.into_inner());
-                draw(&pen, tracks.get(&who).unwrap_or(&Track::default()));
-            }
+            draw(&pen, &tracks.lock().unwrap_or_else(|e| e.into_inner()));
             let mut shape = Shape::Vec(pen.0.into_inner());
             if seen < 1.0 {
                 egui::epaint::shape_transform::adjust_colors(&mut shape, move |c| *c = c.gamma_multiply(seen));
@@ -321,7 +405,25 @@ struct Colors {
     text: Color32,
 }
 
+/// The colors in use, or the worn visualizer's own.
 fn colors() -> Colors {
+    worn().map_or_else(pyrs_colors, |(_, own)| colors_of(&own))
+}
+
+/// A visualizer's own, from quiet to loud (one that brings none has the colors in use).
+fn colors_of(own: &[Color32]) -> Colors {
+    if own.len() < 2 {
+        return pyrs_colors();
+    }
+    let at = |k: f32| {
+        let x = k * (own.len() - 1) as f32;
+        let i = (x as usize).min(own.len() - 2);
+        theme::mix(own[i], own[i + 1], x - i as f32)
+    };
+    Colors { ok: at(0.0), core: at(0.35), glow: at(0.6), tip: at(0.75), hot: at(1.0), ..pyrs_colors() }
+}
+
+fn pyrs_colors() -> Colors {
     Colors { core: theme::EMBER(), tip: theme::EMBER2(), glow: theme::GLOW(), ok: theme::ONLINE(), hot: theme::LIVE(), dim: theme::DIM(), text: theme::TEXT() }
 }
 
@@ -355,10 +457,19 @@ impl Pen {
     }
 }
 
-/// The meter for a voice that isn't anyone's in a call (Settings' previews), as `Meters::show`.
-pub fn paint(p: &egui::Painter, rect: Rect, style: Style, t: &Track) {
+/// The meter for a voice that isn't anyone's in a call (Settings' previews), as `Meters::show`; `worn`: in the worn
+/// visualizer's own colors.
+pub fn paint(p: &egui::Painter, rect: Rect, style: Style, t: &Track, worn: bool) {
     let pen = Pen::default();
-    draw(&pen, rect, style, t, &colors());
+    draw(&pen, rect, style, t, &if worn { colors() } else { pyrs_colors() });
+    p.with_clip_rect(rect.expand(4.0).intersect(p.clip_rect())).extend(pen.0.into_inner());
+}
+
+/// The same for a visualizer that isn't worn: as it would be.
+pub fn paint_skins(p: &egui::Painter, rect: Rect, v: &pyr_proto::skin::Visualizer, t: &Track) {
+    let (style, own) = look_and_colors(v);
+    let pen = Pen::default();
+    draw(&pen, rect, style, t, &colors_of(&own));
     p.with_clip_rect(rect.expand(4.0).intersect(p.clip_rect())).extend(pen.0.into_inner());
 }
 
@@ -384,6 +495,46 @@ fn halo(p: &Pen, center: Pos2, radius: f32, t: &Track, c: &Colors) {
         let a = (1.0 - k).powi(2) * loud * 0.8;
         p.circle_stroke(center, r, Stroke::new(0.6 + 1.6 * (1.0 - k), c.glow.gamma_multiply(a)));
     }
+}
+
+/// A light at `center`, `strong` there and gone by `reach`: brightest in the middle and soft all the way out.
+fn light(p: &Pen, center: Pos2, reach: f32, color: Color32, strong: f32) {
+    const ROUND: usize = 48;
+    // (Rings, each fainter: the square of how far there is to go.)
+    const RINGS: [f32; 6] = [0.12, 0.28, 0.45, 0.63, 0.82, 1.0];
+    let at = |k: f32| color.gamma_multiply(strong * (1.0 - k).powi(2));
+    let mut m = Mesh::default();
+    m.colored_vertex(center, at(0.0));
+    for (ring, k) in RINGS.into_iter().enumerate() {
+        for i in 0..ROUND {
+            let (s, c) = (i as f32 / ROUND as f32 * TAU).sin_cos();
+            m.colored_vertex(center + vec2(c, s) * reach * k, at(k));
+            let here = |ring: usize, i: usize| (1 + ring * ROUND + i % ROUND) as u32;
+            if ring == 0 {
+                m.add_triangle(0, here(0, i), here(0, i + 1));
+            } else {
+                m.add_triangle(here(ring - 1, i), here(ring, i), here(ring, i + 1));
+                m.add_triangle(here(ring - 1, i), here(ring, i + 1), here(ring - 1, i + 1));
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// `color` across `r`, brightest at `from` and gone at either end.
+fn wash(p: &Pen, r: Rect, from: f32, color: Color32) {
+    let mut m = Mesh::default();
+    let end = r.left() + 0.92 * r.width();
+    for (i, (x, c)) in [(r.left(), Color32::TRANSPARENT), (from, color), (from + 0.4 * (end - from), color.gamma_multiply(0.42)), (end, Color32::TRANSPARENT)].into_iter().enumerate() {
+        m.colored_vertex(pos2(x, r.top()), c);
+        m.colored_vertex(pos2(x, r.bottom()), c);
+        if i > 0 {
+            let k = (2 * i) as u32;
+            m.add_triangle(k - 2, k - 1, k);
+            m.add_triangle(k - 1, k + 1, k);
+        }
+    }
+    p.add(Shape::mesh(m));
 }
 
 /// A soft ring of light around `center`: `color` at radius `r0`, fading out by `r1`.
@@ -587,16 +738,23 @@ fn glow(p: &Pen, r: Rect, t: &Track, c: &Colors) {
 }
 
 /// Settings → Voice & Video: the looks to pick from, each showing a made-up voice. Sets
-/// `chosen` (`Settings::voice_meter`) when one's clicked.
-pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, chosen: &mut String) {
+/// `Settings::voice_meter` when one's clicked. (Over a skin's visualizer, if one's worn.)
+pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, set: &mut pyr_engine::config::Settings) {
     let demo = meters.demo(ui.input(|i| i.time));
+    let chosen = &mut set.voice_meter;
     let shown = Style::from_setting(chosen) != Style::Off;
-    let look = Style::look_of(chosen);
+    let skins = of_the_skin().filter(|_| shown);
+    let look = if skins.is_some() { Style::Off } else { Style::look_of(chosen) };
     let mut show = shown;
     let about = "Off: no voice meters anywhere, and nothing's measured for them. The green speaking rings still show.";
     if crate::settings::toggle_row(ui, &mut show, "Show voice meters", about) {
-        *chosen = if show { look.setting().to_string() } else { Style::off_setting(chosen) };
+        *chosen = if show { Style::look_of(chosen).setting().to_string() } else { Style::off_setting(chosen) };
     }
+    if let Some(s) = skins {
+        crate::settings::note(ui, &format!("Your skin brings its own: {}. Pick one here to have it instead.", s.name()));
+        ui.add_space(4.0);
+    }
+    let mut picked = None;
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for s in Style::LOOKS {
@@ -621,27 +779,53 @@ pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, chosen: &mut String) {
                     let face = pos2(screen.left() + 20.0, screen.center().y);
                     let p2 = p.with_clip_rect(screen);
                     let ring = Pen::default();
-                    halo(&ring, face, 9.0, &demo, &colors());
+                    halo(&ring, face, 9.0, &demo, &pyrs_colors());
                     p2.extend(ring.0.into_inner());
                     p2.circle_filled(face, 9.0, theme::mix(theme::EMBER(), theme::SIDE_DARK(), 0.35));
                     let tube = Rect::from_min_max(pos2(screen.left() + 38.0, screen.top() + 9.0), pos2(screen.right() - 6.0, screen.bottom() - 9.0));
-                    paint(&p2, tube, s, &demo);
+                    paint(&p2, tube, s, &demo, false);
                 }
-                _ => paint(p, screen.shrink2(vec2(7.0, 6.0)), s, &demo),
+                _ => paint(p, screen.shrink2(vec2(7.0, 6.0)), s, &demo, false),
             }
             p.text(pos2(r.center().x, r.bottom() - 15.0), Align2::CENTER_CENTER, s.name(), theme::bold_font(12.5), if on { theme::TEXT() } else { theme::MUTED() });
             let about = if shown { s.about().to_string() } else { format!("{} (click to turn voice meters back on with this look)", s.about()) };
             if resp.on_hover_text(about).clicked() {
-                *chosen = s.setting().to_string();
+                picked = Some(s);
             }
         }
     });
+    if let Some(s) = picked {
+        *set = s.picked(set);
+    }
     ui.ctx().request_repaint_after(Duration::from_millis(30));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A skin's visualizer is what shows, in its own colors, whatever's picked in Settings; not while they're turned off;
+    /// and picking one in Settings puts the skin's away, till its switch is on again.
+    #[test]
+    fn a_skins_visualizer_is_worn() {
+        use pyr_engine::config::{PieceChange, Settings};
+        use pyr_proto::skin::{Piece, Visualizer};
+        let set = Settings { skin: "aurora".into(), voice_meter: "dots".into(), ..Default::default() };
+        wear(None);
+        assert_eq!(Style::now(&set), Style::Dots);
+        assert_eq!(Style::Bars.picked(&set).skin_changes, Default::default(), "nothing of the skin's to put away");
+        wear(Some(&Visualizer { style: "wave".into(), colors: vec!["#102030".into(), "#ff0000".into()] }));
+        assert_eq!((Style::now(&set), of_the_skin()), (Style::Wave, Some(Style::Wave)));
+        let c = colors();
+        assert_eq!((c.ok, c.hot), (Color32::from_rgb(0x10, 0x20, 0x30), Color32::from_rgb(0xff, 0, 0)));
+        assert_eq!(Style::now(&Settings { voice_meter: "off:dots".into(), ..set.clone() }), Style::Off);
+        let mine = Style::Bars.picked(&set);
+        assert_eq!((mine.voice_meter.as_str(), mine.piece(Piece::Visualizer)), ("bars", PieceChange { off: true, from: String::new() }));
+        // One without colors of its own is in the colors in use.
+        wear(Some(&Visualizer { style: "glow".into(), colors: Vec::new() }));
+        assert_eq!((colors().hot, Style::now(&set)), (theme::LIVE(), Style::Glow));
+        wear(None);
+    }
 
     #[test]
     fn a_meter_rises_quickly_falls_slowly_and_rings_on_words() {

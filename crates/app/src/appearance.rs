@@ -46,6 +46,9 @@ impl PyrApp {
             notice(ui, &format!("Your skin couldn't be put on, so Pyr looks like Campfire for now: {p}"), true);
             ui.add_space(6.0);
         }
+        field_label(ui, "Window");
+        self.window_choice(ui, st, acts);
+        ui.add_space(8.0);
         field_label(ui, "What Pyr's wearing");
         self.pieces_card(ui, st, acts);
         ui.add_space(12.0);

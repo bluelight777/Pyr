@@ -68,13 +68,15 @@ impl PyrApp {
             self.custom_emoji_tex(&ctx, &k, id)
         };
 
-        ui.set_width(CELL * COLS as f32 + 60.0);
+        // (As many across as there's room for: compact mode's window hasn't for them all.)
+        let cols = (((crate::compact::popup_width(ui.ctx(), CELL * COLS as f32 + 60.0, 16.0) - 60.0) / CELL).floor() as usize).clamp(4, COLS);
+        ui.set_width(CELL * cols as f32 + 60.0);
         // Search and skin tone.
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut ps.search)
                     .hint_text("Find the perfect emoji")
-                    .desired_width(CELL * COLS as f32 + 60.0 - 48.0)
+                    .desired_width(CELL * cols as f32 + 60.0 - 48.0)
                     .id(egui::Id::new("emoji-search")),
             );
             if ps.focus_search || (!r.has_focus() && ui.ctx().memory(|m| m.focused().is_none())) {
@@ -204,7 +206,7 @@ impl PyrApp {
             egui::ScrollArea::vertical().id_salt("emoji-grid").max_height(330.0).min_scrolled_height(330.0).auto_shrink([false, false]).show(
                 ui,
                 |ui| ui.vertical(|ui| {
-                    ui.set_width(CELL * COLS as f32);
+                    ui.set_width(CELL * cols as f32);
                     for (i, (title, cells)) in sections.iter().enumerate() {
                         let h = ui.label(RichText::new(title.to_uppercase()).font(theme::bold_font(11.5)).color(theme::MUTED()));
                         if ps.jump == Some(i) {
@@ -214,7 +216,7 @@ impl PyrApp {
                         if cells.is_empty() {
                             ui.label(RichText::new("No emoji match that.").color(theme::DIM()));
                         }
-                        for row in cells.chunks(COLS) {
+                        for row in cells.chunks(cols) {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 for c in row {

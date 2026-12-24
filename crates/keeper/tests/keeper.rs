@@ -274,6 +274,43 @@ fn running_out_of_credits_is_said_once_in_the_bug_reports() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A skin's new version that brings a mouse pointer (0.16.27) goes up by itself as any other does, for the Pyrs
+/// that know pointers; and its next one without, for all of them again. (The Keeper of 0.16.4, which every release
+/// till then put up again, turned one down: "cursors" was nothing it knew.)
+#[test]
+fn a_skins_mouse_pointer_goes_up_for_the_pyrs_that_know_it() {
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-pointer-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let web = cfg.web_library.clone();
+    let mara = Identity::generate().user_id();
+    let skin1 = submit(&db, &mara, "Sunset", "skin", "1.0", 0, src(&[("skin.json", &skin_json("1.0", "#ff7a3d"))]));
+    db.set_submission_status(skin1, SubmissionStatus::Listed, "").unwrap();
+    let mut with: serde_json::Value = serde_json::from_slice(&skin_json("1.1", "#ff7a3d")).unwrap();
+    with["cursors"] = serde_json::json!({ "size": 32, "normal": { "file": "cursors/normal.png", "at": [4, 2] } });
+    let picture = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skins/pixel-cursors/cursors/normal.png")).unwrap();
+    let pointed = submit(&db, &mara, "Sunset", "skin", "1.1", skin1, src(&[("skin.json", &serde_json::to_vec(&with).unwrap()), ("cursors/normal.png", &picture)]));
+    let claude = FakeClaude { answer: RefCell::new(vec!["approve", "approve"]), seen: RefCell::new(vec![]) };
+    let mut k = Keeper::new(cfg, &claude, &FakeBuild).unwrap();
+    let listed = |lib: &str| {
+        let list = std::fs::read_to_string(web.join(lib)).unwrap();
+        library::open(&list, &release.user_id()).unwrap().find_skin("sunset").unwrap().clone()
+    };
+    k.pass().unwrap();
+    assert_eq!(status(&db, pointed).0, SubmissionStatus::Listed, "{:?}", status(&db, pointed));
+    assert!(claude.seen.borrow()[0].contains("images:1"), "its picture's looked at");
+    let up = listed("index3.json");
+    assert_eq!((up.version.as_str(), up.needs.as_str(), up.files.len()), ("1.1", "0.16.27", 2));
+    let plain = submit(&db, &mara, "Sunset", "skin", "1.2", skin1, src(&[("skin.json", &skin_json("1.2", "#ff9a3d"))]));
+    k.pass().unwrap();
+    assert_eq!(status(&db, plain).0, SubmissionStatus::Listed, "{:?}", status(&db, plain));
+    let up = listed("index3.json");
+    assert_eq!((up.version.as_str(), up.needs.as_str(), up.files.len()), ("1.2", "", 1));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Lists Firelit Games signs are taken in with what's up, as 0.13.28's Keeper does (run side
 /// by side): what they add and newer versions (0.13.7: plugins added since the Keeper was set
 /// up, Dominó Cubano and Torch & Conquer, were missing), never what was taken off, nor a

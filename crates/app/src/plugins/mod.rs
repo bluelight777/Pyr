@@ -168,9 +168,16 @@ pub struct Plugins {
     /// Skins installed from the Library, and where.
     pub skins: skins::InstalledSkins,
     pub skins_dir: PathBuf,
-    /// What each installed skin has in it, read once (with when it was installed: again after
-    /// an update).
-    skins_have: HashMap<String, (i64, Vec<pyr_proto::skin::Piece>)>,
+    /// What each installed skin has in it, read once (again after an update).
+    skins_have: HashMap<String, SkinBrings>,
+}
+
+/// What an installed skin has in it.
+struct SkinBrings {
+    /// (As installed then.)
+    when: i64,
+    pieces: Vec<pyr_proto::skin::Piece>,
+    visualizer: Option<pyr_proto::skin::Visualizer>,
 }
 
 /// Programs Pyr does itself now: never shown from the Library, whatever list it gives, and
@@ -335,17 +342,26 @@ impl Plugins {
 
     /// Whether an installed skin has this piece (Campfire, "", brings none: it's Pyr's own).
     pub fn skin_has(&mut self, id: &str, piece: pyr_proto::skin::Piece) -> bool {
-        let Some(s) = self.skins.get(id) else { return false };
-        let when = s.installed_at;
-        if self.skins_have.get(id).is_none_or(|(at, _)| *at != when) {
-            let has = std::fs::read(self.skins_dir.join(id).join(pyr_proto::skin::MANIFEST))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<pyr_proto::skin::Manifest>(&b).ok())
-                .map(|m| pyr_proto::skin::Piece::ALL.into_iter().filter(|p| m.has(*p)).collect())
-                .unwrap_or_default();
-            self.skins_have.insert(id.to_string(), (when, has));
+        self.skin_brings(id).is_some_and(|b| b.pieces.contains(&piece))
+    }
+
+    /// An installed skin's audio visualizer, if it brings one.
+    pub fn skin_visualizer(&mut self, id: &str) -> Option<pyr_proto::skin::Visualizer> {
+        self.skin_brings(id)?.visualizer.clone()
+    }
+
+    fn skin_brings(&mut self, id: &str) -> Option<&SkinBrings> {
+        let when = self.skins.get(id)?.installed_at;
+        if self.skins_have.get(id).is_none_or(|b| b.when != when) {
+            let m = std::fs::read(self.skins_dir.join(id).join(pyr_proto::skin::MANIFEST)).ok().and_then(|b| serde_json::from_slice::<pyr_proto::skin::Manifest>(&b).ok());
+            let brings = SkinBrings {
+                when,
+                pieces: m.iter().flat_map(|m| pyr_proto::skin::Piece::ALL.into_iter().filter(|p| m.has(*p))).collect(),
+                visualizer: m.map(|m| m.visualizer).filter(|v| v.is_set()),
+            };
+            self.skins_have.insert(id.to_string(), brings);
         }
-        self.skins_have.get(id).is_some_and(|(_, has)| has.contains(&piece))
+        self.skins_have.get(id)
     }
 
     /// A skin's files as installed (checked against what was installed).

@@ -389,7 +389,7 @@ impl PyrApp {
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.label(RichText::new("Skins").font(theme::bold_font(22.0)).color(theme::TEXT()));
-                    ui.label(RichText::new("Change how Pyr looks: its colors, a picture behind it, its fonts, sounds and mouse pointer. Skins have no code, and Pyr checks every file first.").color(theme::MUTED()));
+                    ui.label(RichText::new("Change how Pyr looks: its colors, a picture behind it, its fonts, sounds, mouse pointer and audio visualizer. Skins have no code, and Pyr checks every file first.").color(theme::MUTED()));
                 });
             });
             ui.add_space(14.0);

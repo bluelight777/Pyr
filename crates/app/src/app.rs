@@ -115,6 +115,9 @@ pub enum Act {
     OwnCursor(bool),
     /// How big a skin's mouse pointer is, in percent (kept in the settings).
     CursorSize(u32),
+    /// Compact mode on or off, and its window kept over the others (kept in the settings: compact.rs).
+    Compact(bool),
+    CompactOnTop(bool),
     /// My status: Online (idle worked out from the keyboard and mouse), Idle by my own say-so,
     /// Do Not Disturb, or Invisible.
     SetStatus(pyr_engine::idle::Status),
@@ -399,7 +402,7 @@ const VOICE_MEMBER_TWO_H: f32 = 44.0;
 
 /// What can show by someone's name under a voice channel.
 #[derive(Clone, Copy)]
-enum VoiceMark {
+pub(crate) enum VoiceMark {
     Meter,
     /// They walked away (their AFK key).
     Afk,
@@ -409,9 +412,42 @@ enum VoiceMark {
     Mute(Color32),
 }
 
+/// What shows by the name of someone in a voice channel, from the right: their voice meter (so everyone's line
+/// up), LIVE, camera, deafened, muted.
+pub(crate) fn voice_marks(s: &ServerView, p: &pyr_proto::control::VoiceParticipant, meter_on: bool) -> Vec<VoiceMark> {
+    let mut marks: Vec<VoiceMark> = Vec::new();
+    if meter_on {
+        marks.push(VoiceMark::Meter);
+    }
+    // (Walked away: the first thing to know, right by their name.)
+    if s.members.get(&p.user_id).is_some_and(|m| m.afk) {
+        marks.push(VoiceMark::Afk);
+    }
+    if p.tracks.iter().any(|t| t.id == pyr_proto::media::track::SCREEN) {
+        marks.push(VoiceMark::Live);
+    }
+    if p.tracks.iter().any(|t| t.id == pyr_proto::media::track::CAMERA) {
+        marks.push(VoiceMark::Camera);
+    }
+    // Deafened (red: by a moderator), and muted (red: by a moderator), like
+    // Discord's; deafening yourself mutes you too, so that shows just the one.
+    if p.server_deaf || p.self_deaf || p.afk_deaf {
+        marks.push(VoiceMark::Deaf(if p.server_deaf { theme::LIVE() } else { theme::DIM() }));
+    }
+    // (Nobody's heard in the AFK channel: that's no moderator's doing. Where
+    // it deafens them too, that shows just the one.)
+    if p.afk_deaf {
+    } else if p.server_mute {
+        marks.push(VoiceMark::Mute(if p.afk { theme::DIM() } else { theme::LIVE() }));
+    } else if p.self_mute && !p.self_deaf {
+        marks.push(VoiceMark::Mute(theme::DIM()));
+    }
+    marks
+}
+
 impl VoiceMark {
     /// The room it takes, gap included.
-    fn width(&self) -> f32 {
+    pub(crate) fn width(&self) -> f32 {
         match self {
             VoiceMark::Meter => 36.0,
             VoiceMark::Live | VoiceMark::Afk => 40.0,
@@ -421,7 +457,7 @@ impl VoiceMark {
 
     /// Drawn in its room, which starts at `at.x` (centered on `at.y`).
     /// (`meter`: everyone's, whose this is, and how it looks.)
-    fn paint(&self, p: &egui::Painter, at: egui::Pos2, (meters, who, style): (&crate::meter::Meters, SessionId, crate::meter::Style)) {
+    pub(crate) fn paint(&self, p: &egui::Painter, at: egui::Pos2, (meters, who, style): (&crate::meter::Meters, SessionId, crate::meter::Style)) {
         let y = at.y;
         let icon = |x: f32| Rect::from_center_size(pos2(x + 10.0, y), vec2(16.0, 16.0));
         match *self {
@@ -822,6 +858,8 @@ pub struct PyrApp {
     pub invite_lookups: crate::invites::Lookups,
     /// The poker room and table (when one's open).
     pub poker: crate::poker::PokerUi,
+    /// Compact mode: the slim window, and what's open in it.
+    pub(crate) compact: crate::compact::Compact,
 }
 
 impl PyrApp {
@@ -874,6 +912,7 @@ impl PyrApp {
             tube: None,
             invite_lookups: Default::default(),
             poker: Default::default(),
+            compact: Default::default(),
         }
     }
 
@@ -1242,6 +1281,14 @@ impl PyrApp {
             Act::OwnCursor(own_cursor) => {
                 let settings = e.state().settings.clone();
                 e.update_settings(pyr_engine::config::Settings { own_cursor, ..settings });
+            }
+            Act::Compact(compact) => {
+                let settings = e.state().settings.clone();
+                e.update_settings(pyr_engine::config::Settings { compact, ..settings });
+            }
+            Act::CompactOnTop(compact_on_top) => {
+                let settings = e.state().settings.clone();
+                e.update_settings(pyr_engine::config::Settings { compact_on_top, ..settings });
             }
             Act::CursorSize(cursor_size) => {
                 let settings = e.state().settings.clone();
@@ -2027,12 +2074,19 @@ impl eframe::App for PyrApp {
                 engine.shared.state.write().toast(msg, error);
             }
         }
+        self.compact_step(ctx);
         {
             let covered = self.ui.fullscreen.is_some() || self.films.covering() || self.tube.as_ref().is_some_and(crate::tube::Tube::covering) || self.poker.casino.fullscreen;
             let (chip, updater) = (&mut self.update_chip, &self.updater);
-            crate::titlebar::show(ctx, pyr_proto::APP_NAME, covered, |ui, x, y| chip.title_chip(ui, updater, x, y));
+            let on_top = crate::compact::can_place().then(|| engine.state().settings.compact_on_top);
+            let folds = crate::titlebar::Folds { slim: self.compact.on(), on_top };
+            match crate::titlebar::show(ctx, pyr_proto::APP_NAME, covered, Some(folds), |ui, x, y| chip.title_chip(ui, updater, x, y)) {
+                Some(crate::titlebar::Asked::Compact(on)) => acts.push(Act::Compact(on)),
+                Some(crate::titlebar::Asked::OnTop(on)) => acts.push(Act::CompactOnTop(on)),
+                None => {}
+            }
         }
-        self.meter_style = crate::meter::Style::from_setting(&engine.state().settings.voice_meter);
+        self.meter_style = crate::meter::Style::now(&engine.state().settings);
         self.move_meters();
         self.videos_shown.clear();
         crate::watchdog::step("waiting to read the shared state");
@@ -2641,9 +2695,14 @@ impl PyrApp {
         if minimized {
             return;
         }
+        // (0.16.28) The window's on its way from slim to full, or back: no pages in one that isn't theirs.
+        if self.compact_settling(ctx) {
+            return;
+        }
         let began = std::time::Instant::now();
         self.noise_shows = false;
         self.pages(ctx, st, acts);
+        self.compact_light(ctx);
         self.move_noise();
         // (Whichever page it was: a film that isn't on it waits. Till 0.16.26 went out, one played on unseen
         // with Friends, another conversation of Home's or Apps open.)
@@ -2677,6 +2736,11 @@ impl PyrApp {
         // Settings → My Account starts from your name each time it opens.
         if !matches!(self.ui.dialog, Some(Dialog::Settings { .. })) {
             self.ui.name_draft = None;
+        }
+        // (0.16.28) Compact mode: the slim window has pages of its own.
+        if self.compact.on() {
+            self.compact_ui(ctx, st, acts);
+            return;
         }
 
         egui::SidePanel::left("rail")
@@ -2751,7 +2815,7 @@ impl PyrApp {
                             .resizable(false)
                             .show_separator_line(false)
                             .frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true)))
-                            .show(ctx, |ui| self.chat_view(ui, st, &server, call.channel_id, true, acts));
+                            .show(ctx, |ui| self.chat_view(ui, st, &server, call.channel_id, crate::chat::Where::Call, acts));
                     } else if self.ui.active_view.is_some() {
                         // No chat on screen: what comes in meanwhile is unread, wherever it is.
                         acts.push(Act::ClearActive);
@@ -2771,7 +2835,7 @@ impl PyrApp {
                     }
                     egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true))).show(ctx, |ui| {
                         match channel {
-                            Some(c) => self.chat_view(ui, st, &server, c, false, acts),
+                            Some(c) => self.chat_view(ui, st, &server, c, crate::chat::Where::Page, acts),
                             None => {
                                 if self.ui.active_view.is_some() {
                                     acts.push(Act::ClearActive);
@@ -2834,7 +2898,7 @@ impl PyrApp {
     /// picture, name, roles, when they joined and how you know them, and buttons to watch their
     /// stream (when they're sharing their screen) and to message them. (Right-clicking the name
     /// has the other options.)
-    fn profile_card(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+    pub(crate) fn profile_card(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         use pyr_proto::control::RelationKind;
         let Some((key, uid, row)) = self.ui.profile_card.clone() else { return };
         // (The vouches of the people I made sure of may have grown since they were fetched.)
@@ -2859,7 +2923,7 @@ impl PyrApp {
             return;
         };
         let mut chose = false;
-        let area = egui::Area::new(egui::Id::new("profile-card")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
+        let area = egui::Area::new(egui::Id::new("profile-card")).order(egui::Order::Foreground).fixed_pos(at).constrain_to(screen.shrink(if self.compact.on() { 6.0 } else { 0.0 })).show(ctx, |ui| {
             egui::Frame::popup(ui.style()).fill(theme::SIDE()).inner_margin(16).corner_radius(10).show(ui, |ui| {
                 ui.set_width(260.0);
                 let member = s.members.get(&uid);
@@ -3120,7 +3184,7 @@ impl PyrApp {
     }
 
     /// Images dragged onto the window go to the open channel's composer.
-    fn drop_files(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+    pub(crate) fn drop_files(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         let key = if self.ui.home { self.ui.dm.as_ref().map(|d| d.0.clone()) } else { self.ui.server.clone() };
         let Some(server) = key.and_then(|k| st.server(&k).cloned()) else { return };
         if !server.has(pyr_proto::control::FILES_FEATURE) {
@@ -3146,7 +3210,7 @@ impl PyrApp {
                     .or_else(|| server.dm(channel).map(|d| format!("your chat with {}", server.member_name(&d.with))))
                     .or_else(|| server.group(channel).map(|g| server.group_name(g, &st.my_uid)))
                     .unwrap_or_default();
-                let b = Rect::from_center_size(r.center(), vec2(420.0, 120.0));
+                let b = Rect::from_center_size(r.center(), vec2(420f32.min(r.width() - 24.0), 120.0));
                 ui.painter().rect_filled(b, crate::theme::r(14), theme::EMBER());
                 let what = if crate::chat::files_go_here(&server, channel) { "Drop files to send" } else { "Drop images to send" };
                 ui.painter().text(b.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, what, theme::bold_font(20.0), Color32::from_rgb(0x1b, 0x14, 0x11));
@@ -3188,7 +3252,7 @@ impl PyrApp {
         acts.push(Act::SendDmFile { key: key.to_string(), channel, path });
     }
 
-    fn current_channel(&mut self, server: &ServerView) -> Option<ChannelId> {
+    pub(crate) fn current_channel(&mut self, server: &ServerView) -> Option<ChannelId> {
         let sel = self.ui.channel.get(&server.key).copied();
         if let Some(c) = sel {
             if server.channel(c).is_some() {
@@ -3216,8 +3280,7 @@ impl PyrApp {
                 ui.painter().rect_filled(pill, crate::theme::r(2), theme::TEXT());
             }
             // (Direct messages and groups count here, not on their server's icon.)
-            let dm_count: u32 = st.servers.iter().map(|s| s.mentions.iter().filter(|(c, _)| s.is_private(**c)).map(|(_, n)| n).sum::<u32>()).sum::<u32>()
-                + st.relations().iter().filter(|r| r.1 == pyr_proto::control::RelationKind::Incoming).count() as u32;
+            let dm_count = crate::compact::waiting_count(st);
             if dm_count > 0 {
                 let c = r.right_bottom() - vec2(6.0, 6.0);
                 ui.painter().circle_filled(c, 9.0, theme::RAIL());
@@ -3230,24 +3293,7 @@ impl PyrApp {
             }
             // Unread direct messages and groups under it, by who sent them (like Discord): their
             // picture with how many, wherever you are. Click to read.
-            let mut waiting: Vec<(&ServerView, ChannelId, Option<String>, u32)> = Vec::new();
-            for s in &st.servers {
-                // (A muted server still lets direct messages through; a muted conversation doesn't.)
-                let muted = |id: ChannelId| st.muted_channels.contains(&(s.key.clone(), id));
-                for d in &s.dms {
-                    let n = s.mentions.get(&d.id).copied().unwrap_or(0);
-                    if n > 0 && !muted(d.id) && !st.blocked.contains(&d.with) {
-                        waiting.push((s, d.id, Some(d.with.clone()), n));
-                    }
-                }
-                for g in &s.groups {
-                    let n = s.mentions.get(&g.id).copied().unwrap_or(0);
-                    if n > 0 && !muted(g.id) {
-                        waiting.push((s, g.id, None, n));
-                    }
-                }
-            }
-            for (s, id, with, n) in waiting.into_iter().take(5) {
+            for (s, id, with, n) in crate::compact::waiting(st).into_iter().take(5) {
                 ui.add_space(8.0);
                 let (r, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
                 let name = match (&with, s.group(id)) {
@@ -3456,502 +3502,505 @@ impl PyrApp {
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(8.0);
-            let current = self.ui.channel.get(&s.key).copied();
-            // The owner's bug report inbox (when this server collects Pyr bug reports).
-            let owner = s.me.as_ref().map(|m| m.role == pyr_proto::control::Role::Owner).unwrap_or(false);
-            if owner && s.info.bug_reports {
+            self.channel_list(ui, st, s, false, acts);
+        });
+    }
+
+    /// A server's channels, and who's in its voice channels. `slim`: in compact mode's window, where voice is first
+    /// and the call I'm in has a card of its own over them.
+    pub(crate) fn channel_list(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, slim: bool, acts: &mut Vec<Act>) {
+        let current = self.ui.channel.get(&s.key).copied().filter(|_| !slim);
+        let mine = st.call.as_ref().filter(|c| slim && c.server_key == s.key).map(|c| c.channel_id);
+        if !slim {
+            self.server_rows(ui, st, s, false, acts);
+        }
+        let shown = st.shown(&s.key);
+        for kind in if slim { [ChannelKind::Voice, ChannelKind::Text] } else { [ChannelKind::Text, ChannelKind::Voice] } {
+            let folded = shown.folded(kind);
+            // (The one I'm in was the only one: there's nothing to head.)
+            if slim && !s.channels.iter().any(|c| c.kind == kind && Some(c.id) != mine) {
+                continue;
+            }
+            let out = |c: &pyr_proto::control::Channel| crate::sections::left_out(st, s, c, current == Some(c.id));
+            let (clicked, head) = crate::sections::header(ui, s, kind, folded, out);
+            if clicked {
+                acts.push(Act::Fold { key: s.key.clone(), kind, on: !folded });
+            }
+            if s.can(perm::MANAGE_CHANNELS) {
+                let plus = Rect::from_center_size(pos2(head.right() - 18.0, head.center().y), vec2(20.0, 20.0));
+                let mut over = ui.new_child(egui::UiBuilder::new().max_rect(plus).id_salt(("create-channel", kind == ChannelKind::Voice)));
+                if icon_button(&mut over, 20.0, "Create channel", false, |p, r, c| icons::plus(p, r, c, 1.8)).clicked() {
+                    self.ui.dialog = Some(Dialog::CreateChannel { key: s.key.clone(), kind, name: String::new(), access: ChannelAccess::default() });
+                }
+            }
+            // Dragging channels into order (Manage channels, on servers that keep it): each
+            // row's place this frame, for where a dragged one would land. (Not while some may be left
+            // out: what it's dragged past couldn't be seen.)
+            let can_drag = !(folded || shown.hide_muted) && s.can(perm::MANAGE_CHANNELS) && s.has(pyr_proto::control::CHANNEL_ORDER_FEATURE);
+            let dragging = self.ui.channel_drag.as_ref().filter(|(k, _)| *k == s.key).map(|(_, c)| *c).filter(|d| s.channels.iter().any(|c| c.id == *d && c.kind == kind));
+            let mut rows: Vec<(ChannelId, Rect)> = Vec::new();
+            let mut dropped = false;
+            // Each voice channel's part of the list (its row and the people under it), for
+            // where someone being dragged would go.
+            let mut blocks: Vec<(ChannelId, Rect)> = Vec::new();
+            // Moving people (Move members, on servers that can) by dragging them, like
+            // Discord's; anyone can drag themselves (that's joining).
+            let can_move = s.can(perm::MOVE_MEMBERS) && s.has(pyr_proto::control::MOVE_FEATURE);
+            for c in s.channels.iter().filter(|c| c.kind == kind && !out(c) && Some(c.id) != mine) {
+                let is_current = current == Some(c.id) && self.poker.open.is_none()
+                    && (kind == ChannelKind::Text || !self.ui.call_view || st.call.as_ref().map(|x| x.channel_id != c.id).unwrap_or(true));
+                let in_this_call = st.call.as_ref().map(|x| x.server_key == s.key && x.channel_id == c.id).unwrap_or(false);
+                let selected = (kind == ChannelKind::Text && is_current && !self.ui.call_view)
+                    || (kind == ChannelKind::Voice && ((in_this_call && self.ui.call_view) || (is_current && !self.ui.call_view)));
+                let unread = s.unread.contains(&c.id);
+                let mentions = s.mentions.get(&c.id).copied().unwrap_or(0);
+                let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 32.0), if can_drag { Sense::click_and_drag() } else { Sense::click() });
+                let rect = rect.translate(vec2(8.0, 0.0)).with_max_x(rect.right());
+                rows.push((c.id, rect));
+                if can_drag && resp.drag_started() {
+                    self.ui.channel_drag = Some((s.key.clone(), c.id));
+                }
+                if dragging == Some(c.id) && resp.drag_stopped() {
+                    dropped = true;
+                }
+                // Hover by where the pointer is, not by which widget has it: over the chat
+                // bubble the row itself isn't "hovered", and going by that made the bubble
+                // blink (and miss clicks).
+                let hot = ui.rect_contains_pointer(rect);
+                // (Behind the lock on a private channel's icon.)
+                let bg = if selected { theme::row(theme::ELEV2()) } else if hot { theme::row(theme::ELEV()) } else { Color32::TRANSPARENT };
+                if selected {
+                    theme::selected(ui.painter(), rect, 6, theme::ELEV2());
+                } else if hot {
+                    ui.painter().rect_filled(rect, crate::theme::r(6), theme::row(theme::ELEV()));
+                }
+                let icon_rect = Rect::from_min_size(rect.left_top() + vec2(8.0, 7.0), vec2(18.0, 18.0));
+                let fg = if selected || unread || hot {
+                    theme::TEXT()
+                } else if st.is_muted(&s.key, c.id) {
+                    theme::DIM()
+                } else {
+                    theme::MUTED()
+                };
+                if kind == ChannelKind::Text {
+                    icons::hash(ui.painter(), icon_rect, theme::DIM());
+                } else {
+                    icons::speaker(ui.painter(), icon_rect, if in_this_call { theme::ONLINE() } else { theme::DIM() });
+                }
+                // A private channel: a little lock on its icon, like Discord's.
+                if c.private {
+                    let lr = Rect::from_center_size(icon_rect.right_top() + vec2(-1.0, 4.0), vec2(12.0, 12.0));
+                    ui.painter().circle_filled(lr.center() + vec2(0.0, 1.0), 6.5, if bg == Color32::TRANSPARENT { theme::SIDE() } else { bg });
+                    icons::lock(ui.painter(), lr, theme::DIM());
+                }
+                let font = if unread { theme::bold_font(14.5) } else { theme::font(14.5) };
+                // A leading emoji gets a place of its own, the same size on every row, and
+                // the name starts after it, so names line up however their emoji was typed
+                // (bug report #6). (In color, emoji and all; room kept for the badges on
+                // the right.)
+                let mut x = rect.left() + 34.0;
+                let (lead, title) = crate::emoji::split_lead(&c.name);
+                if let Some(e) = &lead {
+                    let (w, gap) = crate::emoji::lead_slot(14.5);
+                    let slot = Rect::from_center_size(pos2(x + w / 2.0, rect.center().y), vec2(w, w));
+                    let faded = if fg == theme::DIM() { 0.5 } else { 1.0 };
+                    let ctx = ui.ctx().clone();
+                    crate::emoji::paint_faded(ui.painter(), slot, e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id), faded);
+                    x += w + gap;
+                }
+                let room = (rect.right() - 44.0 - x).max(40.0);
+                crate::emoji::paint_text(ui.painter(), pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, title, font, fg, Some(room));
+                if mentions > 0 {
+                    let b = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(22.0, 16.0));
+                    ui.painter().rect_filled(b, crate::theme::r(8), theme::LIVE());
+                    ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, mentions.to_string(), theme::bold_font(11.0), Color32::WHITE);
+                }
+                // Unread (text channels, and voice channels' chats): the dot on the left.
+                if unread || mentions > 0 {
+                    let p = pos2(rect.left() - 6.0, rect.center().y);
+                    ui.painter().rect_filled(Rect::from_center_size(p, vec2(4.0, 8.0)), crate::theme::r(2), theme::TEXT());
+                }
+                // Voice channels: a chat bubble opens the channel's text chat without joining.
+                // Always there to click; shown while the pointer is on the row (or unread).
+                let mut chat_clicked = false;
+                if kind == ChannelKind::Voice {
+                    // (Left of the mentions badge when there is one.)
+                    let x = if mentions > 0 { 46.0 } else { 16.0 };
+                    let cr = Rect::from_center_size(rect.right_center() - vec2(x, 0.0), vec2(26.0, 26.0));
+                    let cresp = ui.interact(cr, ui.id().with(("chat", c.id)), Sense::click());
+                    if hot || unread {
+                        if cresp.hovered() {
+                            ui.painter().rect_filled(cr, crate::theme::r(5), theme::ELEV2());
+                        }
+                        icons::chat(ui.painter(), cr.shrink(5.0), if cresp.hovered() || unread { theme::TEXT() } else { theme::MUTED() });
+                    }
+                    if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open chat").clicked() {
+                        chat_clicked = true;
+                    }
+                }
+                if slim && (chat_clicked || resp.clicked() && kind == ChannelKind::Text) {
+                    self.compact_read(&s.key, c.id);
+                } else if chat_clicked {
+                    self.ui.channel.insert(s.key.clone(), c.id);
+                    self.ui.call_view = false;
+                    self.close_poker();
+                } else if resp.clicked() {
+                    match kind {
+                        ChannelKind::Text => {
+                            self.ui.channel.insert(s.key.clone(), c.id);
+                            self.ui.call_view = false;
+                            self.close_poker();
+                        }
+                        ChannelKind::Voice => {
+                            if !in_this_call {
+                                acts.push(Act::Join { key: s.key.clone(), channel: c.id });
+                            }
+                            self.ui.call_view = true;
+                        }
+                    }
+                }
+                let (key, cid, cname, ctopic, caccess) = (s.key.clone(), c.id, c.name.clone(), c.topic.clone(), ChannelAccess::of(c));
+                let muted = st.is_muted(&s.key, cid);
+                let can_manage = s.can(perm::MANAGE_CHANNELS);
+                {
+                    resp.context_menu(|ui| {
+                        crate::menu::style(ui);
+                        let label = if muted { "Unmute channel" } else { "Mute channel" };
+                        if crate::menu::item(ui, if muted { crate::icons::bell } else { crate::icons::bell_off }, label).clicked() {
+                            acts.push(Act::MuteChat { key: key.clone(), channel: Some(cid), muted: !muted });
+                            ui.close();
+                        }
+                        if !can_manage {
+                            return;
+                        }
+                        ui.separator();
+                        if crate::menu::item(ui, crate::icons::pencil, "Edit channel").clicked() {
+                            self.ui.dialog = Some(Dialog::EditChannel {
+                                key: key.clone(),
+                                channel: cid,
+                                name: cname.clone(),
+                                topic: ctopic.clone(),
+                                access: caccess.clone(),
+                                before: caccess.clone(),
+                                afk: crate::dialogs::AfkEdit::of(s, cid).map(|a| [a, a]),
+                            });
+                            ui.close();
+                        }
+                        if crate::menu::danger_item(ui, crate::icons::trash, "Delete channel").clicked() {
+                            acts.push(Act::DeleteChannel { key: key.clone(), channel: cid });
+                            ui.close();
+                        }
+                    });
+                }
+                // People in this voice channel, lined up like Discord's: each picture starts
+                // under the channel's name (past the speaker), with their name beside it.
+                if kind == ChannelKind::Voice {
+                    let speaking: HashSet<SessionId> = st.call.as_ref().map(|c| c.speaking.clone()).unwrap_or_default();
+                    // Voice meters, for the people in my call (only theirs reach me).
+                    let in_my_call = st.call.as_ref().is_some_and(|cl| cl.server_key == s.key && cl.channel_id == c.id);
+                    let style = if in_my_call { crate::meter::Style::now(&st.settings) } else { crate::meter::Style::Off };
+                    for p in s.voice_in(c.id) {
+                        let name = s.member_name(&p.user_id);
+                        let meter_on = !matches!(style, crate::meter::Style::Off | crate::meter::Style::Glow);
+                        let marks = voice_marks(s, p, meter_on);
+                        let marks_w: f32 = marks.iter().map(|m| m.width()).sum();
+                        // Their name comes first: when it and the marks don't both fit on
+                        // one line, the marks go on a line of their own under the name, so
+                        // the name is never cut down to a couple of letters.
+                        let shield_room = if crate::trust::shown(st, &p.user_id, &name).is_some() { 16.0 } else { 0.0 };
+                        let name_font = theme::font(14.0);
+                        let name_w = crate::emoji::text_width(ui.painter(), &name, name_font.clone());
+                        let row_w = ui.available_width() - 8.0;
+                        // (The name starts 78 in and stops 10 short of the right.)
+                        // (Someone streaming: LIVE always goes under their name, so it sits in
+                        // the same place for everyone who's live.)
+                        let live = marks.iter().any(|m| matches!(m, VoiceMark::Live));
+                        let two_lines = !marks.is_empty() && (live || name_w + shield_room + 6.0 + marks_w > row_w - 88.0);
+                        let h = if two_lines { VOICE_MEMBER_TWO_H } else { VOICE_MEMBER_H };
+                        let (r, _) = ui.allocate_exact_size(vec2(row_w, h), Sense::hover());
+                        // Where the channel's name starts (its row is 8 in, the name 34 more).
+                        let indent = r.left() + 42.0;
+                        // Only that part lights up and takes clicks, like Discord.
+                        let row = Rect::from_min_max(pos2(indent - 6.0, r.top()), r.max);
+                        let uid = p.user_id.clone();
+                        let draggable = uid == st.my_uid || can_move;
+                        let presp = ui.interact(row, ui.id().with(("voice-member", c.id, p.session)), if draggable { Sense::click_and_drag() } else { Sense::click() });
+                        if draggable && presp.drag_started() {
+                            self.ui.member_drag = Some((s.key.clone(), uid.clone(), c.id));
+                        }
+                        let pointer_in = presp.contains_pointer();
+                        let card_open = self.ui.profile_card.as_ref().is_some_and(|(k, u, _)| *k == s.key && *u == uid);
+                        if pointer_in || card_open {
+                            ui.painter().rect_filled(row, crate::theme::r(6), theme::HOVER());
+                        }
+                        // (A hair in from the name's first letter, as in Discord.)
+                        let center = pos2(indent + 13.5, r.center().y);
+                        // (A moving picture moves while they talk, or while it's pointed at.)
+                        let face = self.face_moving(ui.ctx(), s, &uid, speaking.contains(&p.session) || pointer_in);
+                        if style == crate::meter::Style::Glow {
+                            self.meters.show_halo(ui.painter(), center, 12.0, p.session);
+                        }
+                        let meter = (&self.meters, p.session, style);
+                        avatar(ui.painter(), center, 12.0, &uid, &name, speaking.contains(&p.session), theme::SIDE(), face);
+                        // (Names a step brighter than Discord's grey, so they stand out over a
+                        // skin's picture too; the one talking or pointed at, brightest.)
+                        let col = if speaking.contains(&p.session) || pointer_in { theme::TEXT() } else { theme::BODY() };
+                        // The name's line, and the marks' (the same line, or the one under it).
+                        let name_y = if two_lines { r.top() + 14.0 } else { r.center().y };
+                        let marks_y = if two_lines { r.bottom() - 11.0 } else { r.center().y };
+                        let right = r.right() - 10.0;
+                        if two_lines {
+                            // Under the name, left to right (the meter stays at the right).
+                            let mut mx = indent + 36.0;
+                            for m in marks.iter().rev().filter(|m| !matches!(m, VoiceMark::Meter)) {
+                                m.paint(ui.painter(), pos2(mx, marks_y), meter);
+                                mx += m.width();
+                            }
+                            if meter_on {
+                                VoiceMark::Meter.paint(ui.painter(), pos2(right - VoiceMark::Meter.width(), marks_y), meter);
+                            }
+                        } else {
+                            let mut mx = right;
+                            for m in &marks {
+                                mx -= m.width();
+                                m.paint(ui.painter(), pos2(mx, marks_y), meter);
+                            }
+                        }
+                        let x = if two_lines { right } else { right - marks_w };
+                        // Hovering someone: a button to message them (like the chat bubble on a
+                        // voice channel).
+                        let can_dm = uid != st.my_uid && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected();
+                        // Their name (emoji and all), cut short before what's on the right.
+                        let name_x = indent + 36.0;
+                        let end = if can_dm && pointer_in { x - 24.0 } else { x };
+                        let name_rect = crate::emoji::paint_text(
+                            ui.painter(),
+                            pos2(name_x, name_y),
+                            egui::Align2::LEFT_CENTER,
+                            &name,
+                            name_font,
+                            col,
+                            Some((end - name_x - 6.0 - shield_room).max(24.0)),
+                        );
+                        let shield_w = crate::trust::badge_at(ui, st, &uid, &name, pos2(name_rect.right() + 4.0, name_y), 13.0);
+                        // A soundboard sound they just played: its emoji by their name.
+                        if let Some((x, age)) = st.call.as_ref().filter(|c| c.server_key == s.key).and_then(|c| crate::soundboard::recent_pop(c, p.session)) {
+                            let tex = crate::soundboard::custom_emoji_id(&x.emoji).and_then(|id| self.custom_emoji_tex(ui.ctx(), &s.key, &id));
+                            let at = pos2(name_rect.right() + shield_w + 13.0, name_y + 4.0);
+                            crate::soundboard::paint_pop(ui.painter(), at, 18.0, &x.emoji, age, &mut |_| tex);
+                            ui.ctx().request_repaint();
+                        }
+                        let mut dm_clicked = false;
+                        if can_dm && pointer_in {
+                            let br = Rect::from_center_size(pos2(x - 10.0, name_y), vec2(22.0, 22.0));
+                            let bresp = ui.interact(br, ui.id().with(("dm", c.id, &uid)), Sense::click());
+                            icons::chat(ui.painter(), br.shrink(3.0), if bresp.hovered() { theme::TEXT() } else { theme::MUTED() });
+                            if bresp.on_hover_text(format!("Message {name}")).clicked() {
+                                acts.push(Act::OpenDm { key: s.key.clone(), uid: uid.clone() });
+                                dm_clicked = true;
+                            }
+                        }
+                        // Left-click: their profile. Right-click: what you can do.
+                        if presp.clicked() && !dm_clicked {
+                            self.ui.profile_card = if card_open { None } else { Some((s.key.clone(), uid.clone(), row)) };
+                        }
+                        self.voice_person_menu(&presp, st, s, &uid, row, acts);
+                    }
+                    blocks.push((c.id, Rect::from_min_max(rect.min, pos2(rect.max.x, ui.cursor().top().max(rect.bottom())))));
+                }
+            }
+            // Someone being dragged to another voice channel: the channel the pointer's over
+            // lights up, their picture and name follow the pointer; let go there, and
+            // they're moved (or I join it, when it's me).
+            if let Some((_, who, from)) = self.ui.member_drag.clone().filter(|(k, _, _)| *k == s.key && kind == ChannelKind::Voice) {
+                let pointer = ui.ctx().pointer_latest_pos();
+                let target = pointer.and_then(|p| blocks.iter().find(|(_, r)| r.contains(p))).map(|(id, _)| *id).filter(|t| *t != from);
+                let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("member-drag")));
+                if let Some((_, r)) = target.and_then(|t| rows.iter().find(|(id, _)| *id == t)) {
+                    p.rect_stroke(*r, crate::theme::r(6), Stroke::new(2.0f32, theme::EMBER()), egui::StrokeKind::Inside);
+                }
+                if let Some(pt) = pointer {
+                    let name = s.member_name(&who);
+                    let g = p.layout_no_wrap(name.clone(), theme::font(14.0), theme::TEXT());
+                    let r = Rect::from_min_size(pt + vec2(14.0, -16.0), vec2(g.size().x + 44.0, 32.0));
+                    p.rect_filled(r, crate::theme::r(8), theme::ELEV2().gamma_multiply(0.96));
+                    let face = self.face(ui.ctx(), s, &who);
+                    avatar(&p, pos2(r.left() + 17.0, r.center().y), 11.0, &who, &name, false, theme::ELEV2(), face);
+                    p.galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, theme::TEXT());
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if !ui.ctx().input(|i| i.pointer.any_down()) {
+                    if let Some(t) = target {
+                        if who == st.my_uid {
+                            acts.push(Act::Join { key: s.key.clone(), channel: t });
+                        } else {
+                            acts.push(Act::MoveMember { key: s.key.clone(), uid: who, channel: t });
+                        }
+                    }
+                    self.ui.member_drag = None;
+                }
+            }
+            // Where a dragged channel would go: just above the row the pointer is above the
+            // middle of (or last), shown by a line there and the channel's name by the
+            // pointer; let go, and it moves there.
+            if let Some(d) = dragging {
+                let y = ui.ctx().pointer_latest_pos().map(|p| p.y).unwrap_or(f32::MAX);
+                let at = rows.iter().position(|(_, r)| y < r.center().y).unwrap_or(rows.len());
+                let before = rows.get(at).map(|(id, _)| *id);
+                // (Where it is already: right above itself, or right after.)
+                let here = rows.iter().position(|(id, _)| *id == d);
+                let moves = here.is_some_and(|h| at != h && at != h + 1);
+                if moves {
+                    let line_y = match rows.get(at) {
+                        Some((_, r)) => r.top() - 1.0,
+                        None => rows.last().map(|(_, r)| r.bottom() + 1.0).unwrap_or(0.0),
+                    };
+                    let x = rows.first().map(|(_, r)| r.x_range()).unwrap_or(egui::Rangef::new(0.0, 0.0));
+                    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("channel-drag")));
+                    p.line_segment([pos2(x.min, line_y), pos2(x.max, line_y)], egui::Stroke::new(2.5f32, theme::EMBER()));
+                    p.circle_filled(pos2(x.min, line_y), 4.0, theme::EMBER());
+                }
+                if let (Some(name), Some(pt)) = (s.channels.iter().find(|c| c.id == d).map(|c| c.name.clone()), ui.ctx().pointer_latest_pos()) {
+                    // (Its name as its row shows it: the emoji in color, the rest as text.)
+                    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("channel-drag-name")));
+                    let (lead, title) = crate::emoji::split_lead(&name);
+                    let (w, gap) = crate::emoji::lead_slot(14.5);
+                    let lead_w = if lead.is_some() { w + gap } else { 0.0 };
+                    let g = p.layout_no_wrap(title.to_string(), theme::font(14.5), theme::TEXT());
+                    let r = Rect::from_min_size(pt + vec2(14.0, -14.0), vec2(g.size().x + lead_w + 20.0, g.size().y.max(w) + 10.0));
+                    p.rect_filled(r, crate::theme::r(6), theme::ELEV2().gamma_multiply(0.95));
+                    if let Some(e) = &lead {
+                        let slot = Rect::from_center_size(pos2(r.left() + 10.0 + w / 2.0, r.center().y), vec2(w, w));
+                        let ctx = ui.ctx().clone();
+                        crate::emoji::paint_faded(&p, slot, e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id), 1.0);
+                    }
+                    p.galley(pos2(r.left() + 10.0 + lead_w, r.center().y - g.size().y / 2.0), g, theme::TEXT());
+                }
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                if dropped || !ui.ctx().input(|i| i.pointer.any_down()) {
+                    if moves {
+                        acts.push(Act::MoveChannel { key: s.key.clone(), channel: d, before });
+                    }
+                    self.ui.channel_drag = None;
+                }
+            }
+            ui.add_space(10.0);
+        }
+        if slim {
+            self.server_rows(ui, st, s, true, acts);
+        }
+    }
+
+    /// What runs a server, for those who do, and its casino: rows over its channels (under them in compact mode's
+    /// window, `slim`, which opens out for the casino).
+    fn server_rows(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, slim: bool, acts: &mut Vec<Act>) {
+        // The owner's bug report inbox (when this server collects Pyr bug reports).
+        let owner = s.me.as_ref().map(|m| m.role == pyr_proto::control::Role::Owner).unwrap_or(false);
+        if owner && s.info.bug_reports {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+            let row = r.shrink2(vec2(8.0, 1.0));
+            if resp.hovered() {
+                ui.painter().rect_filled(row, crate::theme::r(6), theme::ELEV());
+            }
+            ui.painter().text(row.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, "!", theme::bold_font(17.0), theme::MUTED());
+            ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, "Bug reports", theme::font(15.0), theme::MUTED());
+            let n = s.info.new_bug_reports;
+            if n > 0 {
+                let t = if n > 99 { "99+".to_string() } else { n.to_string() };
+                let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(14.0 + 7.0 * t.len() as f32, 18.0));
+                ui.painter().rect_filled(b, crate::theme::r(9), theme::LIVE());
+                ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
+            }
+            if resp.on_hover_text("Pyr bug reports people sent here. Only you see this.").clicked() {
+                acts.push(Act::ListBugs(s.key.clone()));
+                self.ui.bugs_short = None;
+                self.ui.dialog = Some(Dialog::BugReports { key: s.key.clone(), filter: 0 });
+            }
+            ui.add_space(6.0);
+        }
+        // (Once it's installed, from Plugins.)
+        if s.has(pyr_proto::control::POKER_FEATURE) && st.settings.poker_installed {
+            let open = self.poker.open.as_deref() == Some(s.key.as_str());
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+            let row = r.shrink2(vec2(8.0, 1.0));
+            if open || resp.hovered() {
+                ui.painter().rect_filled(row, crate::theme::r(6), theme::ELEV());
+            }
+            let ink = if open || resp.hovered() { theme::TEXT() } else { theme::MUTED() };
+            crate::poker::mark::icon(ui.painter(), row.left_center() + vec2(18.0, 0.0), 17.0, ink);
+            ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, "Pyr Casino", theme::font(15.0), ink);
+            let playing = s.poker.tables.values().filter(|t| t.view.my_seat.is_some()).count();
+            if playing > 0 {
+                let b = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), vec2(8.0, 8.0));
+                ui.painter().circle_filled(b.center(), 4.0, theme::ONLINE());
+            }
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Pyr Casino: poker with people here and with bots, slots, blackjack, roulette, baccarat, craps, dice and keno, for play chips.").clicked() {
+                self.open_poker(&s.key);
+                self.ui.call_view = false;
+                if slim {
+                    acts.push(Act::Compact(false));
+                }
+            }
+            ui.add_space(6.0);
+        }
+        // And the plugins and skins sent in for the Pyr Library (when this server
+        // collects them).
+        if owner && s.info.plugin_submissions {
+            for skins in [false, true] {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                 let row = r.shrink2(vec2(8.0, 1.0));
                 if resp.hovered() {
                     ui.painter().rect_filled(row, crate::theme::r(6), theme::ELEV());
                 }
-                ui.painter().text(row.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, "!", theme::bold_font(17.0), theme::MUTED());
-                ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, "Bug reports", theme::font(15.0), theme::MUTED());
-                let n = s.info.new_bug_reports;
+                let icon = Rect::from_center_size(row.left_center() + vec2(14.0, 0.0), vec2(15.0, 15.0));
+                if skins {
+                    icons::palette(ui.painter(), icon);
+                } else {
+                    icons::puzzle(ui.painter(), icon, theme::MUTED());
+                }
+                let label = if skins { "Skins sent in" } else { "Apps sent in" };
+                ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::font(15.0), theme::MUTED());
+                let n = if skins { s.info.new_skin_submissions } else { s.info.new_plugin_submissions };
                 if n > 0 {
                     let t = if n > 99 { "99+".to_string() } else { n.to_string() };
                     let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(14.0 + 7.0 * t.len() as f32, 18.0));
                     ui.painter().rect_filled(b, crate::theme::r(9), theme::LIVE());
                     ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
                 }
-                if resp.on_hover_text("Pyr bug reports people sent here. Only you see this.").clicked() {
-                    acts.push(Act::ListBugs(s.key.clone()));
-                    self.ui.bugs_short = None;
-                    self.ui.dialog = Some(Dialog::BugReports { key: s.key.clone(), filter: 0 });
+                let tip = if skins { "Skins people sent in for the Pyr Library. Only you see this." } else { "Apps people sent in for the Pyr Library. Only you see this." };
+                if resp.on_hover_text(tip).clicked() {
+                    crate::plugins::ui::open_submissions(self, &s.key, acts, skins);
                 }
-                ui.add_space(6.0);
             }
-            // (Once it's installed, from Plugins.)
-            if s.has(pyr_proto::control::POKER_FEATURE) && st.settings.poker_installed {
-                let open = self.poker.open.as_deref() == Some(s.key.as_str());
-                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                let row = r.shrink2(vec2(8.0, 1.0));
-                if open || resp.hovered() {
-                    ui.painter().rect_filled(row, crate::theme::r(6), theme::ELEV());
-                }
-                let ink = if open || resp.hovered() { theme::TEXT() } else { theme::MUTED() };
-                crate::poker::mark::icon(ui.painter(), row.left_center() + vec2(18.0, 0.0), 17.0, ink);
-                ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, "Pyr Casino", theme::font(15.0), ink);
-                let playing = s.poker.tables.values().filter(|t| t.view.my_seat.is_some()).count();
-                if playing > 0 {
-                    let b = Rect::from_center_size(pos2(row.right() - 16.0, row.center().y), vec2(8.0, 8.0));
-                    ui.painter().circle_filled(b.center(), 4.0, theme::ONLINE());
-                }
-                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Pyr Casino: poker with people here and with bots, slots, blackjack, roulette, baccarat, craps, dice and keno, for play chips.").clicked() {
-                    self.open_poker(&s.key);
-                    self.ui.call_view = false;
-                }
-                ui.add_space(6.0);
+            ui.add_space(6.0);
+        }
+    }
+
+    /// Right-clicking someone in a voice channel (`row`: where they are, for their profile's card). (Ticking Mute
+    /// or Deafen leaves the menu open, like Discord; the other items close it.)
+    pub(crate) fn voice_person_menu(&mut self, resp: &egui::Response, st: &AppState, s: &ServerView, uid: &str, row: Rect, acts: &mut Vec<Act>) {
+        egui::Popup::context_menu(resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            crate::menu::style(ui);
+            if crate::menu::item(ui, crate::icons::person, "Profile").clicked() {
+                self.ui.profile_card = Some((s.key.clone(), uid.to_string(), row));
+                ui.close();
             }
-            // And the plugins and skins sent in for the Pyr Library (when this server
-            // collects them).
-            if owner && s.info.plugin_submissions {
-                for skins in [false, true] {
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
-                    let row = r.shrink2(vec2(8.0, 1.0));
-                    if resp.hovered() {
-                        ui.painter().rect_filled(row, crate::theme::r(6), theme::ELEV());
-                    }
-                    let icon = Rect::from_center_size(row.left_center() + vec2(14.0, 0.0), vec2(15.0, 15.0));
-                    if skins {
-                        icons::palette(ui.painter(), icon);
-                    } else {
-                        icons::puzzle(ui.painter(), icon, theme::MUTED());
-                    }
-                    let label = if skins { "Skins sent in" } else { "Apps sent in" };
-                    ui.painter().text(row.left_center() + vec2(32.0, 0.0), egui::Align2::LEFT_CENTER, label, theme::font(15.0), theme::MUTED());
-                    let n = if skins { s.info.new_skin_submissions } else { s.info.new_plugin_submissions };
-                    if n > 0 {
-                        let t = if n > 99 { "99+".to_string() } else { n.to_string() };
-                        let b = Rect::from_center_size(pos2(row.right() - 18.0, row.center().y), vec2(14.0 + 7.0 * t.len() as f32, 18.0));
-                        ui.painter().rect_filled(b, crate::theme::r(9), theme::LIVE());
-                        ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, t, theme::bold_font(11.5), Color32::WHITE);
-                    }
-                    let tip = if skins { "Skins people sent in for the Pyr Library. Only you see this." } else { "Apps people sent in for the Pyr Library. Only you see this." };
-                    if resp.on_hover_text(tip).clicked() {
-                        crate::plugins::ui::open_submissions(self, &s.key, acts, skins);
-                    }
+            if uid == st.my_uid {
+                // Like Discord: your own Mute and Deafen, the same as the
+                // buttons by your name (deafened counts as muted too).
+                let (muted, deafened) = self.engine.voice_prefs();
+                ui.separator();
+                let m = muted || deafened;
+                if crate::menu::check_item(ui, |p, r, c| crate::icons::mic(p, r, c, false), m, "Mute", false).clicked() {
+                    acts.push(Act::Mute(!m));
                 }
-                ui.add_space(6.0);
+                if crate::menu::check_item(ui, |p, r, c| crate::icons::headphones(p, r, c, false), deafened, "Deafen", false).clicked() {
+                    acts.push(Act::Deafen(!deafened));
+                }
+                ui.separator();
             }
-            let shown = st.shown(&s.key);
-            for kind in [ChannelKind::Text, ChannelKind::Voice] {
-                let folded = shown.folded(kind);
-                let out = |c: &pyr_proto::control::Channel| crate::sections::left_out(st, s, c, current == Some(c.id));
-                let (clicked, head) = crate::sections::header(ui, s, kind, folded, out);
-                if clicked {
-                    acts.push(Act::Fold { key: s.key.clone(), kind, on: !folded });
-                }
-                if s.can(perm::MANAGE_CHANNELS) {
-                    let plus = Rect::from_center_size(pos2(head.right() - 18.0, head.center().y), vec2(20.0, 20.0));
-                    let mut over = ui.new_child(egui::UiBuilder::new().max_rect(plus).id_salt(("create-channel", kind == ChannelKind::Voice)));
-                    if icon_button(&mut over, 20.0, "Create channel", false, |p, r, c| icons::plus(p, r, c, 1.8)).clicked() {
-                        self.ui.dialog = Some(Dialog::CreateChannel { key: s.key.clone(), kind, name: String::new(), access: ChannelAccess::default() });
-                    }
-                }
-                // Dragging channels into order (Manage channels, on servers that keep it): each
-                // row's place this frame, for where a dragged one would land. (Not while some may be left
-                // out: what it's dragged past couldn't be seen.)
-                let can_drag = !(folded || shown.hide_muted) && s.can(perm::MANAGE_CHANNELS) && s.has(pyr_proto::control::CHANNEL_ORDER_FEATURE);
-                let dragging = self.ui.channel_drag.as_ref().filter(|(k, _)| *k == s.key).map(|(_, c)| *c).filter(|d| s.channels.iter().any(|c| c.id == *d && c.kind == kind));
-                let mut rows: Vec<(ChannelId, Rect)> = Vec::new();
-                let mut dropped = false;
-                // Each voice channel's part of the list (its row and the people under it), for
-                // where someone being dragged would go.
-                let mut blocks: Vec<(ChannelId, Rect)> = Vec::new();
-                // Moving people (Move members, on servers that can) by dragging them, like
-                // Discord's; anyone can drag themselves (that's joining).
-                let can_move = s.can(perm::MOVE_MEMBERS) && s.has(pyr_proto::control::MOVE_FEATURE);
-                for c in s.channels.iter().filter(|c| c.kind == kind && !out(c)) {
-                    let is_current = current == Some(c.id) && self.poker.open.is_none()
-                        && (kind == ChannelKind::Text || !self.ui.call_view || st.call.as_ref().map(|x| x.channel_id != c.id).unwrap_or(true));
-                    let in_this_call = st.call.as_ref().map(|x| x.server_key == s.key && x.channel_id == c.id).unwrap_or(false);
-                    let selected = (kind == ChannelKind::Text && is_current && !self.ui.call_view)
-                        || (kind == ChannelKind::Voice && ((in_this_call && self.ui.call_view) || (is_current && !self.ui.call_view)));
-                    let unread = s.unread.contains(&c.id);
-                    let mentions = s.mentions.get(&c.id).copied().unwrap_or(0);
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 32.0), if can_drag { Sense::click_and_drag() } else { Sense::click() });
-                    let rect = rect.translate(vec2(8.0, 0.0)).with_max_x(rect.right());
-                    rows.push((c.id, rect));
-                    if can_drag && resp.drag_started() {
-                        self.ui.channel_drag = Some((s.key.clone(), c.id));
-                    }
-                    if dragging == Some(c.id) && resp.drag_stopped() {
-                        dropped = true;
-                    }
-                    // Hover by where the pointer is, not by which widget has it: over the chat
-                    // bubble the row itself isn't "hovered", and going by that made the bubble
-                    // blink (and miss clicks).
-                    let hot = ui.rect_contains_pointer(rect);
-                    // (Behind the lock on a private channel's icon.)
-                    let bg = if selected { theme::row(theme::ELEV2()) } else if hot { theme::row(theme::ELEV()) } else { Color32::TRANSPARENT };
-                    if selected {
-                        theme::selected(ui.painter(), rect, 6, theme::ELEV2());
-                    } else if hot {
-                        ui.painter().rect_filled(rect, crate::theme::r(6), theme::row(theme::ELEV()));
-                    }
-                    let icon_rect = Rect::from_min_size(rect.left_top() + vec2(8.0, 7.0), vec2(18.0, 18.0));
-                    let fg = if selected || unread || hot {
-                        theme::TEXT()
-                    } else if st.is_muted(&s.key, c.id) {
-                        theme::DIM()
-                    } else {
-                        theme::MUTED()
-                    };
-                    if kind == ChannelKind::Text {
-                        icons::hash(ui.painter(), icon_rect, theme::DIM());
-                    } else {
-                        icons::speaker(ui.painter(), icon_rect, if in_this_call { theme::ONLINE() } else { theme::DIM() });
-                    }
-                    // A private channel: a little lock on its icon, like Discord's.
-                    if c.private {
-                        let lr = Rect::from_center_size(icon_rect.right_top() + vec2(-1.0, 4.0), vec2(12.0, 12.0));
-                        ui.painter().circle_filled(lr.center() + vec2(0.0, 1.0), 6.5, if bg == Color32::TRANSPARENT { theme::SIDE() } else { bg });
-                        icons::lock(ui.painter(), lr, theme::DIM());
-                    }
-                    let font = if unread { theme::bold_font(14.5) } else { theme::font(14.5) };
-                    // A leading emoji gets a place of its own, the same size on every row, and
-                    // the name starts after it, so names line up however their emoji was typed
-                    // (bug report #6). (In color, emoji and all; room kept for the badges on
-                    // the right.)
-                    let mut x = rect.left() + 34.0;
-                    let (lead, title) = crate::emoji::split_lead(&c.name);
-                    if let Some(e) = &lead {
-                        let (w, gap) = crate::emoji::lead_slot(14.5);
-                        let slot = Rect::from_center_size(pos2(x + w / 2.0, rect.center().y), vec2(w, w));
-                        let faded = if fg == theme::DIM() { 0.5 } else { 1.0 };
-                        let ctx = ui.ctx().clone();
-                        crate::emoji::paint_faded(ui.painter(), slot, e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id), faded);
-                        x += w + gap;
-                    }
-                    let room = (rect.right() - 44.0 - x).max(40.0);
-                    crate::emoji::paint_text(ui.painter(), pos2(x, rect.center().y), egui::Align2::LEFT_CENTER, title, font, fg, Some(room));
-                    if mentions > 0 {
-                        let b = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(22.0, 16.0));
-                        ui.painter().rect_filled(b, crate::theme::r(8), theme::LIVE());
-                        ui.painter().text(b.center(), egui::Align2::CENTER_CENTER, mentions.to_string(), theme::bold_font(11.0), Color32::WHITE);
-                    }
-                    // Unread (text channels, and voice channels' chats): the dot on the left.
-                    if unread || mentions > 0 {
-                        let p = pos2(rect.left() - 6.0, rect.center().y);
-                        ui.painter().rect_filled(Rect::from_center_size(p, vec2(4.0, 8.0)), crate::theme::r(2), theme::TEXT());
-                    }
-                    // Voice channels: a chat bubble opens the channel's text chat without joining.
-                    // Always there to click; shown while the pointer is on the row (or unread).
-                    let mut chat_clicked = false;
-                    if kind == ChannelKind::Voice {
-                        // (Left of the mentions badge when there is one.)
-                        let x = if mentions > 0 { 46.0 } else { 16.0 };
-                        let cr = Rect::from_center_size(rect.right_center() - vec2(x, 0.0), vec2(26.0, 26.0));
-                        let cresp = ui.interact(cr, ui.id().with(("chat", c.id)), Sense::click());
-                        if hot || unread {
-                            if cresp.hovered() {
-                                ui.painter().rect_filled(cr, crate::theme::r(5), theme::ELEV2());
-                            }
-                            icons::chat(ui.painter(), cr.shrink(5.0), if cresp.hovered() || unread { theme::TEXT() } else { theme::MUTED() });
-                        }
-                        if cresp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open chat").clicked() {
-                            chat_clicked = true;
-                        }
-                    }
-                    if chat_clicked {
-                        self.ui.channel.insert(s.key.clone(), c.id);
-                        self.ui.call_view = false;
-                        self.close_poker();
-                    } else if resp.clicked() {
-                        match kind {
-                            ChannelKind::Text => {
-                                self.ui.channel.insert(s.key.clone(), c.id);
-                                self.ui.call_view = false;
-                                self.close_poker();
-                            }
-                            ChannelKind::Voice => {
-                                if !in_this_call {
-                                    acts.push(Act::Join { key: s.key.clone(), channel: c.id });
-                                }
-                                self.ui.call_view = true;
-                            }
-                        }
-                    }
-                    let (key, cid, cname, ctopic, caccess) = (s.key.clone(), c.id, c.name.clone(), c.topic.clone(), ChannelAccess::of(c));
-                    let muted = st.is_muted(&s.key, cid);
-                    let can_manage = s.can(perm::MANAGE_CHANNELS);
-                    {
-                        resp.context_menu(|ui| {
-                            crate::menu::style(ui);
-                            let label = if muted { "Unmute channel" } else { "Mute channel" };
-                            if crate::menu::item(ui, if muted { crate::icons::bell } else { crate::icons::bell_off }, label).clicked() {
-                                acts.push(Act::MuteChat { key: key.clone(), channel: Some(cid), muted: !muted });
-                                ui.close();
-                            }
-                            if !can_manage {
-                                return;
-                            }
-                            ui.separator();
-                            if crate::menu::item(ui, crate::icons::pencil, "Edit channel").clicked() {
-                                self.ui.dialog = Some(Dialog::EditChannel {
-                                    key: key.clone(),
-                                    channel: cid,
-                                    name: cname.clone(),
-                                    topic: ctopic.clone(),
-                                    access: caccess.clone(),
-                                    before: caccess.clone(),
-                                    afk: crate::dialogs::AfkEdit::of(s, cid).map(|a| [a, a]),
-                                });
-                                ui.close();
-                            }
-                            if crate::menu::danger_item(ui, crate::icons::trash, "Delete channel").clicked() {
-                                acts.push(Act::DeleteChannel { key: key.clone(), channel: cid });
-                                ui.close();
-                            }
-                        });
-                    }
-                    // People in this voice channel, lined up like Discord's: each picture starts
-                    // under the channel's name (past the speaker), with their name beside it.
-                    if kind == ChannelKind::Voice {
-                        let speaking: HashSet<SessionId> = st.call.as_ref().map(|c| c.speaking.clone()).unwrap_or_default();
-                        // Voice meters, for the people in my call (only theirs reach me).
-                        let in_my_call = st.call.as_ref().is_some_and(|cl| cl.server_key == s.key && cl.channel_id == c.id);
-                        let style = if in_my_call { crate::meter::Style::from_setting(&st.settings.voice_meter) } else { crate::meter::Style::Off };
-                        for p in s.voice_in(c.id) {
-                            let name = s.member_name(&p.user_id);
-                            // What shows by their name: their voice meter (rightmost, so
-                            // everyone's line up), LIVE, camera, deafened, muted.
-                            let meter_on = !matches!(style, crate::meter::Style::Off | crate::meter::Style::Glow);
-                            let mut marks: Vec<VoiceMark> = Vec::new();
-                            if meter_on {
-                                marks.push(VoiceMark::Meter);
-                            }
-                            // (Walked away: the first thing to know, right by their name.)
-                            if s.members.get(&p.user_id).is_some_and(|m| m.afk) {
-                                marks.push(VoiceMark::Afk);
-                            }
-                            if p.tracks.iter().any(|t| t.id == pyr_proto::media::track::SCREEN) {
-                                marks.push(VoiceMark::Live);
-                            }
-                            if p.tracks.iter().any(|t| t.id == pyr_proto::media::track::CAMERA) {
-                                marks.push(VoiceMark::Camera);
-                            }
-                            // Deafened (red: by a moderator), and muted (red: by a moderator), like
-                            // Discord's; deafening yourself mutes you too, so that shows just the one.
-                            if p.server_deaf || p.self_deaf || p.afk_deaf {
-                                marks.push(VoiceMark::Deaf(if p.server_deaf { theme::LIVE() } else { theme::DIM() }));
-                            }
-                            // (Nobody's heard in the AFK channel: that's no moderator's doing. Where
-                            // it deafens them too, that shows just the one.)
-                            if p.afk_deaf {
-                            } else if p.server_mute {
-                                marks.push(VoiceMark::Mute(if p.afk { theme::DIM() } else { theme::LIVE() }));
-                            } else if p.self_mute && !p.self_deaf {
-                                marks.push(VoiceMark::Mute(theme::DIM()));
-                            }
-                            let marks_w: f32 = marks.iter().map(|m| m.width()).sum();
-                            // Their name comes first: when it and the marks don't both fit on
-                            // one line, the marks go on a line of their own under the name, so
-                            // the name is never cut down to a couple of letters.
-                            let shield_room = if crate::trust::shown(st, &p.user_id, &name).is_some() { 16.0 } else { 0.0 };
-                            let name_font = theme::font(14.0);
-                            let name_w = crate::emoji::text_width(ui.painter(), &name, name_font.clone());
-                            let row_w = ui.available_width() - 8.0;
-                            // (The name starts 78 in and stops 10 short of the right.)
-                            // (Someone streaming: LIVE always goes under their name, so it sits in
-                            // the same place for everyone who's live.)
-                            let live = marks.iter().any(|m| matches!(m, VoiceMark::Live));
-                            let two_lines = !marks.is_empty() && (live || name_w + shield_room + 6.0 + marks_w > row_w - 88.0);
-                            let h = if two_lines { VOICE_MEMBER_TWO_H } else { VOICE_MEMBER_H };
-                            let (r, _) = ui.allocate_exact_size(vec2(row_w, h), Sense::hover());
-                            // Where the channel's name starts (its row is 8 in, the name 34 more).
-                            let indent = r.left() + 42.0;
-                            // Only that part lights up and takes clicks, like Discord.
-                            let row = Rect::from_min_max(pos2(indent - 6.0, r.top()), r.max);
-                            let uid = p.user_id.clone();
-                            let draggable = uid == st.my_uid || can_move;
-                            let presp = ui.interact(row, ui.id().with(("voice-member", c.id, p.session)), if draggable { Sense::click_and_drag() } else { Sense::click() });
-                            if draggable && presp.drag_started() {
-                                self.ui.member_drag = Some((s.key.clone(), uid.clone(), c.id));
-                            }
-                            let pointer_in = presp.contains_pointer();
-                            let card_open = self.ui.profile_card.as_ref().is_some_and(|(k, u, _)| *k == s.key && *u == uid);
-                            if pointer_in || card_open {
-                                ui.painter().rect_filled(row, crate::theme::r(6), theme::HOVER());
-                            }
-                            // (A hair in from the name's first letter, as in Discord.)
-                            let center = pos2(indent + 13.5, r.center().y);
-                            // (A moving picture moves while they talk, or while it's pointed at.)
-                            let face = self.face_moving(ui.ctx(), s, &uid, speaking.contains(&p.session) || pointer_in);
-                            if style == crate::meter::Style::Glow {
-                                self.meters.show_halo(ui.painter(), center, 12.0, p.session);
-                            }
-                            let meter = (&self.meters, p.session, style);
-                            avatar(ui.painter(), center, 12.0, &uid, &name, speaking.contains(&p.session), theme::SIDE(), face);
-                            // (Names a step brighter than Discord's grey, so they stand out over a
-                            // skin's picture too; the one talking or pointed at, brightest.)
-                            let col = if speaking.contains(&p.session) || pointer_in { theme::TEXT() } else { theme::BODY() };
-                            // The name's line, and the marks' (the same line, or the one under it).
-                            let name_y = if two_lines { r.top() + 14.0 } else { r.center().y };
-                            let marks_y = if two_lines { r.bottom() - 11.0 } else { r.center().y };
-                            let right = r.right() - 10.0;
-                            if two_lines {
-                                // Under the name, left to right (the meter stays at the right).
-                                let mut mx = indent + 36.0;
-                                for m in marks.iter().rev().filter(|m| !matches!(m, VoiceMark::Meter)) {
-                                    m.paint(ui.painter(), pos2(mx, marks_y), meter);
-                                    mx += m.width();
-                                }
-                                if meter_on {
-                                    VoiceMark::Meter.paint(ui.painter(), pos2(right - VoiceMark::Meter.width(), marks_y), meter);
-                                }
-                            } else {
-                                let mut mx = right;
-                                for m in &marks {
-                                    mx -= m.width();
-                                    m.paint(ui.painter(), pos2(mx, marks_y), meter);
-                                }
-                            }
-                            let x = if two_lines { right } else { right - marks_w };
-                            // Hovering someone: a button to message them (like the chat bubble on a
-                            // voice channel).
-                            let can_dm = uid != st.my_uid && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected();
-                            // Their name (emoji and all), cut short before what's on the right.
-                            let name_x = indent + 36.0;
-                            let end = if can_dm && pointer_in { x - 24.0 } else { x };
-                            let name_rect = crate::emoji::paint_text(
-                                ui.painter(),
-                                pos2(name_x, name_y),
-                                egui::Align2::LEFT_CENTER,
-                                &name,
-                                name_font,
-                                col,
-                                Some((end - name_x - 6.0 - shield_room).max(24.0)),
-                            );
-                            let shield_w = crate::trust::badge_at(ui, st, &uid, &name, pos2(name_rect.right() + 4.0, name_y), 13.0);
-                            // A soundboard sound they just played: its emoji by their name.
-                            if let Some((x, age)) = st.call.as_ref().filter(|c| c.server_key == s.key).and_then(|c| crate::soundboard::recent_pop(c, p.session)) {
-                                let tex = crate::soundboard::custom_emoji_id(&x.emoji).and_then(|id| self.custom_emoji_tex(ui.ctx(), &s.key, &id));
-                                let at = pos2(name_rect.right() + shield_w + 13.0, name_y + 4.0);
-                                crate::soundboard::paint_pop(ui.painter(), at, 18.0, &x.emoji, age, &mut |_| tex);
-                                ui.ctx().request_repaint();
-                            }
-                            let mut dm_clicked = false;
-                            if can_dm && pointer_in {
-                                let br = Rect::from_center_size(pos2(x - 10.0, name_y), vec2(22.0, 22.0));
-                                let bresp = ui.interact(br, ui.id().with(("dm", c.id, &uid)), Sense::click());
-                                icons::chat(ui.painter(), br.shrink(3.0), if bresp.hovered() { theme::TEXT() } else { theme::MUTED() });
-                                if bresp.on_hover_text(format!("Message {name}")).clicked() {
-                                    acts.push(Act::OpenDm { key: s.key.clone(), uid: uid.clone() });
-                                    dm_clicked = true;
-                                }
-                            }
-                            // Left-click: their profile. Right-click: what you can do.
-                            if presp.clicked() && !dm_clicked {
-                                self.ui.profile_card = if card_open { None } else { Some((s.key.clone(), uid.clone(), row)) };
-                            }
-                            // (Ticking Mute or Deafen leaves the menu open, like Discord; the
-                            // other items close it.)
-                            egui::Popup::context_menu(&presp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-                                crate::menu::style(ui);
-                                if crate::menu::item(ui, crate::icons::person, "Profile").clicked() {
-                                    self.ui.profile_card = Some((s.key.clone(), uid.clone(), row));
-                                    ui.close();
-                                }
-                                if uid == st.my_uid {
-                                    // Like Discord: your own Mute and Deafen, the same as the
-                                    // buttons by your name (deafened counts as muted too).
-                                    let (muted, deafened) = self.engine.voice_prefs();
-                                    ui.separator();
-                                    let m = muted || deafened;
-                                    if crate::menu::check_item(ui, |p, r, c| crate::icons::mic(p, r, c, false), m, "Mute", false).clicked() {
-                                        acts.push(Act::Mute(!m));
-                                    }
-                                    if crate::menu::check_item(ui, |p, r, c| crate::icons::headphones(p, r, c, false), deafened, "Deafen", false).clicked() {
-                                        acts.push(Act::Deafen(!deafened));
-                                    }
-                                    ui.separator();
-                                }
-                                if self.person_options(ui, st, s, &uid, acts) {
-                                    ui.close();
-                                }
-                            });
-                        }
-                        blocks.push((c.id, Rect::from_min_max(rect.min, pos2(rect.max.x, ui.cursor().top().max(rect.bottom())))));
-                    }
-                }
-                // Someone being dragged to another voice channel: the channel the pointer's over
-                // lights up, their picture and name follow the pointer; let go there, and
-                // they're moved (or I join it, when it's me).
-                if let Some((_, who, from)) = self.ui.member_drag.clone().filter(|(k, _, _)| *k == s.key && kind == ChannelKind::Voice) {
-                    let pointer = ui.ctx().pointer_latest_pos();
-                    let target = pointer.and_then(|p| blocks.iter().find(|(_, r)| r.contains(p))).map(|(id, _)| *id).filter(|t| *t != from);
-                    let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("member-drag")));
-                    if let Some((_, r)) = target.and_then(|t| rows.iter().find(|(id, _)| *id == t)) {
-                        p.rect_stroke(*r, crate::theme::r(6), Stroke::new(2.0f32, theme::EMBER()), egui::StrokeKind::Inside);
-                    }
-                    if let Some(pt) = pointer {
-                        let name = s.member_name(&who);
-                        let g = p.layout_no_wrap(name.clone(), theme::font(14.0), theme::TEXT());
-                        let r = Rect::from_min_size(pt + vec2(14.0, -16.0), vec2(g.size().x + 44.0, 32.0));
-                        p.rect_filled(r, crate::theme::r(8), theme::ELEV2().gamma_multiply(0.96));
-                        let face = self.face(ui.ctx(), s, &who);
-                        avatar(&p, pos2(r.left() + 17.0, r.center().y), 11.0, &who, &name, false, theme::ELEV2(), face);
-                        p.galley(pos2(r.left() + 34.0, r.center().y - g.size().y / 2.0), g, theme::TEXT());
-                    }
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                    if !ui.ctx().input(|i| i.pointer.any_down()) {
-                        if let Some(t) = target {
-                            if who == st.my_uid {
-                                acts.push(Act::Join { key: s.key.clone(), channel: t });
-                            } else {
-                                acts.push(Act::MoveMember { key: s.key.clone(), uid: who, channel: t });
-                            }
-                        }
-                        self.ui.member_drag = None;
-                    }
-                }
-                // Where a dragged channel would go: just above the row the pointer is above the
-                // middle of (or last), shown by a line there and the channel's name by the
-                // pointer; let go, and it moves there.
-                if let Some(d) = dragging {
-                    let y = ui.ctx().pointer_latest_pos().map(|p| p.y).unwrap_or(f32::MAX);
-                    let at = rows.iter().position(|(_, r)| y < r.center().y).unwrap_or(rows.len());
-                    let before = rows.get(at).map(|(id, _)| *id);
-                    // (Where it is already: right above itself, or right after.)
-                    let here = rows.iter().position(|(id, _)| *id == d);
-                    let moves = here.is_some_and(|h| at != h && at != h + 1);
-                    if moves {
-                        let line_y = match rows.get(at) {
-                            Some((_, r)) => r.top() - 1.0,
-                            None => rows.last().map(|(_, r)| r.bottom() + 1.0).unwrap_or(0.0),
-                        };
-                        let x = rows.first().map(|(_, r)| r.x_range()).unwrap_or(egui::Rangef::new(0.0, 0.0));
-                        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("channel-drag")));
-                        p.line_segment([pos2(x.min, line_y), pos2(x.max, line_y)], egui::Stroke::new(2.5f32, theme::EMBER()));
-                        p.circle_filled(pos2(x.min, line_y), 4.0, theme::EMBER());
-                    }
-                    if let (Some(name), Some(pt)) = (s.channels.iter().find(|c| c.id == d).map(|c| c.name.clone()), ui.ctx().pointer_latest_pos()) {
-                        // (Its name as its row shows it: the emoji in color, the rest as text.)
-                        let p = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("channel-drag-name")));
-                        let (lead, title) = crate::emoji::split_lead(&name);
-                        let (w, gap) = crate::emoji::lead_slot(14.5);
-                        let lead_w = if lead.is_some() { w + gap } else { 0.0 };
-                        let g = p.layout_no_wrap(title.to_string(), theme::font(14.5), theme::TEXT());
-                        let r = Rect::from_min_size(pt + vec2(14.0, -14.0), vec2(g.size().x + lead_w + 20.0, g.size().y.max(w) + 10.0));
-                        p.rect_filled(r, crate::theme::r(6), theme::ELEV2().gamma_multiply(0.95));
-                        if let Some(e) = &lead {
-                            let slot = Rect::from_center_size(pos2(r.left() + 10.0 + w / 2.0, r.center().y), vec2(w, w));
-                            let ctx = ui.ctx().clone();
-                            crate::emoji::paint_faded(&p, slot, e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id), 1.0);
-                        }
-                        p.galley(pos2(r.left() + 10.0 + lead_w, r.center().y - g.size().y / 2.0), g, theme::TEXT());
-                    }
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                    if dropped || !ui.ctx().input(|i| i.pointer.any_down()) {
-                        if moves {
-                            acts.push(Act::MoveChannel { key: s.key.clone(), channel: d, before });
-                        }
-                        self.ui.channel_drag = None;
-                    }
-                }
-                ui.add_space(10.0);
+            if self.person_options(ui, st, s, uid, acts) {
+                ui.close();
             }
         });
     }
@@ -3985,7 +4034,7 @@ impl PyrApp {
         let channel_name = st.call_place(&call.server_key, call.channel_id);
         let dm_call = st.is_dm_call(&call.server_key, call.channel_id);
         // My voice meter, across the panel under "Voice Connected": it moves with what I send.
-        let style = crate::meter::Style::from_setting(&st.settings.voice_meter);
+        let style = crate::meter::Style::now(&st.settings);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
             icons::signal(ui.painter(), r, theme::ONLINE());
@@ -4032,7 +4081,7 @@ impl PyrApp {
                 crate::menu::header(ui, "Voice meters");
                 for s in crate::meter::Style::LOOKS {
                     if ui.add(egui::Button::selectable(s == style, s.name())).on_hover_text(s.about()).clicked() {
-                        acts.push(Act::Settings(pyr_engine::config::Settings { voice_meter: s.setting().to_string(), ..st.settings.clone() }));
+                        acts.push(Act::Settings(s.picked(&st.settings)));
                         ui.close();
                     }
                 }
@@ -4170,7 +4219,8 @@ impl PyrApp {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.add_space(9.0);
                     // (As much as fits before the buttons.)
-                    let room = (ui.available_width() - crate::quick_voice::BUTTONS - 6.0).max(40.0);
+                    let gear = if self.compact.on() { crate::quick_voice::SIDE } else { 0.0 };
+                    let room = (ui.available_width() - crate::quick_voice::BUTTONS + gear - 6.0).max(40.0);
                     crate::emoji::label_line(ui, &st.my_name, theme::bold_font(13.5), theme::TEXT(), room, &mut |_| None);
                     // (AFK first, in amber: how to end it is on it, pointed at. Then what I say is going on:
                     // the panel over this one says I'm in voice.)
@@ -4191,7 +4241,7 @@ impl PyrApp {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             // (Wide enough for Idle's note that it won't move you to AFK.)
-            egui::Popup::menu(&mine).align(egui::RectAlign::TOP_START).width(330.0).show(|ui| {
+            egui::Popup::menu(&mine).align(egui::RectAlign::TOP_START).width(crate::compact::popup_width(ui.ctx(), 330.0, 6.0)).show(|ui| {
                 crate::menu::style(ui);
                 use pyr_engine::idle::Status;
                 match crate::custom_status::menu_row(ui, st) {
@@ -4225,11 +4275,14 @@ impl PyrApp {
                 // (Each arrow right against its button: they're one.)
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let side = crate::quick_voice::SIDE;
-                if icon_button(ui, side, "User settings", false, |p, r, c| icons::gear(p, r, c)).clicked() {
-                    self.ui.dialog = Some(Dialog::Settings { tab: 1 });
-                    acts.push(Act::RefreshDevices);
+                // (The slim window has them at its top, in a call or not.)
+                if !self.compact.on() {
+                    if icon_button(ui, side, "User settings", false, |p, r, c| icons::gear(p, r, c)).clicked() {
+                        self.ui.dialog = Some(Dialog::Settings { tab: 1 });
+                        acts.push(Act::RefreshDevices);
+                    }
+                    ui.add_space(2.0);
                 }
-                ui.add_space(2.0);
                 self.quick_voice(ui, st, false, acts);
                 let unhearing = Self::unhearing(st);
                 let deaf_tip = unhearing.map_or(if deafened { "Undeafen" } else { "Deafen" }, |(why, _)| why);
@@ -4259,7 +4312,7 @@ impl PyrApp {
 
     // ------------------------------------------------------------ member list
 
-    fn member_list(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, channel: Option<ChannelId>, acts: &mut Vec<Act>) {
+    pub(crate) fn member_list(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, channel: Option<ChannelId>, acts: &mut Vec<Act>) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(14.0);
             // Like Discord: a private channel's list is just the people who can see it.
@@ -4535,7 +4588,9 @@ impl PyrApp {
                     if !by.is_empty() {
                         ui.label(RichText::new(by.trim_start()).color(theme::TEXT()));
                     }
-                    ui.label(RichText::new(format!("({from}): your own skin comes back when you stop.")).color(theme::MUTED()));
+                    if ui.available_width() > 420.0 {
+                        ui.label(RichText::new(format!("({from}): your own skin comes back when you stop.")).color(theme::MUTED()));
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Stop trying it").on_hover_text("Back to your own skin").clicked() {
                             acts.push(Act::StopTryingSkin);
@@ -4545,7 +4600,7 @@ impl PyrApp {
             });
     }
 
-    fn toasts(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+    pub(crate) fn toasts(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         let now = Instant::now();
         // Notices fade after 6 seconds; errors stay until dismissed, so they can be read and
         // copied (to send to whoever runs the server, say). A friend request stays until it's
@@ -4580,7 +4635,7 @@ impl PyrApp {
                         .corner_radius(8)
                         .inner_margin(egui::Margin::symmetric(14, 10))
                         .show(ui, |ui| {
-                            ui.set_max_width(360.0);
+                            ui.set_max_width(crate::compact::popup_width(ui.ctx(), 360.0, 24.0));
                             if let Some(uid) = &t.friend {
                                 // A friend request: news (never "Something went wrong"), with
                                 // the answers on it, like Discord's.
@@ -4709,7 +4764,7 @@ pub(crate) fn voice_panel_height(st: &AppState, call: &pyr_engine::state::CallVi
         None => 86.0,
     };
     // (And the voice meter across it.)
-    if crate::meter::Style::from_setting(&st.settings.voice_meter) == crate::meter::Style::Off { base } else { base + METER_STRIP_H + 3.0 }
+    if !st.settings.voice_meters_on() { base } else { base + METER_STRIP_H + 3.0 }
 }
 
 /// How tall the voice meter across the voice panel is.

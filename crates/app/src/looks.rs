@@ -129,6 +129,7 @@ struct Ready {
     fonts: Option<theme::SkinFonts>,
     sounds: Vec<(pyr_engine::sfx::Sound, std::sync::Arc<Vec<f32>>)>,
     pointers: Vec<(&'static str, image::RgbaImage, [u32; 2], f32)>,
+    visualizer: Option<skin::Visualizer>,
 }
 
 impl Ready {
@@ -175,6 +176,7 @@ impl Ready {
             }),
             sounds,
             pointers,
+            visualizer: from(Piece::Visualizer).map(|r| r.manifest.visualizer.clone()),
         })
     }
 }
@@ -294,7 +296,7 @@ impl Looks {
     /// Every frame, before the panels: picks up a preview from Claude, puts on the skin that
     /// should be on (`skin`: the id of the one in use, from settings; `outfit`: whose each of its pieces
     /// is, see `Settings::outfit`; `own`: no skin's pointer; `files_of` reads an installed one), and paints its picture.
-    pub fn step(&mut self, ctx: &egui::Context, engine: &Engine, skin: &str, outfit: &[String; 6], own: bool, files_of: impl Fn(&str) -> Option<Result<Vec<(String, Vec<u8>)>, String>>) -> Option<String> {
+    pub fn step(&mut self, ctx: &egui::Context, engine: &Engine, skin: &str, outfit: &[String; Piece::ALL.len()], own: bool, files_of: impl Fn(&str) -> Option<Result<Vec<(String, Vec<u8>)>, String>>) -> Option<String> {
         let mut toast = None;
         // A preview from the Claude connector (looked for every second).
         if self.preview_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
@@ -396,7 +398,7 @@ impl Looks {
             match ready {
                 Ok(r) => self.put_on(ctx, engine, r),
                 Err(e) => {
-                    self.put_on(ctx, engine, Ready { palette: None, look: None, picture: None, fonts: None, sounds: Vec::new(), pointers: Vec::new() });
+                    self.put_on(ctx, engine, Ready { palette: None, look: None, picture: None, fonts: None, sounds: Vec::new(), pointers: Vec::new(), visualizer: None });
                     toast = Some(if self.trying.is_some() { format!("That skin couldn't be put on: {e}") } else { format!("Your skin couldn't be put on: {e}") });
                     self.problem = Some(e);
                 }
@@ -431,6 +433,7 @@ impl Looks {
             theme::install_fonts(ctx, r.fonts);
         }
         engine.set_skin_sounds(r.sounds);
+        crate::meter::wear(r.visualizer.as_ref());
         let pointers = r
             .pointers
             .into_iter()

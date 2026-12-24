@@ -9,6 +9,7 @@ mod board_volume;
 mod calls;
 mod casino;
 mod chat;
+mod compact;
 mod connector;
 mod corner_invites;
 mod create;
@@ -248,14 +249,13 @@ fn main() -> eframe::Result<()> {
     }
     // Started with Windows: stay in the tray (the icon opens the window), like Discord.
     let hidden = autostart && cfg!(windows) && start_settings.start_hidden;
-    let viewport = egui::ViewportBuilder::default()
+    // (As big as it was left: the full window, or compact mode's slim one.)
+    let viewport = compact::window(&start_settings)
         .with_visible(!hidden)
         .with_title(&title)
         // Windows: Pyr's own dark title strip (titlebar.rs) is the window's frame, in place of the white one.
         .with_decorations(!titlebar::is_the_frame())
         .with_app_id(pyr_proto::APP_ID)
-        .with_inner_size([1280.0, 800.0])
-        .with_min_inner_size([960.0, 600.0])
         .with_icon(Arc::new(theme::app_icon()));
 
     // The graphics card, opened one way, and another if that doesn't work.

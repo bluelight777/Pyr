@@ -23,8 +23,13 @@ use pyr_engine::state::AppState;
 use crate::app::{Act, PyrApp};
 use crate::{icons, theme};
 
+/// How wide it is, where there's room (compact mode's window hasn't).
 const W: f32 = 372.0;
 const PAD: f32 = 16.0;
+
+fn inside(ctx: &egui::Context) -> f32 {
+    W.min(ctx.content_rect().width() - 18.0) - 2.0 * PAD
+}
 const LANE_H: f32 = 86.0;
 /// A bar of the sound and the gap after it, how wide the bar is, and how many moments (10 ms) are in it.
 const STEP: f32 = 5.0;
@@ -118,11 +123,12 @@ impl PyrApp {
                 .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(150) })
                 .inner_margin(PAD)
                 .show(ui, |ui| {
-                    ui.set_width(W - 2.0 * PAD);
+                    let room = inside(ui.ctx());
+                    ui.set_width(room);
                     ui.spacing_mut().item_spacing.y = 0.0;
                     header(ui, title, about, noise.on.is_some());
                     ui.add_space(12.0);
-                    let (lane, _) = ui.allocate_exact_size(vec2(W - 2.0 * PAD, LANE_H), Sense::hover());
+                    let (lane, _) = ui.allocate_exact_size(vec2(room, LANE_H), Sense::hover());
                     lane_of(ui.painter(), lane, engine, stream, opened, noise.on);
                     ui.add_space(6.0);
                     names(ui, noise.on.is_some());
@@ -164,7 +170,7 @@ impl PyrApp {
 
 /// A microphone in a warm circle, what's going on, and what about it.
 fn header(ui: &mut egui::Ui, title: &str, about: &str, on: bool) {
-    let room = W - 2.0 * PAD;
+    let room = inside(ui.ctx());
     let x = 50.0;
     let text = |ui: &egui::Ui, s: &str, font, c, wrap| ui.painter().layout(s.to_string(), font, c, wrap);
     // (A skin's bold letters may be capitals, and wide: as big as fits.)
@@ -195,7 +201,7 @@ fn header(ui: &mut egui::Ui, title: &str, about: &str, on: bool) {
 
 /// What each side of the fire is.
 fn names(ui: &mut egui::Ui, on: bool) {
-    let (r, _) = ui.allocate_exact_size(vec2(W - 2.0 * PAD, 14.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(inside(ui.ctx()), 14.0), Sense::hover());
     let p = ui.painter();
     if !on {
         p.text(r.left_center() + vec2(2.0, 0.0), Align2::LEFT_CENTER, "Your microphone now", theme::font(11.5), theme::MUTED());
@@ -204,7 +210,7 @@ fn names(ui: &mut egui::Ui, on: bool) {
 }
 
 fn buttons(ui: &mut egui::Ui, noise: &Noise) -> Option<Answer> {
-    let (r, _) = ui.allocate_exact_size(vec2(W - 2.0 * PAD, 36.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(vec2(inside(ui.ctx()), 36.0), Sense::hover());
     if noise.on.is_some() {
         ui.painter().text(r.center(), Align2::CENTER_CENTER, "You can change it any time in Settings, Voice & Video.", theme::font(12.0), theme::MUTED());
         return None;

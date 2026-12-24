@@ -180,7 +180,7 @@ impl PyrApp {
             *close = true;
             return;
         };
-        ui.set_width(440.0);
+        crate::compact::dialog_width(ui, 440.0);
         crate::dialogs::title(ui, "Notification settings");
         crate::emoji::label_line(ui, &format!("What {} pings you for.", s.name), theme::font(14.0), theme::MUTED(), 440.0, &mut |_| None);
         ui.add_space(10.0);

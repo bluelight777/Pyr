@@ -23,18 +23,56 @@ pub fn is_the_frame() -> bool {
     cfg!(windows) || (cfg!(debug_assertions) && pyr_proto::env_set("DEV_TITLE_STRIP"))
 }
 
+/// The window as compact mode has it (compact.rs): the slim one or not, and whether that's kept over the other
+/// windows (None: it can't be asked for on this desktop).
+#[derive(Clone, Copy, Default)]
+pub struct Folds {
+    pub slim: bool,
+    pub on_top: Option<bool>,
+}
+
+/// What a button in the strip asked for: compact mode on or off, or the slim window kept over the others or not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Asked {
+    Compact(bool),
+    OnTop(bool),
+}
+
+/// The buttons at the strip's right end, from the left, and how wide each is. (`folds` none: there's no changing the
+/// window's size now.)
+fn buttons(frame: bool, folds: Option<Folds>) -> (Vec<Btn>, f32) {
+    let mut all = Vec::new();
+    let slim = folds.is_some_and(|f| f.slim);
+    if let Some(f) = folds {
+        if slim && f.on_top.is_some() {
+            all.push(Btn::Pin);
+        }
+        all.push(Btn::Fold);
+    }
+    if frame {
+        all.push(Btn::Min);
+        // (The slim one opens out instead.)
+        if !slim {
+            all.push(Btn::Max);
+        }
+        all.push(Btn::Close);
+    }
+    (all, if slim { 34.0 } else { BUTTON_W })
+}
+
 /// Draws the strip, and as the window's frame handles resizing. Call first thing in `update`.
 /// `covered`: Pyr itself has something over its whole window (a share or a game full screen), and the
 /// strip with it. `after_name(ui, x, y)` draws what goes right after Pyr's name (the version and the
 /// updater), from `x` along and centred on `y`.
-pub fn show(ctx: &egui::Context, title: &str, covered: bool, after_name: impl FnOnce(&mut egui::Ui, f32, f32) -> f32) {
+pub fn show(ctx: &egui::Context, title: &str, covered: bool, folds: Option<Folds>, after_name: impl FnOnce(&mut egui::Ui, f32, f32) -> f32) -> Option<Asked> {
     let frame = is_the_frame();
     let (fullscreen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
     // (Full screen by the desktop's own doing, as a tiling one's shortcut has it, leaves Pyr as it was:
     // the strip stays, or there'd be nowhere to update from.)
     if covered || (frame && fullscreen) {
-        return;
+        return None;
     }
+    let mut asked = None;
     if frame && !maximized {
         resize_edges(ctx);
     }
@@ -45,12 +83,16 @@ pub fn show(ctx: &egui::Context, title: &str, covered: bool, after_name: impl Fn
         .frame(egui::Frame::new().fill(theme::panel(theme::RAIL(), false)))
         .show(ctx, |ui| {
             let full = ui.max_rect();
-            let buttons_w = BUTTON_W * 3.0;
+            let (all, each) = buttons(frame, folds);
+            let folds = folds.unwrap_or_default();
+            let buttons_w = each * all.len() as f32;
             if frame {
                 let drag_rect = Rect::from_min_max(full.min, pos2(full.max.x - buttons_w, full.max.y));
-                // Dragging moves the window; double-click maximizes / restores.
+                // Dragging moves the window; double-click maximizes / restores (or opens the slim one out).
                 let drag = ui.interact(drag_rect, ui.id().with("drag"), Sense::click_and_drag());
-                if drag.double_clicked() {
+                if drag.double_clicked() && folds.slim {
+                    asked = Some(Asked::Compact(false));
+                } else if drag.double_clicked() {
                     ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized));
                 } else if drag.drag_started_by(egui::PointerButton::Primary) {
                     ctx.send_viewport_cmd(ViewportCommand::StartDrag);
@@ -61,14 +103,10 @@ pub fn show(ctx: &egui::Context, title: &str, covered: bool, after_name: impl Fn
             crate::icons::flame(&p, Rect::from_center_size(pos2(full.left() + 17.0, full.center().y), vec2(13.0, 13.0)));
             let name = p.text(pos2(full.left() + 28.0, full.center().y), Align2::LEFT_CENTER, title, theme::bold_font(12.0), theme::MUTED());
             after_name(ui, name.right() + 3.0, full.center().y);
-            if !frame {
-                return;
-            }
-
             let mut x = full.max.x - buttons_w;
-            for kind in [Btn::Min, Btn::Max, Btn::Close] {
-                let r = Rect::from_min_size(pos2(x, full.min.y), vec2(BUTTON_W, HEIGHT));
-                x += BUTTON_W;
+            for kind in all {
+                let r = Rect::from_min_size(pos2(x, full.min.y), vec2(each, HEIGHT));
+                x += each;
                 let resp = ui.interact(r, ui.id().with(kind as u8), Sense::click());
                 let hover = resp.hovered();
                 if hover {
@@ -76,9 +114,30 @@ pub fn show(ctx: &egui::Context, title: &str, covered: bool, after_name: impl Fn
                     p.rect_filled(r, 0.0, bg);
                 }
                 let col = if hover { theme::TEXT() } else { theme::MUTED() };
-                draw_glyph(&p, kind, r.center(), maximized, col);
-                if resp.clicked() {
+                let pinned = folds.on_top == Some(true);
+                let icon = Rect::from_center_size(r.center(), vec2(13.0, 13.0));
+                match kind {
+                    Btn::Fold if folds.slim => crate::icons::expand(&p, icon, col),
+                    Btn::Fold => crate::icons::compact(&p, icon, col),
+                    Btn::Pin => crate::icons::pin(&p, icon, if pinned { theme::EMBER2() } else { col }, pinned),
+                    _ => draw_glyph(&p, kind, r.center(), maximized, col),
+                }
+                let clicked = resp.clicked();
+                let tip = match kind {
+                    Btn::Fold if folds.slim => "Back to the full window",
+                    Btn::Fold => "Compact mode: Pyr made slim, to keep beside a game",
+                    Btn::Pin if pinned => "On top of your other windows. Click to let them over it",
+                    Btn::Pin => "Keep it on top of your other windows",
+                    _ => "",
+                };
+                if !tip.is_empty() {
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip));
+                    resp.on_hover_text(tip);
+                }
+                if clicked {
                     match kind {
+                        Btn::Fold => asked = Some(Asked::Compact(!folds.slim)),
+                        Btn::Pin => asked = Some(Asked::OnTop(!pinned)),
                         Btn::Min => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
                         Btn::Max => ctx.send_viewport_cmd(ViewportCommand::Maximized(!maximized)),
                         // The same as the system close button: hides to the tray if that's on.
@@ -87,6 +146,7 @@ pub fn show(ctx: &egui::Context, title: &str, covered: bool, after_name: impl Fn
                 }
             }
         });
+    asked
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,6 +154,9 @@ enum Btn {
     Min,
     Max,
     Close,
+    /// Compact mode, and back.
+    Fold,
+    Pin,
 }
 
 fn draw_glyph(p: &egui::Painter, kind: Btn, c: Pos2, maximized: bool, col: Color32) {
@@ -115,6 +178,8 @@ fn draw_glyph(p: &egui::Painter, kind: Btn, c: Pos2, maximized: bool, col: Color
             p.line_segment([pos2(c.x - 5.0, c.y - 5.0), pos2(c.x + 5.0, c.y + 5.0)], s);
             p.line_segment([pos2(c.x + 5.0, c.y - 5.0), pos2(c.x - 5.0, c.y + 5.0)], s);
         }
+        // (Icons: see `show`.)
+        Btn::Fold | Btn::Pin => {}
     }
 }
 
@@ -173,6 +238,22 @@ fn resize_edges(ctx: &egui::Context) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The window's own buttons stay where they were, compact mode's is left of them, and the narrowest slim
+    /// window has room for all of its own with Pyr's name and version.
+    #[test]
+    fn the_strip_has_a_way_into_compact_mode_and_out() {
+        let full = buttons(true, Some(Folds { slim: false, on_top: Some(false) }));
+        assert!(full.0 == [Btn::Fold, Btn::Min, Btn::Max, Btn::Close] && full.1 == BUTTON_W);
+        let slim = buttons(true, Some(Folds { slim: true, on_top: Some(true) }));
+        assert!(slim.0 == [Btn::Pin, Btn::Fold, Btn::Min, Btn::Close]);
+        assert!(slim.1 * 4.0 <= crate::compact::SLIM_LEAST.x - 130.0);
+        // Where the desktop has the window's frame, only what's Pyr's.
+        assert!(buttons(false, Some(Folds::default())).0 == [Btn::Fold]);
+        assert!(buttons(false, Some(Folds { slim: true, on_top: None })).0 == [Btn::Fold], "no pin where it can't be asked for");
+        // While an update's put in, the window stays as it is.
+        assert!(buttons(true, None).0 == [Btn::Min, Btn::Max, Btn::Close] && buttons(false, None).0.is_empty());
+    }
 
     #[test]
     fn a_program_leaves_the_edges_to_resize_from() {

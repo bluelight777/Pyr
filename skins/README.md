@@ -33,7 +33,8 @@ blood-moon/
   "fonts": { "body": "fonts/Body.ttf", "bold": "fonts/Bold.ttf", "scale": 1.0 },
   "sounds": { "message": "sounds/message.ings", "join": "sounds/join.ings" },
   "look": { "corners": 0.5, "avatars": "rounded", "selected": "bar", "outlines": true },
-  "cursors": { "size": 32, "normal": { "file": "cursors/normal.png", "at": [4, 2] } }
+  "cursors": { "size": 32, "normal": { "file": "cursors/normal.png", "at": [4, 2] } },
+  "visualizer": { "style": "wave", "colors": ["#7a1520", "#d4202c", "#ff8a5c"] }
 }
 ```
 
@@ -163,6 +164,20 @@ Give a pointer an outline: it goes over dark panels and bright pictures alike. P
 waiting and "not allowed" stay the system's. `ember-cursors` and `pixel-cursors` here are two to look at.
 
 A skin that sets `cursors` is listed in the Pyr Library for 0.16.27 and newer only.
+
+### visualizer
+
+Pyr 0.16.28 and newer: how voices look as people talk, by their names and in your own voice panel.
+
+| Key | What it does |
+|---|---|
+| `style` | `"bars"` (from the middle out), `"spectrum"` (an equalizer), `"wave"`, `"dots"` (a row of lights) or `"glow"` (a light, with a ring on each word). |
+| `colors` | Two to four colors, from quiet to loud. Left out: the skin's own (`ember`, `ember2`, `glow`, `online`, `live`). |
+
+The last color is how a loud voice looks: it has to stand out on `side`. Whoever wears the skin can turn its
+visualizer off, or pick another.
+
+A skin that sets `visualizer` is listed in the Pyr Library for 0.16.28 and newer only.
 
 ## Limits
 

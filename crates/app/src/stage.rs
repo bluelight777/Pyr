@@ -20,7 +20,7 @@ fn stats_room(width: f32, n: f32) -> f32 {
 }
 
 #[derive(Clone)]
-struct Tile {
+pub(crate) struct Tile {
     key: VideoKey,
     user_id: String,
     name: String,
@@ -344,89 +344,9 @@ impl PyrApp {
             let mut parts: Vec<_> = s.voice_in(call.channel_id);
             parts.sort_by_key(|p| (p.session != call.session, p.session));
             for p in &parts {
-                let me = p.session == call.session;
-                let name = s.member_name(&p.user_id);
-                let trust = crate::trust::shown(st, &p.user_id, &name).map(|(t, _)| t).unwrap_or(Trust::Unknown);
-                let has_cam = p.tracks.iter().any(|t| t.id == track::CAMERA);
-                // (A moving picture moves while they talk.)
-                let face = self.face_moving(ui.ctx(), s, &p.user_id, call.speaking.contains(&p.session));
-                let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id);
-                let pop = crate::soundboard::recent_pop(call, p.session).map(|(x, age)| Pop {
-                    emoji: x.emoji.clone(),
-                    name: x.name.clone(),
-                    age,
-                    tex: crate::soundboard::custom_emoji_id(&x.emoji).and_then(|id| self.custom_emoji_tex(ui.ctx(), &s.key, &id)),
-                });
-                tiles.push(Tile {
-                    key: VideoKey { session: p.session, track: track::CAMERA },
-                    user_id: p.user_id.clone(),
-                    name: name.clone(),
-                    speaking: call.speaking.contains(&p.session),
-                    muted: p.self_mute || p.server_mute,
-                    quiet: p.afk,
-                    deaf: p.self_deaf || p.server_deaf || p.afk_deaf,
-                    is_me: me,
-                    screen: false,
-                    watching: false,
-                    has_camera: has_cam,
-                    volume: st.user_volumes.get(&p.user_id).copied().unwrap_or(1.0),
-                    has_sound: p.tracks.iter().any(|t| t.id == track::SCREEN_AUDIO),
-                    streaming: p.tracks.iter().any(|t| t.id == track::SCREEN),
-                    stream_volume: st.stream_volumes.get(&p.user_id).copied().unwrap_or(1.0),
-                    face,
-                    tint: self.tile_tint(s, &p.user_id),
-                    viewers: Vec::new(),
-                    sb_muted: st.settings.soundboard_muted.contains(&p.user_id),
-                    moderate: {
-                        let (m, d) = crate::app::moderate(st, s, &p.user_id);
-                        // (Not in the AFK channel: see `server_voice_items`.)
-                        let m = m && !p.afk;
-                        (m || d).then(|| (s.key.clone(), m.then_some(p.server_mute), d.then_some(p.server_deaf)))
-                    },
-                    server: s.key.clone(),
-                    can_dm,
-                    pop,
-                    trust: trust.clone(),
-                    draw: Default::default(),
-                    draw_feature: false,
-                    afk: if me { st.i_am_afk() } else { s.members.get(&p.user_id).is_some_and(|m| m.afk) },
-                });
+                tiles.push(self.call_tile(ctx, st, s, call, p, false));
                 if p.tracks.iter().any(|t| t.id == track::SCREEN) {
-                    let key = VideoKey { session: p.session, track: track::SCREEN };
-                    tiles.push(Tile {
-                        key,
-                        user_id: p.user_id.clone(),
-                        name,
-                        speaking: false,
-                        muted: false,
-                        quiet: false,
-                        deaf: false,
-                        is_me: me,
-                        screen: true,
-                        watching: me || call.watching.contains(&key),
-                        has_camera: false,
-                        volume: st.user_volumes.get(&p.user_id).copied().unwrap_or(1.0),
-                        has_sound: p.tracks.iter().any(|t| t.id == track::SCREEN_AUDIO),
-                        streaming: false,
-                        stream_volume: st.stream_volumes.get(&p.user_id).copied().unwrap_or(1.0),
-                        face: None,
-                        tint: None,
-                        viewers: p
-                            .tracks
-                            .iter()
-                            .find(|t| t.id == track::SCREEN)
-                            .map(|t| t.viewers.iter().filter_map(|v| s.voice.get(v)).map(|v| s.member_name(&v.user_id)).collect())
-                            .unwrap_or_default(),
-                        sb_muted: false,
-                        moderate: None,
-                        server: s.key.clone(),
-                        can_dm,
-                        pop: None,
-                        trust,
-                        draw: crate::draw::may_draw(s, p.session, call.session),
-                        draw_feature: s.has(pyr_proto::control::SCREEN_DRAW_FEATURE),
-                        afk: false,
-                    });
+                    tiles.push(self.call_tile(ctx, st, s, call, p, true));
                 }
             }
             if self.ui.focus.map(|f| !tiles.iter().any(|t| t.key == f)).unwrap_or(false) {
@@ -462,7 +382,7 @@ impl PyrApp {
                 match tiles.get(i).cloned() {
                     Some(t) => {
                         let is_big = big == Some(t.key);
-                        self.tile(ui, ctx, st, &t, rect, is_big, crate::meter::Style::from_setting(&st.settings.voice_meter), acts)
+                        self.tile(ui, ctx, st, &t, rect, is_big, crate::meter::Style::now(&st.settings), acts)
                     }
                     None => {
                         if let Some(w) = ghosts.get(i - tiles.len()) {
@@ -482,6 +402,94 @@ impl PyrApp {
                 );
             }
         });
+    }
+
+    /// `p`'s tile in the call: theirs, or (`screen`) their screen's.
+    pub(crate) fn call_tile(&mut self, ctx: &egui::Context, st: &AppState, s: &ServerView, call: &pyr_engine::state::CallView, p: &pyr_proto::control::VoiceParticipant, screen: bool) -> Tile {
+        let me = p.session == call.session;
+        let name = s.member_name(&p.user_id);
+        let trust = crate::trust::shown(st, &p.user_id, &name).map(|(t, _)| t).unwrap_or(Trust::Unknown);
+        let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&p.user_id);
+        if screen {
+            let key = VideoKey { session: p.session, track: track::SCREEN };
+            return Tile {
+                key,
+                user_id: p.user_id.clone(),
+                name,
+                speaking: false,
+                muted: false,
+                quiet: false,
+                deaf: false,
+                is_me: me,
+                screen: true,
+                watching: me || call.watching.contains(&key),
+                has_camera: false,
+                volume: st.user_volumes.get(&p.user_id).copied().unwrap_or(1.0),
+                has_sound: p.tracks.iter().any(|t| t.id == track::SCREEN_AUDIO),
+                streaming: false,
+                stream_volume: st.stream_volumes.get(&p.user_id).copied().unwrap_or(1.0),
+                face: None,
+                tint: None,
+                viewers: p
+                    .tracks
+                    .iter()
+                    .find(|t| t.id == track::SCREEN)
+                    .map(|t| t.viewers.iter().filter_map(|v| s.voice.get(v)).map(|v| s.member_name(&v.user_id)).collect())
+                    .unwrap_or_default(),
+                sb_muted: false,
+                moderate: None,
+                server: s.key.clone(),
+                can_dm,
+                pop: None,
+                trust,
+                draw: crate::draw::may_draw(s, p.session, call.session),
+                draw_feature: s.has(pyr_proto::control::SCREEN_DRAW_FEATURE),
+                afk: false,
+            };
+        }
+        let has_cam = p.tracks.iter().any(|t| t.id == track::CAMERA);
+        // (A moving picture moves while they talk.)
+        let face = self.face_moving(ctx, s, &p.user_id, call.speaking.contains(&p.session));
+        let pop = crate::soundboard::recent_pop(call, p.session).map(|(x, age)| Pop {
+            emoji: x.emoji.clone(),
+            name: x.name.clone(),
+            age,
+            tex: crate::soundboard::custom_emoji_id(&x.emoji).and_then(|id| self.custom_emoji_tex(ctx, &s.key, &id)),
+        });
+        Tile {
+            key: VideoKey { session: p.session, track: track::CAMERA },
+            user_id: p.user_id.clone(),
+            name: name.clone(),
+            speaking: call.speaking.contains(&p.session),
+            muted: p.self_mute || p.server_mute,
+            quiet: p.afk,
+            deaf: p.self_deaf || p.server_deaf || p.afk_deaf,
+            is_me: me,
+            screen: false,
+            watching: false,
+            has_camera: has_cam,
+            volume: st.user_volumes.get(&p.user_id).copied().unwrap_or(1.0),
+            has_sound: p.tracks.iter().any(|t| t.id == track::SCREEN_AUDIO),
+            streaming: p.tracks.iter().any(|t| t.id == track::SCREEN),
+            stream_volume: st.stream_volumes.get(&p.user_id).copied().unwrap_or(1.0),
+            face,
+            tint: self.tile_tint(s, &p.user_id),
+            viewers: Vec::new(),
+            sb_muted: st.settings.soundboard_muted.contains(&p.user_id),
+            moderate: {
+                let (m, d) = crate::app::moderate(st, s, &p.user_id);
+                // (Not in the AFK channel: see `server_voice_items`.)
+                let m = m && !p.afk;
+                (m || d).then(|| (s.key.clone(), m.then_some(p.server_mute), d.then_some(p.server_deaf)))
+            },
+            server: s.key.clone(),
+            can_dm,
+            pop,
+            trust: trust.clone(),
+            draw: Default::default(),
+            draw_feature: false,
+            afk: if me { st.i_am_afk() } else { s.members.get(&p.user_id).is_some_and(|m| m.afk) },
+        }
     }
 
     /// The tile of whoever is talking (not you), kept for a moment after they stop so the view
@@ -505,7 +513,7 @@ impl PyrApp {
 
     /// `big`: it's the tile shown big, the others in a row under it.
     #[allow(clippy::too_many_arguments)]
-    fn tile(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, t: &Tile, rect: Rect, big: bool, style: crate::meter::Style, acts: &mut Vec<Act>) {
+    pub(crate) fn tile(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, st: &AppState, t: &Tile, rect: Rect, big: bool, style: crate::meter::Style, acts: &mut Vec<Act>) {
         // (0.16.24: gone in on their screen, a drag moves it about.)
         let zooms = t.screen && rect.height() >= crate::zoom::LEAST;
         let gone_in = zooms && self.ui.zooms.get(&t.key).is_some_and(|z| z.on());

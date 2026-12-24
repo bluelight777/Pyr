@@ -189,16 +189,26 @@ fn bottom_fit(content: f32, room: f32, view: f32, steady: f32) -> (f32, f32, f32
     (body, room_next, offset)
 }
 
+/// Where a conversation's shown: a page of its own, beside the call it belongs to, or in compact mode's window
+/// (whose page has the top it needs).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Where {
+    Page,
+    Call,
+    Compact,
+}
+
 impl PyrApp {
-    pub fn chat_view(
+    pub(crate) fn chat_view(
         &mut self,
         ui: &mut egui::Ui,
         st: &AppState,
         s: &ServerView,
         channel: ChannelId,
-        in_call_panel: bool,
+        within: Where,
         acts: &mut Vec<Act>,
     ) {
+        let in_call_panel = within != Where::Page;
         // A direct message shows like a text channel named after the other person; a group,
         // after itself.
         let dm_with = s.dm(channel).map(|d| d.with.clone());
@@ -238,113 +248,115 @@ impl PyrApp {
         }
 
         // Header
-        egui::TopBottomPanel::top(ui.id().with("chat-header"))
-            .exact_height(48.0)
-            .show_separator_line(false)
-            .frame(egui::Frame::new().fill(theme::inner(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(16, 0)))
-            .show_inside(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    if let Some(g) = &group {
-                        let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-                        let p = ui.painter().clone();
-                        crate::calls::group_picture(self, &p, ui.ctx(), s, g, &st.my_uid, r.center(), 13.0, theme::MAIN());
-                        let w = (ui.available_width() - 200.0).max(80.0);
-                        crate::emoji::label_line(ui, &ch.name, theme::bold_font(15.5), theme::TEXT(), w, &mut |_| None);
-                        ui.label(RichText::new(if g.members.len() == 1 { "1 member".to_string() } else { format!("{} members", g.members.len()) }).size(12.5).color(theme::DIM()));
-                    } else if let Some(w) = &dm_with {
-                        // Their picture and name: click for their profile, like Discord's.
-                        let (r, pic) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                        let face = self.face(ui.ctx(), s, w);
-                        avatar(ui.painter(), r.center(), 12.0, w, &s.member_name(w), false, theme::MAIN(), face);
-                        let named = ui.add(egui::Label::new(RichText::new(s.member_name(w)).font(theme::bold_font(15.5)).color(theme::TEXT())).sense(Sense::click()));
-                        self.profile_toggle(&pic.union(named), &s.key, w);
-                        crate::trust::badge(ui, st, w, &s.member_name(w), 15.0);
-                        let presence = crate::app::Presence::in_server(s, w);
-                        if presence.here() {
-                            crate::app::status_dot(ui.painter(), ui.min_rect().right_center() + vec2(10.0, 0.0), presence, theme::MAIN());
-                        }
-                    } else {
-                        let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                        if ch.kind == ChannelKind::Voice {
-                            icons::chat(ui.painter(), r, theme::DIM());
-                        } else {
-                            icons::hash(ui.painter(), r, theme::DIM());
-                        }
-                        if ch.private {
-                            let lr = Rect::from_center_size(r.right_top() + vec2(-1.0, 4.0), vec2(12.0, 12.0));
-                            ui.painter().circle_filled(lr.center() + vec2(0.0, 1.0), 6.5, theme::inner(theme::MAIN(), true));
-                            icons::lock(ui.painter(), lr, theme::DIM());
-                        }
-                        let ctx = ui.ctx().clone();
-                        crate::emoji::name_line(ui, &ch.name, theme::bold_font(15.5), theme::TEXT(), None, &mut |id| self.custom_emoji_tex(&ctx, &key, id));
-                    }
-                    if !ch.topic.is_empty() && !in_call_panel {
-                        let (sep, _) = ui.allocate_exact_size(vec2(1.0, 22.0), Sense::hover());
-                        ui.painter().rect_filled(sep, 0, theme::LINE());
-                        ui.add(egui::Label::new(RichText::new(&ch.topic).size(13.0).color(theme::MUTED())).truncate());
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if in_call_panel {
-                            if icon_button(ui, 28.0, "Close chat", false, |p, r, c| icons::close(p, r, c)).clicked() {
-                                self.ui.call_chat_open = false;
-                            }
-                        } else if dm_with.is_none() && group.is_none() {
-                            let open = self.ui.members_open;
-                            if icon_button(ui, 30.0, if open { "Hide member list" } else { "Show member list" }, open, |p, r, c| icons::people(p, r, c)).clicked() {
-                                self.ui.members_open = !open;
+        if within != Where::Compact {
+            egui::TopBottomPanel::top(ui.id().with("chat-header"))
+                .exact_height(48.0)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(theme::inner(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(16, 0)))
+                .show_inside(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        if let Some(g) = &group {
+                            let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                            let p = ui.painter().clone();
+                            crate::calls::group_picture(self, &p, ui.ctx(), s, g, &st.my_uid, r.center(), 13.0, theme::MAIN());
+                            let w = (ui.available_width() - 200.0).max(80.0);
+                            crate::emoji::label_line(ui, &ch.name, theme::bold_font(15.5), theme::TEXT(), w, &mut |_| None);
+                            ui.label(RichText::new(if g.members.len() == 1 { "1 member".to_string() } else { format!("{} members", g.members.len()) }).size(12.5).color(theme::DIM()));
+                        } else if let Some(w) = &dm_with {
+                            // Their picture and name: click for their profile, like Discord's.
+                            let (r, pic) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                            let face = self.face(ui.ctx(), s, w);
+                            avatar(ui.painter(), r.center(), 12.0, w, &s.member_name(w), false, theme::MAIN(), face);
+                            let named = ui.add(egui::Label::new(RichText::new(s.member_name(w)).font(theme::bold_font(15.5)).color(theme::TEXT())).sense(Sense::click()));
+                            self.profile_toggle(&pic.union(named), &s.key, w);
+                            crate::trust::badge(ui, st, w, &s.member_name(w), 15.0);
+                            let presence = crate::app::Presence::in_server(s, w);
+                            if presence.here() {
+                                crate::app::status_dot(ui.painter(), ui.min_rect().right_center() + vec2(10.0, 0.0), presence, theme::MAIN());
                             }
                         } else {
-                            // A group's people (beside its chat), and adding people: to the group,
-                            // or to make one from this conversation (like Discord's).
-                            if group.is_some() {
+                            let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                            if ch.kind == ChannelKind::Voice {
+                                icons::chat(ui.painter(), r, theme::DIM());
+                            } else {
+                                icons::hash(ui.painter(), r, theme::DIM());
+                            }
+                            if ch.private {
+                                let lr = Rect::from_center_size(r.right_top() + vec2(-1.0, 4.0), vec2(12.0, 12.0));
+                                ui.painter().circle_filled(lr.center() + vec2(0.0, 1.0), 6.5, theme::inner(theme::MAIN(), true));
+                                icons::lock(ui.painter(), lr, theme::DIM());
+                            }
+                            let ctx = ui.ctx().clone();
+                            crate::emoji::name_line(ui, &ch.name, theme::bold_font(15.5), theme::TEXT(), None, &mut |id| self.custom_emoji_tex(&ctx, &key, id));
+                        }
+                        if !ch.topic.is_empty() && !in_call_panel {
+                            let (sep, _) = ui.allocate_exact_size(vec2(1.0, 22.0), Sense::hover());
+                            ui.painter().rect_filled(sep, 0, theme::LINE());
+                            ui.add(egui::Label::new(RichText::new(&ch.topic).size(13.0).color(theme::MUTED())).truncate());
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if in_call_panel {
+                                if icon_button(ui, 28.0, "Close chat", false, |p, r, c| icons::close(p, r, c)).clicked() {
+                                    self.ui.call_chat_open = false;
+                                }
+                            } else if dm_with.is_none() && group.is_none() {
                                 let open = self.ui.members_open;
-                                if icon_button(ui, 30.0, if open { "Hide members" } else { "Show members" }, open, |p, r, c| icons::people(p, r, c)).clicked() {
+                                if icon_button(ui, 30.0, if open { "Hide member list" } else { "Show member list" }, open, |p, r, c| icons::people(p, r, c)).clicked() {
                                     self.ui.members_open = !open;
                                 }
-                            }
-                            let can_add = crate::calls::can_group(s)
-                                && group.as_ref().map(|g| g.members.len() < pyr_proto::control::MAX_GROUP).unwrap_or(true)
-                                && dm_with.as_ref().is_none_or(|w| !st.blocked.contains(w));
-                            if can_add && icon_button(ui, 30.0, "Add people", false, |p, r, c| icons::add_person(p, r, c)).clicked() {
-                                self.ui.dialog = Some(crate::app::Dialog::AddPeople { key: s.key.clone(), channel: Some(channel), picked: Vec::new(), search: String::new() });
-                            }
-                            // Calls, like Discord's: voice, and video (not while you're in it).
-                            let blocked = dm_with.as_ref().is_some_and(|w| st.blocked.contains(w));
-                            let can_call = s.has(pyr_proto::control::DM_CALLS_FEATURE) && s.status.is_connected() && !blocked;
-                            let in_it = st.call.as_ref().is_some_and(|c| c.server_key == s.key && c.channel_id == channel);
-                            if can_call && !in_it {
-                                // (0.16.16: none with the camera chosen as Off)
-                                if !st.settings.camera_off() && icon_button(ui, 30.0, "Start a video call", false, |p, r, c| icons::camera(p, r, c, false)).clicked() {
-                                    acts.push(Act::CallDm { key: s.key.clone(), channel, video: true });
+                            } else {
+                                // A group's people (beside its chat), and adding people: to the group,
+                                // or to make one from this conversation (like Discord's).
+                                if group.is_some() {
+                                    let open = self.ui.members_open;
+                                    if icon_button(ui, 30.0, if open { "Hide members" } else { "Show members" }, open, |p, r, c| icons::people(p, r, c)).clicked() {
+                                        self.ui.members_open = !open;
+                                    }
                                 }
-                                if icon_button(ui, 30.0, "Start a voice call", false, |p, r, c| icons::phone(p, r, c)).clicked() {
-                                    acts.push(Act::CallDm { key: s.key.clone(), channel, video: false });
+                                let can_add = crate::calls::can_group(s)
+                                    && group.as_ref().map(|g| g.members.len() < pyr_proto::control::MAX_GROUP).unwrap_or(true)
+                                    && dm_with.as_ref().is_none_or(|w| !st.blocked.contains(w));
+                                if can_add && icon_button(ui, 30.0, "Add people", false, |p, r, c| icons::add_person(p, r, c)).clicked() {
+                                    self.ui.dialog = Some(crate::app::Dialog::AddPeople { key: s.key.clone(), channel: Some(channel), picked: Vec::new(), search: String::new() });
                                 }
-                            }
-                            // Not made sure of yet: the shield, for making sure it's them.
-                            if let Some(w) = dm_with.as_ref().filter(|w| !st.verified.contains_key(*w) && !blocked) {
-                                let name = s.member_name(w);
-                                let b = icon_button(ui, 30.0, &format!("Make sure it's {name}"), false, |p, r, c| crate::trust::shield_icon(p, r, c));
-                                egui::Popup::menu(&b).align(egui::RectAlign::BOTTOM_END).width(300.0).show(|ui| {
-                                    crate::menu::style(ui);
-                                    // (Not a menu's justified layout: it spreads the words of a
-                                    // wrapped notice apart.)
-                                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                                        if self.trust_section(ui, st, s, w, acts) {
-                                            ui.close();
-                                        }
+                                // Calls, like Discord's: voice, and video (not while you're in it).
+                                let blocked = dm_with.as_ref().is_some_and(|w| st.blocked.contains(w));
+                                let can_call = s.has(pyr_proto::control::DM_CALLS_FEATURE) && s.status.is_connected() && !blocked;
+                                let in_it = st.call.as_ref().is_some_and(|c| c.server_key == s.key && c.channel_id == channel);
+                                if can_call && !in_it {
+                                    // (0.16.16: none with the camera chosen as Off)
+                                    if !st.settings.camera_off() && icon_button(ui, 30.0, "Start a video call", false, |p, r, c| icons::camera(p, r, c, false)).clicked() {
+                                        acts.push(Act::CallDm { key: s.key.clone(), channel, video: true });
+                                    }
+                                    if icon_button(ui, 30.0, "Start a voice call", false, |p, r, c| icons::phone(p, r, c)).clicked() {
+                                        acts.push(Act::CallDm { key: s.key.clone(), channel, video: false });
+                                    }
+                                }
+                                // Not made sure of yet: the shield, for making sure it's them.
+                                if let Some(w) = dm_with.as_ref().filter(|w| !st.verified.contains_key(*w) && !blocked) {
+                                    let name = s.member_name(w);
+                                    let b = icon_button(ui, 30.0, &format!("Make sure it's {name}"), false, |p, r, c| crate::trust::shield_icon(p, r, c));
+                                    egui::Popup::menu(&b).align(egui::RectAlign::BOTTOM_END).width(300.0).show(|ui| {
+                                        crate::menu::style(ui);
+                                        // (Not a menu's justified layout: it spreads the words of a
+                                        // wrapped notice apart.)
+                                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                            if self.trust_section(ui, st, s, w, acts) {
+                                                ui.close();
+                                            }
+                                        });
                                     });
-                                });
+                                }
                             }
-                        }
+                        });
                     });
+                    let r = ui.max_rect();
+                    ui.painter().line_segment([pos2(r.left() - 16.0, r.bottom()), pos2(r.right() + 16.0, r.bottom())], Stroke::new(1.0f32, theme::SHADOW_LINE()));
                 });
-                let r = ui.max_rect();
-                ui.painter().line_segment([pos2(r.left() - 16.0, r.bottom()), pos2(r.right() + 16.0, r.bottom())], Stroke::new(1.0f32, theme::SHADOW_LINE()));
-            });
 
+        }
         // Someone's in this conversation's call and you aren't: join it.
-        if (dm_with.is_some() || group.is_some()) && !in_call_panel {
+        if (dm_with.is_some() || group.is_some()) && within != Where::Call {
             self.dm_call_banner(ui, st, s, channel, acts);
         }
         // A group's people, down the right.
@@ -360,7 +372,7 @@ impl PyrApp {
         // Composer at the bottom
         egui::TopBottomPanel::bottom(ui.id().with("composer"))
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(theme::inner(theme::MAIN(), true)).inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 18 }))
+            .frame(egui::Frame::new().fill(theme::inner(theme::MAIN(), true)).inner_margin(if within == Where::Compact { egui::Margin { left: 10, right: 18, top: 0, bottom: 10 } } else { egui::Margin { left: 16, right: 16, top: 0, bottom: 18 } }))
             .show_inside(ui, |ui| match dm_with.as_ref().filter(|w| st.blocked.contains(*w)) {
                 Some(w) => {
                     egui::Frame::new().fill(theme::ELEV()).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
@@ -598,6 +610,7 @@ impl PyrApp {
             self.ui.server = Some(key.to_string());
             self.ui.channel.insert(key.to_string(), channel);
         }
+        self.compact.show_chat();
         self.ui.go_to = message.map(|message| GoTo { key: key.to_string(), channel, message, pages: 0, asked: Instant::now() });
     }
 
@@ -1579,6 +1592,10 @@ impl PyrApp {
                 }
                 // Room for the GIF, emoji and send buttons on the right.
                 let width = ui.available_width() - 114.0;
+                // (Cut short where it doesn't fit: it's one line, however narrow the window.)
+                let mut hint = egui::text::LayoutJob::simple_singleline(hint, theme::font(14.5), theme::DIM());
+                hint.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
+                let hint = ui.fonts_mut(|f| f.layout_job(hint));
                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                     let job = composer_job(buf.as_str(), wrap);
                     ui.fonts_mut(|f| f.layout_job(job))
@@ -1594,7 +1611,7 @@ impl PyrApp {
                     .add_enabled_ui(connected, |ui| {
                         egui::TextEdit::multiline(&mut draft)
                             .id(composer_id)
-                            .hint_text(RichText::new(hint).color(theme::DIM()))
+                            .hint_text(hint)
                             .desired_rows(1)
                             .desired_width(width)
                             .frame(false)
@@ -2219,7 +2236,7 @@ impl PyrApp {
         acts: &mut Vec<Act>,
         close: &mut bool,
     ) {
-        ui.set_width(460.0);
+        crate::compact::dialog_width(ui, 460.0);
         // Gone already (deleted elsewhere, or the server's gone): nothing to ask.
         let Some((s, log, m)) = st.server(key).and_then(|s| s.logs.get(&channel).and_then(|l| l.find(id).map(|m| (s, l, m)))) else {
             *close = true;
@@ -3132,7 +3149,7 @@ impl PyrApp {
     /// them). Returns the GIF to send.
     fn gif_picker(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) -> Option<String> {
         use crate::giphy::Provider;
-        ui.set_width(PICKER_W);
+        ui.set_width(picker_w(ui.ctx()));
         let mut send = None;
         let search_id = egui::Id::new("gif-search");
         let owner = s.me.as_ref().is_some_and(|m| m.role == pyr_proto::control::Role::Owner);
@@ -3202,7 +3219,7 @@ impl PyrApp {
         if !tabs.is_empty() {
             // (KLIPY asks for exactly "Search KLIPY" here.)
             let r = ui.add(
-                egui::TextEdit::singleline(&mut self.ui.gif_search).hint_text(format!("Search {}", provider.name())).desired_width(PICKER_W).id(search_id),
+                egui::TextEdit::singleline(&mut self.ui.gif_search).hint_text(format!("Search {}", provider.name())).desired_width(picker_w(ui.ctx())).id(search_id),
             );
             if self.ui.gif_focus || (!r.has_focus() && ui.ctx().memory(|m| m.focused().is_none())) {
                 r.request_focus();
@@ -3382,7 +3399,8 @@ impl PyrApp {
     /// them). Returns the GIF clicked and the one whose star was clicked.
     fn gif_grid(&mut self, ui: &mut egui::Ui, id: impl std::hash::Hash, tiles: &[Tile], sel: usize, to_sel: bool) -> (Option<usize>, Option<usize>) {
         const GAP: f32 = 6.0;
-        let col_w = (PICKER_W - GAP) / 2.0;
+        let picker = picker_w(ui.ctx());
+        let col_w = (picker - GAP) / 2.0;
         let mut col_h = [0.0f32; 2];
         let places: Vec<(usize, f32, f32)> = tiles
             .iter()
@@ -3399,7 +3417,7 @@ impl PyrApp {
         let total = (col_h[0].max(col_h[1]) - GAP).max(0.0);
         let (mut clicked, mut starred) = (None, None);
         egui::ScrollArea::vertical().id_salt(id).max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
-            let (area, _) = ui.allocate_exact_size(vec2(PICKER_W, total), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(vec2(picker, total), Sense::hover());
             for (i, (t, &(c, y, h))) in tiles.iter().zip(&places).enumerate() {
                 let r = Rect::from_min_size(area.min + vec2(c as f32 * (col_w + GAP), y), vec2(col_w, h));
                 let resp = ui.interact(r, ui.id().with(("gif", i)), Sense::click());
@@ -3446,7 +3464,12 @@ impl PyrApp {
 }
 
 /// The GIF picker's width.
-pub(crate) const PICKER_W: f32 = 460.0;
+const PICKER_W: f32 = 460.0;
+
+/// How wide the picker is: less in a window (compact mode's) that hasn't room for it all.
+pub(crate) fn picker_w(ctx: &egui::Context) -> f32 {
+    crate::compact::popup_width(ctx, PICKER_W, 16.0)
+}
 
 /// One GIF in the picker's grid.
 struct Tile<'a> {

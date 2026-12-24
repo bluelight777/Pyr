@@ -27,6 +27,8 @@ const GAP: f32 = 6.0;
 const RAIL_W: f32 = 36.0;
 const GRID_W: f32 = COLS as f32 * CELL.x + (COLS - 1) as f32 * GAP;
 const WIDTH: f32 = GRID_W + RAIL_W + 10.0;
+/// The narrowest a sound is still a name.
+const LEAST_CELL: f32 = 100.0;
 /// Six rows of sounds.
 const GRID_H: f32 = 6.0 * (CELL.y + GAP);
 /// The longest a sound can be, in seconds (a frame under the limit, see `soundboard::prepare`).
@@ -40,6 +42,25 @@ const MIN_CUT: f32 = 0.1;
 /// channel list (it opens over whichever).
 pub const FROM_CALL: u8 = 0;
 pub const FROM_PANEL: u8 = 1;
+
+/// How it's laid out: how many sounds a row, how big each is, and how wide it all is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sized {
+    cols: usize,
+    cell: Vec2,
+    width: f32,
+}
+
+impl Sized {
+    /// In a window `window` wide: as it comes, or (compact mode's) fewer in a row, and those as wide as fits.
+    fn of(window: f32) -> Sized {
+        // (Its margins and line, and a little off the window's edges.)
+        let width = WIDTH.min(window - 2.0 * (12.0 + 1.0 + 8.0));
+        let grid = width - RAIL_W - 10.0;
+        let cols = (((grid + GAP) / (LEAST_CELL + GAP)).floor() as usize).clamp(1, COLS);
+        Sized { cols, cell: vec2(((grid - (cols - 1) as f32 * GAP) / cols as f32).min(CELL.x), CELL.y), width }
+    }
+}
 
 #[derive(Default)]
 pub struct SoundboardUi {
@@ -325,7 +346,8 @@ impl PyrApp {
 
     fn soundboard_contents(&mut self, ui: &mut egui::Ui, st: &AppState, call_key: &str, acts: &mut Vec<Act>) {
         let mut sbui = std::mem::take(&mut self.ui.sb);
-        ui.set_width(WIDTH);
+        let sized = Sized::of(ui.ctx().content_rect().width());
+        ui.set_width(sized.width);
         let now = ui.input(|i| i.time);
         let keys_ok = self.engine.sound_keys_available();
 
@@ -366,7 +388,7 @@ impl PyrApp {
 
         // How loud it all is, first of all: anyone's sounds, for me (0.16.24, see board_volume).
         {
-            let (r, _) = ui.allocate_exact_size(vec2(WIDTH, crate::board_volume::BOARD_H), Sense::hover());
+            let (r, _) = ui.allocate_exact_size(vec2(sized.width, crate::board_volume::BOARD_H), Sense::hover());
             let set = &st.settings;
             if let Some(t) = crate::board_volume::board(ui, r, set.soundboard_volume, set.soundboard_off, self.engine.sounds_playing()) {
                 acts.push(t.act());
@@ -380,7 +402,7 @@ impl PyrApp {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut sbui.search)
                     .hint_text("Find the perfect sound")
-                    .desired_width(WIDTH - 54.0)
+                    .desired_width(sized.width - 54.0)
                     .margin(egui::Margin::symmetric(10, 7))
                     .id(Id::new("sound-search")),
             );
@@ -404,7 +426,7 @@ impl PyrApp {
         });
         if let Some(sound) = &sbui.recording {
             egui::Frame::new().fill(Color32::from_rgb(0x3a, 0x2a, 0x20)).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                ui.set_width(WIDTH - 16.0);
+                ui.set_width(sized.width - 16.0);
                 ui.label(RichText::new(format!("Press the keys that should play {}… (Esc cancels)", sound.name)).color(theme::EMBER2()));
                 match &sbui.key_hint {
                     Some(h) => ui.label(RichText::new(h).size(11.5).color(theme::LIVE())),
@@ -500,7 +522,7 @@ impl PyrApp {
             }
             // (A scroll area lays out like the row it's in: its contents go down a column.)
             egui::ScrollArea::vertical().id_salt("sound-grid").max_height(GRID_H).min_scrolled_height(GRID_H).auto_shrink([false, false]).show(ui, |ui| ui.vertical(|ui| {
-                ui.set_width(GRID_W + 4.0);
+                ui.set_width(sized.width - RAIL_W - 10.0 + 4.0);
                 for (i, sec) in sections.iter().enumerate() {
                     let h = ui.horizontal(|ui| {
                         if let Rail::Favorites = sec.rail {
@@ -516,11 +538,11 @@ impl PyrApp {
                     if sec.cells.is_empty() {
                         ui.label(RichText::new("No sounds match that.").color(theme::DIM()));
                     }
-                    for row in sec.cells.chunks(COLS) {
+                    for row in sec.cells.chunks(sized.cols) {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = GAP;
                             for c in row {
-                                self.sound_cell(ui, st, c, &mut sbui, now, keys_ok, acts);
+                                self.sound_cell(ui, st, c, sized.cell, &mut sbui, now, keys_ok, acts);
                             }
                         });
                         ui.add_space(GAP - ui.spacing().item_spacing.y);
@@ -561,8 +583,8 @@ impl PyrApp {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sound_cell(&mut self, ui: &mut egui::Ui, st: &AppState, c: &Cell, sbui: &mut SoundboardUi, now: f64, keys_ok: bool, acts: &mut Vec<Act>) {
-        let (rect, resp) = ui.allocate_exact_size(CELL, Sense::click());
+    fn sound_cell(&mut self, ui: &mut egui::Ui, st: &AppState, c: &Cell, size: Vec2, sbui: &mut SoundboardUi, now: f64, keys_ok: bool, acts: &mut Vec<Act>) {
+        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         if !ui.is_rect_visible(rect) {
             return;
         }
@@ -1053,7 +1075,7 @@ impl PyrApp {
         acts: &mut Vec<Act>,
         close: &mut bool,
     ) {
-        ui.set_width(400.0);
+        crate::compact::dialog_width(ui, 400.0);
         title(ui, &format!("Delete \u{201c}{name}\u{201d}?"));
         ui.label(
             RichText::new("It goes from the soundboard for everyone on this server. Where it was someone's favorite or had a key, that goes too.")
@@ -1199,6 +1221,21 @@ pub fn custom_emoji_id(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// It's as it was in the full window, however wide, and fits compact mode's, at its narrowest too: two sounds a row,
+    /// each wide enough for a name.
+    #[test]
+    fn it_fits_the_window_its_in() {
+        for w in [960.0, 1280.0, 3840.0] {
+            assert_eq!(Sized::of(w), Sized { cols: COLS, cell: CELL, width: WIDTH }, "{w}");
+        }
+        for w in [300.0f32, 320.0, 340.0, 400.0, 460.0, 500.0] {
+            let s = Sized::of(w);
+            assert!(s.width + 26.0 <= w - 8.0, "{w}: {s:?}");
+            assert!(s.cols >= 2 && s.cell.x >= LEAST_CELL, "{w}: {s:?}");
+            assert!(s.cols as f32 * s.cell.x + (s.cols - 1) as f32 * GAP <= s.width - RAIL_W - 10.0 + 0.01, "{w}: {s:?}");
+        }
+    }
 
     #[test]
     fn silence_at_the_ends_is_left_out_of_the_cut() {

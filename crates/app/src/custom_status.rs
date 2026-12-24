@@ -245,7 +245,7 @@ impl PyrApp {
         if matches!(after, After::At(t) if t <= now) {
             after = After::Never;
         }
-        ui.set_width(440.0);
+        crate::compact::dialog_width(ui, 440.0);
         title(ui, "Set a custom status");
         ui.add_space(4.0);
         self.custom_status_preview(ui, st, &text);

@@ -1,0 +1,1616 @@
+//! Compact mode (0.16.28, Blue, with a picture of the voice channels' list by itself: "Create a brilliant compact
+//! mode. Make it look amazing. I want the regular mode/current ui to be default. I want Pyr to have a compact mode
+//! that is highly functional."): Pyr's window folded to a slim one, to keep beside a game or a film.
+//!
+//! One page of it is the call I'm in, on a card of its own lit by its fire (which flares up as people talk), with
+//! who's in it, their screens watched right there, and under it the server's channels, voice first. Conversations
+//! slide in over it and back out. The call's buttons are along the bottom, wherever I am.
+//!
+//! It's the same window and the same Pyr ([`PyrApp::pages`] draws this instead): what's open stays open from one to
+//! the other. What has no room in it (Settings, a server's settings...) opens the window out for as long as it's
+//! there. The full window is how Pyr comes; the button at its top folds it, and the same button opens it out again,
+//! each going back to where it was.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Align2, Color32, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, pos2, vec2};
+use pyr_engine::config::Settings;
+use pyr_engine::state::{AppState, CallView, RingState, ServerView, VideoKey};
+use pyr_proto::control::{ChannelId, ChannelKind, RelationKind, VoiceParticipant, perm};
+use pyr_proto::media::track;
+
+use crate::app::{Act, Dialog, PyrApp, VoiceMark, avatar, icon_button, status_dot, voice_marks};
+use crate::meter::Style;
+use crate::{icons, menu, theme};
+
+/// The full window as it opens, and the least it can be.
+pub const FULL: Vec2 = vec2(1280.0, 800.0);
+pub const FULL_LEAST: Vec2 = vec2(960.0, 600.0);
+/// The slim one's, the first time, and the least.
+pub const SLIM: Vec2 = vec2(340.0, 660.0);
+pub const SLIM_LEAST: Vec2 = vec2(300.0, 380.0);
+
+/// How tall the bar at the top is, and the call's buttons along the bottom.
+const HEAD: f32 = 50.0;
+const DOCK: f32 = 68.0;
+/// And the strip over those on any page but the call's own: who's in it.
+const STRIP: f32 = 38.0;
+/// How long a page takes to slide in, in seconds.
+const SLIDE: f64 = 0.2;
+/// How long the window has to have stayed where it is for that to be kept.
+const SETTLED: Duration = Duration::from_millis(900);
+
+/// What the slim window shows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum Page {
+    /// The call I'm in, and the server's channels.
+    #[default]
+    Channels,
+    /// Direct messages and groups, and friends.
+    Messages,
+    /// A conversation, or a channel's chat.
+    Chat,
+    /// Who's in it.
+    People,
+}
+
+impl Page {
+    /// How far in it is: deeper ones slide in over the others.
+    fn depth(self) -> u8 {
+        match self {
+            Page::Channels => 0,
+            Page::Messages => 1,
+            Page::Chat => 2,
+            Page::People => 3,
+        }
+    }
+}
+
+/// Where a window was: its size (inside its frame) and its corner, in points, and whether it was maximized.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Spot {
+    size: Vec2,
+    at: Option<Pos2>,
+    maximized: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Compact {
+    /// The slim window's up. (`Settings::compact`, but not while something that needs room is open.)
+    on: bool,
+    /// Looked at the settings yet.
+    begun: bool,
+    /// The full window as it was when it was folded, and what was open in it that the slim one doesn't show.
+    full: Option<Spot>,
+    apps: bool,
+    casino: bool,
+    /// A channel's chat is open over the channels; who's in it, over that; and the friends' half of the messages.
+    reading: bool,
+    people: bool,
+    friends: bool,
+    /// The page last shown, the one a conversation was opened from, and the one it's sliding from (since when).
+    page: Page,
+    back: Page,
+    turn: Option<(Page, f64)>,
+    /// The channel open on the server I'm at, as last seen: changed by something else (a message gone to), it's shown.
+    channel: Option<(String, ChannelId)>,
+    /// Where the slim window is, and since when.
+    seen: Option<(Spot, Instant)>,
+    /// It's been told to stay over the others.
+    on_top: bool,
+    /// When it last folded or opened out: it comes up out of the dark then.
+    changed: Option<f64>,
+    /// How wide the window's been told to be, and when: till it is, nothing's drawn in it.
+    due: Option<(f32, f64)>,
+}
+
+impl Compact {
+    pub(crate) fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Something opened a conversation: it's what's shown.
+    pub(crate) fn show_chat(&mut self) {
+        self.reading = true;
+        self.people = false;
+    }
+}
+
+/// Whether a window can ask to stay over the others here, and be put somewhere (not on Wayland).
+pub fn can_place() -> bool {
+    #[cfg(target_os = "linux")]
+    let wayland = pyr_engine::hotkey::wayland::is_wayland();
+    #[cfg(not(target_os = "linux"))]
+    let wayland = false;
+    !wayland
+}
+
+/// The window Pyr opens with: the slim one where that's how it was left.
+pub fn window(set: &Settings) -> egui::ViewportBuilder {
+    let v = egui::ViewportBuilder::default();
+    if !set.compact {
+        return v.with_inner_size(FULL).with_min_inner_size(FULL_LEAST);
+    }
+    let v = v.with_inner_size(size_kept(set)).with_min_inner_size(SLIM_LEAST);
+    if set.compact_on_top && can_place() { v.with_always_on_top() } else { v }
+}
+
+/// The slim window's size, as it was left.
+fn size_kept(set: &Settings) -> Vec2 {
+    set.compact_size.map_or(SLIM, |[w, h]| vec2(w as f32, h as f32)).max(SLIM_LEAST).min(vec2(1200.0, 2400.0))
+}
+
+/// Where a window `size` big goes, its top right corner where `was` has its own: the button that did it stays
+/// under the pointer.
+fn by_the_corner(was: Rect, size: Vec2) -> Pos2 {
+    pos2(was.right() - size.x, was.top())
+}
+
+/// Whether a window told to be `told` wide, slim or full, is by now, at `now`.
+fn there(slim: bool, told: f32, now: f32) -> bool {
+    if slim { now < told + 2.0 } else { now > FULL_LEAST.x.min(told) - 2.0 }
+}
+
+/// `at` moved as little as it takes for a window `size` big to be in `room` (its top left, when it's bigger).
+fn kept_in(room: Rect, at: Pos2, size: Vec2) -> Pos2 {
+    pos2(at.x.min(room.right() - size.x).max(room.left()), at.y.min(room.bottom() - size.y).max(room.top()))
+}
+
+/// The part of the screen at `at` that windows have (not the taskbar), in the screen's own pixels. None: there's no
+/// screen there, or it can't be told.
+#[cfg(windows)]
+fn work_area(at: [i32; 2]) -> Option<[i32; 4]> {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain questions of Windows; `info` says how big it is.
+    let told = unsafe { GetMonitorInfoW(MonitorFromPoint(POINT { x: at[0], y: at[1] }, MONITOR_DEFAULTTONULL), &mut info) };
+    told.as_bool().then_some([info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom])
+}
+
+#[cfg(not(windows))]
+fn work_area(_: [i32; 2]) -> Option<[i32; 4]> {
+    None
+}
+
+/// The room windows have on the screen that has the middle of `r`'s top (points, `ppp` pixels each).
+fn room_at(r: Rect, ppp: f32) -> Option<Rect> {
+    let [l, t, r, b] = work_area([(r.center().x * ppp) as i32, ((r.top() + 8.0) * ppp) as i32])?;
+    Some(Rect::from_min_max(pos2(l as f32, t as f32) / ppp, pos2(r as f32, b as f32) / ppp))
+}
+
+/// Whether what a dialog says fits the slim window.
+fn fits(d: &Dialog) -> bool {
+    matches!(
+        d,
+        Dialog::LeaveServer { .. }
+            | Dialog::DeleteMessage { .. }
+            | Dialog::RemoveSound { .. }
+            | Dialog::LeaveGroup { .. }
+            | Dialog::RenameGroup { .. }
+            | Dialog::ServerPings { .. }
+            | Dialog::CustomStatus { .. }
+            | Dialog::Forward { .. }
+            | Dialog::AddPeople { .. }
+            | Dialog::AddServer { .. }
+            | Dialog::ConfirmJoin { .. }
+            | Dialog::ScreenPicker { .. }
+    )
+}
+
+/// `w` wide, or as wide as fits the window with a dialog's own margins (22 a side) and a little round it.
+pub(crate) fn dialog_width(ui: &mut egui::Ui, w: f32) {
+    let most = ui.ctx().content_rect().width() - 44.0 - 20.0;
+    ui.set_width(w.min(most));
+}
+
+/// How wide something that opens over the window may be, `w` at most (its margins, `pad` a side, aside).
+pub(crate) fn popup_width(ctx: &egui::Context, w: f32, pad: f32) -> f32 {
+    w.min(ctx.content_rect().width() - 2.0 * pad - 12.0)
+}
+
+/// Direct messages and groups with something unread: on which server, which, who it's with (none: a group), and how
+/// many. (A muted server still lets direct messages through; a muted conversation doesn't.)
+pub(crate) fn waiting(st: &AppState) -> Vec<(&ServerView, ChannelId, Option<String>, u32)> {
+    let mut all = Vec::new();
+    for s in &st.servers {
+        let muted = |id: ChannelId| st.muted_channels.contains(&(s.key.clone(), id));
+        for d in &s.dms {
+            let n = s.mentions.get(&d.id).copied().unwrap_or(0);
+            if n > 0 && !muted(d.id) && !st.blocked.contains(&d.with) {
+                all.push((s, d.id, Some(d.with.clone()), n));
+            }
+        }
+        for g in &s.groups {
+            let n = s.mentions.get(&g.id).copied().unwrap_or(0);
+            if n > 0 && !muted(g.id) {
+                all.push((s, g.id, None, n));
+            }
+        }
+    }
+    all
+}
+
+/// How many direct messages, groups' and friend requests are waiting, all told.
+pub(crate) fn waiting_count(st: &AppState) -> u32 {
+    st.servers.iter().map(|s| s.mentions.iter().filter(|(c, _)| s.is_private(**c)).map(|(_, n)| n).sum::<u32>()).sum::<u32>()
+        + st.relations().iter().filter(|r| r.1 == RelationKind::Incoming).count() as u32
+}
+
+/// A red badge with how many, `at` its middle, in a ring of what's behind it.
+fn badge(p: &egui::Painter, at: Pos2, n: u32, bg: Color32) {
+    p.circle_filled(at, 9.0, bg);
+    p.circle_filled(at, 7.5, theme::LIVE());
+    p.text(at, Align2::CENTER_CENTER, n.min(99).to_string(), theme::bold_font(if n > 9 { 9.0 } else { 10.0 }), Color32::WHITE);
+}
+
+/// How the call's buttons are spread along `width`: the round ones' size, the red one's width, and the gap.
+fn dock_sizes(width: f32, round: usize) -> (f32, f32, f32) {
+    let (size, hang) = if width < 330.0 { (38.0, 48.0) } else { (42.0, 56.0) };
+    let gap = (width - 24.0 - round as f32 * size - hang) / round as f32;
+    (size, hang, gap.clamp(5.0, 14.0))
+}
+
+/// How one of the call's buttons looks.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Plain,
+    /// It's on (my camera, my screen, the soundboard's open).
+    On,
+    /// It's off, and that's worth seeing (my microphone).
+    Off,
+    /// Nothing to press here (the AFK channel).
+    Faint,
+}
+
+fn round_button(ui: &mut egui::Ui, at: Pos2, size: f32, id: &str, look: Look, tip: &str, icon: impl FnOnce(&egui::Painter, Rect, Color32)) -> egui::Response {
+    let r = Rect::from_center_size(at, Vec2::splat(size));
+    let resp = ui.interact(r, ui.id().with(("dock", id)), Sense::click());
+    let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.1);
+    let (fill, ink) = match look {
+        Look::Plain => (theme::mix(theme::ELEV(), theme::ELEV2(), hot), theme::TEXT()),
+        Look::On => (theme::mix(theme::EMBER(), theme::EMBER2(), hot), theme::on_ember()),
+        Look::Off => (theme::mix(theme::mix(theme::SIDE_DARK(), theme::LIVE(), 0.26), theme::mix(theme::SIDE_DARK(), theme::LIVE(), 0.36), hot), theme::LIVE()),
+        Look::Faint => (theme::ELEV().gamma_multiply(0.6), theme::DIM().gamma_multiply(0.7)),
+    };
+    let p = ui.painter();
+    p.rect_filled(r.expand(hot), theme::r((size / 2.0 + hot) as u8), fill);
+    icon(p, Rect::from_center_size(at, Vec2::splat((size * 0.46).round())), ink);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip.lines().next().unwrap_or_default()));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+}
+
+/// Pyr's window drawn small, on a `desk`: all of it, or the slim one beside a game.
+fn little_window(p: &egui::Painter, desk: Rect, slim: bool) {
+    let line = |p: &egui::Painter, x: f32, y: f32, w: f32, c: Color32| p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, 3.0)), 1.5, c);
+    if !slim {
+        let w = Rect::from_center_size(desk.center(), vec2(136.0, 68.0));
+        p.rect_filled(w, 4.0, theme::MAIN());
+        p.rect_filled(Rect::from_min_size(w.min, vec2(13.0, w.height())), egui::CornerRadius { nw: 4, sw: 4, ne: 0, se: 0 }, theme::RAIL());
+        p.rect_filled(Rect::from_min_size(w.min + vec2(13.0, 0.0), vec2(35.0, w.height())), 0.0, theme::SIDE());
+        for i in 0..4 {
+            p.circle_filled(w.min + vec2(6.5, 9.0 + 11.0 * i as f32), 3.4, if i == 1 { theme::EMBER() } else { theme::ELEV2() });
+        }
+        for i in 0..6 {
+            line(p, w.left() + 18.0, w.top() + 8.0 + 9.0 * i as f32, [20.0, 24.0, 16.0, 22.0, 18.0, 24.0][i], if i == 1 { theme::MUTED() } else { theme::LINE() });
+        }
+        for i in 0..5 {
+            p.circle_filled(pos2(w.left() + 56.0, w.top() + 11.0 + 11.0 * i as f32), 2.8, theme::mix(theme::EMBER2(), theme::MAIN(), 0.25 + 0.12 * i as f32));
+            line(p, w.left() + 63.0, w.top() + 9.5 + 11.0 * i as f32, [48.0, 60.0, 36.0, 54.0, 42.0][i], theme::ELEV2());
+        }
+        return;
+    }
+    // (The game it's beside.)
+    let game = Rect::from_min_max(desk.min + vec2(12.0, 10.0), pos2(desk.right() - 62.0, desk.bottom() - 10.0));
+    p.rect_filled(game, 4.0, theme::ELEV());
+    icons::play(p, Rect::from_center_size(game.center(), vec2(20.0, 20.0)), theme::ELEV2());
+    let w = Rect::from_min_max(pos2(desk.right() - 50.0, desk.top() + 6.0), pos2(desk.right() - 12.0, desk.bottom() - 6.0));
+    p.rect_filled(w, 4.0, theme::SIDE());
+    line(p, w.left() + 5.0, w.top() + 5.0, 16.0, theme::MUTED());
+    let card = Rect::from_min_size(w.min + vec2(3.0, 12.0), vec2(w.width() - 6.0, 29.0));
+    p.rect_filled(card, 4.0, theme::mix(theme::ELEV2(), theme::EMBER(), 0.18));
+    for i in 0..3 {
+        let y = card.top() + 5.5 + 9.0 * i as f32;
+        p.circle_filled(pos2(card.left() + 6.0, y), 2.8, [theme::EMBER2(), theme::GLOW(), theme::MUTED()][i]);
+        line(p, card.left() + 11.0, y - 1.5, [14.0, 10.0, 16.0][i], theme::MUTED());
+    }
+    for i in 0..2 {
+        line(p, w.left() + 6.0, card.bottom() + 5.0 + 7.0 * i as f32, [18.0, 13.0][i], theme::LINE());
+    }
+    for i in 0..4 {
+        p.circle_filled(pos2(w.left() + 6.5 + 8.3 * i as f32, w.bottom() - 6.5), 2.9, if i == 3 { theme::LIVE() } else { theme::ELEV2() });
+    }
+}
+
+/// "Mara, Theo and 2 more".
+fn names(all: &[String], most: usize) -> String {
+    match all {
+        [] => String::new(),
+        [one] => one.clone(),
+        _ if all.len() <= most => format!("{} and {}", all[..all.len() - 1].join(", "), all[all.len() - 1]),
+        _ => format!("{} and {} more", all[..most - 1].join(", "), all.len() - (most - 1)),
+    }
+}
+
+impl PyrApp {
+    /// Folds Pyr's window, or opens it out, as the settings and what's open have it; and keeps where the slim one's
+    /// put. First thing each frame, before anything's drawn.
+    pub(crate) fn compact_step(&mut self, ctx: &egui::Context) {
+        let (set, nobody) = {
+            let st = self.engine.state();
+            (st.settings.clone(), st.servers.is_empty())
+        };
+        if !std::mem::replace(&mut self.compact.begun, true) {
+            // (As `window` opened it; where it goes is up to here.)
+            self.compact.on = set.compact;
+            self.compact.on_top = set.compact && set.compact_on_top && can_place();
+            if set.compact {
+                self.compact.changed = Some(ctx.input(|i| i.time));
+                if let Some(at) = self.slim_place(ctx, &set, size_kept(&set)) {
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+                }
+            }
+        }
+        // An app opened, or the casino (a game or a table joined): they're the full window's.
+        self.compact.casino &= self.poker.open.is_some();
+        if self.compact.on && (self.ui.plugins_open || self.poker.open.is_some() && !self.compact.casino) {
+            self.compact.apps = self.ui.plugins_open;
+            self.engine.update_settings(Settings { compact: false, ..set.clone() });
+            self.unfold(ctx);
+            return;
+        }
+        let room = nobody || self.ui.dialog.as_ref().is_some_and(|d| !fits(d)) || self.ui.avatar_crop.is_some() || self.ui.new_prop.is_some();
+        match (set.compact && !room, self.compact.on) {
+            (true, false) => self.fold(ctx, &set),
+            (false, true) => self.unfold(ctx),
+            _ => {}
+        }
+        // Over the other windows, while it's the slim one and wanted there.
+        let top = self.compact.on && set.compact_on_top && can_place();
+        if top != self.compact.on_top {
+            self.compact.on_top = top;
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+        }
+        if self.compact.on {
+            self.keep_place(ctx, &set);
+        }
+    }
+
+    /// The window as it is now.
+    fn spot(ctx: &egui::Context) -> Option<(Spot, Rect)> {
+        ctx.input(|i| {
+            let v = i.viewport();
+            if v.minimized == Some(true) {
+                return None;
+            }
+            let inner = v.inner_rect.map(|r| r.size()).unwrap_or(i.viewport_rect().size());
+            // (Its frame and all, where that can be told.)
+            let outer = v.outer_rect.unwrap_or(Rect::from_min_size(Pos2::ZERO, inner));
+            Some((Spot { size: inner, at: v.outer_rect.map(|r| r.min), maximized: v.maximized == Some(true) || v.fullscreen == Some(true) }, outer))
+        })
+    }
+
+    /// Where the slim window was last left, if there's still a screen there.
+    fn slim_place(&self, ctx: &egui::Context, set: &Settings, size: Vec2) -> Option<Pos2> {
+        let ppp = ctx.pixels_per_point();
+        let [x, y] = set.compact_at.filter(|_| can_place())?;
+        let at = pos2(x as f32, y as f32) / ppp;
+        if cfg!(windows) { room_at(Rect::from_min_size(at, size), ppp).map(|room| kept_in(room, at, size)) } else { Some(at) }
+    }
+
+    fn fold(&mut self, ctx: &egui::Context, set: &Settings) {
+        let Some((now, outer)) = Self::spot(ctx) else { return };
+        let size = size_kept(set);
+        // (Back from a window that needed room, the full one's place is the one it had before that.)
+        self.compact.full = Some(now);
+        self.compact.on = true;
+        self.compact.apps = std::mem::take(&mut self.ui.plugins_open);
+        self.compact.casino = self.poker.open.is_some();
+        self.compact.reading = false;
+        self.compact.people = false;
+        (self.compact.page, self.compact.turn) = (Page::Channels, None);
+        self.compact.changed = Some(ctx.input(|i| i.time));
+        // Out of a direct message, it's the channels first: who's in voice is what it's for.
+        self.ui.home = false;
+        self.ui.server_menu = None;
+        egui::Popup::close_all(ctx);
+        if now.maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        let frame = outer.size() - now.size;
+        let at = self.slim_place(ctx, set, size).or_else(|| {
+            let at = by_the_corner(outer, size + frame);
+            let room = room_at(outer, ctx.pixels_per_point());
+            now.at.map(|_| room.map_or(at, |room| kept_in(room, at, size + frame)))
+        });
+        self.resize(ctx, size, SLIM_LEAST, at);
+    }
+
+    fn unfold(&mut self, ctx: &egui::Context) {
+        let Some((now, outer)) = Self::spot(ctx) else { return };
+        self.compact.on = false;
+        self.compact.changed = Some(ctx.input(|i| i.time));
+        self.compact.seen = None;
+        self.compact.turn = None;
+        if std::mem::take(&mut self.compact.apps) {
+            self.ui.plugins_open = true;
+        }
+        egui::Popup::close_all(ctx);
+        let was = self.compact.full.unwrap_or(Spot { size: FULL, at: None, maximized: false });
+        // (Maximized, the size it had wasn't its own.)
+        let size = if was.maximized { FULL } else { was.size.max(FULL_LEAST) };
+        let frame = outer.size() - now.size;
+        let ppp = ctx.pixels_per_point();
+        let at = now.at.filter(|_| can_place()).map(|_| {
+            let at = was.at.unwrap_or(by_the_corner(outer, size + frame));
+            match room_at(Rect::from_min_size(at, size), ppp).or_else(|| room_at(outer, ppp)) {
+                Some(room) => kept_in(room, at, size + frame),
+                None => at,
+            }
+        });
+        self.resize(ctx, size, FULL_LEAST, at);
+        if was.maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
+        }
+    }
+
+    fn resize(&mut self, ctx: &egui::Context, size: Vec2, least: Vec2, at: Option<Pos2>) {
+        self.compact.due = Some((size.x, ctx.input(|i| i.time)));
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(least));
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+        if let Some(at) = at {
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+        }
+        ctx.request_repaint();
+    }
+
+    /// Whether the window's still on its way to the size it was told, a few frames: it's dark till it's there. (One in a
+    /// place the desktop gives it, tiled, never gets there: it's drawn after a moment all the same.)
+    pub(crate) fn compact_settling(&mut self, ctx: &egui::Context) -> bool {
+        let Some((w, since)) = self.compact.due else { return false };
+        let now = ctx.input(|i| i.time);
+        if there(self.compact.on, w, ctx.content_rect().width()) || now - since > 0.35 {
+            self.compact.due = None;
+            self.compact.changed = Some(now);
+            return false;
+        }
+        ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.viewport_rect(), 0.0, theme::RAIL());
+        ctx.request_repaint();
+        true
+    }
+
+    /// Keeps where the slim window is and how big, once it's been let go of there.
+    fn keep_place(&mut self, ctx: &egui::Context, set: &Settings) {
+        let Some((now, _)) = Self::spot(ctx) else { return };
+        // (Just folded: it's on its way there.)
+        let moving = self.compact.changed.is_some_and(|t| ctx.input(|i| i.time) - t < 1.0);
+        let since = match self.compact.seen {
+            Some((was, since)) if was == now && !moving => since,
+            _ => {
+                self.compact.seen = Some((now, Instant::now()));
+                ctx.request_repaint_after(SETTLED + Duration::from_millis(100));
+                return;
+            }
+        };
+        if since.elapsed() < SETTLED || now.maximized || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let ppp = ctx.pixels_per_point();
+        let size = Some([now.size.x.round() as u32, now.size.y.round() as u32]);
+        let at = now.at.map(|p| [(p.x * ppp).round() as i32, (p.y * ppp).round() as i32]).or(set.compact_at);
+        // (As it comes, it isn't somewhere it's been put.)
+        if (size, at) != (set.compact_size, set.compact_at) {
+            self.engine.update_settings(Settings { compact_size: size, compact_at: at, ..set.clone() });
+        }
+    }
+
+    /// The light the window comes up out of when it's just folded or opened out: the change of its size isn't seen.
+    pub(crate) fn compact_light(&mut self, ctx: &egui::Context) {
+        let Some(since) = self.compact.changed else { return };
+        let t = ((ctx.input(|i| i.time) - since) / 0.24) as f32;
+        if t >= 1.0 {
+            if t > 5.0 {
+                self.compact.changed = None;
+            }
+            return;
+        }
+        let k = (1.0 - t.clamp(0.0, 1.0)).powi(2);
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::new("compact-light"))).rect_filled(ctx.viewport_rect(), 0.0, theme::RAIL().gamma_multiply(k));
+        ctx.request_repaint();
+    }
+
+    /// The page that's to be shown: what's open says (the same as the full window has it, so it's all still there from
+    /// one to the other).
+    fn compact_page(&mut self, st: &AppState) -> Page {
+        // (A conversation that's gone, or a server that is.)
+        if self.ui.dm.as_ref().is_some_and(|(k, id)| st.server(k).is_none_or(|s| !s.is_private(*id))) {
+            self.ui.dm = None;
+        }
+        let here = self.ui.server.clone().and_then(|k| st.server(&k)).and_then(|s| {
+            let c = self.current_channel(s)?;
+            Some((s.key.clone(), c))
+        });
+        // Something else opened a channel (a message gone to, a notice): it's shown.
+        if let (Some(was), Some(now)) = (&self.compact.channel, &here)
+            && was != now
+            && was.0 == now.0
+        {
+            self.compact.reading = true;
+        }
+        self.compact.channel = here;
+        match (self.ui.home, self.ui.dm.is_some(), self.compact.reading && self.compact.channel.is_some(), self.compact.people) {
+            (true, false, ..) => Page::Messages,
+            (true, true, _, true) | (false, _, true, true) => Page::People,
+            (true, true, _, false) | (false, _, true, false) => Page::Chat,
+            (false, _, false, _) => Page::Channels,
+        }
+    }
+
+    /// Opens channel `id`'s chat.
+    pub(crate) fn compact_read(&mut self, key: &str, id: ChannelId) {
+        self.ui.channel.insert(key.to_string(), id);
+        self.compact.channel = Some((key.to_string(), id));
+        self.compact.reading = true;
+        self.compact.people = false;
+        self.ui.home = false;
+    }
+
+    /// Back from a page to the one it was opened from.
+    fn compact_back(&mut self) {
+        match self.compact.page {
+            Page::People => self.compact.people = false,
+            Page::Chat if self.compact.back == Page::Messages => {
+                self.compact.reading = false;
+                self.ui.home = true;
+                self.ui.dm = None;
+            }
+            _ => {
+                self.compact.reading = false;
+                self.ui.home = false;
+            }
+        }
+    }
+
+    /// The slim window.
+    pub(crate) fn compact_ui(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        let now = ctx.input(|i| i.time);
+        let page = self.compact_page(st);
+        if page != self.compact.page {
+            let was = std::mem::replace(&mut self.compact.page, page);
+            if page == Page::Chat && was.depth() < Page::Chat.depth() {
+                self.compact.back = was;
+            }
+            self.compact.turn = Some((was, now));
+            self.ui.profile_card = None;
+        }
+        // (No chat on screen: what comes in meanwhile is unread, wherever it is.)
+        if page != Page::Chat && self.ui.active_view.is_some() {
+            acts.push(Act::ClearActive);
+        }
+
+        let dock = if st.call.is_some() { DOCK } else if page == Page::Chat { 0.0 } else { 56.0 };
+        if st.call.is_none() && st.voice_rejoin.is_some() {
+            egui::TopBottomPanel::bottom("compact-rejoin")
+                .exact_height(56.0)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(theme::panel(theme::SIDE_DARK(), false)).inner_margin(egui::Margin::symmetric(12, 8)))
+                .show(ctx, |ui| self.rejoin_panel(ui, st, acts));
+        }
+        if dock > 0.0 {
+            egui::TopBottomPanel::bottom("compact-dock")
+                .exact_height(dock)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(theme::panel(theme::SIDE_DARK(), false)).inner_margin(egui::Margin::symmetric(if st.call.is_some() { 0 } else { 10 }, 0)))
+                .show(ctx, |ui| match &st.call {
+                    Some(call) => self.dock(ui, st, call, acts),
+                    None => self.user_panel(ui, st, acts),
+                });
+        }
+        if let Some(call) = st.call.as_ref().filter(|_| page != Page::Channels) {
+            egui::TopBottomPanel::bottom("compact-strip")
+                .exact_height(STRIP)
+                .show_separator_line(false)
+                .frame(egui::Frame::new().fill(theme::panel(theme::SIDE_DARK(), false)))
+                .show(ctx, |ui| self.call_strip(ui, st, call));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+            let area = ui.max_rect();
+            let turn = self.compact.turn.map(|(was, at)| (was, ((now - at) / SLIDE) as f32)).filter(|(_, t)| *t < 1.0);
+            let Some((was, t)) = turn else {
+                self.compact.turn = None;
+                self.compact_show(ui, area, 0.0, page, st, acts);
+                return;
+            };
+            // The one further in comes in over the other, or goes off it; the one under it follows a little way.
+            let t = 1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3);
+            let w = area.width();
+            let inward = page.depth() > was.depth();
+            let (under, over, k) = if inward { (was, page, 1.0 - t) } else { (page, was, t) };
+            self.compact_show(ui, area, -0.24 * (1.0 - k) * w, under, st, acts);
+            ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha((90.0 * (1.0 - k)) as u8));
+            self.compact_show(ui, area, k * w, over, st, acts);
+            ctx.request_repaint();
+        });
+
+        self.tube_corner(ctx, false);
+        self.soundboard_popup(ctx, st, acts);
+        self.profile_card(ctx, st, acts);
+        self.server_menu(ctx, st, acts);
+        self.addon_panels(ctx, st);
+        // (Just opened, and there's no room for it here: it's drawn once the window's opened out.)
+        if self.ui.dialog.as_ref().is_none_or(fits) {
+            self.dialogs(ctx, st, acts);
+        }
+        self.viewer(ctx, st, acts);
+        self.avatar_editor(ctx, acts);
+        if page == Page::Chat {
+            self.drop_files(ctx, st, acts);
+        }
+        self.incoming_call_card(ctx, st, acts);
+        self.invite_cards(ctx, st, acts);
+        self.noise_card(ctx, st, acts);
+        self.handshake_cards(ctx, st, acts);
+        self.toasts(ctx, st, acts);
+    }
+
+    /// `page`, `dx` across from where it goes.
+    fn compact_show(&mut self, ui: &mut egui::Ui, area: Rect, dx: f32, page: Page, st: &AppState, acts: &mut Vec<Act>) {
+        let at = area.translate(vec2(dx, 0.0));
+        let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("compact", page.depth())).layout(Layout::top_down(Align::Min)));
+        ui.set_clip_rect(at.intersect(ui.clip_rect()));
+        let chat = page == Page::Chat;
+        if dx > 0.0 {
+            // (Its edge, over the one it's leaving.)
+            let edge = Rect::from_min_max(pos2(at.left() - 1.0, at.top()), at.left_bottom());
+            ui.painter().rect_filled(edge, 0.0, theme::SHADOW_LINE());
+        }
+        ui.painter().rect_filled(at, 0.0, if chat { theme::panel(theme::MAIN(), true) } else { theme::panel(theme::SIDE(), false) });
+        match page {
+            Page::Channels => self.compact_channels(&mut ui, st, acts),
+            Page::Messages => self.compact_messages(&mut ui, st, acts),
+            Page::Chat => self.compact_chat(&mut ui, st, acts),
+            Page::People => self.compact_people(&mut ui, st, acts),
+        }
+    }
+
+    /// Settings, Appearance: the full window or the slim one, each drawn small, and whether the slim one stays on top.
+    pub(crate) fn window_choice(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        let set = &st.settings;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
+            for (slim, name, about) in [(false, "Full window", "Servers, channels and chat together"), (true, "Compact", "Slim, to keep beside a game")] {
+                let (r, resp) = ui.allocate_exact_size(vec2(236.0, 148.0), Sense::click());
+                let on = set.compact == slim;
+                let p = ui.painter();
+                p.rect_filled(r, theme::r(12), if resp.hovered() { theme::ELEV2() } else { theme::ELEV() });
+                p.rect_stroke(r, theme::r(12), if on { Stroke::new(2.0f32, theme::EMBER()) } else { Stroke::new(1.0f32, theme::LINE()) }, egui::StrokeKind::Inside);
+                let desk = Rect::from_min_size(r.min + vec2(10.0, 10.0), vec2(r.width() - 20.0, 84.0));
+                p.rect_filled(desk, theme::r(8), theme::STAGE());
+                little_window(&p.with_clip_rect(desk), desk, slim);
+                p.text(pos2(r.left() + 12.0, r.bottom() - 33.0), Align2::LEFT_CENTER, name, theme::bold_font(14.0), theme::TEXT());
+                p.text(pos2(r.left() + 12.0, r.bottom() - 15.0), Align2::LEFT_CENTER, about, theme::font(11.5), theme::MUTED());
+                if on {
+                    icons::done(p, Rect::from_center_size(pos2(r.right() - 20.0, r.bottom() - 32.0), vec2(16.0, 16.0)), theme::EMBER());
+                }
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
+                    acts.push(Act::Compact(slim));
+                }
+            }
+        });
+        ui.add_space(4.0);
+        crate::settings::note(
+            ui,
+            if set.compact { "The window folds as you close Settings. The button at its top opens it out again." } else { "The button at the top of Pyr's window, left of the others, goes from one to the other too." },
+        );
+        if can_place() {
+            let mut top = set.compact_on_top;
+            if crate::settings::toggle_row(ui, &mut top, "Keep the compact window on top", "Over your other windows, a game in a window or borderless too. The pin at its top does the same.") {
+                acts.push(Act::CompactOnTop(top));
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ the channels
+
+    fn compact_channels(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        let s = self.ui.server.clone().and_then(|k| st.server(&k).cloned());
+        egui::TopBottomPanel::top(ui.id().with("head"))
+            .exact_height(HEAD)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::inner(theme::SIDE(), false)).inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 0 }))
+            .show_inside(ui, |ui| self.compact_head(ui, st, s.as_ref(), acts));
+        egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false]).show(ui, |ui| {
+            ui.add_space(8.0);
+            self.waiting_rows(ui, st);
+            match &st.call {
+                Some(call) => self.call_card(ui, st, call, acts),
+                None => {
+                    if let Some(s) = &s {
+                        self.join_card(ui, st, s, acts);
+                    }
+                }
+            }
+            let Some(s) = &s else { return };
+            if let Some((text, failed)) = crate::app::short_status(&s.status) {
+                egui::Frame::new().fill(if failed { Color32::from_rgb(0x4a, 0x1f, 0x1f) } else { theme::ELEV() }).inner_margin(10).corner_radius(theme::r(10)).outer_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(text).color(theme::TEXT()).size(12.5));
+                    if ui.small_button("Retry now").clicked() {
+                        acts.push(Act::Retry(s.key.clone()));
+                    }
+                });
+            }
+            self.channel_list(ui, st, s, true, acts);
+        });
+    }
+
+    /// The server I'm at (click it for the others), its menu, my messages and my settings.
+    fn compact_head(&mut self, ui: &mut egui::Ui, st: &AppState, s: Option<&ServerView>, acts: &mut Vec<Act>) {
+        let whole = ui.max_rect().expand2(vec2(8.0, 0.0));
+        ui.painter().line_segment([whole.left_bottom(), whole.right_bottom()], Stroke::new(1.0f32, theme::SHADOW_LINE()));
+        self.ui.server_name_at = Some(whole);
+        ui.horizontal_centered(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if icon_button(ui, 32.0, "User settings", false, |p, r, c| icons::gear(p, r, c)).clicked() {
+                    self.ui.dialog = Some(Dialog::Settings { tab: 1 });
+                    acts.push(Act::RefreshDevices);
+                }
+                let n = waiting_count(st);
+                let b = icon_button(ui, 32.0, "Direct messages", false, |p, r, c| icons::chat(p, r, c));
+                if n > 0 {
+                    badge(ui.painter(), b.rect.right_top() + vec2(-6.0, 7.0), n, theme::SIDE());
+                }
+                if b.clicked() {
+                    self.ui.home = true;
+                    self.ui.dm = None;
+                }
+                if let Some(s) = s {
+                    let open = self.ui.server_menu.as_deref() == Some(s.key.as_str());
+                    if icon_button(ui, 32.0, "Invite people, and the rest of its menu", open, |p, r, c| icons::more(p, r, c)).clicked() {
+                        self.ui.server_menu = if open { None } else { Some(s.key.clone()) };
+                    }
+                }
+                ui.add_space(4.0);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.server_switch(ui, st, s, acts));
+            });
+        });
+    }
+
+    /// The server's picture and name; clicked, all of them to choose from.
+    fn server_switch(&mut self, ui: &mut egui::Ui, st: &AppState, s: Option<&ServerView>, acts: &mut Vec<Act>) {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+        if resp.hovered() || open {
+            ui.painter().rect_filled(r, theme::r(10), theme::HOVER());
+        }
+        let x = r.left() + 6.0;
+        let icon = Rect::from_center_size(pos2(x + 14.0, r.center().y), vec2(28.0, 28.0));
+        let name = s.map_or("Choose a server", |s| s.name.as_str());
+        if let Some(s) = s {
+            self.server_picture(ui, s, icon, resp.hovered(), theme::SIDE());
+        }
+        let left = if s.is_some() { icon.right() + 9.0 } else { x };
+        let named = crate::emoji::paint_text(ui.painter(), pos2(left, r.center().y), Align2::LEFT_CENTER, name, theme::bold_font(15.0), theme::TEXT(), Some((r.right() - left - 22.0).max(30.0)));
+        let turn = ui.ctx().animate_bool_with_time(resp.id.with("turn"), open, 0.14);
+        icons::chevron(ui.painter(), Rect::from_center_size(pos2(named.right() + 12.0, r.center().y), vec2(10.0, 10.0)), if resp.hovered() || open { theme::TEXT() } else { theme::MUTED() }, std::f32::consts::PI * turn);
+        // (Something new on another one: a dot by the arrow.)
+        let other = st.servers.iter().any(|o| s.is_none_or(|s| s.key != o.key) && !st.muted_servers.contains(&o.key) && o.unread.iter().any(|c| !o.is_private(*c)));
+        if other && !open {
+            ui.painter().circle_filled(icon.right_top() + vec2(-1.0, 2.0), 5.5, theme::SIDE());
+            ui.painter().circle_filled(icon.right_top() + vec2(-1.0, 2.0), 3.5, theme::TEXT());
+        }
+        let w = popup_width(ui.ctx(), 290.0, 6.0);
+        egui::Popup::menu(&resp).align(egui::RectAlign::BOTTOM_START).gap(6.0).width(w).show(|ui| {
+            menu::style(ui);
+            ui.set_width(w);
+            let most = (ui.ctx().content_rect().height() - 210.0).max(120.0);
+            egui::ScrollArea::vertical().max_height(most).show(ui, |ui| {
+                for o in &st.servers {
+                    let mine = s.is_some_and(|s| s.key == o.key);
+                    if self.server_row(ui, st, o, mine).clicked() {
+                        self.ui.server = Some(o.key.clone());
+                        self.ui.home = false;
+                        self.compact.reading = false;
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
+            if menu::item(ui, |p, r, c| icons::plus(p, r, c, 2.2), "Add a server").clicked() {
+                self.ui.dialog = Some(Dialog::AddChoice);
+                ui.close();
+            }
+            if menu::item(ui, icons::puzzle, "Apps and skins").on_hover_text("They open in the full window").clicked() {
+                self.compact.apps = true;
+                acts.push(Act::Compact(false));
+                ui.close();
+            }
+        });
+    }
+
+    /// A server's picture (its initials, without one), in `r`.
+    fn server_picture(&mut self, ui: &mut egui::Ui, s: &ServerView, r: Rect, moving: bool, bg: Color32) {
+        let round = theme::r((r.width() * 0.32) as u8);
+        match self.server_icon_moving(ui.ctx(), s, moving) {
+            Some(t) => {
+                let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                ui.painter().add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(t, uv));
+            }
+            None => {
+                ui.painter().rect_filled(r, round, theme::ELEV2());
+                let initials: String = s.name.split_whitespace().filter_map(|w| w.chars().next()).take(2).collect::<String>().to_uppercase();
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, initials, theme::bold_font(r.width() * 0.4), theme::TEXT());
+            }
+        }
+        if !s.status.is_connected() {
+            let c = r.right_bottom() - vec2(3.0, 3.0);
+            ui.painter().circle_filled(c, 5.5, bg);
+            ui.painter().circle_filled(c, 3.8, if matches!(s.status, pyr_engine::state::ConnStatus::Failed(_)) { theme::LIVE() } else { theme::DIM() });
+        }
+    }
+
+    fn server_row(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, mine: bool) -> egui::Response {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+        let bg = ui.visuals().window_fill;
+        if resp.hovered() {
+            ui.painter().rect_filled(r, theme::r(8), theme::HOVER());
+        } else if mine {
+            theme::selected(ui.painter(), r, 8, theme::ELEV2());
+        }
+        self.server_picture(ui, s, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y), vec2(30.0, 30.0)), resp.hovered(), bg);
+        let x = r.left() + 48.0;
+        let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
+        let room = r.right() - x - if mentions > 0 { 34.0 } else { 14.0 };
+        crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 8.0), Align2::LEFT_CENTER, &s.name, theme::bold_font(14.0), theme::TEXT(), Some(room));
+        // Who's talking there is the first thing to know of one; else who's about.
+        let talking = crate::sections::in_calls(s, |_| true);
+        let here = s.members.values().filter(|m| m.online && m.user_id != st.my_uid).count();
+        let (says, ink) = match (s.status.is_connected(), talking, here) {
+            (false, ..) => ("Not connected".to_string(), theme::MUTED()),
+            (_, 0, 0) => ("Nobody else is on".to_string(), theme::DIM()),
+            (_, 0, n) => (format!("{n} online"), theme::MUTED()),
+            (_, n, _) => (format!("{n} in voice"), theme::ONLINE()),
+        };
+        ui.painter().text(pos2(x, r.center().y + 9.0), Align2::LEFT_CENTER, says, theme::font(12.0), ink);
+        if mentions > 0 {
+            badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), mentions, if resp.hovered() { theme::HOVER_SOLID() } else { bg });
+        } else if s.unread.iter().any(|c| !s.is_private(*c)) && !st.muted_servers.contains(&s.key) {
+            ui.painter().circle_filled(pos2(r.right() - 14.0, r.center().y), 3.5, theme::TEXT());
+        }
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    }
+
+    /// Who's written to me and I haven't read: a row each, over everything else.
+    fn waiting_rows(&mut self, ui: &mut egui::Ui, st: &AppState) {
+        let all = waiting(st);
+        let n = all.len();
+        for (s, id, with, unread) in all.into_iter().take(3) {
+            let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+            let r = r.shrink2(vec2(8.0, 2.0));
+            let bg = if resp.hovered() { theme::ELEV2() } else { theme::ELEV() };
+            ui.painter().rect_filled(r, theme::r(12), theme::row(bg));
+            let c = pos2(r.left() + 22.0, r.center().y);
+            let name = match (&with, s.group(id)) {
+                (Some(w), _) => {
+                    let name = s.member_name(w);
+                    let face = self.face_moving(ui.ctx(), s, w, resp.hovered());
+                    avatar(ui.painter(), c, 14.0, w, &name, false, bg, face);
+                    status_dot(ui.painter(), c + vec2(10.5, 10.5), crate::app::Presence::in_server(s, w), bg);
+                    name
+                }
+                (None, Some(g)) => {
+                    let p = ui.painter().clone();
+                    crate::calls::group_picture(self, &p, ui.ctx(), s, g, &st.my_uid, c, 14.0, bg);
+                    s.group_name(g, &st.my_uid)
+                }
+                (None, None) => continue,
+            };
+            let x = r.left() + 46.0;
+            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 7.5), Align2::LEFT_CENTER, &name, theme::bold_font(13.5), theme::TEXT(), Some(r.right() - x - 36.0));
+            // What they said, when it's here to show.
+            let last = s.logs.get(&id).filter(|_| !self.streamer_mode()).and_then(|l| l.messages.last()).filter(|m| m.author != st.my_uid && !m.content.is_empty()).map(|m| m.content.replace('\n', " "));
+            let says = last.unwrap_or_else(|| if unread == 1 { "A new message".into() } else { format!("{unread} new messages") });
+            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y + 8.5), Align2::LEFT_CENTER, &says, theme::font(12.0), theme::MUTED(), Some(r.right() - x - 36.0));
+            badge(ui.painter(), pos2(r.right() - 18.0, r.center().y), unread, bg);
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                self.ui.home = true;
+                self.ui.dm = Some((s.key.clone(), id));
+            }
+        }
+        if n > 3 {
+            let more = ui.vertical_centered(|ui| ui.add(egui::Button::new(RichText::new(format!("{} more", n - 3)).size(12.0).color(theme::LINK())).frame(false))).inner;
+            if more.clicked() {
+                self.ui.home = true;
+                self.ui.dm = None;
+            }
+        }
+        if n > 0 {
+            ui.add_space(6.0);
+        }
+    }
+
+    // ------------------------------------------------------------ the call
+
+    /// The call I'm in: where it is, who's in it, and what they're showing.
+    fn call_card(&mut self, ui: &mut egui::Ui, st: &AppState, call: &CallView, acts: &mut Vec<Act>) {
+        let Some(s) = st.server(&call.server_key).cloned() else { return };
+        let s = &s;
+        let ctx = ui.ctx().clone();
+        let mut there: Vec<VoiceParticipant> = s.voice_in(call.channel_id).into_iter().cloned().collect();
+        there.sort_by_key(|p| p.session);
+        let style = Style::now(&st.settings);
+        let shape = egui::Frame::new()
+            .fill(theme::panel(theme::ELEV(), false))
+            .stroke(Stroke::new(1.0f32, theme::mix(theme::LINE(), theme::EMBER(), 0.22)))
+            .corner_radius(theme::r(16))
+            .outer_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 10 })
+            .inner_margin(egui::Margin { left: 6, right: 6, top: 6, bottom: 6 });
+        shape.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            self.call_head(ui, st, s, call, &there, acts);
+            for p in &there {
+                self.call_person(ui, st, s, call, p, there.len(), acts);
+                // Their screen, watched right here.
+                let key = VideoKey { session: p.session, track: track::SCREEN };
+                if p.session != call.session && call.watching.contains(&key) && p.tracks.iter().any(|t| t.id == track::SCREEN) {
+                    let w = ui.available_width();
+                    let (r, _) = ui.allocate_exact_size(vec2(w, (w * 9.0 / 16.0).round() + 6.0), Sense::hover());
+                    let tile = self.call_tile(&ctx, st, s, call, p, true);
+                    self.tile(ui, &ctx, st, &tile, r.shrink2(vec2(0.0, 3.0)), false, Style::Off, acts);
+                }
+            }
+            // The cameras that are on, together under everyone.
+            let seen: Vec<&VoiceParticipant> = there.iter().filter(|p| p.tracks.iter().any(|t| t.id == track::CAMERA)).collect();
+            if !seen.is_empty() {
+                let across = if seen.len() == 1 { 1 } else { 2 };
+                let gap = 6.0;
+                let w = (ui.available_width() - gap * (across - 1) as f32) / across as f32;
+                let h = (w * 9.0 / 16.0).round();
+                for row in seen.chunks(across) {
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h + gap), Sense::hover());
+                    for (i, p) in row.iter().enumerate() {
+                        let at = Rect::from_min_size(pos2(r.left() + i as f32 * (w + gap), r.top() + gap), vec2(w, h));
+                        let tile = self.call_tile(&ctx, st, s, call, p, false);
+                        self.tile(ui, &ctx, st, &tile, at, false, style, acts);
+                    }
+                }
+            }
+            self.call_foot(ui, st, s, call, &there, acts);
+        });
+    }
+
+    /// The top of the call's card: its fire, where it is, and how it's going.
+    fn call_head(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, call: &CallView, there: &[VoiceParticipant], acts: &mut Vec<Act>) {
+        let dm = s.is_private(call.channel_id);
+        let place = st.call_place(&call.server_key, call.channel_id);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+        // The fire, and its light on everything round it: it flares up as anyone talks.
+        let fire = pos2(r.left() + 21.0, r.center().y);
+        self.meters.show_fire(ui.painter(), fire, 150.0, there.iter().map(|p| p.session).collect());
+        icons::flame(ui.painter(), Rect::from_center_size(fire, vec2(24.0, 24.0)));
+
+        let mut right = r.right() - 4.0;
+        let mut button = |ui: &mut egui::Ui, tip: &str, icon: &dyn Fn(&egui::Painter, Rect, Color32)| {
+            let at = Rect::from_center_size(pos2(right - 15.0, r.center().y), vec2(30.0, 30.0));
+            right -= 32.0;
+            let mut over = ui.new_child(egui::UiBuilder::new().max_rect(at).id_salt(("call-head", tip.len())));
+            icon_button(&mut over, 30.0, tip, false, |p, r, c| icon(p, r, c))
+        };
+        // Its chat (a direct message's is the conversation it's in).
+        let unread = s.unread.contains(&call.channel_id);
+        let mentions = s.mentions.get(&call.channel_id).copied().unwrap_or(0);
+        let chat = button(ui, if unread { "Open its chat (new messages)" } else { "Open its chat" }, &|p, r, c| icons::chat(p, r, c));
+        if mentions > 0 {
+            badge(ui.painter(), chat.rect.right_top() + vec2(-6.0, 7.0), mentions, theme::ELEV());
+        } else if unread {
+            ui.painter().circle_filled(chat.rect.right_top() + vec2(-6.0, 7.0), 5.0, theme::ELEV());
+            ui.painter().circle_filled(chat.rect.right_top() + vec2(-6.0, 7.0), 3.5, theme::TEXT());
+        }
+        if chat.clicked() {
+            self.compact_open_chat(s, call.channel_id);
+        }
+        if !dm && button(ui, "Invite people", &|p, r, c| icons::add_person(p, r, c)).clicked() {
+            acts.extend(crate::dialogs::open_invite(&mut self.ui.dialog, &s.key));
+        }
+
+        let x = r.left() + 42.0;
+        let room = (right - x - 4.0).max(40.0);
+        // (Its name as the channel list has it: its emoji in a place of its own.)
+        let (lead, title) = crate::emoji::split_lead(&place);
+        let mut at = x;
+        if let Some(e) = &lead {
+            let (w, gap) = crate::emoji::lead_slot(15.0);
+            let ctx = ui.ctx().clone();
+            crate::emoji::paint_faded(ui.painter(), Rect::from_center_size(pos2(at + w / 2.0, r.center().y - 8.5), vec2(w, w)), e, &mut |id| self.custom_emoji_tex(&ctx, &s.key, id), 1.0);
+            at += w + gap;
+        }
+        crate::emoji::paint_text(ui.painter(), pos2(at, r.center().y - 8.5), Align2::LEFT_CENTER, title, theme::bold_font(15.0), theme::TEXT(), Some(room - (at - x)));
+        let (says, ink) = if let Some(e) = &call.audio_error {
+            (format!("Sound problem: {e}"), theme::LIVE())
+        } else if !call.e2ee_ready && there.len() > 1 {
+            ("Exchanging keys…".into(), theme::EMBER2())
+        } else {
+            ("Voice Connected".into(), theme::ONLINE())
+        };
+        let ping = if call.audio_error.is_some() { String::new() } else { format!(" · {} ms", call.stats.rtt_ms) };
+        let other = self.ui.server.as_deref() != Some(s.key.as_str()) && !dm;
+        let ping = if other { format!("{ping} · {}", s.name) } else { ping };
+        let p = ui.painter();
+        let g = p.layout_no_wrap(ping.clone(), theme::font(12.0), theme::MUTED());
+        let main = crate::emoji::paint_text(p, pos2(x, r.center().y + 9.5), Align2::LEFT_CENTER, &says, theme::bold_font(12.0), ink, Some(room));
+        if !ping.is_empty() && main.right() + g.size().x <= x + room {
+            p.galley(pos2(main.right(), r.center().y + 9.5 - g.size().y / 2.0), g, theme::MUTED());
+        } else if !ping.is_empty() {
+            crate::emoji::paint_text(p, pos2(main.right(), r.center().y + 9.5), Align2::LEFT_CENTER, &ping, theme::font(12.0), theme::MUTED(), Some((x + room - main.right()).max(20.0)));
+        }
+        let words = Rect::from_min_max(pos2(x, r.top()), pos2(x + room, r.bottom()));
+        let tip = if let Some(e) = &call.audio_error {
+            e.clone()
+        } else {
+            let safe = if call.e2ee_ready { format!("End-to-end encrypted, call code {}.", call.call_code) } else { "Exchanging encryption keys…".into() };
+            format!("{place} / {}\n{} ms ping, {} ms buffer\n{safe}", s.name, call.stats.rtt_ms, call.stats.buffer_ms)
+        };
+        if ui.interact(words, ui.id().with("call-words"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
+            self.compact_open_chat(s, call.channel_id);
+        }
+    }
+
+    /// A channel's chat, or a conversation's.
+    fn compact_open_chat(&mut self, s: &ServerView, id: ChannelId) {
+        if s.is_private(id) {
+            self.ui.home = true;
+            self.ui.dm = Some((s.key.clone(), id));
+        } else {
+            self.ui.server = Some(s.key.clone());
+            self.compact_read(&s.key, id);
+        }
+    }
+
+    /// Someone in the call, a light behind them that comes up as they talk.
+    #[allow(clippy::too_many_arguments)]
+    fn call_person(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, call: &CallView, p: &VoiceParticipant, of: usize, acts: &mut Vec<Act>) {
+        let (uid, me) = (p.user_id.clone(), p.session == call.session);
+        let name = s.member_name(&uid);
+        let talking = call.speaking.contains(&p.session);
+        let live = p.tracks.iter().any(|t| t.id == track::SCREEN);
+        let screen = VideoKey { session: p.session, track: track::SCREEN };
+        let watching = call.watching.contains(&screen);
+        let says = s.members.get(&uid).and_then(|m| crate::custom_status::of(st, m, pyr_proto::now_ms())).filter(|_| !live);
+        // (A crowd sits closer together.)
+        let h = match (live || says.is_some(), of) {
+            (true, _) => 48.0,
+            (_, 0..=6) => 42.0,
+            _ => 36.0,
+        };
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+        let can_move = !s.is_private(call.channel_id) && (me || s.can(perm::MOVE_MEMBERS) && s.has(pyr_proto::control::MOVE_FEATURE));
+        let resp = ui.interact(r, ui.id().with(("call-person", p.session)), if can_move { Sense::click_and_drag() } else { Sense::click() });
+        if can_move && resp.drag_started() {
+            self.ui.member_drag = Some((s.key.clone(), uid.clone(), call.channel_id));
+        }
+        let over = resp.contains_pointer();
+        let open = self.ui.profile_card.as_ref().is_some_and(|(k, u, _)| *k == s.key && *u == uid);
+        if over || open {
+            ui.painter().rect_filled(r, theme::r(10), theme::HOVER());
+        }
+        let style = Style::now(&st.settings);
+        let radius = if h < 40.0 { 13.0 } else { 15.5 };
+        let c = pos2(r.left() + 21.0, r.center().y);
+        self.meters.show_wash(&ui.painter().with_clip_rect(r.intersect(ui.clip_rect())), r, c.x, p.session);
+        if style == Style::Glow {
+            self.meters.show_halo(ui.painter(), c, radius, p.session);
+        }
+        let face = self.face_moving(ui.ctx(), s, &uid, talking || over);
+        avatar(ui.painter(), c, radius, &uid, &name, talking, theme::ELEV(), face);
+
+        // From the right: their meter (so everyone's line up), and what's off or on.
+        let meter_on = !matches!(style, Style::Off | Style::Glow);
+        let two = live || says.is_some();
+        let line = |k: f32| r.center().y + if two { k } else { 0.0 };
+        let mut x = r.right() - 8.0;
+        if meter_on {
+            let m = Rect::from_center_size(pos2(x - 21.0, r.center().y), vec2(42.0, 18.0));
+            self.meters.show(ui.painter(), m, style, p.session, true);
+            x -= 48.0;
+        }
+        for m in voice_marks(s, p, false).iter().filter(|m| !matches!(m, VoiceMark::Live)) {
+            x -= m.width();
+            m.paint(ui.painter(), pos2(x, r.center().y), (&self.meters, p.session, style));
+        }
+        // Pointed at: a button to write to them.
+        let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&uid);
+        let mut wrote = false;
+        if can_dm && over {
+            let b = Rect::from_center_size(pos2(x - 13.0, r.center().y), vec2(26.0, 26.0));
+            let bresp = ui.interact(b, ui.id().with(("call-dm", p.session)), Sense::click());
+            if bresp.hovered() {
+                ui.painter().rect_filled(b, theme::r(7), theme::ELEV2());
+            }
+            icons::chat(ui.painter(), b.shrink(5.0), if bresp.hovered() { theme::TEXT() } else { theme::MUTED() });
+            x -= 28.0;
+            if bresp.on_hover_text(format!("Message {name}")).clicked() {
+                acts.push(Act::OpenDm { key: s.key.clone(), uid: uid.clone() });
+                wrote = true;
+            }
+        }
+        let left = r.left() + 46.0;
+        let shield = if crate::trust::shown(st, &uid, &name).is_some() { 17.0 } else { 0.0 };
+        let ink = if talking || over { theme::TEXT() } else { theme::BODY() };
+        let y = line(-9.0);
+        let named = crate::emoji::paint_text(ui.painter(), pos2(left, y), Align2::LEFT_CENTER, &name, theme::bold_font(14.5), ink, Some((x - left - 4.0 - shield).max(30.0)));
+        let shield_w = crate::trust::badge_at(ui, st, &uid, &name, pos2(named.right() + 4.0, y), 13.0);
+        if let Some((pop, age)) = crate::soundboard::recent_pop(call, p.session) {
+            let tex = crate::soundboard::custom_emoji_id(&pop.emoji).and_then(|id| self.custom_emoji_tex(ui.ctx(), &s.key, &id));
+            crate::soundboard::paint_pop(ui.painter(), pos2(named.right() + shield_w + 13.0, y + 4.0), 18.0, &pop.emoji, age, &mut |_| tex);
+            ui.ctx().request_repaint();
+        }
+        if live {
+            // LIVE, and watching it (or not) one click away.
+            let y = line(10.0);
+            VoiceMark::Live.paint(ui.painter(), pos2(left - 4.0, y), (&self.meters, p.session, style));
+            let words = if me { "You're sharing" } else if watching { "Stop watching" } else { "Watch" };
+            let g = ui.painter().layout_no_wrap(words.into(), theme::bold_font(12.0), if me { theme::MUTED() } else { theme::EMBER2() });
+            let b = Rect::from_center_size(pos2(left + 44.0 + g.size().x / 2.0, y), g.size() + vec2(12.0, 6.0));
+            if me {
+                ui.painter().galley(b.center() - g.size() / 2.0, g, theme::MUTED());
+            } else {
+                let bresp = ui.interact(b, ui.id().with(("call-watch", p.session)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                if bresp.hovered() {
+                    ui.painter().rect_filled(b, theme::r(6), theme::ELEV2());
+                }
+                ui.painter().galley(b.center() - g.size() / 2.0, g, theme::EMBER2());
+                if bresp.on_hover_text(if watching { "Stop watching their screen" } else { "Watch their screen, right here" }).clicked() {
+                    acts.push(Act::Watch { session: p.session, track: track::SCREEN, on: !watching });
+                    wrote = true;
+                }
+            }
+        } else if let Some(t) = says {
+            crate::emoji::paint_text(ui.painter(), pos2(left, line(9.5)), Align2::LEFT_CENTER, t, theme::font(12.0), theme::MUTED(), Some((x - left - 4.0).max(30.0)));
+        }
+        if resp.clicked() && !wrote {
+            self.ui.profile_card = if open { None } else { Some((s.key.clone(), uid.clone(), r)) };
+        }
+        self.voice_person_menu(&resp, st, s, &uid, r, acts);
+    }
+
+    /// Under everyone in the call: who it's ringing for, or that there's only me; and what was on before the connection
+    /// dropped.
+    fn call_foot(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, call: &CallView, there: &[VoiceParticipant], acts: &mut Vec<Act>) {
+        let line = |ui: &mut egui::Ui, text: String| {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.add(egui::Label::new(RichText::new(text).size(12.5).color(theme::MUTED())).wrap());
+            });
+            ui.add_space(4.0);
+        };
+        let ringing = st.outgoing_call.as_ref().filter(|o| o.server_key == call.server_key && o.channel_id == call.channel_id);
+        if let Some(o) = ringing {
+            for who in o.to.iter().filter(|w| !there.iter().any(|p| &p.user_id == *w)) {
+                let name = s.member_name(who);
+                line(ui, if o.declined.contains(who) { format!("{name} can't talk now") } else if o.state == RingState::Ringing { format!("Ringing {name}…") } else { format!("{name} didn't answer") });
+            }
+        } else if there.len() == 1 && !there[0].afk {
+            line(ui, "Just you so far. Your friends see you're here.".into());
+        }
+        if there.iter().any(|p| p.session == call.session && p.afk) {
+            line(ui, if st.deafened_in_afk() { "Everyone here is muted and deafened.".into() } else { "Nobody can talk in the AFK channel.".into() });
+        }
+        if let Some(o) = st.resume_offer.as_ref().filter(|o| o.server_key == call.server_key && o.channel_id == call.channel_id) {
+            let what = match (o.camera, o.screen) {
+                (true, true) => "your camera and screen share are",
+                (true, false) => "your camera is",
+                _ => "your screen share is",
+            };
+            line(ui, format!("The connection dropped, so {what} off now."));
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let link = |ui: &mut egui::Ui, text: &str, col: Color32| ui.add(egui::Button::new(RichText::new(text).size(12.0).color(col)).frame(false));
+                if o.camera && link(ui, "Camera on", theme::LINK()).clicked() {
+                    acts.push(Act::SettleResume { camera: true, screen: false, turn_on_camera: true });
+                }
+                if o.screen && link(ui, "Share again", theme::LINK()).clicked() {
+                    acts.push(Act::SettleResume { camera: false, screen: true, turn_on_camera: false });
+                    acts.push(Act::RefreshDevices);
+                    self.ui.dialog = Some(Dialog::ScreenPicker { selected: None });
+                }
+                if link(ui, "Not now", theme::MUTED()).clicked() {
+                    acts.push(Act::SettleResume { camera: true, screen: true, turn_on_camera: false });
+                }
+            });
+            ui.add_space(6.0);
+        }
+    }
+
+    /// On any other page, over the call's buttons: where it is, and who's in it, with who's talking lit up. Clicked, back to
+    /// it.
+    fn call_strip(&mut self, ui: &mut egui::Ui, st: &AppState, call: &CallView) {
+        let Some(s) = st.server(&call.server_key).cloned() else { return };
+        let r = ui.max_rect();
+        let resp = ui.interact(r, ui.id().with("call-strip"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().line_segment([r.left_top(), r.right_top()], Stroke::new(1.0f32, theme::SHADOW_LINE()));
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 0.0, theme::HOVER().gamma_multiply(0.6));
+        }
+        let mut there: Vec<&VoiceParticipant> = s.voice_in(call.channel_id);
+        there.sort_by_key(|p| p.session);
+        let fire = pos2(r.left() + 20.0, r.center().y);
+        self.meters.show_fire(&ui.painter().with_clip_rect(r), fire, 70.0, there.iter().map(|p| p.session).collect());
+        icons::flame(ui.painter(), Rect::from_center_size(fire, vec2(18.0, 18.0)));
+        // Their faces at the right, as many as leave the place its name.
+        let most = (((r.width() - 150.0) / 26.0) as usize).clamp(1, 7);
+        let (shown, more) = if there.len() > most { (&there[..most - 1], there.len() - (most - 1)) } else { (&there[..], 0) };
+        let mut x = r.right() - 20.0;
+        if more > 0 {
+            ui.painter().text(pos2(x, r.center().y), Align2::CENTER_CENTER, format!("+{more}"), theme::bold_font(11.5), theme::MUTED());
+            x -= 27.0;
+        }
+        for p in shown.iter().rev() {
+            let name = s.member_name(&p.user_id);
+            let talking = call.speaking.contains(&p.session);
+            let face = self.face_moving(ui.ctx(), &s, &p.user_id, talking);
+            avatar(ui.painter(), pos2(x, r.center().y), 10.0, &p.user_id, &name, talking, theme::SIDE_DARK(), face);
+            x -= 26.0;
+        }
+        let left = r.left() + 36.0;
+        crate::emoji::paint_text(ui.painter(), pos2(left, r.center().y), Align2::LEFT_CENTER, &st.call_place(&call.server_key, call.channel_id), theme::bold_font(13.0), theme::TEXT(), Some((x + 8.0 - left).max(40.0)));
+        let who: Vec<String> = there.iter().map(|p| s.member_name(&p.user_id)).collect();
+        if resp.on_hover_text(format!("{}\nBack to the call", who.join(", "))).clicked() {
+            self.compact.reading = false;
+            self.compact.people = false;
+            self.ui.home = false;
+        }
+    }
+
+    /// Not in a call, and people are: who, and one click to join them.
+    fn join_card(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
+        let busy = s
+            .channels
+            .iter()
+            .filter(|c| c.kind == ChannelKind::Voice && s.info.afk_channel != Some(c.id))
+            .map(|c| (c, s.voice_in(c.id).into_iter().filter(|p| p.user_id != st.my_uid).cloned().collect::<Vec<_>>()))
+            .filter(|(_, p)| !p.is_empty())
+            .max_by_key(|(c, p)| (p.len(), std::cmp::Reverse(c.id)));
+        let Some((c, there)) = busy.filter(|_| s.status.is_connected() && st.voice_rejoin.is_none()) else { return };
+        let shape = egui::Frame::new()
+            .fill(theme::panel(theme::ELEV(), false))
+            .stroke(Stroke::new(1.0f32, theme::mix(theme::LINE(), theme::EMBER(), 0.22)))
+            .corner_radius(theme::r(16))
+            .outer_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 10 })
+            .inner_margin(egui::Margin { left: 12, right: 12, top: 12, bottom: 12 });
+        shape.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+            self.meters.show_fire(ui.painter(), pos2(r.left() + 12.0, r.center().y), 130.0, Vec::new());
+            // Their faces, one over the next.
+            let mut x = r.left() + 15.0;
+            for (i, p) in there.iter().take(4).enumerate() {
+                let name = s.member_name(&p.user_id);
+                let face = self.face(ui.ctx(), s, &p.user_id);
+                let at = pos2(x, r.center().y);
+                if i > 0 {
+                    ui.painter().rect_filled(Rect::from_center_size(at, vec2(32.0, 32.0)), theme::face_round(16.0), theme::ELEV());
+                }
+                avatar(ui.painter(), at, 14.0, &p.user_id, &name, false, theme::ELEV(), face);
+                x += 20.0;
+            }
+            let x = x + 4.0;
+            let who: Vec<String> = there.iter().map(|p| s.member_name(&p.user_id)).collect();
+            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 8.0), Align2::LEFT_CENTER, &names(&who, 3), theme::bold_font(14.0), theme::TEXT(), Some(r.right() - x));
+            crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y + 9.0), Align2::LEFT_CENTER, &format!("in {}", c.name), theme::font(12.5), theme::MUTED(), Some(r.right() - x));
+            ui.add_space(10.0);
+            let words = if there.len() == 1 { format!("Join {}", who[0]) } else { "Join them".to_string() };
+            let join = ui.vertical_centered(|ui| ui.add(theme::primary_button(&words).min_size(vec2(ui.available_width(), 34.0)))).inner;
+            if join.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                acts.push(Act::Join { key: s.key.clone(), channel: c.id });
+            }
+        });
+    }
+
+    /// The call's buttons, along the bottom.
+    fn dock(&mut self, ui: &mut egui::Ui, st: &AppState, call: &CallView, acts: &mut Vec<Act>) {
+        let full = ui.max_rect();
+        ui.painter().line_segment([full.left_top(), full.right_top()], Stroke::new(1.0f32, theme::SHADOW_LINE()));
+        self.ui.voice_panel = Some((full, ui.ctx().cumulative_pass_nr()));
+        let (size, hang, gap) = dock_sizes(full.width(), 5);
+        let mut x = full.center().x - (5.0 * (size + gap) + hang) / 2.0 + size / 2.0;
+        let y = full.center().y;
+        let mut next = || {
+            let at = pos2(x, y);
+            x += size + gap;
+            at
+        };
+        let (muted, deafened) = self.engine.voice_prefs();
+        let quiet = st.in_afk_channel();
+
+        // My microphone, with a ring round it that grows with my voice: I can see it hears me.
+        let (unheard, off) = (Self::unheard(st), muted || deafened);
+        let at = next();
+        self.meters.show_ring(ui.painter(), at, size / 2.0, call.session);
+        let tip = unheard.map_or(if off { "Unmute" } else { "Mute" }, |(why, _)| why);
+        let look = if quiet { Look::Faint } else if off || unheard.is_some() { Look::Off } else { Look::Plain };
+        let mic = round_button(ui, at, size, "mic", look, &format!("{tip}\nRight-click: microphone, noise suppression, volume"), |p, r, c| icons::mic(p, r, c, off || unheard.is_some()));
+        if mic.clicked() {
+            match unheard {
+                Some((why, _)) => acts.push(Act::Toast(why.into(), false)),
+                None => acts.push(Act::Mute(!off)),
+            }
+        }
+        self.quick_voice_on(&mic, st, true, acts);
+
+        let unhearing = Self::unhearing(st);
+        let deaf = deafened || unhearing.is_some();
+        let tip = unhearing.map_or(if deafened { "Undeafen" } else { "Deafen" }, |(why, _)| why);
+        let look = if deaf && st.deafened_in_afk() { Look::Faint } else if deaf { Look::Off } else { Look::Plain };
+        let ears = round_button(ui, next(), size, "ears", look, &format!("{tip}\nRight-click: speakers, volume"), |p, r, c| icons::headphones(p, r, c, deaf));
+        if ears.clicked() {
+            match unhearing {
+                Some((why, _)) => acts.push(Act::Toast(why.into(), false)),
+                None => acts.push(Act::Deafen(!deafened)),
+            }
+        }
+        self.quick_voice_on(&ears, st, false, acts);
+
+        let tip = if quiet { "Soundboard (its sounds don't play in the AFK channel)".to_string() } else { crate::board_volume::button_tip(st) };
+        let look = if self.soundboard_open() { Look::On } else if quiet { Look::Faint } else { Look::Plain };
+        let board = round_button(ui, next(), size, "soundboard", look, &tip, |p, r, c| icons::soundboard(p, r, c));
+        crate::board_volume::on_button(ui, &board, st, self.engine.sounds_playing(), acts);
+        self.soundboard_anchor(crate::soundboard::FROM_PANEL, board.rect);
+        if board.clicked() {
+            self.toggle_soundboard(st, crate::soundboard::FROM_PANEL);
+        }
+
+        let more = call.screen_on && (call.stream_audio_on || crate::app::draw_passed_on(st, call));
+        let tip = match (quiet, call.screen_on, more) {
+            (true, ..) => pyr_engine::AFK_NOTHING,
+            (_, false, _) => "Share your screen",
+            (_, _, true) => "Stop sharing\nRight-click: its sound, and who may draw on it",
+            _ => "Stop sharing",
+        };
+        let look = if quiet { Look::Faint } else if call.screen_on { Look::On } else { Look::Plain };
+        let share = round_button(ui, next(), size, "share", look, tip, |p, r, c| icons::screen(p, r, c));
+        crate::app::share_menu(&share, st, call, acts);
+        if share.clicked() {
+            if quiet {
+                acts.push(Act::Toast(pyr_engine::AFK_NOTHING.into(), false));
+            } else if call.screen_on {
+                acts.push(Act::StopScreen);
+            } else {
+                acts.push(Act::RefreshDevices);
+                self.ui.dialog = Some(Dialog::ScreenPicker { selected: None });
+            }
+        }
+
+        let tip = if quiet {
+            pyr_engine::AFK_NOTHING
+        } else if call.camera_on {
+            "Turn off camera"
+        } else if st.settings.camera_off() {
+            "Your camera is off in Settings (Voice & Video)"
+        } else {
+            "Turn on camera"
+        };
+        let look = if quiet { Look::Faint } else if call.camera_on { Look::On } else { Look::Plain };
+        if round_button(ui, next(), size, "camera", look, tip, |p, r, c| icons::camera(p, r, c, false)).clicked() {
+            acts.push(if quiet { Act::Toast(pyr_engine::AFK_NOTHING.into(), false) } else { Act::Camera(!call.camera_on) });
+        }
+
+        let at = next() + vec2((hang - size) / 2.0, 0.0);
+        let r = Rect::from_center_size(at, vec2(hang, size));
+        let resp = ui.interact(r, ui.id().with("dock-leave"), Sense::click());
+        let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.1);
+        ui.painter().rect_filled(r.expand(hot), theme::r((size / 2.0 + hot) as u8), theme::mix(theme::LIVE(), Color32::WHITE, 0.14 * hot));
+        icons::hangup(ui.painter(), Rect::from_center_size(at, Vec2::splat((size * 0.52).round())), Color32::WHITE);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Disconnect"));
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Disconnect").clicked() {
+            acts.push(Act::Leave);
+        }
+    }
+
+    // ------------------------------------------------------------ conversations
+
+    /// The top of a page that's slid in: the way back, and what it is.
+    fn compact_top(&mut self, ui: &mut egui::Ui, main: bool, what: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        let fill = if main { theme::inner(theme::MAIN(), true) } else { theme::inner(theme::SIDE(), false) };
+        let mut back = false;
+        egui::TopBottomPanel::top(ui.id().with("top")).exact_height(HEAD).show_separator_line(false).frame(egui::Frame::new().fill(fill).inner_margin(egui::Margin { left: 6, right: 8, top: 0, bottom: 0 })).show_inside(ui, |ui| {
+            let r = ui.max_rect();
+            ui.painter().line_segment([pos2(r.left() - 6.0, r.bottom()), pos2(r.right() + 8.0, r.bottom())], Stroke::new(1.0f32, theme::SHADOW_LINE()));
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                back = icon_button(ui, 34.0, "Back", false, |p, r, c| icons::chevron(p, r.shrink(3.0), c, std::f32::consts::FRAC_PI_2)).clicked();
+                what(self, ui);
+            });
+        });
+        if back {
+            self.compact_back();
+        }
+    }
+
+    fn compact_messages(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        let asking = st.relations().iter().filter(|r| r.1 == RelationKind::Incoming).count() as u32;
+        self.compact_top(ui, false, |app, ui| {
+            for (friends, name) in [(false, "Messages"), (true, "Friends")] {
+                let on = app.compact.friends == friends;
+                let b = ui.add(egui::Button::new(RichText::new(name).font(theme::bold_font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).fill(if on { theme::row(theme::ELEV2()) } else { Color32::TRANSPARENT }).corner_radius(theme::r(8)).min_size(vec2(0.0, 32.0)));
+                if friends && asking > 0 {
+                    badge(ui.painter(), b.rect.right_top() + vec2(-1.0, 5.0), asking, theme::SIDE());
+                }
+                if b.clicked() {
+                    app.compact.friends = friends;
+                }
+            }
+        });
+        if self.compact.friends {
+            self.friends_page(ui, st, acts);
+        } else {
+            egui::ScrollArea::vertical().id_salt("compact-messages").auto_shrink([false, false]).show(ui, |ui| {
+                ui.add_space(8.0);
+                self.conversations(ui, st, acts);
+                ui.add_space(8.0);
+            });
+        }
+    }
+
+    /// What's open to read: its server, and which.
+    fn compact_open(&mut self, st: &AppState) -> Option<(ServerView, ChannelId)> {
+        if self.ui.home {
+            let (k, id) = self.ui.dm.clone()?;
+            return st.server(&k).filter(|s| s.is_private(id)).map(|s| (s.clone(), id));
+        }
+        let s = self.ui.server.clone().and_then(|k| st.server(&k).cloned())?;
+        let c = self.current_channel(&s)?;
+        Some((s, c))
+    }
+
+    fn compact_chat(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        let Some((s, id)) = self.compact_open(st) else { return };
+        self.compact_top(ui, true, |app, ui| app.compact_chat_top(ui, st, &s, id, acts));
+        self.chat_view(ui, st, &s, id, crate::chat::Where::Compact, acts);
+    }
+
+    /// Whose conversation it is or which channel, and what else there is to do there.
+    fn compact_chat_top(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, id: ChannelId, acts: &mut Vec<Act>) {
+        let with = s.dm(id).map(|d| d.with.clone());
+        let group = s.group(id).cloned();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            if with.is_none() && icon_button(ui, 32.0, "Who's here", false, |p, r, c| icons::people(p, r, c)).clicked() {
+                self.compact.people = true;
+            }
+            if with.is_some() || group.is_some() {
+                let blocked = with.as_ref().is_some_and(|w| st.blocked.contains(w));
+                let can_call = s.has(pyr_proto::control::DM_CALLS_FEATURE) && s.status.is_connected() && !blocked;
+                let in_it = st.call.as_ref().is_some_and(|c| c.server_key == s.key && c.channel_id == id);
+                if can_call && !in_it {
+                    if !st.settings.camera_off() && icon_button(ui, 32.0, "Start a video call", false, |p, r, c| icons::camera(p, r, c, false)).clicked() {
+                        acts.push(Act::CallDm { key: s.key.clone(), channel: id, video: true });
+                    }
+                    if icon_button(ui, 32.0, "Start a voice call", false, |p, r, c| icons::phone(p, r, c)).clicked() {
+                        acts.push(Act::CallDm { key: s.key.clone(), channel: id, video: false });
+                    }
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 7.0;
+                let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                let room = ui.available_width();
+                if let Some(w) = &with {
+                    let name = s.member_name(w);
+                    let face = self.face_moving(ui.ctx(), s, w, resp.hovered());
+                    avatar(ui.painter(), r.center(), 13.0, w, &name, false, theme::MAIN(), face);
+                    status_dot(ui.painter(), r.center() + vec2(9.5, 9.5), crate::app::Presence::in_server(s, w), theme::MAIN());
+                    let shield = if crate::trust::shown(st, w, &name).is_some() { 20.0 } else { 0.0 };
+                    let named = crate::emoji::label_line(ui, &name, theme::bold_font(15.0), theme::TEXT(), room - shield - 6.0, &mut |_| None);
+                    crate::trust::badge(ui, st, w, &name, 14.0);
+                    let named = named.interact(Sense::click());
+                    self.profile_toggle(&resp.union(named), &s.key, w);
+                } else if let Some(g) = &group {
+                    let p = ui.painter().clone();
+                    crate::calls::group_picture(self, &p, ui.ctx(), s, g, &st.my_uid, r.center(), 13.0, theme::MAIN());
+                    crate::emoji::label_line(ui, &s.group_name(g, &st.my_uid), theme::bold_font(15.0), theme::TEXT(), room - 6.0, &mut |_| None);
+                } else if let Some(c) = s.channel(id) {
+                    let at = Rect::from_center_size(r.center(), vec2(19.0, 19.0));
+                    if c.kind == ChannelKind::Voice { icons::chat(ui.painter(), at, theme::DIM()) } else { icons::hash(ui.painter(), at, theme::DIM()) }
+                    let ctx = ui.ctx().clone();
+                    crate::emoji::name_line(ui, &c.name, theme::bold_font(15.0), theme::TEXT(), Some(room - 6.0), &mut |e| self.custom_emoji_tex(&ctx, &s.key, e));
+                    if !c.topic.trim().is_empty() {
+                        resp.on_hover_text(c.topic.trim());
+                    }
+                }
+            });
+        });
+    }
+
+    fn compact_people(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        let Some((s, id)) = self.compact_open(st) else { return };
+        let group = s.group(id).cloned();
+        let title = match (&group, s.channel(id)) {
+            (Some(g), _) => s.group_name(g, &st.my_uid),
+            (_, Some(c)) => crate::emoji::without_emoji(&c.name).trim().to_string(),
+            _ => String::new(),
+        };
+        self.compact_top(ui, false, |_, ui| {
+            let room = ui.available_width() - 6.0;
+            crate::emoji::label_line(ui, &format!("Who's in {title}"), theme::bold_font(15.0), theme::TEXT(), room, &mut |_| None);
+        });
+        match &group {
+            Some(g) => self.group_members_panel(ui, st, &s, g, acts),
+            None => self.member_list(ui, st, &s, Some(id), acts),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_folds_to_its_own_corner() {
+        let full = Rect::from_min_size(pos2(200.0, 100.0), FULL);
+        let at = by_the_corner(full, SLIM);
+        assert_eq!(at + vec2(SLIM.x, 0.0), full.right_top(), "the button that did it stays under the pointer");
+        // And back out from there, to where it was.
+        assert_eq!(by_the_corner(Rect::from_min_size(at, SLIM), FULL), full.min);
+        // Kept on the screen: opened out from a corner of it, over its edge, or from one that's too small.
+        let screen = Rect::from_min_size(pos2(1920.0, 0.0), vec2(1920.0, 1040.0));
+        assert_eq!(kept_in(screen, pos2(1500.0, 300.0), FULL), pos2(1920.0, 240.0));
+        assert_eq!(kept_in(screen, pos2(3600.0, -20.0), SLIM), pos2(3840.0 - SLIM.x, 0.0));
+        assert_eq!(kept_in(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 500.0)), pos2(50.0, 50.0), FULL), Pos2::ZERO);
+    }
+
+    #[test]
+    fn nothing_is_drawn_in_a_window_that_is_not_there_yet() {
+        // Folding: not in the full one's width; opening out: not in the slim one's (Settings had less than no room in it).
+        assert!(!there(true, SLIM.x, FULL.x) && there(true, SLIM.x, SLIM.x));
+        assert!(!there(false, FULL.x, SLIM.x) && there(false, FULL.x, FULL.x));
+        // Opened out to less than it was told (a screen that small), it's still the full one's.
+        assert!(there(false, 1900.0, FULL_LEAST.x));
+    }
+
+    #[test]
+    fn it_opens_as_it_was_left() {
+        let mut set = Settings::default();
+        assert!(!set.compact, "the full window's how Pyr comes");
+        assert_eq!(window(&set).inner_size, Some(FULL));
+        assert_eq!(window(&set).min_inner_size, Some(FULL_LEAST));
+        set.compact = true;
+        assert_eq!((window(&set).inner_size, window(&set).min_inner_size), (Some(SLIM), Some(SLIM_LEAST)));
+        set.compact_size = Some([420, 900]);
+        assert_eq!(size_kept(&set), vec2(420.0, 900.0));
+        // (Whatever's in the file, it's a window.)
+        set.compact_size = Some([0, 4_000_000_000]);
+        assert_eq!(size_kept(&set), vec2(SLIM_LEAST.x, 2400.0));
+    }
+
+    #[test]
+    fn the_calls_buttons_fit_the_narrowest_window() {
+        for w in [SLIM_LEAST.x, 320.0, SLIM.x, 420.0, 600.0] {
+            let (size, hang, gap) = dock_sizes(w, 5);
+            let all = 5.0 * (size + gap) + hang;
+            assert!(all <= w - 8.0, "{w}: {all}");
+            assert!(gap >= 5.0 && size >= 38.0, "{w}: big enough to hit, and apart");
+        }
+    }
+
+    #[test]
+    fn further_in_slides_in_over() {
+        let mut deep = [Page::People, Page::Chat, Page::Channels, Page::Messages];
+        deep.sort_by_key(|p| p.depth());
+        assert_eq!(deep, [Page::Channels, Page::Messages, Page::Chat, Page::People]);
+    }
+
+    #[test]
+    fn who_is_in_there_in_words() {
+        let n = |v: &[&str]| names(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>(), 3);
+        assert_eq!(n(&["Mara"]), "Mara");
+        assert_eq!(n(&["Mara", "Theo"]), "Mara and Theo");
+        assert_eq!(n(&["Mara", "Theo", "Rae"]), "Mara, Theo and Rae");
+        assert_eq!(n(&["Mara", "Theo", "Rae", "Kai"]), "Mara, Theo and 2 more");
+    }
+}

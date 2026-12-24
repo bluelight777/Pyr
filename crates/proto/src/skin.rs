@@ -9,7 +9,8 @@
 //!   "fonts": { "body": "fonts/Body.ttf", "bold": "fonts/Bold.ttf", "scale": 1.0 },
 //!   "sounds": { "message": "sounds/message.ings" },
 //!   "look": { "corners": 0.5, "avatars": "rounded", "selected": "bar", "outlines": true },
-//!   "cursors": { "size": 32, "normal": { "file": "cursors/normal.png", "at": [4, 2] } } }
+//!   "cursors": { "size": 32, "normal": { "file": "cursors/normal.png", "at": [4, 2] } },
+//!   "visualizer": { "style": "wave", "colors": ["#7a1520", "#d4202c", "#ff8a5c"] } }
 //! ```
 //!
 //! `look` (Pyr 0.8.1 and newer) changes Pyr's shapes, not just its colors: how round corners
@@ -18,6 +19,9 @@
 //!
 //! `cursors` (Pyr 0.16.27 and newer) are the mouse's pointer while it's over Pyr's window. Listed
 //! for those Pyrs only, as `look` is.
+//!
+//! `visualizer` (Pyr 0.16.28 and newer) is how voices look as people talk: one of Pyr's looks, in colors of
+//! the skin's own if it says. Listed for those Pyrs only too.
 //!
 //! A skin is in [`Piece`]s (its colors, its picture, its cursor...), and a person can turn each
 //! off or wear another skin's in its place. A skin can be a single piece: a cursor by itself, say.
@@ -141,6 +145,7 @@ pub struct Manifest {
     pub sounds: BTreeMap<String, String>,
     pub look: Look,
     pub cursors: Cursors,
+    pub visualizer: Visualizer,
 }
 
 /// A part of a skin that can be worn without the rest of it.
@@ -152,10 +157,11 @@ pub enum Piece {
     Sounds,
     Shapes,
     Cursor,
+    Visualizer,
 }
 
 impl Piece {
-    pub const ALL: [Piece; 6] = [Piece::Colors, Piece::Background, Piece::Fonts, Piece::Sounds, Piece::Shapes, Piece::Cursor];
+    pub const ALL: [Piece; 7] = [Piece::Colors, Piece::Background, Piece::Fonts, Piece::Sounds, Piece::Shapes, Piece::Cursor, Piece::Visualizer];
 
     /// What it's called in the settings file.
     pub fn key(self) -> &'static str {
@@ -166,6 +172,7 @@ impl Piece {
             Piece::Sounds => "sounds",
             Piece::Shapes => "shapes",
             Piece::Cursor => "cursor",
+            Piece::Visualizer => "visualizer",
         }
     }
 
@@ -178,6 +185,7 @@ impl Piece {
             Piece::Sounds => "Sounds",
             Piece::Shapes => "Shapes",
             Piece::Cursor => "Cursor",
+            Piece::Visualizer => "Audio visualizer",
         }
     }
 }
@@ -228,6 +236,34 @@ impl Cursors {
 
     pub fn is_set(&self) -> bool {
         self.each().next().is_some()
+    }
+}
+
+/// How voices look as people talk (Pyr 0.16.28 and newer): the meters by people's names. Left out: the
+/// look they've picked themselves, in the skin's colors.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Visualizer {
+    /// One of [`Visualizer::STYLES`].
+    pub style: String,
+    /// Its colors from quiet to loud, two to four of them. None: the skin's own accent and lights.
+    pub colors: Vec<String>,
+}
+
+impl Visualizer {
+    /// Pyr's looks: bars from the middle out, an equalizer, waves, a row of lights, and a light with rings.
+    pub const STYLES: &[&str] = &["bars", "spectrum", "wave", "dots", "glow"];
+    pub const COLORS: std::ops::RangeInclusive<usize> = 2..=4;
+    /// The first Pyr that knows `visualizer`.
+    pub const SINCE: &str = "0.16.28";
+
+    pub fn is_set(&self) -> bool {
+        !self.style.is_empty()
+    }
+
+    /// Its colors, those that are ones.
+    pub fn palette(&self) -> Vec<[u8; 3]> {
+        self.colors.iter().filter_map(|c| parse_color(c)).collect()
     }
 }
 
@@ -346,13 +382,16 @@ impl Manifest {
             Piece::Sounds => !self.sounds.is_empty(),
             Piece::Shapes => self.look.is_set(),
             Piece::Cursor => self.cursors.is_set(),
+            Piece::Visualizer => self.visualizer.is_set(),
         }
     }
 
     /// The first Pyr that takes it ("": any with skins): older ones refuse a skin.json with
     /// something in it they don't know, so the Library doesn't list it for them.
     pub fn needs(&self) -> &'static str {
-        if self.cursors.is_set() {
+        if self.visualizer.is_set() {
+            Visualizer::SINCE
+        } else if self.cursors.is_set() {
             Cursors::SINCE
         } else if self.look.is_set() {
             Look::SINCE
@@ -555,6 +594,17 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
             }
         }
     }
+    let v = &m.visualizer;
+    if (v.is_set() || !v.colors.is_empty()) && !Visualizer::STYLES.contains(&v.style.as_str()) {
+        r.problems.push(format!("visualizer.style is \"{}\" or \"{}\", not {:?}.", Visualizer::STYLES[..4].join("\", \""), Visualizer::STYLES[4], v.style));
+    }
+    if let Some(bad) = v.colors.iter().find(|c| parse_color(c).is_none()) {
+        r.problems.push(format!("visualizer.colors: {bad:?} isn't a color like \"#d4202c\"."));
+    } else if !v.colors.is_empty() && !Visualizer::COLORS.contains(&v.colors.len()) {
+        r.problems.push(format!("visualizer.colors: two to four of them, from quiet to loud, not {}.", v.colors.len()));
+    } else if let Some(c) = v.palette().last().filter(|c| contrast(**c, at("side")) < 2.0) {
+        r.problems.push(format!("visualizer.colors: {} can hardly be seen on side: the last one's how loud voices look.", color_hex(*c)));
+    }
     for k in m.sounds.keys() {
         if !SOUNDS.iter().any(|(n, _)| n == k) {
             r.problems.push(format!("sounds: Pyr has no sound called {k:?} (see the list in the guide)."));
@@ -639,7 +689,8 @@ fn unknown_keys(v: &serde_json::Value, problems: &mut Vec<String>) {
             }
         }
     };
-    known(v, &["name", "version", "summary", "author", "colors", "background", "fonts", "sounds", "look", "cursors"], "", problems);
+    known(v, &["name", "version", "summary", "author", "colors", "background", "fonts", "sounds", "look", "cursors", "visualizer"], "", problems);
+    known(&v["visualizer"], &["style", "colors"], " visualizer", problems);
     known(&v["cursors"], &["size", "normal", "pointing", "typing", "dragging"], " cursors", problems);
     for k in ["normal", "pointing", "typing", "dragging"] {
         known(&v["cursors"][k], &["file", "at"], &format!(" cursors.{k}"), problems);
@@ -790,6 +841,26 @@ mod tests {
         assert!(bad(&json(r#""sparkle": {}"#), vec![]).contains("sparkle"));
         assert!(bad(&json(r#""normal": { "file": "n.png", "hot": [0, 0] }"#), vec![("n.png", png(32, 32))]).contains("hot"));
         assert!(bad(&json(r#""normal": { "file": "n.gif" }"#), vec![("n.gif", b"GIF89a....".to_vec())]).contains("PNG or WebP"));
+    }
+
+    #[test]
+    fn a_skins_visualizer() {
+        let json = |v: &str| format!(r#"{{ "name": "X", "version": "1", "visualizer": {v} }}"#);
+        let ok = |v: &str| check(&skin(&json(v), vec![]));
+        let r = ok(r##"{ "style": "wave", "colors": ["#2a6f8f", "#34d399", "#c4b5fd"] }"##);
+        assert!(r.ok(), "{:?}", r.problems);
+        assert_eq!(Piece::ALL.into_iter().filter(|p| r.manifest.has(*p)).collect::<Vec<_>>(), vec![Piece::Visualizer]);
+        assert_eq!((r.manifest.needs(), r.manifest.visualizer.palette().len()), (Visualizer::SINCE, 3));
+        for style in Visualizer::STYLES {
+            assert!(ok(&format!(r#"{{ "style": "{style}" }}"#)).ok(), "{style}: in the skin's own colors");
+        }
+        let bad = |v: &str| ok(v).problems.join(" | ");
+        assert!(bad(r#"{ "style": "fireworks" }"#).contains("fireworks"));
+        assert!(bad(r##"{ "colors": ["#ffffff", "#ff0000"] }"##).contains("visualizer.style"), "colors of what?");
+        assert!(bad(r##"{ "style": "bars", "colors": ["#ff0000"] }"##).contains("two to four"));
+        assert!(bad(r##"{ "style": "bars", "colors": ["#ff0000", "red"] }"##).contains("red"));
+        assert!(bad(r##"{ "style": "bars", "colors": ["#ff0000", "#201b18"] }"##).contains("hardly be seen"));
+        assert!(bad(r#"{ "style": "bars", "speed": 2 }"#).contains("speed"));
     }
 
     #[test]

@@ -138,7 +138,7 @@ impl Settings {
     }
 
     /// The skin each piece is worn from ("" for Pyr's own), in [`Piece::ALL`]'s order.
-    pub fn outfit(&self) -> [String; 6] {
+    pub fn outfit(&self) -> [String; Piece::ALL.len()] {
         let changes = self.skin_changes.get(&self.skin);
         Piece::ALL.map(|p| match changes.and_then(|c| c.get(p.key())) {
             _ if p == Piece::Cursor && self.own_cursor => String::new(),
@@ -364,6 +364,13 @@ pub struct Settings {
     /// as a share of `sound_volume` (tried on 0.13.28: Pyr's sounds at half and the games' at
     /// half, a game's sound plays at a quarter).
     pub games_volume: f32,
+    /// (0.16.28) Compact mode: Pyr's window is a slim one, to keep beside a game (the app's `compact`).
+    pub compact: bool,
+    /// The slim window stays over other programs' windows.
+    pub compact_on_top: bool,
+    /// How big the slim window was last (none: as it comes), and where, in the screen's own pixels.
+    pub compact_size: Option<[u32; 2]>,
+    pub compact_at: Option<[i32; 2]>,
     /// Settings this Pyr doesn't know (a newer one's, or 0.13.28's not rebuilt yet): kept as
     /// they are and written back, so going from one Pyr to another loses none.
     #[serde(flatten)]
@@ -530,6 +537,10 @@ impl Default for Settings {
             casino_keys: Default::default(),
             mute_key: String::new(),
             afk_key: String::new(),
+            compact: false,
+            compact_on_top: false,
+            compact_size: None,
+            compact_at: None,
             extra: Default::default(),
             auto_reports: true,
             auto_report_told: false,
@@ -884,7 +895,7 @@ mod tests {
         assert_eq!(s.outfit(), std::array::from_fn(|_| "aurora".to_string()));
         s.change_piece(Piece::Cursor, PieceChange { off: false, from: "nebula".into() });
         s.change_piece(Piece::Sounds, PieceChange { off: true, from: String::new() });
-        assert_eq!(s.outfit(), ["aurora", "aurora", "aurora", "", "aurora", "nebula"].map(String::from));
+        assert_eq!(s.outfit(), ["aurora", "aurora", "aurora", "", "aurora", "nebula", "aurora"].map(String::from));
         s.keep_mix("Night");
         assert!(s.wearing_mix(&s.skin_mixes[0]));
         // Each skin keeps its own changes, Campfire too.

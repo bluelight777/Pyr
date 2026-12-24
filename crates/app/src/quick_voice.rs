@@ -80,59 +80,72 @@ impl PyrApp {
             acts.push(Act::RefreshDevices);
         }
         let popup = egui::Popup::menu(&resp).id(id).align(egui::RectAlign::TOP_START).gap(10.0).width(256.0);
-        popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-            menu::style(ui);
-            ui.set_width(256.0);
-            let set = &st.settings;
-            let (all, default, now) = if mic {
-                (&st.devices.inputs, &st.devices.default_input, &set.input_device)
-            } else {
-                (&st.devices.outputs, &st.devices.default_output, &set.output_device)
-            };
-            let default = default.as_ref().map_or("Default".to_string(), |d| format!("Default: {d}"));
-            let using = now.as_ref().and_then(|n| all.iter().find(|d| d.0 == *n)).map_or(default.as_str(), |d| d.1.as_str());
-            let icon: menu::Icon = if mic { |p, r, c| icons::mic(p, r, c, false) } else { |p, r, c| icons::headphones(p, r, c, false) };
-            chosen(ui, icon, if mic { "Input device" } else { "Output device" }, using, |ui| {
-                if let Some(device) = devices(ui, all, &default, now) {
-                    let set = set.clone();
-                    acts.push(Act::Settings(if mic { Settings { input_device: device, ..set } } else { Settings { output_device: device, ..set } }));
-                    ui.close();
-                }
-            });
-            if mic {
-                let using = NOISE.iter().find(|n| n.0 == set.noise_suppression).map_or("", |n| n.1);
-                chosen(ui, icons::waveform, "Noise suppression", using, |ui| {
-                    for (mode, name) in NOISE {
-                        if crate::chat::menu_check(ui, None, name, mode == set.noise_suppression, true).clicked() {
-                            acts.push(Act::Settings(Settings { noise_suppression: mode, ..set.clone() }));
-                            ui.close();
-                        }
-                    }
-                });
-            }
-            ui.separator();
-            let volume = if mic { set.input_gain } else { set.output_volume };
-            ui.horizontal(|ui| {
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new(if mic { "Input volume" } else { "Output volume" }).font(theme::font(14.0)).color(theme::TEXT()));
-            });
-            // (Heard as it's dragged, kept when let go of, as in Settings.)
-            let (volume, save) = match slide(ui, ("quick-volume", mic), volume * 100.0, 0.0..=200.0, 1.0, Some(100.0), percent) {
-                Slid::Live(v) => (v / 100.0, false),
-                Slid::Done(v) => (v / 100.0, true),
-                Slid::No => (-1.0, false),
-            };
-            if volume >= 0.0 {
-                acts.push(if mic { Act::InputGain { gain: volume, save } } else { Act::OutputVolume { volume, save } });
-                if save && !mic {
-                    acts.push(Act::TestOutput { beep: true });
-                }
-            }
-            ui.separator();
-            if menu::item(ui, icons::gear, "Voice settings").clicked() {
-                self.ui.dialog = Some(Dialog::Settings { tab: 1 });
+        popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.voice_options(ui, st, mic, acts));
+    }
+
+    /// The same, right-clicking `button` itself (compact mode's, which have no arrows).
+    pub(crate) fn quick_voice_on(&mut self, button: &egui::Response, st: &AppState, mic: bool, acts: &mut Vec<Act>) {
+        if button.secondary_clicked() {
+            acts.push(Act::RefreshDevices);
+        }
+        // (Over it, as the arrows' is, not where the pointer happens to be.)
+        let popup = egui::Popup::menu(button).open_memory(button.secondary_clicked().then_some(egui::SetOpenCommand::Toggle)).align(egui::RectAlign::TOP_START).gap(12.0).width(256.0);
+        popup.close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| self.voice_options(ui, st, mic, acts));
+    }
+
+    /// What my voice (`mic`) or everyone's goes through, and how loud.
+    fn voice_options(&mut self, ui: &mut egui::Ui, st: &AppState, mic: bool, acts: &mut Vec<Act>) {
+        menu::style(ui);
+        ui.set_width(256.0);
+        let set = &st.settings;
+        let (all, default, now) = if mic {
+            (&st.devices.inputs, &st.devices.default_input, &set.input_device)
+        } else {
+            (&st.devices.outputs, &st.devices.default_output, &set.output_device)
+        };
+        let default = default.as_ref().map_or("Default".to_string(), |d| format!("Default: {d}"));
+        let using = now.as_ref().and_then(|n| all.iter().find(|d| d.0 == *n)).map_or(default.as_str(), |d| d.1.as_str());
+        let icon: menu::Icon = if mic { |p, r, c| icons::mic(p, r, c, false) } else { |p, r, c| icons::headphones(p, r, c, false) };
+        chosen(ui, icon, if mic { "Input device" } else { "Output device" }, using, |ui| {
+            if let Some(device) = devices(ui, all, &default, now) {
+                let set = set.clone();
+                acts.push(Act::Settings(if mic { Settings { input_device: device, ..set } } else { Settings { output_device: device, ..set } }));
                 ui.close();
             }
         });
+        if mic {
+            let using = NOISE.iter().find(|n| n.0 == set.noise_suppression).map_or("", |n| n.1);
+            chosen(ui, icons::waveform, "Noise suppression", using, |ui| {
+                for (mode, name) in NOISE {
+                    if crate::chat::menu_check(ui, None, name, mode == set.noise_suppression, true).clicked() {
+                        acts.push(Act::Settings(Settings { noise_suppression: mode, ..set.clone() }));
+                        ui.close();
+                    }
+                }
+            });
+        }
+        ui.separator();
+        let volume = if mic { set.input_gain } else { set.output_volume };
+        ui.horizontal(|ui| {
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(if mic { "Input volume" } else { "Output volume" }).font(theme::font(14.0)).color(theme::TEXT()));
+        });
+        // (Heard as it's dragged, kept when let go of, as in Settings.)
+        let (volume, save) = match slide(ui, ("quick-volume", mic), volume * 100.0, 0.0..=200.0, 1.0, Some(100.0), percent) {
+            Slid::Live(v) => (v / 100.0, false),
+            Slid::Done(v) => (v / 100.0, true),
+            Slid::No => (-1.0, false),
+        };
+        if volume >= 0.0 {
+            acts.push(if mic { Act::InputGain { gain: volume, save } } else { Act::OutputVolume { volume, save } });
+            if save && !mic {
+                acts.push(Act::TestOutput { beep: true });
+            }
+        }
+        ui.separator();
+        if menu::item(ui, icons::gear, "Voice settings").clicked() {
+            self.ui.dialog = Some(Dialog::Settings { tab: 1 });
+            ui.close();
+        }
     }
 }

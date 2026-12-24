@@ -7,6 +7,7 @@ use pyr_engine::state::AppState;
 use pyr_proto::skin::Piece;
 
 use crate::app::{Act, PyrApp};
+use crate::meter::{self, Style};
 use crate::{icons, settings, theme};
 
 /// Buttons on a card stand out from it.
@@ -52,8 +53,29 @@ fn missing(m: &SkinMix, here: impl Fn(&str) -> bool) -> Vec<String> {
     out
 }
 
+/// A row of the visualizer's menu: one as it moves, its name, and what it's like. Whether it was picked.
+fn look_row(ui: &mut egui::Ui, worn: bool, name: &str, about: &str, draw: impl FnOnce(&egui::Painter, Rect)) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let paint = ui.painter();
+    if resp.hovered() || worn {
+        paint.rect_filled(r, theme::r(8), if resp.hovered() { theme::HOVER() } else { theme::HOVER().gamma_multiply(0.5) });
+    }
+    let screen = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(78.0, 32.0));
+    paint.rect_filled(screen, theme::r(6), theme::SIDE_DARK());
+    draw(paint, screen.shrink2(vec2(7.0, 6.0)));
+    let x = screen.right() + 12.0;
+    let room = Some(r.right() - x - if worn { 34.0 } else { 8.0 });
+    crate::emoji::paint_text(paint, egui::pos2(x, r.center().y - 8.0), egui::Align2::LEFT_CENTER, name, theme::bold_font(13.5), theme::TEXT(), room);
+    crate::emoji::paint_text(paint, egui::pos2(x, r.center().y + 9.0), egui::Align2::LEFT_CENTER, about, theme::font(11.5), theme::MUTED(), room);
+    if worn {
+        icons::tick(paint, Rect::from_center_size(egui::pos2(r.right() - 18.0, r.center().y), vec2(14.0, 14.0)), theme::EMBER2());
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, worn, name));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
 impl PyrApp {
-    /// The card with the six pieces, and what can be done with them together.
+    /// The card with the pieces, and what can be done with them together.
     pub(crate) fn pieces_card(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
         let s = &st.settings;
         let skin = name_of(self, &s.skin);
@@ -130,8 +152,16 @@ impl PyrApp {
         let borrowed = !change.from.is_empty();
         let has = own || borrowed;
         let my_pointer = p == Piece::Cursor && s.own_cursor;
-        let on = has && !change.off && !my_pointer;
-        let said = if my_pointer {
+        let voices = p == Piece::Visualizer;
+        let quiet = voices && !s.voice_meters_on();
+        let on = has && !change.off && !my_pointer && !quiet;
+        let said = if quiet {
+            "Off: voices don't show".to_string()
+        } else if voices {
+            // (Whose it is, and which look.)
+            let look = Style::now(s).name();
+            if change.off || !has { format!("{look}, Pyr's own") } else if borrowed { format!("{look}, from {}", name_of(self, &change.from)) } else { format!("{look}, {skin}'s") }
+        } else if my_pointer {
             "Your own pointer, whatever the skin".to_string()
         } else if change.off || !has {
             "Pyr's own".to_string()
@@ -143,7 +173,7 @@ impl PyrApp {
         ui.push_id(p.key(), |ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(44.0);
-                self.piece_picture(ui, p);
+                self.piece_picture(ui, p, s);
                 ui.add_space(6.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 1.0;
@@ -160,11 +190,19 @@ impl PyrApp {
                         settings::paint_switch(ui, r, on, can && resp.hovered(), resp.id.with("switch"));
                         resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, can, on, p.name()));
                         if can && resp.clicked() {
-                            acts.push(Act::ChangePiece(p, PieceChange { off: !change.off, ..change.clone() }));
+                            if quiet {
+                                // (Turned off in Settings: back on, as the skin has it.)
+                                acts.push(Act::Settings(Settings { voice_meter: Style::look_of(&s.voice_meter).setting().into(), ..s.clone() }));
+                            }
+                            acts.push(Act::ChangePiece(p, PieceChange { off: !quiet && !change.off, ..change.clone() }));
                         }
                     }
                     ui.add_space(6.0);
-                    self.swap_menu(ui, p, s, skin, own, acts);
+                    if voices {
+                        self.visualizer_menu(ui, s, skin, own, acts);
+                    } else {
+                        self.swap_menu(ui, p, s, skin, own, acts);
+                    }
                 });
             });
         });
@@ -200,6 +238,67 @@ impl PyrApp {
             let shown = full * (side * size as f32 / 100.0 / full.max_elem().max(1.0));
             let (r, _) = ui.allocate_exact_size(vec2(shown.x, shown.y.max(30.0)), Sense::hover());
             ui.painter().image(texture.id(), Rect::from_center_size(r.center(), shown), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        });
+    }
+
+    /// The visualizers there are, each as it moves: the skin's, Pyr's looks, those other skins here bring, and none.
+    fn visualizer_menu(&mut self, ui: &mut egui::Ui, s: &Settings, skin: &str, own: bool, acts: &mut Vec<Act>) {
+        let p = Piece::Visualizer;
+        let ids: Vec<(String, String)> = self.plugins.skins.skins.iter().map(|k| (k.id.clone(), k.name.clone())).collect();
+        ui.menu_button("Swap", |ui| {
+            crate::menu::style(ui);
+            ui.set_width(276.0);
+            let change = s.piece(p);
+            let on = s.voice_meters_on();
+            let skins = (own || !change.from.is_empty()) && !change.off;
+            let demo = self.meters.demo(ui.input(|i| i.time));
+            // Wearing one while they're turned off turns them on.
+            let wear = |change: PieceChange, acts: &mut Vec<Act>| {
+                if !on {
+                    acts.push(Act::Settings(Settings { voice_meter: Style::look_of(&s.voice_meter).setting().into(), ..s.clone() }));
+                }
+                acts.push(Act::ChangePiece(p, change));
+            };
+            let theirs = |ui: &mut egui::Ui, worn: bool, name: &str, v: &pyr_proto::skin::Visualizer| {
+                let about = if v.colors.is_empty() { Style::look_of(&v.style).name().to_string() } else { format!("{}, in its own colors", Style::look_of(&v.style).name()) };
+                look_row(ui, worn, name, &about, |paint, r| meter::paint_skins(paint, r, v, &demo))
+            };
+            if let Some(v) = self.plugins.skin_visualizer(&s.skin) {
+                crate::menu::header(ui, "This skin's");
+                if theirs(ui, on && skins && change.from.is_empty(), skin, &v) {
+                    wear(PieceChange::default(), acts);
+                    ui.close();
+                }
+            }
+            crate::menu::header(ui, "Pyr's own");
+            for look in Style::LOOKS {
+                let worn = on && !skins && Style::look_of(&s.voice_meter) == look;
+                if look_row(ui, worn, look.name(), look.brief(), |paint, r| meter::paint(paint, r, look, &demo, false)) {
+                    acts.push(Act::Settings(look.picked(s)));
+                    ui.close();
+                }
+            }
+            let others: Vec<(String, String, pyr_proto::skin::Visualizer)> = ids.into_iter().filter(|(id, _)| *id != s.skin).filter_map(|(id, name)| self.plugins.skin_visualizer(&id).map(|v| (id, name, v))).collect();
+            if !others.is_empty() {
+                crate::menu::header(ui, "From your skins");
+                egui::ScrollArea::vertical().max_height(190.0).show(ui, |ui| {
+                    for (id, name, v) in &others {
+                        if theirs(ui, on && skins && change.from == *id, name, v) {
+                            wear(PieceChange { off: false, from: id.clone() }, acts);
+                            ui.close();
+                        }
+                    }
+                });
+            }
+            ui.separator();
+            let none = look_row(ui, !on, "None", Style::Off.brief(), |paint, r| {
+                paint.line_segment([r.left_center() + vec2(8.0, 0.0), r.right_center() - vec2(8.0, 0.0)], Stroke::new(2.0f32, theme::DIM()));
+            });
+            if none && on {
+                acts.push(Act::Settings(Settings { voice_meter: Style::off_setting(&s.voice_meter), ..s.clone() }));
+                ui.close();
+            }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         });
     }
 
@@ -239,13 +338,24 @@ impl PyrApp {
     }
 
     /// A piece as it is now, small.
-    fn piece_picture(&self, ui: &mut egui::Ui, p: Piece) {
+    fn piece_picture(&mut self, ui: &mut egui::Ui, p: Piece, s: &Settings) {
         let (r, _) = ui.allocate_exact_size(vec2(56.0, 36.0), Sense::hover());
         let paint = ui.painter();
         let round = theme::r(8);
         paint.rect_filled(r, round, theme::MAIN());
         let mid = r.center();
         match p {
+            // (As it moves: a made-up voice's.)
+            Piece::Visualizer => match Style::now(s) {
+                Style::Off => {
+                    paint.line_segment([mid - vec2(14.0, 0.0), mid + vec2(14.0, 0.0)], Stroke::new(2.0f32, theme::DIM()));
+                }
+                look => {
+                    let demo = self.meters.demo(ui.input(|i| i.time));
+                    meter::paint(paint, r.shrink2(vec2(7.0, 8.0)), look, &demo, true);
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+                }
+            },
             Piece::Colors => {
                 for (i, c) in [theme::SIDE(), theme::ELEV2(), theme::EMBER(), theme::EMBER2(), theme::TEXT()].into_iter().enumerate() {
                     let at = mid + vec2((i as f32 - 2.0) * 9.0, 0.0);

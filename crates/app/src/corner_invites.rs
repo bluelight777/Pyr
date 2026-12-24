@@ -22,10 +22,13 @@ const LASTS: f32 = 60.0;
 const W: f32 = 332.0;
 const H: f32 = 126.0;
 /// Inside the frame (its line and margin, 15 a side).
-const IN_W: f32 = W - 30.0;
 const IN_H: f32 = H - 30.0;
-/// The buttons' width, two to a card, 8 apart.
-const BUTTON_W: f32 = (IN_W - 8.0) / 2.0;
+
+/// How wide a card is in a window `window` wide, inside its frame, and each of its two buttons, 8 apart.
+fn widths(window: f32) -> (f32, f32, f32) {
+    let w = W.min(window - 16.0);
+    (w, w - 30.0, (w - 30.0 - 8.0) / 2.0)
+}
 
 #[derive(Clone)]
 enum What {
@@ -146,7 +149,11 @@ impl PyrApp {
         }
         shown.sort_by_key(|x| x.3);
         let screen = ctx.content_rect();
-        let mut bottom = screen.bottom() - 4.0;
+        let (w, in_w, button_w) = widths(screen.width());
+        // (Compact mode's call has its buttons along the bottom: over them.)
+        let dock = self.ui.voice_panel.filter(|(_, pass)| self.compact.on() && *pass == ctx.cumulative_pass_nr()).map(|(r, _)| r.top());
+        let mut bottom = dock.unwrap_or(screen.bottom()) - 4.0;
+        let side = if self.compact.on() { 8.0 } else { 16.0 };
         for (s, what, from, since) in shown.into_iter().rev().take(3) {
             let age = since.elapsed().as_secs_f32();
             let name = s.member_name(&from);
@@ -161,7 +168,7 @@ impl PyrApp {
             }
             // Slides in from the right.
             let ease = 1.0 - (1.0 - (age / 0.28).clamp(0.0, 1.0)).powi(3);
-            let pos = pos2(screen.right() - 16.0 - W + (1.0 - ease) * 40.0, bottom - H);
+            let pos = pos2(screen.right() - side - w + (1.0 - ease) * 40.0, bottom - H);
             bottom -= H + 10.0;
             let id = match &what {
                 What::Voice(c) => egui::Id::new(("voice-invite", &s.key, *c, &from)),
@@ -179,9 +186,9 @@ impl PyrApp {
                     .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) })
                     .inner_margin(14)
                     .show(ui, |ui| {
-                        let (inner, _) = ui.allocate_exact_size(vec2(IN_W, IN_H), Sense::hover());
+                        let (inner, _) = ui.allocate_exact_size(vec2(in_w, IN_H), Sense::hover());
                         let p = ui.painter();
-                        let row = Rect::from_min_size(inner.min, vec2(IN_W, 46.0));
+                        let row = Rect::from_min_size(inner.min, vec2(in_w, 46.0));
                         avatar(p, pos2(row.left() + 22.0, row.center().y), 21.0, &from, &name, false, theme::ELEV(), face);
                         let x = row.left() + 54.0;
                         let room = row.right() - x;
@@ -189,11 +196,11 @@ impl PyrApp {
                         crate::emoji::paint_text(p, pos2(x, row.center().y + 10.0), Align2::LEFT_CENTER, &under, theme::font(12.5), theme::MUTED(), Some(room));
                         // How long it stays.
                         let left = (1.0 - age / LASTS).clamp(0.0, 1.0);
-                        let bar = Rect::from_min_size(pos2(inner.left(), row.bottom() + 4.0), vec2(IN_W * left, 2.0));
+                        let bar = Rect::from_min_size(pos2(inner.left(), row.bottom() + 4.0), vec2(in_w * left, 2.0));
                         p.rect_filled(bar, 1.0, theme::EMBER().gamma_multiply(0.7));
                         let y = bar.bottom() + 12.0;
                         for (i, join) in [(0.0, false), (1.0, true)] {
-                            let r = Rect::from_min_size(pos2(inner.left() + i * (BUTTON_W + 8.0), y), vec2(BUTTON_W, 32.0));
+                            let r = Rect::from_min_size(pos2(inner.left() + i * (button_w + 8.0), y), vec2(button_w, 32.0));
                             let resp = ui.interact(r, id.with(join), Sense::click());
                             let (fill, ink) = if join { (theme::EMBER(), theme::on_ember()) } else { (theme::ELEV2(), theme::TEXT()) };
                             let fill = if resp.hovered() { theme::mix(fill, Color32::WHITE, 0.10) } else { fill };
@@ -231,7 +238,8 @@ mod tests {
         assert_eq!(says(&What::Table(TableRef::Poker(1), "Carol's table".into()), ""), "invites you to poker: Carol's table");
         assert_eq!(says(&What::Voice(4), "Lounge"), "invites you to 🔊 Lounge");
         assert_eq!(says(&What::Draw(9), ""), "wants to draw on your screen");
-        assert_eq!(IN_W, 302.0);
-        assert_eq!(BUTTON_W, 147.0);
+        assert_eq!(widths(1280.0), (332.0, 302.0, 147.0));
+        // (And in compact mode's narrowest window.)
+        assert_eq!(widths(300.0).0, 284.0);
     }
 }

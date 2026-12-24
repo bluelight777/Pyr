@@ -105,7 +105,10 @@ pub(crate) fn board(ui: &mut egui::Ui, r: Rect, volume: f32, off: bool, playing:
     let (says, c) = if off { ("Muted".to_string(), theme::LIVE()) } else { (crate::mixer::percent(v), theme::TEXT()) };
     p.text(pos2(r.right() - 14.0, r.top() + 17.0), Align2::RIGHT_CENTER, says, theme::bold_font(14.0), c);
     let whose = if off { "Muted for you, whoever plays. The others still hear the sounds you play." } else { "Every sound, whoever plays it. Only you hear the difference." };
-    p.text(pos2(r.left() + 14.0, r.bottom() - 13.0), Align2::LEFT_CENTER, whose, theme::font(11.5), theme::MUTED());
+    let g = p.layout_no_wrap(whose.into(), theme::font(11.5), theme::MUTED());
+    // (Less of it where there's less room: compact mode's window.)
+    let g = if g.size().x <= r.width() - 24.0 { g } else { p.layout_no_wrap(if off { "Muted for you, whoever plays." } else { "Only you hear the difference." }.into(), theme::font(11.5), theme::MUTED()) };
+    p.galley(pos2(r.left() + 14.0, r.bottom() - 13.0 - g.size().y / 2.0), g, theme::MUTED());
     did
 }
 

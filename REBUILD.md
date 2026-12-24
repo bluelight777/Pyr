@@ -673,6 +673,29 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
+pieces.
+- **Compact mode** (`app::compact`; ARCHITECTURE.md, "Compact mode"). Blue, with a picture of the voice channels'
+  list by itself, who's in them, LIVE and Voice Connected under it: "Create a brilliant compact mode. Make it look
+  amazing. I want the regular mode/current ui to be default. I want Pyr to have a compact mode that is highly
+  functional."
+  - A button at the top of Pyr's window folds it to a slim one (340 by 660, 300 by 380 at the least) and the same
+    button opens it out, each where it was last; in Settings, Appearance and in the tray's menu too. A pin keeps it
+    over the other windows.
+  - The call I'm in is on a card lit by its fire, which flares up as people talk; who's in it lights up as they do;
+    a share's watched right there, one click from its LIVE; who's written to me is a row over it all. Not in a call,
+    it's who's in one, and Join. Under it the server's channels, voice first; the call's buttons along the bottom of
+    every page, and who's in it over those on a page that isn't the call's.
+  - Chats, conversations, friends, the other servers, menus, profiles, the soundboard, emoji and GIFs, the share
+    picker and the small dialogs all fit it. What doesn't (Settings, a server's settings, apps, the casino) opens the
+    window out, and it folds back after.
+  - The regular window is as it was, but for that button; and, found on the way, the title of a page in Settings and
+    the ring round its cross were cut off at the bottom by the fade under them.
+- **An audio visualizer is a piece of a skin** (`proto::skin::Visualizer`, `app::{pieces, meter}`). Blue, with a
+  picture of the pieces' card: "add audio visualizer to this list". Its row moves as voices do; Swap has Pyr's five
+  looks, each moving, those your skins bring in their own colors, and none. The look somebody picked in Settings
+  stays till they swap it.
+
 0.16.27 (begun Dec 23, after 0.16.26 was packed): YouTube plays in the chat on Linux too, for Prog and whoever
 else is on it. Blue: "same with youtube videos, allow them to play within PYr".
 - It's a browser the PC has (Chromium, Chrome, Brave, Edge or Vivaldi) as an ordinary window on a screen that's only

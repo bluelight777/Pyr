@@ -271,6 +271,28 @@ more of the processor than Discord's own).
 `examples/full_house.rs` fills a server as one is after some months, to measure in: an empty one says
 little.
 
+## Compact mode (0.16.28)
+
+Pyr's window folded to a slim one, to keep beside a game (`app/src/compact.rs`). It's the same window and the
+same app: `PyrApp::pages` draws the slim pages instead of the full ones, out of the same parts (the channel
+list, a conversation, the member list, a call's tiles), so what's open stays open from one to the other and
+nothing has to be fetched or joined again. The full window is how Pyr comes.
+
+- **Pages.** The channels, with the call I'm in on a card of its own over them; conversations and friends; a
+  chat; who's in it. A deeper one slides in over the one it was opened from. The call's buttons are along the
+  bottom of all of them, and on any but the call's own page there's a strip over those with who's in it.
+- **Folding and opening out** (`compact_step`, first thing each frame). The window's told a new least size,
+  size and corner in one go; its top right corner stays put, so the button that did it stays under the pointer.
+  Each of the two windows goes back to where it was, kept on a screen that's still there (`room_at`, `kept_in`).
+  The change of size itself isn't seen: the window comes up out of the dark (`compact_light`).
+- **What has no room in it** (Settings, a server's settings, a picture to crop) opens the window out for as
+  long as it's there, and it folds again after (`fits` lists what does have room). An app or the casino opens it
+  out for good.
+- **On top.** The pin keeps the slim window over the others. Wayland lets no program ask for that, or say where
+  its window goes, so there neither is offered.
+- **Kept in the settings:** whether it's folded, pinned, how big and where (`Settings::compact*`), once the
+  window has been left alone for a moment.
+
 ## When the graphics card goes away (0.16.24)
 
 Its driver is restarted or updated, a game takes the last of its memory, Windows takes it back: a graphics
@@ -776,6 +798,10 @@ sound files, and fonts that parse (the app's text renderer would stop the app on
 so it's only ever handed fonts that load). The Library lists skins apart from apps (older
 apps don't see them), and installing one checks every file against the signed list, then the
 whole as a skin, then swaps its folder in; wearing one checks it again (`app/src/looks.rs`).
+A skin's pieces (colors, picture, fonts, sounds, shapes and, since 0.16.27, mouse pointers and, since
+0.16.28, an audio visualizer: which of Pyr's looks voices move in, and two to four colors of its own) can each
+be turned off or worn from another skin (`Settings::outfit`, `app/src/pieces.rs`). An older Pyr turns down a
+skin with a part it doesn't know, so one is listed for the Pyrs that know all of its parts (`Manifest::needs`).
 A skin can be tried without installing it: one Claude is making (the connector writes it to
 `skin-preview/` in Pyr's settings folder, then a stamp Pyr looks for every second), one in
 a folder of your own (worn again when its files change), or one sent in, by the library's

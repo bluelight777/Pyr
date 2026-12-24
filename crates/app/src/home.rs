@@ -107,9 +107,9 @@ impl PyrApp {
                 self.stage(&mut call_ui, ctx, st, &server, acts);
                 let rest = Rect::from_min_max(pos2(full.left(), top.bottom()), full.max);
                 let mut chat_ui = ui.new_child(egui::UiBuilder::new().max_rect(rest).id_salt("dm-chat"));
-                self.chat_view(&mut chat_ui, st, &server, id, false, acts);
+                self.chat_view(&mut chat_ui, st, &server, id, crate::chat::Where::Page, acts);
             }
-            Some((server, id)) => self.chat_view(ui, st, &server, id, false, acts),
+            Some((server, id)) => self.chat_view(ui, st, &server, id, crate::chat::Where::Page, acts),
             None => self.friends_page(ui, st, acts),
         });
     }
@@ -170,59 +170,64 @@ impl PyrApp {
                 acts.push(Act::ClearActive);
             }
             ui.add_space(12.0);
-            // A server where groups can be made: the one with the conversation open, else the
-            // first that can.
-            let group_server = self
-                .ui
-                .dm
-                .as_ref()
-                .and_then(|(k, _)| st.server(k))
-                .filter(|s| crate::calls::can_group(s))
-                .or_else(|| st.servers.iter().find(|s| crate::calls::can_group(s)))
-                .map(|s| s.key.clone());
-            ui.horizontal(|ui| {
-                ui.add_space(16.0);
-                ui.label(RichText::new("DIRECT MESSAGES").font(theme::bold_font(11.5)).color(theme::DIM()));
-                if let Some(key) = group_server {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        if crate::app::icon_button(ui, 20.0, "New group", false, |p, r, c| crate::icons::plus(p, r, c, 1.8)).clicked() {
-                            self.ui.dialog = Some(crate::app::Dialog::AddPeople { key, channel: None, picked: Vec::new(), search: String::new() });
-                        }
-                    });
-                }
-            });
-            ui.add_space(4.0);
-            let several = st.servers.iter().filter(|s| !s.dms.is_empty() || !s.groups.is_empty()).count() > 1;
-            let mut any = false;
-            for s in &st.servers {
-                // Conversations and groups together, newest first.
-                let mut list: Vec<(Option<i64>, ChannelId, bool)> = s.dms.iter().map(|d| (d.last_message, d.id, false)).collect();
-                list.extend(s.groups.iter().map(|g| (g.last_message, g.id, true)));
-                list.sort_by_key(|x| std::cmp::Reverse((x.0, x.1)));
-                for (last, id, is_group) in list {
-                    let selected = self.ui.dm.as_ref() == Some(&(s.key.clone(), id));
-                    // (An empty conversation shows once it's open; a new group always does.)
-                    if last.is_none() && !selected && !is_group {
-                        continue;
+            self.conversations(ui, st, acts);
+        });
+    }
+
+    /// My direct messages and groups, newest first, and a way to make a new group.
+    pub(crate) fn conversations(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        // A server where groups can be made: the one with the conversation open, else the
+        // first that can.
+        let group_server = self
+            .ui
+            .dm
+            .as_ref()
+            .and_then(|(k, _)| st.server(k))
+            .filter(|s| crate::calls::can_group(s))
+            .or_else(|| st.servers.iter().find(|s| crate::calls::can_group(s)))
+            .map(|s| s.key.clone());
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.label(RichText::new("DIRECT MESSAGES").font(theme::bold_font(11.5)).color(theme::DIM()));
+            if let Some(key) = group_server {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(12.0);
+                    if crate::app::icon_button(ui, 20.0, "New group", false, |p, r, c| crate::icons::plus(p, r, c, 1.8)).clicked() {
+                        self.ui.dialog = Some(crate::app::Dialog::AddPeople { key, channel: None, picked: Vec::new(), search: String::new() });
                     }
-                    any = true;
-                    if is_group {
-                        if let Some(g) = s.group(id).cloned() {
-                            self.group_row(ui, st, s, &g, selected, several, acts);
-                        }
-                    } else if let Some(with) = s.dm(id).map(|d| d.with.clone()) {
-                        self.dm_row(ui, st, s, id, &with, selected, several, acts);
-                    }
-                }
-            }
-            if !any {
-                ui.horizontal(|ui| {
-                    ui.add_space(16.0);
-                    ui.add(egui::Label::new(RichText::new("Message someone from Friends or a server's member list.").size(12.5).color(theme::DIM())).wrap());
                 });
             }
         });
+        ui.add_space(4.0);
+        let several = st.servers.iter().filter(|s| !s.dms.is_empty() || !s.groups.is_empty()).count() > 1;
+        let mut any = false;
+        for s in &st.servers {
+            // Conversations and groups together, newest first.
+            let mut list: Vec<(Option<i64>, ChannelId, bool)> = s.dms.iter().map(|d| (d.last_message, d.id, false)).collect();
+            list.extend(s.groups.iter().map(|g| (g.last_message, g.id, true)));
+            list.sort_by_key(|x| std::cmp::Reverse((x.0, x.1)));
+            for (last, id, is_group) in list {
+                let selected = self.ui.dm.as_ref() == Some(&(s.key.clone(), id));
+                // (An empty conversation shows once it's open; a new group always does.)
+                if last.is_none() && !selected && !is_group {
+                    continue;
+                }
+                any = true;
+                if is_group {
+                    if let Some(g) = s.group(id).cloned() {
+                        self.group_row(ui, st, s, &g, selected, several, acts);
+                    }
+                } else if let Some(with) = s.dm(id).map(|d| d.with.clone()) {
+                    self.dm_row(ui, st, s, id, &with, selected, several, acts);
+                }
+            }
+        }
+        if !any {
+            ui.horizontal(|ui| {
+                ui.add_space(16.0);
+                ui.add(egui::Label::new(RichText::new("Message someone from Friends or a server's member list.").size(12.5).color(theme::DIM())).wrap());
+            });
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -295,7 +300,7 @@ impl PyrApp {
         });
     }
 
-    fn friends_page(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+    pub(crate) fn friends_page(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
         use pyr_proto::control::RelationKind;
         if self.ui.active_view.is_some() {
             acts.push(Act::ClearActive);
@@ -303,19 +308,28 @@ impl PyrApp {
         let people = friends(st);
         let rels = st.relations();
         let pending = rels.iter().filter(|r| r.1 == RelationKind::Incoming).count();
+        // (Compact mode's window: closer together, and its page says what it is.)
+        let slim = self.compact.on();
+        let side = if slim { 10 } else { 16 };
+        let small = |t: RichText| if slim { t.size(12.5) } else { t };
         egui::TopBottomPanel::top("friends-header")
-            .exact_height(48.0)
+            .exact_height(if slim { 42.0 } else { 48.0 })
             .show_separator_line(false)
-            .frame(egui::Frame::new().fill(theme::inner(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(16, 0)))
+            .frame(egui::Frame::new().fill(theme::inner(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(side, 0)))
             .show_inside(ui, |ui| {
                 ui.horizontal_centered(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
-                    crate::icons::people(ui.painter(), r, theme::DIM());
-                    ui.label(RichText::new("Friends").font(theme::bold_font(15.5)).color(theme::TEXT()));
-                    ui.add_space(12.0);
+                    if slim {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.spacing_mut().button_padding.x = 6.0;
+                    } else {
+                        let (r, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
+                        crate::icons::people(ui.painter(), r, theme::DIM());
+                        ui.label(RichText::new("Friends").font(theme::bold_font(15.5)).color(theme::TEXT()));
+                        ui.add_space(12.0);
+                    }
                     for (label, tab) in [("Online", 0u8), ("All", 1), ("Pending", 2), ("Blocked", 3)] {
                         let on = self.ui.friends_tab == tab;
-                        let b = egui::Button::new(RichText::new(label).color(if on { theme::TEXT() } else { theme::MUTED() }))
+                        let b = egui::Button::new(small(RichText::new(label)).color(if on { theme::TEXT() } else { theme::MUTED() }))
                             .fill(if on { theme::row(theme::ELEV2()) } else { Color32::TRANSPARENT })
                             .corner_radius(4);
                         let r = ui.add(b);
@@ -330,7 +344,7 @@ impl PyrApp {
                         }
                     }
                     let on = self.ui.friends_tab == 4;
-                    let add = egui::Button::new(RichText::new("Add Friend").color(if on { theme::ONLINE() } else { Color32::WHITE }))
+                    let add = egui::Button::new(small(RichText::new("Add Friend")).color(if on { theme::ONLINE() } else { Color32::WHITE }))
                         .fill(if on { Color32::TRANSPARENT } else { Color32::from_rgb(0x24, 0x80, 0x46) })
                         .corner_radius(4);
                     if ui.add(add).clicked() {
@@ -341,7 +355,7 @@ impl PyrApp {
                 ui.painter().line_segment([pos2(r.left() - 16.0, r.bottom()), pos2(r.right() + 16.0, r.bottom())], Stroke::new(1.0f32, theme::SHADOW_LINE()));
             });
         let tab = self.ui.friends_tab;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::inner(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(24, 16))).show_inside(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::inner(theme::MAIN(), true)).inner_margin(if slim { egui::Margin::symmetric(10, 10) } else { egui::Margin::symmetric(24, 16) })).show_inside(ui, |ui| {
             let online = |uid: &str| people.iter().any(|f| f.uid == uid && f.online);
             if tab == 4 {
                 ui.label(RichText::new("ADD FRIEND").font(theme::bold_font(14.0)).color(theme::TEXT()));
@@ -433,11 +447,14 @@ impl PyrApp {
                     let target = dm_server(st, &uid);
                     self.person_row(ui, st, f, sub, acts, |ui, acts| match kind {
                         RelationKind::Friend => {
-                            ui.menu_button("More", |ui| {
-                                crate::menu::style(ui);
-                                crate::calls::call_item(ui, st, &uid, None, acts);
-                                crate::app::person_menu(ui, st, &uid, acts)
-                            });
+                            // (Right-clicking them has it all too.)
+                            if !slim {
+                                ui.menu_button("More", |ui| {
+                                    crate::menu::style(ui);
+                                    crate::calls::call_item(ui, st, &uid, None, acts);
+                                    crate::app::person_menu(ui, st, &uid, acts)
+                                });
+                            }
                             ui.add_enabled_ui(target.is_some(), |ui| {
                                 if ui.add(theme::primary_button("Message")).clicked() {
                                     if let Some(key) = &target {
