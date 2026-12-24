@@ -796,10 +796,11 @@ impl PyrApp {
         let body = Rect::from_min_max(pos2(side.right(), sheet.top()), sheet.max);
         let title_y = body.top() + 44.0;
         let name = pages().find(|p| p.id == t).map(|p| p.name).unwrap_or("Settings");
-        let scroll = Rect::from_min_max(pos2(body.left(), title_y + 10.0), pos2(body.right() - 4.0, body.bottom() - 4.0));
+        // (From under the title, not from half way down it: what's scrolled up showed beside it, cut off.)
+        let scroll = Rect::from_min_max(pos2(body.left(), title_y + 19.0), pos2(body.right() - 4.0, body.bottom() - 4.0));
         let mut page_ui = ui.new_child(UiBuilder::new().max_rect(scroll).layout(Layout::top_down(Align::Min)));
         egui::ScrollArea::vertical().id_salt(("settings-page", t)).auto_shrink([false, false]).show(&mut page_ui, |ui| {
-            egui::Frame::new().inner_margin(egui::Margin { left: 40, right: 28, top: 18, bottom: 28 }).show(ui, |ui| {
+            egui::Frame::new().inner_margin(egui::Margin { left: 40, right: 28, top: 9, bottom: 28 }).show(ui, |ui| {
                 ui.set_width((ui.available_width() - 40.0).min(PAGE_W));
                 let s = ui.spacing_mut();
                 s.interact_size.y = 34.0;
@@ -821,7 +822,7 @@ impl PyrApp {
             });
         });
         // What's scrolled up fades under the title, rather than being cut off.
-        let fade = Rect::from_min_max(scroll.min, pos2(scroll.right() - 12.0, scroll.top() + 22.0));
+        let fade = Rect::from_min_max(scroll.min, pos2(scroll.right() - 12.0, scroll.top() + 14.0));
         let mut mesh = egui::Mesh::default();
         let solid = theme::MAIN();
         mesh.colored_vertex(fade.left_top(), solid);
