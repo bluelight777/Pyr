@@ -769,6 +769,15 @@ else is on it. Blue: "same with youtube videos, allow them to play within PYr".
     closed three of the menus that say it; a song went on after its message was deleted; a server that's gone kept every
     other song from coming; and the ear listened at a low priority, so on a very busy PC the call could have had to wait
     for it.
+- **The Keeper is this code's own**, for the first time since 0.16.4, whose program each release had put up again. The
+  release's check stopped at its code having changed, and it would have mattered: 0.16.4's turns down a listed skin's new
+  version that brings a mouse pointer ("cursors" is nothing a skin sets, to it), so Kainz's pointers could never have
+  reached the Library by themselves. `crates/keeper/tests/keeper.rs` has one go up, for the Pyrs that know pointers.
+- Built from df35dae: the tests on both systems, Escape, the graphics card going away, hidden on Wayland, YouTube in six
+  browsers' worlds, and 45 pairings with the programs of 0.14.0 to 0.16.26, all good; its patches from 0.16.26 make the
+  very files its setup has (8 to 9 MB); 477 checks, all good, and its own pyr.exe opened on Blue's PC. Blue published it the
+  same evening at 21:54, and pyr.gg serves what was built (`pyr-lab\live-01627.py`). **The first real quick update**: his own
+  Pyr was open again two seconds after, and a 0.16.26 on Linux swapped to it in 1.5 (`pyr-lab\delta\lx-real.sh`).
 
 0.16.26 (Dec 23): YouTube plays in the chat; updates that bring only what changed; forwarding; corrections
 people can see; and all of 0.16.25, which never went out. Blue: "same with youtube videos, allow them to play

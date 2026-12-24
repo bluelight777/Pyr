@@ -865,8 +865,8 @@ impl PyrApp {
         let mentions: u32 = s.mentions.iter().filter(|(c, _)| !s.is_private(**c)).map(|(_, n)| n).sum();
         let room = r.right() - x - if mentions > 0 { 34.0 } else { 14.0 };
         crate::emoji::paint_text(ui.painter(), pos2(x, r.center().y - 8.0), Align2::LEFT_CENTER, &s.name, theme::bold_font(14.0), theme::TEXT(), Some(room));
-        // Who's talking there is the first thing to know of one; else who's about.
-        let talking = crate::sections::in_calls(s, |_| true);
+        // Who's in voice there is the first thing to know of one (not who's AFK in it); else who's about.
+        let talking = crate::sections::in_calls(s, |c| s.info.afk_channel != Some(c.id));
         let here = s.members.values().filter(|m| m.online && m.user_id != st.my_uid).count();
         let (says, ink) = match (s.status.is_connected(), talking, here) {
             (false, ..) => ("Not connected".to_string(), theme::MUTED()),
