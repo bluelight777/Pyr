@@ -176,10 +176,13 @@ impl PyrApp {
         }
 
         let mut hovered: Option<(EmojiRef, String)> = None;
+        // (In a window that's low, compact mode's, as much of both as it has room for.)
+        const GRID_H: f32 = 330.0;
+        let grid_h = crate::compact::popup_height(ui.ctx(), GRID_H, 150.0);
         ui.horizontal_top(|ui| {
             // Category bar.
             if q.is_empty() {
-                ui.vertical(|ui| {
+                let mut bar = |ui: &mut egui::Ui| ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     for (i, (title, cells)) in sections.iter().enumerate() {
                         let icon = if title == "Frequently used" {
@@ -202,8 +205,13 @@ impl PyrApp {
                         }
                     }
                 });
+                if grid_h < GRID_H {
+                    egui::ScrollArea::vertical().id_salt("emoji-bar").max_height(grid_h).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, bar);
+                } else {
+                    bar(ui);
+                }
             }
-            egui::ScrollArea::vertical().id_salt("emoji-grid").max_height(330.0).min_scrolled_height(330.0).auto_shrink([false, false]).show(
+            egui::ScrollArea::vertical().id_salt("emoji-grid").max_height(grid_h).min_scrolled_height(grid_h).auto_shrink([false, false]).show(
                 ui,
                 |ui| ui.vertical(|ui| {
                     ui.set_width(CELL * cols as f32);

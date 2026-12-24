@@ -224,7 +224,10 @@ impl PyrApp {
                 _ => format!("Updating {} to {version}", pyr_proto::APP_NAME),
             };
             let y = tile.bottom() + 40.0;
-            p.text(pos2(c.x, y), Align2::CENTER_CENTER, title, theme::bold_font(26.0), theme::TEXT());
+            // (Smaller where it wouldn't fit: compact mode's window.)
+            let wide = p.layout_no_wrap(title.clone(), theme::bold_font(26.0), theme::TEXT()).size().x;
+            let size = 26.0 * ((full.width() - 32.0) / wide).min(1.0);
+            p.text(pos2(c.x, y), Align2::CENTER_CENTER, title, theme::bold_font(size), theme::TEXT());
             let line = match &stage {
                 Stage::Installing if holding_on && password => "Your PC asks for your password to install it.".to_string(),
                 Stage::Installing => format!("{} opens again by itself in a moment, back where you were.", pyr_proto::APP_NAME),
@@ -238,7 +241,7 @@ impl PyrApp {
             let below = gy + g.size().y + 26.0;
             if failed || late {
                 // What to do: open Pyr (the new one, or this one as it was), or just close this.
-                let w = 150.0;
+                let w = 150f32.min((full.width() - 36.0) / 2.0);
                 let open = Rect::from_min_size(pos2(c.x - w - 6.0, below), vec2(w, 40.0));
                 let shut = Rect::from_min_size(pos2(c.x + 6.0, below), vec2(w, 40.0));
                 if ui.put(open, egui::Button::new(RichText::new(format!("Open {}", pyr_proto::APP_NAME)).font(theme::bold_font(15.0)).color(theme::on_ember())).fill(theme::EMBER()).corner_radius(theme::r(10))).clicked() {
@@ -261,7 +264,8 @@ impl PyrApp {
                     p.rect_filled(seg, theme::r(3), theme::EMBER());
                 }
                 if matches!(stage, Stage::Installing) && !holding_on && t > 20.0 {
-                    p.text(pos2(c.x, bar.bottom() + 26.0), Align2::CENTER_CENTER, "Still installing: on a busy PC it can take a minute.", theme::font(13.0), theme::DIM());
+                    let still = p.layout("Still installing: on a busy PC it can take a minute.".into(), theme::font(13.0), theme::DIM(), full.width() - 40.0);
+                    p.galley(pos2(c.x - still.size().x / 2.0, bar.bottom() + 18.0), still, theme::DIM());
                 }
             }
             let _ = ui.allocate_rect(full, Sense::hover());

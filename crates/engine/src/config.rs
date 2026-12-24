@@ -371,6 +371,9 @@ pub struct Settings {
     /// How big the slim window was last (none: as it comes), and where, in the screen's own pixels.
     pub compact_size: Option<[u32; 2]>,
     pub compact_at: Option<[i32; 2]>,
+    /// The mini player, as I left it (none: as it comes): how wide its video is, and how far it is from the window's
+    /// left and top; below zero, from its right and bottom (-1 is right at the edge).
+    pub mini_player: Option<[i32; 3]>,
     /// Settings this Pyr doesn't know (a newer one's, or 0.13.28's not rebuilt yet): kept as
     /// they are and written back, so going from one Pyr to another loses none.
     #[serde(flatten)]
@@ -541,6 +544,7 @@ impl Default for Settings {
             compact_on_top: false,
             compact_size: None,
             compact_at: None,
+            mini_player: None,
             extra: Default::default(),
             auto_reports: true,
             auto_report_told: false,

@@ -1,0 +1,416 @@
+{
+ "aurora": {
+  "normal": [
+   6,
+   4
+  ],
+  "pointing": [
+   48,
+   5
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   64,
+   63
+  ]
+ },
+ "bones": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   46,
+   6
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "candy": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   47,
+   5
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   63,
+   64
+  ]
+ },
+ "cat": {
+  "normal": [
+   9,
+   4
+  ],
+  "pointing": [
+   48,
+   5
+  ],
+  "typing": [
+   63,
+   64
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "chrome": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   47,
+   6
+  ],
+  "typing": [
+   63,
+   64
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "crystal": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   47,
+   5
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "dragon": {
+  "normal": [
+   4,
+   4
+  ],
+  "pointing": [
+   51,
+   5
+  ],
+  "typing": [
+   63,
+   63
+  ],
+  "dragging": [
+   64,
+   63
+  ]
+ },
+ "emerald": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   46,
+   5
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   64,
+   63
+  ]
+ },
+ "fire": {
+  "normal": [
+   17,
+   3
+  ],
+  "pointing": [
+   44,
+   6
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   63,
+   64
+  ]
+ },
+ "galaxy": {
+  "normal": [
+   6,
+   4
+  ],
+  "pointing": [
+   47,
+   5
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   63,
+   64
+  ]
+ },
+ "gold": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   47,
+   6
+  ],
+  "typing": [
+   63,
+   64
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "ice": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   46,
+   6
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   63,
+   64
+  ]
+ },
+ "knight": {
+  "normal": [
+   3,
+   3
+  ],
+  "pointing": [
+   46,
+   6
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   64,
+   63
+  ]
+ },
+ "lava": {
+  "normal": [
+   8,
+   5
+  ],
+  "pointing": [
+   47,
+   6
+  ],
+  "typing": [
+   63,
+   63
+  ],
+  "dragging": [
+   63,
+   64
+  ]
+ },
+ "midnight": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   48,
+   5
+  ],
+  "typing": [
+   63,
+   64
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "neon": {
+  "normal": [
+   9,
+   7
+  ],
+  "pointing": [
+   48,
+   9
+  ],
+  "typing": [
+   63,
+   64
+  ],
+  "dragging": [
+   63,
+   63
+  ]
+ },
+ "obsidian": {
+  "normal": [
+   8,
+   5
+  ],
+  "pointing": [
+   47,
+   5
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "sakura": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   46,
+   6
+  ],
+  "typing": [
+   64,
+   63
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "slime": {
+  "normal": [
+   9,
+   4
+  ],
+  "pointing": [
+   48,
+   5
+  ],
+  "typing": [
+   63,
+   63
+  ],
+  "dragging": [
+   64,
+   63
+  ]
+ },
+ "steampunk": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   46,
+   6
+  ],
+  "typing": [
+   64,
+   64
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "storm": {
+  "normal": [
+   13,
+   4
+  ],
+  "pointing": [
+   48,
+   8
+  ],
+  "typing": [
+   63,
+   63
+  ],
+  "dragging": [
+   64,
+   63
+  ]
+ },
+ "wizard": {
+  "normal": [
+   18,
+   13
+  ],
+  "pointing": [
+   48,
+   10
+  ],
+  "typing": [
+   64,
+   63
+  ],
+  "dragging": [
+   64,
+   64
+  ]
+ },
+ "ruby": {
+  "normal": [
+   5,
+   4
+  ],
+  "pointing": [
+   46,
+   6
+  ],
+  "typing": [
+   63,
+   63
+  ],
+  "dragging": [
+   63,
+   64
+  ]
+ }
+}

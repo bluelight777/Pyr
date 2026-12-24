@@ -65,19 +65,103 @@ enum Over {
     Full,
 }
 
-/// Where the corner player's left top is: in its corner, or where it was dragged to (`spot`), as much of it as
-/// there's room for.
-fn placed(room: Rect, over: Over, spot: Option<Pos2>, window: Rect, size: Vec2) -> Pos2 {
+/// Where the mini player is till it's put somewhere: in its corner, as much of it as there's room for.
+fn placed(room: Rect, over: Over, window: Rect, size: Vec2) -> Pos2 {
     let own = pos2(
         if over == Over::Full { room.left() + 18.0 } else { room.right() - size.x - 18.0 },
         if over == Over::Chat { room.top() + 12.0 } else { room.bottom() - size.y - 18.0 },
     );
-    let inside = Rect::from_min_max(window.min + vec2(6.0, 6.0), (window.max - size - vec2(6.0, 6.0)).max(window.min + vec2(6.0, 6.0)));
-    spot.unwrap_or(own).clamp(inside.min, inside.max)
+    inside(window, own, size)
 }
 
-/// The corner player's picture.
+/// `at`, moved as little as it takes for something `size` big to be all in the window.
+fn inside(window: Rect, at: Pos2, size: Vec2) -> Pos2 {
+    let first = window.min + vec2(6.0, 6.0);
+    at.clamp(first, (window.max - size - vec2(6.0, 6.0)).max(first))
+}
+
+/// The least the mini player's video is wide (YouTube's own buttons can still be hit in it), and the most: all of it's in
+/// the window.
+fn widths(window: Rect) -> (f32, f32) {
+    let most = (window.width() - 12.0).min((window.height() - STRIP - 12.0) * 16.0 / 9.0).max(120.0);
+    (LEAST.min(most), most)
+}
+
+/// The mini player with its video `w` wide.
+fn boxed(w: f32) -> Vec2 {
+    vec2(w, (w * 9.0 / 16.0).round() + STRIP)
+}
+
+/// Where it's kept (`Settings::mini_player`), in this window. It stays by the edges it was put by, however big that gets.
+fn kept(window: Rect, [w, x, y]: [i32; 3]) -> Rect {
+    let (least, most) = widths(window);
+    let size = boxed((w as f32).clamp(least, most));
+    let from = |v: i32, low: f32, high: f32, long: f32| if v < 0 { high + (v + 1) as f32 - long } else { low + v as f32 };
+    let at = pos2(from(x, window.left(), window.right(), size.x), from(y, window.top(), window.bottom(), size.y));
+    Rect::from_min_size(inside(window, at, size), size)
+}
+
+/// The other way: how `r` is kept.
+fn keep(window: Rect, r: Rect) -> [i32; 3] {
+    let from = |low: f32, high: f32, a: f32, b: f32| if a + b > low + high { -((high - b).round().max(0.0) as i32) - 1 } else { (a - low).round().max(0.0) as i32 };
+    [r.width().round() as i32, from(window.left(), window.right(), r.left(), r.right()), from(window.top(), window.bottom(), r.top(), r.bottom())]
+}
+
+/// Where it's taken hold of to pull it by `by` (see [`Pull`]).
+fn hold(all: Rect, by: [i8; 2]) -> Rect {
+    let span = |v: i8, low: f32, high: f32, deep: f32| match v {
+        -1 => (low, low + deep),
+        1 => (high - deep, high),
+        _ => (low + ANGLE, high - ANGLE),
+    };
+    let deep = if by[0] != 0 && by[1] != 0 { ANGLE } else { EDGE };
+    let ((l, r), (t, b)) = (span(by[0], all.left(), all.right(), deep), span(by[1], all.top(), all.bottom(), deep));
+    // (Up at the right there's the cross: only what's over it.)
+    Rect::from_min_max(pos2(l, t), pos2(r, if by == [1, -1] { all.top() + EDGE } else { b }))
+}
+
+/// Moving it (`by` nothing), or pulling it by an edge or a corner: which (-1 left or top, 1 right or bottom, 0 neither);
+/// how it was, and where the pointer took hold.
+#[derive(Clone, Copy, Debug)]
+pub struct Pull {
+    by: [i8; 2],
+    was: Rect,
+    held: Pos2,
+}
+
+impl Pull {
+    /// How it is with the pointer at `p`: as wide as takes that edge there, its video's shape kept, and the edges across from
+    /// it where they were.
+    fn to(&self, p: Pos2, window: Rect) -> Rect {
+        if self.by == [0, 0] {
+            return Rect::from_min_size(inside(window, self.was.min + (p - self.held), self.was.size()), self.was.size());
+        }
+        let [h, v] = self.by.map(f32::from);
+        let across = self.was.width() + h * (p.x - self.held.x);
+        let down = (self.was.height() - STRIP + v * (p.y - self.held.y)) * 16.0 / 9.0;
+        let w = match self.by {
+            [_, 0] => across,
+            [0, _] => down,
+            // (By a corner: whichever way it's been taken furthest.)
+            _ => across.max(down),
+        };
+        // (No further than the window goes that way.)
+        let room_x = if h < 0.0 { self.was.right() - window.left() } else { window.right() - self.was.left() } - 6.0;
+        let room_y = if v < 0.0 { self.was.bottom() - window.top() } else { window.bottom() - self.was.top() } - 6.0;
+        let (least, most) = widths(window);
+        let most = most.min(room_x).min((room_y - STRIP) * 16.0 / 9.0).max(least);
+        let size = boxed(w.clamp(least, most).round());
+        let at = pos2(if h < 0.0 { self.was.right() - size.x } else { self.was.left() }, if v < 0.0 { self.was.bottom() - size.y } else { self.was.top() });
+        Rect::from_min_size(inside(window, at, size), size)
+    }
+}
+
+/// The mini player's video, as it comes, and how narrow it can be made.
 const CORNER: Vec2 = vec2(320.0, 180.0);
+const LEAST: f32 = 240.0;
+/// How far in from its edges it's taken hold of to pull it, and from its corners.
+const EDGE: f32 = 6.0;
+const ANGLE: f32 = 16.0;
 /// Its strip, over that.
 const STRIP: f32 = 34.0;
 /// As wide as YouTube's player is drawn at its own size; narrower, it's drawn smaller.
@@ -420,9 +504,10 @@ impl PyrApp {
         true
     }
 
-    /// Out of its card's sight: in a corner of the window, with its name, the way back to its message, and
-    /// Close over it. It can be dragged elsewhere by its name, and stays there till Pyr's closed.
-    pub(crate) fn tube_corner(&mut self, ctx: &egui::Context, full: bool) {
+    /// Out of its card's sight: the mini player, in a corner of the window, with its name, the way back to its message,
+    /// and Close over it. It's moved by its strip and pulled bigger or smaller by its edges and corners, and it's as it was
+    /// left the next time (0.16.28; Blue: "it's a cool feature but allow me to resize it as well as be able to move it").
+    pub(crate) fn tube_corner(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>, full: bool) {
         let pass = ctx.cumulative_pass_nr();
         let Some(t) = &self.tube else { return };
         if t.seen == pass {
@@ -445,11 +530,27 @@ impl PyrApp {
         let chat = self.ui.chat_area.filter(|a| a.0 == pass).map(|a| a.1).or(call.then_some(under_top)).filter(|_| !full);
         let over = if full { Over::Full } else if chat.is_some() { Over::Chat } else { Over::Page };
         let room = chat.unwrap_or(screen);
-        let k = ((room.width() - 40.0) / CORNER.x).min((room.height() - STRIP - 40.0) / CORNER.y).clamp(0.55, 1.0);
-        let size = (CORNER * k).round();
-        let at = placed(room, over, self.ui.tube_spot, screen, size + vec2(0.0, STRIP));
-        let (mut stop, mut back, mut moved) = (false, false, None);
-        let shown = egui::Area::new(egui::Id::new("tube-corner")).order(egui::Order::Middle).fixed_pos(at).show(ctx, |ui| {
+        let mut there = match self.ui.tube_box.or(st.settings.mini_player) {
+            Some(k) => kept(screen, k),
+            None => {
+                let k = ((room.width() - 40.0) / CORNER.x).min((room.height() - STRIP - 40.0) / CORNER.y).clamp(0.55, 1.0);
+                let size = boxed((CORNER.x * k).round());
+                Rect::from_min_size(placed(room, over, screen, size), size)
+            }
+        };
+        // Being pulled: it's where the pointer takes it, this frame.
+        // (Off the window's edge the pointer may be nowhere for a while: it's still held.)
+        let (pointer, down) = ctx.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
+        if !down {
+            self.ui.tube_pull = None;
+        } else if let (Some(pull), Some(p)) = (self.ui.tube_pull, pointer) {
+            there = pull.to(p, screen);
+            self.ui.tube_box = Some(keep(screen, there));
+        }
+        let size = there.size() - vec2(0.0, STRIP);
+        let (mut stop, mut back) = (false, false);
+        let mut pull = self.ui.tube_pull;
+        let shown = egui::Area::new(egui::Id::new("tube-corner")).order(egui::Order::Middle).fixed_pos(there.min).show(ctx, |ui| {
             let (all, _) = ui.allocate_exact_size(size + vec2(0.0, STRIP), Sense::hover());
             let p = ui.painter().clone();
             p.add(egui::Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(all, theme::r(10)));
@@ -468,12 +569,20 @@ impl PyrApp {
             let (r, ink, hit) = button(ui, strip.right() - 18.0, "Close");
             icons::close(&p, r, ink);
             stop = hit;
-            let words = Rect::from_min_max(strip.min + vec2(12.0, 0.0), pos2(strip.right() - 38.0, strip.bottom()));
-            let b = ui.interact(words, ui.id().with("back"), Sense::click_and_drag());
+            // The strip moves it, all of it but the cross; its name goes to its message.
+            let bar = Rect::from_min_max(strip.min, pos2(strip.right() - 34.0, strip.bottom()));
+            let grab = ui.interact(bar, ui.id().with("move"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move it. Its edges and corners make it bigger or smaller.");
+            let ink = if grab.hovered() || grab.dragged() { theme::MUTED() } else { theme::DIM() };
+            for i in 0..6 {
+                p.circle_filled(pos2(strip.left() + 11.0 + 5.0 * (i % 2) as f32, strip.center().y + 5.0 * ((i / 2) as f32 - 1.0)), 1.3, ink);
+            }
+            let words = Rect::from_min_max(strip.min + vec2(25.0, 0.0), pos2(strip.right() - 38.0, strip.bottom()));
+            let named = crate::emoji::paint_text(&p, pos2(words.left(), words.center().y), Align2::LEFT_CENTER, &title, theme::font(13.0), Color32::TRANSPARENT, Some(words.width()));
+            let b = ui.interact(named.expand2(vec2(4.0, 6.0)).intersect(words), ui.id().with("back"), Sense::click_and_drag());
             b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Go to the video's message"));
-            if b.dragged() {
-                moved = Some(at + b.drag_delta());
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let took = |ui: &egui::Ui, d: &egui::Response| ui.input(|i| i.pointer.press_origin().or(i.pointer.interact_pos())).filter(|_| d.drag_started());
+            if let Some(held) = took(ui, &grab).or(took(ui, &b)) {
+                pull = Some(Pull { by: [0, 0], was: all, held });
             }
             let b = b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Go to its message. Drag to move it.");
             back = b.clicked();
@@ -481,11 +590,46 @@ impl PyrApp {
             crate::emoji::paint_text(&p, pos2(words.left(), words.center().y), Align2::LEFT_CENTER, &title, theme::font(13.0), ink, Some(words.width()));
             let low = CornerRadius { nw: 0, ne: 0, ..theme::r(10) };
             self.tube_picture(ui, Rect::from_min_max(strip.left_bottom(), all.max), low, None, "corner");
+
+            // Its edges and corners, to pull it by (over the video's own part of it, which hears nothing of that).
+            let mut hot = pull.map(|p| p.by);
+            let holds = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1i8]];
+            for by in holds {
+                let h = ui.interact(hold(all, by), ui.id().with(("pull", by)), Sense::drag());
+                if let Some(held) = took(ui, &h) {
+                    pull = Some(Pull { by, was: all, held });
+                }
+                if h.hovered() || h.dragged() {
+                    hot = hot.or(Some(by));
+                }
+            }
+            if let Some(by) = hot {
+                ui.ctx().set_cursor_icon(match by {
+                    [0, 0] => egui::CursorIcon::Grabbing,
+                    [_, 0] => egui::CursorIcon::ResizeHorizontal,
+                    [0, _] => egui::CursorIcon::ResizeVertical,
+                    [h, v] if h == v => egui::CursorIcon::ResizeNwSe,
+                    _ => egui::CursorIcon::ResizeNeSw,
+                });
+                p.rect_stroke(all, theme::r(10), Stroke::new(1.5f32, theme::EMBER()), egui::StrokeKind::Outside);
+            } else if ui.rect_contains_pointer(all) {
+                // (Pointed at: a corner that says it can be pulled.)
+                for i in 0..3 {
+                    let d = 5.0 + 4.0 * i as f32;
+                    p.line_segment([all.right_bottom() - vec2(d, 3.0), all.right_bottom() - vec2(3.0, d)], Stroke::new(1.4f32, Color32::from_white_alpha(150)));
+                }
+            }
         });
         // (Over a program that's open in Pyr's window too: that makes room for it.)
         self.ui.overlay_rects.push(shown.response.rect);
-        if moved.is_some() {
-            self.ui.tube_spot = moved;
+        self.ui.tube_pull = pull;
+        // Let go of: it's kept.
+        if pull.is_none() && let Some(b) = self.ui.tube_box {
+            if st.settings.mini_player == Some(b) {
+                self.ui.tube_box = None;
+            } else {
+                acts.push(Act::Settings(pyr_engine::config::Settings { mini_player: Some(b), ..st.settings.clone() }));
+            }
         }
         if stop {
             self.tube_stop(ctx);
@@ -579,15 +723,70 @@ mod tests {
     fn the_corner_keeps_out_of_the_way_and_in_the_window() {
         let (window, size) = (Rect::from_min_max(pos2(0.0, 24.0), pos2(1200.0, 820.0)), vec2(320.0, 214.0));
         let chat = Rect::from_min_max(pos2(312.0, 72.0), pos2(890.0, 660.0));
-        assert_eq!(placed(chat, Over::Chat, None, window, size), pos2(890.0 - 338.0, 84.0));
-        assert_eq!(placed(window, Over::Page, None, window, size), pos2(862.0, 820.0 - 232.0));
+        assert_eq!(placed(chat, Over::Chat, window, size), pos2(890.0 - 338.0, 84.0));
+        assert_eq!(placed(window, Over::Page, window, size), pos2(862.0, 820.0 - 232.0));
         // (Full screen, a share's own buttons are on the right.)
-        assert_eq!(placed(window, Over::Full, None, window, size), pos2(18.0, 820.0 - 232.0));
-        // Dragged somewhere, it's there on every page, and never out of the window.
-        assert_eq!(placed(chat, Over::Chat, Some(pos2(400.0, 300.0)), window, size), pos2(400.0, 300.0));
-        assert_eq!(placed(window, Over::Page, Some(pos2(-90.0, 5000.0)), window, size), pos2(6.0, 820.0 - 220.0));
-        // (A window with hardly any room.)
-        assert_eq!(placed(window, Over::Page, Some(pos2(50.0, 50.0)), Rect::from_min_max(pos2(0.0, 24.0), pos2(200.0, 100.0)), size), pos2(6.0, 30.0));
+        assert_eq!(placed(window, Over::Full, window, size), pos2(18.0, 820.0 - 232.0));
+        // Put somewhere, it's never out of the window; nor in one with hardly any room.
+        assert_eq!(inside(window, pos2(400.0, 300.0), size), pos2(400.0, 300.0));
+        assert_eq!(inside(window, pos2(-90.0, 5000.0), size), pos2(6.0, 820.0 - 220.0));
+        assert_eq!(inside(Rect::from_min_max(pos2(0.0, 24.0), pos2(200.0, 100.0)), pos2(50.0, 50.0), size), pos2(6.0, 30.0));
+    }
+
+    /// Kept as it was left, by the edges it was put by: the window made bigger, one at the right goes along with it.
+    #[test]
+    fn it_stays_where_its_put() {
+        let window = Rect::from_min_max(pos2(0.0, 24.0), pos2(1200.0, 820.0));
+        let wider = Rect::from_min_max(pos2(0.0, 24.0), pos2(1900.0, 1040.0));
+        let right = Rect::from_min_size(pos2(1200.0 - 30.0 - 480.0, 60.0), boxed(480.0));
+        let k = keep(window, right);
+        assert_eq!((k, kept(window, k)), ([480, -31, 36], right));
+        assert_eq!(kept(wider, k).right_top(), pos2(1900.0 - 30.0, 60.0));
+        let left = Rect::from_min_size(pos2(6.0, 820.0 - 6.0 - boxed(300.0).y), boxed(300.0));
+        let k = keep(window, left);
+        assert_eq!((kept(window, k), kept(wider, k).left_bottom()), (left, pos2(6.0, 1040.0 - 6.0)));
+        // Whatever's in the file, and in compact mode's window: all of it's in there, and it's a player's shape.
+        let slim = Rect::from_min_max(pos2(0.0, 24.0), pos2(300.0, 380.0));
+        for (w, k) in [(slim, k), (slim, [5000, -1, -1]), (window, [i32::MAX, i32::MIN, i32::MAX]), (window, [-4, 0, 0])] {
+            let r = kept(w, k);
+            assert!(w.contains_rect(r) && (r.width() / (r.height() - STRIP) - 16.0 / 9.0).abs() < 0.02, "{k:?}: {r:?}");
+        }
+    }
+
+    /// Moved, however slowly: it's as far as the pointer is from where it took hold, and never out of the window.
+    #[test]
+    fn its_moved_as_the_pointer_goes() {
+        let window = Rect::from_min_max(pos2(0.0, 24.0), pos2(1200.0, 820.0));
+        let was = Rect::from_min_size(pos2(500.0, 300.0), boxed(320.0));
+        let pull = Pull { by: [0, 0], was, held: pos2(520.0, 310.0) };
+        for by in [vec2(0.4, 0.0), vec2(-420.0, -110.0)] {
+            let r = pull.to(pos2(520.0, 310.0) + by, window);
+            assert!((r.min - was.min - by).length() < 0.01 && r.size() == was.size(), "{by:?}: {r:?}");
+        }
+        assert_eq!(pull.to(pos2(-900.0, 9000.0), window), Rect::from_min_size(pos2(6.0, 814.0 - was.height()), was.size()));
+    }
+
+    /// Pulled by an edge or a corner, the ones across from it stay where they are, its video keeps its shape, and it stops at
+    /// its least and at the window's edge.
+    #[test]
+    fn its_pulled_by_its_edges() {
+        let window = Rect::from_min_max(pos2(0.0, 24.0), pos2(1200.0, 820.0));
+        let was = Rect::from_min_size(pos2(500.0, 300.0), boxed(320.0));
+        for by in [[-1i8, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]] {
+            let held = was.center() + vec2(by[0] as f32 * was.width(), by[1] as f32 * was.height()) / 2.0;
+            let pull = Pull { by, was, held };
+            assert!(hold(was, by).contains(held - vec2(by[0] as f32, by[1] as f32)), "{by:?}: it's taken hold of there");
+            assert_eq!(pull.to(held, window), was, "{by:?}: not till it's moved");
+            for far in [-2000.0, -60.0, 40.0, 160.0, 3000.0] {
+                let r = pull.to(held + vec2(by[0] as f32, by[1] as f32) * far, window);
+                assert!(window.contains_rect(r), "{by:?} {far}: {r:?}");
+                assert!((r.width() / (r.height() - STRIP) - 16.0 / 9.0).abs() < 0.02 && r.width() >= LEAST, "{by:?} {far}: {r:?}");
+                assert!((r.width() > was.width()) == (far > 0.0), "{by:?} {far}: {r:?}");
+                let same = |a: f32, b: f32| (a - b).abs() < 0.6;
+                assert!(if by[0] < 0 { same(r.right(), was.right()) } else { same(r.left(), was.left()) }, "{by:?} {far}: {r:?}");
+                assert!(if by[1] < 0 { same(r.bottom(), was.bottom()) } else { same(r.top(), was.top()) }, "{by:?} {far}: {r:?}");
+            }
+        }
     }
 
     #[test]

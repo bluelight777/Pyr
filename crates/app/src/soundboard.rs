@@ -62,6 +62,12 @@ impl Sized {
     }
 }
 
+/// How tall the sounds' part of it is, opened over a button whose top is at `y`: as it comes, or as much as leaves the
+/// rest of it, and the strip along the top of Pyr's window (compact mode's can be this low; two rows at the least).
+fn grid_height(y: f32) -> f32 {
+    GRID_H.min((y - crate::titlebar::HEIGHT - 8.0 - 12.0 - 111.0).max(2.0 * (CELL.y + GAP)))
+}
+
 #[derive(Default)]
 pub struct SoundboardUi {
     pub open: bool,
@@ -330,7 +336,7 @@ impl PyrApp {
                     .corner_radius(14)
                     .inner_margin(egui::Margin::same(12))
                     .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) })
-                    .show(ui, |ui| self.soundboard_contents(ui, st, &call_key, acts));
+                    .show(ui, |ui| self.soundboard_contents(ui, st, &call_key, grid_height(anchor.top()), acts));
             });
         // Closes on a click outside it (its buttons toggle it), or Escape (which first stops
         // waiting for keys, when it is).
@@ -344,7 +350,7 @@ impl PyrApp {
         }
     }
 
-    fn soundboard_contents(&mut self, ui: &mut egui::Ui, st: &AppState, call_key: &str, acts: &mut Vec<Act>) {
+    fn soundboard_contents(&mut self, ui: &mut egui::Ui, st: &AppState, call_key: &str, grid_h: f32, acts: &mut Vec<Act>) {
         let mut sbui = std::mem::take(&mut self.ui.sb);
         let sized = Sized::of(ui.ctx().content_rect().width());
         ui.set_width(sized.width);
@@ -521,7 +527,7 @@ impl PyrApp {
                 });
             }
             // (A scroll area lays out like the row it's in: its contents go down a column.)
-            egui::ScrollArea::vertical().id_salt("sound-grid").max_height(GRID_H).min_scrolled_height(GRID_H).auto_shrink([false, false]).show(ui, |ui| ui.vertical(|ui| {
+            egui::ScrollArea::vertical().id_salt("sound-grid").max_height(grid_h).min_scrolled_height(grid_h).auto_shrink([false, false]).show(ui, |ui| ui.vertical(|ui| {
                 ui.set_width(sized.width - RAIL_W - 10.0 + 4.0);
                 for (i, sec) in sections.iter().enumerate() {
                     let h = ui.horizontal(|ui| {
@@ -1235,6 +1241,11 @@ mod tests {
             assert!(s.cols >= 2 && s.cell.x >= LEAST_CELL, "{w}: {s:?}");
             assert!(s.cols as f32 * s.cell.x + (s.cols - 1) as f32 * GAP <= s.width - RAIL_W - 10.0 + 0.01, "{w}: {s:?}");
         }
+        // As tall as it was, over the buttons of the full window however low that is (the call's are 90 or so from its
+        // bottom, the voice panel's 110); and in compact mode's at its lowest, between its top and its buttons.
+        assert_eq!((grid_height(crate::compact::FULL_LEAST.y - 110.0), grid_height(1300.0)), (GRID_H, GRID_H));
+        let button = crate::compact::SLIM_LEAST.y - 53.0;
+        assert!(grid_height(button) + 111.0 + 12.0 + crate::titlebar::HEIGHT <= button, "{}", grid_height(button));
     }
 
     #[test]

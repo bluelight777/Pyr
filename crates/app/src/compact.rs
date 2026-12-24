@@ -209,6 +209,12 @@ pub(crate) fn popup_width(ctx: &egui::Context, w: f32, pad: f32) -> f32 {
     w.min(ctx.content_rect().width() - 2.0 * pad - 12.0)
 }
 
+/// How tall the list in something that opens over the window may be: `most`, or what a small window has left of it with
+/// `rest` for the rest of that thing and round it (two rows of it at the least).
+pub(crate) fn popup_height(ctx: &egui::Context, most: f32, rest: f32) -> f32 {
+    most.min((ctx.content_rect().height() - rest).max(84.0))
+}
+
 /// Direct messages and groups with something unread: on which server, which, who it's with (none: a group), and how
 /// many. (A muted server still lets direct messages through; a muted conversation doesn't.)
 pub(crate) fn waiting(st: &AppState) -> Vec<(&ServerView, ChannelId, Option<String>, u32)> {
@@ -632,7 +638,7 @@ impl PyrApp {
             ctx.request_repaint();
         });
 
-        self.tube_corner(ctx, false);
+        self.tube_corner(ctx, st, acts, false);
         self.soundboard_popup(ctx, st, acts);
         self.profile_card(ctx, st, acts);
         self.server_menu(ctx, st, acts);

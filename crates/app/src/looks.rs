@@ -183,7 +183,7 @@ impl Ready {
 
 /// A pointer nobody could aim with isn't put on: one with next to nothing in its picture, or that
 /// clicks somewhere away from it.
-fn can_be_seen(img: &image::RgbaImage, at: [u32; 2]) -> bool {
+pub(crate) fn can_be_seen(img: &image::RgbaImage, at: [u32; 2]) -> bool {
     let (mut n, mut x, mut y) = (0u32, (u32::MAX, 0), (u32::MAX, 0));
     for (px, py, p) in img.enumerate_pixels() {
         if p[3] >= 128 {
@@ -241,6 +241,16 @@ fn at_size(img: &image::RgbaImage, at: [u32; 2], side: f32, least: u32) -> (imag
     (out, at)
 }
 
+impl Pointer {
+    fn new(ctx: &egui::Context, name: &str, picture: image::RgbaImage, at: [u32; 2], size: f32) -> Pointer {
+        let image = egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw());
+        // (Small enough to be pixel art: kept sharp.)
+        let how = if picture.width().max(picture.height()) <= 32 { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
+        let texture = ctx.load_texture(format!("skin-pointer-{name}"), image, how);
+        Pointer { icons: stands_for(name), picture, at, size, texture }
+    }
+}
+
 /// A pointer's longer side on the screen, at most (in its pixels: Windows shows none bigger).
 const MAX_POINTER: f32 = 256.0;
 
@@ -260,6 +270,12 @@ pub struct Looks {
     /// changed, before it's kept.
     pub pointer_size: u32,
     pub sizing: Option<u32>,
+    /// One of Pyr's own sets of pointers that's pointed at where they're chosen (asked for again each frame it is): it's
+    /// the pointer meanwhile. And the one that's up for that.
+    pub try_pointer: Option<String>,
+    tried: Option<(String, Vec<Pointer>)>,
+    /// The picture they're all on, while they're chosen from (and a little after).
+    sets_picture: Option<(egui::TextureHandle, Instant)>,
     preview_checked: Option<Instant>,
     preview_stamp: Option<String>,
 }
@@ -271,7 +287,7 @@ impl Looks {
         let stamp = config_dir.join(PREVIEW_STAMP);
         let recent = std::fs::metadata(&stamp).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(600));
         let preview_stamp = if recent { None } else { std::fs::read_to_string(&stamp).ok().map(|s| s.trim().to_string()) };
-        Looks { config_dir, trying: None, worn: None, problem: None, pointer_size: 100, sizing: None, preview_checked: None, preview_stamp }
+        Looks { config_dir, trying: None, worn: None, problem: None, pointer_size: 100, sizing: None, try_pointer: None, tried: None, sets_picture: None, preview_checked: None, preview_stamp }
     }
 
     /// The graphics card was opened again, with nothing on it: the skin (its picture, its fonts) is put on
@@ -407,9 +423,40 @@ impl Looks {
                 w.what = want;
             }
         }
+        self.try_on_pointer(ctx);
         self.size_pointers(ctx);
         self.paint(ctx);
         toast
+    }
+
+    /// The picture with all of Pyr's own sets of pointers, to choose from (cursor_sets.rs).
+    pub fn sets_picture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if self.sets_picture.is_none() {
+            let img = image::load_from_memory(crate::cursor_sets::ALL_PICTURE).ok()?.to_rgba8();
+            let img = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
+            self.sets_picture = Some((ctx.load_texture("cursor-sets", img, egui::TextureOptions::LINEAR), Instant::now()));
+        }
+        let (t, seen) = self.sets_picture.as_mut()?;
+        *seen = Instant::now();
+        Some(t.clone())
+    }
+
+    /// Puts up the pointers being tried on, or takes them off again.
+    fn try_on_pointer(&mut self, ctx: &egui::Context) {
+        if self.sets_picture.as_ref().is_some_and(|(_, seen)| seen.elapsed() > Duration::from_secs(10)) {
+            self.sets_picture = None;
+        }
+        let want = self.try_pointer.take();
+        if want.as_ref() == self.tried.as_ref().map(|t| &t.0) {
+            return;
+        }
+        self.tried = want.and_then(|id| {
+            let r = Read::new(crate::cursor_sets::files(&id)?).and_then(|r| Ready::new(|p| (p == Piece::Cursor).then_some(&r))).ok()?;
+            Some((id, r.pointers.into_iter().map(|(name, picture, at, size)| Pointer::new(ctx, name, picture, at, size)).collect()))
+        });
+        if let Some(w) = &mut self.worn {
+            w.pointers_at = 0.0;
+        }
     }
 
     /// Puts on what's ready, in place of all that was on (what it hasn't is Campfire's).
@@ -434,17 +481,7 @@ impl Looks {
         }
         engine.set_skin_sounds(r.sounds);
         crate::meter::wear(r.visualizer.as_ref());
-        let pointers = r
-            .pointers
-            .into_iter()
-            .map(|(name, picture, at, size)| {
-                let image = egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw());
-                // (Small enough to be pixel art: kept sharp.)
-                let how = if picture.width().max(picture.height()) <= 32 { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
-                let texture = ctx.load_texture(format!("skin-pointer-{name}"), image, how);
-                Pointer { icons: stands_for(name), picture, at, size, texture }
-            })
-            .collect();
+        let pointers = r.pointers.into_iter().map(|(name, picture, at, size)| Pointer::new(ctx, name, picture, at, size)).collect();
         self.worn = Some(Worn { what: String::new(), picture, fonts, pointers, pointers_at: 0.0 });
     }
 
@@ -459,7 +496,9 @@ impl Looks {
         }
         w.pointers_at = scale;
         eframe::cursors::set(
-            w.pointers
+            self.tried
+                .as_ref()
+                .map_or(&w.pointers, |t| &t.1)
                 .iter()
                 .map(|p| {
                     // (Neither side under a point: Wayland closes a program that shows a pointer with no width.)

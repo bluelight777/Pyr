@@ -47,7 +47,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **YouTube plays in the chat** (0.16.26): a YouTube link shows the video's picture, title and
   channel under its message, and Play plays it right there, in YouTube's own player, full screen
   too. Scrolled away, or with another channel or a game open, it goes on in a corner, which you
-  can drag where you like; click its name to go back to its message. On Windows, with the web view
+  can drag where you like and pull bigger or smaller by its edges (0.16.28: it stays as you leave
+  it); click its name to go back to its message. On Windows, with the web view
   that comes with it; on Linux (0.16.27), with Chromium, Chrome, Brave, Edge or Vivaldi if one's
   installed (not as a snap), and in your browser otherwise. A link written `<like this>` shows
   nothing, as in Discord. The previews come straight from YouTube (only its own addresses), and
@@ -249,9 +250,10 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   for another skin's, for each skin on its own. Save as my mix keeps the look under a name.
 - **The audio visualizer** (0.16.28, there too) is how voices look by people's names: bars, a
   spectrum, a wave, dots or a glow, each shown moving, or one a skin brings in its own colors.
-- Skins can bring a **mouse pointer** (over Pyr's window only), as big or small as you like
-  it (50 to 300%). Always use my normal cursor, in
-  Settings → Appearance, turns them all off.
+- **24 mouse cursors** (0.16.28; Skins → Yours, or Settings → Appearance, Swap by Cursor): fire,
+  ice, gold, a knight's sword, a cat's paw and the rest, each with an arrow, a hand, a text bar and
+  a grab. Point at one to try it. Skins can bring one of their own too. Over Pyr's window only, as
+  big or small as you like it (50 to 300%); Always use my normal cursor turns them all off.
 - Every app and skin shows **who made it** (a skin someone sends in is listed under the
   name they gave it): click their name for everything they made. **Star** the ones you like,
   and sort by favorites, name, author or newest.

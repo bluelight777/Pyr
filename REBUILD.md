@@ -695,6 +695,18 @@ pieces.
   picture of the pieces' card: "add audio visualizer to this list". Its row moves as voices do; Swap has Pyr's five
   looks, each moving, those your skins bring in their own colors, and none. The look somebody picked in Settings
   stays till they swap it.
+  It was called a voice meter in Voice & Video ("where is the option to switch through visualizers", with the card
+  open): it's the audio visualizer everywhere now.
+- **24 cursors to choose from** (`app::cursor_sets`, `assets/cursors`). Blue, with a picture of the cursor's Swap ("No
+  other skin you have brings a cursor"): "add 24 cursor presets to choose from", and "for the cursors use meshy or
+  higgsfield, whichever looks better to craft the cursors". Each has an arrow, a hand, a text bar and a closed hand; one
+  that's pointed at is the pointer there and then, its arrow over its arrow and its hand over its hand. Painted by
+  Higgsfield's Nano Banana 3 from a plain sheet of the four shapes, which beat Meshy's on the same brief; cut out and
+  given their click points by a script (`rebuild/tools/release-0.16.28/cursors`); the 24th is Kainz's Pixel. The hands are
+  seen from behind, as my own is ("the palm is facing me, should I be looking at the back of the hand?").
+- **The mini player's pulled bigger or smaller by its edges and corners**, moved by its strip, and is as it was left next
+  time (`tube.rs`; `Settings::mini_player`). Blue: "it's a cool feature but allow me to resize it as well as be able to
+  move it." It stays by the edges of the window it was put by.
 
 0.16.27 (begun Dec 23, after 0.16.26 was packed): YouTube plays in the chat on Linux too, for Prog and whoever
 else is on it. Blue: "same with youtube videos, allow them to play within PYr".

@@ -3416,7 +3416,7 @@ impl PyrApp {
             .collect();
         let total = (col_h[0].max(col_h[1]) - GAP).max(0.0);
         let (mut clicked, mut starred) = (None, None);
-        egui::ScrollArea::vertical().id_salt(id).max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().id_salt(id).max_height(crate::compact::popup_height(ui.ctx(), 340.0, 170.0)).auto_shrink([false, true]).show(ui, |ui| {
             let (area, _) = ui.allocate_exact_size(vec2(picker, total), Sense::hover());
             for (i, (t, &(c, y, h))) in tiles.iter().zip(&places).enumerate() {
                 let r = Rect::from_min_size(area.min + vec2(c as f32 * (col_w + GAP), y), vec2(col_w, h));

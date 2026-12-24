@@ -13,6 +13,7 @@ mod compact;
 mod connector;
 mod corner_invites;
 mod create;
+mod cursor_sets;
 mod custom_status;
 mod dialogs;
 mod draw;

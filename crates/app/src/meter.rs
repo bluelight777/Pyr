@@ -95,18 +95,18 @@ impl Style {
             Style::Wave => "Glowing waves that swell and ripple with the voice",
             Style::Dots => "Lights from green to amber to red, like a mixing desk's",
             Style::Glow => "A light that pulses with the voice and sends out rings on each word, around pictures too",
-            Style::Off => "No voice meters (the speaking rings still show)",
+            Style::Off => "No visualizer (the speaking rings still show)",
         }
     }
 
     /// The same in a few words.
     pub fn brief(self) -> &'static str {
         match self {
-            Style::Bars => "From the middle out, like a waveform",
+            Style::Bars => "From the middle out",
             Style::Spectrum => "An equalizer, with caps that fall",
             Style::Wave => "Glowing waves that ripple",
             Style::Dots => "Lights, from green to red",
-            Style::Glow => "A light that pulses on each word",
+            Style::Glow => "A light, pulsing on each word",
             Style::Off => "Voices don't show",
         }
     }
@@ -746,8 +746,8 @@ pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, set: &mut pyr_engine::conf
     let skins = of_the_skin().filter(|_| shown);
     let look = if skins.is_some() { Style::Off } else { Style::look_of(chosen) };
     let mut show = shown;
-    let about = "Off: no voice meters anywhere, and nothing's measured for them. The green speaking rings still show.";
-    if crate::settings::toggle_row(ui, &mut show, "Show voice meters", about) {
+    let about = "Off: voices don't show anywhere, and nothing's measured for it. The green speaking rings still show.";
+    if crate::settings::toggle_row(ui, &mut show, "Show the audio visualizer", about) {
         *chosen = if show { Style::look_of(chosen).setting().to_string() } else { Style::off_setting(chosen) };
     }
     if let Some(s) = skins {
@@ -788,7 +788,7 @@ pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, set: &mut pyr_engine::conf
                 _ => paint(p, screen.shrink2(vec2(7.0, 6.0)), s, &demo, false),
             }
             p.text(pos2(r.center().x, r.bottom() - 15.0), Align2::CENTER_CENTER, s.name(), theme::bold_font(12.5), if on { theme::TEXT() } else { theme::MUTED() });
-            let about = if shown { s.about().to_string() } else { format!("{} (click to turn voice meters back on with this look)", s.about()) };
+            let about = if shown { s.about().to_string() } else { format!("{} (click to turn the visualizer back on with this look)", s.about()) };
             if resp.on_hover_text(about).clicked() {
                 picked = Some(s);
             }

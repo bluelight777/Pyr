@@ -23,6 +23,9 @@ fn name_of(app: &PyrApp, id: &str) -> String {
     if id.is_empty() {
         return "Campfire".into();
     }
+    if let Some(set) = crate::cursor_sets::find(id) {
+        return set.name.into();
+    }
     app.plugins.skins.get(id).map(|s| s.name.clone()).unwrap_or_else(|| id.to_string())
 }
 
@@ -34,6 +37,8 @@ fn mix_words(m: &SkinMix, name: impl Fn(&str) -> String) -> String {
         let what = p.name().to_lowercase();
         if c.off {
             bits.push(format!("Pyr's own {what}"));
+        } else if let Some(set) = crate::cursor_sets::find(&c.from) {
+            bits.push(format!("the {} {what}", set.name));
         } else if !c.from.is_empty() {
             bits.push(format!("{} from {}", what, name(&c.from)));
         }
@@ -165,6 +170,8 @@ impl PyrApp {
             "Your own pointer, whatever the skin".to_string()
         } else if change.off || !has {
             "Pyr's own".to_string()
+        } else if let Some(set) = crate::cursor_sets::find(&change.from) {
+            set.name.to_string()
         } else if borrowed {
             format!("From {}", name_of(self, &change.from))
         } else {
@@ -200,6 +207,8 @@ impl PyrApp {
                     ui.add_space(6.0);
                     if voices {
                         self.visualizer_menu(ui, s, skin, own, acts);
+                    } else if p == Piece::Cursor {
+                        self.cursor_menu(ui, s, skin, own, acts);
                     } else {
                         self.swap_menu(ui, p, s, skin, own, acts);
                     }
@@ -247,7 +256,7 @@ impl PyrApp {
         let ids: Vec<(String, String)> = self.plugins.skins.skins.iter().map(|k| (k.id.clone(), k.name.clone())).collect();
         ui.menu_button("Swap", |ui| {
             crate::menu::style(ui);
-            ui.set_width(276.0);
+            ui.set_width(296.0);
             let change = s.piece(p);
             let on = s.voice_meters_on();
             let skins = (own || !change.from.is_empty()) && !change.off;
@@ -302,6 +311,81 @@ impl PyrApp {
         });
     }
 
+    /// The pointers there are: my own, the skin's, Pyr's 24, each with its arrow and its hand, and those other skins here
+    /// bring. Pointed at, one of Pyr's is the pointer there and then.
+    fn cursor_menu(&mut self, ui: &mut egui::Ui, s: &Settings, skin: &str, own: bool, acts: &mut Vec<Act>) {
+        use crate::cursor_sets::{ACROSS, ALL};
+        let p = Piece::Cursor;
+        let ids: Vec<(String, String)> = self.plugins.skins.skins.iter().map(|k| (k.id.clone(), k.name.clone())).collect();
+        ui.menu_button("Swap", |ui| {
+            crate::menu::style(ui);
+            let cell = vec2(92.0, 70.0);
+            let gap = 4.0;
+            ui.set_width(ACROSS as f32 * cell.x + (ACROSS - 1) as f32 * gap);
+            let change = s.piece(p);
+            let wear = |from: String, acts: &mut Vec<Act>| {
+                acts.push(Act::ChangePiece(p, PieceChange { off: false, from }));
+                if s.own_cursor {
+                    acts.push(Act::OwnCursor(false));
+                }
+            };
+            crate::menu::header(ui, "Pyr's cursors");
+            let sheet = self.looks.sets_picture(ui.ctx());
+            let rows = ALL.len().div_ceil(ACROSS);
+            let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (cell.y + gap)), Sense::hover());
+            for (i, set) in ALL.iter().enumerate() {
+                let (x, y) = (i % ACROSS, i / ACROSS);
+                let r = Rect::from_min_size(all.min + vec2(x as f32 * (cell.x + gap), y as f32 * (cell.y + gap)), cell);
+                let resp = ui.interact(r, ui.id().with(("cursor-set", i)), Sense::click());
+                let worn = change.from == set.id() && !change.off && !s.own_cursor;
+                let paint = ui.painter();
+                let hot = resp.hovered();
+                paint.rect_filled(r, theme::r(8), if hot { theme::HOVER() } else { theme::mix(ui.visuals().window_fill, theme::TEXT(), 0.035) });
+                if worn {
+                    paint.rect_stroke(r, theme::r(8), Stroke::new(1.5f32, theme::EMBER()), egui::StrokeKind::Inside);
+                }
+                if let Some(t) = &sheet {
+                    let (w, h) = (1.0 / (2 * ACROSS) as f32, 1.0 / rows as f32);
+                    for k in 0..2 {
+                        let uv = Rect::from_min_size(egui::pos2((2 * x + k) as f32 * w, y as f32 * h), vec2(w, h));
+                        let at = Rect::from_min_size(egui::pos2(r.center().x - 38.0 + 39.0 * k as f32, r.top() + 7.0), vec2(37.0, 37.0));
+                        paint.image(t.id(), at, uv, Color32::WHITE);
+                    }
+                }
+                paint.text(egui::pos2(r.center().x, r.bottom() - 12.0), egui::Align2::CENTER_CENTER, set.name, theme::font(11.5), if hot || worn { theme::TEXT() } else { theme::MUTED() });
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, worn, set.name));
+                // (Its arrow over its arrow, its hand over its hand.)
+                if hot && let Some(q) = ui.input(|i| i.pointer.hover_pos()) {
+                    self.looks.try_pointer = Some(set.id());
+                    ui.ctx().set_cursor_icon(if q.x < r.center().x { egui::CursorIcon::Default } else { egui::CursorIcon::PointingHand });
+                    ui.ctx().request_repaint();
+                }
+                if resp.clicked() {
+                    wear(set.id(), acts);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            let plain = s.own_cursor || (change.from.is_empty() && (change.off || !own));
+            if crate::menu::check(ui, plain, "My normal cursor", false).clicked() {
+                if !s.own_cursor {
+                    acts.push(Act::ChangePiece(p, PieceChange { off: own, from: String::new() }));
+                }
+                ui.close();
+            }
+            if own && crate::menu::check(ui, !plain && change.from.is_empty(), format!("{skin}'s"), false).clicked() {
+                wear(String::new(), acts);
+                ui.close();
+            }
+            for (id, name) in ids.iter().filter(|(id, _)| *id != s.skin) {
+                if self.plugins.skin_has(id, p) && crate::menu::check(ui, !plain && change.from == *id, name.clone(), false).clicked() {
+                    wear(id.clone(), acts);
+                    ui.close();
+                }
+            }
+        });
+    }
+
     /// Every skin here that has the piece, to wear it from.
     fn swap_menu(&mut self, ui: &mut egui::Ui, p: Piece, s: &Settings, skin: &str, own: bool, acts: &mut Vec<Act>) {
         let ids: Vec<(String, String)> = self.plugins.skins.skins.iter().map(|k| (k.id.clone(), k.name.clone())).collect();
@@ -312,9 +396,6 @@ impl PyrApp {
                 let on = change.from == from && !change.off;
                 if ui.add(egui::Button::selectable(on, label)).clicked() {
                     acts.push(Act::ChangePiece(p, PieceChange { off: false, from: from.to_string() }));
-                    if p == Piece::Cursor && s.own_cursor {
-                        acts.push(Act::OwnCursor(false));
-                    }
                     ui.close();
                 }
             };
@@ -331,7 +412,7 @@ impl PyrApp {
                     }
                 }
                 if !any {
-                    ui.label(RichText::new(format!("No other skin you have\nbrings {}.", if p == Piece::Cursor { "a cursor".to_string() } else { p.name().to_lowercase() })).size(12.5).color(theme::DIM()));
+                    ui.label(RichText::new(format!("No other skin you have\nbrings {}.", p.name().to_lowercase())).size(12.5).color(theme::DIM()));
                 }
             });
         });
@@ -410,7 +491,7 @@ impl PyrApp {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
                     ui.set_min_height(40.0);
-                    let gone = missing(m, |id| self.plugins.skins.get(id).is_some());
+                    let gone = missing(m, |id| self.plugins.skins.get(id).is_some() || crate::cursor_sets::find(id).is_some());
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 200.0).max(160.0));
                         ui.horizontal(|ui| {
@@ -441,7 +522,7 @@ impl PyrApp {
     /// For those who'd rather keep the pointer they know.
     pub(crate) fn own_cursor_row(&self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
         let mut own = st.settings.own_cursor;
-        if settings::toggle_row(ui, &mut own, "Always use my normal cursor", "No skin changes your mouse pointer, whichever you wear or try.") {
+        if settings::toggle_row(ui, &mut own, "Always use my normal cursor", "Nothing here changes your mouse pointer, whichever skin you wear or try.") {
             acts.push(Act::OwnCursor(own));
         }
     }
@@ -461,5 +542,8 @@ mod tests {
         assert_eq!(mix_words(m, |id| id.to_uppercase()), "AURORA, with Pyr's own sounds, cursor from NEBULA");
         assert_eq!(missing(m, |id| id == "aurora"), vec!["nebula".to_string()]);
         assert!(missing(m, |_| true).is_empty());
+        s.change_piece(Piece::Cursor, PieceChange { off: false, from: "cursor:gold".into() });
+        s.keep_mix("Rich");
+        assert_eq!(mix_words(s.skin_mixes.iter().find(|m| m.name == "Rich").unwrap(), |id| id.to_uppercase()), "AURORA, with Pyr's own sounds, the Gold cursor");
     }
 }

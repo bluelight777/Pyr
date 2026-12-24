@@ -629,8 +629,10 @@ pub struct UiState {
     pub load_rect: Option<Rect>,
     /// The messages' own part of the window, and the pass it was last drawn in.
     pub chat_area: Option<(u64, Rect)>,
-    /// Where a YouTube video's corner player was dragged to (tube.rs).
-    pub tube_spot: Option<egui::Pos2>,
+    /// Where a YouTube video's mini player is and how big, while it's being moved or pulled (tube.rs), and by which of
+    /// its edges, from what.
+    pub tube_box: Option<[i32; 3]>,
+    pub tube_pull: Option<crate::tube::Pull>,
     /// YouTube stopped a video that played here: till Pyr's opened again, they play in the browser.
     pub tube_refused: bool,
     /// How big GIFs were, so their space is kept before they load.
@@ -2062,14 +2064,14 @@ impl eframe::App for PyrApp {
                 (skin, outfit, _) = worn();
             }
             // (Nor does a piece borrowed from one that's gone.)
-            while let Some(id) = outfit.iter().find(|id| !id.is_empty() && self.plugins.skins.get(id).is_none()).cloned() {
+            while let Some(id) = outfit.iter().find(|id| !id.is_empty() && self.plugins.skins.get(id).is_none() && crate::cursor_sets::find(id).is_none()).cloned() {
                 forget(&id);
                 engine.shared.state.write().toast(format!("{id} isn't installed any more, so what you'd borrowed from it is off."), false);
                 (skin, outfit, _) = worn();
             }
             self.looks.pointer_size = engine.state().settings.cursor_size;
             let plugins = &self.plugins;
-            if let Some(msg) = self.looks.step(ctx, &engine, &skin, &outfit, own_cursor, |id| plugins.skin_files(id)) {
+            if let Some(msg) = self.looks.step(ctx, &engine, &skin, &outfit, own_cursor, |id| crate::cursor_sets::files(id).map(Ok).or_else(|| plugins.skin_files(id))) {
                 let error = !msg.starts_with("Trying");
                 engine.shared.state.write().toast(msg, error);
             }
@@ -2713,13 +2715,13 @@ impl PyrApp {
     /// The page that's open, and what goes over it.
     fn pages(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         if self.casino_fullscreen_ui(ctx, st, acts) {
-            self.tube_corner(ctx, true);
+            self.tube_corner(ctx, st, acts, true);
             self.dialogs(ctx, st, acts);
             self.toasts(ctx, st, acts);
             return;
         }
         if self.fullscreen_ui(ctx, st, acts) {
-            self.tube_corner(ctx, true);
+            self.tube_corner(ctx, st, acts, true);
             self.toasts(ctx, st, acts);
             return;
         }
@@ -2757,7 +2759,7 @@ impl PyrApp {
                 Some(id) => self.program_page(ctx, &id),
                 None => self.plugins_page(ctx, st, acts),
             }
-            self.tube_corner(ctx, false);
+            self.tube_corner(ctx, st, acts, false);
             self.soundboard_popup(ctx, st, acts);
             self.addon_panels(ctx, st);
             self.dialogs(ctx, st, acts);
@@ -2771,7 +2773,7 @@ impl PyrApp {
         }
         if self.ui.home {
             self.home_ui(ctx, st, acts);
-            self.tube_corner(ctx, false);
+            self.tube_corner(ctx, st, acts, false);
             self.soundboard_popup(ctx, st, acts);
             self.addon_panels(ctx, st);
             self.dialogs(ctx, st, acts);
@@ -2859,7 +2861,7 @@ impl PyrApp {
             }
         }
 
-        self.tube_corner(ctx, false);
+        self.tube_corner(ctx, st, acts, false);
         self.soundboard_popup(ctx, st, acts);
         #[cfg(feature = "shots")]
         crate::shots::parts(ctx);
@@ -4068,8 +4070,8 @@ impl PyrApp {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), METER_STRIP_H), Sense::click());
             self.meters.show(ui.painter(), r.shrink2(vec2(2.0, 0.0)), style, call.session, true);
             let tip = format!(
-                "Your voice meter ({}): it moves with everything you send: your voice, your screen's sound and your soundboard sounds. \
-                 Right-click to change its look or turn voice meters off.",
+                "Your audio visualizer ({}): it moves with everything you send: your voice, your screen's sound and your soundboard sounds. \
+                 Right-click to pick another, or none.",
                 style.name()
             );
             let resp = resp.on_hover_text(tip);
@@ -4078,7 +4080,7 @@ impl PyrApp {
             }
             resp.context_menu(|ui| {
                 crate::menu::style(ui);
-                crate::menu::header(ui, "Voice meters");
+                crate::menu::header(ui, "Audio visualizer");
                 for s in crate::meter::Style::LOOKS {
                     if ui.add(egui::Button::selectable(s == style, s.name())).on_hover_text(s.about()).clicked() {
                         acts.push(Act::Settings(s.picked(&st.settings)));
@@ -4086,10 +4088,10 @@ impl PyrApp {
                     }
                 }
                 ui.separator();
-                if crate::menu::item(ui, crate::icons::close, "Turn off voice meters").on_hover_text("Turn them back on in Settings → Voice & Video").clicked() {
+                if crate::menu::item(ui, crate::icons::close, "None: voices don't show").on_hover_text("Turn it back on in Settings → Appearance, or Voice & Video").clicked() {
                     let off = crate::meter::Style::off_setting(&st.settings.voice_meter);
                     acts.push(Act::Settings(pyr_engine::config::Settings { voice_meter: off, ..st.settings.clone() }));
-                    acts.push(Act::Toast("Voice meters are off. Turn them back on in Settings → Voice & Video.".into(), false));
+                    acts.push(Act::Toast("The audio visualizer is off. Turn it back on in Settings → Appearance, or Voice & Video.".into(), false));
                     ui.close();
                 }
             });

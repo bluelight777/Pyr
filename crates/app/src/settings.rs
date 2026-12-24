@@ -62,7 +62,7 @@ const PAGES: &[Page] = &[
         id: 5,
         name: "Appearance",
         group: "App settings",
-        words: "appearance skin skins cursor pointer mouse mix pieces theme colors colours fonts picture background gallery moving pictures gif gifs animated animation play",
+        words: "appearance window compact slim small mini fold top skin skins cursor cursors pointer mouse visualizer visualiser voice meter mix pieces theme colors colours fonts picture background gallery moving pictures gif gifs animated animation play",
     },
     Page { id: 6, name: "Claude", group: "App settings", words: "claude connector mcp apps plugins add-ons addons skins make ai code" },
     Page { id: 3, name: "Windows", group: "App settings", words: "windows tray clock icon start startup boot login quit exit minimize close" },
@@ -1400,13 +1400,13 @@ impl PyrApp {
         fine(ui, "Opus with in-band error correction. Discord's default is 64 kbps; anything above ~64 kbps is overkill for voice but great for music.");
 
         divider(ui);
-        heading(ui, "Voice meter");
+        heading(ui, "Audio visualizer");
         crate::meter::picker(ui, &mut self.meters, draft);
         fine(
             ui,
             "Shows across the voice panel (yours), by each person in your voice channel and on call tiles. It moves with any sound someone \
              sends: their voice, their screen's sound and their soundboard sounds. Right-click yours in the voice panel to change its look \
-             or turn voice meters off.",
+             or turn it off.",
         );
 
         divider(ui);
