@@ -242,6 +242,11 @@ impl Compact {
         self.on
     }
 
+    /// The window's not the full one, or it's on its way to being that or not, or it's only that for a while.
+    pub(crate) fn busy(&self) -> bool {
+        self.on || self.aside || self.due.is_some() || self.leaving.is_some()
+    }
+
     /// The window's opened out only for as long as something needs the room: what's behind that isn't being read.
     pub(crate) fn aside(&self) -> bool {
         self.aside
@@ -390,7 +395,7 @@ fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
 /// Where a maximized window was before that, and how big (pixels): Windows keeps it, and it's there again when it's no longer
 /// maximized. (Nobody else can say.)
 #[cfg(windows)]
-fn before_maximized() -> Option<Rect> {
+pub fn before_maximized() -> Option<Rect> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
     let window = crate::tray::main_window()?;
@@ -410,7 +415,7 @@ fn before_maximized() -> Option<Rect> {
 }
 
 #[cfg(not(windows))]
-fn before_maximized() -> Option<Rect> {
+pub fn before_maximized() -> Option<Rect> {
     None
 }
 
@@ -864,7 +869,9 @@ impl PyrApp {
             self.ui.plugins_open |= std::mem::take(&mut self.compact.apps);
         }
         egui::Popup::close_all(ctx);
-        let was = self.compact.full.unwrap_or(Spot { size: FULL, at: None, maximized: false });
+        // (Pyr was opened slim: as the full one was the last time there was one, 0.16.29.)
+        let left = || self.place.kept().map(|p| Spot { size: vec2(p.size[0] as f32, p.size[1] as f32) / (p.scale * ctx.zoom_factor()), at: p.at.map(|[x, y]| pos2(x as f32, y as f32)), maximized: p.maximized });
+        let was = self.compact.full.or_else(left).unwrap_or(Spot { size: FULL, at: None, maximized: false });
         // (A tile's, it's whatever that is.)
         let tile = self.compact.tile.take();
         let tiled = tile.as_ref().is_some_and(|w| !w.floating);

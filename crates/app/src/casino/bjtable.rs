@@ -336,7 +336,7 @@ impl PyrApp {
         vgrad(&clip, Rect::from_min_max(pos2(art.left(), art.bottom() - fade), art.right_bottom()), clear, dark);
         // The table's rules, on the felt.
         let k = fit.k;
-        p.text(fit.at((688.0, 398.0)), Align2::CENTER_CENTER, "BLACKJACK PAYS 3 TO 2", theme::bold_font((24.0 * k).max(11.0)), col::GOLD.gamma_multiply(0.5));
+        p.text(fit.at((688.0, 398.0)), Align2::CENTER_CENTER, "BLACKJACK PAYS 3 TO 2", theme::display_font("cinzel", (29.0 * k).max(15.0)), col::GOLD.gamma_multiply(0.72));
         p.text(fit.at((688.0, 428.0)), Align2::CENTER_CENTER, "Dealer stands on soft 17  ·  Insurance pays 2 to 1", theme::bold_font((15.0 * k).max(12.0)), Color32::from_white_alpha(100));
         // The shoe.
         let shoe = fit.at(SHOE_AT);

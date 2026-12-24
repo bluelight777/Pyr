@@ -312,6 +312,12 @@ pub static DIAMOND: Metal = Metal {
     edge: c(8, 22, 58),
     glow: c(90, 150, 255),
 };
+/// What's lost.
+pub static ASH: Metal = Metal {
+    face: &[(0.0, c(236, 226, 222)), (0.30, c(190, 172, 166)), (0.53, c(142, 122, 116)), (0.57, c(96, 78, 74)), (0.80, c(156, 136, 130)), (1.0, c(222, 208, 202))],
+    edge: c(24, 14, 12),
+    glow: c(90, 60, 50),
+};
 /// The posters' names.
 pub static PEARL: Metal = Metal {
     face: &[(0.0, c(255, 255, 255)), (0.5, c(246, 240, 230)), (0.56, c(214, 204, 190)), (1.0, c(255, 252, 244))],
@@ -568,6 +574,26 @@ pub fn action(ui: &mut egui::Ui, r: Rect, id: impl Hash, text: &str, sub: Option
     }
     said(&resp, text);
     enabled && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// A small game's button, as `action`'s are, for one that's watched by whoever draws it (it has a menu, or a key): gold for the main one.
+pub fn face_of(p: &Painter, resp: &Response, r: Rect, text: &str, main: bool, enabled: bool) {
+    let ink = if !enabled {
+        fill(p, r, 12.0, 1, |_, y| mix(c(34, 24, 22), c(26, 18, 17), y));
+        rim(p, r, 12.0, 1.0, |_, _, _| col::GOLD_DARK.gamma_multiply(0.45));
+        col::MUTED.gamma_multiply(0.75)
+    } else if main {
+        gold_face(p, resp, r, 12.0);
+        INK
+    } else {
+        dark_face(p, resp, r, 12.0);
+        col::GOLD2
+    };
+    let down = if enabled && resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
+    let wide = p.layout_no_wrap(text.to_string(), theme::bold_font(17.0), ink).size().x;
+    let size = if wide > r.width() - 12.0 { (17.0 * (r.width() - 12.0) / wide).max(11.0) } else { 17.0 };
+    p.text(r.center() + vec2(0.0, down), Align2::CENTER_CENTER, text, theme::bold_font(size), ink);
+    said(resp, text);
 }
 
 /// The tray along a table's foot: the chips to bet with, and what there is to press.

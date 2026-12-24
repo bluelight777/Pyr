@@ -175,6 +175,8 @@ impl<'app> GlowWinitApp<'app> {
             let viewport = &glutin_window_context.viewports[&ViewportId::ROOT];
             let window = viewport.window.as_ref().unwrap(); // Can't fail - we just called `initialize_all_viewports`
             epi_integration::apply_window_settings(window, window_settings);
+            // (Pyr, 0.16.29: where it was left.)
+            crate::place::put(window);
         }
 
         let gl = unsafe {

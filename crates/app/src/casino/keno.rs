@@ -10,7 +10,7 @@ use pyr_poker::casino::keno::{self as kn, MAX_PICKS, PAYS};
 use pyr_poker::casino::{Bet, Outcome};
 use pyr_poker::net::RoundView;
 
-use super::{art, col, glow_text, vgrad};
+use super::{art, col, glow_text, look, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
 use crate::theme;
@@ -69,7 +69,8 @@ impl PyrApp {
     pub(super) fn keno_page(&mut self, ui: &mut egui::Ui, s: &ServerView, area: Rect) {
         let now = Instant::now();
         let p = ui.painter().clone();
-        vgrad(&p, area, Color32::from_rgb(0x1a, 0x0c, 0x22), Color32::from_rgb(0x08, 0x05, 0x0e));
+        vgrad(&p, area, Color32::from_rgb(0x18, 0x0a, 0x0c), Color32::from_rgb(0x08, 0x05, 0x06));
+        super::sharp::draw(&p, "back-keno", (0, 1), area, (0.62, 0.45), 0.0, Color32::WHITE);
         let gap = self.poker.casino.keno.gap();
         let show = self.poker.casino.keno.show.clone();
         let k = show.as_ref().map(|(_, at, _)| (now - *at).as_secs_f32()).unwrap_or(99.0);
@@ -88,7 +89,9 @@ impl PyrApp {
         let board_w = (area.width() * 0.62).min((area.height() - 190.0) * 1.25);
         let cell = board_w / 10.0;
         let board = Rect::from_min_size(pos2(area.left() + 30.0, area.top() + 24.0), vec2(board_w, cell * 8.0));
-        p.rect_filled(board.expand(10.0), theme::r(16), Color32::from_black_alpha(140));
+        look::shadow(&p, board.expand(12.0), 18.0, 0.7);
+        look::fill(&p, board.expand(12.0), 18.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.93));
+        look::gold_rim(&p, board.expand(12.0), 18.0, 1.5, 0.1);
         let picks = self.poker.casino.keno.picks.clone();
         let busy = self.poker.casino.busy() || !done;
         for n in 1..=80u8 {
@@ -98,20 +101,22 @@ impl PyrApp {
             let picked = picks.contains(&n);
             let is_drawn = drawn.contains(&n);
             let hit = picked && is_drawn;
-            let fill = if hit {
-                col::GOLD
+            // (Mine glow like coals; one that's caught is gold; the rest are the board's own.)
+            let (top, foot, edge) = if hit {
+                (Color32::from_rgb(255, 232, 170), Color32::from_rgb(214, 144, 40), col::GOLD2)
             } else if picked {
-                Color32::from_rgb(0x7a, 0x3a, 0xd0)
+                (Color32::from_rgb(226, 112, 42), Color32::from_rgb(150, 52, 14), Color32::from_rgb(255, 190, 110))
             } else if resp.hovered() && !busy {
-                Color32::from_white_alpha(40)
+                (Color32::from_rgb(92, 66, 46), Color32::from_rgb(62, 42, 32), col::GOLD)
             } else {
-                Color32::from_white_alpha(16)
+                (Color32::from_rgb(52, 36, 31), Color32::from_rgb(34, 23, 21), col::GOLD_DARK.gamma_multiply(0.55))
             };
-            p.rect_filled(r, theme::r(10), fill);
+            look::fill(&p, r, 9.0, 1, |_, y| super::mix(top, foot, y));
+            p.rect_stroke(r, theme::r(9), Stroke::new(1.0f32, edge), StrokeKind::Inside);
             if is_drawn && !hit {
-                art::ball(&p, r.center(), r.width() * 0.38, n, false);
+                art::ball(&p, r.center(), r.width() * 0.40, n, false);
             } else {
-                p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(cell * 0.32), if hit { Color32::BLACK } else { Color32::WHITE });
+                p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(cell * 0.36), if hit { look::INK } else { Color32::WHITE });
             }
             if hit {
                 p.rect_stroke(r, theme::r(10), Stroke::new(2.0 + (k * 6.0).sin().abs() * 2.0, col::GOLD2), StrokeKind::Outside);
@@ -134,14 +139,19 @@ impl PyrApp {
             art::ball(&p, at, step * 0.44, *n, hit);
         }
         // The paytable for this many picks.
-        let side = Rect::from_min_max(pos2(board.right() + 34.0, board.top()), pos2(area.right() - 24.0, board.bottom()));
-        p.rect_filled(side, theme::r(16), Color32::from_black_alpha(150));
+        // (As high as what's in it, along the board's foot: the machine the balls come from is over it.)
         let np = picks.len();
-        p.text(side.left_top() + vec2(18.0, 20.0), Align2::LEFT_CENTER, if np == 0 { "PICK 1 TO 10 NUMBERS".to_string() } else { format!("{np} PICKED · WHAT CATCHES PAY") }, theme::bold_font(13.0), col::GOLD);
+        let pays = if np == 0 { 0 } else { PAYS[np - 1].iter().take(np + 1).filter(|m| **m > 0).count() };
+        let high = if np == 0 { 232.0 } else { 60.0 + 34.0 * pays as f32 + if show.is_some() { 104.0 } else { 8.0 } };
+        let side = Rect::from_min_max(pos2(board.right() + 34.0, (board.bottom() + 12.0 - high).max(board.top() - 12.0)), pos2(area.right() - 24.0, board.bottom() + 12.0));
+        look::shadow(&p, side, 16.0, 0.7);
+        look::fill(&p, side, 16.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
+        look::gold_rim(&p, side, 16.0, 1.5, 0.1);
+        p.text(side.left_top() + vec2(18.0, 20.0), Align2::LEFT_CENTER, if np == 0 { "PICK 1 TO 10 NUMBERS".to_string() } else { format!("{np} PICKED · WHAT CATCHES PAY") }, theme::display_font("bebas", 21.0), col::GOLD2);
         if np == 0 {
             let galley = p.layout(
                 "Click numbers on the board, or Quick pick. Twenty balls come out; the more of yours they catch, the more you win.\n\nPick 1 and catch it: 3.8 times your bet.\nPick 5 and catch all five: 800 times.\nPick 10 and catch all ten: 100,000 times.".to_string(),
-                theme::font(14.0),
+                theme::font(16.0),
                 col::TEXT,
                 side.width() - 36.0,
             );
@@ -207,7 +217,7 @@ impl PyrApp {
         }
         // The controls.
         let cb = Rect::from_min_max(pos2(area.left() + 20.0, area.bottom() - 84.0), pos2(area.right() - 20.0, area.bottom() - 14.0));
-        p.rect_filled(cb, theme::r(18), Color32::from_black_alpha(170));
+        look::tray(&p, cb);
         let bet = self.poker.casino.keno.chips;
         let picked = self.poker.casino.chip;
         let auto = self.poker.casino.keno.auto;
@@ -216,9 +226,7 @@ impl PyrApp {
             let r = Rect::from_min_size(pos2(x - w, cb.center().y - 22.0), vec2(w, 44.0));
             x -= w + 10.0;
             let resp = ui.interact(r, ui.id().with(("kn", text)), Sense::click());
-            let fill = if !enabled { Color32::from_white_alpha(18) } else if primary { if resp.hovered() { col::GOLD2 } else { col::GOLD } } else if resp.hovered() { Color32::from_white_alpha(46) } else { Color32::from_white_alpha(24) };
-            ui.painter().rect_filled(r, theme::r(12), fill);
-            ui.painter().text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), if primary && enabled { Color32::from_rgb(0x2a, 0x10, 0x04) } else if enabled { Color32::WHITE } else { Color32::from_white_alpha(70) });
+            look::face_of(ui.painter(), &resp, r, text, primary, enabled);
             resp
         };
         let space = super::keys::pressed(ui.ctx(), super::keys::Move::KenoPlay);

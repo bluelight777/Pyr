@@ -26,7 +26,7 @@ const ART: Vec2 = vec2(1376.0, 774.0);
 const SHOW: Rect = Rect { min: pos2(150.0, 70.0), max: pos2(1226.0, 712.0) };
 /// Each seat's betting circles' middle on the felt: seat 0 on the dealer's left (the right as
 /// you look), round to seat 4.
-const SEAT_AT: [(f32, f32); SEATS] = [(1100.0, 404.0), (944.0, 514.0), (688.0, 540.0), (432.0, 514.0), (276.0, 404.0)];
+const SEAT_AT: [(f32, f32); SEATS] = [(1100.0, 404.0), (944.0, 514.0), (688.0, 533.0), (432.0, 514.0), (276.0, 404.0)];
 /// The Player and Banker boxes under the dealer, the shoe, the scoreboard.
 const PLAYER_AT: (f32, f32) = (520.0, 252.0);
 const BANKER_AT: (f32, f32) = (856.0, 252.0);
@@ -388,9 +388,9 @@ impl PyrApp {
             p.rect_filled(r, theme::r(18), Color32::from_black_alpha(46));
             p.rect_stroke(r, theme::r(18), Stroke::new(1.5f32, col::GOLD.gamma_multiply(0.55)), StrokeKind::Inside);
             p.rect_stroke(r.shrink(5.0 * k), theme::r(14), Stroke::new(1.0f32, color.gamma_multiply(0.35)), StrokeKind::Inside);
-            glow_text(p, c - vec2(0.0, 84.0 * k), Align2::CENTER_CENTER, name, theme::bold_font((22.0 * k).max(11.0)), color, color.gamma_multiply(0.35 + 0.1 * (time * 1.3).sin()));
+            glow_text(p, c - vec2(0.0, 84.0 * k), Align2::CENTER_CENTER, name, theme::display_font("anton", (27.0 * k).max(14.0)), color, color.gamma_multiply(0.35 + 0.1 * (time * 1.3).sin()));
         }
-        p.text(fit.at((688.0, 168.0)), Align2::CENTER_CENTER, "PUNTO BANCO", theme::bold_font((16.0 * k).max(12.0)), col::GOLD.gamma_multiply(0.6));
+        p.text(fit.at((688.0, 168.0)), Align2::CENTER_CENTER, "PUNTO BANCO", theme::display_font("cinzel", (18.0 * k).max(13.0)), col::GOLD.gamma_multiply(0.75));
         // The shoe.
         let shoe = fit.at(SHOE_AT);
         let shoe_r = Rect::from_center_size(shoe, vec2(92.0, 62.0) * k);
@@ -421,7 +421,7 @@ impl PyrApp {
             p.galley(pos2(x, r.top() + head / 2.0 - g.size().y / 2.0), g, c);
             x += wd + 14.0 * k;
         }
-        p.text(pos2(r.right() - 10.0 * k, r.top() + head / 2.0), Align2::RIGHT_CENTER, format!("{} coups", history.len()), theme::font(f), Color32::from_white_alpha(110));
+        p.text(pos2(r.right() - 10.0 * k, r.top() + head / 2.0), Align2::RIGHT_CENTER, crate::poker::cards::count(history.len() as u64, "round", "rounds"), theme::font(f), Color32::from_white_alpha(110));
         // The last ones that fit, column by column.
         let fits = rows * cols;
         let from = history.len().saturating_sub(fits).div_ceil(rows) * rows;
@@ -450,7 +450,7 @@ impl PyrApp {
             }
         }
         if history.is_empty() {
-            p.text(grid.center(), Align2::CENTER_CENTER, "A new shoe: the coups go here", theme::font(f), Color32::from_white_alpha(90));
+            p.text(grid.center(), Align2::CENTER_CENTER, "A new shoe: each round goes here", theme::font(f), Color32::from_white_alpha(90));
         }
     }
 
@@ -633,7 +633,7 @@ impl PyrApp {
             }
         }
         // Who's sitting: a plate under the circles (or an open seat).
-        let plate_c = c + vec2(0.0, 62.0 * k);
+        let plate_c = c + vec2(0.0, if i == 2 { 58.0 } else { 62.0 } * k);
         let sitting = v.my_seat.is_some();
         match seat {
             Some(x) => {
@@ -758,8 +758,8 @@ impl PyrApp {
         let (label, sub) = match v.stage {
             BacStage::Betting if ready => ("Ready".to_string(), Some(format!("cards in {secs}s"))),
             BacStage::Betting => (format!("Deal  ({})", chips_text(on.total())), Some(format!("{secs}s to bet{deal_key}"))),
-            BacStage::Shown => ("Deal".to_string(), Some("next coup".to_string())),
-            BacStage::Waiting => ("Deal".to_string(), Some("starts the coup".to_string())),
+            BacStage::Shown => ("Deal".to_string(), Some("next round".to_string())),
+            BacStage::Waiting => ("Deal".to_string(), Some("starts the round".to_string())),
         };
         let r = place(180.0);
         let can_deal = on.total() > 0 && !ready && v.stage != BacStage::Shown;

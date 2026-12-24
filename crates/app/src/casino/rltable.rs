@@ -15,7 +15,7 @@ use pyr_poker::casino::roulette::{self as rl, Chip, Spot};
 use pyr_poker::net::{RlReveal, RlSeatView, RlStage, RlView, TableGame, ToServer};
 use pyr_poker::rlroom::{self, BET_MS, SEATS, SHOW_MS};
 
-use super::roulette::{Board, ball, draw_wheel, hops_by, number_color, wheel_turn};
+use super::roulette::{Board, ball, ball_at, draw_wheel, hops_by, number_color, wheel_turn};
 use super::{chip_stack, chips_now, col, ease_out, glow_text, radial, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
@@ -111,7 +111,12 @@ impl PyrApp {
         radial(&p, area.center(), area.width() * 0.6, Color32::from_rgba_unmultiplied(0x30, 0x90, 0x60, 40), Color32::TRANSPARENT);
         let strip = Rect::from_min_size(area.min, vec2(area.width(), STRIP_H));
         let bar = Rect::from_min_max(pos2(area.left() + 16.0, area.bottom() - BAR_H + 6.0), pos2(area.right() - 16.0, area.bottom() - 10.0));
-        let room = Rect::from_min_max(pos2(area.left() + 20.0, strip.bottom() + 12.0), pos2(area.right() - 20.0, bar.top() - 26.0));
+        // The table (0.16.29: a real one's picture, its rail round the cloth however wide the window is, its near side under the controls).
+        let cloth = Rect::from_min_max(pos2(area.left() + 50.0, strip.bottom() + 46.0), pos2(area.right() - 50.0, bar.top() - 2.0));
+        const RAIL: f32 = 0.5;
+        let outer = Rect::from_min_max(cloth.min - vec2(167.0, 133.5) * RAIL, pos2(cloth.right() + 167.0 * RAIL, (cloth.bottom() + 135.0 * RAIL).max(area.bottom())));
+        let set = super::pics::nine(&p.with_clip_rect(area.intersect(p.clip_rect())), "table-roulette", outer, [253.0, 217.0, 253.0, 217.0], RAIL);
+        let room = Rect::from_min_max(cloth.min + vec2(16.0, 12.0), pos2(cloth.right() - 16.0, bar.top() - 30.0));
         self.rl_tables_strip(ui, s, strip, &tables, at);
         // The layout along the bottom; above it the wheel on the left, the seats on the right,
         // and the number and the last ones between.
@@ -129,7 +134,7 @@ impl PyrApp {
         let wheel_a = push.1 + wheel_turn((now - push.0).as_secs_f32());
         draw_wheel(&p, wc, wheel_d / 2.0, wheel_a);
         let Some(live) = live else {
-            board.draw(&p, None);
+            board.draw(&p, None, set);
             p.text(side.center(), Align2::CENTER_CENTER, if s.poker.rl_tables.is_none() { "Setting out the tables…" } else { "Sitting you at the table…" }, theme::bold_font(16.0), col::MUTED);
             ui.ctx().request_repaint_after(Duration::from_millis(33));
             return;
@@ -170,9 +175,11 @@ impl PyrApp {
         if let (Some(r), Some((t, a0))) = (&shown, spin) {
             let (a, out) = ball(a0, r.pocket as usize, hops_by(r.commit[1]), t);
             let rad = wheel_d / 2.0;
-            let br = rad * (0.62 + 0.26 * out);
-            p.circle_filled(wc + vec2(a.cos(), a.sin()) * br + vec2(1.5, 2.5), rad * 0.035, Color32::from_black_alpha(120));
-            p.circle_filled(wc + vec2(a.cos(), a.sin()) * br, rad * 0.035, Color32::WHITE);
+            let q = wc + vec2(a.cos(), a.sin()) * rad * ball_at(out);
+            let b = rad * 0.034;
+            p.circle_filled(q + vec2(1.0, 1.6) * (0.03 * rad * (0.5 + out)).max(1.0), b * 1.05, Color32::from_black_alpha(130));
+            p.circle_filled(q, b, Color32::from_rgb(0xd2, 0xcc, 0xc2));
+            radial(&p, q - vec2(b, b) * 0.28, b * 0.95, Color32::WHITE, Color32::from_rgba_unmultiplied(0xd2, 0xcc, 0xc2, 0));
             if called {
                 p.circle_filled(wc, 48.0, number_color(r.number));
                 p.circle_stroke(wc, 48.0, Stroke::new(3.0f32, col::GOLD));
@@ -200,7 +207,7 @@ impl PyrApp {
         // The layout and everyone's chips on it.
         let settling = since.is_some_and(|t| t < rt::RESULT_S + SETTLE_S);
         let hit = shown.as_ref().filter(|_| called).map(|r| r.number);
-        board.draw(&p, hit);
+        board.draw(&p, hit, set);
         self.rl_chips(ui, s, v, &board, shown.as_ref(), since, settling);
         self.rl_controls(ui, s, &live, bar, settling);
         // Emotes, big over the seat of whoever sent them.

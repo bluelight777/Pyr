@@ -389,11 +389,14 @@ pub fn die(p: &egui::Painter, c: Pos2, size: f32, n: u8, angle: f32, color: Colo
 
 /// A keno ball with its number.
 pub fn ball(p: &egui::Painter, c: Pos2, r: f32, n: u8, hit: bool) {
-    let base = if hit { col::GOLD } else { Color32::from_rgb(0xe8, 0xe4, 0xdc) };
-    p.circle_filled(c + vec2(0.0, r * 0.12), r, Color32::from_black_alpha(90));
-    super::radial(p, c, r, Color32::WHITE, base);
-    p.circle_filled(c, r * 0.58, Color32::WHITE);
-    p.circle_stroke(c, r * 0.58, Stroke::new(1.5f32, if hit { col::RED } else { col::BLUE }));
-    p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(r * 0.66), Color32::from_rgb(0x1a, 0x16, 0x14));
+    // (0.16.29: polished: gold for one of mine, ivory for the rest; lit from its upper left, its foot in its own shadow.)
+    let (light, body, dark) = if hit { (Color32::from_rgb(0xff, 0xf2, 0xc2), Color32::from_rgb(0xf0, 0xb0, 0x3a), Color32::from_rgb(0x8a, 0x52, 0x10)) } else { (Color32::WHITE, Color32::from_rgb(0xe6, 0xdf, 0xd2), Color32::from_rgb(0x8c, 0x80, 0x72)) };
+    p.circle_filled(c + vec2(0.0, r * 0.14), r * 1.03, Color32::from_black_alpha(110));
+    p.circle_filled(c, r, dark);
+    super::radial(p, c - vec2(r * 0.05, r * 0.07), r * 0.94, body, dark);
+    super::radial(p, c - vec2(r * 0.26, r * 0.32), r * 0.62, light, Color32::from_rgba_unmultiplied(body.r(), body.g(), body.b(), 0));
+    p.circle_filled(c, r * 0.60, Color32::from_rgb(0xff, 0xfd, 0xf8));
+    p.circle_stroke(c, r * 0.60, Stroke::new((r * 0.09).max(1.25), if hit { col::RED } else { Color32::from_rgb(0x9a, 0x7a, 0x4a) }));
+    p.text(c, Align2::CENTER_CENTER, n.to_string(), theme::bold_font(r * 0.74), Color32::from_rgb(0x1a, 0x16, 0x14));
 }
 

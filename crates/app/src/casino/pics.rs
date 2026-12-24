@@ -166,6 +166,12 @@ const PICS: &[(&str, &[u8])] = pics![
     "chips-gold",
     "dealer-button",
     "poker-floor",
+    "table-roulette",
+    "table-craps",
+    "wheel-bowl",
+    "wheel-rotor",
+    "back-dice",
+    "back-keno",
     "hall",
     "hero-bonfire",
     "hero-phoenix",
@@ -266,6 +272,35 @@ const CARD_PICS: &[(&str, &[u8])] = &[
 
 pub(super) fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
     PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
+}
+
+/// A picture as a frame goes round something: its corners as they are, `scale` points for each of its pixels; its sides stretched along their
+/// length alone; its middle both ways. `outer`: all of it. `cut`: how far in its corners go, in its pixels (left, top, right, bottom). Whether
+/// it's there yet.
+pub fn nine(p: &egui::Painter, name: &str, outer: egui::Rect, cut: [f32; 4], scale: f32) -> bool {
+    let Some(tex) = tex(p.ctx(), name, 0) else { return false };
+    let size = tex.size_vec2();
+    // (Never more corner than there's room for.)
+    let k = scale.min(outer.width() / (cut[0] + cut[2])).min(outer.height() / (cut[1] + cut[3]));
+    let xs = [outer.left(), outer.left() + cut[0] * k, outer.right() - cut[2] * k, outer.right()];
+    let ys = [outer.top(), outer.top() + cut[1] * k, outer.bottom() - cut[3] * k, outer.bottom()];
+    let us = [0.0, cut[0] / size.x, 1.0 - cut[2] / size.x, 1.0];
+    let vs = [0.0, cut[1] / size.y, 1.0 - cut[3] / size.y, 1.0];
+    let mut m = egui::Mesh::with_texture(tex.id());
+    for (y, v) in ys.iter().zip(vs) {
+        for (x, u) in xs.iter().zip(us) {
+            m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(*x, *y), uv: egui::pos2(u, v), color: egui::Color32::WHITE });
+        }
+    }
+    for j in 0..3u32 {
+        for i in 0..3u32 {
+            let a = j * 4 + i;
+            m.add_triangle(a, a + 1, a + 4);
+            m.add_triangle(a + 1, a + 5, a + 4);
+        }
+    }
+    p.add(egui::Shape::mesh(m));
+    true
 }
 
 /// Whether there's a picture by this name.

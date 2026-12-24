@@ -228,6 +228,7 @@ impl PyrApp {
                 ui.add(egui::Label::new(RichText::new("Message someone from Friends or a server's member list.").size(12.5).color(theme::DIM())).wrap());
             });
         }
+        self.ui.glide.here(ui, "people");
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -642,6 +642,8 @@ pub struct UiState {
     /// is playing there.
     pub viewer: Option<(String, Attachment)>,
     pub viewer_play: crate::chat::ViewerPlay,
+    /// Scrolling with the middle button (see `glide.rs`).
+    pub glide: crate::glide::Glide,
     /// Where each conversation is scrolled to, kept steady while things load (see `chat.rs`).
     pub chat_scroll: HashMap<(String, ChannelId), crate::chat::ChatScroll>,
     /// Each conversation's messages' heights as last laid out (see `chat::MsgHeight`).
@@ -893,6 +895,8 @@ pub struct PyrApp {
     pub poker: crate::poker::PokerUi,
     /// Compact mode: the slim window, and what's open in it.
     pub(crate) compact: crate::compact::Compact,
+    /// Where the window was left (see `place.rs`).
+    pub(crate) place: crate::place::Keeper,
 }
 
 impl PyrApp {
@@ -914,6 +918,7 @@ impl PyrApp {
         let ui = UiState { members_open: true, call_chat_open: false, gif_sizes, ..Default::default() };
         let looks = crate::looks::Looks::new(engine.shared.config_dir.clone());
         let updating = crate::updating::Updating::preview(engine.shared.config_dir.clone());
+        let place = crate::place::Keeper::new(&engine.shared.config_dir);
         PyrApp {
             looks,
             engine,
@@ -948,6 +953,7 @@ impl PyrApp {
             invite_lookups: Default::default(),
             poker: Default::default(),
             compact: Default::default(),
+            place,
         }
     }
 
@@ -1726,25 +1732,21 @@ impl eframe::App for PyrApp {
         }
     }
 
-    #[cfg(all(feature = "shots", not(target_os = "linux")))]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(all(feature = "shots", not(target_os = "linux")))]
         self.ui.shots.click(raw_input);
-    }
-
-    /// (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
-    /// them there on X11 and Windows (see `images::wayland_drops`).
-    #[cfg(target_os = "linux")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
+        // them there on X11 and Windows (see `images::wayland_drops`).
+        #[cfg(target_os = "linux")]
         crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
-    }
-
-    /// Development builds only (`PYR_DEV_KEEP_MOUSE`): the mouse is never said to have left the window. On a desktop nobody
-    /// sees it's posted to the window, and Windows, which knows better, says so after every move: nothing could be dragged.
-    #[cfg(all(windows, debug_assertions, not(feature = "shots")))]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Development builds only (`PYR_DEV_KEEP_MOUSE`): the mouse is never said to have left the window. On a desktop nobody
+        // sees it's posted to the window, and Windows, which knows better, says so after every move: nothing could be dragged.
+        #[cfg(all(windows, debug_assertions, not(feature = "shots")))]
         if pyr_proto::env_set("DEV_KEEP_MOUSE") {
             raw_input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
         }
+        // (0.16.29) What ends a middle-click scroll ends that, and does nothing else.
+        self.ui.glide.hear(ctx.cumulative_pass_nr(), raw_input);
     }
 
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
@@ -2136,6 +2138,9 @@ impl eframe::App for PyrApp {
             }
         }
         self.compact_step(ctx);
+        // (0.16.29) Where the window is, for the next time Pyr opens.
+        let other = self.compact.busy() || self.covered();
+        self.place.look(ctx, other, crate::compact::before_maximized);
         {
             let covered = self.covered();
             let (chip, updater) = (&mut self.update_chip, &self.updater);
@@ -2255,6 +2260,7 @@ impl eframe::App for PyrApp {
         self.tube = None;
         self.plugins.programs.close_all();
         self.keep_desk_place();
+        self.place.leave();
         self.engine.shutdown();
         // (A video that was playing: its browser and its folder go with Pyr.)
         crate::webview::settle(Duration::from_millis(800));
@@ -3600,6 +3606,7 @@ impl PyrApp {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(8.0);
             self.channel_list(ui, st, s, false, acts);
+            self.ui.glide.here(ui, "channels");
         });
     }
 
@@ -4561,6 +4568,7 @@ impl PyrApp {
                 }
                 ui.add_space(12.0);
             }
+            self.ui.glide.here(ui, "members");
         });
     }
 

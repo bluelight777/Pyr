@@ -36,6 +36,7 @@ mod game_bridge;
 mod giphy;
 mod graphics;
 mod klipy;
+mod glide;
 mod held;
 mod home;
 mod soundboard;
@@ -58,6 +59,7 @@ mod server_card;
 mod server_gifs;
 mod server_menu;
 mod pieces;
+mod place;
 mod play_invites;
 mod plugins;
 mod props;
@@ -252,7 +254,9 @@ fn main() -> eframe::Result<()> {
     // Started with Windows: stay in the tray (the icon opens the window), like Discord.
     let hidden = autostart && cfg!(windows) && start_settings.start_hidden;
     // (As big as it was left: the full window, or compact mode's slim one.)
-    let viewport = compact::window(&start_settings)
+    // (0.16.29: and the full one where it was left, maximized if it was.)
+    let left = place::read(&config_dir).filter(|_| !start_settings.compact);
+    let viewport = place::window(compact::window(&start_settings), left)
         .with_visible(!hidden)
         .with_title(&title)
         // Windows: Pyr's own dark title strip (titlebar.rs) is the window's frame, in place of the white one.

@@ -525,6 +525,7 @@ impl PyrApp {
                         self.pending_message(ui, st, &key, channel, p, acts);
                     }
                     ui.add_space(6.0);
+                    self.ui.glide.here(ui, ("messages", &key, channel));
                 });
             self.ui.load_rect = None;
             if chat_diag().0

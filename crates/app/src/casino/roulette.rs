@@ -175,7 +175,7 @@ impl PyrApp {
         {
             let (a, out) = ball(*a0, o.pocket as usize, hops(r), spin_t);
             let rad = wheel_d / 2.0;
-            let br = rad * (0.62 + 0.26 * out);
+            let br = rad * ball_at(out);
             p.circle_filled(wc + vec2(a.cos(), a.sin()) * br + vec2(1.5, 2.5), rad * 0.035, Color32::from_black_alpha(120));
             p.circle_filled(wc + vec2(a.cos(), a.sin()) * br, rad * 0.035, Color32::WHITE);
             if done && !settled {
@@ -308,7 +308,7 @@ impl PyrApp {
     fn roulette_layout(&mut self, ui: &mut egui::Ui, lay: Rect, hit: Option<u8>, done: bool) {
         let p = ui.painter().clone();
         let board = Board::new(lay);
-        board.draw(&p, hit);
+        board.draw(&p, hit, false);
         // Where the pointer is: which bet, its numbers lit.
         let pointer = ui.ctx().pointer_hover_pos();
         let hovered = pointer.and_then(|q| board.spot_at(q));
@@ -447,12 +447,15 @@ impl Board {
         Rect::from_min_size(pos2(self.grid.left() + i * self.cw, self.grid.top() + j * self.chh), vec2(self.cw, self.chh))
     }
 
-    /// The felt, the numbers and the outside bets; `hit` outlined.
-    pub fn draw(&self, p: &egui::Painter, hit: Option<u8>) {
+    /// The felt, the numbers and the outside bets; `hit` outlined. `printed`: on a table's cloth, which is there already.
+    pub fn draw(&self, p: &egui::Painter, hit: Option<u8>, printed: bool) {
         let (cw, chh) = (self.cw, self.chh);
-        p.rect_filled(self.felt, theme::r(10), Color32::from_rgb(0x0e, 0x5e, 0x38));
-        p.rect_stroke(self.felt, theme::r(10), Stroke::new(2.0f32, col::GOLD_DARK), StrokeKind::Inside);
-        let line = Stroke::new(1.5f32, Color32::from_white_alpha(170));
+        if !printed {
+            p.rect_filled(self.felt, theme::r(10), Color32::from_rgb(0x0e, 0x5e, 0x38));
+            p.rect_stroke(self.felt, theme::r(10), Stroke::new(2.0f32, col::GOLD_DARK), StrokeKind::Inside);
+        }
+        let print = |size: f32| theme::display_font("anton", size);
+        let line = Stroke::new(1.5f32, Color32::from_white_alpha(190));
         for i in 0..12 {
             for j in 0..3 {
                 let n = Self::num_at(i, j);
@@ -460,7 +463,7 @@ impl Board {
                 p.rect_stroke(r, 0, line, StrokeKind::Inside);
                 let color = if rl::is_red(n) { col::RED } else { Color32::from_rgb(0x16, 0x16, 0x1a) };
                 p.add(egui::epaint::EllipseShape::filled(r.center(), vec2(cw * 0.32, chh * 0.34), color));
-                p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), theme::bold_font(cw * 0.3), Color32::WHITE);
+                p.text(r.center(), Align2::CENTER_CENTER, n.to_string(), print(cw * 0.34), Color32::WHITE);
                 if hit == Some(n) {
                     p.rect_stroke(r.shrink(2.0), 0, Stroke::new(3.0f32, col::GOLD2), StrokeKind::Inside);
                 }
@@ -468,19 +471,19 @@ impl Board {
         }
         p.rect_stroke(self.zero, 0, line, StrokeKind::Inside);
         p.add(egui::epaint::EllipseShape::filled(self.zero.center(), vec2(cw * 0.32, chh * 0.5), col::GREEN));
-        p.text(self.zero.center(), Align2::CENTER_CENTER, "0", theme::bold_font(cw * 0.34), Color32::WHITE);
+        p.text(self.zero.center(), Align2::CENTER_CENTER, "0", print(cw * 0.40), Color32::WHITE);
         if hit == Some(0) {
             p.rect_stroke(self.zero.shrink(2.0), 0, Stroke::new(3.0f32, col::GOLD2), StrokeKind::Inside);
         }
         for j in 0..3 {
             let r = Rect::from_min_size(pos2(self.cols.left(), self.cols.top() + j as f32 * chh), vec2(cw, chh));
             p.rect_stroke(r, 0, line, StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, "2 to 1", theme::bold_font(cw * 0.2), Color32::WHITE);
+            p.text(r.center(), Align2::CENTER_CENTER, "2 TO 1", print(cw * 0.25), Color32::WHITE);
         }
         for d in 0..3 {
             let r = Rect::from_min_size(pos2(self.dozens.left() + d as f32 * cw * 4.0, self.dozens.top()), vec2(cw * 4.0, self.dozens.height()));
             p.rect_stroke(r, 0, line, StrokeKind::Inside);
-            p.text(r.center(), Align2::CENTER_CENTER, ["1st 12", "2nd 12", "3rd 12"][d], theme::bold_font(cw * 0.26), Color32::WHITE);
+            p.text(r.center(), Align2::CENTER_CENTER, ["1ST 12", "2ND 12", "3RD 12"][d], print(cw * 0.30), Color32::WHITE);
         }
         for (k, (label, spot)) in OUTS.iter().enumerate() {
             let r = Rect::from_min_size(pos2(self.outside.left() + k as f32 * cw * 2.0, self.outside.top()), vec2(cw * 2.0, self.outside.height()));
@@ -492,7 +495,7 @@ impl Board {
                     p.add(Shape::convex_polygon(vec![c + vec2(0.0, -h), c + vec2(w, 0.0), c + vec2(0.0, h), c + vec2(-w, 0.0)], if *spot == Spot::Red { col::RED } else { Color32::from_rgb(0x16, 0x16, 0x1a) }, Stroke::new(1.0f32, Color32::WHITE)));
                 }
                 _ => {
-                    p.text(r.center(), Align2::CENTER_CENTER, *label, theme::bold_font(cw * 0.26), Color32::WHITE);
+                    p.text(r.center(), Align2::CENTER_CENTER, *label, print(cw * 0.30), Color32::WHITE);
                 }
             }
         }
@@ -633,8 +636,34 @@ pub(super) fn number_color(n: u8) -> Color32 {
     }
 }
 
-/// The wheel: its wooden bowl, the ball track, 37 pockets in order, and the turret.
+/// How far from the wheel's middle the ball is (of its half), so far `out` of its pocket: down in one, 0.62; at a diamond on its way, 0.83;
+/// on its track, 0.905.
+pub(super) fn ball_at(out: f32) -> f32 {
+    0.62 + 0.5 * out - 0.215 * out * out
+}
+
+/// The wheel: its wooden bowl, the ball track, 37 pockets in order, and the turret. (0.16.29: pictures of one, from a model,
+/// `rebuild/tools/release-0.16.29/wheel.py`: the bowl stands still, the rotor turns in it.)
 pub(super) fn draw_wheel(p: &egui::Painter, c: Pos2, r: f32, angle: f32) {
+    let whole = Rect::from_center_size(c, vec2(2.0, 2.0) * r * 1.02);
+    if let (Some((bowl, at)), Some((rotor, _))) = (super::sharp::tex(p, "wheel-bowl", (0, 1), whole, (0.5, 0.5)), super::sharp::tex(p, "wheel-rotor", (0, 1), whole, (0.5, 0.5))) {
+        p.add(egui::epaint::RectShape::filled(Rect::from_center_size(c + vec2(0.0, r * 0.07), vec2(1.94, 1.94) * r), egui::CornerRadius::same((r * 0.97).min(255.0) as u8), Color32::from_black_alpha(190)).with_blur_width(r * 0.16));
+        let all = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        p.image(bowl.id(), at, all, Color32::WHITE);
+        // (It's drawn with its first pocket's start to the right: turned on from there.)
+        let mut m = egui::Mesh::with_texture(rotor.id());
+        let turn = egui::emath::Rot2::from_angle(angle);
+        let half = at.width() / 2.0;
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            m.vertices.push(egui::epaint::Vertex { pos: at.center() + turn * vec2(x * half, y * half), uv: pos2(0.5 + 0.5 * x, 0.5 + 0.5 * y), color: Color32::WHITE });
+        }
+        m.add_triangle(0, 1, 2);
+        m.add_triangle(0, 2, 3);
+        p.add(Shape::mesh(m));
+        // The light over the table on it, which doesn't turn.
+        radial(p, c + vec2(-r * 0.24, -r * 0.30), r * 0.52, Color32::from_rgba_premultiplied(30, 28, 22, 0), Color32::TRANSPARENT);
+        return;
+    }
     p.circle_filled(c + vec2(0.0, 8.0), r * 1.02, Color32::from_black_alpha(120));
     radial(p, c, r, Color32::from_rgb(0x8a, 0x52, 0x26), Color32::from_rgb(0x3a, 0x1e, 0x0c));
     p.circle_stroke(c, r, Stroke::new(3.0f32, col::GOLD_DARK));
@@ -684,6 +713,13 @@ mod tests {
     /// The angle between two directions, -π to π.
     fn diff(a: f32, b: f32) -> f32 {
         (a - b + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI
+    }
+
+    /// The ball's always between its pocket and its track, further out the higher it is; at the diamond it's over the diamonds.
+    #[test]
+    fn the_ball_is_where_the_wheel_has_it() {
+        assert!((ball_at(0.0) - 0.62).abs() < 1e-6 && (ball_at(1.0) - 0.905).abs() < 1e-6 && (0.80..0.875).contains(&ball_at(0.55)));
+        assert!((0..100).all(|i| ball_at((i + 1) as f32 / 100.0) > ball_at(i as f32 / 100.0)));
     }
 
     #[test]

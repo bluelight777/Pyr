@@ -1146,6 +1146,8 @@ fn create_window(
 
     let window = egui_winit::create_window(egui_ctx, event_loop, &viewport_builder)?;
     epi_integration::apply_window_settings(&window, window_settings);
+    // (Pyr, 0.16.29: where it was left.)
+    crate::place::put(&window);
     Ok((window, viewport_builder))
 }
 
