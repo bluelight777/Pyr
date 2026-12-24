@@ -22,8 +22,8 @@
 <title>Pyr: voice, video and chat for your group, on your own server</title>
 <meta name="description" content="Pyr is a free app for your group: voice channels, webcams, 1080p60 screen sharing and Discord-style chat. No account to make, and a server your group owns.">
 <link rel="canonical" href="https://pyr.gg/">
-<meta name="theme-color" content="#ff7a3d">
-<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#0b1215">
+<meta name="color-scheme" content="dark light">
 <link rel="icon" type="image/png" sizes="64x64" href="assets/img/favicon-64.png">
 <link rel="icon" type="image/png" sizes="256x256" href="pyr-icon.png">
 <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
@@ -41,6 +41,7 @@
 <meta name="twitter:description" content="Voice channels, webcams, free 1080p60 screen sharing and Discord-style chat. No account to make.">
 <meta name="twitter:image" content="https://pyr.gg/assets/img/og.jpg">
 <link rel="preload" href="assets/fonts/bricolage-grotesque.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/fonts/instrument-serif-italic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <script type="application/ld+json">
 {
@@ -58,498 +59,174 @@
   "publisher": { "@type": "Organization", "name": "Firelit Games, LLC", "url": "https://firelitgames.com/" }
 }
 </script>
-<script>document.documentElement.classList.add("js");</script>
+<script>document.documentElement.classList.add("js"); try { if (localStorage.getItem("pyr-day") === "1") document.documentElement.classList.add("day"); } catch (e) {}</script>
 <style>
 @font-face { font-family: "Bricolage"; src: url(assets/fonts/bricolage-grotesque.woff2) format("woff2"); font-weight: 200 800; font-display: swap; }
+@font-face { font-family: "Instrument Serif"; src: url(assets/fonts/instrument-serif-italic.woff2) format("woff2"); font-style: italic; font-display: swap; }
 @font-face { font-family: "Inter"; src: url(assets/fonts/inter.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
-@font-face { font-family: "Instrument Serif"; src: url(assets/fonts/instrument-serif-italic.woff2) format("woff2"); font-style: italic; font-weight: 400; font-display: swap; }
-
+@font-face { font-family: "Poppins"; src: url(assets/fonts/poppins.woff2) format("woff2"); font-display: swap; } @font-face { font-family: "Poppins"; src: url(assets/fonts/poppins-bold.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "DejaVu Mono"; src: url(assets/fonts/dejavu-mono.woff2) format("woff2"); font-display: swap; } @font-face { font-family: "DejaVu Mono"; src: url(assets/fonts/dejavu-mono-bold.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+@font-face { font-family: "Vollkorn"; src: url(assets/fonts/vollkorn.woff2) format("woff2"); font-display: swap; } @font-face { font-family: "Vollkorn"; src: url(assets/fonts/vollkorn-bold.woff2) format("woff2"); font-weight: 700; font-display: swap; }
 :root {
-  --bg: #100c0a; --bg-2: #16110e; --panel: #1d1714; --panel-2: #251e1a; --raise: #2e2621;
-  --line: rgba(255, 214, 180, .08); --line-2: rgba(255, 214, 180, .15);
-  --text: #f6eee7; --body: #dccfc4; --muted: #ad9e91; --dim: #8f8175;
-  --ember: #ff7a3d; --ember-2: #ffb347; --ember-3: #ff5b3a; --glow: #ffa94d;
-  --live: #e5484d; --online: #6cc070; --link: #ffb48a;
-  --display: "Bricolage", "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  --serif: "Instrument Serif", Georgia, "Times New Roman", serif;
-  --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
-  --radius: 22px; --wrap: 1200px; --gutter: clamp(16px, 4vw, 32px);
+  --night: #0b1215; --raise: #132024; --raise-2: #1b2b30; --line: rgba(196, 226, 230, .11); --line-2: rgba(196, 226, 230, .2);
+  --text: #f4f1ea; --body: #b9c6c7; --muted: #93a3a5; --dim: #7f9093;
+  --ember: #ff7a3d; --ember-2: #ffb25c; --ink: #17100b; --online: #6cc58a;
+  --display: "Bricolage", "Inter", system-ui, "Segoe UI", sans-serif; --sans: "Inter", system-ui, "Segoe UI", Roboto, sans-serif; --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, monospace;
   --ease: cubic-bezier(.2, .8, .2, 1);
+  --btn: rgba(16, 28, 32, .82); --card: rgb(13 22 25 / .93); --code: #6f9a9e; --lead: #d5dedd;
+  --p-bg: #17302e; --p-body: #b7c8c1; --p-ink: #f6f1e6; --p-hot: #ff9259; --p-line: rgba(214, 236, 226, .18); --p-dim: #94aaa1; color-scheme: dark;
 }
+/* daytime: warm paper for the page (the comparison stays dark green in both) */
+.day { --night: #f4efe5; --raise: #fffcf6; --raise-2: #e9e1d2; --line: rgba(40, 52, 44, .14); --line-2: rgba(40, 52, 44, .24); --text: #1c2622; --body: #46534d; --muted: #66716a; --dim: #6d776f; --ember: #f0692a; --ember-2: #b0430f; --online: #2f9a5c;
+  --btn: rgba(255, 252, 246, .86); --card: rgb(255 252 246 / .95); --code: #3f7479; --lead: #2f3d3a; color-scheme: light; }
+.turning :is(.top a, #say h1, #say p, #say li, #final h2, #final p, .btn, #win h2) { transition: background-color .9s, color .9s, border-color .9s; } ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .5s; }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 84px; }
-body { margin: 0; background: var(--bg); color: var(--body); font: 400 17px/1.6 var(--sans); overflow-x: hidden;
-       -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; text-rendering: optimizeLegibility; }
-img { max-width: 100%; height: auto; display: block; }
-a { color: var(--link); text-decoration-thickness: 1px; text-underline-offset: 3px; }
-a:hover { color: #ffd2b5; }
-:focus-visible { outline: 2px solid var(--ember-2); outline-offset: 3px; border-radius: 6px; }
-::selection { background: rgba(255, 122, 61, .35); color: #fff; }
-h1, h2, h3 { font-family: var(--display); color: var(--text); margin: 0; letter-spacing: -.025em; font-weight: 750; }
-p { margin: 0; }
-em.serif, .serif { font-family: var(--serif); font-style: italic; font-weight: 400; letter-spacing: -.01em; }
-.wrap { width: 100%; max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gutter); }
-.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-.skip { position: absolute; left: 12px; top: -60px; z-index: 100; background: var(--ember); color: #1b120c; padding: 10px 14px; border-radius: 10px; font-weight: 700; }
-.skip:focus { top: 12px; }
-.fire-text { background: linear-gradient(100deg, #ffd08a 0%, var(--ember-2) 30%, var(--ember) 62%, var(--ember-3) 100%);
-             -webkit-background-clip: text; background-clip: text; color: transparent; }
+/* the lit words, from the first pyr.gg */ h1 em, h2 em { font: italic 400 1.13em/.8 "Instrument Serif", Georgia, serif; letter-spacing: -.015em; white-space: nowrap; padding: .1em .08em .16em .02em; margin: -.1em -.08em -.16em -.02em; background: linear-gradient(100deg, #ffc566, #ff9a48 45%, #ff5d3a); -webkit-background-clip: text; background-clip: text; color: transparent; } .day :is(h1, h2) em { background-image: linear-gradient(100deg, #e8710f, #dd4a17 55%, #c22f1c); }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; scroll-padding-top: 40px; background: var(--night); }
+body { margin: 0; color: var(--body); font: 400 18px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+img { max-width: 100%; height: auto; display: block; } p { margin: 0; max-width: 56ch; text-wrap: pretty; }
+a { color: var(--text); text-decoration-thickness: 1px; text-underline-offset: 4px; } a:hover { color: var(--ember-2); }
+:focus-visible { outline: 2px solid var(--ember-2); outline-offset: 3px; border-radius: 6px; } ::selection { background: var(--ember); color: var(--ink); }
+h1, h2, h3 { font-family: var(--display); color: var(--text); margin: 0; text-wrap: balance; }
+h2 { font-size: clamp(36px, 4.5vw, 66px); line-height: 1.02; letter-spacing: -.025em; font-weight: 750; } h3 { font-size: 21px; line-height: 1.25; letter-spacing: -.015em; font-weight: 700; }
+code { font: 500 .88em var(--mono); color: var(--text); }
+.wrap { width: 100%; max-width: 1240px; margin: 0 auto; padding: 0 clamp(20px, 3.4vw, 40px); }
+.vh, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .skip:focus { position: fixed; left: 12px; top: 12px; z-index: 50; background: var(--text); color: var(--ink); padding: 10px 16px; border-radius: 99px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; min-height: 54px; padding: 9px 26px; border-radius: 99px; border: 1px solid var(--line-2); background: var(--btn); color: var(--text); font: 650 16px/1.2 var(--sans); text-decoration: none; text-align: center; cursor: pointer; transition: background .15s, transform .15s; }
+.btn:hover { background: var(--raise-2); color: var(--text); } .btn:active { transform: scale(.975); } .btn-fire, .day .btn-fire { background: var(--ember); border-color: transparent; color: var(--ink); } .btn-fire:hover { background: #ff935e; color: var(--ink); } .btn-small { min-height: 42px; padding: 6px 20px; font-size: 15px; } .btn-ghost { background: none; }
+.two { display: grid; gap: 3px; } .two small { font-weight: 500; font-size: 12.5px; opacity: .78; } .cta { display: flex; flex-wrap: wrap; gap: 10px; }
+.mobile-cta, .mac-note, .is-mobile .desk-cta { display: none; } .is-mobile .mobile-cta { display: flex; } .is-mac .mac-note { display: block; }
 
-/* ---------- buttons */
-.btn { --h: 52px; display: inline-flex; align-items: center; justify-content: center; gap: 12px; min-height: var(--h); padding: 0 22px;
-       border-radius: 14px; font: 650 16px/1.15 var(--sans); text-decoration: none; color: var(--text); background: rgba(255, 236, 220, .06);
-       border: 1px solid var(--line-2); cursor: pointer; transition: transform .25s var(--ease), box-shadow .25s var(--ease), background .25s, border-color .25s; }
-.btn:hover { background: rgba(255, 236, 220, .1); color: #fff; border-color: rgba(255, 214, 180, .25); transform: translateY(-1px); }
-.btn:active { transform: translateY(0); }
-.btn svg { width: 20px; height: 20px; flex: none; }
-.btn .two { display: flex; flex-direction: column; align-items: flex-start; text-align: left; }
-.btn .two small { font: 500 12.5px/1.3 var(--sans); opacity: .78; margin-top: 2px; }
-.btn-fire { --h: 60px; padding: 0 26px 0 22px; color: #1d120b; border: 0; font-size: 17px;
-            background: linear-gradient(180deg, #ffc27a 0%, #ff9a4d 45%, var(--ember) 100%);
-            box-shadow: inset 0 1px 0 rgba(255, 255, 255, .55), inset 0 -2px 0 rgba(140, 40, 0, .25), 0 12px 32px -10px rgba(255, 110, 50, .75), 0 0 0 1px rgba(255, 150, 80, .45); }
-.btn-fire:hover { color: #160d07; background: linear-gradient(180deg, #ffd093 0%, #ffa75c 45%, #ff8447 100%);
-                  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .6), inset 0 -2px 0 rgba(140, 40, 0, .25), 0 18px 44px -12px rgba(255, 110, 50, .9), 0 0 0 1px rgba(255, 170, 100, .6); }
-.btn-small { --h: 40px; padding: 0 16px; font-size: 14.5px; border-radius: 11px; }
-.btn-fire.btn-small { --h: 40px; padding: 0 16px; }
-.btn-ghost { background: transparent; }
+.top { position: fixed; inset: 0 0 auto; z-index: 20; transition: transform .35s var(--ease), background .25s; } .top.away { transform: translateY(-100%); } .top.over { background: var(--night); }
+.top .wrap { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; height: 72px; }
+.brand { display: inline-flex; align-items: center; gap: 10px; justify-self: start; font: 800 23px/1 var(--display); letter-spacing: -.03em; color: var(--text); text-decoration: none; } .brand:hover { color: var(--text); } .brand span { display: flex; align-items: baseline; gap: 10px; white-space: nowrap; } .brand small { font: 500 14px/1 var(--sans); letter-spacing: 0; color: var(--lead); opacity: .8; }
+.nav { display: flex; } .nav a { padding: 10px 15px; border-radius: 99px; font-size: 15px; font-weight: 550; text-decoration: none; } .nav a:hover { background: rgba(196, 226, 230, .1); color: var(--text); }
 
-/* ---------- header */
-.top { position: fixed; inset: 0 0 auto; z-index: 50; transition: background .3s, box-shadow .3s, backdrop-filter .3s; }
-.top.scrolled { background: rgba(16, 12, 10, .78); -webkit-backdrop-filter: saturate(1.4) blur(14px); backdrop-filter: saturate(1.4) blur(14px); box-shadow: 0 1px 0 var(--line); }
-.top .wrap { display: flex; align-items: center; gap: 28px; height: 68px; }
-.brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font: 750 20px/1 var(--display); letter-spacing: -.02em; }
-.brand img { width: 34px; height: 34px; border-radius: 9px; }
-.brand span { font: 500 12.5px/1 var(--sans); color: var(--dim); letter-spacing: 0; margin-left: 2px; }
-.nav { display: flex; gap: 26px; margin-left: 12px; }
-.nav a { color: var(--muted); text-decoration: none; font-size: 15px; font-weight: 500; transition: color .2s; }
-.nav a:hover { color: var(--text); }
-.top .btn { margin-left: auto; }
-@media (max-width: 860px) { .nav, .brand span { display: none; } }
+/* ---------- the clearing ---------- */
+#scene { position: fixed; inset: 0; overflow: hidden; background: #13242a; contain: strict; --day: 0; }
+#scene > * { position: absolute; } #scene canvas[data-d] { left: 0; top: 0; will-change: transform; } #air { inset: 0; width: 100%; height: 100%; }
+#sky, #dawn, #dark { inset: 0; } #dawn { opacity: 0; background: linear-gradient(#152c3a, #3d5a66 40%, #c08a6c 72%, #e8a877 84%); } .day #dawn { background: linear-gradient(#6f9dbd, #b9c4c4 36%, #ffcf9a 70%, #ff9d62 86%); }
+#sun, #moon { left: 0; top: 0; border-radius: 50%; opacity: 0; will-change: transform; } #sun { background: #fff4cf; box-shadow: 0 0 60px 24px rgb(255 226 150 / .75), 0 0 220px 110px rgb(255 190 96 / .38); } #moon { background: radial-gradient(circle at 34% 38%, #cfdadb 0 9%, transparent 10%), radial-gradient(circle at 62% 60%, #d3dddd 0 13%, transparent 14%), radial-gradient(circle at 60% 26%, #d5dfdf 0 6%, transparent 7%), #eef3ee; box-shadow: 0 0 90px 24px rgb(200 226 232 / .2); }
+#dark { background: #04080a; }
+#glow { left: -60vmax; top: -60vmax; width: 120vmax; height: 120vmax; background: radial-gradient(closest-side, rgba(255, 128, 50, .30), rgba(255, 100, 40, .10) 34%, rgba(255, 90, 40, 0) 72%); will-change: transform, opacity; }
+#fire { inset: 0; width: 100%; height: 100%; }
+main { position: relative; } .page { position: relative; background: var(--night); }
+#film { position: relative; height: 230vh; } .pin { position: sticky; top: 0; height: 100vh; height: 100lvh; overflow: hidden; } .pin > * { position: absolute; }
+#say { inset: 0; margin: 0 auto; padding-top: clamp(96px, 13vh, 150px); display: flex; flex-direction: column; align-items: center; text-align: center; }
+h1 { font-size: clamp(44px, min(7.4vw, 11.4vh), 112px); line-height: .95; letter-spacing: -.035em; font-weight: 800; max-width: 11.5em; }
+.lead { font-size: 21px; line-height: 1.5; color: var(--lead); margin: 22px 0 14px; } .promise { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px 28px; list-style: none; margin: 0 0 28px; padding: 0; color: var(--text); font-size: 17px; font-weight: 650; } #say .cta { justify-content: center; } .mac-note { font-size: 14px; color: var(--muted); margin-top: 16px; }
+#crew { left: 0; top: 0; width: 0; height: 0; --u: 1; } .pal { position: absolute; left: calc(var(--x) * var(--u) * 1px); top: calc(var(--y) * var(--u) * 1px); width: calc(92px * var(--u) * var(--s, 1)); transform: translate(-50%, -100%); } .pal svg { display: block; width: 100%; overflow: visible; }
+.pal .ring { fill: none; stroke: var(--online); stroke-width: 4; opacity: 0; transition: opacity .2s; } .pal.on .ring { opacity: 1; }
+/* at the end of the page one seat is empty */ .seat .gone .me { opacity: 0; } .seat:not(.here) .pal p, .seat:not(.here) .ring, .here .pal:not(.gone) :is(p, .ring) { display: none; } .gone .me { transform: translate(150px, -6px); transition: transform .8s var(--ease), opacity .35s; } :is(#crew:not(.seat), .here) .gone .me { opacity: 1; transform: none; }
+.pal p { position: absolute; bottom: calc(100% + 8px); left: 50%; width: max-content; max-width: 210px; padding: 9px 15px; border-radius: 18px; background: #fffaf0; color: #14191a; font-size: 15.5px; line-height: 1.35; font-weight: 550; --k: calc(1 / var(--z, 1)); transform: translate(-50%, 8px) scale(calc(var(--k) * .9)); transform-origin: 50% 100%; opacity: 0; transition: opacity .18s, transform .34s var(--ease); box-shadow: 0 6px 24px rgb(0 0 0 / .18); } .pal.on p { opacity: 1; transform: translate(-50%, 0) scale(var(--k)); }
+.pal .dots { display: flex; gap: 5px; padding: 14px 15px; } .dots i { width: 7px; height: 7px; border-radius: 50%; background: #7c8684; animation: hop 1s ease-in-out infinite; } .dots i:nth-child(2) { animation-delay: .14s; } .dots i:nth-child(3) { animation-delay: .28s; } @keyframes hop { 30% { transform: translateY(-5px); background: #2c3634; } 60% { transform: none; } }
+.pal stop { transition: stop-color 1.6s .5s; } .s1 { stop-color: #cf6a33; } .s2 { stop-color: #6d3c29; } .s3 { stop-color: #2f2d2d; } .s4 { stop-color: #121c1f; } .day .s1 { stop-color: #b98a62; } .day .s2 { stop-color: #5f6a68; } .day .s3 { stop-color: #42555a; } .day .s4 { stop-color: #33464c; }
+.smoke { position: absolute; opacity: var(--day); } .smoke i { position: absolute; left: calc(-34px * var(--u)); top: calc(-110px * var(--u)); width: calc(68px * var(--u)); height: calc(68px * var(--u)); border-radius: 50%; background: radial-gradient(closest-side, rgb(236 236 230 / .5), rgb(236 236 230 / 0)); animation: drift 7s linear infinite; } .smoke i:nth-child(2) { animation-delay: -1.4s; } .smoke i:nth-child(3) { animation-delay: -2.8s; } .smoke i:nth-child(4) { animation-delay: -4.2s; } .smoke i:nth-child(5) { animation-delay: -5.6s; }
+@keyframes drift { from { transform: scale(.5); opacity: 0; } 18% { opacity: .9; } 60% { transform: translate(calc(46px * var(--u)), calc(-250px * var(--u))) scale(2); } to { transform: translate(calc(120px * var(--u)), calc(-430px * var(--u))) scale(3.4); opacity: 0; } }
+/* the switch: a small sky with the sun or the moon in it */
+.top-r { display: flex; align-items: center; gap: 12px; justify-self: end; } #daylight { position: relative; width: 66px; height: 36px; padding: 0; border: 0; border-radius: 99px; overflow: hidden; cursor: pointer; background: linear-gradient(#ff9d62, #ffd28f 33%, #8cc4dc 34%, #cfe6dc 62%, #13252d 66%, #2b4b50) 0 100% / 100% 300%; box-shadow: inset 0 0 0 1px var(--line-2); transition: background-position .9s var(--ease); }
+#daylight::after { content: ""; position: absolute; inset: auto -4px -9px; height: 20px; border-radius: 50% 50% 0 0; background: #0b1a1d; transition: background .9s; } #daylight i { position: absolute; left: 7px; top: 6px; width: 20px; height: 20px; border-radius: 50%; background: #eef3ee; box-shadow: 0 0 10px rgb(220 236 238 / .5); transition: transform .9s var(--ease), background .6s, box-shadow .6s; }
+.day :is(.iso button i, .pieces [role=switch]):not([aria-checked=true] *, [aria-checked=true]) { background: #cfc6b4; } .day .iso button i::after, .day .pieces [role=switch] i { background: #fff; box-shadow: 0 1px 3px rgb(40 52 44 / .3); }
+.day .pieces select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%2346534d' stroke-width='1.6'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E"); }
+.day #daylight { background-position: 0 50%; } .day #daylight::after { background: #5f8a5c; } .day #daylight i { transform: translateX(32px); background: #fff0b8; box-shadow: 0 0 14px 4px rgb(255 220 130 / .9); } #daylight:active { scale: .95; }
+#win { inset: 0; display: grid; align-content: center; visibility: hidden; } #win .wrap { display: grid; justify-items: center; gap: clamp(20px, 3.6vh, 40px); padding-top: 40px; text-align: center; } #win h2 { font-size: clamp(30px, 3.9vw, 56px); } #win .app { width: min(100%, 104vh); overflow: hidden; border-radius: 12px; box-shadow: 0 0 0 1px var(--line-2), 0 -30px 140px -10px rgb(255 122 61 / .42); }
+.still #film { height: auto; } .still .pin { position: relative; height: auto; } .still #say { position: relative; min-height: 100vh; } .still #win { position: relative; visibility: visible; background: var(--night); padding: 60px 0; } .still #scene { position: absolute; height: 100vh; } .no-fire #glow { opacity: 1 !important; }
 
-/* ---------- an invite (pyr.gg/<code>): its own screen, like a door with the name on it */
-.join { display: none; position: relative; z-index: 2; min-height: 100vh; padding: 110px var(--gutter) 60px; }
-.inviting .join { display: flex; align-items: flex-start; justify-content: center; }
-.inviting main > section:not(.join), .inviting footer, .inviting .nav { display: none; }
-.join-card { width: 100%; max-width: 520px; padding: 34px 32px 28px; border-radius: 26px; text-align: center;
-  background: linear-gradient(180deg, rgba(46, 38, 33, .92), rgba(29, 23, 20, .94)); border: 1px solid var(--line-2);
-  box-shadow: 0 40px 90px -30px rgba(0, 0, 0, .8), 0 0 0 1px rgba(255, 150, 80, .06), 0 0 120px -40px rgba(255, 122, 61, .35);
-  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
-.join-badge { width: 86px; height: 86px; margin: 0 auto 16px; border-radius: 26px; display: grid; place-items: center;
-  font: 800 38px/1 var(--display); color: #1d120b; background: linear-gradient(160deg, #ffd08a, var(--ember) 70%, var(--ember-3));
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .5), 0 14px 40px -12px rgba(255, 110, 50, .8); }
-.join-badge.has-icon { background: none; box-shadow: 0 10px 30px rgba(0,0,0,.35); overflow: hidden; }
-.join-badge.has-icon img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.join-lead { color: var(--muted); font-size: 15px; }
-.join-name { margin: 4px 0 6px; font: 780 clamp(26px, 5vw, 34px)/1.15 var(--display); color: var(--text); letter-spacing: -.02em; overflow-wrap: anywhere; }
-.join-counts { color: var(--muted); font-size: 14px; display: flex; justify-content: center; gap: 16px; }
-.join-counts i { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: var(--online); }
-.join-counts i.all { background: var(--dim); }
-.join-counts .room b { color: var(--text); font: 700 15px/1 ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace; letter-spacing: .12em; margin-left: 4px; }
-.join-step { margin-top: 24px; }
-.join-step[hidden] { display: none; }
-.join-step .btn { width: 100%; }
-.join-step .btn + .btn, .join-step .btn + .row { margin-top: 10px; }
-.join-step .row { display: flex; gap: 10px; }
-.join-step .row .btn { flex: 1; margin-top: 0; }
-.join-note { margin-top: 12px; font-size: 13.5px; color: var(--muted); }
-.join-note b { color: var(--body); }
-.join-status { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--body); font-weight: 600; }
-.join-spin { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid rgba(255, 180, 120, .25); border-top-color: var(--ember-2); animation: spin .8s linear infinite; }
-@keyframes spin { to { transform: rotate(360deg); } }
-.join-ok { width: 46px; height: 46px; margin: 0 auto 10px; border-radius: 50%; display: grid; place-items: center; background: rgba(108, 192, 112, .16); color: var(--online); }
-.join-safe { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); text-align: left; }
-.join-safe summary { cursor: pointer; color: var(--muted); font-size: 13.5px; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 8px; }
-.join-safe summary::-webkit-details-marker { display: none; }
-.join-safe summary svg { width: 16px; height: 16px; color: var(--online); }
-.join-safe ul { margin: 10px 0 0; padding-left: 20px; font-size: 13.5px; color: var(--muted); }
-.join-safe li { margin: 6px 0; }
-.join-safe .hash { font: 500 11.5px/1.4 var(--mono); color: var(--dim); word-break: break-all; }
-.join-more { display: inline-block; margin-top: 18px; font-size: 13.5px; color: var(--dim); background: none; border: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-.join-more:hover { color: var(--body); }
+/* ---------- the page ---------- */
+.sec { padding: clamp(76px, 9.5vw, 138px) 0 0; } .page > .sec:last-child { padding-bottom: clamp(76px, 9.5vw, 138px); }
+.split-head { display: grid; grid-template-columns: 1.35fr 1fr; gap: 24px 72px; align-items: end; margin-bottom: 44px; } .note { font-size: 15px; color: var(--muted); margin-top: 20px; max-width: 74ch; } .note b { color: var(--text); font-weight: 600; }
+.two-col { display: grid; grid-template-columns: 1fr 1.15fr; gap: 40px 88px; align-items: center; } .two-col p + p { margin-top: 16px; } .two-col h2 + p { margin-top: 26px; } .two-col .cta { margin-top: 30px; }
+.fps { position: relative; border-radius: 14px; overflow: hidden; aspect-ratio: 16 / 9; background: #1b1420; } .fps canvas { width: 100%; height: 100%; display: block; }
+.fps .tag { position: absolute; top: 20px; font: 700 18px/1.2 var(--sans); color: #fff; text-shadow: 0 1px 10px rgb(0 0 0 / .55); pointer-events: none; } .fps .tag small { display: block; font-size: 14px; font-weight: 500; margin-top: 2px; } .fps .l { left: 24px; } .fps .r { right: 24px; text-align: right; }
+.fps input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y; } .fps .bar { position: absolute; top: 0; bottom: 0; left: var(--at); width: 3px; margin-left: -1.5px; background: #fff; pointer-events: none; } .fps .bar::after { content: ""; position: absolute; top: 50%; left: 50%; width: 14px; height: 54px; margin: -27px -7px; border-radius: 7px; background: #fff; } .fps input:focus-visible ~ .bar { box-shadow: 0 0 0 3px var(--ember); }
+.iso canvas { width: 100%; display: block; } .iso button { display: flex; align-items: center; gap: 14px; margin: 22px auto 0; background: none; border: 0; color: var(--text); font: 600 17px var(--sans); cursor: pointer; padding: 8px; } .iso button i { width: 58px; height: 34px; border-radius: 99px; background: var(--raise-2); position: relative; transition: background .25s; } .iso button i::after { content: ""; position: absolute; left: 4px; top: 4px; width: 26px; height: 26px; border-radius: 50%; background: var(--text); transition: transform .3s var(--ease); } .iso [aria-checked=true] i { background: var(--online); } .iso [aria-checked=true] i::after { transform: translateX(24px); }
+.cipher label { font-size: 15px; color: var(--muted); display: block; margin-bottom: 10px; } .cipher input { width: 100%; height: 76px; padding: 0 28px; border-radius: 99px; border: 1px solid var(--line-2); background: var(--raise); color: var(--text); font: 500 clamp(19px, 2.2vw, 28px) var(--sans); } .cipher input::placeholder { color: var(--dim); } .cipher input:focus { outline: 2px solid var(--ember); outline-offset: 0; border-radius: 99px; }
+.c-two { display: grid; grid-template-columns: 1fr 1.35fr; gap: 32px 72px; margin-top: 40px; } .c-two h3 { font: 500 15px var(--sans); color: var(--muted); letter-spacing: 0; margin-bottom: 16px; } .c-msg { display: flex; gap: 14px; color: var(--text); min-height: 4.8em; } .c-msg b { display: block; color: var(--ember-2); font-size: 16px; } .c-msg #c-plain { overflow-wrap: anywhere; } .av { width: 44px; height: 44px; flex: none; } #c-code { display: block; font: 500 clamp(15px, 1.5vw, 20px)/1.6 var(--mono); color: var(--code); overflow-wrap: anywhere; min-height: 6.4em; }
+.steps { list-style: none; counter-reset: s; margin: 44px 0 0; padding: 0; } .steps li { counter-increment: s; display: grid; grid-template-columns: 52px 1fr; padding: 22px 0; border-top: 1px solid var(--line); } .steps li::before { content: counter(s); grid-row: span 2; font: 750 30px/1 var(--display); color: var(--ember); } .steps p { margin-top: 5px; font-size: 17px; } .steps b { color: var(--text); font-weight: 600; } .shot { border-radius: 14px; width: 100%; } .how { align-items: start; } .how .shot { position: sticky; top: 90px; }
 
+.paper { position: relative; background: var(--p-bg); color: var(--p-body); padding: clamp(84px, 10vw, 150px) 0; } .paper h2, .paper b, .paper th, .paper a { color: var(--p-ink); } .paper output { color: var(--p-hot); display: inline-block; min-width: .62em; }
+.cost > input { width: 100%; height: 44px; margin: 34px 0 30px; appearance: none; background: none; cursor: grab; } .cost > input:active { cursor: grabbing; } .cost > input::-webkit-slider-runnable-track { height: 8px; border-radius: 4px; background: linear-gradient(var(--p-hot) 0 0) 0 / var(--at, 44%) 100% no-repeat var(--p-line); } .cost > input::-moz-range-track { height: 8px; border-radius: 4px; background: var(--p-line); } .cost > input::-moz-range-progress { height: 8px; border-radius: 4px; background: var(--p-hot); } .cost > input::-webkit-slider-thumb { appearance: none; width: 34px; height: 34px; margin-top: -13px; border-radius: 50%; border: 0; background: var(--p-ink); } .cost > input::-moz-range-thumb { width: 34px; height: 34px; border-radius: 50%; border: 0; background: var(--p-ink); } .paper :focus-visible { outline-color: var(--p-hot); }
+.bills { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 72px; } .bills b { display: block; font: 800 clamp(64px, 9.5vw, 142px)/.95 var(--display); letter-spacing: -.035em; font-variant-numeric: tabular-nums; } .bills span { display: block; margin-top: 14px; max-width: 32em; } .bills .ours b { color: var(--p-hot); }
+.paper table { width: 100%; border-collapse: collapse; margin-top: clamp(64px, 8vw, 110px); font-size: 17px; } .paper th, .paper td { text-align: left; padding: 16px 24px 16px 0; border-bottom: 1px solid var(--p-line); vertical-align: top; font-weight: 400; } .paper tbody th { width: 28%; font-weight: 600; } .paper thead th { font: 750 24px var(--display); letter-spacing: -.02em; } .paper td:nth-child(2) { color: var(--p-ink); font-weight: 600; } .paper td.no { color: var(--p-hot); } .ahead { margin-top: 34px; max-width: 70ch; } .sources { font-size: 13.5px; margin-top: 22px; max-width: 90ch; color: var(--p-dim); }
 
-/* ---------- hero */
-.hero { position: relative; isolation: isolate; padding: 118px 0 80px; overflow: hidden; }
-.hero::before { content: ""; position: absolute; z-index: -2; inset: 0; top: -1px;
-  -webkit-mask-image: linear-gradient(180deg, #000 72%, transparent); mask-image: linear-gradient(180deg, #000 72%, transparent);
-  background:
-    radial-gradient(900px 520px at 78% 58%, rgba(255, 110, 45, .22), transparent 65%),
-    radial-gradient(700px 420px at 10% 0%, rgba(255, 170, 90, .10), transparent 60%),
-    radial-gradient(1200px 500px at 50% 115%, rgba(255, 90, 40, .28), transparent 70%),
-    linear-gradient(180deg, rgba(13, 10, 8, .7) 0%, rgba(16, 12, 10, 0) 60%); }
-.hero::after { content: ""; position: absolute; z-index: -1; inset: 0; opacity: .5; pointer-events: none; mix-blend-mode: overlay;
-  -webkit-mask-image: linear-gradient(180deg, #000 60%, transparent); mask-image: linear-gradient(180deg, #000 60%, transparent);
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
-/* A campfire's sparks behind the whole page (see the script at the end). */
-#embers { position: fixed; inset: 0; width: 100%; height: 100%; z-index: -1; pointer-events: none; }
-.hero-grid { display: grid; grid-template-columns: minmax(0, .96fr) minmax(0, 1.14fr); gap: 44px; align-items: center; }
-.pill { display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px 6px 6px; border-radius: 999px; text-decoration: none;
-        background: rgba(255, 236, 220, .05); border: 1px solid var(--line-2); color: var(--body); font-size: 14px; font-weight: 500; transition: border-color .2s, background .2s; }
-.pill:hover { color: var(--text); border-color: rgba(255, 170, 110, .45); background: rgba(255, 140, 70, .08); }
-.pill b { padding: 3px 9px; border-radius: 999px; background: linear-gradient(180deg, #ffb067, var(--ember)); color: #1d120b; font-size: 12px; letter-spacing: .02em; }
-.pill i { font-style: normal; color: var(--ember-2); transition: transform .2s; }
-.pill:hover i { transform: translateX(3px); }
-.hero h1 { margin-top: 22px; font-size: clamp(40px, 4.9vw, 70px); line-height: 1; letter-spacing: -.032em; font-weight: 740; text-wrap: balance; }
-.hero h1 .serif { font-size: 1.12em; letter-spacing: -.02em; padding-right: .06em; }
-.lead { margin-top: 20px; font-size: clamp(18px, 1.5vw, 20px); line-height: 1.55; color: var(--body); max-width: 33em; text-wrap: pretty; }
-.cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; align-items: center; }
-.meta { margin-top: 14px; font-size: 13.5px; color: var(--dim); }
-.meta b { color: var(--muted); font-weight: 600; }
-.ticks { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 20px 0 0; padding: 0; list-style: none; font-size: 14.5px; color: var(--muted); }
-.ticks li { display: flex; align-items: center; gap: 8px; }
-.ticks svg { width: 17px; height: 17px; color: var(--online); flex: none; }
-.mobile-cta { display: none; }
-.is-mobile .desk-cta { display: none; }
-.is-mobile .mobile-cta { display: block; }
-.mobile-cta p { margin-top: 12px; font-size: 14.5px; color: var(--muted); }
-.mac-note { display: none; margin-top: 12px; font-size: 14px; color: var(--muted); }
-.is-mac .mac-note { display: block; }
+.mix { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(320px, 1fr); gap: 20px; }
+.pw { position: relative; isolation: isolate; display: grid; grid-template: 34px 1fr / 66px 196px 1fr; min-height: 560px; border-radius: 14px; overflow: hidden; background: var(--rail); color: var(--body); font: 400 calc(16px * var(--fs, 1))/1.4 var(--font); cursor: var(--c-normal, auto); box-shadow: 0 0 0 1px var(--line-2); transition: background .35s, color .35s; }
+.pw * { font-family: inherit; } .pw > div { position: relative; transition: background .35s; } .pw p { margin: 0; max-width: none; } .pw b { color: var(--text); font-weight: 700; }
+.pw > .pw-bg { position: absolute; inset: 0; z-index: 1; pointer-events: none; } .pw-bg img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; opacity: 0; transition: opacity .45s; } .pw-bg .chat { left: var(--in, 262px); width: calc(100% - var(--in, 262px)); }
+.pw > .pw-bar { grid-column: 1 / -1; display: flex; align-items: center; gap: 7px; padding-left: 12px; font-size: 13px; background: var(--rail); } .pw-bar > *, .pw-rail > *, .pw-side > *, .pw-main > * { position: relative; z-index: 2; }
+.pw-rail { background: var(--rail); display: grid; gap: 12px; align-content: start; justify-content: center; padding-top: 8px; } .pw-rail i { width: 44px; height: 44px; border-radius: 50%; background: var(--elev); } .pw-rail .on { border-radius: 14px; background: var(--ember); }
+.pw-side { background: var(--side); padding: 12px 10px; } .pw-name { display: block; padding: 0 8px 12px; } .pw-side small { display: block; color: var(--muted); font-size: 13px; padding: 12px 8px 6px; }
+.pw-side button { display: block; width: 100%; text-align: left; border: 0; background: none; border-radius: 7px; padding: 7px 10px; color: var(--muted); font-size: inherit; line-height: 1.4; cursor: var(--c-pointing, pointer); } .pw-side button::before { content: "# "; opacity: .7; } .pw-side button:hover { color: var(--text); } .pw-side .on { background: var(--elev); color: var(--text); }
+.pw-v { padding: 5px 10px; color: var(--muted); } .pw-in { display: flex; align-items: center; gap: 9px; padding: 5px 10px 5px 22px; } .pw-in svg { width: 24px; height: 24px; display: block; }
+.pw-main { background: var(--main); display: grid; grid-template-rows: auto 1fr auto; min-width: 0; } .pw-top { padding: 12px 20px; border-bottom: 1px solid var(--line); color: var(--muted); } .pw-log { display: grid; align-content: end; gap: 20px; padding: 20px; } .pw-m { display: flex; gap: 14px; } .pw-m > span:first-child { flex: none; width: 40px; } .pw-m svg { width: 40px; height: 40px; display: block; } .pw-m b { display: block; color: var(--ember); }
+.pw-say { margin: 0 16px 16px; height: 48px; border: 0; border-radius: 9px; padding: 0 16px; min-width: 0; background: var(--elev); color: var(--text); font-size: inherit; cursor: var(--c-typing, text); } .pw-say::placeholder { color: var(--muted); opacity: 1; } .pw-say:focus { outline: 1px solid var(--ember); }
+.ghost[hidden] { display: none; } .ghost { position: absolute; left: 0; top: 0; z-index: 3; max-width: none; pointer-events: none; transition: transform .9s var(--ease), opacity .2s; } @media (hover: hover) { .pw:hover .ghost { opacity: 0; } }
+.mixer { display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: 14px; background: var(--raise); } .skins { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.skins button { padding: 0; border: 0; background: none; color: var(--body); font: 500 13.5px/1.3 var(--sans); cursor: pointer; text-align: left; } .skins img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 8px; margin-bottom: 6px; } .skins button:hover, .skins [aria-pressed=true] { color: var(--text); } .skins [aria-pressed=true] img { box-shadow: 0 0 0 2px var(--raise), 0 0 0 4px var(--ember); }
+.pieces { margin-top: auto; } .pieces > div { display: grid; grid-template-columns: 1fr minmax(0, 150px) 46px; align-items: center; gap: 12px; min-height: 52px; border-bottom: 1px solid var(--line); } .pieces label { color: var(--text); font-weight: 600; font-size: 16px; }
+.pieces select { appearance: none; width: 100%; height: 36px; padding: 0 28px 0 12px; border: 0; border-radius: 8px; color: var(--text); font: 500 14.5px var(--sans); cursor: pointer; background: var(--raise-2) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23b9c6c7' stroke-width='1.6'%3E%3Cpath d='M1 1l4 4 4-4'/%3E%3C/svg%3E") no-repeat right 11px center; } .pieces option { background: var(--raise-2); } .pieces .off select { color: var(--dim); }
+.pieces [role=switch] { width: 46px; height: 28px; padding: 0; border: 0; border-radius: 99px; background: var(--raise-2); cursor: pointer; transition: background .2s; } .pieces [role=switch] i { display: block; width: 20px; height: 20px; margin-left: 4px; border-radius: 50%; background: var(--text); transition: transform .25s var(--ease); } .pieces [aria-checked=true] { background: var(--online); } .pieces [aria-checked=true] i { transform: translateX(18px); }
+.size { display: grid; grid-template-columns: auto 1fr 46px; gap: 14px; align-items: center; font-size: 15px; color: var(--body); min-height: 44px; } .size output { text-align: right; font-variant-numeric: tabular-nums; color: var(--text); } .size input { width: 100%; height: 28px; margin: 0; accent-color: var(--ember); cursor: pointer; }
 
-/* the product shot */
-.stage { position: relative; perspective: 1800px; }
-@media (min-width: 1181px) { .stage { margin-right: -56px; } }
-.window { position: relative; border-radius: 16px; overflow: hidden; background: #1b1512; border: 1px solid rgba(255, 214, 180, .14);
-          box-shadow: 0 50px 120px -40px rgba(0, 0, 0, .9), 0 30px 90px -30px rgba(255, 100, 40, .35), 0 0 0 1px rgba(0, 0, 0, .5);
-          transform: rotateY(-11deg) rotateX(5deg) rotateZ(.4deg) translateZ(0); transform-origin: 60% 50%; transition: transform .9s var(--ease); }
-.stage:hover .window { transform: rotateY(-6deg) rotateX(3deg); }
-.window .bar { display: flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; background: #15100e; border-bottom: 1px solid rgba(255, 214, 180, .07); }
-.window .bar i { width: 10px; height: 10px; border-radius: 50%; background: #3a302a; }
-.window .bar span { margin-left: 8px; font-size: 11.5px; color: var(--dim); font-weight: 500; }
-.window img { width: 100%; aspect-ratio: 1280 / 900; }
-.float { position: absolute; z-index: 3; display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; font-size: 13.5px; font-weight: 600; color: var(--text);
-         background: rgba(29, 23, 20, .74); border: 1px solid rgba(255, 214, 180, .16); -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3);
-         box-shadow: 0 18px 40px -16px rgba(0, 0, 0, .8); white-space: nowrap; animation: bob 7s ease-in-out infinite; }
-.float small { display: block; font-size: 11.5px; font-weight: 500; color: var(--muted); }
-.float .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 4px rgba(229, 72, 77, .2); }
-.float svg { width: 18px; height: 18px; flex: none; }
-.f-code { top: -18px; left: 7%; animation-delay: -2s; }
-.f-code svg { color: var(--online); }
-.f-code code { font: 600 12px/1 var(--mono); color: #bfe6c1; letter-spacing: .04em; }
-.f-live { right: -14px; top: 30%; animation-delay: -4s; }
-.f-live b { padding: 2px 6px; border-radius: 5px; background: var(--live); color: #fff; font-size: 11px; letter-spacing: .04em; }
-.f-call { left: -34px; bottom: -36px; width: min(46%, 300px); padding: 6px; border-radius: 14px; animation-delay: -1s; }
-.f-call img { border-radius: 9px; width: 100%; }
-.f-voice { right: 6%; bottom: -22px; animation-delay: -5.5s; }
-.eq { display: inline-flex; gap: 3px; align-items: center; height: 18px; }
-.eq i { width: 3px; height: 100%; border-radius: 2px; background: var(--online); transform-origin: center; animation: eq 1.2s ease-in-out infinite; }
-.eq i:nth-child(2) { animation-delay: -.4s; } .eq i:nth-child(3) { animation-delay: -.8s; } .eq i:nth-child(4) { animation-delay: -.2s; } .eq i:nth-child(5) { animation-delay: -.6s; }
-@keyframes eq { 0%, 100% { transform: scaleY(.3); } 50% { transform: scaleY(1); } }
-@keyframes bob { 0%, 100% { translate: 0 0; } 50% { translate: 0 -8px; } }
+.slots { display: flex; gap: 5px; height: 440px; margin-top: clamp(36px, 4vw, 56px); padding-inline: 5px; } .slots button { position: relative; flex: 1 1 0; min-width: 0; padding: 0; border: 0; border-radius: 10px; overflow: hidden; cursor: pointer; background: #1a1a20; transition: flex-grow .5s var(--ease); } .slots .on { flex-grow: 9; } .slots img { position: absolute; left: 50%; top: 0; height: 100%; width: auto; max-width: none; transform: translateX(-50%); filter: brightness(.72); transition: filter .3s; } .slots .on img, .slots button:hover img { filter: none; }
+.slots span { position: absolute; left: 0; right: 0; bottom: 0; padding: 70px 22px 18px; text-align: left; white-space: nowrap; color: #fff; font: 750 28px/1.1 var(--display); letter-spacing: -.02em; background: linear-gradient(transparent, rgb(0 0 0 / .78)); opacity: 0; transition: opacity .15s; } .slots .on span { opacity: 1; transition: opacity .3s .2s; } .slots small { display: block; font: 500 15px/1.4 var(--sans); letter-spacing: 0; margin-top: 4px; }
 
-/* proof strip */
-.proof { margin-top: 84px; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; border-radius: 18px; overflow: hidden; background: var(--line); border: 1px solid var(--line); }
-.proof div { display: flex; align-items: center; gap: 12px; padding: 18px 18px; background: rgba(20, 15, 12, .82); font-size: 14.5px; font-weight: 550; color: var(--text); line-height: 1.3; }
-.proof svg { width: 22px; height: 22px; flex: none; color: var(--ember-2); }
+#open p b { color: var(--text); font-weight: 650; } .release h3 { font-size: 26px; } .release .when { font-size: 15px; color: var(--muted); } .release ul { list-style: none; margin: 18px 0 0; padding: 0; font-size: 16px; } .release li { color: var(--text); font-weight: 600; padding: 13px 0; border-top: 1px solid var(--line); } #open .two-col { align-items: start; } .release summary { cursor: pointer; list-style: none; position: relative; padding-right: 30px; color: var(--text); font-weight: 600; } .release summary::-webkit-details-marker { display: none; } .release summary::after { content: ""; position: absolute; right: 6px; top: 7px; width: 8px; height: 8px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); } .release [open] summary::after { transform: translateY(4px) rotate(225deg); } .release details p { color: var(--body); font-weight: 400; padding: 8px 30px 4px 0; }
+.ask { grid-template-columns: 1fr 2fr; align-items: start; } .faq details { border-top: 1px solid var(--line); } .faq details:last-child { border-bottom: 1px solid var(--line); } .faq summary { cursor: pointer; list-style: none; padding: 22px 44px 22px 0; position: relative; font: 650 19px/1.35 var(--sans); color: var(--text); } .faq summary::-webkit-details-marker { display: none; } .faq summary:hover { color: var(--ember-2); } .faq summary::after { content: ""; position: absolute; right: 8px; top: 29px; width: 10px; height: 10px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .25s var(--ease); } .faq [open] summary::after { transform: translateY(5px) rotate(225deg); } .faq .a { padding: 0 44px 26px 0; font-size: 17px; } .faq .a p + p { margin-top: 12px; } .faq code { overflow-wrap: anywhere; } .faq b { color: var(--text); }
+#final { position: relative; min-height: 100vh; min-height: 100lvh; display: flex; flex-direction: column; justify-content: space-between; } #final > .wrap { padding-top: clamp(100px, 17vh, 200px); } #final h2 { max-width: 5em; font-size: clamp(50px, 7.6vw, 116px); line-height: .94; letter-spacing: -.035em; } #final > .wrap p { margin: 22px 0 0; color: var(--text); font-size: 20px; } #final .cta { margin-top: 30px; }
+footer { font-size: 13.5px; color: #b4c0bb; --text: #f4f1ea; padding: 0 0 26px; } footer .wrap { display: grid; grid-template-columns: auto 1fr; gap: 14px 48px; align-items: end; } footer p { max-width: 82ch; justify-self: end; } .f-links { display: flex; flex-wrap: wrap; gap: 8px 20px; } .f-links a { font-size: 15px; font-weight: 550; text-decoration: none; }
 
-/* ---------- sections */
-section { position: relative; }
-.sec { padding: 120px 0 0; }
-.eyebrow { display: inline-flex; align-items: center; gap: 10px; font: 650 12.5px/1 var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--ember-2); }
-.eyebrow::before { content: ""; width: 22px; height: 1px; background: linear-gradient(90deg, transparent, var(--ember-2)); }
-.head { max-width: 760px; }
-.head.center { margin: 0 auto; text-align: center; }
-.head.center .eyebrow::after { content: ""; width: 22px; height: 1px; background: linear-gradient(90deg, var(--ember-2), transparent); }
-.head h2 { margin-top: 16px; font-size: clamp(34px, 4.4vw, 56px); line-height: 1.04; letter-spacing: -.035em; text-wrap: balance; }
-.head h2 .serif { font-size: 1.1em; }
-.head p { margin-top: 18px; font-size: 18.5px; color: var(--muted); text-wrap: pretty; }
+/* ---------- an invite's own screen ---------- */
+.join { display: none; position: relative; min-height: 100vh; padding: 104px 20px 60px; } .inviting .join { display: grid; justify-items: center; align-items: start; } .inviting main > :not(.join), .inviting .nav { display: none !important; } .top .btn { grid-column: -2; }
+.join-card { width: 100%; max-width: 480px; padding: 36px 32px 28px; border-radius: 28px; text-align: center; background: var(--card); border: 1px solid var(--line-2); }
+.join-badge { width: 86px; height: 86px; margin: 0 auto 18px; border-radius: 26px; display: grid; place-items: center; font: 800 40px/1 var(--display); color: var(--ink); background: var(--ember); } .join-badge.has-icon { background: none; overflow: hidden; } .join-badge.has-icon img { width: 100%; height: 100%; object-fit: cover; }
+.join-lead { font-size: 16px; } .join-name { margin: 4px 0 8px; font-size: clamp(30px, 5vw, 42px); line-height: 1.04; letter-spacing: -.035em; font-weight: 780; overflow-wrap: anywhere; } .join-counts { font-size: 15px; display: flex; justify-content: center; gap: 18px; } .join-counts[hidden] { display: none; } .join-counts i { display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; background: var(--online); } .join-counts i.all { background: var(--dim); } .join-counts .room b { color: var(--text); font: 700 16px/1 var(--mono); letter-spacing: .12em; margin-left: 6px; }
+.join-step { margin-top: 24px; } .join-step[hidden] { display: none; } .join-step .btn { width: 100%; } .join-step .btn svg { display: none; } .join-step .btn + .row { margin-top: 10px; } .join-step .row { display: flex; gap: 10px; } .join-step .row .btn { flex: 1; } .join-note { margin: 12px auto 0; font-size: 14.5px; color: var(--muted); } .join-note b { color: var(--text); } .join-status { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--text); font-weight: 600; }
+.join-spin { width: 18px; height: 18px; border-radius: 50%; border: 2.5px solid var(--line-2); border-top-color: var(--ember); animation: spin .8s linear infinite; } @keyframes spin { to { transform: rotate(360deg); } } .join-ok { width: 46px; height: 46px; margin: 0 auto 10px; border-radius: 50%; display: grid; place-items: center; background: rgba(108, 197, 138, .16); color: var(--online); } .join-ok svg { width: 24px; height: 24px; }
+.join-safe { margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); text-align: left; font-size: 14px; } .join-safe summary { cursor: pointer; font-weight: 600; list-style: none; display: flex; align-items: center; gap: 8px; } .join-safe summary::-webkit-details-marker { display: none; } .join-safe summary svg { width: 16px; height: 16px; color: var(--online); } .join-safe ul { margin: 10px 0 0; padding-left: 20px; } .join-safe li { margin: 6px 0; } .hash { font: 500 12px/1.4 var(--mono); color: var(--dim); word-break: break-all; }
+.join-more { margin-top: 18px; font: 500 14px var(--sans); color: var(--muted); background: none; border: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; } .join-more:hover { color: var(--text); }
 
-/* bento */
-.bento { margin-top: 56px; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 16px; }
-.card { --mx: 50%; --my: 0%; position: relative; isolation: isolate; overflow: hidden; border-radius: var(--radius); padding: 30px;
-        background: linear-gradient(180deg, rgba(255, 236, 220, .045), rgba(255, 236, 220, .012)); border: 1px solid var(--line); }
-.card::before { content: ""; position: absolute; inset: 0; z-index: -1; opacity: 0; transition: opacity .4s;
-                background: radial-gradient(520px circle at var(--mx) var(--my), rgba(255, 130, 60, .13), transparent 42%); }
-.card:hover::before { opacity: 1; }
-.card h3 { font-size: 23px; line-height: 1.2; letter-spacing: -.02em; font-weight: 700; }
-.card p { margin-top: 10px; color: var(--muted); font-size: 15.5px; line-height: 1.6; }
-.card .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
-.tag { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--body);
-       background: rgba(255, 236, 220, .06); border: 1px solid var(--line); }
-.tag.hot { color: #ffd7b8; background: rgba(255, 122, 61, .12); border-color: rgba(255, 140, 80, .3); }
-.icon-chip { width: 44px; height: 44px; border-radius: 13px; display: grid; place-items: center; margin-bottom: 18px;
-             background: linear-gradient(180deg, rgba(255, 150, 80, .2), rgba(255, 110, 50, .06)); border: 1px solid rgba(255, 150, 90, .25); color: var(--ember-2); }
-.icon-chip svg { width: 22px; height: 22px; }
-.shot { margin-top: 26px; border-radius: 14px; overflow: hidden; border: 1px solid rgba(255, 214, 180, .1); box-shadow: 0 30px 60px -30px rgba(0, 0, 0, .9); }
-.t-stream { grid-column: span 7; grid-row: span 2; display: flex; flex-direction: column; }
-.t-stream .shot { margin: 28px -30px -30px 40px; border-radius: 14px 0 0 0; border-right: 0; border-bottom: 0; flex: 1; min-height: 260px; }
-.t-stream .shot img { width: 100%; height: 100%; object-fit: cover; object-position: left top; }
-.t-voice { grid-column: span 5; }
-.t-sound { grid-column: span 5; }
-.t-sound .shot { margin: 22px -30px -30px 30px; border-radius: 14px 0 0 0; }
-.t-chat, .t-server, .t-private { grid-column: span 4; }
-.t-chat .shot, .t-server .shot { margin: 22px -30px -30px 0; border-radius: 0 0 0 0; border-left: 0; border-right: 0; border-bottom: 0; }
-.t-chat .shot img, .t-server .shot img { width: 100%; height: 230px; object-fit: cover; object-position: left top; }
-.t-account, .t-light { grid-column: span 6; }
-.wave { display: flex; align-items: center; gap: 4px; height: 72px; margin-top: 26px; padding: 0 4px; }
-.wave i { flex: 1; height: 100%; border-radius: 3px; background: linear-gradient(180deg, var(--ember-2), var(--ember)); transform: scaleY(.15); animation: wave 1.6s ease-in-out infinite; opacity: .9; }
-@keyframes wave { 0%, 100% { transform: scaleY(.12); } 50% { transform: scaleY(var(--h, .8)); } }
-.code-box { margin-top: 24px; padding: 16px 18px; border-radius: 14px; background: rgba(108, 192, 112, .07); border: 1px solid rgba(108, 192, 112, .28); }
-.code-box .row { display: flex; align-items: center; gap: 10px; color: #bfe6c1; font-size: 13.5px; font-weight: 600; }
-.code-box svg { width: 18px; height: 18px; }
-.code-box code { display: block; margin-top: 10px; font: 600 clamp(15px, 1.6vw, 19px)/1.3 var(--mono); color: var(--text); letter-spacing: .08em; word-spacing: .2em; }
-.code-box .words { display: grid; grid-template-columns: repeat(auto-fit, minmax(78px, 1fr)); gap: 8px; margin: 12px 0 0; padding: 0; list-style: none; }
-.code-box .words li { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 8px 4px 7px; border-radius: 10px; background: rgba(255, 236, 220, .06); color: var(--text); font: 600 13.5px/1.25 var(--sans); }
-.code-box .words li span { font-size: 22px; line-height: 1.2; }
-.key-row { display: flex; align-items: center; gap: 14px; margin-top: 24px; padding: 14px 16px; border-radius: 14px; background: rgba(255, 236, 220, .04); border: 1px solid var(--line); }
-.key-row svg { width: 34px; height: 34px; color: var(--ember-2); flex: none; }
-.key-row b { display: block; color: var(--text); font-size: 14.5px; }
-.key-row span { font: 500 12.5px/1.4 var(--mono); color: var(--muted); letter-spacing: .03em; }
-.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 24px; }
-.stats div { padding: 14px; border-radius: 14px; background: rgba(255, 236, 220, .04); border: 1px solid var(--line); }
-.stats b { display: block; font: 750 22px/1.1 var(--display); color: var(--text); letter-spacing: -.02em; }
-.stats span { font-size: 12.5px; color: var(--muted); }
+/* ---------- after a download: how to install ---------- */
+dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-2); border-radius: 24px; color: var(--body); background: var(--raise); overflow: auto; font-size: 16px; } dialog::backdrop { background: rgb(4 8 10 / .78); } dialog[open] { animation: pop .3s var(--ease); } @keyframes pop { from { opacity: 0; transform: translateY(16px); } }
+.dlg { padding: 34px 34px 28px; position: relative; } .dlg .x { position: absolute; top: 18px; right: 18px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: var(--raise-2); color: var(--text); cursor: pointer; font-size: 20px; line-height: 1; } .dlg h2 { font-size: 34px; padding-right: 44px; } .dlg .sub { margin-top: 8px; } .dlg ol { margin: 28px 0 0; padding: 0; list-style: none; display: grid; gap: 22px; counter-reset: s; } .dlg ol > li { display: grid; grid-template-columns: 34px 1fr; counter-increment: s; } .dlg ol > li::before { content: counter(s); font: 750 24px/1.1 var(--display); color: var(--ember); } .dlg ol b { color: var(--text); } .dlg ol p { color: var(--muted); font-size: 15px; margin-top: 4px; } .dlg kbd { font: 600 12.5px/1 var(--mono); padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line-2); color: var(--text); }
+.ss { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; } .ss-win { border-radius: 4px; background: #0b5aa7; color: #fff; padding: 14px 14px 12px; font: 400 11.5px/1.45 "Segoe UI", var(--sans); min-height: 150px; display: flex; flex-direction: column; } .ss-win .t { font: 300 17px/1.2 "Segoe UI", var(--sans); margin-bottom: 8px; } .ss-win .more { margin-top: 6px; text-decoration: underline; font-weight: 600; align-self: flex-start; } .ss-win .btns { margin-top: auto; display: flex; gap: 6px; justify-content: flex-end; padding-top: 10px; } .ss-win .btns span { padding: 4px 10px; border: 1px solid rgba(255, 255, 255, .6); font-size: 11px; } .ss-win .ring { outline: 3px solid var(--ember-2); outline-offset: 3px; border-radius: 2px; } .dlg ol .ss-cap { font-size: 13px; }
+.cmd { display: flex; align-items: center; gap: 10px; margin: 10px 0; padding: 10px 10px 10px 18px; border-radius: 14px; background: var(--night); } .cmd code { flex: 1; overflow-x: auto; white-space: nowrap; font-size: 14px; } .copy { flex: none; padding: 8px 14px; border-radius: 99px; border: 0; background: var(--raise-2); color: var(--text); font: 600 13px/1 var(--sans); cursor: pointer; } .copy.done { color: var(--online); } .dlg .foot-row { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; font-size: 13.5px; color: var(--muted); }
+.dlg ol.only-linux, .dlg p.only-linux, .dlg.linux ol.only-win, .dlg.linux p.only-win { display: none; } .dlg.linux ol.only-linux { display: grid; } .dlg.linux p.only-linux { display: block; }
 
-/* steps */
-.steps { margin-top: 56px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; counter-reset: step; position: relative; }
-.step { position: relative; padding: 30px 28px 30px; border-radius: var(--radius); background: linear-gradient(180deg, rgba(255, 236, 220, .04), rgba(255, 236, 220, .01)); border: 1px solid var(--line); }
-.step .num { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 50%; font: 750 19px/1 var(--display); color: #1d120b;
-             background: linear-gradient(180deg, #ffc27a, var(--ember)); box-shadow: 0 0 0 6px rgba(255, 122, 61, .12), 0 10px 30px -8px rgba(255, 110, 50, .8); }
-.step h3 { margin-top: 22px; font-size: 21px; }
-.step p { margin-top: 10px; font-size: 15.5px; color: var(--muted); }
-.step .aside { margin-top: 14px; font-size: 13.5px; color: var(--dim); }
-.steps::before { content: ""; position: absolute; top: 53px; left: 8%; right: 8%; height: 1px; z-index: -1;
-                 background: repeating-linear-gradient(90deg, rgba(255, 150, 90, .45) 0 6px, transparent 6px 14px); }
-
-/* compare */
-.compare { margin-top: 52px; border-radius: var(--radius); border: 1px solid var(--line); overflow: hidden; background: rgba(255, 236, 220, .02); }
-.crow { display: grid; grid-template-columns: 1.05fr 1.15fr 1.15fr; }
-.crow > * { padding: 17px 22px; border-top: 1px solid var(--line); font-size: 15px; line-height: 1.45; }
-.crow:first-child > * { border-top: 0; }
-.crow .k { color: var(--text); font-weight: 600; }
-.crow .us { background: linear-gradient(90deg, rgba(255, 122, 61, .09), rgba(255, 122, 61, .04)); color: var(--text); border-left: 1px solid rgba(255, 140, 80, .25); border-right: 1px solid rgba(255, 140, 80, .25); }
-.crow .them { color: var(--muted); }
-.crow.head-row > * { font: 700 13px/1.2 var(--sans); letter-spacing: .1em; text-transform: uppercase; color: var(--dim); padding-top: 20px; padding-bottom: 16px; }
-.crow.head-row .us { color: var(--ember-2); }
-.yes, .no, .meh { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; margin-right: 8px; vertical-align: -4px; font-size: 12px; font-weight: 800; }
-.yes { background: rgba(108, 192, 112, .18); color: var(--online); }
-.no { background: rgba(229, 72, 77, .14); color: #f07b7f; }
-.meh { background: rgba(255, 179, 71, .15); color: var(--ember-2); }
-.anchor { margin-top: 18px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
-.anchor .card { padding: 26px 28px; }
-.anchor .price { font: 750 clamp(30px, 3.4vw, 42px)/1 var(--display); color: var(--text); letter-spacing: -.03em; }
-.anchor .price small { font: 500 15px/1 var(--sans); color: var(--muted); letter-spacing: 0; }
-.anchor .card p { font-size: 15px; }
-.anchor .card.ours { background: linear-gradient(160deg, rgba(255, 122, 61, .16), rgba(255, 122, 61, .03) 60%); border-color: rgba(255, 140, 80, .3); }
-.better { margin-top: 18px; padding: 24px 28px; border-radius: var(--radius); border: 1px dashed var(--line-2); display: grid; grid-template-columns: 220px 1fr; gap: 24px; }
-.better h3 { font-size: 18px; }
-.better ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 24px; font-size: 15px; color: var(--muted); }
-.better li::before { content: "·"; color: var(--ember-2); font-weight: 800; margin-right: 8px; }
-.sources { margin-top: 14px; font-size: 13px; color: var(--dim); }
-.sources a { color: var(--dim); }
-
-/* apps */
-.plug-grid { margin-top: 52px; display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
-.plug-side code { font: 600 .9em var(--mono); color: var(--text); background: rgba(255, 255, 255, .07); padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
-.plug-hero { padding: 0; display: flex; flex-direction: column; }
-.plug-hero .top-row { display: flex; gap: 18px; align-items: center; padding: 30px 30px 0; }
-.plug-hero .top-row img { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 12px 30px -10px rgba(110, 120, 255, .6); }
-.plug-hero .kind { font-size: 12.5px; font-weight: 650; color: #b9c2ff; letter-spacing: .06em; text-transform: uppercase; }
-.plug-hero p { padding: 0 30px; }
-.plug-hero .tags { padding: 0 30px; }
-.plug-hero .shot { margin: 26px 0 0 30px; border-radius: 14px 0 0 0; border-right: 0; border-bottom: 0; flex: 1; min-height: 240px; }
-.plug-hero .shot img { width: 100%; height: 100%; object-fit: cover; object-position: left top; }
-.plug-side { display: grid; gap: 16px; }
-.skin-row { margin-top: 16px; padding: 0; display: grid; grid-template-columns: 1fr 1.25fr; gap: 28px; align-items: end; overflow: hidden; }
-.skin-row .skin-text { padding: 30px 0 30px 30px; align-self: center; }
-.skin-row .kind { font-size: 12.5px; font-weight: 650; color: #ffb48a; letter-spacing: .06em; text-transform: uppercase; }
-.skin-row h3 { margin-top: 6px; }
-.skin-row .shot { margin: 26px 0 0; border-radius: 14px 0 0 0; border-right: 0; border-bottom: 0; }
-.skin-row .shot img { display: block; width: 100%; height: auto; }
-.plug-side .card h3 { font-size: 20px; }
-.casino-row { margin-top: 52px; padding: 0; display: grid; grid-template-columns: 1fr 1.35fr; gap: 28px; align-items: end; overflow: hidden; }
-.casino-row .casino-text { padding: 30px 0 30px 30px; align-self: center; }
-.casino-row .kind { font-size: 12.5px; font-weight: 650; color: #ffd27a; letter-spacing: .06em; text-transform: uppercase; }
-.casino-row h3 { margin-top: 6px; }
-.casino-row .shot { margin: 26px 0 0; border-radius: 14px 0 0 0; border-right: 0; border-bottom: 0; }
-.casino-row .shot img { display: block; width: 100%; height: auto; }
-.games { margin-top: 16px; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
-.games .card h3 { font-size: 18px; }
-.games .card p { font-size: 14.5px; }
-
-/* trust */
-.trust { margin-top: 52px; display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; }
-.checks { margin: 18px 0 0; padding: 0; list-style: none; display: grid; gap: 14px; }
-.checks li { display: grid; grid-template-columns: 26px 1fr; gap: 10px; font-size: 15.5px; color: var(--muted); }
-.checks li b { color: var(--text); font-weight: 600; }
-.checks svg { width: 20px; height: 20px; margin-top: 3px; color: var(--online); }
-.trust .card { display: flex; flex-direction: column; }
-.trust .links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; padding-top: 26px; }
-.release h3 { font-size: 20px; }
-.release .when { margin-top: 4px; font-size: 13.5px; color: var(--dim); }
-.release ul { margin: 16px 0 0; padding: 0 0 0 18px; color: var(--muted); font-size: 15px; display: grid; gap: 8px; }
-.release ul li::marker { color: var(--ember); }
-
-/* final */
-.final { margin-top: 140px; padding: 110px 0 120px; text-align: center; position: relative; isolation: isolate; overflow: hidden; }
-.final::before { content: ""; position: absolute; inset: 0; z-index: -1;
-                 -webkit-mask-image: linear-gradient(180deg, transparent, #000 18%, #000 70%, transparent); mask-image: linear-gradient(180deg, transparent, #000 18%, #000 70%, transparent);
-                 background: radial-gradient(640px 360px at 50% 46%, rgba(255, 110, 45, .30), transparent 70%), radial-gradient(1100px 520px at 50% 92%, rgba(255, 80, 30, .22), transparent 70%); }
-.final .fire-wrap { position: relative; width: 120px; height: 120px; margin: 0 auto 26px; }
-.final .fire-wrap::before { content: ""; position: absolute; inset: -60px; border-radius: 50%; background: radial-gradient(closest-side, rgba(255, 140, 60, .55), rgba(255, 100, 40, .18) 55%, transparent); z-index: -1; }
-.final .fire { width: 120px; height: 120px; }
-.final h2 { font-size: clamp(40px, 6vw, 76px); line-height: 1; letter-spacing: -.04em; }
-.final p { margin: 20px auto 0; max-width: 34em; color: var(--muted); font-size: 18px; }
-.final .cta { justify-content: center; }
-
-/* faq */
-.faq { margin: 56px auto 0; max-width: 860px; display: grid; gap: 10px; }
-.faq details { border-radius: 16px; border: 1px solid var(--line); background: rgba(255, 236, 220, .025); transition: background .2s, border-color .2s; }
-.faq details[open] { background: rgba(255, 236, 220, .045); border-color: var(--line-2); }
-.faq summary { list-style: none; cursor: pointer; padding: 20px 56px 20px 22px; position: relative; color: var(--text); font: 650 17px/1.4 var(--sans); }
-.faq summary::-webkit-details-marker { display: none; }
-.faq summary::after { content: ""; position: absolute; right: 22px; top: 50%; width: 11px; height: 11px; margin-top: -8px; border-right: 2px solid var(--ember-2); border-bottom: 2px solid var(--ember-2); transform: rotate(45deg); transition: transform .25s var(--ease), margin .25s; }
-.faq details[open] summary::after { transform: rotate(225deg); margin-top: -2px; }
-.faq .a { padding: 0 22px 22px; color: var(--muted); font-size: 15.5px; }
-.faq .a p + p { margin-top: 10px; }
-
-/* footer */
-footer { margin-top: 110px; border-top: 1px solid var(--line); padding: 54px 0 64px; font-size: 14px; color: var(--dim); }
-.foot { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 32px; }
-.foot h4 { margin: 0 0 12px; font: 650 13px/1 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
-.foot ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 8px; }
-.foot a { color: var(--muted); text-decoration: none; }
-.foot a:hover { color: var(--text); }
-.foot .brand { margin-bottom: 14px; }
-.legal { margin-top: 40px; display: flex; flex-wrap: wrap; gap: 8px 22px; font-size: 12.5px; }
-.disclaimer { margin: 12px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--dim); }
-
-/* install dialog */
-dialog { width: min(760px, calc(100vw - 24px)); max-height: calc(100vh - 32px); padding: 0; border: 1px solid var(--line-2); border-radius: 24px; color: var(--body);
-         background: linear-gradient(180deg, #221b17, #19130f); box-shadow: 0 40px 120px -20px rgba(0, 0, 0, .9), 0 0 0 1px rgba(0, 0, 0, .4); overflow: auto; }
-dialog::backdrop { background: rgba(8, 6, 5, .72); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
-dialog[open] { animation: pop .35s var(--ease); }
-@keyframes pop { from { opacity: 0; transform: translateY(14px) scale(.98); } }
-.dlg { padding: 34px 34px 28px; position: relative; }
-.dlg .x { position: absolute; top: 16px; right: 16px; width: 38px; height: 38px; border-radius: 12px; border: 1px solid var(--line); background: rgba(255, 236, 220, .04); color: var(--muted); cursor: pointer; font-size: 20px; line-height: 1; }
-.dlg .x:hover { color: var(--text); background: rgba(255, 236, 220, .08); }
-.dlg h2 { font-size: 30px; letter-spacing: -.03em; padding-right: 40px; }
-.dlg .sub { margin-top: 8px; color: var(--muted); font-size: 15.5px; }
-.dlg ol { margin: 26px 0 0; padding: 0; list-style: none; display: grid; gap: 22px; counter-reset: s; }
-.dlg ol > li { display: grid; grid-template-columns: 38px 1fr; gap: 14px; counter-increment: s; }
-.dlg ol > li::before { content: counter(s); display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; font: 750 16px/1 var(--display); color: #1d120b; background: linear-gradient(180deg, #ffc27a, var(--ember)); }
-.dlg ol b { color: var(--text); }
-.dlg ol p { color: var(--muted); font-size: 15px; margin-top: 4px; }
-.dlg kbd { font: 600 12.5px/1 var(--mono); padding: 3px 6px; border-radius: 6px; border: 1px solid var(--line-2); background: rgba(255, 236, 220, .06); color: var(--text); }
-.ss { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 14px; }
-.ss-win { position: relative; border-radius: 4px; background: #0b5aa7; color: #fff; padding: 14px 14px 12px; font: 400 11.5px/1.45 "Segoe UI", var(--sans); box-shadow: 0 10px 30px -12px rgba(0, 0, 0, .8); min-height: 150px; display: flex; flex-direction: column; }
-.ss-win .t { font: 300 17px/1.2 "Segoe UI", var(--sans); margin-bottom: 8px; }
-.ss-win .more { margin-top: 6px; text-decoration: underline; font-weight: 600; align-self: flex-start; }
-.ss-win .btns { margin-top: auto; display: flex; gap: 6px; justify-content: flex-end; padding-top: 10px; }
-.ss-win .btns span { padding: 4px 10px; border: 1px solid rgba(255, 255, 255, .6); font-size: 11px; }
-.ring { outline: 2px solid var(--ember-2); outline-offset: 3px; border-radius: 3px; box-shadow: 0 0 0 7px rgba(255, 179, 71, .25); animation: ring 1.6s ease-in-out infinite; }
-@keyframes ring { 50% { box-shadow: 0 0 0 11px rgba(255, 179, 71, .08); } }
-.ss-cap { margin-top: 6px; font-size: 12.5px; color: var(--dim); }
-.cmd { display: flex; align-items: center; gap: 10px; margin-top: 10px; padding: 12px 12px 12px 16px; border-radius: 12px; background: #120d0b; border: 1px solid var(--line-2); }
-.cmd code { flex: 1; font: 500 14px/1.4 var(--mono); color: var(--text); overflow-x: auto; white-space: nowrap; }
-.copy { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: 9px; border: 1px solid var(--line-2); background: rgba(255, 236, 220, .06); color: var(--text); font: 600 13px/1 var(--sans); cursor: pointer; }
-.copy:hover { background: rgba(255, 236, 220, .12); }
-.copy.done { color: var(--online); border-color: rgba(108, 192, 112, .5); }
-.dlg .foot-row { margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; gap: 10px 22px; align-items: center; font-size: 13.5px; color: var(--dim); }
-.dlg .foot-row .hash { font: 500 12px/1.4 var(--mono); color: var(--dim); word-break: break-all; }
-.dlg ol.only-linux, .dlg p.only-linux { display: none; }
-.dlg.linux ol.only-linux { display: grid; }
-.dlg.linux p.only-linux { display: block; }
-.dlg.linux ol.only-win, .dlg.linux p.only-win { display: none; }
-
-/* reveal */
-.js [data-reveal] { opacity: 0; transform: translateY(22px); transition: opacity .9s var(--ease), transform .9s var(--ease); }
-.js [data-reveal].in { opacity: 1; transform: none; }
-
-/* ---------- responsive */
-@media (max-width: 1080px) {
-  .hero-grid { grid-template-columns: 1fr; gap: 64px; }
-  .hero-copy { text-align: center; }
-  .hero-copy .lead { margin-left: auto; margin-right: auto; }
-  .cta, .ticks { justify-content: center; }
-  .stage { max-width: 760px; margin: 0 auto; width: 100%; }
-  .window { transform: none; }
-  .stage:hover .window { transform: none; }
-  .proof { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .proof div:nth-child(n+4) { grid-column: span 1; }
-  .t-stream { grid-column: span 12; grid-row: auto; }
-  .t-voice, .t-sound { grid-column: span 6; }
-  .t-chat, .t-server, .t-private { grid-column: span 6; }
-  .t-private { grid-column: span 12; }
-  .plug-grid, .trust { grid-template-columns: 1fr; }
-  .plug-side { grid-template-columns: repeat(3, 1fr); }
-  .skin-row { grid-template-columns: 1fr; gap: 0; }
-  .skin-row .skin-text { padding: 30px 30px 0; }
-  .skin-row .shot { margin: 24px 0 0 30px; }
-  .casino-row { grid-template-columns: 1fr; gap: 0; }
-  .casino-row .casino-text { padding: 30px 30px 0; }
-  .casino-row .shot { margin: 24px 0 0 30px; }
-  .games { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 1000px) { .nav { display: none; } .top .wrap { grid-template-columns: 1fr auto; } }
+@media (max-width: 860px) {
+  body { font-size: 17px; } .top .wrap { height: 62px; } .brand span { flex-direction: column; gap: 4px; } .brand small { font-size: 11.5px; } .split-head, .two-col, .c-two, .bills { grid-template-columns: 1fr; } .mix { grid-template-columns: 1fr; } .pw { --in: 218px; grid-template-columns: 58px 160px 1fr; min-height: 480px; } .how .shot { position: static; }
+  #win .app { position: relative; aspect-ratio: 4 / 5; } #win .app img { position: absolute; top: -4.6%; left: -58%; width: 240%; max-width: none; }
+  #say { padding-top: 88px; } .lead { font-size: 18px; margin: 16px 0 14px; } #say .btn { min-height: 50px; } .pal[data-id=mara] p { left: 105%; } .pal[data-id=rae] p { left: -5%; } #daylight { width: 60px; height: 34px; } .day #daylight i { transform: translateX(26px); } #final > .wrap { text-align: center; } #final h2, #final > .wrap p { margin-inline: auto; } #final .cta { justify-content: center; } #say .desk-cta #cta-alt { display: none; } .promise { gap: 4px 22px; font-size: 16px; margin-bottom: 22px; }
+  .pal p { font-size: 13px; padding: 7px 12px; } .paper table { font-size: 15px; } .paper th, .paper td { padding-right: 12px; } .paper thead th { font-size: 18px; } .fps { aspect-ratio: 4 / 3; } .fps canvas { object-fit: cover; }
+  /* a strip to swipe */ .slots { height: 330px; padding-inline: 20px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding: 20px; scrollbar-width: none; gap: 10px; } .slots button, .slots .on { flex: 0 0 250px; scroll-snap-align: start; } .slots img { filter: none; } .slots span { opacity: 1; white-space: normal; font-size: 23px; padding: 60px 16px 14px; }
+  .pw { --in: 128px; grid-template-columns: 128px 1fr; } .pw-rail { display: none; } .pw-side { padding: 10px 6px; } .pw-log { padding: 16px 14px; } .pw-m { gap: 10px; } .fps .tag { font-size: 14px; top: 14px; } .fps .tag small { font-size: 12px; } .fps .l { left: 14px; } .fps .r { right: 14px; } #final { min-height: 0; } #final > .wrap { min-height: 100vh; min-height: 100svh; } footer { background: #0b1215; padding-top: 26px; } footer .wrap { grid-template-columns: 1fr; } footer p { justify-self: start; } .ss { grid-template-columns: 1fr; } .dlg { padding: 26px 20px 22px; }
 }
-@media (max-width: 760px) {
-  body { font-size: 16px; }
-  .hero { padding: 112px 0 40px; }
-  .f-call { display: none; }
-  .f-code { left: 4%; top: -16px; }
-  .f-live { right: -6px; }
-  .f-voice { right: 4%; bottom: -18px; }
-  .proof { grid-template-columns: 1fr 1fr; margin-top: 70px; }
-  .proof div:last-child { grid-column: span 2; }
-  .sec { padding-top: 92px; }
-  .bento > * { grid-column: span 12 !important; }
-  .card { padding: 24px; }
-  .t-stream .shot { margin: 24px -24px -24px 24px; min-height: 0; }
-  .t-sound .shot { margin: 20px -24px -24px 24px; }
-  .t-chat .shot, .t-server .shot { margin: 20px -24px -24px 0; }
-  .steps { grid-template-columns: 1fr; }
-  .steps::before { display: none; }
-  .crow { grid-template-columns: 1fr 1fr; }
-  .crow .k { grid-column: span 2; padding-bottom: 4px; border-top: 1px solid var(--line); background: rgba(255, 236, 220, .03); }
-  .crow > .us, .crow > .them { border-top: 0; }
-  .crow.head-row .k { display: none; }
-  .crow.head-row .us, .crow.head-row .them { border-top: 0; }
-  .anchor, .better { grid-template-columns: 1fr; }
-  .better ul { grid-template-columns: 1fr; }
-  .ss { grid-template-columns: 1fr; }
-  .foot { grid-template-columns: 1fr; }
-  .dlg { padding: 26px 20px 22px; }
-  .dlg h2 { font-size: 25px; }
-  .plug-side { grid-template-columns: 1fr; }
-  .plug-hero { padding: 0; }
-  .skin-row { padding: 0; }
-  .skin-row .skin-text { padding: 24px 24px 0; }
-  .skin-row .shot { margin: 20px 0 0 24px; }
-  .plug-hero .top-row { padding: 24px 24px 0; }
-  .plug-hero p, .plug-hero .tags { padding: 0 24px; }
-  .plug-hero .shot { margin-left: 24px; min-height: 0; }
-  .stats b { font-size: 18px; }
-  .stats div { padding: 12px 10px; }
-}
-@media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
-  *, *::before, *::after { animation: none !important; transition: none !important; }
-  .js [data-reveal] { opacity: 1; transform: none; }
-  .wave i { transform: scaleY(var(--h, .6)); }
-  .eq i { transform: scaleY(.7); }
-}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } *, *::before, *::after { animation: none !important; transition: none !important; } }
+@media (max-width: 370px) { .brand small { display: none; } }
 </style>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+<div id="scene" aria-hidden="true">
+  <i id="sky"></i><i id="dawn"></i><canvas id="air"></canvas><i id="moon"></i><i id="sun"></i>
+  <canvas data-d=".12"></canvas><canvas data-d=".12" data-day></canvas><canvas data-d=".45"></canvas><canvas data-d=".45" data-day></canvas><canvas data-d="1"></canvas><canvas data-d="1" data-day></canvas>
+  <i id="glow"></i><i id="dark"></i>
+  <canvas id="fire"></canvas>
+  <div id="crew"><div class="smoke"><i></i><i></i><i></i><i></i><i></i></div></div>
+</div>
 
 <header class="top" id="top">
   <div class="wrap">
-    <a class="brand" href="#main" aria-label="Pyr, home"><img src="pyr-icon.png" alt="" width="34" height="34">Pyr<span>by Firelit Games</span></a>
+    <a class="brand" href="#main" aria-label="Pyr by Firelit Games, home"><img src="assets/img/pyr-96.png" alt="" width="34" height="34"><span>Pyr <small>by Firelit Games</small></span></a>
     <nav class="nav" aria-label="Sections">
-      <a href="#features">Features</a>
-      <a href="#how">How it works</a>
-      <a href="#compare">Compare</a>
-      <a href="#apps">Apps</a>
-      <a href="#casino">Casino</a>
-      <a href="#faq">FAQ</a>
+      <a href="#features">Features</a><a href="#how">Set up</a><a href="#compare">Compare</a><a href="#faq">FAQ</a>
     </nav>
-    <a class="btn btn-fire btn-small dl" href="Pyr-Setup.exe" data-os="win">Download</a>
+    <div class="top-r"><button type="button" role="switch" id="daylight" aria-label="Day mode" aria-checked="false" title="Day or night"><i></i></button><a class="btn btn-fire btn-small dl" href="Pyr-Setup.exe" data-os="win">Download</a></div>
   </div>
 </header>
 
-
 <main id="main">
-<canvas id="embers" aria-hidden="true"></canvas>
 <section class="join" id="join" aria-labelledby="join-name">
   <div class="join-card">
     <div class="join-badge" id="join-badge" aria-hidden="true">P</div>
@@ -616,381 +293,166 @@ dialog[open] { animation: pop .35s var(--ease); }
   </div>
 </section>
 
-<section class="hero" aria-labelledby="hero-title">
-  <div class="wrap">
-    <div class="hero-grid">
-      <div class="hero-copy">
-        <a class="pill" href="#features"><b>New</b> Call friends, or a group of up to 10 <i aria-hidden="true">→</i></a>
-        <h1 id="hero-title">Hang out with your friends on a server <span class="serif fire-text">you own.</span></h1>
-        <p class="lead">Voice channels, webcams, smooth 1080p60 screen sharing and Discord-style chat for your group. Free, with no account to make.</p>
-
-        <div class="desk-cta">
-          <div class="cta">
-            <a class="btn btn-fire dl" href="Pyr-Setup.exe" data-os="win" id="cta-main">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 19h16"/></svg>
-              <span class="two"><span id="cta-main-label">Download for Windows</span><small id="cta-main-sub">Free · Windows 10 and 11</small></span>
-            </a>
-            <a class="btn dl" href="pyr_amd64.deb" data-os="linux" id="cta-alt">
-              <span class="two"><span id="cta-alt-label">Get it for Linux</span><small id="cta-alt-sub">Ubuntu, Mint, Debian (.deb)</small></span>
-            </a>
-          </div>
-          <p class="meta">Version <b data-version>{{VERSION}}</b> · <span data-size>{{WIN_MB}} MB</span> · Updated <span data-date>{{DATE}}</span></p>
-          <p class="mac-note">Pyr isn't on Mac yet. It runs on Windows and Linux PCs.</p>
+<section id="film" aria-labelledby="hero-title">
+  <div class="pin">
+    <div class="wrap" id="say">
+      <h1 id="hero-title">Hang out on a server <em>you own</em></h1>
+      <p class="lead">Pyr is voice, screen sharing and chat for your group of friends.</p>
+      <ul class="promise"><li>Free</li><li>Open source</li><li>No account needed</li><li>Fast updates</li></ul>
+      <div class="desk-cta">
+        <div class="cta">
+          <a class="btn btn-fire dl" href="Pyr-Setup.exe" data-os="win" id="cta-main"><span class="two"><span id="cta-main-label">Download for Windows</span><small id="cta-main-sub">Free · Windows 10 and 11</small></span></a>
+          <a class="btn dl" href="pyr_amd64.deb" data-os="linux" id="cta-alt"><span class="two"><span id="cta-alt-label">Get it for Linux</span><small id="cta-alt-sub">Ubuntu, Mint, Debian (.deb)</small></span></a>
         </div>
-        <div class="mobile-cta">
-          <div class="cta">
-            <button class="btn btn-fire" type="button" id="send-pc">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
-              <span class="two"><span>Send it to my computer</span><small>Pyr runs on Windows and Linux PCs</small></span>
-            </button>
-            <a class="btn" id="mail-pc" href="mailto:?subject=Pyr&amp;body=https%3A%2F%2Fpyr.gg%2F">Email me the link</a>
-          </div>
-          <p>Open this page on your PC to download. Pyr isn't on phones yet.</p>
-        </div>
-
-        <ul class="ticks">
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>No account or email</li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>No ads</li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>No subscription</li>
-        </ul>
+        <p class="mac-note">Pyr isn't on Mac yet. It runs on Windows and Linux PCs.</p>
       </div>
-
-      <div class="stage">
-        <div class="window">
-          <div class="bar" aria-hidden="true"><i></i><i></i><i></i><span>Pyr</span></div>
-          <img src="assets/img/chat.webp" width="1280" height="900" alt="Pyr's window: a server's text channel with pictures, reactions and replies, the channel list with a voice channel, and who's online." fetchpriority="high">
+      <div class="mobile-cta">
+        <div class="cta">
+          <button class="btn btn-fire" type="button" id="send-pc"><span class="two"><span>Send it to my computer</span><small>Pyr runs on Windows and Linux PCs</small></span></button>
+          <a class="btn" id="mail-pc" href="mailto:?subject=Pyr&amp;body=https%3A%2F%2Fpyr.gg%2F">Email me the link</a>
         </div>
-        <div class="float f-code" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
-          <span>End-to-end encrypted call<small><code>2035 1260 6981 2385</code></small></span>
-        </div>
-        <div class="float f-live" aria-hidden="true"><b>LIVE</b><span>1080p · 60 fps<small>Theo's screen</small></span></div>
-        <div class="float f-call" aria-hidden="true"><img src="assets/img/call-stage.webp" width="958" height="560" alt="" loading="lazy"></div>
-        <div class="float f-voice" aria-hidden="true"><span class="eq"><i></i><i></i><i></i><i></i><i></i></span><span>Voice isolation<small>Only your voice gets through</small></span></div>
       </div>
     </div>
+    <div id="win"><div class="wrap">
+      <h2>This is Pyr</h2>
+      <div class="app"><img src="assets/img/chat.webp" width="1920" height="1200" alt="Pyr's window: a server's text channel with pictures, reactions and replies, the channel list with a voice channel, and who's online." decoding="async"></div>
+    </div></div>
+  </div>
+</section>
 
-    <div class="proof" data-reveal>
-      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/><path d="m10 8.5 4 2.5-4 2.5z" fill="currentColor"/></svg>Free 1080p60 screen sharing</div>
-      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg>Native app, not Electron</div>
-      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>Open source on GitHub</div>
-      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></svg>Your server, on any host</div>
-      <div><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>Signed, automatic updates</div>
+<div class="page">
+<section class="sec" id="features" aria-labelledby="stream-title">
+  <div class="wrap">
+    <div class="split-head"><h2 id="stream-title">Screen sharing in 1080p60, for free</h2><p>Share your screen or one window. A stream only uses bandwidth for the people watching it.</p></div>
+    <div class="fps" id="fps" style="--at:50%">
+      <canvas width="1600" height="900" role="img" aria-label="A car driving at sunset. The left side is drawn at 720p and 30 frames a second, the right side at 1080p and 60."></canvas>
+      <span class="tag l">720p, 30 fps<small>Discord, free plan</small></span><span class="tag r">1080p, 60 fps<small>Pyr</small></span>
+      <input type="range" min="4" max="96" value="50" step=".1" aria-label="Move the line between the two">
+      <i class="bar" aria-hidden="true"></i>
+    </div>
+    <p class="note">Drag the line. It's the same scene on both sides, scaled down to fit this page.</p>
+  </div>
+</section>
+
+<section class="sec voice" id="voice" aria-labelledby="voice-title">
+  <div class="wrap two-col">
+    <div>
+      <h2 id="voice-title">Your keyboard stays out of the call</h2>
+      <p>Voice isolation lets only your voice through. Push-to-talk works inside games, and so does the soundboard.</p>
+    </div>
+    <div class="iso" id="iso">
+      <canvas width="1200" height="520" aria-hidden="true"></canvas>
+      <button type="button" role="switch" aria-checked="false"><i></i><span>Voice isolation</span></button>
     </div>
   </div>
 </section>
 
-<section class="sec" id="features" aria-labelledby="features-title">
+<section class="sec" id="private" aria-labelledby="private-title">
   <div class="wrap">
-    <div class="head" data-reveal>
-      <span class="eyebrow">Everything in one app</span>
-      <h2 id="features-title">All the good parts of Discord. <span class="serif fire-text">None of the strings.</span></h2>
-      <p>Pyr works the way your group already does, so it feels familiar from the first minute. The difference is who it answers to: you.</p>
+    <div class="split-head"><h2 id="private-title">Messages only your friends can read</h2><p>Messages, calls and screens are end-to-end encrypted. Your server stores them scrambled. It only knows who wrote, when and where.</p></div>
+    <div class="cipher" id="cipher">
+      <label for="c-in">Write something</label>
+      <input id="c-in" maxlength="80" autocomplete="off" spellcheck="false" placeholder="you still up for game night?">
+      <div class="c-two"><div><h3>What your friends see</h3><p class="c-msg"><span class="av" data-av="you"></span><span><b>You</b><span id="c-plain"></span></span></p></div>
+      <div><h3>What the server has</h3><code id="c-code"></code></div></div>
     </div>
-
-    <div class="bento">
-      <article class="card t-stream" data-reveal>
-        <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
-        <h3>Stream at 1080p and 60 fps. Free.</h3>
-        <p>Share your whole screen or one window, with a live preview first. Go up to 1080p60, or 1440p for sharp text. Friends choose to watch, so a stream only uses bandwidth for the people watching it.</p>
-        <div class="tags"><span class="tag hot">1080p · 60 fps</span><span class="tag">1440p · 30 fps</span><span class="tag">Stream sound on Windows</span><span class="tag">Several streams at once</span></div>
-        <div class="shot"><img src="assets/img/go-live-dialog.webp" width="606" height="645" alt="The Share your screen window: pick a screen or window, check the preview, and choose 1080p 60fps." loading="lazy"></div>
-      </article>
-
-      <article class="card t-voice" data-reveal>
-        <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></div>
-        <h3>Voice that sounds like you're in the room</h3>
-        <p>Opus voice up to 192 kbps, echo cancellation and noise suppression. Voice isolation lets only your voice through: no keyboard, fans or TV.</p>
-        <div class="wave" aria-hidden="true"><i style="--h:.35;animation-delay:-.1s"></i><i style="--h:.7;animation-delay:-.5s"></i><i style="--h:.95;animation-delay:-.9s"></i><i style="--h:.55;animation-delay:-.3s"></i><i style="--h:.8;animation-delay:-1.2s"></i><i style="--h:1;animation-delay:-.7s"></i><i style="--h:.6;animation-delay:-.2s"></i><i style="--h:.85;animation-delay:-1s"></i><i style="--h:.45;animation-delay:-.6s"></i><i style="--h:.75;animation-delay:-1.4s"></i><i style="--h:.9;animation-delay:-.4s"></i><i style="--h:.5;animation-delay:-.8s"></i><i style="--h:.7;animation-delay:-1.1s"></i><i style="--h:.4;animation-delay:-.15s"></i><i style="--h:.65;animation-delay:-1.3s"></i><i style="--h:.3;animation-delay:-.45s"></i></div>
-        <div class="tags"><span class="tag hot">Call friends and groups</span><span class="tag">Push-to-talk, even in games</span><span class="tag">Volume per person</span></div>
-      </article>
-
-      <article class="card t-sound" data-reveal>
-        <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M15 15a4 4 0 0 1 4 4M15 18.5a.5.5 0 0 1 .5.5"/></svg></div>
-        <h3>A soundboard everyone hears</h3>
-        <p>Pyr's own sounds and up to 200 of your server's, ready in any call. Play them with a key, even in a game.</p>
-        <div class="shot"><img src="assets/img/soundboard-popup.webp" width="504" height="370" alt="The soundboard: Air horn, Applause, Ba dum tss, Campfire and more." loading="lazy"></div>
-      </article>
-
-      <article class="card t-chat" data-reveal>
-        <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.5 7.2L4 21l1.8-5.5A8 8 0 1 1 21 12z"/></svg></div>
-        <h3>Chat that feels like home</h3>
-        <p>Text channels, replies, reactions, @mentions, pictures, GIF search, custom emoji and favorites.</p>
-        <div class="shot"><img src="assets/img/chat-crop.webp" width="728" height="600" alt="Messages with a picture, emoji reactions and a reply." loading="lazy"></div>
-      </article>
-
-      <article class="card t-server" data-reveal>
-        <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="1.5"/><rect x="3" y="13" width="18" height="7" rx="1.5"/><path d="M7 7.5h.01M7 16.5h.01"/></svg></div>
-        <h3>Your server, on any host</h3>
-        <p>Rent a small one in your own DigitalOcean account in a few minutes, or use any VPS you have. A backup moves it anywhere, history and all.</p>
-        <div class="shot"><img src="assets/img/rent-dialog.webp" width="626" height="618" alt="Renting a server in Pyr: pick a size from $4 a month and a place near you." loading="lazy"></div>
-      </article>
-
-      <article class="card t-private" data-reveal>
-        <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></div>
-        <h3>Private calls you can check</h3>
-        <p>Messages, pictures, voice, cameras and screens are end-to-end encrypted. Make sure it's really them in ten seconds: say six words to each other, or ask something only they'd know. Then nobody can listen in, not even the server.</p>
-        <div class="code-box" aria-label="Example words to compare">
-          <div class="row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>Words match: it's really them</div>
-          <ol class="words">
-            <li><span aria-hidden="true">🦊</span>fox</li><li><span aria-hidden="true">🌋</span>volcano</li><li><span aria-hidden="true">🎸</span>guitar</li>
-            <li><span aria-hidden="true">🍕</span>pizza</li><li><span aria-hidden="true">⚓</span>anchor</li><li><span aria-hidden="true">🦉</span>owl</li>
-          </ol>
-        </div>
-      </article>
-
-      <article class="card t-account" data-reveal>
-        <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9M16 7l3 3M14 9l2 2"/></svg></div>
-        <h3>No account. Ever.</h3>
-        <p>Your identity is a key on your PC, not an email address or a phone number. It works on every server, and nobody asks for your ID.</p>
-        <div class="key-row">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/></svg>
-          <div><b>Your safety code</b><span>5610 6158 4473 9582 5319 1387</span></div>
-        </div>
-      </article>
-
-      <article class="card t-light" data-reveal>
-        <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></div>
-        <h3>Light, quick, and it keeps itself up to date</h3>
-        <p>A native app written in Rust, not a web page in a box. Updates are signed by Firelit Games, and one click installs them and puts you back in your voice channel.</p>
-        <div class="stats">
-          <div><b>Rust</b><span>no Electron</span></div>
-          <div><b>64–192</b><span>kbps voice</span></div>
-          <div><b>1 click</b><span>to update</span></div>
-        </div>
-      </article>
-    </div>
+    <p class="note">Your browser is doing the scrambling, and nothing you type is sent.</p>
   </div>
 </section>
 
 <section class="sec" id="how" aria-labelledby="how-title">
+  <div class="wrap two-col how">
+    <div>
+      <h2 id="how-title">Set it up once, then send a link</h2>
+      <ol class="steps">
+        <li><h3>Install Pyr</h3><p>On Windows or Linux. There's nothing to sign up for.</p></li>
+        <li><h3>Make the server</h3><p>Rent a small one for about $4–6 a month, use a VPS you have, or host it free on your own PC.</p></li>
+        <li><h3>Send the invite</h3><p>Friends open a link like <b>pyr.gg/our-crew</b> and they're in.</p></li>
+      </ol>
+    </div>
+    <img class="shot" src="assets/img/create-server.webp" width="937" height="887" alt="Creating a server in Pyr: rent one for about $4 to $6 a month, or use a server you already have." loading="lazy" decoding="async">
+  </div>
+</section>
+</div>
+
+<section class="paper" id="compare" aria-labelledby="compare-title">
   <div class="wrap">
-    <div class="head center" data-reveal>
-      <span class="eyebrow">Set up in minutes</span>
-      <h2 id="how-title">From nothing to voice chat in <span class="serif fire-text">three steps</span></h2>
-      <p>Only one person in your group needs a server. Everyone else just installs Pyr and clicks the invite.</p>
+    <div class="cost" id="cost">
+      <h2 id="compare-title">What 1080p60 costs a group of <output id="n-out">5</output></h2>
+      <input type="range" min="1" max="10" value="5" step="1" aria-label="How many of you want to stream in 1080p60">
+      <div class="bills"><div><b id="n-disc">$49.95</b><span>a month on Discord, with Nitro for everyone who streams. A server with 7 boosts does it too.</span></div><div class="ours"><b>$4–6</b><span>a month on Pyr, for the whole group, paid to whoever hosts your server. $0 on a PC you leave on.</span></div></div>
     </div>
-    <div class="steps">
-      <div class="step" data-reveal>
-        <span class="num">1</span>
-        <h3>Install Pyr</h3>
-        <p>Download it free for Windows or Linux. There's no account to make: Pyr creates your identity on your PC.</p>
-      </div>
-      <div class="step" data-reveal>
-        <span class="num">2</span>
-        <h3>Make your group's server</h3>
-        <p>Click Create a server. Rent a small one in your own DigitalOcean account, set up any VPS you already have, or host on your PC.</p>
-        <p class="aside">About $4–6 a month for the whole group, billed by your host. Free on a PC you leave on.</p>
-      </div>
-      <div class="step" data-reveal>
-        <span class="num">3</span>
-        <h3>Invite your friends</h3>
-        <p>Send the invite link, short like pyr.gg/qrslmnov (or your own, like pyr.gg/our-crew). Friends install Pyr and open it, and they're in, with every channel ready.</p>
-      </div>
-    </div>
+    <table>
+      <caption class="vh">Pyr compared with Discord's free plan</caption>
+      <thead><tr><td></td><th scope="col">Pyr</th><th scope="col">Discord, free plan</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Account</th><td>None. A key on your PC</td><td>Email, and age checks for some people</td></tr>
+        <tr><th scope="row">Where your group lives</th><td>Your own server, on any host</td><td>Discord's servers</td></tr>
+        <tr><th scope="row">Encrypted messages</th><td>Yes: channels, DMs and groups</td><td class="no">No</td></tr>
+        <tr><th scope="row">Phones and Mac</th><td class="no">Not yet</td><td>Yes</td></tr>
+      </tbody>
+    </table>
+    <p class="ahead"><b>Where Discord is ahead, for now:</b> phone and Mac apps, big public communities to find, bots for everything, and nothing to host yourself.</p>
+    <p class="sources">Discord details from <a href="https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share" rel="noopener">Go Live and Screen Share</a>, <a href="https://support.discord.com/hc/en-us/articles/360028038352-Server-Boosting-FAQ" rel="noopener">Server Boosting FAQ</a>, <a href="https://discord.com/nitro" rel="noopener">Nitro</a> and <a href="https://discord.com/blog/every-voice-and-video-call-on-discord-is-now-end-to-end-encrypted" rel="noopener">Discord's blog</a>, checked October 2026. Nitro is $9.99 a month per person. Prices in US dollars.</p>
   </div>
 </section>
 
-<section class="sec" id="compare" aria-labelledby="compare-title">
-  <div class="wrap">
-    <div class="head" data-reveal>
-      <span class="eyebrow">Pyr and Discord</span>
-      <h2 id="compare-title">An honest comparison</h2>
-      <p>Discord does a lot well. Here's where Pyr is different, side by side with Discord's free plan.</p>
-    </div>
-
-    <div class="compare" role="table" aria-label="Pyr compared with Discord's free plan" data-reveal>
-      <div class="crow head-row" role="row"><span class="k" role="columnheader"><span class="sr">Feature</span></span><span class="us" role="columnheader">Pyr</span><span class="them" role="columnheader">Discord (free)</span></div>
-      <div class="crow" role="row"><span class="k" role="rowheader">Screen sharing</span><span class="us" role="cell"><i class="yes" aria-hidden="true">✓</i>Up to 1080p60, or 1440p30, free</span><span class="them" role="cell"><i class="meh" aria-hidden="true">–</i>720p30. 1080p60 needs Nitro, or a server with 7 boosts</span></div>
-      <div class="crow" role="row"><span class="k" role="rowheader">Voice quality</span><span class="us" role="cell"><i class="yes" aria-hidden="true">✓</i>64 kbps, up to 192 kbps</span><span class="them" role="cell"><i class="meh" aria-hidden="true">–</i>Up to 96 kbps (more with boosts)</span></div>
-      <div class="crow" role="row"><span class="k" role="rowheader">Account</span><span class="us" role="cell"><i class="yes" aria-hidden="true">✓</i>None: a key on your PC</span><span class="them" role="cell"><i class="meh" aria-hidden="true">–</i>Email account; age checks for some people</span></div>
-      <div class="crow" role="row"><span class="k" role="rowheader">Where your group lives</span><span class="us" role="cell"><i class="yes" aria-hidden="true">✓</i>Your own server, with any host</span><span class="them" role="cell"><i class="meh" aria-hidden="true">–</i>Discord's servers</span></div>
-      <div class="crow" role="row"><span class="k" role="rowheader">Calls end-to-end encrypted</span><span class="us" role="cell"><i class="yes" aria-hidden="true">✓</i>Yes, and six words say it's really them</span><span class="them" role="cell"><i class="yes" aria-hidden="true">✓</i>Yes, with privacy codes</span></div>
-      <div class="crow" role="row"><span class="k" role="rowheader">Messages end-to-end encrypted</span><span class="us" role="cell"><i class="yes" aria-hidden="true">✓</i>Yes: every channel, DM and group</span><span class="them" role="cell"><i class="no" aria-hidden="true">✕</i>No</span></div>
-      <div class="crow" role="row"><span class="k" role="rowheader">Desktop app</span><span class="us" role="cell"><i class="yes" aria-hidden="true">✓</i>Native, written in Rust</span><span class="them" role="cell"><i class="meh" aria-hidden="true">–</i>Electron (a web page in a box)</span></div>
-      <div class="crow" role="row"><span class="k" role="rowheader">Phones and Mac</span><span class="us" role="cell"><i class="no" aria-hidden="true">✕</i>Not yet: Windows and Linux</span><span class="them" role="cell"><i class="yes" aria-hidden="true">✓</i>Yes</span></div>
-    </div>
-
-    <div class="anchor">
-      <div class="card ours" data-reveal>
-        <p style="margin:0 0 10px;color:var(--ember-2);font-size:13px;font-weight:650;letter-spacing:.1em;text-transform:uppercase">Streaming in 1080p60 on Pyr</p>
-        <div class="price">$0<small> for everyone</small></div>
-        <p>Pyr is free. Your group's server costs about $4–6 a month in all, billed by your host, or nothing on a PC you leave on.</p>
-      </div>
-      <div class="card" data-reveal>
-        <p style="margin:0 0 10px;color:var(--dim);font-size:13px;font-weight:650;letter-spacing:.1em;text-transform:uppercase">Streaming in 1080p60 on Discord</p>
-        <div class="price">$9.99<small> a month, per person (Nitro)</small></div>
-        <p>Or a server with 7 boosts. Discord's free plan streams at 720p30.</p>
-      </div>
-    </div>
-
-    <div class="better" data-reveal>
-      <h3>Where Discord is ahead, for now</h3>
-      <ul>
-        <li>Phone and Mac apps</li>
-        <li>Big public communities to discover</li>
-        <li>Bots and integrations for everything</li>
-        <li>Nothing to host: they run the servers</li>
-      </ul>
-    </div>
-    <p class="sources">Discord details from <a href="https://support.discord.com/hc/en-us/articles/360040816151-Go-Live-and-Screen-Share" rel="noopener">Go Live and Screen Share</a>, <a href="https://support.discord.com/hc/en-us/articles/360028038352-Server-Boosting-FAQ" rel="noopener">Server Boosting FAQ</a>, <a href="https://discord.com/nitro" rel="noopener">Nitro</a> and <a href="https://discord.com/blog/every-voice-and-video-call-on-discord-is-now-end-to-end-encrypted" rel="noopener">Discord's blog</a>, checked October 2026. Prices in US dollars. Discord is a trademark of Discord Inc.; Pyr isn't connected with Discord.</p>
-  </div>
-</section>
-
+<div class="page">
 <section class="sec" id="apps" aria-labelledby="apps-title">
   <span id="plugins"></span>
   <div class="wrap">
-    <div class="head" data-reveal>
-      <span class="eyebrow">New: Apps and skins</span>
-      <h2 id="apps-title">Make Pyr do <span class="serif fire-text">more.</span></h2>
-      <p>Install programs, add-ons and skins from the Pyr Library, right inside Pyr. Every app is built from its Rust source code, and only after someone has read it.</p>
-    </div>
-    <div class="plug-grid">
-      <article class="card plug-hero" data-reveal>
-        <div class="top-row">
-          <img src="assets/img/chimbrowser-icon.png" width="64" height="64" alt="">
-          <div><span class="kind">Program · Windows</span><h3>Chimbrowser</h3></div>
+    <div class="split-head"><h2 id="apps-title">Skins you can take apart</h2><p>Turn a piece off, or swap it for another skin's. There are 24 in the Library, and you can make your own.</p></div>
+    <div class="mix" id="mix">
+      <div class="pw" aria-label="A small Pyr window wearing your mix" role="group">
+        <div class="pw-bg" aria-hidden="true"></div>
+        <div class="pw-bar"><img src="assets/img/pyr-96.png" alt="" width="16" height="16"><b>Pyr</b></div>
+        <div class="pw-rail" aria-hidden="true"><i class="on"></i><i></i><i></i></div>
+        <div class="pw-side"><b class="pw-name">Campfire</b><small>Text channels</small><button type="button" class="on" aria-pressed="true">general</button><button type="button" aria-pressed="false">clips</button><button type="button" aria-pressed="false">patches</button><small>Voice channels</small><p class="pw-v">Lounge</p><p class="pw-in"><span data-av="mara"></span>Mara</p><p class="pw-in"><span data-av="theo"></span>Theo</p></div>
+        <div class="pw-main">
+          <p class="pw-top"># <b>general</b></p>
+          <div class="pw-log">
+            <p class="pw-m"><span data-av="rae"></span><span><b>Rae</b><span>Who changed the whole app to look like this</span></span></p>
+            <p class="pw-m"><span data-av="kai"></span><span><b>Kai</b><span>Only on my PC. You get your own</span></span></p>
+            <p class="pw-m"><span data-av="mara"></span><span><b>Mara</b><span>Ok but where did you get that cursor</span></span></p>
+          </div>
+          <input class="pw-say" aria-label="Message" placeholder="Message #general" maxlength="80" autocomplete="off">
         </div>
-        <p>A lean, private browser: it blocks ads and trackers, makes YouTube play smoothly, and has an AI sidebar for Claude, ChatGPT, Gemini and others. Install it, and it opens right inside Pyr.</p>
-        <div class="tags"><span class="tag">Blocks ads and trackers</span><span class="tag">Smooth YouTube</span><span class="tag">AI sidebar</span></div>
-        <div class="shot"><img src="assets/img/chimbrowser.webp" width="1280" height="820" alt="Chimbrowser's new tab page: search privately, with shortcuts to YouTube, Claude, Gemini and ChatGPT." loading="lazy"></div>
-      </article>
-      <div class="plug-side">
-        <article class="card" data-reveal>
-          <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v10l8 4 8-4V7z"/><path d="m4 7 8 4 8-4M12 11v10"/></svg></div>
-          <h3>Add-ons, sealed off from your PC</h3>
-          <p>Add-ons run inside Pyr in a sandbox. They can't touch your files or the internet, and they only do what you allow. The first one, Dice, rolls in chat: <code>/roll 2d6+1</code>.</p>
-        </article>
-        <article class="card" data-reveal>
-          <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></div>
-          <h3>Make your own with Claude</h3>
-          <p>Add Pyr's Claude connector in Settings → Claude, and Claude can build a skin or an app with you, show the skin on your Pyr while you talk it over, and send it to the Pyr Library, where it's reviewed before anyone else sees it. The <a href="https://github.com/bluelight777/pyr/tree/main/apps" rel="noopener">app kit</a> has everything Claude needs.</p>
-        </article>
-        <article class="card" data-reveal>
-          <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6v6c0 4.4 3.2 8.1 7.5 9 4.3-.9 7.5-4.6 7.5-9V6z"/><path d="m8.6 12.2 2.4 2.4 4.4-4.8"/></svg></div>
-          <h3>Checked every time</h3>
-          <p>Pyr checks every file against the library's signed list before it installs an app or a skin, and again each time a program opens.</p>
-        </article>
+        <img class="ghost" alt="" aria-hidden="true">
+      </div>
+      <div class="mixer">
+        <div class="skins" role="group" aria-label="Skins"></div>
+        <div class="pieces"></div>
+        <label class="size"><span>Cursor size</span><input type="range" min="50" max="300" value="150" step="10"><output>150%</output></label>
       </div>
     </div>
-    <article class="card skin-row" data-reveal>
-      <div class="skin-text">
-        <span class="kind">Skin · in the Library</span>
-        <h3>Skins: Pyr in your colors</h3>
-        <p>Change Pyr's colors, put a picture behind the chat, and bring fonts and sounds of your own. Skins have no code, and Pyr checks every file before it uses one. Blood Moon is the first; Settings → Appearance brings back Campfire any time.</p>
-        <div class="tags"><span class="tag">Colors</span><span class="tag">A picture behind the chat</span><span class="tag">Fonts and sounds</span></div>
-      </div>
-      <div class="shot"><img src="assets/img/skin-blood-moon.webp" width="1280" height="720" alt="Pyr wearing the Blood Moon skin: deep reds, with a blood-red moon rising over a ridge of pines behind the chat." loading="lazy"></div>
-    </article>
+    <p class="note">The Library has apps too, each built from source that a person has read.</p>
   </div>
 </section>
 
-<section class="sec" id="casino" aria-labelledby="casino-title">
-  <div class="wrap">
-    <div class="head" data-reveal>
-      <span class="eyebrow">Pyr Casino, all new in 0.12</span>
-      <h2 id="casino-title">A casino your friends can't cheat. <span class="serif fire-text">Neither can the house.</span></h2>
-      <p>Poker with the people on your server and bots, fourteen slot machines and the table games, for play chips. Before every round the house commits to a secret seed, your Pyr adds its own, and afterwards your Pyr plays the round again to check every card, reel, ball and die. Live with it? Streamer mode gives the game the window, keeps room for your camera, and calls every result out big enough to read on stream.</p>
-    </div>
-    <article class="card casino-row" data-reveal>
-      <div class="casino-text">
-        <span class="kind">Slots · fourteen machines</span>
-        <h3>Ember Dragon, Pyr Sevens and Reel Row's twelve</h3>
-        <p>In Ember Dragon every egg that lands feeds your dragon, until it's an Elder that multiplies wins by five; fill the reels with fireballs for the Grand. Pyr Sevens has the Phoenix Jackpot, which grows with every spin anyone makes on your server. The twelve from Chimbita's Reel Row are Remastered: tumbles and multiplier bombs up to 500×, Hold & Win with its Mini, Minor, Major and Grand, wilds that grow, freeze, walk and stay, Ante and a feature to buy on every one, each with its own mini game and its own band of sounds. Every one pays back about 99%, and shows how everyone's done at it.</p>
-        <div class="tags"><span class="tag">About 99% paid back</span><span class="tag">Four jackpots</span><span class="tag">Auto, up to 1,000 spins</span></div>
-      </div>
-      <div class="shot"><img src="assets/img/casino-slots.webp" width="1100" height="926" alt="Pyr Casino's fourteen slot machines, each paying back 99%: Pyr Sevens, Ember Dragon, Scoville Slots, Deep Sea Treasure, Cosmic Jackpot, Sugar Rush, Gold Rush, Neon Nights, Tomb of Ra, Frostbite Fortune, Moonlit Cauldron, Dragon's Hoard, The Daily Grind and Starlight Cabaret." loading="lazy"></div>
-    </article>
-    <article class="card casino-row" data-reveal>
-      <div class="casino-text">
-        <span class="kind">Prize pool · lit once a day</span>
-        <h3>The Bonfire</h3>
-        <p>A cut of the house's take on every bet feeds a giant prize pool. Every round you play, in any game, throws embers on the fire, and when it's lit, fourteen embers are drawn: the Grand Ember takes half the pool, three Blazes a tenth each and ten Sparks a fiftieth. The house fixes the draw before the first ember, and your Pyr draws it again to check.</p>
-        <div class="tags"><span class="tag">Fourteen winners</span><span class="tag">Nobody wins twice</span><span class="tag">Checked by your Pyr</span></div>
-      </div>
-      <div class="shot"><img src="assets/img/casino-bonfire.webp" width="1100" height="544" alt="Pyr Casino's Casino tab: the Bonfire, 1,328,501 chips in the fire and the clock to when it's lit, then the Phoenix Jackpot." loading="lazy"></div>
-    </article>
-    <div class="games">
-      <article class="card" data-reveal><h3>Poker</h3><p>Hold'em and Omaha at tables and in tournaments, with a hand strength meter and a time bank. Bots only see their own cards, each has a way of playing and a voice of its own, and the Genius ones play like the strong players they're named for. Everyone has an MMR.</p></article>
-      <article class="card" data-reveal><h3>Blackjack</h3><p>Seven seats, people and bots together. Six decks, 3 to 2 blackjacks, doubles, splits and insurance, with basic strategy's hint if you want it.</p></article>
-      <article class="card" data-reveal><h3>Roulette</h3><p>A single-zero wheel that spins like a real one, with hot and cold numbers. Click the line between two numbers for a split, a corner for four.</p></article>
-      <article class="card" data-reveal><h3>Craps</h3><p>Five seats round the same dice. Pass line, odds at true odds, place bets and hardways, and the stickman's call on every roll.</p></article>
-      <article class="card" data-reveal><h3>Baccarat</h3><p>Five seats at one shoe. Player, Banker or Tie, dealt by the tableau, with the bead road of every coup.</p></article>
-      <article class="card" data-reveal><h3>Dice</h3><p>Slide your chance from 2% to 98%: the lower it is, the more it pays.</p></article>
-      <article class="card" data-reveal><h3>Keno</h3><p>Pick up to ten numbers. Ten for ten pays 100,000 to 1.</p></article>
-      <article class="card" data-reveal><h3>Pyr Friday Night</h3><p>A free tournament every Friday at 10 PM Eastern, its prize money the week's rake.</p></article>
-    </div>
-  </div>
+<section class="sec casino" id="casino" aria-labelledby="casino-title">
+  <div class="wrap split-head"><h2 id="casino-title">There's a casino in it</h2><p>Fourteen slot machines, plus poker, blackjack, roulette, craps, baccarat, dice and keno. Play chips only. After every round your own Pyr replays it and checks each card, reel and die.</p></div>
+  <div class="slots" id="slots" role="group" aria-label="The fourteen slot machines"></div>
 </section>
 
 <section class="sec" id="open" aria-labelledby="open-title">
-  <div class="wrap">
-    <div class="head" data-reveal>
-      <span class="eyebrow">Built in the open</span>
-      <h2 id="open-title">Tested before every release. <span class="serif fire-text">Open</span> for anyone to check.</h2>
+  <div class="wrap two-col">
+    <div>
+      <h2 id="open-title">Open source, and updated all the time</h2>
+      <p><b><span data-releases>85</span> releases so far.</b> When a new one is out, one click downloads what changed and puts you back in your call.</p>
+      <p>All the code is public, and Pyr only installs updates signed by Firelit Games.</p>
+      <div class="cta"><a class="btn" href="https://github.com/bluelight777/pyr" rel="noopener">Read the code</a></div>
     </div>
-    <div class="trust">
-      <div class="card" data-reveal>
-        <ul class="checks">
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span><b>Nearly 500 automated tests run before each release:</b> real calls between real apps over the network, 1080p screen shares, stream sound that reaches only viewers, voice through server restarts, and backups restored on another server.</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span><b>Signed updates.</b> Pyr only installs updates signed with Firelit Games' key, and won't take an old or expired one.</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span><b>Open source.</b> The code is <a href="https://github.com/bluelight777/pyr" rel="noopener">on GitHub</a> under the MIT or Apache 2.0 license.</span></li>
-          <li><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg><span><b>Honest about gaps.</b> Not tested yet: renting through DigitalOcean's real website, and real cloud firewalls. Not built yet: phone and Mac apps.</span></li>
-        </ul>
-        <div class="links">
-          <a class="btn btn-small" href="https://github.com/bluelight777/pyr" rel="noopener">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M14 4l-4 16"/></svg>Read the code</a>
-          <a class="btn btn-small btn-ghost" href="https://github.com/bluelight777/pyr#how-its-tested" rel="noopener">How it's tested</a>
-        </div>
-      </div>
-      <div class="card release" data-reveal>
-        <span class="eyebrow">Latest release</span>
-        <h3 style="margin-top:14px">What's new in Pyr <span data-version>{{VERSION}}</span></h3>
-        <p class="when">Released <span data-date>{{DATE}}</span></p>
-        <ul id="notes"><li>See the full list in Pyr after you update.</li></ul>
-      </div>
-    </div>
+    <div class="release"><h3>New in <span data-version>{{VERSION}}</span></h3><p class="when"><span data-date>{{DATE}}</span></p><ul id="notes"><li>See the full list in Pyr after you update.</li></ul></div>
   </div>
 </section>
 
-<section class="final" aria-labelledby="final-title">
-  <div class="wrap">
-    <div class="fire-wrap"><svg class="fire" viewBox="0 0 120 120" aria-hidden="true">
-      <defs>
-        <linearGradient id="fo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe08a"/><stop offset=".5" stop-color="#ff8a3d"/><stop offset="1" stop-color="#ff4d2e"/></linearGradient>
-        <linearGradient id="fi" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff7d6"/><stop offset="1" stop-color="#ffc061"/></linearGradient>
-      </defs>
-      <path fill="url(#fo)" d="M60 8c5 17 26 27 26 51a26 26 0 0 1-52 0c0-13 8-21 13-26 0 10 5 15 10 15-5-15 3-29 3-40z"/>
-      <path fill="url(#fi)" d="M60 52c3 7 12 12 12 21a12 12 0 0 1-24 0c0-6 4-10 6-12 0 5 3 7 5 7-2-6 1-11 1-16z"/>
-      <path fill="#7a4a2e" d="M26 100l64-14 4 8-64 14z"/><path fill="#5e3822" d="M94 100 30 86l-4 8 64 14z"/>
-    </svg></div>
-    <h2 id="final-title">Light your group's <span class="serif fire-text">fire.</span></h2>
-    <p><em>Pyr</em> is ancient Greek for fire: the first place people ever gathered to talk. Same idea, rebuilt in Rust. Your fire, your circle, nobody else's servers. Free for Windows and Linux.</p>
-    <div class="cta desk-cta">
-      <a class="btn btn-fire dl" href="Pyr-Setup.exe" data-os="win" id="cta-final">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 19h16"/></svg>
-        <span class="two"><span id="cta-final-label">Download for Windows</span><small>Free · Version <span data-version>{{VERSION}}</span></small></span>
-      </a>
-      <a class="btn dl" href="pyr_amd64.deb" data-os="linux" id="cta-final-alt">Get it for Linux</a>
-    </div>
-    <div class="cta mobile-cta"><button class="btn btn-fire" type="button" data-send-pc>Send it to my computer</button></div>
-  </div>
-</section>
-
-<section class="sec" id="faq" aria-labelledby="faq-title" style="padding-top:0">
-  <div class="wrap">
-    <div class="head center" data-reveal>
-      <span class="eyebrow">Questions</span>
-      <h2 id="faq-title">Good questions, straight answers</h2>
-    </div>
+<section class="sec" id="faq" aria-labelledby="faq-title">
+  <div class="wrap two-col ask">
+    <h2 id="faq-title">Questions</h2>
     <div class="faq">
       <details>
         <summary>Is Pyr really free?</summary>
         <div class="a"><p>Yes. The app is free and Pyr never charges you. The only cost is your group's server, if you rent one: about $4–6 a month from DigitalOcean (or whichever host you pick), billed by them, for the whole group. Hosting it on your own PC is free; the PC just has to stay on.</p></div>
-      </details>
-      <details>
-        <summary>Does everyone need a server?</summary>
-        <div class="a"><p>No. One person sets up the server, and everyone else installs Pyr and opens the invite link. You can be in as many servers as you like.</p></div>
       </details>
       <details>
         <summary>Windows says "Windows protected your PC". Is Pyr safe?</summary>
@@ -1005,55 +467,28 @@ dialog[open] { animation: pop .35s var(--ease); }
         <div class="a"><p>Not yet. Pyr runs on Windows 10 and 11, and on Linux: the .deb for Ubuntu 22.04 or newer, Linux Mint 21+, Pop!_OS and Debian 12+, and for Arch, Omarchy, Fedora and the rest, <code>curl -fsSL https://pyr.gg/install.sh | sh</code> in a terminal (Pyr in your home folder, updating itself with no password).</p></div>
       </details>
       <details>
-        <summary>Can we move our server later?</summary>
-        <div class="a"><p>Yes. The owner's Pyr backs the server up to their PC every hour, and a backup sets up the same server on any other host, with all its history. You're never tied to one provider.</p></div>
-      </details>
-      <details>
         <summary>How do updates work?</summary>
-        <div class="a"><p>Pyr checks for a new version every few hours (or when you click its version number at the top of the window). When there is one, a green Update button shows up there: click it, and Pyr downloads it, checks Firelit Games' signature, installs it and puts you back in your voice channel.</p></div>
+        <div class="a"><p>Pyr checks for a new version every few hours (or when you click its version number at the top of the window). When there is one, a green Update button shows up there: click it, and Pyr downloads the parts that changed, checks Firelit Games' signature, installs it and puts you back in your voice channel.</p></div>
       </details>
-      <details>
-        <summary>How do I uninstall it?</summary>
-        <div class="a"><p>On Windows, use Settings → Apps → Pyr → Uninstall. Your identity and settings stay in <code>%APPDATA%\Pyr</code>, in case you come back. On Linux, run <code>sudo apt remove pyr</code>, or for Pyr in your home folder, <code>rm -r ~/.local/share/pyr/app ~/.local/share/applications/pyr.desktop ~/.local/bin/pyr</code>.</p></div>
-      </details>
+
     </div>
   </div>
 </section>
-</main>
+</div>
 
-<footer>
+<section id="final" aria-labelledby="final-title">
   <div class="wrap">
-    <div class="foot">
-      <div>
-        <a class="brand" href="#main"><img src="pyr-icon.png" alt="" width="34" height="34">Pyr</a>
-        <p>Voice, video and chat for your group, on a server you own. Made by <a href="https://firelitgames.com/">Firelit Games</a>.</p>
-      </div>
-      <div>
-        <h4>Pyr</h4>
-        <ul>
-          <li><a class="dl" href="Pyr-Setup.exe" data-os="win">Download for Windows</a></li>
-          <li><a class="dl" href="pyr_amd64.deb" data-os="linux">Download for Linux (.deb)</a></li>
-          <li><a href="https://github.com/bluelight777/pyr" rel="noopener">Source code on GitHub</a></li>
-        </ul>
-      </div>
-      <div>
-        <h4>More</h4>
-        <ul>
-          <li><a href="#compare">Pyr and Discord</a></li>
-          <li><a href="#apps">Apps</a></li>
-          <li><a href="https://firelitgames.com/">Firelit Games</a></li>
-        </ul>
-      </div>
-    </div>
-    <div class="legal">
-      <span>© <span id="year">2026</span> Firelit Games, LLC</span>
-      <span>Pyr is open source (MIT or Apache 2.0)</span>
-      <span>This page has no trackers and sets no cookies</span>
-    </div>
-    <p class="disclaimer">Pyr is not affiliated with, endorsed by, or sponsored by Discord Inc. Discord and Nitro are trademarks of Discord Inc.</p>
+    <h2 id="final-title">Save them <em>a seat</em></h2>
+    <p>Free, open source, and no account needed.</p>
+    <div class="cta desk-cta"><a class="btn btn-fire dl" href="Pyr-Setup.exe" data-os="win" id="cta-final"><span id="cta-final-label">Download for Windows</span></a><a class="btn dl" href="pyr_amd64.deb" data-os="linux" id="cta-final-alt">Get it for Linux</a></div>
+    <div class="cta mobile-cta"><button class="btn btn-fire" type="button" data-send-pc>Send it to my computer</button></div>
   </div>
-</footer>
-
+  <footer><div class="wrap">
+    <div class="f-links"><a class="dl" href="Pyr-Setup.exe" data-os="win">Windows</a><a class="dl" href="pyr_amd64.deb" data-os="linux">Linux (.deb)</a><a href="https://github.com/bluelight777/pyr" rel="noopener">GitHub</a><a href="https://firelitgames.com/">Firelit Games</a></div>
+    <p>© <span id="year">2026</span> Firelit Games, LLC. No trackers and no cookies on this page. Pyr isn't affiliated with, endorsed by or sponsored by Discord Inc. Discord and Nitro are trademarks of Discord Inc.</p>
+  </div></footer>
+</section>
+</main>
 <dialog id="install" aria-labelledby="install-title">
   <div class="dlg" id="dlg">
     <button class="x" type="button" data-close aria-label="Close">×</button>
@@ -1140,6 +575,7 @@ dialog[open] { animation: pop .35s var(--ease); }
   fetch("latest2.json", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (f) {
     var m = JSON.parse(f.manifest);
     $$("[data-version]").forEach(function (el) { el.textContent = m.version; });
+    if (m.released && m.released.length) $$("[data-releases]").forEach(function (el) { el.textContent = m.released.length; });
     if (m.windows) sizes.win = m.windows;
     if (m.linux_deb) sizes.linux = m.linux_deb;
     var a = linux ? sizes.linux : sizes.win;
@@ -1156,8 +592,14 @@ dialog[open] { animation: pop .35s var(--ease); }
     }
     if (m.notes) {
       var ul = $("#notes"); ul.textContent = "";
-      m.notes.split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 8).forEach(function (l) {
-        var li = doc.createElement("li"); li.textContent = l; ul.appendChild(li);
+      m.notes.split(/\n+/).map(function (l) { return l.trim(); }).filter(Boolean).slice(0, 4).forEach(function (l) {
+        var li = doc.createElement("li"), cut = l.match(/^.{8,110}?[.!?](?= )/);
+        // Notes are a paragraph each: the first sentence shows, a click opens the rest.
+        if (cut && l.length > 130) {
+          var d = doc.createElement("details"), h = doc.createElement("summary"), more = doc.createElement("p");
+          h.textContent = cut[0]; more.textContent = l.slice(cut[0].length).trim(); d.appendChild(h); d.appendChild(more); li.appendChild(d);
+        } else li.textContent = l;
+        ul.appendChild(li);
       });
     }
   }).catch(function () {});
@@ -1396,170 +838,411 @@ dialog[open] { animation: pop .35s var(--ease); }
       if (d) showInvite(fromDirectory({ invite: d.invite, url: "https://pyr.gg/" + code }));
     }).catch(function () {});
   }
-
-  // ---- header
-  var top = $("#top");
-  var onScroll = function () { top.classList.toggle("scrolled", window.scrollY > 8); };
-  onScroll(); window.addEventListener("scroll", onScroll, { passive: true });
-
-  // ---- reveal on scroll
-  var items = $$("[data-reveal]");
-  if ("IntersectionObserver" in window && !reduce) {
-    var io = new IntersectionObserver(function (es) {
-      es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } });
-    }, { rootMargin: "0px 0px -8% 0px", threshold: 0.08 });
-    items.forEach(function (el, k) { el.style.transitionDelay = (k % 3) * 70 + "ms"; io.observe(el); });
-  } else items.forEach(function (el) { el.classList.add("in"); });
-
-  // ---- cards: a warm light follows the pointer
-  $$(".card").forEach(function (c) {
-    c.addEventListener("pointermove", function (e) {
-      var r = c.getBoundingClientRect();
-      c.style.setProperty("--mx", (e.clientX - r.left) + "px");
-      c.style.setProperty("--my", (e.clientY - r.top) + "px");
-    });
-  });
-
   $("#year").textContent = new Date().getFullYear();
+})();
+</script>
+<script>
+// The campfire: a small fluid simulation on the GPU (heat rises, air swirls, flames cool as they
+// climb), drawn with a black-body colour ramp, plus the sparks. Costs about 25 tiny passes a step.
+function makeFire(cv) {
+  const gl = cv.getContext('webgl2', { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: 'high-performance' });
+  if (!gl || !gl.getExtension('EXT_color_buffer_float')) return null;
+  gl.getExtension('OES_texture_float_linear');
+  const VW = 128, VH = 192, DW = 320, DH = 480;
+  const VS = `#version 300 es
+  uniform vec4 box; out vec2 uv; void main(){ vec2 p = vec2(gl_VertexID & 1, gl_VertexID >> 1); uv = p; gl_Position = vec4(box.xy + p * box.zw, 0., 1.); }`;
+  const head = `#version 300 es
+  precision highp float; precision highp sampler2D; in vec2 uv; out vec4 o; uniform sampler2D a, b; uniform float dt, t; uniform vec2 px;
+  `;
+  const make = (vs, fs) => {
+    const p = gl.createProgram();
+    for (const [k, s] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) { const h = gl.createShader(k); gl.shaderSource(h, s); gl.compileShader(h); gl.attachShader(p, h); }
+    gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || gl.getError());
+    const u = {}; for (let i = 0, n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i < n; i++) { const m = gl.getActiveUniform(p, i).name; u[m] = gl.getUniformLocation(p, m); }
+    return { p, u };
+  };
+  // Speeds are in box widths a second; the box is 1 wide and 1.5 tall.
+  const P = {
+    // a = air, b = what it carries
+    carry: make(VS, head + `uniform float keep, cool, wide; void main(){ vec2 v = textureLod(a, uv, 0.).xy; vec4 c = textureLod(b, uv - dt * v * vec2(1., 1. / 1.5), 0.);
+      if (cool > 0.) { float n = .5 + .5 * sin(uv.x * 41. + t * 2.3 + sin(uv.y * 23. - t * 7.) * 2.) * sin(uv.y * 31. - t * 12. + uv.x * 13.); float off = abs(uv.x - .5) * (1. - wide); c.r = max(0., c.r * exp(-dt * mix(.9, .55, wide)) - dt * (mix(.62, .30, wide) + 1.1 * n * n * mix(1., 1.25, wide) + off * 5. + mix(1.5, .9, wide) * smoothstep(.12, .75, uv.y))); c.g *= exp(-dt * .8); } else c *= keep;
+      o = c; }`),
+    curl: make(VS, head + `void main(){ float l = textureLod(a, uv - vec2(px.x, 0.), 0.).y, r = textureLod(a, uv + vec2(px.x, 0.), 0.).y, d = textureLod(a, uv - vec2(0., px.y), 0.).x, u = textureLod(a, uv + vec2(0., px.y), 0.).x;
+      o = vec4(.5 * (r - l - u + d), 0., 0., 1.); }`),
+    // lift from the heat, swirl put back in, a wandering draught, the pointer's push
+    push: make(VS, head + `uniform sampler2D c; uniform vec4 poke; uniform float wide; void main(){ vec2 v = textureLod(a, uv, 0.).xy; float T = textureLod(b, uv, 0.).r;
+      float w = textureLod(c, uv, 0.).x; vec2 g = vec2(abs(textureLod(c, uv + vec2(0., px.y), 0.).x) - abs(textureLod(c, uv - vec2(0., px.y), 0.).x), abs(textureLod(c, uv - vec2(px.x, 0.), 0.).x) - abs(textureLod(c, uv + vec2(px.x, 0.), 0.).x));
+      v += normalize(g + 1e-5) * w * dt * 9.;
+      v.y += T * dt * mix(11., 9., wide);
+      v.x += dt * T * (3.4 * sin(uv.y * 29. - t * 13. + uv.x * 21.) + 2.6 * sin(uv.y * 57. - t * 21. - uv.x * 37.) - (uv.x - .5) * 15. * (1. - wide) - wide * 9. * sin((uv.x + .035 * sin(t * .8 + uv.y * 5.)) * 44.));
+      vec2 d = (uv - poke.xy) * vec2(1., 1.5); v.x += poke.z * exp(-dot(d, d) * 22.) * dt * 9.;
+      vec2 e = smoothstep(vec2(0.), vec2(.06, .04), uv) * smoothstep(vec2(0.), vec2(.06, .1), 1. - uv);
+      o = vec4(clamp(v, -3., 3.) * exp(-dt * vec2(4.5, 3.4)) * e.x * e.y, 0., 1.); }`),
+    // new flames along the logs
+    feed: make(VS, head + `uniform float wide, lit; float h(float n){ return fract(sin(n * 91.7) * 4375.5); }
+      float n1(float x){ float i = floor(x), f = fract(x); f = f * f * (3. - 2. * f); return mix(h(i), h(i + 1.), f); }
+      void main(){ vec4 c = textureLod(b, uv, 0.); float x = uv.x - .5, half_ = mix(.15, .62, wide);
+      float tongue = n1(uv.x * mix(24., 13., wide) + t * 2.3) * .6 + n1(uv.x * 47. - t * 4.6) * .4;
+      float s = smoothstep(half_, half_ * .35, abs(x)) * smoothstep(.034 + .03 * tongue, .0, abs(uv.y - .075 - .03 * tongue * (1. - abs(x) / half_)));
+      s *= mix(.62, .2, wide) + mix(.62, 1.05, wide) * smoothstep(.22, .72, tongue) * (1. - .45 * abs(x) / half_);
+      o = vec4(max(c.r, s * lit * mix(1.15, 1.2, wide)), max(c.g, s), 0., 1.); }`),
+    div: make(VS, head + `void main(){ o = vec4(.5 * (textureLod(a, uv + vec2(px.x, 0.), 0.).x - textureLod(a, uv - vec2(px.x, 0.), 0.).x + textureLod(a, uv + vec2(0., px.y), 0.).y - textureLod(a, uv - vec2(0., px.y), 0.).y), 0., 0., 1.); }`),
+    press: make(VS, head + `void main(){ o = vec4(.25 * (textureLod(a, uv + vec2(px.x, 0.), 0.).x + textureLod(a, uv - vec2(px.x, 0.), 0.).x + textureLod(a, uv + vec2(0., px.y), 0.).x + textureLod(a, uv - vec2(0., px.y), 0.).x - textureLod(b, uv, 0.).x), 0., 0., 1.); }`),
+    settle: make(VS, head + `void main(){ vec2 g = vec2(textureLod(b, uv + vec2(px.x, 0.), 0.).x - textureLod(b, uv - vec2(px.x, 0.), 0.).x, textureLod(b, uv + vec2(0., px.y), 0.).x - textureLod(b, uv - vec2(0., px.y), 0.).x); o = vec4(textureLod(a, uv, 0.).xy - .5 * g, 0., 1.); }`),
+    show: make(VS, head + `uniform float dim; uniform float wide; void main(){
+      vec2 q = uv + vec2(sin(uv.y * 90. - t * 11.) * .0016, 0.);
+      float T = textureLod(a, q, 0.).r, halo = textureLod(a, uv, 4.).r * .5 + textureLod(a, uv, 5.5).r * .5;
+      float x = clamp(T, 0., 1.2); x = pow(smoothstep(.02, 1.12, x), .8) * mix(1.12, .98, wide);
+      vec3 c = vec3(1.5 * pow(x, .9), .98 * pow(x, 2.1), .52 * pow(x, 5.5));
+      c = c / (1. + max(0., max(c.r, max(c.g, c.b)) - 1.) * .55);
+      vec2 e = smoothstep(vec2(0.), vec2(.1, .02), uv) * smoothstep(vec2(0.), vec2(.1, .22), 1. - uv); float m = mix(e.x * e.y, 1., wide * .85);
+      c += vec3(1., .33, .08) * halo * .34 * (1. - .5 * wide);
+      o = vec4(c * m * dim, smoothstep(.05, .7, x) * .8 * m * dim); }`),
+    spark: make(`#version 300 es
+      layout(location=0) in vec4 s; out float heat; uniform vec2 view; void main(){ heat = s.w; gl_Position = vec4(s.x / view.x * 2. - 1., 1. - s.y / view.y * 2., 0., 1.); gl_PointSize = s.z; }`,
+      `#version 300 es
+      precision highp float; in float heat; out vec4 o; void main(){ float d = length(gl_PointCoord - .5) * 2.; float k = exp(-d * d * 7.) + .25 * exp(-d * d * 1.8) * (1. - d); k = max(0., k) * min(1., heat * 1.6);
+      o = vec4(vec3(1.2, .28 + .62 * heat, .06 + .5 * heat * heat) * k, 0.); }`),
+  };
+  const tex = (w, h, mips) => { const x = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, x); gl.texStorage2D(gl.TEXTURE_2D, mips ? 8 : 1, gl.RGBA16F, w, h);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_LINEAR : gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, x, 0); return { x, f, w, h }; };
+  let v = [tex(VW, VH), tex(VW, VH)], d = [tex(DW, DH, 1), tex(DW, DH, 1)], pr = [tex(VW, VH), tex(VW, VH)], cu = tex(VW, VH), dv = tex(VW, VH);
+  const vao = gl.createVertexArray(), empty = gl.createVertexArray(), buf = gl.createBuffer(), N = 110, data = new Float32Array(N * 4);
+  gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, data.byteLength, gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0); gl.bindVertexArray(empty);
 
-  // ---- a campfire's sparks, behind the whole page. The fire is just below the screen (its
-  // light flickers at the bottom edge) until the campfire near the end of the page comes into
-  // view: then the sparks come out of it, and the light below fades. Sparks rise on the fire's
-  // heat and drift on a slow current of air, cooling from white-gold to orange to red as they
-  // go, so most die out low and only a few make it up high. Each has a distance: near ones are
-  // bigger, brighter and quicker, and when the page scrolls they move with it more than the
-  // far ones do (they're in the air behind it).
-  var cv = $("#embers");
-  if (!cv || reduce || !cv.getContext) return;
-  var ctx = cv.getContext("2d"), W = 0, H = 0, dpr = 1, parts = [], running = false, raf = 0, last = 0, clock = 0;
-  var fire = $(".final .fire"), sy = window.scrollY || 0;
-  // A spark at each heat, hottest first.
-  var heats = [[255, 246, 220], [255, 214, 140], [255, 168, 80], [250, 118, 48], [214, 72, 32], [150, 44, 20]];
-  var sprites = heats.map(function (c) {
-    var sp = doc.createElement("canvas"); sp.width = sp.height = 32;
-    var x = sp.getContext("2d"), gr = x.createRadialGradient(16, 16, 0, 16, 16, 16);
-    gr.addColorStop(0, "rgba(255," + Math.min(255, c[1] + 30) + "," + Math.min(255, c[2] + 70) + ",1)");
-    gr.addColorStop(0.2, "rgba(" + c + ",.95)");
-    gr.addColorStop(0.5, "rgba(" + c + ",.3)");
-    gr.addColorStop(1, "rgba(" + c + ",0)");
-    x.fillStyle = gr; x.fillRect(0, 0, 32, 32);
-    return sp;
-  });
+  let time = 0; const DT = 1 / 60;
+  const pass = (g, out, a, b, set) => {
+    gl.useProgram(g.p); gl.bindFramebuffer(gl.FRAMEBUFFER, out.f); gl.viewport(0, 0, out.w, out.h); gl.uniform4f(g.u.box, -1, -1, 2, 2);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, a.x); if (g.u.a) gl.uniform1i(g.u.a, 0);
+    if (b) { gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, b.x); if (g.u.b) gl.uniform1i(g.u.b, 1); }
+    if (g.u.px) gl.uniform2f(g.u.px, 1 / VW, 1 / VH); if (g.u.dt) gl.uniform1f(g.u.dt, DT); if (g.u.t) gl.uniform1f(g.u.t, time);
+    if (set) set(g.u); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+  const flip = (p) => { const x = p[0]; p[0] = p[1]; p[1] = x; };
+  const api = {
+    lit: 1, wide: 0, poke: [0, 0, 0], rounds: 14,
+    step() {
+      time += DT; gl.disable(gl.BLEND); gl.bindVertexArray(empty);
+      pass(P.carry, v[1], v[0], v[0], (u) => { gl.uniform1f(u.keep, 1); gl.uniform1f(u.cool, 0); gl.uniform1f(u.wide, 0); }); flip(v);
+      pass(P.curl, cu, v[0]);
+      pass(P.push, v[1], v[0], d[0], (u) => { gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, cu.x); gl.uniform1i(u.c, 2); gl.uniform4f(u.poke, api.poke[0], api.poke[1], api.poke[2], 0); gl.uniform1f(u.wide, api.wide); }); flip(v);
+      api.poke[2] *= 0.86;
+      pass(P.div, dv, v[0]);
+      for (let i = 0; i < api.rounds; i++) { pass(P.press, pr[1], pr[0], dv); flip(pr); }
+      pass(P.settle, v[1], v[0], pr[0]); flip(v);
+      pass(P.carry, d[1], v[0], d[0], (u) => { gl.uniform1f(u.keep, 1); gl.uniform1f(u.cool, 1); gl.uniform1f(u.wide, api.wide); }); flip(d);
+      pass(P.feed, d[1], d[0], d[0], (u) => { gl.uniform1f(u.wide, api.wide); gl.uniform1f(u.lit, api.lit); }); flip(d);
+    },
+    // where the box goes on screen, in CSS px: x = middle, y = bottom, w = width
+    draw(x, y, w, dim, sparks, W, H, dpr) {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cv.width, cv.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      if (dim > 0.01) {
+        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, d[0].x); gl.generateMipmap(gl.TEXTURE_2D);
+        const g = P.show; gl.useProgram(g.p); gl.bindVertexArray(empty); gl.uniform1i(g.u.a, 0); gl.uniform1f(g.u.t, time); gl.uniform1f(g.u.dim, dim); gl.uniform1f(g.u.wide, api.wide);
+        gl.uniform4f(g.u.box, (x - w / 2) / W * 2 - 1, 1 - y / H * 2, w / W * 2, w * 1.5 / H * 2); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+      if (sparks) { let n = 0; for (const s of sparks) { if (n >= N) break; data[n * 4] = s.sx; data[n * 4 + 1] = s.sy; data[n * 4 + 2] = s.size * dpr; data[n * 4 + 3] = s.heat; n++; }
+        const g = P.spark; gl.useProgram(g.p); gl.bindVertexArray(vao); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferSubData(gl.ARRAY_BUFFER, 0, data); gl.uniform2f(g.u.view, W, H); gl.drawArrays(gl.POINTS, 0, n); gl.bindVertexArray(empty); }
+    },
+  };
+  return api;
+}
+
+// The place: a clearing in a pine forest, painted once by night and once by day (cheap to move
+// after that), with the fire in it. Scroll, and you look up at the sky while the app rises in.
+// The switch in the header brings the sun up or down.
+(() => {
+  const doc = document, root = doc.documentElement, $ = (s, e = doc) => e.querySelector(s), $$ = (s, e = doc) => [...e.querySelectorAll(s)];
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches; root.classList.toggle('still', still);
+  const scene = $('#scene'), film = $('#film'), final = $('#final'), cv = $('#fire'), crew = $('#crew'), glow = $('#glow'), dark = $('#dark'), dawn = $('#dawn'), sky = $('#sky'), sun = $('#sun'), moon = $('#moon'), air = $('#air'), sw = $('#daylight'), say = $('#say'), foot = $('footer');
+  const layers = $$('#scene canvas[data-d]').map((c) => ({ c, d: +c.dataset.d, day: 'day' in c.dataset })), win = $('#win');
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), part = (p, a, b) => clamp((p - a) / (b - a)), ease = (x) => x * x * (3 - 2 * x), mix = (a, b, t) => a + (b - a) * t;
+  let W = 0, H = 0, BW = 0, dpr = 1, U = 0, gy = 0, small = false;
+  let fire = null; try { fire = makeFire(cv); } catch (e) { console.warn('Fire off:', e); } if (!fire) root.classList.add('no-fire');
+
+  // ---------- painting the forest ----------
+  const rnd = (s) => () => { s |= 0; s = s + 0x6D2B79F5 | 0; let t = Math.imul(s ^ s >>> 15, 1 | s); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  function pine(g, r, x, y, h) {
+    const w = h * (0.17 + r() * 0.05), n = Math.max(6, Math.round(h / 13)); g.beginPath(); g.moveTo(x, y - h);
+    const side = (s) => { const pts = []; for (let i = 1; i <= n; i++) { const k = i / n, yy = y - h + h * 0.94 * k, ww = w * Math.pow(k, 0.85) * (0.78 + r() * 0.4); pts.push([x + s * ww, yy + h * 0.012], [x + s * ww * 0.42, yy - h * 0.006]); } return pts; };
+    for (const p of side(1)) g.lineTo(...p); g.lineTo(x + h * 0.012, y); g.lineTo(x - h * 0.012, y); for (const p of side(-1).reverse()) g.lineTo(...p); g.closePath(); g.fill();
+  }
+  function ridge(g, r, base, amp, rough) {
+    let pts = [r(), r()]; for (let k = 0; k < 8; k++) { const q = []; for (let i = 0; i < pts.length - 1; i++) q.push(pts[i], (pts[i] + pts[i + 1]) / 2 + (r() - 0.5) * Math.pow(rough, k + 1)); q.push(pts[pts.length - 1]); pts = q; }
+    g.beginPath(); g.moveTo(0, H * 1.3); pts.forEach((p, i) => g.lineTo(i / (pts.length - 1) * BW, base - p * amp)); g.lineTo(BW, H * 1.3); g.fill();
+  }
+  const LOOK = [
+    { far: '#1b333b', haze: '84,122,124', hz: 0.55, mid: '#15282e', mist: '66,98,100', mz: 0.42, pine: '#0c181c', soil: '#0a1316', g1: '#0f1e21', g2: '#081012', end: '7,12,14', ez: 0.92, warm: 1 },
+    { far: '#86aeb0', haze: '255,232,196', hz: 0.8, mid: '#5b8a7c', mist: '244,226,184', mz: 0.55, pine: '#2f5b4c', soil: '#6d8c4c', g1: '#8fae5c', g2: '#54743e', end: '30,50,38', ez: 0.86, warm: 0.22 }];
+  let K = LOOK[0];
+  // firelight on what's already painted, strongest beside the fire (by day the low sun, from the right)
+  function warm(g, rad, a, squash = 1) { a *= K.warm; g.save(); g.globalCompositeOperation = 'source-atop'; g.translate(BW / 2, gy); g.scale(1, squash); const k = g.createRadialGradient(0, -U * 0.12, U * 0.05, 0, -U * 0.12, rad); k.addColorStop(0, `rgba(255,138,58,${a})`); k.addColorStop(0.35, `rgba(214,86,34,${a * 0.42})`); k.addColorStop(1, 'rgba(120,40,20,0)'); g.fillStyle = k; g.fillRect(-BW, -H * 3, BW * 2, H * 6); g.restore(); }
+  function sunlit(g, a) { if (K !== LOOK[1]) return; const k = g.createLinearGradient(BW * 0.15, 0, BW * 0.85, 0); k.addColorStop(0, 'rgba(255,214,140,0)'); k.addColorStop(1, `rgba(255,214,140,${a})`); g.save(); g.globalCompositeOperation = 'source-atop'; g.fillStyle = k; g.fillRect(0, 0, BW, H * 1.4); g.restore(); }
+  function mist(g, top, c, z) { const k = g.createLinearGradient(0, gy - H * top, 0, gy); k.addColorStop(0, `rgba(${c},0)`); k.addColorStop(1, `rgba(${c},${z})`); g.globalCompositeOperation = 'source-atop'; g.fillStyle = k; g.fillRect(0, gy - H * top, BW, H); g.globalCompositeOperation = 'source-over'; }
+  function clouds(g) { const r = rnd(4); g.save(); for (let i = 0; i < 7; i++) { const x = (i + 0.2 + r() * 0.6) / 7 * BW, y = H * (0.2 + r() * 0.34), w = H * (0.14 + r() * 0.2); g.globalAlpha = 0.34 + r() * 0.3; g.fillStyle = '#fff6e6'; g.beginPath(); for (let j = 0; j < 6; j++) { const q = (j / 5 - 0.5) * 2, h = w * 0.13 * (1.15 - q * q) * (0.7 + r() * 0.7); g.moveTo(x + q * w + w * 0.4, y); g.ellipse(x + q * w, y, w * 0.4, h, 0, Math.PI, 0); } g.fill(); } g.restore(); }
+  // the tent: a lantern's on inside at night, and by day the flap's open
+  function tent(g) {
+    const day = K === LOOK[1], s = U / 560, line = (c, w, ...p) => { g.strokeStyle = c; g.lineWidth = w; g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(p[2], p[3]); g.stroke(); }, poly = (f, ...p) => { g.fillStyle = f; g.beginPath(); for (let i = 0; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.closePath(); g.fill(); };
+    g.save(); g.translate(BW / 2 - U * (small ? 0.4 : 0.76), gy - H * 0.004); g.scale(s, s); g.lineJoin = 'round';
+    g.fillStyle = day ? 'rgba(30,50,30,.35)' : 'rgba(0,0,0,.45)'; g.beginPath(); g.ellipse(8, 3, 158, 11, 0, 0, 7); g.fill();
+    line(day ? '#d9cfae' : '#38413f', 1.5, -58, -128, -150, 4); line(day ? '#d9cfae' : '#4d4238', 1.5, 74, -136, 158, 6);
+    let k = g.createLinearGradient(-110, 0, 60, 0); if (day) { k.addColorStop(0, '#c4562a'); k.addColorStop(1, '#e8793f'); } else { k.addColorStop(0, '#33211d'); k.addColorStop(1, '#8a4423'); } poly(k, -58, -128, 74, -136, 10, 0, -122, 0);
+    k = g.createLinearGradient(0, -136, 0, 0); if (day) { k.addColorStop(0, '#ffa163'); k.addColorStop(1, '#f08a4c'); } else { k.addColorStop(0, '#a2582b'); k.addColorStop(0.55, '#e08a3c'); k.addColorStop(1, '#ffbf62'); } poly(k, 74, -136, 138, 0, 10, 0);
+    if (day) { poly('#5a2c1c', 74, -112, 100, 0, 44, 0); poly('#ffbd85', 74, -112, 44, 0, 26, 0, 40, -40); g.fillStyle = '#2f6f73'; g.beginPath(); g.roundRect(56, -9, 38, 9, 4); g.fill(); } else { poly('#ffdc94', 74, -108, 92, 0, 56, 0); g.fillStyle = 'rgba(70,34,20,.75)'; g.beginPath(); g.ellipse(74, -12, 13, 12, 0, 0, 7); g.fill(); g.beginPath(); g.arc(74, -31, 8, 0, 7); g.fill(); }
+    line(day ? '#a8431f' : '#231512', 3, -58, -128, 74, -136); line(day ? '#c4562a' : '#5b2f1a', 2, 74, -136, 74, -112); g.restore();
+  }
+  const paint = [
+    (g) => { if (K === LOOK[1]) clouds(g); g.fillStyle = K.far; ridge(g, rnd(12), gy - H * 0.12, H * 0.34, 0.56); sunlit(g, 0.45); mist(g, 0.4, K.haze, K.hz); },
+    (g) => { const r = rnd(31); g.fillStyle = K.mid; ridge(g, rnd(5), gy - H * 0.06, H * 0.12, 0.5); for (let x = -20; x < BW + 20; x += 9 + r() * 13) pine(g, r, x, gy - H * 0.02 + r() * 8, H * (0.12 + r() * 0.12)); warm(g, U * 1.5, 0.3); sunlit(g, 0.4); mist(g, 0.16, K.mist, K.mz); },
+    (g) => { const r = rnd(77); g.fillStyle = K.pine; const gap = U * 0.95;
+      for (let i = 0; i < 46; i++) { const s = i & 1 ? 1 : -1, off = gap + Math.pow(r(), 0.8) * BW * 0.46; pine(g, r, BW / 2 + s * off, gy + H * 0.03 + r() * 8, H * (0.24 + 0.36 * Math.min(1, off / (BW * 0.4)) * (0.5 + r() * 0.6))); } warm(g, U * 1.5, 0.62); sunlit(g, 0.34);
+      g.fillStyle = K.soil; g.beginPath(); g.moveTo(-9, gy + H * 0.02); g.quadraticCurveTo(BW * 0.3, gy - H * 0.018, BW / 2, gy - H * 0.012); g.quadraticCurveTo(BW * 0.72, gy - H * 0.012, BW + 9, gy + H * 0.03); g.lineTo(BW + 9, H * 1.4); g.lineTo(-9, H * 1.4); g.fill();
+      for (let i = 0; i < 1100; i++) { const x = r() * BW, y = gy - H * 0.012 + Math.pow(r(), 1.4) * H * 0.4, h = 3 + (y - gy + 20) * 0.09 * (0.5 + r()); g.strokeStyle = r() > 0.5 ? K.g1 : K.g2; g.lineWidth = 1.2; g.beginPath(); g.moveTo(x, y); g.lineTo(x + (r() - 0.5) * 5, y - h); g.stroke(); }
+      g.save(); g.beginPath(); g.rect(0, gy - H * 0.02, BW, H); g.clip(); warm(g, U * 1.05, 0.72, 0.36); g.restore(); tent(g);
+      const k = g.createLinearGradient(0, gy + H * 0.05, 0, H * 1.12); k.addColorStop(0, `rgba(${K.end},0)`); k.addColorStop(1, `rgba(${K.end},${K.ez})`); g.fillStyle = k; g.fillRect(0, gy + H * 0.05, BW, H); logs(g, r); },
+  ];
+  function logs(g, r) {
+    const cx = BW / 2, s = U / 560; g.save(); g.translate(cx, gy); g.scale(s, s);
+    let k = g.createRadialGradient(0, 2, 4, 0, 2, 105); k.addColorStop(0, 'rgba(255,170,70,.95)'); k.addColorStop(0.5, 'rgba(220,80,24,.5)'); k.addColorStop(1, 'rgba(120,30,10,0)'); g.save(); g.scale(1, 0.26); g.fillStyle = k; g.fillRect(-120, -120, 240, 240); g.restore();
+    const log = (x1, y1, x2, y2, w) => { const a = Math.atan2(y2 - y1, x2 - x1), l = Math.hypot(x2 - x1, y2 - y1); g.save(); g.translate(x1, y1); g.rotate(a); const m = g.createLinearGradient(0, -w / 2, 0, w / 2); m.addColorStop(0, '#6d3517'); m.addColorStop(0.4, '#2c1710'); m.addColorStop(1, '#0d0706'); g.fillStyle = m; g.beginPath(); g.roundRect(0, -w / 2, l, w, w * 0.4); g.fill();
+      g.lineWidth = 1.5; for (let i = 0; i < 7; i++) { g.strokeStyle = `rgba(255,${100 + r() * 90 | 0},40,${0.25 + r() * 0.6})`; const x = l * (0.3 + r() * 0.55), y = (r() - 0.5) * w * 0.6; g.beginPath(); g.moveTo(x, y); g.lineTo(x + 5 + r() * 18, y + (r() - 0.5) * 4); g.stroke(); }
+      g.fillStyle = '#8a4d26'; g.beginPath(); g.ellipse(1, 0, w * 0.2, w * 0.48, 0, 0, 7); g.fill(); g.strokeStyle = '#4b2412'; g.beginPath(); g.ellipse(1, 0, w * 0.1, w * 0.25, 0, 0, 7); g.stroke(); g.restore(); };
+    log(-78, 9, 46, -30, 19); log(80, 10, -44, -32, 18); log(-52, 16, 66, 2, 20); log(56, 19, -60, 8, 17);
+    for (let i = 0; i < 15; i++) { const a = i / 15 * 6.283 + r() * 0.2, x = Math.cos(a) * 108, y = 14 + Math.sin(a) * 25, w = 12 + r() * 9, back = Math.sin(a) < -0.2; if (back) continue; const m = g.createRadialGradient(x - x * 0.09, y - 8, 1, x, y, w * 1.4); m.addColorStop(0, '#b0592c'); m.addColorStop(0.45, '#3d2c27'); m.addColorStop(1, '#12181a'); g.fillStyle = m; g.beginPath(); g.ellipse(x, y, w, w * 0.62, (r() - 0.5) * 0.4, 0, 7); g.fill(); }
+    g.restore();
+  }
+  // Each time of day is painted the first time it's needed.
+  function dress(day, one) { for (const [i, l] of layers.filter((l) => l.day === day).entries()) { const c = l.c, w = Math.round(BW * dpr), h = Math.round(H * 1.12 * dpr); if (l.done === BW + 'x' + H) continue; l.done = BW + 'x' + H; c.width = w; c.height = h; c.style.width = BW + 'px'; c.style.height = H * 1.12 + 'px'; c.style.transformOrigin = `${BW / 2}px ${gy}px`; const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); K = LOOK[+day]; paint[i](g); if (one) { l.warm = 8; c.style.opacity = 0.004; return true; } } } // (on screen for a few frames, too faint to see, so the graphics card has it before it's needed)
+  // (The other one too, a layer at a time while nothing's happening, so the switch doesn't stutter.)
+  const idle = window.requestIdleCallback || ((f) => setTimeout(f, 200)), ahead = () => { if (!turn && dress(day < 0.5, true)) idle(ahead); };
+  let zs = 0.7, soon = 0;
   function size() {
-    dpr = Math.min(2, window.devicePixelRatio || 1);
-    W = cv.clientWidth; H = cv.clientHeight;
-    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = innerWidth, h = innerHeight; if (w === W && Math.abs(h - H) < 130 && H) return; W = w; H = h; small = W < 860; dpr = Math.min(devicePixelRatio || 1, 1.5); BW = Math.round(Math.max(W * 1.98, H * 1.3)); gy = H * (small ? 0.9 : 0.86); U = Math.min(H * (small ? 0.5 : 0.74), W * (small ? 0.9 : 0.5)); zs = small ? 0.9 : clamp(H / 1500 + 0.1, 0.68, 0.8);
+    dress(day > 0.5); if (turn) dress(day <= 0.5);
+    cv.width = W * dpr; cv.height = H * dpr; air.width = W * dpr; air.height = H * dpr; crew.style.setProperty('--u', U / 560); crew.style.setProperty('--z', zs); dirty = true; clearTimeout(soon); soon = setTimeout(() => idle(ahead), 2200);
   }
-  // The campfire, while it's on screen: where its flames are, and how much of it shows (0 to 1).
-  function campfire() {
-    if (!fire) return null;
-    var r = fire.getBoundingClientRect();
-    if (!r.height) return null; // (hidden: an invite's screen is showing)
-    var shown = (Math.min(r.bottom, H) - Math.max(r.top, 0)) / r.height;
-    if (shown <= 0) return null;
-    return { x: r.left + r.width / 2, y: r.top + r.height * 0.4, w: r.width * 0.34, shown: Math.min(1, shown) };
+
+  // ---------- day and night ----------
+  const hex = (s) => s.match(/\w\w/g).map((x) => parseInt(x, 16)), SKY = { night: ['070d11', '0e1e25', '21414a', '2b4b50'], dawn: ['3a4a78', 'a8718c', 'f59a6e', 'ffd28f'], dusk: ['2c2450', '8a3f66', 'e8603c', 'ffb45c'], day: ['8cc4dc', 'bfe0e2', 'f6e6c6', 'ffe0a8'] }; for (const k in SKY) SKY[k] = SKY[k].map(hex);
+  const blend = (a, b, t) => a.map((c, i) => c.map((v, j) => mix(v, b[i][j], t))), heaven = (via) => { const c = day < 0.5 ? blend(SKY.night, SKY[via], ease(day * 2)) : blend(SKY[via], SKY.day, ease(day * 2 - 1)); sky.style.background = `linear-gradient(${c.map((x, i) => `rgb(${x.map(Math.round)}) ${[0, 38, 74, 86][i]}%`)})`; };
+  let day = root.classList.contains('day') ? 1 : 0, turn = 0, via = 'dawn';
+  // The sun and the moon both come and go on the right, clear of the headline.
+  function orbs(a) { const put = (e, x, y, o) => { const R = Math.min(W, H) * (e === sun ? 0.085 : 0.045); e.style.width = e.style.height = R * 2 + 'px'; e.style.transform = `translate3d(${W * x - R}px,${H * y - R + a * H * 0.95}px,0)`; e.style.opacity = o; };
+    const hy = 0.9, top = small ? 0.25 : 0, up = 1 - Math.pow(1 - day, 2), down = 1 - day; if (via === 'dawn') { put(sun, 0.7 + 0.12 * up, mix(hy, 0.3 + top, up), day > 0 ? 1 : 0); put(moon, 0.82 + 0.08 * day, mix(0.24 + top, hy, day * day), 1 - part(day, 0.12, 0.4)); }
+    else { put(sun, 0.82 + 0.06 * down, mix(0.3 + top, hy, Math.pow(part(down, 0, 0.72), 1.5)), day > 0 ? 1 : 0); put(moon, 0.7 + 0.12 * ease(part(down, 0.55, 1)), mix(hy, 0.24 + top, ease(part(down, 0.55, 1))), part(down, 0.55, 0.7)); } }
+  function light() { heaven(via); orbs(0); const both = turn !== 0; for (const l of layers) { l.show = l.day ? day > 0 : !(l.day || day === 1); l.c.style.opacity = l.day && both ? ease(clamp(day * 1.3 - 0.15)) : 1; } scene.style.setProperty('--day', day); dirty = true; }
+  let swapping = false;
+  function setDay(v) {
+    if (!on && !still && doc.startViewTransition && !swapping) { swapping = true; doc.startViewTransition(() => setDay(v)).finished.finally(() => { swapping = false; }); return; }
+    const want = v ? 1 : 0; via = v ? 'dawn' : 'dusk'; if (on) root.classList.add('turning'); root.classList.toggle('day', v); sw.setAttribute('aria-checked', v); $('meta[name=theme-color]').content = v ? '#f4efe5' : '#0b1215'; try { localStorage.setItem('pyr-day', v ? 1 : 0); } catch {}
+    dress(v); setTimeout(() => root.classList.remove('turning'), 1100); if (still || !on) { day = want; turn = 0; live2 = false; light(); go(); } else { turn = want ? 1 : -1; light(); } dispatchEvent(new CustomEvent('pyr-day', { detail: v }));
   }
-  // A new spark: from the campfire when it's in view, otherwise from the fire below the screen.
-  // `scatter`: the page just opened (or jumped): it's already somewhere on its way up.
-  function spawn(scatter) {
-    var z = 0.3 + Math.random() * 0.7, c = campfire();
-    var p = { z: z, t: 0, life: (300 + Math.random() * 600) * (0.75 + 0.4 * z), heat: 0.8 + Math.random() * 0.2,
-              s: (4.5 + Math.random() * 8) * (0.55 + 0.7 * z), ph: Math.random() * 6.28, flare: 0 };
-    if (c && !scatter && Math.random() < c.shown) {
-      p.x = c.x + (Math.random() - 0.5) * c.w; p.y = c.y + Math.random() * 10;
-      p.vx = (Math.random() - 0.5) * 1.1; p.vy = -(1.2 + Math.random() * 1.2);
-    } else {
-      p.x = W * (0.5 + (Math.random() - 0.5) * 1.15); p.y = H + 6 + Math.random() * 24;
-      p.vx = (Math.random() - 0.5) * 0.3; p.vy = -(0.8 + Math.random() * 1.0);
+  sw.setAttribute('aria-checked', !!day); sw.addEventListener('click', () => setDay(!root.classList.contains('day')));
+
+  // ---------- stars ----------
+  const star = (() => { const r = rnd(7); return Array.from({ length: 280 }, () => { const s = r(); return { x: r(), y: Math.pow(r(), 1.3) * 1.07 - 0.12, z: s > 0.94 ? 2.1 : s > 0.6 ? 1.4 : 0.95, a: 0.2 + s * s * 0.75, ph: r() * 6.28, c: r() > 0.8 ? '#ffe9cf' : '#d6eaf0' }; }); })();
+  const ax = air.getContext('2d');
+  function stars(a, now) {
+    ax.setTransform(dpr, 0, 0, dpr, 0, 0); ax.clearRect(0, 0, W, H); const night = 1 - ease(clamp(day * 1.6)); if (night <= 0) return;
+    for (const s of star) { ax.globalAlpha = night * s.a * (0.8 + 0.2 * Math.sin(now * 0.002 + s.ph)); ax.fillStyle = s.c; ax.beginPath(); ax.arc(s.x * W, s.y * H + a * H * 0.12, s.z, 0, 6.3); ax.fill(); }
+    ax.globalAlpha = 1;
+  }
+
+  // ---------- sparks ----------
+  const sparks = []; for (let i = 0; i < (small ? 40 : 84); i++) sparks.push({ life: 0, t: 1, wait: Math.random() * 5 });
+  function fly(dt) {
+    for (const s of sparks) {
+      if (s.wait > 0) { s.wait -= dt; s.heat = 0; s.size = 0; continue; }
+      if (s.t >= s.life) { s.t = 0; s.life = 1.6 + Math.random() * 3.6; s.x = (Math.random() - 0.5) * (0.16 + fire.wide * 1.2); s.y = 0.08 + Math.random() * 0.2; s.vx = (Math.random() - 0.5) * 0.12; s.vy = 0.28 + Math.random() * 0.34; s.ph = Math.random() * 6; s.z = 0.5 + Math.random() * 0.9; s.new = 1; if (fire.lit < 0.5) s.wait = 0.4; }
+      s.t += dt; s.ph += dt * 3; const u = s.t / s.life; s.vy *= 1 - 0.18 * dt; s.x += (s.vx + Math.sin(s.ph + s.y * 9) * 0.07) * dt; s.y += s.vy * dt; s.heat = Math.pow(1 - u, 1.3) * (0.75 + 0.25 * Math.sin(s.ph * 5));
     }
-    if (scatter) {
-      // Fewer the higher up, as if they'd been rising a while.
-      var up = Math.pow(Math.random(), 1.5);
-      p.y = H - up * H * 1.05; p.t = Math.min(p.life * 0.85, up * p.life * 0.9);
-    }
-    return p;
   }
-  function move(p, dt) {
-    p.t += dt;
-    var u = p.t / p.life;
-    // Lifted while hot, less as it cools (the air slows it); never quite falling.
-    p.vy = (p.vy - (0.0016 + 0.012 * Math.max(0, 1 - u * 1.2)) * dt) * Math.pow(0.992, dt);
-    p.vx *= Math.pow(0.985, dt);
-    // The air: a slow, wide current, and the spark's own flutter.
-    var air = Math.sin(p.y * 0.0042 + clock * 0.00035) * 0.22 + Math.sin(p.x * 0.0023 - clock * 0.00027 + p.z * 3) * 0.12;
-    p.ph += (0.03 + 0.03 * p.z) * dt;
-    var pace = 0.6 + 0.4 * p.z;
-    p.x += (p.vx + air + Math.sin(p.ph) * 0.22 * p.z) * dt * pace;
-    p.y += p.vy * dt * pace;
-    // Now and then one flares up for a moment.
-    if (p.flare > 0) p.flare = Math.max(0, p.flare - 0.07 * dt);
-    else if (Math.random() < 0.0015 * dt) p.flare = 1;
-  }
-  function draw(p) {
-    var u = p.t / p.life, heat = Math.max(0, p.heat * (1 - u * 0.95));
-    var fade = u < 0.06 ? u / 0.06 : u > 0.72 ? Math.max(0, 1 - (u - 0.72) / 0.28) : 1;
-    var i = Math.min(sprites.length - 1, Math.floor((1 - heat) * sprites.length));
-    var s = p.s * (0.7 + 0.3 * heat) * (1 + p.flare * 0.4);
-    ctx.globalAlpha = Math.min(1, fade * (0.45 + 0.55 * p.z) * (0.6 + 0.4 * heat) * (1 + p.flare * 0.8));
-    ctx.drawImage(sprites[i], p.x - s / 2, p.y - s / 2, s, s);
-  }
-  // The fire below the screen: its light on the bottom edge, flickering (fading as the campfire
-  // comes into view).
-  function firelight(strength) {
-    if (strength < 0.02) return;
-    var f = strength * (0.86 + 0.08 * Math.sin(clock * 0.0047) + 0.06 * Math.sin(clock * 0.0113 + 1.3));
-    var cy = H * 1.3, r = Math.max(W * 0.7, H * 0.8);
-    var gr = ctx.createRadialGradient(W / 2, cy, 0, W / 2, cy, r);
-    gr.addColorStop(0, "rgba(255,110,45," + (0.26 * f) + ")");
-    gr.addColorStop(0.5, "rgba(255,84,32," + (0.08 * f) + ")");
-    gr.addColorStop(1, "rgba(255,70,25,0)");
-    ctx.globalAlpha = 1; ctx.fillStyle = gr; ctx.fillRect(0, cy - r, W, r);
-  }
-  // One loop only: a frame asked for before the page was hidden still comes when it's shown
-  // again, so stopping cancels it (otherwise every hide and show added a loop, and the sparks
-  // sped up). They move by the time that passed (at most 50 ms of it, after a pause), not by
-  // the frame, so they rise as fast on a 144 Hz screen as on a 60 Hz one.
+
+  // ---------- where everything is, for how far down you've scrolled ----------
+  let dirty = true, last = 0, bank = 0, slow = 0, seen = 0, lit = still ? 1 : 0, on = false, raf = 0, wasOver = false, flare = 0, spot = [0, 0, 1];
   function frame(now) {
-    raf = 0;
-    if (!running) return;
-    var dt = last ? Math.min(50, Math.max(0, now - last)) / 16.667 : 1;
-    last = now; clock += dt * 16.667;
-    ctx.clearRect(0, 0, W, H);
-    ctx.globalCompositeOperation = "source-over";
-    var c = campfire();
-    firelight(1 - (c ? c.shown : 0));
-    ctx.globalCompositeOperation = "lighter";
-    for (var k = 0; k < parts.length; k++) {
-      var p = parts[k];
-      move(p, dt);
-      if (p.t >= p.life || p.y < -30 || p.y > H + 60 || p.x < -60 || p.x > W + 60) { parts[k] = spawn(false); continue; }
-      draw(p);
+    raf = 0; if (!on || doc.hidden) { last = 0; return; }
+    const real = last ? now - last : 16, ms = Math.min(60, real); last = now; const dt = ms / 1000;
+    if (real < 150 && ++seen > 30 && !still && !turn) { // (longer gaps are the browser holding a covered window back, not a slow GPU)
+      slow = slow * 0.96 + ms * 0.04; if (slow > 25 && fire && fire.rounds > 8) { fire.rounds = 8; dpr = Math.min(dpr, 0.75); cv.width = W * dpr; cv.height = H * dpr; air.width = W * dpr; air.height = H * dpr; seen = 0; } }
+    if (turn) { day = clamp(day + turn * Math.min(real, 100) / 3000); if (day === 0 || day === 1) turn = 0; light(); }
+    const inviting = root.classList.contains('inviting'), box = film.getBoundingClientRect(), end = final.getBoundingClientRect(), over = !inviting && box.bottom <= 1;
+    const p = inviting || over || still ? 0 : clamp(-box.top / Math.max(1, box.height - H)), a = ease(part(p, 0.01, 0.62)), up = Math.pow(a, 1.15) * H;
+    const z = zs, fx = W * (over && !small ? 0.65 : 0.5), y = gy + up * 1.3; lit = Math.min(1, lit + real / 1500); flare = Math.max(0, flare - dt * 1.4);
+    for (const l of layers) { const { c, d } = l, vis = (l.show || l.warm > 0) && !(a > 0.99 && d > 0.2); c.style.visibility = vis ? '' : 'hidden'; if (vis) c.style.transform = `translate3d(${W / 2 + (fx - W / 2) * (0.35 + 0.65 * d) - BW / 2}px,${up * (0.62 + 0.68 * d)}px,0) scale(${1 + (z - 1) * d})`; if (l.warm) l.warm--; }
+    if (p > 0 || dirty) orbs(a);
+    const slide = !over ? 0 : still ? end.top + scrollY : end.top > 0 ? Math.min(end.top, H) : small ? Math.min(0, foot.getBoundingClientRect().top - H) : 0; scene.style.transform = slide ? `translate3d(0,${slide}px,0)` : ''; // (it arrives with the last section)
+    crew.style.transform = `translate3d(${fx}px,${y}px,0) scale(${z})`; crew.style.opacity = inviting ? 0 : 1; crew.style.visibility = a > 0.9 || inviting ? 'hidden' : ''; if (over !== wasOver) { crew.classList.toggle('seat', wasOver = over); crew.classList.remove('here'); }; spot = [fx, y + (still && over ? end.top : slide), z];
+    glow.style.transform = `translate3d(${fx}px,${y - U * 0.12}px,0) scale(${z})`;
+    const fl = 0.86 + 0.08 * Math.sin(now * 0.0071) + 0.06 * Math.sin(now * 0.0173 + 1.3), low = ease(day); glow.style.opacity = Math.min(1, fl * ease(lit) * (1 - low * 0.72) * (1 + flare * 0.5));
+    dark.style.opacity = (1 - ease(lit)) * 0.72 * (1 - low); dawn.style.opacity = over ? 1 : 0;
+    stars(a, still ? 0 : now);
+    say.style.opacity = 1 - part(p, 0.08, 0.31); say.style.visibility = p > 0.31 ? 'hidden' : ''; if (!still) say.style.transform = `translate3d(0,${up * 0.5}px,0)`;
+    if (!still) { const k = 1 - Math.pow(1 - part(p, 0.4, 0.92), 3); win.style.visibility = p > 0.39 ? 'visible' : 'hidden'; win.style.transform = `translate3d(0,${(1 - k) * 105}vh,0)`; }
+    if (fire) {
+      fire.lit = ease(lit) * mix(1, 0.6, low) * (1 + flare * 0.55); let steps = 0;
+      if (still) { if (!live2) { for (let i = 0; i < 150; i++) fire.step(); live2 = true; } }
+      else { bank = Math.min(bank + dt, 0.05); while (bank >= 1 / 60) { bank -= 1 / 60; if (a < 0.9) { fire.step(); steps++; } } fly(dt); }
+      const qw = U * z, qy = y + qw * 0.093 + 6, away = a < 0.98;
+      for (const s of sparks) { s.sx = fx + s.x * qw; s.sy = qy - s.y * qw * 1.5; s.size = s.wait > 0 ? 0 : s.z * 5 * (1 - low * 0.35); }
+      if (steps || dirty || still || p > 0) fire.draw(fx, qy, qw, away ? 1 : 0, still || !away ? null : sparks, W, H, dpr);
     }
-    ctx.globalAlpha = 1;
-    raf = requestAnimationFrame(frame);
+    dirty = false; if (!still || turn) raf = requestAnimationFrame(frame);
   }
-  function go() {
-    var want = !doc.hidden;
-    if (want && !running) { running = true; last = 0; if (!raf) raf = requestAnimationFrame(frame); }
-    else if (!want && running) { running = false; if (raf) { cancelAnimationFrame(raf); raf = 0; } }
-  }
-  function fill() {
-    var n = Math.round(Math.min(90, Math.max(28, W * H / 16000)));
-    parts = [];
-    for (var k = 0; k < n; k++) parts.push(spawn(true));
-  }
-  size(); fill();
-  window.addEventListener("resize", function () { var before = W * H; size(); if (Math.abs(W * H - before) > before * 0.3) fill(); });
-  // Scrolling carries the sparks a little (the near ones more); a big jump (a link to further
-  // down) shows a fresh lot.
-  window.addEventListener("scroll", function () {
-    var y = window.scrollY || 0, dy = y - sy; sy = y;
-    if (Math.abs(dy) > H * 0.6) { fill(); return; }
-    for (var k = 0; k < parts.length; k++) parts[k].y -= dy * (0.12 + 0.38 * parts[k].z);
-  }, { passive: true });
-  doc.addEventListener("visibilitychange", go);
-  go();
+  let live2 = false;
+  const go = () => { if (!raf && on && !doc.hidden) raf = requestAnimationFrame(frame); };
+  const near = new Map(), io = new IntersectionObserver((es) => { for (const e of es) near.set(e.target, e.isIntersecting); on = [...near.values()].some(Boolean) || root.classList.contains('inviting'); scene.style.visibility = on ? '' : 'hidden'; go(); });
+  size(); light(); [film, final, $('#join')].forEach((e) => io.observe(e));
+  addEventListener('resize', () => { size(); go(); }); doc.addEventListener('visibilitychange', go); if (still) addEventListener('scroll', go, { passive: true });
+  // Stir the fire by moving through it, click it for a log, click a friend and they say something.
+  const over2 = (e) => { const [x, y, z] = spot, s = U / 560 * z, dx = (e.clientX - x) / s, dy = (e.clientY - y) / s; if (Math.abs(dx) < 80 && dy < 30 && dy > -230) return 'fire'; let who = ''; for (const f of crew.children) { if (f.classList.contains('gone') && wasOver) continue; const fx = +f.style.getPropertyValue('--x'), fy = +f.style.getPropertyValue('--y'); if (f.dataset.id && Math.abs(dx - fx) < 44 && dy < fy && dy > fy - 128) who = f.dataset.id; } return who; };
+  const free = (e) => on && (near.get(film) || near.get(final)) && !e.target.closest('a,button,input,select,summary,dialog,.page,.paper,.casino,#win,.join-card');
+  addEventListener('click', (e) => { if (!free(e)) return; const w = over2(e); if (w === 'fire') { flare = 1; let n = 0; for (const s of sparks) if (n < 34) { n++; s.wait = Math.random() * 0.25; s.t = s.life; } } else if (w) dispatchEvent(new CustomEvent('pyr-say', { detail: w })); });
+  let mx = 0; if (matchMedia('(hover: hover)').matches) addEventListener('pointermove', (e) => { const v = e.clientX - mx; mx = e.clientX; if (!free(e)) return; root.style.cursor = over2(e) ? 'pointer' : ''; if (!fire) return; const q = U * spot[2], x = (e.clientX - spot[0]) / q + 0.5, y = (spot[1] - e.clientY) / (q * 1.5) + 0.06; if (x > -0.2 && x < 1.2 && y > -0.1 && y < 0.9) { fire.poke[0] = x; fire.poke[1] = y; fire.poke[2] = clamp(fire.poke[2] + v * 0.02, -1.6, 1.6); } }, { passive: true });
+})();
+</script>
+<script>
+// The friends round the fire and what they say, and the things on the page you can touch.
+(() => {
+  const doc = document, root = doc.documentElement, $ = (s, e = doc) => e.querySelector(s), $$ = (s, e = doc) => [...e.querySelectorAll(s)], still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  /** Runs `f(ms)` every frame, only while `el` is on screen. */
+  const watch = (el, f) => { let on = false, raf = 0, last = 0; const t = (n) => { raf = 0; if (!on || doc.hidden) return; f(last ? Math.min(60, n - last) : 16, n); last = n; if (!still) raf = requestAnimationFrame(t); }, go = () => { if (on && !raf && !doc.hidden) { last = 0; raf = requestAnimationFrame(t); } }; new IntersectionObserver(([e]) => { on = e.isIntersecting; go(); }, { rootMargin: '60px' }).observe(el); doc.addEventListener('visibilitychange', go); return go; };
+
+  // ---------- the friends: the pictures they have in Pyr ----------
+  const PALS = { mara: ['#5fcbc4', '#1c5f6c', '#12404b', '#f3e7b4'], theo: ['#f4a880', '#8d342c', '#5d1f1f', '#fbe3b8'], rae: ['#fbce68', '#8a5516', '#543008', '#fff0c4'], kai: ['#b49cf0', '#4b3a86', '#2c2158', '#f0e4ff'], you: ['#f08bb4', '#7a2f63', '#4a1b40', '#ffe0a8'] };
+  let uid = 0; const face = (id, x, y, r) => { const [a, b, c, s] = PALS[id], k = 'f' + uid++; return `<clipPath id="${k}"><circle cx="${x}" cy="${y}" r="${r}"/></clipPath><g clip-path="url(#${k})"><rect x="${x - r}" y="${y - r}" width="${r * 2}" height="${r * 2}" fill="${a}"/><circle cx="${x + r * .28}" cy="${y - r * .18}" r="${r * .3}" fill="${s}"/><path d="M${x - r} ${y + r * .35}l${r * .7} ${-r * .55} ${r * .5} ${r * .4} ${r * .4} ${-r * .28} ${r * .4} ${r * .3}V${y + r}H${x - r}z" fill="${b}"/><path d="M${x - r} ${y + r * .72}l${r * .9} ${-r * .3} ${r * 1.1} ${r * .28}V${y + r}H${x - r}z" fill="${c}"/></g>`; };
+  $$('[data-av]').forEach((e) => { e.innerHTML = `<svg viewBox="0 0 44 44" width="44" height="44">${face(e.dataset.av, 22, 22, 22)}</svg>`; });
+  // sitting round the fire: where (from the fire, in its own units), how big, and which side the light's on
+  const crew = $('#crew'), SEATS = [['mara', -238, 26, 1.08], ['theo', -148, -14, .86], ['kai', 150, -14, .86], ['rae', 240, 28, 1.1]], pals = {};
+  for (const [id, x, y, s] of SEATS) { const e = doc.createElement('div'), d = x < 0 ? 1 : -1; e.className = 'pal'; e.dataset.id = id; e.style.cssText = `--x:${x};--y:${y};--s:${s}`;
+    const lit = `url(#g${id})`, limb = (p, w) => `<path d="${p}" stroke="${lit}" stroke-width="${w}" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
+    e.innerHTML = `<p></p><svg viewBox="0 0 92 124"><g${d < 0 ? ' transform="matrix(-1 0 0 1 92 0)"' : ''}><defs><linearGradient id="g${id}" gradientUnits="userSpaceOnUse" x1="94" x2="10" y1="86" y2="74"><stop class="s1"/><stop offset=".15" class="s2"/><stop offset=".42" class="s3"/><stop offset="1" class="s4"/></linearGradient></defs><ellipse cx="50" cy="121" rx="48" ry="5" fill="#04080a" opacity=".6"/><rect x="4" y="104" width="50" height="18" rx="8" fill="#241712"/><ellipse cx="50" cy="113" rx="5" ry="8.5" fill="#7a4022"/><g class="me">${limb('M36 76L32 96', 40)}${limb('M36 101L69 97 67 116 76 118', 14)}${limb('M42 72L56 87 78 81', 10)}</g></g><g class="me">${face(id, d > 0 ? 40 : 52, 30, 27)}<circle class="ring" cx="${d > 0 ? 40 : 52}" cy="30" r="31"/></g></svg>`;
+    if (id === 'kai') e.classList.add('gone'); crew.append(e); pals[id] = e; }
+
+  // ---------- the friends talk: dots while they type, then what they said ----------
+  const NIGHT = [['mara', 'anyone still up?'], ['theo', 'always'], ['kai', 'one more game?'], ['rae', 'you said that three games ago'], ['theo', 'who brought snacks'], ['mara', 'me. again'], ['rae', 'can you see my screen?'], ['kai', 'yep, crystal clear']];
+  const DAY = [['rae', 'who fell asleep first'], ['kai', 'theo. mid sentence'], ['theo', 'I was resting my eyes'], ['mara', 'is there coffee'], ['rae', 'put the pot on the fire'], ['theo', 'same time tonight?'], ['kai', 'obviously'], ['mara', 'I\'ll bring snacks. again']];
+  const ASKED = { mara: ['hey! sit down', 'marshmallow?', 'I\'m winning, by the way'], theo: ['five more minutes', 'my mic was muted, wasn\'t it', 'add another log'], kai: ['deal me in', 'one more, then bed', 'who invited the owl'], rae: ['look at that sky', 'hold on, streaming this', 'shh, listen'] };
+  { let turn = 0, k = 0; const off = {}, asked = {}, light = () => root.classList.contains('day'), busy = () => doc.hidden || scrollY > innerHeight * .4 || root.classList.contains('inviting');
+    const speak = async (id, text, quick) => { const e = pals[id], b = $('p', e), me = off[id] = {}; b.innerHTML = '<i></i><i></i><i></i>'; b.className = 'dots'; for (const o in pals) if (o !== id && +pals[o].style.getPropertyValue('--x') * +e.style.getPropertyValue('--x') > 0) pals[o].classList.remove('on'); e.classList.add('on'); await wait(quick ? 380 : 500 + text.length * 34); if (off[id] !== me) return; b.className = ''; b.textContent = text; setTimeout(() => { if (off[id] === me) e.classList.remove('on'); }, 2900); };
+    const chat = async (first) => { const me = ++turn; if (first) { await speak(...first, true); await wait(1900); } for (;;) { if (me !== turn) return; if (busy()) { await wait(500); continue; } const L = light() ? DAY : NIGHT; await speak(...L[k++ % L.length]); await wait(k % 2 ? 1150 : 3000); } };
+    const hold = () => { $('p', pals.mara).textContent = (light() ? DAY : NIGHT)[0][1]; pals.mara.classList.add('on'); }; if (still) hold(); else wait(900).then(() => chat());
+    addEventListener('pyr-day', (e) => { if (still) hold(); else if (!busy()) { k = 0; setTimeout(() => chat(e.detail ? ['mara', 'wait, is it morning?'] : ['kai', 'ok who\'s lighting it']), 1100); } });
+    // the empty seat at the end: reach for the download and Kai turns up (on a phone, once you've scrolled there)
+    const arrive = () => { if (!crew.classList.contains('seat') || crew.classList.contains('here')) return; crew.classList.add('here'); setTimeout(() => speak('kai', 'made it', true), still ? 0 : 600); };
+    for (const b of $$('#final .btn')) for (const t of ['pointerenter', 'focus']) b.addEventListener(t, arrive);
+    if (matchMedia('(hover: none)').matches) { let t = 0; new IntersectionObserver(([e]) => { clearTimeout(t); if (e.isIntersecting) t = setTimeout(arrive, 1600); }, { rootMargin: '0px 0px -60% 0px' }).observe($('#final h2')); }
+    addEventListener('pyr-say', (e) => { const id = e.detail, n = asked[id] = (asked[id] ?? -1) + 1; speak(id, ASKED[id][n % 3], true); }); }
+
+  // ---------- header: out of the way going down, back going up ----------
+  { const top = $('#top'), film = $('#film'); let y = scrollY; const f = () => { const n = scrollY; top.classList.toggle('over', n > film.offsetHeight - 80 && film.offsetHeight > 0); if (Math.abs(n - y) > 6) { top.classList.toggle('away', n > y && n > 120); y = n; } }; addEventListener('scroll', f, { passive: true }); top.addEventListener('focusin', () => top.classList.remove('away')); f(); }
+
+  // ---------- 720p30 beside 1080p60 ----------
+  { const box = $('#fps'), cv = $('canvas', box), g = cv.getContext('2d', { alpha: false }), lo = doc.createElement('canvas'), l = lo.getContext('2d', { alpha: false }), slide = $('input', box); let t = 0, held = 99, touched = false;
+    const hash = (n) => { const x = Math.sin(n * 127.1) * 43758.5; return x - Math.floor(x); };
+    // painted in 1600x900 units; layers further away move slower
+    let sky; const W = 1600, H = 900;
+    function draw(c, t) {
+      if (!sky) { sky = c.createLinearGradient(0, 0, 0, 640); sky.addColorStop(0, '#2b2a55'); sky.addColorStop(.45, '#a4506a'); sky.addColorStop(.8, '#f59a5a'); sky.addColorStop(1, '#ffd08a'); }
+      c.fillStyle = sky; c.fillRect(0, 0, W, 640); c.fillStyle = '#fff0c2'; c.beginPath(); c.arc(1080, 500, 74, 0, 7); c.fill();
+      const hills = (sp, w, base, amp, col, seed) => { const o = t * sp, i0 = Math.floor(o / w) - 1; c.fillStyle = col; c.beginPath(); c.moveTo(-9, H); for (let i = i0; i * w - o < W + w * 2; i++) c.lineTo(i * w - o, base - hash(i + seed) * amp); c.lineTo(W + 9, H); c.fill(); };
+      hills(40, 210, 600, 190, '#6d3f66', 3); hills(95, 160, 640, 130, '#43304f', 40);
+      { const sp = 330, w = 86, o = t * sp; c.fillStyle = '#271f36'; for (let i = Math.floor(o / w) - 1; i * w - o < W + w; i++) { const h = 120 + hash(i + 9) * 130, x = i * w - o + hash(i) * 40; for (let k = 0; k < 4; k++) { c.beginPath(); c.moveTo(x, 690 - h + k * h * .19); c.lineTo(x + h * (.1 + k * .045), 690 - h + (k + 1.75) * h * .23); c.lineTo(x - h * (.1 + k * .045), 690 - h + (k + 1.75) * h * .23); c.fill(); } } c.fillRect(0, 672, W, 60); }
+      c.fillStyle = '#17131f'; c.fillRect(0, 700, W, 200); c.fillStyle = '#231d2d'; c.fillRect(0, 742, W, 110);
+      { const w = 220, o = t * 1150 % w; c.fillStyle = '#ffcf8f'; for (let x = -o; x < W + w; x += w) c.fillRect(x, 794, 110, 7); }
+      { const b = Math.sin(t * 13) * 1.6, x = 620, y = 746 + b; let k = c.createLinearGradient(x + 330, 0, x + 900, 0); k.addColorStop(0, 'rgba(255,226,160,.55)'); k.addColorStop(1, 'rgba(255,226,160,0)'); c.fillStyle = k; c.beginPath(); c.moveTo(x + 326, y + 12); c.lineTo(x + 900, y - 34); c.lineTo(x + 900, y + 92); c.lineTo(x + 326, y + 30); c.fill();
+        c.fillStyle = '#e4572e'; c.beginPath(); c.moveTo(x, y + 46); c.lineTo(x + 4, y + 4); c.lineTo(x + 70, y - 4); c.lineTo(x + 116, y - 50); c.lineTo(x + 212, y - 50); c.lineTo(x + 256, y - 2); c.lineTo(x + 322, y + 8); c.lineTo(x + 332, y + 46); c.fill(); c.fillStyle = '#2a2036'; c.beginPath(); c.moveTo(x + 86, y - 4); c.lineTo(x + 122, y - 41); c.lineTo(x + 160, y - 41); c.lineTo(x + 160, y - 4); c.fill(); c.beginPath(); c.moveTo(x + 170, y - 4); c.lineTo(x + 170, y - 41); c.lineTo(x + 206, y - 41); c.lineTo(x + 240, y - 4); c.fill(); c.fillStyle = '#ffb25c'; c.fillRect(x, y + 8, 9, 12); c.fillStyle = '#fff3cf'; c.fillRect(x + 316, y + 12, 12, 14); c.fillStyle = '#b83d1c'; c.fillRect(x + 3, y + 30, 328, 5);
+        for (const wx of [70, 262]) { c.save(); c.translate(x + wx, y + 46); c.fillStyle = '#0d0a13'; c.beginPath(); c.arc(0, 0, 31, 0, 7); c.fill(); c.rotate(t * 22); c.strokeStyle = '#cfc4d8'; c.lineWidth = 4; c.beginPath(); for (let i = 0; i < 5; i++) { const a = i * 1.2566; c.moveTo(0, 0); c.lineTo(Math.cos(a) * 18, Math.sin(a) * 18); } c.arc(0, 0, 18, 0, 6.29); c.stroke(); c.restore(); } }
+      { const w = 940, o = t * 1500; for (let i = Math.floor(o / w) - 1; i * w - o < W + w; i++) { const x = i * w - o; c.fillStyle = '#0b0910'; c.fillRect(x, 250, 14, 650); c.fillRect(x - 60, 300, 134, 9); c.strokeStyle = '#0b0910'; c.lineWidth = 3; c.beginPath(); c.moveTo(x - 50, 300); c.quadraticCurveTo(x + w / 2, 400, x + w - 50, 300); c.stroke(); } }
+    }
+    const at = () => { box.style.setProperty('--at', slide.value + '%'); }; slide.addEventListener('input', () => { touched = true; at(); go(); });
+    const go = watch(box, (ms, now) => {
+      if (!sky) { const w = Math.min(1920, Math.round(box.clientWidth * Math.min(2, devicePixelRatio || 1))); cv.width = w; cv.height = Math.round(w * 9 / 16); const n = Math.min(1280, Math.round(w * 2 / 3)); lo.width = n; lo.height = Math.round(n * 9 / 16); }
+      t += ms / 1000; held += ms; if (!touched && !still) { slide.value = 50 + Math.sin(now / 1900) * 17; at(); }
+      const cut = slide.value / 100 * W; if (held >= 33.3) { held = held > 60 ? 0 : held - 33.3; l.setTransform(lo.width / W, 0, 0, lo.height / H, 0, 0); draw(l, t); }
+      g.setTransform(cv.width / W, 0, 0, cv.height / H, 0, 0); g.save(); g.beginPath(); g.rect(cut, 0, W - cut, H); g.clip(); draw(g, t); g.restore();
+      const f = slide.value / 100; if (f > 0) g.drawImage(lo, 0, 0, lo.width * f, lo.height, 0, 0, cut, H);
+    }); }
+
+  // ---------- voice isolation ----------
+  { const box = $('#iso'), cv = $('canvas', box), g = cv.getContext('2d'), b = $('button', box), W = 1200, H = 520, N = 75; let on = false, k = 1, t = 0, touched = false, auto = 0; const set = (v) => { on = v; b.setAttribute('aria-checked', v); go(); }; b.addEventListener('click', () => { touched = true; set(!on); });
+    const h = (n) => { const x = Math.sin(n * 91.3) * 4375.5; return x - Math.floor(x); }, NOISE = ['keyboard', 'fan', 'TV'];
+    const go = watch(box, (ms) => { t += ms / 1000; auto += ms; if (!touched && !still && auto > 3600) { auto = 0; set(!on); } k += ((on ? 0 : 1) - k) * (still ? 1 : 1 - Math.exp(-ms / 130)); g.clearRect(0, 0, W, H); const sp = W / N, off = t * 5, i0 = Math.floor(off), mid = 300; g.lineCap = 'round'; g.lineWidth = 8;
+      for (let i = i0; i < i0 + N + 2; i++) { const x = (i - off) * sp, edge = Math.min(1, x / 160, (W - x) / 160); if (edge <= 0) continue; const talk = Math.max(0, Math.sin(i * .11) + .45 * Math.sin(i * .043 + 1)), v = talk * (.25 + .75 * h(i)) * 165, seg = Math.floor(i / 25), kind = ((seg % 3) + 3) % 3, n = (kind === 0 ? (h(i + 5) > .55 ? .4 + h(i + 2) * .6 : .06) : kind === 1 ? .34 + .1 * h(i) : .2 + .5 * h(i * 3) * Math.abs(Math.sin(i * .5))) * 170 * k;
+        g.globalAlpha = edge; g.strokeStyle = '#4b6166'; if (n > 3) { g.beginPath(); g.moveTo(x, mid - n - v * .15); g.lineTo(x, mid + n + v * .15); g.stroke(); } g.strokeStyle = '#ff8a4c'; g.beginPath(); g.moveTo(x, mid - v - 1); g.lineTo(x, mid + v + 1); g.stroke();
+        if (((i % 25) + 25) % 25 === 12) { g.globalAlpha = edge * k; g.fillStyle = '#9fb1b3'; g.font = '500 30px Inter, sans-serif'; g.textAlign = 'center'; g.fillText(NOISE[kind], x, 60); } } g.globalAlpha = 1; }); }
+
+  // ---------- what the server keeps ----------
+  { const box = $('#cipher'), inp = $('#c-in'), plain = $('#c-plain'), code = $('#c-code'), IDEA = 'you still up for game night?'; let k, turn = 0, mine = false, timer; const AB = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    const junk = (n) => { const r = crypto.getRandomValues(new Uint8Array(n)); return [...r].map((x) => AB[x & 63]).join(''); };
+    async function lock(text) { const me = ++turn; plain.textContent = text; let out; try { k = k || await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt']); const iv = crypto.getRandomValues(new Uint8Array(12)), bytes = new TextEncoder().encode(text.padEnd(96)), c = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, bytes)); out = btoa(String.fromCharCode(...iv, ...c)); } catch { out = junk(166); }
+      if (me !== turn) return; clearInterval(timer); if (still) { code.textContent = out; return; } let n = 0; timer = setInterval(() => { n += 14; code.textContent = out.slice(0, n) + junk(Math.max(0, out.length - n)); if (n >= out.length) { clearInterval(timer); code.textContent = out; } }, 32); }
+    inp.addEventListener('focus', () => { if (!mine) { mine = true; inp.value = ''; } }); inp.addEventListener('input', () => { mine = true; lock(inp.value || IDEA); });
+    const io = new IntersectionObserver(([e]) => { if (!e.isIntersecting) return; io.disconnect(); if (!mine) { inp.value = IDEA; lock(IDEA); } }, { threshold: .4 }); io.observe(box); }
+
+  // ---------- the bill ----------
+  { const s = $('#cost > input'), f = () => { $('#n-out').textContent = s.value; $('#n-disc').textContent = '$' + (s.value * 9.99).toFixed(2); s.style.setProperty('--at', (s.value - 1) / 9 * 100 + '%'); }; s.addEventListener('input', f); f(); }
+
+  // ---------- skins, mixed from their pieces ----------
+  { // Each skin's own colors (rail, side, under it, chat, cards, lines, headings, text, faint text, accent, online, owner), how much its picture shows, and its font.
+    const K = ['rail', 'side', 'dark', 'main', 'elev', 'line', 'text', 'body', 'muted', 'ember', 'online', 'owner'], OWN = ['#15110f', '#1e1916', '#1a1512', '#26201c', '#2f2823', '#3a322c', '#f5efe8', '#e3dad0', '#a3978b', '#ff7a3d', '#6cc070', '#f5b041'];
+    const SK = {
+      aurora: ['Aurora', ['#070c16', '#0b111e', '#090f1a', '#0e1626', '#152034', '#21304a', '#eaf6f4', '#d9e9ec', '#96aabb', '#34d8a4', '#5ee08a', '#f5c451'], .35],
+      'neon-drive': ['Neon Drive', ['#0b0616', '#110a20', '#0e081b', '#160d29', '#20133b', '#321f58', '#fdf0ff', '#f0defa', '#b69ccc', '#ff3fa4', '#3ef0a8', '#ffcf3f'], .3, 'Poppins', .92],
+      'blood-moon': ['Blood Moon', ['#100709', '#180b0e', '#14090b', '#1f0e12', '#2b1419', '#3f1d24', '#f3e7e7', '#ead9da', '#b89a9e', '#d4202c', '#6cc070', '#f5b041'], .3],
+      'sakura-night': ['Sakura Night', ['#130b14', '#1a101c', '#160d18', '#211422', '#2c1b2e', '#40293f', '#fdf0f6', '#f1dfe9', '#bc9db0', '#ff86bd', '#7ed6a0', '#f5c451'], .28],
+      terminal: ['Terminal', ['#010402', '#030805', '#020604', '#040b06', '#08170d', '#10291a', '#c2ffd0', '#a6f5b9', '#62b078', '#33ff66', '#33ff66', '#e8ff66'], .3, 'DejaVu Mono', .9],
+      walnut: ['Walnut', ['#100b07', '#170f0a', '#140d08', '#1f150d', '#2d1e13', '#442d1d', '#f6f0e7', '#eae3d7', '#b6ac9b', '#4fb07a', '#7fd18b', '#ffd166'], .38, 'Vollkorn', 1.05] };
+    const CUR = { ember: ['Ember Cursors', 34, 128, { normal: [16, 14], pointing: [50, 20], typing: [64, 64] }], pixel: ['Pixel Cursors', 32, 16, { normal: [0, 0], pointing: [5, 0], typing: [7, 7] }] };
+    const mix = $('#mix'), pw = $('.pw', mix), bg = $('.pw-bg', mix), skins = $('.skins', mix), ghost = $('.ghost', mix), size = $('.size input', mix), ids = Object.keys(SK), PIC = 'assets/img/skins/';
+    const PIECES = [['colors', 'Colors', ids], ['background', 'Background', ids], ['fonts', 'Fonts', ids.filter((i) => SK[i][3])], ['cursor', 'Cursor', Object.keys(CUR)]], from = { cursor: 'ember' }, off = {};
+    const name = (p, i) => (p === 'cursor' ? CUR : SK)[i][0], now = (p) => off[p] ? '' : from[p];
+
+    skins.innerHTML = ids.map((i) => `<button type="button" data-s="${i}"><img src="${PIC + i}-s.webp" width="320" height="180" alt="" loading="lazy" decoding="async"><span>${SK[i][0]}</span></button>`).join('');
+    $('.pieces', mix).innerHTML = PIECES.map(([p, n, l]) => `<div data-p="${p}"><label for="mx-${p}">${n}</label><select id="mx-${p}"><option value="">Pyr's own</option>${l.map((i) => `<option value="${i}">${name(p, i)}</option>`).join('')}</select><button type="button" role="switch" aria-label="${n}"><i></i></button></div>`).join('');
+
+    // The pointers, drawn at the size asked for and as sharp as this screen goes.
+    const pics = {}; let cur = {};
+    const load = (id) => pics[id] ||= Promise.all(['normal', 'pointing', 'typing'].map(async (k) => { const m = new Image(); m.src = `assets/img/cursors/${id}-${k}.png`; await m.decode(); return [k, m]; })).then(Object.fromEntries);
+    const point = async () => {
+      const id = now('cursor'); if (!id) { cur = {}; for (const k of ['normal', 'pointing', 'typing']) pw.style.removeProperty('--c-' + k); ghost.hidden = true; return; }
+      const im = await load(id); if (now('cursor') !== id) return;
+      const [, base, side, at] = CUR[id], s = Math.min(128, Math.round(base * size.value / 100)), d = Math.min(3, Math.max(1, devicePixelRatio || 1)); cur = {};
+      for (const k in im) { const c = doc.createElement('canvas'), x = c.getContext('2d'); c.width = c.height = Math.round(s * d); x.imageSmoothingEnabled = id !== 'pixel'; x.imageSmoothingQuality = 'high'; x.drawImage(im[k], 0, 0, c.width, c.height);
+        const u = c.toDataURL(), h = at[k].map((v) => Math.round(v / side * s)), v = `image-set(url(${u}) ${d}x) ${h[0]} ${h[1]}, auto`; cur[k] = [u, h, s];
+        if (CSS.supports('cursor', v)) pw.style.setProperty('--c-' + k, v); else pw.style.setProperty('--c-' + k, `url(${u}) ${h[0]} ${h[1]}, auto`); }
+      ghost.hidden = false; show();
+    };
+
+    let shown;
+    const wear = () => {
+      const c = now('colors'), b = now('background'), f = now('fonts'); (c ? SK[c][1] : OWN).forEach((v, i) => pw.style.setProperty('--' + K[i], v));
+      pw.style.setProperty('--font', f ? `"${SK[f][3]}", var(--sans)` : 'var(--sans)'); pw.style.setProperty('--fs', f ? SK[f][4] : 1);
+      if (b !== shown) { shown = b; const old = [...bg.children]; if (b) { const m = new Image(); m.alt = ''; if (b === 'blood-moon') m.className = 'chat'; m.src = PIC + b + '.webp'; bg.append(m); m.decode().catch(() => {}).then(() => { m.style.opacity = shown === b ? SK[b][2] : 0; }); } old.forEach((m) => { m.style.opacity = 0; setTimeout(() => m.remove(), 500); }); }
+      for (const [p] of PIECES) { const r = $(`[data-p=${p}]`, mix), sw = $('button', r); $('select', r).value = from[p] || ''; r.classList.toggle('off', !now(p)); sw.setAttribute('aria-checked', !!now(p)); sw.style.visibility = from[p] ? '' : 'hidden'; }
+      const whole = ids.find((i) => now('colors') === i && now('background') === i && now('fonts') === (SK[i][3] ? i : '')); for (const x of skins.children) x.setAttribute('aria-pressed', x.dataset.s === whole);
+    };
+    const put = (i) => { for (const p of ['colors', 'background', 'fonts']) { from[p] = p === 'fonts' && !SK[i][3] ? '' : i; off[p] = false; } wear(); };
+    skins.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) put(b.dataset.s); });
+    $('.pieces', mix).addEventListener('change', (e) => { const p = e.target.closest('[data-p]').dataset.p; from[p] = e.target.value; off[p] = false; wear(); if (p === 'cursor') point(); });
+    $('.pieces', mix).addEventListener('click', (e) => { const b = e.target.closest('[role=switch]'); if (!b) return; const p = b.parentNode.dataset.p; off[p] = !off[p]; wear(); if (p === 'cursor') point(); });
+    size.addEventListener('input', () => { $('.size output', mix).textContent = size.value + '%'; size.style.setProperty('--at', (size.value - 50) / 2.5 + '%'); point(); }); size.style.setProperty('--at', '40%');
+    $('.pw-side', mix).addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return; $$('.pw-side button', mix).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); }); $('.pw-top b', mix).textContent = b.textContent; $('.pw-say', mix).placeholder = 'Message #' + b.textContent; });
+
+    // Until your own pointer comes in, the skin's strolls about by itself: over the chat, a channel, the box you type in.
+    const STOPS = [['normal', '.pw-log', .72, .72], ['pointing', '.pw-side button:nth-of-type(2)', .62, .5], ['typing', '.pw-say', .42, .5]]; let stop = 0;
+    const show = () => { const [k, q, x, y] = STOPS[stop], e = [...$$(q, mix)].find((n) => n.offsetParent) || $('.pw-log', mix); if (!cur[k]) return; const a = pw.getBoundingClientRect(), r = e.getBoundingClientRect(), [u, h, s] = cur[k]; ghost.src = u; ghost.width = ghost.height = s; ghost.style.transform = `translate(${r.left - a.left + r.width * x - h[0]}px, ${r.top - a.top + r.height * y - h[1]}px)`; };
+    let tick = 0; new IntersectionObserver(([e]) => { clearInterval(tick); if (e.isIntersecting) { if (!cur.normal) point(); if (!still) tick = setInterval(() => { stop = (stop + 1) % 3; show(); }, 2200); } }, { rootMargin: '100px' }).observe(pw);
+    put('aurora'); }
+
+  // ---------- the slot machines ----------
+  { const box = $('#slots'), ALL = [['dragon', 'Ember Dragon', 'Feed the eggs until your dragon multiplies wins by five'], ['sevens', 'Pyr Sevens', 'A jackpot that grows with every spin on your server'], ['scoville', 'Scoville Slots'], ['deepsea', 'Deep Sea Treasure'], ['cosmic', 'Cosmic Jackpot'], ['sugar', 'Sugar Rush'], ['goldrush', 'Gold Rush'], ['neon', 'Neon Nights'], ['tomb', 'Tomb of Ra'], ['frost', 'Frostbite Fortune'], ['cauldron', 'Moonlit Cauldron'], ['hoard', 'Dragon\'s Hoard'], ['grind', 'The Daily Grind'], ['cabaret', 'Starlight Cabaret']];
+    box.innerHTML = ALL.map(([f, n, s], i) => `<button type="button" aria-label="${n}"${i ? '' : ' class="on"'}><img src="assets/img/slots/${f}.webp" width="960" height="704" alt="" loading="lazy" decoding="async"><span>${n}${s ? `<small>${s}</small>` : ''}</span></button>`).join('');
+    const on = (e) => { const b = e.target.closest('button'); if (b) for (const x of box.children) x.classList.toggle('on', x === b); }; box.addEventListener('click', on); box.addEventListener('focusin', on); if (matchMedia('(hover: hover)').matches) box.addEventListener('pointerover', on); }
 })();
 </script>
 </body>
