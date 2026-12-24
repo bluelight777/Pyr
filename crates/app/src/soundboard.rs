@@ -62,9 +62,13 @@ impl Sized {
     }
 }
 
-/// How tall the sounds' part of it is, opened over a button whose top is at `y`: as it comes, or as much as leaves the
-/// rest of it, and the strip along the top of Pyr's window (compact mode's can be this low; two rows at the least).
-fn grid_height(y: f32) -> f32 {
+/// How tall the sounds' part of it is: as it comes in the full window, wherever its button is (it's moved down over that
+/// where there's too little room above it). In the slim one, opened over a button whose top is at `y`, no more than leaves
+/// the rest of it and the strip along the top of the window (that can be this low; two rows at the least).
+fn grid_height(slim: bool, y: f32) -> f32 {
+    if !slim {
+        return GRID_H;
+    }
     GRID_H.min((y - crate::titlebar::HEIGHT - 8.0 - 12.0 - 111.0).max(2.0 * (CELL.y + GAP)))
 }
 
@@ -322,6 +326,7 @@ impl PyrApp {
         let was_recording = self.ui.sb.recording.is_some();
         // A sound's right-click menu open: Escape closes just the menu.
         let menu_open = egui::Popup::is_any_open(ctx);
+        let slim = self.compact.on();
         let resp = egui::Area::new(Id::new("soundboard"))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)
@@ -336,7 +341,7 @@ impl PyrApp {
                     .corner_radius(14)
                     .inner_margin(egui::Margin::same(12))
                     .shadow(egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(140) })
-                    .show(ui, |ui| self.soundboard_contents(ui, st, &call_key, grid_height(anchor.top()), acts));
+                    .show(ui, |ui| self.soundboard_contents(ui, st, &call_key, grid_height(slim, anchor.top()), acts));
             });
         // Closes on a click outside it (its buttons toggle it), or Escape (which first stops
         // waiting for keys, when it is).
@@ -1241,11 +1246,14 @@ mod tests {
             assert!(s.cols >= 2 && s.cell.x >= LEAST_CELL, "{w}: {s:?}");
             assert!(s.cols as f32 * s.cell.x + (s.cols - 1) as f32 * GAP <= s.width - RAIL_W - 10.0 + 0.01, "{w}: {s:?}");
         }
-        // As tall as it was, over the buttons of the full window however low that is (the call's are 90 or so from its
-        // bottom, the voice panel's 110); and in compact mode's at its lowest, between its top and its buttons.
-        assert_eq!((grid_height(crate::compact::FULL_LEAST.y - 110.0), grid_height(1300.0)), (GRID_H, GRID_H));
+        // As tall as it was in the full window, wherever its button is (a direct message's call has them in the middle);
+        // and in compact mode's at its lowest, between its top and its buttons.
+        for y in [crate::compact::FULL_LEAST.y - 110.0, crate::compact::FULL_LEAST.y * 0.55, 1300.0] {
+            assert_eq!(grid_height(false, y), GRID_H, "{y}");
+        }
         let button = crate::compact::SLIM_LEAST.y - 53.0;
-        assert!(grid_height(button) + 111.0 + 12.0 + crate::titlebar::HEIGHT <= button, "{}", grid_height(button));
+        assert!(grid_height(true, button) + 111.0 + 12.0 + crate::titlebar::HEIGHT <= button, "{}", grid_height(true, button));
+        assert_eq!(grid_height(true, crate::compact::SLIM.y - 20.0), GRID_H);
     }
 
     #[test]

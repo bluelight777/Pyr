@@ -61,6 +61,8 @@ enum Over {
     Chat,
     /// A page that isn't one: its lower right corner.
     Page,
+    /// A program in Pyr's window, which makes room for it: its lower right corner.
+    Program,
     /// A share or a game that fills the screen: the lower left, since its own buttons are on the right.
     Full,
 }
@@ -90,6 +92,13 @@ fn widths(window: Rect) -> (f32, f32) {
 /// The mini player with its video `w` wide.
 fn boxed(w: f32) -> Vec2 {
     vec2(w, (w * 9.0 / 16.0).round() + STRIP)
+}
+
+/// The video in the slim window, `room` being what's left there for a page: as wide as that is, but never so tall that it
+/// takes more than half of what its strip leaves.
+fn docked(room: Vec2) -> Vec2 {
+    let h = (room.x * 9.0 / 16.0).min((room.y - STRIP) / 2.0).max(60.0).round();
+    vec2((h * 16.0 / 9.0).round().min(room.x), h)
 }
 
 /// Where it's kept (`Settings::mini_player`), in this window. It stays by the edges it was put by, however big that gets.
@@ -298,7 +307,65 @@ fn goes_on(said: &str) -> Option<String> {
     crate::youtube::is_id(id).then(|| format!("https://www.youtube.com/watch?v={id}&t={at}s"))
 }
 
+/// What's done with the strip over the video, once it's out of its card's sight.
+#[derive(Default)]
+struct Strip {
+    /// Close.
+    stop: bool,
+    /// Its name: to its message.
+    back: bool,
+    /// Where it's been taken hold of, to move it by.
+    held: Option<Pos2>,
+}
+
+/// Where something's taken hold of, as that begins.
+fn took(ui: &egui::Ui, d: &egui::Response) -> Option<Pos2> {
+    ui.input(|i| i.pointer.press_origin().or(i.pointer.interact_pos())).filter(|_| d.drag_started())
+}
+
+/// The strip over the video: its name, which goes to its message, and Close. (`moves`: it's moved by it, too.)
+fn strip(ui: &mut egui::Ui, strip: Rect, title: &str, moves: bool) -> Strip {
+    let p = ui.painter().clone();
+    let mut does = Strip::default();
+    let r = Rect::from_center_size(pos2(strip.right() - 18.0, strip.center().y), vec2(26.0, 26.0));
+    let close = ui.interact(r, ui.id().with("Close"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close");
+    if close.hovered() {
+        p.rect_filled(r, theme::r(6), theme::HOVER());
+    }
+    close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close"));
+    icons::close(&p, r.shrink(7.0), if close.hovered() { theme::TEXT() } else { theme::MUTED() });
+    does.stop = close.clicked();
+    let mut left = strip.left() + 12.0;
+    if moves {
+        // (All of it but the cross.)
+        let bar = Rect::from_min_max(strip.min, pos2(strip.right() - 34.0, strip.bottom()));
+        let grab = ui.interact(bar, ui.id().with("move"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move it. Its edges and corners make it bigger or smaller.");
+        let ink = if grab.hovered() || grab.dragged() { theme::MUTED() } else { theme::DIM() };
+        for i in 0..6 {
+            p.circle_filled(pos2(strip.left() + 11.0 + 5.0 * (i % 2) as f32, strip.center().y + 5.0 * ((i / 2) as f32 - 1.0)), 1.3, ink);
+        }
+        does.held = took(ui, &grab);
+        left = strip.left() + 25.0;
+    }
+    let words = Rect::from_min_max(pos2(left, strip.top()), pos2(strip.right() - 38.0, strip.bottom()));
+    let at = pos2(words.left(), words.center().y);
+    let named = crate::emoji::paint_text(&p, at, Align2::LEFT_CENTER, title, theme::font(13.0), Color32::TRANSPARENT, Some(words.width()));
+    let b = ui.interact(named.expand2(vec2(4.0, 6.0)).intersect(words), ui.id().with("back"), if moves { Sense::click_and_drag() } else { Sense::click() });
+    b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Go to the video's message"));
+    if moves {
+        does.held = does.held.or(took(ui, &b));
+    }
+    let b = b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(if moves { "Go to its message. Drag to move it." } else { "Go to its message" });
+    does.back = b.clicked();
+    crate::emoji::paint_text(&p, at, Align2::LEFT_CENTER, title, theme::font(13.0), if b.hovered() { theme::LINK() } else { theme::TEXT() }, Some(words.width()));
+    does
+}
+
 impl Tube {
+    fn name(&self) -> String {
+        if self.title.is_empty() { "YouTube".to_string() } else { self.title.clone() }
+    }
+
     /// Whether it's this message's video.
     pub fn is(&self, v: &Video, key: &str, message: MessageId) -> bool {
         self.video.id == v.id && self.place.key == key && self.place.message == message
@@ -507,21 +574,70 @@ impl PyrApp {
         true
     }
 
+    /// In the slim window (0.16.28; compact.rs) it has a place of its own at the bottom of the page, over the call's buttons
+    /// and as wide as the window: there's no corner there that nothing is in. It goes before the page does, so whether its
+    /// card's in sight is known from the frame before.
+    pub(crate) fn tube_docked(&mut self, ctx: &egui::Context) {
+        self.ui.tube_pull = None;
+        let Some(t) = &self.tube else { return };
+        if t.seen + 1 >= ctx.cumulative_pass_nr() {
+            return;
+        }
+        if t.state == 0 && t.played {
+            self.tube = None;
+            return;
+        }
+        let title = t.name();
+        let size = docked(ctx.available_rect().size());
+        let mut does = Strip::default();
+        egui::TopBottomPanel::bottom("compact-tube")
+            .exact_height(STRIP + size.y)
+            .show_separator_line(false)
+            .frame(egui::Frame::new().fill(theme::panel(theme::SIDE_DARK(), false)))
+            .show(ctx, |ui| {
+                let all = ui.max_rect();
+                ui.painter().hline(all.x_range(), all.top(), Stroke::new(1.0f32, theme::LINE()));
+                does = strip(ui, Rect::from_min_size(all.min, vec2(all.width(), STRIP)), &title, false);
+                let screen = Rect::from_min_max(pos2(all.left(), all.top() + STRIP), all.max);
+                ui.painter().rect_filled(screen, 0.0, Color32::BLACK);
+                let r = Rect::from_min_size(pos2((screen.center().x - size.x / 2.0).round(), screen.top()), size);
+                self.tube_picture(ui, r, CornerRadius::ZERO, None, "docked", false);
+            });
+        if does.stop {
+            self.tube_stop(ctx);
+        } else if does.back {
+            self.tube_back();
+        }
+    }
+
+    /// After the slim window's page: its card went out of sight in this frame, so its own place is to come at once.
+    pub(crate) fn tube_after(&mut self, ctx: &egui::Context) {
+        if self.tube.as_ref().is_some_and(|t| t.seen + 1 == ctx.cumulative_pass_nr()) {
+            ctx.request_repaint();
+        }
+    }
+
     /// Out of its card's sight: the mini player, in a corner of the window, with its name, the way back to its message,
     /// and Close over it. It's moved by its strip and pulled bigger or smaller by its edges and corners, and it's as it was
     /// left the next time (0.16.28; Blue: "it's a cool feature but allow me to resize it as well as be able to move it").
     pub(crate) fn tube_corner(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>, full: bool) {
         let pass = ctx.cumulative_pass_nr();
+        // (Off the window's edge the pointer may be nowhere for a while: it's still held.)
+        let (pointer, down) = ctx.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
+        // (Let go of. Or it's over, or back on its card, in the middle of that: it isn't held the next time it's here.)
+        if !down || self.tube.as_ref().is_none_or(|t| t.seen == pass) {
+            self.ui.tube_pull = None;
+        }
         let Some(t) = &self.tube else { return };
         if t.seen == pass {
             return;
         }
         // (Over when nobody could see its card: done with.)
         if t.state == 0 && t.played {
-            self.tube = None;
+            (self.tube, self.ui.tube_pull) = (None, None);
             return;
         }
-        let title = if t.title.is_empty() { "YouTube".to_string() } else { t.title.clone() };
+        let title = t.name();
         // (Under the window's own bar, which full screen has none of.)
         let mut screen = ctx.content_rect();
         if !full {
@@ -531,9 +647,25 @@ impl PyrApp {
         let call = self.ui.call_view && !self.ui.home && !self.ui.plugins_open;
         let under_top = Rect::from_min_max(screen.min + vec2(0.0, 48.0), screen.max);
         let chat = self.ui.chat_area.filter(|a| a.0 == pass).map(|a| a.1).or(call.then_some(under_top)).filter(|_| !full);
-        let over = if full { Over::Full } else if chat.is_some() { Over::Chat } else { Over::Page };
+        let over = if full {
+            Over::Full
+        } else if self.ui.program_area.is_some() {
+            Over::Program
+        } else if chat.is_some() {
+            Over::Chat
+        } else {
+            Over::Page
+        };
         let room = chat.unwrap_or(screen);
-        let mut there = match self.ui.tube_box.or(st.settings.mini_player) {
+        // Where it's been put. Over what fills the screen, and over a program, which has to make room for it, that's
+        // another place than the one that's kept, till Pyr's closed: made big and low in a conversation, it'd be over the
+        // way out of the one and leave next to nothing of the other.
+        let put = match over {
+            Over::Full => self.ui.tube_else[0],
+            Over::Program => self.ui.tube_else[1],
+            _ => self.ui.tube_box.or(st.settings.mini_player),
+        };
+        let mut there = match put {
             Some(k) => kept(screen, k),
             None => {
                 let k = ((room.width() - 40.0) / CORNER.x).min((room.height() - STRIP - 40.0) / CORNER.y).clamp(0.55, 1.0);
@@ -542,61 +674,35 @@ impl PyrApp {
             }
         };
         // Being pulled: it's where the pointer takes it, this frame.
-        // (Off the window's edge the pointer may be nowhere for a while: it's still held.)
-        let (pointer, down) = ctx.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
-        if !down {
-            self.ui.tube_pull = None;
-        } else if let (Some(pull), Some(p)) = (self.ui.tube_pull, pointer) {
+        if let (Some(pull), Some(p)) = (self.ui.tube_pull, pointer) {
             there = pull.to(p, screen);
-            self.ui.tube_box = Some(keep(screen, there));
+            let to = Some(keep(screen, there));
+            match over {
+                Over::Full => self.ui.tube_else[0] = to,
+                Over::Program => self.ui.tube_else[1] = to,
+                _ => self.ui.tube_box = to,
+            }
         }
         let size = there.size() - vec2(0.0, STRIP);
-        let (mut stop, mut back) = (false, false);
         let mut pull = self.ui.tube_pull;
-        let shown = egui::Area::new(egui::Id::new("tube-corner")).order(egui::Order::Middle).fixed_pos(there.min).show(ctx, |ui| {
+        let mut does = Strip::default();
+        // (It's all in the window as it is: egui would keep it there by how big it was the frame before.)
+        let shown = egui::Area::new(egui::Id::new("tube-corner")).order(egui::Order::Middle).constrain(false).fixed_pos(there.min).show(ctx, |ui| {
             let (all, _) = ui.allocate_exact_size(size + vec2(0.0, STRIP), Sense::hover());
             let p = ui.painter().clone();
             p.add(egui::Shadow { offset: [0, 6], blur: 22, spread: 0, color: Color32::from_black_alpha(130) }.as_shape(all, theme::r(10)));
             p.rect(all, theme::r(10), theme::SIDE(), Stroke::new(1.0f32, theme::LINE()), egui::StrokeKind::Outside);
-            let strip = Rect::from_min_size(all.min, vec2(all.width(), STRIP));
-            let button = |ui: &mut egui::Ui, x: f32, name: &'static str| {
-                let r = Rect::from_center_size(pos2(x, strip.center().y), vec2(26.0, 26.0));
-                let b = ui.interact(r, ui.id().with(name), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name);
-                if b.hovered() {
-                    ui.painter().rect_filled(r, theme::r(6), theme::HOVER());
-                }
-                b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name));
-                let ink = if b.hovered() { theme::TEXT() } else { theme::MUTED() };
-                (r.shrink(7.0), ink, b.clicked())
-            };
-            let (r, ink, hit) = button(ui, strip.right() - 18.0, "Close");
-            icons::close(&p, r, ink);
-            stop = hit;
-            // The strip moves it, all of it but the cross; its name goes to its message.
-            let bar = Rect::from_min_max(strip.min, pos2(strip.right() - 34.0, strip.bottom()));
-            let grab = ui.interact(bar, ui.id().with("move"), Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to move it. Its edges and corners make it bigger or smaller.");
-            let ink = if grab.hovered() || grab.dragged() { theme::MUTED() } else { theme::DIM() };
-            for i in 0..6 {
-                p.circle_filled(pos2(strip.left() + 11.0 + 5.0 * (i % 2) as f32, strip.center().y + 5.0 * ((i / 2) as f32 - 1.0)), 1.3, ink);
-            }
-            let words = Rect::from_min_max(strip.min + vec2(25.0, 0.0), pos2(strip.right() - 38.0, strip.bottom()));
-            let named = crate::emoji::paint_text(&p, pos2(words.left(), words.center().y), Align2::LEFT_CENTER, &title, theme::font(13.0), Color32::TRANSPARENT, Some(words.width()));
-            let b = ui.interact(named.expand2(vec2(4.0, 6.0)).intersect(words), ui.id().with("back"), Sense::click_and_drag());
-            b.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Go to the video's message"));
-            let took = |ui: &egui::Ui, d: &egui::Response| ui.input(|i| i.pointer.press_origin().or(i.pointer.interact_pos())).filter(|_| d.drag_started());
-            if let Some(held) = took(ui, &grab).or(took(ui, &b)) {
+            let bar = Rect::from_min_size(all.min, vec2(all.width(), STRIP));
+            does = strip(ui, bar, &title, true);
+            if let Some(held) = does.held {
                 pull = Some(Pull { by: [0, 0], was: all, held });
             }
-            let b = b.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Go to its message. Drag to move it.");
-            back = b.clicked();
-            let ink = if b.hovered() { theme::LINK() } else { theme::TEXT() };
-            crate::emoji::paint_text(&p, pos2(words.left(), words.center().y), Align2::LEFT_CENTER, &title, theme::font(13.0), ink, Some(words.width()));
             let low = CornerRadius { nw: 0, ne: 0, ..theme::r(10) };
             // Its edges and corners, to pull it by. The video's own page is under them, and hears nothing of that: a corner let
             // go of was a click on it, and paused it. (What it has hold of itself it keeps, its bar dragged out to there.)
             let at = ui.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()));
             let taken = pull.is_some() || at.is_some_and(|p| HOLDS.iter().any(|by| hold(all, *by).contains(p)));
-            self.tube_picture(ui, Rect::from_min_max(strip.left_bottom(), all.max), low, None, "corner", taken);
+            self.tube_picture(ui, Rect::from_min_max(bar.left_bottom(), all.max), low, None, "corner", taken);
             let mut hot = pull.map(|p| p.by);
             for by in HOLDS {
                 let h = ui.interact(hold(all, by), ui.id().with(("pull", by)), Sense::click_and_drag());
@@ -635,9 +741,9 @@ impl PyrApp {
                 acts.push(Act::Settings(pyr_engine::config::Settings { mini_player: Some(b), ..st.settings.clone() }));
             }
         }
-        if stop {
+        if does.stop {
             self.tube_stop(ctx);
-        } else if back {
+        } else if does.back {
             self.tube_back();
         }
     }
@@ -768,6 +874,20 @@ mod tests {
             assert!((r.min - was.min - by).length() < 0.01 && r.size() == was.size(), "{by:?}: {r:?}");
         }
         assert_eq!(pull.to(pos2(-900.0, 9000.0), window), Rect::from_min_size(pos2(6.0, 814.0 - was.height()), was.size()));
+    }
+
+    /// In compact mode's window the video's as wide as that, and leaves the page at least half of what its strip does.
+    #[test]
+    fn it_has_a_place_of_its_own_in_the_slim_window() {
+        use crate::compact::{SLIM, SLIM_LEAST};
+        // (What's left for a page: under the window's strip, over the call's buttons and who's in it.)
+        let room = |w: Vec2| vec2(w.x, w.y - crate::titlebar::HEIGHT - 68.0 - 38.0);
+        assert_eq!(docked(room(SLIM)), vec2(340.0, 191.0));
+        for w in [SLIM_LEAST, vec2(300.0, 500.0), vec2(700.0, 420.0)] {
+            let (size, room) = (docked(room(w)), room(w));
+            assert!(size.x <= room.x && size.y <= (room.y - STRIP) / 2.0 + 0.5, "{w:?}: {size:?}");
+            assert!((size.x / size.y - 16.0 / 9.0).abs() < 0.03 && size.y >= 60.0, "{w:?}: {size:?}");
+        }
     }
 
     /// Pulled by an edge or a corner, the ones across from it stay where they are, its video keeps its shape, and it stops at

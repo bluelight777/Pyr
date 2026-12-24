@@ -81,6 +81,8 @@ windows = { version = "0.62", features = [
     # The icon by the clock (tray.rs).
     "Win32_UI_Shell",
     "Win32_Graphics_Gdi",
+    # How big things are on the screen a window's put back on (compact.rs).
+    "Win32_UI_HiDpi",
     "Win32_System_LibraryLoader",
     "Win32_System_Threading",
     # Opening with Windows (autostart.rs).

@@ -66,12 +66,31 @@ impl Page {
     }
 }
 
-/// Where a window was: its size (inside its frame) and its corner, in points, and whether it was maximized.
+/// Where a window was: its size (inside its frame, in points), its corner in the screens' own pixels (a point's as big as
+/// the screen it's on has it, and that may be another by the time it's put back), and whether it was maximized.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Spot {
     size: Vec2,
     at: Option<Pos2>,
     maximized: bool,
+}
+
+/// What a page has open on it.
+#[derive(Clone, PartialEq, Debug, Default)]
+struct Open {
+    home: bool,
+    dm: Option<(String, ChannelId)>,
+    server: Option<String>,
+    channel: Option<ChannelId>,
+}
+
+/// The size the window's been told to be, when, when it was last told, and for how long it's waited for.
+#[derive(Clone, Copy, Debug)]
+struct Due {
+    size: Vec2,
+    since: f64,
+    told: f64,
+    wait: f64,
 }
 
 #[derive(Default)]
@@ -80,6 +99,9 @@ pub(crate) struct Compact {
     on: bool,
     /// Looked at the settings yet.
     begun: bool,
+    /// It's the slim one's turn still, but it's opened out for something that needs the room (Settings...): it folds back
+    /// after, to the page it was on.
+    aside: bool,
     /// The full window as it was when it was folded, and what was open in it that the slim one doesn't show.
     full: Option<Spot>,
     apps: bool,
@@ -92,6 +114,9 @@ pub(crate) struct Compact {
     page: Page,
     back: Page,
     turn: Option<(Page, f64)>,
+    /// What the page has open, and what the one it's sliding from had: that one's drawn as it was, till it's gone.
+    shows: Open,
+    left: Open,
     /// The channel open on the server I'm at, as last seen: changed by something else (a message gone to), it's shown.
     channel: Option<(String, ChannelId)>,
     /// Where the slim window is, and since when.
@@ -100,8 +125,10 @@ pub(crate) struct Compact {
     on_top: bool,
     /// When it last folded or opened out: it comes up out of the dark then.
     changed: Option<f64>,
-    /// How wide the window's been told to be, and when: till it is, nothing's drawn in it.
-    due: Option<(f32, f64)>,
+    /// The size the window's on its way to: till it's there, nothing's drawn in it.
+    due: Option<Due>,
+    /// It's on its way out of full screen, to be folded, since when.
+    leaving: Option<f64>,
 }
 
 impl Compact {
@@ -113,6 +140,22 @@ impl Compact {
     pub(crate) fn show_chat(&mut self) {
         self.reading = true;
         self.people = false;
+    }
+
+    /// Somebody's screen is to be watched: that's on the call's card, on the first page.
+    pub(crate) fn show_call(&mut self) {
+        self.reading = false;
+        self.people = false;
+    }
+
+    /// A direct message was opened: not who's in the channel it was opened from.
+    pub(crate) fn show_dm(&mut self) {
+        self.people = false;
+    }
+
+    /// The casino's to be seen, though it was put away as the window was folded: it opens out for that.
+    pub(crate) fn show_casino(&mut self) {
+        self.casino = false;
     }
 }
 
@@ -141,7 +184,7 @@ fn size_kept(set: &Settings) -> Vec2 {
 }
 
 /// Where a window `size` big goes, its top right corner where `was` has its own: the button that did it stays
-/// under the pointer.
+/// under the pointer. (Both in pixels, or both in points.)
 fn by_the_corner(was: Rect, size: Vec2) -> Pos2 {
     pos2(was.right() - size.x, was.top())
 }
@@ -156,27 +199,54 @@ fn kept_in(room: Rect, at: Pos2, size: Vec2) -> Pos2 {
     pos2(at.x.min(room.right() - size.x).max(room.left()), at.y.min(room.bottom() - size.y).max(room.top()))
 }
 
-/// The part of the screen at `at` that windows have (not the taskbar), in the screen's own pixels. None: there's no
-/// screen there, or it can't be told.
+/// The part of the screen at `at` that windows have (not the taskbar), and how many pixels an unzoomed point is there (none:
+/// as many as here). In the screens' own pixels. None: there's no screen there, or it can't be told.
 #[cfg(windows)]
-fn work_area(at: [i32; 2]) -> Option<[i32; 4]> {
+fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
     use windows::Win32::Foundation::POINT;
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint};
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
     let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let (mut dpi, mut same) = (0, 0);
     // SAFETY: plain questions of Windows; `info` says how big it is.
-    let told = unsafe { GetMonitorInfoW(MonitorFromPoint(POINT { x: at[0], y: at[1] }, MONITOR_DEFAULTTONULL), &mut info) };
-    told.as_bool().then_some([info.rcWork.left, info.rcWork.top, info.rcWork.right, info.rcWork.bottom])
+    unsafe {
+        let screen = MonitorFromPoint(POINT { x: at.x as i32, y: at.y as i32 }, MONITOR_DEFAULTTONULL);
+        if screen.is_invalid() || !GetMonitorInfoW(screen, &mut info).as_bool() {
+            return None;
+        }
+        let _ = GetDpiForMonitor(screen, MDT_EFFECTIVE_DPI, &mut dpi, &mut same);
+    }
+    let r = info.rcWork;
+    let room = Rect::from_min_max(pos2(r.left as f32, r.top as f32), pos2(r.right as f32, r.bottom as f32));
+    Some((room, (dpi > 0).then_some(dpi as f32 / 96.0)))
 }
 
+/// (X11's: all its monitors are one screen, as big as they are together. A window left on one that's gone isn't on it.)
 #[cfg(not(windows))]
-fn work_area(_: [i32; 2]) -> Option<[i32; 4]> {
-    None
+fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
+    let s = pyr_engine::video::list_screens().into_iter().find(|s| s.id == "x11:root")?;
+    let all = Rect::from_min_size(Pos2::ZERO, vec2(s.width as f32, s.height as f32));
+    all.contains(at).then_some((all, None))
 }
 
-/// The room windows have on the screen that has the middle of `r`'s top (points, `ppp` pixels each).
-fn room_at(r: Rect, ppp: f32) -> Option<Rect> {
-    let [l, t, r, b] = work_area([(r.center().x * ppp) as i32, ((r.top() + 8.0) * ppp) as i32])?;
-    Some(Rect::from_min_max(pos2(l as f32, t as f32) / ppp, pos2(r as f32, b as f32) / ppp))
+/// Where a window `size` big (in points, `zoom`ed) goes to be all on the screen that has the middle of its top, put at `at`
+/// (pixels); or, with none there, on the one that has `or`. It's as big as that screen makes it, not the one it comes from,
+/// whose points are `ppp` pixels.
+fn on_screen(at: Pos2, size: Vec2, ppp: f32, zoom: f32, or: Option<Pos2>, screen_at: impl Fn(Pos2) -> Option<(Rect, Option<f32>)>) -> Option<Pos2> {
+    let (room, scale) = screen_at(under_top(Rect::from_min_size(at, size * ppp), ppp)).or_else(|| screen_at(or?))?;
+    Some(kept_in(room, at, size * scale.map_or(ppp, |s| s * zoom)))
+}
+
+/// The middle of a window's top (pixels), which says what screen it's on. (Maximized, its corner is a little off that, by
+/// the frame it has then: well under its edge.)
+fn under_top(w: Rect, ppp: f32) -> Pos2 {
+    pos2(w.center().x, w.top() + 16.0 * ppp)
+}
+
+/// How much bigger all of a window is than what's in it, in points. (Maximized, it has a frame off the screen's edges that
+/// it hasn't otherwise.)
+fn frame(now: &Spot, outer: Rect, ppp: f32) -> Vec2 {
+    if now.maximized { Vec2::ZERO } else { outer.size() / ppp - now.size }
 }
 
 /// Whether what a dialog says fits the slim window.
@@ -342,6 +412,18 @@ impl PyrApp {
     /// Folds Pyr's window, or opens it out, as the settings and what's open have it; and keeps where the slim one's
     /// put. First thing each frame, before anything's drawn.
     pub(crate) fn compact_step(&mut self, ctx: &egui::Context) {
+        // Development builds only: `PYR_DEV_COMPACT_AFTER=<seconds>` goes from one to the other then, whatever's open, as the
+        // tray's menu does.
+        #[cfg(debug_assertions)]
+        if let Some(after) = pyr_proto::env_var("DEV_COMPACT_AFTER").and_then(|v| v.parse::<f64>().ok()) {
+            static DONE: std::sync::Once = std::sync::Once::new();
+            if ctx.input(|i| i.time) > after {
+                DONE.call_once(|| {
+                    let set = self.engine.state().settings.clone();
+                    self.engine.update_settings(Settings { compact: !set.compact, ..set });
+                });
+            }
+        }
         let (set, nobody) = {
             let st = self.engine.state();
             (st.settings.clone(), st.servers.is_empty())
@@ -353,22 +435,33 @@ impl PyrApp {
             if set.compact {
                 self.compact.changed = Some(ctx.input(|i| i.time));
                 if let Some(at) = self.slim_place(ctx, &set, size_kept(&set)) {
-                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at / ctx.pixels_per_point()));
                 }
             }
         }
-        // An app opened, or the casino (a game or a table joined): they're the full window's.
+        // (The full window was chosen while it was only opened out for a while: what was put away comes back.)
+        if self.compact.aside && !set.compact {
+            self.compact.aside = false;
+            self.ui.plugins_open |= std::mem::take(&mut self.compact.apps);
+        }
+        // An app opened, or the casino (a game or a table joined): they're the full window's. (From Settings too, which had
+        // opened it out: it stays.)
         self.compact.casino &= self.poker.open.is_some();
-        if self.compact.on && (self.ui.plugins_open || self.poker.open.is_some() && !self.compact.casino) {
-            self.compact.apps = self.ui.plugins_open;
+        if (self.compact.on || self.compact.aside) && (self.ui.plugins_open || self.poker.open.is_some() && !self.compact.casino) {
+            self.compact.apps = false;
             self.engine.update_settings(Settings { compact: false, ..set.clone() });
-            self.unfold(ctx);
+            if self.compact.on {
+                self.unfold(ctx, false);
+            }
+            self.compact.aside = false;
             return;
         }
-        let room = nobody || self.ui.dialog.as_ref().is_some_and(|d| !fits(d)) || self.ui.avatar_crop.is_some() || self.ui.new_prop.is_some();
-        match (set.compact && !room, self.compact.on) {
+        // (Once it's opened out for one dialog, it stays till there's none: one that asks about what another shows, say.)
+        let needs = nobody || self.ui.dialog.as_ref().is_some_and(|d| self.compact.aside || !fits(d)) || self.ui.avatar_crop.is_some() || self.ui.new_prop.is_some();
+        match (set.compact && !needs, self.compact.on) {
+            (true, false) if self.leaving_full_screen(ctx) => {}
             (true, false) => self.fold(ctx, &set),
-            (false, true) => self.unfold(ctx),
+            (false, true) => self.unfold(ctx, set.compact),
             _ => {}
         }
         // Over the other windows, while it's the slim one and wanted there.
@@ -382,8 +475,9 @@ impl PyrApp {
         }
     }
 
-    /// The window as it is now.
+    /// The window as it is now, and all of it with its frame, in pixels.
     fn spot(ctx: &egui::Context) -> Option<(Spot, Rect)> {
+        let ppp = ctx.pixels_per_point();
         ctx.input(|i| {
             let v = i.viewport();
             if v.minimized == Some(true) {
@@ -391,81 +485,111 @@ impl PyrApp {
             }
             let inner = v.inner_rect.map(|r| r.size()).unwrap_or(i.viewport_rect().size());
             // (Its frame and all, where that can be told.)
-            let outer = v.outer_rect.unwrap_or(Rect::from_min_size(Pos2::ZERO, inner));
-            Some((Spot { size: inner, at: v.outer_rect.map(|r| r.min), maximized: v.maximized == Some(true) || v.fullscreen == Some(true) }, outer))
+            let outer = v.outer_rect.unwrap_or(Rect::from_min_size(Pos2::ZERO, inner)) * ppp;
+            Some((Spot { size: inner, at: v.outer_rect.map(|_| outer.min), maximized: v.maximized == Some(true) || v.fullscreen == Some(true) }, outer))
         })
     }
 
-    /// Where the slim window was last left, if there's still a screen there.
+    /// Something of Pyr's (or the desktop's own doing) has the window over the whole screen: out of that first. True while
+    /// it's still so, for a second at the most, since a desktop may keep it that way.
+    fn leaving_full_screen(&mut self, ctx: &egui::Context) -> bool {
+        let (now, full) = ctx.input(|i| (i.time, i.viewport().fullscreen == Some(true)));
+        let since = self.compact.leaving.unwrap_or(now);
+        if !full && !self.covered() || now - since > 1.0 {
+            self.compact.leaving = None;
+            return false;
+        }
+        if self.compact.leaving.replace(since).is_none() {
+            self.films.leave();
+            if let Some(t) = &mut self.tube {
+                t.leave();
+            }
+            self.ui.fullscreen = None;
+            self.poker.casino.fullscreen = false;
+            ctx.send_viewport_cmd(ViewportCommand::Fullscreen(false));
+        }
+        ctx.request_repaint();
+        true
+    }
+
+    /// Where the slim window was last left (pixels), if there's still a screen there.
     fn slim_place(&self, ctx: &egui::Context, set: &Settings, size: Vec2) -> Option<Pos2> {
-        let ppp = ctx.pixels_per_point();
         let [x, y] = set.compact_at.filter(|_| can_place())?;
-        let at = pos2(x as f32, y as f32) / ppp;
-        if cfg!(windows) { room_at(Rect::from_min_size(at, size), ppp).map(|room| kept_in(room, at, size)) } else { Some(at) }
+        on_screen(pos2(x as f32, y as f32), size, ctx.pixels_per_point(), ctx.zoom_factor(), None, screen_at)
     }
 
     fn fold(&mut self, ctx: &egui::Context, set: &Settings) {
         let Some((now, outer)) = Self::spot(ctx) else { return };
         let size = size_kept(set);
-        // (Back from a window that needed room, the full one's place is the one it had before that.)
-        self.compact.full = Some(now);
         self.compact.on = true;
-        self.compact.apps = std::mem::take(&mut self.ui.plugins_open);
+        self.compact.apps |= std::mem::take(&mut self.ui.plugins_open);
         self.compact.casino = self.poker.open.is_some();
-        self.compact.reading = false;
-        self.compact.people = false;
-        (self.compact.page, self.compact.turn) = (Page::Channels, None);
         self.compact.changed = Some(ctx.input(|i| i.time));
-        // Out of a direct message, it's the channels first: who's in voice is what it's for.
-        self.ui.home = false;
         self.ui.server_menu = None;
         egui::Popup::close_all(ctx);
+        // (Back from a window that needed room: that one's place is the full one's from now on, if it was moved, and what was
+        // open is as it was.)
+        self.compact.full = Some(now);
+        if !std::mem::take(&mut self.compact.aside) {
+            self.compact.reading = false;
+            self.compact.people = false;
+            (self.compact.page, self.compact.turn) = (Page::Channels, None);
+            // Out of a direct message, it's the channels first: who's in voice is what it's for.
+            self.ui.home = false;
+        }
         if now.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
-        let frame = outer.size() - now.size;
-        let at = self.slim_place(ctx, set, size).or_else(|| {
-            let at = by_the_corner(outer, size + frame);
-            let room = room_at(outer, ctx.pixels_per_point());
-            now.at.map(|_| room.map_or(at, |room| kept_in(room, at, size + frame)))
+        let (ppp, zoom) = (ctx.pixels_per_point(), ctx.zoom_factor());
+        let whole = size + frame(&now, outer, ppp);
+        let at = self.slim_place(ctx, set, whole).or_else(|| {
+            let at = by_the_corner(outer, whole * ppp);
+            now.at.map(|_| on_screen(at, whole, ppp, zoom, Some(under_top(outer, ppp)), screen_at).unwrap_or(at))
         });
-        self.resize(ctx, size, SLIM_LEAST, at);
+        self.resize(ctx, size, SLIM_LEAST, at, now.maximized);
     }
 
-    fn unfold(&mut self, ctx: &egui::Context) {
+    /// (`aside`: only for something that needs the room.)
+    fn unfold(&mut self, ctx: &egui::Context, aside: bool) {
         let Some((now, outer)) = Self::spot(ctx) else { return };
         self.compact.on = false;
+        self.compact.aside = aside;
         self.compact.changed = Some(ctx.input(|i| i.time));
         self.compact.seen = None;
         self.compact.turn = None;
-        if std::mem::take(&mut self.compact.apps) {
-            self.ui.plugins_open = true;
+        if !aside {
+            self.ui.plugins_open |= std::mem::take(&mut self.compact.apps);
         }
         egui::Popup::close_all(ctx);
         let was = self.compact.full.unwrap_or(Spot { size: FULL, at: None, maximized: false });
         // (Maximized, the size it had wasn't its own.)
         let size = if was.maximized { FULL } else { was.size.max(FULL_LEAST) };
-        let frame = outer.size() - now.size;
-        let ppp = ctx.pixels_per_point();
+        // (The slim one was maximized, by the desktop's keys: it takes no other size till it isn't.)
+        if now.maximized {
+            ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
+        }
+        let (ppp, zoom) = (ctx.pixels_per_point(), ctx.zoom_factor());
+        let whole = size + frame(&now, outer, ppp);
         let at = now.at.filter(|_| can_place()).map(|_| {
-            let at = was.at.unwrap_or(by_the_corner(outer, size + frame));
-            match room_at(Rect::from_min_size(at, size), ppp).or_else(|| room_at(outer, ppp)) {
-                Some(room) => kept_in(room, at, size + frame),
-                None => at,
-            }
+            // (Where it was, if there's a screen there; or by the slim one's corner, on the screen that's on.)
+            let here = by_the_corner(outer, whole * ppp);
+            let was = was.at.and_then(|at| on_screen(at, whole, ppp, zoom, None, screen_at));
+            was.or_else(|| on_screen(here, whole, ppp, zoom, Some(under_top(outer, ppp)), screen_at)).unwrap_or(here)
         });
-        self.resize(ctx, size, FULL_LEAST, at);
+        self.resize(ctx, size, FULL_LEAST, at, now.maximized);
         if was.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
         }
     }
 
-    fn resize(&mut self, ctx: &egui::Context, size: Vec2, least: Vec2, at: Option<Pos2>) {
-        self.compact.due = Some((size.x, ctx.input(|i| i.time)));
+    /// Tells the window to be `size` big, and where to go (pixels). (`slow`: it was maximized, which takes a while to be over.)
+    fn resize(&mut self, ctx: &egui::Context, size: Vec2, least: Vec2, at: Option<Pos2>, slow: bool) {
+        let now = ctx.input(|i| i.time);
+        self.compact.due = Some(Due { size, since: now, told: now, wait: if slow { 0.8 } else { 0.35 } });
         ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(least));
         ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
         if let Some(at) = at {
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at / ctx.pixels_per_point()));
         }
         ctx.request_repaint();
     }
@@ -473,12 +597,17 @@ impl PyrApp {
     /// Whether the window's still on its way to the size it was told, a few frames: it's dark till it's there. (One in a
     /// place the desktop gives it, tiled, never gets there: it's drawn after a moment all the same.)
     pub(crate) fn compact_settling(&mut self, ctx: &egui::Context) -> bool {
-        let Some((w, since)) = self.compact.due else { return false };
-        let now = ctx.input(|i| i.time);
-        if there(self.compact.on, w, ctx.content_rect().width()) || now - since > 0.35 {
+        let Some(due) = &mut self.compact.due else { return false };
+        let (now, maximized) = ctx.input(|i| (i.time, i.viewport().maximized == Some(true)));
+        if there(self.compact.on, due.size.x, ctx.content_rect().width()) || now - due.since > due.wait {
             self.compact.due = None;
             self.compact.changed = Some(now);
             return false;
+        }
+        // (On Wayland one that was maximized takes no size till the desktop has said that's over: it's told again.)
+        if !maximized && now - due.told > 0.1 {
+            due.told = now;
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(due.size));
         }
         ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.viewport_rect(), 0.0, theme::RAIL());
         ctx.request_repaint();
@@ -498,12 +627,12 @@ impl PyrApp {
                 return;
             }
         };
-        if since.elapsed() < SETTLED || now.maximized || ctx.input(|i| i.pointer.any_down()) {
+        // (As wide as the full one: a tiling desktop's doing, or one that never took the size it was told. That's not kept.)
+        if since.elapsed() < SETTLED || now.maximized || now.size.x >= FULL_LEAST.x || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
-        let ppp = ctx.pixels_per_point();
         let size = Some([now.size.x.round() as u32, now.size.y.round() as u32]);
-        let at = now.at.map(|p| [(p.x * ppp).round() as i32, (p.y * ppp).round() as i32]).or(set.compact_at);
+        let at = now.at.map(|p| [p.x.round() as i32, p.y.round() as i32]).or(set.compact_at);
         // (As it comes, it isn't somewhere it's been put.)
         if (size, at) != (set.compact_size, set.compact_at) {
             self.engine.update_settings(Settings { compact_size: size, compact_at: at, ..set.clone() });
@@ -536,10 +665,12 @@ impl PyrApp {
             let c = self.current_channel(s)?;
             Some((s.key.clone(), c))
         });
-        // Something else opened a channel (a message gone to, a notice): it's shown.
+        // Something else opened a channel (a message gone to, a notice): it's shown. (Not when the one that was open is gone,
+        // or hidden from me: there's another in its place, and nobody asked for it.)
         if let (Some(was), Some(now)) = (&self.compact.channel, &here)
             && was != now
             && was.0 == now.0
+            && st.server(&was.0).is_some_and(|s| s.channel(was.1).is_some())
         {
             self.compact.reading = true;
         }
@@ -559,6 +690,36 @@ impl PyrApp {
         self.compact.reading = true;
         self.compact.people = false;
         self.ui.home = false;
+        self.ui.call_view = false;
+    }
+
+    /// What's open now, for a page to be drawn from.
+    fn compact_shows(&self) -> Open {
+        let server = self.ui.server.clone();
+        let channel = server.as_ref().and_then(|k| self.ui.channel.get(k).copied());
+        Open { home: self.ui.home, dm: self.ui.dm.clone(), server, channel }
+    }
+
+    /// Has `what` open, for a moment; what was, back.
+    fn compact_put(&mut self, what: Open) -> Open {
+        let was = self.compact_shows();
+        if let Some(k) = &what.server {
+            match what.channel {
+                Some(c) => self.ui.channel.insert(k.clone(), c),
+                None => self.ui.channel.remove(k),
+            };
+        }
+        (self.ui.home, self.ui.dm, self.ui.server) = (what.home, what.dm, what.server);
+        was
+    }
+
+    /// The page that's leaving, `dx` across, as it was: what was open on it, not what's been opened since. Nothing done to
+    /// it counts, and what it asks for is let go (that somebody's reading what's on it, say).
+    fn compact_leaving(&mut self, ui: &mut egui::Ui, area: Rect, dx: f32, page: Page, st: &AppState) {
+        let now = self.compact_put(self.compact.left.clone());
+        self.compact_show(ui, area, dx, page, st, &mut Vec::new());
+        self.compact_put(now);
+        ui.interact(area.translate(vec2(dx, 0.0)), ui.id().with("leaving"), Sense::click_and_drag());
     }
 
     /// Back from a page to the one it was opened from.
@@ -581,14 +742,23 @@ impl PyrApp {
     pub(crate) fn compact_ui(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         let now = ctx.input(|i| i.time);
         let page = self.compact_page(st);
+        let shows = self.compact_shows();
         if page != self.compact.page {
             let was = std::mem::replace(&mut self.compact.page, page);
             if page == Page::Chat && was.depth() < Page::Chat.depth() {
                 self.compact.back = was;
             }
             self.compact.turn = Some((was, now));
+            self.compact.left = self.compact.shows.clone();
             self.ui.profile_card = None;
+            // (Opened out from here, the full window shows the same: the call, or the channel.)
+            match page {
+                Page::Channels => self.ui.call_view = st.call.as_ref().is_some_and(|c| Some(&c.server_key) == self.ui.server.as_ref()),
+                Page::Chat | Page::People => self.ui.call_view = false,
+                Page::Messages => {}
+            }
         }
+        self.compact.shows = shows;
         // (No chat on screen: what comes in meanwhile is unread, wherever it is.)
         if page != Page::Chat && self.ui.active_view.is_some() {
             acts.push(Act::ClearActive);
@@ -619,6 +789,7 @@ impl PyrApp {
                 .frame(egui::Frame::new().fill(theme::panel(theme::SIDE_DARK(), false)))
                 .show(ctx, |ui| self.call_strip(ui, st, call));
         }
+        self.tube_docked(ctx);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let area = ui.max_rect();
             let turn = self.compact.turn.map(|(was, at)| (was, ((now - at) / SLIDE) as f32)).filter(|(_, t)| *t < 1.0);
@@ -632,13 +803,17 @@ impl PyrApp {
             let w = area.width();
             let inward = page.depth() > was.depth();
             let (under, over, k) = if inward { (was, page, 1.0 - t) } else { (page, was, t) };
-            self.compact_show(ui, area, -0.24 * (1.0 - k) * w, under, st, acts);
+            if inward { self.compact_leaving(ui, area, -0.24 * (1.0 - k) * w, under, st) } else { self.compact_show(ui, area, -0.24 * (1.0 - k) * w, under, st, acts) }
             ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha((90.0 * (1.0 - k)) as u8));
-            self.compact_show(ui, area, k * w, over, st, acts);
+            if inward { self.compact_show(ui, area, k * w, over, st, acts) } else { self.compact_leaving(ui, area, k * w, over, st) }
             ctx.request_repaint();
         });
+        // (Somebody dragged, and let go of where there's no channel.)
+        if self.ui.member_drag.is_some() && !ctx.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.ui.member_drag = None;
+        }
 
-        self.tube_corner(ctx, st, acts, false);
+        self.tube_after(ctx);
         self.soundboard_popup(ctx, st, acts);
         self.profile_card(ctx, st, acts);
         self.server_menu(ctx, st, acts);
@@ -1568,6 +1743,41 @@ mod tests {
         assert_eq!(kept_in(screen, pos2(1500.0, 300.0), FULL), pos2(1920.0, 240.0));
         assert_eq!(kept_in(screen, pos2(3600.0, -20.0), SLIM), pos2(3840.0 - SLIM.x, 0.0));
         assert_eq!(kept_in(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 500.0)), pos2(50.0, 50.0), FULL), Pos2::ZERO);
+    }
+
+    /// Two screens of different scales: a window's put back where it was, in the screens' own pixels, as big as the screen it
+    /// goes to makes it. (By the points of the one it came from, it was looked for where there's no screen, and opened out
+    /// on the wrong one.)
+    #[test]
+    fn it_goes_back_to_the_screen_it_was_on() {
+        // The main one, 2560 by 1440 at 150%, and one at 100% to its right; a taskbar at the bottom of each.
+        let main = Rect::from_min_max(Pos2::ZERO, pos2(2560.0, 1400.0));
+        let second = Rect::from_min_max(pos2(2560.0, 0.0), pos2(4480.0, 1040.0));
+        let screens = |p: Pos2| [(main, Some(1.5)), (second, Some(1.0))].into_iter().find(|(r, _)| r.contains(p));
+        // Folded on the second, taken to the main one, opened out from there.
+        let was = pos2(2700.0, 100.0);
+        assert_eq!(on_screen(was, FULL, 1.5, 1.0, None, screens), Some(was));
+        // The slim one, by the second's right edge, folded from the main one: it's 340 pixels wide there, not 510.
+        let slim = pos2(4130.0, 40.0);
+        assert_eq!(on_screen(slim, SLIM, 1.5, 1.0, None, screens), Some(slim));
+        // And the other way: on the main one it's bigger than it was, and kept in all the same.
+        assert_eq!(on_screen(pos2(2200.0, 40.0), SLIM, 1.0, 1.0, None, screens), Some(pos2(2560.0 - 510.0, 40.0)));
+        // Zoomed (Ctrl and +), a point's that much more of them.
+        assert_eq!(on_screen(pos2(4130.0, 40.0), SLIM, 1.25, 1.25, None, screens), Some(pos2(4480.0 - 425.0, 40.0)));
+        // Maximized on the main one: its corner's off that by the frame it has then, and it's still that one's.
+        let whole = Rect::from_min_max(pos2(-11.0, -11.0), pos2(2571.0, 1411.0));
+        assert_eq!(on_screen(by_the_corner(whole, FULL * 1.5), FULL, 1.5, 1.0, None, screens), Some(pos2(2560.0 - 1920.0, 0.0)));
+        // Where there's no screen any more, it can't be said.
+        assert_eq!(on_screen(pos2(5000.0, 40.0), SLIM, 1.0, 1.0, None, screens), None);
+        // Opened out from the left edge of the main one: most of it would be off that, with its middle on no screen. It's put
+        // on the one the slim one is on.
+        let slim = Rect::from_min_size(pos2(0.0, 100.0), SLIM * 1.5);
+        let here = by_the_corner(slim, FULL * 1.5);
+        assert_eq!((here, on_screen(here, FULL, 1.5, 1.0, None, screens)), (pos2(-1410.0, 100.0), None));
+        assert_eq!(on_screen(here, FULL, 1.5, 1.0, Some(under_top(slim, 1.5)), screens), Some(pos2(0.0, 100.0)));
+        // (X11's one screen, which doesn't say: the points are as big as they are here.)
+        let one = |p: Pos2| main.contains(p).then_some((main, None));
+        assert_eq!(on_screen(pos2(2200.0, 40.0), SLIM, 1.5, 1.0, None, one), Some(pos2(2560.0 - 510.0, 40.0)));
     }
 
     #[test]

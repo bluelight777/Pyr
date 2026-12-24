@@ -276,7 +276,8 @@ fn running_out_of_credits_is_said_once_in_the_bug_reports() {
 
 /// A skin's new version that brings a mouse pointer (0.16.27) goes up by itself as any other does, for the Pyrs
 /// that know pointers; and its next one without, for all of them again. (The Keeper of 0.16.4, which every release
-/// till then put up again, turned one down: "cursors" was nothing it knew.)
+/// till then put up again, turned one down: "cursors" was nothing it knew.) The version older Pyrs can wear stays there for
+/// them meanwhile: with none, they took the skin off whoever wore it.
 #[test]
 fn a_skins_mouse_pointer_goes_up_for_the_pyrs_that_know_it() {
     let dir = std::env::temp_dir().join(format!("pyr-keeper-pointer-{}", std::process::id()));
@@ -285,6 +286,8 @@ fn a_skins_mouse_pointer_goes_up_for_the_pyrs_that_know_it() {
     let release = Identity::generate();
     let (db, cfg) = setup(&dir, &release);
     let web = cfg.web_library.clone();
+    std::fs::create_dir_all(web.join("files/sunset/1.0")).unwrap();
+    std::fs::write(web.join("files/sunset/1.0/skin.json"), skin_json("1.0", "#ff7a3d")).unwrap();
     let mara = Identity::generate().user_id();
     let skin1 = submit(&db, &mara, "Sunset", "skin", "1.0", 0, src(&[("skin.json", &skin_json("1.0", "#ff7a3d"))]));
     db.set_submission_status(skin1, SubmissionStatus::Listed, "").unwrap();
@@ -303,11 +306,30 @@ fn a_skins_mouse_pointer_goes_up_for_the_pyrs_that_know_it() {
     assert!(claude.seen.borrow()[0].contains("images:1"), "its picture's looked at");
     let up = listed("index3.json");
     assert_eq!((up.version.as_str(), up.needs.as_str(), up.files.len()), ("1.1", "0.16.27", 2));
+    // What a Pyr of `version` has of it (as every one since 0.8.1 reads the list: the first of a name that fits it).
+    let seen = |version: &str| -> Vec<String> {
+        let signed: library::Signed = serde_json::from_str(&std::fs::read_to_string(web.join("index3.json")).unwrap()).unwrap();
+        let mut lib: library::Library = serde_json::from_str(&signed.index).unwrap();
+        lib.skins.retain(|s| s.check().is_ok() && s.fits(version));
+        let mut ids = std::collections::HashSet::new();
+        lib.skins.retain(|s| ids.insert(s.id.clone()));
+        for f in lib.skins.iter().flat_map(|s| &s.files) {
+            assert!(web.join(&f.url).exists(), "{} is still there to install", f.url);
+        }
+        lib.skins.iter().map(|s| format!("{} {}", s.id, s.version)).collect()
+    };
+    assert_eq!((seen("0.16.28"), seen("0.16.27")), (vec!["sunset 1.1".to_string()], vec!["sunset 1.1".to_string()]));
+    assert_eq!((seen("0.16.26"), seen("0.13.28")), (vec!["sunset 1.0".to_string()], vec!["sunset 1.0".to_string()]), "older ones keep the one they can wear");
     let plain = submit(&db, &mara, "Sunset", "skin", "1.2", skin1, src(&[("skin.json", &skin_json("1.2", "#ff9a3d"))]));
     k.pass().unwrap();
     assert_eq!(status(&db, plain).0, SubmissionStatus::Listed, "{:?}", status(&db, plain));
     let up = listed("index3.json");
     assert_eq!((up.version.as_str(), up.needs.as_str(), up.files.len()), ("1.2", "", 1));
+    assert_eq!((seen("0.16.28"), seen("0.16.26")), (vec!["sunset 1.2".to_string()], vec!["sunset 1.2".to_string()]), "one for all of them again");
+    // Taken off the list, there's nothing of it for anyone.
+    k.pass().unwrap();
+    k.unlist("sunset").unwrap();
+    assert!(seen("0.16.28").is_empty() && seen("0.16.26").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

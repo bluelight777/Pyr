@@ -125,15 +125,20 @@ fn merge_into(into: &mut Library, unlisted: &[String], lib: Library) {
         if unlisted.contains(&format!("skin:{}", e.id)) {
             continue;
         }
-        match into.skins.iter_mut().find(|s| s.id == e.id) {
-            Some(s) => {
-                if pyr_proto::release::newer(&e.version, &s.version) {
-                    *s = e;
-                }
-            }
-            None => into.skins.push(e),
+        if into.find_skin(&e.id).is_none_or(|s| pyr_proto::release::newer(&e.version, &s.version)) {
+            list_skin(&mut into.skins, e);
         }
     }
+}
+
+/// Puts a skin's version in a list, in place of the one before it. One that older Pyrs can't wear (it `needs` a newer
+/// one: there's something in it they don't know) goes before the one they have, which stays there for them: a Pyr takes
+/// the first of a name that fits it (`library::open`, since 0.8.1). With none that did, they took it off whoever wore it,
+/// saying it had been taken out of the Library (0.16.28).
+fn list_skin(skins: &mut Vec<SkinEntry>, e: SkinEntry) {
+    let at = skins.iter().position(|s| s.id == e.id).unwrap_or(skins.len());
+    skins.retain(|s| s.id != e.id || pyr_proto::release::newer(&e.needs, &s.needs));
+    skins.insert(at, e);
 }
 
 /// A list without the programs `key` didn't endorse (the rest as it is).
@@ -322,12 +327,14 @@ impl<'a> Keeper<'a> {
             return Some(id.clone());
         }
         let name = listed.name.trim().to_lowercase();
-        let found: Vec<String> = if listed.kind == pyr_proto::control::SKIN_KIND {
+        let mut found: Vec<String> = if listed.kind == pyr_proto::control::SKIN_KIND {
             self.state.library.skins.iter().filter(|s| s.name.trim().to_lowercase() == name).map(|s| format!("skin:{}", s.id)).collect()
         } else {
             let kind = if listed.kind == "program" { Kind::Program } else { Kind::Addon };
             self.state.library.plugins.iter().filter(|p| p.kind == kind && p.name.trim().to_lowercase() == name).map(|p| p.id.clone()).collect()
         };
+        // (One skin's there twice while older Pyrs have a version of their own.)
+        found.dedup();
         (found.len() == 1).then(|| {
             self.state.links.insert(listed.id, found[0].clone());
             found[0].clone()
@@ -439,14 +446,10 @@ impl<'a> Keeper<'a> {
                 ..current
             };
             entry.check().map_err(anyhow::Error::msg)?;
-            if let Some(l2) = &mut self.state.library2
-                && let Some(s) = l2.skins.iter_mut().find(|s| s.id == id)
-            {
-                *s = entry.clone();
+            if let Some(l2) = self.state.library2.as_mut().filter(|l2| l2.find_skin(&id).is_some()) {
+                list_skin(&mut l2.skins, entry.clone());
             }
-            if let Some(s) = self.state.library.skins.iter_mut().find(|s| s.id == id) {
-                *s = entry;
-            }
+            list_skin(&mut self.state.library.skins, entry);
             self.publish()?;
             self.state.links.insert(sub.id, format!("skin:{id}"));
             let _ = listed;
@@ -591,8 +594,9 @@ impl<'a> Keeper<'a> {
         for lib in std::iter::once(&mut self.state.library).chain(self.state.library2.as_mut()) {
             match link.strip_prefix("skin:") {
                 Some(id) => {
-                    if let Some(i) = lib.skins.iter().position(|s| s.id == id) {
-                        gone = Some(lib.skins.remove(i).name);
+                    if let Some(s) = lib.find_skin(id) {
+                        gone = Some(s.name.clone());
+                        lib.skins.retain(|s| s.id != id);
                     }
                 }
                 None => {

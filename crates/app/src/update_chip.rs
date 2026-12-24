@@ -66,6 +66,32 @@ enum Look {
     Restarting,
 }
 
+/// What the update's button says: in full, and in brief where there's no room for that. Each with the widest it'll be
+/// (while it downloads, so it doesn't twitch as the numbers change).
+fn button_words(look: &Look) -> [(String, String); 2] {
+    let same = |s: &str| (s.to_string(), s.to_string());
+    match look {
+        Look::Available(m, _) => [same(&format!("Update to {}", m.version)), same("Update")],
+        Look::Downloading(done, total) => {
+            let pct = (*done as f32 / (*total).max(1) as f32 * 100.0).floor() as u32;
+            [(format!("Updating… {pct}%"), "Updating… 100%".into()), (format!("{pct}%"), "100%".into())]
+        }
+        _ => [same("Restarting…"), same("…")],
+    }
+}
+
+/// How wide the button is round words `text` wide.
+fn button_width(text: f32) -> f32 {
+    9.0 + ICON + 5.0 + text + 10.0
+}
+
+/// With `room` from Pyr's name to the window's buttons: whether this Pyr's version goes before the update's button (which
+/// is `after` along then, `pad` otherwise), and whether the button says it in brief.
+fn says(room: f32, after: f32, pad: f32, long: f32, short: f32) -> (bool, bool) {
+    let fits = |(version, brief): &(bool, bool)| (if *version { after } else { pad }) + if *brief { short } else { long } <= room;
+    [(true, false), (false, false), (true, true)].into_iter().find(fits).unwrap_or((false, true))
+}
+
 impl Chip {
     /// A check asked for here said this is the newest version.
     pub fn told_up_to_date(&mut self) {
@@ -145,8 +171,9 @@ impl Chip {
         (0.5 - 0.5 * (age * TAU / PULSE).cos()) * fade
     }
 
-    /// The chip in Pyr's title strip, from `x` along and centred on `y`. Returns where it ends.
-    pub fn title_chip(&mut self, ui: &mut egui::Ui, u: &Updater, x: f32, y: f32) -> f32 {
+    /// The chip in Pyr's title strip, from `x` along and centred on `y`, and no further than `right` (the slim window's
+    /// strip is short: it says less there). Returns where it ends.
+    pub fn title_chip(&mut self, ui: &mut egui::Ui, u: &Updater, x: f32, y: f32, right: f32) -> f32 {
         let look = self.look(u);
         let now = ui.input(|i| i.time) as f32;
         let id = ui.id().with("update-chip");
@@ -159,9 +186,16 @@ impl Chip {
         match look {
             // The version, then the update's own button.
             Look::Available(..) | Look::Downloading(..) | Look::Restarting => {
-                ui.painter().galley(pos2(x + PAD, y - ver.size().y / 2.0), ver, theme::DIM());
-                let bx = x + PAD + vw + 8.0;
-                self.update_button(ui, u, look, id, bx, top, now)
+                let after = PAD + vw + 8.0;
+                let p = ui.painter().clone();
+                let wide = |t: &str| p.layout_no_wrap(t.to_string(), theme::bold_font(11.0), Color32::WHITE).size().x;
+                let words = button_words(&look);
+                let (with_version, brief) = says(right - x, after, PAD, button_width(wide(&words[0].1)), button_width(wide(&words[1].1)));
+                if with_version {
+                    ui.painter().galley(pos2(x + PAD, y - ver.size().y / 2.0), ver, theme::DIM());
+                }
+                let [long, short] = words;
+                self.update_button(ui, u, look, id, x + if with_version { after } else { PAD }, top, now, if brief { short } else { long })
             }
             // The version (click it to check for updates), and how a check went.
             look => {
@@ -184,7 +218,10 @@ impl Chip {
                     _ => (None, theme::DIM(), theme::DIM(), Color32::TRANSPARENT, format!("Pyr {}. Click to check for updates.", current_version())),
                 };
                 let text_galley = text.map(|t| ui.painter().layout_no_wrap(t.to_string(), theme::font(11.0), text_col));
-                let target = PAD + vw + GAP + ICON + text_galley.as_ref().map(|g| GAP + g.size().x).unwrap_or(0.0) + PAD - 1.0;
+                // (Its words where there's room for them; its icon says it too, and pointed at, all of it.)
+                let bare = PAD + vw + GAP + ICON + PAD - 1.0;
+                let text_galley = text_galley.filter(|g| bare + GAP + g.size().x <= right - x);
+                let target = bare + text_galley.as_ref().map(|g| GAP + g.size().x).unwrap_or(0.0);
                 let w = ui.ctx().animate_value_with_time(id.with("w"), target, 0.18);
                 let rect = Rect::from_min_size(pos2(x, top), vec2(w, H));
                 let checking = matches!(look, Look::Checking);
@@ -240,24 +277,12 @@ impl Chip {
 
     /// The green button for an update that's out (and how its download is going).
     #[allow(clippy::too_many_arguments)]
-    fn update_button(&mut self, ui: &mut egui::Ui, u: &Updater, look: Look, id: egui::Id, x: f32, top: f32, now: f32) -> f32 {
+    fn update_button(&mut self, ui: &mut egui::Ui, u: &Updater, look: Look, id: egui::Id, x: f32, top: f32, now: f32, (label, widest): (String, String)) -> f32 {
         let y = top + H / 2.0;
         let version = self.offered.as_ref().map(|(v, _)| v.clone()).unwrap_or_default();
-        let (label, font) = match &look {
-            Look::Available(m, _) => (format!("Update to {}", m.version), theme::bold_font(11.0)),
-            Look::Downloading(done, total) => {
-                let pct = (*done as f32 / (*total).max(1) as f32 * 100.0).floor() as u32;
-                (format!("Updating… {pct}%"), theme::bold_font(11.0))
-            }
-            _ => ("Restarting…".to_string(), theme::bold_font(11.0)),
-        };
+        let font = theme::bold_font(11.0);
         let galley = ui.painter().layout_no_wrap(label, font.clone(), Color32::WHITE);
-        // (While downloading, as wide as it'll ever be: it doesn't twitch as the numbers change.)
-        let text_w = match &look {
-            Look::Downloading(..) => ui.painter().layout_no_wrap("Updating… 100%".into(), font, Color32::WHITE).size().x,
-            _ => galley.size().x,
-        };
-        let target = 9.0 + ICON + 5.0 + text_w + 10.0;
+        let target = button_width(ui.painter().layout_no_wrap(widest, font, Color32::WHITE).size().x);
         let w = ui.ctx().animate_value_with_time(id.with("bw"), target, 0.2);
         let rect = Rect::from_min_size(pos2(x, top), vec2(w, H));
         let clickable = matches!(look, Look::Available(..));
@@ -374,6 +399,23 @@ mod tests {
         assert_eq!(lerp(GREEN, GREEN_HOT, 0.0), GREEN);
         assert_eq!(lerp(GREEN, GREEN_HOT, 1.0), GREEN_HOT);
         assert_eq!(lerp(Color32::TRANSPARENT, Color32::WHITE, 2.0), Color32::WHITE);
+    }
+
+    /// The slim window's strip is short, and the window's buttons are at its end: the update's button keeps clear of them, and
+    /// says as much as there's room for.
+    #[test]
+    fn the_update_fits_the_strip_its_on() {
+        // (As they're laid out: the version 37 wide and what's round it, "Update to 0.16.28" and "Update".)
+        let (after, pad, long, short) = (6.0 + 37.0 + 8.0, 6.0, button_width(96.0), button_width(38.0));
+        let room = |window: f32, buttons: f32| window - buttons - 4.0 - 53.0;
+        assert_eq!(says(room(1280.0, 4.0 * 44.0), after, pad, long, short), (true, false), "the full window, as it was");
+        for w in [300.0, 320.0, 340.0, 420.0] {
+            let (version, brief) = says(room(w, 4.0 * 34.0), after, pad, long, short);
+            let wide = if version { after } else { pad } + if brief { short } else { long };
+            assert!(wide <= room(w, 4.0 * 34.0), "{w}: {wide} in {}", room(w, 4.0 * 34.0));
+        }
+        assert_eq!(says(room(340.0, 4.0 * 34.0), after, pad, long, short), (false, false), "the new version's what matters");
+        assert_eq!(button_words(&Look::Downloading(1, 3)), [("Updating… 33%".to_string(), "Updating… 100%".to_string()), ("33%".to_string(), "100%".to_string())]);
     }
 
     #[test]

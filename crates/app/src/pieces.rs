@@ -368,7 +368,7 @@ impl PyrApp {
                 }
             }
             ui.separator();
-            let plain = s.own_cursor || (change.from.is_empty() && (change.off || !own));
+            let plain = s.own_cursor || change.off || (change.from.is_empty() && !own);
             if crate::menu::check(ui, plain, "My normal cursor", false).clicked() {
                 if !s.own_cursor {
                     acts.push(Act::ChangePiece(p, PieceChange { off: own, from: String::new() }));
@@ -379,12 +379,16 @@ impl PyrApp {
                 wear(String::new(), acts);
                 ui.close();
             }
-            for (id, name) in ids.iter().filter(|(id, _)| *id != s.skin) {
-                if self.plugins.skin_has(id, p) && crate::menu::check(ui, !plain && change.from == *id, name.clone(), false).clicked() {
-                    wear(id.clone(), acts);
-                    ui.close();
+            // (However many there are: the rest of the menu keeps its place in the window.)
+            let room = (ui.ctx().content_rect().height() - 470.0).clamp(68.0, 200.0);
+            egui::ScrollArea::vertical().id_salt("others-cursors").max_height(room).show(ui, |ui| {
+                for (id, name) in ids.iter().filter(|(id, _)| *id != s.skin) {
+                    if self.plugins.skin_has(id, p) && crate::menu::check(ui, !plain && change.from == *id, name.clone(), false).clicked() {
+                        wear(id.clone(), acts);
+                        ui.close();
+                    }
                 }
-            }
+            });
         });
     }
 

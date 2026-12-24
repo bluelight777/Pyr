@@ -216,7 +216,7 @@ impl PyrApp {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.set_width(380.0);
+                ui.set_width(crate::compact::popup_width(ui.ctx(), 380.0, 14.0));
                 let Some(left) = left else {
                     ui.horizontal(|ui| {
                         ui.spinner();

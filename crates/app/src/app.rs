@@ -633,6 +633,8 @@ pub struct UiState {
     /// its edges, from what.
     pub tube_box: Option<[i32; 3]>,
     pub tube_pull: Option<crate::tube::Pull>,
+    /// And where it's been put, since Pyr was opened, over what fills the screen and over a program (which are never kept).
+    pub tube_else: [Option<[i32; 3]>; 2],
     /// YouTube stopped a video that played here: till Pyr's opened again, they play in the browser.
     pub tube_refused: bool,
     /// How big GIFs were, so their space is kept before they load.
@@ -1652,7 +1654,7 @@ impl eframe::App for PyrApp {
     /// back, or it had no memory left. eframe opens it again on the same window (see vendor/eframe's
     /// `away.rs`), and nothing else notices: the call, a screen share and what's typed carry on. Before,
     /// Pyr closed and started again, out of the call and back, and the fourth time it stayed closed
-    /// (Le1f, Dec 23: "keeps cutting out", more when he shared his screen).
+    /// (gorpnostic, Dec 23: "keeps cutting out", more when he shared his screen).
     fn card_gone(&mut self, why: &str) {
         crate::watchdog::reopening(true);
         let memory = crate::watchdog::pc_memory_in_use().map(|m| format!(", the PC's memory {m}% in use")).unwrap_or_default();
@@ -1699,6 +1701,15 @@ impl eframe::App for PyrApp {
     #[cfg(target_os = "linux")]
     fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
         crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
+    }
+
+    /// Development builds only (`PYR_DEV_KEEP_MOUSE`): the mouse is never said to have left the window. On a desktop nobody
+    /// sees it's posted to the window, and Windows, which knows better, says so after every move: nothing could be dragged.
+    #[cfg(all(windows, debug_assertions, not(feature = "shots")))]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if pyr_proto::env_set("DEV_KEEP_MOUSE") {
+            raw_input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
+        }
     }
 
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
@@ -2078,11 +2089,12 @@ impl eframe::App for PyrApp {
         }
         self.compact_step(ctx);
         {
-            let covered = self.ui.fullscreen.is_some() || self.films.covering() || self.tube.as_ref().is_some_and(crate::tube::Tube::covering) || self.poker.casino.fullscreen;
+            let covered = self.covered();
             let (chip, updater) = (&mut self.update_chip, &self.updater);
             let on_top = crate::compact::can_place().then(|| engine.state().settings.compact_on_top);
-            let folds = crate::titlebar::Folds { slim: self.compact.on(), on_top };
-            match crate::titlebar::show(ctx, pyr_proto::APP_NAME, covered, Some(folds), |ui, x, y| chip.title_chip(ui, updater, x, y)) {
+            // (With no server yet there's only the welcome, which has no slim one: no button that does nothing.)
+            let folds = (!engine.state().servers.is_empty()).then(|| crate::titlebar::Folds { slim: self.compact.on(), on_top });
+            match crate::titlebar::show(ctx, pyr_proto::APP_NAME, covered, folds, |ui, x, y, right| chip.title_chip(ui, updater, x, y, right)) {
                 Some(crate::titlebar::Asked::Compact(on)) => acts.push(Act::Compact(on)),
                 Some(crate::titlebar::Asked::OnTop(on)) => acts.push(Act::CompactOnTop(on)),
                 None => {}
@@ -2249,6 +2261,21 @@ impl PyrApp {
         self.ui.plugins_open = false;
         self.ui.dm = Some((key, channel));
         self.ui.call_view = false;
+        self.compact.show_dm();
+    }
+
+    /// Whether something of Pyr's has the whole window (and screen): a share, a film, a video, the casino.
+    pub(crate) fn covered(&self) -> bool {
+        self.ui.fullscreen.is_some() || self.films.covering() || self.tube.as_ref().is_some_and(crate::tube::Tube::covering) || self.poker.casino.fullscreen
+    }
+
+    /// The call's page, somebody's screen being asked for: the stage, or (in the slim window) its first page.
+    fn show_call(&mut self) {
+        self.ui.call_view = true;
+        if self.compact.on() {
+            self.compact.show_call();
+            self.ui.home = false;
+        }
     }
 
     /// Update pings, installing a downloaded update, and rejoining after one.
@@ -2889,7 +2916,7 @@ impl PyrApp {
         let joined = st.call.as_ref().is_some_and(|c| c.server_key == key && c.channel_id == channel);
         if joined && sharing {
             acts.push(Act::Watch { session, track: track::SCREEN, on: true });
-            self.ui.call_view = true;
+            self.show_call();
             self.ui.watch_after_join = None;
         } else if !sharing || asked.elapsed() > Duration::from_secs(20) {
             self.ui.watch_after_join = None;
@@ -3019,7 +3046,7 @@ impl PyrApp {
                     if b.clicked() {
                         if here {
                             acts.push(Act::Watch { session, track: track::SCREEN, on: true });
-                            self.ui.call_view = true;
+                            self.show_call();
                         } else {
                             acts.push(Act::Join { key: s.key.clone(), channel });
                             self.ui.watch_after_join = Some((s.key.clone(), channel, session, Instant::now()));
@@ -4081,8 +4108,10 @@ impl PyrApp {
             resp.context_menu(|ui| {
                 crate::menu::style(ui);
                 crate::menu::header(ui, "Audio visualizer");
+                // (A skin that's being tried has its own on, whatever's picked.)
+                let can = self.looks.trying_name().is_none();
                 for s in crate::meter::Style::LOOKS {
-                    if ui.add(egui::Button::selectable(s == style, s.name())).on_hover_text(s.about()).clicked() {
+                    if ui.add_enabled(can, egui::Button::selectable(s == style, s.name())).on_hover_text(s.about()).on_disabled_hover_text("You're trying a skin on: stop trying it to pick one").clicked() {
                         acts.push(Act::Settings(s.picked(&st.settings)));
                         ui.close();
                     }

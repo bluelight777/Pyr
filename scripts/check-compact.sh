@@ -65,4 +65,7 @@ xdotool windowsize "$W" 300 380; sleep 2.5; is "at its least" "300x380 1200 60"
 kill "$PYR"; sleep 2
 grep -q '"compact": *true' "$E/pyr/config.json" && echo "ok   kept in the settings" || { echo "BAD  not kept in the settings"; BAD=1; }
 start; is "started again, as it was left" "300x380 1200 60"
+# (Opened out from the screen's left edge, where there's no telling where the full one was: all of it on the screen.)
+xdotool windowmove "$W" 0 60; sleep 2.5
+click 17 12; is "opened out from the screen's left edge, and not off it" "1280x800 1280 60"
 [ $BAD = 0 ] && echo "all good" || { echo "NOT all good (pictures in $PICTURES)"; exit 1; }

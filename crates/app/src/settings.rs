@@ -1401,7 +1401,7 @@ impl PyrApp {
 
         divider(ui);
         heading(ui, "Audio visualizer");
-        crate::meter::picker(ui, &mut self.meters, draft);
+        crate::meter::picker(ui, &mut self.meters, draft, self.looks.trying_name().is_some());
         fine(
             ui,
             "Shows across the voice panel (yours), by each person in your voice channel and on call tiles. It moves with any sound someone \

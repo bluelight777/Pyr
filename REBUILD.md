@@ -702,11 +702,29 @@ pieces.
   higgsfield, whichever looks better to craft the cursors". Each has an arrow, a hand, a text bar and a closed hand; one
   that's pointed at is the pointer there and then, its arrow over its arrow and its hand over its hand. Painted by
   Higgsfield's Nano Banana 3 from a plain sheet of the four shapes, which beat Meshy's on the same brief; cut out and
-  given their click points by a script (`rebuild/tools/release-0.16.28/cursors`); the 24th is Kainz's Pixel. The hands are
+  given their click points by a script (`rebuild/tools/release-0.16.28/cursors`); the 24th is gorpnostic's Pixel. The hands are
   seen from behind, as my own is ("the palm is facing me, should I be looking at the back of the hand?").
 - **The mini player's pulled bigger or smaller by its edges and corners**, moved by its strip, and is as it was left next
   time (`tube.rs`; `Settings::mini_player`). Blue: "it's a cool feature but allow me to resize it as well as be able to
-  move it." It stays by the edges of the window it was put by.
+  move it." It stays by the edges of the window it was put by. Over what fills the screen, and over a program, it has a
+  place of its own, never kept; in compact mode it has one at the bottom of the page.
+- **Read by two others** before it went out, one compact mode, one the rest; each thing they found was checked against the
+  code and put right. The worst of them:
+  - Back out of a direct message in compact mode, and the server's current channel was marked read by nobody's reading it:
+    the page that slides off was drawn from what had been opened since. It's drawn as it was now, and what it asks for is
+    let go.
+  - In a call, a file dropped on a channel's chat went nowhere; clicking somebody in "Who's here" opened nothing; and
+    Settings' way to the skins' gallery only folded the window.
+  - The mini player covered mute, deafen and hang up in the slim window.
+  - With two screens of different scales the full window came back on the wrong one: a place was kept in points, whose
+    size is the screen's. It's in pixels now. Maximized by the desktop's keys, or folded from the tray with something
+    over the whole screen, the window opened out slim, or folded full.
+  - The green button for an update ran under the slim window's own buttons. It says less where there's less room.
+  - **A skin in the Library that gains a pointer or a visualizer was taken off everyone on an older Pyr**, who were told
+    it had been taken out of the Library: their list no longer had it. The Keeper leaves them the version they can wear
+    now, after the new one (`keeper::list_skin`): every Pyr since 0.8.1 takes the first of a name that fits it.
+- He's gorpnostic. Blue: "use his github name gorpnostic". So he is everywhere here, and a hook refuses a commit that
+  calls him otherwise (`.githooks/names`).
 
 0.16.27 (begun Dec 23, after 0.16.26 was packed): YouTube plays in the chat on Linux too, for Prog and whoever
 else is on it. Blue: "same with youtube videos, allow them to play within PYr".
@@ -752,7 +770,7 @@ else is on it. Blue: "same with youtube videos, allow them to play within PYr".
     with a microphone in it (two streams while it listens, one after), on Home, on Apps, behind Settings and the
     soundboard. In a call on Blue's PC 59 MB with the card up, 57 after it with voice isolation on.
   - Its tests make their own sounds; the one from end to end (`tests/noise.rs`) takes 75 seconds of real time.
-- **Three of Kainz's pull requests**, each read whole before it was merged; none touches what's locked. Blue: "merge
+- **Three of gorpnostic's pull requests**, each read whole before it was merged; none touches what's locked. Blue: "merge
   and compile"; "add this too"; "merge this please".
   - *#7: songs play in the chat, and invites show the server's picture* (ARCHITECTURE.md, "Songs in a conversation").
   - *#8: a skin's pieces are yours to mix, and skins can bring a mouse pointer* (`app::pieces`, `vendor/eframe`'s
@@ -783,7 +801,7 @@ else is on it. Blue: "same with youtube videos, allow them to play within PYr".
     for it.
 - **The Keeper is this code's own**, for the first time since 0.16.4, whose program each release had put up again. The
   release's check stopped at its code having changed, and it would have mattered: 0.16.4's turns down a listed skin's new
-  version that brings a mouse pointer ("cursors" is nothing a skin sets, to it), so Kainz's pointers could never have
+  version that brings a mouse pointer ("cursors" is nothing a skin sets, to it), so gorpnostic's pointers could never have
   reached the Library by themselves. `crates/keeper/tests/keeper.rs` has one go up, for the Pyrs that know pointers.
 - Built from df35dae: the tests on both systems, Escape, the graphics card going away, hidden on Wayland, YouTube in six
   browsers' worlds, and 45 pairings with the programs of 0.14.0 to 0.16.26, all good; its patches from 0.16.26 make the
@@ -851,11 +869,11 @@ suggestive of correction words".
   `Downloads\pyr-release-0.16.26`, read back by SHA-256. Blue published it the same day at 17:30, and pyr.gg serves
   what was built (`pyr-lab\live-01626.py`): the downloads under both their names, the update file and the page.
 
-0.16.25 (Dec 23; never published, see 0.16.26, which has it all): Kainz's pull request (#5), with his icons
+0.16.25 (Dec 23; never published, see 0.16.26, which has it all): gorpnostic's pull request (#5), with his icons
 and link previews; films play in a
 conversation; a custom status; lists that fold; the menu under a server's name; a ping the moment an update's
-out; and voice that keeps its place on a busy PC (Kainz's issue #6). Blue: "we have a pull request from
-[Kainz] please merge and push out a pyr update in the next version"; "make it so I can see the .mp4"; "Prog is
+out; and voice that keeps its place on a busy PC (gorpnostic's issue #6). Blue: "we have a pull request from
+[gorpnostic] please merge and push out a pyr update in the next version"; "make it so I can see the .mp4"; "Prog is
 on Omachy and he his version number and update button is on the left, it should be on the top. Also, I want you
 to ping people's Pyr with the update once it lands."; "make sure the update show's on Windows too"; "allow
 channels to minimize/maximize like Discord. when the channel is hidden, show the number of people in the call";
@@ -869,8 +887,8 @@ channels to minimize/maximize like Discord. when the channel is hidden, show the
   Pyr of whoever writes the link asks, and the card goes inside their message, its picture with it, encrypted
   as the rest is (ARCHITECTURE.md, "Links' cards"). It looks the same. Tried with pages made up for it, served
   on the same PC: only the writer's Pyr asked them anything; 0.16.24 beside it shows the link as it always did.
-- Voice on a busy PC (issue #6, Kainz's find and his fix). Blue, of it: "add this into it too, and give Kain
-  credit". That's the voice call's lock opened for one line of `audio/mod.rs`, and nothing of what makes the
+- Voice on a busy PC (issue #6, gorpnostic's find and his fix). Blue, of it: "add this into it too, and give
+  [gorpnostic] credit". That's the voice call's lock opened for one line of `audio/mod.rs`, and nothing of what makes the
   sound: Pyr asks Windows to run its audio thread as "Pro Audio", and the next line set a priority by hand,
   which takes that back. So it ran at 10 of Windows' 31, or at 8 in a Pyr started at a low priority, where Pro
   Audio is 24. Measured on Blue's PC, a thread with 3 ms of work every 10 ms sharing a core with a busy program:
@@ -904,8 +922,8 @@ nothing with it; a game's share that keeps its frame rate, and says what's slow;
 fire; one soundboard volume; what the AFK channel does. Blue:
 "Discord is now using Rust in a version called Phoenix, It only uses 100MB/ram Pyr uses double that on
 average, make Pyr more efficient than the new Discord and make it uses less ram than Discord. Also solve
-[Le1f]'s issue where Pyr uses 100% when he maximizes the window and such."; "we want to lower it to less than
-100MB/s"; "also, do not degrade the quality or function of any of the features in Pyr."; "[Le1f] keeps cutting
+[gorpnostic]'s issue where Pyr uses 100% when he maximizes the window and such."; "we want to lower it to less than
+100MB/s"; "also, do not degrade the quality or function of any of the features in Pyr."; "[gorpnostic] keeps cutting
 out it seems to happen more when he's screen sharing. please solve"; of Gonz's share, "he's getting like 3-5
 FPS", "fix Gonz's screen share yourself"; "allow people to scroll in and out / zoom in and out while watching
 a screen sharing."; "I want Pyr to light up in the bottom right tray icon when I'm speaking. I want it to
@@ -924,11 +942,11 @@ Deafen/Mute channel options. Make it make sense."
 - Where it went: DirectX 12 alone for the window, its memory as it's needed (Windows opened the card three
   ways at once, and set 128 MB blocks aside); the window laid out when something changes and only painted
   again when a picture moves (eframe's `again.rs`); minimized or in the tray, asleep (its thread went round
-  and round a whole core for a hidden window: Le1f's 100%); files put by, encrypted, and sounds decoded when
+  and round a whole core for a hidden window: gorpnostic's 100%); files put by, encrypted, and sounds decoded when
   they play; GIFs kept packed; emoji unpacked as they're shown; videos' frames to the card as their decoder
   made them. ARCHITECTURE.md, "Staying small". The voice call isn't touched: one line of `call.rs` is
   different, the video rate's, for the share's label.
-- Le1f cutting out: his picture was "Pyr ran into a problem and has to close ... Failed to create staging
+- gorpnostic cutting out: his picture was "Pyr ran into a problem and has to close ... Failed to create staging
   buffer". That's the graphics card gone from under the window, which 0.16.23 met by starting Pyr again, out
   of the call and back in, three times at the most however far apart, and then the message. Now eframe opens
   the card again on the same window, in 0.1 to 0.4 s, and the call and the share carry on. Tried on Blue's PC

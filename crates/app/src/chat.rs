@@ -2560,7 +2560,9 @@ impl PyrApp {
                         Some(here)
                     })
                     .collect();
-                let bar = Rect::from_center_size(pos2(r.center().x, r.bottom() - 84.0), vec2(420.0, 36.0));
+                // (A narrow window has room for it without how fast it plays.)
+                let wide = r.width() >= 440.0;
+                let bar = Rect::from_center_size(pos2(r.center().x, r.bottom() - 84.0), vec2(if wide { 420.0 } else { 236.0 }, 36.0));
                 ui.painter().rect_filled(bar, crate::theme::r(10), Color32::from_black_alpha(170));
                 let mut row = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(10.0, 4.0))).layout(Layout::left_to_right(Align::Center)));
                 // (The keys are the viewer's: they don't reach the message box under it.)
@@ -2583,7 +2585,7 @@ impl PyrApp {
                     vp.pos = starts[i] + 0.0005;
                 }
                 row.add_space(8.0);
-                for sp in [0.25f32, 0.5, 1.0, 2.0] {
+                for sp in [0.25f32, 0.5, 1.0, 2.0].into_iter().filter(|_| wide) {
                     let text = if sp == 1.0 { "1×".to_string() } else { format!("{sp}×") };
                     if row.add(egui::Button::selectable(vp.speed == sp, text)).on_hover_text("How fast it plays").clicked() {
                         vp.speed = sp;
@@ -2594,9 +2596,19 @@ impl PyrApp {
             }
             // Name, size, Save and Close along the bottom.
             let bar = Rect::from_min_max(pos2(r.left(), r.bottom() - 56.0), r.max);
-            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(24.0, 10.0))).layout(Layout::left_to_right(Align::Center)));
-            child.label(RichText::new(&a.name).font(theme::bold_font(14.0)).color(theme::TEXT()));
-            child.label(RichText::new(format!("{} · {}×{}", human_size(a.size), a.width, a.height)).size(12.5).color(theme::MUTED()));
+            let narrow = r.width() < 700.0;
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bar.shrink2(vec2(if narrow { 10.0 } else { 24.0 }, 10.0))).layout(Layout::left_to_right(Align::Center)));
+            let about = format!("{} · {}×{}", human_size(a.size), a.width, a.height);
+            // (In a narrow window the buttons take all of the bottom: what it is goes along the top.)
+            if !narrow {
+                child.label(RichText::new(&a.name).font(theme::bold_font(14.0)).color(theme::TEXT()));
+                child.label(RichText::new(about).size(12.5).color(theme::MUTED()));
+            } else {
+                let p = ui.painter();
+                let (at, room) = (r.left_top() + vec2(14.0, crate::titlebar::HEIGHT + 18.0), Some(r.width() - 28.0));
+                crate::emoji::paint_text(p, at, egui::Align2::LEFT_CENTER, &a.name, theme::bold_font(14.0), theme::TEXT(), room);
+                crate::emoji::paint_text(p, at + vec2(0.0, 17.0), egui::Align2::LEFT_CENTER, &about, theme::font(12.0), theme::MUTED(), room);
+            }
             child.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Close").clicked() {
                     close = true;
@@ -2609,7 +2621,7 @@ impl PyrApp {
                         acts.extend(b.bytes().map(|bytes| Act::CopyPicture { name: a.name.clone(), bytes }));
                     }
                     if let Some(server) = &gifs_of {
-                        if ui.button("Add to the server's GIFs").on_hover_text(format!("For everyone on {server} to send from the GIF picker")).clicked() {
+                        if ui.button(if narrow { "Add to GIFs" } else { "Add to the server's GIFs" }).on_hover_text(format!("For everyone on {server} to send from the GIF picker")).clicked() {
                             acts.extend(b.bytes().map(|b| Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&a.name), bytes: b.to_vec() }));
                         }
                     }

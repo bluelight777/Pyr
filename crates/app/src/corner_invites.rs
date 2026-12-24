@@ -71,6 +71,7 @@ impl PyrApp {
         self.ui.plugins_open = false;
         self.ui.server = Some(key.to_string());
         self.ui.call_view = false;
+        self.compact.show_casino();
         if self.poker.open.as_deref() != Some(key) {
             self.open_poker(key);
         }

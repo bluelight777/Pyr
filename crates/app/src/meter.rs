@@ -738,8 +738,9 @@ fn glow(p: &Pen, r: Rect, t: &Track, c: &Colors) {
 }
 
 /// Settings → Voice & Video: the looks to pick from, each showing a made-up voice. Sets
-/// `Settings::voice_meter` when one's clicked. (Over a skin's visualizer, if one's worn.)
-pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, set: &mut pyr_engine::config::Settings) {
+/// `Settings::voice_meter` when one's clicked. (Over a skin's visualizer, if one's worn. `trying`: another skin's on for a
+/// look, and it's that one's that shows: what's picked would only be seen once it's off again, so there's nothing to pick.)
+pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, set: &mut pyr_engine::config::Settings, trying: bool) {
     let demo = meters.demo(ui.input(|i| i.time));
     let chosen = &mut set.voice_meter;
     let shown = Style::from_setting(chosen) != Style::Off;
@@ -750,7 +751,10 @@ pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, set: &mut pyr_engine::conf
     if crate::settings::toggle_row(ui, &mut show, "Show the audio visualizer", about) {
         *chosen = if show { Style::look_of(chosen).setting().to_string() } else { Style::off_setting(chosen) };
     }
-    if let Some(s) = skins {
+    if trying {
+        crate::settings::note(ui, "You're trying a skin on: stop trying it to pick one here.");
+        ui.add_space(4.0);
+    } else if let Some(s) = skins {
         crate::settings::note(ui, &format!("Your skin brings its own: {}. Pick one here to have it instead.", s.name()));
         ui.add_space(4.0);
     }
@@ -758,11 +762,13 @@ pub fn picker(ui: &mut egui::Ui, meters: &mut Meters, set: &mut pyr_engine::conf
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
         for s in Style::LOOKS {
-            let (r, resp) = ui.allocate_exact_size(vec2(106.0, 76.0), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(vec2(106.0, 76.0), if trying { Sense::hover() } else { Sense::click() });
             let on = s == look;
             // (Turned off: the looks are faded; picking one turns them back on.)
             let mut p = ui.painter().clone();
-            if !shown {
+            if trying {
+                p.set_opacity(0.4);
+            } else if !shown {
                 p.set_opacity(if resp.hovered() { 0.75 } else { 0.4 });
             }
             let p = &p;

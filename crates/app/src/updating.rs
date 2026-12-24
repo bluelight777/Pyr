@@ -193,7 +193,7 @@ impl PyrApp {
                 _ => {}
             }
         }
-        crate::titlebar::show(ctx, pyr_proto::APP_NAME, false, None, |_, x, _| x);
+        crate::titlebar::show(ctx, pyr_proto::APP_NAME, false, None, |_, x, _, _| x);
         let stage = self.updating.as_ref().map(|u| u.stage.clone()).unwrap_or(Stage::Installing);
         let holding_on = self.updating.as_ref().is_some_and(|u| u.holding_on);
         let password = self.updating.as_ref().is_some_and(|u| u.password);
@@ -205,8 +205,20 @@ impl PyrApp {
             let full = ui.max_rect();
             let p = ui.painter().clone();
             let t = (now - since).as_secs_f32();
-            // An ember glow behind the flame, breathing slowly.
-            let c = pos2(full.center().x, full.top() + full.height() * 0.40);
+            let line = match &stage {
+                Stage::Installing if holding_on && password => "Your PC asks for your password to install it.".to_string(),
+                Stage::Installing => format!("{} opens again by itself in a moment, back where you were.", pyr_proto::APP_NAME),
+                Stage::Opening(_) | Stage::Done(_) => format!("Opening the new {}…", pyr_proto::APP_NAME),
+                Stage::Late => format!("But the new {} hasn't opened yet. Open it yourself:", pyr_proto::APP_NAME),
+                Stage::Failed(e) => format!("{}. {} is as it was.", capitalize(e), pyr_proto::APP_NAME),
+            };
+            let mut words = egui::text::LayoutJob::simple(line, theme::font(15.0), theme::MUTED(), (full.width() - 80.0).min(560.0));
+            words.halign = egui::Align::Center;
+            let g = p.layout_job(words);
+            // An ember glow behind the flame, breathing slowly. (In a low window, compact mode's say, all of it's further up:
+            // the flame, its title, the words, and the buttons under them.)
+            let under = 48.0 + 40.0 + 30.0 + g.size().y + 26.0 + 40.0 + 14.0;
+            let c = pos2(full.center().x, (full.top() + full.height() * 0.40).min(full.bottom() - under).max(full.top() + 58.0));
             let breath = 0.5 + 0.5 * (t * 1.6).sin();
             crate::casino::radial(&p, c, 200.0 * (1.0 + 0.05 * breath), Color32::from_rgba_unmultiplied(0xff, 0x74, 0x24, (46.0 + 16.0 * breath) as u8), Color32::TRANSPARENT);
             crate::casino::radial(&p, c, 100.0, Color32::from_rgba_unmultiplied(0xff, 0x9a, 0x3a, (30.0 + 12.0 * breath) as u8), Color32::TRANSPARENT);
@@ -228,16 +240,8 @@ impl PyrApp {
             let wide = p.layout_no_wrap(title.clone(), theme::bold_font(26.0), theme::TEXT()).size().x;
             let size = 26.0 * ((full.width() - 32.0) / wide).min(1.0);
             p.text(pos2(c.x, y), Align2::CENTER_CENTER, title, theme::bold_font(size), theme::TEXT());
-            let line = match &stage {
-                Stage::Installing if holding_on && password => "Your PC asks for your password to install it.".to_string(),
-                Stage::Installing => format!("{} opens again by itself in a moment, back where you were.", pyr_proto::APP_NAME),
-                Stage::Opening(_) | Stage::Done(_) => format!("Opening the new {}…", pyr_proto::APP_NAME),
-                Stage::Late => format!("But the new {} hasn't opened yet. Open it yourself:", pyr_proto::APP_NAME),
-                Stage::Failed(e) => format!("{}. {} is as it was.", capitalize(e), pyr_proto::APP_NAME),
-            };
-            let g = p.layout(line, theme::font(15.0), theme::MUTED(), (full.width() - 80.0).min(560.0));
             let gy = y + 30.0;
-            p.galley(pos2(c.x - g.size().x / 2.0, gy), g.clone(), theme::MUTED());
+            p.galley(pos2(c.x, gy), g.clone(), theme::MUTED());
             let below = gy + g.size().y + 26.0;
             if failed || late {
                 // What to do: open Pyr (the new one, or this one as it was), or just close this.

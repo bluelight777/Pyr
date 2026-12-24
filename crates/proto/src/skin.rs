@@ -519,6 +519,8 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
         }
     };
     unknown_keys(&value, &mut r.problems);
+    let has = |key: &str| value.get(key).is_some();
+    let (cursors, visualizer) = (has("cursors"), has("visualizer"));
     let m: Manifest = match serde_json::from_value(value) {
         Ok(m) => m,
         Err(e) => {
@@ -582,6 +584,13 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
     }
     if !Look::SELECTED.contains(&m.look.selected.as_str()) {
         r.problems.push(format!("look.selected is \"fill\", \"bar\" or \"outline\", not {:?}.", m.look.selected));
+    }
+    // (With nothing in one of these, no newer Pyr is asked for (`needs`), and one that doesn't know its name refuses the skin.)
+    if cursors && !m.cursors.is_set() {
+        r.problems.push("cursors has no pointer in it: give it one, or leave it out.".into());
+    }
+    if visualizer && !m.visualizer.is_set() && m.visualizer.colors.is_empty() {
+        r.problems.push("visualizer has no style in it: give it one, or leave it out.".into());
     }
     if !Cursors::SIZE.contains(&m.cursors.size) {
         r.problems.push(format!("cursors.size is {}: it goes from 16 to 64.", m.cursors.size));
@@ -861,6 +870,10 @@ mod tests {
         assert!(bad(r##"{ "style": "bars", "colors": ["#ff0000", "red"] }"##).contains("red"));
         assert!(bad(r##"{ "style": "bars", "colors": ["#ff0000", "#201b18"] }"##).contains("hardly be seen"));
         assert!(bad(r#"{ "style": "bars", "speed": 2 }"#).contains("speed"));
+        // Empty, it'd be listed for every Pyr, and the older ones would refuse it: it says so here instead.
+        assert!(bad("{}").contains("leave it out"));
+        let empty = check(&skin(r#"{ "name": "X", "version": "1", "cursors": { "size": 32 } }"#, vec![]));
+        assert!(empty.problems.join(" ").contains("cursors has no pointer"), "{:?}", empty.problems);
     }
 
     #[test]

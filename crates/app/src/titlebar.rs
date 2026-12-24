@@ -62,9 +62,9 @@ fn buttons(frame: bool, folds: Option<Folds>) -> (Vec<Btn>, f32) {
 
 /// Draws the strip, and as the window's frame handles resizing. Call first thing in `update`.
 /// `covered`: Pyr itself has something over its whole window (a share or a game full screen), and the
-/// strip with it. `after_name(ui, x, y)` draws what goes right after Pyr's name (the version and the
-/// updater), from `x` along and centred on `y`.
-pub fn show(ctx: &egui::Context, title: &str, covered: bool, folds: Option<Folds>, after_name: impl FnOnce(&mut egui::Ui, f32, f32) -> f32) -> Option<Asked> {
+/// strip with it. `after_name(ui, x, y, right)` draws what goes right after Pyr's name (the version and the
+/// updater), from `x` along and centred on `y`, and clear of what's at `right` (the window's buttons).
+pub fn show(ctx: &egui::Context, title: &str, covered: bool, folds: Option<Folds>, after_name: impl FnOnce(&mut egui::Ui, f32, f32, f32) -> f32) -> Option<Asked> {
     let frame = is_the_frame();
     let (fullscreen, maximized) = ctx.input(|i| (i.viewport().fullscreen.unwrap_or(false), i.viewport().maximized.unwrap_or(false)));
     // (Full screen by the desktop's own doing, as a tiling one's shortcut has it, leaves Pyr as it was:
@@ -102,7 +102,7 @@ pub fn show(ctx: &egui::Context, title: &str, covered: bool, folds: Option<Folds
             // Pyr's flame and name, then the version and the updater (see `update_chip`).
             crate::icons::flame(&p, Rect::from_center_size(pos2(full.left() + 17.0, full.center().y), vec2(13.0, 13.0)));
             let name = p.text(pos2(full.left() + 28.0, full.center().y), Align2::LEFT_CENTER, title, theme::bold_font(12.0), theme::MUTED());
-            after_name(ui, name.right() + 3.0, full.center().y);
+            after_name(ui, name.right() + 3.0, full.center().y, full.max.x - buttons_w - 4.0);
             let mut x = full.max.x - buttons_w;
             for kind in all {
                 let r = Rect::from_min_size(pos2(x, full.min.y), vec2(each, HEIGHT));

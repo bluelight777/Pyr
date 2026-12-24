@@ -90,6 +90,8 @@ struct Worn {
     pointers_at: f32,
     /// The first of them as it was made for that, to show it as it is.
     first: Option<egui::TextureHandle>,
+    /// How many pixels a point was when their small pictures were made.
+    small_at: f32,
 }
 
 /// A skin's mouse pointer: its picture as it came, and how it's shown.
@@ -256,16 +258,21 @@ fn color_image(img: &image::RgbaImage) -> egui::ColorImage {
 
 impl Pointer {
     fn new(ctx: &egui::Context, name: &str, picture: image::RgbaImage, at: [u32; 2], size: f32) -> Pointer {
+        let texture = Pointer::small(ctx, name, &picture);
+        Pointer { icons: stands_for(name), picture, at, size, texture }
+    }
+
+    /// Its picture made [`PREVIEW`] big for the screen Pyr's on.
+    fn small(ctx: &egui::Context, name: &str, picture: &image::RgbaImage) -> egui::TextureHandle {
         // (Small enough to be pixel art: kept sharp.)
         let long = picture.width().max(picture.height()).max(1);
         let k = PREVIEW * ctx.pixels_per_point() / long as f32;
         let side = |v: u32| ((v as f32 * k).round() as u32).max(1);
-        let texture = if long <= 32 || k >= 1.0 {
-            ctx.load_texture(format!("skin-pointer-{name}"), color_image(&picture), if long <= 32 { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR })
+        if long <= 32 || k >= 1.0 {
+            ctx.load_texture(format!("skin-pointer-{name}"), color_image(picture), if long <= 32 { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR })
         } else {
-            ctx.load_texture(format!("skin-pointer-{name}"), color_image(&resized(&picture, side(picture.width()), side(picture.height()))), egui::TextureOptions::LINEAR)
-        };
-        Pointer { icons: stands_for(name), picture, at, size, texture }
+            ctx.load_texture(format!("skin-pointer-{name}"), color_image(&resized(picture, side(picture.width()), side(picture.height()))), egui::TextureOptions::LINEAR)
+        }
     }
 }
 
@@ -503,12 +510,20 @@ impl Looks {
         engine.set_skin_sounds(r.sounds);
         crate::meter::wear(r.visualizer.as_ref());
         let pointers = r.pointers.into_iter().map(|(name, picture, at, size)| Pointer::new(ctx, name, picture, at, size)).collect();
-        self.worn = Some(Worn { what: String::new(), picture, fonts, pointers, pointers_at: 0.0, first: None });
+        self.worn = Some(Worn { what: String::new(), picture, fonts, pointers, pointers_at: 0.0, first: None, small_at: ctx.pixels_per_point() });
     }
 
     /// Hands the pointers over at the size I want on the screen Pyr's on (again when either changes).
     fn size_pointers(&mut self, ctx: &egui::Context) {
         let Some(w) = &mut self.worn else { return };
+        // (On another screen, or zoomed: a point's not as big as it was.)
+        let ppp = ctx.pixels_per_point();
+        if w.small_at != ppp {
+            w.small_at = ppp;
+            for (i, p) in w.pointers.iter_mut().enumerate() {
+                p.texture = Pointer::small(ctx, &i.to_string(), &p.picture);
+            }
+        }
         let mine = self.sizing.unwrap_or(self.pointer_size).clamp(*Settings::CURSOR_SIZE.start(), *Settings::CURSOR_SIZE.end());
         let screens = pointer_scale(ctx);
         let scale = screens * mine as f32 / 100.0;

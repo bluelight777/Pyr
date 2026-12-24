@@ -139,7 +139,7 @@ someone's identity file, their history can be fetched and opened, as it could be
 before. Third parties: GIF links, YouTube links and pyr.gg invite cards in messages are fetched
 by the reading Pyrs, as before, each only from its own site, and a YouTube video only once it's played.
 
-**Links' cards** (0.16.25, `app::links`; Kainz's): what a page says of itself (its Open Graph and
+**Links' cards** (0.16.25, `app::links`; gorpnostic's): what a page says of itself (its Open Graph and
 Twitter tags) and its picture. The Pyr of whoever writes the link reads the page, starting as it's
 pasted or finished; the message waits for it 2.5 s at the most, and what's written after it waits
 with it (`Shared::leaving`), so nothing changes places. The card goes inside the message
@@ -280,14 +280,20 @@ nothing has to be fetched or joined again. The full window is how Pyr comes.
 
 - **Pages.** The channels, with the call I'm in on a card of its own over them; conversations and friends; a
   chat; who's in it. A deeper one slides in over the one it was opened from. The call's buttons are along the
-  bottom of all of them, and on any but the call's own page there's a strip over those with who's in it.
+  bottom of all of them, and on any but the call's own page there's a strip over those with who's in it. While
+  one slides off it's drawn as it was, not from what's been opened since, and nothing it asks for is done
+  (`compact_leaving`): a conversation nobody saw would be marked read.
 - **Folding and opening out** (`compact_step`, first thing each frame). The window's told a new least size,
   size and corner in one go; its top right corner stays put, so the button that did it stays under the pointer.
-  Each of the two windows goes back to where it was, kept on a screen that's still there (`room_at`, `kept_in`).
+  Each of the two windows goes back to where it was, kept on a screen that's still there (`on_screen`): places
+  are the screens' own pixels, since two screens' points can be of different sizes. Something over the whole
+  screen, or a maximized window, is got out of first; one that takes no size meanwhile (Wayland) is told again.
   The change of size itself isn't seen: the window comes up out of the dark (`compact_light`).
 - **What has no room in it** (Settings, a server's settings, a picture to crop) opens the window out for as
-  long as it's there, and it folds again after (`fits` lists what does have room). An app or the casino opens it
-  out for good.
+  long as it's there, and it folds again after, to the page it was on (`aside`; `fits` lists what does have
+  room). An app or the casino opens it out for good.
+- **A YouTube video** out of its message's sight has a place of its own there, at the bottom of the page
+  (`tube_docked`): there's no corner that nothing is in.
 - **On top.** The pin keeps the slim window over the others. Wayland lets no program ask for that, or say where
   its window goes, so there neither is offered.
 - **Kept in the settings:** whether it's folded, pinned, how big and where (`Settings::compact*`), once the
@@ -526,7 +532,7 @@ picture's in: a two-hour film starts, and jumps to its middle, without the rest 
 
 ## Songs in a conversation (0.16.27)
 
-A sound file sent as a file plays where it was sent too (`engine::songs`; in the app, `songs.rs`; Kainz's). It comes
+A sound file sent as a file plays where it was sent too (`engine::songs`; in the app, `songs.rs`; gorpnostic's). It comes
 as a film does (`clip::Sent`), whole: once here, all of it's decoded once, on a thread that gives way to everything
 else, for its length and its 72 bars (not past twenty minutes). Up to 10 MB comes by itself, up to 50 MB outside a
 call, and the rest when it's played, up to 100 MB. It plays on while the conversation's read, and stops where it is
@@ -579,6 +585,9 @@ Pyr's over it. It's YouTube's embedded player as any website has it, spoken to a
 - **One at a time**, films included. With less than half of its card in sight it's drawn in a corner instead
   (the same picture, so it doesn't stop), over a program that's open in Pyr's window too. While nobody can
   see Pyr's window it plays on, but no pictures are taken. Its volume is the films' (`film_volume`).
+- **The mini player** (0.16.28) is moved by its strip and pulled bigger or smaller by its edges and corners, and is kept
+  by the edges of the window it was put by (`Settings::mini_player`: how wide, and how far from the left or right and the
+  top or bottom). Over what fills the screen, and over a program, it has another place, which isn't kept.
 - **What it costs**: Pyr's own memory hardly changes. WebView2's processes took 220 MB with a video playing on
   Blue's PC, and end when it's closed.
 - **Without it** (a Linux with none of those browsers, a Windows with no WebView2, or the loader gone from
@@ -802,6 +811,8 @@ A skin's pieces (colors, picture, fonts, sounds, shapes and, since 0.16.27, mous
 0.16.28, an audio visualizer: which of Pyr's looks voices move in, and two to four colors of its own) can each
 be turned off or worn from another skin (`Settings::outfit`, `app/src/pieces.rs`). An older Pyr turns down a
 skin with a part it doesn't know, so one is listed for the Pyrs that know all of its parts (`Manifest::needs`).
+When a new version needs a newer Pyr than the one before, that one stays listed after it, for the older Pyrs:
+each takes the first of a name that fits it (`keeper::list_skin`).
 A skin can be tried without installing it: one Claude is making (the connector writes it to
 `skin-preview/` in Pyr's settings folder, then a stamp Pyr looks for every second), one in
 a folder of your own (worn again when its files change), or one sent in, by the library's
