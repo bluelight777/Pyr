@@ -1008,7 +1008,10 @@ impl PyrApp {
             if ui.button("Take off").on_hover_text("Back to Campfire, Pyr's own").clicked() {
                 acts.push(Act::WearSkin(String::new()));
             }
-            ui.label(RichText::new("✓ Wearing").color(theme::ONLINE()));
+            // (Not on a narrow card, over its version: its picture says so.)
+            if ui.available_width() > 160.0 {
+                ui.label(RichText::new("✓ Wearing").color(theme::ONLINE()));
+            }
         } else if ui.add(egui::Button::new("Wear").min_size(vec2(72.0, 30.0))).clicked() {
             acts.push(Act::WearSkin(s.id.clone()));
         }

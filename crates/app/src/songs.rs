@@ -112,7 +112,8 @@ impl PyrApp {
             }
         }
         let y = r.bottom() - 15.0;
-        let time = if view.ready { format!("{} / {}", clock(at), clock(view.length)) } else if view.loading.is_some() { "Getting it…".into() } else { size_text(a.size) };
+        // (A song of three minutes comes out a few samples short of them, and that's no 2:59.)
+        let time = if view.ready { format!("{} / {}", clock(at), clock(view.length + 0.05)) } else if view.loading.is_some() { "Getting it…".into() } else { size_text(a.size) };
         p.text(pos2(x, y), Align2::LEFT_CENTER, time, theme::font(12.0), theme::MUTED());
         let (note, bad) = saved(saving).unwrap_or_else(|| if view.ready { (size_text(a.size), false) } else { Default::default() });
         p.text(pos2(right, y), Align2::RIGHT_CENTER, note, theme::font(12.0), if bad { theme::LIVE() } else { theme::DIM() });
