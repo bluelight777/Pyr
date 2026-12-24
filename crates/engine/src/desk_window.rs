@@ -44,12 +44,14 @@ pub struct Win {
     pub address: String,
 }
 
-/// How it's to be.
+/// How it's to be. (`filling`: maximized, over that.)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Want {
-    Floating { at: (i32, i32), size: (i32, i32), pinned: bool },
+    Floating { at: (i32, i32), size: (i32, i32), pinned: bool, filling: bool },
     /// In its tile, as big as that is.
-    Tiled,
+    Tiled { filling: bool },
+    /// As it is, and kept over the others or not. (One that's maximized can't be: it's out of that then.)
+    Pinned(bool),
 }
 
 #[cfg(target_os = "linux")]
@@ -127,12 +129,21 @@ mod hyprland {
                 let _ = took(format!("dispatch hl.dsp.window.{does}({{ {how}, window = 'address:{a}' }})")) || took(format!("dispatch {old}address:{a}"));
             };
             let on = |yes: bool| format!("action = '{}'", if yes { "on" } else { "off" });
+            let (floating, filling) = match want {
+                Want::Floating { filling, .. } => (true, filling),
+                Want::Tiled { filling } => (false, filling),
+                Want::Pinned(on) => (w.floating, w.filling && !on),
+            };
+            if w.filling && filling && w.floating == floating {
+                return Some(true);
+            }
+            // (Out of that first: in it, it takes neither a tile nor a size.)
             if w.filling {
                 say("fullscreen_state", "internal = 0, client = 0".into(), "fullscreenstate 0 0,".into());
             }
             let near = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1;
             match want {
-                Want::Floating { at, size, pinned } => {
+                Want::Floating { at, size, pinned, .. } => {
                     if !w.floating {
                         say("float", on(true), "setfloating ".into());
                     }
@@ -148,7 +159,7 @@ mod hyprland {
                         say("pin", on(pinned), "pin ".into());
                     }
                 }
-                Want::Tiled => {
+                Want::Tiled { .. } => {
                     if w.pinned {
                         say("pin", on(false), "pin ".into());
                     }
@@ -156,6 +167,14 @@ mod hyprland {
                         say("float", on(false), "settiled ".into());
                     }
                 }
+                Want::Pinned(pinned) => {
+                    if w.pinned != pinned {
+                        say("pin", on(pinned), "pin ".into());
+                    }
+                }
+            }
+            if filling {
+                say("fullscreen_state", "internal = 1, client = 1".into(), "fullscreenstate 1 1,".into());
             }
             Some(so)
         }
@@ -218,9 +237,9 @@ mod tests {
                             let numbers: Vec<i32> = said.split("address:").next().unwrap().split(|c: char| !c.is_ascii_digit() && c != '-').filter_map(|n| n.parse().ok()).collect();
                             let does = |lua: &str, old: &str| said.starts_with(&format!("hl.dsp.window.{lua}(")) || said.starts_with(old);
                             let off = said.contains("action = 'off'");
-                            if does("fullscreen_state", "fullscreenstate 0 0,") {
-                                w.full = 0;
-                            } else if does("float", "setfloating ") || said.starts_with("settiled ") {
+                            if does("fullscreen_state", "fullscreenstate ") {
+                                w.full = numbers[0];
+                            } else if (does("float", "setfloating ") || said.starts_with("settiled ")) && w.full == 0 {
                                 w.floating = !off && !said.starts_with("settiled ");
                                 if w.floating { (w.at, w.size) = ((480, 210), (960, 660)) } else { (w.at, w.size) = ((22, 40), (1876, 1018)) }
                             } else if does("resize", "resizewindowpixel exact ") && w.full == 0 {
@@ -230,7 +249,7 @@ mod tests {
                                 w.size = size;
                             } else if does("move", "movewindowpixel exact ") {
                                 w.at = (numbers[0], numbers[1]);
-                            } else if does("pin", "pin ") {
+                            } else if does("pin", "pin ") && w.full == 0 && w.floating {
                                 w.pinned = if lua { !off } else { !w.pinned };
                             } else {
                                 panic!("what's this: {said}");
@@ -257,7 +276,8 @@ mod tests {
             assert_eq!((was.at, was.size, was.floating, was.pinned, was.filling, was.monitor), ((22, 40), (1876, 1018), false, false, false, 1), "{name}: its own, not another Pyr's");
             // (The one on its side is as wide as it's high; its bar's on its right.)
             assert_eq!(desk.rooms(), [(0, [0, 26, 1920, 1080]), (1, [1920, 0, 1920 + 2560 - 10, 1440])]);
-            let slim = Want::Floating { at: (1558, 40), size: (340, 660), pinned: true };
+            let slim = Want::Floating { at: (1558, 40), size: (340, 660), pinned: true, filling: false };
+            let tiled = Want::Tiled { filling: false };
             assert_eq!(desk.ask(slim), Some(false));
             let w = desk.window().unwrap();
             assert_eq!((w.at, w.size, w.floating, w.pinned), ((1558, 40), (340, 660), true, true), "{name}");
@@ -268,7 +288,7 @@ mod tests {
             its.lock().at = (100, 100);
             assert_eq!((desk.ask(slim), desk.ask(slim)), (Some(false), Some(true)));
             // Back in its tile, over nothing.
-            assert_eq!((desk.ask(Want::Tiled), desk.ask(Want::Tiled)), (Some(false), Some(true)));
+            assert_eq!((desk.ask(tiled), desk.ask(tiled)), (Some(false), Some(true)));
             let w = desk.window().unwrap();
             assert_eq!((w.at, w.size, w.floating, w.pinned), ((22, 40), (1876, 1018), false, false), "{name}");
             // Its program hasn't said yet how small it may be: not so till it has, and then it is.
@@ -279,12 +299,31 @@ mod tests {
             // Maximized with the desktop's keys, it's out of that first.
             its.lock().full = 1;
             assert!(desk.window().unwrap().filling);
-            let full = Want::Floating { at: (300, 100), size: (1280, 800), pinned: false };
+            let full = Want::Floating { at: (300, 100), size: (1280, 800), pinned: false, filling: false };
             assert_eq!((desk.ask(full), desk.ask(full)), (Some(false), Some(true)));
             let w = desk.window().unwrap();
             assert_eq!((w.at, w.size, w.floating, w.pinned, w.filling), ((300, 100), (1280, 800), true, false, false), "{name}");
+            // Kept over the others, and that's all: it's where it is, as big as it is.
+            assert_eq!((desk.ask(Want::Pinned(true)), desk.ask(Want::Pinned(true))), (Some(false), Some(true)));
+            let w = desk.window().unwrap();
+            assert_eq!((w.at, w.size, w.floating, w.pinned), ((300, 100), (1280, 800), true, true), "{name}");
+            assert_eq!((desk.ask(Want::Pinned(false)), desk.ask(Want::Pinned(false))), (Some(false), Some(true)));
+            // One that's maximized is out of that to be pinned, and is let be when it's not to be.
+            its.lock().full = 1;
+            assert_eq!(desk.ask(Want::Pinned(false)), Some(true));
+            assert_eq!((desk.ask(Want::Pinned(true)), desk.ask(Want::Pinned(true))), (Some(false), Some(true)));
+            let w = desk.window().unwrap();
+            assert_eq!((w.size, w.pinned, w.filling), ((1280, 800), true, false), "{name}");
+            // The full window was maximized in its tile: it's back in that, and maximized over it, whoever maximized it first.
+            let filling = Want::Tiled { filling: true };
+            for already in [0, 1] {
+                its.lock().full = already;
+                assert_eq!((desk.ask(filling), desk.ask(filling)), (Some(false), Some(true)), "{name}");
+                assert!(its.lock().full == 1 && !its.lock().floating && !its.lock().pinned, "{name}");
+                (its.lock().floating, its.lock().full) = (true, 0);
+            }
         }
         // Nobody there.
-        assert_eq!(Desk::with(Ipc { dir: "/nowhere".into() }, 1).ask(Want::Tiled), None);
+        assert_eq!(Desk::with(Ipc { dir: "/nowhere".into() }, 1).ask(Want::Tiled { filling: false }), None);
     }
 }

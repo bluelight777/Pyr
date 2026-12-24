@@ -119,11 +119,15 @@ impl Due {
     /// What it's told again: `ppp` is what a point is on the screen it's on by now, `at` its corner where its place is to be
     /// made sure of (pixels).
     fn again(&mut self, now: f64, ppp: f32, maximized: bool, at: Option<Pos2>) -> Vec<ViewportCommand> {
-        let other = (ppp - self.ppp).abs() > 0.001;
-        self.ppp = ppp;
-        // (Maximized, it takes no size and no place. Not that it is on Wayland till the desktop's said so, and no more till
-        // it's said it isn't: it's told then.)
+        // (Maximized, it takes no size and no place, and whatever it's told of them has it less than the whole screen. Not
+        // that it is on Wayland till the desktop's said so, and no more till it's said it isn't: it's told then.)
         if maximized {
+            return Vec::new();
+        }
+        let other = self.other(ppp);
+        self.ppp = ppp;
+        // (On its way to being that: told a size or a place now, it wouldn't be.)
+        if self.maximized {
             return if other { vec![ViewportCommand::MinInnerSize(self.least)] } else { Vec::new() };
         }
         if other {
@@ -141,6 +145,11 @@ impl Due {
         Vec::new()
     }
 
+    /// The screen it's on by now has another scale than the one it was told on.
+    fn other(&self, ppp: f32) -> bool {
+        (ppp - self.ppp).abs() > 0.001
+    }
+
     /// It isn't where it was told to be.
     fn off(&self, at: Option<Pos2>) -> bool {
         self.at.zip(at).is_some_and(|(told, at)| (told - at).abs().max_elem() > 2.0)
@@ -149,7 +158,13 @@ impl Due {
     /// A frame on the way: what it's told again, and whether it's there (or has been waited for for long enough). `width`
     /// is how wide it is by now, in points; the rest as `again` has it.
     fn step(&mut self, now: f64, slim: bool, width: f32, ppp: f32, maximized: bool, at: Option<Pos2>) -> (Vec<ViewportCommand>, bool) {
-        let over = now - self.since > self.wait;
+        // (The frame it's told in: it's as it was yet, and what's told now comes after all that. Told its place once more
+        // there, one that was just maximized wasn't.)
+        if now <= self.since {
+            return (Vec::new(), false);
+        }
+        // (Not before it's been told by the scale of the screen it's on: a slow first frame can be longer than the wait.)
+        let over = now - self.since > self.wait && (maximized || !self.other(ppp));
         // (Maximized still, it's wide enough for the full one, and not that yet.)
         self.sized |= over || maximized == self.maximized && there(slim, self.size.x, width);
         let again = if over { Vec::new() } else { self.again(now, ppp, maximized, at) };
@@ -187,6 +202,8 @@ pub(crate) struct Compact {
     reading: bool,
     people: bool,
     friends: bool,
+    /// The page, the server and the call it was on as of the last frame (none: just folded).
+    doing: Option<(Page, Option<String>, Option<ChannelId>)>,
     /// The page last shown, the one a conversation was opened from, and the one it's sliding from (since when).
     page: Page,
     back: Page,
@@ -204,8 +221,11 @@ pub(crate) struct Compact {
     changed: Option<f64>,
     /// The size and the place the window's on its way to: till it's as big, nothing's drawn in it.
     due: Option<Due>,
-    /// What a point was on the screen it was last on, as Windows has it (not zoomed).
+    /// The least it may be, that it couldn't be told while it was maximized on a screen of another scale.
+    owed: Option<Vec2>,
+    /// What a point was on the screen it was last on, as Windows has it (not zoomed); and how far Pyr's zoomed.
     scale: Option<f32>,
+    zoom: f32,
     /// On Hyprland, which gives windows their size and place itself: what asks it for them, what it's asked for now, and
     /// the full window as it had it.
     desk: Option<Desk>,
@@ -301,7 +321,7 @@ fn on_desk(rooms: &[(i64, [i32; 4])], w: &Win, size: Vec2, left: Option<[i32; 2]
         rooms.iter().find(|r| r.0 == w.monitor).map_or(at, |r| kept_in(room(&r.1), at, size))
     });
     let whole = |x: f32, y: f32| (x.round() as i32, y.round() as i32);
-    Want::Floating { at: whole(at.x, at.y), size: whole(size.x, size.y), pinned }
+    Want::Floating { at: whole(at.x, at.y), size: whole(size.x, size.y), pinned, filling: false }
 }
 
 /// The window Pyr opens with: the slim one where that's how it was left.
@@ -580,7 +600,7 @@ impl PyrApp {
             if set.compact {
                 self.compact.changed = Some(ctx.input(|i| i.time));
                 let size = size_kept(&set);
-                self.ask_desk(ctx, Some(size), Want::Tiled);
+                self.ask_desk(ctx, Some(size), Want::Tiled { filling: false });
                 if let Some(at) = self.slim_place(ctx, &set, size) {
                     self.resize(ctx, size, SLIM_LEAST, Some(at), false, false, 0.35);
                 }
@@ -623,9 +643,13 @@ impl PyrApp {
         if top != std::mem::replace(&mut self.compact.on_top, top) {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
             // (Hyprland's asked. Just folded or opened out, it's in what it's asked for then.)
-            if self.compact.asked.is_none() && let Some(w) = self.compact.desk.as_ref().and_then(Desk::window) {
-                self.ask_desk(ctx, None, Want::Floating { at: w.at, size: w.size, pinned: top });
+            if self.compact.asked.is_none() {
+                self.ask_desk(ctx, None, Want::Pinned(top));
             }
+        }
+        self.compact.zoom = ctx.zoom_factor();
+        if self.compact.owed.is_some() && ctx.input(|i| i.viewport().maximized == Some(false) && i.viewport().minimized != Some(true)) {
+            self.compact.owed.take().into_iter().for_each(|least| ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(least)));
         }
         self.desk_step(ctx, &set);
         if self.compact.on {
@@ -663,15 +687,19 @@ impl PyrApp {
         ctx.request_repaint();
     }
 
-    /// Where the slim window is on Hyprland, for the next time: nobody tells a program that on Wayland, so it's asked as
-    /// the window opens out, and as Pyr's closed.
+    /// Where the slim window is on Hyprland and how big, for the next time: nobody tells a program where on Wayland, so it's
+    /// asked as the window opens out, and as Pyr's closed (or makes way for a newer one).
     pub(crate) fn keep_desk_place(&mut self) {
         let desk = self.compact.desk.as_ref().filter(|_| self.compact.on);
         let Some(w) = desk.and_then(Desk::window).filter(|w| w.floating && !w.filling) else { return };
         let set = self.engine.state().settings.clone();
         let at = Some([w.at.0, w.at.1]);
-        if set.compact_at != at {
-            self.engine.update_settings(Settings { compact_at: at, ..set });
+        // (As big as it floats. A tile it was put in by hand is as big as that is, not as it's to be: `Win::floating`.)
+        let zoom = if self.compact.zoom > 0.0 { self.compact.zoom } else { 1.0 };
+        let size = [w.size.0, w.size.1].map(|v| (v as f32 / zoom).round() as u32);
+        let size = if (size[0] as f32) < FULL_LEAST.x { Some(size) } else { set.compact_size };
+        if (set.compact_at, set.compact_size) != (at, size) {
+            self.engine.update_settings(Settings { compact_at: at, compact_size: size, ..set });
         }
     }
 
@@ -679,6 +707,10 @@ impl PyrApp {
     /// this one's: made for a bigger scale, it had the window wider there than it was.
     fn other_screen(&mut self, ctx: &egui::Context) {
         let scale = ctx.native_pixels_per_point();
+        // (Maximized there: when it isn't any more.)
+        if self.compact.scale.is_some() && self.compact.scale != scale && ctx.input(|i| i.viewport().maximized == Some(true)) {
+            return;
+        }
         let other = std::mem::replace(&mut self.compact.scale, scale).is_some_and(|s| Some(s) != scale);
         if !other || self.compact.due.is_some() {
             return;
@@ -750,6 +782,7 @@ impl PyrApp {
         // open is as it was.)
         self.compact.full = Some(now);
         self.compact.aside = false;
+        self.compact.doing = None;
         if !std::mem::take(&mut self.compact.kept) {
             self.compact.start();
             self.ui.home = false;
@@ -764,7 +797,7 @@ impl PyrApp {
             now.at.map(|_| on_screen(at, whole, ppp, zoom, Some(under_top(outer, ppp)), screen_at).unwrap_or(at))
         });
         self.resize(ctx, size, SLIM_LEAST, at, false, false, if now.maximized { 0.8 } else { 0.35 });
-        self.ask_desk(ctx, Some(size), Want::Tiled);
+        self.ask_desk(ctx, Some(size), Want::Tiled { filling: false });
     }
 
     /// (`aside`: only for something that needs the room.)
@@ -786,8 +819,15 @@ impl PyrApp {
         let tiled = tile.as_ref().is_some_and(|w| !w.floating);
         let size = if was.maximized { FULL } else if tiled { was.size } else { was.size.max(FULL_LEAST) };
         self.compact.asked = None;
-        if let Some(w) = tile {
-            self.ask_desk(ctx, None, if w.floating { Want::Floating { at: w.at, size: w.size, pinned: w.pinned } } else { Want::Tiled });
+        if let (Some(w), Some(desk)) = (tile, &self.compact.desk) {
+            let filling = was.maximized;
+            let want = match (w.floating, self.compact.full.is_some()) {
+                (false, _) => Want::Tiled { filling },
+                (true, true) => Want::Floating { at: w.at, size: w.size, pinned: w.pinned, filling },
+                // (Pyr opened slim, and something there has it float: it hasn't been the full one yet.)
+                (true, false) => on_desk(&desk.rooms(), &desk.window().unwrap_or(w), FULL * ctx.zoom_factor(), None, false),
+            };
+            self.ask_desk(ctx, None, want);
         }
         // (The slim one was maximized, by the desktop's keys: it takes no other size till it isn't.)
         if now.maximized {
@@ -802,7 +842,8 @@ impl PyrApp {
             was.or_else(|| on_screen(here, whole, ppp, zoom, Some(under_top(outer, ppp)), screen_at)).unwrap_or(here)
         });
         self.resize(ctx, size, FULL_LEAST, at, true, was.maximized, if now.maximized { 0.8 } else { 0.35 });
-        if was.maximized {
+        // (Hyprland's asked for that too, once it's in its tile.)
+        if was.maximized && self.compact.asked.is_none() {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
         }
     }
@@ -816,7 +857,7 @@ impl PyrApp {
         let wait = if self.compact.desk.is_some() { wait.max(0.7) } else { wait };
         let due = Due { size, least, at, maximized, since: now, told: now, wait, ppp: ctx.pixels_per_point(), tries: 0, sized: false };
         due.tell(grows).into_iter().for_each(|c| ctx.send_viewport_cmd(c));
-        self.compact.due = Some(due);
+        (self.compact.due, self.compact.owed) = (Some(due), None);
         ctx.request_repaint();
     }
 
@@ -824,12 +865,15 @@ impl PyrApp {
     /// place the desktop gives it, tiled, never gets there: it's drawn after a moment all the same.)
     pub(crate) fn compact_settling(&mut self, ctx: &egui::Context) -> bool {
         let slim = self.compact.on;
+        // (Hyprland has nothing more to be asked: it's as big as it's going to be, a narrow tile's width or whatever it is.)
+        let asked = self.compact.desk.is_some() && self.compact.asked.is_none();
         let Some(due) = &mut self.compact.due else { return false };
         let ppp = ctx.pixels_per_point();
         let (now, maximized, at) = ctx.input(|i| (i.time, i.viewport().maximized.unwrap_or(due.maximized), i.viewport().outer_rect.map(|r| r.min * ppp)));
         // (Its place is made sure of on Windows alone, where each screen may have a scale of its own.)
         let at = at.filter(|_| cfg!(windows) && !maximized);
         let was = due.sized;
+        due.sized |= asked && now > due.since;
         let (again, done) = due.step(now, slim, ctx.content_rect().width(), ppp, maximized, at);
         let sized = due.sized;
         if sized && !was {
@@ -837,6 +881,7 @@ impl PyrApp {
         }
         again.into_iter().for_each(|c| ctx.send_viewport_cmd(c));
         if done {
+            self.compact.owed = due.other(ppp).then_some(due.least);
             self.compact.due = None;
         } else {
             ctx.request_repaint();
@@ -847,8 +892,11 @@ impl PyrApp {
         !sized
     }
 
-    /// Keeps where the slim window is and how big, once it's been let go of there.
+    /// Keeps where the slim window is and how big, once it's been let go of there. (On Hyprland: `keep_desk_place`.)
     fn keep_place(&mut self, ctx: &egui::Context, set: &Settings) {
+        if self.compact.desk.is_some() {
+            return;
+        }
         let Some((now, _)) = Self::spot(ctx) else { return };
         // (Just folded: it's on its way there.)
         let moving = self.compact.changed.is_some_and(|t| ctx.input(|i| i.time) - t < 1.0);
@@ -1003,7 +1051,12 @@ impl PyrApp {
             self.compact.left = self.compact.shows.clone();
             self.ui.profile_card = None;
         }
-        self.compact_view(page, st);
+        // (Only once something's been done here: folded and opened out again, it's all as it was, the channel that was being
+        // read in a call too.)
+        let doing = Some((page, self.ui.server.clone(), st.call.as_ref().map(|c| c.channel_id)));
+        if doing != self.compact.doing && std::mem::replace(&mut self.compact.doing, doing).is_some() {
+            self.compact_view(page, st);
+        }
         self.compact.shows = shows;
         // (No chat on screen: what comes in meanwhile is unread, wherever it is.)
         if page != Page::Chat && self.ui.active_view.is_some() {
@@ -2041,13 +2094,16 @@ mod tests {
 
     /// Windows, with screens of different scales, as winit 0.30 has a window on them. What it's told is made pixels by the
     /// scale it has as it hears it. With most of it on another screen it takes that one's scale, as big as it was in points,
-    /// but no smaller than the least it was told, in pixels as they were.
+    /// but no smaller than the least it was told, in pixels as they were. Maximized, it's as big as the screen, till it's
+    /// told a size or a place; told the least it may be, it's a frame's width short of it.
     struct Windows {
         screens: Vec<(Rect, f32)>,
         at: Pos2,
         size: Vec2,
         least: Vec2,
         scale: f32,
+        /// Maximized, and what it was before it was.
+        full: Option<(Pos2, Vec2)>,
     }
 
     impl Windows {
@@ -2072,29 +2128,52 @@ mod tests {
             }
         }
 
+        fn maximize(&mut self, on: bool) {
+            if on && self.full.is_none() {
+                self.full = Some((self.at, self.size));
+                let screen = self.on().0;
+                (self.at, self.size) = (screen.min, screen.size());
+            } else if !on && let Some((at, size)) = self.full.take() {
+                self.put(at, size);
+            }
+        }
+
         fn hear(&mut self, told: Vec<ViewportCommand>) {
             for c in told {
                 match c {
-                    ViewportCommand::OuterPosition(p) => self.put(p * self.scale, self.size),
-                    ViewportCommand::InnerSize(s) => self.put(self.at, s * self.scale),
+                    ViewportCommand::OuterPosition(p) => {
+                        self.maximize(false);
+                        self.put(p * self.scale, self.size);
+                    }
+                    ViewportCommand::InnerSize(s) => {
+                        self.maximize(false);
+                        self.put(self.at, s * self.scale);
+                    }
                     ViewportCommand::MinInnerSize(s) => {
                         self.least = s * self.scale;
-                        self.put(self.at, self.size);
+                        if self.full.is_some() { self.size -= Vec2::splat(11.0) } else { self.put(self.at, self.size) }
                     }
+                    ViewportCommand::Maximized(on) => self.maximize(on),
                     _ => unreachable!(),
                 }
             }
         }
 
         /// Tells it, and goes on telling it, a frame at a time. How long till it was drawn, and till it was there.
-        fn settles(&mut self, slim: bool, at: Pos2) -> (f64, f64) {
+        fn settles(&mut self, slim: bool, at: Pos2, maximized: bool) -> (f64, f64) {
             let (size, least) = if slim { (SLIM, SLIM_LEAST) } else { (FULL, FULL_LEAST) };
-            let mut due = Due { size, least, at: Some(at), maximized: false, since: 5.0, told: 5.0, wait: 0.35, ppp: self.scale, tries: 0, sized: false };
-            self.hear(due.tell(!slim));
+            let mut due = Due { size, least, at: Some(at), maximized, since: 5.0, told: 5.0, wait: 0.35, ppp: self.scale, tries: 0, sized: false };
+            // (As `fold` and `unfold` have it. It's looked at in that same frame too, and it's as it was then: it hears it
+            // all after.)
+            let mut told: Vec<_> = self.full.map(|_| ViewportCommand::Maximized(false)).into_iter().chain(due.tell(!slim)).collect();
+            told.extend(maximized.then_some(ViewportCommand::Maximized(true)));
+            let (again, done) = due.step(5.0, slim, self.size.x / self.scale, self.scale, self.full.is_some(), self.full.is_none().then_some(self.at));
+            assert!(!done && !due.sized);
+            self.hear(told.into_iter().chain(again).collect());
             let (mut drawn, mut now) = (None, 5.0);
             loop {
                 now += 1.0 / 60.0;
-                let (again, done) = due.step(now, slim, self.size.x / self.scale, self.scale, false, Some(self.at));
+                let (again, done) = due.step(now, slim, self.size.x / self.scale, self.scale, self.full.is_some(), self.full.is_none().then_some(self.at));
                 drawn = drawn.or(due.sized.then_some(now));
                 if done {
                     return (drawn.unwrap() - 5.0, now - 5.0);
@@ -2111,9 +2190,9 @@ mod tests {
     fn it_gets_there_from_a_screen_of_another_scale() {
         let main = (Rect::from_min_max(Pos2::ZERO, pos2(2560.0, 1440.0)), 1.5);
         let second = (Rect::from_min_max(pos2(2560.0, 0.0), pos2(4480.0, 1080.0)), 1.0);
-        let on = |at: Pos2, points: Vec2, least: Vec2, scale: f32| Windows { screens: vec![main, second], at, size: points * scale, least: least * scale, scale };
+        let on = |at: Pos2, points: Vec2, least: Vec2, scale: f32| Windows { screens: vec![main, second], at, size: points * scale, least: least * scale, scale, full: None };
         let gets_there = |mut w: Windows, slim: bool, at: Pos2, scale: f32| {
-            let (drawn, there) = w.settles(slim, at);
+            let (drawn, there) = w.settles(slim, at, false);
             let (size, least) = if slim { (SLIM, SLIM_LEAST) } else { (FULL, FULL_LEAST) };
             assert_eq!((w.at, w.size, w.least, w.scale), (at, size * scale, least * scale, scale), "slim {slim}, to {at}");
             assert!(drawn < 0.06 && there < 0.2, "drawn after {drawn}, there after {there}");
@@ -2133,8 +2212,25 @@ mod tests {
         gets_there(on(pos2(2000.0, 40.0), SLIM, SLIM_LEAST, 1.5), false, pos2(2900.0, 100.0), 1.0);
         // On one screen it's told once, and there at the first look.
         let mut w = on(pos2(500.0, 100.0), SLIM, SLIM_LEAST, 1.5);
-        let (drawn, there) = w.settles(false, pos2(200.0, 100.0));
+        let (drawn, there) = w.settles(false, pos2(200.0, 100.0), false);
         assert!(drawn == there && there < 0.02);
+        // Maximized when it was folded, it's that again, on the screen it was on, all of it, and what it was before it when it
+        // isn't any more. (Told its place once more in the frame it was told all this in, it was in the corner instead, no
+        // longer maximized. And told the least it may be, on a screen of another scale, it was short of its edges.)
+        for (from, place, points, scale, screen) in [
+            (on(pos2(2050.0, 150.0), SLIM, SLIM_LEAST, 1.5), pos2(400.0, 150.0), FULL, 1.5, main.0),
+            (on(pos2(4130.0, 40.0), SLIM, SLIM_LEAST, 1.0), pos2(300.0, 100.0), FULL, 1.5, main.0),
+            (on(pos2(2000.0, 40.0), SLIM, SLIM_LEAST, 1.5), pos2(2900.0, 100.0), FULL, 1.0, second.0),
+        ] {
+            let mut w = from;
+            let (drawn, there) = w.settles(false, place, true);
+            assert_eq!((w.full.map(|f| f.0), Rect::from_min_size(w.at, w.size), w.scale), (Some(place), screen, scale), "to {place}");
+            assert!(drawn == there && there < 0.02, "there after {there}");
+            // And folded from that, it's out of it.
+            w.settles(true, place, false);
+            assert_eq!((w.full, w.at), (None, place));
+            assert!((w.size - SLIM * scale).abs().max_elem() < 1.0 && points == FULL, "{:?}", w.size);
+        }
     }
 
     /// A window that was maximized takes no size on Wayland till the desktop's said it isn't any more: it's told again then,
@@ -2146,13 +2242,28 @@ mod tests {
         assert_eq!((d.step(0.02, false, 1920.0, 1.0, true, None), d.sized), ((Vec::new(), false), false));
         assert_eq!((d.step(0.2, false, SLIM.x, 1.0, false, None), d.sized), ((vec![ViewportCommand::InnerSize(FULL)], false), false));
         assert_eq!((d.step(0.22, false, FULL.x, 1.0, false, None), d.sized), ((Vec::new(), true), true));
-        // One that's to be maximized is there once it is, on whatever screen: no size told, which would end that.
+        // One that's to be maximized is there once it is, on whatever screen: it's told nothing, which would end that. (Nor
+        // while it's waited for. The least it may be on a screen of another scale, it's told when it isn't any more.)
         let mut d = due(true);
-        assert_eq!(d.step(0.02, false, 1706.0, 1.5, true, None), (vec![ViewportCommand::MinInnerSize(FULL_LEAST)], false));
-        assert_eq!(d.step(0.04, false, 1706.0, 1.5, true, None), (Vec::new(), true));
+        assert_eq!((d.step(0.2, false, SLIM.x, 1.0, false, Some(pos2(9.0, 9.0))), d.sized), ((Vec::new(), false), false));
+        assert_eq!(d.step(0.22, false, 1706.0, 1.5, true, None), (Vec::new(), true));
+        assert!(d.other(1.5) && !d.other(1.0));
         // And one the desktop never lets be is drawn as it is, after a while.
-        let mut d = due(false);
-        assert_eq!((d.step(0.81, false, 1920.0, 1.0, true, None), d.sized), ((Vec::new(), true), true));
+        for ppp in [1.0, 1.5] {
+            let mut d = due(false);
+            assert_eq!((d.step(0.81, false, 1920.0, ppp, true, None), d.sized), ((Vec::new(), true), true));
+        }
+    }
+
+    /// Pyr's first frame can take longer than the window's waited for (as the PC starts, or with a heavy skin to read): on a
+    /// screen of another scale than the main one it's told its size by that one's all the same. (It stayed half as wide
+    /// again, and was kept so.)
+    #[test]
+    fn a_slow_first_frame_is_not_all_the_wait_there_is() {
+        let mut d = Due { size: SLIM, least: SLIM_LEAST, at: None, maximized: false, since: 0.0, told: 0.0, wait: 0.35, ppp: 1.5, tries: 0, sized: false };
+        let told = vec![ViewportCommand::MinInnerSize(SLIM_LEAST), ViewportCommand::InnerSize(SLIM)];
+        assert_eq!((d.step(0.6, true, 450.0, 1.0, false, None), d.sized), ((told, false), false));
+        assert_eq!((d.step(0.62, true, 340.0, 1.0, false, None), d.sized), ((Vec::new(), true), true));
     }
 
     #[test]
@@ -2189,7 +2300,7 @@ mod tests {
         let rooms = [(0, [0, 26, 1920, 1080]), (1, [1920, 0, 4480, 1440])];
         let w = |at: (i32, i32), size: (i32, i32), monitor: i64| Win { at, size, floating: false, pinned: false, filling: false, monitor, address: String::new() };
         let tile = w((22, 48), (1876, 1010), 0);
-        let slim = |at: (i32, i32), pinned: bool| Want::Floating { at, size: (340, 660), pinned };
+        let slim = |at: (i32, i32), pinned: bool| Want::Floating { at, size: (340, 660), pinned, filling: false };
         assert_eq!(on_desk(&rooms, &tile, SLIM, None, false), slim((22 + 1876 - 340, 48), false));
         assert_eq!(on_desk(&rooms, &tile, SLIM, Some([2000, 300]), true), slim((2000, 300), true), "left on the other monitor");
         assert_eq!(on_desk(&rooms, &tile, SLIM, Some([1700, 700]), false), slim((1580, 420), false), "half off this one");

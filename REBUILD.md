@@ -740,6 +740,39 @@ pieces.
   its people under it (the same setting as before, said so).
 - He's gorpnostic. Blue: "use his github name gorpnostic". So he is everywhere here, and a hook refuses a commit that
   calls him otherwise (`.githooks/names`).
+- **A busy disk held up the call** (`config::Saver`). Blue, in a call: "Sometimes when Mag speaks it skip, skip, skip,
+  it's very bad sometimes. Then it goes away", "seems like it could be my end", "please diagnose". It was, and it wasn't
+  the voice call's own doing, whose code is as it was:
+  - Pyr's settings are saved now and then (which messages have been read, for one), and whoever saved them waited for the
+    disk with the settings held. A flush takes 4 to 40 ms on his PC at rest. While its disk was written to as my builds
+    wrote to it, it took up to 1.6 seconds. Everything from the network comes in on two threads: with one of them waiting
+    for the disk and the other for the settings, nobody was heard, and what came late after that was caught up with by
+    skipping.
+  - Made to happen: a call between two made-up people, the listener with a chat open where something's said all the time,
+    on a disk whose flushes take 1.2 seconds. 8 skips in 34 seconds, 1.5 seconds of nothing, 15 seconds apart as the saves
+    are. With the settings saved on a thread of their own, none.
+  - Ruled out on the way: the connection (5,600 questions to servers outside, none lost), the processors (Pyr's own voice
+    thread with voice isolation, on four slow cores with twelve threads fighting it for them: never over 4 ms late), and
+    anything held up while the window draws (it takes a frame of over a tenth of a second; his take 3 ms).
+  - Asked first, since it's about the voice call: "Yes, fix it". `tests/slow_disk.rs` keeps it so.
+  - **And the hourly backup of a server that's yours**, found while looking for anything else that waits there. A watcher left
+    on his call (from outside: how often Pyr used the network, and whether anyone was talking) had one gap over a tenth of a
+    second in two hours, at 01:14:46; his Pyr had written the server's backup, 82 MB of it, at 01:14:47. It was put on the disk
+    by one of those two threads, twice over. It's written by a thread that may wait now, a part at a time as it comes (it was
+    all held in memory first), and in a call it comes no faster than a screen share does (`engine::backup`). And the server
+    copied its database, read it, and wrote over it with zeros after, on one of the few threads that pass on everybody's
+    voices, with the database shut to everyone meanwhile: that's off to the side too, through a connection of its own
+    (`Db::snapshot`).
+- **The red mark for a ping has no black ring** (`unread::{badge_pixels, corner_dot}`), on the taskbar or by the clock,
+  and is Discord's red. Blue, with a picture of Discord's: "I want it to look more like Discords, discords doesn't have a
+  black outline around the red circle". The light dot for what's only unread keeps its ring: it's as light as his taskbar.
+- **Compact mode, read a third time**, the last two commits by someone new to them. One thing would have reached
+  everybody: a maximized Pyr, folded and opened out again, came back small in the top left corner. The second round's
+  fix had the window told its place once more in the frame it was told to be maximized in, and that ends being
+  maximized. The tests' model of Windows had no maximized window in it; it has now, and shows the fault with the code as
+  it was. And nine smaller things, two of them on two screens of different scales and six on Hyprland: a full window
+  maximized by its keys came back in its tile; the pin made a maximized slim window as big as the screen; its place was
+  forgotten at every update.
 
 0.16.27 (begun Dec 23, after 0.16.26 was packed): YouTube plays in the chat on Linux too, for Prog and whoever
 else is on it. Blue: "same with youtube videos, allow them to play within PYr".
