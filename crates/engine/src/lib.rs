@@ -23,6 +23,7 @@ pub mod hotkey;
 pub mod last_words;
 #[cfg(target_os = "linux")]
 mod desktop_note;
+pub mod desk_window;
 pub mod idle;
 pub mod ink;
 pub mod qos;

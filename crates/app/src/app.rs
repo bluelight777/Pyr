@@ -2091,7 +2091,7 @@ impl eframe::App for PyrApp {
         {
             let covered = self.covered();
             let (chip, updater) = (&mut self.update_chip, &self.updater);
-            let on_top = crate::compact::can_place().then(|| engine.state().settings.compact_on_top);
+            let on_top = crate::compact::can_stay_on_top().then(|| engine.state().settings.compact_on_top);
             // (With no server yet there's only the welcome, which has no slim one: no button that does nothing.)
             let folds = (!engine.state().servers.is_empty()).then(|| crate::titlebar::Folds { slim: self.compact.on(), on_top });
             match crate::titlebar::show(ctx, pyr_proto::APP_NAME, covered, folds, |ui, x, y, right| chip.title_chip(ui, updater, x, y, right)) {
@@ -2197,6 +2197,7 @@ impl eframe::App for PyrApp {
         self.ui.gif_sizes.save(true);
         self.tube = None;
         self.plugins.programs.close_all();
+        self.keep_desk_place();
         self.engine.shutdown();
         // (A video that was playing: its browser and its folder go with Pyr.)
         crate::webview::settle(Duration::from_millis(800));
@@ -4350,36 +4351,15 @@ impl PyrApp {
             let private = channel.and_then(|c| s.channel(c)).filter(|c| c.private);
             let mut members: Vec<_> = s.members.values().filter(|m| private.is_none_or(|c| s.sees(&m.user_id, c))).collect();
             members.sort_by(|a, b| s.rank(&b.user_id).cmp(&s.rank(&a.user_id)).then(a.name.to_lowercase().cmp(&b.name.to_lowercase())));
-            // Like Discord: online people with a "shown separately" role are grouped under
-            // their highest such role, other online people under Online, then Offline.
-            let group_of = |m: &pyr_proto::control::Member| -> Option<RoleId> {
-                if !m.online {
-                    return None;
-                }
-                s.roles_of(&m.user_id).into_iter().find(|r| r.hoist).map(|r| r.id)
-            };
-            let mut groups: Vec<(String, Vec<&pyr_proto::control::Member>, bool)> = Vec::new();
-            for r in s.roles.iter().filter(|r| r.hoist) {
-                let g: Vec<_> = members.iter().copied().filter(|m| group_of(m) == Some(r.id)).collect();
-                if !g.is_empty() {
-                    groups.push((r.name.to_uppercase(), g, true));
-                }
-            }
-            let online: Vec<_> = members.iter().copied().filter(|m| m.online && group_of(m).is_none()).collect();
-            if !online.is_empty() {
-                groups.push(("ONLINE".into(), online, true));
-            }
-            let offline: Vec<_> = members.iter().copied().filter(|m| !m.online).collect();
-            if !offline.is_empty() {
-                groups.push(("OFFLINE".into(), offline, false));
-            }
             let now = pyr_proto::now_ms();
-            for (label, group, online) in groups {
+            for crate::sections::People { label, people, online } in crate::sections::people(s, &members) {
                 ui.horizontal(|ui| {
                     ui.add_space(16.0);
-                    ui.label(RichText::new(format!("{label} — {}", group.len())).font(theme::bold_font(11.5)).color(theme::DIM()));
+                    let words = format!("{label} — {}", people.len());
+                    let room = ui.available_width() - 8.0;
+                    crate::emoji::label_line(ui, &words, theme::bold_font(11.5), theme::DIM(), room, &mut |_| None);
                 });
-                for m in group {
+                for m in people {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 8.0, 42.0), Sense::click());
                     let r = r.translate(vec2(8.0, 0.0)).with_max_x(r.right());
                     if resp.hovered() {

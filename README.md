@@ -203,8 +203,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   already have over SSH, or creates a small one in your own DigitalOcean account (about
   $4–6 a month, billed to you by DigitalOcean). You're never tied to one host: a backup
   moves your server to another provider, history and all.
-- **Roles and permissions**: your own roles with colors, listed separately in the member
-  list if you like, with permissions for channels, messages, kicking, banning, muting and
+- **Roles and permissions**: your own roles with colors, each a heading of the member
+  list, with permissions for channels, messages, kicking, banning, muting and
   deafening in voice, roles, emoji and sounds, server settings and @everyone. Banning
   someone also turns off the invite link they joined with, so they can't walk back in
   through it as someone new (make a fresh link for everyone else).

@@ -1502,7 +1502,8 @@ impl PyrApp {
                         }
                     }
                 });
-                ui.checkbox(&mut e.hoist, "Show members with this role separately in the member list");
+                ui.checkbox(&mut e.hoist, "List people under this role, even with a higher one")
+                    .on_hover_text("The member list has everyone online under a role: their highest one with this on, or else their highest.");
                 field_label(ui, "Permissions");
                 let mine = s.my_perms();
                 for (bit, name, what) in perm::LIST {

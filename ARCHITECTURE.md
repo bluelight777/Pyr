@@ -281,21 +281,32 @@ nothing has to be fetched or joined again. The full window is how Pyr comes.
 - **Pages.** The channels, with the call I'm in on a card of its own over them; conversations and friends; a
   chat; who's in it. A deeper one slides in over the one it was opened from. The call's buttons are along the
   bottom of all of them, and on any but the call's own page there's a strip over those with who's in it. While
-  one slides off it's drawn as it was, not from what's been opened since, and nothing it asks for is done
-  (`compact_leaving`): a conversation nobody saw would be marked read.
+  one slides off it's drawn as it was, not from what's been opened since, it hears neither the pointer nor the
+  keyboard, and nobody's reading it (`compact_leaving`): a conversation nobody saw would be marked read, and a
+  message being written would be gone with the key that sends it.
 - **Folding and opening out** (`compact_step`, first thing each frame). The window's told a new least size,
   size and corner in one go; its top right corner stays put, so the button that did it stays under the pointer.
   Each of the two windows goes back to where it was, kept on a screen that's still there (`on_screen`): places
   are the screens' own pixels, since two screens' points can be of different sizes. Something over the whole
   screen, or a maximized window, is got out of first; one that takes no size meanwhile (Wayland) is told again.
   The change of size itself isn't seen: the window comes up out of the dark (`compact_light`).
+- **Screens of different scales** (Windows). What a window's told is made pixels by the scale it has as it hears
+  it, and it takes on a screen's scale as soon as most of it is there. So one that's to be bigger is moved first,
+  one that's to be smaller is made smaller first, and it's told again while it isn't where it was told to be
+  (`Due`). There's no such pair of screens to try it on here: the tests have a model of Windows' and winit's own
+  way with it, which goes wrong as they did.
+- **Hyprland** (Omarchy's desktop) gives every window its size and place itself, tiled or floating, whatever its
+  program asks for, so it's asked, as `hyprctl` asks it (`pyr_engine::desk_window`, `desk_step`): the slim window
+  off the tiles and floating where it was left, pinned over the others on every workspace if that's wanted, and
+  back in its tile after, or floating as it was. Tried on Hyprland 0.57.2 itself; before 0.55 it's other words,
+  which the tests' stand-in takes.
 - **What has no room in it** (Settings, a server's settings, a picture to crop) opens the window out for as
   long as it's there, and it folds again after, to the page it was on (`aside`; `fits` lists what does have
   room). An app or the casino opens it out for good.
 - **A YouTube video** out of its message's sight has a place of its own there, at the bottom of the page
   (`tube_docked`): there's no corner that nothing is in.
 - **On top.** The pin keeps the slim window over the others. Wayland lets no program ask for that, or say where
-  its window goes, so there neither is offered.
+  its window goes, so there neither is offered, but on Hyprland.
 - **Kept in the settings:** whether it's folded, pinned, how big and where (`Settings::compact*`), once the
   window has been left alone for a moment.
 

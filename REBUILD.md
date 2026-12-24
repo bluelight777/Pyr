@@ -723,6 +723,21 @@ pieces.
   - **A skin in the Library that gains a pointer or a visualizer was taken off everyone on an older Pyr**, who were told
     it had been taken out of the Library: their list no longer had it. The Keeper leaves them the version they can wear
     now, after the new one (`keeper::list_skin`): every Pyr since 0.8.1 takes the first of a name that fits it.
+- **And read again**, the last round's fixes by someone who had seen neither: thirteen things, all put right. The worst:
+  - Folded again after another channel was opened in the full window, it opened that one's chat by itself.
+  - By the edge of a screen of another scale it opened out in the wrong place, further off each time.
+  - Enter, pressed while a chat slid off, cleared what was written and sent nothing.
+  - The casino's table didn't come back once a chat had been open; who's in a group stayed up once it was left; "Find
+    skins in the Gallery" only folded the window when Compact had just been picked.
+  - A Keeper that starts from what's published, and the tool that signs lists, dropped the older version of a skin that's
+    kept for older Pyrs: they take the list whole now (`library::open_whole`).
+- **On Hyprland it never got slim**: a desktop that sizes windows itself, and nobody had tried it there. It's asked for the
+  size and the place now, so the slim window floats where it's left and goes back in its tile after, and there's a pin for
+  it there too (`pyr_engine::desk_window`).
+- **The member list has a heading for every role** (`app::sections::people`). Blue, with a picture of a Centurion under
+  "Online — 1": "This should indicate the role". Only roles set to be shown separately had one, which a new role isn't.
+  Online is for those with no role now; somebody with several is under their highest, or their highest that's set to have
+  its people under it (the same setting as before, said so).
 - He's gorpnostic. Blue: "use his github name gorpnostic". So he is everywhere here, and a hook refuses a commit that
   calls him otherwise (`.githooks/names`).
 

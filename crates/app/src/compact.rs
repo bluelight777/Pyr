@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Pos2, Rect, RichText, Sense, Stroke, Vec2, ViewportCommand, pos2, vec2};
 use pyr_engine::config::Settings;
+use pyr_engine::desk_window::{Desk, Want, Win};
 use pyr_engine::state::{AppState, CallView, RingState, ServerView, VideoKey};
 use pyr_proto::control::{ChannelId, ChannelKind, RelationKind, VoiceParticipant, perm};
 use pyr_proto::media::track;
@@ -157,6 +158,15 @@ impl Due {
     }
 }
 
+/// What Hyprland's asked for: the slim window this big (in its own points), or that; when next, and how often it was.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    slim: Option<Vec2>,
+    want: Want,
+    next: f64,
+    tries: u8,
+}
+
 #[derive(Default)]
 pub(crate) struct Compact {
     /// The slim window's up. (`Settings::compact`, but not while something that needs room is open.)
@@ -196,6 +206,11 @@ pub(crate) struct Compact {
     due: Option<Due>,
     /// What a point was on the screen it was last on, as Windows has it (not zoomed).
     scale: Option<f32>,
+    /// On Hyprland, which gives windows their size and place itself: what asks it for them, what it's asked for now, and
+    /// the full window as it had it.
+    desk: Option<Desk>,
+    asked: Option<Asked>,
+    tile: Option<Win>,
     /// It's on its way out of full screen, to be folded, since when.
     leaving: Option<f64>,
 }
@@ -260,6 +275,33 @@ pub fn can_place() -> bool {
     #[cfg(not(target_os = "linux"))]
     let wayland = false;
     !wayland
+}
+
+/// Whether it can be kept over the others: where it says so itself, and on Hyprland, which is asked.
+pub fn can_stay_on_top() -> bool {
+    can_place() || on_hyprland()
+}
+
+fn on_hyprland() -> bool {
+    static IS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS.get_or_init(|| Desk::here().is_some())
+}
+
+/// The slim window on Hyprland, `size` big, out of `w`: where it was `left`, if there's a monitor there still, or by that
+/// one's top right corner; all of it on the monitor (`rooms`: what of each windows have).
+fn on_desk(rooms: &[(i64, [i32; 4])], w: &Win, size: Vec2, left: Option<[i32; 2]>, pinned: bool) -> Want {
+    let point = |(x, y): (i32, i32)| pos2(x as f32, y as f32);
+    let room = |r: &[i32; 4]| Rect::from_min_max(point((r[0], r[1])), point((r[2], r[3])));
+    let was = left.map(|[x, y]| point((x, y))).and_then(|at| {
+        let on = rooms.iter().map(|r| room(&r.1)).find(|r| r.contains(under_top(Rect::from_min_size(at, size), 1.0)))?;
+        Some(kept_in(on, at, size))
+    });
+    let at = was.unwrap_or_else(|| {
+        let at = by_the_corner(Rect::from_min_size(point(w.at), point(w.size).to_vec2()), size);
+        rooms.iter().find(|r| r.0 == w.monitor).map_or(at, |r| kept_in(room(&r.1), at, size))
+    });
+    let whole = |x: f32, y: f32| (x.round() as i32, y.round() as i32);
+    Want::Floating { at: whole(at.x, at.y), size: whole(size.x, size.y), pinned }
 }
 
 /// The window Pyr opens with: the slim one where that's how it was left.
@@ -533,10 +575,12 @@ impl PyrApp {
         if !std::mem::replace(&mut self.compact.begun, true) {
             // (As `window` opened it; where it goes is up to here.)
             self.compact.on = set.compact;
-            self.compact.on_top = set.compact && set.compact_on_top && can_place();
+            self.compact.on_top = set.compact && set.compact_on_top && can_stay_on_top();
+            self.compact.desk = Desk::here();
             if set.compact {
                 self.compact.changed = Some(ctx.input(|i| i.time));
                 let size = size_kept(&set);
+                self.ask_desk(ctx, Some(size), Want::Tiled);
                 if let Some(at) = self.slim_place(ctx, &set, size) {
                     self.resize(ctx, size, SLIM_LEAST, Some(at), false, false, 0.35);
                 }
@@ -575,14 +619,59 @@ impl PyrApp {
             _ => self.compact.leaving = None,
         }
         // Over the other windows, while it's the slim one and wanted there.
-        let top = self.compact.on && set.compact_on_top && can_place();
-        if top != self.compact.on_top {
-            self.compact.on_top = top;
+        let top = self.compact.on && set.compact_on_top && can_stay_on_top();
+        if top != std::mem::replace(&mut self.compact.on_top, top) {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
+            // (Hyprland's asked. Just folded or opened out, it's in what it's asked for then.)
+            if self.compact.asked.is_none() && let Some(w) = self.compact.desk.as_ref().and_then(Desk::window) {
+                self.ask_desk(ctx, None, Want::Floating { at: w.at, size: w.size, pinned: top });
+            }
         }
+        self.desk_step(ctx, &set);
         if self.compact.on {
             self.other_screen(ctx);
             self.keep_place(ctx, &set);
+        }
+    }
+
+    /// Has Hyprland asked for the window as it's to be, once it's heard how small it may be: the slim one, `slim` big, or
+    /// `want`. (Anywhere else there's nobody to ask.)
+    fn ask_desk(&mut self, ctx: &egui::Context, slim: Option<Vec2>, want: Want) {
+        if self.compact.desk.is_some() {
+            let slim = slim.map(|size| size * ctx.zoom_factor());
+            self.compact.asked = Some(Asked { slim, want, next: ctx.input(|i| i.time) + 0.02, tries: 0 });
+            ctx.request_repaint();
+        }
+    }
+
+    /// Asks it, and again till it's so.
+    fn desk_step(&mut self, ctx: &egui::Context, set: &Settings) {
+        let (Some(desk), Some(asked)) = (&self.compact.desk, &mut self.compact.asked) else { return };
+        let now = ctx.input(|i| i.time);
+        if now >= asked.next {
+            (asked.next, asked.tries) = (now + 0.05, asked.tries + 1);
+            // (Just started, the window isn't there yet.)
+            if let Some(size) = asked.slim && let Some(w) = desk.window() {
+                (asked.slim, asked.want) = (None, on_desk(&desk.rooms(), &w, size, set.compact_at, set.compact_on_top));
+                self.compact.tile = Some(w);
+            }
+            if asked.slim.is_none() && desk.ask(asked.want) != Some(false) || asked.tries > 14 {
+                self.compact.asked = None;
+                return;
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// Where the slim window is on Hyprland, for the next time: nobody tells a program that on Wayland, so it's asked as
+    /// the window opens out, and as Pyr's closed.
+    pub(crate) fn keep_desk_place(&mut self) {
+        let desk = self.compact.desk.as_ref().filter(|_| self.compact.on);
+        let Some(w) = desk.and_then(Desk::window).filter(|w| w.floating && !w.filling) else { return };
+        let set = self.engine.state().settings.clone();
+        let at = Some([w.at.0, w.at.1]);
+        if set.compact_at != at {
+            self.engine.update_settings(Settings { compact_at: at, ..set });
         }
     }
 
@@ -675,11 +764,13 @@ impl PyrApp {
             now.at.map(|_| on_screen(at, whole, ppp, zoom, Some(under_top(outer, ppp)), screen_at).unwrap_or(at))
         });
         self.resize(ctx, size, SLIM_LEAST, at, false, false, if now.maximized { 0.8 } else { 0.35 });
+        self.ask_desk(ctx, Some(size), Want::Tiled);
     }
 
     /// (`aside`: only for something that needs the room.)
     fn unfold(&mut self, ctx: &egui::Context, aside: bool) {
         let Some((now, outer)) = Self::spot(ctx) else { return };
+        self.keep_desk_place();
         self.compact.on = false;
         (self.compact.aside, self.compact.kept) = (aside, aside);
         self.compact.changed = Some(ctx.input(|i| i.time));
@@ -690,8 +781,14 @@ impl PyrApp {
         }
         egui::Popup::close_all(ctx);
         let was = self.compact.full.unwrap_or(Spot { size: FULL, at: None, maximized: false });
-        // (Maximized, the size it had wasn't its own.)
-        let size = if was.maximized { FULL } else { was.size.max(FULL_LEAST) };
+        // (Maximized, the size it had wasn't its own. A tile's, it's whatever that is.)
+        let tile = self.compact.tile.take();
+        let tiled = tile.as_ref().is_some_and(|w| !w.floating);
+        let size = if was.maximized { FULL } else if tiled { was.size } else { was.size.max(FULL_LEAST) };
+        self.compact.asked = None;
+        if let Some(w) = tile {
+            self.ask_desk(ctx, None, if w.floating { Want::Floating { at: w.at, size: w.size, pinned: w.pinned } } else { Want::Tiled });
+        }
         // (The slim one was maximized, by the desktop's keys: it takes no other size till it isn't.)
         if now.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
@@ -715,6 +812,8 @@ impl PyrApp {
     #[allow(clippy::too_many_arguments)]
     fn resize(&mut self, ctx: &egui::Context, size: Vec2, least: Vec2, at: Option<Pos2>, grows: bool, maximized: bool, wait: f64) {
         let now = ctx.input(|i| i.time);
+        // (Hyprland's asked for it a moment after.)
+        let wait = if self.compact.desk.is_some() { wait.max(0.7) } else { wait };
         let due = Due { size, least, at, maximized, since: now, told: now, wait, ppp: ctx.pixels_per_point(), tries: 0, sized: false };
         due.tell(grows).into_iter().for_each(|c| ctx.send_viewport_cmd(c));
         self.compact.due = Some(due);
@@ -1031,9 +1130,10 @@ impl PyrApp {
             ui,
             if set.compact { "The window folds as you close Settings. The button at its top opens it out again." } else { "The button at the top of Pyr's window, left of the others, goes from one to the other too." },
         );
-        if can_place() {
+        if can_stay_on_top() {
             let mut top = set.compact_on_top;
-            if crate::settings::toggle_row(ui, &mut top, "Keep the compact window on top", "Over your other windows, a game in a window or borderless too. The pin at its top does the same.") {
+            let over = if on_hyprland() { "Over your other windows, on every workspace. The pin at its top does the same." } else { "Over your other windows, a game in a window or borderless too. The pin at its top does the same." };
+            if crate::settings::toggle_row(ui, &mut top, "Keep the compact window on top", over) {
                 acts.push(Act::CompactOnTop(top));
             }
         }
@@ -2080,6 +2180,23 @@ mod tests {
         c.follow(at("frost", 1), |_| true);
         c.follow(at("frost", 1), |_| false);
         assert_eq!(here(c), (true, false));
+    }
+
+    /// On Hyprland, where the slim window's asked to be: by the top right corner of the full one's tile, or where it was left,
+    /// and all of it where windows go.
+    #[test]
+    fn it_has_a_place_on_hyprland_too() {
+        let rooms = [(0, [0, 26, 1920, 1080]), (1, [1920, 0, 4480, 1440])];
+        let w = |at: (i32, i32), size: (i32, i32), monitor: i64| Win { at, size, floating: false, pinned: false, filling: false, monitor, address: String::new() };
+        let tile = w((22, 48), (1876, 1010), 0);
+        let slim = |at: (i32, i32), pinned: bool| Want::Floating { at, size: (340, 660), pinned };
+        assert_eq!(on_desk(&rooms, &tile, SLIM, None, false), slim((22 + 1876 - 340, 48), false));
+        assert_eq!(on_desk(&rooms, &tile, SLIM, Some([2000, 300]), true), slim((2000, 300), true), "left on the other monitor");
+        assert_eq!(on_desk(&rooms, &tile, SLIM, Some([1700, 700]), false), slim((1580, 420), false), "half off this one");
+        assert_eq!(on_desk(&rooms, &tile, SLIM, Some([5000, 300]), false), slim((1558, 48), false), "on one that's gone");
+        // A low tile's corner, and one on a monitor nobody knows of.
+        assert_eq!(on_desk(&rooms, &w((22, 700), (900, 358), 0), SLIM, None, false), slim((582, 420), false));
+        assert_eq!(on_desk(&rooms, &w((22, 700), (900, 358), 9), SLIM, None, false), slim((582, 700), false));
     }
 
     #[test]
