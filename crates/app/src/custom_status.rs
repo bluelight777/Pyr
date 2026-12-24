@@ -7,7 +7,7 @@
 //! that know of it (`Engine::say_custom_status`, `CUSTOM_STATUS_FEATURE`); one that runs an older Pyr
 //! doesn't show it, and the window says so.
 //!
-//! (Kainz made one too, in his pull request: the picture was his, and the offer on my own card, the click
+//! (gorpnostic made one too, in his pull request: the picture was his, and the offer on my own card, the click
 //! that changes it there, a new thing to say each day, and Edit Profile are.)
 
 use chrono::{Local, TimeZone};

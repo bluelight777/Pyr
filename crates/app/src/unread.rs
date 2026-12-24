@@ -251,7 +251,7 @@ mod tests {
     fn state() -> AppState {
         let mut s = ServerView::new("k".into(), "Brethren".into(), String::new());
         s.channels = vec![channel(1, "general"), channel(2, "off-topic"), channel(3, "quiet")];
-        s.dms = vec![Dm { id: 9, with: "kain".into(), last_message: Some(50), last_from: None }];
+        s.dms = vec![Dm { id: 9, with: "seth".into(), last_message: Some(50), last_from: None }];
         let mut st = AppState::default();
         st.servers.push(s);
         st
@@ -273,12 +273,12 @@ mod tests {
         s.mentions.insert(9, 2);
         s.mentions.insert(1, 1);
         let u = Unread::of(&st);
-        // (Kain isn't in the member list here, so he goes by his id.)
-        let kain = st.servers[0].member_name("kain");
-        assert_eq!(u.places, [kain.as_str(), "#general", "#off-topic"]);
+        // (Seth isn't in the member list here, so he goes by his id.)
+        let seth = st.servers[0].member_name("seth");
+        assert_eq!(u.places, [seth.as_str(), "#general", "#off-topic"]);
         assert_eq!(u.pings, 3);
         assert_eq!(u.title("Pyr"), "(3) Pyr");
-        assert_eq!(u.tooltip("Pyr"), format!("Pyr\nUnread: {kain}, #general, #off-topic"));
+        assert_eq!(u.tooltip("Pyr"), format!("Pyr\nUnread: {seth}, #general, #off-topic"));
     }
 
     #[test]
@@ -288,7 +288,7 @@ mod tests {
         let s = &mut st.servers[0];
         s.groups.push(pyr_proto::control::Group {
             id: 12,
-            members: vec!["me".into(), "kain".into(), "abel".into()],
+            members: vec!["me".into(), "seth".into(), "abel".into()],
             name: "Raid night".into(),
             owner: "me".into(),
             last_message: Some(60),
@@ -313,7 +313,7 @@ mod tests {
         assert_eq!(u.places, ["#off-topic"]);
         assert_eq!(u.title("Pyr"), "• Pyr");
         st.muted_channels.clear();
-        st.blocked.insert("kain".into());
+        st.blocked.insert("seth".into());
         assert_eq!(Unread::of(&st).places, ["#off-topic"]);
     }
 

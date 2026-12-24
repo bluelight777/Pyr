@@ -4,7 +4,7 @@
 //! A song's file comes as a film's does (`clip::Sent`: in parts, at its ease in a call till it's played,
 //! put by encrypted). All of it is read once, for how long it is and how loud along its length; then it
 //! plays from anywhere in it, on a stream of its own as a film's sound does: a call's sound has nothing to
-//! do with it. One plays at a time. (By Kainz. How a file that somebody sent is read: `read`.)
+//! do with it. One plays at a time. (By gorpnostic. How a file that somebody sent is read: `read`.)
 
 use std::collections::HashMap;
 use std::sync::Arc;

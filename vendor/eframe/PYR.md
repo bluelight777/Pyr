@@ -17,7 +17,7 @@ after egui-winit's `handle_platform_output`. Until the app has set any, nothing'
 A graphics card can go away under a window: its driver's restarted or updated, Windows takes it back, or
 it has no memory left for something. wgpu's way to say so is a panic in the middle of a frame, and
 textures and buffers that aren't there. Pyr closed and started again then, out of the call and back in,
-three times at the most (Le1f, Dec 23: "keeps cutting out", more when he shared his screen; the fourth
+three times at the most (gorpnostic, Dec 23: "keeps cutting out", more when he shared his screen; the fourth
 time, "Pyr ran into a problem and has to close"). Now, with wgpu:
 
 - everything the painter does with the card is caught (`Painter::guarded`, vendor/egui-wgpu/src/winit.rs),

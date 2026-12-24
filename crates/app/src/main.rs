@@ -677,7 +677,7 @@ fn gpu_lost(what: &str) -> bool {
     SIGNS.iter().any(|s| what.contains(s))
 }
 
-/// (0.16.25, Kainz's find) A program started by one that runs at a low priority runs at it too, and so does
+/// (0.16.25, gorpnostic's find) A program started by one that runs at a low priority runs at it too, and so does
 /// what it starts: a Pyr that ever was goes on being, update after update, its window and its screen shares
 /// behind everything else on a busy PC. So Pyr starts at the ordinary one. (One set while it's open stays.)
 #[cfg(windows)]

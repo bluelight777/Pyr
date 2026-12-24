@@ -568,10 +568,10 @@ mod tests {
         let mut s = ServerView::new("k".into(), "Camp".into(), String::new());
         s.members.insert(
             "u1".into(),
-            pyr_proto::control::Member { user_id: "u1".into(), name: "Kainzor".into(), online: true, ..Default::default() },
+            pyr_proto::control::Member { user_id: "u1".into(), name: "Draevyn".into(), online: true, ..Default::default() },
         );
         sp.know(&s, &["Firelit".to_string()]);
-        let text = "Kainzor's helo, the Firelit gg wrld teh";
+        let text = "Draevyn's helo, the Firelit gg wrld teh";
         let chars: Vec<char> = text.chars().collect();
         let bad: Vec<String> = sp.misspelled(text, None).into_iter().map(|r| chars[r].iter().collect()).collect();
         assert_eq!(bad, ["helo", "wrld", "teh"]);
@@ -588,7 +588,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(2));
             }
         };
-        assert_eq!(["helo", "teh", "Kanzor", "firlit"].map(&mut first), ["hello", "the", "Kainzor", "Firelit"]);
+        assert_eq!(["helo", "teh", "Dravyn", "firlit"].map(&mut first), ["hello", "the", "Draevyn", "Firelit"]);
         // Capitals at the start of a sentence are fine; wrong ones aren't.
         assert!(sp.correct("Hello") && sp.correct("HELLO") && !sp.correct("hELLO"));
     }
@@ -660,9 +660,9 @@ mod tests {
         let first = |code: &str, w: &str| {
             let l = lang(code);
             let d = spellbook::Dictionary::new(l.aff, l.dic).unwrap();
-            corrections(&d, l, w, &["Kainzor".to_string()]).first().cloned().unwrap_or_default()
+            corrections(&d, l, w, &["Draevyn".to_string()]).first().cloned().unwrap_or_default()
         };
-        let en = "teh the|Teh The|TEH THE|helo hello|hapy happy|sory sorry|wierd weird|definately definitely|recieve receive|alot a lot|infact in fact|dont don't|im I'm|thier their|freind friend|tommorow tomorrow|seperate separate|becuase because|serverr server|fone phone|skool school|nieghbor neighbor|speach speech|wensday Wednesday|probly probably|awsome awesome|kainzr Kainzor|shouldof should have";
+        let en = "teh the|Teh The|TEH THE|helo hello|hapy happy|sory sorry|wierd weird|definately definitely|recieve receive|alot a lot|infact in fact|dont don't|im I'm|thier their|freind friend|tommorow tomorrow|seperate separate|becuase because|serverr server|fone phone|skool school|nieghbor neighbor|speach speech|wensday Wednesday|probly probably|awsome awesome|draevn Draevyn|shouldof should have";
         for pair in en.split('|') {
             let (w, right) = pair.split_once(' ').unwrap();
             assert_eq!(first("en-US", w), right, "{w}");

@@ -175,7 +175,7 @@ fn make(p: &CodecParameters, what: &str) -> Result<How, String> {
 
 /// An AAC stream's own few bytes: its kind, its rate, and how many channels it's in.
 pub(crate) fn asc(b: &[u8]) -> Option<(u8, u32, u8)> {
-    // (Before anything else: none at all would be moved up by all of its 64 bits. Kainz found that.)
+    // (Before anything else: none at all would be moved up by all of its 64 bits. gorpnostic found that.)
     if b.len() < 2 {
         return None;
     }

@@ -11,6 +11,11 @@ if git diff --cached -U0 | grep -E '^\+' | grep -Eq 'BEGIN [A-Z ]*PRIVATE KEY'; 
 	echo "pre-commit: not committed, a private key is in what's being added" >&2
 	exit 1
 fi
+# Nobody's called what they don't go by here (.githooks/names; a dictionary's words are only words).
+if ! named=$(git diff --cached -U0 -- . ':!*.dic' ':!.githooks/names' | grep -E '^\+' | perl "$(dirname "$0")/names"); then
+	echo "pre-commit: not committed, this isn't what they go by in Pyr: $named" >&2
+	exit 1
+fi
 # (Nov 29, 0.16.12) The voice call is locked. Blue: "the voice call is perfect, lock this in and
 # don't ever change it." CLAUDE.md says what that covers; only his own words asking for a change
 # to it (in PYR_VOICE_UNLOCK) let a commit touch it.

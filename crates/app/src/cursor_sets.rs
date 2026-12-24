@@ -60,7 +60,7 @@ pub static ALL: [Set; 24] = [
     painted!("cat", "Cat", [[9, 4], [48, 5], [63, 64], [64, 64]]),
     painted!("steampunk", "Steampunk", [[5, 4], [46, 6], [64, 64], [64, 64]]),
     painted!("candy", "Candy", [[5, 4], [47, 5], [64, 64], [63, 64]]),
-    // (Kainz's, from his skin of them.)
+    // (gorpnostic's, from his skin of them.)
     Set {
         key: "pixel",
         name: "Pixel",

@@ -588,7 +588,7 @@ impl<T: Device> Link<T> {
 /// Ask the OS to schedule the audio thread like other real-time audio (MMCSS "Pro Audio"
 /// on Windows), so a busy PC doesn't make voice crackle.
 ///
-/// (0.16.25, found by Kainz: a priority set by hand after that takes the boost back, and one was, on the
+/// (0.16.25, found by gorpnostic: a priority set by hand after that takes the boost back, and one was, on the
 /// next line. So voice ran at 10 of Windows' 31, or 8 in a Pyr started at a low priority, where "Pro
 /// Audio" is 24, and waited its turn behind a busy game. By hand is only for a Windows that won't boost it.)
 fn boost_audio_thread() {
@@ -854,7 +854,7 @@ fn worker(
 mod tests {
     use super::*;
 
-    /// (0.16.25, Kainz) The audio thread keeps the boost it asks Windows for: nothing after that sets its
+    /// (0.16.25, gorpnostic) The audio thread keeps the boost it asks Windows for: nothing after that sets its
     /// priority, which takes it back. (Windows says 15 or more of a boosted thread, 2 of one set by hand as
     /// it was, and 0 of any other. A Windows without its scheduler for sound, Wine say, doesn't boost it.)
     #[cfg(windows)]

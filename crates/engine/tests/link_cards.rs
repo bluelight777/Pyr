@@ -1,4 +1,4 @@
-//! The cards of links in chat, end to end (0.16.25: Kainz's link previews, made by whoever writes the
+//! The cards of links in chat, end to end (0.16.25: gorpnostic's link previews, made by whoever writes the
 //! link and sent in the message, so nobody who reads it asks the page anything): a real server and
 //! headless clients. The words and the picture come with the message, sealed; what's written after a
 //! message that waits for its card comes after it; an edit keeps them with their links; and the server

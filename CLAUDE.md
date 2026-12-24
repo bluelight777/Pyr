@@ -62,6 +62,10 @@ or pictures, the app, release notes, REBUILD.md or commit messages. A submission
 listed under the sender's Pyr name, its skin.json and pictures changed to match (as Gold Big Boy
 1.0.1 was).
 
+Blue, Dec 23: whoever sent pull requests #5 to #9 (link previews, songs, menus, skins' pieces and pointers) is
+**gorpnostic**, his GitHub name, everywhere. `.githooks/names` has the SHA-256 of the names nobody's called here; a
+commit with one in it, or in its words, is refused.
+
 ## The rebuild
 
 `REBUILD.md`: what 0.13.1 to 0.13.28 did, what's rebuilt and checked against the real 0.13.28,

@@ -1,6 +1,6 @@
 //! Link previews: a page linked in chat shows as a card under its message, from the page's own
 //! OpenGraph and Twitter tags (title, a few lines, picture, color). YouTube, GIFs and invites have
-//! cards of their own (Pyr's) and are left to them. (Kainz's, from his pull request.)
+//! cards of their own (Pyr's) and are left to them. (gorpnostic's, from his pull request.)
 //!
 //! The page is asked by the Pyr of whoever writes the link, as they write it (see `Maker`), and the card
 //! goes inside their message (`pyr_proto::sealed::LinkCard`). Whoever reads it asks nothing of anyone:

@@ -1,0 +1,6 @@
+#!/bin/bash
+# The commit's words name nobody by what they don't go by here (.githooks/names).
+if ! named=$(perl "$(dirname "$0")/names" < "$1"); then
+	echo "commit-msg: not committed, this isn't what they go by in Pyr: $named" >&2
+	exit 1
+fi

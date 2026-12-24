@@ -4,7 +4,7 @@
 //! hidden), my profile, what the server is, and leaving it.
 //!
 //! What I may not do isn't there: Server settings for those with something to run in them, Create channel
-//! for those who may. Its two boxes are ticked without closing it. (Kainz made one too, in his pull request:
+//! for those who may. Its two boxes are ticked without closing it. (gorpnostic made one too, in his pull request:
 //! the picture was his, and Reconnect and what's copied are.)
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, pos2, vec2};

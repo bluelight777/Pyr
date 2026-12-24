@@ -1,6 +1,6 @@
 //! The parts of a server's channel list, text and voice, each under a heading that folds it away and
 //! opens it again, as Discord's categories do (0.16.25, Blue: "allow channels to minimize/maximize like
-//! Discord. when the channel is hidden, show the number of people in the call"; Kainz made them too, in
+//! Discord. when the channel is hidden, show the number of people in the call"; gorpnostic made them too, in
 //! his pull request, and which channels stay in view is his).
 //!
 //! Folded, what's open stays in view, and the call you're in, and what has something new. The voice

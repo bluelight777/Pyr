@@ -53,7 +53,7 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   installed (not as a snap), and in your browser otherwise. A link written `<like this>` shows
   nothing, as in Discord. The previews come straight from YouTube (only its own addresses), and
   Settings → Appearance turns them off.
-- **Link previews** (0.16.25, by Kainz): any other page linked in chat shows its title, a few
+- **Link previews** (0.16.25, by gorpnostic): any other page linked in chat shows its title, a few
   lines and its picture. They come inside the message, encrypted like the rest of it: the Pyr of
   whoever writes the link asks the page, and the people reading ask it nothing, so posting a
   link never tells anyone who looked. `<like this>` shows none here too.

@@ -3,7 +3,7 @@
 # starts the 20-minute backups of what isn't committed yet.
 cd "$(dirname "$0")/.." || exit 1
 git config core.hooksPath .githooks
-chmod +x .githooks/backup .githooks/post-commit .githooks/pre-commit .githooks/install
+chmod +x .githooks/backup .githooks/post-commit .githooks/pre-commit .githooks/commit-msg .githooks/names .githooks/install
 if ! pgrep -f '.githooks/backup --loop' > /dev/null; then
 	(setsid nohup .githooks/backup --loop > /dev/null 2>&1 &)
 fi

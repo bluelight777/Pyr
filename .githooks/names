@@ -1,0 +1,21 @@
+#!/usr/bin/env perl
+# Names people don't go by in Pyr (Blue, Dec 2: "don't ever use a person's real name in Pyr"; Dec 23, of the one who made
+# the link previews, the songs and the menus: use "his github name gorpnostic"). Reads what's to be committed on its
+# standard input, prints each word of it that's one of those, and says so by its exit code. The names themselves aren't
+# here, only their SHA-256: to add one, printf '%s' <the name in small letters> | sha256sum.
+use strict; use warnings; use Digest::SHA qw(sha256_hex);
+my %not = map { $_ => 1 } qw(
+  f36b3bf1829de71a3624583577b72c526edf23f1f9b46a8f51f7e10961f2b4d2
+  73522373e8bb7387a28d494cd4deefc825b2434249ccd4945bbaaef6948c732d
+  5d00fdccb9467908ee514ef6516d24e04cd473d063796b9511d0e98c4bf62325
+  978c6cee2361712f4570023df97f026fd207e74f627fb0c6c81bb3fad46d240e
+);
+my (%seen, $bad);
+while (my $line = <STDIN>) {
+  for my $w ($line =~ /[A-Za-z0-9]+/g) {
+    my $k = lc $w;
+    next if $seen{$k}++ or length $k > 20;
+    if ($not{sha256_hex($k)}) { print "$w\n"; $bad = 1 }
+  }
+}
+exit($bad ? 1 : 0);
