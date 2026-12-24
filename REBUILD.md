@@ -789,6 +789,12 @@ pieces.
   failure that came after one the connection had cut short was never announced; two of the owner's PCs on one backup folder
   wrote into the same file; a power cut could leave an empty file with a copy's name; and a copy of the database someone had
   made by hand and named by its date (`backup-2026122403100000.db`) would have been wiped as a leftover.
+- **And a sixth**, in what that left open; nothing that would have held it. With some kinds of damage the old way of copying goes
+  through without a word too, with half of what there was not in it: that copy's looked through as well. One that comes to
+  nothing isn't written again every five minutes, but once an hour, with the same answer in between. A backup the connection cut
+  short leaves the reason that was there on the Backups page, and a day without a whole one is said, once. A database that takes
+  minutes to look through is waited for (ten; it was one). The test for a damaged database failed when run by itself: it looked
+  at a page the server still had in memory.
 - **Found, not touched**: "Start in the tray" doesn't: signed in with Windows, Pyr's window opens all the same (eframe shows
   it after its first frame, whatever it was told). Seen on a hidden desktop, with `--autostart`. It would change what everyone
   sees as their PC starts, so it's his to say.

@@ -19,7 +19,13 @@ pub struct Db {
     conn: Mutex<Connection>,
     /// Something was deleted while a backup's copy held the log ([`Db::scrub`], [`Db::copy`]).
     unscrubbed: AtomicBool,
+    /// A copy made row by row that came to nothing: when, and why ([`Db::copy`]).
+    cant: Mutex<Option<(std::time::Instant, String)>>,
 }
+
+/// So long isn't tried again what came to nothing: it writes to the disk for seconds, and who backs a server up asks again every
+/// five minutes.
+const CANT: std::time::Duration = std::time::Duration::from_secs(55 * 60);
 
 pub struct UserRow {
     pub name: String,
@@ -548,14 +554,20 @@ fn whole(c: &Connection) -> Result<Bytes> {
 
 /// The database at `at` written out anew, row by row, into a file beside it, which is read and wiped: as every backup's copy
 /// was made until 0.16.28. What's wrong with the room it doesn't use is left behind, a table (or an index) that can't be read
-/// is an error, and it may be as big as the disk has room for.
+/// is an error, and it may be as big as the disk has room for. The copy's looked through too before it's anybody's: with some
+/// kinds of damage it's made without a word, and half of what there was isn't in it.
 fn row_by_row(c: &Connection, at: &Path) -> Result<Bytes> {
     // (By this name it goes as the server starts, if it's stopped in the middle of this: `left_from_a_backup`.)
     let tag = u64::from_le_bytes(pyr_proto::crypto::random_bytes::<8>()) | 0xa << 60;
     let to = at.with_file_name(format!("backup-{tag:016x}.db"));
     let name = to.to_str().context("the database's path isn't text")?;
-    let made = c.execute("VACUUM INTO ?1", [name]).context("copying the database");
-    let read = made.and_then(|_| std::fs::read(&to).context("reading the database's copy"));
+    let made = c.execute("VACUUM INTO ?1", [name]).context("copying the database").and_then(|_| {
+        let copy = Connection::open_with_flags(&to, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).context("opening the database's copy")?;
+        let said = copy.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)).context("looking through the database's copy")?;
+        anyhow::ensure!(said == "ok", "its copy isn't whole: {}", said.replace('\n', " "));
+        Ok(())
+    });
+    let read = made.and_then(|()| std::fs::read(&to).context("reading the database's copy"));
     crate::hub::wipe_file(&to);
     Ok(Box::new(read?))
 }
@@ -589,7 +601,7 @@ impl Db {
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('scrubbed', '1')", [])?;
             scrub(&conn);
         }
-        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false) })
+        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None) })
     }
 
     /// The log emptied of what was just deleted or edited away (`c`: this database's own connection, held). If a backup's
@@ -604,7 +616,7 @@ impl Db {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
-        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false) })
+        Ok(Db { conn: Mutex::new(conn), unscrubbed: AtomicBool::new(false), cant: Mutex::new(None) })
     }
 
     pub fn get_meta(&self, key: &str) -> Option<String> {
@@ -1603,8 +1615,16 @@ impl Db {
         let _ = own.execute_batch("COMMIT");
         // (Or it's more than SQLite hands over at once: 2 GB.)
         if let Err(e) = &r {
-            tracing::warn!("the database is copied row by row for a backup, the slow way: {e:#}");
-            r = row_by_row(&own, Path::new(&at)).context(if said == "ok" { "it's too big to copy at once" } else { "it's damaged" });
+            let mut cant = self.cant.lock();
+            r = match cant.as_ref().filter(|c| c.0.elapsed() < CANT) {
+                Some((_, why)) => Err(anyhow!("{why}")),
+                None => {
+                    tracing::warn!("the database is copied row by row for a backup, the slow way: {e:#}");
+                    let slow = row_by_row(&own, Path::new(&at)).context(if said == "ok" { "it's too big to copy at once" } else { "it's damaged" });
+                    *cant = slow.as_ref().err().map(|e| (std::time::Instant::now(), format!("{e:#}")));
+                    slow
+                }
+            };
         }
         drop(own);
         // (Something deleted in that moment is still in the log: out of it now. Whoever's at that just now has the connection
@@ -3029,6 +3049,7 @@ mod tests {
         let db = Db::open(&at).unwrap();
         let (table, index, page) = {
             let c = db.conn.lock();
+            c.pragma_update(None, "synchronous", "OFF").unwrap();
             c.execute_batch("CREATE TABLE filler(n INTEGER PRIMARY KEY, what TEXT); CREATE INDEX filler_by ON filler(what); BEGIN").unwrap();
             for n in 0..2000 {
                 c.execute("INSERT INTO filler VALUES (?1, ?2)", params![n, format!("{n:0300}")]).unwrap();
@@ -3061,18 +3082,34 @@ mod tests {
         };
         sound(&db.copy().unwrap());
         // A table's page, or an index's: there's no copy, and it says why.
+        let said = |db: &Db| format!("{:#}", db.copy().err().expect("a damaged database was handed over as a backup"));
         for n in [table, index] {
             let was = put(n, &zeros);
-            let e = format!("{:#}", db.copy().err().expect("a damaged database was handed over as a backup"));
+            let e = said(&db);
             assert!(e.contains("it's damaged") && e.contains("malformed"), "{e}");
+            // (Asked again soon, it says so again, and the disk has nothing written to it for that.)
+            let at = db.cant.lock().as_ref().map(|c| c.0);
+            assert!(at.is_some() && said(&db) == e && db.cant.lock().as_ref().map(|c| c.0) == at);
             put(n, &was);
             sound(&db.copy().unwrap());
+            *db.cant.lock() = None;
         }
+        // Half of a table that isn't there any more, though each page of it can be read: a copy's made of that without a word,
+        // and it isn't taken for one. (A page of its rows written over with another of them: one page twice.)
+        let pages = std::fs::metadata(&at).unwrap().len() / page;
+        let leaf = |n: u64| std::fs::read(&at).unwrap()[((n - 1) * page) as usize..][..page as usize].to_vec();
+        let its: Vec<u64> = (2..=pages).filter(|n| leaf(*n)[0] == 0x0d && leaf(*n).windows(20).any(|w| w == b"00000000000000000000")).take(2).collect();
+        let was = put(its[0], &leaf(its[1]));
+        let e = said(&db);
+        assert!(e.contains("it's damaged"), "{e}");
+        put(its[0], &was);
+        *db.cant.lock() = None;
         // The list of the room it doesn't use (where that starts: a number in its first page): a copy without it.
         let unused = u32::from_be_bytes(std::fs::read(&at).unwrap()[32..36].try_into().unwrap()) as u64;
         assert!(unused > 1);
         let was = put(unused, &vec![0xff; page as usize]);
-        assert_ne!(db.conn.lock().query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
+        // (Through a connection of its own: the server's has that page as it was, in memory.)
+        assert_ne!(Connection::open(&at).unwrap().query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
         sound(&db.copy().unwrap());
         put(unused, &was);
         assert!(!std::fs::read_dir(&dir).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("backup-")), "a copy was left on the disk");
@@ -3088,6 +3125,7 @@ mod tests {
         let db = std::sync::Arc::new(Db::open(&dir.join(DB_FILE)).unwrap());
         {
             let c = db.conn.lock();
+            c.pragma_update(None, "synchronous", "OFF").unwrap();
             c.execute_batch("CREATE TABLE filler(n INTEGER PRIMARY KEY, what BLOB); BEGIN").unwrap();
             for n in 0..1000 {
                 c.execute("INSERT INTO filler VALUES (?1, randomblob(40000))", [n]).unwrap();

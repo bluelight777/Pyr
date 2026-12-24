@@ -182,7 +182,8 @@ pub async fn start(cfg: ServerConfig) -> Result<RunningServer> {
 /// Whether a file by this name is a copy of the database that a server was making for a backup as it was stopped:
 /// `backup-<sixteen digits and letters a to f>.db`. (One of digits alone is somebody's own, with a date for a name.)
 fn left_from_a_backup(name: &str) -> bool {
-    let tag = name.strip_prefix("backup-").and_then(|n| n.strip_suffix(".db"));
+    // (With what SQLite writes beside one as it's made.)
+    let tag = name.strip_prefix("backup-").and_then(|n| n.strip_suffix(".db").or(n.strip_suffix(".db-journal")));
     tag.is_some_and(|t| t.len() == 16 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && t.bytes().any(|b| b.is_ascii_lowercase()))
 }
 
@@ -314,7 +315,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mine = ["backup-monday.db", "backup-0123456789abcdef.db.old", "my-backup-0123456789abcdef.db", "backup-2026122403100000.db"];
-        for n in mine.into_iter().chain(["backup-0123456789abcdef.db", "backup-00ff00ff00ff00ff.db"]) {
+        for n in mine.into_iter().chain(["backup-0123456789abcdef.db", "backup-00ff00ff00ff00ff.db", "backup-00ff00ff00ff00ff.db-journal"]) {
             std::fs::write(dir.join(n), b"kept").unwrap();
         }
         let s = start(ServerConfig { data_dir: dir.clone(), bind: "127.0.0.1:0".parse().unwrap(), public_host: None, name: None }).await.unwrap();

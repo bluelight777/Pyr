@@ -701,6 +701,8 @@ pub struct BackupStatus {
     /// When the last one finished (ms since 1970).
     pub last_ok: Option<i64>,
     pub error: Option<String>,
+    /// It's been said that the last one is over a day old.
+    pub said_old: bool,
 }
 
 /// How the last bug report I sent went (the Report a bug window shows it).

@@ -4142,13 +4142,18 @@ async fn backup_item(hub: &Arc<Hub>, uid: &str, item: &str, send: &mut quinn::Se
     let boxed = |b: Vec<u8>| -> Bytes { Box::new(b) };
     let bytes: Result<Bytes, String> = match item {
         BACKUP_MANIFEST => {
-            let m = BackupManifest {
-                version: env!("CARGO_PKG_VERSION").to_string(),
-                made_at: pyr_proto::now_ms(),
-                name: hub.info().name,
-                files: hub.db.all_files().into_iter().filter(|(id, _)| hub.file_path(id).map(|p| p.is_file()).unwrap_or(false)).collect(),
-            };
-            serde_json::to_vec(&m).map(boxed).map_err(|e| e.to_string())
+            // (Every stored file's looked for on the disk: off those threads too.)
+            let hub = hub.clone();
+            let made = tokio::task::spawn_blocking(move || {
+                let m = BackupManifest {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                    made_at: pyr_proto::now_ms(),
+                    name: hub.info().name,
+                    files: hub.db.all_files().into_iter().filter(|(id, _)| hub.file_path(id).map(|p| p.is_file()).unwrap_or(false)).collect(),
+                };
+                serde_json::to_vec(&m).map_err(|e| e.to_string())
+            });
+            made.await.map_err(|e| e.to_string()).and_then(|r| r).map(boxed)
         }
         BACKUP_DATABASE => {
             // (Off the few threads that pass on everyone's voices, 0.16.28: a big one takes a moment to read.)

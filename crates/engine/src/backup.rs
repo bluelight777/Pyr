@@ -112,7 +112,11 @@ pub async fn run(shared: Arc<Shared>, key: String) -> Result<BackupInfo> {
         }
         b.running = true;
     }
+    let conn = shared.servers.lock().get(&key).and_then(|h| h.connection());
     let r = run_inner(&shared, &key).await;
+    // (One the connection cut short is made again once there's a connection: it says nothing of how backups go, and what was
+    // wrong before it still is.)
+    let cut = conn.is_some_and(|c| c.close_reason().is_some());
     {
         let mut st = shared.state.write();
         let b = st.backups.entry(key.clone()).or_default();
@@ -122,6 +126,7 @@ pub async fn run(shared: Arc<Shared>, key: String) -> Result<BackupInfo> {
                 b.last_ok = Some(i.last_backup);
                 b.error = None;
             }
+            Err(_) if cut => {}
             Err(e) => b.error = Some(format!("{e:#}")),
         }
     }
@@ -190,7 +195,7 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
     on_disk(move || {
         let latest = at.join("database").join("latest.db");
         let tmp = coming(&latest);
-        let copied = std::fs::copy(&newest, &tmp).and_then(|_| std::fs::OpenOptions::new().write(true).open(&tmp)?.sync_all());
+        let copied = std::fs::copy(&newest, &tmp).and_then(|_| Ok(flush(&std::fs::OpenOptions::new().write(true).open(&tmp)?)));
         done(&tmp, &latest, copied.with_context(|| format!("writing {}", latest.display())))?;
         prune(&at.join("database"));
         for d in ["", "identity", "files", "database"] {
@@ -239,7 +244,9 @@ async fn ask(conn: &quinn::Connection, item: &str) -> Result<(quinn::RecvStream,
     send.write_all(FILE_PREAMBLE).await?;
     send.write_all(&framing::encode(&FileRequest::Backup { item: item.to_string() })).await?;
     send.finish()?;
-    let reply: FileReply = tokio::time::timeout(Duration::from_secs(60), crate::net::read_frame(&mut recv))
+    // (A database is looked through and copied before there's an answer: a very big one takes minutes.)
+    let most = Duration::from_secs(if item == BACKUP_DATABASE { 600 } else { 60 });
+    let reply: FileReply = tokio::time::timeout(most, crate::net::read_frame(&mut recv))
         .await
         .map_err(|_| anyhow!("the server didn't answer"))??
         .ok_or_else(|| anyhow!("the server didn't answer"))?;
@@ -267,6 +274,14 @@ async fn get(conn: &quinn::Connection, item: &str) -> Result<Vec<u8>> {
 fn coming(to: &Path) -> PathBuf {
     let tag = u32::from_le_bytes(pyr_proto::crypto::random_bytes::<4>());
     to.with_extension(format!("{tag:08x}.partial"))
+}
+
+/// What's written is on the disk itself, as far as the disk will have it. (A drive somewhere else may not know how: what's
+/// written there is no worse for that.)
+fn flush(f: &std::fs::File) {
+    if let Err(e) = f.sync_all() {
+        tracing::debug!("a backup's file couldn't be flushed: {e}");
+    }
 }
 
 /// `tmp` is written, and `to` now; or, if it didn't work out, gone.
@@ -332,7 +347,8 @@ async fn take_in(shared: &Shared, mut recv: quinn::RecvStream, size: u64, tmp: &
     // a file can take its time too: whatever looks through new ones for viruses has a look then.)
     on_disk(move || {
         crate::config::slow_disk();
-        Ok(file.sync_all()?)
+        flush(&file);
+        Ok(())
     })
     .await
 }
@@ -355,7 +371,8 @@ fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     let tmp = coming(path);
     let mut f = new_private(&tmp)?;
-    let written = f.write_all(data).and_then(|()| f.sync_all());
+    let written = f.write_all(data);
+    flush(&f);
     drop(f);
     done(&tmp, path, written.with_context(|| format!("writing {}", path.display())))
 }
@@ -425,7 +442,9 @@ pub fn spawn_schedule(shared: Arc<Shared>, key: String, conn: quinn::Connection)
             if conn.close_reason().is_some() {
                 return;
             }
-            if can_back_up(&shared, &key) {
+            // (Not while one's being made already, by hand say.)
+            let making = shared.state.read_recursive().backups.get(&key).is_some_and(|b| b.running);
+            if can_back_up(&shared, &key) && !making {
                 let (mut last, name) = {
                     let st = shared.state.read_recursive();
                     (st.backups.get(&key).and_then(|b| b.last_ok), st.server(&key).map(|s| s.info.name.clone()).unwrap_or_default())
@@ -440,13 +459,14 @@ pub fn spawn_schedule(shared: Arc<Shared>, key: String, conn: quinn::Connection)
                     if let Err(e) = run(shared.clone(), key.clone()).await {
                         tracing::warn!("backup failed: {e:#}");
                         // Said once per run of failures, not every few minutes. One the connection cut short isn't one of
-                        // them: it's made again once there is a connection, and said if that goes wrong.
+                        // them (`run`): but if there's been no whole one for a day, that's said, once.
                         let cut = conn.close_reason().is_some();
+                        let old = last.is_some_and(|t| pyr_proto::now_ms() - t > 24 * 60 * 60 * 1000);
+                        let name = || shared.state.read_recursive().server(&key).map(|s| s.info.name.clone()).unwrap_or_default();
                         if !failing && !cut {
-                            let name = shared.state.read_recursive().server(&key).map(|s| s.info.name.clone()).unwrap_or_default();
-                            crate::errors::report(format!("Couldn't back up {name}: {e:#}"));
-                        } else if !failing && let Some(b) = shared.state.write().backups.get_mut(&key) {
-                            b.error = None;
+                            crate::errors::report(format!("Couldn't back up {}: {e:#}", name()));
+                        } else if cut && old && !std::mem::replace(&mut shared.state.write().backups.entry(key.clone()).or_default().said_old, true) {
+                            crate::errors::report(format!("{} hasn't been backed up for over a day: the connection's cut each time.", name()));
                         }
                     }
                 }
@@ -479,8 +499,12 @@ mod tests {
         }
         make("latest.db".into(), 0);
         make(format!("{}.0a1b2c3d.partial", at(3, 23)), 3);
+        // (As one was called before 0.16.28: by its date alone.)
+        make(format!("{}.partial", at(3, 22)), 3);
         make("coming.partial".into(), 0);
         prune(&dir);
+        let names = || std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
+        assert!(names().any(|n| n == format!("{}.db", at(3, 15))), "a whole copy went for one that isn't");
         sweep(&dir);
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         left.sort();
