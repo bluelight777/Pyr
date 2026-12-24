@@ -219,7 +219,7 @@ impl PyrApp {
 
     /// How big the skin's pointer is: it changes as the slider moves, and is kept when it's let go.
     fn cursor_size_row(&mut self, ui: &mut egui::Ui, s: &Settings, acts: &mut Vec<Act>) {
-        let Some(biggest) = self.looks.pointer_shown() else { return };
+        let Some(as_it_is) = self.looks.pointer_shown() else { return };
         ui.horizontal(|ui| {
             ui.set_min_height(40.0);
             ui.add_space(70.0);
@@ -241,12 +241,10 @@ impl PyrApp {
             if size != 100 && !held && ui.button("Reset").on_hover_text("The size the skin has it").clicked() {
                 acts.push(Act::CursorSize(100));
             }
-            // As big as it is on the screen.
-            let (texture, side) = biggest;
-            let full = texture.size_vec2();
-            let shown = full * (side * size as f32 / 100.0 / full.max_elem().max(1.0));
+            // As it is on the screen, pixel for pixel.
+            let shown = as_it_is.size_vec2() / ui.ctx().pixels_per_point();
             let (r, _) = ui.allocate_exact_size(vec2(shown.x, shown.y.max(30.0)), Sense::hover());
-            ui.painter().image(texture.id(), Rect::from_center_size(r.center(), shown), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+            ui.painter().image(as_it_is.id(), Rect::from_center_size(r.center(), shown), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
         });
     }
 
@@ -330,7 +328,8 @@ impl PyrApp {
                 }
             };
             crate::menu::header(ui, "Pyr's cursors");
-            let sheet = self.looks.sets_picture(ui.ctx());
+            let side = 37.0;
+            let sheet = self.looks.sets_picture(ui.ctx(), side);
             let rows = ALL.len().div_ceil(ACROSS);
             let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), rows as f32 * (cell.y + gap)), Sense::hover());
             for (i, set) in ALL.iter().enumerate() {
@@ -348,7 +347,10 @@ impl PyrApp {
                     let (w, h) = (1.0 / (2 * ACROSS) as f32, 1.0 / rows as f32);
                     for k in 0..2 {
                         let uv = Rect::from_min_size(egui::pos2((2 * x + k) as f32 * w, y as f32 * h), vec2(w, h));
-                        let at = Rect::from_min_size(egui::pos2(r.center().x - 38.0 + 39.0 * k as f32, r.top() + 7.0), vec2(37.0, 37.0));
+                        // (On whole pixels, as it was made.)
+                        let ppp = ui.ctx().pixels_per_point();
+                        let whole = |v: f32| (v * ppp).round() / ppp;
+                        let at = Rect::from_min_size(egui::pos2(whole(r.center().x - 38.0 + 39.0 * k as f32), whole(r.top() + 7.0)), vec2(whole(side), whole(side)));
                         paint.image(t.id(), at, uv, Color32::WHITE);
                     }
                 }
@@ -474,7 +476,7 @@ impl PyrApp {
                 let n = all.len() as f32;
                 for (i, t) in all.into_iter().enumerate() {
                     let size = t.size_vec2();
-                    let k = 24.0 / size.max_elem().max(1.0);
+                    let k = crate::looks::PREVIEW / size.max_elem().max(1.0);
                     let at = mid + vec2((i as f32 - (n - 1.0) / 2.0) * 26.0, 0.0);
                     paint.image(t.id(), Rect::from_center_size(at, size * k), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                 }

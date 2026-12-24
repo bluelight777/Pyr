@@ -45,6 +45,8 @@ def one(name):
     N = first.size[0]
     a, b = cells(first), cells(hands.resize((N, N), Image.LANCZOS) if hands.size[0] != N else hands)
     parts = [a[0], b[1], a[2], b[3]]; n = N // 2
+    # (The dragon's arrow has a rim of its own since its tip was straightened: Blue, "the tip of this arrow is bent".)
+    if name == 'dragon': parts[0] = cells(Image.open('raw/dragon.png').convert('RGBA'))[0]
     boxes, hots = [], []
     for k, c in enumerate(parts):
         a = np.asarray(c)[..., 3] / 255.0

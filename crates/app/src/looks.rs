@@ -88,6 +88,8 @@ struct Worn {
     pointers: Vec<Pointer>,
     /// The scale (the screen's, and mine) the pointers were last made for.
     pointers_at: f32,
+    /// The first of them as it was made for that, to show it as it is.
+    first: Option<egui::TextureHandle>,
 }
 
 /// A skin's mouse pointer: its picture as it came, and how it's shown.
@@ -97,9 +99,13 @@ struct Pointer {
     at: [u32; 2],
     /// The longer side, at a screen's 100%.
     size: f32,
-    /// To show it in Pyr's own pages.
+    /// To show it in Pyr's own pages, [`PREVIEW`] big.
     texture: egui::TextureHandle,
 }
+
+/// How big a pointer's shown on its row, in points: its picture's made for that (made smaller by the graphics card, its
+/// edges break up).
+pub const PREVIEW: f32 = 24.0;
 
 /// A skin's files, checked.
 struct Read {
@@ -226,27 +232,39 @@ fn at_size(img: &image::RgbaImage, at: [u32; 2], side: f32, least: u32) -> (imag
         // Pixel art stays sharp.
         return (image::imageops::resize(img, nw, nh, image::imageops::FilterType::Nearest), at);
     }
-    // Resized with its colors weighed by how solid they are, or the edges come out dark.
-    let mut f = image::Rgba32FImage::from_fn(w, h, |x, y| {
+    (resized(img, nw, nh), at)
+}
+
+/// `img` at another size, its colors weighed by how solid they are, or the edges come out dark.
+fn resized(img: &image::RgbaImage, nw: u32, nh: u32) -> image::RgbaImage {
+    let mut f = image::Rgba32FImage::from_fn(img.width(), img.height(), |x, y| {
         let p = img.get_pixel(x, y).0.map(|v| v as f32 / 255.0);
         image::Rgba([p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]])
     });
     f = image::imageops::resize(&f, nw, nh, image::imageops::FilterType::CatmullRom);
-    let out = image::RgbaImage::from_fn(nw, nh, |x, y| {
+    image::RgbaImage::from_fn(nw, nh, |x, y| {
         let p = f.get_pixel(x, y).0;
         let a = p[3].clamp(0.0, 1.0);
         let c = |v: f32| if a > 0.0 { (v / a * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
         image::Rgba([c(p[0]), c(p[1]), c(p[2]), (a * 255.0).round() as u8])
-    });
-    (out, at)
+    })
+}
+
+fn color_image(img: &image::RgbaImage) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
 }
 
 impl Pointer {
     fn new(ctx: &egui::Context, name: &str, picture: image::RgbaImage, at: [u32; 2], size: f32) -> Pointer {
-        let image = egui::ColorImage::from_rgba_unmultiplied([picture.width() as usize, picture.height() as usize], picture.as_raw());
         // (Small enough to be pixel art: kept sharp.)
-        let how = if picture.width().max(picture.height()) <= 32 { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR };
-        let texture = ctx.load_texture(format!("skin-pointer-{name}"), image, how);
+        let long = picture.width().max(picture.height()).max(1);
+        let k = PREVIEW * ctx.pixels_per_point() / long as f32;
+        let side = |v: u32| ((v as f32 * k).round() as u32).max(1);
+        let texture = if long <= 32 || k >= 1.0 {
+            ctx.load_texture(format!("skin-pointer-{name}"), color_image(&picture), if long <= 32 { egui::TextureOptions::NEAREST } else { egui::TextureOptions::LINEAR })
+        } else {
+            ctx.load_texture(format!("skin-pointer-{name}"), color_image(&resized(&picture, side(picture.width()), side(picture.height()))), egui::TextureOptions::LINEAR)
+        };
         Pointer { icons: stands_for(name), picture, at, size, texture }
     }
 }
@@ -274,8 +292,8 @@ pub struct Looks {
     /// the pointer meanwhile. And the one that's up for that.
     pub try_pointer: Option<String>,
     tried: Option<(String, Vec<Pointer>)>,
-    /// The picture they're all on, while they're chosen from (and a little after).
-    sets_picture: Option<(egui::TextureHandle, Instant)>,
+    /// The picture they're all on, while they're chosen from (and a little after), and how many pixels each has there.
+    sets_picture: Option<(egui::TextureHandle, u32, Instant)>,
     preview_checked: Option<Instant>,
     preview_stamp: Option<String>,
 }
@@ -429,21 +447,24 @@ impl Looks {
         toast
     }
 
-    /// The picture with all of Pyr's own sets of pointers, to choose from (cursor_sets.rs).
-    pub fn sets_picture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        if self.sets_picture.is_none() {
+    /// The picture with all of Pyr's own sets of pointers, to choose from (cursor_sets.rs), each `side` points big.
+    pub fn sets_picture(&mut self, ctx: &egui::Context, side: f32) -> Option<egui::TextureHandle> {
+        let px = ((side * ctx.pixels_per_point()).round() as u32).max(1);
+        if self.sets_picture.as_ref().is_none_or(|p| p.1 != px) {
             let img = image::load_from_memory(crate::cursor_sets::ALL_PICTURE).ok()?.to_rgba8();
-            let img = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], &img);
-            self.sets_picture = Some((ctx.load_texture("cursor-sets", img, egui::TextureOptions::LINEAR), Instant::now()));
+            let across = 2 * crate::cursor_sets::ACROSS as u32;
+            let was = img.width() / across;
+            let img = if px < was { resized(&img, px * across, px * (img.height() / was)) } else { img };
+            self.sets_picture = Some((ctx.load_texture("cursor-sets", color_image(&img), egui::TextureOptions::LINEAR), px, Instant::now()));
         }
-        let (t, seen) = self.sets_picture.as_mut()?;
+        let (t, _, seen) = self.sets_picture.as_mut()?;
         *seen = Instant::now();
         Some(t.clone())
     }
 
     /// Puts up the pointers being tried on, or takes them off again.
     fn try_on_pointer(&mut self, ctx: &egui::Context) {
-        if self.sets_picture.as_ref().is_some_and(|(_, seen)| seen.elapsed() > Duration::from_secs(10)) {
+        if self.sets_picture.as_ref().is_some_and(|(.., seen)| seen.elapsed() > Duration::from_secs(10)) {
             self.sets_picture = None;
         }
         let want = self.try_pointer.take();
@@ -482,7 +503,7 @@ impl Looks {
         engine.set_skin_sounds(r.sounds);
         crate::meter::wear(r.visualizer.as_ref());
         let pointers = r.pointers.into_iter().map(|(name, picture, at, size)| Pointer::new(ctx, name, picture, at, size)).collect();
-        self.worn = Some(Worn { what: String::new(), picture, fonts, pointers, pointers_at: 0.0 });
+        self.worn = Some(Worn { what: String::new(), picture, fonts, pointers, pointers_at: 0.0, first: None });
     }
 
     /// Hands the pointers over at the size I want on the screen Pyr's on (again when either changes).
@@ -495,14 +516,14 @@ impl Looks {
             return;
         }
         w.pointers_at = scale;
+        // (Neither side under a point: Wayland closes a program that shows a pointer with no width.)
+        let made = |p: &Pointer| at_size(&p.picture, p.at, (p.size * scale).round().clamp(8.0, MAX_POINTER), screens.ceil() as u32);
+        w.first = w.pointers.first().map(|p| ctx.load_texture("pointer-as-it-is", color_image(&made(p).0), egui::TextureOptions::LINEAR));
+        let up = self.tried.as_ref().map_or(&w.pointers, |t| &t.1);
         eframe::cursors::set(
-            self.tried
-                .as_ref()
-                .map_or(&w.pointers, |t| &t.1)
-                .iter()
+            up.iter()
                 .map(|p| {
-                    // (Neither side under a point: Wayland closes a program that shows a pointer with no width.)
-                    let (img, at) = at_size(&p.picture, p.at, (p.size * scale).round().clamp(8.0, MAX_POINTER), screens.ceil() as u32);
+                    let (img, at) = made(p);
                     eframe::cursors::Pointer { icons: p.icons, size: [img.width() as u16, img.height() as u16], rgba: img.into_raw(), at }
                 })
                 .collect(),
@@ -514,9 +535,9 @@ impl Looks {
         self.worn.as_ref()?.picture.as_ref()
     }
 
-    /// The first of the pointers worn now, and how long its longer side is at 100%.
-    pub fn pointer_shown(&self) -> Option<(egui::TextureHandle, f32)> {
-        self.worn.as_ref()?.pointers.first().map(|p| (p.texture.clone(), p.size))
+    /// The first of the pointers worn now, as it is on the screen: a pixel of it is one of the screen's.
+    pub fn pointer_shown(&self) -> Option<egui::TextureHandle> {
+        self.worn.as_ref()?.first.clone()
     }
 
     /// The pointers worn now, to show.

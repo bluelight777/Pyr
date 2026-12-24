@@ -54,7 +54,7 @@ pub static ALL: [Set; 24] = [
     painted!("slime", "Slime", [[9, 4], [48, 5], [63, 63], [64, 63]]),
     painted!("sakura", "Sakura", [[5, 4], [46, 6], [64, 63], [64, 64]]),
     painted!("knight", "Knight", [[3, 3], [46, 6], [64, 64], [64, 63]]),
-    painted!("dragon", "Dragon", [[4, 4], [51, 5], [63, 63], [64, 63]]),
+    painted!("dragon", "Dragon", [[4, 3], [51, 5], [63, 63], [64, 63]]),
     painted!("wizard", "Wizard", [[18, 13], [48, 10], [64, 63], [64, 64]]),
     painted!("bones", "Bones", [[5, 4], [46, 6], [64, 64], [64, 64]]),
     painted!("cat", "Cat", [[9, 4], [48, 5], [63, 64], [64, 64]]),

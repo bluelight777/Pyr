@@ -107,6 +107,8 @@ fn keep(window: Rect, r: Rect) -> [i32; 3] {
     [r.width().round() as i32, from(window.left(), window.right(), r.left(), r.right()), from(window.top(), window.bottom(), r.top(), r.bottom())]
 }
 
+const HOLDS: [[i8; 2]; 8] = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]];
+
 /// Where it's taken hold of to pull it by `by` (see [`Pull`]).
 fn hold(all: Rect, by: [i8; 2]) -> Rect {
     let span = |v: i8, low: f32, high: f32, deep: f32| match v {
@@ -343,10 +345,11 @@ impl PyrApp {
         if let Some(t) = &mut self.tube {
             t.seen = pass;
         }
-        self.tube_picture(ui, r, round, still, "card");
+        self.tube_picture(ui, r, round, still, "card", false);
     }
 
-    fn tube_picture(&mut self, ui: &mut egui::Ui, r: Rect, round: CornerRadius, still: Option<(egui::TextureId, Rect)>, wher: &'static str) {
+    /// (`taken`: the pointer's on something over it, or holding on to that: it hears nothing of it.)
+    fn tube_picture(&mut self, ui: &mut egui::Ui, r: Rect, round: CornerRadius, still: Option<(egui::TextureId, Rect)>, wher: &'static str, taken: bool) {
         let Some(t) = &mut self.tube else { return };
         let ctx = ui.ctx().clone();
         let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
@@ -381,7 +384,7 @@ impl PyrApp {
         }
         // The mouse on it is its own.
         let resp = ui.interact(r, ui.id().with(("tube", wher)), Sense::click_and_drag());
-        let over = resp.contains_pointer() || resp.is_pointer_button_down_on();
+        let over = !taken && (resp.contains_pointer() || resp.is_pointer_button_down_on());
         let k = vec2(t.size.w as f32 / r.width().max(1.0), t.size.h as f32 / r.height().max(1.0));
         let within = |q: Pos2| (((q.x - r.left()) * k.x).round() as i32, ((q.y - r.top()) * k.y).round() as i32);
         let (at, pressed, released) = ctx.input(|i| {
@@ -499,7 +502,7 @@ impl PyrApp {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
             let r = ui.max_rect();
-            self.tube_picture(ui, r, CornerRadius::ZERO, None, "full");
+            self.tube_picture(ui, r, CornerRadius::ZERO, None, "full", false);
         });
         true
     }
@@ -589,13 +592,14 @@ impl PyrApp {
             let ink = if b.hovered() { theme::LINK() } else { theme::TEXT() };
             crate::emoji::paint_text(&p, pos2(words.left(), words.center().y), Align2::LEFT_CENTER, &title, theme::font(13.0), ink, Some(words.width()));
             let low = CornerRadius { nw: 0, ne: 0, ..theme::r(10) };
-            self.tube_picture(ui, Rect::from_min_max(strip.left_bottom(), all.max), low, None, "corner");
-
-            // Its edges and corners, to pull it by (over the video's own part of it, which hears nothing of that).
+            // Its edges and corners, to pull it by. The video's own page is under them, and hears nothing of that: a corner let
+            // go of was a click on it, and paused it. (What it has hold of itself it keeps, its bar dragged out to there.)
+            let at = ui.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()));
+            let taken = pull.is_some() || at.is_some_and(|p| HOLDS.iter().any(|by| hold(all, *by).contains(p)));
+            self.tube_picture(ui, Rect::from_min_max(strip.left_bottom(), all.max), low, None, "corner", taken);
             let mut hot = pull.map(|p| p.by);
-            let holds = [[-1, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1i8]];
-            for by in holds {
-                let h = ui.interact(hold(all, by), ui.id().with(("pull", by)), Sense::drag());
+            for by in HOLDS {
+                let h = ui.interact(hold(all, by), ui.id().with(("pull", by)), Sense::click_and_drag());
                 if let Some(held) = took(ui, &h) {
                     pull = Some(Pull { by, was: all, held });
                 }
@@ -772,7 +776,7 @@ mod tests {
     fn its_pulled_by_its_edges() {
         let window = Rect::from_min_max(pos2(0.0, 24.0), pos2(1200.0, 820.0));
         let was = Rect::from_min_size(pos2(500.0, 300.0), boxed(320.0));
-        for by in [[-1i8, 0], [1, 0], [0, -1], [0, 1], [-1, -1], [1, -1], [-1, 1], [1, 1]] {
+        for by in HOLDS {
             let held = was.center() + vec2(by[0] as f32 * was.width(), by[1] as f32 * was.height()) / 2.0;
             let pull = Pull { by, was, held };
             assert!(hold(was, by).contains(held - vec2(by[0] as f32, by[1] as f32)), "{by:?}: it's taken hold of there");
