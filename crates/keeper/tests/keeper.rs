@@ -320,6 +320,17 @@ fn a_skins_mouse_pointer_goes_up_for_the_pyrs_that_know_it() {
     };
     assert_eq!((seen("0.16.28"), seen("0.16.27")), (vec!["sunset 1.1".to_string()], vec!["sunset 1.1".to_string()]));
     assert_eq!((seen("0.16.26"), seen("0.13.28")), (vec!["sunset 1.0".to_string()], vec!["sunset 1.0".to_string()]), "older ones keep the one they can wear");
+    // Whoever passes the list on has both: a Keeper that's lost what it knew, starting from what's up, and one it's taken
+    // into whole (as `library endorse` signs it).
+    let whole = library::open_whole(&std::fs::read_to_string(web.join("index3.json")).unwrap(), &release.user_id()).unwrap();
+    let both = |lib: &library::Library| lib.skins.iter().map(|s| format!("{} {}", s.id, s.version)).collect::<Vec<_>>();
+    assert_eq!(both(&whole), ["sunset 1.1", "sunset 1.0"]);
+    std::fs::remove_file(k.cfg.state_dir.join("state.json")).unwrap();
+    let again = Keeper::new(k.cfg.clone(), &claude, &FakeBuild).unwrap();
+    assert_eq!(both(&again.state.library), ["sunset 1.1", "sunset 1.0"]);
+    let mut taken = pyr_keeper::State::default();
+    pyr_keeper::keeper::merge(&mut taken, whole);
+    assert_eq!(both(&taken.library), ["sunset 1.1", "sunset 1.0"]);
     let plain = submit(&db, &mara, "Sunset", "skin", "1.2", skin1, src(&[("skin.json", &skin_json("1.2", "#ff9a3d"))]));
     k.pass().unwrap();
     assert_eq!(status(&db, plain).0, SubmissionStatus::Listed, "{:?}", status(&db, plain));

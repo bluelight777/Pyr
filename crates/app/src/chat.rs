@@ -239,7 +239,12 @@ impl PyrApp {
         // here counts as read while the window is in front, and anywhere else as unread. Said
         // again while it has unread messages, which clears them once the window is in front.
         let here = (key.clone(), channel);
-        if s.unread.contains(&channel) || s.mentions.contains_key(&channel) || self.ui.active_view.as_ref() != Some(&here) {
+        if self.compact.aside() {
+            // (Compact mode's window, opened out for Settings, say: it's only behind them, and nobody asked for it.)
+            if self.ui.active_view.is_some() {
+                acts.push(Act::ClearActive);
+            }
+        } else if s.unread.contains(&channel) || s.mentions.contains_key(&channel) || self.ui.active_view.as_ref() != Some(&here) {
             acts.push(Act::SetActive { key: key.clone(), channel });
             self.ui.active_view = Some(here);
         }

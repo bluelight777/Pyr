@@ -84,13 +84,77 @@ struct Open {
     channel: Option<ChannelId>,
 }
 
-/// The size the window's been told to be, when, when it was last told, and for how long it's waited for.
+/// How big the window's been told to be, and where: told again till it is.
 #[derive(Clone, Copy, Debug)]
 struct Due {
+    /// Its size, and the least it may be (points); its corner, in the screens' pixels (none: wherever it is).
     size: Vec2,
+    least: Vec2,
+    at: Option<Pos2>,
+    /// Whether it's to be maximized, there.
+    maximized: bool,
+    /// When it was told, when last, and for how long it's waited for.
     since: f64,
     told: f64,
     wait: f64,
+    /// How many pixels a point was then: what it's told is made pixels by the screen it's on as it hears it, and the place
+    /// or the size is the wrong one where that's another.
+    ppp: f32,
+    /// How often it was told its place again.
+    tries: u8,
+    /// It's as big as it was told: there's something to draw it for.
+    sized: bool,
+}
+
+impl Due {
+    /// What the window's told. (`grows`: moved first, then made bigger. The other way round, most of it might be on the next
+    /// screen for a moment, which may have another scale. Made smaller, it's the size first, for the same reason.)
+    fn tell(&self, grows: bool) -> Vec<ViewportCommand> {
+        let place = self.at.map(|at| ViewportCommand::OuterPosition(at / self.ppp));
+        let size = [ViewportCommand::MinInnerSize(self.least), ViewportCommand::InnerSize(self.size)];
+        if grows { place.into_iter().chain(size).collect() } else { size.into_iter().chain(place).collect() }
+    }
+
+    /// What it's told again: `ppp` is what a point is on the screen it's on by now, `at` its corner where its place is to be
+    /// made sure of (pixels).
+    fn again(&mut self, now: f64, ppp: f32, maximized: bool, at: Option<Pos2>) -> Vec<ViewportCommand> {
+        let other = (ppp - self.ppp).abs() > 0.001;
+        self.ppp = ppp;
+        // (Maximized, it takes no size and no place. Not that it is on Wayland till the desktop's said so, and no more till
+        // it's said it isn't: it's told then.)
+        if maximized {
+            return if other { vec![ViewportCommand::MinInnerSize(self.least)] } else { Vec::new() };
+        }
+        if other {
+            self.told = now;
+            return self.tell(false);
+        }
+        if !self.sized && now - self.told > 0.1 {
+            self.told = now;
+            return vec![ViewportCommand::InnerSize(self.size)];
+        }
+        if self.off(at) && self.tries < 4 {
+            self.tries += 1;
+            return self.at.map(|at| ViewportCommand::OuterPosition(at / ppp)).into_iter().collect();
+        }
+        Vec::new()
+    }
+
+    /// It isn't where it was told to be.
+    fn off(&self, at: Option<Pos2>) -> bool {
+        self.at.zip(at).is_some_and(|(told, at)| (told - at).abs().max_elem() > 2.0)
+    }
+
+    /// A frame on the way: what it's told again, and whether it's there (or has been waited for for long enough). `width`
+    /// is how wide it is by now, in points; the rest as `again` has it.
+    fn step(&mut self, now: f64, slim: bool, width: f32, ppp: f32, maximized: bool, at: Option<Pos2>) -> (Vec<ViewportCommand>, bool) {
+        let over = now - self.since > self.wait;
+        // (Maximized still, it's wide enough for the full one, and not that yet.)
+        self.sized |= over || maximized == self.maximized && there(slim, self.size.x, width);
+        let again = if over { Vec::new() } else { self.again(now, ppp, maximized, at) };
+        let done = over || self.sized && again.is_empty() && (!self.off(at) || self.tries >= 4);
+        (again, done)
+    }
 }
 
 #[derive(Default)]
@@ -99,13 +163,16 @@ pub(crate) struct Compact {
     on: bool,
     /// Looked at the settings yet.
     begun: bool,
-    /// It's the slim one's turn still, but it's opened out for something that needs the room (Settings...): it folds back
-    /// after, to the page it was on.
+    /// It's the slim one's turn, but it's opened out for something that needs the room (Settings...): it folds after, and to
+    /// the page it was on if it was the slim one before.
     aside: bool,
+    kept: bool,
     /// The full window as it was when it was folded, and what was open in it that the slim one doesn't show.
     full: Option<Spot>,
     apps: bool,
     casino: bool,
+    /// The call's stage was what it showed (over the casino, if that was open too).
+    stage: bool,
     /// A channel's chat is open over the channels; who's in it, over that; and the friends' half of the messages.
     reading: bool,
     people: bool,
@@ -125,8 +192,10 @@ pub(crate) struct Compact {
     on_top: bool,
     /// When it last folded or opened out: it comes up out of the dark then.
     changed: Option<f64>,
-    /// The size the window's on its way to: till it's there, nothing's drawn in it.
+    /// The size and the place the window's on its way to: till it's as big, nothing's drawn in it.
     due: Option<Due>,
+    /// What a point was on the screen it was last on, as Windows has it (not zoomed).
+    scale: Option<f32>,
     /// It's on its way out of full screen, to be folded, since when.
     leaving: Option<f64>,
 }
@@ -134,6 +203,31 @@ pub(crate) struct Compact {
 impl Compact {
     pub(crate) fn on(&self) -> bool {
         self.on
+    }
+
+    /// The window's opened out only for as long as something needs the room: what's behind that isn't being read.
+    pub(crate) fn aside(&self) -> bool {
+        self.aside
+    }
+
+    /// Folded out of the full window, it's the channels first: who's in voice is what it's for.
+    fn start(&mut self) {
+        (self.reading, self.people, self.channel) = (false, false, None);
+        (self.page, self.turn) = (Page::Channels, None);
+    }
+
+    /// The channel that's open by now, which something else may have seen to: a message gone to, a notice (it's shown); or
+    /// it's gone, or hidden from me, and there's another in its place (nobody asked for that: it's the channels then).
+    fn follow(&mut self, now: Option<(String, ChannelId)>, still: impl Fn(&(String, ChannelId)) -> bool) {
+        if let (Some(was), Some(now)) = (&self.channel, &now)
+            && was != now
+        {
+            let still = still(was);
+            if !still || was.0 == now.0 {
+                (self.reading, self.people) = (still, false);
+            }
+        }
+        self.channel = now;
     }
 
     /// Something opened a conversation: it's what's shown.
@@ -233,8 +327,16 @@ fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
 /// (pixels); or, with none there, on the one that has `or`. It's as big as that screen makes it, not the one it comes from,
 /// whose points are `ppp` pixels.
 fn on_screen(at: Pos2, size: Vec2, ppp: f32, zoom: f32, or: Option<Pos2>, screen_at: impl Fn(Pos2) -> Option<(Rect, Option<f32>)>) -> Option<Pos2> {
-    let (room, scale) = screen_at(under_top(Rect::from_min_size(at, size * ppp), ppp)).or_else(|| screen_at(or?))?;
-    Some(kept_in(room, at, size * scale.map_or(ppp, |s| s * zoom)))
+    let pixels = |scale: Option<f32>| scale.map_or(ppp, |s| s * zoom);
+    let as_big = |k: f32| screen_at(under_top(Rect::from_min_size(at, size * k), k));
+    // How big it is there, and so where its middle is, is up to the screen that has it: whichever scale has it on a screen
+    // of that very scale. This one's first, then the one its corner is on, and those Windows offers. (By this one's alone,
+    // one by the right edge of a screen of half the scale had its middle on none.)
+    let corner = screen_at(at + Vec2::splat(16.0)).map(|(_, s)| pixels(s));
+    let offered = [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0, 3.5, 4.0, 5.0].map(|s| s * zoom);
+    let there = std::iter::once(ppp).chain(corner).chain(offered).find_map(|k| as_big(k).filter(|(_, s)| (pixels(*s) - k).abs() < 0.01));
+    let (room, scale) = there.or_else(|| as_big(ppp)).or_else(|| screen_at(or?))?;
+    Some(kept_in(room, at, size * pixels(scale)))
 }
 
 /// The middle of a window's top (pixels), which says what screen it's on. (Maximized, its corner is a little off that, by
@@ -434,14 +536,15 @@ impl PyrApp {
             self.compact.on_top = set.compact && set.compact_on_top && can_place();
             if set.compact {
                 self.compact.changed = Some(ctx.input(|i| i.time));
-                if let Some(at) = self.slim_place(ctx, &set, size_kept(&set)) {
-                    ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at / ctx.pixels_per_point()));
+                let size = size_kept(&set);
+                if let Some(at) = self.slim_place(ctx, &set, size) {
+                    self.resize(ctx, size, SLIM_LEAST, Some(at), false, false, 0.35);
                 }
             }
         }
         // (The full window was chosen while it was only opened out for a while: what was put away comes back.)
         if self.compact.aside && !set.compact {
-            self.compact.aside = false;
+            (self.compact.aside, self.compact.kept) = (false, false);
             self.ui.plugins_open |= std::mem::take(&mut self.compact.apps);
         }
         // An app opened, or the casino (a game or a table joined): they're the full window's. (From Settings too, which had
@@ -453,16 +556,23 @@ impl PyrApp {
             if self.compact.on {
                 self.unfold(ctx, false);
             }
-            self.compact.aside = false;
+            (self.compact.aside, self.compact.kept) = (false, false);
             return;
         }
         // (Once it's opened out for one dialog, it stays till there's none: one that asks about what another shows, say.)
         let needs = nobody || self.ui.dialog.as_ref().is_some_and(|d| self.compact.aside || !fits(d)) || self.ui.avatar_crop.is_some() || self.ui.new_prop.is_some();
+        // (Compact's chosen in Settings: the window's only opened out for that from here on, as it is when they're opened from
+        // the slim one, so an app or the casino opened from there is as one opened from that. What's open already is put away.)
+        if set.compact && needs && !self.compact.on && !self.compact.aside {
+            (self.compact.aside, self.compact.kept) = (true, false);
+            self.compact.apps |= std::mem::take(&mut self.ui.plugins_open);
+            self.compact.casino = self.poker.open.is_some();
+        }
         match (set.compact && !needs, self.compact.on) {
             (true, false) if self.leaving_full_screen(ctx) => {}
             (true, false) => self.fold(ctx, &set),
             (false, true) => self.unfold(ctx, set.compact),
-            _ => {}
+            _ => self.compact.leaving = None,
         }
         // Over the other windows, while it's the slim one and wanted there.
         let top = self.compact.on && set.compact_on_top && can_place();
@@ -471,7 +581,26 @@ impl PyrApp {
             ctx.send_viewport_cmd(ViewportCommand::WindowLevel(if top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
         }
         if self.compact.on {
+            self.other_screen(ctx);
             self.keep_place(ctx, &set);
+        }
+    }
+
+    /// The slim window's been dragged to a screen of another scale. The least it may be is told in pixels, so it's told by
+    /// this one's: made for a bigger scale, it had the window wider there than it was.
+    fn other_screen(&mut self, ctx: &egui::Context) {
+        let scale = ctx.native_pixels_per_point();
+        let other = std::mem::replace(&mut self.compact.scale, scale).is_some_and(|s| Some(s) != scale);
+        if !other || self.compact.due.is_some() {
+            return;
+        }
+        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(SLIM_LEAST));
+        let was = self.compact.seen.map(|(was, _)| was).filter(|was| !was.maximized);
+        if let (Some(was), Some((now, _))) = (was, Self::spot(ctx))
+            && !now.maximized
+            && (was.size - now.size).abs().max_elem() > 2.0
+        {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(was.size));
         }
     }
 
@@ -524,17 +653,16 @@ impl PyrApp {
         self.compact.on = true;
         self.compact.apps |= std::mem::take(&mut self.ui.plugins_open);
         self.compact.casino = self.poker.open.is_some();
+        self.compact.stage = self.ui.call_view;
         self.compact.changed = Some(ctx.input(|i| i.time));
         self.ui.server_menu = None;
         egui::Popup::close_all(ctx);
         // (Back from a window that needed room: that one's place is the full one's from now on, if it was moved, and what was
         // open is as it was.)
         self.compact.full = Some(now);
-        if !std::mem::take(&mut self.compact.aside) {
-            self.compact.reading = false;
-            self.compact.people = false;
-            (self.compact.page, self.compact.turn) = (Page::Channels, None);
-            // Out of a direct message, it's the channels first: who's in voice is what it's for.
+        self.compact.aside = false;
+        if !std::mem::take(&mut self.compact.kept) {
+            self.compact.start();
             self.ui.home = false;
         }
         if now.maximized {
@@ -546,14 +674,14 @@ impl PyrApp {
             let at = by_the_corner(outer, whole * ppp);
             now.at.map(|_| on_screen(at, whole, ppp, zoom, Some(under_top(outer, ppp)), screen_at).unwrap_or(at))
         });
-        self.resize(ctx, size, SLIM_LEAST, at, now.maximized);
+        self.resize(ctx, size, SLIM_LEAST, at, false, false, if now.maximized { 0.8 } else { 0.35 });
     }
 
     /// (`aside`: only for something that needs the room.)
     fn unfold(&mut self, ctx: &egui::Context, aside: bool) {
         let Some((now, outer)) = Self::spot(ctx) else { return };
         self.compact.on = false;
-        self.compact.aside = aside;
+        (self.compact.aside, self.compact.kept) = (aside, aside);
         self.compact.changed = Some(ctx.input(|i| i.time));
         self.compact.seen = None;
         self.compact.turn = None;
@@ -576,42 +704,48 @@ impl PyrApp {
             let was = was.at.and_then(|at| on_screen(at, whole, ppp, zoom, None, screen_at));
             was.or_else(|| on_screen(here, whole, ppp, zoom, Some(under_top(outer, ppp)), screen_at)).unwrap_or(here)
         });
-        self.resize(ctx, size, FULL_LEAST, at, now.maximized);
+        self.resize(ctx, size, FULL_LEAST, at, true, was.maximized, if now.maximized { 0.8 } else { 0.35 });
         if was.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(true));
         }
     }
 
-    /// Tells the window to be `size` big, and where to go (pixels). (`slow`: it was maximized, which takes a while to be over.)
-    fn resize(&mut self, ctx: &egui::Context, size: Vec2, least: Vec2, at: Option<Pos2>, slow: bool) {
+    /// Tells the window to be `size` big, and where to go (pixels); `grows`, to be bigger than it is, and `maximized`, to be
+    /// that after. It's waited for for `wait` seconds (longer when it was maximized, which takes a while to be over).
+    #[allow(clippy::too_many_arguments)]
+    fn resize(&mut self, ctx: &egui::Context, size: Vec2, least: Vec2, at: Option<Pos2>, grows: bool, maximized: bool, wait: f64) {
         let now = ctx.input(|i| i.time);
-        self.compact.due = Some(Due { size, since: now, told: now, wait: if slow { 0.8 } else { 0.35 } });
-        ctx.send_viewport_cmd(ViewportCommand::MinInnerSize(least));
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
-        if let Some(at) = at {
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at / ctx.pixels_per_point()));
-        }
+        let due = Due { size, least, at, maximized, since: now, told: now, wait, ppp: ctx.pixels_per_point(), tries: 0, sized: false };
+        due.tell(grows).into_iter().for_each(|c| ctx.send_viewport_cmd(c));
+        self.compact.due = Some(due);
         ctx.request_repaint();
     }
 
     /// Whether the window's still on its way to the size it was told, a few frames: it's dark till it's there. (One in a
     /// place the desktop gives it, tiled, never gets there: it's drawn after a moment all the same.)
     pub(crate) fn compact_settling(&mut self, ctx: &egui::Context) -> bool {
+        let slim = self.compact.on;
         let Some(due) = &mut self.compact.due else { return false };
-        let (now, maximized) = ctx.input(|i| (i.time, i.viewport().maximized == Some(true)));
-        if there(self.compact.on, due.size.x, ctx.content_rect().width()) || now - due.since > due.wait {
-            self.compact.due = None;
+        let ppp = ctx.pixels_per_point();
+        let (now, maximized, at) = ctx.input(|i| (i.time, i.viewport().maximized.unwrap_or(due.maximized), i.viewport().outer_rect.map(|r| r.min * ppp)));
+        // (Its place is made sure of on Windows alone, where each screen may have a scale of its own.)
+        let at = at.filter(|_| cfg!(windows) && !maximized);
+        let was = due.sized;
+        let (again, done) = due.step(now, slim, ctx.content_rect().width(), ppp, maximized, at);
+        let sized = due.sized;
+        if sized && !was {
             self.compact.changed = Some(now);
-            return false;
         }
-        // (On Wayland one that was maximized takes no size till the desktop has said that's over: it's told again.)
-        if !maximized && now - due.told > 0.1 {
-            due.told = now;
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(due.size));
+        again.into_iter().for_each(|c| ctx.send_viewport_cmd(c));
+        if done {
+            self.compact.due = None;
+        } else {
+            ctx.request_repaint();
         }
-        ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.viewport_rect(), 0.0, theme::RAIL());
-        ctx.request_repaint();
-        true
+        if !sized {
+            ctx.layer_painter(egui::LayerId::background()).rect_filled(ctx.viewport_rect(), 0.0, theme::RAIL());
+        }
+        !sized
     }
 
     /// Keeps where the slim window is and how big, once it's been let go of there.
@@ -661,20 +795,15 @@ impl PyrApp {
         if self.ui.dm.as_ref().is_some_and(|(k, id)| st.server(k).is_none_or(|s| !s.is_private(*id))) {
             self.ui.dm = None;
         }
+        // (Another conversation, or none: it isn't to be who's in the last one.)
+        if self.ui.home && self.ui.dm != self.compact.shows.dm {
+            self.compact.people = false;
+        }
         let here = self.ui.server.clone().and_then(|k| st.server(&k)).and_then(|s| {
             let c = self.current_channel(s)?;
             Some((s.key.clone(), c))
         });
-        // Something else opened a channel (a message gone to, a notice): it's shown. (Not when the one that was open is gone,
-        // or hidden from me: there's another in its place, and nobody asked for it.)
-        if let (Some(was), Some(now)) = (&self.compact.channel, &here)
-            && was != now
-            && was.0 == now.0
-            && st.server(&was.0).is_some_and(|s| s.channel(was.1).is_some())
-        {
-            self.compact.reading = true;
-        }
-        self.compact.channel = here;
+        self.compact.follow(here, |(k, id)| st.server(k).is_some_and(|s| s.channel(*id).is_some()));
         match (self.ui.home, self.ui.dm.is_some(), self.compact.reading && self.compact.channel.is_some(), self.compact.people) {
             (true, false, ..) => Page::Messages,
             (true, true, _, true) | (false, _, true, true) => Page::People,
@@ -713,13 +842,36 @@ impl PyrApp {
         was
     }
 
-    /// The page that's leaving, `dx` across, as it was: what was open on it, not what's been opened since. Nothing done to
-    /// it counts, and what it asks for is let go (that somebody's reading what's on it, say).
-    fn compact_leaving(&mut self, ui: &mut egui::Ui, area: Rect, dx: f32, page: Page, st: &AppState) {
+    /// The page that's leaving, `dx` across, as it was: what was open on it, not what's been opened since. It hears neither
+    /// the pointer nor the keyboard (a message being written stays in its box, sent by nobody), and nobody's reading it.
+    fn compact_leaving(&mut self, ui: &mut egui::Ui, area: Rect, dx: f32, page: Page, st: &AppState, acts: &mut Vec<Act>) {
         let now = self.compact_put(self.compact.left.clone());
-        self.compact_show(ui, area, dx, page, st, &mut Vec::new());
+        let active = self.ui.active_view.clone();
+        let heard = ui.input_mut(|i| std::mem::take(&mut i.events));
+        let typing = ui.memory(|m| m.focused());
+        let mut asks = Vec::new();
+        self.compact_show(ui, area, dx, page, st, &mut asks);
+        ui.input_mut(|i| i.events = heard);
+        // (Its box takes the keyboard back whenever nothing has it.)
+        if typing.is_none() {
+            ui.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+        }
+        self.ui.active_view = active;
         self.compact_put(now);
+        // (What it's noted as asked for is asked: what was said before, say.)
+        acts.extend(asks.into_iter().filter(|a| !matches!(a, Act::SetActive { .. } | Act::ClearActive)));
         ui.interact(area.translate(vec2(dx, 0.0)), ui.id().with("leaving"), Sense::click_and_drag());
+    }
+
+    /// What the full window shows if it's opened out from `page`: the same, the call or the channel. (The casino, if that was
+    /// what it showed: it's what comes back. A private call has a page of its own, not the server's.)
+    fn compact_view(&mut self, page: Page, st: &AppState) {
+        let call = || st.call.as_ref().filter(|c| Some(&c.server_key) == self.ui.server.as_ref()).is_some_and(|c| st.server(&c.server_key).is_some_and(|s| !s.is_private(c.channel_id)));
+        match page {
+            Page::Channels => self.ui.call_view = (self.poker.open.is_none() || self.compact.stage) && call(),
+            Page::Chat | Page::People => self.ui.call_view = false,
+            Page::Messages => {}
+        }
     }
 
     /// Back from a page to the one it was opened from.
@@ -751,13 +903,8 @@ impl PyrApp {
             self.compact.turn = Some((was, now));
             self.compact.left = self.compact.shows.clone();
             self.ui.profile_card = None;
-            // (Opened out from here, the full window shows the same: the call, or the channel.)
-            match page {
-                Page::Channels => self.ui.call_view = st.call.as_ref().is_some_and(|c| Some(&c.server_key) == self.ui.server.as_ref()),
-                Page::Chat | Page::People => self.ui.call_view = false,
-                Page::Messages => {}
-            }
         }
+        self.compact_view(page, st);
         self.compact.shows = shows;
         // (No chat on screen: what comes in meanwhile is unread, wherever it is.)
         if page != Page::Chat && self.ui.active_view.is_some() {
@@ -803,9 +950,9 @@ impl PyrApp {
             let w = area.width();
             let inward = page.depth() > was.depth();
             let (under, over, k) = if inward { (was, page, 1.0 - t) } else { (page, was, t) };
-            if inward { self.compact_leaving(ui, area, -0.24 * (1.0 - k) * w, under, st) } else { self.compact_show(ui, area, -0.24 * (1.0 - k) * w, under, st, acts) }
+            if inward { self.compact_leaving(ui, area, -0.24 * (1.0 - k) * w, under, st, acts) } else { self.compact_show(ui, area, -0.24 * (1.0 - k) * w, under, st, acts) }
             ui.painter().rect_filled(area, 0.0, Color32::from_black_alpha((90.0 * (1.0 - k)) as u8));
-            if inward { self.compact_show(ui, area, k * w, over, st, acts) } else { self.compact_leaving(ui, area, k * w, over, st) }
+            if inward { self.compact_show(ui, area, k * w, over, st, acts) } else { self.compact_leaving(ui, area, k * w, over, st, acts) }
             ctx.request_repaint();
         });
         // (Somebody dragged, and let go of where there's no channel.)
@@ -1778,6 +1925,161 @@ mod tests {
         // (X11's one screen, which doesn't say: the points are as big as they are here.)
         let one = |p: Pos2| main.contains(p).then_some((main, None));
         assert_eq!(on_screen(pos2(2200.0, 40.0), SLIM, 1.5, 1.0, None, one), Some(pos2(2560.0 - 510.0, 40.0)));
+        // Folded from a laptop at 250% to where it was, against the right edge of a screen at 100%: it's 340 pixels wide there.
+        // (By the laptop's 850, its middle was past that screen's edge, and it went by the full window's corner instead.)
+        let laptop = Rect::from_min_max(Pos2::ZERO, pos2(2880.0, 1700.0));
+        let beside = Rect::from_min_max(pos2(2880.0, 0.0), pos2(4800.0, 1040.0));
+        let two = |p: Pos2| [(laptop, Some(2.5)), (beside, Some(1.0))].into_iter().find(|(r, _)| r.contains(p));
+        let kept = pos2(4800.0 - SLIM.x, 40.0);
+        assert_eq!(two(under_top(Rect::from_min_size(kept, SLIM * 2.5), 2.5)), None);
+        assert_eq!(on_screen(kept, SLIM, 2.5, 1.0, None, two), Some(kept));
+        // (Zoomed on that laptop, and on a screen of a scale nobody offers.)
+        assert_eq!(on_screen(pos2(4800.0 - 425.0, 40.0), SLIM, 3.125, 1.25, None, two), Some(pos2(4800.0 - 425.0, 40.0)));
+        let odd = |p: Pos2| [(laptop, Some(2.5)), (beside, Some(1.13))].into_iter().find(|(r, _)| r.contains(p));
+        assert_eq!(on_screen(pos2(4400.0, 40.0), SLIM, 2.5, 1.0, None, odd), Some(pos2(4400.0, 40.0)));
+    }
+
+    /// Windows, with screens of different scales, as winit 0.30 has a window on them. What it's told is made pixels by the
+    /// scale it has as it hears it. With most of it on another screen it takes that one's scale, as big as it was in points,
+    /// but no smaller than the least it was told, in pixels as they were.
+    struct Windows {
+        screens: Vec<(Rect, f32)>,
+        at: Pos2,
+        size: Vec2,
+        least: Vec2,
+        scale: f32,
+    }
+
+    impl Windows {
+        /// The screen that has most of it.
+        fn on(&self) -> (Rect, f32) {
+            let area = |r: Rect| r.width().max(0.0) * r.height().max(0.0);
+            let w = Rect::from_min_size(self.at, self.size);
+            *self.screens.iter().max_by(|a, b| area(a.0.intersect(w)).total_cmp(&area(b.0.intersect(w)))).unwrap()
+        }
+
+        fn put(&mut self, at: Pos2, size: Vec2) {
+            (self.at, self.size) = (at, size.max(self.least));
+            let (screen, scale) = self.on();
+            if scale == self.scale {
+                return;
+            }
+            self.size = (self.size * (scale / self.scale)).max(self.least);
+            self.scale = scale;
+            // (Off that screen again by its new size, it's nudged back onto it.)
+            while self.on().1 != scale {
+                self.at.x += if self.on().0.left() == screen.right() { -1.0 } else { 1.0 };
+            }
+        }
+
+        fn hear(&mut self, told: Vec<ViewportCommand>) {
+            for c in told {
+                match c {
+                    ViewportCommand::OuterPosition(p) => self.put(p * self.scale, self.size),
+                    ViewportCommand::InnerSize(s) => self.put(self.at, s * self.scale),
+                    ViewportCommand::MinInnerSize(s) => {
+                        self.least = s * self.scale;
+                        self.put(self.at, self.size);
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+
+        /// Tells it, and goes on telling it, a frame at a time. How long till it was drawn, and till it was there.
+        fn settles(&mut self, slim: bool, at: Pos2) -> (f64, f64) {
+            let (size, least) = if slim { (SLIM, SLIM_LEAST) } else { (FULL, FULL_LEAST) };
+            let mut due = Due { size, least, at: Some(at), maximized: false, since: 5.0, told: 5.0, wait: 0.35, ppp: self.scale, tries: 0, sized: false };
+            self.hear(due.tell(!slim));
+            let (mut drawn, mut now) = (None, 5.0);
+            loop {
+                now += 1.0 / 60.0;
+                let (again, done) = due.step(now, slim, self.size.x / self.scale, self.scale, false, Some(self.at));
+                drawn = drawn.or(due.sized.then_some(now));
+                if done {
+                    return (drawn.unwrap() - 5.0, now - 5.0);
+                }
+                self.hear(again);
+            }
+        }
+    }
+
+    /// Folded and opened out between screens of different scales, the window gets to where it was told to go, as big as it was
+    /// told to be there. (Told its size before its place, one opened out by the edge of the next screen was that one's by the
+    /// time it heard where to go, and went to a third less than that, further off each time.)
+    #[test]
+    fn it_gets_there_from_a_screen_of_another_scale() {
+        let main = (Rect::from_min_max(Pos2::ZERO, pos2(2560.0, 1440.0)), 1.5);
+        let second = (Rect::from_min_max(pos2(2560.0, 0.0), pos2(4480.0, 1080.0)), 1.0);
+        let on = |at: Pos2, points: Vec2, least: Vec2, scale: f32| Windows { screens: vec![main, second], at, size: points * scale, least: least * scale, scale };
+        let gets_there = |mut w: Windows, slim: bool, at: Pos2, scale: f32| {
+            let (drawn, there) = w.settles(slim, at);
+            let (size, least) = if slim { (SLIM, SLIM_LEAST) } else { (FULL, FULL_LEAST) };
+            assert_eq!((w.at, w.size, w.least, w.scale), (at, size * scale, least * scale, scale), "slim {slim}, to {at}");
+            assert!(drawn < 0.06 && there < 0.2, "drawn after {drawn}, there after {there}");
+        };
+        // The slim one by the main screen's right edge, opened out to further left on it.
+        gets_there(on(pos2(2050.0, 150.0), SLIM, SLIM_LEAST, 1.5), false, pos2(400.0, 150.0), 1.5);
+        // (As it was told till now, and not again.)
+        let mut w = on(pos2(2050.0, 150.0), SLIM, SLIM_LEAST, 1.5);
+        w.hear(vec![ViewportCommand::MinInnerSize(FULL_LEAST), ViewportCommand::InnerSize(FULL), ViewportCommand::OuterPosition(pos2(400.0, 150.0) / 1.5)]);
+        assert!((w.at - pos2(267.0, 100.0)).length() < 1.0, "the model has the fault: {}", w.at);
+        // A full one that lies across both, most of it on the second, folded to where the slim one was on the main one.
+        gets_there(on(pos2(2000.0, 100.0), FULL, FULL_LEAST, 1.0), true, pos2(2040.0, 150.0), 1.5);
+        // From the one screen to the other, there and back, folding and opening out.
+        gets_there(on(pos2(300.0, 100.0), FULL, FULL_LEAST, 1.5), true, pos2(4130.0, 40.0), 1.0);
+        gets_there(on(pos2(4130.0, 40.0), SLIM, SLIM_LEAST, 1.0), false, pos2(300.0, 100.0), 1.5);
+        gets_there(on(pos2(2700.0, 100.0), FULL, FULL_LEAST, 1.0), true, pos2(2000.0, 40.0), 1.5);
+        gets_there(on(pos2(2000.0, 40.0), SLIM, SLIM_LEAST, 1.5), false, pos2(2900.0, 100.0), 1.0);
+        // On one screen it's told once, and there at the first look.
+        let mut w = on(pos2(500.0, 100.0), SLIM, SLIM_LEAST, 1.5);
+        let (drawn, there) = w.settles(false, pos2(200.0, 100.0));
+        assert!(drawn == there && there < 0.02);
+    }
+
+    /// A window that was maximized takes no size on Wayland till the desktop's said it isn't any more: it's told again then,
+    /// and not taken for the full one meanwhile, as wide as it is. (It opened out to the slim one's size.)
+    #[test]
+    fn a_maximized_one_is_not_there_yet() {
+        let due = |maximized: bool| Due { size: FULL, least: FULL_LEAST, at: None, maximized, since: 0.0, told: 0.0, wait: 0.8, ppp: 1.0, tries: 0, sized: false };
+        let mut d = due(false);
+        assert_eq!((d.step(0.02, false, 1920.0, 1.0, true, None), d.sized), ((Vec::new(), false), false));
+        assert_eq!((d.step(0.2, false, SLIM.x, 1.0, false, None), d.sized), ((vec![ViewportCommand::InnerSize(FULL)], false), false));
+        assert_eq!((d.step(0.22, false, FULL.x, 1.0, false, None), d.sized), ((Vec::new(), true), true));
+        // One that's to be maximized is there once it is, on whatever screen: no size told, which would end that.
+        let mut d = due(true);
+        assert_eq!(d.step(0.02, false, 1706.0, 1.5, true, None), (vec![ViewportCommand::MinInnerSize(FULL_LEAST)], false));
+        assert_eq!(d.step(0.04, false, 1706.0, 1.5, true, None), (Vec::new(), true));
+        // And one the desktop never lets be is drawn as it is, after a while.
+        let mut d = due(false);
+        assert_eq!((d.step(0.81, false, 1920.0, 1.0, true, None), d.sized), ((Vec::new(), true), true));
+    }
+
+    #[test]
+    fn what_opens_by_itself_in_the_slim_window() {
+        let at = |k: &str, c: ChannelId| Some((k.to_string(), c));
+        let here = |c: Compact| (c.reading, c.people);
+        // Folded, it's the channels, whatever was opened in the full one since the last time. (It opened that one's chat.)
+        let mut c = Compact { reading: true, people: true, channel: at("ember", 2), page: Page::Chat, ..Default::default() };
+        c.start();
+        c.follow(at("ember", 3), |_| true);
+        assert_eq!((c.page, c.reading, c.people), (Page::Channels, false, false));
+        // A message gone to in another channel: that one's chat, not who's in it.
+        c.people = true;
+        c.follow(at("ember", 4), |_| true);
+        assert_eq!((c.channel.clone(), here(c)), (at("ember", 4), (true, false)));
+        // The channel I'm reading is gone, and there's another in its place: the channels, not that one's chat.
+        let mut c = Compact { reading: true, people: true, channel: at("ember", 4), ..Default::default() };
+        c.follow(at("ember", 1), |_| false);
+        assert_eq!(here(c), (false, false));
+        // Its whole server is; and I went to another, or it's only the same one.
+        let mut c = Compact { reading: true, channel: at("ember", 4), ..Default::default() };
+        c.follow(at("frost", 1), |_| false);
+        assert_eq!(here(c), (false, false));
+        let mut c = Compact { reading: true, channel: at("ember", 4), ..Default::default() };
+        c.follow(at("frost", 1), |_| true);
+        c.follow(at("frost", 1), |_| false);
+        assert_eq!(here(c), (true, false));
     }
 
     #[test]

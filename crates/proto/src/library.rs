@@ -404,7 +404,18 @@ pub fn sign_as_keeper(key: &Identity, cert: &KeeperCert, library: &Library) -> S
 
 /// Checks the signature against `key` (the release key's public half), parses, and checks
 /// every entry (ids, file paths, hashes). Entries that don't pass are dropped, not trusted.
+/// What's left is what this Pyr takes: of a skin, the first version that fits it.
 pub fn open(signed_json: &str, key: &str) -> Result<Library, String> {
+    let mut lib = open_whole(signed_json, key)?;
+    lib.skins.retain(|s| s.fits(env!("CARGO_PKG_VERSION")));
+    let mut seen = std::collections::HashSet::new();
+    lib.skins.retain(|s| seen.insert(s.id.clone()));
+    Ok(lib)
+}
+
+/// `open`, for whoever passes the list on (the Keeper, `library endorse`): with the skins only newer Pyrs than this one can
+/// wear, and the versions kept beside those for the older ones (0.16.28; left out, they'd be gone from the list put up after).
+pub fn open_whole(signed_json: &str, key: &str) -> Result<Library, String> {
     let signed: Signed = serde_json::from_str(signed_json).map_err(|e| format!("not an app list: {e}"))?;
     let sig = b64::decode(&signed.sig).map_err(|_| "bad signature encoding".to_string())?;
     // Signed by the release key, or by a Keeper it certified.
@@ -428,9 +439,9 @@ pub fn open(signed_json: &str, key: &str) -> Result<Library, String> {
     lib.plugins.retain(|p| p.check().is_ok());
     let mut seen = std::collections::HashSet::new();
     lib.plugins.retain(|p| seen.insert(p.id.clone()));
-    lib.skins.retain(|s| s.check().is_ok() && s.fits(env!("CARGO_PKG_VERSION")));
+    lib.skins.retain(|s| s.check().is_ok());
     let mut seen = std::collections::HashSet::new();
-    lib.skins.retain(|s| seen.insert(s.id.clone()));
+    lib.skins.retain(|s| seen.insert((s.id.clone(), s.version.clone())));
     Ok(lib)
 }
 

@@ -121,12 +121,17 @@ fn merge_into(into: &mut Library, unlisted: &[String], lib: Library) {
             None => into.plugins.push(e),
         }
     }
-    for e in lib.skins {
-        if unlisted.contains(&format!("skin:{}", e.id)) {
+    let mut done: Vec<&str> = Vec::new();
+    for e in &lib.skins {
+        if unlisted.contains(&format!("skin:{}", e.id)) || done.contains(&e.id.as_str()) {
             continue;
         }
-        if into.find_skin(&e.id).is_none_or(|s| pyr_proto::release::newer(&e.version, &s.version)) {
-            list_skin(&mut into.skins, e);
+        done.push(&e.id);
+        // (Its versions the oldest first, as they were put up: one that's there for older Pyrs stays there for them.)
+        for e in lib.skins.iter().rev().filter(|s| s.id == e.id) {
+            if into.find_skin(&e.id).is_none_or(|s| pyr_proto::release::newer(&e.version, &s.version)) {
+                list_skin(&mut into.skins, e.clone());
+            }
         }
     }
 }
@@ -211,7 +216,7 @@ impl<'a> Keeper<'a> {
             for name in ["index3.json", "index2.json"] {
                 let p = cfg.web_library.join(name);
                 if let Ok(text) = std::fs::read_to_string(&p)
-                    && let Ok(lib) = library::open(&text, &cfg.release_key)
+                    && let Ok(lib) = library::open_whole(&text, &cfg.release_key)
                 {
                     info!("starting from {} ({} plugins, {} skins)", p.display(), lib.plugins.len(), lib.skins.len());
                     st.library = lib;
@@ -236,7 +241,7 @@ impl<'a> Keeper<'a> {
         for name in ["index4.json", "index2.json"] {
             let p = self.cfg.web_library.join(name);
             if let Ok(text) = std::fs::read_to_string(&p)
-                && let Ok(lib) = library::open(&text, &self.cfg.release_key2)
+                && let Ok(lib) = library::open_whole(&text, &self.cfg.release_key2)
             {
                 info!("the list for the new release key starts from {} ({} plugins, {} skins) and what's up", p.display(), lib.plugins.len(), lib.skins.len());
                 // (Its programs only as the new key endorsed them: a release's own list isn't.)
@@ -549,10 +554,10 @@ impl<'a> Keeper<'a> {
         let signed: library::Signed = serde_json::from_str(signed_text)?;
         anyhow::ensure!(signed.cert.is_none(), "only a list signed with the release key itself can be taken in");
         // Signed with the new release key (once it's set up), or the one before it.
-        let new_key = (!self.cfg.release_key2.is_empty()).then(|| library::open(signed_text, &self.cfg.release_key2).ok()).flatten();
+        let new_key = (!self.cfg.release_key2.is_empty()).then(|| library::open_whole(signed_text, &self.cfg.release_key2).ok()).flatten();
         let lib = match new_key {
             Some(lib) => lib,
-            None => library::open(signed_text, &self.cfg.release_key).map_err(anyhow::Error::msg)?,
+            None => library::open_whole(signed_text, &self.cfg.release_key).map_err(anyhow::Error::msg)?,
         };
         self.reload();
         match &mut self.state.library2 {

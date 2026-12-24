@@ -310,7 +310,7 @@ fn main() -> Result<()> {
             // `index3.json` the release key before this one certified, its programs endorsed
             // again with the new key for the Keeper's `index4.json` (the rebuild's key change).
             let trusted = get("--trust").unwrap_or_else(|| key.user_id());
-            let mut lib = library::open(&text, &trusted).map_err(anyhow::Error::msg)?;
+            let mut lib = library::open_whole(&text, &trusted).map_err(anyhow::Error::msg)?;
             for p in &mut lib.plugins {
                 if p.kind == library::Kind::Program {
                     p.endorsement = library::endorse(&key, p);
@@ -328,7 +328,7 @@ fn main() -> Result<()> {
             let key = load_key(&get("--key").context("--key")?)?;
             let input = get("--in").context("--in")?;
             let days: i64 = get("--valid-days").map(|d| d.parse()).transpose()?.unwrap_or(library::VALID_DAYS);
-            let mut lib = library::open(&std::fs::read_to_string(&input)?, &key.user_id()).map_err(anyhow::Error::msg)?;
+            let mut lib = library::open_whole(&std::fs::read_to_string(&input)?, &key.user_id()).map_err(anyhow::Error::msg)?;
             lib.issued = now();
             lib.expires = now() + days * 86_400;
             let out = get("--out").unwrap_or(input);
