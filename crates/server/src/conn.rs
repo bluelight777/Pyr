@@ -4138,7 +4138,9 @@ async fn backup_item(hub: &Arc<Hub>, uid: &str, item: &str, send: &mut quinn::Se
         return Ok(());
     }
     let data_dir = hub.files_dir.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let bytes: Result<Vec<u8>, String> = match item {
+    type Bytes = Box<dyn std::ops::Deref<Target = [u8]> + Send + Sync>;
+    let boxed = |b: Vec<u8>| -> Bytes { Box::new(b) };
+    let bytes: Result<Bytes, String> = match item {
         BACKUP_MANIFEST => {
             let m = BackupManifest {
                 version: env!("CARGO_PKG_VERSION").to_string(),
@@ -4146,24 +4148,16 @@ async fn backup_item(hub: &Arc<Hub>, uid: &str, item: &str, send: &mut quinn::Se
                 name: hub.info().name,
                 files: hub.db.all_files().into_iter().filter(|(id, _)| hub.file_path(id).map(|p| p.is_file()).unwrap_or(false)).collect(),
             };
-            serde_json::to_vec(&m).map_err(|e| e.to_string())
+            serde_json::to_vec(&m).map(boxed).map_err(|e| e.to_string())
         }
         BACKUP_DATABASE => {
-            let tag: String = pyr_proto::crypto::random_bytes::<8>().iter().map(|b| format!("{b:02x}")).collect();
-            let tmp = data_dir.join(format!("backup-{tag}.db"));
-            // On a thread of its own (0.16.28): a big database takes seconds to copy, read, and write over with zeros after,
-            // and every hour one of the few threads that pass on everyone's voices was at it for all of that.
+            // (Off the few threads that pass on everyone's voices, 0.16.28: a big one takes a moment to read.)
             let hub = hub.clone();
-            let copied = tokio::task::spawn_blocking(move || {
-                let r = hub.db.snapshot(&tmp).and_then(|()| Ok(std::fs::read(&tmp)?));
-                crate::hub::wipe_file(&tmp);
-                r
-            });
-            copied.await.map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| format!("{e:#}")))
+            tokio::task::spawn_blocking(move || hub.db.copy()).await.map_err(|e| e.to_string()).and_then(|r| r.map(|b| -> Bytes { Box::new(b) }).map_err(|e| format!("{e:#}")))
         }
-        BACKUP_CERT | BACKUP_KEY => tokio::fs::read(data_dir.join(item)).await.map_err(|e| e.to_string()),
+        BACKUP_CERT | BACKUP_KEY => tokio::fs::read(data_dir.join(item)).await.map(boxed).map_err(|e| e.to_string()),
         other => match other.strip_prefix(BACKUP_FILE_PREFIX).and_then(|id| hub.file_path(id)) {
-            Some(path) => tokio::fs::read(&path).await.map_err(|_| "That file is gone.".to_string()),
+            Some(path) => tokio::fs::read(&path).await.map(boxed).map_err(|_| "That file is gone.".to_string()),
             None => Err("Unknown backup item.".to_string()),
         },
     };

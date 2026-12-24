@@ -402,7 +402,13 @@ fn main() -> eframe::Result<()> {
                     relaunch(profile.as_deref(), renderer.as_deref(), in_a_row() + 1);
                     std::process::exit(0);
                 }
-                Err(panic) => std::panic::resume_unwind(panic),
+                Err(panic) => {
+                    // (What was changed last is on the disk before it's over.)
+                    if let Some((e, _)) = kept.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        e.settings_saved();
+                    }
+                    std::panic::resume_unwind(panic)
+                }
             }
         }
     }

@@ -179,6 +179,12 @@ pub async fn start(cfg: ServerConfig) -> Result<RunningServer> {
     start_with(cfg, None).await
 }
 
+/// Whether a file by this name is a copy of the database that a server before 0.16.28 was making for a backup as it was
+/// stopped: `backup-<sixteen digits and letters a to f>.db`.
+fn left_from_a_backup(name: &str) -> bool {
+    name.strip_prefix("backup-").and_then(|n| n.strip_suffix(".db")).is_some_and(|t| t.len() == 16 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Runs the community in `cfg.data_dir`. `invite_directory` is the directory that makes its
 /// invites short links (`https://pyr.gg`, see [`directory`]), or None for none.
 pub async fn start_with(cfg: ServerConfig, invite_directory: Option<String>) -> Result<RunningServer> {
@@ -190,6 +196,12 @@ pub async fn start_with(cfg: ServerConfig, invite_directory: Option<String>) -> 
         warn!("the network stack refused QUIC socket options ({why}); using a plain UDP socket");
     }
     let local_addr = endpoint.local_addr()?;
+    // A copy left from a backup has what's been deleted since in it. (Only once the address is ours: it's nobody else's
+    // folder then.)
+    let copies = std::fs::read_dir(&cfg.data_dir).into_iter().flatten().flatten().map(|e| e.path());
+    for p in copies.filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(left_from_a_backup)) {
+        hub::wipe_file(&p);
+    }
     let configured = db.get_meta("public_host").filter(|h| !h.is_empty());
     let public_host = configured.clone().unwrap_or_else(|| {
         if local_addr.ip().is_loopback() { local_addr.ip().to_string() } else { detect_lan_ip().unwrap_or_else(|| "127.0.0.1".into()) }
@@ -252,13 +264,18 @@ pub async fn start_with(cfg: ServerConfig, invite_directory: Option<String>) -> 
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-            let ids = h.db.take_unused_files(60 * 60 * 1000);
-            h.wipe_files(&ids);
-            // Files sent in direct messages: kept a week; parts never sent, a day (long enough
-            // to carry on after the connection drops).
-            let day = 24 * 60 * 60 * 1000;
-            let ids = h.db.take_expired_dm_files(pyr_proto::control::DM_FILE_DAYS * day, day);
-            h.wipe_files(&ids);
+            let h = h.clone();
+            // (Written over before they go, which for a film somebody sent is gigabytes: not on a thread that passes voices on.)
+            let _ = tokio::task::spawn_blocking(move || {
+                let ids = h.db.take_unused_files(60 * 60 * 1000);
+                h.wipe_files(&ids);
+                // Files sent in direct messages: kept a week; parts never sent, a day (long enough
+                // to carry on after the connection drops).
+                let day = 24 * 60 * 60 * 1000;
+                let ids = h.db.take_expired_dm_files(pyr_proto::control::DM_FILE_DAYS * day, day);
+                h.wipe_files(&ids);
+            })
+            .await;
         }
     });
 
@@ -287,6 +304,25 @@ pub async fn start_with(cfg: ServerConfig, invite_directory: Option<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy of the database that a server was making for a backup as it was stopped goes as the next one starts, and
+    /// nothing else in its folder does.
+    #[tokio::test]
+    async fn a_copy_left_from_a_backup_goes() {
+        let dir = std::env::temp_dir().join(format!("pyr-left-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mine = ["backup-monday.db", "backup-0123456789abcdef.db.old", "my-backup-0123456789abcdef.db"];
+        for n in mine.into_iter().chain(["backup-0123456789abcdef.db", "backup-00ff00ff00ff00ff.db"]) {
+            std::fs::write(dir.join(n), b"kept").unwrap();
+        }
+        let s = start(ServerConfig { data_dir: dir.clone(), bind: "127.0.0.1:0".parse().unwrap(), public_host: None, name: None }).await.unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("backup")).collect();
+        left.sort();
+        assert_eq!(left, ["backup-0123456789abcdef.db.old", "backup-monday.db", "my-backup-0123456789abcdef.db"]);
+        s.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn public_host_is_remembered() {

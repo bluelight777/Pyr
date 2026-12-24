@@ -11,6 +11,7 @@ use pyr_proto::control::{CustomEmoji, Relation, RelationKind, ServerGif, ServerS
 use pyr_proto::now_ms;
 use pyr_proto::sealed::{KeyRef, KeyShare, MessageKey, NewShare, PLACEHOLDER, Sealed};
 use parking_lot::Mutex;
+use rusqlite::serialize::Data;
 use rusqlite::{Connection, OptionalExtension, params};
 
 pub struct Db {
@@ -503,13 +504,32 @@ pub fn skin_author(files: &[pyr_proto::control::SourceFile]) -> String {
 /// After deleting or editing: copy the zeroed pages into the database file and empty the
 /// write-ahead log, so the old text isn't left in the log either.
 fn scrub(c: &Connection) {
-    // (A backup's copy being made just now holds the log: that's not waited for, and does this itself when it's done.)
+    // (A backup's copy being made just now holds the log: that's not waited for, and sees to this when it's done.)
     let _ = c.busy_timeout(std::time::Duration::ZERO);
     let _again = Waits(c);
-    if let Err(e) = c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
-        tracing::warn!("couldn't flush the database log after a delete: {e}");
+    match c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get::<_, i64>(0)) {
+        Ok(0) => {}
+        Ok(_) => UNSCRUBBED.store(true, std::sync::atomic::Ordering::Relaxed),
+        Err(e) => tracing::warn!("couldn't flush the database log after a delete: {e}"),
     }
 }
+
+/// A copy of the whole database, in memory, as SQLite hands it over (`Db::copy`).
+pub struct Copied(Data<'static>);
+
+// SAFETY: bytes that are nobody else's, only read, and that any thread may let go of (`sqlite3_free`).
+unsafe impl Send for Copied {}
+unsafe impl Sync for Copied {}
+
+impl std::ops::Deref for Copied {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+/// Something was deleted while the log was held (`scrub`, `Db::copy`).
+static UNSCRUBBED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// A connection that waits for its turn again, as rusqlite opens one, once this goes.
 struct Waits<'a>(&'a Connection);
@@ -1528,21 +1548,34 @@ impl Db {
             .unwrap_or_default()
     }
 
-    /// A consistent copy of the whole database at `path` (for backups), as it is at one moment. Everyone else goes on reading
-    /// and writing meanwhile: it's read through a connection of its own (0.16.28; they waited for all of it, seconds of a big
-    /// one). What's deleted while it's read stays in the log till it's done: it's out of there then.
-    pub fn snapshot(&self, path: &Path) -> Result<()> {
-        let _ = std::fs::remove_file(path);
-        let target = path.to_str().context("backup path isn't text")?;
-        let copy = |c: &Connection| c.execute("VACUUM INTO ?1", [target]).context("copying the database").map(drop);
+    /// The whole database (for backups), as it is at one moment. It's read through a connection of its own, so everyone else
+    /// goes on reading and writing, and into memory alone: the disk has nothing written to it, so nobody waits for that either.
+    /// (Until 0.16.28 it was copied into a file, read, and written over with zeros after, everyone waiting: seconds of a big
+    /// one, every hour, and whoever was in a call heard nobody.)
+    pub fn copy(&self) -> Result<Copied> {
+        let whole = |c: &Connection| -> Result<Copied> {
+            // (Held once: a big one twice over would be more than a small VPS has.)
+            let bytes = match c.serialize("main").context("copying the database")? {
+                Data::Owned(o) => Copied(Data::Owned(o)),
+                Data::Shared(_) => bail!("the database's copy isn't its own"),
+            };
+            // (A page that couldn't be read would be left out without a word: it's as many as it says it has.)
+            let at = |i: usize, n: usize| bytes.get(i..i + n).map_or(0, |b| b.iter().fold(0u64, |v, b| v << 8 | *b as u64));
+            let page = match at(16, 2) { 1 => 65536, n => n };
+            anyhow::ensure!(page > 0 && at(28, 4) * page == bytes.len() as u64, "the database's copy isn't whole");
+            Ok(bytes)
+        };
         let at = self.conn.lock().path().filter(|p| !p.is_empty()).map(str::to_string);
         // (One in memory, a test's, has only the one.)
-        let Some(at) = at else { return copy(&self.conn.lock()) };
+        let Some(at) = at else { return whole(&self.conn.lock()) };
         let own = Connection::open_with_flags(&at, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX).context("opening the database to copy it")?;
         own.busy_timeout(std::time::Duration::from_secs(10))?;
-        let r = copy(&own);
+        let r = whole(&own);
         drop(own);
-        scrub(&self.conn.lock());
+        // (Something deleted in that moment is still in the log: out of it now.)
+        if UNSCRUBBED.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            scrub(&self.conn.lock());
+        }
         r
     }
 
@@ -2914,9 +2947,9 @@ mod tests {
             }
             c.execute_batch("COMMIT").unwrap();
         }
-        let copied = dir.join("copy.db");
-        let (d, to) = (db.clone(), copied.clone());
-        let copying = std::thread::spawn(move || d.snapshot(&to).unwrap());
+        // (Ten in a row: one of them's over in a moment.)
+        let d = db.clone();
+        let copying = std::thread::spawn(move || (0..10).map(|_| d.copy().unwrap()).next_back().unwrap());
         let mut said = 0;
         while !copying.is_finished() {
             let c = db.conn.lock();
@@ -2926,15 +2959,24 @@ mod tests {
             said += 1;
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        copying.join().unwrap();
-        assert!(said >= 5, "written {said} times while it was copied");
-        let c = Connection::open(&copied).unwrap();
+        let bytes = copying.join().unwrap();
+        assert!(said >= 20, "written {said} times while it was copied ten times over");
+        // It's a whole database that can be put back, and nothing of it was left on the disk.
+        assert!(bytes.starts_with(b"SQLite format 3\0"));
+        std::fs::write(dir.join("back.db"), &*bytes).unwrap();
+        let c = Connection::open(dir.join("back.db")).unwrap();
         assert_eq!(c.query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0)).unwrap(), "ok");
         assert_eq!(c.query_row("SELECT COUNT(*) FROM filler", [], |r| r.get::<_, i64>(0)).unwrap(), 1500);
+        drop(c);
+        let back = Db::open(&dir.join("back.db")).unwrap();
+        assert!(back.get_meta("trial").is_some_and(|v| v.parse::<i32>().is_ok()));
+        drop(back);
+        let mut there: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| !n.starts_with("back.db")).collect();
+        there.sort();
+        assert_eq!(there, [DB_FILE.to_string(), format!("{DB_FILE}-shm"), format!("{DB_FILE}-wal")]);
         // The log's empty again, and a deletion's waited for as before.
         assert_eq!(std::fs::metadata(dir.join(format!("{DB_FILE}-wal"))).map_or(0, |m| m.len()), 0);
         assert_eq!(db.conn.lock().query_row("PRAGMA busy_timeout", [], |r| r.get::<_, i64>(0)).unwrap(), 5000);
-        drop(c);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

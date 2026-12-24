@@ -385,6 +385,33 @@ fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
     all.contains(at).then_some((all, None))
 }
 
+/// Where a maximized window was before that, and how big (pixels): Windows keeps it, and it's there again when it's no longer
+/// maximized. (Nobody else can say.)
+#[cfg(windows)]
+fn before_maximized() -> Option<Rect> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
+    let window = crate::tray::main_window()?;
+    let mut was = WINDOWPLACEMENT { length: std::mem::size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: plain questions of Windows; each says how big its answer may be.
+    unsafe {
+        GetWindowPlacement(window, &mut was).ok()?;
+        if !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut info).as_bool() {
+            return None;
+        }
+    }
+    // (Counted from the corner of the part of the screen windows have, which isn't the screen's with a taskbar at its top.)
+    let by = vec2((info.rcWork.left - info.rcMonitor.left) as f32, (info.rcWork.top - info.rcMonitor.top) as f32);
+    let r = was.rcNormalPosition;
+    Some(Rect::from_min_max(pos2(r.left as f32, r.top as f32), pos2(r.right as f32, r.bottom as f32)).translate(by)).filter(|r| r.is_positive())
+}
+
+#[cfg(not(windows))]
+fn before_maximized() -> Option<Rect> {
+    None
+}
+
 /// Where a window `size` big (in points, `zoom`ed) goes to be all on the screen that has the middle of its top, put at `at`
 /// (pixels); or, with none there, on the one that has `or`. It's as big as that screen makes it, not the one it comes from,
 /// whose points are `ppp` pixels.
@@ -780,7 +807,13 @@ impl PyrApp {
         egui::Popup::close_all(ctx);
         // (Back from a window that needed room: that one's place is the full one's from now on, if it was moved, and what was
         // open is as it was.)
-        self.compact.full = Some(now);
+        // (Maximized, the size and the place it has aren't its own: those are what it goes back to after.)
+        let (ppp, zoom) = (ctx.pixels_per_point(), ctx.zoom_factor());
+        self.compact.full = Some(match now.maximized.then(before_maximized).flatten() {
+            Some(own) => Spot { size: own.size() / ppp, at: Some(own.min), ..now },
+            None if now.maximized => Spot { size: FULL, ..now },
+            None => now,
+        });
         self.compact.aside = false;
         self.compact.doing = None;
         if !std::mem::take(&mut self.compact.kept) {
@@ -790,7 +823,6 @@ impl PyrApp {
         if now.maximized {
             ctx.send_viewport_cmd(ViewportCommand::Maximized(false));
         }
-        let (ppp, zoom) = (ctx.pixels_per_point(), ctx.zoom_factor());
         let whole = size + frame(&now, outer, ppp);
         let at = self.slim_place(ctx, set, whole).or_else(|| {
             let at = by_the_corner(outer, whole * ppp);
@@ -814,10 +846,10 @@ impl PyrApp {
         }
         egui::Popup::close_all(ctx);
         let was = self.compact.full.unwrap_or(Spot { size: FULL, at: None, maximized: false });
-        // (Maximized, the size it had wasn't its own. A tile's, it's whatever that is.)
+        // (A tile's, it's whatever that is.)
         let tile = self.compact.tile.take();
         let tiled = tile.as_ref().is_some_and(|w| !w.floating);
-        let size = if was.maximized { FULL } else if tiled { was.size } else { was.size.max(FULL_LEAST) };
+        let size = if tiled && !was.maximized { was.size } else { was.size.max(FULL_LEAST) };
         self.compact.asked = None;
         if let (Some(w), Some(desk)) = (tile, &self.compact.desk) {
             let filling = was.maximized;

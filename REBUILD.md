@@ -755,14 +755,17 @@ pieces.
     thread with voice isolation, on four slow cores with twelve threads fighting it for them: never over 4 ms late), and
     anything held up while the window draws (it takes a frame of over a tenth of a second; his take 3 ms).
   - Asked first, since it's about the voice call: "Yes, fix it". `tests/slow_disk.rs` keeps it so.
-  - **And the hourly backup of a server that's yours**, found while looking for anything else that waits there. A watcher left
-    on his call (from outside: how often Pyr used the network, and whether anyone was talking) had one gap over a tenth of a
-    second in two hours, at 01:14:46; his Pyr had written the server's backup, 82 MB of it, at 01:14:47. It was put on the disk
-    by one of those two threads, twice over. It's written by a thread that may wait now, a part at a time as it comes (it was
-    all held in memory first), and in a call it comes no faster than a screen share does (`engine::backup`). And the server
-    copied its database, read it, and wrote over it with zeros after, on one of the few threads that pass on everybody's
-    voices, with the database shut to everyone meanwhile: that's off to the side too, through a connection of its own
-    (`Db::snapshot`).
+  - **And the hourly backup of a server, the worse of the two**, found while looking for anything else that waits for a disk.
+    Its owner's Pyr asks for it every hour. The server copied its whole database into a file, read that, and wrote it over with
+    zeros, on one of the few threads that pass on everyone's voices and with the database shut to all the others; then the
+    owner's Pyr put what came on its own disk, twice, on one of its two. In the made-up call, on a server of 80 MB (Blue's is
+    82) and a slow disk: 2.8 to 4.3 seconds of nothing, every time. The copy's made in memory now, through a connection of its
+    own (`Db::copy`), and the server's disk has nothing written to it; the owner's Pyr writes it from a thread that may wait, a
+    part at a time as it comes (it was all held in memory first), and in a call no faster than a screen share
+    (`engine::backup`). In the same call: none, twice over. What was tried in between, the copy still made in a file but off to
+    the side, left 1.7 to 1.9 seconds: whoever flushed anything waited for those 80 MB.
+  - The watcher left on his call (from outside: how often Pyr used the network, and whether anyone was talking) couldn't have
+    seen that one: a backup's download is network too.
 - **The red mark for a ping has no black ring** (`unread::{badge_pixels, corner_dot}`), on the taskbar or by the clock,
   and is Discord's red. Blue, with a picture of Discord's: "I want it to look more like Discords, discords doesn't have a
   black outline around the red circle". The light dot for what's only unread keeps its ring: it's as light as his taskbar.
@@ -773,6 +776,13 @@ pieces.
   it was. And nine smaller things, two of them on two screens of different scales and six on Hyprland: a full window
   maximized by its keys came back in its tile; the pin made a maximized slim window as big as the screen; its place was
   forgotten at every update.
+- **And a fourth time**, those fixes and the busy disk's by someone new again. The one that mattered was the backup's: held
+  back in a call, one could be cut short as Pyr was stopped, and what was left of it counted as that day's copy two days on,
+  in place of the whole ones, which were deleted. Only whole copies count (`backup::prune`). Restoring a window that had been
+  maximized through compact mode had it small in the corner; Windows is asked where it was (`compact::before_maximized`).
+- **Found, not touched**: "Start in the tray" doesn't: signed in with Windows, Pyr's window opens all the same (eframe shows
+  it after its first frame, whatever it was told). Seen on a hidden desktop, with `--autostart`. It would change what everyone
+  sees as their PC starts, so it's his to say.
 
 0.16.27 (begun Dec 23, after 0.16.26 was packed): YouTube plays in the chat on Linux too, for Prog and whoever
 else is on it. Blue: "same with youtube videos, allow them to play within PYr".

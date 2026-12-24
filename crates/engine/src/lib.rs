@@ -4757,6 +4757,8 @@ impl Engine {
         self.let_messages_go(std::time::Duration::from_secs(3));
         let cfg = self.shared.config.lock().clone();
         self.shared.save_config_locked(&cfg);
+        // (That was the last of it: in an update this Pyr's still here for a while as the next one has its own to save.)
+        self.shared.read_unsaved.store(false, Ordering::Relaxed);
         for h in self.shared.servers.lock().values() {
             h.close();
         }

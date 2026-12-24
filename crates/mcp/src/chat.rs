@@ -591,6 +591,8 @@ fn list_members(engine: &Engine, args: &Value) -> Result<String> {
 fn join_server(engine: &Engine, args: &Value) -> Result<String> {
     let link = need_text(args, "link")?;
     let key = engine.add_server(link)?;
+    // (Written down before it's said: Claude can close this the moment it has its answer.)
+    engine.settings_saved();
     match connected(engine, &key) {
         Ok(()) => {
             let name = engine.state().server(&key).map(|s| s.name.clone()).unwrap_or_default();
@@ -611,6 +613,8 @@ pub fn join_waiting(engine: &Engine, inbox: &Path) {
         let Ok(link) = std::fs::read_to_string(&path) else { continue };
         match engine.add_server(link.trim()) {
             Ok(_) => {
+                // (It's in Claude's own list on the disk before the invite's gone.)
+                engine.settings_saved();
                 let _ = std::fs::remove_file(&path);
             }
             Err(e) => {

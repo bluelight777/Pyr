@@ -174,10 +174,11 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
     })
     .await?;
     for id in &new {
-        match fetch(shared, &conn, &format!("{BACKUP_FILE_PREFIX}{id}"), &dir.join("files").join(id), b"").await {
+        let to = dir.join("files").join(id);
+        match fetch(shared, &conn, &format!("{BACKUP_FILE_PREFIX}{id}"), &to.with_extension("partial"), &to, b"").await {
             Ok(_) => {}
-            // Deleted on the server meanwhile: fine.
-            Err(e) if e.to_string().contains("gone") => {}
+            // Deleted on the server meanwhile: fine. (As it says so, `conn::backup_item`.)
+            Err(e) if e.to_string().contains("That file is gone") => {}
             Err(e) => return Err(e.context(format!("file {id}"))),
         }
     }
@@ -185,7 +186,9 @@ async fn run_inner(shared: &Arc<Shared>, key: &str) -> Result<BackupInfo> {
     let now = chrono::Local::now();
     let stamp = now.format("%Y-%m-%d %H-%M").to_string();
     let newest = dir.join("database").join(format!("{stamp}.db"));
-    bytes_total += fetch(shared, &conn, BACKUP_DATABASE, &newest, b"SQLite format 3\0").await.context("the database")?;
+    // (Under a name of its own till it's all here: it isn't a copy yet, and the next one takes its place.)
+    let coming = dir.join("database").join("coming.partial");
+    bytes_total += fetch(shared, &conn, BACKUP_DATABASE, &coming, &newest, b"SQLite format 3\0").await.context("the database")?;
     let at = dir.join("database");
     on_disk(move || {
         let (latest, tmp) = (at.join("latest.db"), at.join("latest.partial"));
@@ -257,10 +260,11 @@ async fn get(conn: &quinn::Connection, item: &str) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// A part of a backup straight into the file `path`, whole or not at all; it has to start with `starts`. How big it was.
-async fn fetch(shared: &Shared, conn: &quinn::Connection, item: &str, path: &Path, starts: &[u8]) -> Result<u64> {
+/// A part of a backup straight to the disk: into `tmp`, and that's `to` once it's whole. It has to start with `starts`. How
+/// big it was.
+async fn fetch(shared: &Shared, conn: &quinn::Connection, item: &str, tmp: &Path, to: &Path, starts: &[u8]) -> Result<u64> {
     let (recv, size) = ask(conn, item).await?;
-    let (tmp, to) = (path.with_extension("partial"), path.to_path_buf());
+    let (tmp, to) = (tmp.to_path_buf(), to.to_path_buf());
     let whole = take_in(shared, recv, size, &tmp, starts).await;
     on_disk(move || {
         if whole.is_err() {
@@ -292,6 +296,9 @@ async fn take_in(shared: &Shared, mut recv: quinn::RecvStream, size: u64, tmp: &
         }
         let n = part.len();
         done += n as u64;
+        if done > size {
+            bail!("the server sent more than it said it would");
+        }
         (file, part) = on_disk(move || {
             use std::io::Write;
             crate::config::slow_disk();
@@ -301,11 +308,11 @@ async fn take_in(shared: &Shared, mut recv: quinn::RecvStream, size: u64, tmp: &
         })
         .await
         .with_context(|| format!("writing {}", tmp.display()))?;
-        if last {
-            break;
-        }
         if shared.call.lock().is_some() {
             tokio::time::sleep(Duration::from_secs_f64(n as f64 / IN_CALL)).await;
+        }
+        if last {
+            break;
         }
     }
     // (Closing a file can take its time too: whatever looks through new ones for viruses has a look then.)
@@ -361,10 +368,17 @@ fn private_dir(dir: &Path) -> std::io::Result<()> {
 /// month for good.
 fn prune(dir: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
-    let mut copies: Vec<(chrono::NaiveDateTime, PathBuf)> = rd
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let p = e.path();
+    let is = |p: &Path, x: &str| p.extension().is_some_and(|e| e == x);
+    let there: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+    // One that was cut short, as Pyr was stopped, is no copy to keep in another's place. It goes, a day after.
+    let day_old = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|t| t > Duration::from_secs(24 * 60 * 60)));
+    for p in there.iter().filter(|p| is(p, "partial") && day_old(p)) {
+        let _ = std::fs::remove_file(p);
+    }
+    let mut copies: Vec<(chrono::NaiveDateTime, PathBuf)> = there
+        .into_iter()
+        .filter(|p| is(p, "db"))
+        .filter_map(|p| {
             let stem = p.file_stem()?.to_str()?.to_string();
             let t = chrono::NaiveDateTime::parse_from_str(&stem, "%Y-%m-%d %H-%M").ok()?;
             Some((t, p))
@@ -412,8 +426,9 @@ pub fn spawn_schedule(shared: Arc<Shared>, key: String, conn: quinn::Connection)
                     let failing = shared.state.read_recursive().backups.get(&key).map(|b| b.error.is_some()).unwrap_or(false);
                     if let Err(e) = run(shared.clone(), key.clone()).await {
                         tracing::warn!("backup failed: {e:#}");
-                        // Said once per run of failures, not every few minutes.
-                        if !failing {
+                        // Said once per run of failures, not every few minutes; and not of one the connection cut short
+                        // (it's made again once there is one).
+                        if !failing && conn.close_reason().is_none() {
                             let name = shared.state.read_recursive().server(&key).map(|s| s.info.name.clone()).unwrap_or_default();
                             crate::errors::report(format!("Couldn't back up {name}: {e:#}"));
                         }
@@ -423,4 +438,38 @@ pub fn spawn_schedule(shared: Arc<Shared>, key: String, conn: quinn::Connection)
             tokio::time::sleep(Duration::from_secs(5 * 60)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Kept: every copy of the last two days, and the last of each day before. One that was cut short (a call holds a
+    /// download back to a minute or more, 0.16.28) takes no copy's place, however late in the day it is, and goes after one.
+    #[test]
+    fn one_cut_short_takes_no_copys_place() {
+        let dir = std::env::temp_dir().join(format!("pyr-prune-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |days: i64, hour: u32| {
+            let day = chrono::Local::now().date_naive() - chrono::Duration::days(days);
+            day.and_hms_opt(hour, 0, 0).unwrap().format("%Y-%m-%d %H-%M").to_string()
+        };
+        let make = |name: String, days: u64| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            f.set_modified(std::time::SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60)).unwrap();
+        };
+        for (name, days) in [(at(1, 9), 1), (at(1, 15), 1), (at(3, 9), 3), (at(3, 15), 3), (at(4, 10), 4)] {
+            make(format!("{name}.db"), days);
+        }
+        make("latest.db".into(), 0);
+        make(format!("{}.partial", at(3, 23)), 3);
+        make("coming.partial".into(), 0);
+        prune(&dir);
+        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        let mut kept: Vec<String> = [at(4, 10), at(3, 15), at(1, 9), at(1, 15)].iter().map(|n| format!("{n}.db")).chain(["coming.partial".into(), "latest.db".into()]).collect();
+        kept.sort();
+        assert_eq!(left, kept);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
