@@ -94,17 +94,17 @@ impl Unread {
     }
 }
 
-/// The badge colors: red for mentions and direct messages, light for other unread messages,
-/// each with a dark ring so it shows on a light taskbar too.
+/// The badge colors: red for mentions and direct messages, just the red, as Discord's is (0.16.28; it had a dark ring too);
+/// light for other unread messages, with a dark ring, so it shows on a light taskbar.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const RED: [u8; 3] = [0xe5, 0x48, 0x4d];
+pub const RED: [u8; 3] = [0xf2, 0x3f, 0x43];
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const LIGHT: [u8; 3] = [0xee, 0xe6, 0xdf];
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const RING: [u8; 3] = [0x15, 0x11, 0x0f];
 
-/// Paint a round badge (with its ring) into `w`×`h` BGRA pixels with straight alpha (what
-/// Windows icons use), centred at (`cx`, `cy`), smoothed at the edges.
+/// Paint a round badge (with its ring, if it has one) into `w`×`h` BGRA pixels with straight alpha
+/// (what Windows icons use), centred at (`cx`, `cy`), smoothed at the edges.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn paint_dot(px: &mut [u8], w: usize, h: usize, (cx, cy): (f32, f32), r: f32, ring: f32, fill: [u8; 3]) {
     for y in 0..h {
@@ -115,7 +115,8 @@ pub fn paint_dot(px: &mut [u8], w: usize, h: usize, (cx, cy): (f32, f32), r: f32
             if outer <= 0.0 {
                 continue;
             }
-            let inner = (r + 0.5 - d).clamp(0.0, 1.0);
+            // (Of what it covers: a badge with no ring is all its own color out to the edge.)
+            let inner = (r + 0.5 - d).clamp(0.0, 1.0) / outer;
             let col: [f32; 3] = std::array::from_fn(|i| RING[i] as f32 * (1.0 - inner) + fill[i] as f32 * inner);
             let i = (y * w + x) * 4;
             let (da, sa) = (px[i + 3] as f32 / 255.0, outer);
@@ -131,22 +132,30 @@ pub fn paint_dot(px: &mut [u8], w: usize, h: usize, (cx, cy): (f32, f32), r: f32
     }
 }
 
+/// The dot in the bottom right corner of the icon by the clock, on the icon's pixels (BGRA, straight alpha): the red one
+/// with no outline, right in the corner, as big as the light one is with its ring.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn corner_dot(px: &mut [u8], w: usize, h: usize, red: bool) {
+    let unit = w as f32 / 16.0;
+    let (r, ring) = (3.4 * unit, 1.0 * unit);
+    let (cx, cy) = (w as f32 - r - ring, h as f32 - r - ring);
+    if red { paint_dot(px, w, h, (cx, cy), r + ring, 0.0, RED) } else { paint_dot(px, w, h, (cx, cy), r, ring, LIGHT) }
+}
+
 /// What the taskbar's red badge says: the number up to nine, then 9+.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn badge_label(pings: u32) -> String {
     if pings > 9 { "9+".into() } else { pings.to_string() }
 }
 
-/// The taskbar's red badge, like Discord's: a red disc (with its ring) across the whole icon,
-/// and `label` on it in white, in Pyr's own font. BGRA with straight alpha, top row first.
+/// The taskbar's red badge, like Discord's: a red disc across the whole icon, with no outline, and `label` on it in white,
+/// in Pyr's own font. BGRA with straight alpha, top row first.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub fn badge_pixels(w: usize, h: usize, label: &str) -> Vec<u8> {
     use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
     let mut px = vec![0u8; w * h * 4];
-    let unit = w as f32 / 16.0;
-    let ring = 1.0 * unit;
-    let r = w as f32 / 2.0 - ring - 0.5;
-    paint_dot(&mut px, w, h, (w as f32 / 2.0, h as f32 / 2.0), r, ring, RED);
+    let r = w as f32 / 2.0;
+    paint_dot(&mut px, w, h, (r, h as f32 / 2.0), r, 0.0, RED);
     let Ok(font) = FontRef::try_from_slice(include_bytes!("../assets/fonts/Inter-SemiBold.otf")) else { return px };
     // The glyphs at `size`, from x = 0 on one baseline, and their bounds together.
     let lay = |size: f32| {
@@ -234,6 +243,13 @@ mod tests {
             let white = (0..size * size).filter(|i| px[i * 4] > 200 && px[i * 4 + 1] > 200 && px[i * 4 + 2] > 200 && px[i * 4 + 3] > 200).count();
             let red = (0..size * size).filter(|i| px[i * 4 + 2] > 200 && px[i * 4 + 1] < 110 && px[i * 4 + 3] > 200).count();
             assert!(white > size * size / 30, "{label} at {size}: {white} white pixels");
+            // (Blue, Dec 24: "discords doesn't have a black outline around the red circle".) Nothing on it is dark, out to
+            // the smoothed edge, and the red goes right to the sides.
+            let dark = px.chunks(4).filter(|p| p[3] > 0 && p[2] < 230).count();
+            assert_eq!(dark, 0, "{label} at {size}: {dark} dark pixels");
+            for (x, y) in [(0, size / 2), (size - 1, size / 2), (size / 2, 0), (size / 2, size - 1)] {
+                assert!(at(x, y).3 > 200 && at(x, y).1 < 120, "{label} at {size}: red to the side at {x}, {y}: {:?}", at(x, y));
+            }
             assert!(red > size * size / 4, "{label} at {size}: {red} red pixels");
             assert_eq!(at(0, 0).3, 0, "the corners are see-through");
             // The number sits in the middle: it reaches as far left of centre as right (by its
@@ -337,6 +353,23 @@ mod tests {
         paint_dot(&mut clear, w, h, (8.0, 8.0), 5.5, 1.0, LIGHT);
         assert_eq!(clear[(8 * w + 8) * 4 + 3], 0xff);
         assert_eq!(clear[3], 0, "corners stay see-through");
+    }
+
+    /// The red dot on the icon by the clock has no dark ring either.
+    #[test]
+    fn the_red_dot_by_the_clock_has_no_outline() {
+        for size in [16usize, 20, 24, 32] {
+            let mut px = [0x20u8, 0x90, 0xff, 0xff].repeat(size * size);
+            corner_dot(&mut px, size, size, true);
+            assert!(px.chunks(4).all(|p| p[2] > 230 && p[3] == 0xff), "{size}: something dark");
+            let reds = px.chunks(4).filter(|p| p[1] < 0x50).count();
+            assert!(reds > size * size / 5, "{size}: {reds} red pixels");
+            assert_eq!(px[..4], [0x20, 0x90, 0xff, 0xff], "the icon's as it was away from it");
+            // The light one, for what's only unread, keeps its ring: it's as light as a light taskbar.
+            let mut px = [0x20u8, 0x90, 0xff, 0xff].repeat(size * size);
+            corner_dot(&mut px, size, size, false);
+            assert!(px.chunks(4).any(|p| p[3] == 0xff && p[2] < 0x40), "{size}: its ring");
+        }
     }
 
     #[test]

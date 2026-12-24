@@ -397,7 +397,7 @@ fn watch_voice(engine: Arc<Engine>) {
             let (mut px, side) = (f.draw(&fire), f.side());
             let level = UNREAD.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, unread_level);
             if level > 0 {
-                put_dot(&mut px, side, side, level == 2);
+                crate::unread::corner_dot(&mut px, side, side, level == 2);
             }
             unsafe {
                 if let Some(icon) = icon_from_pixels(&px, side, side) {
@@ -446,7 +446,7 @@ fn show_unread() {
         let (cx, cy) = unsafe { (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON)) };
         let dot = match level {
             0 => None,
-            1 => Some(*s.taskbar_dots[0].get_or_insert_with(|| unsafe { dot_icon(cx, cy, false) }.unwrap_or_default())),
+            1 => Some(*s.taskbar_dots[0].get_or_insert_with(|| unsafe { dot_icon(cx, cy) }.unwrap_or_default())),
             _ => {
                 let label = crate::unread::badge_label(u.pings);
                 Some(*s.taskbar_badges.entry(label.clone()).or_insert_with(|| unsafe { badge_icon(cx, cy, &label) }.unwrap_or_default()))
@@ -574,27 +574,19 @@ unsafe fn icon_from_pixels(px: &[u8], w: usize, h: usize) -> Option<HICON> {
 unsafe fn dotted_icon(icon: HICON, red: bool) -> Option<HICON> {
     unsafe {
         let (mut px, w, h) = icon_pixels(icon)?;
-        put_dot(&mut px, w, h, red);
+        crate::unread::corner_dot(&mut px, w, h, red);
         icon_from_pixels(&px, w, h)
     }
 }
 
-/// The dot, on the icon's pixels.
-fn put_dot(px: &mut [u8], w: usize, h: usize, red: bool) {
-    let unit = w as f32 / 16.0;
-    let (r, ring) = (3.4 * unit, 1.0 * unit);
-    let c = (w as f32 - r - ring, h as f32 - r - ring);
-    crate::unread::paint_dot(px, w, h, c, r, ring, if red { crate::unread::RED } else { crate::unread::LIGHT });
-}
-
-/// Just a dot, for the taskbar button's corner.
-unsafe fn dot_icon(w: i32, h: i32, red: bool) -> Option<HICON> {
+/// Just a light dot, for the taskbar button's corner.
+unsafe fn dot_icon(w: i32, h: i32) -> Option<HICON> {
     let (w, h) = (w.max(8) as usize, h.max(8) as usize);
     let mut px = vec![0u8; w * h * 4];
     let unit = w as f32 / 16.0;
     let ring = 1.0 * unit;
     let r = w as f32 / 2.0 - ring - 0.5;
-    crate::unread::paint_dot(&mut px, w, h, (w as f32 / 2.0, h as f32 / 2.0), r, ring, if red { crate::unread::RED } else { crate::unread::LIGHT });
+    crate::unread::paint_dot(&mut px, w, h, (w as f32 / 2.0, h as f32 / 2.0), r, ring, crate::unread::LIGHT);
     unsafe { icon_from_pixels(&px, w, h) }
 }
 
