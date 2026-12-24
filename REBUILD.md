@@ -780,6 +780,15 @@ pieces.
   back in a call, one could be cut short as Pyr was stopped, and what was left of it counted as that day's copy two days on,
   in place of the whole ones, which were deleted. Only whole copies count (`backup::prune`). Restoring a window that had been
   maximized through compact mode had it small in the corner; Windows is asked where it was (`compact::before_maximized`).
+- **And a fifth**, the server's copy of its database. The copy was right, but nothing looked at what was in it: SQLite hands
+  over a page it can't read as zeros, and a damaged one as it is, without a word. A server's database going bad would have been
+  backed up every hour as if it were whole, over `latest.db` too, the one "Restore from a backup" takes; until then the copying
+  itself failed on that, and its owner was told. It's looked through first now, at the one moment it's copied (`PRAGMA
+  quick_check`: 84 ms for 89 MB of messages; in the made-up call no skips, nor with the server on one processor). What doesn't
+  pass, or is over the 2 GB SQLite hands over at once, is copied the old way, row by row, which says what's wrong. Smaller: a
+  failure that came after one the connection had cut short was never announced; two of the owner's PCs on one backup folder
+  wrote into the same file; a power cut could leave an empty file with a copy's name; and a copy of the database someone had
+  made by hand and named by its date (`backup-2026122403100000.db`) would have been wiped as a leftover.
 - **Found, not touched**: "Start in the tray" doesn't: signed in with Windows, Pyr's window opens all the same (eframe shows
   it after its first frame, whatever it was told). Seen on a hidden desktop, with `--autostart`. It would change what everyone
   sees as their PC starts, so it's his to say.

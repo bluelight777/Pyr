@@ -179,10 +179,11 @@ pub async fn start(cfg: ServerConfig) -> Result<RunningServer> {
     start_with(cfg, None).await
 }
 
-/// Whether a file by this name is a copy of the database that a server before 0.16.28 was making for a backup as it was
-/// stopped: `backup-<sixteen digits and letters a to f>.db`.
+/// Whether a file by this name is a copy of the database that a server was making for a backup as it was stopped:
+/// `backup-<sixteen digits and letters a to f>.db`. (One of digits alone is somebody's own, with a date for a name.)
 fn left_from_a_backup(name: &str) -> bool {
-    name.strip_prefix("backup-").and_then(|n| n.strip_suffix(".db")).is_some_and(|t| t.len() == 16 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+    let tag = name.strip_prefix("backup-").and_then(|n| n.strip_suffix(".db"));
+    tag.is_some_and(|t| t.len() == 16 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) && t.bytes().any(|b| b.is_ascii_lowercase()))
 }
 
 /// Runs the community in `cfg.data_dir`. `invite_directory` is the directory that makes its
@@ -312,14 +313,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pyr-left-copy-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let mine = ["backup-monday.db", "backup-0123456789abcdef.db.old", "my-backup-0123456789abcdef.db"];
+        let mine = ["backup-monday.db", "backup-0123456789abcdef.db.old", "my-backup-0123456789abcdef.db", "backup-2026122403100000.db"];
         for n in mine.into_iter().chain(["backup-0123456789abcdef.db", "backup-00ff00ff00ff00ff.db"]) {
             std::fs::write(dir.join(n), b"kept").unwrap();
         }
         let s = start(ServerConfig { data_dir: dir.clone(), bind: "127.0.0.1:0".parse().unwrap(), public_host: None, name: None }).await.unwrap();
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("backup")).collect();
         left.sort();
-        assert_eq!(left, ["backup-0123456789abcdef.db.old", "backup-monday.db", "my-backup-0123456789abcdef.db"]);
+        assert_eq!(left, ["backup-0123456789abcdef.db.old", "backup-2026122403100000.db", "backup-monday.db", "my-backup-0123456789abcdef.db"]);
         s.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
