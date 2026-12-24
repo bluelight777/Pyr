@@ -5,7 +5,7 @@
 
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -23,13 +23,13 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::UI::Composition::{Compositor, ContainerVisual, Visual};
-use windows::Win32::Foundation::{CloseHandle, E_FAIL, E_POINTER, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_TIMEOUT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, E_FAIL, E_POINTER, HANDLE, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_TIMEOUT, WPARAM};
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Threading::{GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::System::Threading::{GetCurrentThreadId, OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject};
 use windows::Win32::System::WinRT::Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess};
 use windows::Win32::System::WinRT::{CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions};
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -43,6 +43,10 @@ use super::{Do, Going, Mouse, PAGE_AT, Said, Shared, Size, folder, turned};
 pub const TELL: &str = "(t) => chrome.webview.postMessage(String(t))";
 /// The longest any of its steps may take to start.
 const LONGEST: Duration = Duration::from_secs(25);
+/// How long its thread goes on with messages before it hears what the page's told (0.16.29; see `messages`).
+const TURN: Duration = Duration::from_millis(4);
+/// How long its browser has to end once it's closed. After that it's ended.
+const GRACE: Duration = Duration::from_millis(2500);
 
 /// Windows' own loader of it, which ships beside Pyr's program. (It isn't linked: Pyr has to start without it
 /// too.) `None` when it isn't there.
@@ -80,6 +84,63 @@ pub struct Own {
     to: mpsc::Sender<Do>,
     thread: u32,
     closing: Arc<AtomicBool>,
+    browser: Arc<Browser>,
+}
+
+/// Its browser: a program of its own, which is to be gone once the page is closed. (0.16.29, Blue: "I can hear the video playing
+/// after I stop it.")
+struct Browser {
+    /// Windows' hold on it (none: there's none yet), so that what's ended is that very program.
+    hold: AtomicIsize,
+    /// It has ended, or never began.
+    gone: AtomicBool,
+}
+
+impl Browser {
+    fn new() -> Self {
+        Self { hold: AtomicIsize::new(0), gone: AtomicBool::new(true) }
+    }
+
+    /// It has begun: that program there.
+    fn is(&self, pid: u32) {
+        // SAFETY: only takes hold of it; let go of when this goes.
+        if let Ok(h) = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) } {
+            self.hold.store(h.0 as isize, Ordering::Release);
+        }
+    }
+
+    /// Gives it `most` to end by itself, and ends it if it hasn't: whatever's the matter, a page that's closed is heard no more.
+    /// Whether it had to be.
+    fn ends(&self, most: Duration) -> bool {
+        let t = Instant::now();
+        while !self.gone.load(Ordering::Acquire) {
+            let hold = HANDLE(self.hold.load(Ordering::Acquire) as *mut c_void);
+            if t.elapsed() >= most {
+                if hold.0.is_null() {
+                    return false;
+                }
+                // SAFETY: a program Pyr started, held since; if it's over already, nothing happens.
+                let did = unsafe { WaitForSingleObject(hold, 0) == WAIT_TIMEOUT && TerminateProcess(hold, 1).is_ok() };
+                if did {
+                    tracing::warn!("web view: its browser didn't end when it was closed, so it was ended");
+                }
+                self.gone.store(true, Ordering::Release);
+                return did;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        false
+    }
+}
+
+impl Drop for Browser {
+    fn drop(&mut self) {
+        let h = HANDLE(self.hold.load(Ordering::Acquire) as *mut c_void);
+        if !h.0.is_null() {
+            // SAFETY: held by nobody else.
+            let _ = unsafe { CloseHandle(h) };
+        }
+    }
 }
 
 impl Own {
@@ -87,7 +148,8 @@ impl Own {
         let (to, from) = mpsc::channel();
         let (id_to, id) = mpsc::channel();
         let closing = Arc::new(AtomicBool::new(false));
-        let (stop, told) = (closing.clone(), shared.clone());
+        let browser = Arc::new(Browser::new());
+        let (stop, told, its) = (closing.clone(), shared.clone(), browser.clone());
         let going = Going::new();
         let made = std::thread::Builder::new().name("pyr-web".into()).spawn(move || {
             let _going = going;
@@ -105,7 +167,7 @@ impl Own {
                     return;
                 }
             };
-            match run(&page, size, &folder, &from, &stop, &shared) {
+            match run(&page, size, &folder, &from, &stop, &shared, &its) {
                 Ok(()) => {}
                 Err(e) if stop.load(Ordering::Acquire) => tracing::debug!("web view: closed as it opened ({e})"),
                 Err(e) => {
@@ -121,7 +183,7 @@ impl Own {
         }
         let thread = id.recv().unwrap_or(0);
         *OPEN_ONE.lock() = Some((thread, closing.clone()));
-        Self { to, thread, closing }
+        Self { to, thread, closing, browser }
     }
 
     pub fn does(&self, what: Do) {
@@ -155,6 +217,9 @@ impl Drop for Own {
     fn drop(&mut self) {
         self.closing.store(true, Ordering::Release);
         self.wake();
+        // (Its thread closes it. If that can't, for whatever reason, its browser is ended from here.)
+        let its = self.browser.clone();
+        let _ = std::thread::Builder::new().name("pyr-web-end".into()).spawn(move || its.ends(GRACE));
     }
 }
 
@@ -205,15 +270,25 @@ fn wait<T>(rx: &mpsc::Receiver<Result<T>>, closing: &AtomicBool) -> Result<T> {
     }
 }
 
-/// Runs the messages there are, waiting up to `most` for one. False once the thread's told to end.
+/// Runs the messages there are, waiting up to `most` for one, and going on with them for `TURN` at the most: while a video plays there
+/// may be a next one every time, and what the page's told (a click, its size, that it's closed) is heard between two of these.
+/// (Till 0.16.29 it went on till there were none: the clicks waited, and a video that was closed played on.) False once the thread's
+/// told to end.
 fn messages(most: Duration) -> bool {
     let mut m = MSG::default();
     // SAFETY: this thread's own messages.
     unsafe {
         MsgWaitForMultipleObjectsEx(None, most.as_millis() as u32, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-        while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+        let t = Instant::now();
+        // (A test can have it as it was, till there are none: to see what that did.)
+        let turn = if cfg!(test) && std::env::var_os("PYR_WEB_OLD_PUMP").is_some() { Duration::MAX } else { TURN };
+        while t.elapsed() < turn && PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
             if m.message == WM_QUIT {
                 return false;
+            }
+            #[cfg(test)]
+            {
+                *COUNTED.lock().entry((m.hwnd.0 as usize, m.message)).or_default() += 1u64;
             }
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
@@ -221,6 +296,9 @@ fn messages(most: Duration) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+static COUNTED: Mutex<std::collections::BTreeMap<(usize, u32), u64>> = Mutex::new(std::collections::BTreeMap::new());
 
 /// What's said of a COM call that gives a text.
 fn text(get: impl FnOnce(&mut PWSTR) -> Result<()>) -> Result<String> {
@@ -245,16 +323,14 @@ fn window() -> Result<HWND> {
 }
 
 /// Opens it, and does what it's told till it's closed.
-fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing: &AtomicBool, shared: &Arc<Shared>) -> Result<()> {
+fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing: &AtomicBool, shared: &Arc<Shared>, browser: &Arc<Browser>) -> Result<()> {
     // SAFETY: this thread is COM's from here to its end, and everything of COM's goes before that.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let queue = CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_NONE })?;
         let hwnd = window()?;
-        // (Its browser has ended, or never began.)
-        let gone = Arc::new(AtomicBool::new(true));
         let went = (|| {
-            let mut v = View::open(page, size, folder, hwnd, closing, shared, &gone)?;
+            let mut v = View::open(page, size, folder, hwnd, closing, shared, browser)?;
             loop {
                 while let Ok(what) = from.try_recv() {
                     if let Err(e) = v.does(what) {
@@ -272,7 +348,7 @@ fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing
         // too: what was made of it is let go of here. One that couldn't be opened is said at once: its browser may
         // never end.)
         let t = Instant::now();
-        while (went.is_ok() || closing.load(Ordering::Acquire)) && !gone.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(4) {
+        while (went.is_ok() || closing.load(Ordering::Acquire)) && !browser.gone.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(4) {
             messages(Duration::from_millis(50));
         }
         let _ = DestroyWindow(hwnd);
@@ -297,7 +373,7 @@ struct View {
 }
 
 impl View {
-    fn open(page: &str, size: Size, folder: &Path, hwnd: HWND, closing: &AtomicBool, shared: &Arc<Shared>, gone: &Arc<AtomicBool>) -> Result<Self> {
+    fn open(page: &str, size: Size, folder: &Path, hwnd: HWND, closing: &AtomicBool, shared: &Arc<Shared>, browser: &Arc<Browser>) -> Result<Self> {
         type Create = unsafe extern "system" fn(PCWSTR, PCWSTR, *mut c_void, *mut c_void) -> HRESULT;
         let t = Instant::now();
         // SAFETY: WebView2's own calls, on its thread, as its documentation has them.
@@ -307,8 +383,8 @@ impl View {
             let options = CoreWebView2EnvironmentOptions::default();
             // (Play was pressed in Pyr: the page needn't ask for a click of its own.)
             let mut words = "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion".to_string();
-            #[cfg(debug_assertions)]
-            if pyr_proto::env_var("DEV_VOICE").is_some() {
+            #[cfg(any(debug_assertions, test))]
+            if cfg!(test) || pyr_proto::env_var("DEV_VOICE").is_some() {
                 // (A test Pyr makes no sound.)
                 words.push_str(" --mute-audio");
             }
@@ -322,11 +398,11 @@ impl View {
             create(PCWSTR::null(), PCWSTR(HSTRING::from(folder.as_os_str()).as_ptr()), options.as_raw(), done.as_raw()).ok()?;
             let env = wait(&rx, closing)?;
             let mut token = 0i64;
-            gone.store(false, Ordering::Release);
-            let g = gone.clone();
+            browser.gone.store(false, Ordering::Release);
+            let g = browser.clone();
             env.cast::<ICoreWebView2Environment5>()?.add_BrowserProcessExited(
                 &BrowserProcessExitedEventHandler::create(Box::new(move |_, _| {
-                    g.store(true, Ordering::Release);
+                    g.gone.store(true, Ordering::Release);
                     Ok(())
                 })),
                 &mut token,
@@ -355,6 +431,9 @@ impl View {
             ctl3.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 0, G: 0, B: 0 })?;
             ctl.SetIsVisible(true)?;
             let view = ctl.CoreWebView2()?;
+            let mut pid = 0u32;
+            view.BrowserProcessId(&mut pid)?;
+            browser.is(pid);
             let over = Arc::new(AtomicBool::new(false));
             settings(&view)?;
             listen(&env, &view, &comp, page, shared, &over)?;
@@ -412,9 +491,18 @@ impl View {
     }
 
     fn close(self) {
+        // (Silent first, whatever the rest of it takes; then closed; and only then its pictures. Its browser ends once this is all
+        // let go of.)
+        // SAFETY: WebView2's own calls, on its thread.
+        unsafe {
+            if let Ok(v) = self.view.cast::<ICoreWebView2_8>() {
+                let _ = v.SetIsMuted(true);
+            }
+            if let Err(e) = self.ctl.Close() {
+                tracing::warn!("web view: it wouldn't close: {e}");
+            }
+        }
         self.pictures.close();
-        // SAFETY: WebView2's own call, on its thread. (Its browser ends once this is all let go of.)
-        let _ = unsafe { self.ctl.Close() };
     }
 }
 
@@ -672,6 +760,104 @@ impl Pictures {
 mod tests {
     use super::super::{Do, Mouse, Said, Size, Web};
     use std::time::{Duration, Instant};
+
+    /// (Lab: PYR_WEB_LAB=<seconds>[:<YouTube video id>] and the numbers of a real player are printed: how busy its thread is, and with what.)
+    #[test]
+    fn lab_how_busy_it_is() {
+        let Ok(how) = std::env::var("PYR_WEB_LAB") else { return };
+        let (secs, id) = how.split_once(':').unwrap_or((&how, "niWIfPySYMI"));
+        let secs: u64 = secs.parse().unwrap();
+        let v = crate::youtube::Video { id: id.into(), url: format!("https://www.youtube.com/shorts/{id}") };
+        let web = Web::open(&eframe::egui::Context::default(), crate::tube::page(&v, 0.0).replace("autoplay=1", "autoplay=1&mute=1"), Size { w: 606, h: 341, scale: 1.0 });
+        let t = Instant::now();
+        let mut n = 0u64;
+        while t.elapsed() < Duration::from_secs(secs) {
+            std::thread::sleep(Duration::from_millis(500));
+            for s in web.said() {
+                eprintln!("{:6.2} s: {s:?}", t.elapsed().as_secs_f32());
+            }
+            let pictures = web.shared.now.lock().pictures;
+            let what = std::mem::take(&mut *super::COUNTED.lock());
+            let mut top: Vec<_> = what.into_iter().collect();
+            top.sort_by_key(|x| std::cmp::Reverse(x.1));
+            eprintln!("{:6.2} s: {} pictures; messages {:?}", t.elapsed().as_secs_f32(), pictures - n, top.iter().take(6).collect::<Vec<_>>());
+            n = pictures;
+        }
+        let t = Instant::now();
+        drop(web);
+        while super::super::OPEN.load(std::sync::atomic::Ordering::Acquire) > 0 && t.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        eprintln!("gone {} ms after it was let go of", t.elapsed().as_millis());
+    }
+
+    /// (0.16.29, Blue: "I can hear the video playing after I stop it. Sometimes it's hard to click the video") Its thread flooded, so
+    /// there's a next message whenever one's done with, as there was on his PC: a click on it is heard as soon as ever, and closed it's
+    /// gone at once, its browser with it. (Before, what it was told waited till there were none.)
+    #[test]
+    fn its_told_things_however_busy_it_is() {
+        if !super::can() {
+            return;
+        }
+        let page = "<!doctype html><body style='margin:0;background:#123'><script>const tell = {tell}; tell('hello'); addEventListener('mousedown', () => tell('pressed'));</script>";
+        let web = Web::open(&eframe::egui::Context::default(), page.into(), Size { w: 320, h: 180, scale: 1.0 });
+        let mut heard = Vec::new();
+        wait("its word", || {
+            heard.extend(web.said());
+            heard.contains(&Said::Words("hello".into()))
+        });
+        let (thread, browser, going) = (web.own.thread, web.own.browser.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        let flood: Vec<_> = (0..3)
+            .map(|_| {
+                let going = going.clone();
+                std::thread::spawn(move || {
+                    while going.load(std::sync::atomic::Ordering::Acquire) {
+                        super::wake(thread);
+                    }
+                })
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(300));
+        let t = Instant::now();
+        web.does(Do::Mouse(Mouse::Move, 100, 50, false));
+        web.does(Do::Mouse(Mouse::Down, 100, 50, true));
+        let mut pressed = false;
+        while !pressed && t.elapsed() < Duration::from_secs(10) {
+            pressed = web.said().contains(&Said::Words("pressed".into()));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let clicked = t.elapsed();
+        let t = Instant::now();
+        drop(web);
+        while !browser.gone.load(std::sync::atomic::Ordering::Acquire) && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let closed = t.elapsed();
+        going.store(false, std::sync::atomic::Ordering::Release);
+        for f in flood {
+            f.join().unwrap();
+        }
+        eprintln!("the click was heard after {} ms; closed, its browser was gone after {} ms", clicked.as_millis(), closed.as_millis());
+        assert!(pressed && clicked < Duration::from_millis(1500), "the click: {clicked:?}");
+        assert!(closed < super::GRACE, "its browser had to be ended: {closed:?}");
+    }
+
+    /// A browser that won't go is ended.
+    #[test]
+    fn one_that_wont_go_is_ended() {
+        let mut it = std::process::Command::new("ping").args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+        let b = super::Browser::new();
+        b.gone.store(false, std::sync::atomic::Ordering::Release);
+        b.is(it.id());
+        let t = Instant::now();
+        assert!(b.ends(Duration::from_millis(300)) && t.elapsed() >= Duration::from_millis(300));
+        assert_eq!(it.wait().unwrap().code(), Some(1));
+        // (One that has gone by itself, or never was, is left alone.)
+        let b = super::Browser::new();
+        assert!(!b.ends(Duration::from_millis(100)));
+        b.gone.store(false, std::sync::atomic::Ordering::Release);
+        assert!(!b.ends(Duration::from_millis(100)));
+    }
 
     /// Closed while it's still opening, it leaves nothing behind either.
     #[test]

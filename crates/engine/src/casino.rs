@@ -51,6 +51,8 @@ pub struct CasinoLive {
     /// How many are playing each game now, by statistics key (0.13.4 servers; none for the games
     /// nobody is).
     pub playing: BTreeMap<String, u32>,
+    /// And who they are (0.16.30 servers): user ids, whoever played last first.
+    pub here: BTreeMap<String, Vec<String>>,
     /// Congrats! and drinks for my big wins (0.13.7): who, a drink or not, its chips; and how
     /// many have come altogether (the app tells me of each once).
     pub cheered: Vec<(String, bool, u64)>,
@@ -91,6 +93,7 @@ impl CasinoLive {
                 }
                 self.row_pools = view.row_pools.into_iter().collect();
                 self.playing = view.playing.into_iter().collect();
+                self.here = view.here.into_iter().collect();
                 self.busy = false;
             }
             CasinoRes::Round { round } => {

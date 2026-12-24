@@ -102,7 +102,7 @@ pub(crate) fn show(window: &Window, icon: CursorIcon, over: bool) {
     });
 }
 
-/// The system's own for those the app can have pictures for.
+/// The system's own for those the app can have pictures for (0.16.29: any of them).
 fn plain(icon: CursorIcon) -> Option<winit::window::CursorIcon> {
     use winit::window::CursorIcon as W;
     Some(match icon {
@@ -114,6 +114,32 @@ fn plain(icon: CursorIcon) -> Option<winit::window::CursorIcon> {
         CursorIcon::Grabbing => W::Grabbing,
         CursorIcon::Move => W::Move,
         CursorIcon::AllScroll => W::AllScroll,
-        _ => return None,
+        CursorIcon::ContextMenu => W::ContextMenu,
+        CursorIcon::Help => W::Help,
+        CursorIcon::Progress => W::Progress,
+        CursorIcon::Wait => W::Wait,
+        CursorIcon::Cell => W::Cell,
+        CursorIcon::Crosshair => W::Crosshair,
+        CursorIcon::Alias => W::Alias,
+        CursorIcon::Copy => W::Copy,
+        CursorIcon::NoDrop => W::NoDrop,
+        CursorIcon::NotAllowed => W::NotAllowed,
+        CursorIcon::ResizeHorizontal => W::EwResize,
+        CursorIcon::ResizeNeSw => W::NeswResize,
+        CursorIcon::ResizeNwSe => W::NwseResize,
+        CursorIcon::ResizeVertical => W::NsResize,
+        CursorIcon::ResizeEast => W::EResize,
+        CursorIcon::ResizeSouthEast => W::SeResize,
+        CursorIcon::ResizeSouth => W::SResize,
+        CursorIcon::ResizeSouthWest => W::SwResize,
+        CursorIcon::ResizeWest => W::WResize,
+        CursorIcon::ResizeNorthWest => W::NwResize,
+        CursorIcon::ResizeNorth => W::NResize,
+        CursorIcon::ResizeNorthEast => W::NeResize,
+        CursorIcon::ResizeColumn => W::ColResize,
+        CursorIcon::ResizeRow => W::RowResize,
+        CursorIcon::ZoomIn => W::ZoomIn,
+        CursorIcon::ZoomOut => W::ZoomOut,
+        CursorIcon::None => return None,
     })
 }

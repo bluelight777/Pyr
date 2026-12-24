@@ -1,0 +1,1132 @@
+//! Who's at a poker table and who's dealing there, as everyone sees them (0.16.29; who they are: `pyr_poker::avatars`). Blue, Dec 24, 2026:
+//! "make the art work well and look amazing at the table, with awesome effects"; and "I want a way to look at the entire character, make
+//! a way to look at a character in from head to toe."
+//!
+//! At the table ([`person`]) somebody rises out of their seat's ring, breathing: they lean in when it's their turn, go grey when they've
+//! folded, burn at the edges when they're all in, and have the light behind them when they win. The dealer stands behind the table
+//! ([`standing`]). And two windows ([`Cast`]): everybody there is to be, with where they're from; and one of them whole, from their hat to
+//! their shoes, their story beside them.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align2, Color32, ColorImage, Key, Mesh, Modifiers, Order, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use image::RgbaImage;
+use pyr_engine::poker_sfx::Cue;
+use pyr_engine::state::ServerView;
+use pyr_poker::avatars::{self, Avatar, SETS, WORLD};
+use pyr_poker::bots::Level;
+use pyr_poker::net::{SeatView, ToServer};
+
+use crate::app::PyrApp;
+use crate::casino::col;
+use crate::theme;
+
+include!("cast_art.rs");
+
+// ---- Their pictures ----
+
+/// What one's picture is made into.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Cut {
+    /// A seat's: rising out of a ring this many pixels across the half of it; and the same in grey beside it.
+    Seat(u32),
+    /// The same, without the grey one: everybody at once, to choose from.
+    Small(u32),
+    /// Down to the waist, this many pixels high: somebody standing behind the table.
+    Waist(u32),
+    /// All of them.
+    Whole,
+}
+
+enum Slot {
+    Reading,
+    Read(ColorImage),
+    Ready(TextureHandle, Instant),
+    Failed,
+}
+
+#[derive(Default)]
+struct Shelf {
+    slots: HashMap<(&'static str, Cut), Slot>,
+    /// Those to be made, the one that's wanted soonest first; and how many threads are at it.
+    todo: VecDeque<(&'static str, Cut)>,
+    hands: usize,
+    swept: Option<Instant>,
+}
+
+/// So many are made at once (each has the whole of somebody open for a moment: 2.5 MB).
+const HANDS: usize = 3;
+/// One that hasn't been drawn for so long goes: it's read again if it's wanted.
+const UNUSED_FOR: Duration = Duration::from_secs(20);
+/// How much of a seat's cut is over the ring: a cut's this many rings wide, its foot at the ring's.
+const WIDE: f32 = 1.22;
+/// A seat's picture: so many rings across and down, the ring's middle so many rings over its foot.
+const ACROSS: f32 = 3.0;
+const DOWN: f32 = 2.9;
+const FOOT: f32 = 1.05;
+/// How far down somebody standing behind the table is seen (a share of them).
+const WAIST: f32 = 0.47;
+
+fn shelf() -> &'static Mutex<Shelf> {
+    static S: OnceLock<Mutex<Shelf>> = OnceLock::new();
+    S.get_or_init(Default::default)
+}
+
+fn art(key: &str) -> Option<&'static (&'static str, &'static [u8], [f32; 4])> {
+    ART.iter().find(|a| a.0 == key)
+}
+
+/// The graphics card was opened again, with nothing on it: they're made again as they're shown.
+pub fn forget() {
+    if let Ok(mut s) = shelf().lock() {
+        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(..)));
+    }
+}
+
+/// One of the pictures as a texture; none while it's still being made (it's drawn again when it's there).
+fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
+    let (key, ..) = *art(key)?;
+    let mut s = shelf().lock().ok()?;
+    let now = Instant::now();
+    if s.swept.is_none_or(|t| now.duration_since(t) > Duration::from_secs(5)) {
+        s.swept = Some(now);
+        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used) if now.duration_since(*used) > UNUSED_FOR));
+    }
+    match s.slots.get_mut(&(key, cut)) {
+        Some(Slot::Ready(t, used)) => {
+            *used = now;
+            return Some(t.clone());
+        }
+        Some(Slot::Reading | Slot::Failed) => return None,
+        Some(slot @ Slot::Read(_)) => {
+            let Slot::Read(img) = std::mem::replace(slot, Slot::Failed) else { return None };
+            let t = ctx.load_texture(format!("cast-{key}-{cut:?}"), img, TextureOptions::LINEAR);
+            *slot = Slot::Ready(t.clone(), now);
+            return Some(t);
+        }
+        None => {}
+    }
+    s.slots.insert((key, cut), Slot::Reading);
+    if matches!(cut, Cut::Small(_)) { s.todo.push_back((key, cut)) } else { s.todo.push_front((key, cut)) }
+    if s.hands < HANDS {
+        s.hands += 1;
+        let ctx = ctx.clone();
+        let started = std::thread::Builder::new().name("pyr-cast".into()).spawn(move || {
+            loop {
+                let Ok(mut s) = shelf().lock() else { return };
+                let Some((key, cut)) = s.todo.pop_front() else {
+                    s.hands -= 1;
+                    return;
+                };
+                drop(s);
+                let made = make(key, cut);
+                if let Ok(mut s) = shelf().lock() {
+                    s.slots.insert((key, cut), made.map_or(Slot::Failed, Slot::Read));
+                }
+                ctx.request_repaint();
+            }
+        });
+        if started.is_err() {
+            s.hands -= 1;
+        }
+    }
+    None
+}
+
+fn make(key: &str, cut: Cut) -> Option<ColorImage> {
+    let (_, data, at) = art(key)?;
+    let img = image::load_from_memory_with_format(data, image::ImageFormat::WebP).inspect_err(|e| tracing::warn!("{key}'s picture couldn't be read: {e}")).ok()?.into_rgba8();
+    Some(match cut {
+        Cut::Seat(r) => bust(img, *at, r, true),
+        Cut::Small(r) => bust(img, *at, r, false),
+        Cut::Waist(h) => waist(img, h),
+        Cut::Whole => ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()),
+    })
+}
+
+/// A part of the figure from (`x`, `y`), so many of its pixels across and down (over its edges too, clear there), made `ow` by `oh`: its
+/// colours times how solid they are.
+fn part(img: &RgbaImage, x: f32, y: f32, w: f32, h: f32, ow: u32, oh: u32) -> RgbaImage {
+    let (bw, bh) = (w.round().max(1.0) as u32, h.round().max(1.0) as u32);
+    let (x, y) = (x.round() as i64, y.round() as i64);
+    let cut = RgbaImage::from_fn(bw, bh, |i, j| {
+        let (sx, sy) = (x + i as i64, y + j as i64);
+        if sx < 0 || sy < 0 || sx >= img.width() as i64 || sy >= img.height() as i64 {
+            return image::Rgba([0; 4]);
+        }
+        let p = img.get_pixel(sx as u32, sy as u32).0;
+        let m = |c: u8| (c as u32 * p[3] as u32 / 255) as u8;
+        image::Rgba([m(p[0]), m(p[1]), m(p[2]), p[3]])
+    });
+    image::imageops::resize(&cut, ow, oh, image::imageops::FilterType::CatmullRom)
+}
+
+/// Somebody's head and shoulders rising out of a ring `r` pixels across the half: inside it below its middle, and free of it above, as wide
+/// as a hat. With `grey`, the same beside it as somebody looks who's out of the hand.
+fn bust(img: RgbaImage, [cx, cy, side, up]: [f32; 4], r: u32, grey: bool) -> ColorImage {
+    let (w, h, rf) = (img.width() as f32, img.height() as f32, r as f32);
+    let per = side * h / (2.0 * WIDE * rf);
+    let (ow, oh) = ((ACROSS * rf) as u32, (DOWN * rf) as u32);
+    let (mx, my) = (ow as f32 / 2.0, oh as f32 - FOOT * rf);
+    let (x0, y0) = (cx * w - per * mx, (cy + side / 2.0) * h - per * (my + rf));
+    let cut = part(&img, x0, y0, ow as f32 * per, oh as f32 * per, ow, oh);
+    drop(img);
+    let ring = rf - 1.0;
+    let halves = if grey { 2 } else { 1 };
+    let mut out = ColorImage::filled([(ow * halves) as usize, oh as usize], Color32::TRANSPARENT);
+    for (x, y, p) in cut.enumerate_pixels() {
+        let (dx, dy) = (x as f32 + 0.5 - mx, y as f32 + 0.5 - my);
+        let inside = (ring - dx.hypot(dy) + 0.5).clamp(0.0, 1.0);
+        let m = if dy >= 0.0 {
+            inside
+        } else {
+            let wide = ring * (1.0 + 0.30 * (-dy / (0.7 * rf)).clamp(0.0, 1.0));
+            let high = ((dy + up * rf) / (0.12 * rf)).clamp(0.0, 1.0);
+            inside.max(((wide - dx.abs()) / (0.10 * rf)).clamp(0.0, 1.0)) * high
+        };
+        // (Made smaller, a colour can come out a little brighter than it's solid: a light edge round them.)
+        let k = |c: u8| (c.min(p[3]) as f32 * m).round() as u8;
+        let at = y as usize * (ow * halves) as usize + x as usize;
+        out.pixels[at] = Color32::from_rgba_premultiplied(k(p[0]), k(p[1]), k(p[2]), k(p[3]));
+        if grey {
+            let g = 0.30 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32;
+            let c = |v: u8, tint: f32| (((v as f32 * 0.18 + g * 0.82) * 0.54 * tint * m).round() as u8).min(k(p[3]));
+            out.pixels[at + ow as usize] = Color32::from_rgba_premultiplied(c(p[0], 0.96), c(p[1], 0.98), c(p[2], 1.10), k(p[3]));
+        }
+    }
+    out
+}
+
+/// Somebody down to the waist, `h` pixels high.
+fn waist(img: RgbaImage, h: u32) -> ColorImage {
+    let tall = img.height() as f32 * WAIST;
+    let ow = (img.width() as f32 * h as f32 / tall).round().max(1.0) as u32;
+    let cut = part(&img, 0.0, 0.0, img.width() as f32, tall, ow, h);
+    ColorImage::new([ow as usize, h as usize], cut.pixels().map(|p| Color32::from_rgba_premultiplied(p[0].min(p[3]), p[1].min(p[3]), p[2].min(p[3]), p[3])).collect())
+}
+
+/// The size a picture's made in, for `px` pixels: in steps, so a window made a little bigger keeps those it has.
+fn step(px: f32) -> u32 {
+    ((px / 16.0).ceil().max(2.0) as u32 * 16).min(192)
+}
+
+// ---- Light ----
+
+/// Light added to what's under it.
+fn lit(c: [f32; 3], a: f32) -> Color32 {
+    let v = |x: f32| (x * a.clamp(0.0, 1.0) * 255.0) as u8;
+    Color32::from_rgba_premultiplied(v(c[0]), v(c[1]), v(c[2]), 0)
+}
+
+/// 0 at 0, 1 at 1, smoothly.
+fn sm(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// A number from 0 to 1, the same for the same `n`.
+fn hash(n: u32) -> f32 {
+    let mut x = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x & 0xFFFF) as f32 / 65535.0
+}
+
+/// A soft round light: `c` in the middle, nothing `r` out.
+fn glow(p: &Painter, at: Pos2, r: f32, c: [f32; 3], a: f32) {
+    const N: u32 = 32;
+    let mut m = Mesh::default();
+    m.colored_vertex(at, lit(c, a));
+    for ring in [0.45f32, 1.0] {
+        for i in 0..N {
+            let (y, x) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+            m.colored_vertex(at + vec2(x, y) * r * ring, if ring < 1.0 { lit(c, a * 0.36) } else { Color32::TRANSPARENT });
+        }
+    }
+    for i in 0..N {
+        let j = (i + 1) % N;
+        m.add_triangle(0, 1 + i, 1 + j);
+        m.add_triangle(1 + i, 1 + N + i, 1 + j);
+        m.add_triangle(1 + j, 1 + N + i, 1 + N + j);
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// The same laid over what's under it, in its own colour whatever that is.
+fn halo(p: &Painter, at: Pos2, r: f32, c: Color32, a: f32) {
+    const N: u32 = 32;
+    let c = |k: f32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * k * 255.0) as u8);
+    let mut m = Mesh::default();
+    m.colored_vertex(at, c(1.0));
+    for ring in [0.45f32, 1.0] {
+        for i in 0..N {
+            let (y, x) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+            m.colored_vertex(at + vec2(x, y) * r * ring, if ring < 1.0 { c(0.36) } else { Color32::TRANSPARENT });
+        }
+    }
+    for i in 0..N {
+        let j = (i + 1) % N;
+        m.add_triangle(0, 1 + i, 1 + j);
+        m.add_triangle(1 + i, 1 + N + i, 1 + j);
+        m.add_triangle(1 + j, 1 + N + i, 1 + N + j);
+    }
+    p.add(Shape::mesh(m));
+}
+
+const GOLD: [f32; 3] = [1.0, 0.80, 0.36];
+
+/// Rays of light turning slowly behind somebody who's won.
+fn rays(p: &Painter, at: Pos2, r: f32, t: f32, a: f32) {
+    let mut m = Mesh::default();
+    const N: u32 = 14;
+    for i in 0..N {
+        let k = hash(i * 7 + 3);
+        let dir = t * 0.22 + (i as f32 + 0.35 * k) / N as f32 * std::f32::consts::TAU;
+        let (wide, long) = (0.085 + 0.07 * k, r * if i % 2 == 0 { 1.0 } else { 0.74 } * (0.88 + 0.12 * k));
+        let go = |turn: f32, d: f32| at + vec2((dir + turn).cos(), (dir + turn).sin()) * d;
+        let b = m.vertices.len() as u32;
+        // (Laid over, not added: gold light added to green felt is green.)
+        let gold = |a: f32| Color32::from_rgba_unmultiplied(255, 208, 104, (a * 255.0) as u8);
+        m.colored_vertex(at, gold(a));
+        m.colored_vertex(go(0.0, long * 0.5), gold(a * 0.60));
+        m.colored_vertex(go(-wide, long * 0.6), Color32::TRANSPARENT);
+        m.colored_vertex(go(wide, long * 0.6), Color32::TRANSPARENT);
+        m.colored_vertex(go(0.0, long), Color32::TRANSPARENT);
+        for v in [[0, 1, 2], [0, 3, 1], [1, 4, 2], [1, 3, 4]] {
+            m.add_triangle(b + v[0], b + v[1], b + v[2]);
+        }
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// Fire round a ring, and sparks going up from it: somebody's all in. Three rows of it, the back one tall and red, the front one low and
+/// bright, each tongue leaning and leaping by itself; it burns from the ring's edge, so it's behind whoever's in it.
+fn flames(p: &Painter, at: Pos2, r: f32, t: f32, seed: u32, a: f32) {
+    let solid = |c: [f32; 3], a: f32| Color32::from_rgba_unmultiplied((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (a.clamp(0.0, 1.0) * 255.0) as u8);
+    halo(p, at - vec2(0.0, 0.2 * r), r * 2.0, Color32::from_rgb(255, 96, 20), 0.42 * a);
+    let mut m = Mesh::default();
+    // (how high, how wide, how fast; its colour at the foot, half way and near the tip)
+    let rows: [(u32, f32, f32, f32, [[f32; 3]; 3], f32); 3] = [
+        (26, 0.95, 0.20, 5.2, [[0.93, 0.30, 0.06], [0.86, 0.20, 0.04], [0.62, 0.08, 0.03]], 0.88),
+        (30, 0.66, 0.15, 7.1, [[1.0, 0.56, 0.12], [0.98, 0.40, 0.07], [0.90, 0.22, 0.04]], 0.92),
+        (34, 0.36, 0.10, 9.4, [[1.0, 0.92, 0.62], [1.0, 0.78, 0.30], [1.0, 0.52, 0.12]], 0.95),
+    ];
+    for (row, (n, high, wide, quick, c, solid_a)) in rows.into_iter().enumerate() {
+        for i in 0..n {
+            let h = hash(seed * 131 + row as u32 * 977 + i * 17 + 5);
+            let ang = (i as f32 + 0.7 * h) / n as f32 * std::f32::consts::TAU;
+            let dir = vec2(ang.cos(), ang.sin());
+            // (tallest over the top, next to nothing low down, where their name is)
+            let place = ((1.15 - dir.y) / 2.15).clamp(0.0, 1.0).powf(0.8);
+            if place < 0.10 {
+                continue;
+            }
+            let leap = 0.62 + 0.24 * (t * quick * (0.8 + 0.5 * h) + i as f32 * 2.3).sin() + 0.14 * (t * quick * 1.7 + i as f32 * 4.1).sin();
+            let lean = 0.22 * (t * 2.3 + i as f32 * 1.3 + row as f32).sin();
+            let up = (dir * 0.52 + vec2(lean, -0.86)).normalized() * r * high * leap * place * (0.62 + 0.5 * h);
+            let foot = at + dir * r * 0.98;
+            let side = vec2(-dir.y, dir.x) * r * wide * (0.8 + 0.4 * h);
+            let bend = vec2(up.y, -up.x) * 0.16 * (t * quick * 0.6 + i as f32).sin();
+            let b = m.vertices.len() as u32;
+            for (q, k, al) in [(foot - side, 0, 1.0), (foot + side, 0, 1.0), (foot + up * 0.42 - side * 0.72 + bend, 1, 0.95), (foot + up * 0.42 + side * 0.72 + bend, 1, 0.95), (foot + up * 0.76 - side * 0.30 + bend * 1.6, 2, 0.62), (foot + up * 0.76 + side * 0.30 + bend * 1.6, 2, 0.62), (foot + up + bend * 1.2, 2, 0.0)] {
+                m.colored_vertex(q, solid(c[k], solid_a * al * a));
+            }
+            for v in [[0, 1, 2], [1, 3, 2], [2, 3, 4], [3, 5, 4], [4, 5, 6]] {
+                m.add_triangle(b + v[0], b + v[1], b + v[2]);
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+    for i in 0..12u32 {
+        let h = hash(seed * 57 + i * 29 + 1);
+        let life = t * (0.50 + 0.35 * h) + h * 9.0;
+        let k = life.fract();
+        let ang = std::f32::consts::PI * (1.05 + 0.9 * hash(seed + i * 91 + (life as u32 % 64) * 7));
+        let from = at + vec2(ang.cos(), ang.sin()) * r;
+        let spark = from + vec2((k * 7.0 + h * 6.0).sin() * r * 0.12, -k * r * 1.25);
+        let lit = a * (1.0 - k).powf(0.6);
+        halo(p, spark, r * 0.085 * (1.15 - k), Color32::from_rgb(255, 150, 40), 0.75 * lit);
+        p.circle_filled(spark, r * 0.026 * (1.2 - k), Color32::from_rgba_unmultiplied(255, 226, 150, (255.0 * lit) as u8));
+    }
+}
+
+// ---- At the table ----
+
+/// How somebody at the table's doing.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mood {
+    /// Out of the hand: folded, away, not dealt in (0 to 1).
+    pub out: f32,
+    /// It's their turn (0 to 1).
+    pub turn: f32,
+    /// All in (0 to 1).
+    pub all_in: f32,
+    /// How long ago they won, while it shows.
+    pub won: Option<f32>,
+    /// How far they've come to their seat (0 to 1).
+    pub came: f32,
+    /// Their clock, while it's their turn: how much of it's left (1 to 0), and in what colour.
+    pub clock: Option<(f32, Color32)>,
+}
+
+/// Who's in a seat, if it's anybody but themselves: who they've picked, or who a bot is.
+pub fn seated(seat: &SeatView) -> Option<&'static Avatar> {
+    match seat.bot {
+        Some(_) => Some(avatars::of_bot(&seat.name)),
+        None => avatars::playable(&seat.avatar),
+    }
+}
+
+/// How bright the light behind somebody is, `t` seconds after they won; and how high they've hopped (in rings).
+fn winning(t: f32) -> (f32, f32) {
+    let light = sm((t - 1.35) / 0.4) * (1.0 - sm((t - 5.3) / 1.2));
+    let hop = |at: f32, high: f32| {
+        let k = (t - at) / 0.34;
+        if (0.0..1.0).contains(&k) { high * (k * std::f32::consts::PI).sin() } else { 0.0 }
+    };
+    (light, hop(1.5, 0.13) + hop(1.86, 0.07))
+}
+
+/// How far round a clock that's `left` (1 to 0) goes up either side from the foot of a ring, and where it starts there (radians from the
+/// foot): it runs down both sides at once and is over just above their name, so whatever's on their head there's always all of it to see.
+fn clock(left: f32) -> (f32, f32) {
+    const FROM: f32 = 0.80;
+    (FROM, FROM + (std::f32::consts::PI - FROM) * left.clamp(0.0, 1.0))
+}
+
+/// Somebody in their seat, the ring's middle `at` and `r0` across the half of it (the ring's drawn already): the room behind them, what
+/// they're feeling, and them, in front of it all. (Blue, of the first of it: "the circle is showing through her image". No ring, clock
+/// or light of their seat's is ever drawn over them.) False: their picture isn't there yet.
+pub fn person(p: &Painter, who: &Avatar, at: Pos2, r0: f32, m: &Mood, seed: u32) -> bool {
+    let ctx = p.ctx();
+    let Some(tex) = tex(ctx, who.key, Cut::Seat(step(r0 * ctx.pixels_per_point()))) else { return false };
+    let t = ctx.input(|i| i.time) as f32;
+    let s = seed as f32 * 1.7;
+    let (light, hop) = m.won.map_or((0.0, 0.0), winning);
+    if m.all_in > 0.0 {
+        flames(p, at, r0, t, seed, m.all_in * (1.0 - m.out));
+    }
+    if light > 0.0 {
+        rays(p, at + vec2(0.0, -0.25 * r0), r0 * 2.35, t, 0.62 * light);
+        halo(p, at, r0 * 1.9, Color32::from_rgb(255, 204, 96), 0.42 * light);
+        p.circle_filled(at, r0 * 1.085, Color32::from_rgb(0xff, 0xd3, 0x4a).gamma_multiply(light));
+    }
+    if m.turn > 0.0 {
+        let c = m.clock.map_or(theme::GLOW(), |c| c.1);
+        // (its groove, and the time there is left in it)
+        p.circle_stroke(at, r0 + 0.065 * r0, Stroke::new(0.13 * r0, if m.clock.is_some() { Color32::from_black_alpha(190) } else { c }));
+        if let Some((left, _)) = m.clock {
+            let (from, to) = clock(left);
+            for side in [-1.0f32, 1.0] {
+                let n = 40;
+                let pts: Vec<Pos2> = (0..=n).map(|i| { let a = from + (to - from) * i as f32 / n as f32; at + vec2(side * a.sin(), a.cos()) * (r0 * 1.065) }).collect();
+                p.add(Shape::line(pts, Stroke::new(0.115 * r0, c)));
+            }
+        }
+    }
+    room(p, at, r0, m.turn.max(light), m.out);
+    let awake = 1.0 - m.out;
+    let breath = 0.5 + 0.5 * (t * 1.5 + s).sin();
+    let big = 1.0 + 0.055 * m.turn + 0.035 * light;
+    let (w, h) = (ACROSS * r0 * big * (1.0 - 0.004 * breath * awake), DOWN * r0 * big * (1.0 + 0.012 * breath * awake));
+    let sway = (t * 0.55 + s).sin() * 0.016 * r0 * awake;
+    // (Coming, they come up from behind their name.)
+    let rise = 1.0 + 0.10 * ((m.came * std::f32::consts::PI).sin()) * (1.0 - m.came);
+    let down = (1.0 - sm(m.came) * rise) * 1.3 * r0;
+    let foot = at.y + r0 + (DOWN - (DOWN - FOOT) - 1.0) * r0 * big + down - hop * r0;
+    let r = Rect::from_min_max(pos2(at.x - w / 2.0 + sway, foot - h), pos2(at.x + w / 2.0 + sway, foot));
+    let p = if down > 0.5 { &p.with_clip_rect(Rect::from_min_max(Pos2::new(f32::MIN, f32::MIN), pos2(f32::MAX, at.y + r0)).intersect(p.clip_rect())) } else { p };
+    let half = |from: f32| Rect::from_min_max(pos2(from, 0.0), pos2(from + 0.5, 1.0));
+    if m.out < 1.0 {
+        p.image(tex.id(), r, half(0.0), Color32::WHITE);
+    }
+    if m.out > 0.0 {
+        p.image(tex.id(), r, half(0.5), Color32::WHITE.gamma_multiply(m.out));
+    }
+    true
+}
+
+/// What's behind somebody in their ring: a dim room, lit from low in front as by the fire, warmer when it's their turn.
+fn room(p: &Painter, at: Pos2, r: f32, warm: f32, out: f32) {
+    const N: u32 = 40;
+    let c = |y: f32| {
+        let k = ((y - at.y) / r * 0.5 + 0.5).clamp(0.0, 1.0);
+        let (top, low) = ([22.0, 18.0, 26.0], [84.0 + 60.0 * warm, 48.0 + 22.0 * warm, 34.0]);
+        let v = |i: usize| (top[i] + (low[i] - top[i]) * k * k) * (1.0 - 0.45 * out);
+        Color32::from_rgb(v(0) as u8, v(1) as u8, v(2) as u8)
+    };
+    p.circle_filled(at, r, c(at.y));
+    let mut m = Mesh::default();
+    m.colored_vertex(at, c(at.y));
+    for i in 0..N {
+        let (y, x) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+        let q = at + vec2(x, y) * (r - 0.4);
+        m.colored_vertex(q, c(q.y));
+        m.add_triangle(0, 1 + i, 1 + (i + 1) % N);
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// Somebody standing behind the table, the edge they're behind at `edge` and `h` of them over it (the table's drawn over what's under it),
+/// leaning a little towards `lean` (-1 to 1). Where they are.
+pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: u32) -> Option<Rect> {
+    let ctx = p.ctx();
+    let (full, under) = (h * 1.16, h * 0.16);
+    let tex = tex(ctx, who.key, Cut::Waist(((full * ctx.pixels_per_point() / 32.0).ceil() as u32 * 32).clamp(64, 480)))?;
+    let t = ctx.input(|i| i.time) as f32 + seed as f32 * 1.7;
+    let breath = 0.5 + 0.5 * (t * 1.35).sin();
+    let size = tex.size_vec2();
+    let (w, h) = (full * size.x / size.y, full * (1.0 + 0.008 * breath));
+    let foot = pos2(edge.x + (t * 0.5).sin() * 0.008 * full, edge.y + under);
+    // The light they stand in.
+    glow(p, edge - vec2(0.0, full * 0.42), full * 0.85, [0.98, 0.62, 0.30], 0.16);
+    let mut m = Mesh::with_texture(tex.id());
+    let tilt = lean * 0.055 + (t * 0.5).sin() * 0.006;
+    for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+        let q = vec2((u - 0.5) * w, (v - 1.0) * h);
+        m.vertices.push(egui::epaint::Vertex { pos: foot + vec2(q.x - q.y * tilt, q.y), uv: pos2(u, v), color: Color32::WHITE });
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(Shape::mesh(m));
+    Some(Rect::from_min_max(pos2(foot.x - w / 2.0, foot.y - h), pos2(foot.x + w / 2.0, edge.y)))
+}
+
+/// A small one of somebody, in a ring of their own (`r0` across the half), a little bigger as they're pointed at (`near`, 0 to 1).
+pub fn small(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, near: f32) {
+    p.circle_filled(at + vec2(0.0, 2.0), r0 + 3.5, Color32::from_black_alpha(110));
+    p.circle_filled(at, r0 + 2.5 + near, ring);
+    room(p, at, r0, near, 0.0);
+    let ctx = p.ctx();
+    let Some(tex) = tex(ctx, who.key, Cut::Small(step(r0 * 1.06 * ctx.pixels_per_point()))) else { return };
+    let big = r0 * (1.0 + 0.06 * near);
+    let foot = at.y + r0 + (FOOT - 1.0) * big;
+    let r = Rect::from_min_max(pos2(at.x - ACROSS * big / 2.0, foot - DOWN * big), pos2(at.x + ACROSS * big / 2.0, foot));
+    let shown = ctx.animate_value_with_time(egui::Id::new(("cast-small", who.key)), 1.0, 0.18);
+    p.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(shown));
+}
+
+/// A bot in a small ring away from the table (a list of who's playing, which one to seat): whoever it is, or its own face for one that's
+/// nobody yet ("Any").
+pub fn bot_face(p: &Painter, at: Pos2, r: f32, name: &str, level: Level) {
+    if !avatars::is_bot(name) {
+        super::table::bot_face(p, at, r, name, level);
+        return;
+    }
+    small(p, avatars::of_bot(name), at, r, if level == Level::Genius { SHARK } else { Color32::from_rgb(0x4a, 0x3d, 0x3a) }, 0.0);
+}
+
+/// The ring round a Shark (the best of the bots), as its own face has it.
+pub const SHARK: Color32 = Color32::from_rgb(0xa8, 0x7a, 0xff);
+
+// ---- Everybody there is to be, and one of them whole ----
+
+/// The two windows, when they're open.
+#[derive(Default)]
+pub struct Cast {
+    /// Everybody.
+    pub all: bool,
+    pub one: Option<One>,
+    /// Which were asked to be played as, until the server's said so.
+    asked: Option<(String, Instant)>,
+}
+
+/// One of them, being looked at.
+pub struct One {
+    pub who: &'static Avatar,
+    /// Somebody playing as them ("Gonz"), when it's from a seat they were clicked.
+    pub played_by: Option<String>,
+    since: Instant,
+    /// How near, and where to: what's in the middle, from the middle of the whole (in points, at no nearer).
+    near: f32,
+    off: Vec2,
+    to_near: f32,
+    to_off: Vec2,
+}
+
+impl One {
+    pub fn new(who: &'static Avatar, played_by: Option<String>) -> One {
+        One { who, played_by, since: Instant::now(), near: 1.0, off: Vec2::ZERO, to_near: 1.0, to_off: Vec2::ZERO }
+    }
+
+    /// Nearer or further (`to`), what's under `at` (from the stage's middle) staying under it. (`fig`: their size at no nearer; `view`:
+    /// the stage's.)
+    fn zoom(&mut self, to: f32, at: Vec2, fig: Vec2, view: Vec2) {
+        let to = to.clamp(1.0, NEAREST);
+        self.to_off = (self.to_off - at) * (to / self.to_near) + at;
+        self.to_near = to;
+        self.keep(fig, view);
+    }
+
+    /// How far they can be moved either way: till the edge of them's a little inside the stage's.
+    fn room(&self, fig: Vec2, view: Vec2) -> Vec2 {
+        ((fig * self.to_near - view) * 0.5 + view * vec2(0.10, 0.07)).max(Vec2::ZERO) * ((self.to_near - 1.0) * 5.0).clamp(0.0, 1.0)
+    }
+
+    fn keep(&mut self, fig: Vec2, view: Vec2) {
+        let room = self.room(fig, view);
+        self.to_off = vec2(self.to_off.x.clamp(-room.x, room.x), self.to_off.y.clamp(-room.y, room.y));
+    }
+
+    /// How far down them it's looking (0, their hat; 1, their shoes).
+    fn down(&self, fig: Vec2, view: Vec2) -> f32 {
+        let room = self.room(fig, view).y;
+        if room < 1.0 { 0.5 } else { (0.5 - self.to_off.y / (2.0 * room)).clamp(0.0, 1.0) }
+    }
+
+    /// To so far down them, from near enough to see it.
+    fn look_at(&mut self, down: f32, fig: Vec2, view: Vec2) {
+        if self.to_near < 1.6 {
+            self.to_near = CLOSE;
+            self.to_off.x = 0.0;
+        }
+        self.to_off.y = (0.5 - down.clamp(0.0, 1.0)) * 2.0 * self.room(fig, view).y;
+        self.keep(fig, view);
+    }
+
+    /// A frame of it going where it's going.
+    fn step(&mut self, dt: f32) -> bool {
+        let k = 1.0 - (-dt * 14.0).exp();
+        self.near += (self.to_near - self.near) * k;
+        self.off += (self.to_off - self.off) * k;
+        let still = (self.to_near - self.near).abs() < 0.002 && (self.to_off - self.off).length() < 0.3;
+        if still {
+            (self.near, self.off) = (self.to_near, self.to_off);
+        }
+        !still
+    }
+}
+
+/// How near they can be looked at, and how near a click goes.
+const NEAREST: f32 = 3.2;
+const CLOSE: f32 = 2.2;
+
+/// Whether the one before (`by` -1) or after (1) `who`, in the order they're shown: round and round.
+fn beside(who: &Avatar, by: i32) -> &'static Avatar {
+    let n = avatars::ALL.len() as i32;
+    let i = avatars::ALL.iter().position(|a| a.key == who.key).map_or(if by > 0 { -1 } else { 0 }, |i| i as i32);
+    &avatars::ALL[(i + by).rem_euclid(n) as usize]
+}
+
+/// A wide button of the casino's: gold, or quiet.
+fn button(ui: &mut egui::Ui, r: Rect, id: impl std::hash::Hash + std::fmt::Debug, words: &str, gold: bool) -> egui::Response {
+    let resp = ui.interact(r, ui.id().with(("cast", id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let near = ui.ctx().animate_bool_with_time(resp.id.with("near"), resp.hovered(), 0.1);
+    let down = resp.is_pointer_button_down_on();
+    let p = ui.painter();
+    let r = r.translate(vec2(0.0, if down { 1.0 } else { -near }));
+    let round = theme::r((r.height() / 2.0).min(14.0) as u8);
+    if gold {
+        glow(p, r.center(), r.width() * 0.62, GOLD, 0.10 + 0.12 * near);
+        p.rect_filled(r.translate(vec2(0.0, 2.5)), round, Color32::from_rgb(0x6e, 0x42, 0x0c));
+        p.rect_filled(r, round, crate::casino::mix(Color32::from_rgb(0xe9, 0xa2, 0x35), Color32::from_rgb(0xff, 0xc4, 0x5c), near));
+        p.text(r.center(), Align2::CENTER_CENTER, words, theme::bold_font(15.0), Color32::from_rgb(0x2a, 0x17, 0x04));
+    } else {
+        p.rect_filled(r, round, Color32::from_white_alpha(14 + (16.0 * near) as u8));
+        p.rect_stroke(r, round, Stroke::new(1.0f32, Color32::from_white_alpha(34)), StrokeKind::Inside);
+        p.text(r.center(), Align2::CENTER_CENTER, words, theme::bold_font(14.0), col::TEXT);
+    }
+    resp
+}
+
+/// The dark of the house behind either window, the fire low in it. Whether what's behind it was clicked.
+fn house(ui: &mut egui::Ui, r: Rect, a: f32) -> egui::Response {
+    let resp = ui.allocate_rect(r, Sense::click_and_drag());
+    let p = ui.painter();
+    p.rect_filled(r, 0, Color32::from_rgba_unmultiplied(0x0c, 0x09, 0x0b, (255.0 * a) as u8));
+    glow(p, pos2(r.center().x, r.bottom() + r.height() * 0.10), r.width() * 0.62, [0.62, 0.25, 0.08], 0.55 * a);
+    resp
+}
+
+impl PyrApp {
+    /// Who I play as on this server: `None` when its Pyr is from before there was anyone to be.
+    pub(crate) fn plays_as(&self, s: &ServerView) -> Option<Option<&'static Avatar>> {
+        let me = s.poker.me.as_ref()?;
+        let kept = me.avatar.as_ref()?;
+        // (what's just been asked for, while the server's still to say so)
+        let key = match &self.poker.cast.asked {
+            Some((k, at)) if at.elapsed() < Duration::from_secs(4) => k,
+            _ => kept,
+        };
+        Some(avatars::playable(key))
+    }
+
+    /// From here on I play as them (or, nobody, as myself).
+    fn play_as(&mut self, s: &ServerView, who: Option<&Avatar>) {
+        let key = who.map_or("", |a| a.key);
+        self.poker.cast.asked = Some((key.to_string(), Instant::now()));
+        self.engine.poker(&s.key, ToServer::Equip { id: format!("{}{key}", avatars::EQUIP) });
+        self.poker.casino.sound_in(0.0, if who.is_some() { Cue::WinSmall } else { Cue::Card }, 0.0, 0.5);
+    }
+
+    /// Escape, taken before anything under these windows hears it: one closes at a time.
+    pub(crate) fn cast_escape(&mut self, ctx: &egui::Context) {
+        let c = &mut self.poker.cast;
+        if (c.one.is_some() || c.all) && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if c.one.take().is_none() {
+                c.all = false;
+            }
+        }
+    }
+
+    /// Either window, over everything on the page.
+    pub(crate) fn cast_windows(&mut self, ctx: &egui::Context, s: &ServerView, whole: Rect) {
+        if let Some(one) = self.poker.cast.one.take() {
+            self.look_at_one(ctx, s, whole, one);
+        } else if self.poker.cast.all {
+            self.everybody(ctx, s, whole);
+        }
+    }
+
+    /// Everybody there is to be, by the company they came in, with where that is.
+    fn everybody(&mut self, ctx: &egui::Context, s: &ServerView, whole: Rect) {
+        let mine = self.plays_as(s);
+        egui::Area::new(egui::Id::new("cast-all")).order(Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
+            ui.set_clip_rect(whole);
+            let a = ctx.animate_value_with_time(ui.id().with("in"), 1.0, 0.16);
+            house(ui, whole, a);
+            let w = (whole.width() - 60.0).min(1180.0);
+            let left = whole.center().x - w / 2.0;
+            let p = ui.painter().clone();
+            let top = whole.top() + 26.0;
+            p.text(pos2(left, top), Align2::LEFT_TOP, "Who are you tonight?", theme::bold_font(30.0), col::TEXT);
+            let close = Rect::from_center_size(pos2(left + w - 18.0, top + 18.0), vec2(36.0, 36.0));
+            if button(ui, close, "close", "×", false).on_hover_text("Close (Esc)").clicked() {
+                self.poker.cast.all = false;
+            }
+            if let Some(Some(_)) = mine {
+                let r = Rect::from_min_size(pos2(close.left() - 172.0, top + 2.0), vec2(158.0, 32.0));
+                if button(ui, r, "myself", "My own picture", false).on_hover_text("Play as yourself again, with your picture from Pyr").clicked() {
+                    self.play_as(s, None);
+                }
+            }
+            let words = p.layout(WORLD.join("\n"), theme::font(14.5), col::MUTED, (w - 330.0).max(300.0));
+            let list_top = top + 48.0 + words.size().y + 16.0;
+            p.galley(pos2(left, top + 46.0), words, col::MUTED);
+            let list = Rect::from_min_max(pos2(left, list_top), pos2(left + w + 14.0, whole.bottom()));
+            let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(list));
+            egui::ScrollArea::vertical().id_salt("cast-list").auto_shrink([false, false]).show(&mut ui2, |ui| {
+                let cols = ((w + 10.0) / 138.0).floor().clamp(3.0, 8.0) as usize;
+                let cw = w / cols as f32;
+                for (i, set) in SETS.iter().enumerate() {
+                    ui.add_space(if i == 0 { 4.0 } else { 16.0 });
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 26.0), Sense::hover());
+                    let p = ui.painter();
+                    let g = p.layout_no_wrap(set.name.to_string(), theme::bold_font(17.0), col::GOLD2);
+                    let x = r.left() + g.size().x + 14.0;
+                    p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, col::GOLD2);
+                    let line = format!("{}. {}", set.place, set.line);
+                    p.with_clip_rect(r.intersect(p.clip_rect())).text(pos2(x, r.center().y + 1.0), Align2::LEFT_CENTER, line, theme::font(13.5), col::MUTED);
+                    ui.add_space(6.0);
+                    let them: Vec<&'static Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).collect();
+                    for row in them.chunks(cols) {
+                        let (r, _) = ui.allocate_exact_size(vec2(w, 172.0), Sense::hover());
+                        for (k, who) in row.iter().enumerate() {
+                            let cr = Rect::from_min_size(r.min + vec2(k as f32 * cw, 0.0), vec2(cw, 172.0));
+                            if !ui.is_rect_visible(cr) {
+                                continue;
+                            }
+                            let resp = ui.interact(cr.shrink(2.0), ui.id().with(("cast", who.key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                            let near = ctx.animate_bool_with_time(resp.id.with("near"), resp.hovered(), 0.12);
+                            let me = matches!(mine, Some(Some(m)) if m.key == who.key);
+                            let p = ui.painter();
+                            if near > 0.0 {
+                                p.rect_filled(cr.shrink(2.0), theme::r(12), Color32::from_white_alpha((12.0 * near) as u8));
+                            }
+                            small(p, who, cr.center_top() + vec2(0.0, 80.0), 47.0, if me { col::GOLD } else { Color32::from_rgb(0x4a, 0x3d, 0x3a) }, near);
+                            p.text(pos2(cr.center().x, cr.bottom() - 26.0), Align2::CENTER_CENTER, who.name, theme::bold_font(13.0), if me { col::GOLD2 } else { col::TEXT });
+                            if me {
+                                p.text(pos2(cr.center().x, cr.bottom() - 9.0), Align2::CENTER_CENTER, "You", theme::bold_font(11.5), col::GOLD);
+                            }
+                            if resp.on_hover_text(who.line).clicked() {
+                                self.poker.cast.one = Some(One::new(who, None));
+                            }
+                        }
+                    }
+                }
+                ui.add_space(30.0);
+            });
+        });
+    }
+
+    /// One of them, whole: the wheel goes nearer to where the pointer is, dragging moves over them, the rail goes from their hat to their
+    /// shoes; their story beside them; and the way to be them.
+    fn look_at_one(&mut self, ctx: &egui::Context, s: &ServerView, whole: Rect, mut one: One) {
+        let mine = self.plays_as(s);
+        let who = one.who;
+        let mut close = false;
+        let mut go: Option<&'static Avatar> = None;
+        egui::Area::new(egui::Id::new("cast-one")).order(Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
+            ui.set_clip_rect(whole);
+            let since = one.since.elapsed().as_secs_f32();
+            house(ui, whole, 1.0);
+            // The stage, and the words: beside it, or under it where it's narrow.
+            let wide = whole.width() >= 760.0;
+            let words = if wide { Rect::from_min_max(pos2(whole.right() - (whole.width() * 0.40).clamp(330.0, 480.0), whole.top()), whole.max) } else { Rect::from_min_max(pos2(whole.left(), whole.top() + whole.height() * 0.56), whole.max) };
+            let stage = if wide { Rect::from_min_max(whole.min, pos2(words.left(), whole.bottom())) } else { Rect::from_min_max(whole.min, pos2(whole.right(), words.top())) };
+            let rail_w = 58.0;
+            let view = Rect::from_min_max(stage.min + vec2(rail_w, 0.0), stage.max - vec2(10.0, 0.0));
+            // Them, as big as they can be whole.
+            let art = tex(ctx, who.key, Cut::Whole);
+            let shape = art.as_ref().map_or(vec2(0.55, 1.0), |t| t.size_vec2() / t.size_vec2().y);
+            let high = (view.height() * 0.86).min((view.width() - 90.0).max(80.0) / shape.x);
+            let fig = shape * high;
+            let c = view.center() + vec2(0.0, view.height() * 0.005);
+            let resp = ui.interact(view, ui.id().with("cast-stage"), Sense::click_and_drag());
+            let at = resp.hover_pos().map(|q| q - c);
+            if let Some(at) = at {
+                let turn = ctx.input(|i| i.smooth_scroll_delta.y + (i.zoom_delta() - 1.0) * 400.0);
+                if turn != 0.0 {
+                    one.zoom(one.to_near * (turn * 0.0032).exp(), at, fig, view.size());
+                }
+                if resp.double_clicked() {
+                    if one.to_near > 1.05 { one.zoom(1.0, at, fig, view.size()) } else { one.zoom(CLOSE, at, fig, view.size()) }
+                }
+            }
+            if resp.dragged() {
+                one.to_off += resp.drag_delta();
+                one.keep(fig, view.size());
+                one.off = one.to_off;
+            }
+            if one.near > 1.02 {
+                ctx.set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else if resp.hovered() { egui::CursorIcon::Grab } else { egui::CursorIcon::Default });
+            }
+            let moving = one.step(ctx.input(|i| i.stable_dt).min(0.05));
+            let p = ui.painter().with_clip_rect(view);
+            // The floor they stand on, in its light; their shadow.
+            let t = ctx.input(|i| i.time) as f32;
+            let place = |q: Pos2| c + (q - c) * one.near + one.off;
+            let foot = place(pos2(c.x, c.y + fig.y / 2.0));
+            glow(ui.painter(), c + vec2(0.0, one.off.y * 0.5 - fig.y * 0.04), fig.y * (0.62 + 0.10 * (one.near - 1.0)), [0.96, 0.60, 0.28], 0.20);
+            floor(&p, foot, fig.y * 0.34 * one.near);
+            // (They come up a little as they're turned to; and breathe.)
+            let come = sm(since / 0.28);
+            if let Some(art) = &art {
+                let breath = 0.5 + 0.5 * (t * 1.3).sin();
+                let r = Rect::from_min_max(place(c - fig / 2.0 - vec2(0.0, fig.y * 0.004 * breath)), foot + vec2(fig.x / 2.0 * one.near, 0.0)).translate(vec2(0.0, (1.0 - come) * 26.0));
+                p.image(art.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(come));
+            }
+            if moving || since < 0.4 {
+                ctx.request_repaint();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(33));
+            }
+            // From hat to shoes.
+            let rail = Rect::from_min_max(pos2(stage.left() + 34.0, view.top() + view.height() * 0.16), pos2(stage.left() + 38.0, view.bottom() - view.height() * 0.16));
+            let grip = ui.interact(rail.expand2(vec2(20.0, 16.0)), ui.id().with("cast-rail"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::ResizeVertical);
+            if let Some(q) = grip.interact_pointer_pos().filter(|_| grip.dragged() || grip.clicked() || grip.is_pointer_button_down_on()) {
+                one.look_at((q.y - rail.top()) / rail.height(), fig, view.size());
+            }
+            let p = ui.painter().clone();
+            let here = ctx.animate_bool_with_time(grip.id.with("near"), grip.hovered() || grip.dragged(), 0.12);
+            p.rect_filled(rail, theme::r(2), Color32::from_white_alpha(40));
+            let seen = one.down(fig, view.size());
+            let knob = pos2(rail.center().x, rail.top() + rail.height() * seen);
+            glow(&p, knob, 26.0, GOLD, 0.18 + 0.14 * here);
+            p.circle_filled(knob, 8.0 + here, col::GOLD);
+            p.circle_stroke(knob, 8.0 + here, Stroke::new(2.0f32, Color32::from_rgb(0x4a, 0x2c, 0x08)));
+            for (y, words) in [(rail.top() - 18.0, "Head"), (rail.bottom() + 18.0, "Toes")] {
+                p.text(pos2(rail.center().x, y), Align2::CENTER_CENTER, words, theme::bold_font(12.0), col::MUTED);
+            }
+            // The next and the one before.
+            let go_by = |ui: &mut egui::Ui, by: i32, x: f32| {
+                let r = Rect::from_center_size(pos2(x, view.center().y), vec2(38.0, 64.0));
+                button(ui, r, ("by", by), if by < 0 { "‹" } else { "›" }, false).on_hover_text(beside(who, by).name).clicked()
+            };
+            let (back, on) = (go_by(ui, -1, view.left() + 26.0), go_by(ui, 1, view.right() - 26.0));
+            let (left, right) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowLeft), i.consume_key(Modifiers::NONE, Key::ArrowRight)));
+            if back || left {
+                go = Some(beside(who, -1));
+            } else if on || right {
+                go = Some(beside(who, 1));
+            }
+            // How to look at them, till they've been looked at.
+            let hint = 1.0 - sm((since - 5.0) / 1.0);
+            if hint > 0.0 && one.to_near <= 1.0 {
+                p.text(pos2(view.center().x, view.bottom() - 14.0), Align2::CENTER_CENTER, "Scroll to look closer, drag to move, double-click to see all of them again", theme::font(12.5), col::MUTED.gamma_multiply(hint * come));
+            }
+
+            // Who they are.
+            let pad = if wide { 34.0 } else { 26.0 };
+            let col_r = Rect::from_min_max(words.min + vec2(if wide { 6.0 } else { pad }, if wide { whole.height() * 0.13 } else { 6.0 }), words.max - vec2(pad, 20.0));
+            let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(col_r));
+            egui::ScrollArea::vertical().id_salt(("cast-words", who.key)).auto_shrink([false, false]).show(&mut ui2, |ui| {
+                ui.set_width(col_r.width() - 10.0);
+                ui.set_opacity(come);
+                let set = who.set.map(|i| &SETS[i as usize]);
+                let company = set.map_or("The dealers", |s| s.name);
+                ui.label(egui::RichText::new(company).font(theme::bold_font(13.5)).color(col::GOLD));
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(who.name).font(theme::bold_font(34.0)).color(col::TEXT));
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(who.line).font(theme::font(16.5)).color(col::GOLD2));
+                if let Some(by) = &one.played_by {
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new(format!("At the table tonight: {by}")).font(theme::font(13.5)).color(col::MUTED));
+                }
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new(who.story).font(theme::font(16.0)).color(Color32::from_rgb(0xe6, 0xdd, 0xcf)).line_height(Some(25.0)));
+                ui.add_space(18.0);
+                for (what, words) in [("From", who.from), ("Brought", who.brought), ("Plays", who.plays)] {
+                    if words.is_empty() {
+                        continue;
+                    }
+                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+                    let p = ui.painter();
+                    p.text(r.left_center(), Align2::LEFT_CENTER, what, theme::font(14.0), col::MUTED);
+                    p.text(r.left_center() + vec2(78.0, 0.0), Align2::LEFT_CENTER, words, theme::bold_font(14.5), col::TEXT);
+                }
+                ui.add_space(22.0);
+                let w = ui.available_width().min(330.0);
+                if who.set.is_none() {
+                    ui.label(egui::RichText::new("One of the five who deal here. Whoever's free takes a new table, so you never know who you'll get.").font(theme::font(14.0)).color(col::MUTED));
+                } else if let Some(mine) = mine {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 44.0), Sense::hover());
+                    if mine.is_some_and(|m| m.key == who.key) {
+                        ui.painter().rect_stroke(r, theme::r(14), Stroke::new(1.5f32, col::GOLD.gamma_multiply(0.6)), StrokeKind::Inside);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "This is you tonight", theme::bold_font(15.0), col::GOLD2);
+                    } else if button(ui, r, "be", &format!("Play as {}", who.name), true).clicked() {
+                        self.play_as(s, Some(who));
+                    }
+                } else {
+                    ui.label(egui::RichText::new("This server's Pyr is an older one: nobody can sit down as them here until it's updated.").font(theme::font(14.0)).color(col::MUTED));
+                }
+                ui.add_space(12.0);
+                let (r, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
+                if self.poker.cast.all {
+                    close |= button(ui, r, "back", "Everybody", false).clicked();
+                } else if button(ui, r, "all", "See everybody", false).clicked() {
+                    self.poker.cast.all = true;
+                    close = true;
+                }
+            });
+            let x = Rect::from_center_size(pos2(whole.right() - 36.0, whole.top() + 36.0), vec2(36.0, 36.0));
+            if button(ui, x, "close", "×", false).on_hover_text("Close (Esc)").clicked() {
+                close = true;
+                self.poker.cast.all = false;
+            }
+        });
+        if let Some(next) = go {
+            self.poker.cast.one = Some(One::new(next, None));
+        } else if !close {
+            self.poker.cast.one = Some(one);
+        }
+    }
+
+    /// Who I'm playing as, in a row with the way to change it: in the lobby, and as I sit down.
+    pub(crate) fn who_i_am(&mut self, ui: &mut egui::Ui, s: &ServerView, w: f32) {
+        let Some(mine) = self.plays_as(s) else { return };
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 92.0), Sense::click());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        let near = ui.ctx().animate_bool_with_time(resp.id.with("near"), resp.hovered(), 0.12);
+        let p = ui.painter().with_clip_rect(Rect::from_min_max(r.min - vec2(0.0, 24.0), r.max).intersect(ui.clip_rect()));
+        p.rect_filled(r, theme::r(14), crate::casino::mix(Color32::from_rgb(0x24, 0x18, 0x16), Color32::from_rgb(0x36, 0x22, 0x1a), near));
+        p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.30 + 0.35 * near)), StrokeKind::Inside);
+        let x = match mine {
+            Some(me) => {
+                small(&p, me, pos2(r.left() + 58.0, r.center().y + 6.0), 32.0, col::GOLD, near);
+                r.left() + 112.0
+            }
+            None => {
+                // Some of them, looking in: another few each day.
+                let day = (pyr_proto::now_ms().max(0) as u64 / 86_400_000) as u32;
+                let n = if w < 520.0 { 2 } else { 5 };
+                for i in 0..n {
+                    let who = &avatars::ALL[(hash(day * 13 + i * 5) * 7.99) as usize + (i as usize * 8 + (day as usize % 8) * 8) % 64];
+                    small(&p, who, pos2(r.left() + 46.0 + i as f32 * 56.0, r.center().y + 7.0), 25.0, Color32::from_rgb(0x6e, 0x52, 0x3c), near);
+                }
+                r.left() + 32.0 + 56.0 * n as f32
+            }
+        };
+        let (head, line) = match mine {
+            Some(me) => (if w < 520.0 { me.name.to_string() } else { format!("Tonight you're {}", me.name) }, me.line.to_string()),
+            None if w < 520.0 => ("Who will you be?".to_string(), "There are 64 of them".to_string()),
+            None => ("Who will you be at the table?".to_string(), "64 to choose from, each with a story. Click anyone to see them from head to toe.".to_string()),
+        };
+        let words = p.with_clip_rect(Rect::from_min_max(pos2(x, r.top()), pos2(r.right() - 118.0, r.bottom())).intersect(p.clip_rect()));
+        let line = words.layout(line, theme::font(13.5), col::MUTED, (r.right() - 124.0 - x).max(60.0));
+        let top = r.center().y - (24.0 + line.size().y) / 2.0;
+        words.text(pos2(x, top), Align2::LEFT_TOP, head, theme::bold_font(16.0), col::TEXT);
+        words.galley(pos2(x, top + 24.0), line, col::MUTED);
+        let b = Rect::from_center_size(pos2(r.right() - 62.0, r.center().y), vec2(94.0, 34.0));
+        let change = button(ui, b, "who", if mine.is_some() { "Change" } else { "Choose" }, mine.is_none());
+        if resp.clicked() || change.clicked() {
+            self.poker.cast.all = true;
+        }
+    }
+}
+
+/// The floor under somebody, and their shadow on it.
+fn floor(p: &Painter, foot: Pos2, r: f32) {
+    for (k, c) in [(1.0, lit([0.70, 0.36, 0.14], 0.30)), (0.62, Color32::from_black_alpha(150))] {
+        const N: u32 = 36;
+        let mut m = Mesh::default();
+        m.colored_vertex(foot, c);
+        for i in 0..N {
+            let (y, x) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
+            m.colored_vertex(foot + vec2(x * r * k, y * r * k * 0.17), Color32::TRANSPARENT);
+            m.add_triangle(0, 1 + i, 1 + (i + 1) % N);
+        }
+        p.add(Shape::mesh(m));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Everybody's picture is there, whole, and what a seat and the dealer's place make of it holds a face: something solid at the ring's
+    /// middle, nothing outside its foot, nothing cut straight across the top.
+    #[test]
+    fn everybody_has_their_picture() {
+        assert_eq!(ART.len(), avatars::ALL.len() + avatars::DEALERS.len());
+        let mut heavy = 0;
+        for a in avatars::ALL.iter().chain(&avatars::DEALERS) {
+            let (_, data, at) = art(a.key).unwrap_or_else(|| panic!("{} has no picture", a.name));
+            heavy += data.len();
+            let img = image::load_from_memory(data).unwrap().into_rgba8();
+            assert!(img.height() == 1100 && img.width() >= 300, "{}: {} by {}", a.name, img.width(), img.height());
+            // Head to toe: something at the very top and the very bottom of it.
+            for y in [2, img.height() - 3] {
+                assert!((0..img.width()).any(|x| img.get_pixel(x, y)[3] > 60), "{} doesn't reach {y}", a.name);
+            }
+            let r = 64u32;
+            let b = bust(img.clone(), *at, r, true);
+            assert_eq!(b.size, [2 * (ACROSS * r as f32) as usize, (DOWN * r as f32) as usize], "{}", a.name);
+            let (w, h) = (b.size[0] / 2, b.size[1]);
+            let px = |x: usize, y: usize| b.pixels[y * 2 * w + x];
+            let mid = (w / 2, h - (FOOT * r as f32) as usize);
+            let near = |x: usize, y: usize| (x.saturating_sub(4)..x + 4).flat_map(|i| (y.saturating_sub(4)..y + 4).map(move |j| (i, j))).filter(|(i, j)| px(*i, *j).a() > 200).count();
+            assert!(near(mid.0, mid.1) > 40, "{} isn't in the middle of the ring", a.name);
+            for x in 0..w {
+                for y in 0..h {
+                    let (dx, dy) = (x as f32 + 0.5 - w as f32 / 2.0, y as f32 + 0.5 - (h as f32 - FOOT * r as f32));
+                    let c = px(x, y);
+                    assert!(c.r() <= c.a() && c.g() <= c.a() && c.b() <= c.a() || c.a() == 0, "{}: a colour brighter than it's solid", a.name);
+                    if dy > 0.0 && dx.hypot(dy) > r as f32 + 0.5 {
+                        assert_eq!(c.a(), 0, "{} is out of the ring at {x}, {y}", a.name);
+                    }
+                }
+            }
+            assert!((0..w).all(|x| px(x, 0).a() < 90), "{} is cut off at the top", a.name);
+            // The grey one's the same shape, and darker.
+            let sum = |from: usize| (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| { let c = b.pixels[y * 2 * w + from + x]; (c.r() as u64 + c.g() as u64 + c.b() as u64, c.a() as u64) }).fold((0, 0), |s, c| (s.0 + c.0, s.1 + c.1));
+            let (bright, grey) = (sum(0), sum(w));
+            assert!(grey.1 == bright.1 && grey.0 * 10 < bright.0 * 8, "{}: {grey:?} beside {bright:?}", a.name);
+            assert_eq!(waist(img, 240).size[1], 240);
+        }
+        assert!(heavy < 9_500_000, "they've come to {heavy} bytes");
+    }
+
+    /// Looking them over: the wheel goes nearer to what's under the pointer, which stays there; the rail goes from their hat to their
+    /// shoes, each at the stage's edge; and it's never off them, nor nearer than there's anything to see.
+    #[test]
+    fn they_can_be_looked_at_from_head_to_toe() {
+        let (fig, view) = (vec2(400.0, 760.0), vec2(720.0, 880.0));
+        let mut o = One::new(&avatars::ALL[0], None);
+        let at = vec2(20.0, -120.0);
+        o.zoom(1.5, Vec2::ZERO, fig, view);
+        let point = |o: &One| (at - o.to_off) / o.to_near;
+        for _ in 0..6 {
+            let was = point(&o);
+            o.zoom(o.to_near * 1.1, at, fig, view);
+            assert!((point(&o) - was).length() < 25.0, "it slid from under the pointer: {was:?} to {:?}", point(&o));
+        }
+        o.zoom(99.0, at, fig, view);
+        assert_eq!(o.to_near, NEAREST);
+        // Down the rail: where their hat and their shoes are on the stage.
+        let ends = |o: &One| (o.to_off.y - fig.y * o.to_near / 2.0 + view.y / 2.0, o.to_off.y + fig.y * o.to_near / 2.0 - view.y / 2.0);
+        for near in [1.0, 1.7, 2.6, NEAREST] {
+            let mut o = One::new(&avatars::ALL[0], None);
+            o.zoom(near, Vec2::ZERO, fig, view);
+            for down in [0.0, 0.3, 0.5, 0.8, 1.0] {
+                o.look_at(down, fig, view);
+                assert!(o.to_near >= 1.6 && (o.down(fig, view) - down).abs() < 0.01, "{down}: {}", o.down(fig, view));
+                let (hat, shoes) = ends(&o);
+                match down {
+                    0.0 => assert!((0.0..view.y * 0.1).contains(&hat), "their hat's at {hat}"),
+                    1.0 => assert!((-view.y * 0.1..0.0).contains(&shoes), "their shoes are at {shoes}"),
+                    _ => assert!(hat < view.y * 0.1 && shoes > -view.y * 0.1),
+                }
+            }
+            // Pulled as far as it goes: still on them.
+            o.to_off = vec2(1e6, -1e6);
+            o.keep(fig, view);
+            let mid = -o.to_off / o.to_near;
+            assert!(mid.x.abs() <= fig.x / 2.0 && mid.y.abs() <= fig.y / 2.0, "{mid:?}");
+        }
+        // And back to the whole of them, in the middle.
+        o.zoom(1.0, at, fig, view);
+        assert_eq!((o.to_near, o.to_off, o.down(fig, view)), (1.0, Vec2::ZERO, 0.5));
+        for _ in 0..90 {
+            o.step(1.0 / 60.0);
+        }
+        assert_eq!((o.near, o.off), (1.0, Vec2::ZERO));
+    }
+
+    /// Blue, with a line across somebody's forehead: "the circle is showing through her image please fix any art that does this". Drawn as
+    /// the table draws them, on their turn with the clock at anything from full to out, winning, all in and all of it at once: once
+    /// they're drawn, nothing of their seat's is, and their picture's the last thing down.
+    #[test]
+    fn no_ring_is_drawn_over_anybody() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, None);
+        let who = avatars::playable("oracle").unwrap();
+        let (at, r0) = (pos2(200.0, 200.0), 49.0);
+        let frame = |m: Mood, t: f64| -> Vec<Shape> {
+            let mut drawn = false;
+            for _ in 0..200 {
+                let input = egui::RawInput { time: Some(t), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0))), ..Default::default() };
+                let mut out = ctx.run(input, |ctx| drawn = person(&ctx.layer_painter(egui::LayerId::background()), who, at, r0, &m, 3));
+                if drawn {
+                    return std::mem::take(&mut out.shapes).into_iter().map(|c| c.shape).collect();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            panic!("their picture never came");
+        };
+        let picture = |s: &Shape| matches!(s, Shape::Rect(r) if r.brush.as_ref().is_some_and(|b| b.fill_texture_id != egui::TextureId::default())) || matches!(s, Shape::Mesh(m) if m.texture_id != egui::TextureId::default());
+        let red = Color32::from_rgb(0xef, 0x4b, 0x4b);
+        for left in [None, Some(1.0), Some(0.5), Some(0.12), Some(0.0)] {
+            for (won, all_in) in [(None, 0.0), (Some(2.5), 0.0), (None, 1.0), (Some(2.5), 1.0)] {
+                let shapes = frame(Mood { turn: 1.0, came: 1.0, clock: left.map(|l| (l, red)), won, all_in, out: 0.0 }, 12.0);
+                let last = shapes.iter().rposition(picture).expect("they aren't there");
+                let after: Vec<&Shape> = shapes[last + 1..].iter().filter(|s| !matches!(s, Shape::Noop)).collect();
+                assert!(after.is_empty(), "{} things over them: {after:?}", after.len());
+                assert_eq!(shapes.iter().filter(|s| picture(s)).count(), 1);
+            }
+        }
+        // The clock runs down both sides at once, and there's some of it to see (not behind their head, which is within 0.6 of straight up,
+        // nor behind their name, within 0.75 of straight down) till it's over.
+        let seen = |left: f32| { let (from, to) = clock(left); (to.min(std::f32::consts::PI - 0.6) - from.max(0.75)).max(0.0) };
+        assert_eq!(seen(0.0), 0.0);
+        assert!(seen(0.05) > 0.10 && seen(0.2) > 0.4);
+        assert!((0..100).all(|i| seen(i as f32 / 100.0) <= seen((i + 1) as f32 / 100.0)));
+    }
+
+    #[test]
+    fn the_next_one_goes_round() {
+        let (first, last) = (&avatars::ALL[0], &avatars::ALL[63]);
+        assert_eq!((beside(last, 1).key, beside(first, -1).key), (first.key, last.key));
+        let mut a = first;
+        for _ in 0..64 {
+            a = beside(a, 1);
+        }
+        assert_eq!(a.key, first.key);
+        // (from a dealer: the first, or the last)
+        assert_eq!((beside(&avatars::DEALERS[2], 1).key, beside(&avatars::DEALERS[2], -1).key), (first.key, last.key));
+    }
+
+    /// Winning: nothing till the chips are nearly there, then the light and a hop or two; and it goes.
+    #[test]
+    fn winning_shows_and_is_over() {
+        assert_eq!(winning(0.0), (0.0, 0.0));
+        let all: Vec<(f32, f32)> = (0..420).map(|i| winning(i as f32 / 60.0)).collect();
+        assert!(all.iter().any(|w| w.0 == 1.0) && all.iter().map(|w| w.1).fold(0.0, f32::max) > 0.1);
+        assert!(all.windows(2).all(|w| (w[0].0 - w[1].0).abs() < 0.1 && (w[0].1 - w[1].1).abs() < 0.03));
+        assert_eq!(all.last(), Some(&(0.0, 0.0)));
+    }
+}

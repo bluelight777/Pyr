@@ -368,6 +368,8 @@ pub struct Settings {
     /// as a share of `sound_volume` (tried on 0.13.28: Pyr's sounds at half and the games' at
     /// half, a game's sound plays at a quarter).
     pub games_volume: f32,
+    /// The casino's games I was last at, by their statistics keys, the last one first (0.16.30: the lobby's Carry on).
+    pub casino_recent: Vec<String>,
     /// (0.16.28) Compact mode: Pyr's window is a slim one, to keep beside a game (the app's `compact`).
     pub compact: bool,
     /// The slim window stays over other programs' windows.
@@ -375,9 +377,13 @@ pub struct Settings {
     /// How big the slim window was last (none: as it comes), and where, in the screen's own pixels.
     pub compact_size: Option<[u32; 2]>,
     pub compact_at: Option<[i32; 2]>,
+    /// My own visualizer over the call's buttons in the slim window, as the full one has it (0.16.29).
+    pub compact_visualizer: bool,
     /// The mini player, as I left it (none: as it comes): how wide its video is, and how far it is from the window's
     /// left and top; below zero, from its right and bottom (-1 is right at the edge).
     pub mini_player: Option<[i32; 3]>,
+    /// How wide a YouTube video plays in the chat, once I've pulled it (none: as wide as its card comes) (0.16.29).
+    pub video_width: Option<i32>,
     /// Settings this Pyr doesn't know (a newer one's, or 0.13.28's not rebuilt yet): kept as
     /// they are and written back, so going from one Pyr to another loses none.
     #[serde(flatten)]
@@ -544,11 +550,14 @@ impl Default for Settings {
             casino_keys: Default::default(),
             mute_key: String::new(),
             afk_key: String::new(),
+            casino_recent: Vec::new(),
             compact: false,
             compact_on_top: false,
             compact_size: None,
             compact_at: None,
+            compact_visualizer: true,
             mini_player: None,
+            video_width: None,
             extra: Default::default(),
             auto_reports: true,
             auto_report_told: false,
@@ -1152,6 +1161,8 @@ mod from_0_13_28 {
         assert_eq!(Settings::default().games_volume, 1.0);
         // YouTube previews (0.16.5): on, for a config from before them too.
         assert!(cfg.settings.youtube_previews && Settings::default().youtube_previews);
+        // My visualizer in the compact window (0.16.29): the same.
+        assert!(cfg.settings.compact_visualizer && Settings::default().compact_visualizer);
         // (As written to the file: an f32 as it was typed, 0.7 not 0.699999988.)
         let back: serde_json::Value = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
         let old: serde_json::Value = serde_json::from_str(old).unwrap();

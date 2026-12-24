@@ -2519,6 +2519,10 @@ impl Hub {
         if self.db.get_meta("bug_reports").as_deref() != Some("1") {
             return Err("This server doesn't collect bug reports.".into());
         }
+        // (An old Pyr's own, 0.16.29: thanked for, and not kept. Before it's counted: it would use up what its sender may send.)
+        if r.title.trim_start().starts_with(crate::db::OLD_VOICE_REPORT) {
+            return Ok(None);
+        }
         let hour = Duration::from_secs(3600);
         {
             let mut g = self.bug_reports.lock();

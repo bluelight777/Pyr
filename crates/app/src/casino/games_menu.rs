@@ -328,7 +328,7 @@ impl PyrApp {
 
 /// A column's icon, its middle about (`l` + 11, `y`): a 7 in a box for the slots, a spade,
 /// two dice, Pyr's campfire.
-fn heading_icon(p: &egui::Painter, chapter: Chapter, l: f32, y: f32) {
+pub(super) fn heading_icon(p: &egui::Painter, chapter: Chapter, l: f32, y: f32) {
     match chapter {
         Chapter::Slots => {
             let c = pos2(l + 11.0, y + 0.5);

@@ -10,10 +10,9 @@ use std::time::Instant;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 use pyr_poker::levels;
 use pyr_engine::state::ServerView;
-use pyr_poker::net::{MissionView, RecordView, ToServer};
+use pyr_poker::net::{RecordView, ToServer};
 
 use crate::app::PyrApp;
-use crate::casino::pics;
 use crate::poker::cards::chips_text;
 use crate::theme;
 
@@ -29,8 +28,8 @@ pub fn crest(p: &egui::Painter, ctx: &egui::Context, tier: usize, r: Rect) -> bo
 
 /// A tier's crest drawn through `tint` (white at an alpha: faded).
 fn crest_tinted(p: &egui::Painter, ctx: &egui::Context, tier: usize, r: Rect, tint: Color32) -> bool {
-    let i = tier.min(9) as f32;
-    pics::part(p, ctx, "tier-crests", Rect::from_min_max(pos2(i / 10.0, 0.0), pos2((i + 1.0) / 10.0, 1.0)), r, 1920, tint)
+    let _ = ctx;
+    crate::casino::sharp::draw(p, "tier-medals", (tier.min(9) as u32, 10), r, (0.5, 0.5), 0.0, tint)
 }
 
 /// A tier's color (its title, its ring).
@@ -50,17 +49,6 @@ pub fn tier_color(t: usize) -> Color32 {
     }
 }
 
-
-/// A day's mission's color, by its corner of the casino (0.13.28's, read off its bars).
-fn corner_color(i: usize) -> Color32 {
-    match i {
-        0 => Color32::from_rgb(46, 184, 106),
-        1 => Color32::from_rgb(216, 58, 74),
-        _ => Color32::from_rgb(255, 138, 42),
-    }
-}
-
-const CORNERS: [&str; 3] = ["TODAY · POKER", "TODAY · TABLES", "TODAY · SLOTS & ORIGINALS"];
 
 /// A percent from hundredths of one ("7.5%", "5%").
 pub fn percent(bp: u64) -> String {
@@ -134,48 +122,6 @@ pub struct Burst {
 const BURST_SECS: f32 = 3.6;
 
 impl PyrApp {
-    /// Under the player card on the casino's home: today's three missions and Ember Back.
-    pub(crate) fn levels_row(&mut self, ui: &mut egui::Ui, s: &ServerView, me: &RecordView) {
-        if !has_levels(me) {
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            let w = (ui.available_width() - 28.0).max(600.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 76.0), Sense::hover());
-            let gap = 10.0;
-            let cw = (w - 3.0 * gap) / 4.0;
-            let p = ui.painter().clone();
-            for i in 0..3 {
-                let c = Rect::from_min_size(pos2(r.left() + i as f32 * (cw + gap), r.top()), vec2(cw, r.height()));
-                mission_card(&p, c, i, me.missions.get(i));
-            }
-            // Ember Back.
-            let c = Rect::from_min_size(pos2(r.left() + 3.0 * (cw + gap), r.top()), vec2(cw, r.height()));
-            // An ember's dark, down the card, edged in the tier's color.
-            crate::casino::vgrad_round(&p, c, theme::rf(12.0), Color32::from_rgb(58, 22, 12), Color32::from_rgb(26, 10, 8));
-            let tc = tier_color(me.tier as usize);
-            p.rect_stroke(c, theme::r(12), Stroke::new(1.0f32, tc.gamma_multiply(0.7)), StrokeKind::Inside);
-            let x = c.left() + 14.0;
-            p.text(pos2(x, c.top() + 14.0), Align2::LEFT_CENTER, format!("EMBER BACK · {} AT {}", percent(me.ember_bp), levels::TIERS[(me.tier as usize).min(9)].0.to_uppercase()), theme::bold_font(10.0), tc);
-            p.text(pos2(x, c.top() + 40.0), Align2::LEFT_CENTER, format!("{} chips", chips_text(me.ember_back)), theme::bold_font(20.0), crate::casino::col::GOLD2);
-            let under = p.layout_no_wrap("a share of the house's edge on your play".into(), theme::font(11.0), theme::MUTED());
-            // (Kept inside the card: 0.13.28's ran past its edge.)
-            let k = ((c.width() - 24.0) / under.size().x).min(1.0);
-            let under = if k < 1.0 { p.layout_no_wrap("a share of the house's edge on your play".into(), theme::font(11.0 * k), theme::MUTED()) } else { under };
-            p.galley(pos2(x, c.bottom() - 13.0 - under.size().y / 2.0), under, theme::MUTED());
-            let b = Rect::from_min_size(pos2(c.right() - 86.0, c.top() + 24.0), vec2(74.0, 32.0));
-            let ready = me.ember_back > 0;
-            let resp = ui.put(b, claim_button(ready, 13.5));
-            // (0.13.28's words on Claim, pointed at.)
-            if resp.on_hover_text("Ember Back builds with every hand and spin: the higher your tier, the bigger your share. Claim it any time.").clicked() && ready {
-                self.engine.poker(&s.key, ToServer::ClaimEmber);
-            }
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
-        });
-    }
-
     /// The Pyr VIP Club: where I am, its perks, the weekly bonus, and every tier.
     pub(crate) fn vip_page(&mut self, ui: &mut egui::Ui, s: &ServerView, me: &RecordView) {
         let ctx = ui.ctx().clone();
@@ -448,37 +394,6 @@ fn outlined(p: &egui::Painter, at: Pos2, text: &str, font: egui::FontId, color: 
     p.text(at, Align2::CENTER_CENTER, text, font, color);
 }
 
-fn mission_card(p: &egui::Painter, c: Rect, i: usize, m: Option<&MissionView>) {
-    let col = corner_color(i);
-    let done = m.is_some_and(|m| m.done);
-    if done {
-        // Done: the card a quarter of its color (the floor through it), edged in it.
-        p.rect_filled(c, theme::r(12), col.gamma_multiply(0.25));
-        p.rect_stroke(c, theme::r(12), Stroke::new(1.0f32, col), StrokeKind::Inside);
-    } else {
-        // To do: a card like the player's.
-        p.rect_filled(c, theme::r(12), theme::ELEV());
-        p.rect_stroke(c, theme::r(12), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
-    }
-    // Its color down the left edge, done or not.
-    let edge = Rect::from_min_max(pos2(c.left(), c.top() + 10.0), pos2(c.left() + 4.0, c.bottom() - 10.0));
-    p.rect_filled(edge, theme::r(2), col);
-    let x = c.left() + 14.0;
-    p.text(pos2(x, c.top() + 14.0), Align2::LEFT_CENTER, CORNERS[i], theme::bold_font(10.0), col);
-    let Some(m) = m else { return };
-    let text = p.layout_no_wrap(m.text.clone(), theme::bold_font(13.5), theme::TEXT());
-    p.galley(pos2(x, c.top() + 33.0 - text.size().y / 2.0), text, theme::TEXT());
-    let bar = Rect::from_min_size(pos2(x, c.top() + 50.0), vec2(c.width() - 28.0, 7.0));
-    p.rect_filled(bar, egui::CornerRadius::same(4), Color32::from_rgb(25, 21, 19));
-    let frac = if m.target > 0 { (m.progress as f32 / m.target as f32).clamp(0.0, 1.0) } else { 0.0 };
-    if frac > 0.0 {
-        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * frac, bar.height())), egui::CornerRadius::same(4), col);
-    }
-    let left = if m.done { "Done".to_string() } else { format!("{} / {}", m.progress, m.target) };
-    p.text(pos2(x, c.bottom() - 10.0), Align2::LEFT_CENTER, left, theme::font(11.5), if m.done { Color32::WHITE } else { theme::MUTED() });
-    p.text(pos2(c.right() - 14.0, c.bottom() - 10.0), Align2::RIGHT_CENTER, format!("+{} XP · +{}", m.xp, chips_text(m.chips)), theme::bold_font(11.5), crate::casino::col::GOLD2);
-}
-
 /// One tier on the VIP Club page: its crest, its levels, its perks.
 fn tier_card(p: &egui::Painter, ctx: &egui::Context, r: Rect, i: usize, mine: usize) {
     let (first, last) = levels::tier_levels(i);
@@ -506,10 +421,7 @@ fn tier_card(p: &egui::Painter, ctx: &egui::Context, r: Rect, i: usize, mine: us
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
     let tint = if open { Color32::WHITE } else { Color32::from_gray(89) };
-    if let Some(t) = pics::tex(ctx, "tier-crests", 1920) {
-        let fi = i as f32;
-        p.image(t.id(), Rect::from_center_size(pos2(r.center().x, r.top() + 56.0), vec2(84.0, 84.0)), Rect::from_min_max(pos2(fi / 10.0, 0.0), pos2((fi + 1.0) / 10.0, 1.0)), tint);
-    }
+    crest_tinted(p, ctx, i, Rect::from_center_size(pos2(r.center().x, r.top() + 56.0), vec2(92.0, 92.0)), tint);
     let name_col = if open { tc } else { theme::MUTED() };
     p.text(pos2(r.center().x, r.top() + 112.0), Align2::CENTER_CENTER, levels::TIERS[i].0, theme::bold_font(17.0), name_col);
     let (label, label_col) = if here {

@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use parking_lot::Mutex;
+use pyr_poker::avatars;
 use pyr_poker::net::{LeaderRow, PrizeView, RecordView, Role, StaffLog, StaffMember, StaffView, TableId, TableRef, ToApp, ToServer, TourneyId};
 use pyr_poker::levels;
 use pyr_poker::progress::{self, COSMETICS, Kind, Record};
@@ -213,6 +214,7 @@ impl Poker {
             felt: rec.felt.clone(),
             chip_set: rec.chip_set.clone(),
             frame: rec.frame.clone(),
+            avatar: Some(rec.avatar.clone()),
             unlocked: rec.unlocked().iter().map(|c| c.id.to_string()).collect(),
             role: Self::role(hub, uid),
             mmr: rec.rating.mmr.round() as u32,
@@ -231,7 +233,7 @@ impl Poker {
     }
 
     fn look(rec: &Record) -> Look {
-        Look { level: rec.level(), card_back: rec.card_back.clone(), frame: rec.frame.clone(), hide_title: rec.hide_title }
+        Look { level: rec.level(), card_back: rec.card_back.clone(), frame: rec.frame.clone(), hide_title: rec.hide_title, avatar: rec.avatar.clone() }
     }
 
     /// Someone's look changed: every table they sit at (poker, tournaments, blackjack,
@@ -547,6 +549,7 @@ impl Poker {
                 }
                 let id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let mut room = Room::new(id, &name, uid, rules, buy_in)?;
+                room.dealt_by(self.wall());
                 // The ones picked by name first, so that none of them is taken by an "anyone".
                 let named = |seat: usize| who.iter().find(|(s, _)| *s == seat).map(|(_, n)| n.as_str());
                 let (picked, anyone): (Vec<_>, Vec<_>) = bots.into_iter().partition(|(seat, _)| named(*seat).is_some());
@@ -704,6 +707,18 @@ impl Poker {
                 info!(uid, chips, "casino: weekly VIP bonus claimed");
                 let gains = progress::Gains { chips, ..Default::default() }.view(0);
                 Ok(Some(ToApp::Record { me: Self::view(hub, uid, &rec, st.held(uid)), gains: Some(gains) }))
+            }
+            // (0.16.29) Who they play poker as: anyone, from the start; or themselves again.
+            ToServer::Equip { id } if id.starts_with(avatars::EQUIP) => {
+                let key = &id[avatars::EQUIP.len()..];
+                if !key.is_empty() && avatars::playable(key).is_none() {
+                    return Err("there's nobody called that to play as on this server's Pyr".into());
+                }
+                let (mut rec, held) = hub.db.poker_record(uid);
+                rec.avatar = key.into();
+                hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
+                self.relook(hub, st, uid, &Self::look(&rec), now);
+                Ok(Some(ToApp::Record { me: Self::view(hub, uid, &rec, st.held(uid)), gains: None }))
             }
             ToServer::Equip { id } => {
                 let (mut rec, held) = hub.db.poker_record(uid);
@@ -1403,6 +1418,38 @@ mod tests {
         p.handle(&hub, "erin", false, ToServer::Equip { id: "back_ember".into() }).unwrap();
         assert_eq!(back_here("erin"), "back_ember");
         assert_eq!(back_here("someone-watching"), "back_ember");
+    }
+
+    /// (0.16.29) Somebody picks who they play as: it's on their seat for everybody at once, at the next table too, and gone again when they
+    /// play as themselves. Nobody that isn't there to be played as; a dealer deals.
+    #[test]
+    fn who_somebody_plays_as_is_seen_at_their_seat() {
+        let hub = hub();
+        let p = &hub.poker;
+        let Some(ToApp::Snapshot { table }) = p
+            .handle(&hub, "erin", false, ToServer::Create { name: "Late".into(), rules: Rules::holdem(10, 20, 6), bots: vec![(1, Level::Rookie)], buy_in: BuyIn::default(), who: vec![] })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let equip = |id: &str| p.handle(&hub, "erin", false, ToServer::Equip { id: id.into() });
+        let here = |who: &str, seat: usize| p.state.lock().rooms[&table.id].view(Some(who)).seats[seat].as_ref().unwrap().avatar.clone();
+        // (their record says there's a choice, though none's been made)
+        assert_eq!(Poker::view(&hub, "erin", &hub.db.poker_record("erin").0, 0).avatar.as_deref(), Some(""));
+        let Some(ToApp::Record { me, .. }) = equip("avatar_grandma").unwrap() else { panic!() };
+        assert_eq!(me.avatar.as_deref(), Some("grandma"));
+        p.handle(&hub, "erin", false, ToServer::Sit { table: table.id, seat: 0, chips: 2000 }).unwrap();
+        assert_eq!((here("erin", 0), here("someone-watching", 0)), ("grandma".into(), "grandma".into()));
+        equip("avatar_reaper").unwrap();
+        assert_eq!(here("someone-watching", 0), "reaper");
+        for nobody in ["avatar_nobody", "avatar_jade", "avatar_Grandma"] {
+            assert!(equip(nobody).is_err(), "{nobody}");
+        }
+        assert_eq!(here("erin", 0), "reaper");
+        // (a bot's is known by its name: nothing's sent)
+        assert_eq!(here("erin", 1), "");
+        equip("avatar_").unwrap();
+        assert_eq!((here("erin", 0), hub.db.poker_record("erin").0.avatar), (String::new(), String::new()));
     }
 
     #[test]

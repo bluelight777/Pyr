@@ -131,6 +131,17 @@ fn hold(all: Rect, by: [i8; 2]) -> Rect {
     Rect::from_min_max(pos2(l, t), pos2(r, if by == [1, -1] { all.top() + EDGE } else { b }))
 }
 
+/// Where a video on its card is taken hold of to pull it wider or narrower: the card's own margin beside it and under it, and next to
+/// nothing of the video, which is clicked right up to its edges.
+fn beside(video: Rect, card: Rect, by: [i8; 2]) -> Rect {
+    let corner = card.right_bottom() - vec2(ANGLE + 6.0, ANGLE + 6.0);
+    match by {
+        [_, 0] => Rect::from_min_max(pos2(video.right() - 1.0, video.top()), pos2(card.right(), corner.y)),
+        [0, _] => Rect::from_min_max(pos2(video.left(), video.bottom() - 1.0), pos2(corner.x, card.bottom())),
+        _ => Rect::from_min_max(corner, card.right_bottom()),
+    }
+}
+
 /// Moving it (`by` nothing), or pulling it by an edge or a corner: which (-1 left or top, 1 right or bottom, 0 neither);
 /// how it was, and where the pointer took hold.
 #[derive(Clone, Copy, Debug)]
@@ -165,6 +176,37 @@ impl Pull {
         let at = pos2(if h < 0.0 { self.was.right() - size.x } else { self.was.left() }, if v < 0.0 { self.was.bottom() - size.y } else { self.was.top() });
         Rect::from_min_size(inside(window, at, size), size)
     }
+}
+
+/// The video on its card in the chat, being pulled wider or narrower by its right edge, its foot or the corner between them (0.16.29;
+/// Blue: "when it's in it's original spot I also want the ability to resize it, not only when I scroll away then resize").
+#[derive(Clone, Copy, Debug)]
+pub struct Wider {
+    by: [i8; 2],
+    was: Vec2,
+    held: Pos2,
+}
+
+impl Wider {
+    /// How wide it is with the pointer at `p`. (By how far that's gone, and nothing else: the chat moves up as a video at its foot
+    /// grows, and where the video is by now would have it grow by itself.)
+    fn to(&self, p: Pos2, least: f32, most: f32) -> f32 {
+        let across = self.was.x + p.x - self.held.x;
+        let down = (self.was.y + p.y - self.held.y) * 16.0 / 9.0;
+        let w = match self.by {
+            [_, 0] => across,
+            [0, _] => down,
+            // (By the corner: whichever way it's been taken furthest.)
+            _ => if (across - self.was.x).abs() >= (down - self.was.x).abs() { across } else { down },
+        };
+        w.clamp(least, most.max(least)).round()
+    }
+}
+
+/// How narrow and how wide a video on its card can be, with this much room for it in the chat (`high`: what's seen of the chat).
+pub fn wide(room: f32, high: f32) -> (f32, f32) {
+    let most = room.min((high * 0.86 - 93.0) * 16.0 / 9.0).max(120.0);
+    (LEAST.min(most), most)
 }
 
 /// The mini player's video, as it comes, and how narrow it can be made.
@@ -294,7 +336,7 @@ pub fn start_of(url: &str) -> Option<u32> {
 }
 
 /// The page for a video: `v`'s ID has been looked at already (eleven letters, digits, `-` and `_`).
-fn page(v: &Video, volume: f32) -> String {
+pub(crate) fn page(v: &Video, volume: f32) -> String {
     PAGE.replace("{id}", &v.id)
         .replace("{start}", &start_of(&v.url).map_or(String::new(), |s| format!("&start={s}")))
         .replace("{volume}", &((volume.clamp(0.0, 1.0) * 100.0).round() as i32).to_string())
@@ -406,13 +448,79 @@ impl PyrApp {
         self.tube = Some(Tube { video: v.clone(), title: title.to_string(), place, web, size, next: None, hand: Hand::default(), state: -1, played: false, opened: Instant::now(), heard: false, full: false, full_on: false, seen, watched: true, turned: false });
     }
 
-    /// The video's picture in `r`, on its card (the card's own picture, `still`, till there's one).
-    pub(crate) fn tube_here(&mut self, ui: &mut egui::Ui, r: Rect, round: CornerRadius, still: Option<(egui::TextureId, Rect)>) {
+    /// The video's picture in `r`, on its card (the card's own picture, `still`, till there's one). It's pulled wider or narrower by
+    /// the card's edges round it (`card`), between `least` and `most`.
+    pub(crate) fn tube_here(&mut self, ui: &mut egui::Ui, r: Rect, card: Rect, (least, most): (f32, f32), round: CornerRadius, still: Option<(egui::TextureId, Rect)>) {
         let pass = ui.ctx().cumulative_pass_nr();
         if let Some(t) = &mut self.tube {
             t.seen = pass;
         }
-        self.tube_picture(ui, r, round, still, "card", false);
+        let (pointer, down) = ui.input(|i| (i.pointer.interact_pos().or(i.pointer.latest_pos()), i.pointer.primary_down()));
+        if !down {
+            self.ui.tube_wider = None;
+        }
+        let holds = [[1, 0], [0, 1], [1, 1]].map(|by| (by, beside(r, card, by)));
+        let taken = self.ui.tube_wider.is_some() || pointer.is_some_and(|p| holds.iter().any(|(_, h)| h.contains(p)));
+        self.tube_picture(ui, r, round, still, "card", taken);
+        let mut hot = self.ui.tube_wider.map(|w| w.by);
+        for (by, h) in holds {
+            let g = ui.interact(h.intersect(ui.clip_rect()), ui.id().with(("wider", by)), Sense::click_and_drag());
+            if let Some(held) = took(ui, &g) {
+                self.ui.tube_wider = Some(Wider { by, was: r.size(), held });
+            }
+            // (Pressed twice: as it comes.)
+            if g.double_clicked() {
+                self.ui.tube_wide = Some(0);
+            }
+            if g.hovered() || g.dragged() {
+                hot = hot.or(Some(by));
+            }
+            g.on_hover_text("Drag to make the video bigger or smaller. Double-click for its usual size.");
+        }
+        if let (Some(w), Some(p)) = (self.ui.tube_wider, pointer) {
+            self.ui.tube_wide = Some(w.to(p, least, most) as i32);
+            ui.ctx().request_repaint();
+        }
+        // (Its corner says that it can be pulled: more plainly as the pointer comes to it.)
+        let p = ui.painter();
+        let ink = if hot.is_some() { theme::EMBER() } else { theme::MUTED() };
+        let c = card.right_bottom() - vec2(4.0, 4.0);
+        for i in 0..3 {
+            let d = 4.0 + 4.0 * i as f32;
+            p.line_segment([c - vec2(d, 0.0), c - vec2(0.0, d)], Stroke::new(1.5f32, ink));
+        }
+        if let Some(by) = hot {
+            ui.ctx().set_cursor_icon(match by {
+                [_, 0] => egui::CursorIcon::ResizeHorizontal,
+                [0, _] => egui::CursorIcon::ResizeVertical,
+                _ => egui::CursorIcon::ResizeNwSe,
+            });
+            p.rect_stroke(r, round, Stroke::new(1.5f32, theme::EMBER()), egui::StrokeKind::Outside);
+        }
+    }
+
+    /// How wide the video that plays on its card is, with this much room for it in the chat: as I've made it, or as its card comes.
+    pub(crate) fn tube_width(&self, st: &AppState, usual: f32, (least, most): (f32, f32)) -> f32 {
+        match self.ui.tube_wide.or(st.settings.video_width) {
+            Some(w) if w > 0 => (w as f32).clamp(least, most.max(least)),
+            _ => usual,
+        }
+    }
+
+    /// Let go of (or its card's gone from the page meanwhile): how wide it was made is kept.
+    fn tube_keep_wide(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        if ctx.input(|i| i.pointer.primary_down()) && self.ui.tube_wider.is_some() {
+            return;
+        }
+        self.ui.tube_wider = None;
+        if let Some(w) = self.ui.tube_wide {
+            let to = Some(w).filter(|w| *w > 0);
+            if st.settings.video_width == to {
+                self.ui.tube_wide = None;
+            } else {
+                acts.push(Act::Settings(pyr_engine::config::Settings { video_width: to, ..st.settings.clone() }));
+            }
+        }
     }
 
     /// (`taken`: the pointer's on something over it, or holding on to that: it hears nothing of it.)
@@ -621,6 +729,7 @@ impl PyrApp {
     /// and Close over it. It's moved by its strip and pulled bigger or smaller by its edges and corners, and it's as it was
     /// left the next time (0.16.28; Blue: "it's a cool feature but allow me to resize it as well as be able to move it").
     pub(crate) fn tube_corner(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>, full: bool) {
+        self.tube_keep_wide(ctx, st, acts);
         let pass = ctx.cumulative_pass_nr();
         // (Off the window's edge the pointer may be nowhere for a while: it's still held.)
         let (pointer, down) = ctx.input(|i| (i.pointer.interact_pos(), i.pointer.primary_down()));
@@ -759,6 +868,35 @@ impl PyrApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.16.29) Blue: "when it's in it's original spot I also want the ability to resize it". Pulled by its right edge it's as wide as
+    /// the pointer goes, by its foot as high; by the corner, whichever's gone furthest; by how far the pointer's gone from where it took
+    /// hold, wherever the video's got to by then (the chat moves up as one at its foot grows); never past what there's room for.
+    #[test]
+    fn a_video_on_its_card_is_pulled_wider() {
+        let pull = |by: [i8; 2], to: Vec2| Wider { by, was: vec2(480.0, 270.0), held: pos2(900.0, 500.0) }.to(pos2(900.0, 500.0) + to, LEAST, 1000.0);
+        assert_eq!((pull([1, 0], vec2(100.0, 0.0)), pull([1, 0], vec2(-100.0, 300.0))), (580.0, 380.0));
+        assert_eq!((pull([0, 1], vec2(500.0, 90.0)), pull([0, 1], vec2(0.0, -45.0))), (640.0, 400.0));
+        assert_eq!((pull([1, 1], vec2(200.0, 10.0)), pull([1, 1], vec2(10.0, 180.0)), pull([1, 1], vec2(-160.0, -20.0))), (680.0, 800.0, 320.0));
+        // Held still, it stays as it is; and it stops at its least and its most.
+        for by in [[1, 0], [0, 1], [1, 1]] {
+            assert_eq!(pull(by, Vec2::ZERO), 480.0);
+            assert_eq!((pull(by, vec2(-900.0, -900.0)), pull(by, vec2(9e5, 9e5))), (LEAST, 1000.0));
+        }
+        // What there's room for: the chat's width, and never so high that its card doesn't fit; in a sliver of a chat, that sliver.
+        for (room, high) in [(900.0, 800.0), (2400.0, 1200.0), (420.0, 700.0), (200.0, 700.0), (900.0, 260.0), (60.0, 60.0)] {
+            let (least, most) = wide(room, high);
+            assert!(least <= most && most >= 120.0, "{room} by {high}: {least} to {most}");
+            assert!(most <= room.max(120.0) && (most <= 120.0 || most * 9.0 / 16.0 + 93.0 <= high * 0.86 + 0.01), "{room} by {high}: {most}");
+        }
+        // Where it's taken hold of: just off the video, by the card's edges, never on the video itself (that's YouTube's).
+        let (video, card) = (Rect::from_min_size(pos2(300.0, 200.0), vec2(480.0, 270.0)), Rect::from_min_size(pos2(290.0, 150.0), vec2(500.0, 350.0)));
+        for by in [[1, 0], [0, 1], [1, 1]] {
+            let h = beside(video, card, by);
+            assert!(h.is_positive() && h.width() >= 6.0 && h.height() >= 6.0, "{by:?}: {h:?}");
+            assert!(!video.shrink(ANGLE + 1.0).intersects(h), "{by:?} is over the video");
+        }
+    }
 
     #[test]
     fn a_links_time_is_where_it_starts() {

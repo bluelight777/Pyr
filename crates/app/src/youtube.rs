@@ -308,7 +308,12 @@ impl crate::app::PyrApp {
     pub(crate) fn youtube_embed(&mut self, ui: &mut egui::Ui, st: &pyr_engine::state::AppState, v: &Video, server: &str, channel: pyr_proto::control::ChannelId, message: pyr_proto::control::MessageId) {
         use crate::theme;
         use egui::{Color32, CursorIcon, Rect, Sense, Stroke, pos2, vec2};
-        let w = ui.available_width().min(CARD_W);
+        // (0.16.29) While it plays here it's as big as I've made it: a card's own margins, 28, round the video.
+        let playing = self.tube.as_ref().is_some_and(|t| t.is(v, server, message));
+        let usual = ui.available_width().min(CARD_W);
+        let sizes = crate::tube::wide(ui.available_width() - 28.0, self.ui.chat_area.map_or(ui.clip_rect().height(), |a| a.1.height()));
+        let pulled = self.tube_width(st, usual - 28.0, sizes);
+        let w = if playing { pulled + 28.0 } else { usual };
         let inner = w - 4.0 - 24.0;
         let pic_h = (inner * 9.0 / 16.0).round();
         let top = ui.cursor().min;
@@ -349,7 +354,6 @@ impl crate::app::PyrApp {
         let mut y = card.top() + 12.0;
         p.text(pos2(x, y), egui::Align2::LEFT_TOP, "YouTube", theme::font(12.0), theme::DIM());
         // (0.16.26) While it plays here: Close, clear of the player (YouTube wants nothing over that).
-        let playing = self.tube.as_ref().is_some_and(|t| t.is(v, server, message));
         if playing {
             let r = Rect::from_center_size(pos2(card.right() - 23.0, card.top() + 20.0), vec2(24.0, 24.0));
             let resp = ui.interact(r, ui.id().with(("yt-close", &v.id, message)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Close");
@@ -419,7 +423,7 @@ impl crate::app::PyrApp {
         let shown = pic.intersect(ui.clip_rect());
         if self.tube.as_ref().is_some_and(|t| t.is(v, server, message)) {
             if shown.is_positive() && shown.area() >= pic.area() * 0.5 {
-                self.tube_here(ui, pic, theme::r(6), tex.map(|t| (t, band)));
+                self.tube_here(ui, pic, card, sizes, theme::r(6), tex.map(|t| (t, band)));
             } else {
                 p.rect_filled(pic, theme::r(6), theme::SIDE());
                 p.text(pic.center(), egui::Align2::CENTER_CENTER, "Playing in the corner", theme::font(13.0), theme::MUTED());
@@ -450,7 +454,7 @@ impl crate::app::PyrApp {
             let resp = resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if here { "Play" } else { "Watch on YouTube" });
             if resp.clicked() {
                 let title = info.as_ref().map_or("", |i| i.title.as_str());
-                self.tube_play(ui.ctx(), st, v, title, server, channel, message, pic.size());
+                self.tube_play(ui.ctx(), st, v, title, server, channel, message, vec2(pulled, (pulled * 9.0 / 16.0).round()));
             }
         }
         ui.add_space(4.0);

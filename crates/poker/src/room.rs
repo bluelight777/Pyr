@@ -174,6 +174,8 @@ pub struct Look {
     pub card_back: String,
     pub frame: String,
     pub hide_title: bool,
+    /// Who they're playing as (`avatars`), if anyone but themselves.
+    pub avatar: String,
 }
 
 #[derive(Clone, Debug)]
@@ -291,6 +293,8 @@ pub struct Room {
     pub owner: String,
     pub buy_in: BuyIn,
     pub table: Table,
+    /// Who deals here (`avatars::DEALERS`): any of them, picked as it's made (`dealt_by`).
+    dealer: &'static str,
     meta: HashMap<usize, SeatMeta>,
     watchers: BTreeSet<String>,
     phase: Phase,
@@ -450,6 +454,7 @@ impl Room {
             owner: owner.into(),
             buy_in,
             table: Table::new(rules),
+            dealer: crate::avatars::dealer(id).key,
             meta: HashMap::new(),
             watchers: BTreeSet::new(),
             phase: Phase::Idle { next: None },
@@ -574,6 +579,7 @@ impl Room {
                     level: m.map(|m| m.look.level).unwrap_or(1),
                     card_back: m.map(|m| m.look.card_back.clone()).unwrap_or_default(),
                     frame: m.map(|m| m.look.frame.clone()).unwrap_or_default(),
+                    avatar: m.map(|m| m.look.avatar.clone()).unwrap_or_default(),
                     bet: p.map(|p| p.street_bet).unwrap_or(0),
                     in_hand: p.is_some(),
                     folded: p.is_some_and(|p| p.folded),
@@ -605,7 +611,14 @@ impl Room {
             tourney: self.tourney,
             prize: self.prize.clone(),
             bomb: self.bomb,
+            dealer: self.dealer.into(),
         }
+    }
+
+    /// Any of the five is dealing here, by chance (0.16.29; Blue: "I want those dealers to change randomly... it could be any dealer when
+    /// you spawn a new table"). By the table's number alone, a server's first table would have the same one each time it's started.
+    pub fn dealt_by(&mut self, chance: u64) {
+        self.dealer = crate::avatars::dealer(self.id ^ chance).key;
     }
 
     /// Sits a person down with chips already taken from their record (the caller gives them

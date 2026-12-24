@@ -538,8 +538,8 @@ fn chip_color(value: u64, set: &str) -> (Color32, Color32) {
 
 const DENOMS: [u64; 8] = [25_000, 5_000, 1_000, 500, 100, 25, 5, 1];
 
-/// A pile of chips for `amount` (a few stacks side by side, bottom center at `at`), sized `r`.
-pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, set: &str) {
+/// The stacks a pile of `amount` is made of: which chips, and how many of each.
+fn stacks_of(amount: u64) -> Vec<(u64, u32)> {
     let mut left = amount;
     let mut stacks: Vec<(u64, u32)> = Vec::new();
     for d in DENOMS {
@@ -552,6 +552,12 @@ pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, set: &str) {
             break;
         }
     }
+    stacks
+}
+
+/// A pile of chips for `amount` (a few stacks side by side, bottom center at `at`), sized `r`.
+pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, set: &str) {
+    let stacks = stacks_of(amount);
     let w = stacks.len() as f32 * r * 2.1;
     let mut x = at.x - w / 2.0 + r;
     for (d, n) in stacks {

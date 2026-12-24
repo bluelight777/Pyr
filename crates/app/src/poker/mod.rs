@@ -5,6 +5,7 @@
 pub mod bomb;
 pub mod bounty;
 pub mod cards;
+pub mod cast;
 pub mod cms;
 pub mod emblem;
 pub mod felt;
@@ -123,6 +124,8 @@ pub struct PokerUi {
     pub burst: Option<crate::casino::levels::Burst>,
     /// A table was just asked for: open it when it comes.
     pub awaiting_new: bool,
+    /// Everybody there is to play as, and one of them being looked at (0.16.29).
+    pub cast: cast::Cast,
     /// The cloth's picture, for the felt it's made for.
     pub cloth: Option<(String, egui::TextureHandle)>,
     /// How many of a table's events have been heard: (table, hand, count).
@@ -218,7 +221,9 @@ impl PyrApp {
         self.poker.casino.games_volume = st.settings.games_volume;
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
         cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color);
+        self.cast_escape(ui.ctx());
         self.poker_page_inner(ui, st, s, acts);
+        self.cast_windows(ui.ctx(), s, whole);
         // The casino's chat, at the table games (0.13.2; dominó's too) and at a poker table, seated
         // or watching (0.13.28's; not on the floor or the poker room's lobby).
         let at_table = self.poker.table.is_some_and(|id| s.poker.table(id).is_some());
@@ -399,11 +404,12 @@ impl PyrApp {
         // place too, as 0.13.0 had it: 0.13.28's picture starts there, under the bar.)
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
-        p.rect_filled(full, 0, crate::casino::col::NIGHT);
+        let dark = crate::casino::look::FOOT;
+        p.rect_filled(full, 0, dark);
         let back = Rect::from_min_size(full.min, vec2(full.width(), (full.width() * 0.5625).max(full.height() * 0.7)));
-        if crate::casino::pics::cover(&p, &ctx, "floor", back, 2048, Color32::from_gray(150)) {
-            // (Down to the night's own color at its foot, so nothing marks where it ends.)
-            crate::casino::vgrad(&p, back, Color32::from_black_alpha(70), crate::casino::col::NIGHT);
+        if crate::casino::pics::cover(&p, &ctx, "hall", back, 2048, Color32::from_gray(172)) {
+            // (Down to the dark at its foot, so nothing marks where it ends.)
+            crate::casino::vgrad(&p, back, Color32::from_black_alpha(90), dark);
         }
         // (From 0.13.0: staff, and the Owner of the Game; a server's managers as such run
         // nothing in the casino.)
@@ -523,103 +529,29 @@ impl PyrApp {
         }
     }
 
-    fn me_card(&mut self, ui: &mut egui::Ui, s: &ServerView, me: pyr_poker::net::RecordView) {
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            let w = (ui.available_width() - 28.0).max(300.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 92.0), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(r, theme::r(14), theme::ELEV());
-            p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
-            let lc = r.left_center() + vec2(48.0, 0.0);
-            let levels = crate::casino::levels::has_levels(&me);
-            if levels {
-                // My tier's crest, the level's progress around it, the level under it (0.13.5).
-                crate::casino::levels::crest_badge(p, ui.ctx(), &me, lc, 32.0, 32.0, false);
-            } else {
-                // Level badge.
-                p.circle_filled(lc, 30.0, theme::ELEV2());
-                p.circle_stroke(lc, 30.0, Stroke::new(3.0f32, theme::EMBER()));
-                // Experience around the badge.
-                let span = (me.level_to - me.level_from).max(1) as f32;
-                let frac = ((me.xp - me.level_from) as f32 / span).clamp(0.0, 1.0);
-                arc(p, lc, 30.0, frac, Stroke::new(4.0f32, theme::GLOW()));
-                p.text(lc + vec2(0.0, -4.0), egui::Align2::CENTER_CENTER, me.level.to_string(), theme::bold_font(22.0), theme::TEXT());
-                p.text(lc + vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, "LEVEL", theme::bold_font(8.5), theme::MUTED());
-            }
-            let x = r.left() + 96.0;
-            let name = p.layout_no_wrap(me.name.clone(), theme::bold_font(17.0), theme::TEXT());
-            let nw = name.size().x;
-            p.galley(pos2(x, r.top() + 22.0 - name.size().y / 2.0), name, theme::TEXT());
-            if s.has(pyr_proto::control::CASINO_012_FEATURE) {
-                let tier = pyr_poker::rating::Tier::of(me.mmr as f64);
-                rank::emblem(p, pos2(x + nw + 20.0, r.top() + 22.0), 9.0, tier);
-                p.text(pos2(x + nw + 34.0, r.top() + 22.0), egui::Align2::LEFT_CENTER, rank::label(me.mmr, me.mmr_placing), theme::bold_font(12.5), rank::color(tier));
-            }
-            if levels {
-                // "Spark VII · 140 XP to level 8 (pays 4,200)", the title in the tier's color.
-                let (title, next) = crate::casino::levels::next_line(&me);
-                let tg = p.layout_no_wrap(title, theme::bold_font(13.5), crate::casino::levels::tier_color(me.tier as usize));
-                let tw = tg.size().x;
-                p.galley(pos2(x, r.top() + 46.0 - tg.size().y / 2.0), tg, Color32::WHITE);
-                // (Lit up in a level's last stretch, "almost there", as 0.13.28's.)
-                let near = next.starts_with("almost there");
-                p.text(pos2(x + tw + 7.0, r.top() + 46.0), egui::Align2::LEFT_CENTER, format!("·  {next}"), theme::font(12.5), if near { theme::TEXT() } else { theme::MUTED() });
-            } else {
-                p.text(pos2(x, r.top() + 46.0), egui::Align2::LEFT_CENTER, format!("{} XP to level {}", chips_text(me.level_to.saturating_sub(me.xp)), me.level + 1), theme::font(12.5), theme::MUTED());
-            }
-            let stats = format!(
-                "{} · won {} · showdowns won {}%",
-                crate::poker::cards::count(me.hands, "hand", "hands"),
-                chips_text(me.hands_won),
-                if me.showdowns > 0 { me.showdowns_won * 100 / me.showdowns } else { 0 }
-            );
-            p.text(pos2(x, r.top() + 68.0), egui::Align2::LEFT_CENTER, stats, theme::font(12.5), theme::DIM());
-            // Chips, and the daily chips (the words measured, so they end before the button).
-            let b = Rect::from_min_size(pos2(r.right() - 150.0, r.center().y - 20.0), vec2(132.0, 40.0));
-            let chips_g = p.layout_no_wrap(chips_text(me.chips), theme::bold_font(22.0), theme::OWNER());
-            let at = if me.at_tables > 0 { format!("chips · {} at tables", chips_text(me.at_tables)) } else { "chips".to_string() };
-            let at_g = p.layout_no_wrap(at, theme::font(12.5), theme::MUTED());
-            let words_w = chips_g.size().x.max(at_g.size().x);
-            let cx = b.left() - 22.0 - words_w - 58.0;
-            cards::pile(p, pos2(cx, r.center().y + 22.0), me.chips.max(1), 10.0, &me.chip_set);
-            p.galley(pos2(cx + 58.0, r.top() + 30.0 - chips_g.size().y / 2.0), chips_g, theme::OWNER());
-            p.galley(pos2(cx + 58.0, r.top() + 56.0 - at_g.size().y / 2.0), at_g, theme::MUTED());
-            let label = if me.daily_ready { "Daily chips".to_string() } else { format!("Back tomorrow · {}🔥", me.daily_streak) };
-            let resp = ui.put(b, egui::Button::new(RichText::new(label).font(theme::bold_font(13.5)).color(if me.daily_ready { theme::on_ember() } else { theme::MUTED() })).fill(if me.daily_ready { theme::EMBER() } else { theme::ELEV2() }).corner_radius(theme::r(10)));
-            if resp
-                .on_hover_text("Free chips every day, more for each day in a row (up to a week). Chips are only for play: they can't be bought or cashed out.")
-                .clicked()
-                && me.daily_ready
-            {
-                self.engine.poker(&s.key, ToServer::Daily);
-            }
-        });
-    }
-
     /// Poker: the cash tables, Bomb Pots, Pyr Friday Night and the tournaments.
     /// Poker on the casino floor, like every other game: cash tables, Bomb Pots and
     /// tournaments.
     pub(crate) fn poker_sections(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        use crate::casino::lobby::part_head;
         let tables = s.poker.lobby.as_ref().map(|l| l.len()).unwrap_or(0);
-        if section_head(ui, "Cash tables", &format!("Hold'em and Omaha with friends and bots · {tables} open"), Some("New table")) {
-            let mut n = NewTable::default();
-            n.name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
-            self.poker.new_table = Some(n);
+        let open = if tables == 0 { "Hold'em and Omaha with friends and bots".to_string() } else { format!("Hold'em and Omaha with friends and bots · {tables} open") };
+        if part_head(ui, "Cash tables", &open, (tables > 0).then_some("New table")) {
+            self.start_a_table(s);
         }
         self.tables_list(ui, s);
-        ui.add_space(26.0);
+        ui.add_space(24.0);
         // (Bounty Poker where the server has it, 0.13.6.)
         let bounty = s.has(pyr_proto::control::BOUNTY_POKER_FEATURE);
-        section_head(ui, "Sit & go", if bounty { "Five seats and one fuse, or six seats and a price on every head" } else { "Five seats, one fuse" }, None);
+        part_head(ui, "Sit & go", if bounty { "Five seats and one fuse, or six seats and a price on every head" } else { "Five seats, one fuse" }, None);
         self.time_bomb_card(ui, s);
         if bounty {
-            ui.add_space(16.0);
+            ui.add_space(14.0);
             self.bounty_card(ui, s);
         }
-        ui.add_space(26.0);
+        ui.add_space(24.0);
         let manage = s.can(pyr_proto::control::perm::MANAGE_SERVER);
-        if section_head(ui, "Tournaments", "Pyr Friday Night every week, and this server's own", manage.then_some("New tournament")) {
+        if part_head(ui, "Tournaments", "Pyr Friday Night every week, and this server's own", manage.then_some("New tournament")) {
             self.poker.new_tourney = Some(tourneys::NewTourney { name: format!("{} Championship", s.name.chars().take(24).collect::<String>()), ..Default::default() });
         }
         self.friday_card(ui, s);
@@ -627,30 +559,33 @@ impl PyrApp {
         self.tourneys_list(ui, s);
     }
 
+    /// The new table's window.
+    pub(crate) fn start_a_table(&mut self, s: &ServerView) {
+        let mut n = NewTable::default();
+        n.name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
+        self.poker.new_table = Some(n);
+    }
+
     /// Pyr Friday Night: the free tournament every Friday, its prize the week's rake.
     fn friday_card(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        use crate::casino::{col, look};
         let c = &s.poker.casino;
-        let ctx = ui.ctx().clone();
+        let (prize, when) = (c.friday_prize, c.friday_ms);
+        let blue = Color32::from_rgb(0x4a, 0x7a, 0xe8);
         ui.horizontal(|ui| {
             ui.add_space(28.0);
             let w = (ui.available_width() - 28.0).max(320.0);
-            let (r, resp) = ui.allocate_exact_size(vec2(w, 150.0), Sense::click());
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 188.0), Sense::click());
             let p = ui.painter().clone();
-            let base = Color32::from_rgb(0x0a, 0x0e, 0x22);
-            p.rect_filled(r.translate(vec2(0.0, 8.0)), theme::r(18), Color32::from_black_alpha(110));
-            p.rect_filled(r, theme::r(16), base);
-            let art = Rect::from_min_max(pos2(r.right() - r.width() * 0.5, r.top()), r.max);
-            crate::casino::pics::cover_rounded(&p, &ctx, "tile-friday", art, 16.0, (0.5, 0.5), 1024, Color32::WHITE);
-            crate::casino::hgrad(&p, Rect::from_min_max(art.min, pos2(art.left() + art.width() * 0.5, art.bottom())), base, base.gamma_multiply(0.0));
-            let x = r.left() + 24.0;
-            p.text(pos2(x, r.top() + 28.0), egui::Align2::LEFT_CENTER, "PYR FRIDAY NIGHT", theme::bold_font(15.0), Color32::from_rgb(0x9f, 0xc0, 0xff));
-            crate::casino::glow_text(&p, pos2(x, r.top() + 62.0), egui::Align2::LEFT_CENTER, &format!("{} chips to win", chips_text(c.friday_prize)), theme::bold_font(28.0), Color32::WHITE, Color32::from_rgba_unmultiplied(0x40, 0x60, 0xff, 70));
-            let when = if c.friday_ms > 0 { format!("Free to enter · Fridays 10 PM Eastern · starts in {}", crate::casino::floor::until(c.friday_ms)) } else { "Free to enter · Fridays 10 PM Eastern".into() };
-            p.text(pos2(x, r.top() + 96.0), egui::Align2::LEFT_CENTER, when, theme::font(13.0), crate::casino::col::MUTED);
-            p.text(pos2(x, r.top() + 120.0), egui::Align2::LEFT_CENTER, "The prize is the week's rake from the cash tables and the casino.", theme::font(12.0), theme::DIM());
-            p.rect_stroke(r, theme::r(16), Stroke::new(if resp.hovered() { 2.0 } else { 1.0f32 }, Color32::from_rgb(0x4a, 0x6a, 0xc8)), StrokeKind::Inside);
+            let lit = ui.ctx().animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.15);
+            let starts = if when > 0 { format!("Free to enter. Fridays at 10 PM Eastern: the next is in {}.", crate::casino::floor::until(when)) } else { "Free to enter. Fridays at 10 PM Eastern.".into() };
+            let about = p.layout(format!("{starts}\nThe prize is all the rake the cash tables and the casino took this week."), theme::font(15.5), col::TEXT, (w * 0.5).max(240.0));
+            self.feature(&p, r, "hero-friday", (0.5, 0.52), "PYR FRIDAY NIGHT", &format!("{} CHIPS TO WIN", chips_text(prize)), about, blue, lit);
+            if lit > 0.0 {
+                look::gold_rim(&p, r, look::ROUND, 1.5, lit);
+            }
             // (Its registration is the tournament's own, in the list below.)
-            if resp.on_hover_text("A free tournament every Friday night: register in its row below when it opens.").clicked()
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("A free tournament every Friday night: register in its row below when it opens.").clicked()
                 && let Some(t) = s.poker.tourneys.as_ref().and_then(|l| l.iter().find(|t| t.rules.name.contains("Friday")).cloned())
             {
                 self.open_tourney(&s.key, t.id);
@@ -659,18 +594,27 @@ impl PyrApp {
     }
 
     fn tables_list(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        use crate::casino::{col, look};
         let Some(tables) = s.poker.lobby.clone() else {
             ui.horizontal(|ui| {
                 ui.add_space(28.0);
-                ui.label(RichText::new("Finding the tables…").color(theme::MUTED()));
+                ui.label(RichText::new("Finding the tables…").color(col::MUTED));
             });
             return;
         };
         if tables.is_empty() {
-            ui.add_space(30.0);
-            ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No tables yet").font(theme::bold_font(18.0)).color(theme::TEXT()));
-                ui.label(RichText::new("Start one with New table: bots keep the seats warm until your friends sit down.").color(theme::MUTED()));
+            // Nobody's playing: a table that's waiting, and the way to sit at it.
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                let w = (ui.available_width() - 28.0).max(320.0);
+                let (r, _) = ui.allocate_exact_size(vec2(w, 212.0), Sense::hover());
+                let p = ui.painter().clone();
+                let about = p.layout("Start one and bots keep the seats warm until your friends sit down.".into(), theme::font(15.5), col::TEXT, (w * 0.42).max(220.0));
+                self.feature(&p, r, "hero-tables", (0.5, 0.55), "HOLD'EM & OMAHA", "YOUR TABLE'S READY", about, Color32::from_rgb(46, 184, 106), 0.0);
+                let b = Rect::from_min_size(pos2(r.left() + 26.0, r.bottom() - 22.0 - 46.0), vec2(170.0, 46.0));
+                if look::gold_button(ui, b, "start-a-table", "Start a table", 17.0).clicked() {
+                    self.start_a_table(s);
+                }
             });
             return;
         }
@@ -681,36 +625,48 @@ impl PyrApp {
     }
 
     fn table_row(&mut self, ui: &mut egui::Ui, s: &ServerView, t: &TableSummary) {
+        use crate::casino::{col, look};
         ui.horizontal(|ui| {
             ui.add_space(28.0);
             let w = (ui.available_width() - 28.0).max(300.0);
-            let (r, resp) = ui.allocate_exact_size(vec2(w, 72.0), Sense::click());
-            let p = ui.painter();
-            let hot = resp.hovered();
-            p.rect_filled(r, theme::r(12), theme::row(if hot { theme::ELEV2() } else { theme::ELEV() }));
-            // A small felt with the seats taken.
-            let felt = Rect::from_center_size(r.left_center() + vec2(46.0, 0.0), vec2(64.0, 40.0));
-            p.rect_filled(felt, theme::r(20), Color32::from_rgb(0x17, 0x6b, 0x45));
-            p.rect_stroke(felt, theme::r(20), Stroke::new(3.0f32, Color32::from_rgb(0x3a, 0x26, 0x1a)), StrokeKind::Outside);
+            let (r, resp) = ui.allocate_exact_size(vec2(w, 76.0), Sense::click());
+            let p = ui.painter().clone();
+            let green = Color32::from_rgb(46, 184, 106);
+            let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+            look::panel(&p, r, 12.0, green, 0.5 * hot);
+            // A small table with the seats taken lit.
+            let felt = Rect::from_center_size(r.left_center() + vec2(50.0, 0.0), vec2(64.0, 38.0));
+            look::fill(&p, felt.expand(3.0), 22.0, 1, |_, y| crate::casino::mix(Color32::from_rgb(0x5c, 0x3c, 0x26), Color32::from_rgb(0x2c, 0x1a, 0x12), y));
+            look::fill(&p, felt, 19.0, 8, |x, y| crate::casino::mix(Color32::from_rgb(0x2c, 0x9a, 0x62), Color32::from_rgb(0x0f, 0x4a, 0x2e), vec2(x - 0.5, y - 0.4).length() * 1.7));
             let taken = t.players + t.bots;
             for i in 0..t.seats {
                 let a = i as f32 / t.seats as f32 * std::f32::consts::TAU + std::f32::consts::FRAC_PI_2;
-                let c = felt.center() + vec2(a.cos() * 38.0, a.sin() * 25.0);
-                p.circle_filled(c, 4.0, if i < taken { theme::OWNER() } else { theme::DIM().gamma_multiply(0.6) });
+                let c = felt.center() + vec2(a.cos() * 39.0, a.sin() * 26.0);
+                p.circle_filled(c, 4.0, if i < taken { col::GOLD } else { Color32::from_white_alpha(46) });
             }
-            let x = r.left() + 94.0;
-            p.text(pos2(x, r.top() + 22.0), egui::Align2::LEFT_CENTER, &t.name, theme::bold_font(16.0), theme::TEXT());
-            p.text(pos2(x, r.top() + 46.0), egui::Align2::LEFT_CENTER, t.rules.name(), theme::font(13.0), theme::MUTED());
-            let who = if t.names.is_empty() { "Nobody sitting yet".to_string() } else { t.names.join(", ") };
-            let mid = r.left() + w * 0.45;
-            p.text(pos2(mid, r.top() + 22.0), egui::Align2::LEFT_CENTER, format!("{} / {} seats · {}, {}", taken, t.seats, crate::poker::cards::count(t.players as u64, "person", "people"), crate::poker::cards::count(t.bots as u64, "bot", "bots")), theme::font(13.0), theme::BODY());
-            let who: String = who.chars().take(60).collect();
-            p.text(pos2(mid, r.top() + 46.0), egui::Align2::LEFT_CENTER, who, theme::font(12.5), theme::DIM());
-            let right = r.right() - 140.0;
-            p.text(pos2(right - 120.0, r.top() + 22.0), egui::Align2::LEFT_CENTER, format!("Avg pot {}", chips_short(t.average_pot)), theme::font(12.5), theme::MUTED());
-            p.text(pos2(right - 120.0, r.top() + 46.0), egui::Align2::LEFT_CENTER, format!("{} hands/hr", t.hands_per_hour), theme::font(12.5), theme::DIM());
-            let b = Rect::from_min_size(pos2(r.right() - 120.0, r.center().y - 18.0), vec2(104.0, 36.0));
-            let open = ui.put(b, theme::primary_button(if taken < t.seats { "Join" } else { "Watch" }));
+            let x = r.left() + 104.0;
+            p.text(pos2(x, r.top() + 27.0), egui::Align2::LEFT_CENTER, &t.name, theme::bold_font(18.5), col::TEXT);
+            p.text(pos2(x, r.top() + 50.0), egui::Align2::LEFT_CENTER, t.rules.name(), theme::font(15.0), col::MUTED);
+            // Who's there: friends first, by name.
+            let mid = r.left() + w * 0.42;
+            let free = t.seats.saturating_sub(taken);
+            let (who, open) = match (t.names.is_empty(), free) {
+                (true, _) => ("Nobody's sitting yet".to_string(), format!("{} seats", t.seats)),
+                (false, 0) => (t.names.join(", "), "Full: you can watch".to_string()),
+                (false, 1) => (t.names.join(", "), "One seat open".to_string()),
+                (false, n) => (t.names.join(", "), format!("{n} seats open")),
+            };
+            let room = r.right() - 270.0 - mid;
+            let g = crate::casino::lobby::fitted(&p, &who, theme::bold_font(16.0), col::TEXT, room, 1);
+            p.galley(pos2(mid, r.top() + 27.0 - g.size().y / 2.0), g, col::TEXT);
+            p.text(pos2(mid, r.top() + 50.0), egui::Align2::LEFT_CENTER, open, theme::font(14.5), if free > 0 && !t.names.is_empty() { green } else { col::MUTED });
+            let right = r.right() - 250.0;
+            if t.hands_per_hour > 0 {
+                p.text(pos2(right, r.top() + 27.0), egui::Align2::LEFT_CENTER, format!("Pots of {}", chips_short(t.average_pot)), theme::font(14.5), col::MUTED);
+                p.text(pos2(right, r.top() + 50.0), egui::Align2::LEFT_CENTER, format!("{} hands an hour", t.hands_per_hour), theme::font(14.5), col::MUTED);
+            }
+            let b = Rect::from_min_size(pos2(r.right() - 122.0, r.center().y - 19.0), vec2(106.0, 38.0));
+            let open = if free > 0 { look::gold_button(ui, b, ("join", t.id), "Join", 16.5) } else { look::dark_button(ui, b, ("watch", t.id), "Watch", 16.5) };
             if open.clicked() || resp.double_clicked() {
                 self.open_table(&s.key, t.id);
             }
@@ -722,12 +678,8 @@ impl PyrApp {
                 let sure = self.poker.lobby_close == Some(t.id);
                 let w = if sure { 123.0 } else { 76.0 };
                 let c = Rect::from_min_size(pos2(b.left() - 10.0 - w, b.top()), vec2(w, b.height()));
-                let button = if sure {
-                    theme::danger_button("Close it now")
-                } else {
-                    egui::Button::new(RichText::new("Close").font(theme::bold_font(13.0)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(6))
-                };
-                if ui.put(c, button).on_hover_text("Close this table: everyone sitting gets their chips back").clicked() {
+                let pressed = if sure { ui.put(c, theme::danger_button("Close it now")) } else { look::dark_button(ui, c, ("close", t.id), "Close", 13.0) };
+                if pressed.on_hover_text("Close this table: everyone sitting gets their chips back").clicked() {
                     if sure {
                         self.engine.poker(&s.key, ToServer::Close { table: t.id });
                         self.poker.lobby_close = None;
@@ -851,6 +803,15 @@ impl PyrApp {
                 }
             });
             ui.add_space(8.0);
+        }
+        if self.plays_as(s).is_some() {
+            section(ui, "Who you play as");
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                let w = (ui.available_width() - 28.0).clamp(300.0, 560.0);
+                self.who_i_am(ui, s, w);
+            });
+            ui.add_space(12.0);
         }
         section(ui, "Looks · unlocked by playing, never bought");
         for (kind, title) in [(Kind::Felt, "Table felt"), (Kind::CardBack, "Card back"), (Kind::Chips, "Chips"), (Kind::Frame, "Picture frame")] {
@@ -1014,29 +975,6 @@ impl PyrApp {
         }
         self.poker.new_table = if open { Some(n) } else { None };
     }
-}
-
-/// A heading for poker on the casino floor: its name, a line about it, and a button on the right (true when
-/// it's clicked).
-fn section_head(ui: &mut egui::Ui, title: &str, sub: &str, button: Option<&str>) -> bool {
-    let mut clicked = false;
-    ui.horizontal(|ui| {
-        ui.add_space(28.0);
-        let w = (ui.available_width() - 28.0).max(300.0);
-        let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
-        let p = ui.painter();
-        let g = p.layout_no_wrap(title.to_string(), theme::bold_font(21.0), crate::casino::col::GOLD2);
-        let tw = g.size().x;
-        p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, crate::casino::col::GOLD2);
-        p.text(pos2(r.left() + tw + 14.0, r.center().y + 2.0), egui::Align2::LEFT_CENTER, sub, theme::font(13.0), crate::casino::col::MUTED);
-        if let Some(b) = button {
-            let bw = 26.0 + b.len() as f32 * 8.0;
-            let br = Rect::from_min_size(pos2(r.right() - bw, r.top() + 2.0), vec2(bw, 34.0));
-            clicked = ui.put(br, theme::primary_button(b)).clicked();
-        }
-    });
-    ui.add_space(10.0);
-    clicked
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {

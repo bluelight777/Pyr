@@ -295,6 +295,7 @@ impl Poker {
             dragon: next.then(|| DragonView { growth: Self::dragon_growth(hub, uid), pools: Self::dragon_pools(hub) }),
             row_pools: Self::row_pools(hub),
             playing: Self::playing(st, wall()),
+            here: Self::here(st),
         }
     }
 
@@ -306,6 +307,22 @@ impl Poker {
             !who.is_empty()
         });
         let mut all: Vec<(String, u32)> = st.casino.playing.iter().map(|(key, who)| (key.clone(), who.len() as u32)).collect();
+        all.sort();
+        all
+    }
+
+    /// Who they are, whoever played last first (after `playing`, which leaves out those who've stopped).
+    fn here(st: &State) -> Vec<(String, Vec<String>)> {
+        let mut all: Vec<(String, Vec<String>)> = st
+            .casino
+            .playing
+            .iter()
+            .map(|(key, who)| {
+                let mut who: Vec<(&String, u64)> = who.iter().map(|(uid, at)| (uid, *at)).collect();
+                who.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+                (key.clone(), who.into_iter().take(pyr_poker::net::HERE).map(|(uid, _)| uid.clone()).collect())
+            })
+            .collect();
         all.sort();
         all
     }

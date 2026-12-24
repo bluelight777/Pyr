@@ -15,7 +15,7 @@ use pyr_poker::tourney::{BOMB_BUY_INS, BOMB_FUSE_MS, BOMB_SEATS, BOMB_WAIT_MS, S
 
 use super::cards::chips_text;
 use crate::app::PyrApp;
-use crate::casino::{col, ease_out, glow_text, hgrad, pics, radial};
+use crate::casino::{col, ease_out, glow_text, pics, radial};
 use crate::theme;
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -26,13 +26,6 @@ const WHEEL: [u32; 16] = [3, 5, 3, 8, 3, 15, 3, 5, 3, 40, 3, 8, 3, 150, 5, 1000]
 /// it comes in for this long first.
 const SPIN_S: f32 = 3.2;
 const INTRO_S: f32 = 0.55;
-/// The Bomb Pot card's colors (0.13.28's): the card, its edge, the line over its name, and the
-/// words on a gold button.
-const CARD_BASE: Color32 = Color32::from_rgb(0x10, 0x05, 0x07);
-const CARD_EDGE: Color32 = Color32::from_rgb(0xb8, 0x4a, 0x24);
-const KICKER: Color32 = Color32::from_rgb(0xff, 0xa8, 0x6a);
-const ON_GOLD: Color32 = Color32::from_rgb(0x2a, 0x10, 0x04);
-const PLAY_INK: Color32 = Color32::from_rgb(0x4a, 0x1a, 0x06);
 /// The bang, then the warning stays.
 const BOOM_S: f32 = 2.6;
 /// The winner's moment after the last hand: the crown win (0.13.4), timed off films of 0.13.28's
@@ -308,35 +301,16 @@ impl PyrApp {
                     "Five players, 500 chips each, the blinds up every minute. The wheel picks the prize, up to 1,000 times the buy-in, and the winner takes it all. Get the chip lead before the fuse burns down: after {} minutes the Bomb Pot goes off and every hand is all in.",
                     BOMB_FUSE_MS / 60_000
                 ),
-                theme::font(13.0),
+                theme::font(15.0),
                 col::TEXT,
                 w * 0.46,
             );
-            let by = (76.0 + desc.size().y + 16.0).max(146.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, by + 50.0), Sense::hover());
+            let by = (86.0 + desc.size().y + 16.0).max(150.0);
+            let (r, _) = ui.allocate_exact_size(vec2(w, by + 70.0), Sense::hover());
             let p = ui.painter().clone();
-            // Its shadow; the card, an ember glow at its left; the bomb on the right 60% of it,
-            // melting into the dark over its first 45%; its edge.
-            p.rect_filled(r.translate(vec2(0.0, 8.0)), theme::r(16), Color32::from_black_alpha(115));
-            p.rect_filled(r, theme::r(16), CARD_BASE);
-            // (The glow as 0.13.28's: over the card and past its edges onto the page round it,
-            // breathing, a breath every 1.85 s. Filmed on it: its middle 60 in and 30 over the
-            // card's, 221 out, (255, 88, 18) at 26 to 43 of 255, 26 + 18 x |sin 1.7t|.)
-            let t = ui.ctx().input(|i| i.time) as f32;
-            let a = (26.0 + 18.0 * (t * 1.7).sin().abs()) as u8;
-            radial(&p, pos2(r.left() + 60.0, r.center().y - 30.0), 221.0, Color32::from_rgba_unmultiplied(0xff, 0x58, 0x12, a), Color32::TRANSPARENT);
-            ui.ctx().request_repaint();
-            let art = Rect::from_min_max(pos2(r.right() - w * 0.6, r.top()), r.max);
-            // (From the picture as it is, 1376 across: 0.13.28 draws it from no smaller.)
-            pics::cover_rounded(&p, &ctx, "tile-bombpot", art, 16.0, (0.5, 0.42), 2048, Color32::WHITE);
-            hgrad(&p, Rect::from_min_max(art.min, pos2(art.left() + art.width() * 0.45, art.bottom())), CARD_BASE, Color32::TRANSPARENT);
-            p.rect_stroke(r, theme::r(16), Stroke::new(1.5f32, CARD_EDGE), StrokeKind::Inside);
-            let x = r.left() + 26.0;
             let kicker = if playing_now > 0 { format!("SIT & GO · {playing_now} GOING OFF NOW") } else { format!("SIT & GO · {BOMB_SEATS} PLAYERS") };
-            p.text(pos2(x, r.top() + 17.0), Align2::LEFT_TOP, kicker, theme::bold_font(12.5), KICKER);
-            // (Its middle 54 down, so its glow's copies fall on the pixels 0.13.28's do.)
-            glow_text(&p, pos2(x, r.top() + 54.0), Align2::LEFT_CENTER, "BOMB POT", theme::bold_font(32.0), col::GOLD2, Color32::from_rgba_unmultiplied(0xff, 0x50, 0x10, 110));
-            p.galley(pos2(x, r.top() + 76.0), desc, col::TEXT);
+            self.feature(&p, r, "tile-bombpot", (0.5, 0.5), &kicker, "BOMB POT", desc, col::EMBER, 0.2);
+            let x = r.left() + 26.0;
             // What I can do, on a row of buttons 44 tall.
             let row = Rect::from_min_size(pos2(x, r.top() + by), vec2(r.right() - 26.0 - x, 44.0));
             let c = row.center().y;
@@ -359,7 +333,7 @@ impl PyrApp {
                         }
                         if let Some(e) = e {
                             match e.bot {
-                                Some(level) => super::table::bot_face(&p, at, 14.0, &e.name, level),
+                                Some(level) => super::cast::bot_face(&p, at, 14.0, &e.name, level),
                                 None => {
                                     let face = self.face(&ctx, s, &e.uid);
                                     crate::app::avatar(&p, at, 14.0, &e.uid, &e.name, false, theme::SIDE(), face);
@@ -370,8 +344,8 @@ impl PyrApp {
                     let n = v.entrants.len();
                     let bots_in = (v.rules.start_ms.saturating_sub(wall()) / 1000).min(BOMB_WAIT_MS / 1000);
                     let tx = x + 310.0;
-                    p.text(pos2(tx, c - 9.0), Align2::LEFT_CENTER, format!("Waiting for players · {n} of {}", v.rules.max_players), theme::bold_font(15.0), col::GOLD2);
-                    p.text(pos2(tx, c + 11.0), Align2::LEFT_CENTER, format!("Bots take any empty seats in 0:{bots_in:02}"), theme::font(12.5), col::MUTED);
+                    p.text(pos2(tx, c - 9.0), Align2::LEFT_CENTER, format!("Waiting for players · {n} of {}", v.rules.max_players), theme::bold_font(17.0), col::GOLD2);
+                    p.text(pos2(tx, c + 11.0), Align2::LEFT_CENTER, format!("Bots take any empty seats in 0:{bots_in:02}"), theme::font(14.5), col::MUTED);
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
                 Some(v) => {
@@ -382,22 +356,15 @@ impl PyrApp {
                         self.open_table(&s.key, t);
                     }
                     let prize = v.bomb.and_then(|b| b.multiplier).map(|m| format!("{m}× · prize {}", chips_text(v.prize_pool))).unwrap_or_default();
-                    p.text(pos2(b.right() + 16.0, c - 8.0), Align2::LEFT_CENTER, "You're in a Bomb Pot", theme::bold_font(15.0), col::GOLD2);
-                    p.text(pos2(b.right() + 16.0, c + 12.0), Align2::LEFT_CENTER, prize, theme::font(12.5), col::MUTED);
+                    p.text(pos2(b.right() + 16.0, c - 8.0), Align2::LEFT_CENTER, "You're in a Bomb Pot", theme::bold_font(17.0), col::GOLD2);
+                    p.text(pos2(b.right() + 16.0, c + 12.0), Align2::LEFT_CENTER, prize, theme::font(14.5), col::MUTED);
                 }
                 None => {
                     let chips = s.poker.me.as_ref().map(|m| m.chips).unwrap_or(0);
                     for (k, buy_in) in buy_ins.iter().enumerate() {
-                        let b = Rect::from_min_size(pos2(x + 128.0 * k as f32, row.top()), vec2(118.0, 44.0));
+                        let b = Rect::from_min_size(pos2(x + 122.0 * k as f32, row.top()), vec2(112.0, 50.0));
                         let can = chips >= *buy_in;
-                        let resp = ui.interact(b, ui.id().with(("bomb", *buy_in)), Sense::click());
-                        p.rect_filled(b.translate(vec2(0.0, 3.0)), theme::r(12), Color32::from_black_alpha(128));
-                        let fill = if !can { Color32::from_white_alpha(14) } else if resp.hovered() { col::GOLD2 } else { col::GOLD };
-                        p.rect_filled(b, theme::r(12), fill);
-                        let ink = if can { ON_GOLD } else { col::MUTED };
-                        // ("PLAY" a lighter brown than the amount, as 0.13.28's.)
-                        p.text(b.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, "PLAY", theme::bold_font(10.5), if can { PLAY_INK } else { col::MUTED });
-                        p.text(b.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, chips_text(*buy_in), theme::bold_font(17.0), ink);
+                        let resp = crate::casino::lobby::buy_in(ui, b, ("bomb", *buy_in), *buy_in, can);
                         let tip = if can { format!("{} chips to play; win up to {}", chips_text(*buy_in), chips_text(*buy_in * 1000)) } else { format!("You need {} chips", chips_text(*buy_in)) };
                         if resp.on_hover_text(tip).clicked() && can {
                             self.engine.poker(&s.key, ToServer::TimeBomb { buy_in: *buy_in });
@@ -405,9 +372,9 @@ impl PyrApp {
                     }
                     // How it starts, 16 right of them where it fits 12 inside the card (0.13.28
                     // shows it at 1330 wide, not 1328).
-                    let hint = p.layout_no_wrap(format!("Starts with five in; bots fill empty seats after {} s", BOMB_WAIT_MS / 1000), theme::font(12.0), col::MUTED);
-                    let hx = x + 128.0 * buy_ins.len() as f32 + 6.0;
-                    if hx + hint.size().x <= r.right() - 12.0 {
+                    let hint = p.layout_no_wrap(format!("Starts with five in; bots fill empty seats after {} s", BOMB_WAIT_MS / 1000), theme::font(14.0), col::MUTED);
+                    let hx = x + 122.0 * buy_ins.len() as f32 + 6.0;
+                    if hx + hint.size().x <= r.right() - r.height() * 1.5 {
                         p.galley(pos2(hx, c - hint.size().y / 2.0), hint, col::MUTED);
                     }
                 }
@@ -717,7 +684,7 @@ impl PyrApp {
             }
             p.circle_filled(c, fr + 5.0, col::GOLD.gamma_multiply(fade));
             match winner.bot {
-                Some(level) => super::table::bot_face(&p, c, fr, &winner.name, level),
+                Some(level) => super::cast::bot_face(&p, c, fr, &winner.name, level),
                 None => crate::app::avatar(&p, c, fr, &winner.uid, &winner.name, false, Color32::BLACK, face),
             }
             let drop = (since - 1.6) / 0.45;

@@ -145,7 +145,7 @@ pub fn picture(ui: &mut egui::Ui, area: Rect, bots: &[Option<Pick>], title: &str
                 }
             }
             Some(b) => {
-                super::table::bot_face(&p, at, SEAT_R, b.who.as_deref().unwrap_or("?"), b.level);
+                super::cast::bot_face(&p, at, SEAT_R, b.who.as_deref().unwrap_or("?"), b.level);
                 // Its name and level under it.
                 let g = p.layout_no_wrap(b.label(), theme::bold_font(10.5), Color32::WHITE);
                 let lc = at + vec2(0.0, 31.0);
@@ -267,7 +267,7 @@ fn card(ui: &mut egui::Ui, w: f32, who: Option<&persona::Persona>, taken: &[Stri
     let fade = if sitting { 0.35 } else { 1.0 };
     let (name, line) = match who {
         Some(b) => {
-            super::table::bot_face(p, at, 20.0, b.name, level);
+            super::cast::bot_face(p, at, 20.0, b.name, level);
             if sitting {
                 p.circle_filled(at, 20.0, Color32::from_black_alpha(150));
             }

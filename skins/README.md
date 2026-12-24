@@ -152,6 +152,16 @@ out stays the person's own.
 | `pointing` | over what can be clicked |
 | `typing` | over text, and boxes to type in |
 | `dragging` | over what can be dragged, and while it is |
+| `open` | over what can be dragged, before it is (an open hand, with `dragging` the closed one) |
+| `resizing` | where something's made wider or narrower: an arrow both ways, left and right |
+| `moving` | over what can be moved any way |
+| `not_allowed` | over what can't be clicked now, and where what's dragged can't go |
+| `waiting` | while something's on its way |
+| `aiming` | where a spot is picked |
+
+The last six are Pyr 0.16.29's and newer's. Pyr turns `resizing` for up and down and for the two slants. Pixel
+art doesn't turn well: give it pictures of its own as `resizing_vertical`, `resizing_nwse` (top left to bottom
+right) and `resizing_nesw`.
 
 - `file`: a PNG or WebP with a see-through background, 256 pixels a side at most. Four times the
   size it shows at (128 for 32) stays sharp on every screen; pixel art can be its own size (16 or 32).
@@ -160,10 +170,11 @@ out stays the person's own.
 - `size` (for all of them): how long the longer side shows, 16 to 64. 32 is about a normal pointer's.
   Whoever wears it can make it bigger or smaller.
 
-Give a pointer an outline: it goes over dark panels and bright pictures alike. Pointers for resizing,
-waiting and "not allowed" stay the system's. `ember-cursors` and `pixel-cursors` here are two to look at.
+Give a pointer an outline: it goes over dark panels and bright pictures alike. `ember-cursors` and
+`pixel-cursors` here are two to look at.
 
-A skin that sets `cursors` is listed in the Pyr Library for 0.16.27 and newer only.
+A skin that sets `cursors` is listed in the Pyr Library for 0.16.27 and newer only (0.16.29 and newer with any
+of the last six).
 
 ### visualizer
 

@@ -76,6 +76,10 @@ pub struct Record {
     /// The weekly VIP bonus waiting (chips), and the week it was last claimed in.
     pub weekly_ready: u64,
     pub weekly_claimed: u64,
+    /// Who they play poker as (0.16.29: `avatars`), if anyone but themselves. (Nothing's written while there's nobody: a record's as
+    /// it was. An older Pyr's server keeps it in `extra`.)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub avatar: String,
     /// What a record holds that this Pyr doesn't know (a newer server's): kept as it is and
     /// written back with the rest, so a server moved onto this Pyr loses none of it.
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty")]

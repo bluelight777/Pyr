@@ -572,6 +572,11 @@ fn row_by_row(c: &Connection, at: &Path) -> Result<Bytes> {
     Ok(Box::new(read?))
 }
 
+/// (0.16.29) What Pyr 0.13.19 to 0.13.28 sent in by itself, over and over, whenever a voice's loudness moved about: that's long
+/// been put right, and the Pyrs that still say it are too old to update themselves. 242 of them had come, over everything
+/// else. None is kept any more, and those there go as the server starts.
+pub const OLD_VOICE_REPORT: &str = "Automatic: my voice went up and down";
+
 /// A connection that waits for its turn again, as rusqlite opens one, once this goes.
 struct Waits<'a>(&'a Connection);
 
@@ -591,6 +596,7 @@ impl Db {
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
+        conn.execute("DELETE FROM bug_reports WHERE substr(title, 1, length(?1)) = ?1", [OLD_VOICE_REPORT])?;
         conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema', '1')", [])?;
         // Databases from before secure delete may still hold old deleted text in free pages:
         // rebuild once to drop it.
@@ -2987,6 +2993,27 @@ fn fit_logs(list: &mut [pyr_proto::control::BugEntry], room: usize, waiting: boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.16.29) The old Pyrs' own reports about the voice's loudness go as the server starts; everything else stays.
+    #[test]
+    fn the_old_voice_reports_go() {
+        let dir = std::env::temp_dir().join(format!("pyr-old-voice-{}", now_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = dir.join(DB_FILE);
+        let report = |title: &str| pyr_proto::control::BugReport { title: title.into(), body: "…".into(), ..Default::default() };
+        let db = Db::open(&at).unwrap();
+        for t in ["Automatic: my voice went up and down for the others", "My voice went up and down", "Automatic: Pyr closed", "Automatic: my voice went up and down for the others"] {
+            db.add_bug(&report(t)).unwrap();
+        }
+        assert_eq!(db.new_bug_count(), 4);
+        drop(db);
+        let db = Db::open(&at).unwrap();
+        assert_eq!(db.new_bug_count(), 2);
+        let left: Vec<String> = db.bugs_of("status = 'new'", 10, false).into_iter().map(|b| b.report.title).collect();
+        assert_eq!(left, ["Automatic: Pyr closed", "My voice went up and down"]);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// A backup's copy is made beside everything else (0.16.28): who reads and writes meanwhile doesn't wait for it, and what's
     /// deleted while it's made isn't left in the log. (On a server of 80 MB everybody waited for all of it, every hour, those

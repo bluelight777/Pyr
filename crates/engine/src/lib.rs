@@ -2281,7 +2281,9 @@ impl Engine {
     // ------------------------------------------------------------- server GIFs
 
     /// Adds a picture (a GIF, animated WebP or PNG, or a still one) as one of server `key`'s
-    /// GIFs, for everyone there (`GIFS_FEATURE`; needs Manage emoji, GIFs and sounds).
+    /// GIFs, for everyone there (`GIFS_FEATURE`; needs Manage emoji, GIFs and sounds). Under a name
+    /// that's taken it's numbered: "pasted image 2" (0.16.29: every picture that's pasted is called
+    /// "pasted image", and the second one was refused).
     pub fn add_server_gif(&self, key: &str, name: &str, bytes: Vec<u8>) {
         let shared = self.shared.clone();
         let (key, name) = (key.to_string(), name.trim().chars().take(pyr_proto::control::MAX_GIF_NAME).collect::<String>());
@@ -2301,10 +2303,20 @@ impl Engine {
                 }
             };
             shared.files.lock().insert(file_id.clone(), Arc::new(bytes));
-            match h.request(Request::AddGif { name: name.clone(), file_id }).await {
-                Ok(Event::Error { message, .. }) => shared.state.write().refused(message),
-                Ok(_) => shared.state.write().toast(format!("Added the GIF “{name}” for everyone here"), false),
-                Err(_) => {}
+            let mut taken: Vec<String> = shared.state.read_recursive().server(&key).map(|s| s.info.gifs.iter().map(|g| g.name.clone()).collect()).unwrap_or_default();
+            // (Another go or two: somebody may take the same name in the same moment.)
+            for left in [2, 1, 0] {
+                let name = free_name(&name, &taken, pyr_proto::control::MAX_GIF_NAME);
+                match h.request(Request::AddGif { name: name.clone(), file_id: file_id.clone() }).await {
+                    Ok(Event::Error { message, .. }) if left > 0 && message.starts_with("There's already a GIF called") => {
+                        taken.push(name);
+                        continue;
+                    }
+                    Ok(Event::Error { message, .. }) => shared.state.write().refused(message),
+                    Ok(_) => shared.state.write().toast(format!("Added the GIF “{name}” for everyone here"), false),
+                    Err(_) => {}
+                }
+                break;
             }
             (shared.repaint)();
         });
@@ -5268,6 +5280,44 @@ pub fn random_seed_text() -> String {
     let mut b = [0u8; 16];
     let _ = getrandom::getrandom(&mut b);
     b.iter().map(|x| ABC[*x as usize % ABC.len()] as char).collect()
+}
+
+/// `name`, or if that's taken (in any case), the first of "name 2", "name 3"... that isn't, no longer than `most` letters. One
+/// that's numbered already goes on from there.
+fn free_name(name: &str, taken: &[String], most: usize) -> String {
+    let is_taken = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    if !is_taken(name) {
+        return name.to_string();
+    }
+    let base = name.rsplit_once(' ').filter(|(b, n)| !b.is_empty() && n.parse::<u32>().is_ok()).map_or(name, |(b, _)| b);
+    (2u32..)
+        .map(|n| {
+            let tail = format!(" {n}");
+            let room = most.saturating_sub(tail.chars().count());
+            format!("{}{tail}", base.chars().take(room).collect::<String>().trim_end())
+        })
+        .find(|n| !is_taken(n))
+        .unwrap_or_else(|| name.to_string())
+}
+
+#[cfg(test)]
+mod free_name_tests {
+    use super::free_name;
+
+    /// (0.16.29) "There's already a GIF called pasted image": the second one's "pasted image 2", and so on.
+    #[test]
+    fn a_name_thats_taken_is_numbered() {
+        let taken = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(free_name("pasted image", &taken(&["party cat"]), 40), "pasted image");
+        assert_eq!(free_name("pasted image", &taken(&["Pasted Image"]), 40), "pasted image 2");
+        assert_eq!(free_name("pasted image", &taken(&["pasted image", "pasted image 2", "pasted image 4"]), 40), "pasted image 3");
+        assert_eq!(free_name("pasted image 2", &taken(&["pasted image", "pasted image 2"]), 40), "pasted image 3");
+        assert_eq!(free_name("2", &taken(&["2"]), 40), "2 2");
+        let long = "a".repeat(40);
+        let n = free_name(&long, &taken(&[&long]), 40);
+        assert_eq!((n.chars().count(), n.ends_with("a 2")), (40, true));
+        assert_eq!(free_name("café", &taken(&["café"]), 5), "caf 2");
+    }
 }
 
 #[cfg(test)]

@@ -128,20 +128,7 @@ impl PyrApp {
     /// An installed skin's picture from the Library (or a palette while there's none).
     fn skin_thumbnail(&mut self, ui: &mut egui::Ui, id: &str, size: egui::Vec2) {
         let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-        let bytes = self.plugins.icons.get(&format!("skin:{id}")).cloned();
-        let side = crate::plugins::ui::picture_side(ui.ctx(), size);
-        let tex = bytes.and_then(|b| self.images.get(ui.ctx(), &format!("skin-preview:{id}:{side}"), Some(b), side).frame(0.0));
-        let rounding = crate::theme::r(8);
-        match tex {
-            Some((tex, ts)) => {
-                let uv = crate::plugins::ui::cover_uv(ts, r.size());
-                ui.painter().add(egui::epaint::RectShape::filled(r, rounding, Color32::WHITE).with_texture(tex, uv));
-            }
-            None => {
-                ui.painter().rect_filled(r, rounding, theme::ELEV2());
-                crate::icons::palette(ui.painter(), r.shrink(8.0));
-            }
-        }
+        self.skin_picture_in(ui, id, r, crate::theme::r(8), size.x.min(size.y) - 16.0);
     }
 
     pub(crate) fn claude_tab(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {

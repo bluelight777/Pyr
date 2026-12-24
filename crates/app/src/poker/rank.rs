@@ -68,12 +68,6 @@ pub fn kind_name(k: pyr_poker::bots::persona::Kind) -> &'static str {
     }
 }
 
-/// "Gold · 1,180", or "Placing · 1,000" while it's finding its level.
-pub fn label(mmr: u32, placing: bool) -> String {
-    let t = Tier::of(mmr as f64);
-    if placing { format!("{} · {} MMR (placing)", t.name(), chips_text(mmr as u64)) } else { format!("{} · {} MMR", t.name(), chips_text(mmr as u64)) }
-}
-
 impl PyrApp {
     /// The MMR ladder (asked for every ten seconds while it shows).
     pub(super) fn ladder(&mut self, ui: &mut egui::Ui, s: &ServerView) {

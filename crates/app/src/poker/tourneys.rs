@@ -103,6 +103,7 @@ fn state_line(t: &TourneySummary) -> (String, Color32) {
 
 impl PyrApp {
     pub fn tourneys_list(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        use crate::casino::{col, look};
         let Some(list) = s.poker.tourneys.clone().map(|l| l.into_iter().filter(|t| t.rules.bomb.is_none()).collect::<Vec<_>>()) else {
             ui.horizontal(|ui| {
                 ui.add_space(28.0);
@@ -113,7 +114,7 @@ impl PyrApp {
         if list.is_empty() {
             ui.add_space(30.0);
             ui.vertical_centered(|ui| {
-                ui.label(RichText::new("No tournaments yet").font(theme::bold_font(18.0)).color(theme::TEXT()));
+                ui.label(RichText::new("No tournaments yet").font(theme::bold_font(20.5)).color(theme::TEXT()));
                 let tip = if s.can(perm::MANAGE_SERVER) {
                     "Set one up with New tournament: a start time, a buy-in, blinds that climb, and prizes for the top places."
                 } else {
@@ -130,34 +131,35 @@ impl PyrApp {
             ui.horizontal(|ui| {
                 ui.add_space(28.0);
                 let w = (ui.available_width() - 28.0).max(300.0);
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 78.0), Sense::click());
-                let p = ui.painter();
-                p.rect_filled(r, theme::r(12), theme::row(if resp.hovered() { theme::ELEV2() } else { theme::ELEV() }));
-                if t.registered && matches!(t.phase, TourneyPhase::Registering | TourneyPhase::Running) {
-                    p.rect_stroke(r, theme::r(12), Stroke::new(1.5f32, theme::OWNER().gamma_multiply(0.7)), StrokeKind::Inside);
-                }
-                // A trophy-ish badge: the prize pool.
-                let badge = Rect::from_center_size(r.left_center() + vec2(44.0, 0.0), vec2(60.0, 54.0));
-                p.rect_filled(badge, theme::r(10), Color32::from_rgb(0x3a, 0x2a, 0x10));
-                p.text(badge.center() + vec2(0.0, -9.0), egui::Align2::CENTER_CENTER, "🏆", theme::font(16.0), Color32::WHITE);
-                p.text(badge.center() + vec2(0.0, 13.0), egui::Align2::CENTER_CENTER, chips_short(t.prize_pool), theme::bold_font(12.0), Color32::from_rgb(0xff, 0xd2, 0x5e));
-                let x = r.left() + 90.0;
-                p.text(pos2(x, r.top() + 22.0), egui::Align2::LEFT_CENTER, &t.rules.name, theme::bold_font(16.0), theme::TEXT());
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 82.0), Sense::click());
+                let p = ui.painter().clone();
+                let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+                let in_it = t.registered && matches!(t.phase, TourneyPhase::Registering | TourneyPhase::Running);
+                look::panel(&p, r, 12.0, Color32::from_rgb(0x4a, 0x7a, 0xe8), if in_it { 0.8 } else { 0.5 * hot });
+                // What there is to win, in gold.
+                let badge = Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(96.0, 58.0));
+                look::fill(&p, badge, 10.0, 1, |_, y| crate::casino::mix(Color32::from_rgb(0x3e, 0x28, 0x0e), Color32::from_rgb(0x1c, 0x10, 0x08), y));
+                look::gold_rim(&p, badge, 10.0, 1.0, 0.2);
+                p.text(badge.center() - vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, "PRIZES", theme::display_font("bebas", 15.0), col::MUTED);
+                look::metal(&p, badge.center() + vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, &chips_short(t.prize_pool), theme::display_font("anton", 22.0), &look::GOLD, 0.0, None);
+                let x = badge.right() + 18.0;
+                p.text(pos2(x, r.top() + 23.0), egui::Align2::LEFT_CENTER, &t.rules.name, theme::bold_font(18.5), col::TEXT);
                 let game = format!("{} · {} chips · {} a table", game_name(&t.rules), chips_text(t.rules.stack), t.rules.seats);
-                p.text(pos2(x, r.top() + 46.0), egui::Align2::LEFT_CENTER, game, theme::font(13.0), theme::MUTED());
-                let (line, col) = state_line(&t);
-                p.text(pos2(x, r.top() + 64.0), egui::Align2::LEFT_CENTER, line, theme::bold_font(12.0), col);
-                let mid = r.left() + w * 0.5;
-                let fee = if t.rules.buy_in == 0 { "Free".to_string() } else { format!("Buy-in {}", chips_text(t.rules.buy_in)) };
-                p.text(pos2(mid, r.top() + 26.0), egui::Align2::LEFT_CENTER, fee, theme::bold_font(14.0), theme::BODY());
-                p.text(pos2(mid, r.top() + 50.0), egui::Align2::LEFT_CENTER, format!("{} / {} players", t.entrants, t.rules.max_players), theme::font(13.0), theme::DIM());
-                let b = Rect::from_min_size(pos2(r.right() - 130.0, r.center().y - 18.0), vec2(114.0, 36.0));
-                let label = match (t.phase, t.registered) {
-                    (TourneyPhase::Registering, false) => "Register",
-                    (TourneyPhase::Running, true) => "Play",
-                    _ => "Open",
+                p.text(pos2(x, r.top() + 44.0), egui::Align2::LEFT_CENTER, game, theme::font(15.0), col::MUTED);
+                let (line, ink) = state_line(&t);
+                p.text(pos2(x, r.top() + 63.0), egui::Align2::LEFT_CENTER, line, theme::bold_font(14.5), ink);
+                let mid = r.left() + w * 0.55;
+                let fee = if t.rules.buy_in == 0 { "Free to enter".to_string() } else { format!("Buy-in {}", chips_text(t.rules.buy_in)) };
+                p.text(pos2(mid, r.top() + 29.0), egui::Align2::LEFT_CENTER, fee, theme::bold_font(16.0), col::TEXT);
+                let who = if t.entrants == 0 { "Nobody's in yet: be the first".to_string() } else { format!("{} in, room for {}", t.entrants, t.rules.max_players) };
+                p.text(pos2(mid, r.top() + 52.0), egui::Align2::LEFT_CENTER, who, theme::font(15.0), col::MUTED);
+                let b = Rect::from_min_size(pos2(r.right() - 132.0, r.center().y - 19.0), vec2(116.0, 38.0));
+                let pressed = match (t.phase, t.registered) {
+                    (TourneyPhase::Registering, false) => look::gold_button(ui, b, ("register", t.id), "Register", 16.5),
+                    (TourneyPhase::Running, true) => look::gold_button(ui, b, ("play", t.id), "Play", 16.5),
+                    _ => look::dark_button(ui, b, ("open", t.id), "Open", 16.5),
                 };
-                if ui.put(b, theme::primary_button(label)).clicked() || resp.clicked() {
+                if pressed.clicked() || resp.clicked() {
                     self.open_tourney(&s.key, t.id);
                 }
             });

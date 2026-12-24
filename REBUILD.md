@@ -673,6 +673,45 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.29 (begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
+for you to looks at, tell me what you are going to fix, I will give you the ok or not then fix them"; he OK'd these six of
+the 300 there were.
+- **An app that lost a file gets it again** (`plugins::Plugins::mend`). Chimbrowser "is gone. Antivirus may have removed or
+  blocked it", three times, on a PC where Windows Security had no record of it. As it's opened, a file that's gone, can't be
+  read or isn't what was installed is got again from the Library, only that one, checked as ever, and the app opens by
+  itself. If it's gone again within half an hour, something there is taking it, and only then is that said.
+- **A download that breaks off is asked for again** (`install::download`): the file it was, up to three times, a second,
+  three and eight apart; once more where what came wasn't it; never for one that isn't there. It gave up the first time, and
+  a hundred files were as good as their worst moment. What's come is counted once.
+- **242 of the 300 were one old Pyr's own**: "Automatic: my voice went up and down for the others", sent by 0.13.19 to
+  0.13.28 whenever a voice's loudness moved about. The server thanks for it and keeps none, and those there go as it starts
+  (`db::OLD_VOICE_REPORT`). Nothing of the voice's own is touched.
+- **"Pyropoly closed by mistake (1073807364)"**: that number is Windows, ending it as the PC shut down
+  (`programs::ended_with_windows`). Nothing's said and nothing's sent.
+- **"There's already a GIF called pasted image"**: every pasted picture is called that. A name that's taken is numbered.
+- Kicked from a server, or an app taken out of the Library (by its name now, not its id): said, and not sent in as a bug; nor
+  is an install that no connection, no room or an open app got in the way of. Only a file that isn't what the Library's list
+  says it is still is.
+
+And what he asked for the same day:
+- **Somebody to be at a poker table** (`pyr_poker::avatars`, `app::poker::cast`). "Create 64 avatars that people can play as at a
+  Pyr Poker table"; "add some fantastical characters, but don't make them all fantastical"; "Create 5 Dealers, and I want those
+  dealers to change randomly"; "Create a fantasy world that ties all these characters together"; "I want a way to look at the
+  entire character... from head to toe."
+  - Painted head to toe by Higgsfield (1100 high, WebP, 8.8 MB in all: `assets/avatars`). Everything else is made from that one
+    picture as it's wanted, off the screen's thread: a seat's (the face's place and size are `cast_art.rs`), a small one for the
+    lists, the dealer to the waist; each goes again when it hasn't been drawn for 20 s.
+  - In their seat they rise out of the ring, breathing: lean in on their turn, go grey when they fold, burn when they're all in,
+    have the light behind them and a hop when they win. Nothing of a seat's is drawn over anybody ("the circle is showing
+    through her image"): the clock is behind them, running down both sides at once to just over their name, and the last ten
+    seconds count on a badge by their head. What they show at the end is beside them, not over their face.
+  - Click anybody for the whole of them: the wheel goes nearer to what's pointed at, the rail goes from their hat to their
+    shoes, the arrows to the next; their story, where they're from, what they brought and how they play beside them.
+  - It's kept in the record by its key (`Record::avatar`) and goes round on the seat (`SeatView::avatar`), chosen as any look is
+    (`ToServer::Equip`, "avatar_grandma"): an older server says there's no such look, and its apps are shown no choice
+    (`RecordView::avatar` is none). An older app sees people as it did. Who a bot is follows from its name (each plays the way
+    whoever it is does: Flint, the rock, is Granite), and who deals from the table's number, so nothing's sent for either.
+
 0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
 pieces.
 - **Compact mode** (`app::compact`; ARCHITECTURE.md, "Compact mode"). Blue, with a picture of the voice channels'

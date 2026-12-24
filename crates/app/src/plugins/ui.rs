@@ -35,6 +35,24 @@ pub(crate) fn picture_side(ctx: &egui::Context, size: egui::Vec2) -> u32 {
     [256u32, 512, 1024, 2048].into_iter().find(|s| *s as f32 >= px).unwrap_or(2048)
 }
 
+/// What a skin's picture is called once it's unpacked. (Another picture for the same skin is another.)
+fn skin_key(id: &str, here: &super::pictures::Here, side: u32) -> String {
+    format!("skin-preview:{id}:{}:{side}", here.sha256.get(..12).unwrap_or(&here.sha256))
+}
+
+/// The Gallery in a place this wide: how many cards across, and how wide each is.
+fn gallery_cards(width: f32) -> (usize, f32) {
+    let cols = ((width + GALLERY_GAP) / 300.0).floor().max(1.0) as usize;
+    (cols, (width - GALLERY_GAP * (cols as f32 - 1.0)) / cols as f32)
+}
+const GALLERY_GAP: f32 = 14.0;
+
+/// How big the picture on a card that wide is.
+fn card_picture(card_w: f32) -> egui::Vec2 {
+    let inner = card_w - 22.0;
+    vec2(inner, (inner * 9.0 / 16.0).round())
+}
+
 /// "1 file", "3 files".
 fn files_text(n: usize) -> String {
     if n == 1 { "1 file".to_string() } else { format!("{n} files") }
@@ -117,8 +135,8 @@ impl PyrApp {
     }
 
     /// One of the rail's places (Plugins, Skins): a round button that squares up when it's
-    /// open or under the pointer, with how many updates it has. True when clicked.
-    fn rail_place(&mut self, ui: &mut egui::Ui, on: bool, updates: usize, tip: &str, icon: impl FnOnce(&egui::Painter, Rect, Color32)) -> bool {
+    /// open or under the pointer, with how many updates it has.
+    fn rail_place(&mut self, ui: &mut egui::Ui, on: bool, updates: usize, tip: &str, icon: impl FnOnce(&egui::Painter, Rect, Color32)) -> egui::Response {
         ui.add_space(8.0);
         let (rect, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
         let hot = on || resp.hovered();
@@ -141,7 +159,7 @@ impl PyrApp {
             ui.painter().circle_filled(c, 7.5, Color32::from_rgb(0x23, 0xa5, 0x5a));
             ui.painter().text(c, egui::Align2::CENTER_CENTER, updates.min(9).to_string(), theme::bold_font(10.0), Color32::WHITE);
         }
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked()
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
     }
 
     /// Plugins and Skins, at the bottom of the server rail (and the programs open inside Pyr
@@ -150,19 +168,24 @@ impl PyrApp {
         let here = self.ui.plugins_open && self.plugins.program_page.is_none();
         let updates = self.plugins.plugin_updates();
         let tip = if updates > 0 { format!("Apps ({updates} to update)") } else { "Apps: programs and add-ons for Pyr".to_string() };
-        if self.rail_place(ui, here && self.plugins.page == Page::Plugins, updates, &tip, icons::puzzle) {
+        if self.rail_place(ui, here && self.plugins.page == Page::Plugins, updates, &tip, icons::puzzle).clicked() {
             self.open_place(Page::Plugins);
         }
         let updates = self.plugins.skin_updates();
         let tip = if updates > 0 { format!("Skins ({updates} to update)") } else { "Skins: change how Pyr looks".to_string() };
-        if self.rail_place(ui, here && self.plugins.page == Page::Skins, updates, &tip, icons::palette_mono) {
+        let skins = self.rail_place(ui, here && self.plugins.page == Page::Skins, updates, &tip, icons::palette_mono);
+        if skins.clicked() {
             self.open_place(Page::Skins);
+        } else if skins.hovered() && !here {
+            // (The pointer's on its way to a click: the cards' pictures are unpacked by the time it comes.)
+            self.dress_ahead(ui.ctx());
         }
         self.program_buttons(ui);
     }
 
     /// Opens the Plugins or Skins page (the list fetched again if it's old).
     pub(crate) fn open_place(&mut self, page: Page) {
+        self.plugins.dressing = (page == Page::Skins).then(std::time::Instant::now);
         self.ui.plugins_open = true;
         self.ui.home = false;
         self.plugins.program_page = None;
@@ -480,18 +503,47 @@ impl PyrApp {
             ui.label(RichText::new(why).color(theme::MUTED()));
             return;
         }
-        const GAP: f32 = 14.0;
-        let width = ui.available_width();
-        let cols = ((width + GAP) / 300.0).floor().max(1.0) as usize;
-        let card_w = (width - GAP * (cols as f32 - 1.0)) / cols as f32;
+        let (cols, card_w) = gallery_cards(ui.available_width());
+        self.plugins.card_side = Some(picture_side(ui.ctx(), card_picture(card_w)));
+        self.dressed(&shown);
         for row in shown.chunks(cols) {
             ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
+                ui.spacing_mut().item_spacing.x = GALLERY_GAP;
                 for s in row {
                     self.skin_card(ui, s, card_w, st, acts);
                 }
             });
-            ui.add_space(GAP);
+            ui.add_space(GALLERY_GAP);
+        }
+    }
+
+    /// (0.16.29) Has the Gallery's pictures unpacked before it's opened, as big as its cards will show them.
+    fn dress_ahead(&mut self, ctx: &egui::Context) {
+        let Some(lib) = &self.plugins.library else { return };
+        let ids: Vec<String> = lib.skins.iter().map(|s| s.id.clone()).collect();
+        let side = self.plugins.card_side.unwrap_or_else(|| {
+            // (What's left of the window beside the rail and the page's own edges.)
+            picture_side(ctx, card_picture(gallery_cards(ctx.content_rect().width() - 72.0 - 56.0).1))
+        });
+        if ids.iter().any(|id| !self.plugins.icons.contains_key(&format!("skin:{id}"))) {
+            self.plugins.fetch_icons();
+        }
+        for id in ids {
+            self.skin_texture(ctx, &id, side);
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
+
+    /// How long the Gallery's pictures took to be there, once they all are (`pyr.log`: how it's measured).
+    fn dressed(&mut self, shown: &[SkinEntry]) {
+        let Some(since) = self.plugins.dressing else { return };
+        let side = self.plugins.card_side.unwrap_or(0);
+        let left = shown.iter().filter(|s| self.plugins.icons.get(&format!("skin:{}", s.id)).is_none_or(|h| !self.images.has(&skin_key(&s.id, h, side)))).count();
+        if left == 0 {
+            tracing::info!("skins: {} pictures there {} ms after the page was opened", shown.len(), since.elapsed().as_millis());
+            self.plugins.dressing = None;
+        } else if since.elapsed() > std::time::Duration::from_secs(60) {
+            self.plugins.dressing = None;
         }
     }
 
@@ -515,9 +567,9 @@ impl PyrApp {
                 };
                 egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(if wearing { 1.5f32 } else { 1.0 }, stroke)).corner_radius(14).inner_margin(10).show(ui, |ui| {
                     card_visuals(ui);
-                    let inner = card_w - 22.0;
+                    let pic = card_picture(card_w);
+                    let inner = pic.x;
                     ui.set_width(inner);
-                    let pic = vec2(inner, (inner * 9.0 / 16.0).round());
                     let top_left = ui.cursor().min;
                     self.skin_picture(ui, &s.id, pic);
                     if wearing {
@@ -606,7 +658,7 @@ impl PyrApp {
 
     pub(crate) fn plugin_icon(&mut self, ui: &mut egui::Ui, id: &str, kind: Kind, side: f32) {
         let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-        let bytes = self.plugins.icons.get(id).cloned();
+        let bytes = self.plugins.icons.get(id).map(|h| h.whole.clone());
         let key = format!("plugin-icon:{id}");
         let tex = bytes.and_then(|b| self.images.get(ui.ctx(), &key, Some(b), 128).frame(0.0));
         match tex {
@@ -969,23 +1021,41 @@ impl PyrApp {
     /// A skin's picture from the Library (or a palette while there's none).
     fn skin_picture(&mut self, ui: &mut egui::Ui, id: &str, size: egui::Vec2) {
         let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-        let key = format!("skin:{id}");
-        let bytes = self.plugins.icons.get(&key).cloned();
-        let side = picture_side(ui.ctx(), size);
-        let tex = bytes.and_then(|b| self.images.get(ui.ctx(), &format!("skin-preview:{id}:{side}"), Some(b), side).frame(0.0));
-        match tex {
-            Some((tex, ts)) => {
-                // Cover the box, cut evenly.
-                let uv = cover_uv(ts, r.size());
-                let rounding = CornerRadius::same((size.y / 4.5).min(14.0) as u8);
-                ui.painter().add(egui::epaint::RectShape::filled(r, rounding, Color32::WHITE).with_texture(tex, uv));
-            }
-            None => {
-                ui.painter().rect_filled(r, CornerRadius::same((size.y / 4.5).min(14.0) as u8), theme::ELEV2());
-                let side = (size.y.min(size.x) * 0.6).min(64.0);
-                icons::palette(ui.painter(), Rect::from_center_size(r.center(), vec2(side, side)));
+        let rounding = CornerRadius::same((size.y / 4.5).min(14.0) as u8);
+        let side = (size.y.min(size.x) * 0.6).min(64.0);
+        self.skin_picture_in(ui, id, r, rounding, side);
+    }
+
+    /// The same, in a place that's there already: `palette` big where there's no picture to be had.
+    pub(crate) fn skin_picture_in(&mut self, ui: &mut egui::Ui, id: &str, r: Rect, rounding: CornerRadius, palette: f32) {
+        let tex = self.skin_texture(ui.ctx(), id, picture_side(ui.ctx(), r.size()));
+        // (0.16.29) One that's there as the page opens is simply there; one that comes after fades in over its place.
+        let there = ui.ctx().animate_bool_with_time(ui.id().with(("skin-picture", id)), tex.is_some(), 0.18);
+        if there < 1.0 {
+            ui.painter().rect_filled(r, rounding, theme::ELEV2());
+            // (With none coming it has the palette.)
+            if tex.is_none() && !self.plugins.coming(&format!("skin:{id}")) && !self.plugins.icons.contains_key(&format!("skin:{id}")) {
+                icons::palette(ui.painter(), Rect::from_center_size(r.center(), vec2(palette, palette)));
             }
         }
+        if let Some((tex, ts)) = tex {
+            // Cover the box, cut evenly.
+            let uv = cover_uv(ts, r.size());
+            ui.painter().add(egui::epaint::RectShape::filled(r, rounding, Color32::WHITE.gamma_multiply(there)).with_texture(tex, uv));
+        }
+    }
+
+    /// A skin's picture from the Library, once it's here and unpacked, `side` pixels wide or more.
+    pub(crate) fn skin_texture(&mut self, ctx: &egui::Context, id: &str, side: u32) -> Option<(egui::TextureId, egui::Vec2)> {
+        let key = format!("skin:{id}");
+        let here = self.plugins.icons.get(&key)?.clone();
+        let name = skin_key(id, &here, side);
+        if self.images.failed(&name) {
+            self.images.forget(&name);
+            self.plugins.lost_picture(&key);
+            return None;
+        }
+        self.images.get(ctx, &name, Some(here.for_side(side)), side).frame(0.0)
     }
 
     /// The button for a skin: Install, Wear, Wearing, Update, or how far along it is.

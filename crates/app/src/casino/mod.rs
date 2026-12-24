@@ -35,6 +35,8 @@ pub mod invite;
 pub mod keno;
 pub mod levels;
 pub mod keys;
+pub mod lobby;
+pub mod look;
 pub mod picker;
 pub mod menubar;
 pub mod plinko;
@@ -43,6 +45,8 @@ pub mod reel_themes;
 pub mod reels;
 pub mod rmshow;
 pub mod roulette;
+pub mod scene;
+pub mod sharp;
 pub mod slots;
 pub mod spin;
 
@@ -230,6 +234,11 @@ pub struct CasinoUi {
     pub info: Option<info::InfoTab>,
     pub info_stats: info::StatsTab,
     pub info_asked: Option<(String, Instant)>,
+    /// The game that's open, by its statistics key, and since when; and what I was last at, to be kept after the frame.
+    pub at: Option<(String, Instant)>,
+    pub recent_set: Option<Vec<String>>,
+    /// The lobby's pictures that move (0.16.30).
+    pub scenes: scene::Scenes,
 }
 
 impl Default for CasinoUi {
@@ -288,6 +297,9 @@ impl Default for CasinoUi {
             info: None,
             info_stats: Default::default(),
             info_asked: None,
+            at: None,
+            recent_set: None,
+            scenes: Default::default(),
         }
     }
 }
@@ -725,9 +737,29 @@ impl PyrApp {
         }
     }
 
+    /// The game that's open is one I was at once I've stayed a little: the lobby has the last ones ready (Carry on).
+    fn casino_at(&mut self, game: Game) {
+        const STAYED: Duration = Duration::from_secs(20);
+        let key = if game == Game::Reels { pyr_poker::casino::reels_key(self.poker.casino.reels.machine) } else { game.id().to_string() };
+        match &self.poker.casino.at {
+            Some((k, since)) if *k == key => {
+                if since.elapsed() > STAYED && self.casino_recent.first() != Some(&key) {
+                    let mut all = self.casino_recent.clone();
+                    all.retain(|k| *k != key);
+                    all.insert(0, key);
+                    all.truncate(8);
+                    self.casino_recent = all.clone();
+                    self.poker.casino.recent_set = Some(all);
+                }
+            }
+            _ => self.poker.casino.at = Some((key, Instant::now())),
+        }
+    }
+
     /// A casino game's page: the top bar, then the game.
     pub fn casino_game(&mut self, ui: &mut egui::Ui, s: &ServerView, game: Game) {
         self.casino_open(s);
+        self.casino_at(game);
         let c = &s.poker.casino;
         // A request answered (or refused, or given up on).
         if c.answers != self.poker.casino.seen_answers {

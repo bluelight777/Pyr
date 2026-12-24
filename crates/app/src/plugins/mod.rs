@@ -1,6 +1,7 @@
 //! Plugins: programs and add-ons from the Pyr Library (see `pyr_proto::library`).
 //!
 //! - `library`: the signed list, fetched from firelitgames.com.
+//! - `pictures`: its pictures, kept here and got before they're looked at.
 //! - `install`: downloading, checking, installing, opening and removing.
 //! - `programs`: programs running inside Pyr's window.
 //! - `addon`: running add-ons (WebAssembly, sandboxed) and talking to them.
@@ -11,6 +12,7 @@
 pub mod addon;
 pub mod install;
 pub mod library;
+pub mod pictures;
 pub mod programs;
 pub mod skins;
 pub mod source;
@@ -79,14 +81,21 @@ struct Work {
     installed_skins: Vec<Result<skins::InstalledSkin, String>>,
     /// Add-ons started in the background: (id, what came of it, tried rather than installed).
     started: Vec<(String, Result<AddOn, String>, bool)>,
-    icons: Vec<(String, Vec<u8>)>,
+    icons: Vec<pictures::Came>,
     /// Programs whose files were gone or blocked when looked at again just after installing
     /// (antivirus often takes a new program away within seconds): what to tell the person.
     rechecked: Vec<String>,
 }
 
+/// (0.16.29) How long after Pyr starts the Library's looked at, before anyone's asked to see it, and how often again.
+const LOOK_AHEAD: Duration = Duration::from_secs(12);
+const LOOK_AGAIN: Duration = Duration::from_secs(6 * 60 * 60);
+
 /// How long after installing a program its files are looked at again.
 const RECHECK_AFTER: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A program that lost its files again so soon after they were got again has something on this PC taking them.
+const TAKEN_AGAIN: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 /// An open add-on panel.
 pub struct OpenPanel {
@@ -117,8 +126,19 @@ struct Pending {
 pub enum Outcome {
     Send { key: String, channel: ChannelId, text: String, reply_to: Option<MessageId> },
     Toast(String, bool),
+    /// (0.16.29) Something that couldn't be done, through no fault of Pyr's: shown as one, and not sent in as a bug.
+    Refused(String),
     /// A plugin finished installing (or updating).
     Installed(String),
+    /// (0.16.29) A program whose files had to be got again is open.
+    Opened(String),
+}
+
+/// What couldn't be installed, and why: it's sent in as a bug only where a file isn't what the Library's list says it is (no
+/// connection, no room on the disk, the app still open: nobody's to mend but whoever's there).
+fn couldnt(what: &str, e: &str) -> Outcome {
+    let words = format!("{what}: {e}");
+    if e.contains(install::MISMATCH) { Outcome::Toast(words, true) } else { Outcome::Refused(words) }
 }
 
 pub struct Plugins {
@@ -134,7 +154,20 @@ pub struct Plugins {
     pub broken: HashMap<String, String>,
     /// The id of an add-on being tried out from a file (not installed), if any.
     pub tried: Option<String>,
-    pub icons: HashMap<String, Arc<Vec<u8>>>,
+    /// The Library's pictures that are here: the apps' by id, the skins' as `skin:<id>` (read only as they're shown).
+    pub icons: HashMap<String, pictures::Here>,
+    shelf: pictures::Shelf,
+    getting: pictures::Getting,
+    /// Those on their way.
+    coming: std::collections::HashSet<String>,
+    /// When the Library's next looked at by itself.
+    look_at: Instant,
+    /// The list was asked for by itself: if it can't be had, nobody's told.
+    quietly: bool,
+    looking: bool,
+    /// The Skins page's cards as last shown: how wide their pictures were unpacked, and since when it's been waiting for them.
+    pub card_side: Option<u32>,
+    pub dressing: Option<Instant>,
     work: Arc<Mutex<Work>>,
     repaint: Arc<dyn Fn() + Send + Sync>,
     pending: Vec<Pending>,
@@ -153,6 +186,13 @@ pub struct Plugins {
     pub programs: programs::Programs,
     /// The program whose page is showing (instead of the Plugins page).
     pub program_page: Option<String>,
+    /// (0.16.29) Programs whose files were gone or changed as they were opened: being got again, and to be opened (told this)
+    /// once they're there.
+    mending: HashMap<String, install::Launch>,
+    /// When each of those was last got again.
+    mended: HashMap<String, Instant>,
+    /// What to say, till the window asks (`step`).
+    said: Vec<Outcome>,
     /// What the Library shows, and only one author's (clicked under a plugin).
     pub show: Show,
     pub author: Option<String>,
@@ -225,6 +265,14 @@ impl Plugins {
             broken: HashMap::new(),
             tried: None,
             icons: HashMap::new(),
+            shelf: pictures::Shelf::new(&dir),
+            getting: Default::default(),
+            coming: Default::default(),
+            look_at: Instant::now() + LOOK_AHEAD,
+            quietly: false,
+            looking: false,
+            card_side: None,
+            dressing: None,
             work: Arc::new(Mutex::new(Work::default())),
             repaint,
             pending: Vec::new(),
@@ -237,6 +285,9 @@ impl Plugins {
             new_name: String::new(),
             programs: Default::default(),
             program_page: None,
+            mending: HashMap::new(),
+            mended: HashMap::new(),
+            said: Vec::new(),
             show: Show::default(),
             author: None,
             page: Page::default(),
@@ -371,6 +422,7 @@ impl Plugins {
 
     /// Fetches the list (if it isn't already being fetched, and wasn't just now).
     pub fn refresh(&mut self, force: bool) {
+        self.quietly = false;
         if !force && self.fetched_at.is_some_and(|t| t.elapsed() < Duration::from_secs(10 * 60)) {
             return;
         }
@@ -396,6 +448,27 @@ impl Plugins {
 
     pub fn fetching(&self) -> bool {
         self.work.lock().fetching
+    }
+
+    /// (0.16.29) Whether the Library's pages are being looked at (told every frame): what's still to come comes as fast as it can.
+    pub fn looked_at(&mut self, on: bool) {
+        if self.looking == on {
+            return;
+        }
+        self.looking = on;
+        self.getting.hurry(on);
+        if on {
+            // (Those from the list Pyr had: no waiting for a new one.)
+            self.fetch_icons();
+        }
+    }
+
+    /// One of the pictures that couldn't be unpacked: let go of, and got again the next time they're looked for.
+    pub fn lost_picture(&mut self, key: &str) {
+        self.icons.remove(key);
+        if let Some(f) = self.pictures().into_iter().find(|p| p.0 == key).map(|p| p.1) {
+            self.shelf.drop(&f);
+        }
     }
 
     /// An install (or update) in progress: bytes done and in all.
@@ -455,7 +528,30 @@ impl Plugins {
         if self.listed(id) == Some(false) {
             return Err(format!("{} was taken out of the Pyr Library, so Pyr won't open it. Remove it.", p.name));
         }
-        self.programs.start(&self.dir, &p, launch, self.repaint.clone())
+        let Err(why) = self.programs.start(&self.dir, &p, launch, self.repaint.clone()) else { return Ok(()) };
+        match install::wrong(&self.dir, &p) {
+            Some(install::Wrong::Unreadable(..) | install::Wrong::Changed) => self.mend(&p, launch, why),
+            _ => Err(why),
+        }
+    }
+
+    /// (0.16.29) An installed program's files are gone, or aren't its own any more: they're got again from the Library, each
+    /// checked as ever, and it's opened then. (Before, it said to look for them in Windows Security and to reinstall it, and on a
+    /// PC where nothing there had taken them that was no help.) `why`: what's wrong, said if that can't be, or if they're gone
+    /// again so soon that something on this PC is taking them.
+    fn mend(&mut self, p: &InstalledPlugin, launch: &install::Launch, why: String) -> Result<(), String> {
+        if self.mended.get(&p.id).is_some_and(|t| t.elapsed() < TAKEN_AGAIN) {
+            return Err(format!("{} lost its files again, right after Pyr got them again. {why}", p.name));
+        }
+        tracing::warn!("{}: {why} Getting its files again", p.id);
+        self.mending.insert(p.id.clone(), launch.clone());
+        self.said.push(Outcome::Toast(format!("Some of {}'s files are missing or damaged. Pyr is getting them again, and then it opens.", p.name), false));
+        match self.library.as_ref().and_then(|l| l.find(&p.id)).cloned() {
+            Some(e) => self.install(&e),
+            // (Once the list's here: `step`.)
+            None => self.refresh(true),
+        }
+        Ok(())
     }
 
     /// The Library's newest version of a plugin, when it's newer than the one installed.
@@ -587,8 +683,17 @@ impl Plugins {
                 std::mem::take(&mut w.rechecked),
             )
         };
+        if Instant::now() >= self.look_at {
+            self.look_at = Instant::now() + LOOK_AGAIN;
+            self.fetch_icons();
+            if !self.fetching() {
+                self.refresh(true);
+                self.quietly = true;
+            }
+        }
+        out.append(&mut self.said);
         for e in rechecked {
-            out.push(Outcome::Toast(e, true));
+            out.push(Outcome::Refused(e));
         }
         for r in installed_skins {
             match r {
@@ -600,7 +705,7 @@ impl Plugins {
                     }
                     out.push(Outcome::Toast(format!("{name} is installed: Wear it from its card, or in Settings → Appearance."), false));
                 }
-                Err(e) => out.push(Outcome::Toast(format!("Couldn't install the skin: {e}"), true)),
+                Err(e) => out.push(couldnt("Couldn't install the skin", &e)),
             }
         }
         if let Some(r) = fetched {
@@ -608,18 +713,39 @@ impl Plugins {
                 Ok(lib) => {
                     self.library = Some(without_pyrs_own(lib));
                     self.library_error = None;
+                    self.quietly = false;
                     self.fetch_icons();
                     // Anything taken out of the library stops.
                     let gone: Vec<String> = self.addons.keys().filter(|id| self.tried.as_deref() != Some(id.as_str()) && self.listed(id) == Some(false)).cloned().collect();
                     for id in gone {
                         self.addons.remove(&id);
                         self.panels.retain(|p| p.id != id);
-                        out.push(Outcome::Toast(format!("{id} was taken out of the Pyr Library, so it was turned off."), true));
+                        let name = self.installed.get(&id).map_or(id, |p| p.name.clone());
+                        out.push(Outcome::Refused(format!("{name} was taken out of the Pyr Library, so it was turned off.")));
+                    }
+                    // (Those waiting for the list to be got again.)
+                    let waiting: Vec<(String, Option<Entry>)> = self.mending.keys().map(|id| (id.clone(), self.library.as_ref().and_then(|l| l.find(id)).cloned())).collect();
+                    for (id, e) in waiting {
+                        match e {
+                            Some(e) => self.install(&e),
+                            None => {
+                                self.mending.remove(&id);
+                                out.push(Outcome::Refused(format!("{} isn't in the Pyr Library any more, so Pyr can't get its missing files again.", self.installed.get(&id).map_or(id.as_str(), |p| &p.name))));
+                            }
+                        }
                     }
                 }
                 Err(e) => {
                     tracing::info!("app list: {e}");
-                    self.library_error = Some(e);
+                    for (id, _) in std::mem::take(&mut self.mending) {
+                        out.push(Outcome::Refused(format!("{} is missing some of its files, and the Pyr Library can't be reached to get them again: {e}", self.installed.get(&id).map_or(id.as_str(), |p| &p.name))));
+                    }
+                    // (Nobody asked: nothing's said, and it's asked for again as soon as somebody does.)
+                    if std::mem::take(&mut self.quietly) {
+                        self.fetched_at = None;
+                    } else {
+                        self.library_error = Some(e);
+                    }
                 }
             }
         }
@@ -632,6 +758,15 @@ impl Plugins {
                     if let Err(e) = self.installed.save(&self.dir) {
                         out.push(Outcome::Toast(format!("Couldn't save the list of installed apps: {e}"), true));
                     }
+                    // (Its files got again: open now, as it was asked to be.)
+                    if let Some(launch) = self.mending.remove(&id) {
+                        self.mended.insert(id.clone(), Instant::now());
+                        match self.programs.start(&self.dir, &p, &launch, self.repaint.clone()) {
+                            Ok(()) => out.push(Outcome::Opened(id)),
+                            Err(e) => out.push(Outcome::Refused(format!("{name} lost its files again, right after Pyr got them again. {e}"))),
+                        }
+                        continue;
+                    }
                     if kind == Kind::Addon {
                         self.broken.remove(&id);
                         self.start_addon_bg(p);
@@ -639,7 +774,8 @@ impl Plugins {
                     out.push(Outcome::Toast(format!("{name} is installed."), false));
                     out.push(Outcome::Installed(id.clone()));
                 }
-                Err(e) => out.push(Outcome::Toast(format!("Couldn't install it: {e}"), true)),
+                Err(e) if self.mending.remove(&id).is_some() => out.push(couldnt(&format!("Couldn't get {}'s missing files again", self.installed.get(&id).map_or(id.as_str(), |p| &p.name)), &e)),
+                Err(e) => out.push(couldnt("Couldn't install it", &e)),
             }
         }
         for (id, r, tried) in started {
@@ -665,8 +801,11 @@ impl Plugins {
                 }
             }
         }
-        for (id, bytes) in icons {
-            self.icons.insert(id, Arc::new(bytes));
+        for (id, here) in icons {
+            self.coming.remove(&id);
+            if let Some(h) = here {
+                self.icons.insert(id, h);
+            }
         }
         // Answers.
         let mut i = 0;
@@ -726,47 +865,42 @@ impl Plugins {
         out
     }
 
-    /// Fetches the icons of the plugins in the list, and the skins' pictures (once each; a
-    /// skin's as `skin:<id>`).
-    fn fetch_icons(&self) {
-        let Some(lib) = &self.library else { return };
-        let mut todo: Vec<(String, pyr_proto::library::File)> =
-            lib.plugins.iter().filter(|p| !self.icons.contains_key(&p.id)).filter_map(|p| p.icon.clone().map(|i| (p.id.clone(), i))).collect();
-        todo.extend(
-            lib.skins
-                .iter()
-                .filter(|s| !self.icons.contains_key(&format!("skin:{}", s.id)))
-                // Its picture of Pyr wearing it; without one, its own picture (the biggest at
-                // the top of its folder).
-                .filter_map(|s| {
-                    let own = || {
-                        s.files
-                            .iter()
-                            .filter(|f| !f.path.contains('/') && [".webp", ".png", ".jpg", ".jpeg"].iter().any(|x| f.path.to_ascii_lowercase().ends_with(x)))
-                            .max_by_key(|f| f.size)
-                            .cloned()
-                    };
-                    s.preview.clone().or_else(own).map(|f| (format!("skin:{}", s.id), f))
-                }),
-        );
+    /// Every picture the Library's list has: the plugins' icons, and the skins' (as `skin:<id>`).
+    fn pictures(&self) -> Vec<pictures::Wanted> {
+        let Some(lib) = &self.library else { return Vec::new() };
+        // A skin's picture of Pyr wearing it; without one, its own picture (the biggest at the top of its folder).
+        let of = |s: &SkinEntry| {
+            let own = || {
+                s.files
+                    .iter()
+                    .filter(|f| !f.path.contains('/') && [".webp", ".png", ".jpg", ".jpeg"].iter().any(|x| f.path.to_ascii_lowercase().ends_with(x)))
+                    .max_by_key(|f| f.size)
+                    .cloned()
+            };
+            s.preview.clone().or_else(own).map(|f| (format!("skin:{}", s.id), f))
+        };
+        let icons = lib.plugins.iter().filter_map(|p| p.icon.clone().map(|i| (p.id.clone(), i)));
+        icons.chain(lib.skins.iter().filter_map(of)).collect()
+    }
+
+    /// Gets those that aren't here yet, or on their way (see `pictures`).
+    pub(crate) fn fetch_icons(&mut self) {
+        let all = self.pictures();
+        let todo: Vec<pictures::Wanted> = all.iter().filter(|(id, f)| self.icons.get(id).is_none_or(|h| h.sha256 != f.sha256) && !self.coming.contains(id)).cloned().collect();
         if todo.is_empty() {
             return;
         }
-        let (url, work, repaint) = (self.index_url.clone(), self.work.clone(), self.repaint.clone());
-        let _ = std::thread::Builder::new().name("pyr-plugin-icons".into()).spawn(move || {
-            for (id, f) in todo {
-                if f.size as usize > pyr_proto::skin::MAX_FILE {
-                    continue;
-                }
-                let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).build().into();
-                let Ok(mut resp) = agent.get(&library::file_url(&url, &f.url)).call() else { continue };
-                let Ok(bytes) = resp.body_mut().with_config().limit(f.size + 1).read_to_vec() else { continue };
-                if pyr_proto::release::sha256_hex(&bytes) == f.sha256 {
-                    work.lock().icons.push((id, bytes));
-                    repaint();
-                }
-            }
+        self.coming.extend(todo.iter().map(|t| t.0.clone()));
+        let (work, repaint) = (self.work.clone(), self.repaint.clone());
+        self.getting.start(self.shelf.clone(), self.index_url.clone(), todo, all.into_iter().map(|p| p.1.sha256).collect(), move |came| {
+            work.lock().icons.extend(came);
+            repaint();
         });
+    }
+
+    /// Whether a picture's on its way.
+    pub fn coming(&self, key: &str) -> bool {
+        self.coming.contains(key)
     }
 }
 
@@ -849,6 +983,106 @@ mod tests {
         }
         assert!(looked > 5_000, "only {looked} looked at");
         assert!(said.is_empty(), "still says plugin:\n{}", said.join("\n"));
+    }
+
+    /// (0.16.29) Chimbrowser said it was gone, and to look for it in Windows Security, which had never seen it. An app whose files are
+    /// gone or changed has them got again from the Library as it's opened, only those, and opens; lost again right after, or the
+    /// Library not to be had, it says so, and none of that's sent in as a bug.
+    #[cfg(unix)]
+    #[test]
+    fn an_app_that_lost_a_file_gets_it_again_and_opens() {
+        use pyr_proto::release::sha256_hex;
+        let config = library::temp_dir("lost-a-file");
+        let (run, art) = (b"#!/bin/sh\nsleep 20\n".to_vec(), b"pictures".repeat(300));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/library/index.json", listener.local_addr().unwrap().port());
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let (seen, r2, a2) = (asked.clone(), run.clone(), art.clone());
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut req = [0u8; 2048];
+                let n = std::io::Read::read(&mut s, &mut req).unwrap_or(0);
+                let path = String::from_utf8_lossy(&req[..n]).split(' ').nth(1).unwrap_or("/").rsplit('/').next().unwrap().to_string();
+                let body = if path == "tool" { &r2 } else { &a2 };
+                seen.lock().push(path);
+                let _ = std::io::Write::write_all(&mut s, format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = std::io::Write::write_all(&mut s, body);
+            }
+        });
+        let file = |p: &str, b: &[u8]| serde_json::json!({ "path": p, "url": format!("files/tool/{p}"), "sha256": sha256_hex(b), "size": b.len() });
+        let files = [file("tool", &run), file("art.pak", &art)];
+        let entry: Entry = serde_json::from_value(serde_json::json!({ "id": "tool", "name": "Tool", "kind": "program", "version": "1", "summary": "A tool", "run": "tool", "linux": files, "windows": files })).unwrap();
+        let mut p = Plugins::new(&config, Arc::new(|| {}));
+        p.index_url = url;
+        p.library = Some(Library { plugins: vec![entry.clone()], ..Default::default() });
+        let until = |p: &mut Plugins, what: &str, done: &mut dyn FnMut(&Outcome) -> bool| -> Vec<(String, bool)> {
+            let (from, mut said) = (Instant::now(), Vec::new());
+            while from.elapsed() < Duration::from_secs(20) {
+                for o in p.step() {
+                    let is = done(&o);
+                    match &o {
+                        Outcome::Toast(t, bug) => said.push((t.clone(), *bug)),
+                        Outcome::Refused(t) => said.push((t.clone(), false)),
+                        _ => {}
+                    }
+                    if is {
+                        return said;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("timed out waiting for: {what} ({said:?})");
+        };
+        p.install(&entry);
+        until(&mut p, "installed", &mut |o| matches!(o, Outcome::Installed(id) if id == "tool"));
+        let home = p.dir.join("tool");
+        // One file gone, and it's opened: got again, that one alone, and open.
+        std::fs::remove_file(home.join("art.pak")).unwrap();
+        asked.lock().clear();
+        let launch = install::Launch { name: "Blue".into(), join: None };
+        p.open_program("tool", &launch).unwrap();
+        assert!(p.programs.get("tool").is_none(), "it opened without its file");
+        let said = until(&mut p, "open", &mut |o| matches!(o, Outcome::Opened(id) if id == "tool"));
+        assert_eq!(*asked.lock(), ["art.pak"]);
+        assert_eq!(said, [("Some of Tool's files are missing or damaged. Pyr is getting them again, and then it opens.".to_string(), false)]);
+        assert!(p.programs.get("tool").is_some() && install::verify(&p.dir, p.installed.get("tool").unwrap()).is_ok());
+        p.programs.kill("tool");
+        let from = Instant::now();
+        while p.programs.get("tool").is_some() && from.elapsed() < Duration::from_secs(5) {
+            p.programs.step(&eframe::egui::Context::default(), None, None, &Default::default());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Gone again so soon: something's taking it, and it's said.
+        std::fs::remove_file(home.join("tool")).unwrap();
+        let e = p.open_program("tool", &launch).unwrap_err();
+        assert!(e.contains("lost its files again") && e.contains("tool"), "{e}");
+        // Another time, one that was changed; and with no list, it's got again once the list comes.
+        p.mended.clear();
+        std::fs::write(home.join("tool"), b"something else").unwrap();
+        let list = p.library.take();
+        p.fetched_at = Some(Instant::now());
+        p.work.lock().fetching = true;
+        p.open_program("tool", &launch).unwrap();
+        p.step();
+        assert!(p.mending.contains_key("tool") && p.progress("tool").is_none());
+        p.work.lock().fetched = Some(Ok(list.unwrap()));
+        until(&mut p, "open again", &mut |o| matches!(o, Outcome::Opened(id) if id == "tool"));
+        assert_eq!(std::fs::read(home.join("tool")).unwrap(), run);
+        p.programs.kill("tool");
+        // And with no Library to be had: said, not sent in.
+        p.mended.clear();
+        while p.programs.get("tool").is_some() {
+            p.programs.step(&eframe::egui::Context::default(), None, None, &Default::default());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(home.join("art.pak")).unwrap();
+        p.library = None;
+        p.open_program("tool", &launch).unwrap();
+        p.work.lock().fetched = Some(Err("no connection".into()));
+        let said = until(&mut p, "said so", &mut |o| matches!(o, Outcome::Refused(t) if t.contains("the Pyr Library can't be reached to get them again: no connection")));
+        assert!(said.iter().all(|s| !s.1) && p.mending.is_empty(), "{said:?}");
+        let _ = std::fs::remove_dir_all(config);
     }
 
     #[test]

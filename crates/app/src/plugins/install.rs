@@ -117,23 +117,63 @@ pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(None).timeout_connect(Some(Duration::from_secs(15))).build().into()
 }
 
-/// Downloads one file, checking its size and SHA-256 (allowing 50 kB/s, and a minute).
+/// What's said of a file that isn't what the list says it is. Anything else that keeps a file from coming is the connection's
+/// doing, and no bug of Pyr's to be told of.
+pub(crate) const MISMATCH: &str = "a file doesn't match the library's list (damaged or tampered with), so nothing was installed";
+
+/// How long after a download broke off it's asked for again, and how many times (0.16.29: it gave up the first time, and an
+/// app of a hundred files was as good as its one worst moment).
+#[cfg(not(test))]
+const AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(8)];
+#[cfg(test)]
+const AGAIN: [Duration; 3] = [Duration::from_millis(5), Duration::from_millis(10), Duration::from_millis(20)];
+
+/// Downloads one file, checking its size and SHA-256: again by itself if the connection broke off (`AGAIN`), and once more if
+/// what came wasn't it. `progress`: the bytes as they come, each counted once however often it's asked for.
 pub(crate) fn download(agent: &ureq::Agent, url: &str, size: u64, sha256: &str, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, String> {
+    let (mut told, mut n) = (0, 0);
+    loop {
+        let tried = download_once(agent, url, size, sha256, |came| {
+            if came > told {
+                progress(came - told);
+                told = came;
+            }
+        });
+        let (why, tries) = match tried {
+            Ok(bytes) => return Ok(bytes),
+            Err(e) => e,
+        };
+        if n >= tries {
+            return Err(why);
+        }
+        tracing::info!("{url}: {why}; asking for it again");
+        std::thread::sleep(AGAIN[n]);
+        n += 1;
+    }
+}
+
+/// One go at a file (allowing 50 kB/s, and a minute); `progress`: how much of it has come. What went wrong, and how many more
+/// goes that's worth.
+fn download_once(agent: &ureq::Agent, url: &str, size: u64, sha256: &str, mut progress: impl FnMut(u64)) -> Result<Vec<u8>, (String, usize)> {
     let mut resp = agent
         .get(url)
         .config()
         .timeout_recv_body(Some(Duration::from_secs(60 + size / 50_000)))
         .build()
         .call()
-        .map_err(|e| format!("couldn't download it: {e}"))?;
-    let mismatch = || "a file doesn't match the library's list (damaged or tampered with), so nothing was installed".to_string();
+        .map_err(|e| {
+            // (Not there, or not for us: it won't be in a moment either.)
+            let no = matches!(e, ureq::Error::StatusCode(c) if (400..500).contains(&c) && c != 408 && c != 429);
+            (format!("couldn't download it: {e}"), if no { 0 } else { AGAIN.len() })
+        })?;
+    let mismatch = || (MISMATCH.to_string(), 1);
     // (ureq's own limit, a little over, so a bigger file is seen as the wrong file rather than
     // as a download that broke off.)
     let mut reader = resp.body_mut().with_config().limit(size + 65_536).reader();
     let mut bytes = Vec::with_capacity(size as usize);
     let mut buf = vec![0u8; 128 * 1024];
     loop {
-        let n = reader.read(&mut buf).map_err(|e| format!("the download broke off: {e}"))?;
+        let n = reader.read(&mut buf).map_err(|e| (format!("the download broke off: {e}"), AGAIN.len()))?;
         if n == 0 {
             break;
         }
@@ -141,9 +181,13 @@ pub(crate) fn download(agent: &ureq::Agent, url: &str, size: u64, sha256: &str, 
         if bytes.len() as u64 > size {
             return Err(mismatch());
         }
-        progress(n as u64);
+        progress(bytes.len() as u64);
     }
-    if bytes.len() as u64 != size || sha256_hex(&bytes) != sha256 {
+    // (Cut short with no word of it, as some proxies do: broken off, not another file.)
+    if (bytes.len() as u64) < size {
+        return Err((format!("the download broke off: {} of {size} bytes came", bytes.len()), AGAIN.len()));
+    }
+    if sha256_hex(&bytes) != sha256 {
         return Err(mismatch());
     }
     Ok(bytes)
@@ -323,18 +367,43 @@ pub fn through_wine(entry: &Entry) -> bool {
     cfg!(target_os = "linux") && entry.kind == Kind::Program && entry.linux.is_empty() && !entry.windows.is_empty()
 }
 
-/// The plugin's files are still the ones that were checked when it was installed.
-pub fn verify(dir: &Path, p: &InstalledPlugin) -> Result<(), String> {
-    for f in &p.files {
-        if !pyr_proto::library::valid_path(&f.path) {
-            return Err(format!("{} has a file in an odd place", p.name));
-        }
-        let bytes = std::fs::read(dir.join(&p.id).join(&f.path)).map_err(|e| unreadable(p, &f.path, &e))?;
-        if sha256_hex(&bytes) != f.sha256 {
-            return Err(format!("{}'s files changed since it was installed, so it wasn't opened: reinstall it", p.name));
+/// What's wrong with an installed app's files, the first that is.
+#[derive(Debug)]
+pub enum Wrong {
+    /// A file's gone, or can't be read.
+    Unreadable(String, std::io::Error),
+    /// A file isn't the one that was installed.
+    Changed,
+    /// A file's said to be outside the app's folder.
+    Odd,
+}
+
+impl Wrong {
+    pub fn words(&self, p: &InstalledPlugin) -> String {
+        match self {
+            Wrong::Unreadable(file, e) => unreadable(p, file, e),
+            Wrong::Changed => format!("{}'s files changed since it was installed, so it wasn't opened: reinstall it", p.name),
+            Wrong::Odd => format!("{} has a file in an odd place", p.name),
         }
     }
-    Ok(())
+}
+
+/// What's wrong with an installed app's files, if anything is: they're to be the ones that were checked as it was installed.
+pub fn wrong(dir: &Path, p: &InstalledPlugin) -> Option<Wrong> {
+    p.files.iter().find_map(|f| {
+        if !pyr_proto::library::valid_path(&f.path) {
+            return Some(Wrong::Odd);
+        }
+        match std::fs::read(dir.join(&p.id).join(&f.path)) {
+            Err(e) => Some(Wrong::Unreadable(f.path.clone(), e)),
+            Ok(bytes) => (sha256_hex(&bytes) != f.sha256).then_some(Wrong::Changed),
+        }
+    })
+}
+
+/// The plugin's files are still the ones that were checked when it was installed.
+pub fn verify(dir: &Path, p: &InstalledPlugin) -> Result<(), String> {
+    wrong(dir, p).map_or(Ok(()), |w| Err(w.words(p)))
 }
 
 /// Why a plugin's file can't be read, said so it can be put right. On Windows that's nearly
@@ -507,6 +576,57 @@ mod tests {
         install(&dir, &url, &version("v2", &exe2), |_, _| {}).unwrap();
         assert_eq!(*asked.lock().unwrap(), vec!["/library/files/tool/v2/assets/pack3.pak".to_string()]);
         assert_eq!(std::fs::read(dir.join("tool/assets/pack3.pak")).unwrap(), art[3].1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// (0.16.29) A download that breaks off is asked for again by itself, only the file it was, and the app's put in all the same:
+    /// what's come is counted once. One that never comes whole says so, after a few goes; and one that isn't there isn't asked
+    /// for over and over.
+    #[test]
+    fn a_download_that_breaks_off_is_asked_for_again() {
+        let dir = super::super::library::temp_dir("breaks-off");
+        let (exe, art) = (b"the program".repeat(900), b"pictures ".repeat(5_000));
+        // (The first three times the pictures are asked for, half of them come and the connection's gone; `gone.dll` never comes whole.)
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/library/index.json", listener.local_addr().unwrap().port());
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (seen, e2, a2) = (asked.clone(), exe.clone(), art.clone());
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut req = [0u8; 2048];
+                let n = std::io::Read::read(&mut s, &mut req).unwrap_or(0);
+                let path = String::from_utf8_lossy(&req[..n]).split(' ').nth(1).unwrap_or("/").rsplit('/').next().unwrap().to_string();
+                let times = { let mut v = seen.lock().unwrap(); v.push(path.clone()); v.iter().filter(|p| **p == path).count() };
+                let (body, whole) = match path.as_str() {
+                    "tool.exe" => (&e2[..], true),
+                    "art.pak" => (&a2[..], times > 3),
+                    "gone.dll" => (&a2[..], false),
+                    _ => {
+                        let _ = std::io::Write::write_all(&mut s, b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        continue;
+                    }
+                };
+                let _ = std::io::Write::write_all(&mut s, format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes());
+                let _ = std::io::Write::write_all(&mut s, if whole { body } else { &body[..body.len() / 2] });
+            }
+        });
+        let total = (exe.len() + art.len()) as u64;
+        let mut told = Vec::new();
+        let p = install(&dir, &url, &program(vec![file("tool.exe", &exe), file("art.pak", &art)]), |d, t| told.push((d, t))).unwrap();
+        assert!(verify(&dir, &p).is_ok());
+        assert_eq!(told.last(), Some(&(total, total)));
+        assert!(told.windows(2).all(|w| w[0].0 <= w[1].0) && told.iter().all(|t| t.0 <= total), "counted twice: {told:?}");
+        let times = |f: &str| asked.lock().unwrap().iter().filter(|p| *p == f).count();
+        assert_eq!((times("tool.exe"), times("art.pak")), (1, 4));
+        // (It never comes whole: said so, and what was installed is as it was.)
+        let e = install(&dir, &url, &program(vec![file("tool.exe", &exe), file("gone.dll", &art)]), |_, _| {}).unwrap_err();
+        assert!(e.contains("broke off") && !e.contains(MISMATCH), "{e}");
+        assert_eq!(times("gone.dll"), 4);
+        assert!(verify(&dir, &p).is_ok());
+        let e = install(&dir, &url, &program(vec![file("nowhere.dll", &art)]), |_, _| {}).unwrap_err();
+        assert!(e.contains("404"), "{e}");
+        assert_eq!(times("nowhere.dll"), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

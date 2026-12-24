@@ -91,9 +91,21 @@ impl Layout {
         self.c + vec2(0.0, -self.b * 0.62)
     }
 
+    /// Where whoever deals stands (0.16.29), on the table's far edge: in the middle of it, or, where somebody sits there, between them and
+    /// the one to their right as I look at it.
+    fn stand(&self) -> Pos2 {
+        let round = if self.n % 2 == 1 { 0.5 } else { 0.5 - (0.5 / self.n as f32).min(0.125) };
+        super::felt::on_oval(self.c, self.a + 4.0, self.b + 4.0, std::f32::consts::FRAC_PI_2 + round * TAU)
+    }
+
     fn pot(&self) -> Pos2 {
         self.c + vec2(0.0, -self.b * 0.38)
     }
+}
+
+/// A clock's colour with so much of it left (1 to 0).
+fn clock_color(left: f32) -> Color32 {
+    if left > 0.5 { Color32::from_rgb(0x5f, 0xd8, 0x7d) } else if left > 0.2 { Color32::from_rgb(0xf5, 0xc4, 0x51) } else { Color32::from_rgb(0xef, 0x4b, 0x4b) }
 }
 
 /// How long ago, in seconds.
@@ -127,6 +139,7 @@ impl PyrApp {
         if self.poker.cloth.as_ref().is_none_or(|(id, _)| *id != felt_id) {
             self.poker.cloth = Some((felt_id.clone(), super::felt::cloth_texture(ui.ctx(), &felt_id)));
         }
+        self.dealer(ui, &lay, t);
         if let Some((_, tex)) = &self.poker.cloth {
             super::felt::table(&p, lay.c, lay.a, lay.b, tex, "PYR CASINO", &format!("{} · {}", s.name, v.rules.name()));
         }
@@ -762,8 +775,10 @@ impl PyrApp {
         };
         let out = seat.folded || seat.sitting_out || (!seat.in_hand && v.hand.is_some());
         let fade: f32 = if out { 0.45 } else { 1.0 };
-        // (Big enough to see who's who across the table.)
-        let r0 = 44.0 * k;
+        // (0.16.29) Whoever they're playing as, rising out of the ring; their own picture, or a bot's, while there's nobody else.
+        let who = super::cast::seated(seat);
+        // (Big enough to see who's who across the table; somebody rising out of it a little bigger, its foot where it was.)
+        let (at, r0) = if who.is_some() { (at - vec2(0.0, 5.0 * k), 49.0 * k) } else { (at, 44.0 * k) };
         // Which way the middle is (cards and bets go that way).
         let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
         // The clock round whoever's turn it is, and a glow.
@@ -776,19 +791,33 @@ impl PyrApp {
         // The picture: theirs (friends' real faces), or a bot's.
         p.circle_filled(at + vec2(0.0, 3.0 * k), r0 + 4.0 * k, Color32::from_black_alpha(120));
         let ring = frame_color(&seat.frame).unwrap_or(Color32::from_rgb(0x2a, 0x26, 0x2c));
+        let mood = self.mood(ui.ctx(), t, i, out, turn);
+        let ring = match seat.bot {
+            Some(Level::Genius) if who.is_some() => super::cast::SHARK,
+            _ if who.is_some() && frame_color(&seat.frame).is_none() => Color32::from_rgb(0x6a, 0x54, 0x46),
+            _ => ring,
+        };
         p.circle_filled(at, r0 + 3.5 * k, ring.gamma_multiply(fade.max(0.6)));
-        match seat.bot {
-            Some(level) => bot_face(&p, at, r0, &seat.name, level),
-            None => {
-                let face = self.face(ui.ctx(), s, &seat.player);
-                crate::app::avatar(&p, at, r0, &seat.player, &seat.name, false, theme::SIDE(), face);
+        // (Their clock, behind them as everything of their seat's is.)
+        let left = t.clock.filter(|c| c.0 == i && turn).map(|(_, deadline, total, _)| deadline.saturating_duration_since(Instant::now()).as_secs_f32() / total.as_secs_f32().max(0.01));
+        let mood = super::cast::Mood { clock: left.map(|l| (l.clamp(0.0, 1.0), clock_color(l))), ..mood };
+        let who = who.filter(|a| super::cast::person(&p, a, at, r0, &mood, i as u32));
+        if who.is_none() {
+            match seat.bot {
+                Some(level) => bot_face(&p, at, r0, &seat.name, level),
+                None => {
+                    let face = self.face(ui.ctx(), s, &seat.player);
+                    crate::app::avatar(&p, at, r0, &seat.player, &seat.name, false, theme::SIDE(), face);
+                }
+            }
+            if out {
+                p.circle_filled(at, r0, Color32::from_black_alpha(140));
             }
         }
-        if out {
-            p.circle_filled(at, r0, Color32::from_black_alpha(140));
-        }
+        // How far over the ring their head is: what's said over the picture goes over that.
+        let over = if who.is_some() { 0.42 * r0 } else { 0.0 };
         // A staff title's emblem over the picture (0.13.4/0.13.6).
-        if let Some(b) = seat.badge {
+        if let Some(b) = seat.badge.filter(|_| who.is_none()) {
             super::emblem::paint(&p, at, k, b);
         }
         if let Some((cs, deadline, total, _)) = t.clock
@@ -797,22 +826,28 @@ impl PyrApp {
         {
             let left = deadline.saturating_duration_since(Instant::now()).as_secs_f32();
             let frac = (left / total.as_secs_f32()).clamp(0.0, 1.0);
-            let col = if frac > 0.5 { Color32::from_rgb(0x5f, 0xd8, 0x7d) } else if frac > 0.2 { Color32::from_rgb(0xf5, 0xc4, 0x51) } else { Color32::from_rgb(0xef, 0x4b, 0x4b) };
-            p.circle_stroke(at, r0 + 3.0 * k, Stroke::new(5.0 * k, Color32::from_black_alpha(160)));
-            arc(&p, at, r0 + 3.0 * k, frac, Stroke::new(5.0 * k, col));
-            // The last ten seconds, counted down big on their picture; and the time bank,
-            // named above it.
+            let col = clock_color(frac);
+            if who.is_none() {
+                p.circle_stroke(at, r0 + 3.0 * k, Stroke::new(5.0 * k, Color32::from_black_alpha(160)));
+                arc(&p, at, r0 + 3.0 * k, frac, Stroke::new(5.0 * k, col));
+            }
+            // The last ten seconds, counted down big on their picture (somebody's face is left alone: beside it, by their head);
+            // and the time bank, named above it.
             if left < 10.0 || t.in_bank {
                 let pulse = 0.85 + 0.15 * (left.fract() * std::f32::consts::TAU).cos();
-                p.circle_filled(at, r0 - 4.0 * k, Color32::from_black_alpha(170));
-                p.text(at, Align2::CENTER_CENTER, format!("{}", left.ceil() as u64), theme::bold_font(34.0 * k * pulse.max(0.9)), col);
+                let (c, r, size) = if who.is_some() { (at + vec2(-side * r0 * 0.98, -r0 * 0.74), 17.0 * k, 21.0) } else { (at, r0 - 4.0 * k, 34.0) };
+                p.circle_filled(c, r, Color32::from_black_alpha(if who.is_some() { 235 } else { 170 }));
+                if who.is_some() {
+                    p.circle_stroke(c, r, Stroke::new(2.0 * k, col));
+                }
+                p.text(c, Align2::CENTER_CENTER, format!("{}", left.ceil() as u64), theme::bold_font(size * k * pulse.max(0.9)), col);
             }
             if t.in_bank {
-                let r = Rect::from_center_size(at + vec2(0.0, -r0 - 16.0 * k), vec2(104.0, 24.0) * k);
+                let r = Rect::from_center_size(at + vec2(0.0, -r0 - over - 16.0 * k), vec2(104.0, 24.0) * k);
                 p.rect_filled(r, theme::r(12), Color32::from_rgb(0x2a, 0x5a, 0xc8));
                 p.text(r.center(), Align2::CENTER_CENTER, "TIME BANK", theme::bold_font(12.5 * k), Color32::WHITE);
             }
-        } else if turn {
+        } else if turn && who.is_none() {
             p.circle_stroke(at, r0 + 3.0 * k, Stroke::new(2.5 * k, theme::GLOW()));
         }
         // Their cards: face down beside the picture, or shown over it at the showdown (over the
@@ -825,7 +860,12 @@ impl PyrApp {
             let cw = if shown { if n > 2 { 40.0 } else { 48.0 } } else { 32.0 } * k;
             let ch = cw * 1.4;
             let spread = if shown { cw * 0.78 } else { cw * 0.42 };
-            let base = if shown { at + vec2(0.0, -14.0 * k) } else { at + vec2(side * (r0 + 6.0 * k), -10.0 * k) };
+            // (Somebody's face isn't for covering: what they show is beside them.)
+            let base = match (shown, who.is_some()) {
+                (true, true) => at + vec2(side * (r0 + (cw + spread * (n as f32 - 1.0)) / 2.0 - 5.0 * k), -8.0 * k),
+                (true, false) => at + vec2(0.0, -14.0 * k),
+                (false, had) => at + vec2(side * (r0 + if had { 9.0 } else { 6.0 } * k), if had { -4.0 } else { -10.0 } * k),
+            };
             for c in 0..n {
                 let off = (c as f32 - (n as f32 - 1.0) / 2.0) * spread;
                 let target = Rect::from_center_size(base + vec2(off, if shown { 0.0 } else { (c as f32 - (n as f32 - 1.0) / 2.0).abs() * 2.0 * k }), vec2(cw, ch));
@@ -868,8 +908,9 @@ impl PyrApp {
         }
         // Level, on the picture's edge; and for bots, how good they are. (Not while their cards
         // are shown over the picture, as 0.13.28.)
-        let lv = at + vec2(-r0 * 0.8, -r0 * 0.6);
-        let badges = !(theirs && shown);
+        // (Somebody's are by their shoulder, on the side their cards aren't, clear of their hat.)
+        let lv = if who.is_some() { at + vec2(-side * r0 * 0.96, r0 * 0.36) } else { at + vec2(-r0 * 0.8, -r0 * 0.6) };
+        let badges = who.is_some() || !(theirs && shown);
         if badges {
             p.circle_filled(lv, 11.5 * k, Color32::from_rgb(0x16, 0x14, 0x1a));
             // (Its ring in the colour of their tier, as 0.13.28's: bronze for Ember, silver for
@@ -880,7 +921,7 @@ impl PyrApp {
         }
         if let Some(mmr) = seat.mmr.filter(|_| badges) {
             let tier = pyr_poker::rating::Tier::of(mmr as f64);
-            let at_r = at + vec2(r0 * 0.8, -r0 * 0.6);
+            let at_r = if who.is_some() { at + vec2(-side * r0 * 1.10, -r0 * 0.14) } else { at + vec2(r0 * 0.8, -r0 * 0.6) };
             super::rank::emblem(&p, at_r, 11.0 * k, tier);
             let tip = ui.interact(Rect::from_center_size(at_r, vec2(24.0, 24.0) * k), ui.id().with(("mmr", i)), Sense::hover());
             tip.on_hover_text(format!("{} · {} MMR", tier.name(), chips_text(mmr as u64)));
@@ -905,7 +946,9 @@ impl PyrApp {
         }
         // Their bet in front of them.
         if seat.bet > 0 {
-            let b = lay.toward(i, 0.36) + vec2(side * 0.0, 0.0);
+            // (In the middle of either side it's straight up or down from them: past their name, or over their head and what's said there.)
+            let straight = who.is_some() && (lay.c.x - at.x).abs() < lay.a * 0.2;
+            let b = lay.toward(i, if !straight { 0.36 } else if at.y > lay.c.y { 0.50 } else { 0.45 });
             cards::pile(&p, b + vec2(-14.0, 6.0) * k, seat.bet, 8.0 * k, "");
             let lr = Rect::from_min_size(b + vec2(4.0, -9.0) * k, vec2(14.0 + 7.4 * chips_short(seat.bet).len() as f32, 18.0) * k);
             p.rect_filled(lr, theme::r(9), Color32::from_black_alpha(120));
@@ -917,7 +960,7 @@ impl PyrApp {
         {
             let alpha = (1.0 - (age - 1.6).max(0.0) / 0.6).clamp(0.0, 1.0);
             let pop = 0.85 + 0.15 * ease(age * 6.0);
-            let r = Rect::from_center_size(at + vec2(0.0, -r0 - (16.0 + 6.0 * ease(age * 4.0)) * k), vec2(16.0 + 7.8 * text.len() as f32, 24.0) * pop * k);
+            let r = Rect::from_center_size(at + vec2(0.0, -r0 - over - (16.0 + 6.0 * ease(age * 4.0)) * k), vec2(16.0 + 7.8 * text.len() as f32, 24.0) * pop * k);
             p.rect_filled(r.translate(vec2(0.0, 2.0)), theme::r(12), Color32::from_black_alpha((100.0 * alpha) as u8));
             p.rect_filled(r, theme::r(12), col.gamma_multiply(alpha));
             p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(12.5 * k), Color32::WHITE.gamma_multiply(alpha));
@@ -934,15 +977,57 @@ impl PyrApp {
             p.text(r.center(), Align2::CENTER_CENTER, name, theme::bold_font(11.5 * k), Color32::from_rgb(0xff, 0xe2, 0x9a));
         }
         // Click a person: their profile card (as anywhere in Pyr).
-        let hit = ui.interact(Rect::from_center_size(at, vec2(2.0 * r0, 2.0 * r0)), ui.id().with(("seat", i)), Sense::click());
+        let hit = ui.interact(Rect::from_min_max(at - vec2(r0, r0 + over), at + vec2(r0, r0)), ui.id().with(("seat", i)), Sense::click());
+        let playing = who.map(|a| format!("Playing as {}. {}\nClick to look at them\n", a.name, a.line)).unwrap_or_default();
         let hit = if seat.bot.is_some() {
-            hit.on_hover_text(format!("{} bot · plays fair: it sees only its own cards\nRight-click: its hands and history", seat.bot.map(|l| l.name()).unwrap_or("")))
+            hit.on_hover_text(format!("{playing}{} bot · plays fair: it sees only its own cards\nRight-click: its hands and history", seat.bot.map(|l| l.name()).unwrap_or("")))
         } else {
-            hit.on_hover_text("Right-click: their hands and history")
+            hit.on_hover_text(format!("{playing}Right-click: their hands and history"))
         };
+        if let Some(a) = who.filter(|_| hit.clicked()) {
+            self.poker.cast.one = Some(super::cast::One::new(a, Some(seat.name.clone())));
+        }
         // Right-click anyone (a bot too): hands played, won, and their last hands.
         if hit.secondary_clicked() {
             self.engine.poker(&s.key, ToServer::Player { table: v.id, seat: i });
+        }
+    }
+
+    /// How whoever's in a seat is doing, each of it coming and going softly (0.16.29).
+    fn mood(&self, ctx: &egui::Context, t: &TableLive, i: usize, out: bool, turn: bool) -> super::cast::Mood {
+        let v = &t.view;
+        let seat = v.seats[i].as_ref();
+        let id = egui::Id::new(("mood", v.id, i, seat.map(|s| s.player.as_str())));
+        let won = t.events.iter().rev().find_map(|(at, e)| if let Event::Won { seats, .. } = e { seats.contains(&i).then(|| ago(*at)) } else { None }).filter(|k| *k < 6.6);
+        super::cast::Mood {
+            out: ctx.animate_bool_with_time(id.with("out"), out && won.is_none(), 0.25),
+            turn: ctx.animate_bool_with_time(id.with("turn"), turn, 0.18),
+            all_in: ctx.animate_bool_with_time(id.with("all in"), seat.is_some_and(|s| s.all_in && !s.folded) && won.is_none(), 0.35),
+            won,
+            clock: None,
+            // (From when this seat was first seen with them in it.)
+            came: {
+                let first = id.with("came");
+                let now = ctx.input(|i| i.time);
+                let since = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(first, || now));
+                (((now - since) / 0.55) as f32).clamp(0.0, 1.0)
+            },
+        }
+    }
+
+    /// Who deals here (0.16.29): any of the five, the same one for everybody at the table, standing behind it.
+    fn dealer(&mut self, ui: &mut egui::Ui, lay: &Layout, t: &TableLive) {
+        let v = &t.view;
+        let who = pyr_poker::avatars::dealing(&v.dealer, v.id);
+        let edge = lay.stand();
+        // (They lean to whoever's being dealt to.)
+        let to = (0..v.seats.len()).filter(|i| v.seats[*i].is_some()).find(|i| deal_progress(t, *i).iter().any(|k| (0.02..0.98).contains(k)));
+        let lean = to.map_or(0.0, |i| ((lay.seat(i).x - edge.x) / lay.a).clamp(-1.0, 1.0));
+        let lean = ui.ctx().animate_value_with_time(egui::Id::new(("dealer-lean", v.id)), lean, 0.16);
+        let Some(r) = super::cast::standing(ui.painter(), who, edge, 122.0 * lay.k, lean, 90) else { return };
+        let hit = ui.interact(Rect::from_center_size(r.center(), vec2(r.width().min(96.0 * lay.k), r.height())), ui.id().with("dealer"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if hit.on_hover_text(format!("{} is dealing. {}\nClick to look at them", who.name, who.line)).clicked() {
+            self.poker.cast.one = Some(super::cast::One::new(who, None));
         }
     }
 
@@ -978,9 +1063,12 @@ impl PyrApp {
                 let shown = ((k - 1.45) / 0.5).clamp(0.0, 1.0) * (1.0 - (k - 5.55) / 1.0).clamp(0.0, 1.0);
                 if shown > 0.0 {
                     let r0 = 44.0 * z;
-                    p.circle_stroke(to, r0 + 2.0, Stroke::new(3.0f32, gold.gamma_multiply(shown)));
+                    // (Somebody's ring is lit behind them: cast.rs.)
+                    if t.view.seats.get(*s).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_none() {
+                        p.circle_stroke(to, r0 + 2.0, Stroke::new(3.0f32, gold.gamma_multiply(shown)));
+                    }
                     let rise = 25.0 * z * ease((k - 1.6) / 1.9);
-                    p.text(to - vec2(0.0, 69.0 * z + rise), Align2::CENTER_CENTER, format!("+{}", chips_text(*amt)), theme::bold_font(18.0), gold.gamma_multiply(shown));
+                    p.text(to - vec2(0.0, 69.0 * z + rise + if t.view.seats.get(*s).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_some() { 22.0 * z } else { 0.0 }), Align2::CENTER_CENTER, format!("+{}", chips_text(*amt)), theme::bold_font(18.0), gold.gamma_multiply(shown));
                 }
             }
             if let Some(h) = hand
@@ -1549,7 +1637,12 @@ impl PyrApp {
             let mut open = true;
             let mut sit = false;
             egui::Window::new("Sit down").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).open(&mut open).show(ctx, |ui| {
-                ui.set_width(340.0);
+                ui.set_width(if self.plays_as(s).is_some() { 430.0 } else { 340.0 });
+                if self.plays_as(s).is_some() {
+                    ui.add_space(22.0);
+                    self.who_i_am(ui, s, 430.0);
+                    ui.add_space(12.0);
+                }
                 let top = hi.min(bank);
                 if top < lo {
                     ui.label(RichText::new(format!("This table needs {} chips to sit down, and you have {}. Take the daily chips in the lobby, or find a table with smaller blinds.", chips_text(lo), chips_text(bank))).color(theme::MUTED()));
@@ -1838,6 +1931,7 @@ impl PyrApp {
                     level: 0,
                     card_back: String::new(),
                     frame: String::new(),
+                    avatar: String::new(),
                     bet: 0,
                     in_hand: true,
                     folded: false,

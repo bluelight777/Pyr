@@ -12,7 +12,7 @@ use pyr_engine::state::ServerView;
 use pyr_poker::casino::bonfire::{self as bf, Tier};
 use pyr_poker::net::{BonfireDraw, BonfireView, ToServer};
 
-use super::{col, ease_back, ease_out, glow_text, hgrad, pics, radial, vgrad};
+use super::{col, ease_back, ease_out, glow_text, look, pics, radial, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
 use crate::theme;
@@ -116,70 +116,78 @@ impl PyrApp {
         }
     }
 
-    /// The Bonfire's card, heading the casino floor.
-    pub(super) fn bonfire_hero(&mut self, ui: &mut egui::Ui, s: &ServerView, w: f32) {
+    /// The Bonfire's card (in `r`): the fire, burning, and on its left the pool, the clock, and my part in it.
+    pub(super) fn bonfire_hero(&mut self, ui: &mut egui::Ui, s: &ServerView, r: Rect) {
         let Some((v, at)) = s.poker.bonfire.clone() else { return };
         let ctx = ui.ctx().clone();
-        let t = ctx.input(|i| i.time) as f32;
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            let h = (w * 0.27).clamp(210.0, 270.0);
-            let (r, resp) = ui.allocate_exact_size(vec2(w, h), Sense::click());
-            let p = ui.painter().clone();
-            let base = Color32::from_rgb(0x08, 0x05, 0x06);
-            p.rect_filled(r.translate(vec2(0.0, 10.0)), theme::r(22), Color32::from_black_alpha(130));
-            p.rect_filled(r, theme::r(20), base);
-            // The fire on the right; its edge melting into the dark on the left.
-            let art = Rect::from_min_max(pos2(r.left() + r.width() * 0.32, r.top()), r.max);
-            pics::cover_rounded(&p, &ctx, "bonfire", art, 20.0, (0.5, 0.55), 1600, Color32::WHITE);
-            hgrad(&p, Rect::from_min_max(art.min, pos2(art.left() + art.width() * 0.4, art.bottom())), base, base.gamma_multiply(0.0));
-            let fire = pos2(art.left() + art.width() * 0.5, art.top() + art.height() * 0.62);
-            let flicker = 0.75 + 0.25 * ((t * 7.3).sin() * 0.5 + (t * 3.1).sin() * 0.5);
-            radial(&p, fire, art.height() * 0.75, EMBER.gamma_multiply(0.16 * flicker), Color32::TRANSPARENT);
-            embers(&p.with_clip_rect(r.shrink(2.0)), r, fire, art.width() * 0.3, 70, t, 1.0);
-            // The words: the name, the pool, the clock.
-            let x = r.left() + 30.0;
-            glow_text(&p, pos2(x, r.top() + 34.0), Align2::LEFT_CENTER, "THE BONFIRE", theme::bold_font(30.0), col::GOLD2, EMBER.gamma_multiply(0.55 + 0.15 * flicker));
-            p.text(pos2(x, r.top() + 62.0), Align2::LEFT_CENTER, "Every round you play throws embers on the fire", theme::font(13.5), Color32::from_white_alpha(190));
-            let pool = chips_text(v.pool);
-            glow_text(&p, pos2(x, r.top() + h * 0.48), Align2::LEFT_CENTER, &pool, theme::bold_font((h * 0.22).clamp(40.0, 60.0)), col::GOLD, EMBER.gamma_multiply(0.45));
-            p.text(pos2(x, r.top() + h * 0.48 + 38.0), Align2::LEFT_CENTER, "chips in the fire", theme::bold_font(12.5), col::MUTED);
-            let left = v.ms_left.saturating_sub(at.elapsed().as_millis() as u64);
-            let soon = left < 10 * 60_000;
-            let lit = format!("LIT IN {}", clock(left));
-            let g = p.layout_no_wrap(lit.clone(), theme::bold_font(15.0), if soon { col::GOLD2 } else { Color32::WHITE });
-            let pill = Rect::from_min_size(pos2(x, r.bottom() - 52.0), g.size() + vec2(40.0, 16.0));
-            p.rect_filled(pill, theme::r(16), if soon { EMBER.gamma_multiply(0.55 + 0.25 * (t * 4.0).sin().abs()) } else { Color32::from_black_alpha(170) });
-            p.rect_stroke(pill, theme::r(16), Stroke::new(1.0f32, EMBER.gamma_multiply(0.8)), StrokeKind::Inside);
-            flame(&p, pill.left_center() + vec2(15.0, 0.0), 7.0, t);
-            p.galley(pill.left_center() + vec2(28.0, -g.size().y / 2.0), g, Color32::WHITE);
-            // Mine: embers and the chance they give.
+        let time = ctx.input(|i| i.time);
+        let t = time as f32;
+        let resp = ui.interact(r, ui.id().with("bonfire"), Sense::click());
+        let lit = ctx.animate_bool_with_time(resp.id.with("lit"), resp.hovered(), 0.15);
+        let p = ui.painter().clone();
+        self.backdrop(&p, "hero-bonfire", r, (0.55, 0.6), 2.3, Color32::from_rgb(7, 7, 12));
+        look::gold_rim(&p, r, look::ROUND, 1.5, 0.25 + 0.75 * lit);
+        // The words: the name, what it is, the pool.
+        let x = r.left() + 26.0;
+        let words = (r.width() * 0.44).max(190.0);
+        look::metal(&p, pos2(x, r.top() + 40.0), Align2::LEFT_CENTER, "THE BONFIRE", theme::display_font("anton", 31.0), &look::EMBER, 0.9, None);
+        let g = p.layout("Every bet you make feeds the fire. Once a day it's lit, and up to fourteen of you share what's in it.".into(), theme::font(15.5), col::TEXT, words.min(370.0));
+        let under = r.top() + 64.0;
+        let gh = g.size().y;
+        p.galley(pos2(x, under), g, col::TEXT);
+        let pool = chips_text(v.pool);
+        let mut size = (r.height() * 0.21).clamp(44.0, 76.0);
+        let wide = p.layout_no_wrap(pool.clone(), theme::display_font("anton", size), col::GOLD).size().x;
+        if wide > r.width() * 0.52 {
+            size *= r.width() * 0.52 / wide;
+        }
+        // (In the middle of what's left between the words and the clock.)
+        let foot = r.bottom() - 66.0;
+        let mid = (under + gh + foot) / 2.0 - 6.0;
+        let n = look::metal(&p, pos2(x, mid), Align2::LEFT_CENTER, &pool, theme::display_font("anton", size), &look::GOLD, 1.0, look::gleam(time, 7.0, 0.0));
+        p.text(pos2(x, n.bottom() + 15.0), Align2::LEFT_CENTER, "chips in the fire", theme::bold_font(15.0), col::MUTED);
+        // The clock.
+        let left = v.ms_left.saturating_sub(at.elapsed().as_millis() as u64);
+        let soon = left < 10 * 60_000;
+        let g = p.layout_no_wrap(format!("LIT IN {}", clock(left)), theme::bold_font(17.0), Color32::WHITE);
+        let pill = Rect::from_min_size(pos2(x, r.bottom() - 20.0 - 42.0), vec2(g.size().x + 50.0, 42.0));
+        look::lacquer(&p, pill, 21.0, EMBER, if soon { 3.0 + 2.0 * (t * 4.0).sin().abs() } else { 1.4 });
+        look::rim(&p, pill, 21.0, 1.0, |_, out, _| super::mix(EMBER, FLAME, 0.5 - 0.5 * out.y).gamma_multiply(if soon { 1.0 } else { 0.75 }));
+        flame(&p, pill.left_center() + vec2(19.0, 0.0), 7.0, t);
+        p.galley(pill.left_center() + vec2(35.0, -g.size().y / 2.0), g, if soon { col::GOLD2 } else { Color32::WHITE });
+        // Mine: embers, and the chance they give.
+        let mx = pill.right() + 16.0;
+        let room = r.right() - 20.0 - mx;
+        if room > 150.0 {
             let chance = if v.total_embers > 0 { v.my_embers as f64 / v.total_embers as f64 } else { 0.0 };
-            let mine = if v.my_embers > 0 {
-                format!("Your embers {}  ·  {} chance at the Grand Ember", chips_text(v.my_embers), percent(chance))
+            let (mine, more) = if v.my_embers > 0 {
+                (format!("Your embers: {} · {} chance at half of it", chips_text(v.my_embers), percent(chance)), format!("{}, {} so far", people(v.entrants), ember_count(v.total_embers)))
+            } else if v.entrants > 0 {
+                ("Play any game to throw your first ember".to_string(), format!("{}, {} so far", people(v.entrants), ember_count(v.total_embers)))
             } else {
-                "Play any game to throw your first ember".to_string()
+                ("Play any game to throw your first ember".to_string(), "Nobody's in yet: be the first".to_string())
             };
-            let mx = pill.right() + 14.0;
-            p.text(pos2(mx, pill.center().y - 8.0), Align2::LEFT_CENTER, mine, theme::bold_font(13.0), col::GOLD2);
-            p.text(pos2(mx, pill.center().y + 10.0), Align2::LEFT_CENTER, format!("14 winners: the Grand Ember half · 3 Blazes · 10 Sparks  ·  {}, {}", people(v.entrants), ember_count(v.total_embers)), theme::font(11.5), Color32::from_white_alpha(160));
-            if let Some((n, when)) = self.poker.casino.bonfire.grew
-                && when.elapsed() < Duration::from_millis(1_600)
-            {
-                let k = when.elapsed().as_secs_f32() / 1.6;
-                glow_text(&p, pos2(mx + 40.0, pill.center().y - 24.0 - 20.0 * ease_out(k)), Align2::LEFT_CENTER, &format!("+{}", ember_count(n)), theme::bold_font(14.0), FLAME.gamma_multiply(1.0 - k), Color32::from_black_alpha((150.0 * (1.0 - k)) as u8));
+            for (text, dy, font, ink) in [(mine, -9.5, theme::bold_font(15.0), col::GOLD2), (more, 11.0, theme::font(14.0), Color32::from_white_alpha(190))] {
+                let g = super::lobby::fitted(&p, &text, font, ink, room, 1);
+                p.galley(pos2(mx, pill.center().y + dy - g.size().y / 2.0), g, ink);
             }
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("How the Bonfire works, the last one lit, and who's thrown the most embers").clicked() {
-                self.poker.casino.bonfire.panel = true;
-            }
-            ctx.request_repaint_after(Duration::from_millis(33));
-        });
-        self.bonfire_panel(&ctx, s, &v, at);
+        }
+        if let Some((n, when)) = self.poker.casino.bonfire.grew
+            && when.elapsed() < Duration::from_millis(1_600)
+        {
+            let k = when.elapsed().as_secs_f32() / 1.6;
+            glow_text(&p, pos2(mx + 40.0, pill.center().y - 24.0 - 20.0 * ease_out(k)), Align2::LEFT_CENTER, &format!("+{}", ember_count(n)), theme::bold_font(16.0), FLAME.gamma_multiply(1.0 - k), Color32::from_black_alpha((150.0 * (1.0 - k)) as u8));
+            ctx.request_repaint();
+        }
+        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Half of it goes to one of you, a tenth each to three more, and a fiftieth each to ten. Click for how it works, and who's thrown the most.").clicked() {
+            self.poker.casino.bonfire.panel = true;
+        }
+        ctx.request_repaint_after(Duration::from_millis(if soon { 33 } else { 250 }));
     }
 
     /// The Bonfire's window: how it works, who's thrown the most embers, the last fire's
     /// winners (checked by this Pyr), and for the game's owner and Game Masters, Light it now.
-    fn bonfire_panel(&mut self, ctx: &egui::Context, s: &ServerView, v: &BonfireView, at: Instant) {
+    pub(super) fn bonfire_panel(&mut self, ctx: &egui::Context, s: &ServerView, v: &BonfireView, at: Instant) {
         if !self.poker.casino.bonfire.panel {
             return;
         }

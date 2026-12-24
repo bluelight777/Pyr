@@ -41,7 +41,6 @@ const PICS: &[(&str, &[u8])] = pics![
     "tile-tourney",
     "tile-friday",
     "tile-bombpot",
-    "tier-crests",
     "tile-plinko",
     "plinko-back",
     "tile-domino",
@@ -156,6 +155,40 @@ const PICS: &[(&str, &[u8])] = pics![
     "rr-hoard-splash",
     "rr-grind-splash",
     "rr-cabaret-splash",
+    // The lobby (0.16.30): the games' posters, its wide cards, the hall behind it, the pages' heads, the small pieces.
+    "icons",
+    "tier-medals",
+    "chip-heaps",
+    "hall",
+    "hero-bonfire",
+    "hero-phoenix",
+    "hero-bounty",
+    "hero-friday",
+    "hero-tables",
+    "head-vip",
+    "head-leaders",
+    "poster-sevens",
+    "poster-dragon",
+    "poster-scoville",
+    "poster-deepsea",
+    "poster-cosmic",
+    "poster-sugar",
+    "poster-goldrush",
+    "poster-neon",
+    "poster-tomb",
+    "poster-frost",
+    "poster-cauldron",
+    "poster-hoard",
+    "poster-grind",
+    "poster-cabaret",
+    "poster-blackjack",
+    "poster-roulette",
+    "poster-baccarat",
+    "poster-craps",
+    "poster-domino",
+    "poster-plinko",
+    "poster-dice",
+    "poster-keno",
 ];
 
 enum Slot {
@@ -224,7 +257,7 @@ const CARD_PICS: &[(&str, &[u8])] = &[
     ("card-ks", include_bytes!("../../assets/cards/ks.webp")),
 ];
 
-fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
+pub(super) fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
     PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
 }
 
@@ -296,7 +329,7 @@ pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle
 
 /// The part of a picture `size` big that covers `r` (cut to `r`'s shape about `focus`, a
 /// fraction across and down: the middle is (0.5, 0.5)).
-fn cover_uv(size: [usize; 2], r: Rect, focus: (f32, f32)) -> Rect {
+pub(super) fn cover_uv(size: [usize; 2], r: Rect, focus: (f32, f32)) -> Rect {
     let (iw, ih) = (size[0] as f32, size[1] as f32);
     let (want, have) = (r.width() / r.height().max(1.0), iw / ih.max(1.0));
     if have > want {

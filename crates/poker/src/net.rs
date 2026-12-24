@@ -897,6 +897,10 @@ pub struct SeatView {
     /// Their chosen looks (card back and frame).
     pub card_back: String,
     pub frame: String,
+    /// Who they're playing as (0.16.29, `avatars::find`); none, as themselves, their own picture. (Who a bot is follows from its name:
+    /// `avatars::of_bot`.)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub avatar: String,
     /// In the current hand: chips in front of them this round, folded, all-in, and cards
     /// (shown ones, or mine).
     pub bet: u64,
@@ -954,6 +958,10 @@ pub struct TableView {
     /// A Bomb Pot gone off: everyone's all in, every hand (nobody chooses anything).
     #[serde(default)]
     pub bomb: bool,
+    /// Who deals here (0.16.29: one of `avatars::DEALERS`), picked as the table's made. Nobody, from an older server: then it follows from
+    /// the table's number (`avatars::dealer`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dealer: String,
 }
 
 /// What I ask Pyr Casino.
@@ -1081,7 +1089,13 @@ pub struct CasinoView {
     /// says it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub playing: Vec<(String, u32)>,
+    /// And who they are (0.16.30): their user ids by the same key, whoever played last first, [`HERE`] of them at the most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub here: Vec<(String, Vec<String>)>,
 }
+
+/// How many of those playing a game are told by name.
+pub const HERE: usize = 6;
 
 /// Ember Dragon as it stands for me: how grown my dragon is at each bet, and the jackpots'
 /// pools (Mini to Grand).
@@ -1326,6 +1340,9 @@ pub struct RecordView {
     pub felt: String,
     pub chip_set: String,
     pub frame: String,
+    /// Who I play poker as (0.16.29: `avatars::find`, or nobody but myself). `None`: the server's from before there was anyone to be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
     pub unlocked: Vec<String>,
     /// Game Master or Ambassador.
     #[serde(default)]
@@ -2102,6 +2119,7 @@ mod tests {
             dragon: Some(DragonView { growth: [(100, 3), (2_000, 41)].into_iter().collect(), pools: [1, 2, 3, 4] }),
             row_pools: vec![(4, 123_456_789), (9, 100_000_000)],
             playing: vec![("plinko".to_string(), 1), ("reels:3".to_string(), 2)],
+            here: vec![("plinko".to_string(), vec!["u1".to_string()]), ("reels:3".to_string(), vec!["u2".to_string(), "u1".to_string()])],
         };
         let m = ToApp::Casino { res: CasinoRes::State { view } };
         let j = serde_json::to_string(&m).unwrap();
@@ -2116,6 +2134,8 @@ mod tests {
         let m: ToApp = serde_json::from_str(j).unwrap();
         let ToApp::Casino { res: CasinoRes::State { view } } = m else { panic!("not the casino's state") };
         assert_eq!(view.playing, vec![("plinko".to_string(), 1)]);
+        // (Who they are is told from 0.16.30 on.)
+        assert!(view.here.is_empty());
     }
 
     /// Every name 0.13.28's server stores for bots' levels, games, the Bonfire's prizes and staff
