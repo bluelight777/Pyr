@@ -208,11 +208,12 @@ fn stands_for(name: &str) -> &'static [egui::CursorIcon] {
     }
 }
 
-/// A pointer at the size a screen shows it (its longer side `side` pixels), and where it clicks.
-fn at_size(img: &image::RgbaImage, at: [u32; 2], side: f32) -> (image::RgbaImage, [u16; 2]) {
+/// A pointer at the size a screen shows it (its longer side `side` pixels, and neither under `least`), and where it
+/// clicks.
+fn at_size(img: &image::RgbaImage, at: [u32; 2], side: f32, least: u32) -> (image::RgbaImage, [u16; 2]) {
     let (w, h) = img.dimensions();
     let k = side / w.max(h) as f32;
-    let (nw, nh) = (((w as f32 * k).round() as u32).max(1), ((h as f32 * k).round() as u32).max(1));
+    let (nw, nh) = (((w as f32 * k).round() as u32).max(least.max(1)), ((h as f32 * k).round() as u32).max(least.max(1)));
     // (A pixel's middle, so it's still the same spot.)
     let to = |v: u32, n: u32| (((v as f32 + 0.5) * k) as u32).min(n - 1) as u16;
     let at = [to(at[0], nw), to(at[1], nh)];
@@ -241,11 +242,10 @@ fn at_size(img: &image::RgbaImage, at: [u32; 2], side: f32) -> (image::RgbaImage
 /// A pointer's longer side on the screen, at most (in its pixels: Windows shows none bigger).
 const MAX_POINTER: f32 = 256.0;
 
-/// How many of a pointer's pixels make one of the screen's at 100%. (macOS and Wayland take a
-/// pointer in points, and make it bigger themselves.)
+/// How many of a pointer's pixels make one of the screen's at 100%. (macOS takes a pointer in points, and makes it bigger
+/// itself. Wayland does too, but winit is given the screen's pixels there as anywhere, and works its points out.)
 fn pointer_scale(ctx: &egui::Context) -> f32 {
-    let points = cfg!(target_os = "macos") || (cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some());
-    if points { 1.0 } else { ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0).clamp(0.5, 4.0) }
+    if cfg!(target_os = "macos") { 1.0 } else { ctx.input(|i| i.viewport().native_pixels_per_point).unwrap_or(1.0).clamp(0.5, 4.0) }
 }
 
 pub struct Looks {
@@ -449,7 +449,8 @@ impl Looks {
     fn size_pointers(&mut self, ctx: &egui::Context) {
         let Some(w) = &mut self.worn else { return };
         let mine = self.sizing.unwrap_or(self.pointer_size).clamp(*Settings::CURSOR_SIZE.start(), *Settings::CURSOR_SIZE.end());
-        let scale = pointer_scale(ctx) * mine as f32 / 100.0;
+        let screens = pointer_scale(ctx);
+        let scale = screens * mine as f32 / 100.0;
         if w.pointers_at == scale {
             return;
         }
@@ -458,7 +459,8 @@ impl Looks {
             w.pointers
                 .iter()
                 .map(|p| {
-                    let (img, at) = at_size(&p.picture, p.at, (p.size * scale).round().clamp(8.0, MAX_POINTER));
+                    // (Neither side under a point: Wayland closes a program that shows a pointer with no width.)
+                    let (img, at) = at_size(&p.picture, p.at, (p.size * scale).round().clamp(8.0, MAX_POINTER), screens.ceil() as u32);
                     eframe::cursors::Pointer { icons: p.icons, size: [img.width() as u16, img.height() as u16], rgba: img.into_raw(), at }
                 })
                 .collect(),
@@ -550,15 +552,18 @@ mod tests {
 
     #[test]
     fn a_pointer_is_made_for_the_screen() {
-        let (same, at) = at_size(&arrow(32), [4, 2], 32.0);
+        let (same, at) = at_size(&arrow(32), [4, 2], 32.0, 1);
         assert_eq!((same.dimensions(), at), ((32, 32), [4, 2]));
-        let (twice, at) = at_size(&arrow(32), [4, 2], 64.0);
+        let (twice, at) = at_size(&arrow(32), [4, 2], 64.0, 1);
         assert_eq!((twice.dimensions(), at), ((64, 64), [9, 5]));
-        let (small, _) = at_size(&arrow(128), [0, 0], 48.0);
+        let (small, _) = at_size(&arrow(128), [0, 0], 48.0, 1);
         assert_eq!(small.dimensions(), (48, 48));
         // No dark edge: every pixel that shows is still the arrow's color.
         assert!(small.pixels().filter(|p| p[3] > 40).all(|p| p[0] > 235), "a dark fringe");
-        let (wide, at) = at_size(&image::RgbaImage::new(64, 32), [63, 31], 32.0);
+        // (A bare line of a pointer: at least a point across, on a screen that's three pixels to one.)
+        let (thin, at) = at_size(&image::RgbaImage::new(1, 24), [0, 12], 32.0, 3);
+        assert!(thin.dimensions() == (3, 32) && at[0] < 3 && at[1] == 16);
+        let (wide, at) = at_size(&image::RgbaImage::new(64, 32), [63, 31], 32.0, 1);
         assert_eq!((wide.dimensions(), at), ((32, 16), [31, 15]));
     }
 }

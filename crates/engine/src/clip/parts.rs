@@ -124,9 +124,15 @@ impl Parts {
         self.over.load(Ordering::Relaxed)
     }
 
-    /// Has all of it come, a part after another, and waits for it.
-    pub fn all(&self) -> Result<(), Trouble> {
-        (0..self.len.div_ceil(self.part)).try_for_each(|i| self.part(i, &|| true).map(drop))
+    /// Has all of it come, a part after another, and waits for it: for each of them, `each` at the most.
+    pub fn all(&self, each: Duration) -> Result<(), Trouble> {
+        (0..self.len.div_ceil(self.part)).try_for_each(|i| {
+            let began = Instant::now();
+            match self.part(i, &|| began.elapsed() < each) {
+                Err(Trouble::Stopped) if !self.stopped() => Err(Trouble::Gone("It isn't coming. Is its server there?".into())),
+                got => got.map(drop),
+            }
+        })
     }
 
     /// How much of it has come, of all of it (0 to 1).
@@ -283,6 +289,11 @@ mod tests {
         std::thread::sleep(Duration::from_millis(30));
         p.stop();
         assert_eq!(t.join().unwrap(), Err(Trouble::Stopped));
+        // One that never comes isn't waited for for ever.
+        let p = Parts::new(25, 10, Keeper::new(std::env::temp_dir()), |_| {});
+        p.came(0, vec![1; 10]);
+        let began = Instant::now();
+        assert!(matches!(p.all(Duration::from_millis(150)), Err(Trouble::Gone(_))) && began.elapsed() < Duration::from_secs(5));
         // A part that isn't the size it was sent isn't it.
         let p = Parts::new(25, 10, Keeper::new(std::env::temp_dir()), |_| {});
         p.came(0, vec![1; 9]);

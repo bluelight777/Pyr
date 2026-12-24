@@ -89,6 +89,7 @@ impl PyrApp {
             }
         }
         let Some(card) = &self.noise else { return };
+        self.noise_shows = true;
         let noise = card.noise;
         if noise.seen.is_none() && card.leaving.is_none() {
             acts.push(Act::Noise(Answer::Seen));
@@ -154,9 +155,10 @@ impl PyrApp {
         }
     }
 
-    /// Whether it's moving: the window's painted again for that.
+    /// Whether it's there to be seen moving: the window's painted again for that. (Not while it waits behind Settings, or
+    /// something fills the screen.)
     pub(crate) fn noise_moves(&self) -> bool {
-        self.noise.is_some()
+        self.noise_shows
     }
 }
 

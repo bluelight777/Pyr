@@ -102,6 +102,40 @@ async fn a_song_sent_in_a_direct_message_plays_there() {
     wait_for("its end", 10, || !b.song(&song.id).unwrap().playing).await;
     assert_eq!(at(), 0.0, "it starts over next time");
 
+    // More of them near the window than are kept: none's let go of while it's there, or it'd be fetched again at once,
+    // in place of another, for ever. Scrolled away from, they're down to two dozen.
+    let near: Vec<String> = (0..27).map(|i| format!("n{i:02}.wav")).collect();
+    for (i, name) in near.iter().enumerate() {
+        std::fs::copy(dir.join("tone.wav"), dir.join(name)).unwrap();
+        // (From both of them by turns, and not all at once: the server takes one and a half a second from each.)
+        [&a, &b][i % 2].send_dm_file(&key, dm, dir.join(name)).unwrap();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+    }
+    wait_for("them all", 60, || near.iter().all(|n| got(n).is_some())).await;
+    let near: Vec<_> = near.iter().map(|n| got(n).unwrap()).collect();
+    let ready = |n: &pyr_proto::control::Attachment| b.song(&n.id).is_some_and(|v| v.ready);
+    for n in &near {
+        let began = Instant::now();
+        near.iter().for_each(|n| b.song_near(&n.id));
+        b.load_song(&key, n, false);
+        b.songs_laid_out(began);
+        wait_for(&n.name, 20, || ready(n)).await;
+    }
+    let began = Instant::now();
+    near.iter().for_each(|n| b.song_near(&n.id));
+    b.songs_laid_out(began);
+    assert!(near.iter().all(ready), "all of them are kept");
+    b.songs_laid_out(Instant::now());
+    assert_eq!(near.iter().filter(|n| ready(n)).count(), 24);
+
+    // Its message deleted while it plays: it stops, with nothing left to stop it with.
+    let last = near.last().unwrap();
+    b.toggle_song(&last.id);
+    assert!(b.song(&last.id).unwrap().playing);
+    let message = a.state().servers[0].logs[&dm].messages.iter().find(|m| m.attachments.iter().any(|x| x.id == last.id)).unwrap().id;
+    a.delete_message(&key, message);
+    wait_for("it to be gone", 10, || b.song(&last.id).is_none()).await;
+
     b.load_song(&key, &not, true);
     wait_for("why not", 20, || b.song(&not.id).is_some_and(|v| v.failed.is_some())).await;
     assert!(!b.song(&not.id).unwrap().playing);

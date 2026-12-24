@@ -91,8 +91,9 @@ pub(crate) fn show(window: &Window, icon: CursorIcon, over: bool) {
         }
         if let Some((_, c)) = made.pointers.iter().find(|(icons, _)| icons.contains(&icon)) {
             window.set_cursor(c.clone());
-        } else if before.is_some_and(|(was, _)| was == icon) {
-            // The app's was here and is gone: egui-winit thinks the system's is still up.
+        } else if before.is_none_or(|(was, _)| was == icon) {
+            // The app's was here and is gone, or may have been (the pointer's been away since): egui-winit thinks the
+            // system's is still up.
             if let Some(plain) = plain(icon) {
                 window.set_cursor(plain);
             }

@@ -813,6 +813,8 @@ pub struct PyrApp {
     pub meters: crate::meter::Meters,
     /// The card about the noise around me, while it's there.
     pub noise: Option<crate::noise_card::Card>,
+    /// Whether that was drawn, the last time the window was laid out.
+    pub noise_shows: bool,
     meter_style: crate::meter::Style,
     /// The videos in the window, as it was last laid out (see `paint_again`).
     videos_shown: Vec<VideoKey>,
@@ -864,6 +866,7 @@ impl PyrApp {
             title,
             meters: Default::default(),
             noise: None,
+            noise_shows: false,
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
             films: Default::default(),
@@ -2031,7 +2034,6 @@ impl eframe::App for PyrApp {
         }
         self.meter_style = crate::meter::Style::from_setting(&engine.state().settings.voice_meter);
         self.move_meters();
-        self.move_noise();
         self.videos_shown.clear();
         crate::watchdog::step("waiting to read the shared state");
         let chimes = {
@@ -2639,11 +2641,14 @@ impl PyrApp {
         if minimized {
             return;
         }
+        let began = std::time::Instant::now();
+        self.noise_shows = false;
         self.pages(ctx, st, acts);
+        self.move_noise();
         // (Whichever page it was: a film that isn't on it waits. Till 0.16.26 went out, one played on unseen
         // with Friends, another conversation of Home's or Apps open.)
         self.films_after(ctx);
-        self.songs_after(st);
+        self.songs_after(st, began);
     }
 
     /// The page that's open, and what goes over it.
@@ -4357,7 +4362,8 @@ impl PyrApp {
                     if can_dm && resp.clicked() {
                         acts.push(Act::OpenDm { key: key.clone(), uid: uid.clone() });
                     }
-                    resp.on_hover_text(hover).context_menu(|ui| {
+                    // (Open till it's clicked outside of, as the voice channels' is: there's a volume in it to drag.)
+                    egui::Popup::context_menu(&resp.on_hover_text(hover)).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                         crate::menu::style(ui);
                         if can_dm && crate::menu::item(ui, crate::icons::chat, "Message").clicked() {
                             acts.push(Act::OpenDm { key: key.clone(), uid: uid.clone() });

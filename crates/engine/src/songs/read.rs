@@ -38,6 +38,8 @@ pub(super) const NO_SOUND: &str = "There's no sound in that file.";
 const PATIENCE: Duration = Duration::from_secs(10);
 /// This many damaged pieces one after another, and there's nothing more to come.
 const BAD: u32 = 500;
+/// This many pieces past the end an MP3 says it has, and it's several put end to end: the first spoke for itself alone.
+const PAST: u32 = 5;
 
 /// A sound file, a little at a time as 48 kHz stereo.
 pub struct Sound {
@@ -343,6 +345,8 @@ struct Library {
     decoder: Box<dyn Decoder>,
     track: u32,
     base: Option<TimeBase>,
+    /// Pieces in a row that are past its end, as it says. More than an encoder leaves there, and it isn't its end.
+    past: u32,
 }
 
 fn library(format: Result<impl FormatReader + 'static, SymErr>) -> Result<Opened, String> {
@@ -354,7 +358,9 @@ fn library(format: Result<impl FormatReader + 'static, SymErr>) -> Result<Opened
     }
     let decoder = decoder(&params)?;
     let length = params.time_base.zip(params.n_frames).map(|(b, n)| seconds(b.calc_time(n)));
-    Ok((Box::new(Library { format: Box::new(format), decoder, track, base: params.time_base }), length))
+    // (An MP3 whose encoder left no word of itself: how long it is, is guessed from its first half second.)
+    let past = if params.delay.is_none() { PAST } else { 0 };
+    Ok((Box::new(Library { format: Box::new(format), decoder, track, base: params.time_base, past }), length))
 }
 
 fn decoder(params: &CodecParameters) -> Result<Box<dyn Decoder>, String> {
@@ -388,7 +394,14 @@ impl Kind for Library {
     fn next(&mut self) -> Option<Stretch> {
         let mut pcm = Vec::new();
         for _ in 0..BAD {
-            let p = self.format.next_packet().ok()?;
+            let mut p = self.format.next_packet().ok()?;
+            if self.past >= PAST {
+                p.trim_end = 0;
+            } else if p.dur == 0 && p.trim_end > 0 {
+                self.past += 1;
+            } else {
+                self.past = 0;
+            }
             // (Past a damaged bit, and what isn't its sound.)
             if p.track_id() == self.track
                 && let Some(rate) = decode(self.decoder.as_mut(), &p, &mut pcm)
@@ -606,10 +619,12 @@ struct Ogg {
     first: (usize, usize, usize),
     how: How,
     rate: u32,
-    /// Where what's heard first is, by the pages' count (samples).
+    /// Where the sound begins, by the pages' count (samples), and what's heard first.
+    base: i64,
     early: i64,
-    /// How far the sound's got.
+    /// How far the sound's got, and whether a page said so.
     at: i64,
+    told: bool,
     /// Damaged pieces since the last good one.
     bad: u32,
 }
@@ -638,7 +653,7 @@ impl Ogg {
     fn open(src: Src, from: u64) -> Result<Opened, String> {
         let pages = pages(&src, from).map_err(why)?;
         let ends = pages.iter().rev().map(|p| p.ends).find(|e| *e >= 0).unwrap_or(0);
-        let mut o = Ogg { src, pages, page: 0, cuts: Vec::new(), body: Vec::new(), cut: 0, off: 0, first: (0, 0, 0), how: How::opus(0)?, rate: RATE, early: 0, at: 0, bad: 0 };
+        let mut o = Ogg { src, pages, page: 0, cuts: Vec::new(), body: Vec::new(), cut: 0, off: 0, first: (0, 0, 0), how: How::opus(0)?, rate: RATE, base: 0, early: 0, at: 0, told: false, bad: 0 };
         if !o.load(0) {
             return Err(NOT_SOUND.into());
         }
@@ -659,6 +674,9 @@ impl Ogg {
             if !tables.starts_with(b"\x05vorbis") || !fair_tables(&tables[7..]) {
                 return Err(NOT_SOUND.into());
             }
+            // (The decoder reads these thirty and then the tables, one after the other: with more here, or less, it'd
+            // take for tables what wasn't measured.)
+            let head = head.get(..30).ok_or(NOT_SOUND)?.to_vec();
             o.rate = u32_at(&head, 12);
             o.how = How::library(codecs::CODEC_TYPE_VORBIS, [head, tables].concat())?;
         } else {
@@ -680,8 +698,17 @@ impl Ogg {
             return Err(NOT_SOUND.into());
         }
         o.first = (o.page, o.cut, o.off);
-        // One cut out of something longer (a radio's, say) doesn't count from nothing.
-        o.early += o.some().map_or(0, |(at, _)| at.max(0));
+        // One cut out of something longer (a radio's, say) doesn't count from nothing: the first page to say how far the
+        // sound's got tells.
+        for _ in 0..200 {
+            let counted = o.at;
+            let Some((at, _)) = o.some() else { break };
+            if o.told {
+                o.base = (at - counted).max(0);
+                break;
+            }
+        }
+        o.early += o.base;
         if !o.back() {
             return Err(NOT_SOUND.into());
         }
@@ -693,7 +720,7 @@ impl Ogg {
     fn back(&mut self) -> bool {
         let (page, cut, off) = self.first;
         let there = self.load(page);
-        (self.cut, self.off, self.at) = (cut, off, 0);
+        (self.cut, self.off, self.at) = (cut, off, self.base);
         self.how.reset();
         there
     }
@@ -775,11 +802,12 @@ impl Ogg {
         };
         let n = (pcm.len() / 2) as i64;
         let (mut at, mut next) = (self.at, self.at + n);
+        self.told = ends.is_some();
         if let Some(ends) = ends {
             if self.page + 1 == self.pages.len() {
                 // (The last piece is longer than the sound.)
                 pcm.truncate((ends - at).clamp(0, n) as usize * 2);
-            } else if ends >= next - STEP || (at == 0 && ends > 0) {
+            } else if ends >= next - STEP || (at == self.base && ends > self.base) {
                 // (Less than there is of it, on its first page: it begins that far into what's there.)
                 (at, next) = (ends - n, ends);
             }
@@ -1011,7 +1039,7 @@ mod tests {
     /// sample.
     #[test]
     fn an_oggs_pages_say_where_its_sound_is() {
-        for (many, base) in [(50, 0), (7, 0), (1, 0), (50, 123_456_789), (200, 0), (50, -14_000), (20, -5000)] {
+        for (many, base) in [(50, 0), (7, 0), (1, 0), (50, 123_456_789), (120, 123_456_789), (200, 0), (50, -14_000), (20, -5000)] {
             let mut s = Sound::open(Arc::new(Mem(tone(150, many, base, &[0; 8]))), "opus").unwrap();
             let whole = 150 * 960 - 312 - 100 + base.min(0) as i32;
             assert!((s.length.unwrap() - f64::from(whole) / 48_000.0).abs() < 1e-9, "{many} {base}: {:?}", s.length);

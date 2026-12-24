@@ -969,7 +969,7 @@ impl PyrApp {
                 avatar(ui.painter(), r.center(), 20.0, &m.author, &name, false, theme::MAIN(), face);
                 self.profile_toggle(&pic, &key, &m.author);
                 // Right-click: what you can do with them, as in the voice channel.
-                pic.context_menu(|ui| {
+                egui::Popup::context_menu(&pic).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                     crate::menu::style(ui);
                     if self.person_options(ui, st, s, &m.author, acts) {
                         ui.close();
@@ -984,7 +984,7 @@ impl PyrApp {
                         let col = author.map(|a| name_color(s, &m.author, a.role)).unwrap_or(theme::TEXT());
                         let named = ui.add(egui::Label::new(RichText::new(&name).font(theme::bold_font(14.5)).color(col)).sense(Sense::click()));
                         self.profile_toggle(&named, &key, &m.author);
-                        named.context_menu(|ui| {
+                        egui::Popup::context_menu(&named).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                             crate::menu::style(ui);
                             if self.person_options(ui, st, s, &m.author, acts) {
                                 ui.close();

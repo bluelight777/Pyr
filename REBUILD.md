@@ -732,6 +732,20 @@ else is on it. Blue: "same with youtube videos, allow them to play within PYr".
   conversation was opened. So how a file is read was written again, under his player and his card, which are as they were
   (`songs::read`). It also goes where it's told to in an ADPCM WAV (Symphonia's reader goes past the end of one), knows
   how long an AAC file is, and plays a song from the disk instead of keeping all of it in memory.
+- **Read by two others**, who had written none of it, before it went out: one the app, one the engine. Each thing they
+  found was checked against the code, put right, and has a test where one can be made that fails without it:
+  - A sound file of 163 bytes still stopped Pyr: a Vorbis file's tables were measured, but not what its first piece had
+    after the thirty bytes it should have, which the decoder reads straight on into. And an M4A that says its sound comes
+    once a second took 1.7 GB on Linux.
+  - An MP3 with no word of its length in it was cut short (its length is guessed from its first half second: a test's six
+    seconds played as two), and so was one made of several end to end.
+  - With 25 songs near the window, each new one put the last one out, and it was fetched again, for ever.
+  - A skin's pointers were half their size on a Wayland screen at 200%, and one made of a bare line could have closed Pyr
+    there; and one could stay after its skin was off.
+  - The noise card kept the window painting sixty times a second while it waited behind Settings; "double-click for 100%"
+    closed three of the menus that say it; a song went on after its message was deleted; a server that's gone kept every
+    other song from coming; and the ear listened at a low priority, so on a very busy PC the call could have had to wait
+    for it.
 
 0.16.26 (Dec 23): YouTube plays in the chat; updates that bring only what changed; forwarding; corrections
 people can see; and all of 0.16.25, which never went out. Blue: "same with youtube videos, allow them to play

@@ -4,7 +4,7 @@
 //! hundred bytes could have the decoders ask for more memory than any PC has, which ends a program there and then.)
 //!
 //! `tests/media/song.*`: a second of nothing, a second of 440 Hz, a second of 880 Hz, made with ffmpeg, with a title, a
-//! cover and a long comment in those that can have them.
+//! cover and a long comment in those that can have them. (`song-vbr.mp3`: a second of hiss and five of 440 Hz.)
 //!
 //! More of them: `PYR_SONG_ROUNDS=200000 PYR_SONG_SEED=7 cargo test --release -p pyr-engine --test song_files -- --nocapture`.
 
@@ -165,6 +165,28 @@ fn every_kind_plays_and_goes_where_its_told_to() {
     }
 }
 
+/// An MP3 is as long as it is, whatever it says: with no word of how long (it's guessed from its first half second then),
+/// and two put end to end (the first says how long it is by itself).
+#[test]
+fn an_mp3_plays_to_its_end() {
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    let mp3 = songs().into_iter().find(|s| s.0 == "song.mp3").unwrap().2;
+    let tags = 10 + mp3[6..10].iter().fold(0, |n, b| n << 7 | *b as usize);
+    // (Its first frame says how long it is, and has no sound.)
+    let frame = 144 * 64_000 / 44_100 + usize::from(mp3[tags + 2] >> 1 & 1);
+    assert!(mp3[tags] == 0xff && mp3[tags + frame] == 0xff);
+    let secs = |b: &[u8]| measure(&mut open(b, "mp3").unwrap()).unwrap().0;
+    let bare = secs(&mp3[tags + frame..]);
+    assert!((bare - 3.05).abs() < 0.08, "with no word of how long: {bare} s");
+    // (The guess is what its first half second would come to. Of this one, six seconds long, that's a loud hiss and the
+    // rest a quiet tone, in far fewer bytes.)
+    let vbr = secs(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/media/song-vbr.mp3")).unwrap());
+    assert!((vbr - 6.05).abs() < 0.1, "a variable one: {vbr} s");
+    // (The second's own first frame and its tags go by; the first's last few hundredths of a second aren't its sound.)
+    let two = secs(&[&mp3[..], &mp3[tags..]].concat());
+    assert!((two - 6.0).abs() < 0.2, "two end to end: {two} s");
+}
+
 /// What a file says it has isn't believed: these say they've four thousand million of something. Those that have a sound
 /// all the same still play it.
 #[test]
@@ -187,11 +209,25 @@ fn a_file_that_lies_takes_no_more_than_another() {
         b[at..at + 4].copy_from_slice(&[0xff; 4]);
         b
     };
-    let plays = [("wav", wav(16, 1, &list)), ("flac", lying.clone()), ("flac", [&id3[..], &lying].concat()), ("mp3", [&id3[..], &of("song.mp3")].concat()), ("aac", [&id3[..], &of("song.aac")].concat())];
+    // An Ogg whose first piece goes on past what it says of itself, into a table of eight million entries (a gigabyte):
+    // the decoder reads the one straight after the other. (Found by an outside reader of 0.16.27.) And one that ends short.
+    let ogg = of("song.ogg");
+    assert!(ogg[27] == 30 && ogg[28..].starts_with(b"\x01vorbis"));
+    let table = b"\x05vorbis\x00\x42\x43\x56\x1f\x00\x00\x00\x80\x2d\x00\x00\x60\0\0\0\0\0\0\0\0\0";
+    let long = [&ogg[..27], &[30 + table.len() as u8], &ogg[28..58], table, &ogg[58..]].concat();
+    let short = [&ogg[..27], &[20], &ogg[28..48], &ogg[58..]].concat();
+    // An M4A that says its sound comes once a second, and nothing else of it: a gigabyte at 48,000.
+    let mut slow = m4a.clone();
+    let a = at(b"mp4a");
+    slow[a + 28..a + 32].copy_from_slice(&[0, 1, 0, 0]);
+    let e = a + slow[a..].windows(4).position(|w| w == b"esds").unwrap();
+    let five = e + slow[e..].windows(2).position(|w| w[0] == 5 && (w[1] == 0x80 || w[1] < 8)).unwrap();
+    slow[five] = 0x0f;
+    let plays = [("wav", wav(16, 1, &list)), ("flac", lying.clone()), ("flac", [&id3[..], &lying].concat()), ("mp3", [&id3[..], &of("song.mp3")].concat()), ("aac", [&id3[..], &of("song.aac")].concat()), ("ogg", long)];
     // An M4A's own tables; and one whose rate is nothing.
     let mut none = wav(16, 1, &[]);
     none[24..28].fill(0);
-    let not = [("m4a", with(at(b"stsz") + 12)), ("m4a", with(at(b"stsc") + 8)), ("wav", none), ("wav", b"RIFF\xff\xff\xff\xffWAVEdata\xff\xff\xff\xff".to_vec()), ("flac", [b"fLaC\x84\xff\xff\xff".as_slice(), &[0; 100]].concat()), ("ogg", b"OggS\0\x02".to_vec()), ("aac", vec![0xff, 0xf1, 0x50])];
+    let not = [("ogg", short), ("m4a", slow), ("m4a", with(at(b"stsz") + 12)), ("m4a", with(at(b"stsc") + 8)), ("wav", none), ("wav", b"RIFF\xff\xff\xff\xffWAVEdata\xff\xff\xff\xff".to_vec()), ("flac", [b"fLaC\x84\xff\xff\xff".as_slice(), &[0; 100]].concat()), ("ogg", b"OggS\0\x02".to_vec()), ("aac", vec![0xff, 0xf1, 0x50])];
     for (want, (ext, b)) in plays.iter().map(|p| (true, p)).chain(not.iter().map(|p| (false, p))) {
         let (before, began) = (start_counting(), Instant::now());
         let got = open(b, ext).and_then(|mut s| measure(&mut s));

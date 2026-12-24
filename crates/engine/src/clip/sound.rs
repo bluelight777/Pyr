@@ -63,6 +63,11 @@ impl Sound {
             return Ok((when, &self.out));
         }
         let when = self.held.pop_front().unwrap_or(when);
+        // (Damaged too: brought to 48 kHz, a moment of a sound that says it's one a second would be a gigabyte.)
+        if !(2_000..=768_000).contains(&rate) {
+            self.bad += 1;
+            return if self.bad > 50 { Err("it's at no rate sound comes at".into()) } else { Ok((when, &self.out)) };
+        }
         self.bad = 0;
         if self.rate.as_ref().is_none_or(|r| r.0 != rate) {
             self.rate = Some((rate, Resampler::new(rate, 48_000), Resampler::new(rate, 48_000)));

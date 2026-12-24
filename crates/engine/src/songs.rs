@@ -32,6 +32,8 @@ pub const BARS: usize = 72;
 const BARS_MAX_SECS: f64 = 1200.0;
 /// Nor one that takes this long to go through (a slow PC, or a file that's made to).
 const LOOK: Duration = Duration::from_secs(20);
+/// Eight megabytes of one take this long at most (it's given up on, so the others can come).
+const A_PART: Duration = Duration::from_secs(300);
 /// Paused this long, a song lets go of its file, its decoder and the speakers.
 const REST: Duration = Duration::from_secs(20);
 
@@ -113,10 +115,9 @@ pub(crate) struct Songs {
 
 impl Songs {
     fn view(&self, id: &str) -> Option<View> {
-        let mut map = self.map.lock();
-        let c = map.get_mut(id)?;
+        let map = self.map.lock();
+        let c = map.get(id)?;
         let now = self.now.lock().clone().filter(|p| p.id == id);
-        c.used = Instant::now();
         Some(View {
             loading: c.loading.then(|| c.sent.parts.done()),
             ready: !c.loading && c.failed.is_none(),
@@ -145,15 +146,25 @@ impl Songs {
         }
     }
 
-    /// Lets go of the ones wanted longest ago, past `KEEP`.
-    fn make_room(&self) {
+    /// Lets go of the ones wanted longest ago, past `KEEP`, of those not wanted since `began`. (All of them that are near
+    /// the window are kept, however many: one let go of there would be fetched again at once, in place of another.)
+    fn make_room(&self, began: Instant) {
         let playing = self.now.lock().as_ref().map(|p| p.id.clone());
         let mut map = self.map.lock();
         while map.len() > KEEP {
-            let old = map.iter().filter(|(id, c)| !c.loading && Some(*id) != playing.as_ref()).min_by_key(|(_, c)| c.used).map(|(id, _)| id.clone());
+            let old = map.iter().filter(|(id, c)| !c.loading && c.used < began && Some(*id) != playing.as_ref()).min_by_key(|(_, c)| c.used).map(|(id, _)| id.clone());
             let Some(id) = old else { return };
             map.remove(&id);
         }
+    }
+
+    /// A message is gone, and its files with it: a song of it that's playing stops (nothing would be left to stop it with).
+    pub(crate) fn gone(&self, files: &[Attachment]) {
+        let of_it = |id: &str| files.iter().any(|a| a.id == id);
+        if self.now.lock().as_ref().is_some_and(|p| of_it(&p.id)) {
+            self.stop();
+        }
+        self.map.lock().retain(|id, _| !of_it(id));
     }
 }
 
@@ -161,6 +172,18 @@ impl Engine {
     /// A song sent in a conversation, as it is now. (None: it hasn't been asked for.)
     pub fn song(&self, id: &str) -> Option<View> {
         self.shared.songs.view(id)
+    }
+
+    /// A song's card is near the window: it's kept (see `songs_laid_out`).
+    pub fn song_near(&self, id: &str) {
+        if let Some(c) = self.shared.songs.map.lock().get_mut(id) {
+            c.used = Instant::now();
+        }
+    }
+
+    /// The window's laid out (it was begun at `began`): songs that weren't near it can be let go of.
+    pub fn songs_laid_out(&self, began: Instant) {
+        self.shared.songs.make_room(began);
     }
 
     /// Whether a song's on its way (one at a time comes by itself).
@@ -184,7 +207,6 @@ impl Engine {
         }
         let song = Song { ext: extension(&a.name), sent: sent.clone(), used: Instant::now(), loading: true, failed: None, length: 0.0, bars: Default::default(), at: 0.0, play_when_here: play };
         songs.map.lock().insert(a.id.clone(), song);
-        songs.make_room();
         let (shared, id, ext) = (self.shared.clone(), a.id.clone(), extension(&a.name));
         let spawned = std::thread::Builder::new().name("pyr-song-look".into()).spawn(move || {
             // All of it comes first: a song never waits for the rest of itself. (Going through it gives way to
@@ -193,7 +215,7 @@ impl Engine {
                 crate::ear::gently();
                 measure(&mut Sound::open(sent.parts.clone(), &ext)?)
             };
-            let looked = sent.parts.all().map_err(|t| t.words()).and_then(|()| std::thread::scope(|s| s.spawn(look).join()).unwrap_or_else(|_| Err("Pyr can't read that sound file.".into())));
+            let looked = sent.parts.all(A_PART).map_err(|t| t.words()).and_then(|()| std::thread::scope(|s| s.spawn(look).join()).unwrap_or_else(|_| Err("Pyr can't read that sound file.".into())));
             sent.parts.rest();
             let mut play = false;
             if let Some(c) = shared.songs.map.lock().get_mut(&id) {

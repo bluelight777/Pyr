@@ -345,7 +345,8 @@ fn open(shared: &Shared, call: &Call) -> Result<Option<Mic>, String> {
 
 /// Listens till there's something to tell, the time's up, or it's told to stop. Says why it stopped.
 fn listen(shared: &Weak<Shared>, inside: &Arc<Inside>) -> Option<String> {
-    gently();
+    // (At the ordinary priority: it looks at the call's own things now and then, and set aside in the middle of that, on a
+    // busy PC, the call would wait for it.)
     let mut room = Room::new();
     let mut mic: Option<Mic> = None;
     let mut call: Option<Call> = None;

@@ -707,6 +707,8 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                         for a in &m.attachments {
                             files.forget(&a.id);
                         }
+                        drop(files);
+                        shared.songs.gone(&m.attachments);
                     }
                     log.remove(message_id);
                 }

@@ -43,6 +43,9 @@ impl PyrApp {
         }
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width().min(CARD.x), CARD.y), Sense::hover());
         let near = self.ui.load_rect.is_none_or(|n| n.intersects(r));
+        if near {
+            self.engine.song_near(&a.id);
+        }
         let small = a.size <= LOOK || (a.size <= LOOK_FREE && st.call.is_none());
         if view.is_none() && near && small && !self.engine.songs_busy() {
             self.engine.load_song(&s.key, a, false);
@@ -188,7 +191,8 @@ impl PyrApp {
 
     /// Once the window's laid out: how loud it is, and a song whose conversation's been left stops there (nothing
     /// would be there to stop it with).
-    pub(crate) fn songs_after(&mut self, st: &AppState) {
+    pub(crate) fn songs_after(&mut self, st: &AppState, began: std::time::Instant) {
+        self.engine.songs_laid_out(began);
         if self.song_place.is_none() {
             return;
         }
