@@ -275,8 +275,9 @@ impl PyrApp {
     /// The Bomb Pot card in the sit & gos (0.13.4; 50,000 and 100,000 where the server has
     /// them, 0.13.6; the seats' pictures, 0.13.7), as 0.13.28 draws it, measured off its screen
     /// at 1100, 1280 and 1600 wide: what it is, a Play button for each buy-in, the one I'm
-    /// waiting in (Leave, its five seats, the bots' countdown), or the one I'm playing.
-    pub fn time_bomb_card(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+    /// waiting in (Leave, its five seats, the bots' countdown), or the one I'm playing. At
+    /// least `least` high; how high it'd be by itself.
+    pub fn time_bomb_card(&mut self, ui: &mut egui::Ui, s: &ServerView, least: f32) -> f32 {
         let me = s.me.as_ref().map(|m| m.user_id.clone()).unwrap_or_default();
         // Mine: waiting or playing (the views the server sends me as I'm in it).
         let mine: Option<TourneyView> = s
@@ -289,6 +290,7 @@ impl PyrApp {
         let buy_ins = if s.has(pyr_proto::control::BIG_BOMB_POTS_FEATURE) { &BOMB_BUY_INS[..] } else { &BOMB_BUY_INS[..SMALL_BOMB_BUY_INS] };
         let playing_now = s.poker.tourneys.as_ref().map(|l| l.iter().filter(|x| x.rules.bomb.is_some() && x.phase == TourneyPhase::Running).count()).unwrap_or(0);
         let ctx = ui.ctx().clone();
+        let mut high = 0.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(28.0);
@@ -305,7 +307,9 @@ impl PyrApp {
                 col::TEXT,
                 w * 0.46,
             );
-            let by = (86.0 + desc.size().y + 16.0).max(150.0);
+            let own = (86.0 + desc.size().y + 16.0).max(150.0);
+            high = own + 70.0;
+            let by = own.max(least - 70.0);
             let (r, _) = ui.allocate_exact_size(vec2(w, by + 70.0), Sense::hover());
             let p = ui.painter().clone();
             let kicker = if playing_now > 0 { format!("SIT & GO · {playing_now} GOING OFF NOW") } else { format!("SIT & GO · {BOMB_SEATS} PLAYERS") };
@@ -317,7 +321,7 @@ impl PyrApp {
             match &mine {
                 Some(v) if v.phase == TourneyPhase::Registering => {
                     let b = Rect::from_min_size(pos2(x, c - 18.0), vec2(90.0, 36.0));
-                    if ui.put(b, egui::Button::new("Leave").corner_radius(theme::r(10))).on_hover_text("Your buy-in back").clicked() {
+                    if look::dark_button(ui, b, ("leave", v.id), "Leave", 15.0).on_hover_text("Your buy-in back").clicked() {
                         self.engine.poker(&s.key, ToServer::TourneyUnregister { id: v.id });
                     }
                     // The seats: who's in (their pictures in an ember ring), and the empty ones.
@@ -380,6 +384,7 @@ impl PyrApp {
                 }
             }
         });
+        high
     }
 
     /// At a Bomb Pot's table: the wheel while it spins, then the fuse and the prize over the

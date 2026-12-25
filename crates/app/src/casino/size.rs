@@ -490,6 +490,63 @@ mod tests {
         }
     }
 
+    /// The middle button scrolls a page at any size (see `glide.rs`): as many of its lines for as far as the pointer's gone, wherever in the window it's
+    /// gone to; and the click that ends it is nobody's.
+    #[test]
+    fn the_middle_button_scrolls_it() {
+        let button = |button, pressed, pos| Event::PointerButton { pos, button, pressed, modifiers: Default::default() };
+        let mut far = Vec::new();
+        for by in [1.0, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            egui::Context::set_immediate_viewport_renderer(|ctx, mut v| assert!(eframe::inner::render(ctx, v.ids.this, &mut *v.viewport_ui_cb)));
+            let (mut glide, mut t, mut offset, mut clicks) = (crate::glide::Glide::default(), 0.0, 0.0, 0);
+            let mut frames = |n: usize, mut events: Vec<Event>| {
+                for _ in 0..n {
+                    t += 1.0 / 60.0;
+                    let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))), time: Some(t), events: std::mem::take(&mut events), ..Default::default() };
+                    glide.hear(ctx.cumulative_pass_nr(), &mut raw);
+                    let mut out = ctx.run(raw, |ctx| {
+                        egui::SidePanel::left("beside").exact_width(400.0).show(ctx, |ui| ui.label("A channel"));
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                            page_at(ui, by, |ui| {
+                                let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+                                let out = glide.scrolls(area).show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    for i in 0..400 {
+                                        clicks += u32::from(ui.button(format!("line {i}")).clicked());
+                                    }
+                                    glide.here(ui, "page");
+                                });
+                                offset = out.state.offset.y;
+                            });
+                        });
+                    });
+                    eframe::inner::settle(&mut out);
+                }
+                (offset, clicks)
+            };
+            let from = pos2(420.0, 300.0);
+            frames(3, vec![Event::PointerMoved(from)]);
+            frames(1, vec![button(egui::PointerButton::Middle, true, from)]);
+            assert_eq!(frames(20, vec![button(egui::PointerButton::Middle, false, from)]), (0.0, 0), "{by}: nothing moves till the pointer does");
+            let one = frames(40, vec![Event::PointerMoved(pos2(420.0, 400.0))]).0;
+            // (Over what's beside the page: it's as far down as it was.)
+            let two = frames(40, vec![Event::PointerMoved(pos2(100.0, 400.0))]).0;
+            assert!(one > 300.0 && (two - 2.0 * one).abs() < 60.0, "{by}: {one}, {two}");
+            let up = frames(10, vec![Event::PointerMoved(pos2(420.0, 180.0))]).0;
+            assert!(up < two - 50.0, "{by}: {two}, {up}");
+            frames(1, vec![button(egui::PointerButton::Primary, true, from)]);
+            let over = frames(2, vec![button(egui::PointerButton::Primary, false, from)]);
+            assert_eq!(frames(30, vec![]), (over.0, 0), "{by}: it ended, and nothing was clicked");
+            frames(2, vec![Event::PointerMoved(from)]);
+            frames(1, vec![button(egui::PointerButton::Primary, true, from)]);
+            assert_eq!(frames(2, vec![button(egui::PointerButton::Primary, false, from)]).1, 1, "{by}: the next click's a click");
+            far.push(one);
+        }
+        assert!(far.iter().all(|f| (f - far[0]).abs() < 30.0), "{far:?}");
+    }
+
     fn texts(out: &egui::FullOutput) -> Vec<(String, Rect, f32)> {
         fn walk(s: &Shape, out: &mut Vec<(String, Rect, f32)>) {
             match s {

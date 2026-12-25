@@ -16,12 +16,16 @@ pub struct Glide {
     on: Option<On>,
     /// The button whose click ended it: its letting go is nobody's either.
     ended_by: Option<PointerButton>,
+    /// Where in the window the middle button last went down. (A page at a size of its own, the casino's, has places of its own.)
+    down_at: Option<Pos2>,
 }
 
 struct On {
     /// Which list.
     list: Id,
+    /// Where it was clicked: in the window, and where that is on the page the list's on.
     from: Pos2,
+    mark: Pos2,
     /// Where the pointer is now. (Nobody else is told while it glides: what goes by under it isn't being pointed at.)
     at: Pos2,
     hidden: bool,
@@ -49,6 +53,11 @@ fn speed(far: f32) -> f32 {
 impl Glide {
     /// Before anything else hears what the mouse and the keyboard did.
     pub fn hear(&mut self, pass: u64, raw: &mut egui::RawInput) {
+        for e in &raw.events {
+            if let Event::PointerButton { pos, button: PointerButton::Middle, pressed: true, .. } = e {
+                self.down_at = Some(*pos);
+            }
+        }
         let was = self.on.as_ref().map(|o| o.at);
         if self.on.as_ref().is_some_and(|o| pass > o.drawn + 3) {
             self.on = None;
@@ -106,6 +115,11 @@ impl Glide {
         }
     }
 
+    /// A list or a page that can glide, before it's shown (see [`list`]); it's as it was while it doesn't.
+    pub fn scrolls(&self, area: egui::ScrollArea) -> egui::ScrollArea {
+        if self.on.is_some() { area.animated(false) } else { area }
+    }
+
     /// Where the middle button's just gone down in the list `ui` is in, if it's there and nothing's over it.
     pub fn pressed(ui: &egui::Ui) -> Option<Pos2> {
         let ctx = ui.ctx();
@@ -118,11 +132,13 @@ impl Glide {
     /// Pyr's lists is pressed by that button but a link in a message, which the chat sees to.
     pub fn here(&mut self, ui: &mut egui::Ui, salt: impl std::hash::Hash) {
         let (ctx, list) = (ui.ctx().clone(), Id::new(("glide", salt)));
-        let pass = ctx.cumulative_pass_nr();
+        // (The window's own passes, whichever page this is.)
+        let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
         if self.on.is_none()
-            && let Some(from) = Glide::pressed(ui)
+            && let Some(mark) = Glide::pressed(ui)
         {
-            self.on = Some(On { list, from, at: from, hidden: false, held: true, went: false, over: 0.0, drawn: pass });
+            let from = self.down_at.unwrap_or(mark);
+            self.on = Some(On { list, from, mark, at: from, hidden: false, held: true, went: false, over: 0.0, drawn: pass });
             // (A list's also dragged about by whatever button's down on it, the other way.)
             ctx.stop_dragging();
         }
@@ -140,7 +156,7 @@ impl Glide {
             ui.scroll_with_delta_animation(vec2(0.0, -by), egui::style::ScrollAnimation::none());
         }
         ctx.set_cursor_icon(CursorIcon::AllScroll);
-        mark(&ctx, on.from, far);
+        mark(&ctx, on.mark, far);
         ctx.request_repaint();
     }
 }

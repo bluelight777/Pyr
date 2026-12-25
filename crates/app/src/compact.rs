@@ -1276,7 +1276,7 @@ impl PyrApp {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::inner(theme::SIDE(), false)).inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 0 }))
             .show_inside(ui, |ui| self.compact_head(ui, st, s.as_ref(), acts));
-        egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false]).show(ui, |ui| {
+        self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false])).show(ui, |ui| {
             ui.add_space(8.0);
             self.waiting_rows(ui, st);
             match &st.call {
@@ -1287,7 +1287,10 @@ impl PyrApp {
                     }
                 }
             }
-            let Some(s) = &s else { return };
+            let Some(s) = &s else {
+                self.ui.glide.here(ui, "compact-list");
+                return;
+            };
             if let Some((text, failed)) = crate::app::short_status(&s.status) {
                 egui::Frame::new().fill(if failed { Color32::from_rgb(0x4a, 0x1f, 0x1f) } else { theme::ELEV() }).inner_margin(10).corner_radius(theme::r(10)).outer_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1298,6 +1301,7 @@ impl PyrApp {
                 });
             }
             self.channel_list(ui, st, s, true, acts);
+            self.ui.glide.here(ui, "compact-list");
         });
     }
 
@@ -2051,10 +2055,11 @@ impl PyrApp {
         if self.compact.friends {
             self.friends_page(ui, st, acts);
         } else {
-            egui::ScrollArea::vertical().id_salt("compact-messages").auto_shrink([false, false]).show(ui, |ui| {
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("compact-messages").auto_shrink([false, false])).show(ui, |ui| {
                 ui.add_space(8.0);
                 self.conversations(ui, st, acts);
                 ui.add_space(8.0);
+                self.ui.glide.here(ui, "compact-messages");
             });
         }
     }

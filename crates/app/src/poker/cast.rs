@@ -782,7 +782,7 @@ impl PyrApp {
             p.galley(pos2(left, top + 52.0), words, col::TEXT);
             let list = Rect::from_min_max(pos2(left, list_top), pos2(left + w + 14.0, whole.bottom()));
             let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(list));
-            egui::ScrollArea::vertical().id_salt("cast-list").auto_shrink([false, false]).show(&mut ui2, |ui| {
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("cast-list").auto_shrink([false, false])).show(&mut ui2, |ui| {
                 let cols = ((w + 10.0) / 138.0).floor().clamp(3.0, 8.0) as usize;
                 let cw = w / cols as f32;
                 for (i, set) in SETS.iter().enumerate() {
@@ -834,6 +834,7 @@ impl PyrApp {
                 ui.add_space(30.0);
                 // (Those further down after the ones that are in sight.)
                 everybody_ready(ctx);
+                self.ui.glide.here(ui, "cast");
             });
         });
     }

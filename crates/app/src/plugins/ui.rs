@@ -395,13 +395,16 @@ impl PyrApp {
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(8.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.plugins.tab {
-                Tab::Library => match self.plugins.detail.clone() {
-                    Some(id) => self.plugin_detail(ui, &id, st, acts),
-                    None => self.library_grid(ui, st, acts),
-                },
-                Tab::Installed => self.installed_list(ui, st, acts),
-                Tab::Make => self.make_your_own(ui, st, acts),
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
+                match self.plugins.tab {
+                    Tab::Library => match self.plugins.detail.clone() {
+                        Some(id) => self.plugin_detail(ui, &id, st, acts),
+                        None => self.library_grid(ui, st, acts),
+                    },
+                    Tab::Installed => self.installed_list(ui, st, acts),
+                    Tab::Make => self.make_your_own(ui, st, acts),
+                }
+                self.ui.glide.here(ui, "apps");
             });
         });
     }
@@ -444,16 +447,19 @@ impl PyrApp {
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(8.0);
-            egui::ScrollArea::vertical().id_salt("skins-page").auto_shrink([false, false]).show(ui, |ui| match self.plugins.skins_tab {
-                SkinsTab::Gallery => match self.plugins.skin_detail.clone() {
-                    Some(id) => self.skin_detail(ui, &id, st, acts),
-                    None => self.skins_gallery(ui, st, acts),
-                },
-                SkinsTab::Yours => {
-                    ui.set_max_width(980.0);
-                    self.yours_list(ui, st, acts);
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("skins-page").auto_shrink([false, false])).show(ui, |ui| {
+                match self.plugins.skins_tab {
+                    SkinsTab::Gallery => match self.plugins.skin_detail.clone() {
+                        Some(id) => self.skin_detail(ui, &id, st, acts),
+                        None => self.skins_gallery(ui, st, acts),
+                    },
+                    SkinsTab::Yours => {
+                        ui.set_max_width(980.0);
+                        self.yours_list(ui, st, acts);
+                    }
+                    SkinsTab::Make => self.make_skin(ui, st, acts),
                 }
-                SkinsTab::Make => self.make_skin(ui, st, acts),
+                self.ui.glide.here(ui, "skins");
             });
         });
     }

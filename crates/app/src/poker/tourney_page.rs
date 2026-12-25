@@ -107,7 +107,7 @@ impl PyrApp {
         p.galley(pos2(b.right() + 16.0, bar.center().y - g.size().y / 2.0), g, look::SAID);
         let page = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(page));
-        egui::ScrollArea::vertical().id_salt(("tourney", id)).auto_shrink([false, false]).show(&mut pui, |ui| {
+        self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt(("tourney", id)).auto_shrink([false, false])).show(&mut pui, |ui| {
             ui.add_space(22.0);
             let wide = ui.available_width() - 2.0 * SIDE;
             let stats = numbers(&v);
@@ -155,6 +155,7 @@ impl PyrApp {
                 self.whos_in_it(ui, s, &v, &me);
             }
             ui.add_space(30.0);
+            self.ui.glide.here(ui, "tourney");
         });
     }
 

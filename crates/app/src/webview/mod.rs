@@ -132,6 +132,9 @@ pub enum Do {
     Run(String),
     /// Whether anyone can see it (it plays on, but no pictures are taken).
     Watched(bool),
+    /// (To see what becomes of one whose thread is held up, as it may be in the browser.)
+    #[cfg(test)]
+    Stuck(std::time::Duration),
 }
 
 /// What it says.

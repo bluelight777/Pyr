@@ -376,7 +376,7 @@ impl PyrApp {
                     ui.label(RichText::new("Nobody by that name in your servers.").color(theme::DIM()));
                     return;
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.ui.glide.scrolls(egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
                     for f in found {
                         let sub = f.says.as_deref().unwrap_or(f.presence().label());
                         let rel = st.relation(&f.uid);
@@ -402,6 +402,7 @@ impl PyrApp {
                             }
                         });
                     }
+                    self.ui.glide.here(ui, "add-friend");
                 });
                 return;
             }
@@ -434,7 +435,7 @@ impl PyrApp {
                 });
                 return;
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
                 for (uid, kind) in rows {
                     let f = people.iter().find(|f| f.uid == uid);
                     let fallback = Friend { uid: uid.clone(), name: st.name_of(&uid), online: false, idle: false, dnd: false, afk: false, says: None, servers: Vec::new() };
@@ -484,6 +485,7 @@ impl PyrApp {
                         }
                     });
                 }
+                self.ui.glide.here(ui, "friends");
             });
         });
     }

@@ -799,7 +799,7 @@ impl PyrApp {
         // (From under the title, not from half way down it: what's scrolled up showed beside it, cut off.)
         let scroll = Rect::from_min_max(pos2(body.left(), title_y + 19.0), pos2(body.right() - 4.0, body.bottom() - 4.0));
         let mut page_ui = ui.new_child(UiBuilder::new().max_rect(scroll).layout(Layout::top_down(Align::Min)));
-        egui::ScrollArea::vertical().id_salt(("settings-page", t)).auto_shrink([false, false]).show(&mut page_ui, |ui| {
+        self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt(("settings-page", t)).auto_shrink([false, false])).show(&mut page_ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin { left: 40, right: 28, top: 9, bottom: 28 }).show(ui, |ui| {
                 ui.set_width((ui.available_width() - 40.0).min(PAGE_W));
                 let s = ui.spacing_mut();
@@ -820,6 +820,7 @@ impl PyrApp {
                     _ => about_click = self.about_page(ui, &mut draft, acts),
                 }
             });
+            self.ui.glide.here(ui, "settings");
         });
         // What's scrolled up fades under the title, rather than being cut off.
         let fade = Rect::from_min_max(scroll.min, pos2(scroll.right() - 12.0, scroll.top() + 14.0));

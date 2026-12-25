@@ -94,6 +94,8 @@ pub struct PokerUi {
     pub buy_in: Option<(TableId, usize, u64)>,
     /// Adding chips: (table, chips).
     pub top_up: Option<(TableId, u64)>,
+    /// How high the higher of the two sit and go cards is, where they're side by side.
+    pub sit_go_high: f32,
     pub pre: PreAction,
     /// The hand the pre-action was ticked in (it's forgotten at the next).
     pub pre_hand: Option<u64>,
@@ -564,7 +566,7 @@ impl PyrApp {
             self.poker.casino.jump = None;
             scroll = scroll.vertical_scroll_offset(0.0);
         }
-        scroll.show(&mut pui, |ui| {
+        self.ui.glide.scrolls(scroll).show(&mut pui, |ui| {
             // (The page's own width, kept for what's under today's missions: on a narrow window
             // they run past its edge, as 0.13.28's do, and mustn't widen the page with them.)
             let page_w = ui.available_width();
@@ -592,6 +594,7 @@ impl PyrApp {
                 Tab::Cms => self.cms_page(ui, s),
             });
             ui.add_space(30.0);
+            self.ui.glide.here(ui, "casino");
         });
         // Someone's big win, at the bar's foot (3 points higher than on a game's page under its
         // own bar, as 0.13.28's: y 61 to 97 at the top of a window).
@@ -621,10 +624,25 @@ impl PyrApp {
         // (Bounty Poker where the server has it, 0.13.6.)
         let bounty = s.has(pyr_proto::control::BOUNTY_POKER_FEATURE);
         part_head(ui, "Sit & go", if bounty { "Five seats and one fuse, or six seats and a price on every head" } else { "Five seats, one fuse" }, None);
-        self.time_bomb_card(ui, s);
-        if bounty {
-            ui.add_space(14.0);
-            self.bounty_card(ui, s);
+        if bounty && ui.available_width() >= 1560.0 {
+            // (Side by side in a wide window, one as high as the other: each across all of it was a hole with words at one end and a picture at the other.)
+            const GAP: f32 = 14.0;
+            let (at, w, least) = (ui.cursor().min, ui.available_width(), self.poker.sit_go_high);
+            let each = (w - 56.0 - GAP) / 2.0;
+            let mut high = 0.0f32;
+            for n in 0..2 {
+                let r = Rect::from_min_size(at + vec2(n as f32 * (each + GAP), 0.0), vec2(each + 56.0, 2_000.0));
+                let mut half = ui.new_child(egui::UiBuilder::new().id_salt(("sit and go", n)).max_rect(r).layout(egui::Layout::top_down(egui::Align::Min)));
+                high = high.max(if n == 0 { self.time_bomb_card(&mut half, s, least) } else { self.bounty_card(&mut half, s, least) });
+            }
+            self.poker.sit_go_high = high;
+            ui.allocate_space(vec2(w, high.max(least)));
+        } else {
+            self.time_bomb_card(ui, s, 0.0);
+            if bounty {
+                ui.add_space(14.0);
+                self.bounty_card(ui, s, 0.0);
+            }
         }
         ui.add_space(24.0);
         let manage = s.can(pyr_proto::control::perm::MANAGE_SERVER);

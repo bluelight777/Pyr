@@ -539,7 +539,10 @@ impl PyrApp {
     /// Leave group.
     pub(crate) fn group_members_panel(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, g: &Group, acts: &mut Vec<Act>) {
         // (Scrolls: under a call there's less room.)
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| self.group_members_list(ui, st, s, g, acts));
+        self.ui.glide.scrolls(egui::ScrollArea::vertical().auto_shrink(false)).show(ui, |ui| {
+            self.group_members_list(ui, st, s, g, acts);
+            self.ui.glide.here(ui, "group-members");
+        });
     }
 
     fn group_members_list(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, g: &Group, acts: &mut Vec<Act>) {

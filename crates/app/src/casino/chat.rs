@@ -120,7 +120,7 @@ impl PyrApp {
             // The lines.
             let list = Rect::from_min_max(r.left_top() + vec2(10.0, 56.0), r.right_bottom() - vec2(10.0, 54.0));
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list));
-            egui::ScrollArea::vertical().id_salt("casino-chat-lines").stick_to_bottom(true).auto_shrink([false, false]).show(&mut lui, |ui| {
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("casino-chat-lines").stick_to_bottom(true).auto_shrink([false, false])).show(&mut lui, |ui| {
                 ui.set_width(list.width() - 12.0);
                 let shown: Vec<_> = s.poker.chat.iter().filter(|l| !st.blocked.contains(&l.uid)).collect();
                 if shown.is_empty() {
@@ -147,6 +147,7 @@ impl PyrApp {
                     }
                     ui.add_space(4.0);
                 }
+                self.ui.glide.here(ui, "casino-chat");
             });
             // Typing.
             let input = Rect::from_min_max(pos2(r.left() + 12.0, r.bottom() - 44.0), pos2(r.right() - 12.0, r.bottom() - 12.0));

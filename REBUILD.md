@@ -738,7 +738,10 @@ And what he asked for the same day:
 - **Every shape the mouse takes is the cursor's own** (`cursor_sets`): "when I put the cursor over the 100% I see a double sided arrow that
   doesn't follow the theme of the cursor, please add all those to the cursor designs".
 - **The Skins page is there when you are**: its pictures are kept made, small, and made ahead ("can you make them there before I get there").
-- **The YouTube player** is quiet once it's stopped, takes a click wherever it's clicked, and its card in the chat is pulled to any size.
+- **The YouTube player** is quiet once it's stopped, takes a click wherever it's clicked, and its card in the chat is pulled to any size. Stopped,
+  it's muted before anything else is done to it, and one whose own thread is held up, and can't be, has its browser ended after 0.4 s (`webview::windows`).
+  Its browser's gone 0.4 s after the click, and Pyr didn't know: WebView2 tells only whoever still holds what it was opened with, so four seconds were
+  waited for each one closed, as Pyr quit with a video open too. Windows is asked now.
 - **Compact mode's visualizer** is turned off and on from its own right click.
 - **Names in the voice list are in line**, whatever's beside them.
 - **An update Windows won't open** (`held`): Alpha's Smart App Control stopped the new Pyr ("An Application Control policy has blocked this
@@ -747,7 +750,8 @@ And what he asked for the same day:
   update as well. Gonz: "If I am in full screen mode and I update, the updated pyr starts in windowed mode... keep the same window size and
   positioning".
 - **The middle button scrolls** (`glide`): pressed and let go, the page goes after the mouse till the next click; held, till it's let go. Gonz: "I
-  cannot middle-mouse scroll through my chats".
+  cannot middle-mouse scroll through my chats". So do the channels, the people, friends, Settings, Apps, Skins, the slim window's lists and the
+  casino's pages at any of its sizes.
 - **What a morning's playing on Windows turned up** (Dec 25). Who's at a table: a bot was named as if it were somebody ("Blue, Ivy and 2 more is
   playing now"), and so was I. A table's summary says which of the names are people's now (`TableSummary::people`; an older server doesn't, and
   then it's how many there are): people by name, bots by how many, and a table I've a seat at is my seat to go back to, on the Poker Room's button,
@@ -786,7 +790,8 @@ And what he asked for the same day:
   off its own name, it was on the next one's. What I've bet is before me, on the side my cards aren't: "All in 3,955" was over the chips and their number.
   All in, I'm not asked what to do when my turn comes. The pot's come over to whoever won it before a level's moment begins. The people there are to be are all
   there when the list's opened, and the next one when they're turned to (`cast::everybody_ready`); every poster in the lobby once it's been up a moment. Somebody
-  looked at close to goes out softly at the sides. "Rabbit hunt" is in the casino's look. The forms (New table, New tournament, Which bot, Give chips, a prize
+  looked at close to goes out softly at the sides. In a wide window the Bomb Pot and Bounty Poker are side by side: each across all of it was a hole with
+  words at one end and a picture at the other. "Rabbit hunt" is in the casino's look. The forms (New table, New tournament, Which bot, Give chips, a prize
   box) open in the middle of the casino's page with the rest dimmed (`look::dialog`): they were in the middle of all of Pyr, over the channels.
 - **A real update on Windows, its window where it was** (Dec 25, `pyr-lab/upd29/try.sh`: this version to the next from a website of one's own, on a desktop
   nobody sees). Maximized, 1500 by 1000 in the bottom right corner and 1210 by 760 in the top left: each time the new one's window is the old one's to the

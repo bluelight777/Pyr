@@ -181,8 +181,8 @@ impl PyrApp {
 
     /// The Bounty Poker card in the sit & gos (0.13.6), as 0.13.28 draws it: what it is, a Play
     /// button for each buy-in, the one I'm waiting in (Leave, its six seats, the bots'
-    /// countdown), or the one I'm playing; the crosshair turning on the right.
-    pub fn bounty_card(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+    /// countdown), or the one I'm playing. At least `least` high; how high it'd be by itself.
+    pub fn bounty_card(&mut self, ui: &mut egui::Ui, s: &ServerView, least: f32) -> f32 {
         let me = s.me.as_ref().map(|m| m.user_id.clone()).unwrap_or_default();
         let mine: Option<TourneyView> = s
             .poker
@@ -193,6 +193,7 @@ impl PyrApp {
             .cloned();
         let hunting = s.poker.tourneys.as_ref().map(|l| l.iter().filter(|x| x.rules.bounty.is_some() && x.phase == TourneyPhase::Running).count()).unwrap_or(0);
         let ctx = ui.ctx().clone();
+        let mut high = 0.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(28.0);
@@ -206,7 +207,9 @@ impl PyrApp {
                 col::TEXT,
                 w * 0.5,
             );
-            let by = (86.0 + desc.size().y + 16.0).max(150.0);
+            let own = (86.0 + desc.size().y + 16.0).max(150.0);
+            high = own + 70.0;
+            let by = own.max(least - 70.0);
             let (r, _) = ui.allocate_exact_size(vec2(w, by + 70.0), Sense::hover());
             let p = ui.painter().clone();
             let kicker = if hunting > 0 { format!("SIT & GO · {hunting} HUNTING NOW") } else { "SIT & GO · 6 PLAYERS".to_string() };
@@ -217,7 +220,7 @@ impl PyrApp {
             match &mine {
                 Some(v) if v.phase == TourneyPhase::Registering => {
                     let b = Rect::from_min_size(pos2(x, cy - 18.0), vec2(90.0, 36.0));
-                    if ui.put(b, egui::Button::new("Leave").corner_radius(theme::r(10))).on_hover_text("Your buy-in back").clicked() {
+                    if look::dark_button(ui, b, ("leave", v.id), "Leave", 15.0).on_hover_text("Your buy-in back").clicked() {
                         self.engine.poker(&s.key, ToServer::TourneyUnregister { id: v.id });
                     }
                     for k in 0..v.rules.max_players {
@@ -273,5 +276,6 @@ impl PyrApp {
                 }
             }
         });
+        high
     }
 }
