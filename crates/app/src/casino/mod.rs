@@ -26,6 +26,7 @@ pub mod chips;
 pub mod cheer;
 pub mod craps;
 pub mod crapstable;
+pub mod curtain;
 pub mod dice;
 pub mod domtable;
 pub mod dragon;
@@ -783,6 +784,7 @@ impl PyrApp {
         let bar = Rect::from_min_size(full.min, vec2(full.width(), 56.0));
         let area = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        curtain::begin();
         match game {
             Game::Slots => self.slots_page(&mut child, s, area),
             // (A table of seven where the server has them; blackjack alone where it doesn't.)
@@ -803,6 +805,7 @@ impl PyrApp {
             Game::Plinko => self.plinko_page(&mut child, s, area),
             Game::Domino => self.dom_table_page(&mut child, s, area),
         }
+        curtain::end(ui, area, ("game", game.id(), if game == Game::Reels { self.poker.casino.reels.machine } else { 0 }));
         self.bonfire_keep(s);
         self.casino_top_bar(ui, s, game, bar);
         self.big_win_banner(ui, s, area);

@@ -115,6 +115,12 @@ impl PyrApp {
         }
         self.poker.casino.floor_drawn = now;
         let w = (ui.available_width() - 56.0).max(320.0);
+        // (Once the lobby's been up a moment: what's on the pages beside it.)
+        if look::up_for(ui.ctx(), egui::Id::new("the lobby's posters")) > 1.2
+            && let Some(me) = &s.poker.me
+        {
+            super::pages::soon(ui.painter(), w, (me.tier as usize).min(9));
+        }
         // The slots: Pyr Sevens, then Ember Dragon and Reel Row's machines (on a server that has
         // them).
         let reel_row = s.has(pyr_proto::control::CASINO_012_FEATURE);

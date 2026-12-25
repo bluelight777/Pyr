@@ -721,7 +721,9 @@ And what he asked for the same day:
     Games button is as it was ("for whatever reason this button pleases me").
   - **As big as you like it** (`casino::size`): "Make an option to scale Pyr Casino's UI, I want to make the fonts bigger for anyone with
     reading problems, but I don't want it looking tacky". 100 to 200%, everything in it, not its letters alone: the page is a pass inside
-    egui's pass (`vendor/eframe/src/inner.rs`), laid out for a smaller window and drawn bigger, so it's as sharp at any of them.
+    egui's pass (`vendor/eframe/src/inner.rs`), laid out for a smaller window and drawn bigger, so it's as sharp at any of them. A poker table's always
+    as big as its page, so nothing on it but its bar came out any bigger: its names, chips, bets, buttons and what's said at it grow by themselves
+    (`table::grown`, `Layout::w`: by up to a third, less with more than six seats), and the bets and the dealer's button find room beside them.
   - **Its pictures are made at the size they're shown** (`casino::sharp`): "the die need to be sharper and the 7 there".
   - Roulette, craps, dice, keno and Plinko are at real tables; the VIP Club, the leaderboard, the profile, a tournament's page and every
     window it opens are in the same look. A guard in `look.rs` looks for any that aren't.
@@ -793,6 +795,19 @@ And what he asked for the same day:
   looked at close to goes out softly at the sides. In a wide window the Bomb Pot and Bounty Poker are side by side: each across all of it was a hole with
   words at one end and a picture at the other. "Rabbit hunt" is in the casino's look. The forms (New table, New tournament, Which bot, Give chips, a prize
   box) open in the middle of the casino's page with the rest dimmed (`look::dialog`): they were in the middle of all of Pyr, over the channels.
+- **A page comes in whole** (`casino::curtain`; filmed on Windows, each opened for the first time). A table's felt came a moment after its lettering, the VIP
+  Club's medals one after another, and the lobby's pictures over a second and a half. A page with anything on it still to be made is dark till it's there,
+  half a second at the most, and comes out of that in a moment; one that's all there is there at once, as ever. The pictures come five to twenty times as fast
+  (`casino::sharp`): on three threads instead of one, what's looked at before what's got ready, a sheet read once for all its pieces, and made smaller by
+  our own hand, the same to a two hundredth as the `image` crate's (a table's rim took 0.76 s, and takes 0.05). The VIP Club's and the leaderboard's are got
+  ready from the lobby. The small faces in the list of who to be come in softly (another of egui's that began at its end).
+- **What looking at every page once more found** (Dec 25). The third on the leaderboard had their numbers on the card's edge. Tournaments, Bomb Pot and Bounty
+  Poker in the Games menu went to the top of poker's chapter, not to themselves (`Jump::{SitGo, Tournaments}`). A tournament nobody had paid into yet said
+  it was free, over what it cost. At a table made bigger, "13s · time bank 30s" was written over the emotes: as many are shown as there's room for
+  (`for_emotes`), in small windows too, which had none. The dealer's button lay on the cards of whoever sat at the table's sides, or on their chips: it's
+  where it covers nothing (`button_at`), and so is what anybody bets (`bet_at`). The room's name on the cloth was half under my cards: it's between them and
+  the board (`print_at`). The Staff page and the Control room, which only the Owner of the Game and those they let in ever see, were still as they'd been:
+  they're in the casino's look (`look::card`, `poker::{staff, cms}`; `PYR_DEV_HOME` has a development server be the Game Masters' home, to see them).
 - **A real update on Windows, its window where it was** (Dec 25, `pyr-lab/upd29/try.sh`: this version to the next from a website of one's own, on a desktop
   nobody sees). Maximized, 1500 by 1000 in the bottom right corner and 1210 by 760 in the top left: each time the new one's window is the old one's to the
   pixel, from before it's shown, and it's up five seconds after the press. Maximized, it's shown once it's drawn (nothing flashes by).

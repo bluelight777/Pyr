@@ -6,26 +6,22 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, pos2, vec2};
 use pyr_engine::state::ServerView;
 use pyr_poker::levels;
 use pyr_poker::net::{CmsOverview, CmsPlayer, CmsReq, StaffLog, ToServer};
 
-use super::cards::{chips_short, chips_text};
+use super::cards::{chips_short, chips_text, count};
 use super::staff::typed_chips;
 use crate::app::{Act, PyrApp};
 use crate::casino::levels::{crest, tier_color};
+use crate::casino::lobby::{self, GAP, SIDE, fitted};
+use crate::casino::pages::{room, side_by_side, stripe};
+use crate::casino::{col, look};
 use crate::theme;
 
-// 0.13.28's colors, read off its control room.
+// 0.13.28's colors, read off its control room. (The rest of it's in the casino's look since 0.16.29.)
 const BLUE: Color32 = Color32::from_rgb(0x6a, 0xa8, 0xff);
-const HEAD_TOP: Color32 = Color32::from_rgb(0x10, 0x1b, 0x33);
-const HEAD_BOTTOM: Color32 = Color32::from_rgb(0x08, 0x0d, 0x19);
-const HEAD_LINE: Color32 = Color32::from_rgb(0x46, 0x70, 0xad);
-const TAB_TOP: Color32 = Color32::from_rgb(0x1b, 0x24, 0x3a);
-const TAB_BOTTOM: Color32 = Color32::from_rgb(0x17, 0x1e, 0x30);
-const PICKED_TOP: Color32 = Color32::from_rgb(0x19, 0x23, 0x37);
-const PICKED_BOTTOM: Color32 = Color32::from_rgb(0x1c, 0x28, 0x3e);
 const GOLD: Color32 = Color32::from_rgb(0xff, 0xe2, 0x9a);
 const ORANGE: Color32 = Color32::from_rgb(0xff, 0x8a, 0x2a);
 const GREEN: Color32 = Color32::from_rgb(0x3a, 0xe0, 0x7a);
@@ -136,19 +132,28 @@ fn text(p: &egui::Painter, x: f32, y: f32, align: Align2, words: impl ToString, 
     p.text(pos2(x, y), align, words, font, color)
 }
 
-fn regular(size: f32) -> FontId {
-    FontId::proportional(size)
+/// What a card's of, over it.
+fn caption(p: &egui::Painter, r: Rect, words: &str, color: Color32) {
+    text(p, r.left() + 20.0, r.top() + 25.0, Align2::LEFT_CENTER, words, theme::display_font("bebas", 17.0), crate::casino::mix(color, Color32::WHITE, 0.2));
 }
 
-/// A card as the control room's: dark, a hairline round it.
-fn card(p: &egui::Painter, r: Rect) {
-    p.rect_filled(r, theme::r(10), theme::ELEV());
-    p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
+/// Something being waited for.
+fn waiting(ui: &mut egui::Ui, words: &str) {
+    room(ui, 60.0, |ui, r| {
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, words, theme::font(16.5), col::MUTED);
+    });
 }
 
-/// The colored bar down a card's left edge.
-fn accent(p: &egui::Painter, r: Rect, inset: f32, color: Color32) {
-    p.rect_filled(Rect::from_min_max(pos2(r.left(), r.top() + inset), pos2(r.left() + 4.0, r.bottom() - inset)), theme::r(2), color);
+/// What's on a page of it that's egui's own (`look::dress`), in from its edges.
+fn form(ui: &mut egui::Ui, inside: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.add_space(SIDE);
+        ui.vertical(|ui| {
+            ui.set_width((ui.available_width() - SIDE).max(320.0));
+            look::dress(ui);
+            inside(ui);
+        });
+    });
 }
 
 impl PyrApp {
@@ -244,69 +249,50 @@ impl PyrApp {
         }
     }
 
-    /// The casino's Control room tab (lined up with the casino's other pages).
+    /// The casino's Control room (0.16.29: in the casino's look, as its other pages are).
     pub(crate) fn cms_page(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         self.cms_ask(s);
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            let w = (ui.available_width() - 28.0).max(600.0);
-            ui.vertical(|ui| {
-                ui.set_width(w);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                self.cms_header(ui, w);
-                ui.add_space(22.0);
-                match self.poker.cms.page {
-                    CmsPage::Overview => self.cms_overview(ui, s, w),
-                    CmsPage::Players => self.cms_players(ui, s, w),
-                    CmsPage::Log => self.cms_log(ui, s, w),
-                    CmsPage::Announce => self.cms_announce(ui, s),
-                    CmsPage::Access => self.cms_access(ui, s),
-                }
-            });
-        });
-    }
-
-    /// "PYR CASINO / Control room", and the pages to pick from.
-    fn cms_header(&mut self, ui: &mut egui::Ui, w: f32) {
-        let (r, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
-        let p = ui.painter().clone();
-        crate::casino::vgrad_round(&p, r, 14.0, HEAD_TOP, HEAD_BOTTOM);
-        p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, HEAD_LINE), StrokeKind::Inside);
-        text(&p, r.left() + 24.0, r.top() + 24.0, Align2::LEFT_CENTER, "PYR CASINO", theme::bold_font(11.0), BLUE);
-        text(&p, r.left() + 24.0, r.top() + 50.5, Align2::LEFT_CENTER, "Control room", theme::bold_font(26.0), Color32::WHITE);
-        text(&p, r.left() + 24.0, r.top() + 76.5, Align2::LEFT_CENTER, "Everything that moves a chip is in the log.", regular(12.5), theme::MUTED());
-        // The pages, right to left from the card's right edge.
-        let font = theme::bold_font(13.5);
-        let widths: Vec<f32> = PAGES.iter().map(|(_, n)| p.layout_no_wrap(n.to_string(), font.clone(), Color32::WHITE).size().x + 28.0).collect();
-        let total: f32 = widths.iter().sum::<f32>() + 8.0 * (PAGES.len() - 1) as f32;
-        let mut x = r.right() - 16.0 - total;
-        for ((page, name), tw) in PAGES.iter().zip(widths) {
-            let tab = Rect::from_min_size(pos2(x, r.center().y - 17.0), vec2(tw, 34.0));
-            let resp = ui.interact(tab, ui.id().with(("cms-tab", *name)), Sense::click());
-            let on = self.poker.cms.page == *page;
-            if on {
-                p.rect_filled(tab, theme::r(17), BLUE);
-            } else {
-                let (top, bottom) = if resp.hovered() { (crate::casino::mix(TAB_TOP, Color32::WHITE, 0.06), crate::casino::mix(TAB_BOTTOM, Color32::WHITE, 0.06)) } else { (TAB_TOP, TAB_BOTTOM) };
-                crate::casino::vgrad_round(&p, tab, 17.0, top, bottom);
-            }
-            text(&p, tab.center().x, tab.center().y, Align2::CENTER_CENTER, name, font.clone(), Color32::WHITE);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !on {
-                self.poker.cms.page = *page;
-            }
-            x += tw + 8.0;
+        self.cms_header(ui);
+        ui.add_space(18.0);
+        match self.poker.cms.page {
+            CmsPage::Overview => self.cms_overview(ui, s),
+            CmsPage::Players => self.cms_players(ui, s),
+            CmsPage::Log => self.cms_log(ui, s),
+            CmsPage::Announce => self.cms_announce(ui, s),
+            CmsPage::Access => self.cms_access(ui, s),
         }
     }
 
+    /// What it is, and the pages to pick from.
+    fn cms_header(&mut self, ui: &mut egui::Ui) {
+        let wide = |p: &egui::Painter| -> Vec<f32> { PAGES.iter().map(|(_, n)| p.layout_no_wrap(n.to_string(), theme::bold_font(15.5), Color32::WHITE).size().x + 32.0).collect() };
+        // (The pages beside its name, or under it in a narrow window.)
+        let total = wide(ui.painter()).iter().sum::<f32>() + 8.0 * (PAGES.len() - 1) as f32;
+        let beside = ui.available_width() - 2.0 * SIDE >= total + 340.0;
+        room(ui, if beside { 116.0 } else { 166.0 }, |ui, r| {
+            let p = ui.painter().clone();
+            look::shadow(&p, r, look::ROUND, 0.8);
+            look::panel(&p, r, look::ROUND, BLUE, 0.35);
+            let x = r.left() + 26.0;
+            text(&p, x, r.top() + 27.0, Align2::LEFT_CENTER, "PYR CASINO", theme::display_font("bebas", 17.0), crate::casino::mix(BLUE, Color32::WHITE, 0.25));
+            look::metal(&p, pos2(x, r.top() + 58.0), Align2::LEFT_CENTER, "CONTROL ROOM", theme::display_font("anton", 33.0), &look::GOLD, 0.6, None);
+            text(&p, x, r.top() + 92.0, Align2::LEFT_CENTER, "Everything that moves a chip is in the log.", theme::font(15.0), col::MUTED);
+            let mut at = if beside { pos2(r.right() - 22.0 - total, r.center().y - 21.0) } else { pos2(r.left() + 22.0, r.bottom() - 56.0) };
+            for ((page, name), w) in PAGES.iter().zip(wide(&p)) {
+                let tab = Rect::from_min_size(at, vec2(w, 42.0));
+                let on = self.poker.cms.page == *page;
+                let hit = if on { look::gold_button(ui, tab, ("cms", *name), name, 15.5) } else { look::dark_button(ui, tab, ("cms", *name), name, 15.5) };
+                if hit.clicked() && !on {
+                    self.poker.cms.page = *page;
+                }
+                at.x += w + 8.0;
+            }
+        });
+    }
+
     /// The casino at a glance.
-    fn cms_overview(&mut self, ui: &mut egui::Ui, s: &ServerView, w: f32) {
-        let Some(o) = s.poker.cms.overview.clone() else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Opening the control room…").color(theme::MUTED()));
-            });
-            return;
-        };
+    fn cms_overview(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        let Some(o) = s.poker.cms.overview.clone() else { return waiting(ui, "Opening the control room…") };
         let staff = chips_text(o.staff);
         let paid_back = if o.wagered == 0 { 0.0 } else { o.paid as f64 * 100.0 / o.wagered as f64 };
         let stats: [(&str, String, String, Color32); 8] = [
@@ -317,133 +303,139 @@ impl PyrApp {
             ("RAKE THIS WEEK", chips_short(o.rake_week), "poker's cash tables".into(), RAKE),
             ("FRIDAY NIGHT POOL", chips_short(o.friday_pool), "the next Friday's prize".into(), FRIDAY),
             ("PHOENIX JACKPOT", chips_short(o.jackpot), "Pyr Sevens".into(), PHOENIX),
-            ("TABLES", chips_text(o.tables), format!("{} tournaments · {} log entries", chips_text(o.tourneys), chips_text(o.log)), PURPLE),
+            ("TABLES", chips_text(o.tables), format!("{} · {}", count(o.tourneys, "tournament", "tournaments"), count(o.log, "log entry", "log entries")), PURPLE),
         ];
-        let cw = (w - 12.0) / 2.0;
-        for pair in stats.chunks(2) {
-            let (row, _) = ui.allocate_exact_size(vec2(w, 96.0), Sense::hover());
-            let p = ui.painter();
-            for (i, (caption, value, sub, color)) in pair.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(row.left() + i as f32 * (cw + 12.0), row.top()), vec2(cw, 96.0));
-                card(p, r);
-                accent(p, r, 14.0, *color);
-                text(p, r.left() + 18.0, r.top() + 20.5, Align2::LEFT_CENTER, caption, theme::bold_font(10.5), *color);
-                text(p, r.left() + 18.0, r.top() + 52.5, Align2::LEFT_CENTER, value, theme::bold_font(26.0), Color32::WHITE);
-                text(p, r.left() + 18.0, r.top() + 80.5, Align2::LEFT_CENTER, sub, regular(12.0), theme::MUTED());
-            }
-            ui.add_space(12.0);
+        let across = if ui.available_width() - 2.0 * SIDE >= 900.0 { 4 } else { 2 };
+        for some in stats.chunks(across) {
+            room(ui, 118.0, |ui, row| {
+                let p = ui.painter();
+                for (i, (what, value, sub, color)) in some.iter().enumerate() {
+                    let r = side_by_side(row, across, i);
+                    look::shadow(p, r, 14.0, 0.7);
+                    look::panel(p, r, 14.0, *color, 0.2);
+                    caption(p, r, what, *color);
+                    look::metal(p, pos2(r.left() + 20.0, r.top() + 58.0), Align2::LEFT_CENTER, value, theme::display_font("anton", 30.0), &look::GOLD, 0.3, None);
+                    let sub = fitted(p, sub, theme::font(14.5), col::MUTED, r.width() - 36.0, 1);
+                    p.galley(pos2(r.left() + 20.0, r.bottom() - 21.0 - sub.size().y / 2.0), sub, col::MUTED);
+                }
+            });
+            ui.add_space(GAP);
         }
-        ui.add_space(14.0);
-        self.cms_tiers(ui, &o, w);
-        ui.add_space(18.0);
+        self.cms_tiers(ui, &o);
+        ui.add_space(GAP);
         // The biggest wins, and the latest in the log: side by side, as tall as the longer.
-        let rows = o.big_wins.len().max(o.recent.len());
-        let h = 48.0 + rows as f32 * 26.0;
-        let (both, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
-        let p = ui.painter();
-        let wins = Rect::from_min_size(both.min, vec2(cw, h));
-        let latest = Rect::from_min_size(pos2(both.left() + cw + 12.0, both.top()), vec2(cw, h));
-        card(p, wins);
-        card(p, latest);
-        text(p, wins.left() + 18.0, wins.top() + 22.0, Align2::LEFT_CENTER, "BIG WINS", theme::bold_font(10.5), GOLD);
-        text(p, latest.left() + 18.0, latest.top() + 22.0, Align2::LEFT_CENTER, "THE LATEST IN THE LOG", theme::bold_font(10.5), BLUE);
-        for (i, b) in o.big_wins.iter().enumerate() {
-            let y = wins.top() + 50.0 + i as f32 * 26.0;
-            text(p, wins.left() + 18.0, y, Align2::LEFT_CENTER, format!("{} · {}", b.name, b.game.name()), regular(12.5), theme::TEXT());
-            let won = format!("+{} ({}×)", chips_text(b.paid.saturating_sub(b.wagered)), b.paid / b.wagered.max(1));
-            text(p, wins.right() - 18.0, y, Align2::RIGHT_CENTER, won, theme::bold_font(12.5), WON);
-        }
-        let clip = p.with_clip_rect(latest.shrink2(vec2(18.0, 0.0)).intersect(p.clip_rect()));
-        for (i, l) in o.recent.iter().enumerate() {
-            let y = latest.top() + 50.0 + i as f32 * 26.0;
-            text(&clip, latest.left() + 18.0, y, Align2::LEFT_CENTER, format!("{} {}", l.by, l.what), regular(12.0), theme::TEXT());
-        }
+        let rows = o.big_wins.len().max(o.recent.len()).max(1);
+        room(ui, 58.0 + rows as f32 * 30.0, |ui, both| {
+            let p = ui.painter();
+            let (wins, latest) = (side_by_side(both, 2, 0), side_by_side(both, 2, 1));
+            for (r, words, color) in [(wins, "BIG WINS", GOLD), (latest, "THE LATEST IN THE LOG", BLUE)] {
+                look::shadow(p, r, 14.0, 0.7);
+                look::panel(p, r, 14.0, color, 0.1);
+                caption(p, r, words, color);
+            }
+            let y = |r: Rect, i: usize| r.top() + 60.0 + i as f32 * 30.0;
+            let none = |r: Rect, words: &str| _ = text(p, r.left() + 20.0, y(r, 0), Align2::LEFT_CENTER, words, theme::font(15.0), col::MUTED);
+            if o.big_wins.is_empty() {
+                none(wins, "None yet.");
+            }
+            if o.recent.is_empty() {
+                none(latest, "Nothing yet.");
+            }
+            for (i, b) in o.big_wins.iter().enumerate() {
+                let won = text(p, wins.right() - 20.0, y(wins, i), Align2::RIGHT_CENTER, format!("+{} ({}×)", chips_text(b.paid.saturating_sub(b.wagered)), b.paid / b.wagered.max(1)), theme::bold_font(15.0), WON);
+                let who = fitted(p, &format!("{} · {}", b.name, b.game.name()), theme::font(15.0), look::SAID, won.left() - 14.0 - wins.left() - 20.0, 1);
+                p.galley(pos2(wins.left() + 20.0, y(wins, i) - who.size().y / 2.0), who, look::SAID);
+            }
+            for (i, l) in o.recent.iter().enumerate() {
+                let g = fitted(p, &format!("{} {}", l.by, l.what), theme::font(15.0), look::SAID, latest.width() - 40.0, 1);
+                p.galley(pos2(latest.left() + 20.0, y(latest, i) - g.size().y / 2.0), g, look::SAID);
+            }
+        });
     }
 
     /// The VIP Club: how many players are at each tier (bars), and the chips they hold.
-    fn cms_tiers(&mut self, ui: &mut egui::Ui, o: &CmsOverview, w: f32) {
-        let (r, _) = ui.allocate_exact_size(vec2(w, 230.0), Sense::hover());
-        let p = ui.painter();
-        card(p, r);
-        text(p, r.left() + 18.0, r.top() + 22.0, Align2::LEFT_CENTER, "THE VIP CLUB · PLAYERS AT EACH TIER", theme::bold_font(10.5), GOLD);
-        let n = levels::TIERS.len();
-        let col = (r.width() - 36.0) / n as f32;
-        let base = r.top() + 184.0;
-        let most = o.tier_players.iter().copied().max().unwrap_or(0).max(1);
-        for t in 0..n {
-            let cx = r.left() + 18.0 + (t as f32 + 0.5) * col;
-            let players = o.tier_players.get(t).copied().unwrap_or(0);
-            let chips = o.by_tier.get(t).copied().unwrap_or(0);
-            let c = tier_color(t);
-            let top = if players == 0 {
-                let line = Rect::from_min_max(pos2(cx - 24.0, base - 2.0), pos2(cx + 24.0, base));
-                p.rect_filled(line, 0, c.gamma_multiply(0.86));
-                base - 2.0
-            } else {
-                let h = 110.0 * players as f32 / most as f32;
-                let bar = Rect::from_min_max(pos2(cx - 24.5, base - h), pos2(cx + 24.5, base));
-                crate::casino::vgrad_round(p, bar, 4.0, c, theme::mix(c, theme::ELEV(), 0.52));
-                base - h
-            };
-            text(p, cx, top - 10.0, Align2::CENTER_CENTER, chips_text(players), theme::bold_font(12.0), Color32::WHITE);
-            crest(p, t, Rect::from_center_size(pos2(cx, base + 15.5), vec2(26.0, 26.0)));
-            text(p, cx, base + 36.0, Align2::CENTER_CENTER, format!("{} · {}", levels::TIERS[t].0, chips_short(chips)), regular(11.0), theme::MUTED());
-        }
+    fn cms_tiers(&mut self, ui: &mut egui::Ui, o: &CmsOverview) {
+        room(ui, 268.0, |ui, r| {
+            let p = ui.painter();
+            look::shadow(p, r, 14.0, 0.7);
+            look::panel(p, r, 14.0, GOLD, 0.15);
+            caption(p, r, "THE VIP CLUB · PLAYERS AT EACH TIER, AND THEIR CHIPS", GOLD);
+            let n = levels::TIERS.len();
+            let across = (r.width() - 28.0) / n as f32;
+            let base = r.top() + 180.0;
+            let most = o.tier_players.iter().copied().max().unwrap_or(0).max(1);
+            for t in 0..n {
+                let cx = r.left() + 14.0 + (t as f32 + 0.5) * across;
+                let players = o.tier_players.get(t).copied().unwrap_or(0);
+                let chips = o.by_tier.get(t).copied().unwrap_or(0);
+                let c = tier_color(t);
+                let half = (across * 0.3).min(27.0);
+                let high = if players == 0 { 3.0 } else { (106.0 * players as f32 / most as f32).max(10.0) };
+                let bar = Rect::from_min_max(pos2(cx - half, base - high), pos2(cx + half, base));
+                look::fill(p, bar, 5.0, 6, |x, y| crate::casino::mix(crate::casino::mix(c, Color32::BLACK, 0.55 * y), Color32::WHITE, 0.30 * (1.0 - ((x - 0.3) / 0.3).abs()).max(0.0) * (1.0 - 0.6 * y)));
+                text(p, cx, bar.top() - 13.0, Align2::CENTER_CENTER, chips_text(players), theme::bold_font(15.0), if players > 0 { look::SAID } else { col::MUTED });
+                crest(p, t, Rect::from_center_size(pos2(cx, base + 24.0), vec2(38.0, 38.0) * lobby::WEIGHT[t].min(1.12)));
+                let name = fitted(p, levels::TIERS[t].0, theme::font(14.0), look::QUIET, across - 6.0, 1);
+                p.galley(pos2(cx - name.size().x / 2.0, base + 55.0 - name.size().y / 2.0), name, look::QUIET);
+                text(p, cx, base + 73.0, Align2::CENTER_CENTER, chips_short(chips), theme::bold_font(14.0), GOLD);
+            }
+        });
     }
 
     /// Every player (most chips first), to look up; one picked, to give or take chips.
-    fn cms_players(&mut self, ui: &mut egui::Ui, s: &ServerView, w: f32) {
-        ui.horizontal(|ui| {
-            let r = ui.add(egui::TextEdit::singleline(&mut self.poker.cms.query).hint_text("Look for a player").desired_width(320.0));
-            if r.changed() {
-                self.poker.cms.query_typed = Some(Instant::now());
-            }
-            if let Some(rows) = &s.poker.cms.players {
-                ui.label(RichText::new(format!("{} shown, most chips first · click one to give or take chips", chips_text(rows.len() as u64))).color(theme::MUTED()).size(14.5));
-            }
+    fn cms_players(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        form(ui, |ui| {
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut self.poker.cms.query).margin(egui::Margin::symmetric(12, 9)).hint_text("Look for a player").desired_width(300.0));
+                if r.changed() {
+                    self.poker.cms.query_typed = Some(Instant::now());
+                }
+                if let Some(rows) = &s.poker.cms.players {
+                    ui.label(RichText::new(format!("{} shown, most chips first. Click one to give or take chips.", chips_text(rows.len() as u64))).color(look::QUIET));
+                }
+            });
         });
-        ui.add_space(16.0);
-        let Some(rows) = s.poker.cms.players.clone() else {
-            ui.spinner();
-            return;
-        };
+        ui.add_space(10.0);
+        let Some(rows) = s.poker.cms.players.clone() else { return waiting(ui, "Finding everybody…") };
         if self.poker.cms.query_typed.is_some() {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(150));
         }
-        for row in &rows {
+        for (i, row) in rows.iter().enumerate() {
             let picked = self.poker.cms.picked.as_deref() == Some(row.uid.as_str());
-            let (r, resp) = ui.allocate_exact_size(vec2(w, 56.0), Sense::click());
-            self.cms_player_row(ui, r, row, picked);
-            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            let mut clicked = false;
+            room(ui, 62.0, |ui, r| {
+                let resp = ui.interact(r, ui.id().with(("cms-player", &row.uid)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                self.cms_player_row(ui, r, row, i, picked, resp.hovered());
+                clicked = resp.clicked();
+            });
+            if clicked {
                 let c = &mut self.poker.cms;
                 c.picked = if picked { None } else { Some(row.uid.clone()) };
                 c.take_armed = None;
             }
+            ui.add_space(5.0);
             if picked {
-                ui.add_space(6.0);
-                self.cms_adjust(ui, s, row);
-                ui.add_space(6.0);
+                form(ui, |ui| self.cms_adjust(ui, s, row));
+                ui.add_space(8.0);
             }
-            ui.add_space(12.0);
         }
     }
 
-    fn cms_player_row(&self, ui: &egui::Ui, r: Rect, row: &CmsPlayer, picked: bool) {
+    fn cms_player_row(&self, ui: &egui::Ui, r: Rect, row: &CmsPlayer, i: usize, picked: bool, hot: bool) {
         let p = ui.painter();
         if picked {
-            crate::casino::vgrad_round(p, r, 10.0, PICKED_TOP, PICKED_BOTTOM);
+            look::panel(p, r, 12.0, col::GOLD, 0.6);
         } else {
-            p.rect_filled(r, theme::r(10), theme::ELEV());
+            look::fill(p, r, 12.0, 1, |_, _| crate::casino::mix(stripe(i), col::GOLD_DARK, if hot { 0.25 } else { 0.0 }));
         }
         let t = levels::tier(row.level);
-        crest(p, t, Rect::from_center_size(pos2(r.left() + 29.5, r.center().y), vec2(36.0, 36.0)));
-        text(p, r.left() + 60.0, r.top() + 19.0, Align2::LEFT_CENTER, &row.name, theme::bold_font(15.0), Color32::WHITE);
+        crest(p, t, Rect::from_center_size(pos2(r.left() + 34.0, r.center().y), vec2(44.0, 44.0) * lobby::WEIGHT[t].min(1.12)));
         let mut line = format!("Level {} · {}", row.level, levels::title(row.level));
         if let Some(role) = row.role {
             line.push_str(&format!(" · {}", role.name()));
         }
-        text(p, r.left() + 60.0, r.top() + 39.0, Align2::LEFT_CENTER, line, regular(12.0), tier_color(t));
-        let cols: [(&str, String); 6] = [
+        // (As many of their numbers as there's room for, the chips first.)
+        let all: [(&str, String); 6] = [
             ("CHIPS", chips_text(row.chips)),
             ("AT TABLES", chips_short(row.at_tables)),
             ("HANDS", chips_text(row.hands)),
@@ -451,11 +443,17 @@ impl PyrApp {
             ("BET", chips_short(row.wagered)),
             ("PAID", chips_short(row.paid)),
         ];
-        let step = (r.width() - 330.0) / cols.len() as f32;
-        for (i, (caption, value)) in cols.iter().enumerate() {
-            let x = r.left() + 300.0 + i as f32 * step;
-            text(p, x, r.top() + 18.0, Align2::LEFT_CENTER, caption, theme::bold_font(9.5), theme::DIM());
-            text(p, x, r.top() + 38.0, Align2::LEFT_CENTER, value, theme::bold_font(14.5), if i == 0 { GOLD } else { theme::TEXT() });
+        let from = r.left() + 300.0;
+        let shown = (((r.right() - from) / 112.0).floor().max(1.0) as usize).min(all.len());
+        for (y, words, font, color) in [(21.0, &row.name, theme::bold_font(16.5), if picked { col::GOLD2 } else { look::SAID }), (42.0, &line, theme::font(14.0), tier_color(t))] {
+            let g = fitted(p, words, font, color, from - r.left() - 82.0, 1);
+            p.galley(pos2(r.left() + 68.0, r.top() + y - g.size().y / 2.0), g, color);
+        }
+        let step = (r.right() - from) / shown as f32;
+        for (i, (what, value)) in all.iter().take(shown).enumerate() {
+            let x = from + i as f32 * step;
+            text(p, x, r.top() + 21.0, Align2::LEFT_CENTER, what, theme::display_font("bebas", 14.0), col::MUTED);
+            text(p, x, r.top() + 42.0, Align2::LEFT_CENTER, value, theme::bold_font(15.5), if i == 0 { GOLD } else { look::SAID });
         }
     }
 
@@ -469,28 +467,25 @@ impl PyrApp {
         }
         let mut send: Option<i64> = None;
         ui.horizontal(|ui| {
-            ui.set_height(30.0);
-            ui.add_space(20.0);
-            ui.label(RichText::new("Chips").color(theme::MUTED()).size(14.5));
-            ui.add(egui::TextEdit::singleline(&mut c.amount).hint_text("e.g. 50,000").desired_width(140.0));
-            ui.add(egui::TextEdit::singleline(&mut c.note).hint_text("A note for the log (optional)").desired_width(260.0).char_limit(140));
-            if ui.add_enabled(n > 0, theme::primary_button("Give").min_size(vec2(0.0, 30.0))).clicked() {
+            ui.add_space(12.0);
+            ui.add(egui::TextEdit::singleline(&mut c.amount).margin(egui::Margin::symmetric(12, 9)).hint_text("How many chips").desired_width(150.0));
+            ui.add(egui::TextEdit::singleline(&mut c.note).margin(egui::Margin::symmetric(12, 9)).hint_text("A note for the log (optional)").desired_width(260.0).char_limit(140));
+            if look::line_button(ui, "Give", n > 0) {
                 send = Some(n.min(i64::MAX as u64) as i64);
             }
-            match c.take_armed {
-                Some(a) => {
-                    let b = egui::Button::new(RichText::new(format!("Take {} away now", chips_text(a))).color(Color32::WHITE).font(theme::bold_font(14.0))).fill(TAKE_NOW).corner_radius(theme::r(6)).min_size(vec2(0.0, 30.0));
-                    if ui.add(b).clicked() {
-                        send = Some(-(a.min(i64::MAX as u64) as i64));
-                    }
-                }
-                None => {
-                    if ui.add_enabled(n > 0, egui::Button::new(RichText::new("Take away").size(14.0)).fill(theme::ELEV2()).min_size(vec2(0.0, 30.0))).clicked() {
-                        c.take_armed = Some(n);
-                    }
+            let words = c.take_armed.map_or("Take away".to_string(), |a| format!("Take {} away now", chips_text(a)));
+            let wide = ui.painter().layout_no_wrap(words.clone(), theme::bold_font(17.0), Color32::WHITE).size().x + 34.0;
+            let (r, _) = ui.allocate_exact_size(vec2(wide, 36.0), Sense::hover());
+            if look::action(ui, r, "cms-take", &words, None, if c.take_armed.is_some() { TAKE_NOW } else { Color32::from_white_alpha(18) }, n > 0) {
+                match c.take_armed {
+                    Some(a) => send = Some(-(a.min(i64::MAX as u64) as i64)),
+                    None => c.take_armed = Some(n),
                 }
             }
-            ui.label(RichText::new("Both go in the log, with their balance before and after.").color(theme::MUTED()).size(12.0));
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(RichText::new("Both go in the log, with their balance before and after.").color(look::QUIET).size(14.5));
         });
         if let Some(delta) = send {
             c.take_armed = None;
@@ -500,106 +495,102 @@ impl PyrApp {
 
     /// The whole log, newest first (the first 500 shown), to filter; and the lot as a
     /// spreadsheet.
-    fn cms_log(&mut self, ui: &mut egui::Ui, s: &ServerView, w: f32) {
-        ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut self.poker.cms.filter).hint_text("Filter: a name, \"took\", \"gave\"…").desired_width(320.0));
-            if ui.add(theme::primary_button("Download the whole log").min_size(vec2(0.0, 30.0))).on_hover_text("A spreadsheet file (CSV) in your Downloads").clicked() {
-                self.download_staff_log(s, LogFile::Chips);
-            }
-        });
-        ui.add_space(22.0);
-        let Some(log) = &s.poker.staff_log_all else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Reading the log…").color(theme::MUTED()));
-            });
-            return;
-        };
+    fn cms_log(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         let filter = self.poker.cms.filter.trim().to_lowercase();
-        let shown: Vec<&StaffLog> = log.iter().filter(|l| filter.is_empty() || l.by.to_lowercase().contains(&filter) || l.what.to_lowercase().contains(&filter) || utc(l.at_ms).contains(&filter)).collect();
-        let n = chips_text(shown.len() as u64);
-        let more = if shown.len() > LOG_SHOWN { " (the first 500 shown)" } else { "" };
-        let count = if filter.is_empty() { format!("{n} entries{more}") } else { format!("{n} matching{more}") };
-        ui.label(RichText::new(count).color(theme::MUTED()).size(14.5));
-        ui.add_space(18.0);
-        for l in shown.into_iter().take(LOG_SHOWN) {
-            let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
-            if ui.is_rect_visible(r) {
+        let shown: Option<Vec<&StaffLog>> = s.poker.staff_log_all.as_ref().map(|log| log.iter().filter(|l| filter.is_empty() || l.by.to_lowercase().contains(&filter) || l.what.to_lowercase().contains(&filter) || utc(l.at_ms).contains(&filter)).collect());
+        form(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.poker.cms.filter).margin(egui::Margin::symmetric(12, 9)).hint_text("Filter: a name, \"took\", \"gave\"…").desired_width(300.0));
+                if ui.button("Download the whole log").on_hover_text("A spreadsheet file (CSV) in your Downloads").clicked() {
+                    self.download_staff_log(s, LogFile::Chips);
+                }
+                if let Some(shown) = &shown {
+                    let more = if shown.len() > LOG_SHOWN { " (the first 500 shown)" } else { "" };
+                    let words = if filter.is_empty() { format!("{}{more}", count(shown.len() as u64, "entry", "entries")) } else { format!("{} matching{more}", chips_text(shown.len() as u64)) };
+                    ui.label(RichText::new(words).color(look::QUIET));
+                }
+            });
+        });
+        ui.add_space(12.0);
+        let Some(shown) = shown else { return waiting(ui, "Reading the log…") };
+        for (i, l) in shown.into_iter().take(LOG_SHOWN).enumerate() {
+            room(ui, 36.0, |ui, r| {
+                if !ui.is_rect_visible(r) {
+                    return;
+                }
                 let p = ui.painter();
-                p.rect_filled(r, theme::r(6), theme::ELEV());
-                p.rect_filled(Rect::from_min_max(pos2(r.left(), r.top() + 6.0), pos2(r.left() + 3.0, r.bottom() - 6.0)), theme::r(1), log_color(&l.what));
+                look::fill(p, r, 9.0, 1, |_, _| stripe(i));
+                p.rect_filled(Rect::from_min_max(pos2(r.left() + 6.0, r.top() + 9.0), pos2(r.left() + 9.0, r.bottom() - 9.0)), theme::r(1), log_color(&l.what));
                 let y = r.center().y;
-                text(p, r.left() + 14.0, y, Align2::LEFT_CENTER, utc(l.at_ms), regular(12.0), theme::DIM());
-                text(p, r.left() + 170.0, y, Align2::LEFT_CENTER, &l.by, theme::bold_font(12.5), theme::TEXT());
-                let clip = p.with_clip_rect(Rect::from_min_max(pos2(r.left() + 300.0, r.top()), pos2(r.right() - 8.0, r.bottom())).intersect(p.clip_rect()));
-                text(&clip, r.left() + 300.0, y, Align2::LEFT_CENTER, &l.what, regular(12.5), theme::TEXT());
-            }
-            ui.add_space(9.0);
+                text(p, r.left() + 20.0, y, Align2::LEFT_CENTER, utc(l.at_ms), theme::font(14.0), look::FAINT);
+                let by = fitted(p, &l.by, theme::bold_font(14.5), col::GOLD2, 140.0, 1);
+                p.galley(pos2(r.left() + 178.0, y - by.size().y / 2.0), by, col::GOLD2);
+                let what = fitted(p, &l.what, theme::font(14.5), look::SAID, r.width() - 344.0, 1);
+                p.galley(pos2(r.left() + 330.0, y - what.size().y / 2.0), what, look::SAID);
+            });
+            ui.add_space(4.0);
         }
     }
 
     /// A word to everyone in the casino.
     fn cms_announce(&mut self, ui: &mut egui::Ui, s: &ServerView) {
-        ui.label(RichText::new("Say something to everyone in Pyr Casino right now: it shows big at the top of their casino and as a toast.").color(theme::MUTED()).size(14.5));
-        ui.add_space(12.0);
-        let c = &mut self.poker.cms;
-        ui.add(egui::TextEdit::multiline(&mut c.text).hint_text("Happy Friday! Pyr Friday Night starts at 10 PM…").desired_width(640.0).desired_rows(3).char_limit(280));
-        ui.add_space(12.0);
-        let ok = !c.text.trim().is_empty();
-        if ui.add_enabled(ok, theme::primary_button("Send to everyone").min_size(vec2(0.0, 30.0))).clicked() {
-            let text = std::mem::take(&mut c.text).trim().to_string();
-            self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Announce { text } });
-        }
-        ui.add_space(6.0);
-        ui.label(RichText::new("It goes in the log too.").color(theme::DIM()).size(12.0));
+        form(ui, |ui| {
+            look::card(ui, "cms-announce", BLUE, |ui| {
+                look::chapter(ui, "Say something to everybody", true);
+                ui.label(RichText::new("It's shown big at the top of the casino to everyone who's in it now, and it goes in the log.").color(look::QUIET));
+                ui.add_space(4.0);
+                let c = &mut self.poker.cms;
+                ui.add(egui::TextEdit::multiline(&mut c.text).margin(egui::Margin::symmetric(12, 9)).hint_text("Happy Friday! Pyr Friday Night starts at 10 PM…").desired_width(ui.available_width().min(760.0)).desired_rows(3).char_limit(280));
+                ui.add_space(6.0);
+                if look::main_button(ui, "Send to everyone", !c.text.trim().is_empty()) {
+                    let text = std::mem::take(&mut c.text).trim().to_string();
+                    self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Announce { text } });
+                }
+            });
+        });
     }
 
     /// Who else may open the control room (the Owner of the Game lets them in, and out).
     fn cms_access(&mut self, ui: &mut egui::Ui, s: &ServerView) {
-        ui.add_space(6.0);
-        ui.label(RichText::new("Who can open the control room, besides the Owner of the Game:").color(theme::MUTED()).size(14.5));
-        ui.add_space(18.0);
-        let Some((owner, people)) = s.poker.cms.access.clone() else {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new("Asking who's let in…").color(theme::MUTED()));
-            });
-            return;
-        };
-        ui.spacing_mut().item_spacing.y = 8.0;
-        if people.is_empty() {
-            ui.label(RichText::new("Nobody yet.").color(theme::MUTED()).size(14.5));
-        }
-        for (name, uid) in &people {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(name).strong().size(14.5));
-                if owner && ui.small_button("Take out").clicked() {
-                    self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::SetAccess { uid: uid.clone(), on: false } });
+        let Some((owner, people)) = s.poker.cms.access.clone() else { return waiting(ui, "Asking who's let in…") };
+        form(ui, |ui| {
+            look::card(ui, "cms-access", BLUE, |ui| {
+                look::chapter(ui, "Who can open the control room", true);
+                ui.label(RichText::new("Besides the Owner of the Game. They see everything here and can give and take chips, all of it in the log. Only the owner lets people in or out.").color(look::QUIET));
+                ui.add_space(4.0);
+                if people.is_empty() {
+                    ui.label(RichText::new("Nobody yet.").color(look::SAID));
                 }
-            });
-        }
-        if !owner {
-            return;
-        }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            let pick = &mut self.poker.cms.grant;
-            let who = pick.as_ref().and_then(|u| s.members.get(u.as_str())).map(|m| m.name.clone()).unwrap_or_else(|| "Pick someone".into());
-            egui::ComboBox::from_id_salt("cms-grant").selected_text(who).width(220.0).show_ui(ui, |ui| {
-                let mut ms: Vec<_> = s.members.iter().filter(|(u, _)| !s.is_bot(u) && !people.iter().any(|(_, p)| p == *u)).collect();
-                ms.sort_by_key(|(_, m)| m.name.to_lowercase());
-                for (u, m) in ms {
-                    ui.selectable_value(pick, Some(u.to_string()), &m.name);
+                for (name, uid) in &people {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name).font(theme::bold_font(16.0)).color(look::SAID));
+                        if owner && ui.small_button("Take out").clicked() {
+                            self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::SetAccess { uid: uid.clone(), on: false } });
+                        }
+                    });
                 }
+                if !owner {
+                    return;
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let pick = &mut self.poker.cms.grant;
+                    let who = pick.as_ref().and_then(|u| s.members.get(u.as_str())).map(|m| m.name.clone()).unwrap_or_else(|| "Pick someone".into());
+                    egui::ComboBox::from_id_salt("cms-grant").selected_text(who).width(240.0).show_ui(ui, |ui| {
+                        let mut ms: Vec<_> = s.members.iter().filter(|(u, _)| !s.is_bot(u) && !people.iter().any(|(_, p)| p == *u)).collect();
+                        ms.sort_by_key(|(_, m)| m.name.to_lowercase());
+                        for (u, m) in ms {
+                            ui.selectable_value(pick, Some(u.to_string()), &m.name);
+                        }
+                    });
+                    if look::line_button(ui, "Let them in", pick.is_some())
+                        && let Some(uid) = pick.take()
+                    {
+                        self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::SetAccess { uid, on: true } });
+                    }
+                });
             });
-            if ui.add_enabled(pick.is_some(), theme::primary_button("Let them in").min_size(vec2(0.0, 30.0))).clicked()
-                && let Some(uid) = pick.take()
-            {
-                self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::SetAccess { uid, on: true } });
-            }
         });
-        ui.add_space(10.0);
-        ui.label(RichText::new("They'll see everything here and can give and take chips (all of it in the log). Only you let people in or out.").color(theme::MUTED()).size(14.5));
     }
 }
 

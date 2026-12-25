@@ -44,7 +44,8 @@ enum Cut {
 enum Slot {
     Reading,
     Read(ColorImage),
-    Ready(TextureHandle, Instant),
+    /// When it was last drawn, and when it came.
+    Ready(TextureHandle, Instant, Instant),
     Failed,
 }
 
@@ -90,7 +91,7 @@ pub fn forget() {
 pub fn rest() {
     if let Ok(mut s) = shelf().lock() {
         let now = Instant::now();
-        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used) if now.duration_since(*used) > UNUSED_FOR));
+        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used, _) if now.duration_since(*used) > UNUSED_FOR));
     }
 }
 
@@ -101,10 +102,10 @@ fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
     let now = Instant::now();
     if s.swept.is_none_or(|t| now.duration_since(t) > Duration::from_secs(5)) {
         s.swept = Some(now);
-        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used) if now.duration_since(*used) > UNUSED_FOR));
+        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used, _) if now.duration_since(*used) > UNUSED_FOR));
     }
     match s.slots.get_mut(&(key, cut)) {
-        Some(Slot::Ready(t, used)) => {
+        Some(Slot::Ready(t, used, _)) => {
             *used = now;
             return Some(t.clone());
         }
@@ -112,7 +113,7 @@ fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
         Some(slot @ Slot::Read(_)) => {
             let Slot::Read(img) = std::mem::replace(slot, Slot::Failed) else { return None };
             let t = ctx.load_texture(format!("cast-{key}-{cut:?}"), img, TextureOptions::LINEAR);
-            *slot = Slot::Ready(t.clone(), now);
+            *slot = Slot::Ready(t.clone(), now, now);
             return Some(t);
         }
         None => {}
@@ -142,6 +143,16 @@ fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
         }
     }
     None
+}
+
+/// How far one that's just been made has come in (0 to 1): it doesn't jump out of nothing.
+fn come_in(ctx: &egui::Context, key: &'static str, cut: Cut) -> f32 {
+    let since = shelf().lock().ok().and_then(|s| if let Some(Slot::Ready(_, _, came)) = s.slots.get(&(key, cut)) { Some(came.elapsed().as_secs_f32()) } else { None });
+    let k = (since.unwrap_or(1.0) / 0.18).min(1.0);
+    if k < 1.0 {
+        ctx.request_repaint();
+    }
+    k
 }
 
 fn make(key: &str, cut: Cut) -> Option<ColorImage> {
@@ -585,11 +596,12 @@ pub fn framed(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, wide:
     room(p, at, r0, near, 0.0);
     look::ring(p, at, r0 + 0.75 * wide + near, wide + near, ring);
     let ctx = p.ctx();
-    let Some(tex) = tex(ctx, who.key, small_cut(ctx, r0)) else { return };
+    let cut = small_cut(ctx, r0);
+    let Some(tex) = tex(ctx, who.key, cut) else { return };
     let big = r0 * (1.0 + 0.06 * near);
     let foot = at.y + r0 + (FOOT - 1.0) * big;
     let r = Rect::from_min_max(pos2(at.x - ACROSS * big / 2.0, foot - DOWN * big), pos2(at.x + ACROSS * big / 2.0, foot));
-    let shown = ctx.animate_value_with_time(egui::Id::new(("cast-small", who.key)), 1.0, 0.18);
+    let shown = come_in(ctx, who.key, cut);
     let whole = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
     p.image(tex.id(), r, whole, Color32::WHITE.gamma_multiply(shown));
     if plated(who) {
@@ -940,7 +952,9 @@ impl PyrApp {
             let (back, on) = (go_by(ui, -1, view.left() + 26.0), go_by(ui, 1, view.right() - 26.0));
             // (Both of them are got ready while this one's looked at: the stage was empty for a moment each time.)
             if art.is_some() {
-                [-1, 1].map(|by| tex(ctx, beside(who, by).key, Cut::Whole));
+                for by in [-1, 1] {
+                    let _ = tex(ctx, beside(who, by).key, Cut::Whole);
+                }
                 everybody_ready(ctx);
             }
             let (left, right) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowLeft), i.consume_key(Modifiers::NONE, Key::ArrowRight)));

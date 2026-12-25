@@ -466,6 +466,7 @@ impl PyrApp {
         let p = ui.painter().clone();
         let ctx = ui.ctx().clone();
         let dark = crate::casino::look::FOOT;
+        crate::casino::curtain::begin();
         p.rect_filled(full, 0, dark);
         let back = Rect::from_min_size(full.min, vec2(full.width(), (full.width() * 0.5625).max(full.height() * 0.7)));
         if crate::casino::pics::cover(&p, &ctx, "hall", back, 2048, Color32::from_gray(172)) {
@@ -596,6 +597,7 @@ impl PyrApp {
             ui.add_space(30.0);
             self.ui.glide.here(ui, "casino");
         });
+        crate::casino::curtain::end(ui, page, ("page", self.poker.tab as u8));
         // Someone's big win, at the bar's foot (3 points higher than on a game's page under its
         // own bar, as 0.13.28's: y 61 to 97 at the top of a window).
         self.big_win_banner(ui, s, Rect::from_min_max(pos2(page.left(), page.top() - 3.0), page.max));
@@ -613,6 +615,7 @@ impl PyrApp {
     /// Poker on the casino floor, like every other game: cash tables, Bomb Pots and
     /// tournaments.
     pub(crate) fn poker_sections(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        use crate::casino::games_menu::Jump;
         use crate::casino::lobby::part_head;
         let tables = s.poker.lobby.as_ref().map(|l| l.len()).unwrap_or(0);
         let open = if tables == 0 { "Hold'em and Omaha with friends and bots".to_string() } else { format!("Hold'em and Omaha with friends and bots · {tables} open") };
@@ -623,6 +626,7 @@ impl PyrApp {
         ui.add_space(24.0);
         // (Bounty Poker where the server has it, 0.13.6.)
         let bounty = s.has(pyr_proto::control::BOUNTY_POKER_FEATURE);
+        self.floor_anchor(ui, Jump::SitGo);
         part_head(ui, "Sit & go", if bounty { "Five seats and one fuse, or six seats and a price on every head" } else { "Five seats, one fuse" }, None);
         if bounty && ui.available_width() >= 1560.0 {
             // (Side by side in a wide window, one as high as the other: each across all of it was a hole with words at one end and a picture at the other.)
@@ -646,6 +650,7 @@ impl PyrApp {
         }
         ui.add_space(24.0);
         let manage = s.can(pyr_proto::control::perm::MANAGE_SERVER);
+        self.floor_anchor(ui, Jump::Tournaments);
         if part_head(ui, "Tournaments", "Pyr Friday Night every week, and this server's own", manage.then_some("New tournament")) {
             self.poker.new_tourney = Some(tourneys::NewTourney { name: format!("{} Championship", s.name.chars().take(24).collect::<String>()), ..Default::default() });
         }

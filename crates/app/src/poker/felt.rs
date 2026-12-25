@@ -251,7 +251,7 @@ pub fn ledge(p: &Painter, r: Rect, cx: f32, wide: f32, tex: &TextureHandle) {
 }
 
 /// The table: shadow, rail, trim, cloth (`tex`), the line where bets go, and the room's mark.
-pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle, mark: &str, rules: &str) {
+pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle) {
     let rail = (a * 0.075).clamp(22.0, 40.0);
     // A soft shadow on the floor.
     let mut m = Mesh::default();
@@ -320,16 +320,28 @@ pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle, mark: &s
     band(&mut m, c, (ca, cb), (ca - 26.0, cb - 22.0), |_| Color32::from_black_alpha(110), |_| Color32::TRANSPARENT);
     p.add(Shape::mesh(m));
 
-    // The line where bets go, and the room's mark, printed on the cloth.
+    // The line where bets go, printed on the cloth.
     let ink = Color32::from_white_alpha(30);
     let mut pts: Vec<Pos2> = (0..=STEPS).map(|i| on_oval(c, ca * 0.74, cb * 0.68, i as f32 / STEPS as f32 * TAU)).collect();
     pts.dedup();
     p.add(Shape::line(pts, Stroke::new(1.5f32, ink)));
-    // The mark (see `mark`), and the room's name spaced out under it like a casino's print.
-    super::mark::paint(p, c + vec2(0.0, cb * 0.44), cb * 0.2, Color32::from_white_alpha(30));
-    let spaced: String = mark.chars().map(|ch| if ch == ' ' { "\u{2003}".to_string() } else { format!("{ch}\u{200A}") }).collect();
-    p.text(c + vec2(0.0, cb * 0.585), egui::Align2::CENTER_CENTER, spaced.trim_end(), crate::theme::bold_font((cb * 0.06).clamp(11.0, 17.0)), Color32::from_white_alpha(34));
-    p.text(c + vec2(0.0, cb * 0.64), egui::Align2::CENTER_CENTER, rules, crate::theme::font(12.0), Color32::from_white_alpha(40));
+}
+
+/// The room's print on the cloth, about `c` and no more than `high`: its mark (see `mark`), its name spaced out as a casino's is, and what's played. Where it
+/// is. (0.16.29: one over the other they were half under my own cards and the dealer's button.)
+pub fn print(p: &Painter, c: Pos2, high: f32, name: &str, rules: &str) -> egui::Rect {
+    let k = (high / 34.0).clamp(0.6, 1.25);
+    let spaced: String = name.chars().map(|ch| if ch == ' ' { "\u{2003}".to_string() } else { format!("{ch}\u{200A}") }).collect();
+    let name = p.layout_no_wrap(spaced.trim_end().to_string(), crate::theme::bold_font(14.0 * k), Color32::from_white_alpha(46));
+    let rules = p.layout_no_wrap(rules.to_string(), crate::theme::font(12.0 * k), Color32::from_white_alpha(50));
+    let (mark, gap) = (32.0 * k, 9.0 * k);
+    let words = name.size().x.max(rules.size().x);
+    let at = egui::Rect::from_center_size(c, vec2(mark + gap + words, 32.0 * k));
+    super::mark::paint(p, pos2(at.left() + mark / 2.0, c.y), mark, Color32::from_white_alpha(44));
+    let x = at.left() + mark + gap;
+    p.galley(pos2(x, c.y - 8.0 * k - name.size().y / 2.0), name, Color32::WHITE);
+    p.galley(pos2(x, c.y + 8.5 * k - rules.size().y / 2.0), rules, Color32::WHITE);
+    at
 }
 
 #[cfg(test)]

@@ -139,8 +139,13 @@ impl PyrApp {
                 let badge = Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(96.0, 58.0));
                 look::fill(&p, badge, 10.0, 1, |_, y| crate::casino::mix(Color32::from_rgb(0x3e, 0x28, 0x0e), Color32::from_rgb(0x1c, 0x10, 0x08), y));
                 look::gold_rim(&p, badge, 10.0, 1.0, 0.2);
-                p.text(badge.center() - vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, "PRIZES", theme::display_font("bebas", 15.0), col::MUTED);
-                look::metal(&p, badge.center() + vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, &chips_short(t.prize_pool), theme::display_font("anton", 22.0), &look::GOLD, 0.0, None);
+                let (head, much) = match (t.prize_pool, t.rules.buy_in) {
+                    (0, fee) if fee > 0 && t.phase == TourneyPhase::Registering => ("PER PLAYER", format!("+{}", chips_short(fee))),
+                    (0, _) => ("FOR THE", "GLORY".to_string()),
+                    (pool, _) => ("PRIZES", chips_short(pool)),
+                };
+                p.text(badge.center() - vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, head, theme::display_font("bebas", 15.0), col::MUTED);
+                look::metal(&p, badge.center() + vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, &much, theme::display_font("anton", 22.0), &look::GOLD, 0.0, None);
                 let x = badge.right() + 18.0;
                 p.text(pos2(x, r.top() + 23.0), egui::Align2::LEFT_CENTER, &t.rules.name, theme::bold_font(18.5), col::TEXT);
                 let game = format!("{} · {} chips · {} a table", game_name(&t.rules), chips_text(t.rules.stack), t.rules.seats);

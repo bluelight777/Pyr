@@ -11,6 +11,7 @@ use pyr_poker::progress::{COSMETICS, Kind};
 use super::cards::chips_text;
 use super::cms::LogFile;
 use crate::app::PyrApp;
+use crate::casino::{col, lobby, look};
 use crate::theme;
 
 /// A gift or prize box being made up.
@@ -129,13 +130,13 @@ pub fn chips_box(ui: &mut egui::Ui, chips: &mut u64, max: u64) {
     if typed_chips(&text) != *chips {
         text = if *chips == 0 { String::new() } else { chips_text(*chips) };
     }
-    if ui.add(egui::TextEdit::singleline(&mut text).hint_text("Type chips").desired_width(130.0)).changed() {
+    if ui.add(egui::TextEdit::singleline(&mut text).margin(egui::Margin::symmetric(12, 8)).hint_text("Type chips").desired_width(130.0)).changed() {
         *chips = typed_chips(&text).min(max);
     }
     ui.label("chips");
     let steps: [u64; 3] = if max >= NO_LIMIT { [10_000, 100_000, 1_000_000] } else { [1_000, 5_000, 25_000] };
     for n in steps {
-        if n <= max && ui.small_button(format!("+{}", chips_text(n))).clicked() {
+        if n <= max && ui.button(format!("+{}", chips_text(n))).clicked() {
             *chips = chips.saturating_add(n).min(max);
             text = chips_text(*chips);
         }
@@ -210,25 +211,25 @@ impl PyrApp {
         let mut give = false;
         let sending = self.poker.gift_sent.is_some();
         let wide = crate::compact::popup_width(ctx, 400.0, 24.0);
-        crate::casino::look::dialog(ctx, "gift-box", &format!("Give chips to {name}"), wide, &mut open, |ui| {
+        look::dialog(ctx, "gift-box", &format!("Give chips to {name}"), wide, &mut open, |ui| {
                 let Some(left) = left else {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Checking what you have left to give today…").color(crate::casino::look::QUIET));
+                        ui.label(RichText::new("Checking what you have left to give today…").color(look::QUIET));
                     });
                     return;
                 };
                 let words = limit_words(left);
                 let mut c = words.chars();
                 let words = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-                ui.label(RichText::new(words).color(crate::casino::look::QUIET));
+                ui.label(RichText::new(words).color(look::QUIET));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| chips_box(ui, &mut g.chips, left));
                 ui.add(egui::TextEdit::singleline(&mut g.note).margin(egui::Margin::symmetric(12, 8)).hint_text("A note (optional)").desired_width(f32::INFINITY).char_limit(140));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let ok = g.chips > 0 && g.chips <= left && !sending;
-                    give = crate::casino::look::main_button(ui, &format!("Give {} chips", chips_text(g.chips)), ok);
+                    give = look::main_button(ui, &format!("Give {} chips", chips_text(g.chips)), ok);
                     if sending {
                         ui.spinner();
                     }
@@ -246,12 +247,14 @@ impl PyrApp {
         }
     }
 
-    /// The lobby's Staff tab (lined up with the lobby's other tabs).
+    /// The casino's Staff page (0.16.29: in the casino's look, as its other pages are).
     pub fn staff_tab(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        let raked = s.poker.staff.as_ref().map_or(String::new(), |v| format!("{} chips raked this week", chips_text(v.rake_week)));
+        lobby::part_head(ui, "The casino's staff", &raked, None);
         ui.horizontal(|ui| {
-            ui.add_space(28.0);
+            ui.add_space(lobby::SIDE);
             ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 28.0).min(880.0));
+                ui.set_width((ui.available_width() - lobby::SIDE).max(320.0));
                 self.staff_tab_inner(ui, s);
             });
         });
@@ -259,139 +262,158 @@ impl PyrApp {
 
     fn staff_tab_inner(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         let Some(v) = s.poker.staff.clone() else {
-            ui.label(RichText::new("Loading…").color(theme::MUTED()));
+            ui.label(RichText::new("Loading…").color(col::MUTED).size(16.0));
             return;
         };
-        ui.add_space(6.0);
-        ui.label(RichText::new("Game Masters run the game with the Owner of the Game, on every server: they gift chips and looks, and drop prize boxes on tables. Ambassadors drop prize boxes (whoever wins the next hand opens it). Each gives at most a day's allowance, which follows the rake: a Game Master a day's rake (the week's average), an Ambassador a quarter of it.").color(theme::MUTED()).size(13.5));
-        ui.add_space(8.0);
-        ui.label(RichText::new(format!("Raked this week: {} chips", chips_text(v.rake_week))).size(14.0));
         let limit = gift_limit(s);
         let take = can_take(s);
-        if limit.is_some_and(|m| m >= NO_LIMIT) {
+        let me = if limit.is_some_and(|m| m >= NO_LIMIT) {
             let who = if owner(s) { "the Owner of the Game" } else { "a Game Master" };
-            let words = if take {
+            Some(if take {
                 format!("You're {who}: you give as many chips as you like, on every server, and can take chips away. Every gift and every chip taken goes in the log.")
             } else {
                 format!("You're {who}: you give as many chips as you like, on every server. Every gift goes in the log.")
-            };
-            ui.label(RichText::new(words).strong().size(15.0));
-        } else if let Some(r) = v.me {
-            ui.label(RichText::new(format!("You're a {}. Left to give today: {} chips.", r.name(), chips_text(v.left))).strong().size(15.0));
-        }
-        ui.add_space(12.0);
+            })
+        } else {
+            v.me.map(|r| format!("You're a {}. Left to give today: {} chips.", r.name(), chips_text(v.left)))
+        };
 
         // Game Masters (and the owner): a gift.
         if let Some(limit) = limit {
-            ui.label(RichText::new("Give a gift").strong().size(16.0));
             let mut g = self.poker.giving.clone();
-            ui.horizontal(|ui| {
-                // (Whoever gives without a limit can give to themselves too; nobody else can.)
-                let unlimited = limit >= NO_LIMIT;
-                let mine = |u: &str| s.me.as_ref().is_some_and(|m| m.user_id == u);
-                let who = g.to.as_ref().and_then(|u| s.members.get(u.as_str()).map(|m| if mine(u) { format!("{} (you)", m.name) } else { m.name.clone() })).unwrap_or_else(|| "Pick someone".into());
-                egui::ComboBox::from_id_salt("gift-to").selected_text(who).width(200.0).show_ui(ui, |ui| {
-                    if unlimited && let Some(me) = s.me.as_ref() {
-                        ui.selectable_value(&mut g.to, Some(me.user_id.to_string()), format!("{} (you)", s.members.get(me.user_id.as_str()).map(|m| m.name.as_str()).unwrap_or("Me")));
-                    }
-                    let mut ms: Vec<_> = s.members.iter().filter(|(u, _)| !mine(u)).collect();
-                    ms.sort_by_key(|(_, m)| m.name.to_lowercase());
-                    for (u, m) in ms {
-                        ui.selectable_value(&mut g.to, Some(u.to_string()), &m.name);
+            let (mut give, mut back) = (false, false);
+            look::card(ui, "staff-gift", col::GOLD, |ui| {
+                look::chapter(ui, "Give a gift", true);
+                if let Some(me) = &me {
+                    ui.label(RichText::new(me).color(look::QUIET));
+                }
+                ui.add_space(4.0);
+                const OF: f32 = 74.0;
+                look::line(ui, "To", look::SAID, OF, |ui| {
+                    // (Whoever gives without a limit can give to themselves too; nobody else can.)
+                    let unlimited = limit >= NO_LIMIT;
+                    let mine = |u: &str| s.me.as_ref().is_some_and(|m| m.user_id == u);
+                    let who = g.to.as_ref().and_then(|u| s.members.get(u.as_str()).map(|m| if mine(u) { format!("{} (you)", m.name) } else { m.name.clone() })).unwrap_or_else(|| "Pick someone".into());
+                    egui::ComboBox::from_id_salt("gift-to").selected_text(who).width(240.0).show_ui(ui, |ui| {
+                        if unlimited && let Some(me) = s.me.as_ref() {
+                            ui.selectable_value(&mut g.to, Some(me.user_id.to_string()), format!("{} (you)", s.members.get(me.user_id.as_str()).map(|m| m.name.as_str()).unwrap_or("Me")));
+                        }
+                        let mut ms: Vec<_> = s.members.iter().filter(|(u, _)| !mine(u)).collect();
+                        ms.sort_by_key(|(_, m)| m.name.to_lowercase());
+                        for (u, m) in ms {
+                            ui.selectable_value(&mut g.to, Some(u.to_string()), &m.name);
+                        }
+                    });
+                });
+                look::line(ui, "Chips", look::SAID, OF, |ui| chips_box(ui, &mut g.chips, limit));
+                look::line(ui, "A look", look::SAID, OF, |ui| look_picker(ui, "gift-look", &mut g.item));
+                look::line(ui, "A note", look::SAID, OF, |ui| ui.add(egui::TextEdit::singleline(&mut g.note).margin(egui::Margin::symmetric(12, 8)).hint_text("Said with it (optional)").desired_width(380.0).char_limit(140)));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let what = match (g.chips, g.item.is_some()) {
+                        (0, true) => "Give the look".to_string(),
+                        (0, false) => "Give".into(),
+                        (n, false) => format!("Give {} chips", chips_text(n)),
+                        (n, true) => format!("Give {} chips and the look", chips_text(n)),
+                    };
+                    give = look::main_button(ui, &what, g.to.is_some() && (g.chips > 0 || g.item.is_some()));
+                    // (0.13.4: chips taken back, a gift by mistake, say.)
+                    if take {
+                        let (r, _) = ui.allocate_exact_size(vec2(132.0, 44.0), egui::Sense::hover());
+                        let can = g.to.is_some() && g.chips > 0;
+                        back = look::action(ui, r, "take-away", "Take away", None, Color32::from_white_alpha(18), can);
+                        ui.interact(r, ui.id().with("take-tip"), egui::Sense::hover()).on_hover_text("Take that many chips from them (never more than they have); it goes in the log");
                     }
                 });
-                chips_box(ui, &mut g.chips, limit);
             });
-            ui.horizontal(|ui| {
-                look_picker(ui, "gift-look", &mut g.item);
-                ui.add(egui::TextEdit::singleline(&mut g.note).hint_text("A note (optional)").desired_width(260.0).char_limit(140));
-                let ok = g.to.is_some() && (g.chips > 0 || g.item.is_some());
-                if crate::casino::look::line_button(ui, "Give", ok)
-                    && let Some(to) = g.to.clone()
-                {
+            if let Some(to) = g.to.clone().filter(|_| give || back) {
+                if give {
                     self.engine.poker(&s.key, ToServer::Gift { uid: to, chips: g.chips, item: g.item.clone(), note: g.note.clone() });
-                    g = Default::default();
-                }
-                // (0.13.4: chips taken back, a gift by mistake, say.)
-                if take
-                    && ui
-                        .add_enabled(g.to.is_some() && g.chips > 0, egui::Button::new("Take away"))
-                        .on_hover_text("Take that many chips from them (never more than they have); it goes in the log")
-                        .clicked()
-                    && let Some(to) = g.to.clone()
-                {
+                } else {
                     self.engine.poker(&s.key, ToServer::TakeChips { uid: to, chips: g.chips, note: g.note.clone() });
-                    g = Default::default();
                 }
-            });
+                g = Default::default();
+            }
             self.poker.giving = g;
-            ui.add_space(14.0);
+            ui.add_space(lobby::GAP);
         }
 
         // The staff, and (for the owner) naming them.
-        ui.label(RichText::new("Staff").strong().size(16.0));
-        if v.staff.is_empty() {
-            ui.label(RichText::new("Nobody yet.").color(theme::MUTED()));
-        }
-        for m in &v.staff {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&m.name).strong().size(14.5));
-                ui.label(RichText::new(m.role.name()).color(if m.role == Role::GameMaster { theme::EMBER2() } else { Color32::from_rgb(0x7a, 0xb8, 0xff) }));
-                if v.owner && ui.small_button("Remove").clicked() {
-                    self.engine.poker(&s.key, ToServer::SetRole { uid: m.uid.clone(), role: None });
-                }
-            });
-        }
-        if v.owner {
-            ui.add_space(6.0);
+        look::card(ui, "staff-people", Color32::from_rgb(0x7a, 0xb8, 0xff), |ui| {
+            look::chapter(ui, "Staff", true);
+            if let Some(me) = me.as_ref().filter(|_| limit.is_none()) {
+                ui.label(RichText::new(me).color(look::SAID));
+            }
+            ui.label(RichText::new("Game Masters run the game with the Owner of the Game, on every server: they gift chips and looks, and drop prize boxes on tables. Ambassadors drop prize boxes (whoever wins the next hand opens it). Each gives at most a day's allowance, which follows the rake: a Game Master a day's rake (the week's average), an Ambassador a quarter of it.").color(look::QUIET));
+            ui.add_space(4.0);
+            if v.staff.is_empty() {
+                ui.label(RichText::new("Nobody yet.").color(look::SAID));
+            }
+            for m in &v.staff {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&m.name).font(theme::bold_font(16.0)).color(look::SAID));
+                    ui.label(RichText::new(m.role.name()).color(if m.role == Role::GameMaster { col::GOLD2 } else { Color32::from_rgb(0x7a, 0xb8, 0xff) }));
+                    if v.owner && ui.small_button("Remove").clicked() {
+                        self.engine.poker(&s.key, ToServer::SetRole { uid: m.uid.clone(), role: None });
+                    }
+                });
+            }
+            if !v.owner {
+                return;
+            }
+            // (Game Masters are named on the home server only, and count everywhere.)
+            if s.key != pyr_poker::net::HOME_SERVER {
+                ui.label(RichText::new("Game Masters and Ambassadors are named on Brethren of Blood, Pyr Casino's home, and are staff on every server.").color(look::QUIET));
+                return;
+            }
             ui.horizontal(|ui| {
                 let pick = &mut self.poker.staff_pick;
                 let who = pick.as_ref().and_then(|u| s.members.get(u.as_str())).map(|m| m.name.clone()).unwrap_or_else(|| "Pick someone".into());
-                egui::ComboBox::from_id_salt("staff-pick").selected_text(who).width(200.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("staff-pick").selected_text(who).width(240.0).show_ui(ui, |ui| {
                     let mut ms: Vec<_> = s.members.iter().collect();
                     ms.sort_by_key(|(_, m)| m.name.to_lowercase());
                     for (u, m) in ms {
                         ui.selectable_value(pick, Some(u.to_string()), &m.name);
                     }
                 });
-                // (Game Masters are named on the home server only, and count everywhere.)
-                let home = s.key == pyr_poker::net::HOME_SERVER;
-                let roles: &[Role] = if home { &[Role::GameMaster, Role::Ambassador] } else { &[] };
-                for &r in roles {
-                    if ui.add_enabled(pick.is_some(), egui::Button::new(format!("Make {}", r.name()))).clicked()
+                for r in [Role::GameMaster, Role::Ambassador] {
+                    if look::line_button(ui, &format!("Make {}", r.name()), pick.is_some())
                         && let Some(u) = pick.take()
                     {
                         self.engine.poker(&s.key, ToServer::SetRole { uid: u, role: Some(r) });
                     }
                 }
             });
-            if s.key != pyr_poker::net::HOME_SERVER {
-                ui.label(RichText::new("Game Masters and Ambassadors are named on Brethren of Blood, Pyr Casino's home, and are staff on every server.").color(theme::MUTED()).size(12.5));
-            }
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("What they gave").strong().size(16.0));
+        });
+        if v.owner {
+            ui.add_space(lobby::GAP);
+            let mut save = false;
+            look::card(ui, "staff-log", col::EMBER, |ui| {
+                look::chapter(ui, "What they gave", true);
+                if v.log.is_empty() {
+                    ui.label(RichText::new("Nothing yet.").color(look::SAID));
+                }
+                // (Tall enough to read: inside the page's own scrolling it would shrink to what's left
+                // on the screen.)
+                egui::ScrollArea::vertical().id_salt("staff-log").min_scrolled_height(320.0).max_height(420.0).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    for l in &v.log {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(ago(l.at_ms)).color(look::FAINT).size(14.0));
+                            ui.label(RichText::new(&l.by).font(theme::bold_font(15.0)).color(col::GOLD2));
+                            ui.label(RichText::new(&l.what).color(look::SAID));
+                        });
+                    }
+                });
                 // (0.13.4: the whole log, not just what's shown, as a spreadsheet.)
-                if s.has(pyr_proto::control::GM_UNLIMITED_FEATURE)
-                    && ui.button("Download the whole log").on_hover_text("Every gift, chip taken and prize box, as a spreadsheet file (CSV) in your Downloads").clicked()
-                {
-                    self.download_staff_log(s, LogFile::Staff);
+                if s.has(pyr_proto::control::GM_UNLIMITED_FEATURE) {
+                    ui.add_space(4.0);
+                    save = ui.button("Download the whole log").on_hover_text("Every gift, chip taken and prize box, as a spreadsheet file (CSV) in your Downloads").clicked();
                 }
             });
-            if v.log.is_empty() {
-                ui.label(RichText::new("Nothing yet.").color(theme::MUTED()));
+            if save {
+                self.download_staff_log(s, LogFile::Staff);
             }
-            // (Tall enough to read: inside the page's own scrolling it would shrink to what's left
-            // on the screen.)
-            egui::ScrollArea::vertical().id_salt("staff-log").min_scrolled_height(320.0).max_height(420.0).show(ui, |ui| {
-                for l in &v.log {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(ago(l.at_ms)).color(theme::DIM()).size(12.5));
-                        ui.label(RichText::new(&l.by).strong().size(13.5));
-                        ui.label(RichText::new(&l.what).size(13.5));
-                    });
-                }
-            });
         }
     }
 
@@ -402,22 +424,22 @@ impl PyrApp {
         let mut g = g;
         let mut open = true;
         let mut send = false;
-        crate::casino::look::dialog(ctx, "prize-box", "Drop a prize box", 480.0, &mut open, |ui| {
-            ui.label(RichText::new("Whoever wins the hand it lands on opens it, a person or a bot (a bot's chips go on its stack).").color(crate::casino::look::QUIET));
+        look::dialog(ctx, "prize-box", "Drop a prize box", 480.0, &mut open, |ui| {
+            ui.label(RichText::new("Whoever wins the hand it lands on opens it, a person or a bot (a bot's chips go on its stack).").color(look::QUIET));
             ui.add_space(6.0);
             ui.horizontal(|ui| chips_box(ui, &mut g.chips, left));
             let words = limit_words(left);
             let mut c = words.chars();
             let words = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-            ui.label(RichText::new(words).size(12.5).color(crate::casino::look::FAINT));
+            ui.label(RichText::new(words).size(12.5).color(look::FAINT));
             look_picker(ui, "prize-look", &mut g.item);
             ui.add_space(8.0);
             // (One box to a table: one dropped by someone else while this was open, or this one
             // sent twice, was turned away as an error, bug report 129.)
             if has_prize {
-                ui.label(RichText::new("This table has a prize box on it now: it goes to the next hand's winner. Drop yours once it's been opened.").color(crate::casino::look::QUIET));
+                ui.label(RichText::new("This table has a prize box on it now: it goes to the next hand's winner. Drop yours once it's been opened.").color(look::QUIET));
             }
-            send = crate::casino::look::main_button(ui, "Drop it on the table", !has_prize && (g.chips > 0 || g.item.is_some()));
+            send = look::main_button(ui, "Drop it on the table", !has_prize && (g.chips > 0 || g.item.is_some()));
         });
         if send {
             self.engine.poker(&s.key, ToServer::DropPrize { table, chips: g.chips, item: g.item.clone() });

@@ -54,7 +54,12 @@ fn numbers(v: &TourneyView) -> Vec<(String, String)> {
         TourneyPhase::Cancelled => vec![("Called off".into(), "Everyone's buy-in went back".into())],
     };
     if v.phase != TourneyPhase::Cancelled {
-        out.push((if v.prize_pool == 0 { "Glory".into() } else { chips_text(v.prize_pool) }, "Prize pool".into()));
+        out.push(match (v.prize_pool, v.rules.buy_in) {
+            // (Nobody's paid to enter yet: what each will bring to it. It said it was free, over what it costs.)
+            (0, fee) if fee > 0 && v.phase == TourneyPhase::Registering => (format!("+{}", chips_text(fee)), "In prizes for each player".into()),
+            (0, _) => ("Glory".into(), "Prize pool".into()),
+            (pool, _) => (chips_text(pool), "Prize pool".into()),
+        });
     }
     out
 }
@@ -62,7 +67,9 @@ fn numbers(v: &TourneyView) -> Vec<(String, String)> {
 /// Where the prizes come from.
 fn where_from(v: &TourneyView) -> String {
     match (v.prize_pool, v.bomb) {
-        (0, _) => "It's free: there's experience in it, and the glory.".into(),
+        (0, _) if v.rules.buy_in == 0 => "It's free: there's experience in it, and the glory.".into(),
+        (0, _) if v.phase == TourneyPhase::Registering => format!("It's what everybody pays to enter: {} more with each player. (Bots add nothing.)", chips_text(v.rules.buy_in)),
+        (0, _) => "Nobody paid to enter: there's experience in it, and the glory.".into(),
         (_, Some(b)) => match b.multiplier {
             Some(m) => format!("The wheel picked {m} times the buy-in, and the winner takes it all."),
             None => "The wheel picks the prize, 2 to 1,000 times the buy-in, when the table's full. The winner takes it all.".into(),
@@ -107,6 +114,7 @@ impl PyrApp {
         p.galley(pos2(b.right() + 16.0, bar.center().y - g.size().y / 2.0), g, look::SAID);
         let page = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(page));
+        crate::casino::curtain::begin();
         self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt(("tourney", id)).auto_shrink([false, false])).show(&mut pui, |ui| {
             ui.add_space(22.0);
             let wide = ui.available_width() - 2.0 * SIDE;
@@ -157,6 +165,7 @@ impl PyrApp {
             ui.add_space(30.0);
             self.ui.glide.here(ui, "tourney");
         });
+        crate::casino::curtain::end(ui, page, ("tournament", id));
     }
 
     /// What I can do about it, at the bar's right end. Where that starts.
@@ -392,8 +401,14 @@ mod tests {
             assert_eq!(n.iter().any(|(much, what)| what == "Prize pool" && much == "3,000"), phase != TourneyPhase::Cancelled, "{n:?}");
         }
         assert_eq!(numbers(&one(TourneyPhase::Finished))[0].0, "Player 1");
-        let free = TourneyView { prize_pool: 0, ..one(TourneyPhase::Registering) };
-        assert_eq!(numbers(&free).last().unwrap().0, "Glory");
+        // Nobody's paid yet: what each brings to it, not that it's free over what it costs; and what is free is for the glory.
+        let mut free = TourneyView { prize_pool: 0, ..one(TourneyPhase::Registering) };
+        free.rules.buy_in = 500;
+        assert_eq!((numbers(&free).last().unwrap().0.as_str(), where_from(&free).contains("500 more with each player")), ("+500", true));
+        free.phase = TourneyPhase::Running;
+        assert_eq!((numbers(&free).last().unwrap().0.as_str(), where_from(&free).contains("free")), ("Glory", false));
+        (free.phase, free.rules.buy_in) = (TourneyPhase::Registering, 0);
+        assert_eq!((numbers(&free).last().unwrap().0.as_str(), where_from(&free).contains("free")), ("Glory", true));
         // (Friday's costs nothing to enter: its prize isn't what people paid.)
         let mut friday = one(TourneyPhase::Registering);
         assert!(where_from(&friday).contains("paid to enter"));

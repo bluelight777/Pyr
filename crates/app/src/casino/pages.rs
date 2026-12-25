@@ -79,6 +79,40 @@ fn through_tier(xp: u64, t: usize) -> f32 {
 
 /// How high a tier's panel is.
 const PANEL: f32 = 216.0;
+/// The two pages' heads: their pictures, and what of them is kept in sight.
+const VIP: (&str, (f32, f32)) = ("head-vip", (0.80, 0.5));
+const LEADERS: (&str, (f32, f32)) = ("head-leaders", (0.74, 0.5));
+const LEADERS_HIGH: f32 = 220.0;
+/// The medals are ten side by side in one picture.
+const MEDALS: u32 = levels::TIERS.len() as u32;
+
+/// How high the VIP Club's head is on a page `w` wide, and whether what there is to take is side by side on it.
+fn vip_high(w: f32) -> (f32, bool) {
+    let beside = w >= 48.0 + 2.0 * 320.0 + 12.0;
+    (if beside { 240.0 } else { 318.0 }, beside)
+}
+
+/// How many of the ten medals are in a row of the road, `w` wide.
+fn on_the_road(w: f32) -> usize {
+    if w >= 920.0 { levels::TIERS.len() } else { 5 }
+}
+
+/// How big the `i`th of them is there, each with `room` of its own.
+fn medal(room: f32, i: usize, here: bool) -> f32 {
+    (room * 0.80).min(if here { 104.0 } else { 84.0 }) * lobby::WEIGHT[i]
+}
+
+/// Has these two pages' pictures made while the lobby's looked at (`w` is how wide all three are), to be there when they're come to.
+pub(super) fn soon(p: &egui::Painter, w: f32, mine: usize) {
+    let sized = |w: f32, h: f32| Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+    for ((name, focus), high) in [(VIP, vip_high(w).0), (LEADERS, LEADERS_HIGH)] {
+        sharp::ready(p, name, (0, 1), lobby::art_at(sized(w, high), lobby::WIDE), focus);
+    }
+    for i in 0..levels::TIERS.len() {
+        let big = medal(w / on_the_road(w) as f32, i, i == mine);
+        sharp::ready(p, "tier-medals", (i as u32, MEDALS), sized(big, big), (0.5, 0.5));
+    }
+}
 
 impl PyrApp {
     /// The Pyr VIP Club: the way through its ten tiers and where on it I am, what mine gives and what the next does, and all of them.
@@ -88,11 +122,11 @@ impl PyrApp {
         let mine = (me.tier as usize).min(9);
         let colour = tier_color(mine);
         // (What there is to take: a share of every bet, and the week's. Side by side where there's room.)
-        let beside = ui.available_width() - 2.0 * SIDE >= 48.0 + 2.0 * 320.0 + 12.0;
-        room(ui, if beside { 240.0 } else { 318.0 }, |ui, r| {
+        let (high, beside) = vip_high(ui.available_width() - 2.0 * SIDE);
+        room(ui, high, |ui, r| {
             let p = ui.painter().clone();
             let about = p.layout("Play anything here and you level up. Every ten levels there's a new tier, and each one gives you more back.".into(), theme::font(16.5), col::TEXT, (r.width() * 0.46).clamp(250.0, 460.0));
-            self.feature(&p, r, "head-vip", (0.80, 0.5), "EARNED BY PLAYING", "PYR VIP CLUB", about, colour, 0.2);
+            self.feature(&p, r, VIP.0, VIP.1, "EARNED BY PLAYING", "PYR VIP CLUB", about, colour, 0.2);
             let wide = if beside { ((r.width() - 60.0) / 2.0).min(410.0) } else { (r.width() - 48.0).min(440.0) };
             let at = |k: usize| {
                 let first = pos2(r.left() + 24.0, r.bottom() - 20.0 - 70.0);
@@ -146,7 +180,7 @@ impl PyrApp {
     fn tier_road(&mut self, ui: &mut egui::Ui, me: &RecordView, mine: usize) {
         let n = levels::TIERS.len();
         let w = ui.available_width() - 2.0 * SIDE;
-        let per = if w >= 920.0 { n } else { 5 };
+        let per = on_the_road(w);
         let down = n.div_ceil(per);
         let (high, k) = (168.0, through_tier(me.xp, mine));
         room(ui, high * down as f32, |ui, r| {
@@ -180,13 +214,13 @@ impl PyrApp {
                 let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
                 let (here, next, reached) = (i == mine, i == mine + 1, i <= mine);
                 let tc = tier_color(i);
-                let big = (cw * 0.80).min(if here { 104.0 } else { 84.0 }) * lobby::WEIGHT[i] * (1.0 + 0.05 * hot);
+                let big = medal(cw, i, here) * (1.0 + 0.05 * hot);
                 if here || next {
                     let beat = if next { 0.6 + 0.4 * (t * 2.6).sin() } else { 1.0 };
                     super::radial(&p, c, big * 0.85, tc.gamma_multiply(0.38 * beat), Color32::TRANSPARENT);
                 }
                 let tint = if reached { Color32::WHITE } else if next { Color32::from_gray(225) } else { Color32::from_gray((158.0 + 80.0 * hot) as u8) };
-                sharp::draw(&p, "tier-medals", (i as u32, n as u32), Rect::from_center_size(c, vec2(big, big)), (0.5, 0.5), 0.0, tint);
+                sharp::draw(&p, "tier-medals", (i as u32, MEDALS), Rect::from_center_size(c, vec2(big, big)), (0.5, 0.5), 0.0, tint);
                 let y = c.y + 66.0;
                 let name = fitted(&p, levels::TIERS[i].0, theme::bold_font(if here { 17.5 } else { 16.0 }), if reached || next { mix(tc, Color32::WHITE, 0.25) } else { col::MUTED }, cw - 6.0, 1);
                 p.galley(pos2(c.x - name.size().x / 2.0, y - name.size().y / 2.0), name, tc);
@@ -320,11 +354,11 @@ impl PyrApp {
     /// Who's best at poker (by rating, bots too), or who has the most chips.
     pub(crate) fn leaderboard(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         let chips = self.poker.board_chips;
-        room(ui, 220.0, |ui, r| {
+        room(ui, LEADERS_HIGH, |ui, r| {
             let p = ui.painter().clone();
             let about = if chips { "Whoever has the most chips on this server." } else { "Beat good players and your rating (MMR) climbs. The bots are on it too." };
             let g = p.layout(about.into(), theme::font(16.5), col::TEXT, (r.width() * 0.42).clamp(250.0, 440.0));
-            self.feature(&p, r, "head-leaders", (0.74, 0.5), if chips { "THE RICHEST" } else { "THE BEST AT POKER" }, "LEADERBOARD", g, col::GOLD, 0.2);
+            self.feature(&p, r, LEADERS.0, LEADERS.1, if chips { "THE RICHEST" } else { "THE BEST AT POKER" }, "LEADERBOARD", g, col::GOLD, 0.2);
             for (i, (what, name)) in [(false, "Poker rating"), (true, "Most chips")].into_iter().enumerate() {
                 let b = Rect::from_min_size(pos2(r.left() + 26.0 + i as f32 * 154.0, r.bottom() - 20.0 - 44.0), vec2(144.0, 44.0));
                 let hit = if chips == what { look::gold_button(ui, b, ("board", i), name, 16.0) } else { look::dark_button(ui, b, ("board", i), name, 16.0) };
@@ -376,8 +410,8 @@ impl PyrApp {
         let w = ui.available_width() - 2.0 * SIDE;
         let steps = all.len() >= 3 && w >= 700.0;
         if steps {
-            room(ui, 244.0, |ui, r| {
-                for (place, slot, h) in [(0usize, 1usize, 244.0), (1, 0, 214.0), (2, 2, 200.0)] {
+            room(ui, 252.0, |ui, r| {
+                for (place, slot, h) in [(0usize, 1usize, 252.0), (1, 0, 230.0), (2, 2, 216.0)] {
                     let c = side_by_side(r, 3, slot);
                     self.on_a_step(ui, s, &all[place], place, Rect::from_min_max(pos2(c.left(), c.bottom() - h), c.max));
                 }

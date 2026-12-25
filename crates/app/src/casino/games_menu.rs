@@ -63,6 +63,9 @@ impl Chapter {
 pub enum Jump {
     Top,
     Chapter(Chapter),
+    /// Two parts of poker's chapter, which is longer than a window.
+    SitGo,
+    Tournaments,
 }
 
 /// What a line opens.
@@ -70,7 +73,7 @@ pub enum Jump {
 enum Opens {
     Game(Game),
     Machine(u8),
-    Chapter(Chapter),
+    Lobby(Jump),
 }
 
 /// A line: its name, picture, the word under it, its badge.
@@ -120,13 +123,14 @@ fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
             slots.push(Entry { name: th.name, art: format!("reels-{}-tile", th.id), focus, sub: "Play now", pill: None, opens: Opens::Machine(m as u8) });
         }
     }
-    let poker = |name: &'static str, art: &str| Entry { name, art: art.into(), focus: 0.5, sub: "With friends and bots", pill: None, opens: Opens::Chapter(Chapter::Poker) };
-    let mut poker = vec![poker("Cash tables", "table-poker"), poker("Bomb Pot", "tile-bombpot")];
+    // (Each to its own part of the chapter: Tournaments went to the top of it, two windows over them.)
+    let line = |name: &'static str, art: &str, pill, at: Jump| Entry { name, art: art.into(), focus: 0.5, sub: "With friends and bots", pill, opens: Opens::Lobby(at) };
+    let mut poker = vec![line("Cash tables", "table-poker", None, Jump::Chapter(Chapter::Poker)), line("Bomb Pot", "tile-bombpot", None, Jump::SitGo)];
     if s.has(pyr_proto::control::BOUNTY_POKER_FEATURE) {
         // (Its picture is drawn: see `games_line`.)
-        poker.push(Entry { name: "Bounty Poker", art: BOUNTY_ART.into(), focus: 0.5, sub: "With friends and bots", pill: Some(("NEW", NEW)), opens: Opens::Chapter(Chapter::Poker) });
+        poker.push(line("Bounty Poker", BOUNTY_ART, Some(("NEW", NEW)), Jump::SitGo));
     }
-    poker.push(Entry { name: "Tournaments", art: "tile-tourney".into(), focus: 0.5, sub: "With friends and bots", pill: None, opens: Opens::Chapter(Chapter::Poker) });
+    poker.push(line("Tournaments", "tile-tourney", None, Jump::Tournaments));
     let mut tables = vec![entry(Game::Blackjack, "tile-blackjack", None), entry(Game::Roulette, "tile-roulette", None), entry(Game::Baccarat, "tile-baccarat", None), entry(Game::Craps, "tile-craps", None)];
     // (Dominó Cubano, 0.13.11, first where the server has it.)
     if s.has(pyr_proto::control::DOMINO_FEATURE) {
@@ -141,11 +145,11 @@ fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
 }
 
 impl PyrApp {
-    /// Where a chapter of the lobby starts: if the Games menu asked to go there, the page goes
+    /// Where a chapter of the lobby, or a part of one, starts: if the Games menu asked to go there, the page goes
     /// so it's at the top, 18 under the bar (as 0.13.28's does: its heading's band at 76 in a
     /// window 800 tall; egui keeps what it scrolls to 6 under the page's top, so 12 over it).
-    pub fn floor_anchor(&mut self, ui: &mut egui::Ui, c: Chapter) {
-        if self.poker.casino.jump == Some(Jump::Chapter(c)) {
+    pub fn floor_anchor(&mut self, ui: &mut egui::Ui, at: Jump) {
+        if self.poker.casino.jump == Some(at) {
             self.poker.casino.jump = None;
             let at = ui.cursor().min;
             ui.scroll_to_rect(Rect::from_min_size(pos2(at.x, at.y - 12.0), vec2(1.0, 1.0)), Some(egui::Align::TOP));
@@ -219,7 +223,7 @@ impl PyrApp {
                 let cw = if two { 2.0 * u + 10.0 } else { u };
                 let colr = Rect::from_min_size(pos2(x, t), vec2(cw, panel.height()));
                 if self.games_column(ui, &p, colr, chapter, entries, u, &mut go) {
-                    go = Some(Opens::Chapter(chapter));
+                    go = Some(Opens::Lobby(Jump::Chapter(chapter)));
                 }
                 x += cw + 22.0;
             }
@@ -246,9 +250,9 @@ impl PyrApp {
                     self.reels_open(m);
                     self.row_open(m);
                 }
-                Opens::Chapter(c) => {
+                Opens::Lobby(at) => {
                     self.poker.tab = crate::poker::Tab::Floor;
-                    self.poker.casino.jump = Some(Jump::Chapter(c));
+                    self.poker.casino.jump = Some(at);
                 }
             }
         }

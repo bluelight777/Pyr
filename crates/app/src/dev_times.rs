@@ -71,6 +71,14 @@ pub fn count(what: &str) {
     }
 }
 
+/// Something that took a while off the screen's thread, since `t`: a line of its own.
+#[allow(dead_code)]
+pub fn took(what: impl std::fmt::Display, t: Instant) {
+    if on() {
+        tracing::info!("times: {what} in {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 /// `what`, timed by this name. (Put round what's being looked into, and taken away again.)
 #[allow(dead_code)]
 pub fn part<R>(name: &'static str, what: impl FnOnce() -> R) -> R {

@@ -280,7 +280,7 @@ pub(crate) fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
 pub fn nine(p: &egui::Painter, name: &str, outer: egui::Rect, cut: [f32; 4], scale: f32) -> bool {
     // (Its middle's the biggest thing on the page and has all the picture there is; its rim's a good deal smaller than that, and out of one its own size it
     // isn't all jags.)
-    let (Some(whole), Some(rim)) = (tex(p.ctx(), name, 0), tex(p.ctx(), name, (1600.0 * scale) as u32)) else { return false };
+    let (Some(whole), Some(rim)) = (tex(p.ctx(), name, 0), tex_at(p.ctx(), name, (1600.0 * scale * p.ctx().pixels_per_point()).round() as u32)) else { return false };
     let size = egui::vec2(1600.0, 1600.0 * whole.size_vec2().y / whole.size_vec2().x);
     // (Never more corner than there's room for.)
     let k = scale.min(outer.width() / (cut[0] + cut[2])).min(outer.height() / (cut[1] + cut[3]));
@@ -317,14 +317,33 @@ pub fn rest() {
     }
 }
 
+thread_local! {
+    /// How many pictures were asked for that weren't there yet (see [`super::curtain`]).
+    static NOT_YET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Something drawn is still being read or made.
+pub fn not_yet() {
+    NOT_YET.set(NOT_YET.get().saturating_add(1));
+}
+
+/// How many that was since this was last asked.
+pub fn were_not_yet() -> u32 {
+    NOT_YET.replace(0)
+}
+
 /// The picture as a texture, at most `max_px` across or down (0: as it is); None while it's
 /// still being read (the screen is drawn again when it's ready).
 pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle> {
-    let (name, data) = bytes(name)?;
     // Sizes go in steps, so a picture drawn a little bigger or smaller keeps its texture (and
     // in the screen's own pixels: a scaled-up screen gets a sharper one).
     let max_px = (max_px as f32 * ctx.pixels_per_point()).round() as u32;
-    let size = if max_px == 0 { 0 } else { max_px.next_power_of_two().max(32) };
+    tex_at(ctx, name, if max_px == 0 { 0 } else { max_px.next_power_of_two().max(32) })
+}
+
+/// The same, at most `size` of the screen's own pixels across or down, to the pixel.
+fn tex_at(ctx: &egui::Context, name: &str, size: u32) -> Option<TextureHandle> {
+    let (name, data) = bytes(name)?;
     let key = (name, size);
     let mut c = cache().lock().ok()?;
     let now = std::time::Instant::now();
@@ -343,7 +362,11 @@ pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle
             *used = now;
             return Some(t.clone());
         }
-        Some(Slot::Reading) | Some(Slot::Failed) => return None,
+        Some(Slot::Reading) => {
+            not_yet();
+            return None;
+        }
+        Some(Slot::Failed) => return None,
         Some(slot @ Slot::Read(_)) => {
             let Slot::Read(img) = std::mem::replace(slot, Slot::Failed) else { return None };
             let t = ctx.load_texture(format!("casino-{name}-{size}"), img, TextureOptions::LINEAR);
@@ -353,13 +376,23 @@ pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle
         None => {}
     }
     c.insert(key, Slot::Reading);
+    not_yet();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
+        #[cfg(debug_assertions)]
+        let t = std::time::Instant::now();
         let read = image::load_from_memory_with_format(data, image::ImageFormat::WebP).map(|im| {
-            let im = if size > 0 && (im.width() > size || im.height() > size) { im.resize(size, size, image::imageops::FilterType::Lanczos3) } else { im };
-            let rgba = im.to_rgba8();
-            ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
+            let im = im.into_rgba8();
+            let (w, h) = im.dimensions();
+            if size > 0 && w.max(h) > size {
+                let k = size as f64 / w.max(h) as f64;
+                let to = |n: u32| ((n as f64 * k).round() as u32).max(1);
+                return super::sharp::smaller(&im, [to(w), to(h)]);
+            }
+            ColorImage::from_rgba_unmultiplied([w as usize, h as usize], im.as_raw())
         });
+        #[cfg(debug_assertions)]
+        crate::dev_times::took(format_args!("{name} at {size}"), t);
         if let Ok(mut c) = cache().lock() {
             c.insert(
                 key,

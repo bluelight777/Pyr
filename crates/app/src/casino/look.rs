@@ -869,6 +869,32 @@ pub fn framed<R>(ui: &mut egui::Ui, key: egui::Id, name: &str, width: f32, insid
     (out, shut)
 }
 
+/// A card on a page with egui's own pieces on it (`dress`): lacquer behind whatever `inside` is, as wide as there's room for.
+pub fn card<R>(ui: &mut egui::Ui, key: impl Hash, colour: Color32, inside: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    const EDGE: Vec2 = vec2(24.0, 16.0);
+    let (ctx, key) = (ui.ctx().clone(), egui::Id::new(("casino-card", key)));
+    let (at, wide) = (ui.cursor().min, ui.available_width());
+    // (Drawn before what's on it, so as high as that was the last time.)
+    let was: Option<f32> = ctx.data(|d| d.get_temp(key));
+    if let Some(high) = was {
+        let r = Rect::from_min_size(at, vec2(wide, high));
+        shadow(ui.painter(), r, ROUND, 0.8);
+        panel(ui.painter(), r, ROUND, colour, 0.15);
+    }
+    let room = Rect::from_min_size(at + EDGE, vec2(wide - 2.0 * EDGE.x, f32::INFINITY));
+    let out = ui.scope_builder(egui::UiBuilder::new().max_rect(room).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+        dress(ui);
+        inside(ui)
+    });
+    let high = out.response.rect.bottom() + EDGE.y - at.y;
+    if was.is_none_or(|w| (w - high).abs() > 0.5) {
+        ctx.data_mut(|d| d.insert_temp(key, high));
+        ctx.request_repaint();
+    }
+    ui.add_space(EDGE.y);
+    out.inner
+}
+
 /// A chapter in a window: its name, gold thinning out after it.
 pub fn chapter(ui: &mut egui::Ui, name: &str, lit: bool) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
@@ -1093,6 +1119,7 @@ mod tests {
             ("poker/mod", include_str!("../poker/mod.rs")),
             ("poker/newtable", include_str!("../poker/newtable.rs")),
             ("poker/staff", include_str!("../poker/staff.rs")),
+            ("poker/cms", include_str!("../poker/cms.rs")),
             ("poker/table", include_str!("../poker/table.rs")),
             ("poker/tourneys", include_str!("../poker/tourneys.rs")),
             ("poker/cast", include_str!("../poker/cast.rs")),

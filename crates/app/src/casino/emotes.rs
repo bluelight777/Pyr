@@ -476,18 +476,27 @@ fn draw_any(p: &egui::Painter, ctx: &egui::Context, e: Emote, r: Rect, hot: bool
     }
 }
 
-/// The emote bar: the quick ones, and More (all of them). What was picked, if anything (at
+/// How far it is from one on the bar to the next, each `size` big.
+const NEXT: f32 = 6.0;
+
+/// How many of the quick ones there's room for on a bar `room` wide, with More after them. None: not even for that.
+pub fn fit(room: f32, size: f32) -> Option<usize> {
+    let n = ((room + NEXT) / (size + NEXT)).floor();
+    (n >= 1.0).then(|| (n as usize - 1).min(QUICK.len()))
+}
+
+/// The emote bar: `quick` of the quick ones, and More (all of them). What was picked, if anything (at
 /// most one every so often, so nobody floods the table).
-pub fn bar(ui: &mut egui::Ui, at: Pos2, size: f32, id: &str, last: &mut Option<Instant>) -> Option<String> {
+pub fn bar(ui: &mut egui::Ui, at: Pos2, size: f32, quick: usize, id: &str, last: &mut Option<Instant>) -> Option<String> {
     let ctx = ui.ctx().clone();
     let p = ui.painter().clone();
     let ready = ready(last);
     let mut picked = None;
     let mut x = at.x;
-    for name in QUICK {
+    for name in QUICK.iter().take(quick) {
         let Some(e) = which(&format!("e:{name}")) else { continue };
         let r = Rect::from_min_size(pos2(x, at.y), vec2(size, size));
-        x += size + 6.0;
+        x += size + NEXT;
         let resp = ui.interact(r, ui.id().with((id, name)), Sense::click());
         let hot = resp.hovered() && ready;
         p.rect_filled(r, theme::r(12), if hot { Color32::from_white_alpha(34) } else { Color32::from_white_alpha(12) });

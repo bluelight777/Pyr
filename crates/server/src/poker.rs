@@ -290,6 +290,11 @@ impl Poker {
 
     /// The home server's fingerprint (Brethren of Blood's, or a test's).
     fn home(hub: &Hub) -> Option<[u8; 32]> {
+        // (Development builds: a server of one's own can be it, to see the casino's staff pages.)
+        #[cfg(debug_assertions)]
+        if std::env::var_os("PYR_DEV_HOME").is_some() {
+            return Some(hub.fingerprint);
+        }
         hub.poker.home_for_tests.get().copied().or_else(gm::home)
     }
 

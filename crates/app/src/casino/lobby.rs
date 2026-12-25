@@ -57,7 +57,7 @@ fn corner(i: usize) -> (Color32, Piece, &'static str) {
 }
 
 /// How much bigger each tier's medal is drawn, so they weigh the same (some have wings, some a ring of rays).
-pub(super) const WEIGHT: [f32; 10] = [1.0, 1.0, 1.16, 1.0, 1.12, 1.12, 1.28, 1.16, 1.08, 1.24];
+pub(crate) const WEIGHT: [f32; 10] = [1.0, 1.0, 1.16, 1.0, 1.12, 1.12, 1.28, 1.16, 1.08, 1.24];
 
 /// How far out each medal's round rim is, of how big its picture is.
 const DISC: [f32; 10] = [0.462, 0.462, 0.355, 0.462, 0.335, 0.375, 0.265, 0.255, 0.40, 0.255];
@@ -583,7 +583,7 @@ impl PyrApp {
     pub(crate) fn backdrop(&mut self, p: &Painter, name: &'static str, r: Rect, focus: (f32, f32), shape: f32, dark: Color32) {
         look::shadow(p, r, ROUND, 1.0);
         look::fill(p, r, ROUND, 1, |_, _| dark);
-        let art = Rect::from_min_max(pos2((r.right() - r.height() * shape).max(r.left()), r.top()), r.max);
+        let art = art_at(r, shape);
         self.scene(p, name, art, ROUND, focus);
         let (from, span) = ((art.left() - r.left()) / r.width(), art.width() / r.width());
         look::fill(p, r, ROUND, 32, |x, y| {
@@ -599,7 +599,7 @@ impl PyrApp {
     /// there is to press goes (`down`: how far down the card that is).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn feature(&mut self, p: &Painter, r: Rect, art: &'static str, focus: (f32, f32), kicker: &str, name: &str, about: std::sync::Arc<egui::Galley>, colour: Color32, lit: f32) {
-        self.backdrop(p, art, r, focus, if art == "tile-bombpot" { 2.5 } else { 2.9 }, mix(colour, Color32::from_rgb(9, 6, 7), 0.94));
+        self.backdrop(p, art, r, focus, if art == "tile-bombpot" { 2.5 } else { WIDE }, mix(colour, Color32::from_rgb(9, 6, 7), 0.94));
         super::radial(&p.with_clip_rect(r.shrink(3.0).intersect(p.clip_rect())), r.left_top() + vec2(70.0, 20.0), 230.0, colour.gamma_multiply(0.16), Color32::TRANSPARENT);
         look::rim(p, r, ROUND, 1.5, |_, out, _| mix(col::GOLD_DARK, mix(colour, col::GOLD2, 0.35), 0.35 + 0.4 * (-out.y).max(0.0) + 0.25 * lit));
         let x = r.left() + 26.0;
@@ -774,7 +774,7 @@ impl PyrApp {
 
     /// A kind of game's heading: its piece, its name in gold, what's there, and a line in its colour that turns to gold.
     pub(super) fn chapter_head(&mut self, ui: &mut egui::Ui, w: f32, c: Chapter, sub: &str) {
-        self.floor_anchor(ui, c);
+        self.floor_anchor(ui, Jump::Chapter(c));
         let (row, _) = ui.allocate_exact_size(vec2(w + 2.0 * SIDE, 62.0), Sense::hover());
         let r = Rect::from_min_size(pos2(row.left() + SIDE, row.top()), vec2(w, 62.0));
         let p = ui.painter();
@@ -877,6 +877,14 @@ fn mission_card(p: &Painter, c: Rect, i: usize, m: Option<&MissionView>, hot: f3
     p.text(pos2(g.right() + 10.0, y), Align2::LEFT_CENTER, format!("+{} XP", m.xp), theme::bold_font(14.0), col::MUTED);
 }
 
+/// How many times as wide as the card's high a wide card's picture is.
+pub(super) const WIDE: f32 = 2.9;
+
+/// Where a wide card's picture is: at its right end, `shape` times as wide as it's high.
+pub(super) fn art_at(r: Rect, shape: f32) -> Rect {
+    Rect::from_min_max(pos2((r.right() - r.height() * shape).max(r.left()), r.top()), r.max)
+}
+
 /// How a poster `r` big is cut from its picture. (A wide one's cut higher: what a poster's of stands in its upper part.)
 fn cut(r: Rect) -> (f32, f32) {
     (0.5, if r.width() / r.height().max(1.0) / 0.75 > 1.02 { 0.37 } else { 0.5 })
@@ -884,7 +892,7 @@ fn cut(r: Rect) -> (f32, f32) {
 
 /// Has its picture made, the size it'll be shown.
 pub fn poster_ready(p: &Painter, r: Rect, art: &str) {
-    let _ = sharp::tex(p, art, (0, 1), r, cut(r));
+    sharp::ready(p, art, (0, 1), r, cut(r));
 }
 
 /// A poster's frame: its shadow, lifted a little when it's pointed at, its picture, the dark at its foot, and its gold line.
