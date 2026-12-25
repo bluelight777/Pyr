@@ -205,8 +205,8 @@ struct Layout {
     cell: f32,
     gap: f32,
     cabinet: Rect,
-    /// The machine's name above the reels, and how big it is.
-    marquee: (Pos2, f32),
+    /// The machine's name above the reels, and how big it is; none, where there's no room for it.
+    marquee: Option<(Pos2, f32)>,
     /// The controls along the bottom.
     bar: Rect,
 }
@@ -215,16 +215,16 @@ struct Layout {
 const PRIZE_FOOT: f32 = 54.0;
 
 /// Where the machine's name goes: `at`, as it's always been; or, where that's under what its top prize is, between that and the reels, as big as there's
-/// room for. (0.16.30: on any page but a high one it said "RA'S GOLD 50,000×" over the half of "TOMB OF RA".)
-fn named(area: Rect, reels: Rect, cell: f32, at: Pos2) -> (Pos2, f32) {
+/// room for, or nowhere (it's on the page's bar too). (0.16.30: on any page but a high one it said "RA'S GOLD 50,000×" over the half of "TOMB OF RA".)
+fn named(area: Rect, reels: Rect, cell: f32, at: Pos2) -> Option<(Pos2, f32)> {
     let size = (cell * 0.3).clamp(24.0, 46.0);
     let (from, to) = (area.top() + PRIZE_FOOT + 2.0, reels.top() - cell * 0.07 - 2.0);
-    if at.y - size * 0.62 >= from || to - from < 20.0 {
-        return (at, size);
+    if at.y - size * 0.62 >= from {
+        return Some((at, size));
     }
     let size = size.min((to - from) * 0.82);
     // (No lower than it has to be: the reels are what's under it.)
-    (pos2(at.x, (from + size * 0.62).max(at.y).min(to - size * 0.62)), size)
+    (size >= 18.0).then(|| (pos2(at.x, (from + size * 0.62).max(at.y).min(to - size * 0.62)), size))
 }
 
 fn layout(area: Rect, st: &Style, funny: bool) -> Layout {
@@ -1133,10 +1133,7 @@ impl PyrApp {
             }
         }
         // The machine's name, in its own lettering.
-        if !named {
-            return;
-        }
-        let (at, size) = lay.marquee;
+        let Some((at, size)) = lay.marquee.filter(|_| named) else { return };
         let font = theme::display_font(st.font, size * if st.font == "monoton" { 0.82 } else { 1.0 });
         let g = p.layout_no_wrap(th.name.to_string(), font.clone(), Color32::WHITE);
         let plate = Rect::from_center_size(at, g.size() + vec2(40.0, 14.0));
@@ -1782,7 +1779,8 @@ mod tests {
     use super::super::reel_themes::THEMES;
     use super::*;
 
-    /// On a page of any size a machine's name is clear of what its top prize is, over it, and of the reels under it; and it's never too small to read.
+    /// On a page of any size a machine's name is clear of what its top prize is, over it, and of the reels under it, and it's never too small to read; there's
+    /// none only where there's no room for one, on a page that's very low.
     #[test]
     fn a_machines_name_is_clear_of_its_prize() {
         for (w, h) in [(700.0, 480.0), (860.0, 560.0), (968.0, 712.0), (1_288.0, 480.0), (1_288.0, 912.0), (1_608.0, 950.0), (2_248.0, 1_340.0)] {
@@ -1790,7 +1788,10 @@ mod tests {
             for m in 0..THEMES.len() as u8 {
                 for funny in [false, true] {
                     let lay = layout(area, style(m), funny);
-                    let (at, size) = lay.marquee;
+                    let Some((at, size)) = lay.marquee else {
+                        assert!(h < 600.0, "{w} by {h}, {m}: it isn't there");
+                        continue;
+                    };
                     let name = Rect::from_center_size(at, vec2(10.0, size * 1.1));
                     assert!(name.top() >= area.top() + PRIZE_FOOT, "{w} by {h}, {m}: under its prize ({name:?})");
                     assert!(name.bottom() <= lay.reels.top() - lay.cell * 0.05, "{w} by {h}, {m}: on the reels ({name:?}, {:?})", lay.reels);

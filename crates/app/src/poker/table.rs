@@ -689,7 +689,12 @@ fn on_cloth(lay: &Layout, at: Pos2, half: Vec2) -> bool {
 /// Where it says what somebody's just done: over the head of whoever's playing there.
 fn did_at(lay: &Layout, i: usize) -> Rect {
     let (k, w) = (lay.k, lay.w);
-    Rect::from_center_size(lay.seat(i) - vec2(0.0, (5.0 + 49.0 * 1.42 + 10.0) * k + 12.0 * w), vec2(116.0, 24.0) * w)
+    under_the_bar(lay, Rect::from_center_size(lay.seat(i) - vec2(0.0, (5.0 + 49.0 * 1.42 + 10.0) * k + 12.0 * w), vec2(116.0, 24.0) * w))
+}
+
+/// What's said over somebody's head, no higher than the page goes: over whoever sits at the top it was half on the bar (0.16.30).
+fn under_the_bar(lay: &Layout, r: Rect) -> Rect {
+    r.translate(vec2(0.0, (lay.page.top() + 2.0 - r.top()).max(0.0)))
 }
 
 /// Where the tail of what's said in `r` leaves it for `tail`, drawn `z` times its size: from the side of it that's nearest to them, clear of its corners.
@@ -1475,7 +1480,7 @@ impl PyrApp {
                 p.text(c, Align2::CENTER_CENTER, format!("{}", left.ceil() as u64), theme::bold_font(size * pulse.max(0.9)), col);
             }
             if t.in_bank {
-                let r = Rect::from_center_size(at + vec2(0.0, -r0 - over - 4.0 * k - 12.0 * w), vec2(104.0, 24.0) * w);
+                let r = under_the_bar(lay, Rect::from_center_size(at + vec2(0.0, -r0 - over - 4.0 * k - 12.0 * w), vec2(104.0, 24.0) * w));
                 p.rect_filled(r, theme::r(12), Color32::from_rgb(0x2a, 0x5a, 0xc8));
                 p.text(r.center(), Align2::CENTER_CENTER, "TIME BANK", theme::bold_font(12.5 * w), Color32::WHITE);
             }
@@ -1601,7 +1606,7 @@ impl PyrApp {
         {
             let alpha = (1.0 - (age - 1.6).max(0.0) / 0.6).clamp(0.0, 1.0);
             let pop = 0.85 + 0.15 * ease(age * 6.0);
-            let r = Rect::from_center_size(at + vec2(0.0, -r0 - over - (4.0 + 6.0 * ease(age * 4.0)) * k - 12.0 * w), vec2(16.0 + 7.8 * text.len() as f32, 24.0) * pop * w);
+            let r = under_the_bar(lay, Rect::from_center_size(at + vec2(0.0, -r0 - over - (4.0 + 6.0 * ease(age * 4.0)) * k - 12.0 * w), vec2(16.0 + 7.8 * text.len() as f32, 24.0) * pop * w));
             p.rect_filled(r.translate(vec2(0.0, 2.0)), theme::r(12), Color32::from_black_alpha((100.0 * alpha) as u8));
             p.rect_filled(r, theme::r(12), col.gamma_multiply(alpha));
             p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(12.5 * w), Color32::WHITE.gamma_multiply(alpha));
@@ -1717,7 +1722,10 @@ impl PyrApp {
                         p.circle_stroke(to, r0 + 2.0, Stroke::new(3.0f32, gold.gamma_multiply(shown)));
                     }
                     let rise = 25.0 * z * ease((k - 1.6) / 1.9);
-                    p.text(to - vec2(0.0, 69.0 * z + rise + if t.view.seats.get(*s).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_some() { 22.0 * z } else { 0.0 }), Align2::CENTER_CENTER, format!("+{}", chips_text(*amt)), theme::bold_font(18.0 * lay.w / lay.k), gold.gamma_multiply(shown));
+                    let size = 18.0 * lay.w / lay.k;
+                    let up = 69.0 * z + rise + if t.view.seats.get(*s).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_some() { 22.0 * z } else { 0.0 };
+                    // (No higher than the page goes: over whoever sits at the top of a low one it was on the bar's buttons.)
+                    p.text(pos2(to.x, (to.y - up).max(lay.page.top() + size * 0.7)), Align2::CENTER_CENTER, format!("+{}", chips_text(*amt)), theme::bold_font(size), gold.gamma_multiply(shown));
                 }
             }
             if let Some(h) = hand
