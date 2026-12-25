@@ -60,16 +60,17 @@ impl Poker {
                         rec.gifts.insert(w.id.to_string());
                     }
                     Good::Chest(_) | Good::Pack(_) => {
-                        let of = good.opened().ok_or("the store doesn't have that")?;
-                        let (house, nth) = (st.store.seed(uid), rec.store.opened);
+                        let (house, nth, first) = (st.store.seed(uid), rec.store.opened, good.is_first(&rec.store));
+                        let of = good.opened_as(first).ok_or("the store doesn't have that")?;
                         let things = store::open(of, store::seed(&house, &mine, nth));
                         rec.store.opened += 1;
+                        rec.store.first |= first;
                         let gifts = &mut rec.gifts;
                         let (chips, things) = store::give(&mut rec.store, &mut |id| !gifts.insert(id.to_string()), things);
                         rec.chips = rec.chips.saturating_add(chips);
                         // (It's been shown: the next one has another.)
                         st.store.seeds.insert(uid.to_string(), secret());
-                        opened = Some(Opened { what: what.clone(), once, nth, things, house, mine });
+                        opened = Some(Opened { what: what.clone(), once, nth, first, things, house, mine });
                     }
                 }
                 rec.store.note(what, lux, pyr_proto::now_ms(), once);
@@ -98,7 +99,7 @@ mod tests {
     use super::*;
     use crate::db::Db;
     use pyr_poker::fair::seed_from;
-    use pyr_poker::store::{CHESTS, Finish, Thing};
+    use pyr_poker::store::{CHESTS, Finish, Rarity, Thing};
     use pyr_proto::control::Role;
 
     fn hub() -> std::sync::Arc<Hub> {
@@ -129,7 +130,10 @@ mod tests {
         // The first chest's on the house, and it's the first alone.
         assert_eq!(first.prices.iter().find(|p| p.0 == "chest0").unwrap().1, Price::Lux(0));
         let gift = buy(&hub, "chest0", 10).unwrap();
-        gift.opened.as_ref().unwrap().check(&first.commit).unwrap();
+        let o = gift.opened.as_ref().unwrap();
+        o.check(&first.commit).unwrap();
+        // (And there's a look in it, for sure.)
+        assert!(o.first && gift.purse.first && o.things.iter().any(|t| matches!(t, Thing::Look { .. }) && t.rarity() >= Rarity::Rare));
         assert_eq!(gift.prices.iter().find(|p| p.0 == "chest0").unwrap().1, Price::Lux(100));
         assert!(buy(&hub, "chest0", 1).unwrap_err().contains("100 Lux"));
         // (What was in it's put aside: what follows counts from here.)

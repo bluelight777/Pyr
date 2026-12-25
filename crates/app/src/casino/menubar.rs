@@ -108,14 +108,25 @@ fn layout(bar: Rect, left: &[Item], right: &[Item], name: impl Fn(Item) -> f32) 
     // (4 apart; 24 after Games, a line between.)
     let run = |items: &[Item], pad: f32| items.iter().map(|i| wide(*i, pad) + 4.0).sum::<f32>();
     let icons = 58.0 + STEP * right.len().saturating_sub(1) as f32;
-    // (Whether it's all there: from where, with the words at the right or their pictures.)
-    let fits = |from: f32, rest: bool, pad: f32| {
+    // (The store keeps its name longer than the rest of them, and than the casino: a star alone doesn't say what's behind it.)
+    let store = right.first() == Some(&Item::Store);
+    // (Whether it's all there: from where, with the words at the right, the store's alone, or their pictures.)
+    let fits = |from: f32, rest: Words, pad: f32| {
         let pages = run(left, pad) - 4.0 + if left.len() > 2 { 20.0 } else { 0.0 };
-        from + pages + CLEAR + if rest { 14.0 + run(right, pad) - 4.0 } else { icons } <= bar.width()
+        let rest = match rest {
+            Words::All => 14.0 + run(right, pad) - 4.0,
+            Words::Store => icons - BUTTON.x + wide(Item::Store, pad),
+            Words::None => icons,
+        };
+        from + pages + CLEAR + rest <= bar.width()
     };
-    let ways = [(NAMED_FROM, true), (NAMED_FROM, false), (UNTITLED_FROM, false)];
-    let found = ways.into_iter().flat_map(|(from, rest)| [NAMED_PAD, NAMED_TIGHT].map(|pad| (from, rest, pad))).find(|(from, rest, pad)| fits(*from, *rest, *pad));
-    let (pages_named, rest_named, titled) = found.map_or((false, false, bar.width() > TITLED), |(from, rest, _)| (true, rest, from == NAMED_FROM));
+    let ways: &[(f32, Words)] = if store {
+        &[(NAMED_FROM, Words::All), (NAMED_FROM, Words::Store), (UNTITLED_FROM, Words::Store), (UNTITLED_FROM, Words::None)]
+    } else {
+        &[(NAMED_FROM, Words::All), (NAMED_FROM, Words::None), (UNTITLED_FROM, Words::None)]
+    };
+    let found = ways.iter().flat_map(|(from, rest)| [NAMED_PAD, NAMED_TIGHT].map(|pad| (*from, *rest, pad))).find(|(from, rest, pad)| fits(*from, *rest, *pad));
+    let (pages_named, rest_named, titled) = found.map_or((false, Words::None, bar.width() > TITLED), |(from, rest, _)| (true, rest, from == NAMED_FROM));
     let pad = found.map_or(NAMED_PAD, |f| f.2);
     let named = |item: Item| wide(item, pad);
     let mut plan = Plan { buttons: Vec::new(), titled, line: None };
@@ -143,7 +154,7 @@ fn layout(bar: Rect, left: &[Item], right: &[Item], name: impl Fn(Item) -> f32) 
             }
         }
     }
-    if rest_named {
+    if rest_named == Words::All {
         // From the right, the last one 14 in from the edge.
         let mut x = bar.right() - 14.0;
         for &item in right.iter().rev() {
@@ -155,11 +166,21 @@ fn layout(bar: Rect, left: &[Item], right: &[Item], name: impl Fn(Item) -> f32) 
         // From the right: the last one's middle 36 in from the edge.
         let mut x = bar.right() - 36.0 - STEP * right.len().saturating_sub(1) as f32;
         for &item in right {
-            plan.buttons.push((item, Rect::from_center_size(pos2(x, t + 20.0), BUTTON), false));
+            let r = Rect::from_center_size(pos2(x, t + 20.0), BUTTON);
+            let said = item == Item::Store && rest_named == Words::Store;
+            plan.buttons.push((item, if said { Rect::from_min_max(pos2(r.right() - named(item), r.top()), r.max) } else { r }, said));
             x += STEP;
         }
     }
     plan
+}
+
+/// Which of the buttons at the right have their names by them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Words {
+    All,
+    Store,
+    None,
 }
 
 /// The bar, across `bar` (`BAR_H` tall): `left` are the items from Lobby on, `right` the ones at
@@ -301,6 +322,10 @@ mod tests {
                 assert!(now.0 || !now.1, "the pages' names go last");
                 assert!(now.0 >= before.0 && now.1 >= before.1, "a wider bar has fewer names, at {w}");
                 before = now;
+                // (The store says what it is on every bar the pages do, but for the narrowest.)
+                if right.contains(&Item::Store) && w >= 1_180 {
+                    assert!(plan.buttons.iter().any(|b| b.0 == Item::Store && b.2), "the store has no name at {w}");
+                }
                 // (Pyr's window as it first opens; and the biggest there is on a big screen, the casino at 130%.)
                 if left.len() == 5 {
                     let more = if right.len() > 3 { 60 } else { 0 };
@@ -390,7 +415,7 @@ fn icon(p: &egui::Painter, item: Item, c: Pos2, ink: Color32) {
             }
         }
         // (0.16.31: Lux's star, in its own colours whatever the others are.)
-        Item::Store => super::store::star(p, at(-1.0, 0.0), if ink == LIT { 12.5 } else { 11.0 }),
+        Item::Store => super::store::star(p, at(-2.5, 0.0), if ink == LIT { 12.0 } else { 11.0 }),
         // (0.16.29: a small A and a big one)
         Item::Split => super::split::panes(p, Rect::from_center_size(at(-1.0, 0.0), vec2(20.0, 16.0)), 4, false, ink),
         Item::Size => super::size::letters(p, Rect::from_center_size(at(-1.0, 0.0), vec2(24.0, 20.0)), ink),

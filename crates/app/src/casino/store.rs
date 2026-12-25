@@ -81,9 +81,9 @@ impl Part {
         match self {
             Part::Chests => "What may be in one, and how often, is written on it",
             Part::Packs => "Five people from Emberwick in each. Four of a kind make a finer one",
-            Part::Looks => "Everybody at the table sees them. None of them helps you win",
+            Part::Looks => "For you and your table to look at. None of them helps you win",
             Part::Chips => "To play with. They're never worth money, and never cash out",
-            Part::Lux => "What the store takes",
+            Part::Lux => "What you pay with in here",
         }
     }
 
@@ -169,10 +169,12 @@ fn enough(short: u64) -> usize {
     LUX.iter().position(|l| l.1 >= short).unwrap_or(LUX.len() - 1)
 }
 
-/// How likely something is, said short.
+/// How likely something is, said short. (Nothing's said to be sure that isn't: what's only as good as sure is 99.9%.)
 fn chance(k: f64) -> String {
     match k {
-        k if k > 0.999_9 => "Always".into(),
+        k if k > 0.999_999 => "Always".into(),
+        k if k >= 0.995 => format!("{:.1}%", (k * 1_000.0).floor() / 10.0),
+        k if k <= 0.0 => "Never".into(),
         k if k >= 0.10 => format!("{:.0}%", k * 100.0),
         k if k >= 0.01 => format!("{:.1}%", k * 100.0),
         k => format!("{:.2}%", k * 100.0),
@@ -188,6 +190,20 @@ fn may_words(m: May) -> (String, Rarity) {
     }
 }
 
+/// The light of a card so finished: ice for foil, and gold for gold. (In the violet of whatever's as seldom, a gold card's name didn't look like gold.)
+pub(super) fn finish_light(f: Finish) -> Color32 {
+    match f {
+        Finish::Plain => tint(Rarity::Common),
+        Finish::Foil => Color32::from_rgb(0x74, 0xc0, 0xff),
+        Finish::Gold => Color32::from_rgb(0xff, 0xc4, 0x50),
+    }
+}
+
+/// The colour it's written in, on a chest or a pack.
+fn may_light(m: May) -> Color32 {
+    if let May::Card(f) = m { finish_light(f) } else { tint(may_words(m).1) }
+}
+
 /// What's worth playing for in one, on its card: the rarest first, three at the most.
 fn best(of: &Case) -> Vec<(May, f64)> {
     let mut all: Vec<(May, f64)> = store::odds(of).into_iter().filter(|(m, _)| may_words(*m).1 > Rarity::Common).collect();
@@ -197,6 +213,11 @@ fn best(of: &Case) -> Vec<(May, f64)> {
     all.retain(|(m, _)| !looks || matches!(m, May::Look(_)));
     all.truncate(3);
     all
+}
+
+/// So much of something, by the name of the heap it's in: "A stack of chips", "Towers of chips".
+fn heap(name: &str, of: &str) -> String {
+    if name.ends_with('s') { format!("{name} of {of}") } else { format!("A {} of {of}", name.to_lowercase()) }
 }
 
 /// Its picture, its colour, and what its name's cast in.
@@ -271,7 +292,8 @@ pub fn price_button(ui: &mut egui::Ui, r: Rect, id: impl Hash, words: &str, lux:
     let wide = p.layout_no_wrap(if free { "Free".into() } else { chips_text(lux) }, theme::bold_font(size), ICE).size().x + if free { 0.0 } else { size * 1.5 } + 24.0;
     let set = Rect::from_min_max(pos2((r.right() - 6.0 - wide).max(r.left() + 6.0), r.top() + 6.0), r.max - vec2(6.0, 6.0));
     look::fill(&p, set, 7.0, 1, |_, y| mix(Color32::from_rgb(16, 10, 30), Color32::from_rgb(44, 32, 78), y));
-    look::rim(&p, set, 7.0, 1.0, |_, out, _| if out.y < 0.0 { Color32::from_black_alpha(170) } else { Color32::from_rgba_unmultiplied(255, 244, 204, 110) });
+    // (Set into the gold: its own shadow along the top, the light on the edge below it.)
+    look::rim(&p, set, 7.0, 1.0, |_, out, _| if out.y < 0.0 { Color32::from_black_alpha((-190.0 * out.y) as u8) } else { Color32::from_rgba_unmultiplied(255, 244, 204, (130.0 * out.y) as u8) });
     if free {
         p.text(set.center(), Align2::CENTER_CENTER, "Free", theme::bold_font(size), ICE);
     } else {
@@ -322,7 +344,7 @@ fn bundle_high(w: f32) -> f32 {
 
 /// How high a chest's or a pack's velvet is, `w` wide; and how high its whole card.
 fn velvet_high(w: f32) -> f32 {
-    (w * 0.74).clamp(170.0, 290.0)
+    (w * 0.57).clamp(170.0, 250.0)
 }
 
 fn case_high(w: f32) -> f32 {
@@ -372,12 +394,24 @@ pub(super) fn look_shown(p: &Painter, r: Rect, id: &str, who: &'static Avatar, h
 /// What a kind of look is, in a word or two.
 fn kind_name(k: Kind) -> &'static str {
     match k {
-        Kind::Fire => "Fire, all in",
-        Kind::Light => "Light, when you win",
+        Kind::Fire => "All-in fire",
+        Kind::Light => "Win light",
         Kind::Frame => "Ring",
         Kind::CardBack => "Card back",
         Kind::Chips => "Chips",
         Kind::Felt => "Table",
+    }
+}
+
+/// What it does, and who sees it. (The cloth and the chips are as I have them, on my own screen: everybody else sees theirs.)
+fn kind_does(k: Kind) -> &'static str {
+    match k {
+        Kind::Fire => "Burns round you when you're all in, for the whole table to see",
+        Kind::Light => "Comes up behind you when you win a hand, for the whole table to see",
+        Kind::Frame => "Round you at every table, for everybody to see",
+        Kind::CardBack => "On the back of your cards, for everybody to see",
+        Kind::Chips => "Every chip in the casino, as you see it",
+        Kind::Felt => "Every poker table you sit at, as you see it",
     }
 }
 
@@ -403,8 +437,20 @@ fn on_the_shelf(k: Option<Kind>) -> Vec<&'static Ware> {
     these
 }
 
-/// A look's card on the shelf.
-const LOOK: egui::Vec2 = vec2(154.0, 206.0);
+/// The least a look's card on the shelf is wide; and how high its velvet is, and all of it, when it's `w` wide.
+const LOOK: f32 = 196.0;
+
+fn look_high(w: f32) -> (f32, f32) {
+    let velvet = (w * 0.68).clamp(122.0, 172.0);
+    (velvet, velvet + 88.0)
+}
+
+/// How many looks go side by side on a page with `w` for them, and how wide each is: the row's filled, but for a shelf with only a few.
+fn looks_across(w: f32, n: usize) -> (usize, f32) {
+    let per = ((w + GAP) / (LOOK + GAP)).floor().max(2.0) as usize;
+    let wide = (w - (per - 1) as f32 * GAP) / per as f32;
+    (per, if n >= per { wide } else { wide.min(LOOK * 1.2) })
+}
 
 impl PyrApp {
     /// Whether the store's open to me here.
@@ -435,7 +481,7 @@ impl PyrApp {
             });
             return;
         };
-        self.vault(ui, &v);
+        self.vault(ui, s, &v);
         ui.add_space(GAP);
         self.ways_in(ui);
         for part in Part::ALL {
@@ -490,8 +536,8 @@ impl PyrApp {
     }
 
     /// The vault, and what I have.
-    fn vault(&mut self, ui: &mut egui::Ui, v: &StoreView) {
-        let h = ((ui.available_width() - 2.0 * SIDE) * 0.30).clamp(270.0, 350.0);
+    fn vault(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &StoreView) {
+        let h = ((ui.available_width() - 2.0 * SIDE) * 0.22).clamp(264.0, 310.0);
         room(ui, h, |ui, r| {
             let p = ui.painter().clone();
             let t = ui.input(|i| i.time);
@@ -509,12 +555,24 @@ impl PyrApp {
             look::glint(&p, pos2(x + 17.0, y), 26.0, 0.45 + 0.35 * (t * 0.9).sin() as f32);
             let n = look::metal(&p, pos2(x + 46.0, y), Align2::LEFT_CENTER, &chips_text(self.lux_shown(ui.ctx(), v)), theme::display_font("anton", 36.0), &CRYSTAL, 0.8, look::gleam(t, 7.0, 3.0));
             p.text(pos2(n.right() + 12.0, y + 4.0), Align2::LEFT_CENTER, "Lux", theme::display_font("bebas", 24.0), mix(VIOLET, Color32::WHITE, 0.5));
-            let b = Rect::from_min_size(pos2(x, r.bottom() - 62.0), vec2(136.0, 44.0));
-            if look::gold_button(ui, b, "get lux", "Get Lux", 17.0).clicked() {
+            // (Whoever's never been in here has something to open first, and it costs them nothing.)
+            let gift = Good::Chest(0).is_first(&v.purse);
+            let mut b = Rect::from_min_size(pos2(x, r.bottom() - 62.0), vec2(if gift { 214.0 } else { 136.0 }, 44.0));
+            if gift {
+                if look::gold_button(ui, b, "gift", "Open your free chest", 17.0).clicked() {
+                    self.have(s, v, Good::Chest(0));
+                }
+            } else if look::gold_button(ui, b, "get lux", "Get Lux", 17.0).clicked() {
                 self.poker.casino.store.to = Some(Part::Lux);
             }
+            if gift && r.width() > 620.0 {
+                b = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(110.0, 44.0));
+                if look::dark_button(ui, b, "get lux", "Get Lux", 16.0).clicked() {
+                    self.poker.casino.store.to = Some(Part::Lux);
+                }
+            }
             let (have, of, _) = v.purse.album();
-            let b = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(190.0, 44.0));
+            b = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(190.0, 44.0));
             if look::dark_button(ui, b, "album", &format!("My album, {have} of {of}"), 16.0).clicked() {
                 self.open_album(v);
             }
@@ -549,22 +607,23 @@ impl PyrApp {
                 let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.14);
                 let p = ui.painter().clone();
                 look::panel(&p, r, 14.0, part.colour(), 0.9 * hot);
-                // (Its picture on the dark at the left; where there's no room for both, its name alone.)
-                let pic = Rect::from_min_size(r.min + vec2(7.0, 7.0), vec2(70.0, 70.0));
+                // (Its picture at the left, out of the tile's own dark; where there's no room for both, its name alone.)
+                let pic = Rect::from_center_size(pos2(r.left() + 50.0, r.center().y), vec2(88.0, 88.0));
                 let named = p.layout_no_wrap(part.name().to_uppercase(), theme::display_font("bebas", 22.0), col::TEXT);
                 let with = r.width() >= pic.width() + named.size().x + 30.0;
                 if with {
-                    look::fill(&p, pic, 10.0, 1, |_, _| Color32::BLACK);
-                    let q = p.with_clip_rect(pic.intersect(p.clip_rect()));
+                    let q = p.with_clip_rect(r.shrink(2.0).intersect(p.clip_rect()));
+                    radial(&q, pic.center(), 58.0, Color32::from_black_alpha(150), Color32::TRANSPARENT);
                     if part == Part::Looks {
-                        looks::flames(&q, pic.center() + vec2(0.0, 16.0), 15.0, t, 5, 1.0, looks::Fire::Violet);
-                        looks::ring(&q, pic.center() + vec2(0.0, 16.0), 17.0, 3.0, "frame_prism", Color32::WHITE, t);
-                        q.circle_filled(pic.center() + vec2(0.0, 16.0), 13.5, Color32::BLACK);
-                    } else {
-                        sharp::draw(&q, part.art(), (0, 1), pic.shrink(1.0), (0.5, 0.5), 9.0, Color32::from_gray((226.0 + 29.0 * hot) as u8));
+                        let at = pic.center() + vec2(0.0, 14.0);
+                        looks::flames(&q, at, 18.0, t, 5, 1.0, looks::Fire::Violet);
+                        looks::ring(&q, at, 21.0, 3.5, "frame_prism", Color32::WHITE, t);
+                        q.circle_filled(at, 17.0, Color32::from_rgb(12, 8, 14));
+                    } else if let Some((tex, at)) = sharp::tex(&p, part.art(), (0, 1), pic, (0.5, 0.5)) {
+                        super::opening::on_black(&q, tex.id(), Rect::from_center_size(at.center(), at.size() * (1.0 + 0.05 * hot)), 0.93 + 0.07 * hot);
                     }
                 }
-                let x = if with { (pic.right() + r.right()) / 2.0 } else { r.center().x };
+                let x = if with { (pic.right() + r.right() - 6.0) / 2.0 } else { r.center().x };
                 p.galley(pos2(x - named.size().x / 2.0, r.center().y - named.size().y / 2.0 + 1.0), named, mix(col::TEXT, Color32::WHITE, hot));
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, part.name()));
                 if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -596,7 +655,8 @@ impl PyrApp {
     }
 
     fn case_card(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &StoreView, g: Good, r: Rect) {
-        let Some(of) = g.opened() else { return };
+        let first = g.is_first(&v.purse);
+        let Some(of) = g.opened_as(first) else { return };
         let (art, colour, metal) = dress(g);
         let resp = ui.interact(r, ui.id().with(("case", g.id())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let velvet = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(r.width() - 16.0, velvet_high(r.width())));
@@ -607,7 +667,7 @@ impl PyrApp {
         let t = ui.input(|i| i.time);
         look::panel(&p, r, ROUND, colour, 0.12 + 0.75 * hot);
         on_velvet(&p, velvet, art, if matches!(g, Good::Pack(_)) { 0.75 } else { 1.0 }, colour, hot, t as f32);
-        if in_lux(v, g) == 0 {
+        if first {
             look::tag(&p, velvet.left_top() + vec2(10.0, 10.0), "YOUR FIRST ONE'S ON THE HOUSE", Color32::from_rgb(206, 60, 32), Color32::WHITE);
         }
         let x = r.left() + 18.0;
@@ -620,10 +680,14 @@ impl PyrApp {
         let sure = fitted(&p, of.sure, theme::font(15.0), look::SAID, r.width() - 36.0, 1);
         p.galley(pos2(x, y - sure.size().y / 2.0), sure, look::SAID);
         y += 28.0;
-        for (may, k) in best(of) {
-            let (words, rare) = may_words(may);
-            p.circle_filled(pos2(x + 5.0, y), 4.5, tint(rare));
-            p.text(pos2(x + 18.0, y), Align2::LEFT_CENTER, words, theme::font(15.0), mix(tint(rare), Color32::WHITE, 0.45));
+        let mut said: Vec<(String, Color32, f64)> = best(of).into_iter().map(|(m, k)| (may_words(m).0, may_light(m), k)).collect();
+        // (A pack's for meeting people: how likely it is that there's somebody new in it, for me.)
+        if matches!(g, Good::Pack(_)) {
+            said.push(("Somebody you haven't met".into(), VIOLET, store::somebody_new(of, v.purse.album().0)));
+        }
+        for (words, ink, k) in said {
+            p.circle_filled(pos2(x + 5.0, y), 4.5, ink);
+            p.text(pos2(x + 18.0, y), Align2::LEFT_CENTER, words, theme::font(15.0), mix(ink, Color32::WHITE, 0.45));
             p.text(pos2(r.right() - 18.0, y), Align2::RIGHT_CENTER, chance(k), theme::bold_font(15.0), look::SAID);
             y += 22.0;
         }
@@ -696,14 +760,13 @@ impl PyrApp {
         ui.add_space(12.0);
         let w = ui.available_width() - 2.0 * SIDE;
         let these = on_the_shelf(on);
-        // (As many as there's room for, filling the row.)
-        let per = ((w + GAP) / (LOOK.x + GAP)).floor().max(2.0) as usize;
-        let wide = if these.len() >= per { (w - (per - 1) as f32 * GAP) / per as f32 } else { LOOK.x * 1.12 };
+        let (per, wide) = looks_across(w, these.len());
+        let high = look_high(wide).1;
         let me = s.poker.me.clone();
         for row in these.chunks(per) {
-            room(ui, LOOK.y, |ui, r| {
+            room(ui, high, |ui, r| {
                 for (k, ware) in row.iter().enumerate() {
-                    self.look_card(ui, s, v, me.as_ref(), ware, Rect::from_min_size(r.min + vec2(k as f32 * (wide + GAP), 0.0), vec2(wide, LOOK.y)));
+                    self.look_card(ui, s, v, me.as_ref(), ware, Rect::from_min_size(r.min + vec2(k as f32 * (wide + GAP), 0.0), vec2(wide, high)));
                 }
             });
             ui.add_space(GAP);
@@ -722,18 +785,18 @@ impl PyrApp {
         let have = me.is_some_and(|m| m.unlocked.iter().any(|u| u == ware.id));
         look::panel(&p, r, 14.0, colour, 0.10 + 0.8 * hot);
         look::rim(&p, r, 14.0, 1.5, |_, out, _| mix(mix(colour, Color32::BLACK, 0.55), mix(colour, Color32::WHITE, 0.3), (0.35 - 0.35 * out.y + 0.5 * hot).clamp(0.0, 1.0)));
-        let velvet = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(r.width() - 12.0, 122.0));
+        let velvet = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(r.width() - 12.0, look_high(r.width()).0));
         look::fill(&p, velvet, 10.0, 8, |x, y| {
             let d = ((x - 0.5).powi(2) * 1.4 + (y - 0.62).powi(2)).sqrt() * 1.7;
             mix(mix(colour, Color32::BLACK, 0.74 - 0.10 * hot), Color32::from_rgb(8, 5, 8), d.min(1.0))
         });
         look_shown(&p.with_clip_rect(velvet.shrink(1.0).intersect(p.clip_rect())), velvet.shrink(3.0), ware.id, self.worn_by(s), hot, t);
         let mid = r.center().x;
-        let name = fitted(&p, c.name, theme::bold_font(16.0), look::SAID, r.width() - 14.0, 1);
-        p.galley(pos2(mid - name.size().x / 2.0, velvet.bottom() + 17.0 - name.size().y / 2.0), name, look::SAID);
-        let of = fitted(&p, &format!("{} · {}", ware.rarity.name(), kind_name(c.kind)), theme::font(13.0), mix(colour, Color32::WHITE, 0.35), r.width() - 12.0, 1);
-        p.galley(pos2(mid - of.size().x / 2.0, velvet.bottom() + 37.0 - of.size().y / 2.0), of, colour);
-        let foot = pos2(mid, r.bottom() - 18.0);
+        let name = fitted(&p, c.name, theme::bold_font(17.0), look::SAID, r.width() - 14.0, 1);
+        p.galley(pos2(mid - name.size().x / 2.0, velvet.bottom() + 18.0 - name.size().y / 2.0), name, look::SAID);
+        let of = fitted(&p, &format!("{} · {}", ware.rarity.name(), kind_name(c.kind)), theme::font(14.0), mix(colour, Color32::WHITE, 0.35), r.width() - 12.0, 1);
+        p.galley(pos2(mid - of.size().x / 2.0, velvet.bottom() + 39.0 - of.size().y / 2.0), of, colour);
+        let foot = pos2(mid, r.bottom() - 19.0);
         if have {
             let g = p.text(foot + vec2(9.0, 0.0), Align2::CENTER_CENTER, "Yours", theme::bold_font(15.5), col::WIN);
             crate::icons::tick(&p, Rect::from_center_size(pos2(g.left() - 11.0, foot.y), vec2(14.0, 14.0)), col::WIN);
@@ -770,7 +833,7 @@ impl PyrApp {
                         _ => return,
                     };
                     look::metal(&p, pos2(r.center().x, velvet.bottom() + 26.0), Align2::CENTER_CENTER, &much, theme::display_font("anton", 30.0), metal, 0.7, look::gleam(t, 8.0, 1.1 * i as f64));
-                    p.text(pos2(r.center().x, velvet.bottom() + 53.0), Align2::CENTER_CENTER, if matches!(g, Good::Chips(_)) { format!("chips, a {}", name.to_lowercase()) } else { format!("Lux, a {}", name.to_lowercase()) }, theme::font(15.0), look::QUIET);
+                    p.text(pos2(r.center().x, velvet.bottom() + 53.0), Align2::CENTER_CENTER, heap(name, if matches!(g, Good::Chips(_)) { "chips" } else { "Lux" }), theme::font(15.0), look::QUIET);
                     match price(v, g) {
                         Price::Lux(n) => {
                             if price_button(ui, b, g.id(), "Get it", n).clicked() {
@@ -781,7 +844,7 @@ impl PyrApp {
                             if let Good::Lux(i) = g
                                 && more_for_it(i) > 0
                             {
-                                look::tag(&p, velvet.left_top() + vec2(10.0, 10.0), &format!("{}% MORE FOR IT", more_for_it(i)), Color32::from_rgb(98, 72, 214), Color32::WHITE);
+                                look::tag(&p, velvet.left_top() + vec2(10.0, 10.0), &format!("{}% MORE LUX", more_for_it(i)), Color32::from_rgb(98, 72, 214), Color32::WHITE);
                             }
                             if look::action(ui, b, ("lux", g.id()), &dollars(c), Some("a test: nothing's charged"), col::GOLD, true) {
                                 self.have(s, v, g);
@@ -848,7 +911,7 @@ impl PyrApp {
                 }
             }
             Good::Chips(i) => {
-                self.poker.news.tell(News::new(Told::Gift, "From the store", format!("A {} of chips", CHIPS[i].0.to_lowercase())).paid(CHIPS[i].1, "chips"), Duration::ZERO);
+                self.poker.news.tell(News::new(Told::Gift, "From the store", heap(CHIPS[i].0, "chips")).paid(CHIPS[i].1, "chips"), Duration::ZERO);
                 self.poker.casino.sound_in(0.0, Cue::Pot, 0.0, 0.9);
             }
             Good::Look(_) => self.poker.casino.sound_in(0.0, Cue::Earned, 0.0, 0.9),
@@ -878,7 +941,7 @@ impl PyrApp {
     /// All that may be in one of them, and how often.
     fn odds_window(&mut self, ctx: &egui::Context, s: &ServerView, v: &StoreView, whole: Rect) {
         let Some(g) = self.poker.casino.store.odds else { return };
-        let Some(of) = g.opened() else { return };
+        let Some(of) = g.opened_as(g.is_first(&v.purse)) else { return };
         let mut all = store::odds(of);
         all.sort_by(|a, b| may_words(b.0).1.cmp(&may_words(a.0).1).then(a.1.total_cmp(&b.1)));
         let mut buy = false;
@@ -892,9 +955,9 @@ impl PyrApp {
                 if i % 2 == 0 {
                     p.rect_filled(row, CornerRadius::same(8), Color32::from_white_alpha(8));
                 }
-                let (words, rare) = may_words(*may);
-                p.circle_filled(pos2(row.left() + 16.0, y), 5.0, tint(rare));
-                p.text(pos2(row.left() + 32.0, y), Align2::LEFT_CENTER, words, theme::font(16.0), mix(tint(rare), Color32::WHITE, 0.45));
+                let (words, light) = (may_words(*may).0, may_light(*may));
+                p.circle_filled(pos2(row.left() + 16.0, y), 5.0, light);
+                p.text(pos2(row.left() + 32.0, y), Align2::LEFT_CENTER, words, theme::font(16.0), mix(light, Color32::WHITE, 0.45));
                 p.text(pos2(row.right() - 14.0, y), Align2::RIGHT_CENTER, chance(*k), theme::bold_font(16.0), look::SAID);
                 y += 34.0;
             }
@@ -921,17 +984,18 @@ impl PyrApp {
         let on = me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == ware.id);
         let who = self.worn_by(s);
         let (mut buy, mut wear) = (false, false);
-        let of = format!("{} · {}", ware.rarity.name(), kind_name(c.kind));
-        let open = look::window(ctx, whole, "store-look", vec2(560.0, 520.0), &c.name.to_uppercase(), &of, |ui, r| {
+        let open = look::window(ctx, whole, "store-look", vec2(600.0, 560.0), &c.name.to_uppercase(), &format!("{} {}", ware.rarity.name(), kind_name(c.kind).to_lowercase()), |ui, r| {
             let p = ui.painter().clone();
             let (t, colour) = (ui.input(|i| i.time) as f32, tint(ware.rarity));
-            let stage = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 74.0));
+            let stage = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 106.0));
             look::fill(&p, stage, 14.0, 12, |x, y| {
                 let d = ((x - 0.5).powi(2) * 1.2 + (y - 0.60).powi(2)).sqrt() * 1.6;
                 mix(mix(colour, Color32::BLACK, 0.70), Color32::from_rgb(7, 4, 7), d.min(1.0))
             });
             look::rim(&p, stage, 14.0, 1.0, |_, _, _| mix(colour, Color32::BLACK, 0.45));
             look_shown(&p.with_clip_rect(stage.shrink(1.0).intersect(p.clip_rect())), stage.shrink(8.0), ware.id, who, 1.0, t);
+            let does = fitted(&p, kind_does(c.kind), theme::font(16.0), look::SAID, r.width(), 1);
+            p.galley(pos2(r.center().x - does.size().x / 2.0, r.bottom() - 82.0 - does.size().y / 2.0), does, look::SAID);
             let b = Rect::from_min_max(pos2(r.center().x - 130.0, r.bottom() - 52.0), pos2(r.center().x + 130.0, r.bottom() - 2.0));
             if on {
                 p.text(b.center(), Align2::CENTER_CENTER, "You're wearing it", theme::bold_font(17.0), col::WIN);
@@ -975,7 +1039,7 @@ impl PyrApp {
             let t = ui.input(|i| i.time) as f32;
             let velvet = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 76.0));
             on_velvet(&p, velvet, dress(Good::Lux(i)).0, 1.0, VIOLET, 0.6, t);
-            let name = format!("{} Lux, a {}", chips_text(LUX[i].1), LUX[i].0.to_lowercase());
+            let name = format!("{}: {}", heap(LUX[i].0, "Lux"), chips_text(LUX[i].1));
             p.text(pos2(velvet.center().x, velvet.bottom() - 16.0), Align2::CENTER_CENTER, name, theme::bold_font(16.0), ICE);
             let b = Rect::from_min_max(pos2(r.center().x - 130.0, r.bottom() - 54.0), pos2(r.center().x + 130.0, r.bottom()));
             get = look::action(ui, b, "short", &dollars(LUX[i].2), Some("a test: nothing's charged"), col::GOLD, true);
@@ -1015,8 +1079,40 @@ mod tests {
             let words: Vec<String> = store::odds(of).iter().map(|o| may_words(o.0).0).collect();
             assert!(words.iter().enumerate().all(|(i, w)| !words[..i].contains(w)), "{words:?}");
         }
-        assert_eq!([0.000_31, 0.016_2, 0.1689, 0.87, 1.0].map(chance), ["0.03%", "1.6%", "17%", "87%", "Always"]);
+        assert_eq!([0.0, 0.000_31, 0.016_2, 0.1689, 0.87, 1.0].map(chance), ["Never", "0.03%", "1.6%", "17%", "87%", "Always"]);
+        // (Nothing's said to be sure that's only nearly so.)
+        assert_eq!([0.9949, 0.9953, 0.999_62, 0.999_99].map(chance), ["99%", "99.5%", "99.9%", "99.9%"]);
         assert_eq!(may_words(May::Look(Rarity::Epic)).0, "An Epic look");
+    }
+
+    /// What there's so much of is said as anybody'd say it.
+    #[test]
+    fn heaps_are_called_what_they_are() {
+        let all: Vec<String> = CHIPS.iter().map(|c| heap(c.0, "chips")).chain(LUX.iter().map(|l| heap(l.0, "Lux"))).collect();
+        assert_eq!(all, ["A stack of chips", "Towers of chips", "A mountain of chips", "A pouch of Lux", "A casket of Lux", "A vault of Lux"]);
+    }
+
+    /// The looks fill their rows on any page, none of them narrower than it can be read; what each kind is and does fits the card and the window it's said in.
+    #[test]
+    fn the_looks_fill_their_rows() {
+        for w in (430..2_400).step_by(10).map(|w| w as f32) {
+            let (per, wide) = looks_across(w, WARES.len());
+            assert!((per as f32 * (wide + GAP) - GAP - w).abs() < 0.1 && wide >= LOOK.min((w - GAP) / 2.0), "{w}: {per} of {wide}");
+        }
+        // (The page in Pyr's window as it first opens, and as wide as mine: whole rows of all twenty.)
+        assert_eq!([1_232.0, 2_190.0].map(|w| looks_across(w, 20).0), [5, 10]);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |_| {});
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for k in SHELVES.into_iter().flatten() {
+                let on = p.layout_no_wrap(format!("Legendary · {}", kind_name(k)), theme::font(14.0), Color32::WHITE).size().x;
+                assert!(on <= LOOK - 12.0, "{}: {on}", kind_name(k));
+                let does = p.layout_no_wrap(kind_does(k).into(), theme::font(16.0), Color32::WHITE).size().x;
+                assert!(does <= 540.0, "{}: {does}", kind_does(k));
+            }
+        });
     }
 
     /// The bundle offered covers what's short, and isn't bigger than it takes; more for a dollar is said only where it's so.

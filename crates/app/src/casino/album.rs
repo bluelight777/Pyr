@@ -180,7 +180,9 @@ fn leaf(w: f32, n: usize) -> Leaf {
     let beside = if w >= 830.0 { 250.0 } else { 0.0 };
     // (One more than two rows of four is five and four.)
     let per = if w - beside < if n > 8 { 520.0 } else { 430.0 } { 3 } else if n > 8 { 5 } else { 4 };
-    Leaf { beside, per, cw: ((w - beside - (per - 1) as f32 * 12.0) / per as f32).min(196.0) }
+    // (With room for them all, a card's as big in one company as in the next: as big as five of them can be.)
+    let most = if w >= 1_100.0 { 5 } else { per };
+    Leaf { beside, per, cw: ((w - beside - (most - 1) as f32 * 12.0) / most as f32).min(196.0) }
 }
 
 /// The finest I've of somebody.
@@ -212,7 +214,7 @@ impl PyrApp {
             super::sharp::draw(&p, "store-hall", (0, 1), whole, (0.5, 0.4), 0.0, Color32::from_gray((60.0 * come) as u8));
             look::fill(&p, whole, 0.0, 1, |_, y| Color32::from_rgba_unmultiplied(10, 6, 12, (90.0 + 130.0 * y) as u8));
             ui.set_opacity(come);
-            let w = (whole.width() - 56.0).min(1_080.0);
+            let w = (whole.width() - 56.0).min(1_278.0);
             let left = whole.center().x - w / 2.0;
             let t = ui.input(|i| i.time);
             let p = ui.painter().clone();

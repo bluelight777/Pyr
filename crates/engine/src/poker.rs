@@ -1240,7 +1240,7 @@ mod tests {
         let (house, mine) = (fair::seed_from(1), fair::seed_from(2));
         let view = |commit: [u8; 32], opened: Option<Opened>| ToApp::Store { view: StoreView { commit, opened, ..Default::default() } };
         let of = Good::from_id("chest1").and_then(Good::opened).unwrap();
-        let it = |once: u64| Opened { what: "chest1".into(), once, nth: 4, things: store::open(of, store::seed(&house, &mine, 4)), house, mine };
+        let it = |once: u64| Opened { what: "chest1".into(), once, nth: 4, first: false, things: store::open(of, store::seed(&house, &mine, 4)), house, mine };
         let now = Instant::now();
         let mut ps = PokerState::default();
         // One that comes before I've seen any fingerprint can't be told.

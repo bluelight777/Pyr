@@ -161,14 +161,14 @@ pub enum May {
 }
 
 /// So many things each out of these, so many times in ten thousand.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Draw {
     pub times: usize,
     pub of: &'static [(May, u32)],
 }
 
 /// A chest, or a pack of cards.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Case {
     pub name: &'static str,
     pub lux: u64,
@@ -213,6 +213,18 @@ pub const CHESTS: [Case; 3] = [
         ],
     },
 ];
+
+/// The first Ember Chest anybody opens: on the house, and there's a look in it for sure, so that whoever's never been in here has something to wear from it.
+/// (It's another chest, with chances of its own, and those are what's written on it as long as it's there: nothing about the others is any different for it.)
+pub const FIRST: Case = Case {
+    name: "Ember Chest",
+    lux: 0,
+    sure: "Three things, one of them a Rare look or better",
+    draws: &[
+        Draw { times: 2, of: &[(Chips(10_000), 3_600), (Chips(25_000), 1_700), (Card(Plain), 2_700), (Card(Foil), 1_300), (Look(Rarity::Rare), 600), (Look(Rarity::Epic), 90), (Look(Rarity::Legendary), 10)] },
+        Draw { times: 1, of: &[(Look(Rarity::Rare), 9_000), (Look(Rarity::Epic), 900), (Look(Rarity::Legendary), 100)] },
+    ],
+};
 
 pub const PACKS: [Case; 3] = [
     Case {
@@ -266,9 +278,19 @@ impl Good {
         }
     }
 
-    /// What it costs whoever has this: the first thing anybody opens is on the house, if it's an Ember Chest. (Nobody has to pay to see what this is.)
+    /// Whether it'd be the one that's on the house for whoever has this: their first Ember Chest. (Nobody has to pay to see what this is.)
+    pub fn is_first(self, purse: &Purse) -> bool {
+        !purse.first && self == Good::Chest(0)
+    }
+
+    /// What it costs whoever has this.
     pub fn price_for(self, purse: &Purse) -> Price {
-        if purse.opened == 0 && self == Good::Chest(0) { Price::Lux(0) } else { self.price() }
+        if self.is_first(purse) { Price::Lux(0) } else { self.price() }
+    }
+
+    /// What's opened with it, the `first` time ([`FIRST`]) or any other.
+    pub fn opened_as(self, first: bool) -> Option<&'static Case> {
+        if first && self == Good::Chest(0) { Some(&FIRST) } else { self.opened() }
     }
 
     /// The chest or the pack it is, if it's one: something that's opened.
@@ -374,6 +396,13 @@ pub fn odds(of: &Case) -> Vec<(May, f64)> {
     all.into_iter().map(|m| (m, chance(m))).collect()
 }
 
+/// How likely it is that there's somebody new in a pack, for whoever has a card of so many (`have`) of them already.
+pub fn somebody_new(of: &Case, have: usize) -> f64 {
+    // (Everybody in one's somebody else, and anybody's as likely as anybody.)
+    let (all, cards) = (avatars::ALL.len(), of.things());
+    1.0 - (0..cards).map(|i| have.saturating_sub(i) as f64 / (all - i) as f64).product::<f64>()
+}
+
 /// What somebody has of the store's, in their record.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -386,8 +415,9 @@ pub struct Purse {
     /// The people whose cards they've not looked at yet.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fresh: Vec<String>,
-    /// How many chests and packs they've opened.
+    /// How many chests and packs they've opened; and whether they've had the chest that's on the house.
     pub opened: u64,
+    pub first: bool,
     /// What they've bought last, the newest last: what, for how much Lux, when (ms since 1970), and the number it was asked for with, so that a click
     /// that was sent twice buys once.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -426,6 +456,8 @@ pub struct Opened {
     pub what: String,
     pub once: u64,
     pub nth: u64,
+    /// Whether it was the one that's on the house.
+    pub first: bool,
     pub things: Vec<Thing>,
     #[serde(with = "crate::net::hex32")]
     pub house: [u8; 32],
@@ -439,7 +471,7 @@ impl Opened {
         if crate::fair::commit(&self.house) != *commit {
             return Err("the house's seed isn't the one it showed the fingerprint of".into());
         }
-        let of = Good::from_id(&self.what).and_then(Good::opened).ok_or("this Pyr doesn't know what was opened")?;
+        let of = Good::from_id(&self.what).and_then(|g| g.opened_as(self.first)).ok_or("this Pyr doesn't know what was opened")?;
         let plain = |t: &Thing| if let Thing::Look { id, .. } = t { Thing::Look { id: id.clone(), back: 0 } } else { t.clone() };
         if open(of, seed(&self.house, &self.mine, self.nth)) != self.things.iter().map(plain).collect::<Vec<_>>() {
             return Err("what was in it isn't what its seeds say".into());
@@ -536,7 +568,7 @@ mod tests {
     /// What's written on a chest is what's in it: opened a hundred thousand times, each thing comes as often as it says.
     #[test]
     fn whats_said_on_it_is_whats_in_it() {
-        for of in CHESTS.iter().chain(&PACKS) {
+        for of in CHESTS.iter().chain(&PACKS).chain([&FIRST]) {
             const N: u64 = 100_000;
             let mut seen: HashMap<String, u64> = HashMap::new();
             let key = |m: &May| format!("{m:?}");
@@ -571,7 +603,7 @@ mod tests {
     /// Every number adds up: each draw's to ten thousand, dearer is better in every way that's sold, and more at once is never worse.
     #[test]
     fn its_numbers_add_up() {
-        for of in CHESTS.iter().chain(&PACKS) {
+        for of in CHESTS.iter().chain(&PACKS).chain([&FIRST]) {
             for d in of.draws {
                 assert_eq!(d.of.iter().map(|x| x.1).sum::<u32>(), 10_000, "{}", of.name);
             }
@@ -600,7 +632,7 @@ mod tests {
             let at = |b: &Case| open(b, seed(&seed_from(n), &seed_from(1), n));
             let looks = |all: &[Thing], least: Rarity| all.iter().filter(|t| matches!(t, Thing::Look { .. }) && t.rarity() >= least).count();
             let cards = |all: &[Thing], least: Finish| all.iter().filter(|t| matches!(t, Thing::Card { finish, .. } if *finish >= least)).count();
-            assert!(looks(&at(&CHESTS[1]), Rarity::Rare) >= 1 && looks(&at(&CHESTS[2]), Rarity::Epic) >= 1);
+            assert!(looks(&at(&CHESTS[1]), Rarity::Rare) >= 1 && looks(&at(&CHESTS[2]), Rarity::Epic) >= 1 && looks(&at(&FIRST), Rarity::Rare) >= 1);
             assert!(cards(&at(&PACKS[0]), Finish::Foil) >= 1 && cards(&at(&PACKS[1]), Finish::Foil) >= 2);
             assert!(cards(&at(&PACKS[2]), Finish::Foil) == 5 && cards(&at(&PACKS[2]), Finish::Gold) >= 1);
         }
@@ -611,7 +643,7 @@ mod tests {
     fn my_pyr_opens_it_again() {
         let (house, mine) = (seed_from(11), seed_from(12));
         let commit = crate::fair::commit(&house);
-        let mut o = Opened { what: "pack1".into(), once: 5, nth: 3, things: open(&PACKS[1], seed(&house, &mine, 3)), house, mine };
+        let mut o = Opened { what: "pack1".into(), once: 5, nth: 3, first: false, things: open(&PACKS[1], seed(&house, &mine, 3)), house, mine };
         assert_eq!(o.check(&commit), Ok(()));
         assert!(o.check(&crate::fair::commit(&seed_from(13))).is_err(), "another seed than it said");
         // (A look I had already came back as Lux: it's still what was in it.)
@@ -624,6 +656,39 @@ mod tests {
         assert_eq!(chest.check(&commit), Ok(()));
         o.things.swap(0, 1);
         assert!(o.check(&commit).is_err(), "not what was in it");
+    }
+
+    /// Anybody's first Ember Chest is on the house, whatever they've opened before it, and it's the one with a look in it for sure; from then on it's as it says
+    /// on it. My Pyr's told which of the two it was, and opens that one again.
+    #[test]
+    fn the_first_one_is_on_the_house() {
+        let mut p = Purse { opened: 3, ..Default::default() };
+        let ember = Good::Chest(0);
+        assert_eq!((ember.price_for(&p), ember.opened_as(ember.is_first(&p))), (Price::Lux(0), Some(&FIRST)));
+        assert_eq!((Good::Chest(1).price_for(&p), Good::Pack(0).price_for(&p)), (Price::Lux(CHESTS[1].lux), Price::Lux(PACKS[0].lux)));
+        assert_eq!((FIRST.name, FIRST.things()), (CHESTS[0].name, CHESTS[0].things()));
+        assert_eq!(Good::Chest(1).opened_as(true), Some(&CHESTS[1]));
+        let (house, mine) = (seed_from(21), seed_from(22));
+        let it = |first: bool, of: &Case| Opened { what: "chest0".into(), once: 1, nth: 3, first, things: open(of, seed(&house, &mine, 3)), house, mine };
+        let commit = crate::fair::commit(&house);
+        assert_eq!((it(true, &FIRST).check(&commit), it(false, &CHESTS[0]).check(&commit)), (Ok(()), Ok(())));
+        assert!(it(true, &CHESTS[0]).check(&commit).is_err(), "not the one it said it was");
+        p.first = true;
+        assert_eq!((ember.price_for(&p), ember.opened_as(ember.is_first(&p))), (Price::Lux(CHESTS[0].lux), Some(&CHESTS[0])));
+    }
+
+    /// Whoever has nobody meets somebody in every pack, whoever has everybody meets nobody new, and in between it's as often as it's said.
+    #[test]
+    fn how_likely_it_is_to_meet_somebody() {
+        let all = avatars::ALL.len();
+        assert_eq!((somebody_new(&PACKS[0], 0), somebody_new(&PACKS[0], all)), (1.0, 0.0));
+        // (All but one: as many in a pack, of as many.)
+        assert!((somebody_new(&PACKS[0], all - 1) - 5.0 / all as f64).abs() < 1e-9);
+        let have: BTreeSet<&str> = avatars::ALL.iter().take(50).map(|a| a.key).collect();
+        const N: u64 = 40_000;
+        let new = (0..N).filter(|n| open(&PACKS[0], seed(&seed_from(*n), &seed_from(9), *n)).iter().any(|t| matches!(t, Thing::Card { who, .. } if !have.contains(who.as_str())))).count();
+        let (was, says) = (new as f64 / N as f64, somebody_new(&PACKS[0], 50));
+        assert!((was - says).abs() < 4.5 * (says * (1.0 - says) / N as f64).sqrt(), "{was} of the time, and it says {says}");
     }
 
     /// Both seeds count, and so does which it is.

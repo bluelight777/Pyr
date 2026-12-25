@@ -13,9 +13,9 @@ use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::net::ToServer;
 use pyr_poker::progress;
-use pyr_poker::store::{Finish, Good, LUX, Purse, Rarity, StoreView, Thing};
+use pyr_poker::store::{Finish, Good, LUX, OF_A_KIND, Purse, Rarity, StoreView, Thing};
 
-use super::store::{CRYSTAL, ICE, VIOLET, amount, dress, look_shown, price_button, star, tint};
+use super::store::{CRYSTAL, ICE, VIOLET, amount, dress, finish_light, look_shown, price_button, star, tint};
 use super::{album, chips_text, col, look, mix, radial, sharp};
 use crate::app::PyrApp;
 use crate::poker::looks;
@@ -170,10 +170,11 @@ fn places(page: Rect, n: usize, tall: bool) -> (Rect, Rect, Vec<Rect>) {
     let before = Rect::from_center_size(page.center() - vec2(0.0, page.height() * 0.02), vec2(high * shape, high));
     let small = high * 0.60;
     let after = Rect::from_center_size(pos2(page.center().x, page.bottom() - small * 0.40), vec2(small * shape, small));
-    let gap = 16.0f32.min(page.width() * 0.016);
+    let gap = 18.0f32.min(page.width() * 0.016);
     let n1 = n.max(1) as f32;
-    let w = 178.0f32.min((page.width() - 40.0 - (n1 - 1.0) * gap) / n1).min(page.height() * 0.52 / album::SHAPE);
-    let (from, y) = (page.center().x - (n1 * w + (n1 - 1.0) * gap) / 2.0, page.top() + page.height() * 0.40 - w * album::SHAPE / 2.0);
+    // (As big as there's room for: they're what it's all about.)
+    let w = 236.0f32.min((page.width() - 40.0 - (n1 - 1.0) * gap) / n1).min(page.height() * 0.46 / album::SHAPE);
+    let (from, y) = (page.center().x - (n1 * w + (n1 - 1.0) * gap) / 2.0, page.top() + page.height() * 0.385 - w * album::SHAPE / 2.0);
     let them = (0..n).map(|i| Rect::from_min_size(pos2(from + i as f32 * (w + gap), y), vec2(w, w * album::SHAPE))).collect();
     (before, after, them)
 }
@@ -184,7 +185,7 @@ fn sm(x: f32) -> f32 {
 }
 
 /// A picture that's light on black, `r` big, `k` bright, its edges fading into the black it's on: a film's light goes to its very edge.
-fn on_black(p: &Painter, tex: egui::TextureId, r: Rect, k: f32) {
+pub(super) fn on_black(p: &Painter, tex: egui::TextureId, r: Rect, k: f32) {
     const N: u32 = 24;
     let mut m = Mesh::with_texture(tex);
     for j in 0..=N {
@@ -203,27 +204,46 @@ fn on_black(p: &Painter, tex: egui::TextureId, r: Rect, k: f32) {
     p.add(Shape::mesh(m));
 }
 
-/// Long beams of light turning slowly behind everything, from `at`.
+/// Light streaming out from `at` as far as `long`, turning slowly: two rounds of shafts, one against the other, each soft at its edges and gone before its end,
+/// so that where they cross they brighten and nothing of them has a line to it.
 fn beams(p: &Painter, at: Pos2, long: f32, c: Color32, t: f32, a: f32) {
     if a <= 0.01 {
         return;
     }
-    const N: u32 = 16;
+    // (How far out, and how bright its middle is there.)
+    const ALONG: [(f32, f32); 6] = [(0.02, 0.0), (0.10, 0.75), (0.22, 1.0), (0.42, 0.62), (0.70, 0.22), (1.0, 0.0)];
+    // (And across it: a hill, not a roof.)
+    const ACROSS: [(f32, f32); 7] = [(-1.0, 0.0), (-0.66, 0.16), (-0.33, 0.66), (0.0, 1.0), (0.33, 0.66), (0.66, 0.16), (1.0, 0.0)];
     let mut m = Mesh::default();
-    for i in 0..N {
-        let h = looks::hash(i * 13 + 5);
-        let dir = t * 0.10 + (i as f32 + 0.5 * h) / N as f32 * std::f32::consts::TAU;
-        let wide = 0.055 + 0.07 * h;
-        let go = |turn: f32, d: f32| at + vec2((dir + turn).cos(), (dir + turn).sin()) * d;
-        let b = m.vertices.len() as u32;
-        m.colored_vertex(at, looks::added(c, 0.42 * a));
-        m.colored_vertex(go(-wide, long), Color32::TRANSPARENT);
-        m.colored_vertex(go(0.0, long * 0.8), looks::added(c, 0.13 * a * (0.6 + 0.4 * h)));
-        m.colored_vertex(go(wide, long), Color32::TRANSPARENT);
-        m.add_triangle(b, b + 1, b + 2);
-        m.add_triangle(b, b + 2, b + 3);
+    for (n, turns, seed) in [(11u32, 0.055f32, 5u32), (8, -0.038, 211)] {
+        for i in 0..n {
+            let h = looks::hash(i * 13 + seed);
+            let g = looks::hash(i * 29 + seed + 3);
+            let dir = t * turns + (i as f32 + 0.7 * h) / n as f32 * std::f32::consts::TAU;
+            let wide = 0.10 + 0.12 * g;
+            // (Each brightens and dims in its own time.)
+            let k = 0.17 * a * (0.55 + 0.45 * h) * (0.75 + 0.25 * (t * (0.5 + 0.6 * g) + 6.0 * h).sin());
+            let b = m.vertices.len() as u32;
+            let far = long * (0.72 + 0.28 * g);
+            for (d, bright) in ALONG {
+                for (turn, hill) in ACROSS {
+                    let (y, x) = (dir + turn * wide).sin_cos();
+                    m.colored_vertex(at + vec2(x, y) * far * d, looks::added(c, k * bright * hill));
+                }
+            }
+            let w = ACROSS.len() as u32;
+            for j in 0..ALONG.len() as u32 - 1 {
+                for i in 0..w - 1 {
+                    let q = b + j * w + i;
+                    m.add_triangle(q, q + 1, q + w);
+                    m.add_triangle(q + 1, q + w + 1, q + w);
+                }
+            }
+        }
     }
     p.add(Shape::mesh(m));
+    // (What they come out of.)
+    radial(p, at, long * 0.42, looks::added(c, 0.20 * a), Color32::TRANSPARENT);
 }
 
 impl PyrApp {
@@ -268,10 +288,10 @@ impl PyrApp {
             let opened = sm(since / 0.10);
             // The best that's been seen so far: the light there is behind it all is its.
             let shown = |i: usize| t >= st.plan.turned.get(i).copied().unwrap_or(f32::MAX) + TURNS * 0.5;
-            let best = st.things.iter().flatten().enumerate().filter(|(i, _)| shown(*i)).map(|(_, (t, _))| t.rarity()).max().filter(|r| *r > Rarity::Common);
-            let light = best.map_or(colour, tint);
+            let the_best = st.things.iter().flatten().enumerate().filter(|(i, _)| shown(*i)).map(|(_, (t, _))| t).max_by_key(|t| t.rarity()).filter(|t| t.rarity() > Rarity::Common);
+            let (best, light) = (the_best.map(Thing::rarity), the_best.map_or(colour, lit_by));
             let heart = if gone > 0.0 { before.center() + (pos2(whole.center().x, whole.top() + whole.height() * 0.40) - before.center()) * gone } else { before.center() };
-            beams(&p, heart, whole.width().max(whole.height()) * 0.75, light, clock, opened * if best >= Some(Rarity::Epic) { 1.0 } else { 0.55 });
+            beams(&p, heart, whole.width().max(whole.height()) * 0.62, light, clock, opened * if best >= Some(Rarity::Epic) { 1.0 } else { 0.62 });
             // The chest: its picture, and its film over that as soon as there's one. (It trembles as it's about to go.)
             let near = if since < 0.0 { sm((t - 0.25) / st.plan.burst) } else { 0.0 };
             let shake = vec2((clock * 61.0).sin(), (clock * 47.0).cos()) * 2.6 * near * near * if st.film.is_some() { 0.35 } else { 1.0 };
@@ -300,6 +320,19 @@ impl PyrApp {
             if let Some(n) = lux {
                 self.lux_came(&p, whole, before, n, since, clock);
             }
+            // What it is, over what was in it; and the dark at the page's foot, for the words there.
+            if let Some(of) = st.good.opened()
+                && let k = sm((since - 0.5) / 0.6)
+                && k > 0.0
+            {
+                let q = p.with_clip_rect(whole);
+                let size = (whole.width() * 0.034).clamp(24.0, 44.0);
+                let y = (them.first().map_or(whole.top() + 60.0, |r| r.top()) + whole.top()) / 2.0;
+                let mut faded = q.clone();
+                faded.multiply_opacity(k);
+                look::metal(&faded, pos2(whole.center().x, y), Align2::CENTER_CENTER, &of.name.to_uppercase(), theme::display_font("anton", size), dress(st.good).2, 0.8, look::gleam(clock as f64, 5.0, 0.0));
+                look::fill(&q, Rect::from_min_max(pos2(whole.left(), whole.bottom() - 190.0), whole.max), 0.0, 1, |_, y| Color32::from_black_alpha((225.0 * k * sm(y * 1.3)) as u8));
+            }
             // What was in it.
             if let Some(all) = &st.things {
                 let from = before.center() + vec2(0.0, before.height() * 0.04);
@@ -324,18 +357,18 @@ impl PyrApp {
                     let thin = (over * std::f32::consts::PI).cos().abs().max(0.02);
                     let r = Rect::from_center_size(c + shake, vec2(place.width() * big * pop * thin, place.height() * big * pop));
                     if rare >= Rarity::Epic && over > 0.5 {
-                        beams(&p, r.center(), r.height() * 1.15, tint(rare), clock * 2.4, 0.9 * sm((over - 0.5) * 2.0));
+                        beams(&p, r.center(), r.height() * 1.15, lit_by(thing), clock * 2.4, 0.9 * sm((over - 0.5) * 2.0));
                     }
                     if over < 0.5 {
                         // (Turning, a card's as narrow as it looks from the side: what's on it is squeezed with it.)
-                        turning(&p, r, place.width() * big * pop, |q, r| album::back(q, r, tint(rare), lit, clock));
+                        turning(&p, r, place.width() * big * pop, |q, r| album::back(q, r, lit_by(thing), lit, clock));
                     } else {
                         if rare > Rarity::Common {
-                            p.add(egui::epaint::RectShape::filled(r.expand(4.0), egui::CornerRadius::same(16), tint(rare).gamma_multiply(0.55)).with_blur_width(34.0));
+                            p.add(egui::epaint::RectShape::filled(r.expand(4.0), egui::CornerRadius::same(16), lit_by(thing).gamma_multiply(0.55)).with_blur_width(34.0));
                         }
                         turning(&p, r, place.width() * big * pop, |q, r| face(q, r, thing, who, clock));
                         if over >= 1.0 {
-                            self.under(ui, s, r, thing, *new, t - turned - TURNS);
+                            self.under(ui, s, v, r, thing, *new, t - turned - TURNS);
                         }
                     }
                 }
@@ -344,7 +377,7 @@ impl PyrApp {
             if st.over() {
                 let k = sm((t - st.plan.over) / 0.3);
                 ui.set_opacity(k);
-                let y = whole.bottom() - 34.0 - 24.0;
+                let y = whole.bottom() - 34.0 - 30.0;
                 let done = if lux.is_none() {
                     let n = super::store::in_lux(v, st.good);
                     let b = Rect::from_center_size(pos2(whole.center().x - 104.0, y), vec2(240.0, 50.0));
@@ -356,13 +389,13 @@ impl PyrApp {
                 shut = look::dark_button(ui, done, "done", "Done", 17.0).clicked();
                 if lux.is_none() {
                     let (words, ink) = match &st.fair {
-                        Ok(()) => ("Fair: your Pyr opened it again from both seeds, and found the same".to_string(), look::FAINT),
+                        Ok(()) => ("Fair: your Pyr opened it again from both seeds, and found the same".to_string(), look::QUIET),
                         Err(e) => (format!("Something's wrong with this one: {e}"), Color32::from_rgb(255, 120, 108)),
                     };
-                    ui.painter().text(pos2(whole.center().x, whole.bottom() - 16.0), Align2::CENTER_CENTER, words, theme::font(13.0), ink);
+                    ui.painter().text(pos2(whole.center().x, whole.bottom() - 19.0), Align2::CENTER_CENTER, words, theme::font(14.0), ink);
                 }
             } else if st.things.is_some() && t > 0.6 {
-                p.text(pos2(whole.center().x, whole.bottom() - 26.0), Align2::CENTER_CENTER, "Click to go on", theme::font(14.0), look::FAINT.gamma_multiply(0.8));
+                p.text(pos2(whole.center().x, whole.bottom() - 26.0), Align2::CENTER_CENTER, "Click to go on", theme::font(15.0), look::QUIET);
             }
             // A click, Space or Enter: on to the next of it; Escape, out of it when it's over.
             let (go, out) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Space) | i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
@@ -412,20 +445,26 @@ impl PyrApp {
     }
 
     /// Under one that's been turned over: what it is, and what there is to do with it.
-    fn under(&mut self, ui: &mut egui::Ui, s: &ServerView, r: Rect, thing: &Thing, new: bool, t: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn under(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &StoreView, r: Rect, thing: &Thing, new: bool, t: f32) {
         let k = sm(t / 0.25);
         let p = ui.painter().clone();
         let mid = r.center().x;
         let y = r.bottom() + 18.0;
         let rare = thing.rarity();
-        let ink = mix(tint(rare), Color32::WHITE, 0.40).gamma_multiply(k);
+        let ink = mix(lit_by(thing), Color32::WHITE, 0.40).gamma_multiply(k);
         if new {
             look::tag(&p, r.left_top() + vec2(9.0, 9.0), "NEW", Color32::from_rgb(206, 48, 40).gamma_multiply(k), Color32::WHITE.gamma_multiply(k));
         }
         match thing {
             Thing::Chips(_) => {}
-            Thing::Card { finish, .. } => {
-                p.text(pos2(mid, y), Align2::CENTER_CENTER, finish.name(), theme::bold_font(16.0), ink);
+            Thing::Card { who, finish } => {
+                let (title, more) = of_a_card(*finish, v.purse.cards_of(who)[*finish as usize], new);
+                p.text(pos2(mid, y), Align2::CENTER_CENTER, title, theme::bold_font(16.0), ink);
+                if let Some(more) = more {
+                    let g = super::lobby::fitted(&p, &more, theme::font(14.0), look::QUIET, r.width() + 10.0, 1);
+                    p.galley(pos2(mid - g.size().x / 2.0, y + 21.0 - g.size().y / 2.0), g, look::QUIET.gamma_multiply(k));
+                }
             }
             Thing::Look { id, back } => {
                 p.text(pos2(mid, y), Align2::CENTER_CENTER, rare.name(), theme::bold_font(16.0), ink);
@@ -448,6 +487,23 @@ impl PyrApp {
     }
 }
 
+/// What's said under a card that's come, so finished, of which I've `n` now: how it's finished, and how far it is to a finer one.
+fn of_a_card(finish: Finish, n: u32, new: bool) -> (&'static str, Option<String>) {
+    let title = match (finish, new) {
+        (Finish::Plain, true) => "In your album",
+        (f, _) => f.name(),
+    };
+    let more = finish.next().filter(|_| n > 1).map(|next| {
+        if n >= OF_A_KIND { format!("Four of a kind: make it {}", next.name()) } else { format!("{n} of {OF_A_KIND} for {}", next.name()) }
+    });
+    (title, more)
+}
+
+/// The light something's shown in: a card's by its finish, a look's by how seldom it is.
+fn lit_by(thing: &Thing) -> Color32 {
+    if let Thing::Card { finish, .. } = thing { finish_light(*finish) } else { tint(thing.rarity()) }
+}
+
 /// `what` drawn as it would be `wide`, squeezed into `r`: a card seen from the side as it's turned over.
 fn turning(p: &Painter, r: Rect, wide: f32, what: impl FnOnce(&Painter, Rect)) {
     if r.width() >= wide * 0.995 {
@@ -463,7 +519,11 @@ fn turning(p: &Painter, r: Rect, wide: f32, what: impl FnOnce(&Painter, Rect)) {
     p.ctx().graphics_mut(|g| {
         let l = g.entry(p.layer_id());
         for i in first.0 + 1..last.0 {
-            l.mutate_shape(egui::layers::ShapeIdx(i), |s| squeeze(&mut s.shape, mid, k));
+            l.mutate_shape(egui::layers::ShapeIdx(i), |s| {
+                squeeze(&mut s.shape, mid, k);
+                // (And what it's seen through: somebody's elbows stuck out of their card's window as it turned.)
+                (s.clip_rect.min.x, s.clip_rect.max.x) = (mid + (s.clip_rect.min.x - mid) * k, mid + (s.clip_rect.max.x - mid) * k);
+            });
         }
     });
 }
@@ -604,6 +664,15 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What's under a card says what it's good for: how it's finished, and how many more make a finer one. (Nothing's finer than gold.)
+    #[test]
+    fn whats_said_under_a_card() {
+        assert_eq!(of_a_card(Finish::Plain, 1, true), ("In your album", None));
+        assert_eq!(of_a_card(Finish::Plain, 3, false), ("Plain", Some("3 of 4 for Foil".into())));
+        assert_eq!(of_a_card(Finish::Foil, 6, false), ("Foil", Some("Four of a kind: make it Gold".into())));
+        assert_eq!(of_a_card(Finish::Gold, 5, false), ("Gold", None));
     }
 
     /// Each has its film, and its picture.
