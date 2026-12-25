@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use pyr_poker::cards::Card;
 use pyr_poker::fair;
 use pyr_poker::game::Event;
-use pyr_poker::net::{GainsView, HandHistory, LeaderRow, PlayerView, PrizeView, StaffView, RecordView, TableId, TableSummary, TableView, ToApp, TourneyId, TourneySummary, TourneyView};
+use pyr_poker::net::{GainsView, HandHistory, LeaderRow, PlayerView, PrizeView, StaffView, RecordView, SeatView, TableId, TableSummary, TableView, ToApp, TourneyId, TourneySummary, TourneyView};
 
 /// How a hand's shuffle checked out.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +40,8 @@ pub struct TableLive {
     pub view: TableView,
     /// This hand's events as they came (for the table to animate and show the log).
     pub events: Vec<(Instant, Event)>,
+    /// Who sat where as it began: whose those events are. (Somebody may have sat down since where another got up: see [`TableLive::theirs`].)
+    pub dealt: Vec<Option<SeatView>>,
     /// Whose turn and when their time runs out; their time bank.
     pub clock: Option<(usize, Instant, Duration, u64)>,
     pub emotes: Vec<(usize, String, Instant)>,
@@ -59,6 +61,17 @@ pub struct TableLive {
     /// A rabbit hunted (0.13.4): turned over on the table, then kept small a moment into the
     /// next hand.
     pub rabbit: Option<RabbitLive>,
+}
+
+impl TableLive {
+    /// Whether what's happened at a seat this hand happened to whoever's in it now. (0.16.30: sat down where a bot had just won a hand, I had its fifty chips
+    /// floating up off me, and its words in my mouth.)
+    pub fn theirs(&self, seat: usize) -> bool {
+        fn who(seats: &[Option<SeatView>], i: usize) -> Option<&str> {
+            Some(seats.get(i)?.as_ref()?.player.as_str())
+        }
+        who(&self.dealt, seat).is_none_or(|was| who(&self.view.seats, seat).is_none_or(|is| is == was))
+    }
 }
 
 /// A hunted rabbit: the board a hand would have had, and when it came.
@@ -412,6 +425,7 @@ impl PokerState {
                         // A new hand: the last one's events go.
                         if t.view.hand != table.hand && table.hand.is_some() {
                             t.events.clear();
+                            t.dealt.clone_from(&table.seats);
                             t.ended_at = None;
                         }
                         let mut table = table;
@@ -430,10 +444,16 @@ impl PokerState {
                                 }
                             }
                         }
+                        // (0.16.30) What was said at a seat was said by whoever sat there: it isn't put in the mouth of whoever's taken it since.
+                        let who = |v: &TableView, i: usize| v.seats.get(i).and_then(|s| s.as_ref()).map(|s| s.player.clone());
+                        let same = |i: usize| who(&t.view, i) == who(&table, i);
+                        t.says.retain(|w| same(w.0));
+                        t.emotes.retain(|w| same(w.0));
                         t.view = table;
                     }
                     None => {
-                        self.tables.insert(id, TableLive { view: table, events: Vec::new(), clock: None, emotes: Vec::new(), says: Vec::new(), checks: BTreeMap::new(), fair_total: 0, in_bank: false, clock_events: 0, ended_at: None, rabbit: None });
+                        let dealt = table.seats.clone();
+                        self.tables.insert(id, TableLive { view: table, events: Vec::new(), dealt, clock: None, emotes: Vec::new(), says: Vec::new(), checks: BTreeMap::new(), fair_total: 0, in_bank: false, clock_events: 0, ended_at: None, rabbit: None });
                     }
                 }
             }
@@ -441,6 +461,7 @@ impl PokerState {
                 let Some(t) = self.tables.get_mut(&table) else { return None };
                 if t.view.hand != Some(hand) {
                     t.events.clear();
+                    t.dealt.clone_from(&t.view.seats);
                     t.view.hand = Some(hand);
                 }
                 apply_event(t, hand, &event);
@@ -1182,6 +1203,61 @@ mod tests {
         p.apply(ToApp::GameEmote { game: pyr_poker::net::TableGame::Blackjack, table: 1, seat: 0, emote: "gg".into() }, now);
         p.apply(ToApp::Closed { table: 1 }, now);
         assert_eq!(p.heard, 2);
+    }
+
+    /// Whoever takes a bot's seat isn't who won the hand there, and didn't say what was said there: that's theirs who sat there, till the next hand's dealt.
+    #[test]
+    fn a_seats_past_is_whoevers_it_was() {
+        let mut room = Room::new(1, "T", "alice", Rules::holdem(5, 10, 3), BuyIn::default()).unwrap();
+        let mut rng = Stream::new(fair::seed_from(4));
+        let mut ps = PokerState::default();
+        let t0 = Instant::now();
+        ps.apply(room.watch("alice"), t0);
+        let deliver = |out: pyr_poker::room::Output, ps: &mut PokerState, now: u64| {
+            for (_, m) in out.msgs.into_iter().filter(|(to, _)| *to == Rcpt::All) {
+                ps.apply(m, t0 + Duration::from_millis(now));
+            }
+        };
+        for seat in 0..3 {
+            let out = room.add_bot(seat, pyr_poker::bots::Level::Regular, None, 0, &mut rng).unwrap();
+            deliver(out, &mut ps, 0);
+        }
+        // Till one of them's won a hand.
+        let mut now = 0;
+        let won = loop {
+            let out = room.tick(now, &mut rng);
+            deliver(out, &mut ps, now);
+            ps.pump(t0 + Duration::from_millis(now));
+            let t = ps.table(1).unwrap();
+            assert!((0..3).all(|i| t.theirs(i)), "nobody's moved");
+            if t.ended_at.is_some()
+                && let Some(s) = t.events.iter().find_map(|(_, e)| if let Event::Won { seats, .. } = e { seats.first().copied() } else { None })
+            {
+                break s;
+            }
+            now += 250;
+            assert!(now < 600_000);
+        };
+        let said = |seat: usize| ToApp::Say { table: 1, seat, text: "Free chips!".into() };
+        let other = (won + 1) % 3;
+        ps.apply(said(won), t0 + Duration::from_millis(now));
+        ps.apply(said(other), t0 + Duration::from_millis(now));
+        let out = room.sit("alice", "Alice", won, 1000, Look::default(), now).unwrap();
+        deliver(out, &mut ps, now);
+        let t = ps.table(1).unwrap();
+        assert_eq!(t.view.seats[won].as_ref().unwrap().player, "alice");
+        assert!(!t.theirs(won) && t.theirs(other), "the hand's the one who got up's");
+        assert_eq!(t.says.iter().map(|w| w.0).collect::<Vec<_>>(), [other]);
+        assert_ne!(t.dealt[won].as_ref().unwrap().player, "alice");
+        // The next one's hers.
+        let hand = t.view.hand;
+        while ps.table(1).unwrap().view.hand == hand {
+            now += 250;
+            let out = room.tick(now, &mut rng);
+            deliver(out, &mut ps, now);
+            assert!(now < 900_000);
+        }
+        assert!(ps.table(1).unwrap().theirs(won));
     }
 
     /// Told once each, whatever comes between their being read and being let go of, and afresh when the server's been connected to again.

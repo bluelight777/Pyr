@@ -1613,7 +1613,7 @@ impl PyrApp {
         }
         // The hand they showed, as it stands with the board so far (an all-in's board comes a
         // street at a time: "Pair of Aces", then "Two Pair", then "Flush, Ace high").
-        let shown_name = t.events.iter().rev().find_map(|(_, e)| if let Event::Shown { seat: si, hand, .. } = e { (*si == i).then(|| hand.clone()) } else { None }).map(|said| {
+        let shown_name = t.events.iter().rev().filter(|_| t.theirs(i)).find_map(|(_, e)| if let Event::Shown { seat: si, hand, .. } = e { (*si == i).then(|| hand.clone()) } else { None }).map(|said| {
             if seat.cards.len() >= 2 { describe_mine(v.rules.variant, &seat.cards, &v.board) } else { said }
         });
         if let Some(name) = shown_name.filter(|n| !n.is_empty()) {
@@ -1652,7 +1652,7 @@ impl PyrApp {
         let v = &t.view;
         let seat = v.seats[i].as_ref();
         let id = egui::Id::new(("mood", v.id, i, seat.map(|s| s.player.as_str())));
-        let won = t.events.iter().rev().find_map(|(at, e)| if let Event::Won { seats, .. } = e { seats.contains(&i).then(|| ago(*at)) } else { None }).filter(|k| *k < 6.6);
+        let won = t.events.iter().rev().find_map(|(at, e)| if let Event::Won { seats, .. } = e { seats.contains(&i).then(|| ago(*at)) } else { None }).filter(|k| *k < 6.6 && t.theirs(i));
         super::cast::Mood {
             out: ctx.animate_bool_with_time(id.with("out"), out && won.is_none(), 0.25),
             turn: ctx.animate_bool_with_time(id.with("turn"), turn, 0.18),
@@ -1706,7 +1706,7 @@ impl PyrApp {
             busy = true;
             // (The pot's chips gather in its middle, where its words were.)
             let from = lay.pot();
-            for (s, amt) in seats.iter().zip(amounts) {
+            for (s, amt) in seats.iter().zip(amounts).filter(|(s, _)| t.theirs(**s)) {
                 let to = lay.seat(*s);
                 if k < WIN_HOLD + WIN_FLY + 0.1 {
                     let f = ease((k - WIN_HOLD) / WIN_FLY);
@@ -2232,7 +2232,8 @@ impl PyrApp {
         child.add_space(6.0);
         egui::ScrollArea::vertical().stick_to_bottom(true).show(&mut child, |ui| {
             for (_, e) in &t.events {
-                if let Some(line) = describe_event(e, &v.seats, streamer) {
+                // (By the names of those it was dealt to.)
+                if let Some(line) = describe_event(e, &t.dealt, streamer) {
                     ui.label(RichText::new(line).size(14.5).color(col::TEXT));
                 }
             }
@@ -2689,6 +2690,9 @@ fn shown_progress(t: &TableLive, seat: usize) -> f32 {
 
 /// What a seat did last this round: text, color, seconds ago.
 fn last_action(t: &TableLive, seat: usize) -> Option<(String, Color32, f32)> {
+    if !t.theirs(seat) {
+        return None;
+    }
     // A raise with nothing to raise yet this round is a bet.
     let opened_before = |i: usize| {
         t.events[..i]

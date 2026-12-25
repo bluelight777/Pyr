@@ -35,15 +35,16 @@ const FLOAT_S: f32 = 1.4;
 
 /// The column on the board's right for the last results, and how many it shows.
 const RESULTS_W: f32 = 70.0;
-/// The least a multiple's written in its bucket. Where there's no room for that (a small page, sixteen rows) each is on a plate under its bucket, every other
-/// one a line lower, so that each has the room of two. (0.16.30. On a page a quarter the size they lay over each other, and then they were tiny. Blue,
-/// Dec 25: "the number on this are unacceptable".)
-const READ: f32 = 12.0;
+/// The least a multiple's written in its bucket as it's always been ("0.29×"). Where there isn't the room for that it's in fewer signs ("0.29") and a narrower
+/// lettering, as big as its bucket has room for. (0.16.30. On a page a quarter the size they lay over each other. Blue, Dec 25: "put the numbers in the
+/// boxes", "just make the numbers smaller".)
+const READ: f32 = 13.0;
 /// A page narrower than this is a small one.
 const SMALL: f32 = 900.0;
-/// How high a plate is, and from one line of them to the next.
-const PLATE: f32 = 27.0;
-const PLATES: f32 = PLATE + 5.0;
+/// The narrow lettering, and how much of a bucket's width (one of four signs' a little more) and of its height a number in it has.
+const NARROW: &str = "anton";
+const ACROSS: [f32; 2] = [0.76, 0.86];
+const DOWN: f32 = 0.66;
 const RESULTS_SHOWN: usize = 10;
 
 /// The running Auto play's button (0.13.28's).
@@ -104,15 +105,24 @@ pub fn label(x100: u64) -> String {
     pyr_poker::casino::plinko::label(x100)
 }
 
-/// The same in fewer signs, for a plate: "110", "4", "1.2", "0.29".
+/// The same in fewer signs: "110", "4", "1.2", "0.29".
 fn short(x100: u64) -> String {
     label(x100).trim_end_matches('×').trim_end_matches(".0").to_string()
 }
 
-/// How wide the longest of a board's multiples is, 20 high: as its buckets say it, and as its plates do.
-fn longest(p: &egui::Painter, table: &[u64]) -> (f32, f32) {
-    let wide = |said: fn(u64) -> String| table.iter().map(|m| p.layout_no_wrap(said(*m), theme::bold_font(20.0), Color32::WHITE).size().x).fold(1.0f32, f32::max);
-    (wide(label), wide(short))
+/// How wide the longest of a board's multiples is, 20 high, as its buckets have always said it.
+fn longest(p: &egui::Painter, table: &[u64]) -> f32 {
+    table.iter().map(|m| p.layout_no_wrap(label(*m), theme::bold_font(20.0), Color32::WHITE).size().x).fold(1.0f32, f32::max)
+}
+
+/// How big each of them is in the narrow lettering, in buckets `size` big: all of them alike, but one of four signs ("0.29"), which has less room for each.
+fn narrow(p: &egui::Painter, table: &[u64], size: egui::Vec2) -> Vec<f32> {
+    let wide: Vec<(f32, bool)> = table.iter().map(|m| short(*m)).map(|t| (p.layout_no_wrap(t.clone(), theme::display_font(NARROW, 20.0), Color32::WHITE).size().x, t.len() > 3)).collect();
+    // (Its figures are 0.87 of its size high.)
+    let high = size.y * DOWN / 0.87;
+    let fits = |w: &(f32, bool)| (20.0 * size.x * ACROSS[usize::from(w.1)] / w.0.max(1.0)).min(high);
+    let all = wide.iter().filter(|w| !w.1).map(fits).fold(high, f32::min);
+    wide.iter().map(|w| if w.1 { fits(w).min(all) } else { all }).collect()
 }
 
 /// A bucket's color: yellow in the middle to red at the edges (0.13.28's five, in between
@@ -154,49 +164,42 @@ struct Board {
     ball_r: f32,
     ring_r: f32,
     rows: usize,
-    /// How big its multiples are written; and whether that's on plates under the buckets.
-    said: f32,
-    plates: bool,
+    /// How big its multiples are written, as they've always been; none, where that's too small to read: the narrow way then.
+    said: Option<f32>,
 }
 
 impl Board {
-    /// The board on `panel`: as it's always been, where its multiples (`longest`) can be read in their buckets; or with plates.
-    fn new(panel: Rect, rows: u8, longest: (f32, f32)) -> Board {
+    /// The board on `panel`: as it's always been, where its multiples (the longest so wide at 20) can be read in its buckets like that; or as wide as there's
+    /// room for.
+    fn new(panel: Rect, rows: u8, longest: f32) -> Board {
         let b = Board::laid(panel, rows, false);
-        let said = 20.0 * b.dx * 0.8 / longest.0;
-        if said >= READ {
-            return Board { said: said.min(21.0), ..b };
-        }
-        let b = Board::laid(panel, rows, true);
-        Board { said: (20.0 * (2.0 * b.dx - 13.0) / longest.1).min(20.0), ..b }
+        let said = 20.0 * b.dx * 0.8 / longest;
+        if said >= READ { Board { said: Some(said.min(21.0)), ..b } } else { Board::laid(panel, rows, true) }
     }
 
     /// 0.13.28's layout (its pegs found and fitted at 1280 by 800, 1600 by 1000 and 1600 by 700,
     /// 8 to 16 rows, to a tenth of a pixel): the results take a column on the right; the rest
     /// less 24 each side holds the pegs, n + 2 spacings across (or the pegs are as tall as the
-    /// panel allows), a little below the panel's middle. (With `plates`: no column for the results, which have the corner the pegs leave them; as wide as
-    /// there's room for; and the plates' room at the panel's foot.)
-    fn laid(panel: Rect, rows: u8, plates: bool) -> Board {
+    /// panel allows), a little below the panel's middle. (`all` of the panel's width: no column for the results, which have the corner the pegs leave them.)
+    fn laid(panel: Rect, rows: u8, all: bool) -> Board {
         let n = rows as f32;
-        let (side, edges, air, foot, down) = if plates { (0.0, 36.0, 46.0, 2.0 * PLATES + 8.0, 12.0) } else { (RESULTS_W, 48.0, 77.76, 0.0, 0.0) };
-        let (room, high) = (panel.width() - side, panel.height() - foot);
-        let dx = ((room - edges) / (n + 2.0)).min((high - air) / (2.288 + 0.88 * (n - 1.0))).max(4.0);
+        let (side, edges) = if all { (0.0, 32.0) } else { (RESULTS_W, 48.0) };
+        let room = panel.width() - side;
+        let dx = ((room - edges) / (n + 2.0)).min((panel.height() - 77.76) / (2.288 + 0.88 * (n - 1.0))).max(4.0);
         let dy = dx * 0.88;
-        let mid = panel.top() + 4.9 + down + high / 2.0 - 0.35 * dx;
-        let top = pos2(panel.left() + room / 2.0, mid - dy * (n - 1.0) / 2.0);
+        let mid = panel.top() + 4.9 + panel.height() / 2.0 - 0.35 * dx;
+        let mut top = pos2(panel.left() + room / 2.0, mid - dy * (n - 1.0) / 2.0);
         // (Pegs and ring as 0.13.28's, at 6x and at each size: the ring no wider than 14.)
-        Board { top, dx, dy, peg_r: (dx * 0.12).clamp(2.0, 6.0), ball_r: (dx * 0.32).clamp(4.0, 11.0), ring_r: (dx * 0.43).clamp(8.0, 14.0), rows: rows as usize, said: 0.0, plates }
-    }
-
-    /// The `k`th bucket's plate.
-    fn plate(&self, k: usize) -> Rect {
-        let b = self.bucket(k);
-        Rect::from_min_size(pos2(b.center().x - self.dx + 2.0, b.bottom() + 9.0 + PLATES * (k % 2) as f32), vec2(2.0 * self.dx - 4.0, PLATE))
+        let ring_r = (dx * 0.43).clamp(8.0, 14.0);
+        // (0.16.30: on a low board with few rows the ring hung over its top edge, with room to spare under the buckets.)
+        let (over, under) = (top.y - 1.43 * dx - panel.top(), panel.bottom() - top.y - (n - 1.0) * dy - 1.23 * dx - 3.0);
+        top.y += (ring_r + 8.0 - over).clamp(0.0, (under - 8.0).max(0.0));
+        Board { top, dx, dy, peg_r: (dx * 0.12).clamp(2.0, 6.0), ball_r: (dx * 0.32).clamp(4.0, 11.0), ring_r, rows: rows as usize, said: None }
     }
 
     /// Where the last results begin, and how many of them there's room for: down the right of `panel`, or in the corner the pegs leave.
     fn results(&self, panel: Rect) -> (f32, usize) {
-        if self.plates { (panel.top() + 20.0, 4) } else { (panel.top() + 35.0, RESULTS_SHOWN) }
+        if self.said.is_none() { (panel.top() + 20.0, 4) } else { (panel.top() + 35.0, RESULTS_SHOWN) }
     }
 
     /// Peg `j` (0 to `row + 2`) of row `row`.
@@ -354,15 +357,16 @@ impl PyrApp {
         // Buckets: pressed down and lit when a ball lands, their multiple floating up above.
         // (0.16.29: their multiples all one size, the most the longest of them has room for: "57×" was bigger than the "110×" beside it.)
         let mut floats = Vec::new();
+        let sizes = narrow(&p, table, b.bucket(0).size());
         for (k, m) in table.iter().enumerate() {
-            let mut down = 0.0;
+            let mut r = b.bucket(k);
             let since = self.poker.casino.plinko.bounced.get(&(k as u8)).map(|t| (now - *t).as_secs_f32());
             let mut flash = 0.0;
             if let Some(t) = since {
                 // (0.13.28's, filmed at 8 and 16 rows: down 0.19 dx and back in 0.35 s; half white
                 // at the landing, its own color again 0.6 s later.)
                 if t < 0.35 {
-                    down = (std::f32::consts::PI * t / 0.35).sin() * b.dx * 0.19;
+                    r = r.translate(vec2(0.0, (std::f32::consts::PI * t / 0.35).sin() * b.dx * 0.19));
                 }
                 flash = (1.0 - t / 0.6).max(0.0) * 0.5;
                 if t < FLOAT_S {
@@ -372,23 +376,15 @@ impl PyrApp {
             let c = bucket_color(k, n);
             // Its foot (its color at 0.45, 3 under the face), the face, a shine over its top two
             // fifths (white at 40): 0.13.28's, at 6x.
-            let key = |r: Rect| {
-                p.rect_filled(r.translate(vec2(0.0, 3.0)), theme::r(6), c.gamma_multiply(0.45));
-                p.rect_filled(r, theme::r(6), whiter(c, flash));
-                p.rect_filled(Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * 0.4)), theme::r(4), Color32::from_white_alpha(40));
-            };
-            let r = b.bucket(k).translate(vec2(0.0, down));
-            key(r);
+            p.rect_filled(r.translate(vec2(0.0, 3.0)), theme::r(6), c.gamma_multiply(0.45));
+            p.rect_filled(r, theme::r(6), whiter(c, flash));
+            let upper = Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * 0.4));
+            p.rect_filled(upper, theme::r(4), Color32::from_white_alpha(40));
             let ink = Color32::from_rgb(0x2a, 0x08, 0x04);
-            if !b.plates {
-                p.text(r.center(), Align2::CENTER_CENTER, label(*m), theme::bold_font(b.said), ink);
-                continue;
-            }
-            // (Its plate, on a stem that goes between the two over it.)
-            let plate = b.plate(k).translate(vec2(0.0, down));
-            p.rect_filled(Rect::from_center_size(pos2(r.center().x, (r.bottom() + plate.top()) / 2.0), vec2(2.0, plate.top() - r.bottom())), 0.0, c.gamma_multiply(0.75));
-            key(plate);
-            p.text(plate.center(), Align2::CENTER_CENTER, short(*m), theme::bold_font(b.said), ink);
+            match b.said {
+                Some(size) => p.text(r.center(), Align2::CENTER_CENTER, label(*m), theme::bold_font(size), ink),
+                None => p.text(r.center(), Align2::CENTER_CENTER, short(*m), theme::display_font(NARROW, sizes[k]), ink),
+            };
         }
         // The multiple floating up from the bucket a ball landed in (0.13.28's, filmed at 8 and 16
         // rows and caught at 3x): bold 15, light gold for a win and salmon for a loss, with a
@@ -695,10 +691,10 @@ fn big_button(ui: &mut egui::Ui, r: Rect, text: &str, enabled: bool, stop: bool,
 mod tests {
     use super::*;
 
-    /// On a board of any size every bucket's multiple can be read: it's big enough, all in its bucket or on its plate, none of those lies on another or off the
-    /// board, and the last results are clear of the pegs.
+    /// On a board of any size every bucket's multiple is all inside it, and big enough to read; none of the buckets is off the board; and the last results are
+    /// clear of the pegs.
     #[test]
-    fn every_multiple_can_be_read() {
+    fn every_multiple_is_in_its_bucket() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let _ = ctx.run(Default::default(), |ctx| {
@@ -711,13 +707,16 @@ mod tests {
                         let table = pk::table(risk, rows);
                         let b = Board::new(panel, rows, longest(&p, table));
                         let at = format!("{w} by {h}, {rows} rows, {risk:?}");
-                        assert!(b.said >= if b.plates { 14.0 } else { READ }, "{at}: {}", b.said);
-                        let there: Vec<Rect> = (0..table.len()).map(|k| if b.plates { b.plate(k) } else { b.bucket(k) }).collect();
-                        for (k, r) in there.iter().enumerate() {
-                            let said = p.layout_no_wrap(if b.plates { short(table[k]) } else { label(table[k]) }, theme::bold_font(b.said), Color32::WHITE).size().x;
-                            assert!(said <= r.width() - 1.0, "{at}: {} hangs out of {r:?}", label(table[k]));
-                            assert!(panel.shrink(3.0).contains_rect(*r), "{at}: {} is off the board", label(table[k]));
-                            assert!(there[..k].iter().all(|o| !o.intersects(*r)), "{at}: {} is on another", label(table[k]));
+                        let sizes = narrow(&p, table, b.bucket(0).size());
+                        for (k, m) in table.iter().enumerate() {
+                            let r = b.bucket(k);
+                            assert!(panel.shrink(3.0).contains_rect(r), "{at}: {} is off the board", label(*m));
+                            let (g, high) = match b.said {
+                                Some(size) => (p.layout_no_wrap(label(*m), theme::bold_font(size), Color32::WHITE), 0.73 * size),
+                                None => (p.layout_no_wrap(short(*m), theme::display_font(NARROW, sizes[k]), Color32::WHITE), 0.87 * sizes[k]),
+                            };
+                            assert!(g.size().x <= r.width() * 0.9 && high <= r.height() * 0.8, "{at}: {} hangs out of {r:?}: {:?}, {high} high", label(*m), g.size());
+                            assert!(high >= 8.5, "{at}: {} is {high} high", label(*m));
                         }
                         assert!(panel.shrink(4.0).contains(b.ring() - vec2(0.0, b.ring_r)), "{at}: the ring's off the board");
                         let (from, most) = b.results(panel);
