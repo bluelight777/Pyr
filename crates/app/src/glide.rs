@@ -22,6 +22,9 @@ struct On {
     /// Which list.
     list: Id,
     from: Pos2,
+    /// Where the pointer is now. (Nobody else is told while it glides: what goes by under it isn't being pointed at.)
+    at: Pos2,
+    hidden: bool,
     /// The button's still down from the click that began it; and the pointer's gone somewhere meanwhile.
     held: bool,
     went: bool,
@@ -46,13 +49,22 @@ fn speed(far: f32) -> f32 {
 impl Glide {
     /// Before anything else hears what the mouse and the keyboard did.
     pub fn hear(&mut self, pass: u64, raw: &mut egui::RawInput) {
+        let was = self.on.as_ref().map(|o| o.at);
         if self.on.as_ref().is_some_and(|o| pass > o.drawn + 3) {
             self.on = None;
         }
-        if self.on.is_none() && self.ended_by.is_none() {
+        if was.is_none() && self.ended_by.is_none() {
             return;
         }
+        let mut last = was;
         raw.events.retain(|e| match e {
+            Event::PointerMoved(p) if self.on.is_some() => {
+                last = Some(*p);
+                if let Some(o) = &mut self.on {
+                    o.at = *p;
+                }
+                false
+            }
             // (Down again without having come up: that was heard by nobody, and this one's a press like any other.)
             Event::PointerButton { button, pressed: true, .. } if self.on.is_none() && self.ended_by == Some(*button) => {
                 self.ended_by = None;
@@ -83,6 +95,15 @@ impl Glide {
             Event::Key { key, pressed: true, .. } => self.on.take().is_none() || *key != Key::Escape,
             _ => true,
         });
+        match (&mut self.on, last) {
+            (Some(o), _) if !o.hidden => {
+                o.hidden = true;
+                raw.events.push(Event::PointerGone);
+            }
+            // (Over: it's on something again.)
+            (None, Some(at)) if was.is_some() => raw.events.push(Event::PointerMoved(at)),
+            _ => {}
+        }
     }
 
     /// Where the middle button's just gone down in the list `ui` is in, if it's there and nothing's over it.
@@ -98,17 +119,16 @@ impl Glide {
     pub fn here(&mut self, ui: &mut egui::Ui, salt: impl std::hash::Hash) {
         let (ctx, list) = (ui.ctx().clone(), Id::new(("glide", salt)));
         let pass = ctx.cumulative_pass_nr();
-        let pointer = ctx.pointer_latest_pos();
         if self.on.is_none()
             && let Some(from) = Glide::pressed(ui)
         {
-            self.on = Some(On { list, from, held: true, went: false, over: 0.0, drawn: pass });
+            self.on = Some(On { list, from, at: from, hidden: false, held: true, went: false, over: 0.0, drawn: pass });
             // (A list's also dragged about by whatever button's down on it, the other way.)
             ctx.stop_dragging();
         }
         let Some(on) = self.on.as_mut().filter(|o| o.list == list) else { return };
         on.drawn = pass;
-        let far = pointer.map_or(0.0, |q| q.y - on.from.y);
+        let far = on.at.y - on.from.y;
         on.went |= on.held && far.abs() > STILL;
         // (Once a frame, however many passes it takes.)
         if ctx.current_pass_index() == 0 {
@@ -151,6 +171,8 @@ mod tests {
         time: f64,
         offset: f32,
         clicks: u32,
+        /// How many of its lines are pointed at.
+        pointed: u32,
         shown: bool,
     }
 
@@ -160,6 +182,7 @@ mod tests {
             let mut raw = egui::RawInput { time: Some(self.time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))), events, ..Default::default() };
             self.glide.hear(self.ctx.cumulative_pass_nr(), &mut raw);
             let ctx = self.ctx.clone();
+            self.pointed = 0;
             let _ = ctx.run(raw, |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {
                     if !self.shown {
@@ -167,7 +190,9 @@ mod tests {
                     }
                     let out = list().show(ui, |ui| {
                         for i in 0..400 {
-                            self.clicks += u32::from(ui.button(format!("line {i}")).on_hover_cursor(CursorIcon::PointingHand).clicked());
+                            let line = ui.button(format!("line {i}")).on_hover_cursor(CursorIcon::PointingHand);
+                            self.clicks += u32::from(line.clicked());
+                            self.pointed += u32::from(line.hovered());
                         }
                         self.glide.here(ui, "long");
                     });
@@ -194,7 +219,7 @@ mod tests {
     fn long() -> Long {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let mut l = Long { ctx, glide: Glide::default(), time: 0.0, offset: 0.0, clicks: 0, shown: true };
+        let mut l = Long { ctx, glide: Glide::default(), time: 0.0, offset: 0.0, clicks: 0, pointed: 0, shown: true };
         l.wait(3);
         l
     }
@@ -258,6 +283,31 @@ mod tests {
         }
         assert!(l.clicks > clicks, "the next click's a click");
         assert!(!l.ctx.input(|i| i.pointer.any_down()), "and nothing's held");
+    }
+
+    /// What goes by under the pointer isn't pointed at; what's under it when it stops is.
+    #[test]
+    fn nothing_is_pointed_at_on_the_way() {
+        let mut l = long();
+        l.at(20.0, 104.0);
+        l.wait(2);
+        assert_eq!(l.pointed, 1);
+        l.button(PointerButton::Middle, true, 20.0, 104.0);
+        l.button(PointerButton::Middle, false, 20.0, 104.0);
+        for y in 0..40 {
+            l.at(20.0, 120.0 + y as f32);
+            assert_eq!(l.pointed, 0, "after {y}");
+        }
+        l.button(PointerButton::Primary, true, 20.0, 160.0);
+        l.button(PointerButton::Primary, false, 20.0, 160.0);
+        // (On a line, not between two.)
+        let mut on = 0;
+        for y in [160.0, 166.0, 172.0] {
+            l.at(20.0, y);
+            l.wait(1);
+            on = on.max(l.pointed);
+        }
+        assert_eq!(on, 1);
     }
 
     /// Held against either end of its list, it turns back at once.

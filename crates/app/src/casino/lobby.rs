@@ -23,6 +23,9 @@ const MISSION: f32 = 124.0;
 /// Between the lobby's things, and from the page's edges.
 pub const GAP: f32 = 14.0;
 pub const SIDE: f32 = 28.0;
+/// How often the lobby's drawn while nothing's being done: its light moves, its films go on. (Thirty times a second: egui takes a frame's time off
+/// what it's asked for, and 33 of them had it drawn nearly sixty times.)
+pub const PACE: Duration = Duration::from_millis(50);
 
 /// The small solid pieces on the lobby's cards (`icons`, side by side).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -495,7 +498,9 @@ impl PyrApp {
                 ui.interact(Rect::from_center_size(c, vec2(big, big)), ui.id().with("me"), Sense::hover()).on_hover_text(about);
             }
             // (The light behind the medal, and the spark at the end of the bar.)
-            ctx.request_repaint_after(Duration::from_millis(50));
+            if self.ui.anim_on {
+                ctx.request_repaint_after(PACE);
+            }
         });
     }
 
@@ -677,6 +682,9 @@ impl PyrApp {
         let resp = ui.interact(c, ui.id().with(("quick", i)), Sense::click());
         let hot = ctx.animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.14);
         let p = ui.painter().clone();
+        if look::off(&p, c, 40.0) {
+            return;
+        }
         look::panel(&p, c, 14.0, q.colour, 0.75 * hot);
         // Its picture, closer as it's pointed at, and the way in over it.
         let art = Rect::from_min_size(c.min + vec2(10.0, 10.0), vec2(88.0, c.height() - 20.0));
@@ -871,6 +879,16 @@ fn mission_card(p: &Painter, c: Rect, i: usize, m: Option<&MissionView>, hot: f3
     p.text(pos2(g.right() + 10.0, y), Align2::LEFT_CENTER, format!("+{} XP", m.xp), theme::bold_font(14.0), col::MUTED);
 }
 
+/// How a poster `r` big is cut from its picture. (A wide one's cut higher: what a poster's of stands in its upper part.)
+fn cut(r: Rect) -> (f32, f32) {
+    (0.5, if r.width() / r.height().max(1.0) / 0.75 > 1.02 { 0.37 } else { 0.5 })
+}
+
+/// Has its picture made, the size it'll be shown.
+pub fn poster_ready(p: &Painter, r: Rect, art: &str) {
+    let _ = sharp::tex(p, art, (0, 1), r, cut(r));
+}
+
 /// A poster's frame: its shadow, lifted a little when it's pointed at, its picture, the dark at its foot, and its gold line.
 /// Where it is, and how far it's lifted.
 pub fn poster(p: &Painter, ctx: &egui::Context, resp: &Response, r: Rect, art: &str, colour: Color32) -> (Rect, f32) {
@@ -881,10 +899,9 @@ pub fn poster(p: &Painter, ctx: &egui::Context, resp: &Response, r: Rect, art: &
     if lift > 0.01 {
         p.add(egui::epaint::RectShape::filled(r.expand(1.0), CornerRadius::same(POSTER as u8 + 1), colour.gamma_multiply(0.5 * lift)).with_blur_width(22.0));
     }
-    // (Closer as it's pointed at. A wide one's cut higher: what a poster's of stands in its upper part.)
-    let wide = (r.width() / r.height().max(1.0) / 0.75).max(1.0);
+    // (Closer as it's pointed at.)
     let tint = Color32::from_gray((226.0 + 29.0 * lift) as u8);
-    match sharp::tex(p, art, (0, 1), r, (0.5, if wide > 1.02 { 0.37 } else { 0.5 })) {
+    match sharp::tex(p, art, (0, 1), r, cut(r)) {
         Some((t, at)) => {
             let near = 0.022 * lift;
             let uv = Rect::from_min_max(pos2(near, near), pos2(1.0 - near, 1.0 - near));

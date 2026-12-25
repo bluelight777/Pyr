@@ -505,6 +505,9 @@ pub fn text_exact(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Ga
 
 /// A disc shading from `inner` at the middle to `outer` at the edge.
 pub fn radial(p: &egui::Painter, c: Pos2, r: f32, inner: Color32, outer: Color32) {
+    if look::off(p, Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r)), 0.0) {
+        return;
+    }
     let mut m = egui::Mesh::default();
     m.colored_vertex(c, inner);
     let n = 64;
@@ -850,7 +853,7 @@ impl PyrApp {
         }
         let c = &s.poker.casino;
         // (0.16.29) What there's room for between the way back and what's always there (the five buttons at the right, and my chips): on a narrow bar the
-        // embers go first, then the words of what's been checked, then those of the invitation. They were painted over the way back.
+        // embers go first, then the words of what's been checked, then those of the invitation, then the game's name. They were painted over the way back.
         let streaming = self.streamer_mode();
         let (letters, ph) = if streaming { (24.0, 44.0) } else { (19.0, 40.0) };
         let held = self.poker.casino.hold.map_or(0, |h| h.0);
@@ -859,7 +862,24 @@ impl PyrApp {
         let problems = !c.problems.is_empty();
         let checked = if problems { format!("⚠ {} round{} didn't check out", c.problems.len(), if c.problems.len() == 1 { "" } else { "s" }) } else { format!("✓ {} checked", chips_text(c.checked)) };
         let checked = p.layout_no_wrap(checked, theme::bold_font(14.5), if problems { col::LOSE } else { col::WIN });
-        let fits = bar_fits(bar.width(), mine, checked.size().x, table.is_some());
+        // (A Reel Row machine is its own name and line.)
+        let (name, pitch) = match game {
+            Game::Reels if s.has(pyr_proto::control::CASINO_013_FEATURE) => {
+                let m = self.poker.casino.reels.machine;
+                let th = reel_themes::theme(m);
+                (th.name.to_string(), format!("{} 243 ways, and the {}. Reel Row by Chimbita.", th.tagline, pyr_poker::casino::reelrow::GAMES[(m as usize).min(11)].0))
+            }
+            Game::Reels => {
+                let th = reel_themes::theme(self.poker.casino.reels.machine);
+                (th.name.to_string(), format!("{} 243 ways, and {}. Reel Row by Chimbita.", th.tagline, th.bonus))
+            }
+            _ => (game.name().to_string(), game.pitch().to_string()),
+        };
+        let name = name.to_uppercase();
+        let name_font = || theme::display_font("anton", 20.0);
+        let name_w = p.layout_no_wrap(name.clone(), name_font(), col::GOLD2).size().x;
+        let embers = s.poker.bonfire.as_ref().map_or(0.0, |(v, _)| p.layout_no_wrap(chips_text(v.my_embers), theme::bold_font(13.0), col::GOLD2).size().x + 54.0);
+        let fits = bar_fits(bar.width(), mine, Extras { name: name_w, invite: table.is_some(), checked: checked.size().x, embers });
         let mut x = bar.right() - 12.0;
         let mut button = |ui: &mut egui::Ui, w: f32, on: bool, tip: &str| -> (egui::Response, Rect, Color32) {
             let r = Rect::from_min_size(pos2(x - w, bar.top() + 9.0), vec2(w, 38.0));
@@ -997,27 +1017,14 @@ impl PyrApp {
         } else {
             r
         };
-        // The game's name and what it is, in the room left of the balance (cut short in a
-        // narrow window rather than running under it).
-        // (A Reel Row machine is its own name and line.)
-        let (name, pitch) = match game {
-            Game::Reels if s.has(pyr_proto::control::CASINO_013_FEATURE) => {
-                let m = self.poker.casino.reels.machine;
-                let th = reel_themes::theme(m);
-                (th.name.to_string(), format!("{} 243 ways, and the {}. Reel Row by Chimbita.", th.tagline, pyr_poker::casino::reelrow::GAMES[(m as usize).min(11)].0))
-            }
-            Game::Reels => {
-                let th = reel_themes::theme(self.poker.casino.reels.machine);
-                (th.name.to_string(), format!("{} 243 ways, and {}. Reel Row by Chimbita.", th.tagline, th.bonus))
-            }
-            _ => (game.name().to_string(), game.pitch().to_string()),
-        };
+        // The game's name and what it is, in the room left of the balance.
         // (As much of what it is as there's room for; none of it, and the name by itself, where that'd be a word or two.)
         let x = back.right() + 16.0;
         let room = r.left() - 14.0 - x;
-        let words = p.with_clip_rect(Rect::from_min_max(bar.min, pos2(r.left() - 14.0, bar.max.y)));
         let about = room > 220.0;
-        look::metal(&words, pos2(x, bar.center().y - if about { 9.0 } else { 0.0 }), Align2::LEFT_CENTER, &name.to_uppercase(), theme::display_font("anton", 20.0), &look::GOLD, 0.35, None);
+        if room >= name_w {
+            look::metal(&p, pos2(x, bar.center().y - if about { 9.0 } else { 0.0 }), Align2::LEFT_CENTER, &name, name_font(), &look::GOLD, 0.35, None);
+        }
         if about {
             let g = lobby::fitted(&p, &pitch, theme::font(14.0), col::MUTED, room, 1);
             p.galley(pos2(x, bar.center().y + 13.0 - g.size().y / 2.0), g, col::MUTED);
@@ -1401,13 +1408,32 @@ struct BarFits {
     short: bool,
 }
 
-/// For a bar `width` wide, with `mine` for my chips, `checked` for those words, and somebody to invite (`table`).
-fn bar_fits(width: f32, mine: f32, checked: f32, table: bool) -> BarFits {
-    // (The way back, 12 in and 106 wide; from the other end the buttons, 40 wide and 8 apart; and a little room between.)
-    let room = width - 118.0 - 12.0 - 12.0 - 5.0 * 48.0 - mine;
-    let (words, tick) = (26.0 + checked + 8.0, 48.0);
-    let (asks, plus) = if table { (106.0, 48.0) } else { (0.0, 0.0) };
-    BarFits { embers: room >= words + asks + 104.0, checked: room >= words + asks, invite: room >= tick + asks, short: room < tick + plus }
+/// How wide each of those is: the game's name, the words of what's been checked, my embers with the room round them; and whether there's a table to
+/// invite somebody to.
+#[derive(Clone, Copy)]
+struct Extras {
+    name: f32,
+    invite: bool,
+    checked: f32,
+    embers: f32,
+}
+
+/// For a bar `width` wide, with `mine` for my chips.
+fn bar_fits(width: f32, mine: f32, x: Extras) -> BarFits {
+    // (The way back, 12 in and 106 wide; from the other end the buttons, 40 wide and 8 apart; a little room between; and the pictures alone of the two.)
+    let room = width - 118.0 - 12.0 - 12.0 - 5.0 * 48.0 - mine - 48.0 - if x.invite { 48.0 } else { 0.0 };
+    let short = room < 0.0;
+    // Each in turn, as long as they fit.
+    let mut left = room;
+    let mut take = |w: f32| {
+        let ok = left >= w;
+        left = if ok { left - w } else { -1.0 };
+        ok
+    };
+    let _name = take(x.name + 30.0);
+    let invite = take(if x.invite { 58.0 } else { 0.0 });
+    let checked = take(x.checked - 14.0);
+    BarFits { invite, checked, embers: take(x.embers), short }
 }
 
 #[cfg(test)]
@@ -1419,12 +1445,13 @@ mod bar_tests {
     #[test]
     fn a_games_bar_never_runs_over_itself() {
         let long = |n: usize| 56.0 + n as f32 * 19.0 * 0.57;
+        let (words, name, embers) = (92.0, 110.0, 99.0);
         for table in [false, true] {
             for digits in [1, 7, 10, 13] {
                 let mut before = 0;
-                for w in (628..1700).step_by(4) {
-                    let (w, words) = (w as f32, 92.0);
-                    let f = bar_fits(w, long(digits), words, table);
+                for w in (628..1900).step_by(4) {
+                    let w = w as f32;
+                    let f = bar_fits(w, long(digits), Extras { name, invite: table, checked: words, embers });
                     let mut from_right = 12.0 + 5.0 * 48.0;
                     from_right += if f.checked { 26.0 + words + 8.0 } else { 48.0 };
                     if table {
@@ -1432,9 +1459,11 @@ mod bar_tests {
                     }
                     from_right += if f.short { long(5) } else { long(digits) };
                     if f.embers {
-                        from_right += 104.0;
+                        from_right += embers;
                     }
-                    assert!(118.0 + from_right <= w, "{f:?} is {} on a bar {w} wide", 118.0 + from_right);
+                    // (The name's there before any of the words.)
+                    let left = 118.0 + if f.invite && table || f.checked || f.embers { 16.0 + name } else { 0.0 };
+                    assert!(left + from_right <= w, "{f:?} is {} on a bar {w} wide", left + from_right);
                     let much = f.embers as u8 + f.checked as u8 + f.invite as u8 + !f.short as u8;
                     assert!(much >= before, "less on a wider bar, at {w}");
                     before = much;
@@ -1442,8 +1471,8 @@ mod bar_tests {
                 assert_eq!(before, 4);
             }
         }
-        // (Pyr's window as it first opens, at a table with a hundred thousand chips: all but nothing's missing.)
-        assert!(bar_fits(968.0, long(7), 92.0, true).embers);
+        // (Pyr's window as it first opens, at a table with a hundred thousand chips and no embers yet: it's all there.)
+        assert!(bar_fits(968.0, long(7), Extras { name, invite: true, checked: words, embers: 63.0 }).embers);
     }
 }
 

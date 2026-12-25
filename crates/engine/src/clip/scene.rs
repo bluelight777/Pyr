@@ -83,7 +83,7 @@ impl Engine {
         let own = Arc::new(Own(film));
         let film = Arc::new(round_and_round(mp4::read(own.as_ref())?, ROUNDS));
         let key = super::sent::next_key();
-        let (store, repaint) = (self.shared.films.clone(), self.shared.repaint.clone());
+        let store = self.shared.films.clone();
         let (player, looked) = (Arc::new(Mutex::new(None::<Player>)), Arc::new(AtomicU64::new(now())));
         let (slot, seen) = (Arc::downgrade(&player), looked.clone());
         let show = move |p: super::video::Picture, colors| {
@@ -101,9 +101,11 @@ impl Engine {
                 drop(slot);
                 std::thread::sleep(Duration::from_millis(60));
             }
-            store.put_colored(key, DecodedFrame { width: p.width, height: p.height, i420: p.i420 }, colors)
+            store.put_quietly(key, DecodedFrame { width: p.width, height: p.height, i420: p.i420 }, colors)
         };
-        *player.lock() = Some(Player::start(film, own, 0, 0.0, show, move || repaint(), || None));
+        // (It doesn't ask for the window to be painted for each of its pictures: whoever shows it draws at a pace of its own, and takes whichever's up. Two
+        // of them, each at its own times, had it painted forty-eight times a second for them alone.)
+        *player.lock() = Some(Player::start(film, own, 0, 0.0, show, || (), || None));
         Ok(Scene { key, player, looked, shared: self.shared.clone() })
     }
 }

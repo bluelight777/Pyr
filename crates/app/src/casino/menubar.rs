@@ -34,7 +34,9 @@ const CLEAR: f32 = 18.0;
 const NAMED_FROM: f32 = 165.0;
 const NAMED_ICON: f32 = 22.0;
 const NAMED_TEXT: f32 = 36.0;
-const NAMED_PAD: f32 = 39.8;
+const NAMED_PAD: f32 = 45.8;
+/// The same where that's a little too much: 0.13.28's own.
+const NAMED_TIGHT: f32 = 39.8;
 const ARROW_W: f32 = 18.8;
 
 /// What a button on the bar is.
@@ -93,21 +95,20 @@ struct Plan {
 /// about 960: Pyr's window as it first opens has a bar 1040 wide, and on it, or with the casino made bigger to be read, there wasn't a word.)
 fn layout(bar: Rect, left: &[Item], right: &[Item], name: impl Fn(Item) -> f32) -> Plan {
     let t = bar.top() + 9.0;
-    let named = |item: Item| name(item) + NAMED_PAD + if item == Item::Games { ARROW_W } else { 0.0 };
+    let wide = |item: Item, pad: f32| name(item) + pad + if item == Item::Games { ARROW_W } else { 0.0 };
     // (4 apart; 24 after Games, a line between.)
-    let run = |items: &[Item]| items.iter().map(|i| named(*i) + 4.0).sum::<f32>();
-    let pages = run(left) - 4.0 + if left.len() > 2 { 20.0 } else { 0.0 };
-    let (words, icons) = (14.0 + run(right) - 4.0, 58.0 + STEP * right.len().saturating_sub(1) as f32);
-    let fits = |from: f32, rest: f32| from + pages + CLEAR + rest <= bar.width();
-    let (pages_named, rest_named, titled) = if fits(NAMED_FROM, words) {
-        (true, true, true)
-    } else if fits(NAMED_FROM, icons) {
-        (true, false, true)
-    } else if fits(UNTITLED_FROM, icons) {
-        (true, false, false)
-    } else {
-        (false, false, bar.width() > TITLED)
+    let run = |items: &[Item], pad: f32| items.iter().map(|i| wide(*i, pad) + 4.0).sum::<f32>();
+    let icons = 58.0 + STEP * right.len().saturating_sub(1) as f32;
+    // (Whether it's all there: from where, with the words at the right or their pictures.)
+    let fits = |from: f32, rest: bool, pad: f32| {
+        let pages = run(left, pad) - 4.0 + if left.len() > 2 { 20.0 } else { 0.0 };
+        from + pages + CLEAR + if rest { 14.0 + run(right, pad) - 4.0 } else { icons } <= bar.width()
     };
+    let ways = [(NAMED_FROM, true), (NAMED_FROM, false), (UNTITLED_FROM, false)];
+    let found = ways.into_iter().flat_map(|(from, rest)| [NAMED_PAD, NAMED_TIGHT].map(|pad| (from, rest, pad))).find(|(from, rest, pad)| fits(*from, *rest, *pad));
+    let (pages_named, rest_named, titled) = found.map_or((false, false, bar.width() > TITLED), |(from, rest, _)| (true, rest, from == NAMED_FROM));
+    let pad = found.map_or(NAMED_PAD, |f| f.2);
+    let named = |item: Item| wide(item, pad);
     let mut plan = Plan { buttons: Vec::new(), titled, line: None };
     if pages_named {
         let mut x = bar.left() + if titled { NAMED_FROM } else { UNTITLED_FROM };

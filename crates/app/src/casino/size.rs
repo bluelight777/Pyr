@@ -20,7 +20,7 @@ pub const SIZES: [u16; 6] = [100, 115, 130, 150, 175, 200];
 /// The least room the lobby and its pages need, in their own points: the smallest Pyr's window has always given them.
 const LEAST: Vec2 = vec2(640.0, 500.0);
 /// How much smaller than its own size a game's drawn, at the most.
-const SMALLEST: f32 = 0.7;
+const SMALLEST: f32 = 0.65;
 
 /// The least room a game needs, for all of it to be there and nothing over anything else: found by looking at each on smaller and smaller pages. (A
 /// poker table's too: none.) Made bigger by more than that leaves, or in a small window, buttons ran off the page and over each other; now it's drawn as
@@ -33,7 +33,9 @@ fn room_for(game: Option<Game>) -> Vec2 {
         Some(Game::Keno) => vec2(850.0, 660.0),
         Some(Game::Plinko) => vec2(760.0, 560.0),
         Some(Game::Dice) => vec2(760.0, 580.0),
-        Some(Game::Slots | Game::Reels | Game::Dragon) => vec2(860.0, 640.0),
+        // (Pyr Sevens has more on its bar than the other machines.)
+        Some(Game::Slots) => vec2(940.0, 720.0),
+        Some(Game::Reels | Game::Dragon) => vec2(760.0, 600.0),
     }
 }
 
@@ -281,7 +283,9 @@ pub fn page_at(ui: &mut egui::Ui, by: f32, mut page: impl FnMut(&mut egui::Ui)) 
     if let Some(v) = done.viewport_output.get(&eframe::inner::viewport())
         && v.repaint_delay < std::time::Duration::from_secs(3600)
     {
-        ctx.request_repaint_after(v.repaint_delay);
+        // (egui takes a frame's time off a wait when it's asked for one, and the page's has had it taken off already: taken off twice, a page that wanted
+        // twenty frames a second was drawn sixty times.)
+        ctx.request_repaint_after(v.repaint_delay + std::time::Duration::try_from_secs_f32(raw.predicted_dt).unwrap_or_default());
     }
 }
 
@@ -411,6 +415,8 @@ mod tests {
         after: Rc<RefCell<(bool, bool, u64, u64)>>,
         /// The words beside it and those on it, as they were laid out.
         words: Rc<RefCell<Vec<std::sync::Arc<egui::Galley>>>>,
+        /// When the page wants its next frame.
+        wait: Option<std::time::Duration>,
     }
 
     impl Room {
@@ -418,14 +424,14 @@ mod tests {
             let ctx = egui::Context::default();
             ctx.set_embed_viewports(false);
             egui::Context::set_immediate_viewport_renderer(|ctx, mut v| assert!(eframe::inner::render(ctx, v.ids.this, &mut *v.viewport_ui_cb)));
-            Room { ctx, by, t: 0.0, clicks: Default::default(), slid: Default::default(), wrote: Default::default(), over: false, dialog: Default::default(), there: true, open: Default::default(), after: Default::default(), words: Default::default() }
+            Room { ctx, by, t: 0.0, clicks: Default::default(), slid: Default::default(), wrote: Default::default(), over: false, dialog: Default::default(), there: true, open: Default::default(), after: Default::default(), words: Default::default(), wait: None }
         }
 
         fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
             self.t += 0.05;
             let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))), time: Some(self.t), events, ..Default::default() };
             let (clicks, slid, wrote, by, over) = (self.clicks.clone(), self.slid.clone(), self.wrote.clone(), self.by, self.over);
-            let (dialog, there, open, after, words) = (self.dialog.clone(), self.there, self.open.clone(), self.after.clone(), self.words.clone());
+            let (dialog, there, open, after, words, wait) = (self.dialog.clone(), self.there, self.open.clone(), self.after.clone(), self.words.clone(), self.wait);
             words.borrow_mut().clear();
             let mut out = self.ctx.run(input, |ctx| {
                 egui::SidePanel::left("beside").exact_width(400.0).show(ctx, |ui| {
@@ -438,6 +444,9 @@ mod tests {
                     }
                     page_at(ui, by, |ui| {
                         after.borrow_mut().2 = pass(ui.ctx());
+                        if let Some(wait) = wait {
+                            ui.ctx().request_repaint_after(wait);
+                        }
                         words.borrow_mut().push(ui.painter().layout_no_wrap("On it".into(), egui::FontId::proportional(14.0), Color32::WHITE));
                         if *open.borrow() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                             *open.borrow_mut() = false;
@@ -588,6 +597,21 @@ mod tests {
             for (a, b) in was.iter().zip(r.words.borrow().iter()) {
                 assert!(std::sync::Arc::ptr_eq(a, b), "{:?} was laid out again", a.text());
             }
+        }
+    }
+
+    /// A page that wants a frame in so long gets it then, whatever its size.
+    #[test]
+    fn its_next_frame_comes_when_it_asked() {
+        let ms = std::time::Duration::from_millis;
+        for wait in [0, 5, 16, 33, 50, 250, 1000] {
+            let [straight, bigger] = [1.0, 1.5].map(|by| {
+                let mut r = Room::new(by);
+                (0..4).for_each(|_| drop(r.frame(vec![])));
+                r.wait = Some(ms(wait));
+                r.frame(vec![]).viewport_output[&ViewportId::ROOT].repaint_delay
+            });
+            assert!(straight <= ms(wait) && straight.abs_diff(bigger) < ms(1), "asked for {wait} ms: {straight:?} straight on the window, {bigger:?} at another size");
         }
     }
 

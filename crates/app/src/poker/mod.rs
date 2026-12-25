@@ -551,7 +551,7 @@ impl PyrApp {
         }
         // (Its light's seen moving, see `poker_page`.)
         if self.ui.anim_on {
-            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+            ctx.request_repaint_after(crate::casino::lobby::PACE);
         }
         let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(page));
         let mut scroll = egui::ScrollArea::vertical().id_salt(("casino-page", self.poker.tab as u8)).auto_shrink([false, false]);

@@ -1673,6 +1673,8 @@ impl eframe::App for PyrApp {
     /// moving pictures') and in its voice meters, and nothing's laid out: see `eframe::again`. Before,
     /// each of those had the whole window laid out twice.
     fn paint_again(&mut self, ctx: &egui::Context) -> bool {
+        #[cfg(debug_assertions)]
+        crate::dev_times::count("painted again");
         if self.updating.is_some() {
             return false;
         }
@@ -1753,6 +1755,9 @@ impl eframe::App for PyrApp {
 
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // (Development builds: `PYR_DEV_TIMES=1`, how long each takes.)
+        #[cfg(debug_assertions)]
+        let _timed = crate::dev_times::frame(ctx, frame.info().cpu_usage);
         // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` takes the graphics card away from the
         // window every so many seconds, for real, to see it opened again.
         #[cfg(debug_assertions)]

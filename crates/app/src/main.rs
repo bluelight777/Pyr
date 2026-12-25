@@ -15,6 +15,8 @@ mod corner_invites;
 mod create;
 mod cursor_sets;
 mod custom_status;
+#[cfg(debug_assertions)]
+mod dev_times;
 mod dialogs;
 mod draw;
 mod icon_art;

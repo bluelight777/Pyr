@@ -224,12 +224,16 @@ impl PyrApp {
     /// Wins as they happen, scrolling by (smoothly: see `text_exact`).
     fn live_wins(&mut self, ui: &mut egui::Ui, s: &ServerView, w: f32) {
         let c = &s.poker.casino;
-        let time = ui.ctx().input(|i| i.time);
+        // (Its own clock stops while Pyr's behind another window: the line does too, and nothing's drawn for it.)
+        let (time, moves) = (self.ui.anim_clock, self.ui.anim_on);
         let t = time as f32;
         ui.horizontal(|ui| {
             ui.add_space(28.0);
             let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
             let p = ui.painter();
+            if look::off(p, r, 4.0) {
+                return;
+            }
             let line = lobby::ticker(p, r, "LIVE WINS", t);
             let clip = p.with_clip_rect(line);
             if c.big_wins.is_empty() {
@@ -253,7 +257,9 @@ impl PyrApp {
                     super::text_exact(&clip, pos2(x + k as f32 * span, y), &galley, col::GOLD2);
                 }
                 // Every frame (in step with the screen), not every so often.
-                ui.ctx().request_repaint();
+                if moves {
+                    ui.ctx().request_repaint();
+                }
             }
         });
     }
@@ -297,6 +303,13 @@ impl PyrApp {
         let ctx = ui.ctx().clone();
         let (r, resp) = ui.allocate_exact_size(size, Sense::click());
         let p = ui.painter().clone();
+        if look::off(&p, r, 40.0) {
+            // (Off the page: not worked out. Its picture's got ready while it's near, so it's there when it's scrolled to.)
+            if !look::off(&p, r, 500.0) {
+                lobby::poster_ready(&p, r, poster(&card.art));
+            }
+            return;
+        }
         let (r, lift) = lobby::poster(&p, &ctx, &resp, r, poster(&card.art), colour);
         let at = look::tags(&p, r.min + vec2(10.0, 10.0), r.right() - 8.0, card.badges.iter().map(|(b, colour)| (b.as_ref(), *colour)));
         // Who's playing it now (from the server), if anybody is.

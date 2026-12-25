@@ -190,6 +190,10 @@ pub fn tex(p: &Painter, name: &str, cell: (u32, u32), r: Rect, focus: (f32, f32)
 /// Draws a picture's part covering `r`, its corners rounded. Whether it's there yet.
 #[allow(clippy::too_many_arguments)]
 pub fn draw(p: &Painter, name: &str, cell: (u32, u32), r: Rect, focus: (f32, f32), round: f32, tint: Color32) -> bool {
+    // (Off the page, there's nothing to draw it for; a little way off, it's got ready.)
+    if super::look::off(p, r, 0.0) {
+        return super::look::off(p, r, 500.0) || tex(p, name, cell, r, focus).is_some();
+    }
     let Some((t, at)) = tex(p, name, cell, r, focus) else { return false };
     let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     p.add(egui::epaint::RectShape::filled(at, CornerRadius::same(round as u8), tint).with_texture(t.id(), whole));

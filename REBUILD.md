@@ -784,6 +784,12 @@ And what he asked for the same day:
   - Smaller: big chips showed the next value's face; Esc shuts one thing at a time (it left full screen as well); the casino's pictures go from the
     graphics card once it's been left; what an app saves in its own folder stays when it's updated or its files are got again; skins' small pictures are
     used at 150% too; the window's kept on its own screen when it's dragged to another and maximized there.
+  - *The new lobby cost more than the old one* (measured on Windows, the same quick build of each, the lobby in front: 32% of a processor for 0.16.28, 78%
+    for this). Everything on it was worked out in every frame, on the page or scrolled off it: what's off it draws nothing now (`look::off`; its pictures
+    are got ready a screen ahead). egui takes a frame's time off a wait, so what asked for thirty frames a second got sixty: the lobby's lights and
+    people keep to `lobby::PACE`, thirty. A page at another size had it taken off twice (`size::page_at`). Its two films are 960 by 540, as big as
+    they're shown, and don't have the window painted for each of their pictures (`VideoStore::put_quietly`). 29% in front, 13% behind another window.
+  - *While a list glides* (the middle button), nothing it passes is pointed at: rows lit up one after another under a pointer that hadn't moved.
 
 0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
 pieces.

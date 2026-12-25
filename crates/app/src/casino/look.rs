@@ -98,9 +98,18 @@ pub fn along(stops: &[(f32, Color32)], at: f32) -> Color32 {
     last.1
 }
 
+/// Whether nothing of `r`, with `more` round it, is where `p` draws: it's scrolled off the page. (0.16.29: every poster in the lobby, every name on one
+/// and every line round one was worked out in every frame, wherever the page was scrolled to.)
+pub fn off(p: &Painter, r: Rect, more: f32) -> bool {
+    !p.clip_rect().intersects(r.expand(more))
+}
+
 /// `r`, its corners rounded by `round`, each place in it in the colour `c` gives it (how far across and down it is, 0 to
 /// 1), worked out at `cols` places across and as many down as its shape needs.
 pub fn fill(p: &Painter, r: Rect, round: f32, cols: usize, c: impl Fn(f32, f32) -> Color32) {
+    if off(p, r, 0.0) {
+        return;
+    }
     p.add(Shape::mesh(filled(r, round, cols, c)));
 }
 
@@ -178,6 +187,9 @@ fn round_trip(r: Rect, round: f32) -> Vec<(Pos2, Vec2, f32)> {
 /// A line `width` thick along the inside of `r`'s edge, its corners rounded by `round`, each place on it in the colour `c`
 /// gives it (which way is out there, and how far round it is).
 pub fn rim(p: &Painter, r: Rect, round: f32, width: f32, c: impl Fn(Pos2, Vec2, f32) -> Color32) {
+    if off(p, r, 2.0) {
+        return;
+    }
     let soft = 0.75 / p.ctx().pixels_per_point().max(0.5);
     let mut m = egui::Mesh::default();
     for (i, (at, out, s)) in round_trip(r, round).into_iter().enumerate() {
@@ -210,6 +222,9 @@ pub fn gold_rim(p: &Painter, r: Rect, round: f32, width: f32, lit: f32) {
 /// A ring of metal round `c`, its outer edge `r` out and `wide` across, in `colour`: round in section, so it's light where it looks up and
 /// dark where it looks down, with the light over the casino across it.
 pub fn ring(p: &Painter, c: Pos2, r: f32, wide: f32, colour: Color32) {
+    if off(p, Rect::from_center_size(c, Vec2::splat(2.0 * r)), 2.0) {
+        return;
+    }
     const N: usize = 64;
     let soft = 0.75 / p.ctx().pixels_per_point().max(0.5);
     let solid = colour.a() as f32 / 255.0;
@@ -364,6 +379,10 @@ pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: 
     let tall = || letters.iter().filter(|l| l.0.height() > 0.6 * tallest);
     let (top, foot) = (tall().map(|l| l.0.top()).fold(f32::MAX, f32::min), tall().map(|l| l.0.bottom()).fold(f32::MIN, f32::max));
     let (left, right) = (letters.iter().map(|l| l.0.left()).fold(f32::MAX, f32::min), letters.iter().map(|l| l.0.right()).fold(f32::MIN, f32::max));
+    let where_it_is = Rect::from_min_max(pos2(left, top), pos2(right, foot));
+    if off(p, where_it_is, size) {
+        return where_it_is;
+    }
     let mut mesh = egui::Mesh::default();
     let mut stamp = |off: Vec2, colour: Color32| {
         for (q, uv) in &letters {
@@ -433,7 +452,7 @@ pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: 
         }
     }
     p.add(Shape::mesh(mesh));
-    Rect::from_min_max(pos2(left, top), pos2(right, foot))
+    where_it_is
 }
 
 /// How far a gleam's got: across in a second, every `every` seconds, `off` into it (none while it's away).
