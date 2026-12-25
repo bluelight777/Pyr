@@ -809,6 +809,8 @@ pub const PARLAYS_CAP: &str = "prop_parlays";
 /// The casino's store (0.16.31; `pyr_poker::store`): a test, so it's said to the server's owner alone, and nobody else is served in it. Apps say
 /// [`STORE_CAP`] to be sent what's in it.
 pub const STORE_FEATURE: &str = "casino_store";
+/// Who has the front seat in the casino's lobby is the control room's to pick (0.16.31).
+pub const FRONT_SEAT_FEATURE: &str = "casino_front_seat";
 pub const STORE_CAP: &str = "casino_store";
 /// In `Login::caps`: this app updates with the new release key (the rebuild's: the one before
 /// was lost). A server tells an app without it, as it logs in, that a new Pyr is out and where

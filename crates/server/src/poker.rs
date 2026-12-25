@@ -548,7 +548,7 @@ impl Poker {
         match msg {
             ToServer::Lobby => {
                 let tables = st.rooms.values().map(|r| r.summary()).collect();
-                Ok(Some(ToApp::Lobby { tables, me: self.me(hub, st, uid) }))
+                Ok(Some(ToApp::Lobby { tables, me: self.me(hub, st, uid), face: Self::face(hub) }))
             }
             ToServer::Create { name, rules, bots, buy_in, who } => {
                 if st.rooms.len() >= MAX_TABLES {
@@ -1388,7 +1388,7 @@ mod tests {
     fn chips_go_to_the_table_and_come_back() {
         let hub = hub();
         let p = &hub.poker;
-        let Some(ToApp::Lobby { tables, me }) = p.handle(&hub, "alice", false, ToServer::Lobby).unwrap() else { panic!() };
+        let Some(ToApp::Lobby { tables, me, .. }) = p.handle(&hub, "alice", false, ToServer::Lobby).unwrap() else { panic!() };
         assert!(tables.is_empty());
         assert_eq!(me.chips, progress::STARTING_CHIPS);
         let Some(ToApp::Snapshot { table }) = p
@@ -1823,6 +1823,24 @@ mod tests {
         assert_eq!(o.recent[0].what, "let Carol into the control room");
         assert_eq!(o.recent[1].what, format!("announced: \u{201c}{}\u{201d}", "x".repeat(280)));
         assert_eq!(o.log, 3 + 1);
+        // (0.16.31) Who has the front seat in the lobby: anybody there is to be, said with everybody's lobby; nobody's, and it's the casino's own again.
+        let face = |uid: &str| {
+            let Some(ToApp::Lobby { face, .. }) = p.handle(&hub, uid, false, ToServer::Lobby).unwrap() else { panic!() };
+            face
+        };
+        assert_eq!(face("pro"), "");
+        let Some(ToApp::Cms { res: CmsRes::Done { what } }) = cms("car", CmsReq::Face { key: "fox".into() }).unwrap() else { panic!() };
+        assert_eq!((what.as_str(), face("pro").as_str(), face("blue").as_str()), ("The Fox has the front seat in the lobby", "fox", "fox"));
+        assert!(cms("pro", CmsReq::Face { key: "shark".into() }).is_err() && cms("blue", CmsReq::Face { key: "jade".into() }).is_err(), "who may, and who may be");
+        assert_eq!(face("pro"), "fox");
+        let logged = |st: &str| hub.db.meta_json::<Vec<StaffLog>>(STAFF_LOG).unwrap_or_default().iter().filter(|l| l.what.contains(st)).count();
+        cms("blue", CmsReq::Face { key: "fox".into() }).unwrap();
+        assert_eq!(logged("The Fox has the front seat"), 1);
+        for own in ["", avatars::FACE] {
+            cms("blue", CmsReq::Face { key: own.into() }).unwrap();
+            assert_eq!(face("pro"), "");
+        }
+        assert_eq!(avatars::front_seat(&face("pro")).key, avatars::FACE);
         cms("blue", CmsReq::SetAccess { uid: "car".into(), on: false }).unwrap();
         assert!(cms("car", CmsReq::Overview).is_err());
         let Some(ToApp::StaffLogAll { log }) = p.handle(&hub, "blue", false, ToServer::StaffLogAll).unwrap() else { panic!() };

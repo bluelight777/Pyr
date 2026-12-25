@@ -952,6 +952,11 @@ client's, `crates/app/src/poker` and `casino` the screens).
   `give_back`). A round against the house is asked for on its word for the next, and there's one of
   those: whoever has to wait for it does (`Waiting`), and whose round it is is drawn first. What any page
   hasn't shown yet is kept back on all of them. Sixty frames a second at the most.
+- **The store** (0.16.31, a test: `pyr_poker::store`, the server's `poker::store`, `casino/store.rs`, `opening.rs`,
+  `album.rs`): chests, packs, looks and play chips for Lux, for the server's owner alone (`STORE_FEATURE`), who's
+  charged nothing. What's in a chest comes of two seeds, the house's and the buyer's Pyr's own, and that Pyr opens
+  it again to check. What's sold only changes how things look; the numbers on a chest are worked out from the ones
+  it's opened with.
 - **A bot's seat** (0.16.31, `Room::sit`, `Coming`, `POKER_BOT_SEATS_FEATURE`): whoever wants one that's
   playing is down for it, chips and all, till the hand's over.
 - **Its pictures** (`casino/sharp.rs`, `pics.rs`): each is made once from its original at exactly the

@@ -159,6 +159,8 @@ pub struct PokerState {
     pub chat_loaded: bool,
     pub chat_unread: u32,
     pub lobby: Option<Vec<TableSummary>>,
+    /// Who has the front seat in the lobby, by their key (0.16.31; nobody: the casino's own).
+    pub face: String,
     pub me: Option<RecordView>,
     pub tables: BTreeMap<TableId, TableLive>,
     pub leaderboard: Option<Vec<LeaderRow>>,
@@ -428,9 +430,10 @@ impl PokerState {
             self.heard += 1;
         }
         match msg {
-            ToApp::Lobby { tables, me } => {
+            ToApp::Lobby { tables, me, face } => {
                 self.lobby = Some(tables);
                 self.me = Some(me);
+                self.face = face;
             }
             ToApp::Snapshot { table } => {
                 let id = table.id;

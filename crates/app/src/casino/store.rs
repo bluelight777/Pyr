@@ -458,9 +458,9 @@ impl PyrApp {
         s.has(pyr_proto::control::STORE_FEATURE)
     }
 
-    /// Who a look's shown on: whoever I play as; the casino's own face, for whoever hasn't picked anybody.
+    /// Who a look's shown on: whoever I play as; whoever has the front seat here, for whoever hasn't picked anybody.
     pub(super) fn worn_by(&self, s: &ServerView) -> &'static Avatar {
-        self.plays_as(s).flatten().or_else(|| avatars::find(super::pokerroom::FACE)).unwrap_or(&avatars::ALL[0])
+        self.plays_as(s).flatten().unwrap_or_else(|| avatars::front_seat(&s.poker.face))
     }
 
     /// How it stands, asked for now and then while it's shown.

@@ -38,6 +38,16 @@ pub struct Avatar {
 
 /// How a look's id starts when it's one of these (`ToServer::Equip`: "avatar_grandma"; "avatar_" alone, their own picture again). A
 /// server from before them says there's no such look.
+/// The casino's own face: in the front seat of its lobby till somebody's picked who else is. (Blue, Dec 25, 2026, of Golden Fatso, who had it: "Choose a better
+/// Mascot than Gold Fatty"; and then, "Salamander is cool". He's what lives in the fire, and he keeps the house's books.)
+pub const FACE: &str = "salamander";
+
+/// Who has that seat, by what the server says: whoever was picked in the control room, or the casino's own. (A newer server's may be somebody this Pyr doesn't
+/// know.)
+pub fn front_seat(picked: &str) -> &'static Avatar {
+    playable(picked).or_else(|| find(FACE)).unwrap_or(&ALL[0])
+}
+
 pub const EQUIP: &str = "avatar_";
 
 /// The place they all came to.

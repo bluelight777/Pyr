@@ -681,7 +681,8 @@ only the first time, and adds to the Keeper's list after.
     been given (`Purse::lux`, and what it bought) is to be wiped before there's ever a way to pay.
   - Nothing sold helps anybody win: looks, cards of people, and play chips (his "Keep chips in the test"). What's unlocked by playing is never sold.
   - Three chests, three packs, twenty looks one by one, three heaps of chips. What may be in a chest and how often is on it, worked out (`odds`) from the numbers
-    it's opened with (`open`; tested over 100,000 of each). No countdowns, no was-prices. The first chest anybody opens is on the house (`Good::price_for`).
+    it's opened with (`open`; tested over 100,000 of each). No countdowns, no was-prices. Anybody's first Ember Chest is on the house and
+    has a look in it for sure: another chest, with chances of its own, and those are what's on it till it's been opened (`FIRST`, `Good::is_first`).
   - What's in one comes of two seeds, as a round's cards do: the house's, whose fingerprint my Pyr had before I bought it, and my Pyr's own. It opens it again
     itself and says so (`Opened::check`, `PokerState::store_opened`). A click that's sent twice buys once (`Bought::once`). Read, changed and written back in one
     piece under the poker lock: nothing's paid for and not given.
@@ -692,6 +693,10 @@ only the first time, and adds to the Keeper's list after.
   - The album (`casino::album`): all 65 of Emberwick's people, a company to a row, those not met yet in the dark.
 - **Looks that move** (`poker::looks`): five fires to burn in all in, five lights to win in (the Northern Lights, a phoenix's wings), three rings that aren't still;
   three card backs, two sets of chips and four cloths with them. An older Pyr sees everybody's own in their place.
+- **The front seat's the control room's to give** (`CmsReq::Face`, `ToApp::Lobby::face`, `FRONT_SEAT_FEATURE`, `cms_face`). The Salamander was made the casino's face
+  by a release (0.16.30), and Blue: "You're telling me it takes you about 1 hour to move one character around?" Whoever's picked there is in the middle of the
+  Poker Room for everybody on the server who hasn't picked a character of their own, within seconds; and it's them the store shows its looks on. Nobody picked, or
+  somebody this Pyr doesn't know: the casino's own (`avatars::FACE`).
 - **Several games at once** (`casino::split`). Blue, Dec 24, of a sheet of four I'd laid beside each other: "I like this, will I be able to open 4 games at
   once?"; and in one click, "Yes, next Pyr". The Split button, beside Size on the lobby's bar, on a game's and on a poker table's, makes two of the casino's
   page, or four: beside each other, or one over the other where a game's bigger that way (`places`). Each has all a page has: its own lobby, game or table,
