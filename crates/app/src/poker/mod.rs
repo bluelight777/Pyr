@@ -21,7 +21,7 @@ pub mod tourneys;
 
 use std::time::Instant;
 
-use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
 use pyr_engine::state::{AppState, ServerView};
 use pyr_poker::bots::Level;
 use pyr_poker::game::{Limit, Rules, Variant};
@@ -324,7 +324,16 @@ impl PyrApp {
                         let star = if g.star.is_some() { pyr_poker::levels::STAR_PAYS } else { 0 };
                         let paid = g.chips.saturating_sub(missions + chest + star);
                         owed = owed.saturating_sub(paid);
-                        self.poker.burst = Some(crate::casino::levels::Burst { level: l, tier_up: g.tier_up.is_some(), chips: paid, since: Instant::now() + after, heard: false });
+                        // (Two levels in one go: the one moment, with what both of them paid.)
+                        let now = Instant::now();
+                        let unseen = self.poker.burst.take().filter(|b| b.since > now);
+                        self.poker.burst = Some(crate::casino::levels::Burst {
+                            level: l,
+                            tier_up: g.tier_up.is_some() || unseen.as_ref().is_some_and(|b| b.tier_up),
+                            chips: paid + unseen.map_or(0, |b| b.chips),
+                            since: now + after,
+                            heard: false,
+                        });
                     }
                 }
                 for n in crate::casino::news::of_gains(g, &missions) {
@@ -742,7 +751,8 @@ impl PyrApp {
                 let w = (ui.available_width() - 28.0).max(320.0);
                 let (r, _) = ui.allocate_exact_size(vec2(w, 212.0), Sense::hover());
                 let p = ui.painter().clone();
-                let about = p.layout("Start one and bots keep the seats warm until your friends sit down.".into(), theme::font(15.5), col::TEXT, (w * 0.42).max(220.0));
+                let ways = ["Start one and bots keep the seats warm until your friends sit down.", "Start one, and bots keep the seats warm."];
+                let about = crate::casino::lobby::whole(&p, &ways, theme::font(15.5), col::TEXT, (w * 0.42).max(220.0), 2);
                 self.feature(&p, r, "hero-tables", (0.5, 0.55), "HOLD'EM & OMAHA", "YOUR TABLE'S READY", about, Color32::from_rgb(46, 184, 106), 0.0);
                 let b = Rect::from_min_size(pos2(r.left() + 26.0, r.bottom() - 22.0 - 46.0), vec2(170.0, 46.0));
                 if look::gold_button(ui, b, "start-a-table", "Start a table", 17.0).clicked() {
@@ -842,10 +852,25 @@ impl PyrApp {
         let Some(mut n) = self.poker.new_table.clone() else { return };
         // (On the cloth I've picked for my own tables.)
         let cloth = s.poker.me.as_ref().map(|m| m.felt.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "felt_classic".into());
+        // Which bot, for the seat clicked (the others' bots can't sit twice): in the form's place till it's picked. (It was over it, till a click on the form's
+        // edge put it behind; and Esc shut them both, and what was filled in with them.)
+        if let Some(mut pk) = n.picker.clone() {
+            let taken: Vec<String> = n.bots.iter().enumerate().filter(|(i, _)| *i != pk.seat).filter_map(|(_, b)| b.as_ref()?.who.clone()).collect();
+            match newtable::which_bot(ctx, &mut pk, &taken, s) {
+                Some(pick) => {
+                    if let (Some(seat), Some(pick)) = (n.bots.get_mut(pk.seat), pick) {
+                        *seat = Some(pick);
+                    }
+                    n.picker = None;
+                }
+                None => n.picker = Some(pk),
+            }
+            self.poker.new_table = Some(n);
+            return;
+        }
         let mut open = true;
-        let mut create = false;
         // (Measured off 0.13.28: `newtable.rs`.)
-        look::dialog(ctx, "new-table", "New table", 640.0, &mut open, |ui| {
+        let create = look::form(ctx, "new-table", "New table", 640.0, &mut open, |ui| {
             ui.label(RichText::new("Name").color(look::QUIET));
             ui.add(egui::TextEdit::singleline(&mut n.name).margin(egui::Margin::symmetric(12, 8)).font(theme::font(16.0)).char_limit(40).desired_width(f32::INFINITY));
             ui.add_space(8.0);
@@ -900,23 +925,8 @@ impl PyrApp {
             }
             let b = BuyIn::default();
             ui.label(RichText::new(format!("Sit down with {} to {} chips ({} to {} big blinds). At the table you can add a bot to an empty seat, or take one away to make room for a friend.", chips_text(b.min_bb * bb), chips_text(b.max_bb * bb), b.min_bb, b.max_bb)).size(12.5).color(look::FAINT));
-            ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                create = look::main_button(ui, "Create table", true);
-            });
+            ("Create table", true)
         });
-        // Which bot, for the seat clicked (the others' bots can't sit twice).
-        if let Some(mut pk) = n.picker.clone() {
-            let taken: Vec<String> = n.bots.iter().enumerate().filter(|(i, _)| *i != pk.seat).filter_map(|(_, b)| b.as_ref()?.who.clone()).collect();
-            match newtable::which_bot(ctx, &mut pk, &taken, s) {
-                Some(Some(pick)) => {
-                    n.bots[pk.seat] = Some(pick);
-                    n.picker = None;
-                }
-                Some(None) => n.picker = None,
-                None => n.picker = Some(pk),
-            }
-        }
         if create {
             self.make_table(s, &n);
             self.poker.new_table = None;

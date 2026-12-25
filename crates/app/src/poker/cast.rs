@@ -20,7 +20,7 @@ use pyr_poker::bots::Level;
 use pyr_poker::net::{SeatView, ToServer};
 
 use crate::app::PyrApp;
-use crate::casino::lobby::fitted;
+use crate::casino::lobby::{fitted, whole};
 use crate::casino::{col, look};
 use crate::theme;
 
@@ -43,10 +43,18 @@ enum Cut {
 
 enum Slot {
     Reading,
-    Read(ColorImage),
+    /// Made, and since when.
+    Read(ColorImage, Instant),
     /// When it was last drawn, and when it came.
     Ready(TextureHandle, Instant, Instant),
     Failed,
+}
+
+impl Slot {
+    /// Nobody's asked for it in a while. (Got ready for a list that wasn't opened, too: those were kept for good.)
+    fn unused(&self, now: Instant) -> bool {
+        matches!(self, Slot::Read(_, since) | Slot::Ready(_, since, _) if now.duration_since(*since) > UNUSED_FOR)
+    }
 }
 
 #[derive(Default)]
@@ -91,7 +99,7 @@ pub fn forget() {
 pub fn rest() {
     if let Ok(mut s) = shelf().lock() {
         let now = Instant::now();
-        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used, _) if now.duration_since(*used) > UNUSED_FOR));
+        s.slots.retain(|_, slot| !slot.unused(now));
     }
 }
 
@@ -102,7 +110,7 @@ fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
     let now = Instant::now();
     if s.swept.is_none_or(|t| now.duration_since(t) > Duration::from_secs(5)) {
         s.swept = Some(now);
-        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used, _) if now.duration_since(*used) > UNUSED_FOR));
+        s.slots.retain(|_, slot| !slot.unused(now));
     }
     match s.slots.get_mut(&(key, cut)) {
         Some(Slot::Ready(t, used, _)) => {
@@ -110,8 +118,8 @@ fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
             return Some(t.clone());
         }
         Some(Slot::Reading | Slot::Failed) => return None,
-        Some(slot @ Slot::Read(_)) => {
-            let Slot::Read(img) = std::mem::replace(slot, Slot::Failed) else { return None };
+        Some(slot @ Slot::Read(..)) => {
+            let Slot::Read(img, _) = std::mem::replace(slot, Slot::Failed) else { return None };
             let t = ctx.load_texture(format!("cast-{key}-{cut:?}"), img, TextureOptions::LINEAR);
             *slot = Slot::Ready(t.clone(), now, now);
             return Some(t);
@@ -133,7 +141,7 @@ fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
                 drop(s);
                 let made = make(key, cut);
                 if let Ok(mut s) = shelf().lock() {
-                    s.slots.insert((key, cut), made.map_or(Slot::Failed, Slot::Read));
+                    s.slots.insert((key, cut), made.map_or(Slot::Failed, |img| Slot::Read(img, Instant::now())));
                 }
                 ctx.request_repaint();
             }
@@ -1075,7 +1083,8 @@ impl PyrApp {
             None => {
                 // Some of them, looking in: another few each day.
                 let day = (pyr_proto::now_ms().max(0) as u64 / 86_400_000) as u32;
-                let n = if w < 520.0 { 2 } else { 5 };
+                // (As many as leave room to ask who I'll be: "Who will yo…".)
+                let n = ((w - 32.0 - 138.0 - 300.0) / 56.0).clamp(2.0, 5.0) as u32;
                 for i in 0..n {
                     let who = &avatars::ALL[(hash(day * 13 + i * 5) * 7.99) as usize + (i as usize * 8 + (day as usize % 8) * 8) % 64];
                     small(&p, who, pos2(r.left() + 46.0 + i as f32 * 56.0, r.center().y + 7.0), 25.0, Color32::from_rgb(0x6e, 0x52, 0x3c), near);
@@ -1083,13 +1092,16 @@ impl PyrApp {
                 r.left() + 32.0 + 56.0 * n as f32
             }
         };
+        let all = avatars::ALL.len();
         let (head, line) = match mine {
-            Some(me) => (if w < 520.0 { me.name.to_string() } else { format!("Tonight you're {}", me.name) }, me.line.to_string()),
-            None if w < 520.0 => ("Who will you be?".to_string(), format!("{} to pick from", avatars::ALL.len())),
-            None => ("Who will you be at the table?".to_string(), format!("{} to choose from, each with a story. Click anyone to see them from head to toe.", avatars::ALL.len())),
+            Some(me) => (vec![format!("Tonight you're {}", me.name), me.name.to_string()], vec![me.line.to_string()]),
+            None => (
+                vec!["Who will you be at the table?".to_string(), "Who will you be?".to_string()],
+                vec![format!("{all} to choose from, each with a story. Click anyone to see them from head to toe."), format!("{all} to choose from, each with a story."), format!("{all} to pick from")],
+            ),
         };
         let room = (r.right() - 138.0 - x).max(60.0);
-        let (head, line) = (fitted(&p, &head, theme::bold_font(17.5), col::TEXT, room, 1), fitted(&p, &line, theme::font(15.0), col::MUTED, room, 2));
+        let (head, line) = (whole(&p, &head, theme::bold_font(17.5), col::TEXT, room, 1), whole(&p, &line, theme::font(15.0), col::MUTED, room, 2));
         let top = r.center().y - (head.size().y + 3.0 + line.size().y) / 2.0;
         p.galley(pos2(x, top + head.size().y + 3.0), line, col::MUTED);
         p.galley(pos2(x, top), head, col::TEXT);

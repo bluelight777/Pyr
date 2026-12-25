@@ -839,6 +839,26 @@ And what he asked for the same day:
     panel's foot, blackjack's moves fit beside the hints, Keno's are all on the page, and a game's bar gives up its extras before it runs over the way back
     (`bar_fits`). The casino's own bar has its pages' names wherever they fit (`menubar::layout`): made bigger, it was all pictures. Words are laid out
     once, not in every frame (`vendor/epaint/PYR.md`).
+- **What a third outside reader found** (Dec 25, of what came after that; each checked in the code, fixed, and given a test).
+  - *New table and New tournament* were higher than most pages the casino's made bigger on, and could be neither scrolled nor moved: from 130% in Pyr's window
+    as it first opens their button and their cross were both off the page. In any of the casino's windows what there's no room for is scrolled to, a form's
+    button always in sight under it (`look::{framed, form}`); the forms' lines go on under themselves, and the picture of the table is as narrow as it has to
+    be. Which bot? takes New table's place while it's open: a click on that one's edge had put it behind, and Esc shut them both.
+  - *Roulette's and craps' tables* are as big as the page has room for, so a window being pulled bigger asked for another picture of the rim in every frame, each
+    made on a thread of its own out of all of it; and those that came too late to be drawn were kept for good. They're made in steps (`pics::rim_wide`), the
+    whole picture stands in till one's there, and what nobody's asked for in a while goes, drawn or not (the characters' too).
+  - *The hand log open, at a bigger size*: my clock and the way to more time were off the page's edge. What's bigger at a table is never more than its bar has
+    room for (`table::arranged`), and the meter ends where the log begins.
+  - *The middle button*: letting go of it brought the pointer back, and everything that went by under it lit up. It's gone again after that; and a list with
+    nothing further down doesn't glide, which only took the next click.
+  - *Giving chips to somebody in a voice channel* with the casino made bigger opened over the channels: a page's place is each viewport's own (`look::page`).
+    (Putting that right, I had egui asked who's asking with its data in hand, which stops it for ever. A test that never ended told of it, and another now
+    looks through all of the app for the like.)
+  - *Nine at a table*, as every tournament sits them: two of them had a fifth of their face under the name beside them. They're the same way apart along its
+    edge (`table::round`). A tournament's card in a narrower window wrote what it costs over what it is; two levels in one go are one moment, with what both
+    paid; and where a bet and the dealer's button go is worked out once for a table, not in every frame (`table::placed`).
+  - Looking at all that in Pyr's window as it first opens, the casino at 150%: a window of it was as wide as it had ever been, on a page that had got narrower
+    too; "80 XP t…", "Who will yo…" and the like are said in fewer words, all of them whole (`lobby::{whole, clauses}`).
   - *The lobby named people who were invisible* as playing. It names whom everybody sees as here (`Poker::here`).
   - *The first press of Sit down, Join or Watch* went back to the lobby at the next frame, unless the server was on this very PC: the table was taken for
     one that had closed. It's waited for (`PokerUi::opening`). Pressed twice, it makes one table; and Take a seat is the table's it was asked at.

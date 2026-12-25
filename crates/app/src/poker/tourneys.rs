@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Align, Color32, Layout, Rect, RichText, Sense, pos2, vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, pos2, vec2};
 use pyr_engine::state::ServerView;
 use pyr_poker::bots::Level;
 use pyr_poker::game::{Limit, Variant};
@@ -13,6 +13,7 @@ use pyr_proto::control::perm;
 
 use super::cards::{chips_short, chips_text};
 use crate::app::PyrApp;
+use crate::casino::lobby::fitted;
 use crate::casino::{col, look};
 use crate::theme;
 
@@ -101,6 +102,14 @@ fn state_line(t: &TourneySummary) -> (String, Color32) {
     }
 }
 
+/// Where a tournament's card `r` tells of it, between its badge's right and its button's left: from where, and how wide; and, where there's room, from where
+/// and how wide what it costs is told beside that.
+fn tells(r: Rect, badge: f32, button: f32) -> (f32, Option<(f32, f32)>, f32) {
+    let (x, end) = (badge + 18.0, button - 14.0);
+    let mid = r.left() + r.width() * 0.55;
+    if mid - 14.0 - x >= 200.0 && end - mid >= 150.0 { (x, Some((mid, end - mid)), mid - 14.0 - x) } else { (x, None, (end - x).max(60.0)) }
+}
+
 impl PyrApp {
     pub fn tourneys_list(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         let Some(list) = s.poker.tourneys.clone().map(|l| l.into_iter().filter(|t| t.rules.bomb.is_none()).collect::<Vec<_>>()) else {
@@ -146,18 +155,25 @@ impl PyrApp {
                 };
                 p.text(badge.center() - vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, head, theme::display_font("bebas", 15.0), col::MUTED);
                 look::metal(&p, badge.center() + vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, &much, theme::display_font("anton", 22.0), &look::GOLD, 0.0, None);
-                let x = badge.right() + 18.0;
-                p.text(pos2(x, r.top() + 23.0), egui::Align2::LEFT_CENTER, &t.rules.name, theme::bold_font(18.5), col::TEXT);
-                let game = format!("{} · {} chips · {} a table", game_name(&t.rules), chips_text(t.rules.stack), t.rules.seats);
-                p.text(pos2(x, r.top() + 44.0), egui::Align2::LEFT_CENTER, game, theme::font(15.0), col::MUTED);
-                let (line, ink) = state_line(&t);
-                p.text(pos2(x, r.top() + 63.0), egui::Align2::LEFT_CENTER, line, theme::bold_font(14.5), ink);
-                let mid = r.left() + w * 0.55;
-                let fee = if t.rules.buy_in == 0 { "Free to enter".to_string() } else { format!("Buy-in {}", chips_text(t.rules.buy_in)) };
-                p.text(pos2(mid, r.top() + 29.0), egui::Align2::LEFT_CENTER, fee, theme::bold_font(16.0), col::TEXT);
-                let who = if t.entrants == 0 { "Nobody's in yet: be the first".to_string() } else { format!("{} in, room for {}", t.entrants, t.rules.max_players) };
-                p.text(pos2(mid, r.top() + 52.0), egui::Align2::LEFT_CENTER, who, theme::font(15.0), col::MUTED);
                 let b = Rect::from_min_size(pos2(r.right() - 132.0, r.center().y - 19.0), vec2(116.0, 38.0));
+                // (What it is and how it's going, and beside that what it costs and who's in it; where there's no room for both beside each other, what it
+                // costs and who's in it in place of how it's played. One was written over the other, and that under the button.)
+                let (x, mid, wide) = tells(r, badge.right(), b.left());
+                let say = |at: Pos2, text: &str, font: egui::FontId, ink: Color32, wide: f32| {
+                    let g = fitted(&p, text, font, ink, wide, 1);
+                    p.galley(at - vec2(0.0, g.size().y / 2.0), g, ink);
+                };
+                let game = format!("{} · {} chips · {} a table", game_name(&t.rules), chips_text(t.rules.stack), t.rules.seats);
+                let fee = if t.rules.buy_in == 0 { "Free to enter".to_string() } else { format!("Buy-in {}", chips_text(t.rules.buy_in)) };
+                let (line, ink) = state_line(&t);
+                say(pos2(x, r.top() + 23.0), &t.rules.name, theme::bold_font(18.5), col::TEXT, wide);
+                say(pos2(x, r.top() + 44.0), &if mid.is_some() { game } else { format!("{fee} · {} in", t.entrants) }, theme::font(15.0), col::MUTED, wide);
+                say(pos2(x, r.top() + 63.0), &line, theme::bold_font(14.5), ink, wide);
+                if let Some((mid, wide)) = mid {
+                    let who = if t.entrants == 0 { "Nobody's in yet: be the first".to_string() } else { format!("{} in, room for {}", t.entrants, t.rules.max_players) };
+                    say(pos2(mid, r.top() + 29.0), &fee, theme::bold_font(16.0), col::TEXT, wide);
+                    say(pos2(mid, r.top() + 52.0), &who, theme::font(15.0), col::MUTED, wide);
+                }
                 let pressed = match (t.phase, t.registered) {
                     (TourneyPhase::Registering, false) => look::gold_button(ui, b, ("register", t.id), "Register", 16.5),
                     (TourneyPhase::Running, true) => look::gold_button(ui, b, ("play", t.id), "Play", 16.5),
@@ -179,87 +195,62 @@ impl PyrApp {
     pub fn new_tourney_dialog(&mut self, ctx: &egui::Context, s: &ServerView) {
         let Some(mut n) = self.poker.new_tourney.clone() else { return };
         let mut open = true;
-        let mut create = false;
-        look::dialog(ctx, "new-tourney", "New tournament", 640.0, &mut open, |ui| {
+        let create = look::form(ctx, "new-tourney", "New tournament", 640.0, &mut open, |ui| {
             ui.label(RichText::new("Name").color(look::QUIET));
             ui.add(egui::TextEdit::singleline(&mut n.name).margin(egui::Margin::symmetric(12, 8)).font(theme::font(16.0)).char_limit(40).desired_width(f32::INFINITY));
             ui.add_space(8.0);
-            egui::Grid::new("new-tourney").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
-                ui.label(RichText::new("Game").color(look::QUIET));
-                ui.horizontal(|ui| {
-                    look::option(ui, &mut n.variant, Variant::Holdem, "Texas Hold'em");
-                    look::option(ui, &mut n.variant, Variant::Omaha, "Omaha");
-                });
-                ui.end_row();
-                ui.label(RichText::new("Betting").color(look::QUIET));
-                ui.horizontal(|ui| {
-                    look::option(ui, &mut n.limit, Limit::NoLimit, "No Limit");
-                    look::option(ui, &mut n.limit, Limit::PotLimit, "Pot Limit");
-                    look::option(ui, &mut n.limit, Limit::FixedLimit, "Limit");
-                });
-                ui.end_row();
-                ui.label(RichText::new("Buy-in").color(look::QUIET));
-                ui.horizontal(|ui| {
-                    for b in [0u64, 100, 500, 1000, 5000, 25_000] {
-                        look::option(ui, &mut n.buy_in, b, if b == 0 { "Free".to_string() } else { chips_short(b) });
+            const OF: f32 = 118.0;
+            look::line(ui, "Game", look::QUIET, OF, |ui| {
+                look::option(ui, &mut n.variant, Variant::Holdem, "Texas Hold'em");
+                look::option(ui, &mut n.variant, Variant::Omaha, "Omaha");
+            });
+            look::line(ui, "Betting", look::QUIET, OF, |ui| {
+                look::option(ui, &mut n.limit, Limit::NoLimit, "No Limit");
+                look::option(ui, &mut n.limit, Limit::PotLimit, "Pot Limit");
+                look::option(ui, &mut n.limit, Limit::FixedLimit, "Limit");
+            });
+            look::line(ui, "Buy-in", look::QUIET, OF, |ui| {
+                for b in [0u64, 100, 500, 1000, 5000, 25_000] {
+                    look::option(ui, &mut n.buy_in, b, if b == 0 { "Free".to_string() } else { chips_short(b) });
+                }
+            });
+            look::line(ui, "Starting chips", look::QUIET, OF, |ui| {
+                for k in [1500u64, 3000, 5000, 10_000] {
+                    look::option(ui, &mut n.stack, k, chips_short(k));
+                }
+            });
+            look::line(ui, "Starts in", look::QUIET, OF, |ui| {
+                for (m, label) in [(1u64, "1 min"), (5, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 h"), (120, "2 h"), (24 * 60, "1 day")] {
+                    look::option(ui, &mut n.start_in, m, label);
+                }
+            });
+            look::line(ui, "Levels", look::QUIET, OF, |ui| {
+                for m in [3u64, 5, 6, 8, 10, 15] {
+                    look::option(ui, &mut n.level_min, m, format!("{m} min"));
+                }
+            });
+            look::line(ui, "At a table", look::QUIET, OF, |ui| {
+                for k in [6usize, 9] {
+                    look::option(ui, &mut n.seats, k, format!("{k} players"));
+                }
+            });
+            look::line(ui, "Most players", look::QUIET, OF, |ui| ui.add(egui::Slider::new(&mut n.max_players, 6..=pyr_poker::tourney::MAX_ENTRANTS)));
+            look::line(ui, "Late entry", look::QUIET, OF, |ui| ui.add(egui::Slider::new(&mut n.late_levels, 0..=6).suffix(" levels")));
+            look::line(ui, "Bots", look::QUIET, OF, |ui| {
+                ui.add(egui::Slider::new(&mut n.bots, 0..=n.max_players.min(60)));
+                // (0.13.7's names; Hard and Shark where the server has them.)
+                for l in Level::ALL {
+                    if (l == Level::Hard && !s.has(pyr_proto::control::HARD_BOTS_FEATURE)) || (l == Level::Genius && !s.has(pyr_proto::control::CASINO_012_FEATURE)) {
+                        continue;
                     }
-                });
-                ui.end_row();
-                ui.label(RichText::new("Starting chips").color(look::QUIET));
-                ui.horizontal(|ui| {
-                    for k in [1500u64, 3000, 5000, 10_000] {
-                        look::option(ui, &mut n.stack, k, chips_short(k));
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("Starts in").color(look::QUIET));
-                ui.horizontal(|ui| {
-                    for (m, label) in [(1u64, "1 min"), (5, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 h"), (120, "2 h"), (24 * 60, "1 day")] {
-                        look::option(ui, &mut n.start_in, m, label);
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("Levels").color(look::QUIET));
-                ui.horizontal(|ui| {
-                    for m in [3u64, 5, 6, 8, 10, 15] {
-                        look::option(ui, &mut n.level_min, m, format!("{m} min"));
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("At a table").color(look::QUIET));
-                ui.horizontal(|ui| {
-                    for k in [6usize, 9] {
-                        look::option(ui, &mut n.seats, k, format!("{k} players"));
-                    }
-                });
-                ui.end_row();
-                ui.label(RichText::new("Most players").color(look::QUIET));
-                ui.add(egui::Slider::new(&mut n.max_players, 6..=pyr_poker::tourney::MAX_ENTRANTS));
-                ui.end_row();
-                ui.label(RichText::new("Late entry").color(look::QUIET));
-                ui.add(egui::Slider::new(&mut n.late_levels, 0..=6).suffix(" levels"));
-                ui.end_row();
-                ui.label(RichText::new("Bots").color(look::QUIET));
-                ui.horizontal(|ui| {
-                    ui.add(egui::Slider::new(&mut n.bots, 0..=n.max_players.min(60)));
-                    // (0.13.7's names; Hard and Shark where the server has them.)
-                    for l in Level::ALL {
-                        if (l == Level::Hard && !s.has(pyr_proto::control::HARD_BOTS_FEATURE)) || (l == Level::Genius && !s.has(pyr_proto::control::CASINO_012_FEATURE)) {
-                            continue;
-                        }
-                        look::option(ui, &mut n.bot_level, l, l.name());
-                    }
-                });
-                ui.end_row();
+                    look::option(ui, &mut n.bot_level, l, l.name());
+                }
             });
             ui.add_space(6.0);
             let pool = n.buy_in * 10;
             let first = payouts(pool, 10).first().copied().unwrap_or(0);
             ui.label(RichText::new(format!("Buy-ins make the prize pool (bots enter free and add nothing): with 10 players it's {}, {} to the winner. It's called off, buy-ins back, if fewer than 2 are in at the start.", chips_text(pool), chips_text(first))).size(12.5).color(look::FAINT));
-            ui.add_space(10.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                create = look::main_button(ui, "Set it up", !n.name.trim().is_empty());
-            });
+            ("Set it up", !n.name.trim().is_empty())
         });
         if create {
             let rules = TourneyRules {
@@ -345,6 +336,21 @@ pub fn game_name(r: &TourneyRules) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whatever a card's width, nothing on it is told over anything else.
+    #[test]
+    fn nothing_on_a_tournaments_card_is_over_anything_else() {
+        for w in 300..1_600 {
+            let r = Rect::from_min_size(pos2(28.0, 0.0), vec2(w as f32, 82.0));
+            let (badge, button) = (r.left() + 108.0, r.right() - 132.0);
+            let (x, mid, wide) = tells(r, badge, button);
+            assert!(x > badge && (x + wide < mid.map_or(button, |m| m.0) || w < 340), "{w}: {x} + {wide}, {mid:?}");
+            if let Some((mid, wide)) = mid {
+                assert!(wide >= 150.0 && mid + wide < button, "{w}: {mid} + {wide}");
+            }
+            assert!(mid.is_some() || w < 760, "{w}");
+        }
+    }
 
     #[test]
     fn places_read_well() {

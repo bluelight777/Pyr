@@ -786,43 +786,72 @@ pub fn dress(ui: &mut egui::Ui) {
 /// A window of the casino's that can be moved, with egui's own pieces in it (`dress`): its name in metal, a cross to shut it (or Esc), and
 /// `inside`, `width` wide. `how`: where it opens, over what.
 pub fn win<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, how: impl FnOnce(egui::Window<'_>) -> egui::Window<'_>, inside: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    footed(ctx, id, name, width, open, how, inside, None)
+}
+
+/// What's always in sight at a window's foot, under what may have to scroll: how high it is, and what draws it, given what the rest came to.
+type Foot<'a, R> = (f32, &'a mut dyn FnMut(&mut egui::Ui, &R));
+
+#[allow(clippy::too_many_arguments)]
+fn footed<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, how: impl FnOnce(egui::Window<'_>) -> egui::Window<'_>, inside: impl FnOnce(&mut egui::Ui) -> R, foot: Option<Foot<'_, R>>) -> Option<R> {
     let key = egui::Id::new(("casino-win", id));
     let window = egui::Window::new(name).id(key).title_bar(false).collapsible(false).resizable(false).frame(bare());
-    let (inner, shut) = how(window).show(ctx, |ui| framed(ui, key, name, width, inside))?.inner?;
+    let (inner, shut) = how(window).show(ctx, |ui| framed(ui, key, name, width, room(ctx), inside, foot))?.inner?;
     if shut || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         *open = false;
     }
     Some(inner)
 }
 
-fn page_id() -> egui::Id {
-    egui::Id::new("casino-page-rect")
+/// (Each viewport's own: the casino made bigger is one of its own inside the window's, and what's kept is kept for both. Giving chips to somebody in a voice
+/// channel, on the window's, opened where the page would be in the other's places.)
+fn page_id(ctx: &egui::Context) -> egui::Id {
+    egui::Id::new(("casino-page-rect", ctx.viewport_id()))
 }
 
 /// Told by the casino's page, each frame: where it is.
 pub fn set_page(ctx: &egui::Context, r: Rect) {
-    let now = super::size::pass(ctx);
-    ctx.data_mut(|d| d.insert_temp(page_id(), (r, now)));
+    // (Asked first: whoever has egui's data in hand can't ask egui anything else.)
+    let (id, now) = (page_id(ctx), super::size::pass(ctx));
+    ctx.data_mut(|d| d.insert_temp(id, (r, now)));
 }
 
 /// The casino's page while it's up, for what opens in the middle of it; the whole window where it isn't (chips are given from a server's members too).
 pub fn page(ctx: &egui::Context) -> Rect {
-    let now = super::size::pass(ctx);
-    ctx.data(|d| d.get_temp::<(Rect, u64)>(page_id())).filter(|k| k.1 + 1 >= now).map_or(ctx.content_rect(), |k| k.0)
+    let (id, now) = (page_id(ctx), super::size::pass(ctx));
+    ctx.data(|d| d.get_temp::<(Rect, u64)>(id)).filter(|k| k.1 + 1 >= now).map_or(ctx.content_rect(), |k| k.0)
 }
 
 /// A window that's to be answered before going on: in the middle of the page, which is dimmed behind it and hears nothing meanwhile. (They opened in the
 /// middle of all of Pyr, over the channels, with the lobby as bright as ever round them. A click beside one doesn't shut it: there may be a good deal
 /// filled in. Its cross does, and Esc.)
 pub fn dialog<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, inside: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    asked(ctx, id, name, width, open, inside, None)
+}
+
+/// One that's filled in: a button at its foot does it, in sight however much there is to fill in. What it says, and whether there's enough filled in to
+/// press it, are what `inside` comes to. Whether it was. (New table is higher than most pages the casino's made bigger on, and couldn't be moved or
+/// scrolled: its button and its cross were both off the page.)
+pub fn form(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, inside: impl FnOnce(&mut egui::Ui) -> (&'static str, bool)) -> bool {
+    let mut pressed = false;
+    let mut button = |ui: &mut egui::Ui, (words, enough): &(&'static str, bool)| {
+        ui.add_space(10.0);
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), egui::Layout::right_to_left(egui::Align::Center), |ui| pressed |= main_button(ui, words, *enough));
+    };
+    asked(ctx, id, name, width, open, inside, Some((64.0, &mut button)));
+    pressed
+}
+
+fn asked<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, inside: impl FnOnce(&mut egui::Ui) -> R, foot: Option<Foot<'_, R>>) -> Option<R> {
     let (page, key) = (page(ctx), egui::Id::new(("casino-dialog", id)));
-    let come = coming(ctx, key.with("up"), 0.18);
+    // (All of them the same: the page stays as dark as it is while one gives way to the next.)
+    let come = coming(ctx, egui::Id::new("casino-dialog-up"), 0.18);
     egui::Area::new(key).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(page);
         ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::from_black_alpha((150.0 * come) as u8));
         ui.allocate_rect(page, Sense::click_and_drag());
     });
-    win(ctx, id, name, width, open, |w| w.order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, page.center() - ctx.content_rect().center()), inside)
+    footed(ctx, id, name, width, open, |w| w.order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, page.center() - ctx.content_rect().center()), inside, foot)
 }
 
 /// The room between a window's edge and what's in it.
@@ -833,14 +862,24 @@ pub fn bare() -> egui::Frame {
     egui::Frame::new().inner_margin(IN)
 }
 
+/// How high what's in a window of the casino's can be with all of the window on the page, a little of which is seen round it.
+pub fn room(ctx: &egui::Context) -> f32 {
+    // (Its name's 38, and 13 under it.)
+    (page(ctx).height() - 20.0 - (IN.top + IN.bottom) as f32 - 51.0).max(90.0)
+}
+
 /// What's in a window of the casino's, with its frame behind it, its name in metal and the cross to shut it: what `inside` came to, and
-/// whether the cross was pressed.
-pub fn framed<R>(ui: &mut egui::Ui, key: egui::Id, name: &str, width: f32, inside: impl FnOnce(&mut egui::Ui) -> R) -> (R, bool) {
+/// whether the cross was pressed. More of it than there's `room` for scrolls, with the `foot` under it.
+pub fn framed<R>(ui: &mut egui::Ui, key: egui::Id, name: &str, width: f32, room: f32, inside: impl FnOnce(&mut egui::Ui) -> R, foot: Option<Foot<'_, R>>) -> (R, bool) {
     let ctx = ui.ctx().clone();
     // (Its panel's drawn before what's in it, so as big as it was last time: never seen the first, while egui's finding out.)
     let was: Option<Vec2> = ctx.data(|d| d.get_temp(key));
-    // (Never wider than there's room for.)
-    let width = width.min(ctx.content_rect().width() - 70.0).max(220.0);
+    // (Never wider than there's room for; and as wide as what's in it turned out to need, if that's more than it's given. How wide that is was once taken
+    // from the window, which so stayed as wide as it had ever been, on a page that had got narrower too.)
+    let most = (ctx.content_rect().width() - 70.0).max(220.0);
+    let base = width.min(most);
+    let needs: f32 = ctx.data(|d| d.get_temp::<(f32, f32)>(key.with("wide"))).filter(|k| k.0 == base).map_or(0.0, |k| k.1);
+    let width = needs.clamp(base, most);
     ui.set_width(width);
     let corner = ui.max_rect().min - vec2(IN.left as f32, IN.top as f32);
     // (All of it: what's in a window is only drawn inside its margins.)
@@ -852,15 +891,39 @@ pub fn framed<R>(ui: &mut egui::Ui, key: egui::Id, name: &str, width: f32, insid
         panel(&p, r, ROUND, col::GOLD, 0.30);
     }
     dress(ui);
-    // (As wide as the window came out: something in it may need more than it was given.)
-    let width = was.map_or(width, |w| w.x - IN.left as f32 - IN.right as f32).max(width);
     let (head, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
     let name = name.to_uppercase();
     let wide = p.layout_no_wrap(name.clone(), theme::display_font("anton", 25.0), Color32::WHITE).size().x;
     metal(&p, head.left_center(), Align2::LEFT_CENTER, &name, theme::display_font("anton", 25.0 * ((width - 50.0) / wide.max(1.0)).min(1.0)), &GOLD, 0.6, None);
     let shut = cross(ui, Rect::from_center_size(pos2(head.right() - 15.0, head.center().y), vec2(32.0, 32.0))).clicked();
     ui.add_space(4.0);
-    let out = inside(ui);
+    // (As high as it was the last time, all of it. The first, nobody sees it.)
+    let was_high: f32 = ctx.data(|d| d.get_temp(key.with("high"))).unwrap_or(0.0);
+    let room = room - foot.as_ref().map_or(0.0, |f| f.0);
+    let (out, came) = if was_high > room {
+        ui.allocate_ui(vec2(width, room), |ui| {
+            let all = egui::ScrollArea::vertical().id_salt(key.with("scroll")).max_height(room).auto_shrink([false, false]).show(ui, |ui| {
+                ui.set_width(width - 14.0);
+                inside(ui)
+            });
+            (all.inner, vec2(all.content_size.x + 14.0, all.content_size.y))
+        })
+        .inner
+    } else {
+        let all = ui.scope(inside);
+        (all.inner, all.response.rect.size())
+    };
+    if (was_high - came.y).abs() > 0.5 {
+        ctx.data_mut(|d| d.insert_temp(key.with("high"), came.y));
+        ctx.request_repaint();
+    }
+    if came.x > width + 0.5 && width < most {
+        ctx.data_mut(|d| d.insert_temp(key.with("wide"), (base, came.x)));
+        ctx.request_repaint();
+    }
+    if let Some((_, foot)) = foot {
+        foot(ui, &out);
+    }
     let size = ui.min_rect().max + vec2(IN.right as f32, IN.bottom as f32) - corner;
     if was != Some(size) {
         ctx.data_mut(|d| d.insert_temp(key, size));
@@ -905,12 +968,13 @@ pub fn chapter(ui: &mut egui::Ui, name: &str, lit: bool) {
     ui.painter().galley(at, g, ink);
 }
 
-/// A line of a form: what it's of, and what there is to choose, each line's under the one above.
+/// A line of a form: what it's of, and what there is to choose, each line's under the one above; more than there's room for beside each other goes on
+/// under the first of them.
 pub fn line<R>(ui: &mut egui::Ui, of: &str, ink: Color32, wide: f32, inside: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
+    ui.horizontal_top(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(wide, 34.0), Sense::hover());
         ui.painter().text(r.left_center(), Align2::LEFT_CENTER, of, theme::font(15.5), ink);
-        inside(ui)
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true), inside).inner
     })
     .inner
 }
@@ -1149,6 +1213,48 @@ mod tests {
         }
     }
 
+    /// (Dec 25) Whoever has egui's data, its input or what it remembers in hand (`ctx.data(|d| ...)`) and asks it anything else meanwhile waits for themselves,
+    /// for ever, and all of Pyr with them. It's been written once, and a test that never ended told of it.
+    #[test]
+    fn nothing_asks_egui_while_it_has_it_in_hand() {
+        fn sources(dir: &std::path::Path, all: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    sources(&p, all);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    all.push(p);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        sources(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut all);
+        // (On a PC where the program was brought and not its source there's nothing to look through.)
+        for path in &all {
+            let code: String = std::fs::read_to_string(path).unwrap().lines().map(|l| l.split("//").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+            for call in ["data", "data_mut", "input", "input_mut", "memory", "memory_mut", "output", "output_mut", "options", "options_mut", "fonts", "graphics", "graphics_mut"] {
+                for (at, begins) in code.match_indices(&format!(".{call}(|")) {
+                    let rest = &code[at + begins.len()..];
+                    let (mut deep, mut end) = (1, rest.len());
+                    for (i, c) in rest.char_indices() {
+                        deep += match c {
+                            '(' => 1,
+                            ')' => -1,
+                            _ => 0,
+                        };
+                        if deep == 0 {
+                            end = i;
+                            break;
+                        }
+                    }
+                    let inside = &rest[..end];
+                    let asks = inside.match_indices("ctx").any(|(i, _)| !inside[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') && !inside[i + 3..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+                    assert!(!asks, "{}: .{call}(|{}", path.display(), inside.chars().take(160).collect::<String>());
+                }
+            }
+        }
+    }
+
     /// A window of the casino's comes in, each time it's opened, and is there from then on. (It was there at once: egui's own way of doing that begins at the
     /// end the first time, and whoever wrote it never saw it move.)
     #[test]
@@ -1243,6 +1349,90 @@ mod tests {
             let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
             let (_, _, heard) = show(&mut open, vec![esc], wide);
             assert!(!open && !heard, "{wide}: Esc");
+        }
+    }
+
+    /// One that was open on a wide page and is opened again on a narrower one isn't as wide as it was. (Its sides were off the page.)
+    #[test]
+    fn a_window_gets_narrower_with_its_page() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut time = 0.0;
+        let mut wide = |page: f32, needs: f32| {
+            let mut got = 0.0;
+            for _ in 0..6 {
+                time += 0.05;
+                let _ = ctx.run(egui::RawInput { time: Some(time), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(page, 800.0))), ..Default::default() }, |ctx| {
+                    dialog(ctx, "trial", "A trial", 640.0, &mut true, |ui| {
+                        got = ui.available_width();
+                        ui.allocate_exact_size(vec2(needs, 200.0), Sense::hover());
+                    });
+                });
+            }
+            got
+        };
+        assert_eq!([wide(1_200.0, 100.0), wide(645.0, 100.0), wide(484.0, 100.0), wide(1_200.0, 100.0)], [640.0, 575.0, 414.0, 640.0]);
+        // And one whose insides need more has it, as far as there's page.
+        assert_eq!([wide(1_200.0, 700.0), wide(745.0, 700.0), wide(1_200.0, 100.0)], [700.0, 675.0, 700.0]);
+    }
+
+    /// (What an outside reader found, Dec 25.) However much there is to fill in and however small the page, all of the window's on it, with its cross and the
+    /// button that does it; and what there's no room for is scrolled to.
+    #[test]
+    fn a_form_never_goes_off_the_page() {
+        for (high, page) in [(150.0, vec2(900.0, 700.0)), (640.0, vec2(900.0, 900.0)), (700.0, vec2(745.0, 597.0)), (700.0, vec2(645.0, 517.0)), (700.0, vec2(484.0, 388.0))] {
+            let ctx = egui::Context::default();
+            theme::install(&ctx);
+            let whole = Rect::from_min_size(Pos2::ZERO, page);
+            let mut time = 0.0;
+            let mut show = |open: &mut bool, events: Vec<egui::Event>| {
+                time += 0.05;
+                let (mut pressed, mut last) = (false, Rect::NOTHING);
+                let full = ctx.run(egui::RawInput { time: Some(time), events, screen_rect: Some(whole), ..Default::default() }, |ctx| {
+                    if *open {
+                        pressed |= form(ctx, "trial", "A trial", 640.0, open, |ui| {
+                            ui.allocate_exact_size(vec2(100.0, high), Sense::hover());
+                            last = ui.allocate_exact_size(vec2(60.0, 20.0), Sense::hover()).0;
+                            ("Do it", true)
+                        });
+                    }
+                });
+                fn words(s: &Shape, all: &mut Vec<(String, Rect)>) {
+                    match s {
+                        Shape::Text(t) => all.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+                        Shape::Vec(v) => v.iter().for_each(|s| words(s, all)),
+                        _ => {}
+                    }
+                }
+                let mut all = Vec::new();
+                full.shapes.iter().for_each(|s| words(&s.shape, &mut all));
+                let button = all.iter().find(|w| w.0 == "Do it").map_or(Rect::NOTHING, |w| w.1);
+                // (Its panel: the biggest thing drawn that's all solid.)
+                let panel = full.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { m.vertices.iter().all(|v| v.color.a() == 255).then(|| m.calc_bounds()) } else { None }).fold(Rect::NOTHING, |a, b| if b.area() > a.area() || !a.is_positive() { b } else { a });
+                (panel, pressed, last, button)
+            };
+            let mut open = true;
+            (0..8).for_each(|_| _ = show(&mut open, vec![]));
+            let (panel, _, last, button) = show(&mut open, vec![]);
+            assert!(whole.contains_rect(panel) && panel.is_positive(), "{high} on {page:?}: {panel:?}");
+            assert!(panel.contains_rect(button) && button.top() > panel.bottom() - 70.0, "{high} on {page:?}: its button at {button:?} in {panel:?}");
+            let fits = high < page.y - 200.0;
+            assert_eq!(panel.contains_rect(last), fits, "{high} on {page:?}: {last:?} in {panel:?}");
+            if !fits {
+                let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -2_000.0), modifiers: Default::default() };
+                show(&mut open, vec![egui::Event::PointerMoved(panel.center()), wheel]);
+                (0..30).for_each(|_| _ = show(&mut open, vec![]));
+                let (panel, _, last, _) = show(&mut open, vec![]);
+                assert!(panel.contains_rect(last) && last.bottom() < panel.bottom() - 70.0, "{high} on {page:?}: scrolled, {last:?} in {panel:?}");
+            }
+            let press = |p: Pos2, pressed: bool| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let mut click = |at: Pos2, open: &mut bool| {
+                show(open, vec![egui::Event::PointerMoved(at)]);
+                show(open, vec![press(at, true)]);
+                show(open, vec![press(at, false)]).1
+            };
+            assert!(click(button.center(), &mut open) && open, "{high} on {page:?}: its button");
+            assert!(!click(panel.right_top() + vec2(-39.0, 35.0), &mut open) && !open, "{high} on {page:?}: its cross");
         }
     }
 

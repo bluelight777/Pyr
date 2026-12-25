@@ -101,10 +101,15 @@ const SEAT_R: f32 = 22.0;
 const BADGE: Color32 = Color32::from_gray(50);
 
 /// Where seat `i` of `n` sits round the picture's middle `c` (seat 0 at the bottom, then on round
-/// clockwise, as at the table).
-fn seat_at(c: Pos2, i: usize, n: usize) -> Pos2 {
+/// clockwise, as at the table), the picture `k` of its own width.
+fn seat_at(c: Pos2, i: usize, n: usize, k: f32) -> Pos2 {
     let t = FRAC_PI_2 + i as f32 / n as f32 * TAU;
-    c + vec2(SEATS_A * t.cos(), SEATS_B * t.sin())
+    c + vec2(SEATS_A * k * t.cos(), SEATS_B * t.sin())
+}
+
+/// How much narrower than its own width the picture is where there's only `wide` for it (whoever sits at its sides, their names under them, on it still).
+fn narrower(wide: f32) -> f32 {
+    ((wide - 88.0) / (2.0 * SEATS_A)).clamp(0.4, 1.0)
 }
 
 /// The picture of the new table in `area` (the Bots line at its top): the bots in their seats
@@ -113,12 +118,13 @@ pub fn picture(ui: &mut egui::Ui, area: Rect, bots: &[Option<Pick>], title: &str
     let p = ui.painter().clone();
     let c = pos2(area.center().x, area.top() + 163.0);
     // The table, on the cloth I play on, and its name.
-    super::felt::little(&p, c, FELT_A + 14.0, FELT_B + 14.0, cloth);
+    let k = narrower(area.width());
+    super::felt::little(&p, c, FELT_A * k + 14.0, FELT_B + 14.0, cloth);
     p.text(c, Align2::CENTER_CENTER, title, theme::bold_font(14.0), Color32::from_white_alpha(190));
     let n = bots.len();
     let mut click = None;
     for i in 0..n {
-        let at = seat_at(c, i, n);
+        let at = seat_at(c, i, n, k);
         if i == 0 {
             continue;
         }
@@ -161,7 +167,7 @@ pub fn picture(ui: &mut egui::Ui, area: Rect, bots: &[Option<Pick>], title: &str
         }
     }
     // Me, as I'll sit there.
-    let at = seat_at(c, 0, n);
+    let at = seat_at(c, 0, n, k);
     me(ui, at, SEAT_R + 2.0);
     let g = p.layout_no_wrap("You".into(), theme::bold_font(12.5), look::INK);
     let r = Rect::from_center_size(at + vec2(0.0, 33.0), g.size() + vec2(16.0, 4.0));
@@ -178,7 +184,11 @@ pub fn bots_line(ui: &mut egui::Ui, area: Rect, count: usize) -> (bool, bool) {
     let g = p.layout_no_wrap(if count == 1 { "1 bot".into() } else { format!("{count} bots") }, theme::bold_font(15.5), look::SAID);
     let x = area.left() + g.size().x + 10.0;
     p.galley(pos2(area.left(), y - g.size().y / 2.0), g, look::SAID);
-    p.text(pos2(x, y), Align2::LEFT_CENTER, "Click a seat to put one there, and pick who.", theme::font(14.5), look::QUIET);
+    // (As much of what to do as there's room for before the buttons.)
+    let to_do = ["Click a seat to put one there, and pick who.", "Click a seat to put one there.", "Click a seat."];
+    if let Some(g) = to_do.iter().map(|t| p.layout_no_wrap(t.to_string(), theme::font(14.5), look::QUIET)).find(|g| x + g.size().x + 12.0 < area.right() - 210.0) {
+        p.galley(pos2(x, y - g.size().y / 2.0), g, look::QUIET);
+    }
     let at = |right: f32, w: f32| Rect::from_min_size(pos2(area.right() - right - w, y - 16.0), vec2(w, 32.0));
     let clear = look::dark_button(ui, at(0.0, 74.0), "clear-bots", "Clear", 14.5).clicked();
     let fill = look::dark_button(ui, at(82.0, 128.0), "fill-bots", "Fill the seats", 14.5).on_hover_text("Bots in every empty seat (who'll be picked for you)").clicked();
@@ -222,7 +232,7 @@ pub fn which_bot(ctx: &egui::Context, picker: &mut Picker, taken: &[String], s: 
         }
         ui.label(RichText::new("Who: each plays their own way").color(look::QUIET));
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 330.0).clamp(230.0, 460.0)).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height((look::room(ctx) - 126.0).clamp(110.0, 460.0)).auto_shrink([false, true]).show(ui, |ui| {
             // (10 between the rows, and under the last.)
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = (ui.available_width() - 10.0) / 2.0;

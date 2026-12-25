@@ -58,6 +58,22 @@ fn round_the_table(day: u64, mine: Option<&'static Avatar>, n: usize) -> Vec<&'s
     out
 }
 
+/// That line in fewer and fewer words, for a narrow page: a list without its last, or who's there without saying what they're doing.
+fn fewer(line: &str) -> Vec<String> {
+    let mut ways = vec![line.to_string()];
+    for doing in [" ARE PLAYING NOW", " IS PLAYING NOW"] {
+        if let Some(who) = line.strip_suffix(doing) {
+            ways.extend([who.to_string(), "PLAYING NOW".to_string()]);
+        }
+    }
+    let mut left = line;
+    while let Some((all_but, _)) = left.rsplit_once(" · ") {
+        ways.push(all_but.to_string());
+        left = all_but;
+    }
+    ways
+}
+
 /// Where I'd sit down: a table I can buy in at with a seat free, the one with the most company first.
 fn seat_for_me(tables: &[TableSummary], chips: u64) -> Option<&TableSummary> {
     tables.iter().filter(|t| t.players + t.bots < t.seats && t.buy_in.min_bb.saturating_mul(t.rules.big_blind) <= chips).max_by_key(|t| (t.players, std::cmp::Reverse(t.id)))
@@ -222,7 +238,7 @@ impl PyrApp {
         } else {
             0.0
         };
-        let g = lobby::fitted(&p, &line, theme::display_font("bebas", 18.0), if live { green } else { super::mix(super::games_menu::Chapter::Poker.color(), Color32::WHITE, 0.30) }, words - lx, 1);
+        let g = lobby::whole(&p, &fewer(&line), theme::display_font("bebas", 18.0), if live { green } else { super::mix(super::games_menu::Chapter::Poker.color(), Color32::WHITE, 0.30) }, words - lx, 1);
         p.galley(pos2(x + lx, y - g.size().y / 2.0), g, green);
         let mut size = (h * 0.128).clamp(34.0, 56.0);
         let wide = p.layout_no_wrap("THE POKER ROOM".into(), theme::display_font("anton", size), col::GOLD).size().x;
@@ -330,6 +346,24 @@ mod tests {
             people: Vec::new(),
             owner: String::new(),
         }
+    }
+
+    /// (Dec 25, the casino at 150% in Pyr's window as it first opens: "HOLD'EM · OMAHA · BOUNTY · …" and "80 XP t…".) What there's no room for is said in fewer
+    /// words, all of them whole.
+    #[test]
+    fn said_in_fewer_words() {
+        assert_eq!(fewer("HOLD'EM · OMAHA · BOUNTY · TOURNAMENTS")[1..], ["HOLD'EM · OMAHA · BOUNTY", "HOLD'EM · OMAHA", "HOLD'EM"]);
+        assert_eq!(fewer("MAANIX AND GONZ ARE PLAYING NOW")[1..], ["MAANIX AND GONZ", "PLAYING NOW"]);
+        assert_eq!(fewer("ONE TABLE OPEN"), ["ONE TABLE OPEN"]);
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            let said = |w: f32| lobby::whole(&p, &["80 XP to level 2", "80 XP to go", "80 XP"], theme::bold_font(15.5), Color32::WHITE, w, 1);
+            assert_eq!([200.0, 100.0, 60.0].map(|w| said(w).text().to_string()), ["80 XP to level 2", "80 XP to go", "80 XP"]);
+            assert!(said(30.0).size().x <= 30.0);
+            assert_eq!(lobby::clauses("Cash tables, sit & go and tournaments, with friends and bots")[1..], ["Cash tables, sit & go and tournaments", "Cash tables"]);
+        });
     }
 
     /// Whoever I am is in the middle, nobody's there twice, no two are of one company, and it's somebody else tomorrow.

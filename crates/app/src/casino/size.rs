@@ -606,6 +606,9 @@ mod tests {
                 }
                 (offset, clicks, open)
             };
+            frames(3, vec![]);
+            // (Where the page is is the page's own: at another size it's in places of its own, and what opens over all of the window has the window.)
+            assert_eq!(look::page(&ctx) == ctx.content_rect(), by != 1.0, "{by}: {:?}", look::page(&ctx));
             let at = pos2(424.0, 585.0);
             frames(20, vec![Event::PointerMoved(at)]);
             let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -200.0), modifiers: Default::default() };

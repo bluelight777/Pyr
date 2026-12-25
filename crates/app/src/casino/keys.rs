@@ -460,7 +460,7 @@ pub fn window_ui(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<S
     } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
         done = true;
     }
-    let (over, shut) = look::framed(ui, egui::Id::new("casino-keys"), "Keys", 660.0, |ui| insides(ui, w, changed, room));
+    let (over, shut) = look::framed(ui, egui::Id::new("casino-keys"), "Keys", 660.0, f32::INFINITY, |ui| insides(ui, w, changed, room), None);
     done || over || shut
 }
 

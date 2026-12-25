@@ -466,15 +466,17 @@ impl PyrApp {
             c.take_armed = None;
         }
         let mut send: Option<i64> = None;
-        ui.horizontal(|ui| {
+        // (The note's as wide as the two buttons leave room for; on a page with none for all of it, what's too much goes under.)
+        ui.horizontal_wrapped(|ui| {
+            let words = c.take_armed.map_or("Take away".to_string(), |a| format!("Take {} away now", chips_text(a)));
+            let wide = ui.painter().layout_no_wrap(words.clone(), theme::bold_font(17.0), Color32::WHITE).size().x + 34.0;
+            let note = (ui.available_width() - 12.0 - 174.0 - 24.0 - 72.0 - wide - 4.0 * ui.spacing().item_spacing.x).clamp(110.0, 260.0);
             ui.add_space(12.0);
             ui.add(egui::TextEdit::singleline(&mut c.amount).margin(egui::Margin::symmetric(12, 9)).hint_text("How many chips").desired_width(150.0));
-            ui.add(egui::TextEdit::singleline(&mut c.note).margin(egui::Margin::symmetric(12, 9)).hint_text("A note for the log (optional)").desired_width(260.0).char_limit(140));
+            ui.add(egui::TextEdit::singleline(&mut c.note).margin(egui::Margin::symmetric(12, 9)).hint_text("A note for the log (optional)").desired_width(note).char_limit(140));
             if look::line_button(ui, "Give", n > 0) {
                 send = Some(n.min(i64::MAX as u64) as i64);
             }
-            let words = c.take_armed.map_or("Take away".to_string(), |a| format!("Take {} away now", chips_text(a)));
-            let wide = ui.painter().layout_no_wrap(words.clone(), theme::bold_font(17.0), Color32::WHITE).size().x + 34.0;
             let (r, _) = ui.allocate_exact_size(vec2(wide, 36.0), Sense::hover());
             if look::action(ui, r, "cms-take", &words, None, if c.take_armed.is_some() { TAKE_NOW } else { Color32::from_white_alpha(18) }, n > 0) {
                 match c.take_armed {

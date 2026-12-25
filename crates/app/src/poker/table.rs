@@ -1,6 +1,8 @@
 //! The table: the felt, the seats round it, the cards and chips moving, the clock, and the
 //! buttons for my turn.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
@@ -66,6 +68,31 @@ struct Layout {
     k: f32,
     /// And what's to be read or pressed: as big as that, or more (see `grown`).
     w: f32,
+    /// How far round the table each place is, from the one at the bottom (see `round`).
+    round: Vec<f32>,
+}
+
+/// How far round a table each of its `n` places is, clockwise from the bottom (0 to 1): the same angle apart; and nine of them, the most there are, the same way
+/// apart along its edge. (Its corners are where the same angles come nearest to each other: at a full table two of them had a fifth of their face under the
+/// name beside them.)
+fn round(a: f32, b: f32, n: usize) -> Vec<f32> {
+    const STEPS: usize = 360;
+    if n < 9 {
+        return (0..n).map(|i| i as f32 / n as f32).collect();
+    }
+    let at = |i: usize| super::felt::on_oval(Pos2::ZERO, a, b, std::f32::consts::FRAC_PI_2 + i as f32 / STEPS as f32 * TAU);
+    let mut far = vec![0.0f32];
+    for i in 0..STEPS {
+        far.push(far[i] + (at(i + 1) - at(i)).length());
+    }
+    let all = far[STEPS].max(1.0);
+    (0..n)
+        .map(|i| {
+            let want = all * i as f32 / n as f32;
+            let j = far.iter().rposition(|f| *f <= want).unwrap_or(0).min(STEPS - 1);
+            (j as f32 + (want - far[j]) / (far[j + 1] - far[j]).max(0.001)) / STEPS as f32
+        })
+        .collect()
 }
 
 /// How big the table's pictures, plates, cards and buttons are drawn for a table `w` wide (the
@@ -79,7 +106,7 @@ fn scale(w: f32, h: f32) -> f32 {
 impl Layout {
     fn seat(&self, seat: usize) -> Pos2 {
         let rel = (seat + self.n - self.bottom) % self.n;
-        let t = std::f32::consts::FRAC_PI_2 + rel as f32 / self.n as f32 * TAU;
+        let t = std::f32::consts::FRAC_PI_2 + self.round[rel] * TAU;
         super::felt::on_oval(self.c, self.a + 16.0, self.b + 14.0, t)
     }
 
@@ -120,12 +147,40 @@ fn arranged(full: Rect, top: f32, log_w: f32, seats: usize, bottom: usize, grown
     let k = scale(full.width() - log_w, full.height());
     // (Never bigger than is any use: on a page with a lot of room it's all big already.)
     let w = (k * grown).min(k.max(if seats <= 6 { 1.55 } else { 1.25 }));
+    // (Nor than what I play with and my clock have room for on the bar: with the hand log open the clock, and the way to more time, were off the page's edge.)
+    let w = w.min(((full.width() - log_w - 2.0 * EDGE) / (MOVES + CLOCK)).max(k));
     let bar_h = 136.0 * w;
     let area = Rect::from_min_max(pos2(full.left(), top), pos2(full.right() - log_w, full.bottom() - bar_h));
     let b = ((area.height() / 2.0 - 78.0 * k - 30.0 * (w - k)) / 1.2).max(90.0);
     let a = (area.width() * 0.37).min(b / 0.47).max(180.0);
     let b = b.min(a * 0.5);
-    (Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: seats, bottom, k, w }, area, bar_h)
+    (Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: seats, bottom, k, w, round: round(a + 16.0, b + 14.0, seats) }, area, bar_h)
+}
+
+/// What's looked for a place at the table: what sort of thing, whose, whether they're there (or it's me), and who else is, a bit for each.
+type Wanted = (u8, usize, bool, u16);
+
+thread_local! {
+    /// Where things go at the table there is now, as it was worked out: some hundreds of places are tried for each of them, and there were a dozen to try
+    /// them for in every frame.
+    static PLACED: RefCell<([u32; 8], HashMap<Wanted, Pos2>)> = RefCell::default();
+}
+
+/// Where that is, out of what's been worked out for this very table.
+fn placed(lay: &Layout, what: Wanted, work: impl FnOnce() -> Pos2) -> Pos2 {
+    let [x, y, a, b, k, w] = [lay.c.x, lay.c.y, lay.a, lay.b, lay.k, lay.w].map(f32::to_bits);
+    let table = [x, y, a, b, k, w, lay.n as u32, lay.bottom as u32];
+    let had = PLACED.with_borrow_mut(|p| {
+        if p.0 != table {
+            *p = (table, HashMap::new());
+        }
+        p.1.get(&what).copied()
+    });
+    had.unwrap_or_else(|| {
+        let at = work();
+        PLACED.with_borrow_mut(|p| p.1.insert(what, at));
+        at
+    })
 }
 
 /// How much bigger than the rest of a table its words, names, chips and buttons are, with the casino at so many hundredths of its size. (Everything on a page is
@@ -234,6 +289,11 @@ const BUTTON: Vec2 = vec2(36.0, 32.0);
 /// dealer puts it, on nobody's cards, name, chips or bet; or, at a full table, on as little of them as it can be. (0.16.29: it lay on the cards of whoever
 /// sat at the table's sides as they were turned over.)
 fn button_at(lay: &Layout, i: usize, mine: bool, seated: &[usize]) -> Pos2 {
+    let there = seated.iter().fold(0, |all, s| all | 1 << (s % 16));
+    placed(lay, (1, i, mine, there), || button_found(lay, i, mine, seated))
+}
+
+fn button_found(lay: &Layout, i: usize, mine: bool, seated: &[usize]) -> Pos2 {
     let (k, s) = (lay.k, lay.seat(i));
     let dir = (lay.c - s).normalized();
     let side = vec2(-dir.y, dir.x) * if mine { -1.0 } else { 1.0 };
@@ -277,6 +337,10 @@ fn print_at(lay: &Layout) -> Option<(f32, f32)> {
 /// Where what somebody's bet goes (its middle): on the way from them to the pot. In the middle of the far side, with somebody there (`who`), it's past their
 /// name. In the middle of the near one there's the board over their head, and what they've just done between: it's before them, on the side their cards aren't.
 fn bet_at(lay: &Layout, i: usize, who: bool) -> Pos2 {
+    placed(lay, (0, i, who, 0), || bet_found(lay, i, who))
+}
+
+fn bet_found(lay: &Layout, i: usize, who: bool) -> Pos2 {
     let (s, k, w) = (lay.seat(i), lay.k, lay.w);
     let usual = if !who || (lay.c.x - s.x).abs() >= lay.a * 0.2 {
         lay.toward(i, 0.36)
@@ -287,7 +351,7 @@ fn bet_at(lay: &Layout, i: usize, who: bool) -> Pos2 {
     };
     // (As near to that as it's off the names, the faces, the cards and the board.)
     let mut minds = in_the_way(lay, &(0..lay.n).collect::<Vec<_>>());
-    minds.push((did_at(lay, i), 1.0));
+    minds.push((did_at(lay, i), 4.0));
     let mut best = (f32::MAX, usual);
     for y in -9..=9 {
         for x in -9..=9 {
@@ -1401,7 +1465,9 @@ impl PyrApp {
             p.text(r.center(), Align2::CENTER_CENTER, what, theme::bold_font(15.5 * w), Color32::from_rgb(0xff, 0xe2, 0x9a));
             return;
         };
-        meter(p, Rect::from_min_size(pos2(left, top), vec2((wide * w).min(ui.max_rect().right() - 10.0 - left), high * w)), &what, eq, live, w);
+        // (Nor under the hand log, where that's open: the table's all there is left of it.)
+        let right = 2.0 * lay.c.x - ui.max_rect().left() - 10.0;
+        meter(p, Rect::from_min_size(pos2(left, top), vec2((wide * w).min(right - left), high * w)), &what, eq, live, w);
     }
 
     /// My chance of winning this hand against everyone still in it (dealt out thousands of
@@ -2524,6 +2590,53 @@ mod tests {
                         assert!((0..i).all(|j| !plates[i].intersects(plates[j])), "{w} by {h} at {percent}%, {n} seats: {i}'s name is on another");
                     }
                 }
+            }
+        }
+    }
+
+    /// Nobody's name is on anybody else's, nor on their face, in every window and with any number of seats, the hand log open or shut. (At a full table two of
+    /// them had a fifth of their face under the name beside them, and a third made bigger.) And the clock, with the way to more time, is on the page.
+    #[test]
+    fn everybody_has_room_of_their_own() {
+        for (w, h) in [(860.0, 640.0), (968.0, 776.0), (1100.0, 700.0), (1290.0, 900.0), (1300.0, 800.0), (1600.0, 1000.0), (1900.0, 1060.0), (2250.0, 1390.0), (1000.0, 1400.0)] {
+            for ((n, percent), log) in (2..=9).flat_map(|n| [100, 130, 200].map(|p| (n, p))).flat_map(|t| [(t, 0.0), (t, LOG_W)]) {
+                let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
+                let (lay, area, _) = arranged(full, full.top() + 56.0, log, n, 0, grown(percent, n));
+                let (k, said) = (lay.k, format!("{w} by {h} at {percent}%, {n} seats, log {log}"));
+                // (As far as "Use time bank" goes to the left of what I play with; the words are narrower.)
+                let bank = area.right() - EDGE - (MOVES + 24.0 + 146.0) * lay.w;
+                assert!(bank >= area.left() + if log > 0.0 && w < 1_100.0 { 0.0 } else { EDGE }, "{said}: the way to more time begins at {bank}, the page at {}", area.left());
+                // (Beside the log in a small window there's less of a table than its least: they come nearer to each other there.)
+                if log > 0.0 && (w - log < 900.0 || n > 6) {
+                    continue;
+                }
+                let at: Vec<Pos2> = (0..n).map(|i| lay.seat(i) - vec2(0.0, 5.0 * k)).collect();
+                let names: Vec<Rect> = at.iter().map(|q| plate_at(&lay, *q, 49.0 * k)).collect();
+                for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).filter(|(i, j)| i != j) {
+                    let face = Rect::from_center_size(at[j], vec2(80.0, 80.0) * k);
+                    let on = names[i].intersect(face);
+                    assert!(!on.is_positive() || on.area() < 0.02 * face.area(), "{said}: {i}'s name covers {:.0}% of {j}'s face", 100.0 * on.area() / face.area());
+                    let over = names[i].intersect(names[j]);
+                    assert!(!over.is_positive() || over.area() < 0.02 * names[i].area(), "{said}: {i}'s name is on {j}'s");
+                }
+            }
+        }
+        // (The same way apart along the edge, and the first of them at the bottom.)
+        let nine = round(600.0, 280.0, 9);
+        assert!(nine[0] == 0.0 && nine.windows(2).all(|w| w[1] > w[0]) && (nine[4] + nine[5] - 1.0).abs() < 0.01, "{nine:?}");
+        assert_eq!(round(600.0, 280.0, 4), [0.0, 0.25, 0.5, 0.75]);
+    }
+
+    /// What's been worked out for one table isn't taken for another's.
+    #[test]
+    fn a_place_is_that_tables_own() {
+        let lay = |w: f32| arranged(Rect::from_min_size(Pos2::ZERO, vec2(w, 900.0)), 56.0, 0.0, 6, 0, 1.0).0;
+        let (one, other, all) = (lay(1_300.0), lay(1_600.0), [0, 1, 2, 3, 4, 5]);
+        for (l, i) in [(&one, 2), (&other, 2), (&one, 4), (&one, 2), (&other, 4)] {
+            assert_eq!(bet_at(l, i, true), bet_found(l, i, true));
+            assert_eq!(bet_at(l, i, false), bet_found(l, i, false));
+            for seated in [&all[..], &all[..3]] {
+                assert_eq!((button_at(l, i, false, seated), button_at(l, i, true, seated)), (button_found(l, i, false, seated), button_found(l, i, true, seated)));
             }
         }
     }

@@ -47,6 +47,29 @@ pub(crate) fn fitted(p: &Painter, text: &str, font: egui::FontId, colour: Color3
     p.layout_job(job)
 }
 
+/// The first of these ways to say something that there's room for whole in so many lines, the longest first; the last of them cut short where there's room
+/// for none. ("80 XP t…" told nobody anything.)
+pub(crate) fn whole<S: AsRef<str>>(p: &Painter, ways: &[S], font: egui::FontId, colour: Color32, w: f32, most: usize) -> std::sync::Arc<egui::Galley> {
+    let last = ways.last().map_or("", |s| s.as_ref());
+    ways.iter().map(|s| p.layout(s.as_ref().to_string(), font.clone(), colour, w)).find(|g| g.rows.len() <= most && g.size().x <= w).unwrap_or_else(|| fitted(p, last, font, colour, w, most))
+}
+
+/// A line about something in fewer and fewer words: without what comes after its last comma, and so on.
+pub(crate) fn clauses(line: &str) -> Vec<&str> {
+    let mut ways = vec![line];
+    while let Some((all_but, _)) = ways.last().and_then(|l| l.rsplit_once(", ")) {
+        ways.push(all_but);
+    }
+    ways
+}
+
+/// How far the next level is, in fewer and fewer words: "almost there: 80 XP to level 2", "80 XP to level 2", "80 XP to go", "80 XP".
+fn shorter(to_go: &str) -> Vec<String> {
+    let much = to_go.trim_start_matches("almost there: ");
+    let xp = much.split(" to ").next().unwrap_or(much);
+    vec![to_go.to_string(), much.to_string(), format!("{xp} to go"), xp.to_string()]
+}
+
 /// The colour of a day's mission, by its corner of the casino; its piece.
 fn corner(i: usize) -> (Color32, Piece, &'static str) {
     match i {
@@ -472,7 +495,7 @@ impl PyrApp {
             let near = next.starts_with("almost there");
             let to_go = next.split(" (pays").next().unwrap_or(&next).to_string();
             if x + room > on.right() + 70.0 {
-                let g = fitted(&p, &to_go, theme::bold_font(15.5), if near { col::GOLD2 } else { col::TEXT }, x + room - on.right() - 14.0, 1);
+                let g = whole(&p, &shorter(&to_go), theme::bold_font(15.5), if near { col::GOLD2 } else { col::TEXT }, x + room - on.right() - 14.0, 1);
                 p.galley(pos2(on.right() + 14.0, on.center().y - g.size().y / 2.0), g, col::TEXT);
             }
             let span = (me.level_to.saturating_sub(me.level_from)).max(1) as f32;
@@ -787,7 +810,7 @@ impl PyrApp {
         super::radial(p, pos2(r.left() + 24.0, r.center().y - 6.0), 46.0, c.color().gamma_multiply(0.28), Color32::TRANSPARENT);
         piece(p, which, Rect::from_center_size(pos2(r.left() + 24.0, r.center().y - 6.0), vec2(50.0, 50.0)), Color32::WHITE);
         let g = look::metal(p, pos2(r.left() + 60.0, r.center().y - 6.0), Align2::LEFT_CENTER, &c.name().to_uppercase(), theme::display_font("anton", 31.0), &look::GOLD, 0.45, None);
-        let sub = fitted(p, sub, theme::font(15.5), col::MUTED, r.right() - g.right() - 18.0, 1);
+        let sub = whole(p, &clauses(sub), theme::font(15.5), col::MUTED, r.right() - g.right() - 18.0, 1);
         p.galley(pos2(g.right() + 18.0, g.bottom() - sub.size().y + 2.0), sub, col::MUTED);
         look::flourish(p, r.left(), r.right(), r.bottom() - 3.0, c.color());
     }
@@ -829,7 +852,7 @@ pub fn part_head(ui: &mut egui::Ui, title: &str, sub: &str, button: Option<&str>
             clicked = look::gold_button(ui, br, ("part", title), b, 15.5).clicked();
             right = br.left() - 14.0;
         }
-        let sub = fitted(&p, sub, theme::font(15.0), col::MUTED, right - end, 1);
+        let sub = whole(&p, &clauses(sub), theme::font(15.0), col::MUTED, right - end, 1);
         p.galley(pos2(end, r.center().y - sub.size().y / 2.0 + 2.0), sub, col::MUTED);
     });
     ui.add_space(8.0);

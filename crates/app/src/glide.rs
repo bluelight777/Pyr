@@ -91,6 +91,8 @@ impl Glide {
             Event::PointerButton { button: PointerButton::Middle, pressed: false, .. } => {
                 if let Some(o) = &mut self.on {
                     o.held = false;
+                    // (egui takes a button's place as the pointer's: that's gone again after it.)
+                    o.hidden = false;
                     if o.went {
                         self.on = None;
                     }
@@ -134,7 +136,9 @@ impl Glide {
         let (ctx, list) = (ui.ctx().clone(), Id::new(("glide", salt)));
         // (The window's own passes, whichever page this is.)
         let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        // (Where there's nothing further down or up it doesn't begin: it only took the next click.)
         if self.on.is_none()
+            && ui.min_rect().height() > ui.clip_rect().height() + 1.0
             && let Some(mark) = Glide::pressed(ui)
         {
             let from = self.down_at.unwrap_or(mark);
@@ -190,6 +194,7 @@ mod tests {
         /// How many of its lines are pointed at.
         pointed: u32,
         shown: bool,
+        lines: usize,
     }
 
     impl Long {
@@ -205,7 +210,7 @@ mod tests {
                         return;
                     }
                     let out = list().show(ui, |ui| {
-                        for i in 0..400 {
+                        for i in 0..self.lines {
                             let line = ui.button(format!("line {i}")).on_hover_cursor(CursorIcon::PointingHand);
                             self.clicks += u32::from(line.clicked());
                             self.pointed += u32::from(line.hovered());
@@ -235,7 +240,7 @@ mod tests {
     fn long() -> Long {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let mut l = Long { ctx, glide: Glide::default(), time: 0.0, offset: 0.0, clicks: 0, pointed: 0, shown: true };
+        let mut l = Long { ctx, glide: Glide::default(), time: 0.0, offset: 0.0, clicks: 0, pointed: 0, shown: true, lines: 400 };
         l.wait(3);
         l
     }
@@ -301,7 +306,7 @@ mod tests {
         assert!(!l.ctx.input(|i| i.pointer.any_down()), "and nothing's held");
     }
 
-    /// What goes by under the pointer isn't pointed at; what's under it when it stops is.
+    /// What goes by under the pointer isn't pointed at, however long the button was down; what's under it when it stops is.
     #[test]
     fn nothing_is_pointed_at_on_the_way() {
         let mut l = long();
@@ -309,6 +314,8 @@ mod tests {
         l.wait(2);
         assert_eq!(l.pointed, 1);
         l.button(PointerButton::Middle, true, 20.0, 104.0);
+        // (A click's a tenth of a second.)
+        l.wait(6);
         l.button(PointerButton::Middle, false, 20.0, 104.0);
         for y in 0..40 {
             l.at(20.0, 120.0 + y as f32);
@@ -324,6 +331,26 @@ mod tests {
             on = on.max(l.pointed);
         }
         assert_eq!(on, 1);
+    }
+
+    /// In a list with no more to it than is seen there's nowhere to go: the next click's a click.
+    #[test]
+    fn a_short_list_stays_where_it_is() {
+        let mut l = long();
+        l.lines = 8;
+        l.wait(3);
+        l.at(20.0, 104.0);
+        l.button(PointerButton::Middle, true, 20.0, 104.0);
+        l.button(PointerButton::Middle, false, 20.0, 104.0);
+        for y in [100.0, 106.0, 112.0] {
+            l.at(20.0, y);
+            l.button(PointerButton::Primary, true, 20.0, y);
+            l.button(PointerButton::Primary, false, 20.0, y);
+            if y == 100.0 {
+                assert!(l.glide.on.is_none() && l.glide.ended_by.is_none());
+            }
+        }
+        assert!(l.clicks >= 2, "{}", l.clicks);
     }
 
     /// Held against either end of its list, it turns back at once.
