@@ -45,6 +45,8 @@ pub enum Tab {
     Staff,
     /// The control room (0.13.5): the Owner of the Game's, and whoever they let in.
     Cms,
+    /// Only the games, to pick one: what a page beside others begins with (0.16.30, `casino::pick`).
+    Games,
 }
 
 /// What a new table will be.
@@ -60,6 +62,15 @@ pub struct NewTable {
     pub bots: Vec<Option<newtable::Pick>>,
     /// The Which bot? window, open for a seat.
     pub picker: Option<newtable::Picker>,
+}
+
+impl PokerUi {
+    /// Off whatever this page was at, back to the casino's games: the lobby, or, on a page that began with them (`casino::pick`), the games to pick from.
+    pub(crate) fn to_the_games(&mut self) {
+        if self.tab != Tab::Games {
+            self.tab = Tab::Floor;
+        }
+    }
 }
 
 impl Default for NewTable {
@@ -137,6 +148,8 @@ pub struct PokerUi {
     pub burst: Option<crate::casino::levels::Burst>,
     /// A table of my own was just asked for (when): it's opened when it comes.
     pub awaiting_new: Option<Instant>,
+    /// The newest table there was as it was asked for: mine's one after it. (Sat at one of my own on another page already, that was taken for it.)
+    pub new_after: TableId,
     /// The table that's being opened, and since when: it comes when the server's answered, however far away that is.
     pub opening: Option<(TableId, Instant)>,
     /// I asked for a seat (the lobby's Sit down): offered one as soon as the table's here.
@@ -403,7 +416,7 @@ impl PyrApp {
     fn what_is_open(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
         if self.poker.awaiting_new.is_some()
             && let Some(mine) = s.me.as_ref()
-            && let Some((id, _)) = s.poker.tables.iter().rev().find(|(_, t)| t.view.owner == mine.user_id)
+            && let Some((id, _)) = s.poker.tables.iter().rev().find(|(id, t)| **id > self.poker.new_after && t.view.owner == mine.user_id && !self.elsewhere(|p| p.table == Some(**id)))
         {
             self.poker.awaiting_new = None;
             self.poker.table = Some(*id);
@@ -517,6 +530,10 @@ impl PyrApp {
             // (Taken out of it: back to the lobby.)
             self.poker.tab = Tab::Floor;
         }
+        if self.poker.tab == Tab::Games && self.split_now() == 1 {
+            // (The only page there is again: it's the lobby's.)
+            self.poker.tab = Tab::Floor;
+        }
         // The bar, first: the page is drawn over its foot (egui keeps 3 points past a scrolled
         // area's edge for what's in it, so a tile scrolled up reaches 3 into the bar), as 0.13.28's.
         let mut left = vec![Item::Lobby, Item::Games];
@@ -540,6 +557,7 @@ impl PyrApp {
             Tab::Me => Item::Profile,
             Tab::Staff => Item::Staff,
             Tab::Cms => Item::Cms,
+            Tab::Games => Item::Games,
         });
         let open = if self.poker.casino.games_menu { Some(Item::Games) } else if self.poker.casino.split_menu { Some(Item::Split) } else { self.poker.casino.size_menu.then_some(Item::Size) };
         let right = [Item::Split, Item::Size, Item::Keys, Item::Fairness];
@@ -552,6 +570,8 @@ impl PyrApp {
                 Item::Profile => Some(Tab::Me),
                 Item::Staff => Some(Tab::Staff),
                 Item::Cms => Some(Tab::Cms),
+                // (They're what's on it.)
+                Item::Games if self.poker.tab == Tab::Games => Some(Tab::Games),
                 Item::Games => {
                     self.poker.casino.games_menu = !self.poker.casino.games_menu;
                     None
@@ -606,6 +626,13 @@ impl PyrApp {
             // (The page's own width, kept for what's under today's missions: on a narrow window
             // they run past its edge, as 0.13.28's do, and mustn't widen the page with them.)
             let page_w = ui.available_width();
+            if self.poker.tab == Tab::Games {
+                ui.add_space(crate::casino::pick::TOP);
+                self.pick_a_game(ui, s);
+                ui.add_space(24.0);
+                self.ui.glide.here(ui, "casino");
+                return;
+            }
             ui.add_space(30.0);
             if let Some(me) = &s.poker.me {
                 self.me_card(ui, s, me.clone());
@@ -619,7 +646,7 @@ impl PyrApp {
             ui.add_space(18.0);
             let page = Rect::from_min_size(ui.cursor().min, vec2(page_w, f32::INFINITY));
             ui.scope_builder(egui::UiBuilder::new().max_rect(page).layout(*ui.layout()), |ui| match self.poker.tab {
-                Tab::Floor => self.casino_floor(ui, s),
+                Tab::Floor | Tab::Games => self.casino_floor(ui, s),
                 Tab::Vip => match s.poker.me.clone() {
                     Some(me) => self.vip_page(ui, s, &me),
                     None => self.casino_floor(ui, s),
@@ -699,9 +726,14 @@ impl PyrApp {
 
     /// The new table's window.
     pub(crate) fn start_a_table(&mut self, s: &ServerView) {
-        let mut n = NewTable::default();
-        n.name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
+        let n = NewTable { name: Self::a_name_of_mine(s), ..Default::default() };
         self.poker.new_table = Some(n);
+    }
+
+    /// What a table of mine's called: by my name, and which it is where I've others open.
+    fn a_name_of_mine(s: &ServerView) -> String {
+        let name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
+        another_name(name, |n| s.poker.lobby.iter().flatten().any(|t| t.name == n) || s.poker.tables.values().any(|t| t.view.name == n))
     }
 
     /// The table asked for in its window; it's opened as soon as it's there.
@@ -712,12 +744,12 @@ impl PyrApp {
         let who = n.bots.iter().enumerate().filter_map(|(i, b)| Some((i, b.as_ref()?.who.clone()?))).collect();
         self.engine.poker(&s.key, ToServer::Create { name: n.name.clone(), rules, bots, buy_in: BuyIn::default(), who });
         self.poker.awaiting_new = Some(Instant::now());
+        self.poker.new_after = s.poker.tables.keys().chain(s.poker.lobby.iter().flatten().map(|t| &t.id)).max().copied().unwrap_or(0);
     }
 
     /// The same with nothing asked (0.16.29, the Poker Room's Sit down): as the window has it to begin with, at stakes I can pay for.
     pub(crate) fn table_of_my_own(&mut self, s: &ServerView) {
-        let mut n = NewTable::default();
-        n.name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
+        let mut n = NewTable { name: Self::a_name_of_mine(s), ..Default::default() };
         let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
         while n.stakes > 0 && newtable::STAKES[n.stakes].1 * BuyIn::default().min_bb > chips {
             n.stakes -= 1;
@@ -972,6 +1004,14 @@ struct RowPlaces {
 /// As wide as "Close it now" is.
 const CLOSE_SURE: f32 = 123.0;
 
+/// `name`, or, with others called that already (`taken`), "… 2", "… 3".
+fn another_name(name: String, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(&name) {
+        return name;
+    }
+    (2..100).map(|k| format!("{name} {k}")).find(|n| !taken(n)).unwrap_or(name)
+}
+
 /// (How it plays is `pots` wide. What there's no room for isn't said: that first, then who's there.)
 fn row_places(r: Rect, closes: bool, pots: Option<f32>) -> RowPlaces {
     let join = Rect::from_min_size(pos2(r.right() - 122.0, r.center().y - 19.0), vec2(106.0, 38.0));
@@ -1001,6 +1041,17 @@ pub fn arc(p: &egui::Painter, c: egui::Pos2, r: f32, frac: f32, stroke: Stroke) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (0.16.30) Of my tables beside each other, which is which.
+    #[test]
+    fn each_of_my_tables_has_a_name_of_its_own() {
+        let named = |there: &[&str]| another_name("Blue's table".into(), |n| there.contains(&n));
+        assert_eq!(named(&[]), "Blue's table");
+        assert_eq!(named(&["Gonz's table"]), "Blue's table");
+        assert_eq!(named(&["Blue's table"]), "Blue's table 2");
+        assert_eq!(named(&["Blue's table", "Blue's table 3", "Blue's table 2"]), "Blue's table 4");
+        assert_eq!(named(&["Blue's table 2"]), "Blue's table");
+    }
 
     /// (Dec 25) "Close" lay over "Pots of 1.2K" for whoever made the table. At every width the casino's page has (584 and up), nothing
     /// in a table's row is over anything else, and its name always has room.

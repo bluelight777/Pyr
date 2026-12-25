@@ -53,6 +53,17 @@ pub fn frame(ctx: &eframe::egui::Context, last: Option<f32>) -> Frame {
     Frame(Some(Instant::now()))
 }
 
+/// Who asked for a frame on one of the casino's pages, where it's a page in the page (`casino::size`): counted with the window's own.
+pub fn page(ctx: &eframe::egui::Context, n: usize) {
+    if !on() {
+        return;
+    }
+    for c in ctx.repaint_causes() {
+        let file = c.file.rsplit(['/', '\\']).next().unwrap_or_default();
+        *kept().asked.entry(format!("[{n}] {file}:{} {}", c.line, c.reason)).or_default() += 1;
+    }
+}
+
 impl Drop for Frame {
     fn drop(&mut self) {
         if let Some(t) = self.0 {

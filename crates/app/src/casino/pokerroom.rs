@@ -59,7 +59,7 @@ fn round_the_table(day: u64, mine: Option<&'static Avatar>, n: usize) -> Vec<&'s
 }
 
 /// That line in fewer and fewer words, for a narrow page: a list without its last, or who's there without saying what they're doing.
-fn fewer(line: &str) -> Vec<String> {
+pub(super) fn fewer(line: &str) -> Vec<String> {
     let mut ways = vec![line.to_string()];
     for doing in [" ARE PLAYING NOW", " IS PLAYING NOW"] {
         if let Some(who) = line.strip_suffix(doing) {
@@ -95,7 +95,7 @@ pub(crate) fn free_seat(v: &pyr_poker::net::TableView, me: &str, bots: bool) -> 
 
 /// What's going on in there, in a line; and whether that's now. (People, by name, and never a bot as if it were one; nor me, as if I were
 /// somebody else.)
-fn going_on(tables: &[TableSummary], me: &str, name: impl Fn(&str) -> String) -> (bool, String) {
+pub(super) fn going_on(tables: &[TableSummary], me: &str, name: impl Fn(&str) -> String) -> (bool, String) {
     let all: Vec<(&TableSummary, lobby::Company)> = tables.iter().map(|t| (t, lobby::Company::at(t, me, &name))).collect();
     let mut names: Vec<String> = Vec::new();
     for n in all.iter().flat_map(|(_, w)| w.others.iter()) {
@@ -104,9 +104,11 @@ fn going_on(tables: &[TableSummary], me: &str, name: impl Fn(&str) -> String) ->
         }
     }
     let mine = all.iter().find(|(_, w)| w.me).map(|(t, _)| t.name.clone());
+    let seats = all.iter().filter(|(_, w)| w.me).count();
     // (whoever an older server only counts)
     let more = all.iter().filter(|(_, w)| w.others.is_empty() && !w.me).map(|(_, w)| w.people).sum::<usize>();
     match (names.len(), more, mine, tables.len()) {
+        (0, 0, Some(_), _) if seats > 1 => (true, format!("YOU'VE A SEAT AT {seats} TABLES")),
         (0, 0, Some(t), _) => (true, format!("YOU'VE A SEAT AT {}", t.to_uppercase())),
         (0, 0, None, 0) => (false, "HOLD'EM · OMAHA · BOUNTY · TOURNAMENTS".into()),
         (0, 0, None, 1) => (false, "ONE TABLE OPEN".into()),
@@ -128,8 +130,13 @@ fn part_of(p: &Painter, tex: egui::TextureId, at: Rect, r: Rect, round: CornerRa
 }
 
 impl PyrApp {
+    /// The tables there are that aren't on one of the pages beside this one: those are for whoever's at that page.
+    fn tables_not_beside(&self, s: &ServerView) -> Vec<TableSummary> {
+        s.poker.lobby.iter().flatten().filter(|t| !self.elsewhere(|p| p.table == Some(t.id))).cloned().collect()
+    }
+
     /// Straight to a seat.
-    fn sit_down(&mut self, s: &ServerView) {
+    pub(super) fn sit_down(&mut self, s: &ServerView) {
         // (Pressed twice: a table of my own's on its way already, and one will do.)
         if self.poker.awaiting_new.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5)) {
             return;
@@ -137,13 +144,14 @@ impl PyrApp {
         let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
         // (back to the seat I have, before another)
         let me = s.me.as_ref().map_or("", |m| m.user_id.as_str());
-        if let Some(id) = s.poker.lobby.as_deref().and_then(|t| my_seat(t, me)) {
+        let tables = self.tables_not_beside(s);
+        if let Some(id) = my_seat(&tables, me) {
             self.open_table(&s.key, id);
             return;
         }
         self.poker.sit_soon = true;
         let bots = s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE);
-        match s.poker.lobby.as_deref().and_then(|t| seat_for_me(t, chips, bots)).map(|t| t.id) {
+        match seat_for_me(&tables, chips, bots).map(|t| t.id) {
             Some(id) => self.open_table(&s.key, id),
             None => self.table_of_my_own(s),
         }
@@ -261,6 +269,7 @@ impl PyrApp {
         // What there is to do.
         let b = Rect::from_min_size(pos2(x, r.bottom() - 28.0 - 54.0), vec2(168.0, 54.0));
         let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
+        let tables = self.tables_not_beside(s);
         let seated = my_seat(&tables, my_id).and_then(|id| tables.iter().find(|t| t.id == id));
         let tip = match (seated, seat_for_me(&tables, chips, s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE))) {
             (Some(t), _) => format!("Your seat at {}", t.name),
@@ -441,6 +450,7 @@ mod tests {
         assert_eq!(on(&[with(&["u0", "u1"], table(1, 2, 0, 100)), with(&["u0"], table(2, 1, 0, 100))]).1, "PLAYER 0 AND PLAYER 1 ARE PLAYING NOW", "each once");
         // (Me by myself with bots: my seat, not somebody playing.)
         assert_eq!(on(&[with(&["me"], table(1, 1, 3, 100))]), (true, "YOU'VE A SEAT AT TABLE 1".to_string()));
+        assert_eq!(on(&[with(&["me"], table(1, 1, 3, 100)), with(&["me"], table(2, 1, 3, 100))]).1, "YOU'VE A SEAT AT 2 TABLES");
         assert_eq!(on(&[with(&["me", "u4"], table(1, 2, 3, 100))]).1, "PLAYER 4 IS PLAYING NOW");
         assert_eq!((my_seat(&[table(1, 1, 3, 100), with(&["u4", "me"], table(2, 2, 3, 100))], "me"), my_seat(&[table(1, 1, 3, 100)], "me")), (Some(2), None));
         // (An older server doesn't say who's a bot: how many people there are, then, and their names where there are no bots.)

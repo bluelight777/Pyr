@@ -100,7 +100,7 @@ impl PyrApp {
             self.engine.poker(key, pyr_poker::net::ToServer::Unwatch { table: old });
         }
         self.poker.tourney = None;
-        self.poker.tab = crate::poker::Tab::Floor;
+        self.poker.to_the_games();
         self.bj_table_leave();
         self.craps_table_leave();
         self.bac_table_leave();

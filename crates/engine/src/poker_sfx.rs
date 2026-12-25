@@ -148,6 +148,13 @@ pub enum Cue {
     DomShuffle,
 }
 
+impl Cue {
+    /// Whether it says I'm wanted at the table: it's my turn, or my time at it's running out. (The one thing that's heard from a table beside the one I'm at.)
+    pub fn calls_me(self) -> bool {
+        matches!(self, Cue::Turn | Cue::Hurry)
+    }
+}
+
 /// A small, fast noise (the same every time, so a sound is the same every time).
 struct Noise(u32);
 

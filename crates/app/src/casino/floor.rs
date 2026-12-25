@@ -70,7 +70,7 @@ fn game_card(g: Game, art: &str, badges: Vec<(&'static str, Color32)>) -> Card {
 
 /// A game's name on its tile, as 0.13.28 letters it: its lines, its display font (by its
 /// picture's name), and the studio under it.
-fn lettering(art: &str) -> (&'static [&'static str], &'static str, &'static str) {
+pub(super) fn lettering(art: &str) -> (&'static [&'static str], &'static str, &'static str) {
     const PYR: &str = "PYR ORIGINALS";
     const CHIMBITA: &str = "CHIMBITA GAMES";
     match art {
@@ -322,13 +322,7 @@ impl PyrApp {
         // Who's playing it now (from the server), if anybody is.
         let n = s.poker.casino.playing.get(&card.key).copied().unwrap_or(0);
         if n > 0 {
-            let g = p.layout_no_wrap(format!("{n} playing"), theme::bold_font(12.5), Color32::WHITE);
-            let w = g.size().x + 26.0;
-            let y = if at.x + w > r.right() - 8.0 { at.y + 24.0 } else { at.y };
-            let tag = Rect::from_min_size(pos2(r.right() - 10.0 - w, y), vec2(w, 19.0));
-            p.rect_filled(tag, CornerRadius::same(9), Color32::from_black_alpha(170));
-            p.circle_filled(tag.left_center() + vec2(10.0, 0.0), 3.5, SOMEONE);
-            p.galley(pos2(tag.left() + 18.0, tag.center().y - g.size().y / 2.0), g, Color32::WHITE);
+            playing(&p, r, at, n);
         }
         // Its name in its own lettering: as big as its lines leave it, at the poster's foot, the studio under it.
         let (lines, family, studio) = lettering(&card.art);
@@ -377,6 +371,17 @@ impl PyrApp {
             Opens::NewTable => self.start_a_table(s),
         }
     }
+}
+
+/// How many are playing a game now, at its poster's right: beside what else is on it, that ends at `at`, or under that.
+pub(super) fn playing(p: &egui::Painter, r: Rect, at: egui::Pos2, n: u32) {
+    let g = p.layout_no_wrap(format!("{n} playing"), theme::bold_font(12.5), Color32::WHITE);
+    let w = g.size().x + 26.0;
+    let y = if at.x + w > r.right() - 8.0 { at.y + 24.0 } else { at.y };
+    let tag = Rect::from_min_size(pos2(r.right() - 10.0 - w, y), vec2(w, 19.0));
+    p.rect_filled(tag, CornerRadius::same(9), Color32::from_black_alpha(170));
+    p.circle_filled(tag.left_center() + vec2(10.0, 0.0), 3.5, SOMEONE);
+    p.galley(pos2(tag.left() + 18.0, tag.center().y - g.size().y / 2.0), g, Color32::WHITE);
 }
 
 /// The poster of the game whose picture is `art`.

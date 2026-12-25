@@ -168,6 +168,9 @@ pub fn typing(ctx: &egui::Context) -> bool {
     ctx.wants_keyboard_input() || ctx.data(|d| d.get_temp::<u64>(typing_id())).is_some_and(|p| pass(ctx) <= p + 1)
 }
 
+/// Between one frame and the next asked for by one of several pages, at the least: with what a frame takes, about sixty a second.
+const BREATH: std::time::Duration = std::time::Duration::from_millis(7);
+
 /// Which of the casino's pages one is: the only one there is, or one of those beside each other (`split`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Place {
@@ -251,6 +254,8 @@ pub fn page_at(ui: &mut egui::Ui, place: Place, mut memory: Option<&mut egui::ut
         ctx.data_mut(|d| std::mem::swap(d, *m));
     }
     let done = eframe::inner::run(&ctx, input, |ctx| {
+        #[cfg(debug_assertions)]
+        crate::dev_times::page(ctx, place.n);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| page(ui));
         writes = ctx.wants_keyboard_input();
         for left in ctx.input(|i| keys(&i.events)) {
@@ -307,7 +312,10 @@ pub fn page_at(ui: &mut egui::Ui, place: Place, mut memory: Option<&mut egui::ut
     {
         // (egui takes a frame's time off a wait when it's asked for one, and the page's has had it taken off already: taken off twice, a page that wanted
         // twenty frames a second was drawn sixty times.)
-        ctx.request_repaint_after(v.repaint_delay + std::time::Duration::try_from_secs_f32(raw.predicted_dt).unwrap_or_default());
+        // (Of several, sixty times a second at the most: four of them take four times as long to lay out, and a wheel that turns on one is as good at sixty.
+        // At a hundred and twenty they had a processor to themselves. What's moved with the mouse is drawn as it moves.)
+        let wait = if place.beside { v.repaint_delay.max(BREATH) } else { v.repaint_delay };
+        ctx.request_repaint_after(wait + std::time::Duration::try_from_secs_f32(raw.predicted_dt).unwrap_or_default());
     }
 }
 

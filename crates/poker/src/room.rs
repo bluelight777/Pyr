@@ -304,11 +304,13 @@ pub struct Room {
     pub owner: String,
     pub buy_in: BuyIn,
     pub table: Table,
-    /// Who deals here (`avatars::DEALERS`): any of them, picked as it's made (`dealt_by`).
+    /// Who deals here (`avatars::DEALERS`): any of them, picked as it's made (`made_beside`).
     dealer: &'static str,
     meta: HashMap<usize, SeatMeta>,
     /// Who's sitting down where a bot's getting up, when the hand it's in is over.
     coming: BTreeMap<usize, Coming>,
+    /// The bots at the server's other tables as this one was made: sat here only when nobody else is free.
+    busy: Vec<String>,
     watchers: BTreeSet<String>,
     phase: Phase,
     next_hand: u64,
@@ -470,6 +472,7 @@ impl Room {
             dealer: crate::avatars::dealer(id).key,
             meta: HashMap::new(),
             coming: BTreeMap::new(),
+            busy: Vec::new(),
             watchers: BTreeSet::new(),
             phase: Phase::Idle { next: None },
             next_hand: 1,
@@ -633,8 +636,17 @@ impl Room {
 
     /// Any of the five is dealing here, by chance (0.16.29; Blue: "I want those dealers to change randomly... it could be any dealer when
     /// you spawn a new table"). By the table's number alone, a server's first table would have the same one each time it's started.
-    pub fn dealt_by(&mut self, chance: u64) {
-        self.dealer = crate::avatars::dealer(self.id ^ chance).key;
+    /// (0.16.30) With four of them beside each other it was the same man at three: it's one who isn't dealing at another of the server's tables (`others`), while
+    /// there is one; and whichever bots sit at those are the last to sit here.
+    pub fn made_beside<'a>(&mut self, others: impl Iterator<Item = &'a Room>, chance: u64) {
+        let mut at = vec![0; crate::avatars::DEALERS.len()];
+        for r in others {
+            if let Some(i) = crate::avatars::DEALERS.iter().position(|d| d.key == r.dealer) {
+                at[i] += 1;
+            }
+            self.busy.extend(r.table.seats.iter().enumerate().filter(|(i, _)| r.is_bot(*i)).filter_map(|(_, s)| Some(s.as_ref()?.name.clone())));
+        }
+        self.dealer = crate::avatars::dealer_among(self.id ^ chance, &at).key;
     }
 
     /// Sits a person down with chips already taken from their record (the caller gives them
@@ -710,6 +722,8 @@ impl Room {
             Some(n) => n.to_string(),
             None => {
                 let free: Vec<&&str> = names.iter().filter(|n| !sitting(n)).collect();
+                let idle: Vec<&&str> = free.iter().copied().filter(|n| !self.busy.iter().any(|b| b == *n)).collect();
+                let free = if idle.is_empty() { free } else { idle };
                 free.get(rng.below(free.len().max(1) as u32) as usize).map(|n| n.to_string()).unwrap_or_else(|| "Bot".into())
             }
         };

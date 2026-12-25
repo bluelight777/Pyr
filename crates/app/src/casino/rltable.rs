@@ -450,7 +450,9 @@ impl PyrApp {
         p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, if me { col::GOLD } else { Color32::from_white_alpha(26) }), StrokeKind::Inside);
         let mark = Rect::from_min_size(r.left_top() + vec2(8.0, 8.0), vec2(5.0, r.height() - 16.0));
         p.rect_filled(mark, theme::r(3), color);
-        let f = (r.height() * 0.32).clamp(13.0, 16.5);
+        // (Too low for two lines, on a small page: it's all on one, 0.16.30. The name lay over the row's edge and what's down under it.)
+        let low = r.height() < 28.0;
+        let f = if low { (r.height() * 0.66).clamp(10.0, 13.0) } else { (r.height() * 0.32).clamp(13.0, 16.5) };
         match seat {
             Some(x) => {
                 let face_c = pos2(mark.right() + 8.0 + r.height() * 0.32, r.center().y);
@@ -463,7 +465,7 @@ impl PyrApp {
                 }
                 let name = if x.name.chars().count() > 14 { format!("{}…", x.name.chars().take(13).collect::<String>()) } else { x.name.clone() };
                 let nx = face_c.x + fr + 9.0;
-                p.text(pos2(nx, r.center().y - f * 0.55), Align2::LEFT_CENTER, &name, theme::bold_font(f), if me { col::GOLD2 } else { col::TEXT });
+                let named = p.text(pos2(nx, r.center().y - if low { 0.0 } else { f * 0.55 }), Align2::LEFT_CENTER, &name, theme::bold_font(f), if me { col::GOLD2 } else { col::TEXT });
                 // What they have down, or how the spin went for them.
                 let called = shown.zip(since).is_some_and(|(_, t)| t >= rt::RESULT_S);
                 let (line, lc) = if called && rlroom::total(&x.last_chips) > 0 {
@@ -478,10 +480,12 @@ impl PyrApp {
                 } else {
                     ("no chips down".to_string(), Color32::from_white_alpha(110))
                 };
-                p.text(pos2(nx, r.center().y + f * 0.62), Align2::LEFT_CENTER, line, theme::font(f * 0.88), lc);
+                if !low {
+                    p.text(pos2(nx, r.center().y + f * 0.62), Align2::LEFT_CENTER, &line, theme::font(f * 0.88), lc);
+                }
                 let mut right = r.right() - 10.0;
                 if x.ready && v.stage == RlStage::Betting {
-                    let g = p.layout_no_wrap("READY".into(), theme::bold_font(f * 0.72), col::WIN);
+                    let g = if low { p.layout_no_wrap("✓".into(), theme::bold_font(f), col::WIN) } else { p.layout_no_wrap("READY".into(), theme::bold_font(f * 0.72), col::WIN) };
                     right -= g.size().x;
                     p.galley(pos2(right, r.center().y - g.size().y / 2.0), g, col::WIN);
                     right -= 8.0;
@@ -490,6 +494,7 @@ impl PyrApp {
                     let tag = Rect::from_min_size(pos2(right - f * 2.3, r.center().y - f * 0.6), vec2(f * 2.3, f * 1.2));
                     p.rect_filled(tag, theme::r(5), Color32::from_rgb(0x3d, 0x5f, 0xc4));
                     p.text(tag.center(), Align2::CENTER_CENTER, "BOT", theme::bold_font(f * 0.68), Color32::WHITE);
+                    right = tag.left() - 6.0;
                     let resp = ui.interact(r, ui.id().with(("rl-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that bets {}. It plays with the house's chips.", x.name, x.style));
                     resp.context_menu(|ui| {
                         crate::menu::style(ui);
@@ -498,6 +503,14 @@ impl PyrApp {
                             ui.close();
                         }
                     });
+                }
+                if low {
+                    // (What there's room for of it: all of it, or the chips alone. Whole, or not at all.)
+                    let short = line.split(" on ").next().unwrap_or_default().to_string();
+                    let ways = [line, short].map(|l| p.layout_no_wrap(l, theme::font(f * 0.92), lc));
+                    if let Some(g) = ways.into_iter().find(|g| named.right() + 7.0 + g.size().x <= right) {
+                        p.galley(pos2(named.right() + 7.0, r.center().y - g.size().y / 2.0), g, lc);
+                    }
                 }
             }
             None => {

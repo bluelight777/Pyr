@@ -815,9 +815,16 @@ fn mixed(n: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Who deals at a table: any of the five, by its number (and chance, as the server makes it: `Room::dealt_by`).
+/// Who deals at a table: any of the five, by its number (and chance, as the server makes it: `Room::made_beside`).
 pub fn dealer(table: TableId) -> &'static Avatar {
     &DEALERS[(mixed(table) % DEALERS.len() as u64) as usize]
+}
+
+/// The same, among those who are dealing at the fewest tables already (`at`: how many each of the five is).
+pub fn dealer_among(chance: u64, at: &[usize]) -> &'static Avatar {
+    let least = at.iter().min().copied().unwrap_or(0);
+    let free: Vec<&'static Avatar> = DEALERS.iter().zip(at).filter(|(_, n)| **n == least).map(|(d, _)| d).collect();
+    free[(mixed(chance) % free.len() as u64) as usize]
 }
 
 /// Whether it's the name of one of the bots ("Ace"; a second of them's "Ace 2").

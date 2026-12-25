@@ -701,3 +701,35 @@ fn a_seat_that_was_left_in_a_hand_costs_whoever_takes_it_nothing() {
         r.act(&uid, hand, a, now).unwrap();
     }
 }
+
+/// (0.16.30) Tables beside each other have a dealer each, and other bots, as long as there are enough of them; and which it is, is chance.
+#[test]
+fn tables_beside_each_other_have_people_of_their_own() {
+    let mut rng = Stream::new(seed_from(34));
+    let mut first = std::collections::BTreeSet::new();
+    for day in 0..60u64 {
+        let mut rooms: Vec<Room> = Vec::new();
+        for id in 1..=6 {
+            let mut r = Room::new(id, "Test", "alice", Rules::holdem(5, 10, 6), BuyIn::default()).unwrap();
+            r.made_beside(rooms.iter(), 1_766_000_000_000 + day * 86_400_123);
+            for seat in 1..4 {
+                r.add_bot(seat, Level::Regular, None, 0, &mut rng).unwrap();
+            }
+            rooms.push(r);
+        }
+        first.insert(rooms[0].dealer);
+        let dealers: std::collections::BTreeSet<&str> = rooms[..5].iter().map(|r| r.dealer).collect();
+        assert_eq!(dealers.len(), 5, "one's at two tables on day {day}");
+        // (Twenty names: six tables of three are eighteen of them.)
+        let names: Vec<String> = rooms.iter().flat_map(|r| r.table.seats.iter().flatten().map(|s| s.name.clone())).collect();
+        assert_eq!((names.len(), names.iter().collect::<std::collections::BTreeSet<_>>().len()), (18, 18), "day {day}: {names:?}");
+    }
+    assert_eq!(first.len(), 5, "only {first:?} ever deal at the first");
+    // With nobody idle left there's still somebody to sit.
+    let mut r = Room::new(9, "Test", "alice", Rules::holdem(5, 10, 9), BuyIn::default()).unwrap();
+    r.busy = ["Ace", "Blaze", "Cinder", "Dusk", "Ember", "Flint", "Gale", "Hex", "Ivy", "Jinx", "Koda", "Lux", "Moss", "Nova", "Onyx", "Pike", "Quill", "Rook", "Sage", "Tarn"].map(String::from).to_vec();
+    for seat in 0..9 {
+        r.add_bot(seat, Level::Regular, None, 0, &mut rng).unwrap();
+    }
+    assert!(r.table.seats.iter().flatten().all(|s| s.name != "Bot"));
+}

@@ -145,7 +145,7 @@ impl PyrApp {
                         self.engine.poker(&s.key, ToServer::TimeBomb { buy_in: v.rules.buy_in });
                         self.engine.poker(&s.key, ToServer::TourneyUnwatch { id });
                         self.poker.tourney = None;
-                        self.poker.tab = super::Tab::Floor;
+                        self.poker.to_the_games();
                     }
                 });
                 ui.add_space(16.0);

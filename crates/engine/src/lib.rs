@@ -2768,7 +2768,8 @@ impl Engine {
         });
     }
 
-    /// The games' sounds left out (`on`) till they aren't: a game beside the one I'm at is being drawn, and it's not that one I'm to hear.
+    /// The games' sounds left out (`on`) till they aren't: a game beside the one I'm at is being drawn, and it's not that one I'm to hear. (All but what calls
+    /// me there: it's my turn, my time's running out.)
     pub fn hush_games(&self, on: bool) {
         self.games_hushed.store(on, Ordering::Relaxed);
     }
@@ -2781,7 +2782,7 @@ impl Engine {
     /// `play_poker`, the sound starting `delay` seconds from now (0.13.28's table puts a hand's
     /// sounds a little apart: the blinds' chips after the deal, an action's after the board's card).
     pub fn play_poker_after(&self, cue: poker_sfx::Cue, pan: f32, volume: f32, delay: f32) {
-        if self.games_hushed.load(Ordering::Relaxed) {
+        if self.games_hushed.load(Ordering::Relaxed) && !cue.calls_me() {
             return;
         }
         let mut pcm = poker_sfx::render(cue, pan);
@@ -2798,12 +2799,10 @@ impl Engine {
     /// the ~40 ms the speakers already hold of the first (an action's knock then came 44 ms after
     /// the board's card it brought, where 0.13.28 lands it with the card's click).
     pub fn play_poker_set(&self, cues: &[(poker_sfx::Cue, f32, f32, f32)]) {
-        if self.games_hushed.load(Ordering::Relaxed) {
-            return;
-        }
+        let hushed = self.games_hushed.load(Ordering::Relaxed);
         let (games, device) = self.games_volume();
         let mut mix: Vec<f32> = Vec::new();
-        for &(cue, pan, volume, delay) in cues {
+        for &(cue, pan, volume, delay) in cues.iter().filter(|c| !hushed || c.0.calls_me()) {
             let pcm = poker_sfx::render(cue, pan);
             let lead = (delay.clamp(0.0, 2.0) * 48_000.0) as usize * 2;
             if mix.len() < lead + pcm.len() {

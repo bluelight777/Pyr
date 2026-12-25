@@ -42,6 +42,7 @@ pub mod keys;
 pub mod lobby;
 pub mod look;
 pub(crate) mod pages;
+pub mod pick;
 pub(crate) mod pokerroom;
 pub mod picker;
 pub mod menubar;
@@ -899,7 +900,7 @@ impl PyrApp {
         if look::dark_button(ui, back, "back", "‹ Casino", 16.0).clicked() {
             self.poker.casino.game = None;
             self.poker.casino.hold = None;
-            self.poker.tab = crate::poker::Tab::Floor;
+            self.poker.to_the_games();
             self.bj_table_leave();
             self.craps_table_leave();
             self.bac_table_leave();

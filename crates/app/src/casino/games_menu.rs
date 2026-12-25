@@ -144,6 +144,19 @@ fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
     [(Chapter::Slots, slots), (Chapter::Poker, poker), (Chapter::Tables, tables), (Chapter::Originals, originals)]
 }
 
+/// Every game of the house's that this server has, poker aside: its kind, its picture, and where it is. (The tables first, then Pyr's own, then the slots.)
+pub(super) fn every(s: &ServerView) -> Vec<(Chapter, String, super::floor::Opens)> {
+    let cols = columns(s);
+    let kinds = [Chapter::Tables, Chapter::Originals, Chapter::Slots];
+    let of = |kind: Chapter| cols.iter().filter(move |c| c.0 == kind).flat_map(|c| c.1.iter());
+    let to = |o: Opens| match o {
+        Opens::Game(g) => Some(super::floor::Opens::Game(g)),
+        Opens::Machine(m) => Some(super::floor::Opens::Machine(m)),
+        Opens::Lobby(_) => None,
+    };
+    kinds.into_iter().flat_map(|kind| of(kind).filter_map(move |e| Some((kind, e.art.clone(), to(e.opens)?)))).collect()
+}
+
 /// The room over the first headings, under the last lines, and between one row of chapters and the next.
 const HEAD: f32 = 62.0;
 const UNDER: f32 = 45.0;

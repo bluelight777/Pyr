@@ -14,12 +14,13 @@ use eframe::egui::util::IdTypeMap;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Order, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pyr_engine::state::{AppState, ServerView};
 use pyr_poker::casino::Game;
+use pyr_poker::casino::blackjack::Phase;
 use pyr_poker::casino::feature::Feature;
-use pyr_poker::net::{TourneyId, ToServer};
+use pyr_poker::net::{BjStage, ToServer, TourneyId};
 
 use super::{col, look, size};
 use crate::app::{Act, PyrApp};
-use crate::poker::PokerUi;
+use crate::poker::{PokerUi, Tab};
 use crate::theme;
 
 /// How many pages there are to choose from.
@@ -32,6 +33,8 @@ const LEAST: Vec2 = vec2(600.0, 420.0);
 const GAP: f32 = 6.0;
 /// How long an answer to a round that's been asked for is waited for, by whoever's next.
 const WAITS: Duration = Duration::from_secs(3);
+/// How high a game's controls are at its foot, with the air round them.
+const CONTROLS: f32 = 84.0;
 /// How high the strip is that says which there are, where there isn't room for all of them.
 const STRIP: f32 = 36.0;
 
@@ -142,7 +145,7 @@ fn carry(from: &mut PokerUi, to: &mut PokerUi) {
 }
 
 /// The games there's one table of at a time to be at: the house has me at one, whatever page I'm on.
-fn one_table(game: Game) -> bool {
+pub(super) fn one_table(game: Game) -> bool {
     matches!(game, Game::Blackjack | Game::Roulette | Game::Baccarat | Game::Craps | Game::Domino)
 }
 
@@ -195,7 +198,7 @@ impl PyrApp {
         self.split.aside = false;
     }
 
-    /// Has the casino in so many pages. More: the new ones begin at the lobby. Fewer: the one I'm at stays, and those next to it.
+    /// Has the casino in so many pages. More: the new ones begin with the games to pick from. Fewer: the one I'm at stays, and those next to it.
     pub(crate) fn split_to(&mut self, n: usize) {
         let (now, n) = (self.split_now(), n.clamp(1, MOST));
         if n == now || self.split.aside {
@@ -220,6 +223,9 @@ impl PyrApp {
                 self.split.kept[i] = None;
             }
             self.split.memory[i] = IdTypeMap::default();
+        }
+        for i in (now..n).filter(|i| *i != self.split.on) {
+            self.split.kept[i] = Some(Box::new(PokerUi { tab: Tab::Games, ..Default::default() }));
         }
         self.split.n = if n == 1 { 0 } else { n };
         if n == 1 {
@@ -388,6 +394,8 @@ impl PyrApp {
         ui.painter().rect_filled(area, CornerRadius::ZERO, Color32::from_rgb(0x07, 0x05, 0x06));
         let on = self.split.on;
         let mut over = 0.0f32;
+        // (How high what I'm betting with is, on each.)
+        let mut feet = [0.0f32; MOST];
         for (i, r) in &shown {
             let (i, r) = (*i, *r);
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("casino page", i)).max_rect(r));
@@ -400,6 +408,7 @@ impl PyrApp {
             let by = self.casino_by(r.size());
             self.poker.foot = 0.0;
             size::page_at(&mut child, size::Place { n: i, beside: true, hears: i == on }, Some(&mut memory), by, |ui| self.poker_page(ui, st, s, acts));
+            feet[i] = by * if self.poker.table.is_none() && self.poker.casino.game.is_some() { CONTROLS } else { self.poker.foot };
             // (Pyr's notices are at the window's foot, over whichever page is there.)
             if r.bottom() > area.bottom() - 2.0 {
                 over = over.max(self.poker.foot * by);
@@ -416,26 +425,28 @@ impl PyrApp {
             let (table, game) = (self.poker.table.take(), self.poker.casino.game.take());
             self.go_where(|p| if table.is_some() { p.table == table } else { p.table.is_none() && p.casino.game == game });
         }
-        // Round the one I'm at, gold; round one where it's my turn, brighter and dimmer.
+        // Round the one I'm at, gold; round one where it's my turn, a light that comes and goes, and a word over what I'd bet with. (Not on its bar: it lay on
+        // the buttons there.)
         let p = ui.painter().clone();
         for (i, r) in &shown {
             let mine = *i == self.split.on;
             let turn = !mine && self.split.kept[*i].as_ref().is_some_and(|p| my_turn(p, s));
-            let (wide, ink) = if mine {
-                (2.0f32, col::GOLD)
-            } else if turn {
-                ctx.request_repaint_after(Duration::from_millis(33));
-                (3.0, col::GOLD2.gamma_multiply(0.7 + 0.3 * (ctx.input(|i| i.time) as f32 * 5.2).sin()))
-            } else {
-                (1.0, col::GOLD_DARK.gamma_multiply(0.55))
-            };
-            p.rect_stroke(*r, CornerRadius::ZERO, Stroke::new(wide, ink), StrokeKind::Inside);
-            if turn {
-                let g = p.layout_no_wrap("YOUR TURN".into(), theme::display_font("bebas", 22.0), look::INK);
-                let tag = Rect::from_center_size(pos2(r.center().x, r.top() + 14.0), g.size() + vec2(26.0, 6.0));
-                p.rect_filled(tag, CornerRadius::same(8), col::GOLD2);
-                p.galley(tag.center() - g.size() / 2.0, g, look::INK);
+            if !turn {
+                let (wide, ink) = if mine { (2.0f32, col::GOLD) } else { (1.0, col::GOLD_DARK.gamma_multiply(0.55)) };
+                p.rect_stroke(*r, CornerRadius::ZERO, Stroke::new(wide, ink), StrokeKind::Inside);
+                continue;
             }
+            ctx.request_repaint_after(Duration::from_millis(33));
+            let beat = 0.5 + 0.5 * (ctx.input(|i| i.time) as f32 * 4.6).sin();
+            for (wide, k) in [(16.0f32, 0.10), (10.0, 0.16), (6.0, 0.28), (3.0, 1.0)] {
+                p.rect_stroke(*r, CornerRadius::ZERO, Stroke::new(wide, col::EMBER.gamma_multiply(k * (0.55 + 0.45 * beat))), StrokeKind::Inside);
+            }
+            let g = p.layout_no_wrap("YOUR TURN".into(), theme::display_font("bebas", 22.0), look::INK);
+            let size = g.size() + vec2(28.0, 8.0);
+            let tag = Rect::from_min_size(pos2(r.left() + 14.0, (r.bottom() - feet[*i] - 12.0 - size.y).max(r.top() + 14.0)), size);
+            p.add(egui::epaint::RectShape::filled(tag.expand(2.0), CornerRadius::same(10), col::EMBER.gamma_multiply(0.35 + 0.45 * beat)).with_blur_width(18.0));
+            super::vgrad_round(&p, tag, 8.0, col::GOLD2, col::GOLD);
+            p.galley(tag.center() - g.size() / 2.0 + vec2(0.0, 1.0), g, look::INK);
         }
         if let Some(strip) = strip {
             self.split_strip(ui, s, strip);
@@ -499,9 +510,19 @@ fn at_the_lobby(p: &PokerUi) -> bool {
     p.table.is_none() && p.tourney.is_none() && p.casino.game.is_none()
 }
 
-/// Whether it's my turn at the poker table a page is at.
+/// Whether it's my turn at the table a page is at, with the others there (or the house) waiting for me: at poker, at blackjack, at dominó.
 fn my_turn(page: &PokerUi, s: &ServerView) -> bool {
-    page.table.and_then(|id| s.poker.table(id)).is_some_and(|t| t.view.my_seat.is_some() && t.view.to_act == t.view.my_seat)
+    if let Some(id) = page.table {
+        return s.poker.table(id).is_some_and(|t| t.view.my_seat.is_some() && t.view.to_act == t.view.my_seat);
+    }
+    match page.casino.game {
+        Some(Game::Blackjack) => s.poker.bj.as_ref().is_some_and(|b| {
+            let v = &b.view;
+            v.my_seat.is_some() && v.stage == BjStage::Playing && v.round.as_ref().is_some_and(|r| r.to_act == v.my_seat && r.phase != Phase::Over)
+        }),
+        Some(Game::Domino) => s.poker.dom.as_ref().is_some_and(|d| d.view.my_seat.is_some() && d.view.hand.as_ref().is_some_and(|h| h.to_act == d.view.my_seat && h.over.is_none())),
+        _ => false,
+    }
 }
 
 /// What's on a page, in a word or two.

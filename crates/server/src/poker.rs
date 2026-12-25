@@ -34,7 +34,8 @@ pub mod props;
 
 /// The most tables a server keeps, and that one person can have made at once.
 pub const MAX_TABLES: usize = 40;
-pub const MAX_TABLES_EACH: usize = 3;
+/// (As many as the casino can show beside each other, 0.16.30.)
+pub const MAX_TABLES_EACH: usize = 4;
 /// A table nobody (no person) has sat at or watched for this long is closed.
 pub const EMPTY_CLOSE_MS: u64 = 30 * 60 * 1000;
 
@@ -554,7 +555,7 @@ impl Poker {
                 }
                 let id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let mut room = Room::new(id, &name, uid, rules, buy_in)?;
-                room.dealt_by(self.wall());
+                room.made_beside(st.rooms.values(), self.wall());
                 // The ones picked by name first, so that none of them is taken by an "anyone".
                 let named = |seat: usize| who.iter().find(|(s, _)| *s == seat).map(|(_, n)| n.as_str());
                 let (picked, anyone): (Vec<_>, Vec<_>) = bots.into_iter().partition(|(seat, _)| named(*seat).is_some());
