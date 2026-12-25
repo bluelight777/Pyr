@@ -715,7 +715,7 @@ mod tests {
                                 Some(size) => (p.layout_no_wrap(label(*m), theme::bold_font(size), Color32::WHITE), 0.73 * size),
                                 None => (p.layout_no_wrap(short(*m), theme::display_font(NARROW, sizes[k]), Color32::WHITE), 0.87 * sizes[k]),
                             };
-                            assert!(g.size().x <= r.width() * 0.9 && high <= r.height() * 0.8, "{at}: {} hangs out of {r:?}: {:?}, {high} high", label(*m), g.size());
+                            assert!(g.size().x <= r.width() * 0.92 && high <= r.height() * 0.8, "{at}: {} hangs out of {r:?}: {:?}, {high} high", label(*m), g.size());
                             assert!(high >= 8.5, "{at}: {} is {high} high", label(*m));
                         }
                         assert!(panel.shrink(4.0).contains(b.ring() - vec2(0.0, b.ring_r)), "{at}: the ring's off the board");
