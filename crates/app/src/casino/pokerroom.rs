@@ -295,7 +295,7 @@ impl PyrApp {
             self.poker.casino.jump = Some(super::games_menu::Jump::Chapter(super::games_menu::Chapter::Poker));
         }
         // (They breathe, and the lamp flickers.)
-        ctx.request_repaint_after(if self.ui.anim_on { super::lobby::PACE } else { Duration::from_millis(250) });
+        ctx.request_repaint_after(if self.ui.anim_on { super::pace::PACE } else { Duration::from_millis(250) });
     }
 }
 

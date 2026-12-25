@@ -81,6 +81,11 @@ pub fn one(p: &Painter, c: Pos2, r: f32, value: u64, lift: bool) {
     draw(p, c, r, &[value], STEP, "", 1.0);
 }
 
+/// A chip coming down onto a stack of `on` of them (the middle of the lowest's face at `c`), `k` of the way.
+pub fn landing(p: &Painter, c: Pos2, r: f32, value: u64, on: usize, k: f32) {
+    draw(p, c - vec2(0.0, (on as f32 * STEP + 1.1 * (1.0 - k)) * r), r, &[value], STEP, "", k);
+}
+
 fn draw(p: &Painter, c: Pos2, r: f32, chips: &[u64], step: f32, set: &str, solid: f32) {
     /// (`sharp::tex` makes nothing wider.)
     const WIDEST: f32 = 4096.0;

@@ -183,6 +183,73 @@ pub fn little(p: &Painter, c: Pos2, a: f32, b: f32, id: &str) {
     p.add(Shape::line((0..=STEPS).map(|i| on_oval(c, ca * 0.70, cb * 0.62, i as f32 / STEPS as f32 * TAU)).collect(), Stroke::new(1.0f32, ink)));
 }
 
+/// The table's far side from close to, as somebody stands at it: the rail across `r`, `wide` of it (its top at `r`'s own where `cx` is, a little nearer to
+/// either side of that), the brass along it, and the cloth (`tex`) before it, lit about `cx`. It thins out to nothing at the sides and the foot.
+pub fn ledge(p: &Painter, r: Rect, cx: f32, wide: f32, tex: &TextureHandle) {
+    const N: usize = 56;
+    let half = (cx - r.left()).max(r.right() - cx).max(1.0);
+    let x = |i: usize| r.left() + r.width() * i as f32 / N as f32;
+    let bow = |x: f32| 10.0 * ((x - cx) / half).powi(2);
+    let near = |x: f32| (-((x - cx) / (0.66 * half)).powi(2)).exp();
+    let there = |x: f32| smooth((x - r.left()) / 34.0) * smooth((r.right() - x) / 34.0);
+    let strip = |m: &mut Mesh, (y0, y1): (f32, f32), c0: &dyn Fn(f32) -> Color32, c1: &dyn Fn(f32) -> Color32| {
+        let base = m.vertices.len() as u32;
+        for i in 0..=N {
+            let x = x(i);
+            m.colored_vertex(pos2(x, r.top() + bow(x) + y0), c0(x).gamma_multiply(there(x)));
+            m.colored_vertex(pos2(x, r.top() + bow(x) + y1), c1(x).gamma_multiply(there(x)));
+            if i < N {
+                let k = base + 2 * i as u32;
+                m.add_triangle(k, k + 1, k + 2);
+                m.add_triangle(k + 1, k + 3, k + 2);
+            }
+        }
+    };
+    // The cloth: its own weave, its lit part under whoever's there, the rail's shadow along the top of it.
+    let (top, foot) = (wide + 3.0, r.height() + 10.0);
+    const DOWN: usize = 12;
+    let mut m = Mesh::with_texture(tex.id());
+    for j in 0..=DOWN {
+        let v = j as f32 / DOWN as f32;
+        for i in 0..=N {
+            let x = x(i);
+            let shade = 0.42 + 0.58 * smooth((v * (foot - top)) / 22.0);
+            let k = (0.34 + 0.86 * near(x)) * shade;
+            let g = (255.0 * k).min(255.0) as u8;
+            let c = Color32::from_rgb(g, g, g).gamma_multiply(there(x) * smooth((1.0 - v) / 0.42));
+            m.vertices.push(Vertex { pos: pos2(x, r.top() + bow(x) + top + v * (foot - top)), uv: pos2(0.5 + (x - cx) / 1000.0, 0.27 + 0.20 * v), color: c });
+            if i < N && j < DOWN {
+                let a = (j * (N + 1) + i) as u32;
+                let b = a + N as u32 + 1;
+                m.add_triangle(a, a + 1, b);
+                m.add_triangle(a + 1, b + 1, b);
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+    // The rail: as the table's, padded leather lit from over it.
+    let (leather, sheen, dark) = (Color32::from_rgb(0x2a, 0x1c, 0x16), Color32::from_rgb(0x92, 0x6c, 0x54), Color32::from_rgb(0x0c, 0x08, 0x07));
+    let lit = |k: f32| move |x: f32| mix(dark, mix(leather, sheen, k), 0.30 + 0.70 * near(x));
+    let edge = |_: f32| dark;
+    let mut m = Mesh::default();
+    strip(&mut m, (-7.0, 0.0), &|_| Color32::TRANSPARENT, &|_| Color32::from_black_alpha(120));
+    strip(&mut m, (0.0, 0.10 * wide), &edge, &lit(0.30));
+    strip(&mut m, (0.10 * wide, 0.36 * wide), &lit(0.30), &lit(1.0));
+    strip(&mut m, (0.36 * wide, 0.74 * wide), &lit(1.0), &lit(0.30));
+    strip(&mut m, (0.74 * wide, wide), &lit(0.30), &edge);
+    let (low, high) = (Color32::from_rgb(0x6a, 0x4a, 0x1e), Color32::from_rgb(0xff, 0xdc, 0x8c));
+    strip(&mut m, (wide - 0.5, wide + 1.2), &|x| mix(low, high, 0.15 + 0.85 * near(x)), &|x| mix(low, high, 0.10 + 0.75 * near(x)));
+    strip(&mut m, (wide + 1.2, wide + 3.4), &|x| mix(low, high, 0.10 + 0.75 * near(x)), &|x| mix(dark, low, 0.3 + 0.7 * near(x)));
+    p.add(Shape::mesh(m));
+    // Its stitches.
+    let mut at = r.left() + 8.0;
+    while at < r.right() - 8.0 {
+        let c = Color32::from_rgb(0xe8, 0xd2, 0xb0).gamma_multiply(0.24 * there(at) * (0.3 + 0.7 * near(at)));
+        p.line_segment([pos2(at, r.top() + bow(at) + 0.17 * wide), pos2(at + 6.0, r.top() + bow(at + 6.0) + 0.17 * wide)], Stroke::new(1.0f32, c));
+        at += 11.0;
+    }
+}
+
 /// The table: shadow, rail, trim, cloth (`tex`), the line where bets go, and the room's mark.
 pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle, mark: &str, rules: &str) {
     let rail = (a * 0.075).clamp(22.0, 40.0);

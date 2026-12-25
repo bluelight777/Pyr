@@ -132,10 +132,8 @@ impl PyrApp {
         p.text(pos2(cx, top + area.height() * 0.37), Align2::CENTER_CENTER, "BLACKJACK PAYS 3 TO 2", theme::bold_font(22.0), col::GOLD.gamma_multiply(0.55));
         p.text(pos2(cx, top + area.height() * 0.37 + 26.0), Align2::CENTER_CENTER, "Dealer stands on soft 17  ·  Insurance pays 2 to 1", theme::bold_font(13.0), Color32::from_white_alpha(70));
         // The shoe.
-        let shoe = Rect::from_center_size(pos2(area.right() - 110.0, top + 70.0), vec2(90.0, 64.0));
-        p.rect_filled(shoe.translate(vec2(0.0, 6.0)), theme::r(8), Color32::from_black_alpha(100));
-        p.rect_filled(shoe, theme::r(8), Color32::from_rgb(0x3a, 0x22, 0x14));
-        cards::back(&p, Rect::from_center_size(shoe.center() + vec2(-10.0, -4.0), vec2(44.0, 60.0)), "");
+        let shoe_at = pos2(area.right() - 110.0, top + 96.0);
+        super::art::shoe(&p, shoe_at, 46.0);
 
         let cw = (area.height() * 0.13).clamp(64.0, 110.0);
         let ch = cw * 1.4;
@@ -157,7 +155,6 @@ impl PyrApp {
                 self.poker.casino.sound_in(k as f32 * gap, Cue::Card, 0.3, 0.7);
             }
         }
-        let shoe_at = shoe.center();
         // The dealer's cards.
         let dy = top + 40.0 + ch / 2.0;
         let dn = dealer.len().max(if hole_hidden { 2 } else { 0 });

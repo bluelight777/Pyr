@@ -15,6 +15,7 @@ use super::reel_themes::THEMES;
 use super::look::{self, ROUND};
 use super::{col, hgrad, mix, sharp};
 use crate::app::PyrApp;
+use super::pace::PACE;
 use crate::poker::cards::chips_text;
 use crate::theme;
 
@@ -23,9 +24,6 @@ const MISSION: f32 = 124.0;
 /// Between the lobby's things, and from the page's edges.
 pub const GAP: f32 = 14.0;
 pub const SIDE: f32 = 28.0;
-/// How often the lobby's drawn while nothing's being done: its light moves, its films go on. (Thirty times a second: egui takes a frame's time off
-/// what it's asked for, and 33 of them had it drawn nearly sixty times.)
-pub const PACE: Duration = Duration::from_millis(50);
 
 /// The small solid pieces on the lobby's cards (`icons`, side by side).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

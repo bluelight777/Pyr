@@ -84,7 +84,7 @@ impl PyrApp {
             vgrad(&p, back, Color32::from_black_alpha(110), look::FOOT);
         }
         if self.ui.anim_on {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            ui.ctx().request_repaint_after(crate::casino::pace::PACE);
         }
         // The bar: the way back, what it's called, and what I can do.
         let bar = Rect::from_min_size(full.min, vec2(full.width(), 56.0));

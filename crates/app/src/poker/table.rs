@@ -173,7 +173,10 @@ impl PyrApp {
         let _ = st;
         let v = &t.view;
         let me = s.poker.me.clone();
-        ui.ctx().request_repaint_after(Duration::from_millis(33));
+        // (Chips on their way, cards being dealt and a win ask for their own frames; somebody all in has a fire going.)
+        let burning = v.seats.iter().flatten().any(|s| s.all_in && !s.folded);
+        let quick = Duration::from_millis(33);
+        ui.ctx().request_repaint_after(self.ui.stirred.next(Instant::now(), quick, if burning { quick } else { crate::casino::pace::PACE }));
         let full = ui.max_rect();
         let p = ui.painter().clone();
         // The bar along the top: the table, what it plays, the checks, and leaving.
@@ -1695,143 +1698,8 @@ impl PyrApp {
                 }
             }
         }
-        let bank = s.poker.me.as_ref().map(|m| m.chips).unwrap_or(0);
-        // (A tournament's table takes any stack: its most is a quarter of u64's, so this saturates.)
-        let (lo, hi) = (v.rules.big_blind.saturating_mul(v.buy_in.min_bb), v.rules.big_blind.saturating_mul(v.buy_in.max_bb));
-        // (Asked at another table, and left open there: that's not the one being looked at.)
-        self.poker.buy_in = self.poker.buy_in.filter(|b| b.0 == v.id);
-        if let Some((table, seat, mut chips)) = self.poker.buy_in {
-            use crate::casino::{col, look};
-            let mut sit = false;
-            let known = self.plays_as(s).is_some();
-            let picking = self.poker.cast.one.is_some() || self.poker.cast.all;
-            let top = hi.min(bank);
-            let enough = top >= lo;
-            let bb = v.rules.big_blind.max(1);
-            let size = vec2(480.0, 90.0 + if known { 132.0 } else { 0.0 } + if enough { 214.0 } else { 120.0 });
-            let open = look::window(ctx, page, "sit-down", size, "TAKE A SEAT", &format!("{} · {}", v.name, v.rules.name()), |ui, r| {
-                let mut y = r.top();
-                if known {
-                    // (Whoever I play as rises out of their row, a little over its top.)
-                    let row = Rect::from_min_size(pos2(r.left(), y + 22.0), vec2(r.width(), 92.0));
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(row), |ui| self.who_i_am(ui, s, r.width()));
-                    y = row.bottom() + 18.0;
-                }
-                let p = ui.painter().clone();
-                if !enough {
-                    let words = format!("This table needs {} chips to sit down, and you have {}. Take the daily chips in the lobby, or find a table with smaller blinds.", chips_text(lo), chips_text(bank));
-                    let g = p.layout(words, theme::font(15.5), col::TEXT, r.width());
-                    p.galley(pos2(r.left(), y + 6.0), g, col::TEXT);
-                    return;
-                }
-                chips = chips.clamp(lo, top);
-                let n = look::metal(&p, pos2(r.left(), y + 20.0), Align2::LEFT_CENTER, &chips_text(chips), theme::display_font("anton", 36.0), &look::GOLD, 0.5, None);
-                p.text(pos2(n.right() + 12.0, y + 24.0), Align2::LEFT_CENTER, format!("chips · {} big blinds", chips / bb), theme::font(15.0), col::MUTED);
-                p.text(pos2(r.right(), y + 24.0), Align2::RIGHT_CENTER, format!("You have {}", chips_text(bank)), theme::font(15.0), col::MUTED);
-                // As many as I like, in whole big blinds.
-                let span = (top - lo).max(1) as f32;
-                let mut k = (chips - lo) as f32 / span;
-                if look::slider(ui, Rect::from_min_size(pos2(r.left() + 12.0, y + 50.0), vec2(r.width() - 24.0, 24.0)), "chips", &mut k) {
-                    chips = (((lo as f32 + k * span) / bb as f32).round() as u64 * bb).clamp(lo, top);
-                }
-                // Or the least, the usual, the most.
-                let usual = (100 * bb).clamp(lo, top);
-                let w = (r.width() - 20.0) / 3.0;
-                for (i, (name, much)) in [("Least", lo), ("100 big blinds", usual), ("Most", top)].into_iter().enumerate() {
-                    let b = Rect::from_min_size(pos2(r.left() + i as f32 * (w + 10.0), y + 88.0), vec2(w, 38.0));
-                    if look::dark_button(ui, b, ("chips", i), name, 15.0).on_hover_text(format!("{} chips", chips_text(much))).clicked() {
-                        chips = much;
-                    }
-                }
-                let b = Rect::from_min_max(pos2(r.left(), r.bottom() - 52.0), r.max);
-                sit = look::gold_button(ui, b, "sit", &format!("Sit down with {}", chips_text(chips)), 18.0).clicked() || (!picking && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
-            });
-            if sit {
-                self.engine.poker(&s.key, ToServer::Sit { table, seat, chips });
-                self.poker.buy_in = None;
-            } else {
-                self.poker.buy_in = open.then_some((table, seat, chips));
-            }
-        }
-        // Add chips (0.13.22), as 0.13.28's: the most this table allows less my stack (and what's
-        // waiting), in one click, by 20, 50 or 100 big blinds, or as many as I like; in a hand
-        // they wait on my seat till it's over; and Auto top-up.
-        if let Some((table, chips)) = self.poker.top_up {
-            let Some(mine) = v.my_seat.and_then(|m| v.seats[m].as_ref()).filter(|_| table == v.id && v.tourney.is_none()) else {
-                self.poker.top_up = None;
-                return;
-            };
-            let have = mine.stack + mine.pending;
-            let can = hi.saturating_sub(have).min(bank);
-            let in_hand = v.hand.is_some() && mine.in_hand;
-            let bb = v.rules.big_blind.max(1);
-            let mut chips = if chips == 0 { can } else { chips.min(can) };
-            let mut open = true;
-            let mut add = None;
-            let auto_was = self.engine.auto_top_up();
-            let mut auto = auto_was;
-            crate::casino::look::win(ctx, "add-chips", "Add chips", 420.0, &mut open, |w| w.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)), |ui| {
-                use crate::casino::look;
-                let w = ui.available_width();
-                let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
-                for (i, (much, what)) in [(have, "at the table"), (bank, "yours to add"), (hi, "the most here")].into_iter().enumerate() {
-                    let x = r.left() + i as f32 * w / 3.0;
-                    ui.painter().text(pos2(x, r.top() + 12.0), Align2::LEFT_CENTER, chips_text(much), theme::bold_font(20.0), if i == 0 { col::GOLD2 } else { look::SAID });
-                    ui.painter().text(pos2(x, r.top() + 35.0), Align2::LEFT_CENTER, what, theme::font(14.0), look::QUIET);
-                }
-                ui.add_space(6.0);
-                if can > 0 {
-                    let words = format!("Top up to {} (+{})", chips_text(have + can), chips_text(can));
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
-                    if look::gold_button(ui, r, "top-up", &words, 17.0).clicked() {
-                        add = Some(can);
-                    }
-                    ui.add_space(2.0);
-                    let some: Vec<u64> = [20, 50, 100].into_iter().filter(|n| n * bb < can).collect();
-                    if !some.is_empty() {
-                        let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
-                        let each = (w - 8.0 * (some.len() - 1) as f32) / some.len() as f32;
-                        for (i, n) in some.iter().enumerate() {
-                            let at = Rect::from_min_size(pos2(r.left() + i as f32 * (each + 8.0), r.top()), vec2(each, r.height()));
-                            if look::dark_button(ui, at, ("add", *n), &format!("+{n} blinds"), 15.0).on_hover_text(format!("{} chips", chips_text(n * bb))).clicked() {
-                                add = Some(n * bb);
-                            }
-                        }
-                    }
-                    // (Or as many as I like, in whole big blinds but for the last of them.)
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-                    let button = Rect::from_min_max(pos2(r.right() - 130.0, r.top() + 1.0), pos2(r.right(), r.bottom() - 1.0));
-                    let mut k = chips as f32 / can as f32;
-                    if look::slider(ui, Rect::from_min_max(pos2(r.left() + 12.0, r.center().y - 12.0), pos2(button.left() - 24.0, r.center().y + 12.0)), "add", &mut k) {
-                        chips = if k >= 1.0 { can } else { ((k * can as f32 / bb as f32).round() as u64 * bb).clamp(bb.min(can), can) };
-                    }
-                    if look::dark_button(ui, button, "add-these", &format!("Add {}", chips_text(chips)), 15.0).clicked() {
-                        add = Some(chips);
-                    }
-                } else {
-                    let why = if have >= hi { "You have as many chips here as the table allows." } else { "You have no chips left to add: take the daily chips in the lobby." };
-                    ui.label(RichText::new(why).color(look::SAID));
-                }
-                if in_hand {
-                    ui.label(RichText::new("You're in a hand: they go on your stack when it's over.").size(14.0).color(look::QUIET));
-                }
-                ui.add_space(4.0);
-                let (r, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::hover());
-                look::switch(ui, r, "auto-top-up", &mut auto, "Auto top-up", "Keeps your stack at the table's most");
-                resp.on_hover_text("Chips go on from yours whenever your stack is lower (after the hand, if you're in one), and you're bought back in if it's gone.");
-            });
-            if auto != auto_was {
-                self.engine.set_auto_top_up(auto);
-                self.poker.auto_topped = None;
-                self.toast(if auto { "Auto top-up: your stack's kept at the table's most" } else { "Auto top-up is off" }, false);
-            }
-            if let Some(chips) = add.filter(|&c| c > 0) {
-                self.engine.poker(&s.key, ToServer::TopUp { table, chips });
-                self.poker.top_up = None;
-            } else {
-                self.poker.top_up = open.then_some((table, chips));
-            }
-        }
+        self.sit_window(ctx, page, s, t);
+        self.top_up_window(ctx, page, s, t);
         // Auto top-up (0.13.22): kept at the table's most, topped up as soon as I'm not in a hand
         // (0.13.28 sends it then: after the hand, or on coming to the table).
         if self.engine.auto_top_up()
@@ -1841,6 +1709,7 @@ impl PyrApp {
             && !(v.hand.is_some() && mine.in_hand)
         {
             let have = mine.stack + mine.pending;
+            let (hi, bank) = (v.rules.big_blind.saturating_mul(v.buy_in.max_bb), s.poker.me.as_ref().map_or(0, |m| m.chips));
             let want = hi.saturating_sub(have).min(bank);
             let state = (v.id, v.hand, have);
             if want > 0 && self.poker.auto_topped != Some(state) {

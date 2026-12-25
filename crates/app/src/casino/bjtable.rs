@@ -30,7 +30,7 @@ const CIRCLES: [(f32, f32); SEATS] = [(1052.5, 338.7), (969.8, 451.8), (842.1, 5
 const CIRCLE_R: f32 = 31.0;
 /// The dealer's cards (under the chip tray), and the shoe they come out of.
 const DEALER_AT: (f32, f32) = (688.0, 292.0);
-const SHOE_AT: (f32, f32) = (978.0, 178.0);
+const SHOE_AT: (f32, f32) = (978.0, 204.0);
 /// The dealer among the seats (in the cards' keys).
 const DEALER: u8 = u8::MAX;
 /// Between cards as they're dealt; the dealer's draws come slower; a card's slide.
@@ -343,11 +343,7 @@ impl PyrApp {
         p.text(fit.at((688.0, 428.0)), Align2::CENTER_CENTER, "Dealer stands on soft 17  ·  Insurance pays 2 to 1", theme::bold_font((15.0 * k).max(12.0)), Color32::from_white_alpha(100));
         // The shoe.
         let shoe = fit.at(SHOE_AT);
-        let shoe_r = Rect::from_center_size(shoe, vec2(84.0, 58.0) * k);
-        p.rect_filled(shoe_r.translate(vec2(0.0, 5.0 * k)), theme::r(8), Color32::from_black_alpha(120));
-        vgrad(&p, shoe_r, Color32::from_rgb(0x4a, 0x2c, 0x18), Color32::from_rgb(0x22, 0x12, 0x08));
-        p.rect_stroke(shoe_r, theme::r(8), Stroke::new(1.0f32, col::GOLD_DARK), StrokeKind::Inside);
-        cards::back(&p, Rect::from_center_size(shoe + vec2(-9.0, -3.0) * k, vec2(40.0, 56.0) * k), "");
+        super::art::shoe(&p, shoe, 42.0 * k);
 
         self.bj_tables_strip(ui, s, strip, &tables, at);
         let Some(live) = live else {

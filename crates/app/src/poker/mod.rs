@@ -4,6 +4,7 @@
 
 pub mod bomb;
 pub mod bounty;
+pub mod buyin;
 pub mod cards;
 pub mod cast;
 pub mod cms;
@@ -284,6 +285,8 @@ impl PyrApp {
         if at_table || matches!(self.poker.casino.game, Some(pyr_poker::casino::Game::Blackjack | pyr_poker::casino::Game::Roulette | pyr_poker::casino::Game::Baccarat | pyr_poker::casino::Game::Craps | pyr_poker::casino::Game::Domino)) {
             self.casino_chat_ui(ui, st, s, whole);
         }
+        // (0.16.29: at a poker table and in the lobby too. Picking who to play as there was heard at the next game I opened.)
+        self.casino_sounds();
     }
 
     fn poker_page_inner(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
@@ -551,7 +554,7 @@ impl PyrApp {
         }
         // (Its light's seen moving, see `poker_page`.)
         if self.ui.anim_on {
-            ctx.request_repaint_after(crate::casino::lobby::PACE);
+            ctx.request_repaint_after(crate::casino::pace::PACE);
         }
         let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(page));
         let mut scroll = egui::ScrollArea::vertical().id_salt(("casino-page", self.poker.tab as u8)).auto_shrink([false, false]);

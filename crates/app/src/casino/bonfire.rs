@@ -226,7 +226,7 @@ impl PyrApp {
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Every bet you make feeds the fire. Once a day it's lit: half of it goes to one of you, a tenth each to three more, and a fiftieth each to ten. Click for how it works, and who's thrown the most.").clicked() {
             self.poker.casino.bonfire.panel = true;
         }
-        ctx.request_repaint_after(if soon { super::lobby::PACE } else { Duration::from_millis(250) });
+        ctx.request_repaint_after(if soon { super::pace::PACE } else { Duration::from_millis(250) });
     }
 
     /// The Bonfire's window: how it works, who's thrown the most embers, the last fire's

@@ -684,12 +684,42 @@ fn said(resp: &Response, text: &str) {
 
 // ---- Windows ----
 
+/// How long whatever this is has been up, in seconds: from the frame it was first drawn in, or drawn again after it was gone. (egui's own `animate_bool`
+/// is there at once the first time it's asked.)
+pub fn up_for(ctx: &egui::Context, id: egui::Id) -> f32 {
+    let (now, pass) = (ctx.input(|i| i.time), super::size::pass(ctx));
+    ctx.data_mut(|d| {
+        let kept = d.get_temp_mut_or_insert_with(id, || (now, pass));
+        if kept.1 + 1 < pass {
+            kept.0 = now;
+        }
+        kept.1 = pass;
+        (now - kept.0) as f32
+    })
+}
+
+/// How far it's come in, over `secs`: quickly at first, and there's a frame for each step of it.
+pub fn coming(ctx: &egui::Context, id: egui::Id, secs: f32) -> f32 {
+    let k = (up_for(ctx, id) / secs).min(1.0);
+    if k < 1.0 {
+        ctx.request_repaint();
+    }
+    1.0 - (1.0 - k).powi(3)
+}
+
 /// A window of the casino's in the middle of `page`, `size` big, the page dimmed behind it: its name in metal, a line under that, a cross to
 /// shut it (or Esc, or a click beside it), and `inside` in what's left. Whether it's still open.
 pub fn window(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec2, name: &str, about: &str, inside: impl FnOnce(&mut egui::Ui, Rect)) -> bool {
+    window_whole(ctx, page, id, size, name, about, 1.0, |ui, r| inside(ui, Rect::from_min_max(r.min + vec2(26.0, 90.0), r.max - vec2(26.0, 26.0))))
+}
+
+/// The same, with all of it to draw on: `inside` is given the whole window, and its name, the line under that (over so much of the window's width) and the
+/// cross go over what's there.
+#[allow(clippy::too_many_arguments)]
+pub fn window_whole(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec2, name: &str, about: &str, over: f32, inside: impl FnOnce(&mut egui::Ui, Rect)) -> bool {
     let size = size.min(page.size() - vec2(16.0, 16.0)).max(vec2(260.0, 160.0));
-    let come = ctx.animate_bool_with_time(egui::Id::new((id, "come")), true, 0.14);
-    let r = Rect::from_center_size(page.center() + vec2(0.0, 10.0 * (1.0 - come)), size);
+    let come = coming(ctx, egui::Id::new((id, "up")), 0.18);
+    let r = Rect::from_center_size(page.center() + vec2(0.0, 14.0 * (1.0 - come)), size);
     let mut open = true;
     egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(page);
@@ -700,11 +730,11 @@ pub fn window(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec2, nam
         ui.set_opacity(come);
         let p = ui.painter().clone();
         panel(&p, r, ROUND, col::GOLD, 0.30);
+        inside(ui, r);
         metal(&p, r.left_top() + vec2(26.0, 38.0), Align2::LEFT_CENTER, name, theme::display_font("anton", 28.0), &GOLD, 0.7, None);
-        let g = super::lobby::fitted(&p, about, theme::font(15.0), col::MUTED, r.width() - 52.0, 1);
+        let g = super::lobby::fitted(&p, about, theme::font(15.0), col::MUTED, r.width() * over - 52.0, 1);
         p.galley(r.left_top() + vec2(26.0, 66.0 - g.size().y / 2.0), g, col::MUTED);
         let shut = cross(ui, Rect::from_center_size(r.right_top() + vec2(-32.0, 32.0), vec2(34.0, 34.0)));
-        inside(ui, Rect::from_min_max(r.min + vec2(26.0, 90.0), r.max - vec2(26.0, 26.0)));
         if shut.clicked() || beside.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             open = false;
         }
@@ -877,6 +907,27 @@ pub fn line_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
     gold_button(ui, r, ("line", text), text, 15.0).clicked()
 }
 
+/// One of a few to pick from: what it is, and how much of it, on lacquer; `lit` while it's the one.
+pub fn pick(ui: &mut egui::Ui, r: Rect, id: impl Hash, name: &str, much: &str, lit: bool) -> Response {
+    let resp = ui.interact(r, ui.id().with(("pick", id)), Sense::click());
+    let on = ui.ctx().animate_bool_with_time(resp.id.with("lit"), lit, 0.14);
+    let p = ui.painter();
+    if on > 0.0 {
+        p.add(egui::epaint::RectShape::filled(r.expand(1.0), CornerRadius::same(13), col::GOLD.gamma_multiply(0.30 * on)).with_blur_width(14.0));
+    }
+    let hot = dark_face(p, &resp, r, 12.0);
+    if on > 0.0 {
+        let on_it = |x: f32, y: f32| mix(Color32::TRANSPARENT, Color32::from_rgb(214, 134, 40), 0.26 * on * (1.0 - y) + 0.20 * on * sheen(r, x, y));
+        fill(p, r, 12.0, 16, on_it);
+        gold_rim(p, r, 12.0, 1.0 + 0.75 * on, on);
+    }
+    let down = vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 });
+    p.text(pos2(r.center().x, r.top() + r.height() * 0.30) + down, Align2::CENTER_CENTER, name, theme::font(14.0), mix(QUIET, Color32::WHITE, 0.5 * on.max(hot)));
+    p.text(pos2(r.center().x, r.top() + r.height() * 0.67) + down, Align2::CENTER_CENTER, much, theme::bold_font(18.0), mix(col::GOLD2, Color32::WHITE, 0.7 * hot));
+    said(&resp, &format!("{name}, {much}"));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// The cross that shuts something.
 pub fn cross(ui: &mut egui::Ui, x: Rect) -> Response {
     let resp = ui.interact(x, ui.id().with("shut"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close (Esc)");
@@ -1027,6 +1078,34 @@ mod tests {
             let code = if name == "casino/size" { code.split("#[cfg(test)]").next().unwrap_or_default() } else { code };
             assert!(!code.contains("egui::Window::new(") && !code.contains("egui::Modal::new("), "{name} opens one of its own");
             assert!(!code.contains("primary_button(") && !code.contains("dialogs::title("), "{name} has Pyr's own in it");
+        }
+    }
+
+    /// A window of the casino's comes in, each time it's opened, and is there from then on. (It was there at once: egui's own way of doing that begins at the
+    /// end the first time, and whoever wrote it never saw it move.)
+    #[test]
+    fn a_window_comes_in_each_time_its_opened() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut at = 0.0;
+        let mut frame = |open: bool, after: f64| {
+            at += after;
+            let mut come = None;
+            let _ = ctx.run(egui::RawInput { time: Some(at), ..Default::default() }, |ctx| {
+                if open {
+                    come = Some(coming(ctx, egui::Id::new("a window"), 0.18));
+                }
+            });
+            come
+        };
+        for time in ["the first time", "once more"] {
+            assert_eq!(frame(true, 0.016), Some(0.0), "{time}");
+            let on_the_way: Vec<f32> = (0..4).map(|_| frame(true, 0.03).unwrap()).collect();
+            assert!(on_the_way.windows(2).all(|w| w[0] < w[1]) && on_the_way[0] > 0.1 && on_the_way[3] < 1.0, "{time}: {on_the_way:?}");
+            assert_eq!(frame(true, 0.2), Some(1.0), "{time}");
+            assert_eq!(frame(true, 5.0), Some(1.0), "{time}");
+            assert_eq!(frame(false, 0.016), None);
+            assert_eq!(frame(false, 0.016), None);
         }
     }
 

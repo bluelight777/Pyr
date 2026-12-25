@@ -427,7 +427,7 @@ impl PyrApp {
         // scrolls: Auto play's was under the page's edge with the casino made bigger, and it went on betting with no way to stop it.
         let tall = if self.poker.casino.plinko.auto_tab { AUTO_TALL } else { MANUAL_TALL };
         let button = if r.height() >= tall {
-            let y = self.plinko_options(ui, s, r);
+            let y = self.plinko_options(ui, r);
             Rect::from_min_size(pos2(x, y + 1.0), vec2(w, 54.0))
         } else {
             let button = Rect::from_min_size(pos2(x, r.bottom() - 16.0 - 54.0), vec2(w, 54.0));
@@ -435,7 +435,7 @@ impl PyrApp {
             let mut top = ui.new_child(egui::UiBuilder::new().max_rect(over));
             egui::ScrollArea::vertical().id_salt("pk-options").auto_shrink([false, false]).show(&mut top, |ui| {
                 let from = ui.max_rect().min - vec2(0.0, 8.0);
-                let y = self.plinko_options(ui, s, Rect::from_min_size(from, vec2(r.width(), tall)));
+                let y = self.plinko_options(ui, Rect::from_min_size(from, vec2(r.width(), tall)));
                 ui.allocate_rect(Rect::from_min_max(from + vec2(0.0, 8.0), pos2(from.x + r.width(), y)), Sense::hover());
             });
             button
@@ -450,14 +450,13 @@ impl PyrApp {
     }
 
     /// Everything in the panel over its big button; how far down that goes.
-    fn plinko_options(&mut self, ui: &mut egui::Ui, s: &ServerView, r: Rect) -> f32 {
+    fn plinko_options(&mut self, ui: &mut egui::Ui, r: Rect) -> f32 {
         let p = ui.painter().clone();
         let x = r.left() + 20.0;
         let w = r.width() - 40.0;
         let mut y = r.top() + 20.0;
         // (Boxes a pixel lower than the words' rows would put them: 0.13.28's, measured.)
         let at = |x: f32, y: f32| pos2(x, y + 1.0);
-        let busy = self.poker.casino.busy();
         let pill = |ui: &mut egui::Ui, id: &str, rect: Rect, text: &str, on: bool, size: f32| -> egui::Response {
             if on { look::gold_button(ui, rect, ("pk", id), text, size) } else { look::dark_button(ui, rect, ("pk", id), text, size) }
         };

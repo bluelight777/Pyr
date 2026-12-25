@@ -762,6 +762,22 @@ And what he asked for the same day:
   clear of a table's bets (`notices_over`). The gifts and the rest come from the engine as what they are, not as a sentence (`poker::Notice`), each
   told once whatever comes between (`poker::Telling`). Two soft bells with what's won (`Cue::Earned`), and the level's and tier's sounds are a little
   quieter than they were first made.
+- **Buying in is a moment** (`poker::buyin`). Blue, Dec 25, of 0.16.28's Sit down (a box with a slider in it): "I don't like this sitdown menu, make it look
+  much better"; and of the first of it in the casino's look, "nice". It's the seat as it'll be: whoever I play as at the rail with the hall behind them
+  (nobody chosen: three of the sixty-five, another three each day, and "Who will you be?"), and the chips I'm putting down before them, a pile that grows
+  one chip at a time as I drag, heard as they land. More chips are always more on the felt (`pile`, tried at every table's blinds). How much in metal,
+  how many big blinds and what a stack like that's called (short, full, deep), and the least, the usual and the most with their amounts on them. "Add
+  chips" is the same window, with what I have there already. Whoever I pick on my way to a seat brings me back to it. The casino's windows really come in
+  now (`look::coming`: egui's `animate_bool` begins at its end the first time it's asked, so they never had). And the casino's sounds are let out on every
+  page of it: picking who to play as was heard at the next game I opened.
+- **The tables' pictures are twice as big** (blackjack, baccarat, craps, roulette: 2400 by 1350). Blackjack's and baccarat's were 1376 across and shown at
+  1930 on Blue's screen; they're done again from themselves, everything where it was (0.75 credits each), and blackjack's chip tray has chips in it: empty,
+  it looked like a grille. (`pics::nine`: a table's rim out of a picture its own size, its cloth out of all there is.) The cards come out of a dealing shoe
+  (`art::shoe`), black lacquer with the next card in its mouth: it was a brown box with a card on it, and baccarat's hung over the rail.
+- **A table at rest is drawn thirty times a second** (`casino::pace`). Every game's page was drawn as often as the screen can, whatever was on it: a hundred
+  and nineteen times a second for an empty blackjack table, a third of a processor, in 0.16.28 too. While anybody's touching it, the server's saying
+  something or a thing's moving it still is, and for three seconds after. On
+  Blue's PC, a quick build of each: blackjack 10%, was 30; a poker table waiting for me 15%, was 23 in 0.16.28.
 - **What two outside readers found** (Dec 25; each checked in the code, fixed, and given a test that fails with the fault back).
   - *The middle button, up a long conversation*, ran on by itself: each 50 older messages that came put it at the top of them, which asked for 50 more.
     A list that glides is scrolled by the end of the pass now (`glide::list`: egui keeps a scroll for later, over whatever's come in since), and where

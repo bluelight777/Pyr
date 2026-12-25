@@ -573,6 +573,8 @@ pub struct UiState {
     anim_last: Option<f64>,
     /// The window is in front (moving pictures play).
     pub anim_on: bool,
+    /// When something last went on in it (0.16.29: a table at rest is drawn less often).
+    pub stirred: crate::casino::pace::Stirred,
     /// When moving pictures in chat play (`Settings::play_gifs`), as of this frame.
     pub play_gifs: String,
     /// Which pictures move (by file id; known once looked at).
@@ -1723,6 +1725,7 @@ impl eframe::App for PyrApp {
         crate::casino::pics::forget();
         crate::casino::sharp::forget();
         crate::poker::cast::forget();
+        crate::poker::mark::forget(ctx);
         ctx.data_mut(|d| d.remove_by_type::<egui::TextureHandle>());
         crate::watchdog::reopening(false);
         let is = card.adapter.get_info();
@@ -1826,6 +1829,8 @@ impl eframe::App for PyrApp {
             }
             self.ui.anim_last = Some(now);
             self.ui.anim_on = front;
+            let heard = engine.state().servers.iter().map(|s| s.poker.heard).sum();
+            self.ui.stirred.look(ctx, Instant::now(), heard);
             self.ui.play_gifs = engine.state().settings.play_gifs.clone();
             if self.poker.casino.recent_set.is_none() {
                 self.casino_recent = engine.state().settings.casino_recent.clone();

@@ -46,6 +46,7 @@ pub mod picker;
 pub mod menubar;
 pub mod plinko;
 pub mod pics;
+pub mod pace;
 pub mod reel_themes;
 pub mod reels;
 pub mod rmshow;
@@ -808,8 +809,10 @@ impl PyrApp {
         self.announcement(ui, area);
         self.celebration(ui, area);
         self.info_panel(&ui.ctx().clone(), s, area);
-        self.casino_sounds();
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        // (A slot at rest has its own lights and embers to show: it's drawn twice as often as a table.)
+        let still = if matches!(game, Game::Slots | Game::Reels | Game::Dragon) { Duration::from_millis(33) } else { pace::PACE };
+        let going = self.poker.casino.busy() || !self.poker.casino.sounds.is_empty();
+        ui.ctx().request_repaint_after(if going { pace::QUICK } else { self.ui.stirred.next(Instant::now(), pace::QUICK, still) });
     }
 
     /// Hands a finished round to its game's table to animate. The balance shows the bet taken

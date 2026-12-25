@@ -30,7 +30,7 @@ const SEAT_AT: [(f32, f32); SEATS] = [(1100.0, 404.0), (944.0, 514.0), (688.0, 5
 /// The Player and Banker boxes under the dealer, the shoe, the scoreboard.
 const PLAYER_AT: (f32, f32) = (520.0, 252.0);
 const BANKER_AT: (f32, f32) = (856.0, 252.0);
-const SHOE_AT: (f32, f32) = (1066.0, 150.0);
+const SHOE_AT: (f32, f32) = (1068.0, 282.0);
 const BOARD: Rect = Rect { min: pos2(508.0, 356.0), max: pos2(868.0, 470.0) };
 /// The winner's called over the middle of the felt.
 const CALL_AT: (f32, f32) = (688.0, 404.0);
@@ -394,12 +394,7 @@ impl PyrApp {
         }
         p.text(fit.at((688.0, 168.0)), Align2::CENTER_CENTER, "PUNTO BANCO", theme::display_font("cinzel", (18.0 * k).max(13.0)), col::GOLD.gamma_multiply(0.75));
         // The shoe.
-        let shoe = fit.at(SHOE_AT);
-        let shoe_r = Rect::from_center_size(shoe, vec2(92.0, 62.0) * k);
-        p.rect_filled(shoe_r.translate(vec2(0.0, 5.0 * k)), theme::r(8), Color32::from_black_alpha(120));
-        vgrad(p, shoe_r, Color32::from_rgb(0x2a, 0x10, 0x14), Color32::from_rgb(0x10, 0x04, 0x06));
-        p.rect_stroke(shoe_r, theme::r(8), Stroke::new(1.0f32, col::GOLD_DARK), StrokeKind::Inside);
-        cards::back(p, Rect::from_center_size(shoe + vec2(-10.0, -3.0) * k, vec2(42.0, 58.0) * k), "");
+        super::art::shoe(p, fit.at(SHOE_AT), 44.0 * k);
     }
 
     /// The scoreboard: every coup so far, a bead each (red Banker, blue Player, green Tie, its

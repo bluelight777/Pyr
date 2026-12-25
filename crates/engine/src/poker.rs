@@ -226,6 +226,8 @@ pub struct PokerState {
     /// Invites to a table (0.13.6): the table, who from, its name, when it came. (Not from
     /// someone I've blocked; the newest last.)
     pub table_invites: Vec<(pyr_poker::net::TableRef, String, String, Instant)>,
+    /// Goes up with everything that happens at a table or a game, or to me (0.16.29: a page where nothing's going on is drawn less often).
+    pub heard: u64,
 }
 
 /// The blackjack table I'm at or watching.
@@ -276,6 +278,24 @@ pub struct SendSeed {
     pub table: TableId,
     pub hand: u64,
     pub seed: [u8; 32],
+}
+
+/// A list, or how the Bonfire stands: what's asked for every few seconds whatever's going on.
+fn how_things_stand(msg: &ToApp) -> bool {
+    matches!(
+        msg,
+        ToApp::Lobby { .. }
+            | ToApp::Leaderboard { .. }
+            | ToApp::Ratings { .. }
+            | ToApp::BjTables { .. }
+            | ToApp::DomTables { .. }
+            | ToApp::CrapsTables { .. }
+            | ToApp::BacTables { .. }
+            | ToApp::RlTables { .. }
+            | ToApp::Tourneys { .. }
+            | ToApp::Bonfire { .. }
+            | ToApp::Staff { .. }
+    )
 }
 
 impl PokerState {
@@ -377,6 +397,9 @@ impl PokerState {
     }
 
     fn apply_now(&mut self, msg: ToApp, now: Instant) -> Option<SendSeed> {
+        if !how_things_stand(&msg) {
+            self.heard += 1;
+        }
         match msg {
             ToApp::Lobby { tables, me } => {
                 self.lobby = Some(tables);
@@ -1148,6 +1171,19 @@ mod tests {
 
     /// A room as the server runs it, and this Pyr following along as "alice": every hand's
     /// shuffle checks out, her seed included.
+    /// Something happening at a table is told from the lists that are asked for all the time.
+    #[test]
+    fn whats_going_on_is_told_from_how_things_stand() {
+        let (mut p, now) = (PokerState::default(), Instant::now());
+        for list in [ToApp::BjTables { tables: vec![] }, ToApp::RlTables { tables: vec![] }, ToApp::Tourneys { list: vec![] }, ToApp::Leaderboard { rows: vec![] }] {
+            p.apply(list, now);
+        }
+        assert_eq!(p.heard, 0);
+        p.apply(ToApp::GameEmote { game: pyr_poker::net::TableGame::Blackjack, table: 1, seat: 0, emote: "gg".into() }, now);
+        p.apply(ToApp::Closed { table: 1 }, now);
+        assert_eq!(p.heard, 2);
+    }
+
     /// Told once each, whatever comes between their being read and being let go of, and afresh when the server's been connected to again.
     #[test]
     fn everything_is_told_once() {

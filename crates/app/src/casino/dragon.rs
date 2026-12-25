@@ -338,7 +338,6 @@ impl PyrApp {
             self.poker.casino.dragon.next_at = None;
             self.dragon_spin(s);
         }
-        ctx.request_repaint_after(Duration::from_millis(16));
     }
 
     /// The four jackpots: the Grand in the middle, big; each at what it's worth at the bet now.

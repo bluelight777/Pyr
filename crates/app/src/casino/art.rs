@@ -11,6 +11,33 @@ use crate::theme;
 
 const PX: u32 = 192;
 
+/// A dealing shoe, from over it (0.16.29; it was a brown box with a card on it): black lacquer edged in brass, the house's mark on its lid, the next cards
+/// lying in its mouth, `cw` wide, the top one's middle at `mouth`. That's where they come out of.
+pub fn shoe(p: &egui::Painter, mouth: Pos2, cw: f32) {
+    use super::look;
+    let ch = 1.4 * cw;
+    let lid = Rect::from_min_max(mouth - vec2(0.80 * cw, 1.20 * ch), mouth + vec2(0.80 * cw, 0.02 * ch));
+    let round = 0.15 * cw;
+    look::shadow(p, lid.expand2(vec2(1.0, 0.0)), round, 0.85);
+    // The plate they run out on.
+    let lip = Rect::from_min_max(pos2(mouth.x - 0.66 * cw, lid.bottom() - 0.2 * ch), mouth + vec2(0.66 * cw, 0.60 * ch));
+    look::fill(p, lip, 0.10 * cw, 1, |_, y| super::mix(Color32::from_rgb(44, 28, 24), Color32::from_rgb(18, 11, 12), y));
+    look::gold_rim(p, lip, 0.10 * cw, 1.0, 0.0);
+    for under in [2.0, 1.0, 0.0] {
+        crate::poker::cards::back(p, Rect::from_center_size(mouth + vec2(0.0, -0.022 * ch * under), vec2(cw, ch)), "");
+    }
+    // The lid, over the half of them that's still inside, and its shadow on the rest.
+    super::vgrad(p, Rect::from_min_max(pos2(lip.left(), lid.bottom()), pos2(lip.right(), lid.bottom() + 0.16 * ch)), Color32::from_black_alpha(150), Color32::TRANSPARENT);
+    let (top, foot) = (Color32::from_rgb(74, 44, 36), Color32::from_rgb(20, 11, 13));
+    look::fill(p, lid, round, 18, |x, y| super::mix(super::mix(top, foot, y.sqrt()), Color32::WHITE, 0.05 + 0.24 * look::sheen(lid, x, y)));
+    look::gold_rim(p, lid, round, (0.035 * cw).max(1.25), 0.45);
+    look::rim(p, lid.shrink(0.12 * cw), 0.08 * cw, 1.0, |_, out, _| col::GOLD.gamma_multiply(0.38 - 0.22 * out.y));
+    // (Its near edge, where the cards go under: brass.)
+    let edge = Rect::from_min_max(pos2(lid.left() + 0.10 * cw, lid.bottom() - 0.07 * ch), pos2(lid.right() - 0.10 * cw, lid.bottom() - 0.02 * ch));
+    look::fill(p, edge, 0.5 * edge.height(), 12, |x, y| super::mix(super::mix(Color32::from_rgb(255, 226, 150), Color32::from_rgb(134, 84, 26), y), Color32::WHITE, 0.5 * look::sheen(edge, x, y)));
+    crate::poker::mark::icon(p, lid.center() - vec2(0.0, 0.05 * ch), 0.62 * cw, col::GOLD2.gamma_multiply(0.80));
+}
+
 fn paint_solid(r: u8, g: u8, b: u8, a: u8) -> Paint<'static> {
     let mut p = Paint::default();
     p.set_color_rgba8(r, g, b, a);

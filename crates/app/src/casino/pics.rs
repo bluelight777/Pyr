@@ -274,32 +274,32 @@ pub(crate) fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
     PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).chain(crate::poker::deck::PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
 }
 
-/// A picture as a frame goes round something: its corners as they are, `scale` points for each of its pixels; its sides stretched along their
-/// length alone; its middle both ways. `outer`: all of it. `cut`: how far in its corners go, in its pixels (left, top, right, bottom). Whether
-/// it's there yet.
+/// A picture as a frame goes round something: its corners as they are, its sides stretched along their length alone, its middle both ways. `outer`: all of
+/// it. `cut`: how far in its corners go (left, top, right, bottom), and `scale`: how many points for each of that, both as if the picture were 1600 across,
+/// whatever it is. Whether it's there yet.
 pub fn nine(p: &egui::Painter, name: &str, outer: egui::Rect, cut: [f32; 4], scale: f32) -> bool {
-    let Some(tex) = tex(p.ctx(), name, 0) else { return false };
-    let size = tex.size_vec2();
+    // (Its middle's the biggest thing on the page and has all the picture there is; its rim's a good deal smaller than that, and out of one its own size it
+    // isn't all jags.)
+    let (Some(whole), Some(rim)) = (tex(p.ctx(), name, 0), tex(p.ctx(), name, (1600.0 * scale) as u32)) else { return false };
+    let size = egui::vec2(1600.0, 1600.0 * whole.size_vec2().y / whole.size_vec2().x);
     // (Never more corner than there's room for.)
     let k = scale.min(outer.width() / (cut[0] + cut[2])).min(outer.height() / (cut[1] + cut[3]));
     let xs = [outer.left(), outer.left() + cut[0] * k, outer.right() - cut[2] * k, outer.right()];
     let ys = [outer.top(), outer.top() + cut[1] * k, outer.bottom() - cut[3] * k, outer.bottom()];
     let us = [0.0, cut[0] / size.x, 1.0 - cut[2] / size.x, 1.0];
     let vs = [0.0, cut[1] / size.y, 1.0 - cut[3] / size.y, 1.0];
-    let mut m = egui::Mesh::with_texture(tex.id());
+    let mut m = egui::Mesh::with_texture(rim.id());
     for (y, v) in ys.iter().zip(vs) {
         for (x, u) in xs.iter().zip(us) {
             m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(*x, *y), uv: egui::pos2(u, v), color: egui::Color32::WHITE });
         }
     }
-    for j in 0..3u32 {
-        for i in 0..3u32 {
-            let a = j * 4 + i;
-            m.add_triangle(a, a + 1, a + 4);
-            m.add_triangle(a + 1, a + 5, a + 4);
-        }
+    for a in (0..3u32).flat_map(|j| (0..3).map(move |i| j * 4 + i)).filter(|a| *a != 5) {
+        m.add_triangle(a, a + 1, a + 4);
+        m.add_triangle(a + 1, a + 5, a + 4);
     }
     p.add(egui::Shape::mesh(m));
+    p.image(whole.id(), Rect::from_min_max(pos2(xs[1], ys[1]), pos2(xs[2], ys[2])), Rect::from_min_max(pos2(us[1], vs[1]), pos2(us[2], vs[2])), Color32::WHITE);
     true
 }
 
@@ -397,6 +397,30 @@ pub(super) fn cover_uv(size: [usize; 2], r: Rect, focus: (f32, f32)) -> Rect {
 pub fn cover(p: &egui::Painter, ctx: &egui::Context, name: &str, r: Rect, max_px: u32, tint: Color32) -> bool {
     let Some(t) = tex(ctx, name, max_px) else { return false };
     p.image(t.id(), r, cover_uv(t.size(), r, (0.5, 0.5)), tint);
+    true
+}
+
+/// What of a picture drawn over `whole` is in `r`, each place in it in the tint `c` gives it (how far across and down `r` it is, 0 to 1): to have it fade out
+/// at its sides, or lit from somewhere.
+pub fn lit(p: &egui::Painter, ctx: &egui::Context, name: &str, whole: Rect, r: Rect, max_px: u32, c: impl Fn(f32, f32) -> Color32) -> bool {
+    let Some(t) = tex(ctx, name, max_px) else { return false };
+    const ACROSS: u32 = 28;
+    const DOWN: u32 = 14;
+    let mut m = egui::Mesh::with_texture(t.id());
+    for j in 0..=DOWN {
+        for i in 0..=ACROSS {
+            let (u, v) = (i as f32 / ACROSS as f32, j as f32 / DOWN as f32);
+            let q = r.min + egui::vec2(u * r.width(), v * r.height());
+            let uv = pos2((q.x - whole.left()) / whole.width(), (q.y - whole.top()) / whole.height());
+            m.vertices.push(egui::epaint::Vertex { pos: q, uv, color: c(u, v) });
+            if i < ACROSS && j < DOWN {
+                let k = j * (ACROSS + 1) + i;
+                m.add_triangle(k, k + 1, k + ACROSS + 1);
+                m.add_triangle(k + 1, k + ACROSS + 2, k + ACROSS + 1);
+            }
+        }
+    }
+    p.add(egui::Shape::mesh(m));
     true
 }
 

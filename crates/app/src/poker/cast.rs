@@ -529,6 +529,11 @@ fn room(p: &Painter, at: Pos2, r: f32, warm: f32, out: f32) {
 /// Somebody standing behind the table, the edge they're behind at `edge` and `h` of them over it (the table's drawn over what's under it),
 /// leaning a little towards `lean` (-1 to 1). Where they are.
 pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: u32) -> Option<Rect> {
+    standing_in(p, who, edge, h, lean, seed, Color32::WHITE)
+}
+
+/// The same, in this light (white: all of it).
+pub fn standing_in(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: u32, light: Color32) -> Option<Rect> {
     let ctx = p.ctx();
     let (full, under) = (h * 1.16, h * 0.16);
     let tex = tex(ctx, who.key, Cut::Waist(((full * ctx.pixels_per_point() / 32.0).ceil() as u32 * 32).clamp(64, 512)))?;
@@ -543,12 +548,12 @@ pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: 
     let tilt = lean * 0.055 + (t * 0.5).sin() * 0.006;
     for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
         let q = vec2((u - 0.5) * w, (v - 1.0) * h);
-        m.vertices.push(egui::epaint::Vertex { pos: foot + vec2(q.x - q.y * tilt, q.y), uv: pos2(u, v), color: Color32::WHITE });
+        m.vertices.push(egui::epaint::Vertex { pos: foot + vec2(q.x - q.y * tilt, q.y), uv: pos2(u, v), color: light });
     }
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     p.add(Shape::mesh(m));
-    if plated(who) {
+    if plated(who) && light == Color32::WHITE {
         let caught: Vec<(f32, f32, f32)> = CAUGHT_WHOLE.iter().filter(|c| c.1 < WAIST).map(|c| (c.0, c.1 / WAIST, c.2)).collect();
         let put = |x: f32, y: f32| { let q = vec2((x - 0.5) * w, (y - 1.0) * h); foot + vec2(q.x - q.y * tilt, q.y) };
         shine(p, tex.id(), put, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), crate::casino::look::gleam(t as f64, 6.0, 0.0), 0.5 + 0.34 * (t * 0.6).sin(), &caught, full * 0.075, 1.0);
@@ -742,7 +747,7 @@ impl PyrApp {
         let mine = self.plays_as(s);
         egui::Area::new(egui::Id::new("cast-all")).order(Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(whole);
-            let a = ctx.animate_value_with_time(ui.id().with("in"), 1.0, 0.16);
+            let a = look::coming(ctx, ui.id().with("in"), 0.18);
             house(ui, whole, a);
             let w = (whole.width() - 60.0).min(1180.0);
             let left = whole.center().x - w / 2.0;
@@ -967,6 +972,11 @@ impl PyrApp {
                         look::quiet_button(ui.painter(), r, "This is you tonight", 16.5);
                     } else if button(ui, r, "be", &format!("Play as {}", who.name), true).clicked() {
                         self.play_as(s, Some(who));
+                        // (On my way to a seat: back to it, with them in it.)
+                        if self.poker.buy_in.is_some() || self.poker.top_up.is_some() {
+                            close = true;
+                            self.poker.cast.all = false;
+                        }
                     }
                 } else {
                     ui.label(egui::RichText::new("This server's Pyr is an older one: nobody can sit down as them here until it's updated.").font(theme::font(14.0)).color(col::MUTED));
@@ -1019,7 +1029,7 @@ impl PyrApp {
         };
         let (head, line) = match mine {
             Some(me) => (if w < 520.0 { me.name.to_string() } else { format!("Tonight you're {}", me.name) }, me.line.to_string()),
-            None if w < 520.0 => ("Who will you be?".to_string(), format!("There are {} of them", avatars::ALL.len())),
+            None if w < 520.0 => ("Who will you be?".to_string(), format!("{} to pick from", avatars::ALL.len())),
             None => ("Who will you be at the table?".to_string(), format!("{} to choose from, each with a story. Click anyone to see them from head to toe.", avatars::ALL.len())),
         };
         let room = (r.right() - 138.0 - x).max(60.0);

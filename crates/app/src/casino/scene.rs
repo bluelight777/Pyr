@@ -67,7 +67,7 @@ impl PyrApp {
             p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(round as u8), Color32::WHITE).with_texture(tex, uv));
         }
         // (As often as the lobby's own light moves: its next picture's there by then. And so it knows it's being looked at.)
-        ctx.request_repaint_after(super::lobby::PACE);
+        ctx.request_repaint_after(super::pace::PACE);
     }
 
     /// Those that aren't on the screen any more are let go.
