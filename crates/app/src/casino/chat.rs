@@ -54,7 +54,7 @@ impl PyrApp {
         // The button: a speech bubble on the right edge, a little above the middle.
         let c = pos2(area.right() - 30.0, area.top() + area.height() * 0.42);
         let mut toggle = false;
-        egui::Area::new(egui::Id::new("casino-chat-button")).order(egui::Order::Foreground).fixed_pos(c - vec2(24.0, 24.0)).show(&ctx, |ui| {
+        egui::Area::new(super::look::own(&ctx, "casino-chat-button")).order(egui::Order::Foreground).fixed_pos(c - vec2(24.0, 24.0)).show(&ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
             let p = ui.painter();
             let fill = if open { theme::EMBER() } else if resp.hovered() { Color32::from_rgb(0x3a, 0x2c, 0x24) } else { Color32::from_rgb(0x24, 0x1c, 0x18) };
@@ -98,7 +98,7 @@ impl PyrApp {
         let mut send: Option<String> = None;
         let mut take_down: Option<u64> = None;
         let mut close = false;
-        egui::Area::new(egui::Id::new("casino-chat-panel")).order(egui::Order::Foreground).fixed_pos(panel.min).show(&ctx, |ui| {
+        egui::Area::new(super::look::own(&ctx, "casino-chat-panel")).order(egui::Order::Foreground).fixed_pos(panel.min).show(&ctx, |ui| {
             let (r, _) = ui.allocate_exact_size(panel.size(), Sense::hover());
             let p = ui.painter().clone();
             p.rect_filled(r.translate(vec2(0.0, 6.0)), theme::r(16), Color32::from_black_alpha(110));

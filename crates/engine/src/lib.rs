@@ -1569,6 +1569,7 @@ impl Engine {
         }
         let about = msg.table();
         let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
+        let round = matches!(msg, pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Play { .. } | pyr_poker::net::CasinoReq::CrapsRoll { .. } });
         self.request_then_or(key, Request::Poker { msg }, move |shared, r| {
             let mut seed = None;
             let mut resync = false;
@@ -1594,6 +1595,7 @@ impl Engine {
                             if casino {
                                 s.poker.casino.answers += 1;
                             }
+                            s.poker.casino.turns += u64::from(round);
                             if e.contains("out of step with the house") {
                                 resync = true;
                             }

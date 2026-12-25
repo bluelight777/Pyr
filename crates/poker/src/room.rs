@@ -752,6 +752,10 @@ impl Room {
             return Err("there's no bot in that seat".into());
         }
         if self.meta.get(&seat).is_some_and(|m| m.leaving) {
+            // (Getting up for somebody already: it's to go whether they come or not.)
+            if let Some(c) = self.coming.get_mut(&seat) {
+                c.sent_away = true;
+            }
             return Ok(Output::default());
         }
         let mut out = Output::default();
@@ -1145,7 +1149,6 @@ impl Room {
         let shark_in_showdown = shown.iter().any(|s| self.meta.get(s).is_some_and(|m| matches!(m.bot, Some(Level::Shark | Level::Genius))));
         // MMR: a cash hand, chips won against chips lost (tournaments are rated by place).
         if self.tourney.is_none() {
-            let end: HashMap<usize, u64> = events.iter().find_map(|e| if let Event::HandEnded { stacks, .. } = e { Some(stacks.iter().copied().collect()) } else { None }).unwrap_or_default();
             let bb = rules.big_blind.max(1) as f64;
             // (Whoever was sitting out had no part in it: it counted as one of their hands, and there are only so many before a rating settles.)
             let dealt = events.iter().find_map(|e| if let Event::HandStarted { seats, .. } = e { Some(seats.as_slice()) } else { None }).unwrap_or_default();
@@ -1155,13 +1158,14 @@ impl Room {
                 .enumerate()
                 .filter(|(seat, _)| dealt.contains(seat))
                 .filter_map(|(seat, s)| {
-                    let (uid, start) = s.as_ref()?;
+                    let (uid, _) = s.as_ref()?;
                     // (Somebody else's by now: what's there is theirs.)
                     self.table.seats.get(seat)?.as_ref().filter(|x| x.player == *uid)?;
-                    let now_has = *end.get(&seat)?;
+                    // (By what the hand itself brought and took: up and sat down again with more, it was won, to the rating.)
+                    let r = progress::read_hand(&events, seat, &values);
                     let name = self.table.seats.get(seat).cloned().flatten().map(|x| x.name).unwrap_or_default();
                     let bot = self.meta.get(&seat).and_then(|m| m.bot);
-                    Some((crate::rating::id_of(uid, &name, bot), name, bot, (now_has as f64 - *start as f64) / bb))
+                    Some((crate::rating::id_of(uid, &name, bot), name, bot, (r.won as f64 - r.put_in as f64) / bb))
                 })
                 .collect();
             if players.len() >= 2 {
@@ -1586,17 +1590,14 @@ impl Room {
     /// Everyone's chips back (the table is closing).
     pub fn close(&mut self) -> Output {
         let mut out = Output::default();
-        // A hand in progress is called off: everyone gets back what they started it with.
-        let start_stacks: Option<Vec<Option<(String, u64)>>> = match &self.phase {
-            Phase::Playing(p) => Some(p.seats_at_start.clone()),
-            _ => None,
-        };
+        // A hand in progress is called off: everyone gets back what they started it with. (That's their stack till it's over: what they put in comes off it
+        // then. It was looked up by who sat there when the hand began: folded, up and sat down there again with less, they had what they'd had before.)
         for (i, s) in self.table.seats.iter().enumerate() {
             let Some(s) = s else { continue };
             if self.is_bot(i) {
                 continue;
             }
-            let chips = start_stacks.as_ref().and_then(|st| st.get(i).cloned().flatten()).filter(|(u, _)| *u == s.player).map(|(_, c)| c).unwrap_or(s.stack);
+            let chips = s.stack;
             let pending = self.meta.get(&i).map(|m| m.pending).unwrap_or(0);
             out.effects.push(Effect::Credit { uid: s.player.clone(), chips: chips + pending });
         }
@@ -1693,11 +1694,9 @@ impl Room {
         let Some(seat) = self.table.seat_of(uid) else { return 0 };
         // (Chips added during a hand are held here too, till it's over.)
         let pending = self.meta.get(&seat).map(|m| m.pending).unwrap_or(0);
-        let stack = match &self.phase {
-            Phase::Playing(p) => p.seats_at_start.get(seat).cloned().flatten().filter(|(u, _)| u == uid).map(|(_, c)| c).unwrap_or(0),
-            _ => self.table.seats[seat].as_ref().map(|s| s.stack).unwrap_or(0),
-        };
-        stack + pending
+        // (Their stack is what they began the hand with, till it's over. Somebody who's sat down since it began has one too: they counted as having
+        // nothing here till the next hand was dealt, and a server stopped before that kept their chips.)
+        self.table.seats[seat].as_ref().map_or(0, |s| s.stack) + pending
     }
 }
 

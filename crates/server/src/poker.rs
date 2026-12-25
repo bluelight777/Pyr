@@ -575,6 +575,12 @@ impl Poker {
             ToServer::Watch { table } => Ok(Some(Self::dress(hub, room!(table).watch(uid)))),
             ToServer::Ratings => Ok(Some(ToApp::Ratings { rows: Self::ladder(hub) })),
             ToServer::Unwatch { table } => {
+                // (Down for a bot's seat, and gone before it was free: that's not sitting down. They'd be dealt in where they aren't looking. Their chips
+                // go back to them.)
+                if st.room(table).is_some_and(|r| r.is_coming(uid)) {
+                    let out = room!(table).stand(uid, now)?;
+                    self.flush(hub, st, table, out);
+                }
                 if let Some(r) = st.room_mut(table) {
                     r.unwatch(uid);
                 }
@@ -1097,9 +1103,11 @@ impl Poker {
                     return Err("only whoever made the table can close it".into());
                 }
                 let out = room.close();
-                // Told while it's still there (its audience), then gone.
-                self.flush(hub, st, table, out);
+                // Told while it's still there (its audience), then gone; and only then are its chips given back. (While it was there they were counted as at it
+                // too: on the record as both, they came back once more when the server was next started.)
+                self.flush(hub, st, table, Output { msgs: out.msgs, ..Default::default() });
                 st.rooms.remove(&table);
+                self.flush(hub, st, table, Output { effects: out.effects, ..Default::default() });
                 Ok(None)
             }
             ToServer::Tourneys => Ok(Some(ToApp::Tourneys { list: st.tourneys.values().map(|t| t.summary(uid)).collect() })),
@@ -1404,9 +1412,40 @@ mod tests {
         p.gone(&hub, "alice");
         let (rec, held) = hub.db.poker_record("alice");
         assert_eq!((rec.chips, held), (progress::STARTING_CHIPS, 0));
+        // Closed with somebody sitting there: theirs again, once. (They were counted at the table still, and came back a second time as the server started.)
+        p.handle(&hub, "alice", false, ToServer::Sit { table: table.id, seat: 0, chips: 2000 }).unwrap();
         assert!(p.handle(&hub, "alice", false, ToServer::Close { table: table.id }).unwrap().is_none());
+        let (rec, held) = hub.db.poker_record("alice");
+        assert_eq!((rec.chips, held, hub.db.poker_return_held()), (progress::STARTING_CHIPS, 0, 0));
         let Some(ToApp::Lobby { tables, .. }) = p.handle(&hub, "alice", false, ToServer::Lobby).unwrap() else { panic!() };
         assert!(tables.is_empty());
+    }
+
+    /// Down for the seat of a bot that's in a hand: it's counted as at the table, and it's theirs again if they go before it's free.
+    #[test]
+    fn gone_before_the_bot_was_up() {
+        let hub = hub();
+        let p = &hub.poker;
+        let make = ToServer::Create { name: "Friday".into(), rules: Rules::holdem(10, 20, 6), bots: vec![(1, Level::Regular), (2, Level::Regular)], buy_in: BuyIn::default(), who: vec![] };
+        let Some(ToApp::Snapshot { table }) = p.handle(&hub, "alice", false, make).unwrap() else { panic!() };
+        let mut rng = SysRandom;
+        let mut now = 0;
+        while !p.state.lock().rooms[&table.id].view(Some("alice")).seats[1].as_ref().unwrap().in_hand {
+            now += 250;
+            p.state.lock().rooms.get_mut(&table.id).unwrap().tick(now, &mut rng);
+            assert!(now < 600_000);
+        }
+        p.handle(&hub, "bob", false, ToServer::Watch { table: table.id }).unwrap();
+        p.handle(&hub, "bob", false, ToServer::Sit { table: table.id, seat: 1, chips: 2000 }).unwrap();
+        // (A bot that's folded is up at once.)
+        let (rec, held) = hub.db.poker_record("bob");
+        assert_eq!((rec.chips, held), (progress::STARTING_CHIPS - 2000, 2000), "wherever they are, they're counted once");
+        if p.state.lock().rooms[&table.id].is_coming("bob") {
+            p.handle(&hub, "bob", false, ToServer::Unwatch { table: table.id }).unwrap();
+            let (rec, held) = hub.db.poker_record("bob");
+            assert_eq!((rec.chips, held), (progress::STARTING_CHIPS, 0));
+            assert!(!p.state.lock().rooms[&table.id].is_coming("bob"));
+        }
     }
 
     /// A card back picked while sitting at a table: everyone there sees it on that seat at once
