@@ -271,7 +271,7 @@ impl PyrApp {
             }
         }
         let (mut again, mut shut) = (false, false);
-        let who = self.plays_as(s).flatten().or_else(|| pyr_poker::avatars::find("luck")).unwrap_or(&pyr_poker::avatars::ALL[0]);
+        let who = self.worn_by(s);
         egui::Area::new(egui::Id::new("store-stage")).order(egui::Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(whole);
             let page = ui.allocate_rect(whole, Sense::click());

@@ -21,7 +21,7 @@ use crate::theme;
 
 /// The casino's face: in the front seat till I've picked somebody to be. (Blue, Dec 25, 2026, of Golden Fatso, who had it: "Choose a better Mascot than Gold
 /// Fatty"; and then, "Salamander is cool". He's what lives in the fire, and he keeps the house's books.)
-const FACE: &str = "salamander";
+pub(super) const FACE: &str = "salamander";
 /// The room's picture, as high as this for its width; and the foot of its lamp, down it.
 const ROOM: f32 = 771.0 / 1800.0;
 const LAMP: f32 = 0.262;
