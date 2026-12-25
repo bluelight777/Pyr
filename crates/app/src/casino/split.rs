@@ -82,13 +82,20 @@ impl Split {
     }
 }
 
-/// Where `n` pages go on `area`: beside each other, or one over the other where a game's bigger that way; four in two rows.
-fn places(area: Rect, n: usize) -> Vec<Rect> {
+/// Whether two pages go one over the other on `area`: where a game's a good deal bigger that way, or there's no room for them beside each other.
+fn over(area: Rect) -> bool {
     // (How big a game is on a page so big: what it needs, for all of it to be there.)
     let big = |w: f32, h: f32| (w / 860.0).min(h / 640.0);
+    let (beside, over) = (vec2((area.width() - GAP) / 2.0, area.height()), vec2(area.width(), (area.height() - GAP) / 2.0));
+    let room = |s: Vec2| s.x >= LEAST.x && s.y >= LEAST.y;
+    room(over) && (!room(beside) || big(over.x, over.y) > 1.15 * big(beside.x, beside.y))
+}
+
+/// Where `n` pages go on `area`: beside each other, or one over the other ([`over`]); four in two rows.
+fn places(area: Rect, n: usize) -> Vec<Rect> {
     let (across, down) = match n {
         0 | 1 => (1, 1),
-        2 if big((area.width() - GAP) / 2.0, area.height()) < big(area.width(), (area.height() - GAP) / 2.0) => (1, 2),
+        2 if over(area) => (1, 2),
         2 => (2, 1),
         _ => (2, 2),
     };
@@ -351,13 +358,31 @@ impl PyrApp {
         }
     }
 
-    /// The least of my chips that any page is showing while its round's still going: the win isn't given away on the page beside it.
-    pub(crate) fn held_elsewhere(&self) -> Option<u64> {
+    /// The least of my chips that any other page is showing while its round's still going: the win isn't given away on the page beside it. (`untold`: see
+    /// [`PyrApp::not_told`].)
+    pub(crate) fn held_elsewhere(&self, untold: u64) -> Option<u64> {
         let now = Instant::now();
         if !self.split.is_on() {
             return None;
         }
-        self.split.others().filter_map(|p| p.casino.hold.filter(|h| now < h.1)).map(|h| h.0).min()
+        let held = |p: &PokerUi| p.casino.hold.filter(|h| now < h.1).map(|h| super::without_its_win(h.0, p.casino.game.is_some_and(super::played_alone), untold));
+        self.split.others().filter_map(held).min()
+    }
+
+    /// What's in my chips already that I've not been told of (a level's, a mission's), and what I'm just being told of, that goes on them when its moment's
+    /// over: by the page I'm at, where that's told, whichever's being drawn.
+    pub(super) fn not_told(&self, s: &ServerView) -> (u64, u64) {
+        let here = self.page(self.split.on).unwrap_or(&self.poker);
+        let mut told = here.told.get(&s.key).map_or(0, |t| t.0);
+        let untold = s.poker.gains.new_since(&mut told).iter().map(|g| g.chips).sum();
+        let later = here.burst.as_ref().map_or(0, |b| b.chips) + here.casino.owed.filter(|o| Instant::now() < o.1).map_or(0, |o| o.0);
+        (untold, later)
+    }
+
+    /// My chips as the lobby has them: all of them, but what's still being won on a page beside it.
+    pub(super) fn chips_in_the_lobby(&self, s: &ServerView, all: u64) -> u64 {
+        let (untold, later) = self.not_told(s);
+        self.held_elsewhere(untold).map_or(all, |held| held.saturating_sub(later))
     }
 
     /// The casino's page: the one, or all of them.
@@ -376,7 +401,7 @@ impl PyrApp {
             self.ui.notices_over = self.poker.foot * by;
             return;
         }
-        let ctx = ui.ctx().clone();
+        let (ctx, began) = (ui.ctx().clone(), Instant::now());
         // Which I'm at: the one the pointer's on. While I'm writing on one it's that one till I click on another; and nothing changes with a button down (a
         // slider's pulled past its page's edge), or under a window of Pyr's own.
         let (shown, _) = laid_out(area, self.split.n, self.split.on);
@@ -407,7 +432,7 @@ impl PyrApp {
             }
             let by = self.casino_by(r.size());
             self.poker.foot = 0.0;
-            size::page_at(&mut child, size::Place { n: i, beside: true, hears: i == on }, Some(&mut memory), by, |ui| self.poker_page(ui, st, s, acts));
+            size::page_at(&mut child, size::Place { n: i, beside: Some(began), hears: i == on }, Some(&mut memory), by, |ui| self.poker_page(ui, st, s, acts));
             feet[i] = by * if self.poker.table.is_none() && self.poker.casino.game.is_some() { CONTROLS } else { self.poker.foot };
             // (Pyr's notices are at the window's foot, over whichever page is there.)
             if r.bottom() > area.bottom() - 2.0 {
@@ -495,7 +520,7 @@ impl PyrApp {
         if !self.poker.casino.split_menu {
             return;
         }
-        let (picked, shut) = menu(ctx, under, self.split_now(), |n| self.split.area.is_some_and(|a| fits(a, n)));
+        let (picked, shut) = menu(ctx, under, self.split_now(), self.split.area.is_some_and(over), |n| self.split.area.is_some_and(|a| fits(a, n)));
         if let Some(n) = picked {
             self.poker.casino.split_set = Some(n);
         }
@@ -538,9 +563,9 @@ fn name_of(page: &PokerUi, s: &ServerView) -> String {
     }
 }
 
-/// How many to choose from, under the button at `under`: a picture of each, the one there is `now` lit; `room` says whether there's any for so many. The one
-/// that's pressed, and whether it's to be shut.
-fn menu(ctx: &egui::Context, under: Rect, now: usize, room: impl Fn(usize) -> bool) -> (Option<usize>, bool) {
+/// How many to choose from, under the button at `under`: a picture of each as they'd be here (`over`: two go one over the other), the one there is `now` lit;
+/// `room` says whether there's any for so many. The one that's pressed, and whether it's to be shut.
+fn menu(ctx: &egui::Context, under: Rect, now: usize, over: bool, room: impl Fn(usize) -> bool) -> (Option<usize>, bool) {
     let screen = ctx.content_rect();
     let enough = WAYS.iter().all(|n| room(*n));
     let (w, h) = (300.0f32.min(screen.width() - 16.0), if enough { 146.0 } else { 172.0 });
@@ -566,7 +591,7 @@ fn menu(ctx: &egui::Context, under: Rect, now: usize, room: impl Fn(usize) -> bo
                 look::dark_face(&p, &resp, c, 9.0);
             }
             let ink = if on { look::INK } else { col::TEXT }.gamma_multiply(if can { 1.0 } else { 0.35 });
-            panes(&p, Rect::from_center_size(pos2(c.center().x, c.top() + 34.0), vec2(44.0, 30.0)), n, ink);
+            panes(&p, Rect::from_center_size(pos2(c.center().x, c.top() + 34.0), vec2(44.0, 30.0)), n, over, ink);
             p.text(pos2(c.center().x, c.bottom() - 17.0), Align2::CENTER_CENTER, if n == 1 { "One".to_string() } else { format!("{n} at once") }, theme::bold_font(13.5), ink);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, can, on, format!("{n} at once")));
             if resp.clicked() && can {
@@ -581,14 +606,14 @@ fn menu(ctx: &egui::Context, under: Rect, now: usize, room: impl Fn(usize) -> bo
     (picked, away || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
 }
 
-/// The button's face: so many panes, in `r`.
-pub fn panes(p: &egui::Painter, r: Rect, n: usize, ink: Color32) {
+/// The button's face: so many panes, in `r` (two of them one `over` the other, or beside each other).
+pub fn panes(p: &egui::Painter, r: Rect, n: usize, over: bool, ink: Color32) {
     let line = Stroke::new((r.height() / 13.0).max(1.4), ink);
     p.rect_stroke(r, CornerRadius::same(3), line, StrokeKind::Inside);
-    if n > 1 {
+    if n > 2 || n == 2 && !over {
         p.line_segment([pos2(r.center().x, r.top()), pos2(r.center().x, r.bottom())], line);
     }
-    if n > 2 {
+    if n > 2 || n == 2 && over {
         p.line_segment([pos2(r.left(), r.center().y), pos2(r.right(), r.center().y)], line);
     }
 }
@@ -625,6 +650,8 @@ mod tests {
         assert_eq!([1, 2, 4].map(|n| fits(area(1_224.0, 808.0), n)), [true, true, false]);
         assert_eq!([1, 2, 4].map(|n| fits(area(1_608.0, 1_016.0), n)), [true, true, true]);
         assert!(places(area(900.0, 1_500.0), 2)[1].top() > places(area(900.0, 1_500.0), 2)[0].bottom());
+        // Beside each other as their picture has them, where that's as good (a window 2400 by 1500 at his scale: one over the other was a hundredth bigger).
+        assert_eq!([(1_288.0, 976.0), (1_608.0, 1_016.0), (2_248.0, 1_404.0), (900.0, 1_500.0), (1_224.0, 808.0)].map(|(w, h)| over(area(w, h))), [false, false, false, true, false]);
     }
 
     /// Two pages can't both be at a table there's one of for me; they can at two poker tables, or at two machines.

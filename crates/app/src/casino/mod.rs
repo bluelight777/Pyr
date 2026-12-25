@@ -442,13 +442,21 @@ pub fn times(x100: u64) -> String {
     if x100 % 100 == 0 { format!("{}×", x100 / 100) } else { format!("{}.{:02}×", x100 / 100, x100 % 100) }
 }
 
-/// What a game's bar says I have. `real`: all of it. `held`: while a round's still going, what I had without its win; in a game played `alone` that's
-/// worked out of what I had after, with whatever else came with it (`untold`: a level's chips). `later`: what's come but isn't told of yet.
-fn to_show(real: u64, held: Option<u64>, alone: bool, untold: u64, later: u64) -> u64 {
-    match held {
-        Some(held) if !alone => held.saturating_sub(later),
-        held => held.unwrap_or(real).saturating_sub(untold + later),
-    }
+/// Whether a game's played by myself, and what I had before a win at it is worked out of what I had after.
+fn played_alone(game: Game) -> bool {
+    matches!(game, Game::Slots | Game::Dice | Game::Keno | Game::Reels | Game::Dragon)
+}
+
+/// What I had without the win of a round that's still going, as its page has it (`held`). In a game played `alone` whatever else came with it is in that too
+/// (`untold`: a level's chips), and comes off.
+fn without_its_win(held: u64, alone: bool, untold: u64) -> u64 {
+    if alone { held.saturating_sub(untold) } else { held }
+}
+
+/// What a game's bar says I have. `real`: all of it, a level's chips I've not been told of among them (`untold`). `held`: while a round's still going, here or
+/// on a page beside this one, what I had without its win ([`without_its_win`]). `later`: what's been told of but isn't on my chips yet.
+fn to_show(real: u64, held: Option<u64>, untold: u64, later: u64) -> u64 {
+    held.unwrap_or(real.saturating_sub(untold)).saturating_sub(later)
 }
 
 /// Slows down to a stop, overshooting a little and settling back.
@@ -982,7 +990,7 @@ impl PyrApp {
         if splits {
             let open = self.poker.casino.split_menu;
             let (resp, r, ink) = button(ui, 40.0, open || self.split.is_on(), "Two or four games at once");
-            split::panes(&p, r.shrink2(vec2(10.0, 11.0)), 4, ink);
+            split::panes(&p, r.shrink2(vec2(10.0, 11.0)), 4, false, ink);
             if resp.clicked() {
                 self.poker.casino.split_menu = !open;
             }
@@ -1017,19 +1025,15 @@ impl PyrApp {
         let now = Instant::now();
         // (What a level or a mission pays is in my chips as the round comes. It goes on them as it's told of, a level's once its moment is over: it gave
         // the level away while the dice were still going, and then came on a roll that had lost.)
-        let mut told = self.poker.told.get(&s.key).map_or(0, |t| t.0);
-        let untold: u64 = s.poker.gains.new_since(&mut told).iter().map(|g| g.chips).sum();
-        let elsewhere = self.held_elsewhere();
+        let (untold, later) = self.not_told(s);
+        let elsewhere = self.held_elsewhere(untold);
         let cu = &mut self.poker.casino;
-        let later = self.poker.burst.as_ref().map_or(0, |b| b.chips) + cu.owed.filter(|o| now < o.1).map_or(0, |o| o.0);
-        let held = cu.hold.filter(|h| now < h.1).map(|h| h.0);
+        let held = cu.hold.filter(|h| now < h.1).map(|h| without_its_win(h.0, played_alone(game), untold));
         if held.is_none() {
             cu.hold = None;
         }
         // (Nor is what's been won on a page beside this one, till it's been seen there.)
-        let held = held.into_iter().chain(elsewhere).min();
-        let alone = matches!(game, Game::Slots | Game::Dice | Game::Keno | Game::Reels | Game::Dragon);
-        let target = to_show(real, held, alone, untold, later);
+        let target = to_show(real, held.into_iter().chain(elsewhere).min(), untold, later);
         if target > cu.last_target && cu.shown_chips.is_some() {
             cu.gain = Some((target - cu.last_target, now));
         }
@@ -1099,7 +1103,7 @@ impl PyrApp {
             look::metal(&p, pos2(x, bar.center().y - if about { 9.0 } else { 0.0 }), Align2::LEFT_CENTER, &name, name_font(), &look::GOLD, 0.35, None);
         }
         if about {
-            let g = lobby::fitted(&p, &pitch, theme::font(14.0), col::MUTED, room, 1);
+            let g = lobby::whole(&p, &lobby::clauses(&pitch), theme::font(14.0), col::MUTED, room, 1);
             p.galley(pos2(x, bar.center().y + 13.0 - g.size().y / 2.0), g, col::MUTED);
         }
         // The gain, floating up off the balance.
@@ -1580,15 +1584,21 @@ mod rack_tests {
         // Dice: 5,000,000, 25,010 of it bet and lost, and level 60 with it, which pays 175,000.
         let after = 5_000_000 - 25_010 + 175_000;
         let quiet = 5_000_000 - 25_010;
-        assert_eq!(to_show(after, Some(after), true, 175_000, 0), quiet, "still going");
-        assert_eq!(to_show(after, None, true, 175_000, 0), quiet, "stopped, the level not yet taken in");
-        assert_eq!(to_show(after, None, true, 0, 175_000), quiet, "its moment to come, or on");
-        assert_eq!(to_show(after, None, true, 0, 0), after, "over");
+        let held = |held, alone| Some(without_its_win(held, alone, 175_000));
+        assert_eq!(to_show(after, held(after, played_alone(Game::Dice)), 175_000, 0), quiet, "still going");
+        assert_eq!(to_show(after, None, 175_000, 0), quiet, "stopped, the level not yet taken in");
+        assert_eq!(to_show(after, None, 0, 175_000), quiet, "its moment to come, or on");
+        assert_eq!(to_show(after, None, 0, 0), after, "over");
         // At a table what I had is from before the hand: nothing in it to take off, but what's from the hand before.
-        assert_eq!(to_show(after, Some(quiet), false, 175_000, 0), quiet);
-        assert_eq!(to_show(after + 20_000, Some(after), false, 0, 175_000), quiet);
+        assert_eq!(to_show(after, held(quiet, played_alone(Game::Blackjack)), 175_000, 0), quiet);
+        assert_eq!(to_show(after + 20_000, Some(after), 0, 175_000), quiet);
         // A bet of more than what's left without it, while it's on: nothing under nothing.
-        assert_eq!(to_show(100_000, None, true, 0, 175_000), 0);
+        assert_eq!(to_show(100_000, None, 0, 175_000), 0);
+        // (0.16.30) Dominó's table beside the machine a bonus is playing at: neither says what's been won, nor the level that came with it. (It said 106,200,
+        // and the machine 99,600.)
+        let (real, paid, level) = (106_200, 5_000, 1_600);
+        let machine = without_its_win(real - paid, played_alone(Game::Reels), level);
+        assert_eq!((to_show(real, Some(machine), level, 0), to_show(real, [Some(machine), None].into_iter().flatten().min(), level, 0)), (99_600, 99_600));
         // And a ball's level waits for the ball.
         let mut c = CasinoUi { game: Some(Game::Dice), ..Default::default() };
         assert_eq!(c.after_a_round(), rise::AFTER_A_ROUND);

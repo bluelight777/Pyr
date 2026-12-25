@@ -381,7 +381,7 @@ fn icon(p: &egui::Painter, item: Item, c: Pos2, ink: Color32) {
             }
         }
         // (0.16.29: a small A and a big one)
-        Item::Split => super::split::panes(p, Rect::from_center_size(at(-1.0, 0.0), vec2(20.0, 16.0)), 4, ink),
+        Item::Split => super::split::panes(p, Rect::from_center_size(at(-1.0, 0.0), vec2(20.0, 16.0)), 4, false, ink),
         Item::Size => super::size::letters(p, Rect::from_center_size(at(-1.0, 0.0), vec2(24.0, 20.0)), ink),
         Item::Keys => {
             // A keyboard: its edge, two rows of four keys (the first gold), the space bar.

@@ -995,7 +995,7 @@ impl PyrApp {
         let mut hangs = menu.rect;
         if r.width() > 760.0 && self.can_split() {
             let (split, ir) = icon(ui, &mut x, "split", "Two or four games at once");
-            crate::casino::split::panes(&p, ir.shrink2(vec2(0.0, 2.0)), 4, if self.split.is_on() { col::GOLD2 } else { ink(&split) });
+            crate::casino::split::panes(&p, ir.shrink2(vec2(0.0, 2.0)), 4, false, if self.split.is_on() { col::GOLD2 } else { ink(&split) });
             hangs = split.rect;
             if split.clicked() {
                 self.poker.casino.split_menu = !self.poker.casino.split_menu;
@@ -1431,11 +1431,13 @@ impl PyrApp {
         let left = t.clock.filter(|c| c.0 == i && turn).map(|(_, deadline, total, _)| deadline.saturating_duration_since(Instant::now()).as_secs_f32() / total.as_secs_f32().max(0.01));
         let mood = super::cast::Mood { clock: left.map(|l| (l.clamp(0.0, 1.0), clock_color(l))), ..mood };
         let who = who.filter(|a| super::cast::person(&p, a, at, r0, &mood, i as u32));
+        let mut lettered = false;
         if who.is_none() {
             match seat.bot {
                 Some(level) => bot_face(&p, at, r0, &seat.name, level),
                 None => {
                     let face = self.face(ui.ctx(), s, &seat.player);
+                    lettered = face.is_none();
                     crate::app::avatar(&p, at, r0, &seat.player, &seat.name, false, theme::SIDE(), face);
                 }
             }
@@ -1465,7 +1467,8 @@ impl PyrApp {
             if left < 10.0 || t.in_bank {
                 let pulse = 0.85 + 0.15 * (left.fract() * std::f32::consts::TAU).cos();
                 let (c, r, size) = if who.is_some() { (at + vec2(-side * r0 * 0.98, -r0 * 0.74), 17.0 * w, 21.0 * w) } else { (at, r0 - 4.0 * k, 34.0 * k) };
-                p.circle_filled(c, r, Color32::from_black_alpha(if who.is_some() { 235 } else { 170 }));
+                // (Nor over a letter, where that's all their picture is: a red 1 on a B was neither.)
+                p.circle_filled(c, r, Color32::from_black_alpha(if who.is_some() || lettered { 238 } else { 170 }));
                 if who.is_some() {
                     p.circle_stroke(c, r, Stroke::new(2.0 * k, col));
                 }

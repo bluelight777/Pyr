@@ -317,7 +317,7 @@ impl PyrApp {
         let (mut gains, mut notices) = self.poker.told.get(&s.key).copied().unwrap_or_default();
         // (A casino round still playing out on its table keeps its news until it settles there:
         // an achievement for a tie mustn't give away the coup before its cards are turned.)
-        let casino_playing = self.poker.casino.game.is_some() && (self.poker.casino.hold.is_some() || s.poker.casino.round_seq != self.poker.casino.seen_round) || self.held_elsewhere().is_some();
+        let casino_playing = self.poker.casino.game.is_some() && (self.poker.casino.hold.is_some() || s.poker.casino.round_seq != self.poker.casino.seen_round) || self.held_elsewhere(0).is_some();
         let new = if casino_playing { &[][..] } else { s.poker.gains.new_since(&mut gains) };
         if !new.is_empty() {
             self.engine.take_poker_gains(&s.key, gains);

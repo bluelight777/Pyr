@@ -54,10 +54,10 @@ pub(crate) fn whole<S: AsRef<str>>(p: &Painter, ways: &[S], font: egui::FontId, 
     ways.iter().map(|s| p.layout(s.as_ref().to_string(), font.clone(), colour, w)).find(|g| g.rows.len() <= most && g.size().x <= w).unwrap_or_else(|| fitted(p, last, font, colour, w, most))
 }
 
-/// A line about something in fewer and fewer words: without what comes after its last comma or dot, and so on.
+/// A line about something in fewer and fewer words: without what comes after its last comma or dot, or without its last sentence, and so on.
 pub(crate) fn clauses(line: &str) -> Vec<&str> {
     let mut ways = vec![line];
-    while let Some(cut) = ways.last().and_then(|l| l.rfind(", ").max(l.rfind(" · "))) {
+    while let Some(cut) = ways.last().and_then(|l| l.rfind(", ").max(l.rfind(" · ")).max(l.rfind(". ").map(|i| i + 1))) {
         ways.push(&line[..cut]);
     }
     ways
@@ -455,7 +455,7 @@ impl PyrApp {
                 ui.interact(b, ui.id().with("daily-taken"), Sense::hover()).on_hover_text(about);
             }
             let size = if narrow { 27.0 } else { 38.0 };
-            let chips = look::metal(&p, pos2(b.left() - 26.0, r.center().y - 8.0), Align2::RIGHT_CENTER, &chips_text(me.chips), theme::display_font("anton", size), &look::GOLD, 0.6, look::gleam(t, 9.0, 0.0));
+            let chips = look::metal(&p, pos2(b.left() - 26.0, r.center().y - 8.0), Align2::RIGHT_CENTER, &chips_text(self.chips_in_the_lobby(s, me.chips)), theme::display_font("anton", size), &look::GOLD, 0.6, look::gleam(t, 9.0, 0.0));
             let at = if me.at_tables > 0 { format!("chips · {} at tables", chips_text(me.at_tables)) } else { "chips".to_string() };
             let at = p.text(pos2(b.left() - 26.0, chips.bottom() + 15.0), Align2::RIGHT_CENTER, at, theme::font(15.0), col::MUTED);
             let mut end = chips.left().min(at.left()) - 14.0;
