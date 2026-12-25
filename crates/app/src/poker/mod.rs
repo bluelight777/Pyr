@@ -312,6 +312,7 @@ impl PyrApp {
                 std::time::Duration::ZERO
             };
             let mut owed: u64 = new.iter().map(|g| g.chips).sum();
+            let now = Instant::now();
             for g in new {
                 if let Some(l) = g.level_up {
                     // (0.13.5: the crest bursts onto the screen with the chips it paid, in place of
@@ -324,9 +325,8 @@ impl PyrApp {
                         let star = if g.star.is_some() { pyr_poker::levels::STAR_PAYS } else { 0 };
                         let paid = g.chips.saturating_sub(missions + chest + star);
                         owed = owed.saturating_sub(paid);
-                        // (Two levels in one go: the one moment, with what both of them paid.)
-                        let now = Instant::now();
-                        let unseen = self.poker.burst.take().filter(|b| b.since > now);
+                        // (Two levels in one go: the one moment, with what both of them paid. In the lobby, where there's nothing to wait for, too.)
+                        let unseen = self.poker.burst.take().filter(|b| b.since >= now);
                         self.poker.burst = Some(crate::casino::levels::Burst {
                             level: l,
                             tier_up: g.tier_up.is_some() || unseen.as_ref().is_some_and(|b| b.tier_up),
@@ -341,7 +341,6 @@ impl PyrApp {
                 }
             }
             // (On my chips as it's told of; a level's once its moment is over. See `casino_top_bar`.)
-            let now = Instant::now();
             let before = self.poker.casino.owed.filter(|o| now < o.1).map_or(0, |o| o.0);
             self.poker.casino.owed = (owed + before > 0).then(|| (owed + before, now + after));
         }
@@ -815,8 +814,10 @@ impl PyrApp {
                 p.galley(pos2(mid, r.top() + 27.0 - g.size().y / 2.0), g, col::TEXT);
                 p.text(pos2(mid, r.top() + 50.0), egui::Align2::LEFT_CENTER, open, theme::font(14.5), said);
             } else {
-                // (No room for them: the seats left, under the table's name.)
-                let g = crate::casino::lobby::fitted(&p, &format!("{} · {open}", t.rules.name()), theme::font(14.5), col::MUTED, at.name_ends - x, 1);
+                // (No room for them: the seats left, under the table's name; and with no room for all that plays there, the stakes.)
+                let rules = t.rules.name();
+                let ways = [format!("{rules} · {open}"), format!("{} · {open}", rules.rsplit(' ').next().unwrap_or_default()), open];
+                let g = crate::casino::lobby::whole(&p, &ways, theme::font(14.5), col::MUTED, at.name_ends - x, 1);
                 p.galley(pos2(x, r.top() + 50.0 - g.size().y / 2.0), g, col::MUTED);
             }
             if let (Some(right), Some(pots)) = (at.pots, pots) {

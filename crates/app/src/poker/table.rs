@@ -70,6 +70,10 @@ struct Layout {
     w: f32,
     /// How far round the table each place is, from the one at the bottom (see `round`).
     round: Vec<f32>,
+    /// The page it's on, but for the bar over it and what I play with under it.
+    page: Rect,
+    /// How many cards everybody's dealt.
+    held: usize,
 }
 
 /// How far round a table each of its `n` places is, clockwise from the bottom (0 to 1): the same angle apart; and at a full one, the two beside the bottom
@@ -168,7 +172,7 @@ fn arranged(full: Rect, top: f32, log_w: f32, seats: usize, bottom: usize, grown
     // (On a wide page it's a longer table, so there's room between my cards and whoever is on my right. It was b / 0.47.)
     let a = (area.width() * 0.37).min(b / 0.42).max(180.0);
     let b = b.min(a * 0.5);
-    (Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: seats, bottom, k, w, round: round(a + 16.0, b + 14.0, seats) }, area, bar_h)
+    (Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: seats, bottom, k, w, round: round(a + 16.0, b + 14.0, seats), page: area, held: 2 }, area, bar_h)
 }
 
 /// What's looked for a place at the table: what sort of thing, whose, whether they're there (or it's me), and who else is, a bit for each.
@@ -177,17 +181,19 @@ type Wanted = (u8, usize, bool, u16);
 thread_local! {
     /// Where things go at the table there is now, as it was worked out: some hundreds of places are tried for each of them, and there were a dozen to try
     /// them for in every frame.
-    static PLACED: RefCell<([u32; 8], HashMap<Wanted, Pos2>)> = RefCell::default();
+    static PLACED: RefCell<(Which, HashMap<Wanted, Pos2>)> = RefCell::default();
 }
 
 /// What tells one table, as big as it is here, from another.
-fn this_table(lay: &Layout) -> [u32; 8] {
-    let [x, y, a, b, k, w] = [lay.c.x, lay.c.y, lay.a, lay.b, lay.k, lay.w].map(f32::to_bits);
-    [x, y, a, b, k, w, lay.n as u32, lay.bottom as u32]
+type Which = [u32; 9];
+
+fn this_table(lay: &Layout) -> Which {
+    let [x, y, a, b, k, w, wide] = [lay.c.x, lay.c.y, lay.a, lay.b, lay.k, lay.w, lay.page.width()].map(f32::to_bits);
+    [x, y, a, b, k, w, wide, lay.n as u32 | (lay.held as u32) << 8, lay.bottom as u32]
 }
 
 /// Words being said at a table: which one (`this_table`), whose, when they began, their middle, and where their tail points.
-type Said = ([u32; 8], usize, Instant, Pos2, Pos2);
+type Said = (Which, usize, Instant, Pos2, Pos2);
 
 /// Where words that began to be said at `at` are: where there was room for them then, whatever's been dealt or folded since.
 fn said_at(lay: &Layout, seat: usize, at: Instant, work: impl FnOnce() -> (Rect, Pos2)) -> (Pos2, Pos2) {
@@ -277,6 +283,10 @@ fn words_wide(lay: &Layout, seat: usize) -> f32 {
 /// Which side of whoever's in a seat their cards are on (1 the right, -1 the left): towards the middle of the table, but where there'd be somebody else's or the
 /// dealer. (At a full table the two at either side of the dealer had theirs on each other's: shown, one of the four couldn't be read.)
 fn cards_side(lay: &Layout, i: usize) -> f32 {
+    // (A seat there isn't: a server could say somebody's there.)
+    if i >= lay.n {
+        return 1.0;
+    }
     placed(lay, (2, i, false, 0), || {
         let all = sides_found(lay);
         for (j, side) in all.iter().enumerate().filter(|(j, _)| *j != i) {
@@ -287,33 +297,48 @@ fn cards_side(lay: &Layout, i: usize) -> f32 {
     .x
 }
 
-/// The room two cards take beside whoever shows them, on this side of them.
+/// How wide each of the cards somebody shows is, and how far from one to the next: two, or Omaha's four, which are closer together (what a card is, is at its
+/// corner; as far apart as two are, they were on the faces and the cards of whoever sat beside them). At a table its own size.
+fn shown_card(held: usize) -> (f32, f32) {
+    if held > 2 { (40.0, 22.0) } else { (48.0, 48.0 * 0.78) }
+}
+
+/// The room the cards somebody shows take beside them, on this side of them, if there's room there.
+fn beside(lay: &Layout, i: usize, side: f32) -> Rect {
+    let (wide, apart) = shown_card(lay.held);
+    let all = wide + apart * (lay.held as f32 - 1.0);
+    Rect::from_center_size(lay.seat(i) + vec2(side * (44.0 + all / 2.0), -13.0) * lay.k, vec2(all, 1.4 * wide) * lay.k)
+}
+
+/// And where they are: all of them on the page, a little over the picture of whoever shows them if that's what it takes. (At the two ends of a full table some
+/// went off its edge, or under the hand log.)
 fn shown_at(lay: &Layout, i: usize, side: f32) -> Rect {
-    Rect::from_center_size(lay.seat(i) + vec2(side * 92.0, -13.0) * lay.k, vec2(86.0, 68.0) * lay.k)
+    let r = beside(lay, i, side);
+    r.translate(vec2((lay.page.left() + 4.0 - r.left()).max(0.0) - (r.right() + 4.0 - lay.page.right()).max(0.0), 0.0))
 }
 
 fn sides_found(lay: &Layout) -> Vec<f32> {
     let k = lay.k;
     let inward = |i: usize| { let off = lay.c.x - lay.seat(i).x; if off.abs() < 40.0 { 1.0 } else { off.signum() } };
     let mut side: Vec<f32> = (0..lay.n).map(inward).collect();
-    // (Up to six of them there's room enough.)
-    if lay.n <= 6 {
-        return side;
-    }
     // (From the middle of the table outwards, and twice more now that there's everybody else's.)
     let mut order: Vec<usize> = (0..lay.n).filter(|i| *i != lay.bottom).collect();
     order.sort_by(|a, b| (lay.seat(*a).x - lay.c.x).abs().total_cmp(&(lay.seat(*b).x - lay.c.x).abs()));
     for _ in 0..3 {
         for i in &order {
             let cost = |way: f32| {
-                let mut minds = vec![(Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(90.0, 120.0) * k), 0.5)];
+                // (Whoever deals isn't minded where there's room about them: it's a corner of their sleeve.)
+                let mut minds = vec![(Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(90.0, 120.0) * k), if lay.n > 6 { 0.5 } else { 0.0 })];
                 for j in (0..lay.n).filter(|j| j != i) {
                     let at = lay.seat(j) - vec2(0.0, 5.0 * k);
-                    minds.push((if j == lay.bottom { my_cards(lay, j, 2) } else { shown_at(lay, j, side[j]) }, 1.0));
+                    minds.push((if j == lay.bottom { my_cards(lay, j, lay.held) } else { shown_at(lay, j, side[j]) }, 1.0));
                     minds.push((Rect::from_center_size(at, vec2(80.0, 80.0) * k), 2.0));
                     minds.push((plate_at(lay, at, 49.0 * k), 3.0));
                 }
-                hidden(&minds, shown_at(lay, *i, way), k) + if way == inward(*i) { 0.0 } else { 400.0 }
+                // (What's off the page can't be read at all.)
+                let (all, on) = (beside(lay, *i, way), beside(lay, *i, way).intersect(lay.page));
+                let off = all.area() - if on.is_positive() { on.area() } else { 0.0 };
+                hidden(&minds, shown_at(lay, *i, way), k) + 3.0 * off / (k * k) + if way == inward(*i) { 0.0 } else { 400.0 }
             };
             side[*i] = if cost(-inward(*i)) < cost(inward(*i)) { -inward(*i) } else { inward(*i) };
         }
@@ -330,7 +355,7 @@ fn in_the_way(lay: &Layout, seated: &[usize], air: f32) -> Vec<(Rect, f32)> {
         let at = lay.seat(*i) - vec2(0.0, 5.0 * k);
         all.push((plate_at(lay, at, 49.0 * k).expand(air * lay.w), 4.0));
         all.push((Rect::from_min_max(at - vec2(49.0, 70.0) * k, at + vec2(49.0, 39.0) * k), 3.0));
-        let cards = if *i == lay.bottom { my_cards(lay, *i, 2).expand(5.0 * k) } else { shown_at(lay, *i, cards_side(lay, *i)) };
+        let cards = if *i == lay.bottom { my_cards(lay, *i, lay.held).expand(5.0 * k) } else { shown_at(lay, *i, cards_side(lay, *i)) };
         all.push((cards, 1.0));
     }
     let (cw, foot) = (board_card(lay), board_foot(lay));
@@ -372,15 +397,15 @@ impl There {
             all.push((Rect::from_min_max(at - vec2(49.0, 70.0) * k, at + vec2(49.0, 39.0) * k), face));
             match part {
                 Part::Out => {}
-                _ if mine => all.push((my_cards(lay, i, 2).expand(5.0 * k), 3.0)),
+                _ if mine => all.push((my_cards(lay, i, lay.held).expand(5.0 * k), 3.0)),
                 Part::In => all.push((shown_at(lay, i, cards_side(lay, i)), 0.6)),
-                Part::Shown => all.push((shown_at(lay, i, cards_side(lay, i)), 2.5)),
+                Part::Shown => all.push((shown_at(lay, i, cards_side(lay, i)), 3.5)),
             }
         }
         for i in 0..5 {
             let r = board_place(lay, i);
             all.push((r, if i < self.board { 0.6 } else { 0.4 }));
-            all.push((Rect::from_min_size(r.min, r.size() * vec2(0.42, 0.55)), if i < self.board { 4.0 } else { 0.6 }));
+            all.push((Rect::from_min_size(r.min, r.size() * vec2(0.42, 0.55)), if i < self.board { 7.0 } else { 0.6 }));
         }
         all
     }
@@ -499,9 +524,20 @@ fn button_found(lay: &Layout, i: usize, mine: bool, seated: &[usize]) -> Pos2 {
     best.1
 }
 
-/// How wide each of the board's cards is. (By how high the table is, where that's a long one: they'd be over the bets.)
+/// How wide each of the board's cards is. (By how high the table is, where that's a long one: they'd be over the bets. And no wider than there's room for
+/// between the names at its sides: with the hand log open in a small window, two of those lay on the first card and the last.)
 fn board_card(lay: &Layout) -> f32 {
-    (lay.a.min(lay.b / 0.47) * 0.22).clamp(60.0, 150.0)
+    let usual = (lay.a.min(lay.b / 0.47) * 0.22).clamp(60.0, 150.0);
+    let (top, foot) = (lay.c.y - 0.42 * 1.4 * usual, lay.c.y + 0.58 * 1.4 * usual);
+    let mut room = f32::MAX;
+    for i in 0..lay.n {
+        let name = plate_at(lay, lay.seat(i) - vec2(0.0, 5.0 * lay.k), 49.0 * lay.k);
+        let off = (name.center().x - lay.c.x).abs() - name.width() / 2.0;
+        if off > 0.0 && name.top() < foot && name.bottom() > top {
+            room = room.min(off - 5.0 * lay.w);
+        }
+    }
+    usual.min((room / 2.78).max(34.0))
 }
 
 /// Where the board's cards end.
@@ -680,7 +716,8 @@ impl PyrApp {
         // The bar along the top: the table, what it plays, the checks, and leaving.
         let top = Rect::from_min_size(full.min, vec2(full.width(), 56.0));
         let log_w = if self.poker.log_open { LOG_W } else { 0.0 };
-        let (lay, area, bar_h) = arranged(full, top.bottom(), log_w, v.seats.len(), v.my_seat.unwrap_or(0), grown(self.casino_size, v.seats.len()));
+        let (mut lay, area, bar_h) = arranged(full, top.bottom(), log_w, v.seats.len(), v.my_seat.unwrap_or(0), grown(self.casino_size, v.seats.len()));
+        lay.held = v.rules.hole_cards();
         let k = lay.k;
         self.poker.foot = bar_h;
         let felt_id = me.as_ref().map(|m| m.felt.clone()).unwrap_or_default();
@@ -1419,12 +1456,12 @@ impl PyrApp {
         let their_cards = |p: &egui::Painter| {
             let n = v.rules.hole_cards();
             let dealt = deal_progress(t, i);
-            let cw = if shown { if n > 2 { 40.0 } else { 48.0 } } else { 32.0 } * k;
+            let (cw, spread) = if shown { shown_card(n) } else { (32.0, 32.0 * 0.42) };
+            let (cw, spread) = (cw * k, spread * k);
             let ch = cw * 1.4;
-            let spread = if shown { cw * 0.78 } else { cw * 0.42 };
             // (Somebody's face isn't for covering: what they show is beside them.)
             let base = match (shown, who.is_some()) {
-                (true, true) => at + vec2(side * (r0 + (cw + spread * (n as f32 - 1.0)) / 2.0 - 5.0 * k), -8.0 * k),
+                (true, true) => shown_at(lay, i, side).center(),
                 (true, false) => at + vec2(0.0, -14.0 * k),
                 // (Omaha's four begin where two do, over no more of a face.)
                 (false, had) => at + vec2(side * (r0 + if had { 9.0 } else { 6.0 } * k + (n as f32 - 2.0) * spread / 2.0), if had { -4.0 } else { -10.0 } * k),
@@ -2129,7 +2166,8 @@ impl PyrApp {
         if self.poker.bots_quiet {
             return;
         }
-        for (seat, text, at) in &t.says {
+        // (Never for a seat there isn't.)
+        for (seat, text, at) in t.says.iter().filter(|w| w.0 < lay.n) {
             let k = ago(*at);
             let life = 4.5 + text.chars().count() as f32 * 0.035;
             if k > life {
@@ -2156,7 +2194,7 @@ impl PyrApp {
     /// Emotes, big over the face of whoever sent them (a sticker, or an older Pyr's emoji).
     fn emotes(&self, p: &egui::Painter, ctx: &egui::Context, lay: &Layout, t: &TableLive) {
         crate::casino::emotes::get_ready(ctx, 120.0 * lay.k);
-        for (seat, e, at) in &t.emotes {
+        for (seat, e, at) in t.emotes.iter().filter(|w| w.0 < lay.n) {
             crate::casino::emotes::pop(p, ctx, e, lay.seat(*seat) + vec2(0.0, -34.0 * lay.k), ago(*at), 120.0 * lay.k);
         }
     }
@@ -2299,7 +2337,8 @@ impl PyrApp {
             if pv.hands.is_empty() {
                 ui.label(RichText::new("No hands finished here yet.").color(crate::casino::look::QUIET));
             }
-            egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+            // (As high as they are, whatever the window's offered: egui gives a list in one of those next to nothing, and there was one hand to be seen of twenty.)
+            egui::ScrollArea::vertical().min_scrolled_height(340.0).max_height(340.0).show(ui, |ui| {
                 for h in &pv.hands {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
                     let p = ui.painter();
@@ -2397,7 +2436,7 @@ impl PyrApp {
         crate::casino::look::win(ctx, "poker-hand", &format!("Hand #{}", h.number), 480.0, &mut open, |w| w.default_pos(crate::casino::look::page(ctx).min + vec2(24.0, 76.0)), |ui| {
             ui.label(RichText::new(format!("{} · dealt with a shuffle anyone can check", h.rules.name())).color(crate::casino::look::QUIET));
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().min_scrolled_height(420.0).max_height(420.0).show(ui, |ui| {
                 for e in &h.events {
                     if let Some(line) = describe_event(e, &seats, streamer) {
                         ui.label(RichText::new(line).size(14.5));
@@ -2857,16 +2896,41 @@ mod tests {
     /// them had a fifth of their face under the name beside them, and a third made bigger.) And the clock, with the way to more time, is on the page.
     #[test]
     fn everybody_has_room_of_their_own() {
+        // (All of what's wrong at once, not the first of it.)
+        let mut wrong: Vec<String> = Vec::new();
+        macro_rules! check {
+            ($ok:expr, $($what:tt)*) => {
+                if !$ok {
+                    wrong.push(format!($($what)*));
+                }
+            };
+        }
         for (w, h) in [(860.0, 640.0), (968.0, 776.0), (1100.0, 700.0), (1290.0, 900.0), (1300.0, 800.0), (1600.0, 1000.0), (1900.0, 1060.0), (2250.0, 1390.0), (1000.0, 1400.0)] {
-            for ((n, percent), log) in (2..=9).flat_map(|n| [100, 130, 200].map(|p| (n, p))).flat_map(|t| [(t, 0.0), (t, LOG_W)]) {
+            for (((n, percent), log), held) in (2..=9).flat_map(|n| [100, 130, 200].map(|p| (n, p))).flat_map(|t| [(t, 0.0), (t, LOG_W)]).flat_map(|t| [(t, 2), (t, 4)]) {
                 let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
-                let (lay, area, _) = arranged(full, full.top() + 56.0, log, n, 0, grown(percent, n));
-                let (k, said) = (lay.k, format!("{w} by {h} at {percent}%, {n} seats, log {log}"));
+                let (mut lay, area, _) = arranged(full, full.top() + 56.0, log, n, 0, grown(percent, n));
+                lay.held = held;
+                let (k, said) = (lay.k, format!("{w} by {h} at {percent}%, {n} seats, log {log}, {held} cards each"));
                 // (As far as "Use time bank" goes to the left of what I play with; the words are narrower.)
                 let bank = area.right() - EDGE - (MOVES + 24.0 + 146.0) * lay.w;
-                assert!(bank >= area.left() + if log > 0.0 && w < 1_100.0 { 0.0 } else { EDGE }, "{said}: the way to more time begins at {bank}, the page at {}", area.left());
+                check!(bank >= area.left() + if log > 0.0 && w < 1_100.0 { 0.0 } else { EDGE }, "{said}: the way to more time begins at {bank}, the page at {}", area.left());
+                // (The board's cards are under nobody's name; and no smaller for it but beside the log, in a small window.)
+                for (i, c) in (0..n).flat_map(|i| (0..5).map(move |c| (i, c))) {
+                    let name = plate_at(&lay, lay.seat(i) - vec2(0.0, 5.0 * k), 49.0 * k);
+                    check!(!name.intersects(board_place(&lay, c)), "{said}: {i}'s name is on the board's card {c}");
+                }
+                let usual = (lay.a.min(lay.b / 0.47) * 0.22).clamp(60.0, 150.0);
+                check!(board_card(&lay) == usual || log > 0.0 && w - log < 700.0 && board_card(&lay) > 48.0, "{said}: the board's cards are {} wide, not {usual}", board_card(&lay));
+                // (What anybody shows is all on the page; at the ends of a full table some of it went off it, or under the log.)
+                for i in 1..n {
+                    let shows = shown_at(&lay, i, cards_side(&lay, i));
+                    check!(area.contains_rect(shows), "{said}: what {i} shows is at {shows:?}, the page {area:?}");
+                    let face = Rect::from_center_size(lay.seat(i) - vec2(0.0, 5.0 * k), vec2(80.0, 80.0) * k);
+                    let over = shows.intersect(face);
+                    check!(!over.is_positive() || over.area() < 0.30 * face.area(), "{said}: what {i} shows is on {:.0}% of their own face", 100.0 * over.area() / face.area());
+                }
                 // (Beside the log in a small window there's less of a table than its least: they come nearer to each other there.)
-                if log > 0.0 && (w - log < 900.0 || n > 6) {
+                if log > 0.0 && w - log <= 700.0 {
                     continue;
                 }
                 let at: Vec<Pos2> = (0..n).map(|i| lay.seat(i) - vec2(0.0, 5.0 * k)).collect();
@@ -2875,39 +2939,40 @@ mod tests {
                 let deals = Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(90.0, 120.0) * k);
                 for (i, q) in at.iter().enumerate() {
                     let over = deals.intersect(Rect::from_center_size(*q, vec2(80.0, 80.0) * k));
-                    assert!(!over.is_positive() || over.area() < 0.06 * 6_400.0 * k * k, "{said}: whoever deals is on {:.0}% of {i}'s face", 100.0 * over.area() / (6_400.0 * k * k));
+                    check!(!over.is_positive() || over.area() < 0.06 * 6_400.0 * k * k, "{said}: whoever deals is on {:.0}% of {i}'s face", 100.0 * over.area() / (6_400.0 * k * k));
                 }
                 for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).filter(|(i, j)| i != j) {
                     let face = Rect::from_center_size(at[j], vec2(80.0, 80.0) * k);
                     let on = names[i].intersect(face);
-                    assert!(!on.is_positive() || on.area() < 0.02 * face.area(), "{said}: {i}'s name covers {:.0}% of {j}'s face", 100.0 * on.area() / face.area());
+                    check!(!on.is_positive() || on.area() < 0.02 * face.area(), "{said}: {i}'s name covers {:.0}% of {j}'s face", 100.0 * on.area() / face.area());
                     let over = names[i].intersect(names[j]);
-                    assert!(!over.is_positive() || over.area() < 0.03 * names[i].area(), "{said}: {i}'s name is on {j}'s");
+                    check!(!over.is_positive() || over.area() < 0.03 * names[i].area(), "{said}: {i}'s name is on {j}'s");
                 }
                 // (What each of them shows is off everybody else's, and off their face and what's written on their name; up to six at a table it's towards the middle.)
                 for (i, j) in (1..n).flat_map(|i| (1..n).map(move |j| (i, j))).filter(|(i, j)| i != j) {
                     let shows = shown_at(&lay, i, cards_side(&lay, i)).shrink(3.0 * k);
-                    assert!(n > 6 || (lay.c.x - at[i].x).abs() < 40.0 || cards_side(&lay, i) == (lay.c.x - at[i].x).signum(), "{said}: {i}'s cards are on the outside");
+                    check!(n > 6 || held > 2 || log > 0.0 || (lay.c.x - at[i].x).abs() < 40.0 || cards_side(&lay, i) == (lay.c.x - at[i].x).signum(), "{said}: {i}'s cards are on the outside");
                     let written = Rect::from_center_size(names[j].center(), vec2(120.0, 46.0) * lay.w);
                     for (whose, off) in [("cards", shown_at(&lay, j, cards_side(&lay, j)).shrink(3.0 * k)), ("face", Rect::from_center_size(at[j], vec2(74.0, 74.0) * k)), ("name", written)] {
                         let over = shows.intersect(off);
-                        assert!(!over.is_positive() || over.area() < 0.02 * off.area(), "{said}: what {i} shows is on {:.0}% of {j}'s {whose}", 100.0 * over.area() / off.area());
+                        check!(!over.is_positive() || over.area() < 0.02 * off.area(), "{said}: what {i} shows is on {:.0}% of {j}'s {whose}", 100.0 * over.area() / off.area());
                     }
                 }
                 // (My cards beside me, two or Omaha's four, and under them how good they are: off what's written on the name beside them, off the face over it and
                 // off the cards they have. Two were over half of those at a big table, and four over a quarter of the face.)
-                for ((j, name), held) in names.iter().enumerate().skip(1).flat_map(|name| [2, 4].map(|held| (name, held))) {
+                for (j, name) in names.iter().enumerate().skip(1) {
                     let face = Rect::from_center_size(at[j], vec2(80.0, 80.0) * k);
                     let written = Rect::from_center_size(name.center(), vec2(120.0, 46.0) * lay.w);
                     let theirs = shown_at(&lay, j, cards_side(&lay, j)).shrink(6.0 * k);
                     let (cards, good) = (my_cards(&lay, 0, held), how_good(&lay, 0, held, area.bottom(), area.right() - 10.0));
                     for (what, mine, whose, off) in [("cards", cards, "name", written), ("cards", cards, "face", face), ("cards", cards, "cards", theirs), ("chances", good, "name", written), ("chances", good, "face", face)] {
                         let over = mine.intersect(off);
-                        assert!(!over.is_positive() || over.area() < 0.06 * off.area(), "{said}, {held} in hand: my {what} cover {:.0}% of {j}'s {whose}", 100.0 * over.area() / off.area());
+                        check!(!over.is_positive() || over.area() < 0.06 * off.area(), "{said}, {held} in hand: my {what} cover {:.0}% of {j}'s {whose}", 100.0 * over.area() / off.area());
                     }
                 }
             }
         }
+        assert!(wrong.is_empty(), "{} things:\n{}", wrong.len(), wrong.join("\n"));
         // (One after another, the same on both sides, and the first of them at the bottom.)
         let nine = round(600.0, 280.0, 9);
         assert!(nine[0] == 0.0 && nine.windows(2).all(|w| w[1] > w[0]) && (1..9).all(|i| (nine[i] + nine[9 - i] - 1.0).abs() < 0.01), "{nine:?}");

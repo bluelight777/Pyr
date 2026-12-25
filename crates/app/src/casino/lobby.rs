@@ -54,11 +54,11 @@ pub(crate) fn whole<S: AsRef<str>>(p: &Painter, ways: &[S], font: egui::FontId, 
     ways.iter().map(|s| p.layout(s.as_ref().to_string(), font.clone(), colour, w)).find(|g| g.rows.len() <= most && g.size().x <= w).unwrap_or_else(|| fitted(p, last, font, colour, w, most))
 }
 
-/// A line about something in fewer and fewer words: without what comes after its last comma, and so on.
+/// A line about something in fewer and fewer words: without what comes after its last comma or dot, and so on.
 pub(crate) fn clauses(line: &str) -> Vec<&str> {
     let mut ways = vec![line];
-    while let Some((all_but, _)) = ways.last().and_then(|l| l.rsplit_once(", ")) {
-        ways.push(all_but);
+    while let Some(cut) = ways.last().and_then(|l| l.rfind(", ").max(l.rfind(" · "))) {
+        ways.push(&line[..cut]);
     }
     ways
 }

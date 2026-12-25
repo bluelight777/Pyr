@@ -232,7 +232,8 @@ pub fn which_bot(ctx: &egui::Context, picker: &mut Picker, taken: &[String], s: 
         }
         ui.label(RichText::new("Who: each plays their own way").color(look::QUIET));
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().max_height((look::room(ctx) - 126.0).clamp(110.0, 460.0)).auto_shrink([false, true]).show(ui, |ui| {
+        let high = (look::room(ctx) - 126.0).clamp(110.0, 460.0);
+        egui::ScrollArea::vertical().min_scrolled_height(high).max_height(high).auto_shrink([false, true]).show(ui, |ui| {
             // (10 between the rows, and under the last.)
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = (ui.available_width() - 10.0) / 2.0;

@@ -79,6 +79,33 @@ fn people_and_bots_play_and_every_chip_is_kept() {
     }
 }
 
+/// Whoever sits out has no part in the hands that go by: their rating counts only the ones they were dealt.
+#[test]
+fn a_hand_sat_out_is_nobodys_to_rate() {
+    let mut r = room();
+    let mut rng = Stream::new(seed_from(4));
+    let look = Look::default();
+    r.sit("alice", "Alice", 0, 1000, look.clone(), 0).unwrap();
+    r.sit("bob", "Bob", 2, 1500, look, 0).unwrap();
+    r.add_bot(3, Level::Regular, None, 0, &mut rng).unwrap();
+    let (mut log, mut effects) = (Vec::new(), Vec::new());
+    let mut choose = |r: &Room, uid: &str| {
+        let l = r.table.legal(r.seat_of(uid)?)?;
+        Some(if l.can_check { Action::Check } else { Action::Fold })
+    };
+    let rated = |effects: &[Effect], who: &str| effects.iter().filter(|e| matches!(e, Effect::RateHand { players } if players.iter().any(|p| p.0 == who))).count();
+    let now = run(&mut r, &mut rng, 0, 120_000, &mut choose, &mut log, &mut effects);
+    let played = effects.iter().filter(|e| matches!(e, Effect::Hand { uid, result, .. } if uid == "alice" && result.played)).count();
+    assert!(played > 3 && rated(&effects, "alice") == played, "{played}");
+    // (The hand she gets up in is still hers.)
+    r.sit_out("alice", true).unwrap();
+    let now = run(&mut r, &mut rng, now, now + 40_000, &mut choose, &mut log, &mut effects);
+    effects.clear();
+    run(&mut r, &mut rng, now, now + 120_000, &mut choose, &mut log, &mut effects);
+    assert_eq!(rated(&effects, "alice"), 0);
+    assert!(rated(&effects, "bob") > 3);
+}
+
 #[test]
 fn a_seed_from_a_player_goes_into_the_shuffle() {
     let mut r = room();

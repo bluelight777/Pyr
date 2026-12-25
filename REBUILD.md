@@ -863,7 +863,18 @@ And what he asked for the same day:
     At a table of eight whoever deals stood on somebody's face: they're half way between two as those sit (`Layout::stand`), and the cards come from their
     hands. With somebody opposite me and no height for their bet over the pot, the pot is to one side of it (`Layout::pot`).
     A winner's words lay on the cards they'd won with: a bot's words mind who's still in the hand and what there is to read just then (`There`), sooner over
-    somebody who's folded, and stay where they began (`said_at`).
+    somebody who's folded, and stay where they began (`said_at`). With the hand log open in a small window two names lay on the board's first card and its last:
+    the cards are as wide as there's room for between the names (`board_card`).
+  - *A hand sat out* counted as one of somebody's for their rating (25 on the Leaderboard, 2 on the Profile), and there are only so many before a rating
+    settles. It's the hands they were dealt (`a_hand_sat_out_is_nobodys_to_rate`).
+  - A line cut short after a dot ("with friends and bots ·…") says one thing less instead (`lobby::clauses`); a table's row says its stakes where there's no
+    room for all of what's played there.
+  - What the last outside reader found: *a window that scrolled in one frame and not in the next, for ever* (a part opened in it, as "Check the shuffle
+    yourself"; a list that takes all the room it's given). What's in it has the same ids either way, and one that scrolls goes on till it's well within the
+    room (`look::framed`, `a_window_comes_to_rest`); and a list in one is as high as it is (`min_scrolled_height`): of a player's last hands there was one to be
+    seen. *What's shown at the two ends of a full table* went off the page, Omaha's four most: it's all on it (`shown_at`), and so in the test, for two cards and
+    four, with the log open too. A bot's words for a seat there isn't would have stopped Pyr. Two levels at once in the lobby are one moment there as well; the
+    page stays dark between one window that asks something and the next; a form keeps to the page and off the channels; and "1000M" is 1B (`chips_short`).
   - *Fairness* said the house keeps 5.5% of the slots, as it did till they paid back 99%. It says what the rules do now, out of their own numbers
     (`house_keeps`).
   - *Blackjack for seven*: the cards of whoever is nearer the middle lay over the face of whoever is further out. The seats are drawn from the middle out.

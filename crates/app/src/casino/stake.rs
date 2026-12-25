@@ -468,7 +468,7 @@ impl PyrApp {
                 FairTab::Verify => {
                     ui.label(RichText::new("Your last rounds here. Pick one to play it again from its seeds; or type any seeds and number.").size(13.0));
                     ui.add_space(4.0);
-                    egui::ScrollArea::vertical().max_height(170.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().min_scrolled_height(170.0).max_height(170.0).show(ui, |ui| {
                         for r in &rounds {
                             let seed_used = used.iter().find(|(n, k, _)| *n == r.nonce && *k == key).map(|(_, _, t)| t.clone());
                             let ok = seed_used.as_ref().map(|t| casino::client_seed(t, &key, r.nonce) == r.client_seed);

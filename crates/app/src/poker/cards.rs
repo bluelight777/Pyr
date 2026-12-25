@@ -595,13 +595,14 @@ pub fn count(n: u64, one: &str, many: &str) -> String {
 
 /// "12.5K", "1.2M": short, for tight spots.
 pub fn chips_short(n: u64) -> String {
+    // (Each up to where it'd be said as a thousand of itself.)
     match n {
         0..=9_999 => chips_text(n),
-        10_000..=999_999 => {
+        10_000..=999_499 => {
             let k = n as f64 / 1000.0;
             if k < 100.0 { format!("{:.1}K", k).replace(".0K", "K") } else { format!("{:.0}K", k) }
         }
-        1_000_000..=999_999_999 => format!("{:.2}M", n as f64 / 1_000_000.0).replace(".00M", "M"),
+        999_500..=999_994_999 => format!("{:.2}M", n as f64 / 1_000_000.0).replace(".00M", "M"),
         // (Ten caught at Keno, with 25,000 down.)
         _ => format!("{:.1}B", n as f64 / 1_000_000_000.0).replace(".0B", "B"),
     }
@@ -662,5 +663,7 @@ mod tests {
         assert_eq!(chips_short(250_000), "250K");
         assert_eq!(chips_short(1_500_000), "1.50M");
         assert_eq!(chips_short(2_000_000), "2M");
+        // (Not "1000K", nor "1000M".)
+        assert_eq!([999_499, 999_500, 999_999, 999_994_999, 999_995_000, 1_000_000_000].map(chips_short), ["999K", "1M", "1M", "999.99M", "1B", "1B"]);
     }
 }

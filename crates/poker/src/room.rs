@@ -1068,10 +1068,13 @@ impl Room {
         if self.tourney.is_none() {
             let end: HashMap<usize, u64> = events.iter().find_map(|e| if let Event::HandEnded { stacks, .. } = e { Some(stacks.iter().copied().collect()) } else { None }).unwrap_or_default();
             let bb = rules.big_blind.max(1) as f64;
+            // (Whoever was sitting out had no part in it: it counted as one of their hands, and there are only so many before a rating settles.)
+            let dealt = events.iter().find_map(|e| if let Event::HandStarted { seats, .. } = e { Some(seats.as_slice()) } else { None }).unwrap_or_default();
             let players: Vec<(String, String, Option<Level>, f64)> = p
                 .seats_at_start
                 .iter()
                 .enumerate()
+                .filter(|(seat, _)| dealt.contains(seat))
                 .filter_map(|(seat, s)| {
                     let (uid, start) = s.as_ref()?;
                     let now_has = *end.get(&seat)?;

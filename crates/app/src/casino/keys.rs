@@ -477,7 +477,7 @@ fn insides(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<String,
     // the window grows with them), never more than the room left.
     let half = ui.ctx().content_rect().height() * 0.5 + 141.0;
     let list_h = half.min(room - ui.min_rect().height() - 104.0).max(120.0);
-    egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
+    egui::ScrollArea::vertical().min_scrolled_height(list_h).max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
         for sec in order {
             let this = w.first == Some(sec);
             look::chapter(ui, &if this { format!("{} (this game)", sec.name()) } else { sec.name().to_string() }, this);

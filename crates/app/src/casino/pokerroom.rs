@@ -363,6 +363,8 @@ mod tests {
             assert_eq!([200.0, 100.0, 60.0].map(|w| said(w).text().to_string()), ["80 XP to level 2", "80 XP to go", "80 XP"]);
             assert!(said(30.0).size().x <= 30.0);
             assert_eq!(lobby::clauses("Cash tables, sit & go and tournaments, with friends and bots")[1..], ["Cash tables, sit & go and tournaments", "Cash tables"]);
+            // (It said "with friends and bots ·…" where there wasn't room for how many are open.)
+            assert_eq!(lobby::clauses("Hold'em and Omaha, with bots · 3 open")[1..], ["Hold'em and Omaha, with bots", "Hold'em and Omaha"]);
         });
     }
 

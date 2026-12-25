@@ -843,10 +843,11 @@ pub fn form(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open:
 }
 
 fn asked<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, inside: impl FnOnce(&mut egui::Ui) -> R, foot: Option<Foot<'_, R>>) -> Option<R> {
-    let (page, key) = (page(ctx), egui::Id::new(("casino-dialog", id)));
+    let page = page(ctx);
     // (All of them the same: the page stays as dark as it is while one gives way to the next.)
     let come = coming(ctx, egui::Id::new("casino-dialog-up"), 0.18);
-    egui::Area::new(key).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
+    // (And it's the one dark for all of them: each had its own, and egui shows nothing of one in its first frame. The page was bright for a moment between them.)
+    egui::Area::new(egui::Id::new("casino-dialog-dark")).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).fade_in(false).show(ctx, |ui| {
         ui.set_clip_rect(page);
         ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::from_black_alpha((150.0 * come) as u8));
         ui.allocate_rect(page, Sense::click_and_drag());
@@ -876,7 +877,8 @@ pub fn framed<R>(ui: &mut egui::Ui, key: egui::Id, name: &str, width: f32, room:
     let was: Option<Vec2> = ctx.data(|d| d.get_temp(key));
     // (Never wider than there's room for; and as wide as what's in it turned out to need, if that's more than it's given. How wide that is was once taken
     // from the window, which so stayed as wide as it had ever been, on a page that had got narrower too.)
-    let most = (ctx.content_rect().width() - 70.0).max(220.0);
+    // (Nor than the page has, where that's what it's over: a form lay on the list of channels.)
+    let most = (ctx.content_rect().width() - 70.0).min(page(&ctx).width() - 64.0).max(220.0);
     let base = width.min(most);
     let needs: f32 = ctx.data(|d| d.get_temp::<(f32, f32)>(key.with("wide"))).filter(|k| k.0 == base).map_or(0.0, |k| k.1);
     let width = needs.clamp(base, most);
@@ -897,10 +899,14 @@ pub fn framed<R>(ui: &mut egui::Ui, key: egui::Id, name: &str, width: f32, room:
     metal(&p, head.left_center(), Align2::LEFT_CENTER, &name, theme::display_font("anton", 25.0 * ((width - 50.0) / wide.max(1.0)).min(1.0)), &GOLD, 0.6, None);
     let shut = cross(ui, Rect::from_center_size(pos2(head.right() - 15.0, head.center().y), vec2(32.0, 32.0))).clicked();
     ui.add_space(4.0);
-    // (As high as it was the last time, all of it. The first, nobody sees it.)
-    let was_high: f32 = ctx.data(|d| d.get_temp(key.with("high"))).unwrap_or(0.0);
+    // (As high as it was the last time, all of it. The first, nobody sees it. And what's in it is the same whether it scrolls or not: a part that was opened
+    // where it fitted was shut again as it began to scroll, and so fitted, and was open. That went on for ever. One that scrolls goes on scrolling till it's
+    // well within the room, for the like of a list that takes all there is of it.)
+    let (was_high, scrolled): (f32, bool) = ctx.data(|d| d.get_temp(key.with("high"))).unwrap_or_default();
     let room = room - foot.as_ref().map_or(0.0, |f| f.0);
-    let (out, came) = if was_high > room {
+    let scrolls = was_high > if scrolled { room - 12.0 } else { room };
+    let inside = |ui: &mut egui::Ui| ui.scope_builder(egui::UiBuilder::new().id(key.with("inside")), inside).inner;
+    let (out, came) = if scrolls {
         ui.allocate_ui(vec2(width, room), |ui| {
             let all = egui::ScrollArea::vertical().id_salt(key.with("scroll")).max_height(room).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_width(width - 14.0);
@@ -913,8 +919,8 @@ pub fn framed<R>(ui: &mut egui::Ui, key: egui::Id, name: &str, width: f32, room:
         let all = ui.scope(inside);
         (all.inner, all.response.rect.size())
     };
-    if (was_high - came.y).abs() > 0.5 {
-        ctx.data_mut(|d| d.insert_temp(key.with("high"), came.y));
+    if (was_high - came.y).abs() > 0.5 || scrolled != scrolls {
+        ctx.data_mut(|d| d.insert_temp(key.with("high"), (came.y, scrolls)));
         ctx.request_repaint();
     }
     if came.x > width + 0.5 && width < most {
@@ -1213,6 +1219,43 @@ mod tests {
         }
     }
 
+    /// A window comes to rest, whatever's in it and however high the page is. (A part that was opened, and was then higher than there's room for; and a list
+    /// that takes all the room it's given: each had the window scroll in one frame and not in the next, for ever.)
+    #[test]
+    fn a_window_comes_to_rest() {
+        for what in ["a part that opens", "a list", "a list as high as it is", "more than there's room for"] {
+            for high in (400..=1_000).step_by(12) {
+                let ctx = egui::Context::default();
+                theme::install(&ctx);
+                let mut sizes = Vec::new();
+                for i in 0..70 {
+                    let page = Rect::from_min_size(egui::Pos2::ZERO, vec2(1_280.0, high as f32));
+                    let _ = ctx.run(egui::RawInput { screen_rect: Some(page), time: Some(i as f64 / 60.0), ..Default::default() }, |ctx| {
+                        let list = |ui: &mut egui::Ui, area: egui::ScrollArea| {
+                            ui.allocate_space(vec2(400.0, 300.0));
+                            area.show(ui, |ui| (0..20).for_each(|_| _ = ui.allocate_space(vec2(ui.available_width(), 52.0))));
+                        };
+                        win(ctx, "at rest", "At rest", 480.0, &mut true, |w| w, |ui| match what {
+                            "a part that opens" => {
+                                ui.allocate_space(vec2(400.0, 300.0));
+                                egui::CollapsingHeader::new("Check it yourself").open((i == 20).then_some(true)).show(ui, |ui| ui.allocate_space(vec2(400.0, 300.0)));
+                            }
+                            "a list" => list(ui, egui::ScrollArea::vertical().max_height(340.0)),
+                            "a list as high as it is" => list(ui, egui::ScrollArea::vertical().min_scrolled_height(340.0).max_height(340.0)),
+                            _ => _ = ui.allocate_space(vec2(400.0, 900.0)),
+                        });
+                    });
+                    sizes.push(ctx.data(|d| d.get_temp::<Vec2>(egui::Id::new(("casino-win", "at rest")))).unwrap_or_default());
+                }
+                assert!(sizes[50..].windows(2).all(|s| s[0] == s[1]), "{what}, on a page {high} high: {:?}", &sizes[60..]);
+                let shown = sizes[69].y;
+                assert!(shown <= high as f32 && shown > 300.0, "{what}, on a page {high} high: {shown}");
+                // (The part's open, and all of it's there where there's room.)
+                assert!(what != "a part that opens" || shown > 640.0 || high < 800, "{what}, on a page {high} high: {shown}");
+            }
+        }
+    }
+
     /// (Dec 25) Whoever has egui's data, its input or what it remembers in hand (`ctx.data(|d| ...)`) and asks it anything else meanwhile waits for themselves,
     /// for ever, and all of Pyr with them. It's been written once, and a test that never ended told of it.
     #[test]
@@ -1233,7 +1276,7 @@ mod tests {
         for path in &all {
             let code: String = std::fs::read_to_string(path).unwrap().lines().map(|l| l.split("//").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
             for call in ["data", "data_mut", "input", "input_mut", "memory", "memory_mut", "output", "output_mut", "options", "options_mut", "fonts", "graphics", "graphics_mut"] {
-                for (at, begins) in code.match_indices(&format!(".{call}(|")) {
+                for (at, begins) in [format!(".{call}(|"), format!(".{call}(move |")].iter().flat_map(|w| code.match_indices(w.as_str())) {
                     let rest = &code[at + begins.len()..];
                     let (mut deep, mut end) = (1, rest.len());
                     for (i, c) in rest.char_indices() {
@@ -1248,7 +1291,10 @@ mod tests {
                         }
                     }
                     let inside = &rest[..end];
-                    let asks = inside.match_indices("ctx").any(|(i, _)| !inside[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_') && !inside[i + 3..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+                    // (By way of a `ui` or a painter it's asked as well.)
+                    // (`self.ui` is Pyr's own: what's open, not one of egui's.)
+                    let word = |w: &str| inside.match_indices(w).any(|(i, _)| !inside[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.') && !inside[i + w.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
+                    let asks = word("ctx") || word("ui") || inside.contains(".ctx()") || inside.contains("painter()");
                     assert!(!asks, "{}: .{call}(|{}", path.display(), inside.chars().take(160).collect::<String>());
                 }
             }
