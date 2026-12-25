@@ -386,7 +386,7 @@ impl PyrApp {
                 base - h
             };
             text(p, cx, top - 10.0, Align2::CENTER_CENTER, chips_text(players), theme::bold_font(12.0), Color32::WHITE);
-            crest(p, ui.ctx(), t, Rect::from_center_size(pos2(cx, base + 15.5), vec2(26.0, 26.0)));
+            crest(p, t, Rect::from_center_size(pos2(cx, base + 15.5), vec2(26.0, 26.0)));
             text(p, cx, base + 36.0, Align2::CENTER_CENTER, format!("{} · {}", levels::TIERS[t].0, chips_short(chips)), regular(11.0), theme::MUTED());
         }
     }
@@ -436,7 +436,7 @@ impl PyrApp {
             p.rect_filled(r, theme::r(10), theme::ELEV());
         }
         let t = levels::tier(row.level);
-        crest(p, ui.ctx(), t, Rect::from_center_size(pos2(r.left() + 29.5, r.center().y), vec2(36.0, 36.0)));
+        crest(p, t, Rect::from_center_size(pos2(r.left() + 29.5, r.center().y), vec2(36.0, 36.0)));
         text(p, r.left() + 60.0, r.top() + 19.0, Align2::LEFT_CENTER, &row.name, theme::bold_font(15.0), Color32::WHITE);
         let mut line = format!("Level {} · {}", row.level, levels::title(row.level));
         if let Some(role) = row.role {

@@ -220,6 +220,9 @@ fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>,
         }
         _ => {
             let w = if face.is_none() { size.x } else { size.x * (1.0 - flip * 2.0).abs().max(0.04) };
+            if let Some(f) = face {
+                cards::soon(p, Rect::from_center_size(c, size), f, cards::four());
+            }
             cards::back(p, Rect::from_center_size(c, vec2(w, size.y)), "");
         }
     }

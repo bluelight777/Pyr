@@ -306,7 +306,7 @@ impl PyrApp {
                 look_picker(ui, "gift-look", &mut g.item);
                 ui.add(egui::TextEdit::singleline(&mut g.note).hint_text("A note (optional)").desired_width(260.0).char_limit(140));
                 let ok = g.to.is_some() && (g.chips > 0 || g.item.is_some());
-                if ui.add_enabled(ok, theme::primary_button("Give")).clicked()
+                if crate::casino::look::line_button(ui, "Give", ok)
                     && let Some(to) = g.to.clone()
                 {
                     self.engine.poker(&s.key, ToServer::Gift { uid: to, chips: g.chips, item: g.item.clone(), note: g.note.clone() });

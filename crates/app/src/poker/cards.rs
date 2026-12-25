@@ -9,18 +9,23 @@ use pyr_poker::cards::Card;
 
 use crate::casino::chips;
 
-/// My deck: the back I picked and the four-color deck (set as the casino's drawn, from my
-/// record and settings). Cards that are nobody else's come in it: blackjack's and baccarat's,
-/// the shoes, and mine at a poker table.
-static MINE: Mutex<(String, bool)> = Mutex::new((String::new(), false));
+/// My deck: the back I picked, the four-color deck, and whether its faces are the classic ones (set as the casino's drawn, from
+/// my record and settings). Cards that are nobody else's come in it: blackjack's and baccarat's,
+/// the shoes, and mine at a poker table; and I see every face in the one I picked.
+static MINE: Mutex<(String, bool, bool)> = Mutex::new((String::new(), false, false));
 
-pub fn set_mine(back: &str, four: bool) {
+pub fn set_mine(back: &str, four: bool, classic: bool) {
     if let Ok(mut m) = MINE.lock() {
         if m.0 != back {
             m.0 = back.to_string();
         }
-        m.1 = four;
+        (m.1, m.2) = (four, classic);
     }
+}
+
+/// Whether I see the classic faces (0.13.22's), not the Four Houses' (`deck`).
+fn classic_faces() -> bool {
+    MINE.lock().map(|m| m.2).unwrap_or(false)
 }
 
 /// The back I picked (empty: Ember, everyone's first).
@@ -217,7 +222,7 @@ fn outline(pts: &[[f32; 2]]) -> Outline {
     Outline { points: pts.to_vec(), triangles, normals }
 }
 
-fn rank_text(rank: u8) -> &'static str {
+pub(super) fn rank_text(rank: u8) -> &'static str {
     ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"][rank as usize]
 }
 
@@ -251,8 +256,27 @@ fn pip_spots(rank: u8) -> &'static [(f32, f32)] {
     }
 }
 
-/// A card face up in `r` (about 5:7). `dim`: not part of the winning hand, or folded.
+/// A card face up in `r` (about 5:7), of the deck I see. `dim`: not part of the winning hand, or folded.
 pub fn face(p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
+    if classic_faces() { classic(p, r, card, four, dim) } else { super::deck::face(p, r, card, four, dim) }
+}
+
+/// It'll be face up in `r` in a moment (it's on its way, or turning over): its pictures are made ready.
+pub fn soon(p: &Painter, r: Rect, card: Card, four: bool) {
+    if !classic_faces() {
+        super::deck::soon(p, r, card, four);
+    }
+}
+
+/// It came up on the board in `r`, `t` seconds ago: what's behind it for a moment, if it's a royal or an ace.
+pub fn lands(p: &Painter, r: Rect, card: Card, t: f32) {
+    if !classic_faces() {
+        super::deck::lands(p, r, card, t);
+    }
+}
+
+/// The classic deck (0.13.22's): pips, and royals as a printed deck has them.
+pub fn classic(p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
     let (w, h) = (r.width(), r.height());
     let round = CornerRadius::same((w * 0.09).round() as u8);
     // A soft shadow; the card itself.
@@ -599,7 +623,7 @@ mod tests {
         }
         assert_eq!(back_art("back_ember"), "card-back-ember");
         assert_eq!(back_art("back_jade"), "card-back-jade");
-        set_mine("back_midnight", true);
+        set_mine("back_midnight", true, false);
         assert_eq!((my_back(), four()), ("back_midnight".to_string(), true));
         // Every court card has its figure.
         for rank in 9..=11u8 {

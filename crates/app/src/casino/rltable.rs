@@ -421,10 +421,7 @@ impl PyrApp {
         };
         let sub = if paid > wagered { format!("+{}", chips_text(paid - wagered)) } else { String::new() };
         self.poker.casino.announce(title, sub, color, (0.5, 0.42), back + 0.2);
-        if paid > 0 {
-            self.poker.casino.sound_in(back + 0.15, Cue::WinSmall, 0.0, 0.8);
-            self.poker.casino.sound_in(back + 0.4, Cue::Chips, 0.0, 0.7);
-        }
+        self.poker.casino.paid_sound(paid, wagered, back + 0.15);
         self.poker.casino.celebrate(paid, wagered, false, back + 0.2);
     }
 

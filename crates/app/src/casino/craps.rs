@@ -97,8 +97,7 @@ impl PyrApp {
         self.poker.casino.sound_in(0.0, Cue::DiceRoll, 0.3, 0.8);
         let back = o.paid + o.kept;
         if o.paid > 0 {
-            self.poker.casino.sound_in(ROLL_SECS + 0.2, Cue::WinSmall, 0.0, 0.8);
-            self.poker.casino.sound_in(ROLL_SECS + 0.35, Cue::Chips, 0.0, 0.6);
+            self.poker.casino.paid_sound(back, o.wagered, ROLL_SECS + 0.2);
         }
         self.poker.casino.settle_at(Instant::now() + Duration::from_secs_f32(ROLL_SECS + 0.3));
         self.poker.casino.celebrate(back, o.wagered, false, ROLL_SECS + 0.3);

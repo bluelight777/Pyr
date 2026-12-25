@@ -711,6 +711,43 @@ And what he asked for the same day:
     (`ToServer::Equip`, "avatar_grandma"): an older server says there's no such look, and its apps are shown no choice
     (`RecordView::avatar` is none). An older app sees people as it did. Who a bot is follows from its name (each plays the way
     whoever it is does: Flint, the rock, is Granite), and who deals from the table's number, so nothing's sent for either.
+  - The 65th is Golden Fatso, from a picture of his of a big lad in another game: "make him gold plated, name him Golden Fatso", "the donut is
+    funnier I think", "crumbs on the chin is better".
+- **Pyr Casino made anew** (`casino::look` and what's drawn with it). Of a picture of its old home page: "this looks cheap, please improve
+  the graphics on Pyr Casino". One look all through it: dark lacquer, gold with a light that goes over all of it at once ("if these are
+  metallic why aren't they shining"), lettering cast in metal (`look::metal`), Higgsfield's pictures. The slots are as they were ("don't
+  overhaul the slots yet").
+  - Poker comes first ("Poker will be the meta"): the Poker Room's at the top of the lobby, with Sit down beside whoever's there; the
+    Games button is as it was ("for whatever reason this button pleases me").
+  - **As big as you like it** (`casino::size`): "Make an option to scale Pyr Casino's UI, I want to make the fonts bigger for anyone with
+    reading problems, but I don't want it looking tacky". 100 to 200%, everything in it, not its letters alone: the page is a pass inside
+    egui's pass (`vendor/eframe/src/inner.rs`), laid out for a smaller window and drawn bigger, so it's as sharp at any of them.
+  - **Its pictures are made at the size they're shown** (`casino::sharp`): "the die need to be sharper and the 7 there".
+  - Roulette, craps, dice, keno and Plinko are at real tables; the VIP Club, the leaderboard, the profile, a tournament's page and every
+    window it opens are in the same look. A guard in `look.rs` looks for any that aren't.
+  - Winning's told as it is: what pays back the bet or less sounds like chips, not like a win (`CasinoUi::paid_sound`).
+  - **A level reached is a moment** (`casino::rise`): its medal comes down like a seal and lands, with a sound of its own (there was none),
+    what it paid and what's next; for a new tier the old one bursts, and what it gives is shown beside what I had. At a poker table it waits
+    till the hand's been seen, and it goes if my turn comes.
+- **A deck of Pyr's own, the Four Houses** (`poker::deck`, `assets/cards/deck`). Of a table with the faces there'd been since 0.13.22: "design
+  much cooler looking awesome card faces". A house to a suit: night, fire, gold, forest. Twelve royals and four aces painted by Higgsfield (the
+  royals keep to the old decks' ways: the King of Hearts has no mustache and his sword behind his head, the King of Diamonds an axe and one eye,
+  the Jacks of Hearts and Spades one eye each); a number's its suit cut as a gem, in a fine engraving of its ace. The corner's bigger the smaller
+  the card. They're made ready while a card's still turning over, and a royal comes up in its house's light. The four-color deck works as it did,
+  and it's kept now (it was forgotten as Pyr closed). The faces there were are the Classic ones: Profile, Looks, Card faces.
+- **Every shape the mouse takes is the cursor's own** (`cursor_sets`): "when I put the cursor over the 100% I see a double sided arrow that
+  doesn't follow the theme of the cursor, please add all those to the cursor designs".
+- **The Skins page is there when you are**: its pictures are kept made, small, and made ahead ("can you make them there before I get there").
+- **The YouTube player** is quiet once it's stopped, takes a click wherever it's clicked, and its card in the chat is pulled to any size.
+- **Compact mode's visualizer** is turned off and on from its own right click.
+- **Names in the voice list are in line**, whatever's beside them.
+- **An update Windows won't open** (`held`): Alpha's Smart App Control stopped the new Pyr ("An Application Control policy has blocked this
+  file", 4551). It's told from one that's broken, the old one stays, and what can be done about it is said. (Signing: "Not now".)
+- **Pyr opens where it was** (`place`, `vendor/eframe/src/place.rs`), from its first frame, on whichever screen, maximized or full screen too; after an
+  update as well. Gonz: "If I am in full screen mode and I update, the updated pyr starts in windowed mode... keep the same window size and
+  positioning".
+- **The middle button scrolls** (`glide`): pressed and let go, the page goes after the mouse till the next click; held, till it's let go. Gonz: "I
+  cannot middle-mouse scroll through my chats".
 
 0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
 pieces.

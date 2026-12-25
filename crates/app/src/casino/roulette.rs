@@ -186,10 +186,7 @@ impl PyrApp {
                 ui_s.history.insert(0, o.number);
                 ui_s.history.truncate(40);
                 let (paid, wagered) = (o.paid, o.chips.iter().map(|c| c.chips).sum::<u64>());
-                if paid > 0 {
-                    self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.8);
-                    self.poker.casino.sound_in(0.15, Cue::Chips, 0.0, 0.7);
-                }
+                self.poker.casino.paid_sound(paid, wagered, 0.0);
                 self.poker.casino.settle_balance();
                 self.poker.casino.celebrate(paid, wagered, false, 0.1);
             }

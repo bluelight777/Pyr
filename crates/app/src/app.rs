@@ -1826,6 +1826,10 @@ impl eframe::App for PyrApp {
             if self.poker.casino.size_set.is_none() {
                 self.casino_size = engine.state().settings.casino_size;
             }
+            if self.poker.casino.deck_set.is_none() {
+                let settings = &engine.state().settings;
+                (self.poker.four_color, self.poker.classic_cards) = (settings.four_color, settings.card_faces == "classic");
+            }
             self.ui.youtube_previews = engine.state().settings.youtube_previews;
             self.ui.link_previews = engine.state().settings.link_previews;
         }
@@ -2236,6 +2240,10 @@ impl eframe::App for PyrApp {
         if let Some(casino_size) = self.poker.casino.size_set.take() {
             let settings = self.engine.state().settings.clone();
             self.engine.update_settings(pyr_engine::config::Settings { casino_size, ..settings });
+        }
+        if let Some((four_color, classic)) = self.poker.casino.deck_set.take() {
+            let settings = self.engine.state().settings.clone();
+            self.engine.update_settings(pyr_engine::config::Settings { four_color, card_faces: if classic { "classic".into() } else { String::new() }, ..settings });
         }
         crate::watchdog::step("in a file dialog");
         crate::images::run_wanted_dialog();

@@ -11,10 +11,11 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eframe::egui::{self, Align2, Color32, Key, Rect, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Key, Rect, RichText, Sense, Stroke, pos2, vec2};
 use parking_lot::RwLock;
 use pyr_poker::casino::Game;
 
+use super::look;
 use crate::theme;
 
 /// A chapter of the Keys window: the moves every game has, and each game's own.
@@ -454,18 +455,15 @@ pub fn window_ui(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<S
     } else if ui.input(|i| i.key_pressed(Key::Escape)) {
         done = true;
     }
-    ui.set_width(560.0);
-    crate::dialogs::title(ui, "Keys");
-    ui.label(
-        RichText::new("Click a key, then press the one you want it to be (with Ctrl, Alt or Shift too, if you like). Esc stops waiting. × takes a key off; ↺ puts a move back as it was.")
-            .size(12.5)
-            .color(theme::MUTED()),
-    );
-    if let Some(s) = &w.said {
-        ui.add_space(6.0);
-        ui.label(RichText::new(s).size(12.5).color(super::col::GOLD2));
-    }
-    ui.add_space(7.0);
+    let (over, shut) = look::framed(ui, egui::Id::new("casino-keys"), "Keys", 660.0, |ui| insides(ui, w, changed, room));
+    done || over || shut
+}
+
+fn insides(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<String, Vec<String>>, room: f32) -> bool {
+    let mut done = false;
+    ui.label(RichText::new("Click a key, then press the one you want it to be (with Ctrl, Alt or Shift too, if you like). Esc stops waiting. × takes a key off; ↺ puts a move back as it was.").size(14.5).color(look::QUIET));
+    // (Always a line, so the list doesn't jump as it's said.)
+    ui.label(RichText::new(w.said.as_deref().unwrap_or(" ")).size(14.5).color(super::col::GOLD2));
     let order: Vec<Section> = match w.first {
         Some(f) => std::iter::once(f).chain(Section::ALL.into_iter().filter(|s| *s != f)).collect(),
         None => Section::ALL.to_vec(),
@@ -473,31 +471,26 @@ pub fn window_ui(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<S
     // The list: half the window and 141 more, as 0.13.28's (the words over it don't shorten it:
     // the window grows with them), never more than the room left.
     let half = ui.ctx().content_rect().height() * 0.5 + 141.0;
-    let list_h = half.min(room - ui.min_rect().height() - 50.0).max(120.0);
+    let list_h = half.min(room - ui.min_rect().height() - 104.0).max(120.0);
     egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, true]).show(ui, |ui| {
         for sec in order {
-            let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
             let this = w.first == Some(sec);
-            let name = if this { format!("{} (this game)", sec.name()) } else { sec.name().to_string() };
-            ui.painter().text(pos2(head.left(), head.top() + 7.0), Align2::LEFT_TOP, name, theme::bold_font(14.0), if this { super::col::GOLD2 } else { theme::TEXT() });
+            look::chapter(ui, &if this { format!("{} (this game)", sec.name()) } else { sec.name().to_string() }, this);
             for &mv in sec.moves() {
                 move_row(ui, w, changed, mv);
             }
         }
     });
-    ui.add_space(12.0);
-    ui.horizontal(|ui| {
-        if ui.add(egui::Button::new(RichText::new("Put every key back as it was").size(14.0)).min_size(vec2(0.0, 30.0))).clicked() {
-            changed.clear();
-            w.waiting = None;
-            w.said = Some("Every key is back as it was.".into());
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add(theme::primary_button("Done").min_size(vec2(84.0, 32.0))).clicked() {
-                done = true;
-            }
-        });
-    });
+    ui.add_space(6.0);
+    let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    if look::dark_button(ui, Rect::from_min_size(foot.min + vec2(0.0, 2.0), vec2(262.0, 40.0)), "keys-back", "Put every key back as it was", 15.5).clicked() {
+        changed.clear();
+        w.waiting = None;
+        w.said = Some("Every key is back as it was.".into());
+    }
+    if look::gold_button(ui, Rect::from_min_max(foot.right_top() - vec2(120.0, 0.0), foot.max), "keys-done", "Done", 16.5).clicked() {
+        done = true;
+    }
     done
 }
 
@@ -513,38 +506,37 @@ fn set(changed: &mut BTreeMap<String, Vec<String>>, mv: Move, keys: Vec<String>)
 
 /// A move's row: its words, its two keys (or None and +), and ↺ when it's not as it was.
 fn move_row(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<String, Vec<String>>, mv: Move) {
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    ui.spacing_mut().item_spacing.y = 4.0;
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
     let p = ui.painter().clone();
-    // (A row's words and keys sit a pixel below its middle, as 0.13.28's.)
-    p.text(pos2(row.left() + 4.0, row.center().y + 1.0), Align2::LEFT_CENTER, mv.label(), theme::font(13.0), theme::BODY());
     let keys = keys_in(changed, mv);
-    let x0 = row.left() + 292.0;
+    let x0 = row.right() - 318.0;
+    let g = super::lobby::fitted(&p, mv.label(), theme::font(15.5), look::SAID, x0 - row.left() - 16.0, 1);
+    p.galley(pos2(row.left() + 4.0, row.center().y - g.size().y / 2.0), g, look::SAID);
     for slot in 0..2 {
-        let r = Rect::from_min_size(pos2(x0 + slot as f32 * 120.0, row.top() + 3.0), vec2(112.0, 26.0));
+        let r = Rect::from_min_size(pos2(x0 + slot as f32 * 138.0, row.top() + 1.0), vec2(130.0, 32.0));
         let id = ui.id().with(("casino-key", mv.id(), slot));
         let resp = ui.interact(r, id, Sense::click());
         let waiting = w.waiting == Some((mv, slot));
         let key = keys.get(slot);
-        let (fill, edge) = if waiting {
-            (super::col::GOLD.gamma_multiply(0.35), super::col::GOLD2)
-        } else if resp.hovered() {
-            (Color32::from_rgb(0x38, 0x34, 0x31), Color32::from_rgb(0x54, 0x51, 0x4e))
-        } else {
-            (Color32::from_rgb(0x2a, 0x26, 0x23), Color32::from_rgb(0x48, 0x45, 0x42))
-        };
-        p.rect_filled(r, theme::r(7), fill);
-        p.rect_stroke(r, theme::r(7), Stroke::new(1.0f32, edge), StrokeKind::Inside);
         if waiting {
-            p.text(r.center(), Align2::CENTER_CENTER, "Press a key…", theme::bold_font(12.5), super::col::GOLD2);
+            look::fill(&p, r, 9.0, 1, |_, y| super::mix(Color32::from_rgb(120, 78, 26), Color32::from_rgb(78, 46, 18), y));
+            look::rim(&p, r, 9.0, 1.5, |_, _, _| super::col::GOLD2);
+        } else {
+            look::dark_face(&p, &resp, r, 9.0);
+        }
+        if waiting {
+            p.text(r.center(), Align2::CENTER_CENTER, "Press a key…", theme::bold_font(14.5), super::col::GOLD2);
         } else if let Some(k) = key {
             // (The key's name in the room the × leaves.)
-            p.text(r.center() - vec2(7.0, 0.0), Align2::CENTER_CENTER, k, theme::bold_font(12.5), theme::TEXT());
-            // ×: takes it off (two strokes, as 0.13.28 draws it).
-            let xc = pos2(r.right() - 11.5, r.center().y + 2.0);
-            let xr = ui.interact(Rect::from_center_size(xc, vec2(18.0, 20.0)), id.with("off"), Sense::click());
-            let ink = Stroke::new(1.5f32, if xr.hovered() { theme::TEXT() } else { theme::DIM() });
-            p.line_segment([xc + vec2(-2.5, -2.5), xc + vec2(2.5, 2.5)], ink);
-            p.line_segment([xc + vec2(-2.5, 2.5), xc + vec2(2.5, -2.5)], ink);
+            let g = super::lobby::fitted(&p, k, theme::bold_font(15.0), look::SAID, r.width() - 40.0, 1);
+            p.galley(r.center() - vec2(8.0, 0.0) - g.size() / 2.0, g, look::SAID);
+            // ×: takes it off.
+            let xc = pos2(r.right() - 16.0, r.center().y);
+            let xr = ui.interact(Rect::from_center_size(xc, vec2(26.0, 30.0)), id.with("off"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let ink = Stroke::new(1.75f32, if xr.hovered() { Color32::WHITE } else { look::FAINT });
+            p.line_segment([xc + vec2(-3.5, -3.5), xc + vec2(3.5, 3.5)], ink);
+            p.line_segment([xc + vec2(-3.5, 3.5), xc + vec2(3.5, -3.5)], ink);
             if xr.on_hover_text("Take this key off").clicked() {
                 let mut k = keys.clone();
                 k.remove(slot);
@@ -555,9 +547,9 @@ fn move_row(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<String
                 continue;
             }
         } else if slot == 0 {
-            p.text(r.center(), Align2::CENTER_CENTER, "None", theme::bold_font(12.5), theme::DIM());
+            p.text(r.center(), Align2::CENTER_CENTER, "None", theme::bold_font(14.5), look::FAINT);
         } else {
-            p.text(r.center(), Align2::CENTER_CENTER, "+", theme::bold_font(12.5), theme::DIM());
+            p.text(r.center(), Align2::CENTER_CENTER, "+", theme::bold_font(16.0), look::FAINT);
         }
         // (A key added goes in the first free place.)
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -566,9 +558,9 @@ fn move_row(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<String
     }
     // ↺: as it was.
     if changed.contains_key(mv.id()) {
-        let r = Rect::from_center_size(pos2(x0 + 251.0, row.center().y + 1.0), vec2(22.0, 26.0));
+        let r = Rect::from_center_size(pos2(x0 + 291.0, row.center().y + 1.0), vec2(28.0, 30.0));
         let resp = ui.interact(r, ui.id().with(("casino-key-back", mv.id())), Sense::click());
-        p.text(r.center(), Align2::CENTER_CENTER, "↺", theme::bold_font(15.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() });
+        p.text(r.center(), Align2::CENTER_CENTER, "↺", theme::bold_font(18.0), if resp.hovered() { Color32::WHITE } else { look::QUIET });
         if resp.on_hover_text("Back to the keys it started on").clicked() {
             changed.remove(mv.id());
             w.said = Some(format!("{}: as it was ({}).", mv.label(), mv.defaults().join(", ")));

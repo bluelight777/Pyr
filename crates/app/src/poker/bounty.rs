@@ -15,7 +15,7 @@ use pyr_poker::tourney::{BOUNTY_BUY_INS, BOUNTY_STACK, BOUNTY_WAIT_MS};
 
 use super::cards::chips_text;
 use crate::app::PyrApp;
-use crate::casino::{col, ease_out, glow_text, radial};
+use crate::casino::{col, ease_out, glow_text, look, radial};
 use crate::theme;
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -250,7 +250,7 @@ impl PyrApp {
                 Some(v) => {
                     let b = Rect::from_min_size(pos2(x, row.top() + 4.0), vec2(170.0, 38.0));
                     if let Some(t) = v.my_table
-                        && ui.put(b, theme::primary_button("Go to my table")).clicked()
+                        && look::gold_button(ui, b, ("to-my-table", t), "Go to my table", 16.0).clicked()
                     {
                         self.open_table(&s.key, t);
                     }

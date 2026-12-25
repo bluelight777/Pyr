@@ -298,10 +298,7 @@ impl PyrApp {
         let (r, resp) = ui.allocate_exact_size(size, Sense::click());
         let p = ui.painter().clone();
         let (r, lift) = lobby::poster(&p, &ctx, &resp, r, poster(&card.art), colour);
-        let mut at = r.min + vec2(10.0, 10.0);
-        for (b, color) in &card.badges {
-            at.x = look::tag(&p, at, b, *color, Color32::WHITE).right() + 5.0;
-        }
+        let at = look::tags(&p, r.min + vec2(10.0, 10.0), r.right() - 8.0, card.badges.iter().map(|(b, colour)| (b.as_ref(), *colour)));
         // Who's playing it now (from the server), if anybody is.
         let n = s.poker.casino.playing.get(&card.key).copied().unwrap_or(0);
         if n > 0 {

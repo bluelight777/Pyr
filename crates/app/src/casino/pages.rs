@@ -21,7 +21,7 @@ use crate::poker::{cards, cast, felt, rank, table};
 use crate::theme;
 
 /// Room on a page: `h` high, all across but its edges.
-fn room(ui: &mut egui::Ui, h: f32, what: impl FnOnce(&mut egui::Ui, Rect)) {
+pub(crate) fn room(ui: &mut egui::Ui, h: f32, what: impl FnOnce(&mut egui::Ui, Rect)) {
     ui.horizontal(|ui| {
         ui.add_space(SIDE);
         let w = (ui.available_width() - SIDE).max(320.0);
@@ -31,13 +31,13 @@ fn room(ui: &mut egui::Ui, h: f32, what: impl FnOnce(&mut egui::Ui, Rect)) {
 }
 
 /// The `i`th of `n` things side by side in `r`, `GAP` between them.
-fn side_by_side(r: Rect, n: usize, i: usize) -> Rect {
+pub(crate) fn side_by_side(r: Rect, n: usize, i: usize) -> Rect {
     let w = (r.width() - (n - 1) as f32 * GAP) / n as f32;
     Rect::from_min_size(pos2(r.left() + i as f32 * (w + GAP), r.top()), vec2(w, r.height()))
 }
 
 /// A number and what it is under it, in the middle of `r`.
-fn figure(p: &egui::Painter, r: Rect, much: &str, what: &str, metal: &look::Metal, size: f32) {
+pub(crate) fn figure(p: &egui::Painter, r: Rect, much: &str, what: &str, metal: &look::Metal, size: f32) {
     let mut size = size;
     let wide = p.layout_no_wrap(much.to_string(), theme::display_font("anton", size), Color32::WHITE).size().x;
     if wide > r.width() - 16.0 {
@@ -285,7 +285,7 @@ fn tier_row(p: &egui::Painter, r: Rect, i: usize, mine: usize) {
 }
 
 /// Rows in a list, one and the next.
-fn stripe(i: usize) -> Color32 {
+pub(crate) fn stripe(i: usize) -> Color32 {
     Color32::from_rgb(28, 17, 16).gamma_multiply(if i.is_multiple_of(2) { 0.90 } else { 0.60 })
 }
 
@@ -533,6 +533,16 @@ impl PyrApp {
         }
         ui.add_space(16.0);
         part_head(ui, "Looks", "Unlocked by playing, never bought", None);
+        room(ui, 30.0, |ui, r| {
+            ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Card faces", theme::bold_font(16.5), col::TEXT);
+        });
+        room(ui, 180.0, |ui, r| {
+            let size = vec2(((r.width() - GAP) / 2.0).min(480.0), r.height());
+            for (k, classic) in [false, true].into_iter().enumerate() {
+                self.card_faces(ui, classic, Rect::from_min_size(r.min + vec2(k as f32 * (size.x + GAP), 0.0), size));
+            }
+        });
+        ui.add_space(GAP + 8.0);
         for (kind, title) in [(Kind::Felt, "Table felt"), (Kind::CardBack, "Card back"), (Kind::Chips, "Chips"), (Kind::Frame, "Picture frame")] {
             room(ui, 30.0, |ui, r| {
                 ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::bold_font(16.5), col::TEXT);
@@ -573,10 +583,42 @@ impl PyrApp {
             });
             ui.add_space(10.0);
         }
+        if four != self.poker.four_color {
+            self.poker.casino.deck_set = Some((four, self.poker.classic_cards));
+        }
         (self.poker.four_color, self.poker.hide_odds, self.poker.bots_quiet) = (four, !odds, !talk);
         if muck != was {
             self.engine.set_auto_muck(muck);
         }
+    }
+
+    /// One of the two decks there are to see cards in, a few of its cards fanned out: everybody's from the start. (It's what I see; the rest see
+    /// their own.)
+    fn card_faces(&mut self, ui: &mut egui::Ui, classic: bool, r: Rect) {
+        let on = self.poker.classic_cards == classic;
+        let resp = ui.interact(r, ui.id().with(("card-faces", classic)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+        let p = &ui.painter().clone();
+        look::panel(p, r, 14.0, col::GOLD, if on { 1.0 } else { 0.5 * hot });
+        super::radial(p, pos2(r.center().x, r.top() + 74.0), 150.0, col::GOLD.gamma_multiply(if on { 0.16 } else { 0.07 + 0.08 * hot }), Color32::TRANSPARENT);
+        // (A king, a queen, an ace, a jack and a number: hearts, spades, diamonds, clubs.)
+        let card = vec2(76.0, 106.4);
+        let step = ((r.width() - 32.0 - card.x) / 4.0).min(card.x + 6.0);
+        let from = r.center().x - (card.x + 4.0 * step) / 2.0;
+        for (i, (rank, suit)) in [(11, 2), (10, 3), (12, 1), (9, 0), (7, 2)].into_iter().enumerate() {
+            let c = Rect::from_min_size(pos2(from + i as f32 * step, r.top() + 18.0), card);
+            let card = pyr_poker::cards::Card::new(rank, suit);
+            if classic { cards::classic(p, c, card, self.poker.four_color, false) } else { crate::poker::deck::face(p, c, card, self.poker.four_color, false) }
+        }
+        let (name, about) = if classic { ("Classic", "Like a printed deck") } else { ("The Four Houses", "Night, fire, gold and forest") };
+        p.text(pos2(r.left() + 18.0, r.bottom() - 34.0), Align2::LEFT_CENTER, name, theme::bold_font(16.5), if on { col::GOLD2 } else { col::TEXT });
+        p.text(pos2(r.left() + 18.0, r.bottom() - 15.0), Align2::LEFT_CENTER, about, theme::font(14.0), col::MUTED);
+        p.text(pos2(r.right() - 18.0, r.bottom() - 25.0), Align2::RIGHT_CENTER, if on { "On" } else { "Use these" }, theme::bold_font(14.5), if on { col::WIN } else { super::mix(col::MUTED, Color32::WHITE, hot) });
+        if resp.clicked() && !on {
+            self.poker.classic_cards = classic;
+            self.poker.casino.deck_set = Some((self.poker.four_color, classic));
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
     }
 
     /// A felt, a back, chips or a frame: on, mine to put on, or what it takes.

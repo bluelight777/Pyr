@@ -11,6 +11,7 @@ pub mod auto;
 pub mod baccarat;
 pub mod bactable;
 pub mod bigwin;
+pub mod rise;
 pub mod rltable;
 pub mod minis;
 pub mod row;
@@ -38,7 +39,7 @@ pub mod levels;
 pub mod keys;
 pub mod lobby;
 pub mod look;
-mod pages;
+pub(crate) mod pages;
 pub(crate) mod pokerroom;
 pub mod picker;
 pub mod menubar;
@@ -243,6 +244,8 @@ pub struct CasinoUi {
     pub recent_set: Option<Vec<String>>,
     /// The size picked for it, to be kept once the frame's over; and whether the way to pick one is open.
     pub size_set: Option<u16>,
+    /// The deck I see, picked just now (the four-color one, the classic faces): kept in the settings once the frame's over.
+    pub deck_set: Option<(bool, bool)>,
     pub size_menu: bool,
     /// The tier picked on the VIP Club's road, to see what it gives.
     pub vip_pick: Option<usize>,
@@ -309,6 +312,7 @@ impl Default for CasinoUi {
             at: None,
             recent_set: None,
             size_set: None,
+            deck_set: None,
             size_menu: false,
             vip_pick: None,
             scenes: Default::default(),
@@ -320,6 +324,18 @@ impl CasinoUi {
     /// A sound `after` from now.
     pub fn sound_in(&mut self, after: f32, cue: Cue, pan: f32, vol: f32) {
         self.sounds.push((Instant::now() + Duration::from_secs_f32(after.max(0.0)), cue, pan, vol));
+    }
+
+    /// What a round pays comes back, `after` from now: it sounds like a win when it's more than was bet, and like chips when it isn't.
+    /// (0.16.29: keno, roulette, baccarat and craps sounded like a win for half the bet back.)
+    pub fn paid_sound(&mut self, paid: u64, wagered: u64, after: f32) {
+        let won = paid > wagered;
+        if won {
+            self.sound_in(after, Cue::WinSmall, 0.0, 0.8);
+        }
+        if paid > 0 {
+            self.sound_in(after + if won { 0.2 } else { 0.0 }, Cue::Chips, 0.0, 0.7);
+        }
     }
 
     /// The round's on the table: the win goes on the balance now.
@@ -788,7 +804,6 @@ impl PyrApp {
         self.announcement(ui, area);
         self.celebration(ui, area);
         self.info_panel(&ui.ctx().clone(), s, area);
-        self.fairness_window(ui.ctx(), s);
         self.casino_sounds();
         ui.ctx().request_repaint_after(Duration::from_millis(16));
     }
@@ -1182,8 +1197,9 @@ impl PyrApp {
         }
     }
 
-    /// How the rounds are checked, and any that didn't check out.
-    fn fairness_window(&mut self, ctx: &egui::Context, s: &ServerView) {
+    /// How the rounds are checked, and any that didn't check out: on whichever of the casino's pages I ask from. (0.16.29: it was
+    /// drawn in the games alone, so Fairness in the bar did nothing on the pages that have the bar.)
+    pub(crate) fn fairness_window(&mut self, ctx: &egui::Context, s: &ServerView) {
         if !self.poker.casino.fairness_open {
             return;
         }
@@ -1217,7 +1233,7 @@ impl PyrApp {
                 });
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("What the house keeps over time: slots 5.5% (1% of it goes back through the Phoenix Jackpot), blackjack about 0.5% played well, roulette 2.7%, baccarat 1.06% on Banker, craps 1.4% on the pass line (0% on the odds), dice 1%, keno about 5%.").size(12.5).color(look::QUIET));
+            ui.label(RichText::new("What the house keeps over time: slots 5.5% (1% of it goes back through the Phoenix Jackpot), blackjack about 0.5% played well, roulette 2.7%, baccarat 1.06% on Banker, craps 1.4% on the pass line (0% on the odds), dice 1%, keno about 5%.").size(14.0).color(look::QUIET));
         });
         if !open {
             self.poker.casino.fairness_open = false;
@@ -1373,6 +1389,25 @@ mod rack_tests {
         assert_eq!(table_chips(10, 1_000), (5, 1_000));
         assert_eq!(table_chips(500, 100_000), (500, 100_000));
         assert_eq!(next_chip(5_000, (5_000, 5_000_000), -1), 5_000);
+    }
+
+    /// (0.16.29) Half the bet back isn't a win, and doesn't sound like one: keno's two of six, a number out of ten at roulette. What comes
+    /// back is heard as chips; nothing back, nothing heard.
+    #[test]
+    fn only_a_real_win_sounds_like_one() {
+        let heard = |paid: u64, bet: u64| {
+            let mut c = CasinoUi::default();
+            c.paid_sound(paid, bet, 0.0);
+            c.sounds.iter().map(|s| s.1).collect::<Vec<_>>()
+        };
+        assert_eq!(heard(0, 100), []);
+        assert_eq!(heard(50, 100), [Cue::Chips]);
+        assert_eq!(heard(100, 100), [Cue::Chips]);
+        assert_eq!(heard(101, 100), [Cue::WinSmall, Cue::Chips]);
+        // (Nothing at the tables is left that sounds a win of its own for less.)
+        for (name, code) in [("keno", include_str!("keno.rs")), ("roulette", include_str!("roulette.rs")), ("rltable", include_str!("rltable.rs")), ("baccarat", include_str!("baccarat.rs")), ("craps", include_str!("craps.rs"))] {
+            assert!(!code.contains("Cue::WinSmall") && code.contains("paid_sound("), "{name}");
+        }
     }
 
     /// The chips say what 0.13.28's say.

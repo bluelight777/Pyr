@@ -96,6 +96,7 @@ impl PyrApp {
                     if flip > 0.5 {
                         cards::face(&p, Rect::from_center_size(q, vec2(cw * (flip - 0.5) * 2.0, ch)), *card, cards::four(), false);
                     } else {
+                        cards::soon(&p, Rect::from_center_size(q, vec2(cw, ch)), *card, cards::four());
                         cards::back(&p, Rect::from_center_size(q, vec2(cw * (1.0 - flip * 2.0).max(0.05), ch)), "");
                     }
                     if flip >= 1.0 {
@@ -141,9 +142,7 @@ impl PyrApp {
                     if let Some(sh) = ui_s.show.as_mut() {
                         sh.2 = true;
                     }
-                    if o.paid > 0 {
-                        self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.8);
-                    }
+                    self.poker.casino.paid_sound(o.paid, o.bets.total(), 0.0);
                     self.poker.casino.settle_balance();
                     self.poker.casino.celebrate(o.paid, o.bets.total(), false, 0.1);
                 }

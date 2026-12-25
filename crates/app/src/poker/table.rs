@@ -638,7 +638,12 @@ impl PyrApp {
         let best: Vec<Card> = t.events.iter().rev().find_map(|(_, e)| if let Event::Won { best, .. } = e { Some(best.clone()) } else { None }).unwrap_or_default();
         for (i, c) in v.board.iter().enumerate() {
             let r = Rect::from_min_size(pos2(left + i as f32 * (cw + gap), y), vec2(cw, ch));
-            let k = came.get(i).map(|at| if Instant::now() < *at { 0.0 } else { at.elapsed().as_secs_f32() / 0.28 }).unwrap_or(1.0);
+            let since = came.get(i).map(|at| Instant::now().saturating_duration_since(*at).as_secs_f32());
+            let k = since.map_or(1.0, |s| s / 0.28);
+            // (Its face shows from half way over. One that was there when I came isn't news.)
+            if let Some(s) = since {
+                cards::lands(p, r, *c, s - 0.14);
+            }
             flip(p, r, *c, k, four, !best.is_empty() && !best.contains(c), "");
         }
         // A prize box, for this hand's winner.
@@ -2089,6 +2094,7 @@ fn rabbit_card(p: &egui::Painter, r: Rect, card: Card, k: f32, four: bool) {
     let w = (1.0 - 2.0 * k).abs();
     let rr = Rect::from_center_size(r.center(), vec2(r.width() * w.max(0.04), r.height()));
     if k < 0.5 {
+        cards::soon(p, r, card, four);
         cards::back(p, rr, "");
         return;
     }
@@ -2108,6 +2114,7 @@ fn flip(p: &egui::Painter, r: Rect, card: Card, k: f32, four: bool, dim: bool, b
     let w = (1.0 - 2.0 * k).abs();
     let rr = Rect::from_center_size(r.center(), vec2(r.width() * w.max(0.04), r.height()));
     if k < 0.5 {
+        cards::soon(p, r, card, four);
         cards::back(p, rr, back);
     } else {
         cards::face(p, rr, card, four, dim);
@@ -2174,6 +2181,7 @@ fn last_action(t: &TableLive, seat: usize) -> Option<(String, Color32, f32)> {
 
 /// The hand strength meter over my cards: what I have, my chance of winning in big figures, and
 /// a bar that fills and colours with it (red when it's weak, gold in between, green when strong).
+/// (0.16.29: the hand's kind, and what it's of under it, beside the figures. "Two Pair, Kings and Sevens" ran on under "40%".)
 fn meter(p: &egui::Painter, r: Rect, what: &str, eq: f64, live: usize, z: f32) {
     let eq = eq.clamp(0.0, 1.0) as f32;
     look::fill(p, r, 13.0 * z, 1, |_, y| self::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
@@ -2188,8 +2196,15 @@ fn meter(p: &egui::Painter, r: Rect, what: &str, eq: f64, live: usize, z: f32) {
     );
     let col = if t < 0.5 { mix([0xe0, 0x4a, 0x2e], [0xf2, 0xb8, 0x2e], t * 2.0) } else { mix([0xf2, 0xb8, 0x2e], [0x4c, 0xd0, 0x6a], (t - 0.5) * 2.0) };
     let inner = r.shrink2(vec2(12.0, 8.0) * z);
-    p.text(inner.left_top(), Align2::LEFT_TOP, what, theme::bold_font(16.5 * z), Color32::from_rgb(0xff, 0xe2, 0x9a));
-    p.text(inner.right_top() + vec2(0.0, -3.0 * z), Align2::RIGHT_TOP, format!("{:.0}%", eq * 100.0), theme::bold_font(26.0 * z), col);
+    let figures = p.text(inner.right_top() + vec2(0.0, -4.0 * z), Align2::RIGHT_TOP, format!("{:.0}%", eq * 100.0), theme::bold_font(26.0 * z), col);
+    let dim = Color32::from_rgb(0xd8, 0xc8, 0xa8);
+    let vs = p.text(pos2(inner.right(), inner.top() + 24.5 * z), Align2::RIGHT_TOP, format!("to win vs {}", live.max(1)), theme::font(13.0 * z), dim);
+    let room = figures.left().min(vs.left()) - 12.0 * z - inner.left();
+    let (kind, of) = what.split_once(", ").unwrap_or((what, ""));
+    let kind = crate::casino::lobby::fitted(p, kind, theme::bold_font(17.0 * z), Color32::from_rgb(0xff, 0xe2, 0x9a), room, 1);
+    // (With nothing more to say of it, between the two lines.)
+    p.galley(inner.left_top() + vec2(0.0, if of.is_empty() { 9.0 * z } else { -1.0 * z }), kind, dim);
+    p.galley(inner.left_top() + vec2(0.0, 21.0 * z), crate::casino::lobby::fitted(p, of, theme::font(14.5 * z), dim, room, 1), dim);
     // The bar, with a tick at an even share.
     let bar = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 14.0 * z), pos2(inner.right(), inner.bottom()));
     p.rect_filled(bar, theme::r(7), Color32::from_white_alpha(22));
@@ -2199,8 +2214,6 @@ fn meter(p: &egui::Painter, r: Rect, what: &str, eq: f64, live: usize, z: f32) {
     }
     let x = bar.left() + bar.width() * fair;
     p.line_segment([pos2(x, bar.top() - 3.0 * z), pos2(x, bar.bottom() + 3.0 * z)], Stroke::new(2.0 * z, Color32::from_white_alpha(150)));
-    let vs = match live { 0 | 1 => "to win vs 1 player".to_string(), n => format!("to win vs {n} players") };
-    p.text(inner.left_top() + vec2(0.0, 21.0 * z), Align2::LEFT_TOP, vs, theme::font(14.0 * z), Color32::from_rgb(0xd8, 0xc8, 0xa8));
 }
 
 /// My hand in words: "Pair of Kings", or before the flop "Ace-King suited".

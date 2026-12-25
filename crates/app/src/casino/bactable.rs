@@ -210,6 +210,7 @@ fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Card, appear:
         cards::face(p, Rect::from_center_size(c, vec2(w.max(2.0), size.y)), face, cards::four(), false);
     } else {
         let w = size.x * (1.0 - turn * 2.0).max(0.04);
+        cards::soon(p, Rect::from_center_size(c, size), face, cards::four());
         cards::back(p, Rect::from_center_size(c, vec2(w, size.y)), "");
     }
 }

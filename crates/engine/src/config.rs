@@ -372,6 +372,10 @@ pub struct Settings {
     pub casino_recent: Vec<String>,
     /// How big the casino's drawn, in hundredths of its own size (0.16.29).
     pub casino_size: u16,
+    /// The faces I see on every card (0.16.29): empty, the Four Houses'; "classic", the ones there were before.
+    pub card_faces: String,
+    /// The four-color deck: clubs green, diamonds blue (0.16.29: kept, where it was forgotten as Pyr closed).
+    pub four_color: bool,
     /// (0.16.28) Compact mode: Pyr's window is a slim one, to keep beside a game (the app's `compact`).
     pub compact: bool,
     /// The slim window stays over other programs' windows.
@@ -554,6 +558,8 @@ impl Default for Settings {
             afk_key: String::new(),
             casino_recent: Vec::new(),
             casino_size: 100,
+            card_faces: String::new(),
+            four_color: false,
             compact: false,
             compact_on_top: false,
             compact_size: None,

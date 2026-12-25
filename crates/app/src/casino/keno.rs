@@ -204,9 +204,7 @@ impl PyrApp {
                     let wait = if o.paid > 0 { 2650 } else if ui_s.turbo { 400 } else { 750 };
                     ui_s.next_at = Some(now + Duration::from_millis(wait));
                 }
-                if o.paid > 0 {
-                    self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.8);
-                }
+                self.poker.casino.paid_sound(o.paid, o.chips, 0.0);
                 self.poker.casino.settle_balance();
                 self.poker.casino.celebrate(o.paid, o.chips, false, 0.0);
             }

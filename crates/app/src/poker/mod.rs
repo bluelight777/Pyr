@@ -7,6 +7,7 @@ pub mod bounty;
 pub mod cards;
 pub mod cast;
 pub mod cms;
+pub mod deck;
 pub mod emblem;
 pub mod felt;
 pub mod mark;
@@ -14,6 +15,7 @@ pub mod newtable;
 pub mod rank;
 pub mod staff;
 pub mod table;
+pub mod tourney_page;
 pub mod tourneys;
 
 use std::time::Instant;
@@ -102,6 +104,8 @@ pub struct PokerUi {
     /// folds; the turn passing forgets it.
     pub fold_armed: Option<(u64, usize)>,
     pub four_color: bool,
+    /// The classic faces on every card I see, not the Four Houses' (`deck`).
+    pub classic_cards: bool,
     /// Bots' table talk hidden.
     pub bots_quiet: bool,
     /// The leaderboard by chips (not MMR); and when the MMR ladder was last asked for.
@@ -232,12 +236,13 @@ impl PyrApp {
         let whole = ui.max_rect();
         self.poker.casino.games_volume = st.settings.games_volume;
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
-        cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color);
+        cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.classic_cards);
         // (0.16.29: the chips I've unlocked and picked are the ones I see on every table. Till now they were only on my own page.)
         crate::casino::chips::set_mine(s.poker.me.as_ref().map(|m| m.chip_set.as_str()).unwrap_or(""));
         self.cast_escape(ui.ctx());
         self.poker_page_inner(ui, st, s, acts);
         self.cast_windows(ui.ctx(), s, whole);
+        self.fairness_window(ui.ctx(), s);
         // The casino's chat, at the table games (0.13.2; dominó's too) and at a poker table, seated
         // or watching (0.13.28's; not on the floor or the poker room's lobby).
         let at_table = self.poker.table.is_some_and(|id| s.poker.table(id).is_some());
@@ -266,17 +271,17 @@ impl PyrApp {
                     }
                 }
                 if let Some(l) = g.level_up {
-                    self.poker.banner = Some((format!("Level {l}!"), Instant::now()));
                     // (0.13.5: the crest bursts onto the screen with the chips it paid, in place of
                     // the toast: 0.13.28 shows no toast with it, filmed in the casino.)
                     if !s.poker.me.as_ref().is_some_and(crate::casino::levels::has_levels) {
+                        self.poker.banner = Some((format!("Level {l}!"), Instant::now()));
                         acts.push(Act::Toast(format!("You reached level {l}. New looks may be waiting in your profile."), false));
                     } else {
                         let missions: u64 = g.missions.iter().filter_map(|t| s.poker.me.as_ref()?.missions.iter().find(|m| &m.text == t).map(|m| m.chips)).sum();
                         let chest = if g.all_missions { pyr_poker::levels::MISSIONS_CHEST_CHIPS } else { 0 };
                         let star = if g.star.is_some() { pyr_poker::levels::STAR_PAYS } else { 0 };
                         let paid = g.chips.saturating_sub(missions + chest + star);
-                        self.poker.burst = Some(crate::casino::levels::Burst { level: l, tier_up: g.tier_up.is_some(), chips: paid, since: Instant::now() });
+                        self.poker.burst = Some(crate::casino::levels::Burst { level: l, tier_up: g.tier_up.is_some(), chips: paid, since: Instant::now() + if self.poker.table.is_some() { crate::casino::rise::AFTER_A_HAND } else { std::time::Duration::ZERO }, heard: false });
                     }
                 }
                 // (The day's chest first, then the mission that finished it: 0.13.28's order, the
@@ -332,8 +337,9 @@ impl PyrApp {
         // A Bomb Pot I played, just over: the winner's moment, over everything.
         let whole = ui.max_rect();
         self.bomb_finale(ui.ctx(), s, whole);
-        // A level reached: its crest, big.
-        self.level_burst(ui.ctx(), whole);
+        // A level reached: its medal, big. (Not while I've a hand to play: it waits, or goes.)
+        let my_turn = self.poker.table.and_then(|id| s.poker.table(id)).is_some_and(|t| t.view.my_seat.is_some() && t.view.to_act == t.view.my_seat);
+        self.level_burst(ui.ctx(), whole, my_turn);
         if self.poker.awaiting_new
             && let Some(mine) = s.me.as_ref()
             && let Some((id, _)) = s.poker.tables.iter().rev().find(|(_, t)| t.view.owner == mine.user_id)
@@ -679,6 +685,7 @@ impl PyrApp {
         }
     }
 
+    /// A cash table in the lobby: who's there, how it plays, and the way in.
     fn table_row(&mut self, ui: &mut egui::Ui, s: &ServerView, t: &TableSummary) {
         use crate::casino::{col, look};
         ui.horizontal(|ui| {
@@ -700,10 +707,14 @@ impl PyrApp {
                 p.circle_filled(c, 4.0, if i < taken { col::GOLD } else { Color32::from_white_alpha(46) });
             }
             let x = r.left() + 104.0;
-            p.text(pos2(x, r.top() + 27.0), egui::Align2::LEFT_CENTER, &t.name, theme::bold_font(18.5), col::TEXT);
-            p.text(pos2(x, r.top() + 50.0), egui::Align2::LEFT_CENTER, t.rules.name(), theme::font(15.0), col::MUTED);
+            // Whoever made it can close it from here (0.13.24), and so can whoever manages the
+            // server (any table, as 0.13.28 shows them): Close, then Close it now.
+            let closes = s.me.as_ref().is_some_and(|m| !t.owner.is_empty() && m.user_id == t.owner) || s.can(pyr_proto::control::perm::MANAGE_SERVER);
+            let pots = (t.hands_per_hour > 0).then(|| [format!("Pots of {}", chips_short(t.average_pot)), format!("{} hands an hour", t.hands_per_hour)].map(|t| p.layout_no_wrap(t, theme::font(14.5), col::MUTED)));
+            let at = row_places(r, closes, pots.as_ref().map(|g| g[0].size().x.max(g[1].size().x)));
+            let name = crate::casino::lobby::fitted(&p, &t.name, theme::bold_font(18.5), col::TEXT, at.name_ends - x, 1);
+            p.galley(pos2(x, r.top() + 27.0 - name.size().y / 2.0), name, col::TEXT);
             // Who's there: friends first, by name.
-            let mid = r.left() + w * 0.42;
             let free = t.seats.saturating_sub(taken);
             let (who, open) = match (t.names.is_empty(), free) {
                 (true, _) => ("Nobody's sitting yet".to_string(), format!("{} seats", t.seats)),
@@ -711,27 +722,31 @@ impl PyrApp {
                 (false, 1) => (t.names.join(", "), "One seat open".to_string()),
                 (false, n) => (t.names.join(", "), format!("{n} seats open")),
             };
-            let room = r.right() - 270.0 - mid;
-            let g = crate::casino::lobby::fitted(&p, &who, theme::bold_font(16.0), col::TEXT, room, 1);
-            p.galley(pos2(mid, r.top() + 27.0 - g.size().y / 2.0), g, col::TEXT);
-            p.text(pos2(mid, r.top() + 50.0), egui::Align2::LEFT_CENTER, open, theme::font(14.5), if free > 0 && !t.names.is_empty() { green } else { col::MUTED });
-            let right = r.right() - 250.0;
-            if t.hands_per_hour > 0 {
-                p.text(pos2(right, r.top() + 27.0), egui::Align2::LEFT_CENTER, format!("Pots of {}", chips_short(t.average_pot)), theme::font(14.5), col::MUTED);
-                p.text(pos2(right, r.top() + 50.0), egui::Align2::LEFT_CENTER, format!("{} hands an hour", t.hands_per_hour), theme::font(14.5), col::MUTED);
+            let said = if free > 0 && !t.names.is_empty() { green } else { col::MUTED };
+            if let Some((mid, ends)) = at.who {
+                p.text(pos2(x, r.top() + 50.0), egui::Align2::LEFT_CENTER, t.rules.name(), theme::font(15.0), col::MUTED);
+                let g = crate::casino::lobby::fitted(&p, &who, theme::bold_font(16.0), col::TEXT, ends - mid, 1);
+                p.galley(pos2(mid, r.top() + 27.0 - g.size().y / 2.0), g, col::TEXT);
+                p.text(pos2(mid, r.top() + 50.0), egui::Align2::LEFT_CENTER, open, theme::font(14.5), said);
+            } else {
+                // (No room for them: the seats left, under the table's name.)
+                let g = crate::casino::lobby::fitted(&p, &format!("{} · {open}", t.rules.name()), theme::font(14.5), col::MUTED, at.name_ends - x, 1);
+                p.galley(pos2(x, r.top() + 50.0 - g.size().y / 2.0), g, col::MUTED);
             }
-            let b = Rect::from_min_size(pos2(r.right() - 122.0, r.center().y - 19.0), vec2(106.0, 38.0));
+            if let (Some(right), Some(pots)) = (at.pots, pots) {
+                for (g, y) in pots.into_iter().zip([27.0, 50.0]) {
+                    p.galley(pos2(right, r.top() + y - g.size().y / 2.0), g, col::MUTED);
+                }
+            }
+            let b = at.join;
             let open = if free > 0 { look::gold_button(ui, b, ("join", t.id), "Join", 16.5) } else { look::dark_button(ui, b, ("watch", t.id), "Watch", 16.5) };
             if open.clicked() || resp.double_clicked() {
                 self.open_table(&s.key, t.id);
             }
-            // Whoever made it can close it from here (0.13.24), and so can whoever manages the
-            // server (any table, as 0.13.28 shows them): Close, then Close it now.
-            if s.me.as_ref().is_some_and(|m| !t.owner.is_empty() && m.user_id == t.owner) || s.can(pyr_proto::control::perm::MANAGE_SERVER) {
-                // (0.13.28's, measured: 76 or 123 wide, as tall as Join, 10 before it; over the
-                // Avg pot words, as there.)
+            if closes {
+                // (0.13.28's, measured: 76 or 123 wide, as tall as Join, 10 before it. Its words had none of the room; they've their own now.)
                 let sure = self.poker.lobby_close == Some(t.id);
-                let w = if sure { 123.0 } else { 76.0 };
+                let w = if sure { CLOSE_SURE } else { 76.0 };
                 let c = Rect::from_min_size(pos2(b.left() - 10.0 - w, b.top()), vec2(w, b.height()));
                 let pressed = if sure { ui.put(c, theme::danger_button("Close it now")) } else { look::dark_button(ui, c, ("close", t.id), "Close", 13.0) };
                 if pressed.on_hover_text("Close this table: everyone sitting gets their chips back").clicked() {
@@ -835,13 +850,29 @@ impl PyrApp {
     }
 }
 
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(14.0);
-    ui.horizontal(|ui| {
-        ui.add_space(28.0);
-        ui.label(RichText::new(title).font(theme::bold_font(16.0)).color(theme::TEXT()));
-    });
-    ui.add_space(6.0);
+/// Where a cash table's row puts things: Join at its right, Close before it, then how it plays, and who's there from the middle.
+/// (0.16.29: whoever can close a table had "Close" over "Pots of 1.2K".)
+struct RowPlaces {
+    join: Rect,
+    /// Where the table's name has to have ended.
+    name_ends: f32,
+    /// Who's there: from, to.
+    who: Option<(f32, f32)>,
+    pots: Option<f32>,
+}
+
+/// As wide as "Close it now" is.
+const CLOSE_SURE: f32 = 123.0;
+
+/// (How it plays is `pots` wide. What there's no room for isn't said: that first, then who's there.)
+fn row_places(r: Rect, closes: bool, pots: Option<f32>) -> RowPlaces {
+    let join = Rect::from_min_size(pos2(r.right() - 122.0, r.center().y - 19.0), vec2(106.0, 38.0));
+    let buttons = if closes { join.left() - 10.0 - CLOSE_SURE } else { join.left() };
+    let from = (r.left() + r.width() * 0.42).max(r.left() + 274.0);
+    let pots = pots.map(|w| buttons - 20.0 - w).filter(|x| x - 18.0 - from >= 130.0);
+    let ends = pots.unwrap_or(buttons) - 18.0;
+    let who = (ends - from >= 90.0).then_some((from, ends));
+    RowPlaces { join, name_ends: who.map_or(ends, |w| w.0 - 14.0), who, pots }
 }
 
 /// An arc around `c`, `frac` of the way round from the top, clockwise.
@@ -857,4 +888,39 @@ pub fn arc(p: &egui::Painter, c: egui::Pos2, r: f32, frac: f32, stroke: Stroke) 
         })
         .collect();
     p.add(egui::Shape::line(pts, stroke));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (Dec 25) "Close" lay over "Pots of 1.2K" for whoever made the table. At every width the casino's page has (584 and up), nothing
+    /// in a table's row is over anything else, and its name always has room.
+    #[test]
+    fn a_tables_row_has_room_for_what_it_says() {
+        let mut seen = [0; 3];
+        for w in (584..=2400).step_by(8) {
+            for closes in [false, true] {
+                for pots in [None, Some(96.0), Some(140.0)] {
+                    let r = Rect::from_min_size(pos2(28.0, 400.0), vec2(w as f32, 76.0));
+                    let at = row_places(r, closes, pots);
+                    let buttons = if closes { at.join.left() - 10.0 - CLOSE_SURE } else { at.join.left() };
+                    assert!(r.contains_rect(at.join));
+                    assert!(at.name_ends - (r.left() + 104.0) >= 150.0, "{w}: {}", at.name_ends);
+                    if let Some((a, b)) = at.who {
+                        assert!(at.name_ends < a && b - a >= 90.0 && b < buttons, "{w} {closes}");
+                    }
+                    if let Some(x) = at.pots {
+                        assert!(at.who.is_some_and(|who| who.1 < x) && x + pots.unwrap() < buttons, "{w} {closes}");
+                    }
+                    seen[0] += at.who.is_none() as i32;
+                    seen[1] += (at.who.is_some() && at.pots.is_none()) as i32;
+                    seen[2] += at.pots.is_some() as i32;
+                }
+            }
+        }
+        assert!(seen.iter().all(|n| *n > 0), "{seen:?}");
+        // (His own window: everything's said.)
+        assert!(row_places(Rect::from_min_size(pos2(0.0, 0.0), vec2(924.0, 76.0)), true, Some(110.0)).pots.is_some());
+    }
 }

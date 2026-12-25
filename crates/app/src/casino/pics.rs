@@ -270,8 +270,8 @@ const CARD_PICS: &[(&str, &[u8])] = &[
     ("card-ks", include_bytes!("../../assets/cards/ks.webp")),
 ];
 
-pub(super) fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
-    PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
+pub(crate) fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
+    PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).chain(crate::poker::deck::PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
 }
 
 /// A picture as a frame goes round something: its corners as they are, `scale` points for each of its pixels; its sides stretched along their
@@ -479,7 +479,7 @@ mod tests {
 
     #[test]
     fn every_picture_reads() {
-        for (name, data) in PICS.iter().chain(PROP_PICS).chain(CARD_PICS) {
+        for (name, data) in PICS.iter().chain(PROP_PICS).chain(CARD_PICS).chain(crate::poker::deck::PICS) {
             let im = image::load_from_memory_with_format(data, image::ImageFormat::WebP).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(im.width() >= 64 && im.height() >= 64, "{name}");
         }
