@@ -41,7 +41,12 @@ done
 cargo build -q --release -p pyr-parts --features make --example parts
 T=${CARGO_TARGET_DIR:-target}/release/examples/parts
 rm -rf "$SITE/parts" && mkdir -p "$SITE/parts/$VERSION"
+# (Both systems' at once, 0.16.30: one after the other it was the longest part of a release.)
 "$T" --version "$VERSION" --new "$WORK/new/windows" "${WIN[@]}" --url "https://pyr.gg/parts/$VERSION/windows" --out "$SITE/parts/$VERSION/windows" \
-  --optional pyr-server.exe --setup icons/
-"$T" --version "$VERSION" --new "$WORK/new/linux" "${LIN[@]}" --url "https://pyr.gg/parts/$VERSION/linux" --out "$SITE/parts/$VERSION/linux"
+  --optional pyr-server.exe --setup icons/ &
+W=$!
+"$T" --version "$VERSION" --new "$WORK/new/linux" "${LIN[@]}" --url "https://pyr.gg/parts/$VERSION/linux" --out "$SITE/parts/$VERSION/linux" &
+L=$!
+wait $W
+wait $L
 du -sh "$SITE/parts/$VERSION/windows" "$SITE/parts/$VERSION/linux"

@@ -673,7 +673,20 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
-0.16.29 (begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
+0.16.30 (Dec 25, made in an evening, over 0.16.29 as it went out): one change, for everybody at once.
+- **The Salamander's the casino's face** (`pokerroom::FACE`): he has the front seat at the Poker Room's table till I've picked somebody to be. Blue, of Golden
+  Fatso, who had it: "Choose a better Mascot than Gold Fatty"; of what he'd just been looking at, "Salamander is cool"; and then, "I want other people to see
+  the Salamander in the middle". (Tried beside him: the Young Dragon, the Fox, the Phoenix.)
+- **Nobody bends as the mouse moves** (`cast::standing_in`, `pokerroom::PLACES`). Whoever stands behind a table leaned with the mouse, their feet where they were:
+  a picture pulled out of its shape. They slide now, each as one piece, less than the table in front of them and more than the wall behind; and the star that ran
+  along the table's edge with the mouse is gone. Blue: "I want a similar effect I just don't want the characters stretching weird angles and I'm not sure I like
+  the star or whatever it is light effect on the table moving left and right with the mouse". The dealer at a table the same.
+- **A character's page on a server that hasn't got them yet** (`cast::not_yet`). Blue, minutes after 0.16.29 was out, on The Salamander's page with nothing on it
+  to press: "How do I select a character?" His server was still on the Pyr before, and that was said in small grey words. "Play as …" is there all the same now,
+  quiet, and under it which Pyr the server's on and what it's waiting for. (Tried with the releases' own programs, the server changed under an open page: the
+  button comes by itself within seconds of the server's update.)
+
+0.16.29 (published Dec 25, 6:15 PM, built from dabece6; begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
 for you to looks at, tell me what you are going to fix, I will give you the ok or not then fix them"; he OK'd these six of
 the 300 there were.
 - **An app that lost a file gets it again** (`plugins::Plugins::mend`). Chimbrowser "is gone. Antivirus may have removed or

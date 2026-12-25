@@ -546,7 +546,7 @@ fn room(p: &Painter, at: Pos2, r: f32, warm: f32, out: f32) {
 }
 
 /// Somebody standing behind the table, the edge they're behind at `edge` and `h` of them over it (the table's drawn over what's under it),
-/// leaning a little towards `lean` (-1 to 1). Where they are.
+/// a little to the side they turn to, `lean` (-1 to 1). Where they are.
 pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: u32) -> Option<Rect> {
     standing_in(p, who, edge, h, lean, seed, Color32::WHITE)
 }
@@ -560,21 +560,21 @@ pub fn standing_in(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, see
     let breath = 0.5 + 0.5 * (t * 1.35).sin();
     let size = tex.size_vec2();
     let (w, h) = (full * size.x / size.y, full * (1.0 + 0.008 * breath));
-    let foot = pos2(edge.x + (t * 0.5).sin() * 0.008 * full, edge.y + under);
+    // (They go to the side as one piece, whatever moves them. They used to lean, their feet where they were, and that's a picture pulled out of its shape. Blue,
+    // Dec 25: "the character images skew a bit and it looks weird, I want a similar effect I just don't want the characters stretching weird angles".)
+    let foot = pos2(edge.x + ((t * 0.5).sin() * 0.008 + lean * 0.03) * full, edge.y + under);
     // The light they stand in.
     glow(p, edge - vec2(0.0, full * 0.42), full * 0.85, [0.98, 0.62, 0.30], 0.16);
     let mut m = Mesh::with_texture(tex.id());
-    let tilt = lean * 0.055 + (t * 0.5).sin() * 0.006;
+    let put = |x: f32, y: f32| foot + vec2((x - 0.5) * w, (y - 1.0) * h);
     for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-        let q = vec2((u - 0.5) * w, (v - 1.0) * h);
-        m.vertices.push(egui::epaint::Vertex { pos: foot + vec2(q.x - q.y * tilt, q.y), uv: pos2(u, v), color: light });
+        m.vertices.push(egui::epaint::Vertex { pos: put(u, v), uv: pos2(u, v), color: light });
     }
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     p.add(Shape::mesh(m));
     if plated(who) && light == Color32::WHITE {
         let caught: Vec<(f32, f32, f32)> = CAUGHT_WHOLE.iter().filter(|c| c.1 < WAIST).map(|c| (c.0, c.1 / WAIST, c.2)).collect();
-        let put = |x: f32, y: f32| { let q = vec2((x - 0.5) * w, (y - 1.0) * h); foot + vec2(q.x - q.y * tilt, q.y) };
         shine(p, tex.id(), put, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), crate::casino::look::gleam(t as f64, 6.0, 0.0), 0.5 + 0.34 * (t * 0.6).sin(), &caught, full * 0.075, 1.0);
     }
     Some(Rect::from_min_max(pos2(foot.x - w / 2.0, foot.y - h), pos2(foot.x + w / 2.0, edge.y)))
@@ -733,6 +733,15 @@ fn house(ui: &mut egui::Ui, r: Rect, a: f32) -> egui::Response {
     p.rect_filled(r, 0, Color32::from_rgba_unmultiplied(0x0c, 0x09, 0x0b, (255.0 * a) as u8));
     glow(p, pos2(r.center().x, r.bottom() + r.height() * 0.10), r.width() * 0.62, [0.62, 0.25, 0.08], 0.55 * a);
     resp
+}
+
+/// Why nobody can be played as here yet: the server's on an older Pyr, and on which, if it says (since 0.16.25). `heard`: it's told me of myself.
+fn not_yet(server: &str, version: &str, heard: bool) -> String {
+    if !heard {
+        return "Asking the server…".into();
+    }
+    let on = if version.is_empty() { "an older Pyr".to_string() } else { format!("Pyr {version}") };
+    format!("{server} is still on {on}. Characters came with 0.16.29: this lights up by itself once the server's updated.")
 }
 
 impl PyrApp {
@@ -983,7 +992,11 @@ impl PyrApp {
             let col_r = Rect::from_min_max(words.min + vec2(if wide { 6.0 } else { pad }, if wide { whole.height() * 0.13 } else { 6.0 }), words.max - vec2(pad, 20.0));
             // (The ways to be them, and to the others, are under the words, and always there: in a lower window they were further down than it goes.)
             let ways = if wide { 102.0 } else { 48.0 };
-            let read = Rect::from_min_max(col_r.min, pos2(col_r.right(), (col_r.bottom() - ways - 14.0).max(col_r.top() + 40.0)));
+            // (On a server that hasn't got them yet the button's there all the same, and under it what it's waiting for. Blue, Dec 25, on a page with nothing to
+            // press: "How do I select a character?")
+            let why = (who.set.is_some() && mine.is_none()).then(|| p.layout(not_yet(&s.name, &s.version, s.poker.me.is_some()), theme::font(15.0), col::GOLD2, col_r.width() - 6.0));
+            let said = why.as_ref().map_or(0.0, |g| g.size().y + 14.0);
+            let read = Rect::from_min_max(col_r.min, pos2(col_r.right(), (col_r.bottom() - ways - said - 14.0).max(col_r.top() + 40.0)));
             let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(read));
             let told = egui::ScrollArea::vertical().id_salt(("cast-words", who.key)).auto_shrink([false, false]).show(&mut ui2, |ui| {
                 ui.set_width(col_r.width() - 10.0);
@@ -1024,8 +1037,6 @@ impl PyrApp {
                 }
                 let about = if who.set.is_none() {
                     "One of the five who deal here. Whoever's free takes a new table, so you never know who you'll get."
-                } else if mine.is_none() {
-                    "This server's Pyr is an older one: nobody can sit down as them here until it's updated."
                 } else {
                     return;
                 };
@@ -1034,6 +1045,13 @@ impl PyrApp {
             });
             let mut at = pos2(col_r.left(), (read.top() + told.content_size.y + 22.0).min(read.bottom() + 14.0));
             let w = (col_r.width() - 10.0).min(330.0);
+            if let Some(why) = why {
+                // (Under the button; where the buttons are side by side, over them.)
+                let r = Rect::from_min_size(if wide { at } else { at + vec2(0.0, said) }, vec2(w, if wide { 50.0 } else { ways }));
+                look::quiet_button(ui.painter(), r, &format!("Play as {}", who.name), 16.5);
+                ui.painter().galley(if wide { r.left_bottom() + vec2(0.0, 10.0) } else { at }, why, col::GOLD2);
+                at = if wide { r.left_bottom() + vec2(0.0, 10.0 + said) } else { r.right_top() + vec2(12.0, 0.0) };
+            }
             if let (Some(_), Some(mine)) = (who.set, mine) {
                 let r = Rect::from_min_size(at, vec2(w, if wide { 50.0 } else { ways }));
                 if mine.is_some_and(|m| m.key == who.key) {
@@ -1132,6 +1150,15 @@ fn floor(p: &Painter, foot: Pos2, r: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (Dec 25) On a server from before there was anyone to be, a character's page says so by name and number, and what it's waiting for.
+    #[test]
+    fn an_older_server_says_what_its_on() {
+        assert_eq!(not_yet("The Tavern", "0.16.28", true), "The Tavern is still on Pyr 0.16.28. Characters came with 0.16.29: this lights up by itself once the server's updated.");
+        assert!(not_yet("The Tavern", "", true).starts_with("The Tavern is still on an older Pyr."));
+        // (Nothing's said of its Pyr before it's told me of myself.)
+        assert_eq!(not_yet("The Tavern", "0.16.29", false), "Asking the server…");
+    }
 
     /// Everybody's picture is there, whole, and what a seat and the dealer's place make of it holds a face: something solid at the ring's
     /// middle, nothing outside its foot, nothing cut straight across the top.

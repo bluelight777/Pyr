@@ -19,16 +19,21 @@ use crate::app::PyrApp;
 use crate::poker::cast::{self, One};
 use crate::theme;
 
-/// The last one painted: they're in the middle till I've picked somebody to be.
-const NEWEST: &str = "fatso";
+/// The casino's face: in the front seat till I've picked somebody to be. (Blue, Dec 25, 2026, of Golden Fatso, who had it: "Choose a better Mascot than Gold
+/// Fatty"; and then, "Salamander is cool". He's what lives in the fire, and he keeps the house's books.)
+const FACE: &str = "salamander";
 /// The room's picture, as high as this for its width; and the foot of its lamp, down it.
 const ROOM: f32 = 771.0 / 1800.0;
 const LAMP: f32 = 0.262;
 /// The table's.
 const TABLE: f32 = 431.0 / 1800.0;
 /// Where they stand: from the middle (in the card's heights), how much of them's over the table's edge (in the same), and how far they
-/// move with the mouse. The first's the middle one; the nearer to it, the further in front.
-const PLACES: [(f32, f32, f32); 7] = [(0.0, 0.485, 9.0), (-0.40, 0.43, 7.0), (0.40, 0.435, 7.0), (0.76, 0.40, 5.5), (-0.76, 0.395, 5.5), (1.10, 0.37, 4.5), (-1.10, 0.365, 4.5)];
+/// move with the mouse, each as one piece: less than the table in front of them, more than the wall behind. The first's the middle one; the nearer to it, the
+/// further in front.
+const PLACES: [(f32, f32, f32); 7] = [(0.0, 0.485, 12.0), (-0.40, 0.43, 9.5), (0.40, 0.435, 9.5), (0.76, 0.40, 7.5), (-0.76, 0.395, 7.5), (1.10, 0.37, 6.0), (-1.10, 0.365, 6.0)];
+/// And those two.
+const TABLE_MOVES: f32 = 14.0;
+const WALL_MOVES: f32 = 4.0;
 
 /// A number made of another, nothing like its neighbours'.
 fn mixed(n: u64) -> u64 {
@@ -37,10 +42,10 @@ fn mixed(n: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Who's round the table today: `mine` (whoever I play as) in the middle, or the newest of them; then others, no two of one company and
+/// Who's round the table today: `mine` (whoever I play as) in the middle, or the casino's own face; then others, no two of one company and
 /// never one of them twice, another few each day.
 fn round_the_table(day: u64, mine: Option<&'static Avatar>, n: usize) -> Vec<&'static Avatar> {
-    let mut out: Vec<&'static Avatar> = mine.or_else(|| avatars::find(NEWEST)).into_iter().collect();
+    let mut out: Vec<&'static Avatar> = mine.or_else(|| avatars::find(FACE)).into_iter().collect();
     let sets = avatars::SETS.len() as u64;
     for k in 0..sets {
         // (A stride of three goes through all eight companies.)
@@ -171,10 +176,10 @@ impl PyrApp {
         let bh = bw * ROOM;
         let back = Rect::from_min_size(pos2(cx - bw / 2.0, r.top() + h * 0.135 - bh * LAMP), vec2(bw, bh));
         if let Some((tex, at)) = sharp::tex(&p, "room-back", (0, 1), back, (0.5, 0.5)) {
-            part_of(&p, tex.id(), Rect::from_min_size(back.min - vec2(side * 4.0, 0.0), at.size()), r, CornerRadius::same(ROUND as u8), Color32::from_gray(226));
+            part_of(&p, tex.id(), Rect::from_min_size(back.min - vec2(side * WALL_MOVES, 0.0), at.size()), r, CornerRadius::same(ROUND as u8), Color32::from_gray(226));
         }
         let flicker = 0.85 + 0.10 * (t as f32 * 5.1).sin() * (t as f32 * 2.3).cos();
-        super::radial(&inside, pos2(cx - side * 4.0, r.top() + h * 0.14), h * 0.62, Color32::from_rgba_premultiplied((52.0 * flicker) as u8, (34.0 * flicker) as u8, 14, 0), Color32::TRANSPARENT);
+        super::radial(&inside, pos2(cx - side * WALL_MOVES, r.top() + h * 0.14), h * 0.62, Color32::from_rgba_premultiplied((52.0 * flicker) as u8, (34.0 * flicker) as u8, 14, 0), Color32::TRANSPARENT);
 
         // The people, the furthest first.
         let day = pyr_proto::now_ms().max(0) as u64 / 86_400_000;
@@ -192,7 +197,7 @@ impl PyrApp {
             let body = Rect::from_min_max(pos2(foot.x - k, foot.y - high * h), pos2(foot.x + k, foot.y));
             let over = ui.interact(body.intersect(r), id.with(("one", *i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let near = ctx.animate_bool_with_time(over.id.with("near"), over.hovered(), 0.14);
-            cast::standing(&inside, who, foot, high * h * (1.0 + 0.035 * near), (0.6 * side - 1.1 * dx).clamp(-1.0, 1.0) * 0.5, 40 + *i as u32);
+            cast::standing(&inside, who, foot, high * h * (1.0 + 0.035 * near), 0.0, 40 + *i as u32);
             let about = if *i == 0 && mine.is_some() { format!("You're {} tonight. Click to look closer.", who.name) } else { format!("{}\n{}", who.name, who.line) };
             if over.on_hover_text(about).clicked() {
                 look_at = Some(*who);
@@ -202,16 +207,10 @@ impl PyrApp {
         // The table in front of them.
         let table = Rect::from_min_size(pos2(cx - tw / 2.0, edge - tw * TABLE * 0.014), vec2(tw, tw * TABLE));
         if let Some((tex, at)) = sharp::tex(&p, "room-table", (0, 1), table, (0.5, 0.5)) {
-            let at = Rect::from_min_size(table.min - vec2(side * 14.0, 0.0), at.size());
+            let at = Rect::from_min_size(table.min - vec2(side * TABLE_MOVES, 0.0), at.size());
             let foot = Rect::from_min_max(pos2(r.left(), at.top()), pos2(r.right(), r.bottom().min(at.bottom())));
             let round = if at.bottom() >= r.bottom() { CornerRadius { nw: 0, ne: 0, sw: ROUND as u8, se: ROUND as u8 } } else { CornerRadius::ZERO };
             part_of(&p, tex.id(), at, foot, round, Color32::WHITE);
-            // (The gold round its cloth, where the light's on it.)
-            let on = look::light();
-            if r.x_range().contains(on) {
-                let u = ((on - at.center().x) / tw).abs();
-                look::glint(&inside, pos2(on, at.top() + at.height() * (0.105 + 2.0 * (u - 0.24).max(0.0).powi(2))), 15.0, 0.85 * (1.0 - (2.0 * u).powi(6)));
-            }
         }
 
         // Dark where the words go, melting into it.
@@ -368,6 +367,15 @@ mod tests {
         });
     }
 
+    /// The nearer something is, the further it goes as the mouse moves: the table, whoever's in front, whoever's behind them, the wall.
+    #[test]
+    fn whats_near_moves_furthest() {
+        let mut by_depth: Vec<(f32, f32)> = PLACES.iter().map(|(dx, _, far)| (dx.abs(), *far)).collect();
+        by_depth.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(by_depth.windows(2).all(|w| w[0].1 >= w[1].1), "{by_depth:?}");
+        assert!(TABLE_MOVES > by_depth[0].1 && by_depth[6].1 > WALL_MOVES);
+    }
+
     /// Whoever I am is in the middle, nobody's there twice, no two are of one company, and it's somebody else tomorrow.
     #[test]
     fn another_few_each_day() {
@@ -377,7 +385,7 @@ mod tests {
             for mine in [None, me] {
                 let them = round_the_table(day, mine, 7);
                 assert_eq!(them.len(), 7);
-                assert_eq!(them[0].key, mine.map_or(NEWEST, |m| m.key));
+                assert_eq!(them[0].key, mine.map_or(FACE, |m| m.key));
                 assert_eq!(them.iter().map(|a| a.set).collect::<HashSet<_>>().len(), 7, "two of one company on day {day}");
                 seen.extend(them.iter().map(|a| a.key));
             }
