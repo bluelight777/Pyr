@@ -39,7 +39,7 @@ const NAMED_PAD: f32 = 45.8;
 const NAMED_TIGHT: f32 = 39.8;
 const ARROW_W: f32 = 18.8;
 /// The least a bar with the store on it is.
-pub const STORE_FROM: f32 = 720.0;
+pub const STORE_FROM: f32 = 780.0;
 
 /// What a button on the bar is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
