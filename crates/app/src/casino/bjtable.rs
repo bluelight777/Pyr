@@ -406,7 +406,10 @@ impl PyrApp {
         // The seats: each person or bot, their bet, their cards.
         let to_act = rv.as_ref().filter(|r| v.stage == BjStage::Playing && r.phase != Phase::Over).and_then(|r| r.to_act);
         let clock = live.view.ms_left.saturating_sub(live.at.elapsed().as_millis() as u64);
-        for i in 0..SEATS {
+        // (From the middle out: at the table's sides the cards of whoever is nearer the middle reach the plate of whoever is further out, and lay on their face.)
+        let mut order: Vec<usize> = (0..SEATS).collect();
+        order.sort_by_key(|i| i.abs_diff(SEATS / 2));
+        for i in order {
             let seat = v.seats.get(i).cloned().flatten();
             let c = fit.at(CIRCLES[i]);
             let r = CIRCLE_R * k;

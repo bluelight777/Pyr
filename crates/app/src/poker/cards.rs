@@ -561,15 +561,15 @@ fn stacks_of(amount: u64) -> Vec<(u64, u32)> {
     stacks
 }
 
-/// How wide a pile for `amount` is, `r` a chip's half.
-pub fn pile_width(amount: u64, r: f32) -> f32 {
-    stacks_of(amount).len() as f32 * r * 2.08
+/// How wide a pile for `amount` is, `r` a chip's half, with `most` stacks in it (4 at the most as it is).
+pub fn pile_width(amount: u64, r: f32, most: usize) -> f32 {
+    stacks_of(amount).len().min(most) as f32 * r * 2.08
 }
 
-/// A pile of chips for `amount` (a few stacks side by side, bottom center at `at`), sized `r`; in `set` (empty: mine).
-pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, set: &str) {
-    let mut x = at.x - pile_width(amount, r) / 2.0 + r * 1.04;
-    for (d, n) in stacks_of(amount) {
+/// A pile of chips for `amount` (a few stacks side by side, `most` of them, the dearest; bottom center at `at`), sized `r`; in `set` (empty: mine).
+pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, most: usize, set: &str) {
+    let mut x = at.x - pile_width(amount, r, most) / 2.0 + r * 1.04;
+    for (d, n) in stacks_of(amount).into_iter().take(most) {
         chips::stack(p, pos2(x, at.y - r * (chips::FOOT - 0.24)), r, &[d; 12][..n as usize], chips::STEP, set);
         x += r * 2.08;
     }

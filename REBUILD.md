@@ -856,7 +856,15 @@ And what he asked for the same day:
     looks through all of the app for the like.)
   - *Nine at a table*, as every tournament sits them: two of them had a fifth of their face under the name beside them. The two beside whoever is at the bottom are further off, and the rest the same way apart along its
     edge (`table::round`); on a wide page the table is a longer one, and Omaha's four cards are closer together (`my_card`): nothing of mine is over anybody's
-    name, face or cards, in any window, at any size, with two to nine at the table (`everybody_has_room_of_their_own`).
+    name, face or cards, in any window, at any size, with two to nine at the table (`everybody_has_room_of_their_own`). The two at either side of the dealer
+    showed their cards on each other's, two people's bets were in one place, and the dealer's button lay on a third: everybody's cards are on a side where
+    nobody else's are (`cards_side`), all the bets are placed together (`bets_found`), off the pot too and with two stacks of chips at the most where there are more
+    than six at the table (`cards::pile`), and the button goes to a corner of its own plate where there's nowhere better (`button_minds`).
+    At a table of eight whoever deals stood on somebody's face: they're half way between two as those sit (`Layout::stand`), and the cards come from their
+    hands. With somebody opposite me and no height for their bet over the pot, the pot is to one side of it (`Layout::pot`).
+  - *Fairness* said the house keeps 5.5% of the slots, as it did till they paid back 99%. It says what the rules do now, out of their own numbers
+    (`house_keeps`).
+  - *Blackjack for seven*: the cards of whoever is nearer the middle lay over the face of whoever is further out. The seats are drawn from the middle out.
   - *How much I'm betting* was said nowhere on a bar that hadn't room for it beside the chips: Keno's, in a window 1600 wide. It's under them there
     (`rack_over_words`).
   - A tournament's card in a narrower window wrote what it costs over what it is; two levels in one go are one moment, with what both

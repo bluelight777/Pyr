@@ -117,19 +117,31 @@ impl Layout {
         s + (self.c - s) * k
     }
 
-    fn dealer(&self) -> Pos2 {
-        self.c + vec2(0.0, -self.b * 0.62)
+    /// Where cards are dealt from: whoever deals has them before them.
+    fn deck(&self) -> Pos2 {
+        self.stand() - vec2(0.0, 26.0 * self.k)
     }
 
     /// Where whoever deals stands (0.16.29), on the table's far edge: in the middle of it, or, where somebody sits there, between them and
     /// the one to their right as I look at it.
     fn stand(&self) -> Pos2 {
-        let round = if self.n % 2 == 1 { 0.5 } else { 0.5 - (0.5 / self.n as f32).min(0.125) };
+        // (Half way between the two as they sit: at a table of eight, where they aren't the same angle apart, that was on somebody's face.)
+        let half = self.n / 2;
+        let round = if self.n % 2 == 1 { 0.5 } else { self.round[half] - ((self.round[half] - self.round[half - 1]) / 2.0).min(0.125) };
         super::felt::on_oval(self.c, self.a + 4.0, self.b + 4.0, std::f32::consts::FRAC_PI_2 + round * TAU)
     }
 
+    /// Where the pot is: in the middle, over the board. At a full table with somebody opposite me, so is what they bet; and where there isn't the height for one
+    /// over the other, the pot's far enough to one side for the two to be beside each other. (Theirs went past the pot, before the one next to them.)
     fn pot(&self) -> Pos2 {
-        self.c + vec2(0.0, -self.b * 0.38)
+        let at = self.c + vec2(0.0, -self.b * 0.38);
+        if self.n > 6 && self.n % 2 == 0 {
+            let theirs = plate_at(self, self.seat(self.bottom + self.n / 2) - vec2(0.0, 5.0 * self.k), 49.0 * self.k);
+            if at.y - 19.0 * self.w - theirs.bottom() < 32.0 * self.w {
+                return at + vec2(62.0 * self.w, 0.0);
+            }
+        }
+        at
     }
 }
 
@@ -239,17 +251,63 @@ fn words_wide(lay: &Layout, seat: usize) -> f32 {
     if (lay.c.x - lay.seat(seat).x).abs() < 40.0 { 250.0 } else { 206.0 }
 }
 
-/// What isn't to be talked over at a table where these seats are taken, and how much each matters: everybody's name and chips the most, then their faces, whoever
-/// deals, my cards, the ones they show and the board.
-fn in_the_way(lay: &Layout, seated: &[usize]) -> Vec<(Rect, f32)> {
+/// Which side of whoever's in a seat their cards are on (1 the right, -1 the left): towards the middle of the table, but where there'd be somebody else's or the
+/// dealer. (At a full table the two at either side of the dealer had theirs on each other's: shown, one of the four couldn't be read.)
+fn cards_side(lay: &Layout, i: usize) -> f32 {
+    placed(lay, (2, i, false, 0), || {
+        let all = sides_found(lay);
+        for (j, side) in all.iter().enumerate().filter(|(j, _)| *j != i) {
+            placed(lay, (2, j, false, 0), || pos2(*side, 0.0));
+        }
+        pos2(all[i], 0.0)
+    })
+    .x
+}
+
+/// The room two cards take beside whoever shows them, on this side of them.
+fn shown_at(lay: &Layout, i: usize, side: f32) -> Rect {
+    Rect::from_center_size(lay.seat(i) + vec2(side * 92.0, -13.0) * lay.k, vec2(86.0, 68.0) * lay.k)
+}
+
+fn sides_found(lay: &Layout) -> Vec<f32> {
+    let k = lay.k;
+    let inward = |i: usize| { let off = lay.c.x - lay.seat(i).x; if off.abs() < 40.0 { 1.0 } else { off.signum() } };
+    let mut side: Vec<f32> = (0..lay.n).map(inward).collect();
+    // (Up to six of them there's room enough.)
+    if lay.n <= 6 {
+        return side;
+    }
+    // (From the middle of the table outwards, and twice more now that there's everybody else's.)
+    let mut order: Vec<usize> = (0..lay.n).filter(|i| *i != lay.bottom).collect();
+    order.sort_by(|a, b| (lay.seat(*a).x - lay.c.x).abs().total_cmp(&(lay.seat(*b).x - lay.c.x).abs()));
+    for _ in 0..3 {
+        for i in &order {
+            let cost = |way: f32| {
+                let mut minds = vec![(Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(90.0, 120.0) * k), 0.5)];
+                for j in (0..lay.n).filter(|j| j != i) {
+                    let at = lay.seat(j) - vec2(0.0, 5.0 * k);
+                    minds.push((if j == lay.bottom { my_cards(lay, j, 2) } else { shown_at(lay, j, side[j]) }, 1.0));
+                    minds.push((Rect::from_center_size(at, vec2(80.0, 80.0) * k), 2.0));
+                    minds.push((plate_at(lay, at, 49.0 * k), 3.0));
+                }
+                hidden(&minds, shown_at(lay, *i, way), k) + if way == inward(*i) { 0.0 } else { 400.0 }
+            };
+            side[*i] = if cost(-inward(*i)) < cost(inward(*i)) { -inward(*i) } else { inward(*i) };
+        }
+    }
+    side
+}
+
+/// What isn't to be talked over at a table where these seats are taken, and how much each matters: everybody's name and chips the most (with `air` round them),
+/// then their faces, whoever deals, my cards, the ones they show and the board.
+fn in_the_way(lay: &Layout, seated: &[usize], air: f32) -> Vec<(Rect, f32)> {
     let k = lay.k;
     let mut all = vec![(Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(104.0, 130.0) * k), 2.0)];
     for i in seated {
         let at = lay.seat(*i) - vec2(0.0, 5.0 * k);
-        let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
-        all.push((plate_at(lay, at, 49.0 * k).expand(5.0 * lay.w), 4.0));
+        all.push((plate_at(lay, at, 49.0 * k).expand(air * lay.w), 4.0));
         all.push((Rect::from_min_max(at - vec2(49.0, 70.0) * k, at + vec2(49.0, 39.0) * k), 3.0));
-        let cards = if *i == lay.bottom { my_cards(lay, *i, 2).expand(5.0 * k) } else { Rect::from_center_size(at + vec2(side * 92.0, -8.0) * k, vec2(86.0, 68.0) * k) };
+        let cards = if *i == lay.bottom { my_cards(lay, *i, 2).expand(5.0 * k) } else { shown_at(lay, *i, cards_side(lay, *i)) };
         all.push((cards, 1.0));
     }
     let (cw, foot) = (board_card(lay), board_foot(lay));
@@ -263,10 +321,10 @@ fn in_the_way(lay: &Layout, seated: &[usize]) -> Vec<(Rect, f32)> {
 fn words_at(lay: &Layout, seat: usize, size: Vec2, page: Rect, seated: &[usize]) -> (Rect, Pos2) {
     let (k, s) = (lay.k, lay.seat(seat));
     let (at, r0) = (s - vec2(0.0, 5.0 * k), 49.0 * k);
-    let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
+    let side = cards_side(lay, seat);
     let page = page.shrink(6.0);
     let clamp = |x: f32| x.min(page.right() - size.x / 2.0).max(page.left() + size.x / 2.0);
-    let mut minds = in_the_way(lay, seated);
+    let mut minds = in_the_way(lay, seated, 5.0);
     // (What a card is, is read at its top: the foot of the board can be talked over for a moment, sooner than anybody's name or what I'm holding.)
     let (cw, foot) = (board_card(lay), board_foot(lay));
     minds.push((Rect::from_min_max(pos2(lay.c.x - 2.8 * cw, foot - 0.56 * cw), pos2(lay.c.x + 2.8 * cw, foot)), -0.6));
@@ -323,22 +381,36 @@ fn button_at(lay: &Layout, i: usize, mine: bool, seated: &[usize]) -> Pos2 {
     placed(lay, (1, i, mine, there), || button_found(lay, i, mine, seated))
 }
 
+/// What the button isn't to lie on, for whoever has it (`i`): all there is in the way of words, everybody's bets and the pot. But a corner of their own plate,
+/// where nothing's written, is as good a place as any where there's none better (at a full table).
+fn button_minds(lay: &Layout, i: usize, seated: &[usize]) -> Vec<(Rect, f32)> {
+    let mut minds = in_the_way(lay, seated, 1.0);
+    let own = plate_at(lay, lay.seat(i) - vec2(0.0, 5.0 * lay.k), 49.0 * lay.k).center();
+    for m in minds.iter_mut().filter(|m| m.1 == 4.0 && (m.0.center() - own).length() < 1.0) {
+        m.1 = 0.5;
+    }
+    minds.push((Rect::from_center_size(own, vec2(122.0, 46.0) * lay.w), 4.0));
+    minds.extend(seated.iter().map(|o| (Rect::from_center_size(bet_at(lay, *o, true), BET * lay.w), 1.5)));
+    minds.push((pot_at(lay), 1.0));
+    minds
+}
+
 fn button_found(lay: &Layout, i: usize, mine: bool, seated: &[usize]) -> Pos2 {
     let (k, s) = (lay.k, lay.seat(i));
     let dir = (lay.c - s).normalized();
     let side = vec2(-dir.y, dir.x) * if mine { -1.0 } else { 1.0 };
     let usual = s + dir * (lay.b * 0.42) + side * if mine { 57.5 } else { 46.0 } * k;
-    let mut minds = in_the_way(lay, seated);
-    minds.extend(seated.iter().map(|o| (Rect::from_center_size(bet_at(lay, *o, true), vec2(120.0, 34.0) * lay.w), 0.4)));
-    minds.push((Rect::from_center_size(lay.pot(), vec2(220.0, 40.0) * lay.w), 1.0));
+    let minds = button_minds(lay, i, seated);
     // (Before them, a little further or nearer, to one side or the other; or beside their name.)
     let before = [0.42, 0.48, 0.36, 0.54, 0.30, 0.60, 0.66].into_iter().flat_map(|along| {
         [46.0, 57.5, 34.0, 70.0, 22.0, 84.0, 10.0, 98.0, -10.0, -22.0, -34.0, -46.0, -60.0, -74.0, -90.0].map(|off| s + dir * (lay.b * along) + side * off * k)
     });
     let name = plate_at(lay, s - vec2(0.0, 5.0 * k), 49.0 * k);
     let beside = [name.left() - 28.0 * k, name.right() + 28.0 * k].into_iter().flat_map(|x| (0..10).map(move |i| pos2(x, name.top() + 8.0 * i as f32 * k)));
+    // (Or anywhere about there: between two of a full table's bets.)
+    let about = (-12..=12).flat_map(|y| (-16..=16).map(move |x| usual + vec2(x as f32 * 9.0, y as f32 * 7.0) * k));
     let mut best = (f32::MAX, usual);
-    for at in before.chain(beside) {
+    for at in before.chain(beside).chain(about) {
         if !on_cloth(lay, at, vec2(26.0, 24.0) * k) {
             continue;
         }
@@ -372,10 +444,75 @@ fn print_at(lay: &Layout) -> Option<(f32, f32)> {
 /// Where what somebody's bet goes (its middle): on the way from them to the pot. In the middle of the far side, with somebody there (`who`), it's past their
 /// name. In the middle of the near one there's the board over their head, and what they've just done between: it's before them, on the side their cards aren't.
 fn bet_at(lay: &Layout, i: usize, who: bool) -> Pos2 {
-    placed(lay, (0, i, who, 0), || bet_found(lay, i, who))
+    placed(lay, (0, i, who, 0), || {
+        if !who {
+            return least(&bet_places(lay, i, false), |_| 0.0).1;
+        }
+        // (All of them at once: where one goes is up to where the others do.)
+        let all = bets_found(lay);
+        for (j, at) in all.iter().enumerate().filter(|(j, _)| *j != i) {
+            placed(lay, (0, j, true, 0), || *at);
+        }
+        all[i]
+    })
 }
 
-fn bet_found(lay: &Layout, i: usize, who: bool) -> Pos2 {
+/// Where everybody's go, with somebody in every seat: off each other as well. (0.16.29: at a full table two people's were on each other, and no telling whose
+/// was how much.)
+fn bets_found(lay: &Layout) -> Vec<Pos2> {
+    let places: Vec<Vec<(f32, Pos2)>> = (0..lay.n).map(|i| bet_places(lay, i, true)).collect();
+    let size = BET * lay.w;
+    let both = |a: Pos2, b: Pos2| (size.x - (a.x - b.x).abs()).max(0.0) * (size.y - (a.y - b.y).abs()).max(0.0) / (lay.k * lay.k) * 6.0;
+    let round = |i: usize| (i + lay.n - lay.bottom) % lay.n;
+    let from_mine = |i: usize| round(i).min(lay.n - round(i));
+    let mut best: Option<(f32, Vec<(f32, Pos2)>)> = None;
+    // (One after another, each off all of those there are by then; and again, till nobody's moves. Where that ends is up to who's first: at a full table it's
+    // tried from me round both ways, from the far side, and round either way, and it's the one with the least of them on anything.)
+    for way in 0..if lay.n > 6 { 4 } else { 1 } {
+        let mut order: Vec<usize> = (0..lay.n).collect();
+        order.sort_by_key(|i| match way {
+            0 => from_mine(*i),
+            1 => lay.n - from_mine(*i),
+            2 => round(*i),
+            _ => lay.n - round(*i),
+        });
+        let mut at: Vec<Option<(f32, Pos2)>> = vec![None; lay.n];
+        for _ in 0..8 {
+            let mut moved = false;
+            for &i in &order {
+                let others: Vec<Pos2> = at.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, o)| o.map(|o| o.1)).collect();
+                let to = least(&places[i], |q| others.iter().map(|o| both(q, *o)).sum());
+                moved |= at[i].is_none_or(|had| had.1 != to.1);
+                at[i] = Some(to);
+            }
+            if !moved {
+                break;
+            }
+        }
+        let at: Vec<(f32, Pos2)> = at.into_iter().flatten().collect();
+        let on = at.iter().map(|a| a.0).sum::<f32>() + (0..at.len()).flat_map(|i| (0..i).map(move |j| (i, j))).map(|(i, j)| both(at[i].1, at[j].1)).sum::<f32>();
+        if best.as_ref().is_none_or(|b| on < b.0) {
+            best = Some((on, at));
+        }
+    }
+    best.map_or(Vec::new(), |b| b.1.into_iter().map(|a| a.1).collect())
+}
+
+/// The one of these places with the least on it, with what else there is (`more`).
+fn least(places: &[(f32, Pos2)], more: impl Fn(Pos2) -> f32) -> (f32, Pos2) {
+    let mut best = (f32::MAX, places[0]);
+    for &(on, at) in places {
+        let all = on + more(at);
+        if all < best.0 {
+            best = (all, (on, at));
+        }
+    }
+    best.1
+}
+
+/// The places there are for the bet of whoever's in this seat, and for each how much it's on that it isn't to be (names, faces, cards, the board; and the pot,
+/// at a full table) and how far it is from where a bet goes with nothing in its way.
+fn bet_places(lay: &Layout, i: usize, who: bool) -> Vec<(f32, Pos2)> {
     let (s, k, w) = (lay.seat(i), lay.k, lay.w);
     let usual = if !who || (lay.c.x - s.x).abs() >= lay.a * 0.2 {
         lay.toward(i, 0.36)
@@ -384,23 +521,40 @@ fn bet_found(lay: &Layout, i: usize, who: bool) -> Pos2 {
     } else {
         s - vec2(68.0 * k + 58.0 * w, 64.0 * k)
     };
-    // (As near to that as it's off the names, the faces, the cards and the board.)
-    let mut minds = in_the_way(lay, &(0..lay.n).collect::<Vec<_>>());
+    let mut minds = in_the_way(lay, &(0..lay.n).collect::<Vec<_>>(), 5.0);
     minds.push((did_at(lay, i), 4.0));
-    let mut best = (f32::MAX, usual);
+    let full = lay.n > 6;
+    if full {
+        minds.push((pot_at(lay), 8.0));
+    }
+    let names: Vec<Pos2> = (0..lay.n).map(|j| plate_at(lay, lay.seat(j) - vec2(0.0, 5.0 * k), 49.0 * k).center()).collect();
+    let far = if full { 14 } else { 9 };
+    let mut all = Vec::new();
     for y in -9..=9 {
-        for x in -9..=9 {
+        for x in -far..=far {
             let at = usual + vec2(x as f32 * 12.0, y as f32 * 8.0) * k;
             if !on_cloth(lay, at, vec2(40.0 * w, 16.0 * w)) {
                 continue;
             }
-            let cost = hidden(&minds, Rect::from_center_size(at, BET * w), k) + 0.6 * (at - usual).length() / k;
-            if cost < best.0 {
-                best = (cost, at);
+            let mut on = hidden(&minds, Rect::from_center_size(at, BET * w), k) + 0.6 * (at - usual).length() / k;
+            if full {
+                // (Nor is it nearer to somebody else's name than to theirs: whose would it be?)
+                let to = |j: usize| (names[j] - at).length() / k;
+                let near = (0..lay.n).filter(|j| *j != i).map(to).fold(f32::MAX, f32::min);
+                on += 12.0 * (to(i) + 8.0 - near).max(0.0);
             }
+            all.push((on, at));
         }
     }
-    best.1
+    if all.is_empty() {
+        all.push((0.0, usual));
+    }
+    all
+}
+
+/// Where the pot is, with how much it comes to.
+fn pot_at(lay: &Layout) -> Rect {
+    Rect::from_center_size(lay.pot(), vec2(220.0, 38.0) * lay.w)
 }
 
 /// How big what somebody's bet and how much it is are together, for a table its own size.
@@ -984,9 +1138,9 @@ impl PyrApp {
             // (The chips, and what they come to beside them, the two of them in the middle.)
             let r = 12.5 * k;
             let words = p.layout_no_wrap(format!("Pot {}", chips_text(v.pot)), theme::bold_font(19.0 * k), Color32::from_rgb(0xff, 0xe2, 0x9a));
-            let (heap, tag) = (cards::pile_width(middle, r), words.size().x + 30.0 * k);
+            let (heap, tag) = (cards::pile_width(middle, r, 4), words.size().x + 30.0 * k);
             let left = at.x - (heap + 9.0 * k + tag) / 2.0;
-            cards::pile(p, pos2(left + heap / 2.0, at.y + 13.0 * k), middle, r, "");
+            cards::pile(p, pos2(left + heap / 2.0, at.y + 13.0 * k), middle, r, 4, "");
             let label = Rect::from_min_size(pos2(left + heap + 9.0 * k, at.y - 18.0 * k), vec2(tag, 36.0 * k));
             p.rect_filled(label, theme::r((18.0 * k) as u8), Color32::from_black_alpha(150));
             p.galley(label.center() - words.size() / 2.0, words, Color32::WHITE);
@@ -1113,7 +1267,7 @@ impl PyrApp {
         // (Big enough to see who's who across the table; somebody rising out of it a little bigger, its foot where it was.)
         let (at, r0) = if who.is_some() { (at - vec2(0.0, 5.0 * k), 49.0 * k) } else { (at, 44.0 * k) };
         // Which way the middle is (cards and bets go that way).
-        let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
+        let side = cards_side(lay, i);
         // The clock round whoever's turn it is, and a glow.
         let turn = v.to_act == Some(i);
         if turn {
@@ -1198,7 +1352,8 @@ impl PyrApp {
             let base = match (shown, who.is_some()) {
                 (true, true) => at + vec2(side * (r0 + (cw + spread * (n as f32 - 1.0)) / 2.0 - 5.0 * k), -8.0 * k),
                 (true, false) => at + vec2(0.0, -14.0 * k),
-                (false, had) => at + vec2(side * (r0 + if had { 9.0 } else { 6.0 } * k), if had { -4.0 } else { -10.0 } * k),
+                // (Omaha's four begin where two do, over no more of a face.)
+                (false, had) => at + vec2(side * (r0 + if had { 9.0 } else { 6.0 } * k + (n as f32 - 2.0) * spread / 2.0), if had { -4.0 } else { -10.0 } * k),
             };
             for c in 0..n {
                 let off = (c as f32 - (n as f32 - 1.0) / 2.0) * spread;
@@ -1207,7 +1362,7 @@ impl PyrApp {
                 if prog <= 0.0 {
                     continue;
                 }
-                let r = target.translate((lay.dealer() - target.center()) * (1.0 - ease(prog)));
+                let r = target.translate((lay.deck() - target.center()) * (1.0 - ease(prog)));
                 match seat.cards.get(c) {
                     Some(card) => flip(p, r, *card, shown_progress(t, i), self.poker.four_color, false, &seat.card_back),
                     None => cards::back(p, r, &seat.card_back),
@@ -1287,9 +1442,11 @@ impl PyrApp {
             // (The chips, and how much beside them: never one over the other, however many stacks there are.)
             let r = 11.0 * w;
             let words = p.layout_no_wrap(chips_short(seat.bet), theme::bold_font(16.0 * w), Color32::from_rgb(0xff, 0xe9, 0xb0));
-            let (heap, tag) = (cards::pile_width(seat.bet, r), words.size().x + 18.0 * w);
+            // (Two stacks of them at a full table, where there's no room for more between one person's bet and the next.)
+            let most = if lay.n > 6 { 2 } else { 4 };
+            let (heap, tag) = (cards::pile_width(seat.bet, r, most), words.size().x + 18.0 * w);
             let left = b.x - (heap + 6.0 * w + tag) / 2.0;
-            cards::pile(&p, pos2(left + heap / 2.0, b.y + 11.0 * w), seat.bet, r, "");
+            cards::pile(&p, pos2(left + heap / 2.0, b.y + 11.0 * w), seat.bet, r, most, "");
             let lr = Rect::from_min_size(pos2(left + heap + 6.0 * w, b.y - 13.0 * w), vec2(tag, 26.0 * w));
             p.rect_filled(lr, theme::r((13.0 * w) as u8), Color32::from_black_alpha(140));
             p.galley(lr.center() - words.size() / 2.0, words, Color32::WHITE);
@@ -1396,7 +1553,7 @@ impl PyrApp {
                 let to = lay.seat(*s);
                 if k < WIN_HOLD + WIN_FLY + 0.1 {
                     let f = ease((k - WIN_HOLD) / WIN_FLY);
-                    cards::pile(p, from + (to - from) * f + vec2(0.0, 13.0 * z), *amt, 12.5 * z, "");
+                    cards::pile(p, from + (to - from) * f + vec2(0.0, 13.0 * z), *amt, 12.5 * z, 4, "");
                 }
                 // (The ring and "+N" come in as the chips near the picture, and the "+N" rises
                 // slowly for a couple of seconds; both fade out over a second.)
@@ -1454,7 +1611,7 @@ impl PyrApp {
             if prog <= 0.0 {
                 continue;
             }
-            let r = target.translate((lay.dealer() - target.center()) * (1.0 - ease(prog)));
+            let r = target.translate((lay.deck() - target.center()) * (1.0 - ease(prog)));
             // Turned over as it lands. (In the back I picked, now: the seat's own could be the
             // one I sat down with.)
             if peek {
@@ -2609,7 +2766,7 @@ mod tests {
                 }
                 // Everybody else's, with what's read made bigger: on nobody's name or face, nor the board.
                 if percent > 100 && n <= 6 {
-                    let minds: Vec<_> = in_the_way(&lay, &(0..n).collect::<Vec<_>>()).into_iter().filter(|m| m.1 >= 3.0).map(|m| m.0.shrink(5.0 * lay.w)).collect();
+                    let minds: Vec<_> = in_the_way(&lay, &(0..n).collect::<Vec<_>>(), 5.0).into_iter().filter(|m| m.1 >= 3.0).map(|m| m.0.shrink(5.0 * lay.w)).collect();
                     for other in 1..n {
                         let bet = Rect::from_center_size(bet_at(&lay, other, true), BET * lay.w);
                         assert!(minds.iter().all(|m| !m.intersects(bet)), "{w} by {h} at {percent}%, {n} seats: {other}'s bet at {bet:?} is on {:?}", minds.iter().find(|m| m.intersects(bet)));
@@ -2641,6 +2798,12 @@ mod tests {
                 }
                 let at: Vec<Pos2> = (0..n).map(|i| lay.seat(i) - vec2(0.0, 5.0 * k)).collect();
                 let names: Vec<Rect> = at.iter().map(|q| plate_at(&lay, *q, 49.0 * k)).collect();
+                // (Nor is whoever deals before anybody.)
+                let deals = Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(90.0, 120.0) * k);
+                for (i, q) in at.iter().enumerate() {
+                    let over = deals.intersect(Rect::from_center_size(*q, vec2(80.0, 80.0) * k));
+                    assert!(!over.is_positive() || over.area() < 0.06 * 6_400.0 * k * k, "{said}: whoever deals is on {:.0}% of {i}'s face", 100.0 * over.area() / (6_400.0 * k * k));
+                }
                 for (i, j) in (0..n).flat_map(|i| (0..n).map(move |j| (i, j))).filter(|(i, j)| i != j) {
                     let face = Rect::from_center_size(at[j], vec2(80.0, 80.0) * k);
                     let on = names[i].intersect(face);
@@ -2648,12 +2811,22 @@ mod tests {
                     let over = names[i].intersect(names[j]);
                     assert!(!over.is_positive() || over.area() < 0.03 * names[i].area(), "{said}: {i}'s name is on {j}'s");
                 }
+                // (What each of them shows is off everybody else's, and off their face and what's written on their name; up to six at a table it's towards the middle.)
+                for (i, j) in (1..n).flat_map(|i| (1..n).map(move |j| (i, j))).filter(|(i, j)| i != j) {
+                    let shows = shown_at(&lay, i, cards_side(&lay, i)).shrink(3.0 * k);
+                    assert!(n > 6 || (lay.c.x - at[i].x).abs() < 40.0 || cards_side(&lay, i) == (lay.c.x - at[i].x).signum(), "{said}: {i}'s cards are on the outside");
+                    let written = Rect::from_center_size(names[j].center(), vec2(120.0, 46.0) * lay.w);
+                    for (whose, off) in [("cards", shown_at(&lay, j, cards_side(&lay, j)).shrink(3.0 * k)), ("face", Rect::from_center_size(at[j], vec2(74.0, 74.0) * k)), ("name", written)] {
+                        let over = shows.intersect(off);
+                        assert!(!over.is_positive() || over.area() < 0.02 * off.area(), "{said}: what {i} shows is on {:.0}% of {j}'s {whose}", 100.0 * over.area() / off.area());
+                    }
+                }
                 // (My cards beside me, two or Omaha's four, and under them how good they are: off what's written on the name beside them, off the face over it and
                 // off the cards they have. Two were over half of those at a big table, and four over a quarter of the face.)
                 for ((j, name), held) in names.iter().enumerate().skip(1).flat_map(|name| [2, 4].map(|held| (name, held))) {
                     let face = Rect::from_center_size(at[j], vec2(80.0, 80.0) * k);
                     let written = Rect::from_center_size(name.center(), vec2(120.0, 46.0) * lay.w);
-                    let theirs = Rect::from_center_size(at[j] + vec2((lay.c.x - at[j].x).signum() * 92.0, -8.0) * k, vec2(74.0, 56.0) * k);
+                    let theirs = shown_at(&lay, j, cards_side(&lay, j)).shrink(6.0 * k);
                     let (cards, good) = (my_cards(&lay, 0, held), how_good(&lay, 0, held, area.bottom(), area.right() - 10.0));
                     for (what, mine, whose, off) in [("cards", cards, "name", written), ("cards", cards, "face", face), ("cards", cards, "cards", theirs), ("chances", good, "name", written), ("chances", good, "face", face)] {
                         let over = mine.intersect(off);
@@ -2674,19 +2847,20 @@ mod tests {
         let lay = |w: f32| arranged(Rect::from_min_size(Pos2::ZERO, vec2(w, 900.0)), 56.0, 0.0, 6, 0, 1.0).0;
         let (one, other, all) = (lay(1_300.0), lay(1_600.0), [0, 1, 2, 3, 4, 5]);
         for (l, i) in [(&one, 2), (&other, 2), (&one, 4), (&one, 2), (&other, 4)] {
-            assert_eq!(bet_at(l, i, true), bet_found(l, i, true));
-            assert_eq!(bet_at(l, i, false), bet_found(l, i, false));
+            assert_eq!(bet_at(l, i, true), bets_found(l)[i]);
+            assert_eq!(bet_at(l, i, false), least(&bet_places(l, i, false), |_| 0.0).1);
             for seated in [&all[..], &all[..3]] {
                 assert_eq!((button_at(l, i, false, seated), button_at(l, i, true, seated)), (button_found(l, i, false, seated), button_found(l, i, true, seated)));
             }
         }
     }
 
-    /// The dealer's button is on nobody's cards, name, chips or bet, nor on the board, wherever it is: at the sides it lay on cards that were being shown.
+    /// The dealer's button is on nobody's cards, name, chips or bet, nor on the board, wherever it is: at the sides it lay on cards that were being shown. And
+    /// nobody's bet is on anybody else's (at a full table two were in the same place, and the button on a third).
     #[test]
     fn the_button_is_on_nothing() {
         for (w, h) in [(860.0, 640.0), (1100.0, 700.0), (1287.0, 952.0), (1290.0, 900.0), (1600.0, 1000.0), (1900.0, 1060.0), (2200.0, 1100.0), (1000.0, 1400.0), (2250.0, 1390.0)] {
-            for (n, percent) in [2, 5, 6, 7, 9].into_iter().flat_map(|n| [100, 200].map(|p| (n, p))) {
+            for (n, percent) in (2..=9).flat_map(|n| [100, 200].map(|p| (n, p))) {
                 if percent > 100 && (w < 860.0 || h < 640.0) {
                     continue;
                 }
@@ -2694,14 +2868,28 @@ mod tests {
                 let (lay, ..) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(percent, n));
                 let k = lay.k;
                 let seated: Vec<usize> = (0..n).collect();
-                let mut minds = in_the_way(&lay, &seated);
-                minds.extend(seated.iter().map(|o| (Rect::from_center_size(bet_at(&lay, *o, true), vec2(120.0, 34.0) * lay.w), 0.4)));
+                // (Nobody's bet is on anybody else's, nor, at a full table, on the pot.)
+                let bets: Vec<Rect> = seated.iter().map(|o| Rect::from_center_size(bet_at(&lay, *o, true), BET * lay.w)).collect();
+                for (i, j) in (0..n).flat_map(|i| (0..i).map(move |j| (i, j))) {
+                    let on = bets[i].intersect(bets[j]);
+                    assert!(!on.is_positive() || on.area() < 0.08 * bets[i].area(), "{w} by {h} at {percent}%, {n} seats: {i}'s bet is on {j}'s: {:.0}% of it", 100.0 * on.area() / bets[i].area());
+                }
+                for i in (0..n).filter(|_| n > 6) {
+                    let on = bets[i].intersect(pot_at(&lay));
+                    assert!(!on.is_positive() || on.area() < 0.08 * bets[i].area(), "{w} by {h} at {percent}%, {n} seats: {i}'s bet is on the pot: {:.0}% of it", 100.0 * on.area() / bets[i].area());
+                    // (Nor is there any doubt whose it is.)
+                    let name = |j: usize| plate_at(&lay, lay.seat(j) - vec2(0.0, 5.0 * k), 49.0 * k).center();
+                    let to = |j: usize| (name(j) - bets[i].center()).length() / k;
+                    let near = (0..n).filter(|j| *j != i).map(to).fold(f32::MAX, f32::min);
+                    assert!(to(i) < near + 30.0, "{w} by {h} at {percent}%, {n} seats: {i}'s bet is {:.0} from their name, and {near:.0} from another", to(i));
+                }
                 for i in 0..n {
                     let at = button_at(&lay, i, i == 0, &seated);
                     let r = Rect::from_center_size(at, BUTTON * k);
                     // (All of it on somebody's name would be 4,600.)
+                    let minds = button_minds(&lay, i, &seated);
                     let on = hidden(&minds, r, k);
-                    assert!(on < if n <= 6 { 400.0 } else { 1_400.0 }, "{w} by {h} at {percent}%, {n} seats: {i}'s is on {:?}: {on}", minds.iter().filter(|m| m.0.intersects(r)).collect::<Vec<_>>());
+                    assert!(on < 560.0, "{w} by {h} at {percent}%, {n} seats: {i}'s is on {:?}: {on}", minds.iter().filter(|m| m.0.intersects(r)).collect::<Vec<_>>());
                     let near = (0..n).min_by(|a, b| (lay.seat(*a) - at).length().total_cmp(&(lay.seat(*b) - at).length()));
                     assert_eq!(near, Some(i), "{w} by {h} at {percent}%, {n} seats: whose is it?");
                 }

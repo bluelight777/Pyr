@@ -1309,7 +1309,7 @@ impl PyrApp {
                 });
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("What the house keeps over time: slots 5.5% (1% of it goes back through the Phoenix Jackpot), blackjack about 0.5% played well, roulette 2.7%, baccarat 1.06% on Banker, craps 1.4% on the pass line (0% on the odds), dice 1%, keno about 5%.").size(14.0).color(look::QUIET));
+            ui.label(RichText::new(house_keeps()).size(14.0).color(look::QUIET));
         });
         if !open {
             self.poker.casino.fairness_open = false;
@@ -1443,6 +1443,21 @@ impl PyrApp {
     }
 }
 
+/// What the house keeps over time, game by game, out of the rules' own numbers. (0.16.29: it said 5.5% of the slots, as it was before they paid back 99%.)
+fn house_keeps() -> String {
+    let of = |g: Game| format!("{:.2}", g.house_edge_bp() as f32 / 100.0).trim_end_matches('0').trim_end_matches('.').to_string() + "%";
+    format!(
+        "What the house keeps over time: {} at the slots, dice and Plinko, about {} at blackjack played well, {} at roulette, {} at baccarat on Banker, {} at craps on the pass line (and nothing on the odds), about {} at keno, and {} of the pot at Dominó.",
+        of(Game::Slots),
+        of(Game::Blackjack),
+        of(Game::Roulette),
+        of(Game::Baccarat),
+        of(Game::Craps),
+        of(Game::Keno),
+        of(Game::Domino)
+    )
+}
+
 /// What's on a game's bar besides the way back, the five buttons and my chips: see `casino_top_bar`.
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct BarFits {
@@ -1551,6 +1566,17 @@ mod rack_tests {
         c.plinko.dropped(o);
         let wait = (c.after_a_round() - rise::AFTER_A_ROUND).as_secs_f32();
         assert!((1.7..2.0).contains(&wait), "{wait}");
+    }
+
+    /// What the house is said to keep is what it keeps: every game's, and all three that share a number do.
+    #[test]
+    fn what_the_house_keeps_is_what_it_says() {
+        assert_eq!(house_keeps(), "What the house keeps over time: 1% at the slots, dice and Plinko, about 0.5% at blackjack played well, 2.7% at roulette, 1.06% at baccarat on Banker, 1.41% at craps on the pass line (and nothing on the odds), about 5% at keno, and 3% of the pot at Dominó.");
+        for g in [Game::Slots, Game::Reels, Game::Dragon, Game::Dice, Game::Plinko] {
+            assert_eq!(g.house_edge_bp(), 100, "{}", g.name());
+        }
+        assert_eq!(pyr_poker::casino::slot_rtp_bp(Game::Slots.id()), Some(9_900));
+        assert_eq!(pyr_poker::casino::domino::RAKE_PCT, 3);
     }
 
     /// (Dec 25, Keno in a window 1600 wide: eight chips, nine buttons, and nothing said of the bet.) On a bar that hasn't room for the words beside the chips
