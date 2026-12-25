@@ -292,6 +292,12 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   jack and ace. The faces there were before are in your casino profile, under Looks.
 - **As big as you like** (0.16.29): the Size button makes everything in the casino bigger, from
   100% to 200%, and it's as sharp at any of them.
+- **Several games at once** (0.16.30): the Split button puts two or four of the casino's pages
+  beside each other, each with a game of its own: four poker tables, a machine beside your
+  blackjack, any mix. The one your mouse is on is the one you hear, and the one your keys go to.
+  A table that's waiting for you lights up and rings.
+- **A bot gets up for you** (0.16.30): with no empty chair at a poker table, take a bot's. If it's
+  in the hand it plays that out first, and your place is kept.
 - Every slot pays back about 99% over a long run (the tests work it out exactly), and its
   Info panel says so, with what it pays, how everyone on the server has done at it (the last
   day, week, four weeks and all time; its biggest and luckiest wins), how you have, and its

@@ -729,6 +729,11 @@ only the first time, and adds to the Keeper's list after.
     the same kind on two pages have a light each (`look::own`); a second table of somebody with a long name can be made (`a_table_of`); another server's casino is
     left before one's opened.
   - Down for a bot's seat and gone before it's up is not sitting down (`ToServer::Unwatch`), and a bot that's sent away meanwhile goes whoever was coming.
+- **The Salamander's the casino's face** (`pokerroom::FACE`): he has the front seat at the Poker Room's table till I've picked somebody to be. Blue, of Golden
+  Fatso, who had it: "Choose a better Mascot than Gold Fatty", and of what he'd just been looking at, "Salamander is cool". (Tried beside him: the Young Dragon,
+  the Fox, the Phoenix.)
+- Pyr Sevens' Play Feature and Fairness have a place of their own on a narrow page (`slots::beside_it`): Fairness lay over "Line bet" on half of one. The words
+  under a Sit & Go that's filling are on the dark, not on the picture's cards.
 - **A character's page on a server that hasn't got them yet** (`cast::not_yet`). Blue, minutes after 0.16.29 was out, on The Salamander's page with nothing on it
   to press: "How do I select a character?" His server was still on the Pyr before, and that was said in small grey words. "Play as …" is there all the same now,
   quiet, and under it which Pyr the server's on and what it's waiting for. (Tried with the releases' own programs, the server changed under an open page: the

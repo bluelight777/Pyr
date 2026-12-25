@@ -19,8 +19,9 @@ use crate::app::PyrApp;
 use crate::poker::cast::{self, One};
 use crate::theme;
 
-/// The last one painted: they're in the middle till I've picked somebody to be.
-const NEWEST: &str = "fatso";
+/// The casino's face: in the front seat till I've picked somebody to be. (Blue, Dec 25, 2026, of Golden Fatso, who had it: "Choose a better Mascot than Gold
+/// Fatty"; and then, "Salamander is cool". He's what lives in the fire, and he keeps the house's books.)
+const FACE: &str = "salamander";
 /// The room's picture, as high as this for its width; and the foot of its lamp, down it.
 const ROOM: f32 = 771.0 / 1800.0;
 const LAMP: f32 = 0.262;
@@ -37,10 +38,10 @@ fn mixed(n: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Who's round the table today: `mine` (whoever I play as) in the middle, or the newest of them; then others, no two of one company and
+/// Who's round the table today: `mine` (whoever I play as) in the middle, or the casino's own face; then others, no two of one company and
 /// never one of them twice, another few each day.
 fn round_the_table(day: u64, mine: Option<&'static Avatar>, n: usize) -> Vec<&'static Avatar> {
-    let mut out: Vec<&'static Avatar> = mine.or_else(|| avatars::find(NEWEST)).into_iter().collect();
+    let mut out: Vec<&'static Avatar> = mine.or_else(|| avatars::find(FACE)).into_iter().collect();
     let sets = avatars::SETS.len() as u64;
     for k in 0..sets {
         // (A stride of three goes through all eight companies.)
@@ -395,7 +396,7 @@ mod tests {
             for mine in [None, me] {
                 let them = round_the_table(day, mine, 7);
                 assert_eq!(them.len(), 7);
-                assert_eq!(them[0].key, mine.map_or(NEWEST, |m| m.key));
+                assert_eq!(them[0].key, mine.map_or(FACE, |m| m.key));
                 assert_eq!(them.iter().map(|a| a.set).collect::<HashSet<_>>().len(), 7, "two of one company on day {day}");
                 seen.extend(them.iter().map(|a| a.key));
             }
