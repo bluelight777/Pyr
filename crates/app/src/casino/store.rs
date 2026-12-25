@@ -1025,6 +1025,36 @@ mod tests {
         assert!(SHELVES[1..].iter().all(|k| !on_the_shelf(*k).is_empty()));
     }
 
+    /// Every look, every card and every button can be drawn, as small and as big as any of them's ever shown, whatever the time.
+    #[test]
+    fn everything_can_be_drawn() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for (i, t) in [0.0f64, 0.37, 2.9, 61.3, 86_400.5].into_iter().enumerate() {
+            let input = egui::RawInput { time: Some(t), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1_400.0, 900.0))), ..Default::default() };
+            let out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let p = ui.painter().clone();
+                    for (k, w) in WARES.iter().enumerate() {
+                        let size = [vec2(40.0, 30.0), vec2(142.0, 116.0), vec2(508.0, 350.0)][(i + k) % 3];
+                        look_shown(&p, Rect::from_min_size(pos2(10.0 + 60.0 * k as f32, 20.0), size), w.id, &avatars::ALL[k], 0.5, t as f32);
+                    }
+                    for (k, f) in Finish::ALL.into_iter().enumerate() {
+                        let r = Rect::from_min_size(pos2(20.0 + 200.0 * k as f32, 400.0), vec2(150.0, 219.0));
+                        super::super::album::card(&p, r, &avatars::ALL[k * 9], f, t as f32, 0.4);
+                        super::super::album::back(&p, r.translate(vec2(620.0, 0.0)), tint(Rarity::ALL[k + 1]), k as f32 / 2.0, t as f32);
+                    }
+                    for (k, lux) in [0u64, 80, 1_234_567].into_iter().enumerate() {
+                        price_button(ui, Rect::from_min_size(pos2(20.0 + 260.0 * k as f32, 700.0), vec2(if k == 2 { 90.0 } else { 240.0 }, 48.0)), k, "Open", lux);
+                    }
+                    on_velvet(&p, Rect::from_min_size(pos2(900.0, 640.0), vec2(300.0, 230.0)), "store-chest1", 1.0, VIOLET, 1.0, t as f32);
+                });
+            });
+            assert!(out.shapes.iter().all(|s| !s.shape.visual_bounding_rect().any_nan()), "at {t}");
+            assert!(ctx.tessellate(out.shapes, 1.5).len() > 3);
+        }
+    }
+
     /// Its pictures are in Pyr, all of them.
     #[test]
     fn everything_has_its_picture() {

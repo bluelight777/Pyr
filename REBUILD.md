@@ -673,6 +673,26 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.31 (begun Dec 25, in a clone of its own):
+- **The casino's store** (`pyr_poker::store`, the server's `poker::store`, `casino::store`). Blue, Dec 24: "Pyr Casino needs a store to sell chips, cards packs,
+  and whatever we can reasonably monetize on within the casino look at this with your game dev skills and use your marketing skills too"; "Add a new currency,
+  don't call it gems"; "add the payment system later, we won't worry about that right now, this is just to test it". The money's **Lux**, his pick.
+  - It's a test: said to the server's owner alone (`STORE_FEATURE`), who alone is served; a bundle of Lux says what it would cost and costs nothing. All that's
+    been given (`Purse::lux`, and what it bought) is to be wiped before there's ever a way to pay.
+  - Nothing sold helps anybody win: looks, cards of people, and play chips (his "Keep chips in the test"). What's unlocked by playing is never sold.
+  - Three chests, three packs, twenty looks one by one, three heaps of chips. What may be in a chest and how often is on it, worked out (`odds`) from the numbers
+    it's opened with (`open`; tested over 100,000 of each). No countdowns, no was-prices. The first chest anybody opens is on the house (`Good::price_for`).
+  - What's in one comes of two seeds, as a round's cards do: the house's, whose fingerprint my Pyr had before I bought it, and my Pyr's own. It opens it again
+    itself and says so (`Opened::check`, `PokerState::store_opened`). A click that's sent twice buys once (`Bought::once`). Read, changed and written back in one
+    piece under the poker lock: nothing's paid for and not given.
+  - A look I have comes back as Lux, two fifths of what it costs, said beforehand. Four of a kind of somebody's card make one that's finer: Plain, Foil, Gold.
+  - The opening (`casino::opening`): a film of the chest (Higgsfield's, 0.5 MB each) that bursts two seconds in, what was in it flying out and lying face down,
+    turned over the rarest last, each held back longer as it's rarer. A click goes on to the next moment of it. Where a film can't be played its picture's lit
+    from inside. Its sounds are made here (`Cue::StoreChest` and the rest).
+  - The album (`casino::album`): all 65 of Emberwick's people, a company to a row, those not met yet in the dark.
+- **Looks that move** (`poker::looks`): five fires to burn in all in, five lights to win in (the Northern Lights, a phoenix's wings), three rings that aren't still;
+  three card backs, two sets of chips and four cloths with them. An older Pyr sees everybody's own in their place.
+
 0.16.30 (begun Dec 25, while 0.16.29 was being built):
 - **Several games at once** (`casino::split`). Blue, Dec 24, of a sheet of four I'd laid beside each other: "I like this, will I be able to open 4 games at
   once?"; and in one click, "Yes, next Pyr". The Split button, beside Size on the lobby's bar, on a game's and on a poker table's, makes two of the casino's
