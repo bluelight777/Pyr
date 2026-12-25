@@ -140,7 +140,7 @@ fn cabinet(area: Rect) -> (f32, Rect, Rect) {
 }
 
 /// Where Play Feature and Fairness go: beside the cabinet. Where there's no room there, side by side under the controls, or over the cabinet, or at its foot.
-/// (0.16.30: on half a page Fairness lay over "Line bet", and Play Feature on the cabinet with a whole page free under it.)
+/// (0.16.31: on half a page Fairness lay over "Line bet", and Play Feature on the cabinet with a whole page free under it.)
 fn beside_it(area: Rect, cab: Rect, bar: Rect) -> (Rect, Rect) {
     if cab.left() - area.left() >= 230.0 {
         let pf = Rect::from_min_size(pos2(cab.left() - 218.0, cab.center().y - 26.0), vec2(204.0, 52.0));

@@ -834,7 +834,7 @@ pub(crate) fn buy_in(ui: &mut egui::Ui, r: Rect, id: impl std::hash::Hash, chips
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-/// Where so many of them go, along `row`: closer to each other, and narrower, where there isn't room. (0.16.30: on a narrow page the dearest hung out of the card.)
+/// Where so many of them go, along `row`: closer to each other, and narrower, where there isn't room. (0.16.31: on a narrow page the dearest hung out of the card.)
 pub(crate) fn buy_ins(row: Rect, n: usize) -> impl Iterator<Item = Rect> {
     const APART: f32 = 10.0;
     let step = ((row.width() + APART) / n.max(1) as f32).min(112.0 + APART);

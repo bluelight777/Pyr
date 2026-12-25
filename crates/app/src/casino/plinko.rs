@@ -36,7 +36,7 @@ const FLOAT_S: f32 = 1.4;
 /// The column on the board's right for the last results, and how many it shows.
 const RESULTS_W: f32 = 70.0;
 /// The least a multiple's written in its bucket as it's always been ("0.29×"). Where there isn't the room for that it's in fewer signs ("0.29") and a narrower
-/// lettering, as big as its bucket has room for. (0.16.30. On a page a quarter the size they lay over each other. Blue, Dec 25: "put the numbers in the
+/// lettering, as big as its bucket has room for. (0.16.31. On a page a quarter the size they lay over each other. Blue, Dec 25: "put the numbers in the
 /// boxes", "just make the numbers smaller".)
 const READ: f32 = 13.0;
 /// A page narrower than this is a small one.
@@ -191,7 +191,7 @@ impl Board {
         let mut top = pos2(panel.left() + room / 2.0, mid - dy * (n - 1.0) / 2.0);
         // (Pegs and ring as 0.13.28's, at 6x and at each size: the ring no wider than 14.)
         let ring_r = (dx * 0.43).clamp(8.0, 14.0);
-        // (0.16.30: on a low board with few rows the ring hung over its top edge, with room to spare under the buckets.)
+        // (0.16.31: on a low board with few rows the ring hung over its top edge, with room to spare under the buckets.)
         let (over, under) = (top.y - 1.43 * dx - panel.top(), panel.bottom() - top.y - (n - 1.0) * dy - 1.23 * dx - 3.0);
         top.y += (ring_r + 8.0 - over).clamp(0.0, (under - 8.0).max(0.0));
         Board { top, dx, dy, peg_r: (dx * 0.12).clamp(2.0, 6.0), ball_r: (dx * 0.32).clamp(4.0, 11.0), ring_r, rows: rows as usize, said: None }
@@ -301,7 +301,7 @@ impl PyrApp {
         // screen at three sizes).
         super::pics::cover(&p, &ctx, "plinko-back", area, 1376, Color32::WHITE);
         super::vgrad(&p, area, Color32::from_black_alpha(39), Color32::from_black_alpha(127));
-        // (On a small page the controls give the board some of their room: 0.16.30.)
+        // (On a small page the controls give the board some of their room: 0.16.31.)
         let (edge, wide) = if area.width() < SMALL { (14.0, 264.0) } else { (18.0, 332.0) };
         let left = Rect::from_min_size(area.min + vec2(edge, 18.0), vec2(wide, area.height() - 36.0));
         let board_r = Rect::from_min_max(pos2(left.right() + edge, area.top() + 18.0), area.max - vec2(edge, 18.0));

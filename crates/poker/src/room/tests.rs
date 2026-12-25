@@ -581,7 +581,7 @@ fn leaving_after_folding_takes_what_is_left() {
     }
 }
 
-/// (0.16.30) A bot keeps a seat warm till somebody wants it. Between hands it's theirs at once; while it's in a hand they're down for it, their chips with them,
+/// (0.16.31) A bot keeps a seat warm till somebody wants it. Between hands it's theirs at once; while it's in a hand they're down for it, their chips with them,
 /// and they sit when that's over. Anybody can be shown they're coming; nobody else can take it; and they can think better of it.
 #[test]
 fn a_bot_gets_up_for_whoever_wants_its_seat() {
@@ -779,7 +779,7 @@ fn a_bot_sent_away_goes_whoever_was_coming() {
     assert!(r.meta[&1].leaving, "it was told to go before she changed her mind");
 }
 
-/// (0.16.30) Tables beside each other have a dealer each, and other bots, as long as there are enough of them; and which it is, is chance.
+/// (0.16.31) Tables beside each other have a dealer each, and other bots, as long as there are enough of them; and which it is, is chance.
 #[test]
 fn tables_beside_each_other_have_people_of_their_own() {
     let mut rng = Stream::new(seed_from(34));

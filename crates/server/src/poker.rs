@@ -34,7 +34,7 @@ pub mod props;
 
 /// The most tables a server keeps, and that one person can have made at once.
 pub const MAX_TABLES: usize = 40;
-/// (As many as the casino can show beside each other, 0.16.30.)
+/// (As many as the casino can show beside each other, 0.16.31.)
 pub const MAX_TABLES_EACH: usize = 4;
 /// A table nobody (no person) has sat at or watched for this long is closed.
 pub const EMPTY_CLOSE_MS: u64 = 30 * 60 * 1000;

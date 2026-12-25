@@ -287,7 +287,7 @@ fn moment_of(v: &bots::Seen, action: Action) -> Option<Moment> {
     }
 }
 
-/// Somebody who's asked for a bot's seat while it's still in a hand (0.16.30): what they sit down with, once it's got up.
+/// Somebody who's asked for a bot's seat while it's still in a hand (0.16.31): what they sit down with, once it's got up.
 #[derive(Clone, Debug, PartialEq)]
 struct Coming {
     uid: String,
@@ -636,7 +636,7 @@ impl Room {
 
     /// Any of the five is dealing here, by chance (0.16.29; Blue: "I want those dealers to change randomly... it could be any dealer when
     /// you spawn a new table"). By the table's number alone, a server's first table would have the same one each time it's started.
-    /// (0.16.30) With four of them beside each other it was the same man at three: it's one who isn't dealing at another of the server's tables (`others`), while
+    /// (0.16.31) With four of them beside each other it was the same man at three: it's one who isn't dealing at another of the server's tables (`others`), while
     /// there is one; and whichever bots sit at those are the last to sit here.
     pub fn made_beside<'a>(&mut self, others: impl Iterator<Item = &'a Room>, chance: u64) {
         let mut at = vec![0; crate::avatars::DEALERS.len()];
@@ -672,7 +672,7 @@ impl Room {
         if chips < self.min_buy_in() || chips > self.max_buy_in() {
             return Err(format!("sit down with {} to {} chips", self.min_buy_in(), self.max_buy_in()));
         }
-        // (0.16.30) A bot keeps a seat warm till somebody wants it: it gets up for them, now, or after the hand if it's in one.
+        // (0.16.31) A bot keeps a seat warm till somebody wants it: it gets up for them, now, or after the hand if it's in one.
         if self.is_bot(seat) {
             if self.table.seat_of(uid).is_some() || self.coming.values().any(|c| c.uid == uid) {
                 return Err("you're sitting here already".into());

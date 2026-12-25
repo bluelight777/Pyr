@@ -1608,7 +1608,7 @@ mod rack_tests {
         assert_eq!(to_show(after + 20_000, Some(after), 0, 175_000), quiet);
         // A bet of more than what's left without it, while it's on: nothing under nothing.
         assert_eq!(to_show(100_000, None, 0, 175_000), 0);
-        // (0.16.30) Dominó's table beside the machine a bonus is playing at: neither says what's been won, nor the level that came with it. (It said 106,200,
+        // (0.16.31) Dominó's table beside the machine a bonus is playing at: neither says what's been won, nor the level that came with it. (It said 106,200,
         // and the machine 99,600.)
         let (real, paid, level) = (106_200, 5_000, 1_600);
         let machine = without_its_win(real - paid, played_alone(Game::Reels), level);

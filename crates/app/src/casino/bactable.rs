@@ -100,7 +100,7 @@ impl Spot {
         }
     }
 
-    /// What's written in its circle, `sr` round, and how big: its word, where that can be read in there; or its letters. (0.16.30: "BANKER" hung over the ring's
+    /// What's written in its circle, `sr` round, and how big: its word, where that can be read in there; or its letters. (0.16.31: "BANKER" hung over the ring's
     /// edges, and couldn't be read, on any page but a big one.)
     fn said(self, p: &egui::Painter, sr: f32) -> (&'static str, f32) {
         let wide = |s: &str, size: f32| p.layout_no_wrap(s.to_string(), theme::bold_font(size), Color32::WHITE).size().x;

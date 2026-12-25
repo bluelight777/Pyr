@@ -64,7 +64,7 @@ pub struct TableLive {
 }
 
 impl TableLive {
-    /// Whether what's happened at a seat this hand happened to whoever's in it now. (0.16.30: sat down where a bot had just won a hand, I had its fifty chips
+    /// Whether what's happened at a seat this hand happened to whoever's in it now. (0.16.31: sat down where a bot had just won a hand, I had its fifty chips
     /// floating up off me, and its words in my mouth.)
     pub fn theirs(&self, seat: usize) -> bool {
         fn who(seats: &[Option<SeatView>], i: usize) -> Option<&str> {
@@ -444,7 +444,7 @@ impl PokerState {
                                 }
                             }
                         }
-                        // (0.16.30) What was said at a seat was said by whoever sat there: it isn't put in the mouth of whoever's taken it since.
+                        // (0.16.31) What was said at a seat was said by whoever sat there: it isn't put in the mouth of whoever's taken it since.
                         let who = |v: &TableView, i: usize| v.seats.get(i).and_then(|s| s.as_ref()).map(|s| s.player.clone());
                         let same = |i: usize| who(&t.view, i) == who(&table, i);
                         t.says.retain(|w| same(w.0));

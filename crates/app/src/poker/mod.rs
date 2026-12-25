@@ -45,7 +45,7 @@ pub enum Tab {
     Staff,
     /// The control room (0.13.5): the Owner of the Game's, and whoever they let in.
     Cms,
-    /// Only the games, to pick one: what a page beside others begins with (0.16.30, `casino::pick`).
+    /// Only the games, to pick one: what a page beside others begins with (0.16.31, `casino::pick`).
     Games,
 }
 
@@ -859,7 +859,7 @@ impl PyrApp {
             let (who, seated) = (company.said(), company.me);
             let (who, open) = match (who.is_empty(), free) {
                 (true, _) => ("Nobody's sitting yet".to_string(), format!("{} seats", t.seats)),
-                // (0.16.30: a bot gets up for whoever wants its seat.)
+                // (0.16.31: a bot gets up for whoever wants its seat.)
                 (false, 0) if t.bots > 0 && s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE) => (who, "Take a bot's seat".to_string()),
                 (false, 0) => (who, "Full: you can watch".to_string()),
                 (false, 1) => (who, "One seat open".to_string()),
@@ -1057,7 +1057,7 @@ pub fn arc(p: &egui::Painter, c: egui::Pos2, r: f32, frac: f32, stroke: Stroke) 
 mod tests {
     use super::*;
 
-    /// (0.16.30) Of my tables beside each other, which is which.
+    /// (0.16.31) Of my tables beside each other, which is which.
     #[test]
     fn each_of_my_tables_has_a_name_of_its_own() {
         let named = |there: &[&str]| a_table_of("Blue", |n| there.contains(&n));

@@ -75,7 +75,7 @@ pub(super) fn fewer(line: &str) -> Vec<String> {
     ways
 }
 
-/// Where I'd sit down: a table I can buy in at with a seat for me, the one with the most company first. (`bots`: theirs are, too, 0.16.30.)
+/// Where I'd sit down: a table I can buy in at with a seat for me, the one with the most company first. (`bots`: theirs are, too, 0.16.31.)
 fn seat_for_me(tables: &[TableSummary], chips: u64, bots: bool) -> Option<&TableSummary> {
     tables.iter().filter(|t| (t.players + t.bots < t.seats || bots && t.bots > 0) && t.buy_in.min_bb.saturating_mul(t.rules.big_blind) <= chips).max_by_key(|t| (t.players, std::cmp::Reverse(t.id)))
 }
@@ -382,7 +382,7 @@ mod tests {
             assert_eq!(lobby::clauses("Cash tables, sit & go and tournaments, with friends and bots")[1..], ["Cash tables, sit & go and tournaments", "Cash tables"]);
             // (It said "with friends and bots ·…" where there wasn't room for how many are open.)
             assert_eq!(lobby::clauses("Hold'em and Omaha, with bots · 3 open")[1..], ["Hold'em and Omaha, with bots", "Hold'em and Omaha"]);
-            // (0.16.30: "Seize the cursed amulets. 243 way…".)
+            // (0.16.31: "Seize the cursed amulets. 243 way…".)
             assert_eq!(lobby::clauses("Seize the amulets. 243 ways, and the Curse. By Chimbita.")[1..], ["Seize the amulets. 243 ways, and the Curse.", "Seize the amulets. 243 ways", "Seize the amulets."]);
         });
     }
@@ -416,7 +416,7 @@ mod tests {
         assert_eq!(on(&all[4..], 100_000, false), None, "bots have the rest of it");
         assert_eq!(on(&all, 10, false), None, "a table I can't buy in at");
         assert_eq!(on(&[], 100_000, false), None);
-        // (0.16.30: and a bot's, where they get up for people; people's never.)
+        // (0.16.31: and a bot's, where they get up for people; people's never.)
         assert_eq!((on(&all, 100_000, true), on(&all[2..4], 100_000, true)), (Some(5), None));
     }
 
