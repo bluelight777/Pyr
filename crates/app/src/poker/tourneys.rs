@@ -404,67 +404,66 @@ impl PyrApp {
         let Some(mut n) = self.poker.new_tourney.clone() else { return };
         let mut open = true;
         let mut create = false;
-        egui::Window::new("New tournament").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).open(&mut open).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.label(RichText::new("Name").color(theme::MUTED()));
-            ui.add(egui::TextEdit::singleline(&mut n.name).char_limit(40).desired_width(f32::INFINITY));
+        crate::casino::look::win(ctx, "new-tourney", "New tournament", 640.0, &mut open, |w| w.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)), |ui| {
+            ui.label(RichText::new("Name").color(crate::casino::look::QUIET));
+            ui.add(egui::TextEdit::singleline(&mut n.name).margin(egui::Margin::symmetric(12, 8)).font(theme::font(16.0)).char_limit(40).desired_width(f32::INFINITY));
             ui.add_space(8.0);
             egui::Grid::new("new-tourney").num_columns(2).spacing(vec2(14.0, 8.0)).show(ui, |ui| {
-                ui.label(RichText::new("Game").color(theme::MUTED()));
+                ui.label(RichText::new("Game").color(crate::casino::look::QUIET));
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut n.variant, Variant::Holdem, "Texas Hold'em");
-                    ui.selectable_value(&mut n.variant, Variant::Omaha, "Omaha");
+                    crate::casino::look::option(ui, &mut n.variant, Variant::Holdem, "Texas Hold'em");
+                    crate::casino::look::option(ui, &mut n.variant, Variant::Omaha, "Omaha");
                 });
                 ui.end_row();
-                ui.label(RichText::new("Betting").color(theme::MUTED()));
+                ui.label(RichText::new("Betting").color(crate::casino::look::QUIET));
                 ui.horizontal(|ui| {
-                    ui.selectable_value(&mut n.limit, Limit::NoLimit, "No Limit");
-                    ui.selectable_value(&mut n.limit, Limit::PotLimit, "Pot Limit");
-                    ui.selectable_value(&mut n.limit, Limit::FixedLimit, "Limit");
+                    crate::casino::look::option(ui, &mut n.limit, Limit::NoLimit, "No Limit");
+                    crate::casino::look::option(ui, &mut n.limit, Limit::PotLimit, "Pot Limit");
+                    crate::casino::look::option(ui, &mut n.limit, Limit::FixedLimit, "Limit");
                 });
                 ui.end_row();
-                ui.label(RichText::new("Buy-in").color(theme::MUTED()));
+                ui.label(RichText::new("Buy-in").color(crate::casino::look::QUIET));
                 ui.horizontal(|ui| {
                     for b in [0u64, 100, 500, 1000, 5000, 25_000] {
-                        ui.selectable_value(&mut n.buy_in, b, if b == 0 { "Free".to_string() } else { chips_short(b) });
+                        crate::casino::look::option(ui, &mut n.buy_in, b, if b == 0 { "Free".to_string() } else { chips_short(b) });
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Starting chips").color(theme::MUTED()));
+                ui.label(RichText::new("Starting chips").color(crate::casino::look::QUIET));
                 ui.horizontal(|ui| {
                     for k in [1500u64, 3000, 5000, 10_000] {
-                        ui.selectable_value(&mut n.stack, k, chips_short(k));
+                        crate::casino::look::option(ui, &mut n.stack, k, chips_short(k));
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Starts in").color(theme::MUTED()));
+                ui.label(RichText::new("Starts in").color(crate::casino::look::QUIET));
                 ui.horizontal(|ui| {
                     for (m, label) in [(1u64, "1 min"), (5, "5 min"), (15, "15 min"), (30, "30 min"), (60, "1 h"), (120, "2 h"), (24 * 60, "1 day")] {
-                        ui.selectable_value(&mut n.start_in, m, label);
+                        crate::casino::look::option(ui, &mut n.start_in, m, label);
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Levels").color(theme::MUTED()));
+                ui.label(RichText::new("Levels").color(crate::casino::look::QUIET));
                 ui.horizontal(|ui| {
                     for m in [3u64, 5, 6, 8, 10, 15] {
-                        ui.selectable_value(&mut n.level_min, m, format!("{m} min"));
+                        crate::casino::look::option(ui, &mut n.level_min, m, format!("{m} min"));
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("At a table").color(theme::MUTED()));
+                ui.label(RichText::new("At a table").color(crate::casino::look::QUIET));
                 ui.horizontal(|ui| {
                     for k in [6usize, 9] {
-                        ui.selectable_value(&mut n.seats, k, format!("{k} players"));
+                        crate::casino::look::option(ui, &mut n.seats, k, format!("{k} players"));
                     }
                 });
                 ui.end_row();
-                ui.label(RichText::new("Most players").color(theme::MUTED()));
+                ui.label(RichText::new("Most players").color(crate::casino::look::QUIET));
                 ui.add(egui::Slider::new(&mut n.max_players, 6..=pyr_poker::tourney::MAX_ENTRANTS));
                 ui.end_row();
-                ui.label(RichText::new("Late entry").color(theme::MUTED()));
+                ui.label(RichText::new("Late entry").color(crate::casino::look::QUIET));
                 ui.add(egui::Slider::new(&mut n.late_levels, 0..=6).suffix(" levels"));
                 ui.end_row();
-                ui.label(RichText::new("Bots").color(theme::MUTED()));
+                ui.label(RichText::new("Bots").color(crate::casino::look::QUIET));
                 ui.horizontal(|ui| {
                     ui.add(egui::Slider::new(&mut n.bots, 0..=n.max_players.min(60)));
                     // (0.13.7's names; Hard and Shark where the server has them.)
@@ -472,7 +471,7 @@ impl PyrApp {
                         if (l == Level::Hard && !s.has(pyr_proto::control::HARD_BOTS_FEATURE)) || (l == Level::Genius && !s.has(pyr_proto::control::CASINO_012_FEATURE)) {
                             continue;
                         }
-                        ui.selectable_value(&mut n.bot_level, l, l.name());
+                        crate::casino::look::option(ui, &mut n.bot_level, l, l.name());
                     }
                 });
                 ui.end_row();
@@ -480,12 +479,10 @@ impl PyrApp {
             ui.add_space(6.0);
             let pool = n.buy_in * 10;
             let first = payouts(pool, 10).first().copied().unwrap_or(0);
-            ui.label(RichText::new(format!("Buy-ins make the prize pool (bots enter free and add nothing): with 10 players it's {}, {} to the winner. It's called off, buy-ins back, if fewer than 2 are in at the start.", chips_text(pool), chips_text(first))).size(12.5).color(theme::DIM()));
+            ui.label(RichText::new(format!("Buy-ins make the prize pool (bots enter free and add nothing): with 10 players it's {}, {} to the winner. It's called off, buy-ins back, if fewer than 2 are in at the start.", chips_text(pool), chips_text(first))).size(12.5).color(crate::casino::look::FAINT));
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(theme::primary_button("Set it up")).clicked() && !n.name.trim().is_empty() {
-                    create = true;
-                }
+                create = crate::casino::look::main_button(ui, "Set it up", !n.name.trim().is_empty());
             });
         });
         if create {

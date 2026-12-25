@@ -416,22 +416,22 @@ impl PyrApp {
         let mut tab_now = tab;
         let rounds: Vec<RoundView> = c.rounds.iter().rev().filter(|r| r.outcome.stats_key() == key).take(12).cloned().collect();
         let used = self.stake_ui(kind).seeds_used.clone();
-        egui::Window::new("Fairness").collapsible(false).resizable(false).default_width(560.0).open(&mut open).show(ctx, |ui| {
+        super::look::win(ctx, "fairness", "Fairness", 640.0, &mut open, |w| w.default_pos(ctx.content_rect().center() - eframe::egui::vec2(344.0, 280.0)), |ui| {
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut tab_now, FairTab::Seeds, "Seeds");
-                ui.selectable_value(&mut tab_now, FairTab::Verify, "Verify");
+                super::look::option(ui, &mut tab_now, FairTab::Seeds, "Seeds");
+                super::look::option(ui, &mut tab_now, FairTab::Verify, "Verify");
             });
             ui.separator();
             match tab_now {
                 FairTab::Seeds => {
                     ui.label(RichText::new("Every round here comes from three things: the house's seed, your seed and the round's number. The house shows its seed's fingerprint before the round and the seed itself after it, so it can't change it; your seed is yours, so it can't know the round before you play it.").size(13.0));
                     ui.add_space(8.0);
-                    ui.label(RichText::new("YOUR SEED (THIS SLOT)").size(11.5).strong().color(theme::MUTED()));
+                    ui.label(RichText::new("YOUR SEED (THIS SLOT)").size(11.5).strong().color(super::look::QUIET));
                     let editing = self.stake_ui(kind).editing;
                     ui.horizontal(|ui| {
                         if editing {
                             let st = self.stake_ui_mut(kind);
-                            ui.add(egui::TextEdit::singleline(&mut st.seed_edit).desired_width(300.0).char_limit(64).hint_text("anything you like"));
+                            ui.add(egui::TextEdit::singleline(&mut st.seed_edit).margin(egui::Margin::symmetric(10, 7)).desired_width(300.0).char_limit(64).hint_text("anything you like"));
                             if ui.button("Save").clicked() {
                                 let typed = self.stake_ui(kind).seed_edit.clone();
                                 self.engine.set_casino_seed(&s.key, &key, &typed);
@@ -453,17 +453,17 @@ impl PyrApp {
                         }
                     });
                     ui.add_space(8.0);
-                    ui.label(RichText::new("THE HOUSE'S NEXT SEED (ITS FINGERPRINT, SHA-256)").size(11.5).strong().color(theme::MUTED()));
+                    ui.label(RichText::new("THE HOUSE'S NEXT SEED (ITS FINGERPRINT, SHA-256)").size(11.5).strong().color(super::look::QUIET));
                     ui.label(RichText::new(c.commit.map(|x| hex(&x)).unwrap_or_else(|| "…".into())).monospace().size(11.5));
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("NEXT ROUND'S NUMBER (NONCE): {}", c.nonce)).size(11.5).strong().color(theme::MUTED()));
+                    ui.label(RichText::new(format!("NEXT ROUND'S NUMBER (NONCE): {}", c.nonce)).size(11.5).strong().color(super::look::QUIET));
                     ui.add_space(10.0);
                     ui.label(RichText::new(format!("This Pyr has played {} round{} here again and found every one exactly as the house said.", chips_text(c.checked), if c.checked == 1 { "" } else { "s" })).color(col::WIN));
                     for pr in &c.problems {
                         ui.label(RichText::new(format!("⚠ {pr}")).color(col::LOSE));
                     }
                     ui.add_space(4.0);
-                    ui.label(RichText::new("The seed your Pyr sends is SHA-256 of \"pyr client seed v1\", your seed, the slot and the round's number; the round's seed is SHA-256 of \"pyr-casino round v1\", the house's seed, that, the game and the number.").size(11.0).color(theme::DIM()));
+                    ui.label(RichText::new("The seed your Pyr sends is SHA-256 of \"pyr client seed v1\", your seed, the slot and the round's number; the round's seed is SHA-256 of \"pyr-casino round v1\", the house's seed, that, the game and the number.").size(11.0).color(super::look::FAINT));
                 }
                 FairTab::Verify => {
                     ui.label(RichText::new("Your last rounds here. Pick one to play it again from its seeds; or type any seeds and number.").size(13.0));
@@ -484,20 +484,20 @@ impl PyrApp {
                             }
                         }
                         if rounds.is_empty() {
-                            ui.label(RichText::new("No rounds here yet.").color(theme::DIM()));
+                            ui.label(RichText::new("No rounds here yet.").color(super::look::FAINT));
                         }
                     });
                     ui.separator();
                     let st = self.stake_ui_mut(kind);
                     egui::Grid::new("fair-verify").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                         ui.label("House seed");
-                        ui.add(egui::TextEdit::singleline(&mut st.verify.server).desired_width(420.0).font(egui::TextStyle::Monospace));
+                        ui.add(egui::TextEdit::singleline(&mut st.verify.server).margin(egui::Margin::symmetric(10, 7)).desired_width(420.0).font(egui::TextStyle::Monospace));
                         ui.end_row();
                         ui.label("Your seed");
-                        ui.add(egui::TextEdit::singleline(&mut st.verify.client).desired_width(420.0));
+                        ui.add(egui::TextEdit::singleline(&mut st.verify.client).margin(egui::Margin::symmetric(10, 7)).desired_width(420.0));
                         ui.end_row();
                         ui.label("Round's number");
-                        ui.add(egui::TextEdit::singleline(&mut st.verify.nonce).desired_width(120.0));
+                        ui.add(egui::TextEdit::singleline(&mut st.verify.nonce).margin(egui::Margin::symmetric(10, 7)).desired_width(120.0));
                         ui.end_row();
                     });
                     if ui.add_enabled(st.verify.round.is_some(), egui::Button::new("Play it again")).clicked() {

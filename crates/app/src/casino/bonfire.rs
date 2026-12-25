@@ -152,7 +152,7 @@ impl PyrApp {
         let foot = r.bottom() - if small { 60.0 } else { 66.0 };
         let mid = (under + gh + foot) / 2.0 - if small { 9.0 } else { 6.0 };
         let n = look::metal(&p, pos2(x, mid), Align2::LEFT_CENTER, &pool, theme::display_font("anton", size), &look::GOLD, 1.0, look::gleam(time, 7.0, 0.0));
-        p.text(pos2(x, n.bottom() + if small { 13.0 } else { 15.0 }), Align2::LEFT_CENTER, "chips in the fire", theme::bold_font(if small { 14.0 } else { 15.0 }), col::MUTED);
+        p.text(pos2(x, n.bottom() + if small { 16.0 } else { 20.0 }), Align2::LEFT_CENTER, "chips in the fire", theme::bold_font(if small { 14.0 } else { 15.0 }), col::MUTED);
         if small {
             look::fill(&p, r.shrink(2.0), look::ROUND - 2.0, 1, |_, y| Color32::from_rgb(7, 7, 12).gamma_multiply(0.80 * ((y - 0.58) / 0.30).clamp(0.0, 1.0)));
         }
@@ -207,12 +207,7 @@ impl PyrApp {
         }
         let mut open = true;
         let mut light = false;
-        egui::Window::new("The Bonfire")
-            .collapsible(false)
-            .resizable(false)
-            .default_width(460.0)
-            .open(&mut open)
-            .show(ctx, |ui| {
+        super::look::win(ctx, "bonfire", "The Bonfire", 540.0, &mut open, |w| w.default_pos(ctx.content_rect().center() - vec2(294.0, 300.0)), |ui| {
                 ui.label(egui::RichText::new(format!("{} chips in the fire · lit in {}", chips_text(v.pool), clock(v.ms_left.saturating_sub(at.elapsed().as_millis() as u64)))).strong().size(16.0).color(col::GOLD2));
                 ui.add_space(6.0);
                 ui.label(format!(
@@ -224,7 +219,7 @@ impl PyrApp {
                 ui.add_space(4.0);
                 ui.label("When it's lit, fourteen embers are drawn, each with its owner's share of all the embers, and nobody wins twice: the Grand Ember takes half the pool, three Blazes a tenth each, ten Sparks a fiftieth each. Whatever nobody won goes on the next fire.");
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new(format!("Fair: the house fixed this fire's seed before its first ember (its fingerprint: {}…). When it's lit, the seed and everyone's embers are shown, and your Pyr draws it again to be sure.", hexs(&v.commit[..6]))).size(12.0).color(col::MUTED));
+                ui.label(egui::RichText::new(format!("Fair: the house fixed this fire's seed before its first ember (its fingerprint: {}…). When it's lit, the seed and everyone's embers are shown, and your Pyr draws it again to be sure.", hexs(&v.commit[..6]))).size(13.5).color(col::MUTED));
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("The most embers on this fire").strong());
                 if v.top.is_empty() {
@@ -241,13 +236,12 @@ impl PyrApp {
                         ui.label(egui::RichText::new(format!("{}: {} +{}", w.tier.name(), w.name, chips_text(w.chips))).color(tier_color(w.tier)));
                     }
                     let ok = bf::check(d, None).is_ok();
-                    ui.label(egui::RichText::new(if ok { "Drawn again by your Pyr: it checks out." } else { "Drawn again by your Pyr, it came out differently!" }).size(12.0).color(if ok { col::WIN } else { col::LOSE }));
+                    ui.label(egui::RichText::new(if ok { "Drawn again by your Pyr: it checks out." } else { "Drawn again by your Pyr, it came out differently!" }).size(13.5).color(if ok { col::WIN } else { col::LOSE }));
                 }
                 if v.can_light {
                     ui.add_space(10.0);
-                    if ui.button("Light it now").on_hover_text("For the game's owner and Game Masters: it lights itself when its time comes").clicked() {
-                        light = true;
-                    }
+                    light = super::look::main_button(ui, "Light it now", true);
+                    ui.label(egui::RichText::new("For the game's owner and Game Masters: it lights itself when its time comes.").size(13.5).color(col::MUTED));
                 }
             });
         if light {

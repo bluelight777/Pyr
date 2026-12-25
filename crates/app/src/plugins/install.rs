@@ -624,7 +624,7 @@ mod tests {
         assert!(e.contains("broke off") && !e.contains(MISMATCH), "{e}");
         assert_eq!(times("gone.dll"), 4);
         assert!(verify(&dir, &p).is_ok());
-        let e = install(&dir, &url, &program(vec![file("nowhere.dll", &art)]), |_, _| {}).unwrap_err();
+        let e = install(&dir, &url, &program(vec![file("tool.exe", &exe), file("nowhere.dll", &art)]), |_, _| {}).unwrap_err();
         assert!(e.contains("404"), "{e}");
         assert_eq!(times("nowhere.dll"), 1);
         let _ = std::fs::remove_dir_all(dir);

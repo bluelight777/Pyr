@@ -747,49 +747,46 @@ impl PyrApp {
     }
 
     fn new_table_dialog(&mut self, ctx: &egui::Context, s: &ServerView) {
+        use crate::casino::look;
         let Some(mut n) = self.poker.new_table.clone() else { return };
+        // (On the cloth I've picked for my own tables.)
+        let cloth = s.poker.me.as_ref().map(|m| m.felt.clone()).filter(|f| !f.is_empty()).unwrap_or_else(|| "felt_classic".into());
         let mut open = true;
         let mut create = false;
         // (Measured off 0.13.28: `newtable.rs`.)
-        egui::Window::new("New table").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).open(&mut open).show(ctx, |ui| {
-            ui.set_width(520.0);
-            ui.label(RichText::new("Name").color(theme::MUTED()));
-            ui.add(egui::TextEdit::singleline(&mut n.name).char_limit(40).desired_width(f32::INFINITY));
+        look::win(ctx, "new-table", "New table", 640.0, &mut open, |w| w.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)), |ui| {
+            ui.label(RichText::new("Name").color(look::QUIET));
+            ui.add(egui::TextEdit::singleline(&mut n.name).margin(egui::Margin::symmetric(12, 8)).font(theme::font(16.0)).char_limit(40).desired_width(f32::INFINITY));
             ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Game").color(theme::MUTED()));
-                ui.selectable_value(&mut n.variant, Variant::Holdem, "Texas Hold'em");
-                ui.selectable_value(&mut n.variant, Variant::Omaha, "Omaha");
+            look::line(ui, "Game", look::QUIET, 90.0, |ui| {
+                look::option(ui, &mut n.variant, Variant::Holdem, "Texas Hold'em");
+                look::option(ui, &mut n.variant, Variant::Omaha, "Omaha");
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Betting").color(theme::MUTED()));
-                ui.selectable_value(&mut n.limit, Limit::NoLimit, "No Limit");
-                ui.selectable_value(&mut n.limit, Limit::PotLimit, "Pot Limit");
-                ui.selectable_value(&mut n.limit, Limit::FixedLimit, "Limit");
+            look::line(ui, "Betting", look::QUIET, 90.0, |ui| {
+                look::option(ui, &mut n.limit, Limit::NoLimit, "No Limit");
+                look::option(ui, &mut n.limit, Limit::PotLimit, "Pot Limit");
+                look::option(ui, &mut n.limit, Limit::FixedLimit, "Limit");
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Blinds").color(theme::MUTED()));
+            look::line(ui, "Blinds", look::QUIET, 90.0, |ui| {
                 for (i, (sb, bb)) in newtable::STAKES[..newtable::HIGH].iter().enumerate() {
-                    ui.selectable_value(&mut n.stakes, i, newtable::blinds_text(*sb, *bb));
+                    look::option(ui, &mut n.stakes, i, newtable::blinds_text(*sb, *bb));
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("High roller").color(Color32::from_rgb(0xf0, 0xc0, 0x4a)));
+            look::line(ui, "High roller", crate::casino::col::GOLD2, 90.0, |ui| {
                 for (i, (sb, bb)) in newtable::STAKES.iter().enumerate().skip(newtable::HIGH) {
-                    ui.selectable_value(&mut n.stakes, i, newtable::blinds_text(*sb, *bb));
+                    look::option(ui, &mut n.stakes, i, newtable::blinds_text(*sb, *bb));
                 }
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Seats").color(theme::MUTED()));
+            look::line(ui, "Seats", look::QUIET, 90.0, |ui| {
                 for k in [2, 4, 6, 9] {
                     // (Other seats, other bots: they start again.)
-                    if ui.selectable_value(&mut n.seats, k, k.to_string()).changed() {
+                    if look::option(ui, &mut n.seats, k, k.to_string()).changed() {
                         n.bots = vec![None; k];
                     }
                 }
             });
             // The bots, seat by seat, on a picture of the table.
-            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 292.0), Sense::hover());
+            let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), 312.0), Sense::hover());
             let (fill, clear) = newtable::bots_line(ui, area, n.bots.iter().flatten().count());
             if fill {
                 for b in n.bots.iter_mut().skip(1) {
@@ -802,7 +799,7 @@ impl PyrApp {
                 n.bots.iter_mut().for_each(|b| *b = None);
             }
             let (sb, bb) = newtable::STAKES[n.stakes];
-            match newtable::picture(ui, area, &n.bots, &format!("{} · {}", n.name.trim(), newtable::blinds_text(sb, bb))) {
+            match newtable::picture(ui, area, &n.bots, &format!("{} · {}", n.name.trim(), newtable::blinds_text(sb, bb)), &cloth, |ui, at, r| self.me_in_a_ring(ui, s, at, r, crate::casino::col::GOLD, 0.0)) {
                 Some(newtable::Click::Seat(i)) => {
                     let level = n.bots[i].as_ref().map(|b| b.level).unwrap_or(Level::Regular);
                     n.picker = Some(newtable::Picker { seat: i, level });
@@ -811,12 +808,10 @@ impl PyrApp {
                 None => {}
             }
             let b = BuyIn::default();
-            ui.label(RichText::new(format!("Sit down with {} to {} chips ({} to {} big blinds). Bots leave their seats to people who join; you can add or take them away at the table.", chips_text(b.min_bb * bb), chips_text(b.max_bb * bb), b.min_bb, b.max_bb)).size(12.5).color(theme::DIM()));
+            ui.label(RichText::new(format!("Sit down with {} to {} chips ({} to {} big blinds). At the table you can add a bot to an empty seat, or take one away to make room for a friend.", chips_text(b.min_bb * bb), chips_text(b.max_bb * bb), b.min_bb, b.max_bb)).size(12.5).color(look::FAINT));
             ui.add_space(10.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(theme::primary_button("Create table")).clicked() {
-                    create = true;
-                }
+                create = look::main_button(ui, "Create table", true);
             });
         });
         // Which bot, for the seat clicked (the others' bots can't sit twice).

@@ -209,34 +209,26 @@ impl PyrApp {
         let mut open = true;
         let mut give = false;
         let sending = self.poker.gift_sent.is_some();
-        egui::Window::new(RichText::new(format!("Give chips to {name}")).font(theme::bold_font(16.0)))
-            .id(egui::Id::new("gift-box"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.set_width(crate::compact::popup_width(ui.ctx(), 380.0, 14.0));
+        let wide = crate::compact::popup_width(ctx, 400.0, 24.0);
+        crate::casino::look::win(ctx, "gift-box", &format!("Give chips to {name}"), wide, &mut open, |w| w.anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]), |ui| {
                 let Some(left) = left else {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label(RichText::new("Checking what you have left to give today…").color(theme::MUTED()));
+                        ui.label(RichText::new("Checking what you have left to give today…").color(crate::casino::look::QUIET));
                     });
                     return;
                 };
                 let words = limit_words(left);
                 let mut c = words.chars();
                 let words = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-                ui.label(RichText::new(words).color(theme::MUTED()));
+                ui.label(RichText::new(words).color(crate::casino::look::QUIET));
                 ui.add_space(4.0);
                 ui.horizontal(|ui| chips_box(ui, &mut g.chips, left));
-                ui.add(egui::TextEdit::singleline(&mut g.note).hint_text("A note (optional)").desired_width(f32::INFINITY).char_limit(140));
+                ui.add(egui::TextEdit::singleline(&mut g.note).margin(egui::Margin::symmetric(12, 8)).hint_text("A note (optional)").desired_width(f32::INFINITY).char_limit(140));
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     let ok = g.chips > 0 && g.chips <= left && !sending;
-                    if ui.add_enabled(ok, theme::primary_button(&format!("Give {} chips", chips_text(g.chips)))).clicked() {
-                        give = true;
-                    }
+                    give = crate::casino::look::main_button(ui, &format!("Give {} chips", chips_text(g.chips)), ok);
                     if sending {
                         ui.spinner();
                     }
@@ -410,24 +402,22 @@ impl PyrApp {
         let mut g = g;
         let mut open = true;
         let mut send = false;
-        egui::Window::new("Drop a prize box").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
-            ui.label(RichText::new("Whoever wins the hand it lands on opens it, a person or a bot (a bot's chips go on its stack).").color(theme::MUTED()));
+        crate::casino::look::win(ctx, "prize-box", "Drop a prize box", 480.0, &mut open, |w| w.default_pos(ctx.content_rect().center() - egui::vec2(264.0, 170.0)), |ui| {
+            ui.label(RichText::new("Whoever wins the hand it lands on opens it, a person or a bot (a bot's chips go on its stack).").color(crate::casino::look::QUIET));
             ui.add_space(6.0);
             ui.horizontal(|ui| chips_box(ui, &mut g.chips, left));
             let words = limit_words(left);
             let mut c = words.chars();
             let words = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
-            ui.label(RichText::new(words).size(12.5).color(theme::DIM()));
+            ui.label(RichText::new(words).size(12.5).color(crate::casino::look::FAINT));
             look_picker(ui, "prize-look", &mut g.item);
             ui.add_space(8.0);
             // (One box to a table: one dropped by someone else while this was open, or this one
             // sent twice, was turned away as an error, bug report 129.)
             if has_prize {
-                ui.label(RichText::new("This table has a prize box on it now: it goes to the next hand's winner. Drop yours once it's been opened.").color(theme::MUTED()));
+                ui.label(RichText::new("This table has a prize box on it now: it goes to the next hand's winner. Drop yours once it's been opened.").color(crate::casino::look::QUIET));
             }
-            if ui.add_enabled(!has_prize && (g.chips > 0 || g.item.is_some()), theme::primary_button("Drop it on the table")).clicked() {
-                send = true;
-            }
+            send = crate::casino::look::main_button(ui, "Drop it on the table", !has_prize && (g.chips > 0 || g.item.is_some()));
         });
         if send {
             self.engine.poker(&s.key, ToServer::DropPrize { table, chips: g.chips, item: g.item.clone() });

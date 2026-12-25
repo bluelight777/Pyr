@@ -685,6 +685,139 @@ pub fn window(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec2, nam
     open
 }
 
+/// What's said in a window of the casino's, whatever skin the rest of Pyr's in: its words, the quieter ones, and the faintest.
+pub const SAID: Color32 = Color32::from_rgb(0xf3, 0xe8, 0xd9);
+pub const QUIET: Color32 = Color32::from_rgb(0xc2, 0xb0, 0x9c);
+pub const FAINT: Color32 = Color32::from_rgb(0x9a, 0x88, 0x78);
+
+/// egui's own buttons, fields, boxes to tick and words, in the casino's colours, and big enough to read.
+pub fn dress(ui: &mut egui::Ui) {
+    let s = ui.style_mut();
+    s.spacing.item_spacing = vec2(9.0, 9.0);
+    s.spacing.button_padding = vec2(13.0, 6.0);
+    s.spacing.interact_size.y = 34.0;
+    s.spacing.slider_width = 230.0;
+    (s.spacing.icon_width, s.spacing.icon_width_inner) = (22.0, 14.0);
+    s.text_styles.insert(egui::TextStyle::Body, theme::font(15.5));
+    s.text_styles.insert(egui::TextStyle::Button, theme::bold_font(15.0));
+    s.text_styles.insert(egui::TextStyle::Small, theme::font(13.5));
+    let v = &mut s.visuals;
+    v.dark_mode = true;
+    v.override_text_color = None;
+    let set = |w: &mut egui::style::WidgetVisuals, fill: Color32, edge: Color32, wide: f32, ink: Color32| {
+        (w.bg_fill, w.weak_bg_fill) = (fill, fill);
+        w.bg_stroke = egui::Stroke::new(wide, edge);
+        w.fg_stroke = egui::Stroke::new(1.5f32, ink);
+        w.corner_radius = CornerRadius::same(9);
+        w.expansion = 0.0;
+    };
+    let edge = col::GOLD_DARK;
+    set(&mut v.widgets.noninteractive, FOOT, edge.gamma_multiply(0.7), 1.0, SAID);
+    set(&mut v.widgets.inactive, c(48, 28, 23), edge, 1.0, SAID);
+    set(&mut v.widgets.hovered, c(76, 46, 30), col::GOLD, 1.25, Color32::WHITE);
+    set(&mut v.widgets.active, c(104, 64, 32), col::GOLD2, 1.25, Color32::WHITE);
+    set(&mut v.widgets.open, c(76, 46, 30), col::GOLD, 1.0, Color32::WHITE);
+    v.selection.bg_fill = c(150, 96, 28);
+    v.selection.stroke = egui::Stroke::new(1.0f32, Color32::WHITE);
+    v.extreme_bg_color = c(14, 8, 9);
+    v.text_edit_bg_color = None;
+    v.weak_text_color = Some(QUIET);
+    v.hyperlink_color = col::GOLD2;
+    v.slider_trailing_fill = true;
+}
+
+/// A window of the casino's that can be moved, with egui's own pieces in it (`dress`): its name in metal, a cross to shut it (or Esc), and
+/// `inside`, `width` wide. `how`: where it opens, over what.
+pub fn win<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, how: impl FnOnce(egui::Window<'_>) -> egui::Window<'_>, inside: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    const IN: egui::Margin = egui::Margin { left: 24, right: 24, top: 16, bottom: 22 };
+    let key = egui::Id::new(("casino-win", id));
+    // (Its panel's drawn before what's in it, so as big as it was last time: never seen the first, while egui's finding out.)
+    let was: Option<Vec2> = ctx.data(|d| d.get_temp(key));
+    // (Never wider than there's room for.)
+    let width = width.min(ctx.content_rect().width() - 70.0).max(220.0);
+    let mut shut = false;
+    let window = egui::Window::new(name).id(key).title_bar(false).collapsible(false).resizable(false).frame(egui::Frame::new().inner_margin(IN));
+    let shown = how(window).show(ctx, |ui| {
+        ui.set_width(width);
+        if let Some(size) = was {
+            let r = Rect::from_min_size(ui.max_rect().min - vec2(IN.left as f32, IN.top as f32), size);
+            // (All of it: what's in a window is only drawn inside its margins.)
+            let mut p = ui.painter().clone();
+            p.set_clip_rect(ctx.content_rect());
+            shadow(&p, r, ROUND, 1.0);
+            panel(&p, r, ROUND, col::GOLD, 0.30);
+        }
+        dress(ui);
+        // (As wide as the window came out: something in it may need more than it was given.)
+        let width = was.map_or(width, |w| w.x - IN.left as f32 - IN.right as f32).max(width);
+        let (head, _) = ui.allocate_exact_size(vec2(width, 38.0), Sense::hover());
+        let mut p = ui.painter().clone();
+        p.set_clip_rect(ctx.content_rect());
+        let name = name.to_uppercase();
+        let wide = p.layout_no_wrap(name.clone(), theme::display_font("anton", 25.0), Color32::WHITE).size().x;
+        metal(&p, head.left_center(), Align2::LEFT_CENTER, &name, theme::display_font("anton", 25.0 * ((width - 50.0) / wide.max(1.0)).min(1.0)), &GOLD, 0.6, None);
+        shut = cross(ui, Rect::from_center_size(pos2(head.right() - 15.0, head.center().y), vec2(32.0, 32.0))).clicked();
+        ui.add_space(4.0);
+        inside(ui)
+    })?;
+    let size = shown.response.rect.size();
+    if was != Some(size) {
+        ctx.data_mut(|d| d.insert_temp(key, size));
+        ctx.request_repaint();
+    }
+    if shut || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        *open = false;
+    }
+    shown.inner
+}
+
+/// A line of a form: what it's of, and what there is to choose, each line's under the one above.
+pub fn line<R>(ui: &mut egui::Ui, of: &str, ink: Color32, wide: f32, inside: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(vec2(wide, 34.0), Sense::hover());
+        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, of, theme::font(15.5), ink);
+        inside(ui)
+    })
+    .inner
+}
+
+/// One of a few to choose from, side by side: the chosen one's gold, the others quiet till they're pointed at. (As egui's own
+/// `selectable_value`: it says when it's changed.)
+pub fn option<T: PartialEq>(ui: &mut egui::Ui, current: &mut T, this: T, text: impl Into<String>) -> Response {
+    let (text, on) = (text.into(), *current == this);
+    let g = ui.painter().layout_no_wrap(text.clone(), theme::bold_font(15.0), Color32::PLACEHOLDER);
+    let (r, resp) = ui.allocate_exact_size(vec2((g.size().x + 24.0).max(38.0), 34.0), Sense::click());
+    let mut resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered() && !on, 0.12);
+    let p = ui.painter();
+    if on {
+        gold_face(p, &resp, r, 9.0);
+        p.galley(r.center() - g.size() / 2.0, g, INK);
+    } else {
+        fill(p, r, 9.0, 1, |_, y| mix(mix(c(46, 28, 24), c(27, 16, 16), y), col::GOLD, 0.14 * hot * (1.0 - y)));
+        rim(p, r, 9.0, 1.0, |_, _, _| mix(col::GOLD_DARK.gamma_multiply(0.6), col::GOLD, hot));
+        p.galley(r.center() - g.size() / 2.0, g, mix(QUIET, Color32::WHITE, hot));
+    }
+    if resp.clicked() && !on {
+        *current = this;
+        resp.mark_changed();
+    }
+    let enabled = ui.is_enabled();
+    resp.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, on, &text));
+    resp
+}
+
+/// The one thing to do in a window: a gold button as wide as its words, or quiet while there's nothing for it to do. Whether it's been pressed.
+pub fn main_button(ui: &mut egui::Ui, text: &str, enabled: bool) -> bool {
+    let wide = ui.painter().layout_no_wrap(text.to_string(), theme::bold_font(16.5), Color32::WHITE).size().x + 46.0;
+    let (r, _) = ui.allocate_exact_size(vec2(wide.min(ui.available_width().max(80.0)), 44.0), Sense::hover());
+    if !enabled {
+        quiet_button(ui.painter(), r, text, 16.5);
+        return false;
+    }
+    gold_button(ui, r, ("main", text), text, 16.5).clicked()
+}
+
 /// The cross that shuts something.
 pub fn cross(ui: &mut egui::Ui, x: Rect) -> Response {
     let resp = ui.interact(x, ui.id().with("shut"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Close (Esc)");
@@ -797,6 +930,68 @@ mod tests {
             out = full.shapes.into_iter().filter_map(|s| if let Shape::Mesh(m) = s.shape { Some((*m).clone()) } else { None }).collect();
         }
         out
+    }
+
+    /// (0.16.29) Every window the casino opens is in its own look (`win`, `window`); but for the slots', which stay as they are (Blue: "don't
+    /// overhaul the slots yet").
+    #[test]
+    fn no_window_of_the_casinos_is_in_the_old_look() {
+        let all = [
+            ("poker/mod", include_str!("../poker/mod.rs")),
+            ("poker/newtable", include_str!("../poker/newtable.rs")),
+            ("poker/staff", include_str!("../poker/staff.rs")),
+            ("poker/table", include_str!("../poker/table.rs")),
+            ("poker/tourneys", include_str!("../poker/tourneys.rs")),
+            ("poker/cast", include_str!("../poker/cast.rs")),
+            ("casino/bonfire", include_str!("bonfire.rs")),
+            ("casino/mod", include_str!("mod.rs")),
+            ("casino/stake", include_str!("stake.rs")),
+            ("casino/pages", include_str!("pages.rs")),
+            ("casino/size", include_str!("size.rs")),
+        ];
+        for (name, code) in all {
+            assert!(!code.contains("egui::Window::new(") && !code.contains("egui::Modal::new("), "{name} opens one of its own");
+        }
+    }
+
+    /// One that can be moved: its frame goes round all of what's in it, however wide that turns out to be; its cross is at its corner; Esc and the
+    /// cross shut it, and nothing else hears that Esc.
+    #[test]
+    fn a_window_goes_round_what_is_in_it() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut time = 0.0;
+        let mut show = |open: &mut bool, events: Vec<egui::Event>, wide: f32| {
+            time += 0.1;
+            let input = egui::RawInput { time: Some(time), events, screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 800.0))), ..Default::default() };
+            let (mut inside, mut heard) = (Rect::NOTHING, false);
+            let full = ctx.run(input, |ctx| {
+                if *open {
+                    win(ctx, "trial", "A trial", 300.0, open, |w| w.fixed_pos(pos2(100.0, 100.0)), |ui| inside = ui.allocate_exact_size(vec2(wide, 200.0), Sense::hover()).0);
+                }
+                heard = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+            // (Its panel: the widest thing drawn that's all solid.)
+            let panel = full.shapes.iter().filter_map(|s| if let Shape::Mesh(m) = &s.shape { m.vertices.iter().all(|v| v.color.a() == 255).then(|| m.calc_bounds()) } else { None }).fold(Rect::NOTHING, |a, b| if b.area() > a.area() || !a.is_positive() { b } else { a });
+            (inside, panel, heard)
+        };
+        for wide in [260.0f32, 420.0] {
+            let mut open = true;
+            (0..4).for_each(|_| drop(show(&mut open, vec![], wide)));
+            let (inside, panel, _) = show(&mut open, vec![], wide);
+            assert!(open && inside.is_positive() && panel.contains_rect(inside.expand(20.0)) && panel.width() < inside.width().max(300.0) + 52.0, "{wide}: {panel:?} round {inside:?}");
+            let press = |p: Pos2, pressed: bool| egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            let cross = panel.right_top() + vec2(-39.0, 35.0);
+            show(&mut open, vec![egui::Event::PointerMoved(cross)], wide);
+            show(&mut open, vec![press(cross, true)], wide);
+            show(&mut open, vec![press(cross, false)], wide);
+            assert!(!open, "{wide}: its cross at {cross:?}");
+            open = true;
+            (0..3).for_each(|_| drop(show(&mut open, vec![], wide)));
+            let esc = egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+            let (_, _, heard) = show(&mut open, vec![esc], wide);
+            assert!(!open && !heard, "{wide}: Esc");
+        }
     }
 
     /// A panel's its own size, its corners cut, and every place in it solid.

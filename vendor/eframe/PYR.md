@@ -15,7 +15,8 @@ after egui-winit's `handle_platform_output`. Until the app has set any, nothing'
 ## The window opens where it was left (0.16.29)
 
 `src/place.rs`: the app says where its window goes in the screens' own pixels, and whether it's maximized (`place::open`), and both
-integrations put it there once it's made, before it's first shown (`place::put`). The app's side: `crates/app/src/place.rs`.
+integrations put it there once it's made, before it's first shown (`place::put`). Windows shows a window as it's maximized, to be seen yet
+or not, so it's cloaked meanwhile. The app's side: `crates/app/src/place.rs`.
 
 ## A page at a size of its own (0.16.29)
 

@@ -5,10 +5,11 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use eframe::egui::{self, Align, Align2, Color32, Layout, Pos2, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
 use pyr_engine::state::ServerView;
 use pyr_poker::bots::{Level, persona};
 
+use crate::casino::{col, look, mix};
 use crate::theme;
 
 /// A seat's bot: how good, and who (none: whichever bot isn't sitting yet).
@@ -97,8 +98,6 @@ const FELT_B: f32 = 75.0;
 const SEATS_A: f32 = 212.0;
 const SEATS_B: f32 = 101.0;
 const SEAT_R: f32 = 22.0;
-const RIM: Color32 = Color32::from_rgb(0x4a, 0x2c, 0x1a);
-const FELT: Color32 = Color32::from_rgb(0x8e, 0x16, 0x2a);
 const BADGE: Color32 = Color32::from_gray(50);
 
 /// Where seat `i` of `n` sits round the picture's middle `c` (seat 0 at the bottom, then on round
@@ -110,23 +109,17 @@ fn seat_at(c: Pos2, i: usize, n: usize) -> Pos2 {
 
 /// The picture of the new table in `area` (the Bots line at its top): the bots in their seats
 /// (× takes one away), the empty seats (+ puts one there) and me at the bottom.
-pub fn picture(ui: &mut egui::Ui, area: Rect, bots: &[Option<Pick>], title: &str) -> Option<Click> {
+pub fn picture(ui: &mut egui::Ui, area: Rect, bots: &[Option<Pick>], title: &str, cloth: &str, me: impl FnOnce(&egui::Ui, Pos2, f32)) -> Option<Click> {
     let p = ui.painter().clone();
     let c = pos2(area.center().x, area.top() + 163.0);
-    // The table: its shadow, the rail, the cloth, the line round the middle, and its name.
-    p.add(egui::epaint::EllipseShape::filled(c + vec2(0.0, 5.0), vec2(FELT_A + 14.0, FELT_B + 14.0), Color32::from_black_alpha(110)));
-    p.add(egui::epaint::EllipseShape::filled(c, vec2(FELT_A + 12.0, FELT_B + 12.0), RIM));
-    p.add(egui::epaint::EllipseShape::filled(c, vec2(FELT_A, FELT_B), FELT));
-    p.add(egui::epaint::EllipseShape::stroke(c, vec2(FELT_A * 0.78, FELT_B * 0.7), Stroke::new(1.0f32, Color32::from_white_alpha(32))));
-    p.text(c, Align2::CENTER_CENTER, title, theme::bold_font(12.0), Color32::from_white_alpha(120));
+    // The table, on the cloth I play on, and its name.
+    super::felt::little(&p, c, FELT_A + 14.0, FELT_B + 14.0, cloth);
+    p.text(c, Align2::CENTER_CENTER, title, theme::bold_font(14.0), Color32::from_white_alpha(190));
     let n = bots.len();
     let mut click = None;
     for i in 0..n {
         let at = seat_at(c, i, n);
         if i == 0 {
-            // Me.
-            p.circle_filled(at, SEAT_R, Color32::from_rgba_unmultiplied(0xff, 0x7a, 0x3d, 215));
-            p.text(at, Align2::CENTER_CENTER, "You", theme::bold_font(12.0), Color32::WHITE);
             continue;
         }
         // (Pointed at 4 past the seat's edge, as 0.13.28's: its words come 4 lower and further left.)
@@ -147,8 +140,8 @@ pub fn picture(ui: &mut egui::Ui, area: Rect, bots: &[Option<Pick>], title: &str
             Some(b) => {
                 super::cast::bot_face(&p, at, SEAT_R, b.who.as_deref().unwrap_or("?"), b.level);
                 // Its name and level under it.
-                let g = p.layout_no_wrap(b.label(), theme::bold_font(10.5), Color32::WHITE);
-                let lc = at + vec2(0.0, 31.0);
+                let g = p.layout_no_wrap(b.label(), theme::bold_font(12.0), Color32::WHITE);
+                let lc = at + vec2(0.0, 32.0);
                 p.rect_filled(Rect::from_center_size(lc, g.size() + vec2(10.0, 4.0)), theme::r(6), Color32::from_black_alpha(190));
                 p.galley(lc - g.size() / 2.0, g, Color32::WHITE);
                 // × at its shoulder.
@@ -167,24 +160,28 @@ pub fn picture(ui: &mut egui::Ui, area: Rect, bots: &[Option<Pick>], title: &str
             }
         }
     }
+    // Me, as I'll sit there.
+    let at = seat_at(c, 0, n);
+    me(ui, at, SEAT_R + 2.0);
+    let g = p.layout_no_wrap("You".into(), theme::bold_font(12.5), look::INK);
+    let r = Rect::from_center_size(at + vec2(0.0, 33.0), g.size() + vec2(16.0, 4.0));
+    p.rect_filled(r, r.height() / 2.0, col::GOLD2);
+    p.galley(r.center() - g.size() / 2.0, g, look::INK);
     click
 }
 
 /// The Bots line over the picture: how many, what to do, and Fill the seats / Clear (true, true
 /// when clicked).
 pub fn bots_line(ui: &mut egui::Ui, area: Rect, count: usize) -> (bool, bool) {
-    // (Two labels on one line, their feet level.)
     let p = ui.painter();
-    let g = p.layout_no_wrap(format!("Bots: {count}"), theme::font(14.5), theme::MUTED());
-    let hint = area.left_top() + vec2(g.size().x + 8.0, 14.0);
-    p.galley(area.left_top() + vec2(0.0, 11.0), g, theme::MUTED());
-    p.text(hint, Align2::LEFT_TOP, "click a seat to put a bot there, and pick which", theme::font(12.0), theme::DIM());
-    let row = Rect::from_min_max(area.left_top() + vec2(0.0, 13.0), pos2(area.right(), area.top() + 43.0));
-    // (A child of its own: the picture's room is taken already.)
-    let mut ui = ui.new_child(UiBuilder::new().max_rect(row).layout(Layout::right_to_left(Align::Min)));
-    let clear = ui.small_button("Clear").clicked();
-    // (0.13.28's words on it, seen pointed at.)
-    let fill = ui.small_button("Fill the seats").on_hover_text("Bots in every empty seat (who'll be picked for you)").clicked();
+    let y = area.top() + 22.0;
+    let g = p.layout_no_wrap(if count == 1 { "1 bot".into() } else { format!("{count} bots") }, theme::bold_font(15.5), look::SAID);
+    let x = area.left() + g.size().x + 10.0;
+    p.galley(pos2(area.left(), y - g.size().y / 2.0), g, look::SAID);
+    p.text(pos2(x, y), Align2::LEFT_CENTER, "Click a seat to put one there, and pick who.", theme::font(14.5), look::QUIET);
+    let at = |right: f32, w: f32| Rect::from_min_size(pos2(area.right() - right - w, y - 16.0), vec2(w, 32.0));
+    let clear = look::dark_button(ui, at(0.0, 74.0), "clear-bots", "Clear", 14.5).clicked();
+    let fill = look::dark_button(ui, at(82.0, 128.0), "fill-bots", "Fill the seats", 14.5).on_hover_text("Bots in every empty seat (who'll be picked for you)").clicked();
     (fill, clear)
 }
 
@@ -209,26 +206,23 @@ pub fn which_bot(ctx: &egui::Context, picker: &mut Picker, taken: &[String], s: 
     let mut picked = None;
     let by_name = s.has(pyr_proto::control::POKER_PICK_BOT_FEATURE);
     // (In front of whatever opened it: that one keeps its title lit, as in 0.13.28.)
-    egui::Window::new("Which bot?").order(egui::Order::Foreground).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)).open(&mut open).show(ctx, |ui| {
-        if by_name {
-            ui.set_width(600.0);
-        }
-        ui.label(RichText::new("How good").color(theme::MUTED()));
+    look::win(ctx, "which-bot", "Which bot?", if by_name { 640.0 } else { 420.0 }, &mut open, |w| w.order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)), |ui| {
+        ui.label(RichText::new("How good").color(look::QUIET));
         ui.horizontal(|ui| {
             for l in levels(s) {
-                ui.selectable_value(&mut picker.level, l, l.name());
+                look::option(ui, &mut picker.level, l, l.name());
             }
         });
         ui.add_space(8.0);
         if !by_name {
-            if ui.add(theme::primary_button(&format!("Add a {} bot", picker.level.name()))).clicked() {
+            if look::main_button(ui, &format!("Add a {} bot", picker.level.name()), true) {
                 picked = Some(Pick::any(picker.level));
             }
             return;
         }
-        ui.label(RichText::new("Who: each plays their own way").color(theme::MUTED()));
+        ui.label(RichText::new("Who: each plays their own way").color(look::QUIET));
         ui.add_space(4.0);
-        egui::ScrollArea::vertical().max_height(324.0).auto_shrink([false, true]).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 330.0).clamp(230.0, 460.0)).auto_shrink([false, true]).show(ui, |ui| {
             // (10 between the rows, and under the last.)
             ui.spacing_mut().item_spacing.y = 0.0;
             let w = (ui.available_width() - 10.0) / 2.0;
@@ -259,11 +253,12 @@ pub fn which_bot(ctx: &egui::Context, picker: &mut Picker, taken: &[String], s: 
 /// (a Shark's ring and star; 0.13.28's); true when it's picked.
 fn card(ui: &mut egui::Ui, w: f32, who: Option<&persona::Persona>, taken: &[String], level: Level) -> bool {
     let sitting = who.is_some_and(|p| taken.iter().any(|t| t.split_whitespace().next() == Some(p.name)));
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 56.0), if sitting { Sense::hover() } else { Sense::click() });
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 68.0), if sitting { Sense::hover() } else { Sense::click() });
     let p = ui.painter();
-    let fill = if resp.hovered() && !sitting { theme::ELEV2() } else { theme::ELEV() };
-    p.rect_filled(r, theme::r(8), fill);
-    let at = r.left_top() + vec2(30.0, 28.0);
+    let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered() && !sitting, 0.12);
+    look::fill(p, r, 10.0, 1, |_, y| mix(mix(look::TOP, look::FOOT, y), col::GOLD, 0.16 * hot * (1.0 - y)));
+    look::gold_rim(p, r, 10.0, 1.0, 0.45 + 0.55 * hot);
+    let at = r.left_top() + vec2(33.0, 34.0);
     let fade = if sitting { 0.35 } else { 1.0 };
     let (name, line) = match who {
         Some(b) => {
@@ -275,13 +270,13 @@ fn card(ui: &mut egui::Ui, w: f32, who: Option<&persona::Persona>, taken: &[Stri
             (b.name, line)
         }
         None => {
-            p.circle_filled(at, 20.0, theme::ELEV2());
-            p.text(at, Align2::CENTER_CENTER, "?", theme::bold_font(20.0), theme::TEXT());
+            p.circle_filled(at, 20.0, Color32::from_rgb(64, 40, 30));
+            p.text(at, Align2::CENTER_CENTER, "?", theme::bold_font(20.0), look::SAID);
             ("Anyone", "Whichever bot isn't sitting yet".to_string())
         }
     };
-    p.text(r.left_top() + vec2(60.0, 8.0), Align2::LEFT_TOP, name, theme::bold_font(14.5), theme::TEXT().gamma_multiply(fade));
-    let g = p.layout(line, theme::font(11.5), theme::MUTED().gamma_multiply(fade), w - 70.0);
-    p.galley(r.left_top() + vec2(60.0, 27.0), g, theme::MUTED());
+    p.text(r.left_top() + vec2(64.0, 9.0), Align2::LEFT_TOP, name, theme::bold_font(15.5), look::SAID.gamma_multiply(fade));
+    let g = p.layout(line, theme::font(13.0), look::QUIET.gamma_multiply(fade), w - 76.0);
+    p.galley(r.left_top() + vec2(64.0, 29.0), g, look::QUIET);
     resp.on_hover_cursor(if sitting { egui::CursorIcon::Default } else { egui::CursorIcon::PointingHand }).clicked()
 }

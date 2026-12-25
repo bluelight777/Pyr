@@ -34,7 +34,42 @@ pub(crate) fn put(window: &winit::window::Window) {
     }
     let _ = window.request_inner_size(PhysicalSize::new(size[0], size[1]));
     if how.maximized {
+        // (Windows shows a window as it's maximized, whether it's to be seen yet or not, and winit hides it again after: an empty window over
+        // the whole screen for a quarter of a second, before the real one.)
+        #[cfg(windows)]
+        let _unseen = Unseen::new(window);
         window.set_maximized(true);
+    }
+}
+
+/// A window that isn't on the screen whatever Windows says of it, for as long as this is here.
+#[cfg(windows)]
+struct Unseen(windows_sys::Win32::Foundation::HWND);
+
+#[cfg(windows)]
+impl Unseen {
+    fn new(window: &winit::window::Window) -> Option<Unseen> {
+        use winit::raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+        let RawWindowHandle::Win32(h) = window.window_handle().ok()?.as_raw() else { return None };
+        let unseen = Unseen(h.hwnd.get() as _);
+        unseen.cloak(1);
+        Some(unseen)
+    }
+
+    #[expect(unsafe_code)]
+    fn cloak(&self, on: i32) {
+        use windows_sys::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
+        // SAFETY: the window's this thread's own and still open; Windows reads the four bytes it's told of.
+        unsafe {
+            DwmSetWindowAttribute(self.0, DWMWA_CLOAK as u32, (&raw const on).cast(), 4);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Unseen {
+    fn drop(&mut self) {
+        self.cloak(0);
     }
 }
 

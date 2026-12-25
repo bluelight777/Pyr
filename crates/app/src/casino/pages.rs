@@ -628,7 +628,7 @@ impl PyrApp {
     }
 
     /// Me, as I am at a table: whoever I'm playing as, or my own picture, in a ring of `ring`'s metal.
-    fn me_in_a_ring(&mut self, ui: &egui::Ui, s: &ServerView, at: Pos2, r: f32, ring: Color32, hot: f32) {
+    pub(crate) fn me_in_a_ring(&mut self, ui: &egui::Ui, s: &ServerView, at: Pos2, r: f32, ring: Color32, hot: f32) {
         let p = ui.painter();
         if let Some(who) = self.plays_as(s).flatten() {
             cast::framed(p, who, at, r, ring, 7.0, hot);

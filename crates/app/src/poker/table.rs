@@ -1700,47 +1700,55 @@ impl PyrApp {
             let mut add = None;
             let auto_was = self.engine.auto_top_up();
             let mut auto = auto_was;
-            egui::Window::new("Add chips").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)).open(&mut open).show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.label(RichText::new(format!("Your stack {} · this table's most {} · your chips {}", chips_text(have), chips_text(hi), chips_text(bank))).color(theme::MUTED()));
-                ui.add_space(8.0);
+            crate::casino::look::win(ctx, "add-chips", "Add chips", 420.0, &mut open, |w| w.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)), |ui| {
+                use crate::casino::look;
+                let w = ui.available_width();
+                let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+                for (i, (much, what)) in [(have, "at the table"), (bank, "yours to add"), (hi, "the most here")].into_iter().enumerate() {
+                    let x = r.left() + i as f32 * w / 3.0;
+                    ui.painter().text(pos2(x, r.top() + 12.0), Align2::LEFT_CENTER, chips_text(much), theme::bold_font(20.0), if i == 0 { col::GOLD2 } else { look::SAID });
+                    ui.painter().text(pos2(x, r.top() + 35.0), Align2::LEFT_CENTER, what, theme::font(14.0), look::QUIET);
+                }
+                ui.add_space(6.0);
                 if can > 0 {
                     let words = format!("Top up to {} (+{})", chips_text(have + can), chips_text(can));
-                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
-                    ui.painter().rect_filled(r, theme::r(6), theme::EMBER());
-                    ui.painter().text(r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, words, theme::bold_font(14.5), theme::on_ember());
-                    if resp.clicked() {
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
+                    if look::gold_button(ui, r, "top-up", &words, 17.0).clicked() {
                         add = Some(can);
                     }
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        for n in [20, 50, 100] {
-                            if n * bb < can && ui.add(egui::Button::new(format!("+{n} big blinds")).min_size(vec2(0.0, 30.0))).clicked() {
+                    ui.add_space(2.0);
+                    let some: Vec<u64> = [20, 50, 100].into_iter().filter(|n| n * bb < can).collect();
+                    if !some.is_empty() {
+                        let (r, _) = ui.allocate_exact_size(vec2(w, 38.0), Sense::hover());
+                        let each = (w - 8.0 * (some.len() - 1) as f32) / some.len() as f32;
+                        for (i, n) in some.iter().enumerate() {
+                            let at = Rect::from_min_size(pos2(r.left() + i as f32 * (each + 8.0), r.top()), vec2(each, r.height()));
+                            if look::dark_button(ui, at, ("add", *n), &format!("+{n} blinds"), 15.0).on_hover_text(format!("{} chips", chips_text(n * bb))).clicked() {
                                 add = Some(n * bb);
                             }
                         }
-                    });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Slider::new(&mut chips, 1..=can).show_value(false));
-                        if ui.add(egui::Button::new(format!("Add {}", chips_text(chips))).min_size(vec2(0.0, 30.0))).clicked() {
-                            add = Some(chips);
-                        }
-                    });
-                } else if have >= hi {
-                    ui.label(RichText::new("You have as many chips here as the table allows.").color(theme::MUTED()));
+                    }
+                    // (Or as many as I like, in whole big blinds but for the last of them.)
+                    let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+                    let button = Rect::from_min_max(pos2(r.right() - 130.0, r.top() + 1.0), pos2(r.right(), r.bottom() - 1.0));
+                    let mut k = chips as f32 / can as f32;
+                    if look::slider(ui, Rect::from_min_max(pos2(r.left() + 12.0, r.center().y - 12.0), pos2(button.left() - 24.0, r.center().y + 12.0)), "add", &mut k) {
+                        chips = if k >= 1.0 { can } else { ((k * can as f32 / bb as f32).round() as u64 * bb).clamp(bb.min(can), can) };
+                    }
+                    if look::dark_button(ui, button, "add-these", &format!("Add {}", chips_text(chips)), 15.0).clicked() {
+                        add = Some(chips);
+                    }
                 } else {
-                    ui.label(RichText::new("You have no chips left to add: take the daily chips in the lobby.").color(theme::MUTED()));
+                    let why = if have >= hi { "You have as many chips here as the table allows." } else { "You have no chips left to add: take the daily chips in the lobby." };
+                    ui.label(RichText::new(why).color(look::SAID));
                 }
                 if in_hand {
-                    ui.add_space(4.0);
-                    ui.label(RichText::new("You're in a hand: they go on your stack when it's over.").size(12.5).color(theme::DIM()));
+                    ui.label(RichText::new("You're in a hand: they go on your stack when it's over.").size(14.0).color(look::QUIET));
                 }
-                // (Spaced as 0.13.28's, measured.)
-                ui.add_space(10.0);
-                ui.separator();
-                ui.checkbox(&mut auto, "Auto top-up: keep me at the table's most")
-                    .on_hover_text("Chips go on from yours whenever your stack is lower (after the hand, if you're in one), and you're bought back in if it's gone.");
+                ui.add_space(4.0);
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 66.0), Sense::hover());
+                look::switch(ui, r, "auto-top-up", &mut auto, "Auto top-up", "Keeps your stack at the table's most");
+                resp.on_hover_text("Chips go on from yours whenever your stack is lower (after the hand, if you're in one), and you're bought back in if it's gone.");
             });
             if auto != auto_was {
                 self.engine.set_auto_top_up(auto);
@@ -1802,7 +1810,8 @@ impl PyrApp {
         let pct = |a: u64, b: u64| if b == 0 { "–".to_string() } else { format!("{:.0}%", a as f64 * 100.0 / b as f64) };
         let mut open_hand = None;
         let mut remove = false;
-        let them = t.view.seats.get(pv.seat).cloned().flatten().map(|x| x.player).unwrap_or_default();
+        let seat = t.view.seats.get(pv.seat).cloned().flatten();
+        let them = seat.as_ref().map(|x| x.player.clone()).unwrap_or_default();
         let me_uid = s.me.as_ref().map(|m| m.user_id.clone());
         // (A Game Master's allowance, or the owner's no limit, as the server last said.)
         if s.poker.staff.is_none() && s.me.as_ref().is_some_and(|m| m.role == pyr_proto::control::Role::Owner || s.poker.me.as_ref().is_some_and(|r| r.role == Some(pyr_poker::net::Role::GameMaster))) {
@@ -1813,12 +1822,12 @@ impl PyrApp {
         let left = limit.unwrap_or(0);
         let mut gift = self.poker.giving.clone();
         let mut give = false;
-        egui::Window::new(title).id(egui::Id::new("poker-player")).collapsible(false).default_width(460.0).open(&mut open).show(ctx, |ui| {
+        crate::casino::look::win(ctx, "poker-player", &title, 500.0, &mut open, |w| w, |ui| {
             let tally = |ui: &mut egui::Ui, heading: &str, t: &pyr_poker::net::Tally, net: bool| {
                 ui.label(RichText::new(heading).strong().size(15.0));
                 egui::Grid::new(heading).num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
                     let cell = |ui: &mut egui::Ui, k: &str, v: String| {
-                        ui.label(RichText::new(k).color(theme::MUTED()).size(13.5));
+                        ui.label(RichText::new(k).color(crate::casino::look::QUIET).size(13.5));
                         ui.label(RichText::new(v).strong().size(15.0));
                     };
                     cell(ui, "Hands played", chips_text(t.hands));
@@ -1840,6 +1849,11 @@ impl PyrApp {
                     ui.end_row();
                 });
             };
+            // (Who they play as, beside it all.)
+            if let Some(who) = seat.as_ref().and_then(super::cast::seated) {
+                let at = pos2(ui.max_rect().right() - 48.0, ui.cursor().top() + 54.0);
+                super::cast::framed(ui.painter(), who, at, 40.0, col::GOLD, 5.0, 0.0);
+            }
             if let Some(mmr) = pv.mmr {
                 let tier = pyr_poker::rating::Tier::of(mmr as f64);
                 ui.horizontal(|ui| {
@@ -1852,7 +1866,7 @@ impl PyrApp {
             // A bot is someone: how it plays.
             if pv.bot.is_some() {
                 let who = pyr_poker::bots::persona::of(&pv.name);
-                ui.label(RichText::new(who.style).italics().size(14.5).color(theme::TEXT()));
+                ui.label(RichText::new(who.style).italics().size(14.5).color(crate::casino::look::SAID));
                 ui.add_space(6.0);
             }
             tally(ui, "At this table", &pv.here, true);
@@ -1863,7 +1877,7 @@ impl PyrApp {
             ui.add_space(10.0);
             ui.label(RichText::new(format!("Last hands here ({})", pv.hands.len())).strong().size(15.0));
             if pv.hands.is_empty() {
-                ui.label(RichText::new("No hands finished here yet.").color(theme::MUTED()));
+                ui.label(RichText::new("No hands finished here yet.").color(crate::casino::look::QUIET));
             }
             egui::ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
                 for h in &pv.hands {
@@ -1884,11 +1898,11 @@ impl PyrApp {
                         x += 26.0;
                     }
                     x += 16.0;
-                    let col = if h.net > 0 { Color32::from_rgb(0x6a, 0xd8, 0x7a) } else if h.net < 0 { Color32::from_rgb(0xf0, 0x7a, 0x6a) } else { theme::MUTED() };
-                    p.text(pos2(x, r.top() + 8.0), Align2::LEFT_TOP, format!("#{} · {}", h.number, h.how), theme::bold_font(13.5), theme::TEXT());
+                    let col = if h.net > 0 { Color32::from_rgb(0x6a, 0xd8, 0x7a) } else if h.net < 0 { Color32::from_rgb(0xf0, 0x7a, 0x6a) } else { crate::casino::look::QUIET };
+                    p.text(pos2(x, r.top() + 8.0), Align2::LEFT_TOP, format!("#{} · {}", h.number, h.how), theme::bold_font(13.5), crate::casino::look::SAID);
                     let board: String = h.board.iter().map(|c| format!("{}{} ", Card::rank_label(c.rank()), c.suit_symbol())).collect();
                     let board = if board.is_empty() { "No flop".to_string() } else { format!("Board {board}") };
-                    p.text(pos2(x, r.top() + 29.0), Align2::LEFT_TOP, board, theme::font(12.5), theme::MUTED());
+                    p.text(pos2(x, r.top() + 29.0), Align2::LEFT_TOP, board, theme::font(12.5), crate::casino::look::QUIET);
                     let sign = if h.net > 0 { "+" } else if h.net < 0 { "−" } else { "" };
                     p.text(pos2(r.right() - 8.0, r.center().y), Align2::RIGHT_CENTER, format!("{sign}{}", chips_text(h.net.unsigned_abs())), theme::bold_font(15.0), col);
                     let resp = if h.kept { resp.on_hover_text("Open the whole hand") } else { resp };
@@ -1909,9 +1923,7 @@ impl PyrApp {
                 ui.label(RichText::new(format!("Gift {} ({})", pv.name, super::staff::limit_words(left))).strong().size(14.0));
                 ui.horizontal(|ui| {
                     super::staff::chips_box(ui, &mut gift.chips, left);
-                    if ui.add_enabled(gift.chips > 0, theme::primary_button("Give")).clicked() {
-                        give = true;
-                    }
+                    give = crate::casino::look::main_button(ui, "Give", gift.chips > 0);
                 });
             }
         });
@@ -1962,13 +1974,13 @@ impl PyrApp {
                 })
             })
             .collect();
-        egui::Window::new(format!("Hand #{}", h.number)).collapsible(false).default_width(420.0).open(&mut open).show(ctx, |ui| {
-            ui.label(RichText::new(format!("{} · dealt with a shuffle anyone can check", h.rules.name())).color(theme::MUTED()));
+        crate::casino::look::win(ctx, "poker-hand", &format!("Hand #{}", h.number), 480.0, &mut open, |w| w, |ui| {
+            ui.label(RichText::new(format!("{} · dealt with a shuffle anyone can check", h.rules.name())).color(crate::casino::look::QUIET));
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 for e in &h.events {
                     if let Some(line) = describe_event(e, &seats, streamer) {
-                        ui.label(RichText::new(line).size(13.0));
+                        ui.label(RichText::new(line).size(14.5));
                     }
                 }
             });
@@ -1980,7 +1992,7 @@ impl PyrApp {
                 for sd in &h.seeds {
                     ui.label(RichText::new(format!("A player's seed: {}", hex(sd))).monospace().size(11.0));
                 }
-                ui.label(RichText::new("SHA-256 of \"pyr-poker commit v1\" and the dealer's seed gives the promise; the deck is shuffled (Fisher–Yates, SHA-256 in counter mode) from SHA-256 of \"pyr-poker deck v1\", the dealer's seed, the players' seeds in order and the hand's number.").size(11.5).color(theme::DIM()));
+                ui.label(RichText::new("SHA-256 of \"pyr-poker commit v1\" and the dealer's seed gives the promise; the deck is shuffled (Fisher–Yates, SHA-256 in counter mode) from SHA-256 of \"pyr-poker deck v1\", the dealer's seed, the players' seeds in order and the hand's number.").size(11.5).color(crate::casino::look::FAINT));
             });
         });
         if !open {
@@ -2296,10 +2308,8 @@ mod tests {
     }
 }
 
-/// "Close {name}?" (0.13.24), as 0.13.28 asks it: who's sitting, what closing does, and the two
-/// buttons; over the window darkened (measured off 0.13.28 at 1280×800 and 1600×1000: 476 wide,
-/// 22 in, the title 20, the words 14.5 in BODY, the buttons 34 high and 16 apart, at 33 and
-/// 128 under the title's top). `Some(true)`: close it; `Some(false)`: keep it open.
+/// "Close {name}?" (0.13.24; in the casino's own look, 0.16.29): who's sitting, what closing does, and the two buttons, over the window
+/// darkened. `Some(true)`: close it; `Some(false)`: keep it open.
 pub(crate) fn close_table_modal(ctx: &egui::Context, name: &str, people: usize) -> Option<bool> {
     let who = match people {
         0 => "Nobody's sitting at it but bots.".to_string(),
@@ -2307,29 +2317,20 @@ pub(crate) fn close_table_modal(ctx: &egui::Context, name: &str, people: usize) 
         n => format!("{n} people are sitting at it."),
     };
     let mut answer = None;
-    let modal = egui::Modal::new(egui::Id::new("poker-close-table"))
-        .backdrop_color(Color32::from_black_alpha(170))
-        .frame(egui::Frame::window(&ctx.style()).inner_margin(egui::Margin::same(22)).corner_radius(theme::r(12)))
-        .show(ctx, |ui| {
-            let w = 430.0;
-            ui.set_width(w);
-            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 33.0), Sense::hover());
-            ui.painter().text(r.left_top(), Align2::LEFT_TOP, format!("Close {name}?"), theme::bold_font(20.0), theme::TEXT());
-            let words = ui.painter().layout(format!("{who} It closes for everyone at once: the chips at it go back to whoever had them, and a hand being played is called off, each player getting back what they started it with."), theme::font(14.5), theme::BODY(), w);
-            let (r, _) = ui.allocate_exact_size(vec2(w, 95.0), Sense::hover());
-            ui.painter().galley(r.left_top(), words, theme::BODY());
-            let (row, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-            let close = Rect::from_min_size(row.left_top(), vec2(124.0, 34.0));
-            if ui.put(close, theme::danger_button("Close the table")).clicked() {
-                answer = Some(true);
-            }
-            let keep = Rect::from_min_size(pos2(close.right() + 16.0, row.top()), vec2(109.0, 34.0));
-            if ui.put(keep, egui::Button::new(RichText::new("Keep it open").font(theme::bold_font(14.0)).color(theme::TEXT())).fill(theme::ELEV()).corner_radius(theme::r(6))).clicked() {
-                answer = Some(false);
-            }
-        });
-    if modal.should_close() && answer.is_none() {
+    let open = crate::casino::look::window(ctx, ctx.content_rect(), "poker-close-table", vec2(520.0, 292.0), &format!("Close {name}?"), &who, |ui, r| {
+        use crate::casino::look;
+        let words = ui.painter().layout("It closes for everyone at once: the chips at it go back to whoever had them, and a hand being played is called off, each player getting back what they started it with.".to_string(), theme::font(15.5), look::SAID, r.width());
+        ui.painter().galley(r.left_top(), words, look::SAID);
+        let keep = Rect::from_min_max(pos2(r.center().x + 7.0, r.bottom() - 48.0), r.max);
+        if look::gold_button(ui, keep, "keep", "Keep it open", 16.5).clicked() {
+            answer = Some(false);
+        }
+        let close = Rect::from_min_max(pos2(r.left(), r.bottom() - 48.0), pos2(r.center().x - 7.0, r.bottom()));
+        if look::action(ui, close, "close", "Close the table", None, Color32::from_rgb(0xb0, 0x2a, 0x26), true) {
+            answer = Some(true);
+        }
+    });
+    if !open && answer.is_none() {
         answer = Some(false);
     }
     answer

@@ -1189,7 +1189,7 @@ impl PyrApp {
         }
         let mut open = true;
         let c = &s.poker.casino;
-        egui::Window::new("Every round, checked").collapsible(false).resizable(false).default_width(520.0).open(&mut open).show(ctx, |ui| {
+        look::win(ctx, "every-round", "Every round, checked", 580.0, &mut open, |w| w.default_pos(ctx.content_rect().center() - vec2(314.0, 260.0)), |ui| {
             ui.label(RichText::new("Pyr Casino can't choose how a round comes out, and neither can you.").strong().size(15.0));
             ui.add_space(6.0);
             for line in [
@@ -1198,7 +1198,7 @@ impl PyrApp {
                 "3. The reels, cards, ball, dice or numbers come from both seeds together and the round's number.",
                 "4. After the round the house shows its seed. Your Pyr checks it matches the fingerprint, then plays the whole round again itself, to be sure every reel, card, ball and die came out exactly as the house said.",
             ] {
-                ui.label(RichText::new(line).size(13.5));
+                ui.label(RichText::new(line).size(14.5));
             }
             ui.add_space(8.0);
             ui.label(RichText::new(format!("This Pyr has checked {} round{} on {} so far.", chips_text(c.checked), if c.checked == 1 { "" } else { "s" }, s.name)).color(col::WIN).strong());
@@ -1213,11 +1213,11 @@ impl PyrApp {
                     ui.label(RichText::new(format!("Fingerprint shown first: {}", hex(&r.commit))).monospace().size(11.0));
                     ui.label(RichText::new(format!("House seed shown after: {}", hex(&r.server_seed))).monospace().size(11.0));
                     ui.label(RichText::new(format!("Your Pyr's seed: {}", hex(&r.client_seed))).monospace().size(11.0));
-                    ui.label(RichText::new("The round's seed is SHA-256 of \"pyr-casino round v1\", the house seed, your seed, the game's id and the round's number; its random numbers are SHA-256 in counter mode, each draw by rejection sampling so every result is equally likely.").size(11.5).color(theme::DIM()));
+                    ui.label(RichText::new("The round's seed is SHA-256 of \"pyr-casino round v1\", the house seed, your seed, the game's id and the round's number; its random numbers are SHA-256 in counter mode, each draw by rejection sampling so every result is equally likely.").size(11.5).color(look::FAINT));
                 });
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("What the house keeps over time: slots 5.5% (1% of it goes back through the Phoenix Jackpot), blackjack about 0.5% played well, roulette 2.7%, baccarat 1.06% on Banker, craps 1.4% on the pass line (0% on the odds), dice 1%, keno about 5%.").size(12.5).color(theme::MUTED()));
+            ui.label(RichText::new("What the house keeps over time: slots 5.5% (1% of it goes back through the Phoenix Jackpot), blackjack about 0.5% played well, roulette 2.7%, baccarat 1.06% on Banker, craps 1.4% on the pass line (0% on the odds), dice 1%, keno about 5%.").size(12.5).color(look::QUIET));
         });
         if !open {
             self.poker.casino.fairness_open = false;
