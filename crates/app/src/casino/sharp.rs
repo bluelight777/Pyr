@@ -1,4 +1,4 @@
-//! Pictures made at exactly the size they're shown (0.16.30). Blue, Dec 24, of the lobby's pieces: "it looks low resolution?
+//! Pictures made at exactly the size they're shown (0.16.29). Blue, Dec 24, of the lobby's pieces: "it looks low resolution?
 //! like the die need to be sharper and the 7 there". They were drawn from copies up to four times their size, made smaller by
 //! the graphics card as they went on the screen: it looks at the nearest few points alone, and what's between them is lost.
 //! Here each is made smaller beforehand, every point of it counted, for the very pixels it's going on.

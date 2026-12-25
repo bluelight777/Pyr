@@ -879,8 +879,11 @@ pub struct TableSummary {
     pub seats: usize,
     pub average_pot: u64,
     pub hands_per_hour: u32,
-    /// Names of who's sitting (to find friends).
+    /// Names of who's sitting (to find friends), the bots' among them.
     pub names: Vec<String>,
+    /// (0.16.29) The people among them, by user id. (Nobody, from an older server: it doesn't say which of the names are bots'.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
     /// Who made it (0.13.24: they can close it from the lobby).
     #[serde(default)]
     pub owner: String,
@@ -1089,7 +1092,7 @@ pub struct CasinoView {
     /// says it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub playing: Vec<(String, u32)>,
-    /// And who they are (0.16.30): their user ids by the same key, whoever played last first, [`HERE`] of them at the most.
+    /// And who they are (0.16.29): their user ids by the same key, whoever played last first, [`HERE`] of them at the most.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub here: Vec<(String, Vec<String>)>,
 }
@@ -2134,7 +2137,7 @@ mod tests {
         let m: ToApp = serde_json::from_str(j).unwrap();
         let ToApp::Casino { res: CasinoRes::State { view } } = m else { panic!("not the casino's state") };
         assert_eq!(view.playing, vec![("plinko".to_string(), 1)]);
-        // (Who they are is told from 0.16.30 on.)
+        // (Who they are is told from 0.16.29 on.)
         assert!(view.here.is_empty());
     }
 

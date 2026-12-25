@@ -554,12 +554,6 @@ impl Plugins {
         Ok(())
     }
 
-    /// The Library's newest version of a plugin, when it's newer than the one installed.
-    pub fn newer_version(&self, id: &str) -> Option<String> {
-        let have = self.installed.get(id)?.clone();
-        self.update_for(&have).map(|e| e.version.clone())
-    }
-
     /// The Library's newest version of a plugin (or the one installed, when the Library's
     /// list isn't here).
     pub fn newest_version(&self, id: &str) -> Option<String> {

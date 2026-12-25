@@ -1,4 +1,4 @@
-//! What's on the casino's lobby (0.16.30, made of `look`): me and my chips, today's missions, the Bonfire and the Phoenix
+//! What's on the casino's lobby (0.16.29, made of `look`): me and my chips, today's missions, the Bonfire and the Phoenix
 //! side by side, the way to each kind of game, and the games' posters. (`floor` says what goes where.)
 
 use std::time::Duration;
@@ -252,6 +252,46 @@ pub(super) fn names(all: &[String]) -> String {
     }
 }
 
+/// Who's at a table of poker: the people there but me by name, me, and so many bots. (An older server gives the names of all of them and
+/// doesn't say which are bots': with any there, only how many people there are.)
+#[derive(Debug, PartialEq)]
+pub(crate) struct Company {
+    pub others: Vec<String>,
+    pub me: bool,
+    pub bots: usize,
+    /// People there, me too.
+    pub people: usize,
+}
+
+impl Company {
+    pub fn at(t: &pyr_poker::net::TableSummary, me: &str, name: impl Fn(&str) -> String) -> Company {
+        let others = match (t.people.is_empty(), t.bots) {
+            (false, _) => t.people.iter().filter(|u| *u != me).map(|u| name(u)).collect(),
+            (true, 0) => t.names.clone(),
+            _ => Vec::new(),
+        };
+        Company { others, me: t.people.iter().any(|u| u == me), bots: t.bots, people: t.players }
+    }
+
+    /// "Mara, Theo and 2 bots", "You and 3 bots", "3 bots".
+    pub fn said(&self) -> String {
+        let mut all: Vec<String> = self.me.then(|| "You".to_string()).into_iter().chain(self.others.iter().cloned()).collect();
+        if all.is_empty() && self.people > 0 {
+            all.push(if self.people == 1 { "1 person".to_string() } else { format!("{} people", self.people) });
+        }
+        match self.bots {
+            0 => {}
+            1 => all.push("1 bot".to_string()),
+            n => all.push(format!("{n} bots")),
+        }
+        match all.split_last() {
+            None => String::new(),
+            Some((last, [])) => last.clone(),
+            Some((last, before)) => format!("{} and {last}", before.join(", ")),
+        }
+    }
+}
+
 /// What a game's like in a few words, for somebody who's never been at it (short enough to be read whole on its card).
 fn in_a_few_words(key: &str) -> &'static str {
     match key {
@@ -275,6 +315,12 @@ pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String,
     let others = |key: &str| -> Vec<String> { here.get(key).map(|w| w.iter().filter(|u| *u != me).cloned().collect()).unwrap_or_default() };
     let mut out: Vec<Quick> = Vec::new();
     let mut had: Vec<String> = Vec::new();
+    // (0.16.29) A table I've a seat at still, before anything: it's dealing me out till I'm back.
+    let sat: Vec<(&pyr_poker::net::TableSummary, Company)> = tables.iter().map(|t| (t, Company::at(t, me, &name))).collect();
+    for (t, who) in sat.iter().filter(|(_, w)| w.me).take(1) {
+        let line = if who.others.is_empty() { "Your seat's still yours".to_string() } else { format!("With {}", names(&who.others)) };
+        out.push(Quick { label: "BACK TO YOUR SEAT", colour: Chapter::Poker.color(), name: t.name.clone(), line, art: "hero-tables", who: Vec::new(), opens: Opens::Table(t.id) });
+    }
     let line = |who: &[String], or: &str| if who.is_empty() { or.to_string() } else { format!("With {}", names(&who.iter().map(|u| name(u)).collect::<Vec<_>>())) };
     for key in recent.iter().filter(|k| place(k).is_some()).take(2) {
         let Some((called, art, colour, opens)) = place(key) else { continue };
@@ -283,15 +329,17 @@ pub(super) fn quick(recent: &[String], here: &std::collections::BTreeMap<String,
         had.push(key.clone());
     }
     // Tables with people at them and a seat to spare.
-    let mut open: Vec<&pyr_poker::net::TableSummary> = tables.iter().filter(|t| t.players > 0 && t.players + t.bots < t.seats).collect();
-    open.sort_by_key(|t| std::cmp::Reverse(t.players));
-    for t in open.into_iter().take(1) {
+    let mut open: Vec<&(&pyr_poker::net::TableSummary, Company)> = sat.iter().filter(|(t, w)| !w.me && t.players > 0 && t.players + t.bots < t.seats).collect();
+    open.sort_by_key(|(t, _)| std::cmp::Reverse(t.players));
+    for (t, who) in open.into_iter().take(1) {
         let free = t.seats - t.players - t.bots;
+        let seats = if free == 1 { "one seat open".to_string() } else { format!("{free} seats open") };
         out.push(Quick {
             label: "PLAYING NOW",
             colour: Chapter::Poker.color(),
             name: t.name.clone(),
-            line: format!("{} · {}", names(&t.names), if free == 1 { "one seat open".to_string() } else { format!("{free} seats open") }),
+            // (An older server doesn't say who they are: the seats, then.)
+            line: if who.others.is_empty() { seats.replacen("one", "One", 1) } else { format!("{} · {seats}", names(&who.others)) },
             art: "hero-tables",
             who: Vec::new(),
             opens: Opens::Table(t.id),
@@ -660,7 +708,7 @@ impl PyrApp {
         }
         let x = art.right() + 14.0;
         let room = (right - x).max(40.0);
-        let live = q.label == "PLAYING NOW";
+        let live = matches!(q.label, "PLAYING NOW" | "BACK TO YOUR SEAT");
         let lx = if live {
             // (A light by it: it's happening.)
             let beat = 0.5 + 0.5 * (ui.input(|i| i.time) as f32 * 3.0).sin();
@@ -953,9 +1001,19 @@ mod tests {
         assert_eq!(first.iter().map(|q| q.name.as_str()).collect::<Vec<_>>(), ["Blackjack", "Pyr Sevens", "Plinko", "Roulette"]);
         assert!(first.iter().all(|q| q.label == "GOOD TO START WITH"));
         // A table with somebody at it and a seat to spare comes before the machines; a full one, or one with only bots, doesn't.
-        let t = |players, bots| TableSummary { id: 9, name: "Mara's table".into(), rules: pyr_poker::game::Rules::holdem(5, 10, 6), buy_in: Default::default(), players, bots, seats: 6, average_pot: 0, hands_per_hour: 0, names: vec!["Mara".into()], owner: String::new() };
+        let t = |players, bots| TableSummary { id: 9, name: "Mara's table".into(), rules: pyr_poker::game::Rules::holdem(5, 10, 6), buy_in: Default::default(), players, bots, seats: 6, average_pot: 0, hands_per_hour: 0, names: vec!["Mara".into(), "Ivy".into(), "Pike".into(), "Jinx".into()], people: vec!["u1".into()], owner: String::new() };
         let got = quick(&recent[..1], &here, &[t(1, 3)], |_| true, "me", name, 5, 4);
-        assert_eq!((got[1].opens, got[1].line.as_str()), (Opens::Table(9), "Mara · 2 seats open"));
+        assert_eq!((got[1].opens, got[1].line.as_str()), (Opens::Table(9), "Mara · 2 seats open"), "the bots aren't anybody");
+        // One I'm at myself is my seat to go back to, first of all, with whoever else is there; it isn't somebody playing.
+        let mine = TableSummary { people: vec!["me".into()], ..t(1, 3) };
+        let got = quick(&recent[..1], &here, std::slice::from_ref(&mine), |_| true, "me", name, 5, 4);
+        assert_eq!((got[0].label, got[0].opens, got[0].line.as_str(), got[1].label), ("BACK TO YOUR SEAT", Opens::Table(9), "Your seat's still yours", "CARRY ON"));
+        assert!(got.iter().skip(1).all(|q| !matches!(q.opens, Opens::Table(_))));
+        let both = TableSummary { people: vec!["u2".into(), "me".into()], ..t(2, 2) };
+        assert_eq!(quick(&[], &here, &[both.clone()], |_| true, "me", name, 5, 4)[0].line, "With Theo");
+        // And how it's said in the tables' list; an older server's, which doesn't say who the bots are.
+        let said = |t: &TableSummary| Company::at(t, "me", name).said();
+        assert_eq!([said(&t(1, 3)), said(&mine), said(&both), said(&TableSummary { people: vec![], names: vec![], ..t(0, 3) }), said(&TableSummary { people: vec![], ..t(1, 3) }), said(&TableSummary { people: vec![], names: vec!["Mara".into(), "Theo".into()], ..t(2, 0) })], ["Mara and 3 bots", "You and 3 bots", "You, Theo and 2 bots", "3 bots", "1 person and 3 bots", "Mara and Theo"].map(String::from));
         assert!(!quick(&recent, &here, &[t(2, 4), t(0, 3)], |_| true, "me", name, 5, 4).iter().any(|q| matches!(q.opens, Opens::Table(_))));
         for q in &got {
             assert!(!q.line.is_empty() && !q.line.contains("0 ") && !q.line.contains("nobody"), "{q:?}");

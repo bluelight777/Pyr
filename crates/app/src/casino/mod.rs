@@ -249,7 +249,7 @@ pub struct CasinoUi {
     pub size_menu: bool,
     /// The tier picked on the VIP Club's road, to see what it gives.
     pub vip_pick: Option<usize>,
-    /// The lobby's pictures that move (0.16.30).
+    /// The lobby's pictures that move (0.16.29).
     pub scenes: scene::Scenes,
 }
 

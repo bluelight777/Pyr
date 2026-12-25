@@ -1,4 +1,4 @@
-//! What Pyr Casino's made of (0.16.30). Blue, Dec 24, of the lobby: "this looks cheap, please improve the graphics on
+//! What Pyr Casino's made of (0.16.29). Blue, Dec 24, of the lobby: "this looks cheap, please improve the graphics on
 //! Pyr Casino"; and of the Games button and the menu it opens: "for whatever reason this button pleases me, please work
 //! that into the new design". So every page is made as that menu is: warm dark lacquer lit by an ember from one corner, a
 //! thin gold line round it, tall gold lettering, a colour for each kind of game, and real art. All of it in the casino's
@@ -6,7 +6,6 @@
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::hash::Hash;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Response, Sense, Shape, Vec2, pos2, vec2};
 
@@ -24,11 +23,14 @@ pub const ROUND: f32 = 16.0;
 // ---- The light ----
 
 /// Where the light over the casino is, across the window: one light, that everything metal answers. (Blue, Dec 24, of a medal
-/// and two plates: "if these are metallic why aren't they shining".)
-static LIGHT: AtomicU32 = AtomicU32::new(0);
-
+/// and two plates: "if these are metallic why aren't they shining".) Everything's drawn on one thread, so it's that thread's own: for the
+/// tests' sake, which draw several pages at once, each moving it.
 pub fn light() -> f32 {
-    f32::from_bits(LIGHT.load(Ordering::Relaxed))
+    LIGHT.get()
+}
+
+thread_local! {
+    static LIGHT: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
 }
 
 /// Moves it on: it drifts from one side of `page` to the other by itself, and comes after the mouse while that's moving.
@@ -38,7 +40,7 @@ pub fn move_light(ctx: &egui::Context, page: Rect) {
     let (to, quick) = mouse.filter(|m| page.contains(*m)).map_or((drift, 0.9), |m| (m.x, 5.0));
     let was = light();
     let was = if page.x_range().contains(was) { was } else { drift };
-    LIGHT.store((was + (to - was) * (1.0 - (-dt * quick).exp())).to_bits(), Ordering::Relaxed);
+    LIGHT.set(was + (to - was) * (1.0 - (-dt * quick).exp()));
 }
 
 /// How brightly a streak `wide` across shows `far` from its middle.
@@ -311,6 +313,12 @@ pub static DIAMOND: Metal = Metal {
     face: &[(0.0, c(240, 248, 255)), (0.30, c(170, 208, 255)), (0.53, c(98, 154, 246)), (0.57, c(46, 92, 188)), (0.80, c(118, 170, 250)), (1.0, c(228, 242, 255))],
     edge: c(8, 22, 58),
     glow: c(90, 150, 255),
+};
+/// Baccarat's banker's (the player's is DIAMOND).
+pub static RUBY: Metal = Metal {
+    face: &[(0.0, c(255, 234, 228)), (0.30, c(255, 172, 160)), (0.53, c(244, 84, 78)), (0.57, c(176, 24, 32)), (0.80, c(248, 100, 92)), (1.0, c(255, 216, 208))],
+    edge: c(44, 4, 8),
+    glow: c(255, 96, 80),
 };
 /// What's lost.
 pub static ASH: Metal = Metal {
@@ -1106,7 +1114,7 @@ mod tests {
     #[test]
     fn lettering_is_light_above_and_dark_below() {
         // (The light well away from it.)
-        LIGHT.store(9_000.0f32.to_bits(), Ordering::Relaxed);
+        LIGHT.set(9_000.0);
         let at = std::cell::Cell::new(Rect::NOTHING);
         let face = |gleam: Option<f32>| {
             drawn(|p| at.set(metal(p, pos2(40.0, 60.0), Align2::LEFT_CENTER, "1,000,000", theme::display_font("anton", 60.0), &GOLD, 1.0, gleam))).pop().unwrap()
@@ -1129,12 +1137,12 @@ mod tests {
     fn metal_is_brightest_under_the_light() {
         let r = Rect::from_min_size(pos2(100.0, 0.0), vec2(120.0, 28.0));
         let brightest = |at: f32| {
-            LIGHT.store(at.to_bits(), Ordering::Relaxed);
+            LIGHT.set(at);
             (0..=100).map(|i| i as f32 / 100.0).max_by(|a, b| sheen(r, *a, 0.5).total_cmp(&sheen(r, *b, 0.5))).unwrap()
         };
         let (left, middle, right) = (brightest(90.0), brightest(160.0), brightest(230.0));
         assert!(left < middle && (middle - 0.5).abs() < 0.03 && right > middle, "{left} {middle} {right}");
-        LIGHT.store(4_000.0f32.to_bits(), Ordering::Relaxed);
+        LIGHT.set(4_000.0);
         assert!((0..=10).all(|i| sheen(r, i as f32 / 10.0, 0.5) < 0.02), "nothing shines with the light away");
         // By itself, over a while, it's been to both sides of the page.
         let ctx = egui::Context::default();
@@ -1146,7 +1154,7 @@ mod tests {
         }
         let (least, most) = (seen.iter().copied().fold(f32::MAX, f32::min), seen.iter().copied().fold(f32::MIN, f32::max));
         assert!(least < 300.0 && most > 700.0 && seen.windows(2).all(|w| (w[1] - w[0]).abs() < 60.0), "{least} to {most}");
-        LIGHT.store(9_000.0f32.to_bits(), Ordering::Relaxed);
+        LIGHT.set(9_000.0);
     }
 
     /// Words can be read on what they're written on (4.5 to 1).

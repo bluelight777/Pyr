@@ -35,7 +35,7 @@ impl Chapter {
         }
     }
 
-    /// The four, in the lobby's order. (Poker first, since 0.16.30: "Poker will be the meta".)
+    /// The four, in the lobby's order. (Poker first, since 0.16.29: "Poker will be the meta".)
     pub const ALL: [Chapter; 4] = [Chapter::Poker, Chapter::Slots, Chapter::Tables, Chapter::Originals];
 
     /// Its name on the lobby (its heading, its button on the bar over the chapters).

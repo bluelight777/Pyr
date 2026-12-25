@@ -1,4 +1,4 @@
-//! The lobby's moving pictures (0.16.30): the Bonfire burning and the Phoenix beating its wings, each a few seconds of film
+//! The lobby's moving pictures (0.16.29): the Bonfire burning and the Phoenix beating its wings, each a few seconds of film
 //! going round and round. Its still picture's always under it: that's there at once, and it's all there is where films
 //! can't be played, where moving pictures are turned off, or while Pyr's behind another window.
 

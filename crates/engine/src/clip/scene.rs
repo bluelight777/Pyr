@@ -1,4 +1,4 @@
-//! Pyr's own little films, that go round and round behind things with no sound (0.16.30: Pyr Casino's lobby). What plays
+//! Pyr's own little films, that go round and round behind things with no sound (0.16.29: Pyr Casino's lobby). What plays
 //! them is what plays a film in a conversation; here there's nothing to fetch, and no speakers.
 
 use std::sync::atomic::{AtomicU64, Ordering};

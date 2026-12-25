@@ -504,6 +504,10 @@ impl PyrApp {
             };
             if let Some(tab) = tab {
                 self.poker.casino.games_menu = false;
+                // (0.16.29: the page I'm on, pressed again: back up to its top.)
+                if self.poker.tab == tab {
+                    self.poker.casino.jump = Some(crate::casino::games_menu::Jump::Top);
+                }
                 self.poker.tab = tab;
                 if tab == Tab::Leaderboard {
                     self.engine.poker(&s.key, ToServer::Leaderboard);
@@ -616,7 +620,7 @@ impl PyrApp {
         self.poker.awaiting_new = true;
     }
 
-    /// The same with nothing asked (0.16.30, the Poker Room's Sit down): as the window has it to begin with, at stakes I can pay for.
+    /// The same with nothing asked (0.16.29, the Poker Room's Sit down): as the window has it to begin with, at stakes I can pay for.
     pub(crate) fn table_of_my_own(&mut self, s: &ServerView) {
         let mut n = NewTable::default();
         n.name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
@@ -716,13 +720,17 @@ impl PyrApp {
             p.galley(pos2(x, r.top() + 27.0 - name.size().y / 2.0), name, col::TEXT);
             // Who's there: friends first, by name.
             let free = t.seats.saturating_sub(taken);
-            let (who, open) = match (t.names.is_empty(), free) {
+            // (0.16.29: people by name, and how many bots.)
+            let mine = s.me.as_ref().map_or("", |m| m.user_id.as_str());
+            let company = crate::casino::lobby::Company::at(t, mine, |u| s.member_name(u));
+            let (who, seated) = (company.said(), company.me);
+            let (who, open) = match (who.is_empty(), free) {
                 (true, _) => ("Nobody's sitting yet".to_string(), format!("{} seats", t.seats)),
-                (false, 0) => (t.names.join(", "), "Full: you can watch".to_string()),
-                (false, 1) => (t.names.join(", "), "One seat open".to_string()),
-                (false, n) => (t.names.join(", "), format!("{n} seats open")),
+                (false, 0) => (who, "Full: you can watch".to_string()),
+                (false, 1) => (who, "One seat open".to_string()),
+                (false, n) => (who, format!("{n} seats open")),
             };
-            let said = if free > 0 && !t.names.is_empty() { green } else { col::MUTED };
+            let said = if free > 0 && taken > 0 { green } else { col::MUTED };
             if let Some((mid, ends)) = at.who {
                 p.text(pos2(x, r.top() + 50.0), egui::Align2::LEFT_CENTER, t.rules.name(), theme::font(15.0), col::MUTED);
                 let g = crate::casino::lobby::fitted(&p, &who, theme::bold_font(16.0), col::TEXT, ends - mid, 1);
@@ -739,7 +747,7 @@ impl PyrApp {
                 }
             }
             let b = at.join;
-            let open = if free > 0 { look::gold_button(ui, b, ("join", t.id), "Join", 16.5) } else { look::dark_button(ui, b, ("watch", t.id), "Watch", 16.5) };
+            let open = if seated { look::gold_button(ui, b, ("join", t.id), "Back to it", 15.0) } else if free > 0 { look::gold_button(ui, b, ("join", t.id), "Join", 16.5) } else { look::dark_button(ui, b, ("watch", t.id), "Watch", 16.5) };
             if open.clicked() || resp.double_clicked() {
                 self.open_table(&s.key, t.id);
             }

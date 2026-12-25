@@ -98,6 +98,8 @@ impl Frames {
         Some(Frames { side, rest, flare: (0..FLARE).map(frame).collect(), burn: (FLARE..FLARE + BURN).map(frame).collect() })
     }
 
+    // (Only Windows's tray asks.)
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn side(&self) -> usize {
         self.side
     }

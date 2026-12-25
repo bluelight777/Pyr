@@ -1,4 +1,4 @@
-//! The Poker Room: the first thing in the casino's lobby, and the biggest (0.16.30). Blue, Dec 24, 2026: "I want an Emphasis on Poker in the
+//! The Poker Room: the first thing in the casino's lobby, and the biggest (0.16.29). Blue, Dec 24, 2026: "I want an Emphasis on Poker in the
 //! Pyr Casino. Poker will be the meta."
 //!
 //! A room, a table in it, and people behind that: whoever I play as in the middle and some of the others beside them, another few each day.
@@ -71,17 +71,32 @@ pub(crate) fn free_seat(v: &pyr_poker::net::TableView, me: &str) -> Option<usize
     v.seats.iter().position(|s| s.is_none())
 }
 
-/// What's going on in there, in a line; and whether that's now.
-fn going_on(tables: &[TableSummary]) -> (bool, String) {
-    let names: Vec<String> = tables.iter().filter(|t| t.players > 0).flat_map(|t| t.names.iter().cloned()).collect();
-    let people: usize = tables.iter().map(|t| t.players).sum();
-    match (people, tables.len()) {
-        (0, 0) => (false, "HOLD'EM · OMAHA · BOUNTY · TOURNAMENTS".into()),
-        (0, 1) => (false, "ONE TABLE OPEN".into()),
-        (0, n) => (false, format!("{n} TABLES OPEN")),
-        (n, _) if names.is_empty() => (true, format!("{n} AT THE TABLES NOW")),
-        (n, _) => (true, format!("{} {} PLAYING NOW", lobby::names(&names), if n == 1 { "IS" } else { "ARE" }).to_uppercase()),
+/// What's going on in there, in a line; and whether that's now. (People, by name, and never a bot as if it were one; nor me, as if I were
+/// somebody else.)
+fn going_on(tables: &[TableSummary], me: &str, name: impl Fn(&str) -> String) -> (bool, String) {
+    let all: Vec<(&TableSummary, lobby::Company)> = tables.iter().map(|t| (t, lobby::Company::at(t, me, &name))).collect();
+    let mut names: Vec<String> = Vec::new();
+    for n in all.iter().flat_map(|(_, w)| w.others.iter()) {
+        if !names.contains(n) {
+            names.push(n.clone());
+        }
     }
+    let mine = all.iter().find(|(_, w)| w.me).map(|(t, _)| t.name.clone());
+    // (whoever an older server only counts)
+    let more = all.iter().filter(|(_, w)| w.others.is_empty() && !w.me).map(|(_, w)| w.people).sum::<usize>();
+    match (names.len(), more, mine, tables.len()) {
+        (0, 0, Some(t), _) => (true, format!("YOU'VE A SEAT AT {}", t.to_uppercase())),
+        (0, 0, None, 0) => (false, "HOLD'EM · OMAHA · BOUNTY · TOURNAMENTS".into()),
+        (0, 0, None, 1) => (false, "ONE TABLE OPEN".into()),
+        (0, 0, None, n) => (false, format!("{n} TABLES OPEN")),
+        (0, n, ..) => (true, format!("{n} AT THE TABLES NOW")),
+        (n, ..) => (true, format!("{} {} PLAYING NOW", lobby::names(&names), if n == 1 { "IS" } else { "ARE" }).to_uppercase()),
+    }
+}
+
+/// The table I've a seat at still, if there's one.
+fn my_seat(tables: &[TableSummary], me: &str) -> Option<u64> {
+    tables.iter().find(|t| t.people.iter().any(|u| u == me)).map(|t| t.id)
 }
 
 /// `whole` of a picture that goes at `at`, only as much of it as is in `r`, `r`'s corners rounded by `round`.
@@ -94,6 +109,12 @@ impl PyrApp {
     /// Straight to a seat.
     fn sit_down(&mut self, s: &ServerView) {
         let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
+        // (back to the seat I have, before another)
+        let me = s.me.as_ref().map_or("", |m| m.user_id.as_str());
+        if let Some(id) = s.poker.lobby.as_deref().and_then(|t| my_seat(t, me)) {
+            self.open_table(&s.key, id);
+            return;
+        }
         self.poker.sit_soon = true;
         match s.poker.lobby.as_deref().and_then(|t| seat_for_me(t, chips)).map(|t| t.id) {
             Some(id) => self.open_table(&s.key, id),
@@ -181,7 +202,8 @@ impl PyrApp {
         // What's going on, its name, what it's about.
         let x = r.left() + 30.0;
         let tables = s.poker.lobby.clone().unwrap_or_default();
-        let (live, line) = going_on(&tables);
+        let my_id = s.me.as_ref().map_or("", |m| m.user_id.as_str());
+        let (live, line) = going_on(&tables, my_id, |u| s.member_name(u));
         let green = Color32::from_rgb(0x3a, 0xe0, 0x7a);
         let y = r.top() + 36.0;
         let lx = if live {
@@ -208,12 +230,14 @@ impl PyrApp {
         // What there is to do.
         let b = Rect::from_min_size(pos2(x, r.bottom() - 28.0 - 54.0), vec2(168.0, 54.0));
         let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
-        let tip = match seat_for_me(&tables, chips) {
-            Some(t) if t.players > 0 => format!("At {}, with {}", t.name, lobby::names(&t.names)),
-            Some(t) => format!("At {}", t.name),
-            None => "At a table of your own, with three bots and two seats for your friends".to_string(),
+        let seated = my_seat(&tables, my_id).and_then(|id| tables.iter().find(|t| t.id == id));
+        let tip = match (seated, seat_for_me(&tables, chips)) {
+            (Some(t), _) => format!("Your seat at {}", t.name),
+            (_, Some(t)) if t.players > 0 => format!("At {}, with {}", t.name, lobby::Company::at(t, my_id, |u| s.member_name(u)).said()),
+            (_, Some(t)) => format!("At {}", t.name),
+            _ => "At a table of your own, with three bots and two seats for your friends".to_string(),
         };
-        let sit = look::gold_button(ui, b, "sit-down", "Sit down", 20.0).on_hover_text(tip).clicked();
+        let sit = look::gold_button(ui, b, "sit-down", if seated.is_some() { "Back to it" } else { "Sit down" }, 20.0).on_hover_text(tip).clicked();
         let c = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(128.0, 54.0));
         let all = look::dark_button(ui, c, "all-tables", "All tables", 16.5).on_hover_text("Every table, Sit & Go and tournament").clicked();
 
@@ -288,6 +312,7 @@ mod tests {
             average_pot: 0,
             hands_per_hour: 0,
             names: (0..players).map(|i| format!("Player {i}")).collect(),
+            people: Vec::new(),
             owner: String::new(),
         }
     }
@@ -324,9 +349,19 @@ mod tests {
 
     #[test]
     fn whats_going_on() {
-        assert_eq!(going_on(&[]), (false, "HOLD'EM · OMAHA · BOUNTY · TOURNAMENTS".to_string()));
-        assert_eq!(going_on(&[table(1, 0, 5, 100)]), (false, "ONE TABLE OPEN".to_string()));
-        assert_eq!(going_on(&[table(1, 1, 5, 100)]), (true, "PLAYER 0 IS PLAYING NOW".to_string()));
-        assert_eq!(going_on(&[table(1, 2, 0, 100), table(2, 1, 0, 100)]).1, "PLAYER 0, PLAYER 1 AND PLAYER 0 ARE PLAYING NOW");
+        let name = |u: &str| format!("Player {}", u.trim_start_matches('u'));
+        let on = |t: &[TableSummary]| going_on(t, "me", name);
+        let with = |who: &[&str], t: TableSummary| TableSummary { people: who.iter().map(|u| u.to_string()).collect(), ..t };
+        assert_eq!(on(&[]), (false, "HOLD'EM · OMAHA · BOUNTY · TOURNAMENTS".to_string()));
+        assert_eq!(on(&[table(1, 0, 5, 100)]), (false, "ONE TABLE OPEN".to_string()));
+        assert_eq!(on(&[with(&["u0"], table(1, 1, 5, 100))]), (true, "PLAYER 0 IS PLAYING NOW".to_string()));
+        assert_eq!(on(&[with(&["u0", "u1"], table(1, 2, 0, 100)), with(&["u0"], table(2, 1, 0, 100))]).1, "PLAYER 0 AND PLAYER 1 ARE PLAYING NOW", "each once");
+        // (Me by myself with bots: my seat, not somebody playing.)
+        assert_eq!(on(&[with(&["me"], table(1, 1, 3, 100))]), (true, "YOU'VE A SEAT AT TABLE 1".to_string()));
+        assert_eq!(on(&[with(&["me", "u4"], table(1, 2, 3, 100))]).1, "PLAYER 4 IS PLAYING NOW");
+        assert_eq!((my_seat(&[table(1, 1, 3, 100), with(&["u4", "me"], table(2, 2, 3, 100))], "me"), my_seat(&[table(1, 1, 3, 100)], "me")), (Some(2), None));
+        // (An older server doesn't say who's a bot: how many people there are, then, and their names where there are no bots.)
+        assert_eq!(on(&[table(1, 2, 3, 100)]), (true, "2 AT THE TABLES NOW".to_string()));
+        assert_eq!(on(&[table(1, 1, 0, 100)]).1, "PLAYER 0 IS PLAYING NOW");
     }
 }

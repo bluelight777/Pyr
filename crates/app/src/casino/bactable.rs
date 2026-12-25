@@ -383,13 +383,14 @@ impl PyrApp {
     /// The felt's markings: the Player and Banker boxes, the shoe, the rules, the scoreboard.
     fn bac_layout(&self, p: &egui::Painter, fit: Fit, time: f32) {
         let k = fit.k;
-        for (at, name, color) in [(PLAYER_AT, "PLAYER", PLAYER_BLUE), (BANKER_AT, "BANKER", BANKER_RED)] {
+        for (at, name, color, metal) in [(PLAYER_AT, "PLAYER", PLAYER_BLUE, &super::look::DIAMOND), (BANKER_AT, "BANKER", BANKER_RED, &super::look::RUBY)] {
             let c = fit.at(at);
             let r = Rect::from_center_size(c + vec2(0.0, 6.0) * k, vec2(290.0, 132.0) * k);
             p.rect_filled(r, theme::r(18), Color32::from_black_alpha(46));
             p.rect_stroke(r, theme::r(18), Stroke::new(1.5f32, col::GOLD.gamma_multiply(0.55)), StrokeKind::Inside);
             p.rect_stroke(r.shrink(5.0 * k), theme::r(14), Stroke::new(1.0f32, color.gamma_multiply(0.35)), StrokeKind::Inside);
-            glow_text(p, c - vec2(0.0, 84.0 * k), Align2::CENTER_CENTER, name, theme::display_font("anton", (27.0 * k).max(14.0)), color, color.gamma_multiply(0.35 + 0.1 * (time * 1.3).sin()));
+            // (Cast, with an edge to it. It was its own colour on a glow of the same, and couldn't be read.)
+            super::look::metal(p, c - vec2(0.0, 84.0 * k), Align2::CENTER_CENTER, name, theme::display_font("anton", (29.0 * k).max(16.0)), metal, 0.7 + 0.2 * (time * 1.3).sin(), None);
         }
         p.text(fit.at((688.0, 168.0)), Align2::CENTER_CENTER, "PUNTO BANCO", theme::display_font("cinzel", (18.0 * k).max(13.0)), col::GOLD.gamma_multiply(0.75));
         // The shoe.

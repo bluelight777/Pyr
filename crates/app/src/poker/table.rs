@@ -108,6 +108,50 @@ fn clock_color(left: f32) -> Color32 {
     if left > 0.5 { Color32::from_rgb(0x5f, 0xd8, 0x7d) } else if left > 0.2 { Color32::from_rgb(0xf5, 0xc4, 0x51) } else { Color32::from_rgb(0xef, 0x4b, 0x4b) }
 }
 
+/// Where the table is in a page (`full`, its bar's foot at `top`, the log `log_w` wide): as big as fits, leaving room for the seats round it; what's left for
+/// it between the bars, and how tall the one at the foot is.
+fn arranged(full: Rect, top: f32, log_w: f32, seats: usize, bottom: usize) -> (Layout, Rect, f32) {
+    let k = scale(full.width() - log_w, full.height());
+    let bar_h = 136.0 * k;
+    let area = Rect::from_min_max(pos2(full.left(), top), pos2(full.right() - log_w, full.bottom() - bar_h));
+    let b = ((area.height() / 2.0 - 78.0 * k) / 1.2).max(90.0);
+    let a = (area.width() * 0.37).min(b / 0.47).max(180.0);
+    let b = b.min(a * 0.5);
+    (Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: seats, bottom, k }, area, bar_h)
+}
+
+/// Where a bot's words go, `size` big, on this `page`: over their head (and what they've just done, or won, over it), a step away from whoever deals; where
+/// there's no room up there, beside their head, the side their cards aren't; or else under their name. And where its tail points. (0.16.29. They were on
+/// the name and the chips of whoever said them.)
+fn words_at(lay: &Layout, seat: usize, size: Vec2, page: Rect) -> (Rect, Pos2) {
+    let (k, s) = (lay.k, lay.seat(seat));
+    let (at, r0) = (s - vec2(0.0, 5.0 * k), 49.0 * k);
+    let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
+    let head = at.y - 1.42 * r0;
+    let page = page.shrink(6.0);
+    let clamp = |x: f32| x.min(page.right() - size.x / 2.0).max(page.left() + size.x / 2.0);
+    // Over their head.
+    let tail = pos2(at.x, head - 32.0 * k);
+    let mut r = Rect::from_center_size(pos2(clamp(at.x), tail.y - 11.0 * k - size.y / 2.0), size);
+    let deals = Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(104.0, 130.0) * k);
+    if r.intersects(deals) {
+        let x = if at.x < deals.center().x { deals.left() - 4.0 - size.x / 2.0 } else { deals.right() + 4.0 + size.x / 2.0 };
+        r = Rect::from_center_size(pos2(clamp(x), r.center().y), size);
+    }
+    if r.top() >= page.top() {
+        return (r, pos2(at.x.clamp(r.left() + 20.0, r.right() - 20.0), tail.y));
+    }
+    // Beside it, past what's on their shoulder.
+    let x = at.x - side * (r0 + 34.0 * k);
+    let r = Rect::from_center_size(pos2(x - side * (11.0 * k + size.x / 2.0), (at.y - 0.45 * r0).max(page.top() + size.y / 2.0)), size);
+    if page.contains_rect(r) {
+        return (r, pos2(x, r.center().y));
+    }
+    // Under their name, and the hand they showed.
+    let y = at.y + r0 + 72.0 * k;
+    (Rect::from_center_size(pos2(clamp(at.x), y + 11.0 * k + size.y / 2.0), size), pos2(at.x, y))
+}
+
 /// How long ago, in seconds.
 fn ago(t: Instant) -> f32 {
     t.elapsed().as_secs_f32()
@@ -124,14 +168,8 @@ impl PyrApp {
         // The bar along the top: the table, what it plays, the checks, and leaving.
         let top = Rect::from_min_size(full.min, vec2(full.width(), 56.0));
         let log_w = if self.poker.log_open { 300.0 } else { 0.0 };
-        let k = scale(full.width() - log_w, full.height());
-        let bar_h = 136.0 * k;
-        let area = Rect::from_min_max(pos2(full.left(), top.bottom()), pos2(full.right() - log_w, full.bottom() - bar_h));
-        // As big as fits, leaving room for the seats round it.
-        let b = ((area.height() / 2.0 - 78.0 * k) / 1.2).max(90.0);
-        let a = (area.width() * 0.37).min(b / 0.47).max(180.0);
-        let b = b.min(a * 0.5);
-        let lay = Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: v.seats.len(), bottom: v.my_seat.unwrap_or(0), k };
+        let (lay, area, bar_h) = arranged(full, top.bottom(), log_w, v.seats.len(), v.my_seat.unwrap_or(0));
+        let k = lay.k;
         let felt_id = me.as_ref().map(|m| m.felt.clone()).unwrap_or_default();
         let (lamp, _) = super::felt::cloth(&felt_id);
         super::felt::room(&p, full, lay.c, mix(Color32::from_rgb(0x0b, 0x0a, 0x0c), lamp, 0.22));
@@ -175,7 +213,7 @@ impl PyrApp {
             self.hand_log(ui, t, Rect::from_min_max(pos2(full.right() - log_w, top.bottom()), full.max));
         }
         self.emotes(&p, ui.ctx(), &lay, t);
-        self.says(&p, &lay, t);
+        self.says(&p, &lay, t, area);
         // A Bomb Pot: its wheel, fuse and bang over the felt.
         if let Some(tid) = v.tourney
             && s.poker.tourney.get(&tid).is_some_and(|tv| tv.bomb.is_some())
@@ -1573,9 +1611,9 @@ impl PyrApp {
         });
     }
 
-    /// Bots' table talk: a speech bubble by the seat for a few seconds (over the felt side of
-    /// it, its tail to the seat). Off when bots' chatter is turned off.
-    fn says(&self, p: &egui::Painter, lay: &Layout, t: &TableLive) {
+    /// Bots' table talk: a speech bubble for a few seconds, over the head of whoever says it or beside it (`words_at`), its tail to them, and
+    /// never over a name or anybody's chips. Off when bots' chatter is turned off.
+    fn says(&self, p: &egui::Painter, lay: &Layout, t: &TableLive, page: Rect) {
         if self.poker.bots_quiet {
             return;
         }
@@ -1591,18 +1629,25 @@ impl PyrApp {
             // (Never smaller than at a full-size table, as 0.13.28's, measured.)
             let z = lay.k.max(1.0);
             let g = p.layout(text.clone(), theme::font(15.0 * z), ink, 250.0 * z);
-            let size = (g.size() + vec2(26.0, 16.0) * z) * pop;
-            let at_seat = lay.seat(*seat);
-            // (Lower seats talk upwards, upper seats downwards: always over the felt.)
-            let up = at_seat.y > lay.c.y;
-            let gap = 58.0 * z + size.y / 2.0;
-            let r = Rect::from_center_size(at_seat + vec2(0.0, if up { -gap } else { gap }), size);
+            let size = g.size() + vec2(26.0, 16.0) * z;
+            let (r, tail) = words_at(lay, *seat, size, page);
+            let r = Rect::from_center_size(r.center(), size * pop);
             let fill = Color32::from_rgba_unmultiplied(0xfb, 0xf6, 0xec, (242.0 * a) as u8);
             p.rect_filled(r.translate(vec2(0.0, 4.0)), theme::r(14), Color32::from_black_alpha((90.0 * a) as u8));
             p.rect_filled(r, theme::r(14), fill);
-            let (edge, tip) = if up { (r.bottom() - 1.0, r.bottom() + 11.0 * z) } else { (r.top() + 1.0, r.top() - 11.0 * z) };
-            let x = r.center().x.clamp(r.left() + 18.0 * z, r.right() - 18.0 * z);
-            p.add(egui::Shape::convex_polygon(vec![pos2(x - 9.0 * z, edge), pos2(x + 9.0 * z, edge), pos2(at_seat.x.clamp(x - 14.0 * z, x + 14.0 * z), tip)], fill, Stroke::NONE));
+            // (From the side of it that's nearest to them.)
+            let w = 9.0 * z;
+            let (x, y) = (tail.x.clamp(r.left() + 18.0 * z, r.right() - 18.0 * z), tail.y.clamp(r.top() + 16.0 * z, r.bottom() - 16.0 * z));
+            let foot = if tail.y > r.bottom() {
+                [pos2(x - w, r.bottom() - 1.0), pos2(x + w, r.bottom() - 1.0)]
+            } else if tail.y < r.top() {
+                [pos2(x + w, r.top() + 1.0), pos2(x - w, r.top() + 1.0)]
+            } else if tail.x > r.right() {
+                [pos2(r.right() - 1.0, y + w), pos2(r.right() - 1.0, y - w)]
+            } else {
+                [pos2(r.left() + 1.0, y - w), pos2(r.left() + 1.0, y + w)]
+            };
+            p.add(egui::Shape::convex_polygon(vec![foot[0], foot[1], tail], fill, Stroke::NONE));
             p.galley(r.center() - g.size() / 2.0, g, ink.gamma_multiply(a));
         }
     }
@@ -2308,6 +2353,37 @@ pub(crate) fn dashed_circle(p: &egui::Painter, c: Pos2, r: f32, stroke: Stroke) 
 mod tests {
     use super::*;
     use pyr_poker::cards::parse_cards;
+
+    /// What a bot says is on the page whole, at every size of window and with any number of seats, and never on the name or the chips of whoever
+    /// says it, nor on their face. (Dec 25: "And so our hero takes the pot" was over who the hero was, and what they had.)
+    #[test]
+    fn a_bots_words_are_never_on_its_name() {
+        for (w, h) in [(700.0, 520.0), (900.0, 600.0), (1100.0, 700.0), (1290.0, 900.0), (1600.0, 1000.0), (2200.0, 1100.0), (1000.0, 1400.0)] {
+            for log in [0.0, 300.0] {
+                if w - log < 600.0 {
+                    continue;
+                }
+                let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
+                for n in 2..=9 {
+                    let (lay, area, _) = arranged(full, full.top() + 56.0, log, n, 0);
+                    let z = lay.k.max(1.0);
+                    for lines in 1..=3 {
+                        let size = vec2(250.0 + 26.0, lines as f32 * 18.5 + 16.0) * z;
+                        for seat in 1..n {
+                            let (r, tail) = words_at(&lay, seat, size, area);
+                            let (k, at) = (lay.k, lay.seat(seat) - vec2(0.0, 5.0 * lay.k));
+                            let plate = Rect::from_center_size(at + vec2(0.0, 66.0 * k), vec2(170.0, 54.0) * k);
+                            let face = Rect::from_center_size(at, vec2(80.0, 80.0) * k);
+                            let said = format!("{w} by {h}, log {log}, seat {seat} of {n}, {lines} lines: {r:?}");
+                            assert!(area.expand(1.0).contains_rect(r), "{said} isn't all on the page {area:?}");
+                            assert!(!r.intersects(plate) && !r.intersects(face), "{said} is over them, at {at:?}");
+                            assert!(!r.contains(tail) && r.distance_to_pos(tail) < 40.0 * z, "{said}: its tail's at {tail:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn my_hand_in_words() {

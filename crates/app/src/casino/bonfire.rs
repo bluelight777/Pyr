@@ -17,6 +17,11 @@ use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
 use crate::theme;
 
+/// Who the last fire's Grand Ember went to, and how much of it was theirs.
+fn last_won(d: &BonfireDraw) -> Option<(String, u64)> {
+    d.winners.iter().max_by_key(|w| w.chips).filter(|w| w.chips > 0).map(|w| (w.name.clone(), w.chips))
+}
+
 /// How often the Bonfire's asked for while the casino's open.
 const ASK_S: u64 = 6;
 /// The show's parts (seconds from its start): the fire lit, the Sparks, the Blazes, the Grand
@@ -155,6 +160,31 @@ impl PyrApp {
         p.text(pos2(x, n.bottom() + if small { 16.0 } else { 20.0 }), Align2::LEFT_CENTER, "chips in the fire", theme::bold_font(if small { 14.0 } else { 15.0 }), col::MUTED);
         if small {
             look::fill(&p, r.shrink(2.0), look::ROUND - 2.0, 1, |_, y| Color32::from_rgb(7, 7, 12).gamma_multiply(0.80 * ((y - 0.58) / 0.30).clamp(0.0, 1.0)));
+        }
+        // Who took the most of the last one: in the corner, over the smoke. (Someone real won it, and not long ago: that's what makes one
+        // want to be in the next.)
+        let won = v.last.as_ref().and_then(last_won);
+        // (Debug builds only: PYR_DEV_LAST_FIRE=Gonz:482000 stands in for one, to see it.)
+        #[cfg(debug_assertions)]
+        let won = won.or_else(|| std::env::var("PYR_DEV_LAST_FIRE").ok().and_then(|v| v.split_once(':').and_then(|(n, c)| Some((n.to_string(), c.parse().ok()?)))));
+        if let Some((who, chips)) = won {
+            let room = r.width() * 0.40;
+            let (big, small_f) = (theme::bold_font(if small { 14.5 } else { 16.0 }), theme::bold_font(12.0));
+            let won = format!("+{}", chips_text(chips));
+            let ww = p.layout_no_wrap(won.clone(), big.clone(), col::GOLD2).size().x;
+            let name = super::lobby::fitted(&p, &who, big.clone(), Color32::WHITE, room - ww - 8.0, 1);
+            let (gw, gh) = (name.size().x + 8.0 + ww, name.size().y);
+            let head = p.layout_no_wrap("LAST FIRE WENT TO".to_string(), small_f, Color32::from_white_alpha(200));
+            let wide = gw.max(head.size().x);
+            let plate = Rect::from_min_max(pos2(r.right() - 18.0 - wide - 24.0, r.top() + 14.0), pos2(r.right() - 18.0, r.top() + 14.0 + 17.0 + gh + 15.0));
+            look::fill(&p, plate, 11.0, 1, |_, _| Color32::from_rgba_unmultiplied(9, 6, 9, 168));
+            look::rim(&p, plate, 11.0, 1.0, |_, out, _| super::mix(EMBER, FLAME, 0.5 - 0.5 * out.y).gamma_multiply(0.55));
+            p.galley(pos2(plate.left() + 12.0, plate.top() + 7.0), head, Color32::WHITE);
+            let y = plate.top() + 23.0;
+            let nx = plate.left() + 12.0;
+            let nw = name.size().x;
+            p.galley(pos2(nx, y), name, Color32::WHITE);
+            p.text(pos2(nx + nw + 8.0, y), Align2::LEFT_TOP, &won, big, col::GOLD2);
         }
         // The clock.
         let left = v.ms_left.saturating_sub(at.elapsed().as_millis() as u64);
@@ -616,4 +646,20 @@ fn percent(x: f64) -> String {
 
 fn hexs(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyr_poker::net::BonfireWinner;
+
+    /// Who's named on the card: whoever the most of the last fire went to, whatever order they were drawn in; nobody for one nobody was in.
+    #[test]
+    fn the_last_fire_names_whoever_took_the_most() {
+        let w = |tier, name: &str, chips| BonfireWinner { tier, uid: name.into(), name: name.into(), chips, embers: 3 };
+        let mut d = BonfireDraw { round: 7, at_ms: 0, pool: 100_000, commit: [0; 32], seed: [0; 32], entries: vec![], winners: vec![], rollover: 0, extra: Default::default() };
+        assert_eq!(last_won(&d), None);
+        d.winners = vec![w(Tier::Spark, "Maanix", 2_000), w(Tier::Grand, "Gonz", 50_000), w(Tier::Blaze, "Windowlicker", 10_000)];
+        assert_eq!(last_won(&d), Some(("Gonz".into(), 50_000)));
+    }
 }

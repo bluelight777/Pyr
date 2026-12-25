@@ -748,6 +748,13 @@ And what he asked for the same day:
   positioning".
 - **The middle button scrolls** (`glide`): pressed and let go, the page goes after the mouse till the next click; held, till it's let go. Gonz: "I
   cannot middle-mouse scroll through my chats".
+- **What a morning's playing on Windows turned up** (Dec 25). Who's at a table: a bot was named as if it were somebody ("Blue, Ivy and 2 more is
+  playing now"), and so was I. A table's summary says which of the names are people's now (`TableSummary::people`; an older server doesn't, and
+  then it's how many there are): people by name, bots by how many, and a table I've a seat at is my seat to go back to, on the Poker Room's button,
+  in the lobby's row and in the list (`lobby::Company`). What a bot says goes over its head, not over its name and its chips (`table::words_at`,
+  tried at every size of window and number of seats). Baccarat's PLAYER and BANKER were their own colour on a glow of the same and couldn't be read:
+  they're cast in metal, as other titles are. The page I'm on, pressed again in the bar, goes back up to its top. And the Bonfire's card says who the
+  last one went to.
 
 0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
 pieces.

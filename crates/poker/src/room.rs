@@ -548,6 +548,7 @@ impl Room {
             average_pot: avg,
             hands_per_hour: hph,
             names: seated.iter().map(|s| s.name.clone()).collect(),
+            people: self.table.seats.iter().enumerate().filter(|(i, _)| !self.is_bot(*i)).filter_map(|(_, s)| s.as_ref().map(|s| s.player.clone())).collect(),
             owner: self.owner.clone(),
         }
     }

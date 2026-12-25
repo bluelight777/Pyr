@@ -157,7 +157,7 @@ const PICS: &[(&str, &[u8])] = pics![
     "rr-hoard-splash",
     "rr-grind-splash",
     "rr-cabaret-splash",
-    // The lobby (0.16.30): the games' posters, its wide cards, the hall behind it, the pages' heads, the small pieces.
+    // The lobby (0.16.29): the games' posters, its wide cards, the hall behind it, the pages' heads, the small pieces.
     "icons",
     "tier-medals",
     "chip-heaps",
