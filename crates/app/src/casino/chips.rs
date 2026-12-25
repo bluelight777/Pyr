@@ -36,6 +36,8 @@ fn picture(set: &str) -> &'static str {
     match set {
         "chips_neon" => "chips-neon",
         "chips_gold" => "chips-gold",
+        "chips_onyx" => "chips-onyx",
+        "chips_glass" => "chips-glass",
         _ => "chips-classic",
     }
 }
@@ -160,7 +162,7 @@ mod tests {
     #[test]
     fn the_pictures_hold_them_all() {
         let mut faces: Vec<Vec<u8>> = Vec::new();
-        for set in ["", "chips_neon", "chips_gold"] {
+        for set in ["", "chips_neon", "chips_gold", "chips_onyx", "chips_glass"] {
             let (_, data) = super::super::pics::bytes(picture(set)).expect("its picture");
             let img = image::load_from_memory(data).unwrap().to_rgba8();
             let s = img.height();

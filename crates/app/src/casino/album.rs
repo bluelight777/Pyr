@@ -167,6 +167,22 @@ impl Open {
     }
 }
 
+/// How a company's laid out in an album `w` wide: how much of it its name has beside its people (0: it's over them), how many of those to a row, and how wide
+/// each card is. (Eight in a row were too small to be read, in the window Pyr opens with.)
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Leaf {
+    beside: f32,
+    per: usize,
+    cw: f32,
+}
+
+fn leaf(w: f32, n: usize) -> Leaf {
+    let beside = if w >= 830.0 { 250.0 } else { 0.0 };
+    // (One more than two rows of four is five and four.)
+    let per = if w - beside < if n > 8 { 520.0 } else { 430.0 } { 3 } else if n > 8 { 5 } else { 4 };
+    Leaf { beside, per, cw: ((w - beside - (per - 1) as f32 * 12.0) / per as f32).min(196.0) }
+}
+
 /// The finest I've of somebody.
 fn finest(has: [u32; 3]) -> Option<Finish> {
     Finish::ALL.into_iter().rev().find(|f| has[*f as usize] > 0)
@@ -196,7 +212,7 @@ impl PyrApp {
             super::sharp::draw(&p, "store-hall", (0, 1), whole, (0.5, 0.4), 0.0, Color32::from_gray((60.0 * come) as u8));
             look::fill(&p, whole, 0.0, 1, |_, y| Color32::from_rgba_unmultiplied(10, 6, 12, (90.0 + 130.0 * y) as u8));
             ui.set_opacity(come);
-            let w = (whole.width() - 56.0).min(1_240.0);
+            let w = (whole.width() - 56.0).min(1_080.0);
             let left = whole.center().x - w / 2.0;
             let t = ui.input(|i| i.time);
             let p = ui.painter().clone();
@@ -214,38 +230,41 @@ impl PyrApp {
             let list = Rect::from_min_max(pos2(left, top + 74.0), pos2(left + w + 14.0, whole.bottom()));
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(list));
             self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("store-album-list").auto_shrink([false, false])).show(&mut inner, |ui| {
-                // (Eight to a row, where that leaves them big enough to be seen; four, where it doesn't.)
-                let per = if w >= 8.0 * 118.0 + 7.0 * 12.0 { 8 } else if w >= 4.0 * 118.0 + 3.0 * 12.0 { 4 } else { 3 };
                 for (i, set) in SETS.iter().enumerate() {
-                    ui.add_space(if i == 0 { 4.0 } else { 18.0 });
+                    ui.add_space(if i == 0 { 6.0 } else { 26.0 });
                     let them: Vec<&'static Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).collect();
-                    // (One more than a row holds sits in it with the rest, a little closer.)
-                    let per = if them.len() == per + 1 { per + 1 } else { per };
-                    let cw = (w - (per - 1) as f32 * 12.0) / per as f32;
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
-                    let p = ui.painter().clone();
+                    let Leaf { beside, per, cw } = leaf(w, them.len());
                     let here = them.iter().filter(|a| finest(v.purse.cards_of(a.key)).is_some()).count();
-                    let all = here == them.len();
-                    let g = p.layout_no_wrap(set.name.to_uppercase(), theme::display_font("bebas", 26.0), if all { col::WIN } else { col::GOLD2 });
-                    let mut x = r.left() + g.size().x + 14.0;
-                    p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, col::GOLD2);
-                    if all {
-                        crate::icons::tick(&p, Rect::from_center_size(pos2(x + 4.0, r.center().y), vec2(16.0, 16.0)), col::WIN);
-                        x += 24.0;
+                    // The company: beside its people, or over them.
+                    let from = ui.cursor().min;
+                    let p = ui.painter().clone();
+                    let wide = if beside > 0.0 { beside - 26.0 } else { w };
+                    let ink = if here == them.len() { col::WIN } else { col::GOLD2 };
+                    let name = fitted(&p, &set.name.to_uppercase(), theme::display_font("bebas", 32.0), ink, wide, 2);
+                    let mut y = from.y + 4.0;
+                    p.galley(pos2(from.x, y), name.clone(), ink);
+                    y += name.size().y + 4.0;
+                    let count = p.text(pos2(from.x, y + 11.0), Align2::LEFT_CENTER, format!("{here} of {}", them.len()), theme::bold_font(17.0), look::SAID);
+                    if here == them.len() {
+                        crate::icons::tick(&p, Rect::from_center_size(pos2(count.right() + 16.0, y + 11.0), vec2(16.0, 16.0)), col::WIN);
                     }
-                    let line = fitted(&p, &format!("{here} of {}. {}", them.len(), set.place), theme::font(15.0), look::QUIET, r.right() - x, 1);
-                    p.galley(pos2(x, r.center().y + 1.0 - line.size().y / 2.0), line, look::QUIET);
-                    ui.add_space(6.0);
+                    let bar = Rect::from_min_size(pos2(from.x, y + 28.0), vec2(wide.min(190.0), 10.0));
+                    look::progress(&p, bar, here as f32 / them.len() as f32, light_of(Some(i as u8)).0);
+                    let about = p.layout(format!("{}. {}", set.place, set.line), theme::font(15.0), look::QUIET, wide);
+                    p.galley(pos2(from.x, y + 50.0), about.clone(), look::QUIET);
+                    if beside == 0.0 {
+                        ui.add_space(y + 62.0 + about.size().y - from.y);
+                    }
                     for row in them.chunks(per) {
                         let high = cw * SHAPE + 38.0;
                         let (r, _) = ui.allocate_exact_size(vec2(w, high), Sense::hover());
                         for (k, who) in row.iter().enumerate() {
-                            let r = Rect::from_min_size(r.min + vec2(k as f32 * (cw + 12.0), 0.0), vec2(cw, high));
+                            let r = Rect::from_min_size(r.min + vec2(beside + k as f32 * (cw + 12.0), 0.0), vec2(cw, high));
                             if ui.is_rect_visible(r) {
                                 self.in_the_album(ui, s, v, &mut open, who, r, t as f32);
                             }
                         }
-                        ui.add_space(10.0);
+                        ui.add_space(8.0);
                     }
                 }
                 ui.add_space(30.0);
@@ -325,6 +344,19 @@ mod tests {
     fn the_finest_is_shown_and_four_are_offered() {
         assert_eq!((finest([0, 0, 0]), finest([3, 0, 0]), finest([9, 1, 0]), finest([0, 0, 1])), (None, Some(Finish::Plain), Some(Finish::Foil), Some(Finish::Gold)));
         assert_eq!((four_of([3, 3, 9]), four_of([4, 0, 0]), four_of([8, 4, 0])), (None, Some(Finish::Plain), Some(Finish::Foil)));
+    }
+
+    /// However wide the album is, a company's people are all in it, side by side with nothing over the edge, and big enough to see who they are.
+    #[test]
+    fn a_company_fits_its_leaf() {
+        for w in (300..1_400).step_by(10).map(|w| w as f32) {
+            for n in SETS.iter().enumerate().map(|(i, _)| avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).count()) {
+                let l = leaf(w, n);
+                assert!(l.beside + l.per as f32 * l.cw + (l.per - 1) as f32 * 12.0 <= w + 0.01, "{w}, {n}: {l:?}");
+                assert!(l.cw >= 84.0 && (w < 640.0 || l.cw >= 104.0), "{w}, {n}: {l:?}");
+                assert!(n.div_ceil(l.per) <= if w < 520.0 { 3 } else { 2 }, "{w}, {n}: {l:?}");
+            }
+        }
     }
 
     /// Everybody has a light of their company's own behind them.

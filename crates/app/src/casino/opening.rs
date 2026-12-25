@@ -369,6 +369,12 @@ impl PyrApp {
             if st.over() {
                 shut |= out || go;
             } else if st.things.is_some() && (page.clicked() || go || out) {
+                // (Its film with it, if the lid was still shut.)
+                if st.t < st.plan.burst
+                    && let Some(f) = &st.film
+                {
+                    f.go(st.plan.burst as f64);
+                }
                 st.t = st.plan.next(st.t);
             }
             ctx.request_repaint();

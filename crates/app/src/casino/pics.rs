@@ -164,6 +164,8 @@ const PICS: &[(&str, &[u8])] = pics![
     "chips-classic",
     "chips-neon",
     "chips-gold",
+    "chips-onyx",
+    "chips-glass",
     "dealer-button",
     "poker-floor",
     "table-roulette",

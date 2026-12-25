@@ -73,6 +73,13 @@ impl Scene {
         (!matches!(seen.state, State::Starting | State::Failed(_))).then_some(seen.at as f64 / 1e6)
     }
 
+    /// On to `at` seconds into it.
+    pub fn go(&self, at: f64) {
+        if let Some(p) = self.player.lock().as_ref() {
+            p.go_to((at * 1e6) as i64);
+        }
+    }
+
     /// It can't be played here, or has been let go of.
     pub fn failed(&self) -> bool {
         self.player.lock().as_ref().is_none_or(|p| matches!(p.seen().state, State::Failed(_)))
