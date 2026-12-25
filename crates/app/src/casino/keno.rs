@@ -329,11 +329,10 @@ impl PyrApp {
         }
         // The bet (right-click it for the least).
         let color = if bet > super::chips_now(s) { col::LOSE } else { col::GOLD2 };
-        if let Some(br) = self.rack_and_bet(ui, cb, x, top_chip, format!("Bet {}", chips_text(bet)), color) {
-            let bresp = ui.interact(br.expand2(vec2(6.0, 8.0)), ui.id().with("kn-bet"), Sense::click());
-            if bresp.on_hover_text("Right-click: back to 1").secondary_clicked() && !busy {
-                self.poker.casino.keno.chips = 1;
-            }
+        let br = self.rack_and_bet(ui, cb, x, top_chip, format!("Bet {}", chips_text(bet)), color);
+        let bresp = ui.interact(br.expand2(vec2(6.0, 4.0)), ui.id().with("kn-bet"), Sense::click());
+        if bresp.on_hover_text("Right-click: back to 1").secondary_clicked() && !busy {
+            self.poker.casino.keno.chips = 1;
         }
     }
 }

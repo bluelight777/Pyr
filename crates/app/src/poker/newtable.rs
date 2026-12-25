@@ -286,7 +286,8 @@ fn card(ui: &mut egui::Ui, w: f32, who: Option<&persona::Persona>, taken: &[Stri
         }
     };
     p.text(r.left_top() + vec2(64.0, 9.0), Align2::LEFT_TOP, name, theme::bold_font(15.5), look::SAID.gamma_multiply(fade));
-    let g = p.layout(line, theme::font(13.0), look::QUIET.gamma_multiply(fade), w - 76.0);
+    // (Two lines of it, whole: on a narrow page a third was over the card's edge.)
+    let g = crate::casino::lobby::whole(p, &crate::casino::lobby::clauses(&line), theme::font(13.0), look::QUIET.gamma_multiply(fade), w - 76.0, 2);
     p.galley(r.left_top() + vec2(64.0, 29.0), g, look::QUIET);
     resp.on_hover_cursor(if sitting { egui::CursorIcon::Default } else { egui::CursorIcon::PointingHand }).clicked()
 }

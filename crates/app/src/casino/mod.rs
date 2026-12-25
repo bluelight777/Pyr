@@ -103,6 +103,21 @@ pub fn table_chips(min_bet: u64, max_bet: u64) -> (u64, u64) {
 const CELL: f32 = 52.0;
 const MIN_CELL: f32 = 10.0 * CELL / 22.0;
 
+/// How big the bet's words are under the chips, on a bar with no room for them beside those.
+const BELOW: f32 = 16.0;
+
+/// `n` chips with the bet's words (`words` big) under them, in `room` along a bar: how wide a chip's cell is, how far the chips go up from where they'd be by
+/// themselves, and how far under the bar's middle the words begin. `None` where the chips would be too small to press, or the words don't fit.
+fn rack_over_words(room: f32, n: f32, words: egui::Vec2) -> Option<(f32, f32, f32)> {
+    let cell = (room / n).min(40.0);
+    (cell >= MIN_CELL && words.x <= room).then(|| {
+        // (A chip by itself has its middle 4 over the bar's; and the one that's picked is 6 higher than the rest.)
+        let r = cell * 22.0 / CELL;
+        let top = -(2.0 * r + 3.0 + words.y) / 2.0 + 2.0;
+        (cell, -(top + r) - 4.0, top + 2.0 * r + 3.0)
+    })
+}
+
 /// The bets Reel Row's and Ember Dragon's spins can be at this house: to 100,000 where it takes
 /// them (`big_slot_bets`, 0.13.4), else to 10,000.
 pub fn slot_bets(s: &ServerView) -> &'static [u64] {
@@ -1081,33 +1096,36 @@ impl PyrApp {
     /// A game's rack of chips and its bet in words, in the room its controls leave left of
     /// their buttons (`right`: the leftmost button's edge, less its gap). As 0.13.28 lays it out:
     /// each chip has a cell 52 wide at most (22 a side and 8 between), narrower to fit the room;
-    /// the words go beside the chips while the cells can still be 33 wide, else the chips have
-    /// the room to themselves; and a chip is never under 10 a side. Where even that doesn't fit
+    /// the words go beside the chips while the cells can still be 33 wide, else under them, both a
+    /// little smaller; and a chip is never under 10 a side. Where even that doesn't fit
     /// (0.13.28's chips ran under the buttons then), the rack and the words sit on a tray of
     /// their own over the controls' left end: never one over the other. Returns where the words
     /// went.
-    pub fn rack_and_bet(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, max_chip: u64, text: String, color: Color32) -> Option<Rect> {
+    pub fn rack_and_bet(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, max_chip: u64, text: String, color: Color32) -> Rect {
         self.rack_and_bet_from(ui, bar, right, (1, max_chip), text, color)
     }
 
     /// The same with the rack's chips from `range.0` to `range.1` (a table's, see `table_chips`).
-    pub fn rack_and_bet_from(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, range: (u64, u64), text: String, color: Color32) -> Option<Rect> {
+    pub fn rack_and_bet_from(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, range: (u64, u64), text: String, color: Color32) -> Rect {
         let at = pos2(bar.left() + 16.0, bar.center().y - 26.0);
         let room = right - 10.0 - at.x;
         let n = CHIPS.iter().filter(|v| (range.0..=range.1).contains(*v)).count().max(1) as f32;
-        let galley = ui.painter().layout_no_wrap(text, theme::bold_font(16.0), color);
+        let galley = ui.painter().layout_no_wrap(text.clone(), theme::bold_font(16.0), color);
         let words = galley.size().x;
         let beside = ((room - 18.0 - words) / n).min(CELL);
-        let alone = (room / n).min(CELL);
         if beside >= 33.0 {
             self.chip_rack(ui, at, range, beside);
             let r = Rect::from_min_size(pos2(right - 10.0 - words, bar.center().y - galley.size().y / 2.0), galley.size());
             ui.painter().galley(r.min, galley, color);
-            return Some(r);
+            return r;
         }
-        if alone >= MIN_CELL {
-            self.chip_rack(ui, at, range, alone);
-            return None;
+        // (0.16.29: how much I was betting was said nowhere, here.)
+        let below = ui.painter().layout_no_wrap(text, theme::bold_font(BELOW), color);
+        if let Some((cell, up, down)) = rack_over_words(room, n, below.size()) {
+            self.chip_rack(ui, at - vec2(0.0, up), range, cell);
+            let r = Rect::from_min_size(pos2(at.x, bar.center().y + down), below.size());
+            ui.painter().galley(r.min, below, color);
+            return r;
         }
         // The tray: the chips full size, the words beside them.
         let tray = Rect::from_min_size(pos2(bar.left(), bar.top() - 8.0 - 60.0), vec2(16.0 + n * CELL - 8.0 + 18.0 + words + 16.0, 60.0));
@@ -1116,7 +1134,7 @@ impl PyrApp {
         self.chip_rack(ui, at, range, CELL);
         let r = Rect::from_min_size(pos2(tray.right() - 16.0 - words, tray.center().y - galley.size().y / 2.0), galley.size());
         ui.painter().galley(r.min, galley, color);
-        Some(r)
+        r
     }
 
     /// The rack of chips to bet with (those from `range.0` to `range.1`), from `at` (its top
@@ -1533,6 +1551,28 @@ mod rack_tests {
         c.plinko.dropped(o);
         let wait = (c.after_a_round() - rise::AFTER_A_ROUND).as_secs_f32();
         assert!((1.7..2.0).contains(&wait), "{wait}");
+    }
+
+    /// (Dec 25, Keno in a window 1600 wide: eight chips, nine buttons, and nothing said of the bet.) On a bar that hasn't room for the words beside the chips
+    /// they're under them, on the bar: whatever's bet, however many chips.
+    #[test]
+    fn the_bets_always_said() {
+        for n in [5.0, 7.0, 8.0] {
+            for wide in [40.0, 80.0, 120.0, 180.0] {
+                let words = vec2(wide, 20.0);
+                for room in (100..460).step_by(3).map(|r| r as f32) {
+                    let Some((cell, up, down)) = rack_over_words(room, n, words) else {
+                        assert!(room < n * MIN_CELL || room < wide, "{room} for {n} chips and {wide}: neither beside, nor under, nor a tray");
+                        continue;
+                    };
+                    let (r, middle) = (cell * 22.0 / CELL, -4.0 - up);
+                    assert!(n * cell <= room + 0.01 && r >= 9.99, "{n} chips {cell} wide each in {room}");
+                    assert!(middle + r + 2.0 <= down, "{room}: the words begin at {down}, the chips end at {}", middle + r);
+                    // (The bar is 70 high; the picked one's ring may touch its rim.)
+                    assert!(down + words.y <= 33.0 && middle - r - 6.0 - 4.0 >= -37.0, "{room}: from {} to {}", middle - r - 10.0, down + words.y);
+                }
+            }
+        }
     }
 
     #[test]

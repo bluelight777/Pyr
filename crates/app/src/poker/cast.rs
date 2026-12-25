@@ -797,7 +797,8 @@ impl PyrApp {
                     self.play_as(s, None);
                 }
             }
-            let words = p.layout(WORLD.join("\n"), theme::font(16.0), col::TEXT, (w - 330.0).max(300.0));
+            // (A line that's easy to read on a wide page, and all of a narrow one.)
+            let words = p.layout(WORLD.join("\n"), theme::font(16.0), col::TEXT, (w - 330.0).max(w.min(640.0)));
             let list_top = top + 54.0 + words.size().y + 16.0;
             p.galley(pos2(left, top + 52.0), words, col::TEXT);
             let list = Rect::from_min_max(pos2(left, list_top), pos2(left + w + 14.0, whole.bottom()));

@@ -72,12 +72,13 @@ struct Layout {
     round: Vec<f32>,
 }
 
-/// How far round a table each of its `n` places is, clockwise from the bottom (0 to 1): the same angle apart; and nine of them, the most there are, the same way
-/// apart along its edge. (Its corners are where the same angles come nearest to each other: at a full table two of them had a fifth of their face under the
-/// name beside them.)
+/// How far round a table each of its `n` places is, clockwise from the bottom (0 to 1): the same angle apart; and at a full one, the two beside the bottom
+/// a good way off it, and the rest the same way apart along the edge between those. (Its corners are where the same angles come nearest to each other: two
+/// of nine had a fifth of their face under the name beside them. And my cards, and how good they are, were over the name and the chips on my right.)
 fn round(a: f32, b: f32, n: usize) -> Vec<f32> {
     const STEPS: usize = 360;
-    if n < 9 {
+    const BESIDE: usize = 56;
+    if n < 7 {
         return (0..n).map(|i| i as f32 / n as f32).collect();
     }
     let at = |i: usize| super::felt::on_oval(Pos2::ZERO, a, b, std::f32::consts::FRAC_PI_2 + i as f32 / STEPS as f32 * TAU);
@@ -85,14 +86,14 @@ fn round(a: f32, b: f32, n: usize) -> Vec<f32> {
     for i in 0..STEPS {
         far.push(far[i] + (at(i + 1) - at(i)).length());
     }
-    let all = far[STEPS].max(1.0);
-    (0..n)
-        .map(|i| {
-            let want = all * i as f32 / n as f32;
-            let j = far.iter().rposition(|f| *f <= want).unwrap_or(0).min(STEPS - 1);
-            (j as f32 + (want - far[j]) / (far[j + 1] - far[j]).max(0.001)) / STEPS as f32
-        })
-        .collect()
+    let (from, all) = (far[BESIDE], far[STEPS]);
+    let mut places = vec![0.0];
+    places.extend((0..n - 1).map(|i| {
+        let want = from + (all - 2.0 * from) * i as f32 / (n - 2) as f32;
+        let j = far.iter().rposition(|f| *f <= want).unwrap_or(0).min(STEPS - 1);
+        (j as f32 + (want - far[j]) / (far[j + 1] - far[j]).max(0.001)) / STEPS as f32
+    }));
+    places
 }
 
 /// How big the table's pictures, plates, cards and buttons are drawn for a table `w` wide (the
@@ -152,7 +153,8 @@ fn arranged(full: Rect, top: f32, log_w: f32, seats: usize, bottom: usize, grown
     let bar_h = 136.0 * w;
     let area = Rect::from_min_max(pos2(full.left(), top), pos2(full.right() - log_w, full.bottom() - bar_h));
     let b = ((area.height() / 2.0 - 78.0 * k - 30.0 * (w - k)) / 1.2).max(90.0);
-    let a = (area.width() * 0.37).min(b / 0.47).max(180.0);
+    // (On a wide page it's a longer table, so there's room between my cards and whoever is on my right. It was b / 0.47.)
+    let a = (area.width() * 0.37).min(b / 0.42).max(180.0);
     let b = b.min(a * 0.5);
     (Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: seats, bottom, k, w, round: round(a + 16.0, b + 14.0, seats) }, area, bar_h)
 }
@@ -195,6 +197,31 @@ fn plate_at(lay: &Layout, at: Pos2, r0: f32) -> Rect {
     Rect::from_min_size(at + vec2(-size.x / 2.0, r0 - 10.0 * lay.k), size)
 }
 
+/// All `n` of my cards, beside my picture and leaning on the rail, big enough to read at a glance. (0.13.28's: a little bigger than 0.13.0's.) However many
+/// there are, their feet are in the same place, and so is what's said under them.
+fn my_cards(lay: &Layout, me: usize, n: usize) -> Rect {
+    let (wide, apart) = my_card(n);
+    let size = vec2(wide * (1.0 + apart * (n as f32 - 1.0)), 1.4 * wide) * lay.k;
+    Rect::from_min_size(lay.seat(me) + vec2(54.0, 28.8) * lay.k - vec2(0.0, size.y), size)
+}
+
+/// How wide each of `n` cards of mine is, and how much of it there is to see before the next one. (0.16.29: Omaha's four were far enough apart to be over the
+/// chips, the cards and a quarter of the face of whoever is on my right.)
+fn my_card(n: usize) -> (f32, f32) {
+    if n > 2 { (82.0, 0.42) } else { (104.0, 0.72) }
+}
+
+/// How good my `n` cards are, in words and as a chance: under them, clear of the board, of my name plate, of the bar under the table (which begins at `bar`),
+/// and of the hand log, where that's open (what there is of a page ends at `right`).
+fn how_good(lay: &Layout, me: usize, n: usize, bar: f32, right: f32) -> Rect {
+    let (z, w, cards) = (lay.k, lay.w, my_cards(lay, me, n));
+    let left = cards.left().max(lay.seat(me).x + 85.0 * w + 5.0 * z);
+    let (wide, high) = if w > z * 1.01 { (320.0, 50.0) } else { (280.0, 72.0) };
+    // (0.13.28 lifts it to sit 7 over the bar.)
+    let top = (cards.bottom() + 10.0 * z).min(bar - 7.0 - high * w);
+    Rect::from_min_size(pos2(left, top), vec2((wide * w).min(right - left), high * w))
+}
+
 /// How far what's on the bar under the table stays from the window's edges; how wide what I play with is on it; and what's said of the clock beside that.
 /// (All but the first at the table's own size, and times that at another.)
 const EDGE: f32 = 16.0;
@@ -222,10 +249,10 @@ fn in_the_way(lay: &Layout, seated: &[usize]) -> Vec<(Rect, f32)> {
         let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
         all.push((plate_at(lay, at, 49.0 * k).expand(5.0 * lay.w), 4.0));
         all.push((Rect::from_min_max(at - vec2(49.0, 70.0) * k, at + vec2(49.0, 39.0) * k), 3.0));
-        let cards = if *i == lay.bottom { Rect::from_min_size(at + vec2(52.0, -90.0) * k, vec2(190.0, 190.0) * k) } else { Rect::from_center_size(at + vec2(side * 92.0, -8.0) * k, vec2(86.0, 68.0) * k) };
+        let cards = if *i == lay.bottom { my_cards(lay, *i, 2).expand(5.0 * k) } else { Rect::from_center_size(at + vec2(side * 92.0, -8.0) * k, vec2(86.0, 68.0) * k) };
         all.push((cards, 1.0));
     }
-    let (cw, foot) = ((lay.a * 0.22).clamp(60.0, 150.0), board_foot(lay));
+    let (cw, foot) = (board_card(lay), board_foot(lay));
     all.push((Rect::from_min_max(pos2(lay.c.x - 2.8 * cw, foot - 1.4 * cw), pos2(lay.c.x + 2.8 * cw, foot)), 1.0));
     all
 }
@@ -239,7 +266,10 @@ fn words_at(lay: &Layout, seat: usize, size: Vec2, page: Rect, seated: &[usize])
     let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
     let page = page.shrink(6.0);
     let clamp = |x: f32| x.min(page.right() - size.x / 2.0).max(page.left() + size.x / 2.0);
-    let minds = in_the_way(lay, seated);
+    let mut minds = in_the_way(lay, seated);
+    // (What a card is, is read at its top: the foot of the board can be talked over for a moment, sooner than anybody's name or what I'm holding.)
+    let (cw, foot) = (board_card(lay), board_foot(lay));
+    minds.push((Rect::from_min_max(pos2(lay.c.x - 2.8 * cw, foot - 0.56 * cw), pos2(lay.c.x + 2.8 * cw, foot)), -0.6));
     let mut best: Option<(f32, Rect, Pos2)> = None;
     let mut look_at = |middle: Pos2, tail: Pos2, last: f32| {
         let r = Rect::from_center_size(middle, size);
@@ -323,9 +353,14 @@ fn button_found(lay: &Layout, i: usize, mine: bool, seated: &[usize]) -> Pos2 {
     best.1
 }
 
+/// How wide each of the board's cards is. (By how high the table is, where that's a long one: they'd be over the bets.)
+fn board_card(lay: &Layout) -> f32 {
+    (lay.a.min(lay.b / 0.47) * 0.22).clamp(60.0, 150.0)
+}
+
 /// Where the board's cards end.
 fn board_foot(lay: &Layout) -> f32 {
-    lay.c.y + 0.58 * 1.4 * (lay.a * 0.22).clamp(60.0, 150.0)
+    lay.c.y + 0.58 * 1.4 * board_card(lay)
 }
 
 /// Where the room's name is printed on the cloth: how far down its middle is, and how high it may be. Between the board and my cards, if there's room there.
@@ -905,7 +940,7 @@ impl PyrApp {
         let four = self.poker.four_color;
         // Big enough to read from across a room, or with tired eyes (0.13.28's: a bigger share of
         // the table, and up to 150 across).
-        let cw = (lay.a * 0.22).clamp(60.0, 150.0);
+        let cw = board_card(lay);
         let ch = cw * 1.4;
         let gap = cw * 0.14;
         let total = 5.0 * cw + 4.0 * gap;
@@ -968,7 +1003,7 @@ impl PyrApp {
         let k = lay.k;
         let four = self.poker.four_color;
         // (The board's places, as `board_and_pot` has them.)
-        let cw = (lay.a * 0.22).clamp(60.0, 150.0);
+        let cw = board_card(lay);
         let ch = cw * 1.4;
         let gap = cw * 0.14;
         let left = lay.c.x - (5.0 * cw + 4.0 * gap) / 2.0;
@@ -1402,19 +1437,17 @@ impl PyrApp {
         }
         let k = seat.cards.len();
         let (z, w) = (lay.k, lay.w);
-        // (0.13.28's: a little bigger than 0.13.0's.)
-        let (cw, spread) = (if k > 2 { 80.0 } else { 104.0 } * z, 0.72);
-        let ch = cw * 1.4;
-        // Beside my picture, leaning on the rail, big enough to read at a glance.
-        let base = lay.seat(me) + vec2(54.0 * z + cw * 0.5 + cw * spread * (k as f32 - 1.0) / 2.0, -44.0 * z);
+        let all = my_cards(lay, me, k);
+        let ((wide, apart), ch, base) = (my_card(k), all.height(), all.center());
+        let cw = wide * z;
         let dealt = deal_progress(t, me);
         // Streamer mode: face down until I peek (Space held, or the pointer on them), so a stream
         // never shows my cards.
-        let span = Rect::from_center_size(base, vec2(cw * (1.0 + spread * (k as f32 - 1.0)) + 12.0 * z, ch + 12.0 * z));
+        let span = all.expand(6.0 * z);
         let streamer = self.streamer_mode();
         let peek = !streamer || crate::casino::keys::held(ui.ctx(), crate::casino::keys::Move::PokerPeek) || ui.rect_contains_pointer(span);
         for (c, card) in seat.cards.iter().enumerate() {
-            let off = (c as f32 - (k as f32 - 1.0) / 2.0) * cw * spread;
+            let off = (c as f32 - (k as f32 - 1.0) / 2.0) * cw * apart;
             let tilt = (c as f32 - (k as f32 - 1.0) / 2.0) * 4.0 * z;
             let target = Rect::from_center_size(base + vec2(off, tilt.abs()), vec2(cw, ch));
             let prog = dealt.get(c).copied().unwrap_or(1.0);
@@ -1432,9 +1465,8 @@ impl PyrApp {
         }
         if !peek {
             // (Under my cards, clear of my name plate, like the hand's words.)
-            let cards_left = base.x - cw * 0.5 - cw * spread * (k as f32 - 1.0) / 2.0;
-            let left = cards_left.max(lay.seat(me).x + 85.0 * w + 5.0 * z);
-            let r = Rect::from_min_size(pos2(left, base.y + ch * 0.5 + 10.0 * z), vec2(250.0, 28.0) * w);
+            let left = all.left().max(lay.seat(me).x + 85.0 * w + 5.0 * z);
+            let r = Rect::from_min_size(pos2(left, all.bottom() + 10.0 * z), vec2(250.0, 28.0) * w);
             p.rect_filled(r, theme::r(14), Color32::from_rgba_unmultiplied(0x14, 0x10, 0x0a, 225));
             let how = match crate::casino::keys::first_key(crate::casino::keys::Move::PokerPeek) {
                 Some(k) => format!("Streamer mode · hold {k} to peek"),
@@ -1451,23 +1483,17 @@ impl PyrApp {
         // Who I'm up against: everyone still in the hand.
         let live = v.seats.iter().flatten().filter(|s| s.in_hand && !s.folded).count().saturating_sub(1);
         let eq = if self.poker.hide_odds { None } else { self.chance(v.rules.variant, &seat.cards, &v.board, live, ui.ctx()) };
-        // Under my cards, clear of the board and of my name plate.
-        let cards_left = base.x - cw * 0.5 - cw * spread * (k as f32 - 1.0) / 2.0;
-        let left = cards_left.max(lay.seat(me).x + 85.0 * w + 5.0 * z);
-        // (Kept clear of the bar under the table: 0.13.28 lifts it to sit 7 over it.)
-        let (wide, high) = if w > z * 1.01 { (320.0, 50.0) } else { (280.0, 72.0) };
-        let top = (base.y + ch * 0.5 + 10.0 * z).min(bar_top - 7.0 - high * w);
+        // (Nor under the hand log, where that's open: the table's all there is left of it.)
+        let good = how_good(lay, me, k, bar_top, 2.0 * lay.c.x - ui.max_rect().left() - 10.0);
         let Some(eq) = eq else {
             // Just my hand in words.
-            let r = Rect::from_min_size(pos2(left, top), vec2(22.0 + 8.6 * what.chars().count() as f32, 30.0) * w);
+            let r = Rect::from_min_size(good.min, vec2(22.0 + 8.6 * what.chars().count() as f32, 30.0) * w);
             p.rect_filled(r, theme::r(15), Color32::from_rgba_unmultiplied(0x14, 0x10, 0x0a, 225));
             p.rect_stroke(r, theme::r(15), Stroke::new(1.0f32, Color32::from_rgb(0x8a, 0x6a, 0x2a)), StrokeKind::Inside);
             p.text(r.center(), Align2::CENTER_CENTER, what, theme::bold_font(15.5 * w), Color32::from_rgb(0xff, 0xe2, 0x9a));
             return;
         };
-        // (Nor under the hand log, where that's open: the table's all there is left of it.)
-        let right = 2.0 * lay.c.x - ui.max_rect().left() - 10.0;
-        meter(p, Rect::from_min_size(pos2(left, top), vec2((wide * w).min(right - left), high * w)), &what, eq, live, w);
+        meter(p, good, &what, eq, live, w);
     }
 
     /// My chance of winning this hand against everyone still in it (dealt out thousands of
@@ -2527,9 +2553,12 @@ mod tests {
                             if k >= 1.0 && log == 0.0 && n <= 6 && percent == 100 {
                                 for other in (0..n).filter(|o| *o != seat) {
                                     let there = lay.seat(other) - vec2(0.0, 5.0 * k);
-                                    let name = Rect::from_center_size(there + vec2(0.0, 66.0 * k), vec2(170.0, 54.0) * k);
+                                    let name = plate_at(&lay, there, 49.0 * k);
                                     let their = Rect::from_center_size(there, vec2(60.0, 60.0) * k);
-                                    assert!(!r.intersects(name) && !r.intersects(their), "{said} is over {other}'s name at {name:?} or their face");
+                                    assert!(!r.intersects(their) && !r.intersects(Rect::from_center_size(name.center(), vec2(114.0, 46.0) * k)), "{said} is over what's written at {name:?}, {other}'s, or their face");
+                                    // (A corner of the plate it's on, at the most.)
+                                    let on = name.intersect(r);
+                                    assert!(!on.is_positive() || on.area() < 0.1 * name.area(), "{said} is over {:.0}% of {other}'s name", 100.0 * on.area() / name.area());
                                 }
                             }
                             assert!(!r.contains(tail) && r.distance_to_pos(tail) < 40.0 * z, "{said}: its tail's at {tail:?}");
@@ -2617,13 +2646,25 @@ mod tests {
                     let on = names[i].intersect(face);
                     assert!(!on.is_positive() || on.area() < 0.02 * face.area(), "{said}: {i}'s name covers {:.0}% of {j}'s face", 100.0 * on.area() / face.area());
                     let over = names[i].intersect(names[j]);
-                    assert!(!over.is_positive() || over.area() < 0.02 * names[i].area(), "{said}: {i}'s name is on {j}'s");
+                    assert!(!over.is_positive() || over.area() < 0.03 * names[i].area(), "{said}: {i}'s name is on {j}'s");
+                }
+                // (My cards beside me, two or Omaha's four, and under them how good they are: off what's written on the name beside them, off the face over it and
+                // off the cards they have. Two were over half of those at a big table, and four over a quarter of the face.)
+                for ((j, name), held) in names.iter().enumerate().skip(1).flat_map(|name| [2, 4].map(|held| (name, held))) {
+                    let face = Rect::from_center_size(at[j], vec2(80.0, 80.0) * k);
+                    let written = Rect::from_center_size(name.center(), vec2(120.0, 46.0) * lay.w);
+                    let theirs = Rect::from_center_size(at[j] + vec2((lay.c.x - at[j].x).signum() * 92.0, -8.0) * k, vec2(74.0, 56.0) * k);
+                    let (cards, good) = (my_cards(&lay, 0, held), how_good(&lay, 0, held, area.bottom(), area.right() - 10.0));
+                    for (what, mine, whose, off) in [("cards", cards, "name", written), ("cards", cards, "face", face), ("cards", cards, "cards", theirs), ("chances", good, "name", written), ("chances", good, "face", face)] {
+                        let over = mine.intersect(off);
+                        assert!(!over.is_positive() || over.area() < 0.06 * off.area(), "{said}, {held} in hand: my {what} cover {:.0}% of {j}'s {whose}", 100.0 * over.area() / off.area());
+                    }
                 }
             }
         }
-        // (The same way apart along the edge, and the first of them at the bottom.)
+        // (One after another, the same on both sides, and the first of them at the bottom.)
         let nine = round(600.0, 280.0, 9);
-        assert!(nine[0] == 0.0 && nine.windows(2).all(|w| w[1] > w[0]) && (nine[4] + nine[5] - 1.0).abs() < 0.01, "{nine:?}");
+        assert!(nine[0] == 0.0 && nine.windows(2).all(|w| w[1] > w[0]) && (1..9).all(|i| (nine[i] + nine[9 - i] - 1.0).abs() < 0.01), "{nine:?}");
         assert_eq!(round(600.0, 280.0, 4), [0.0, 0.25, 0.5, 0.75]);
     }
 

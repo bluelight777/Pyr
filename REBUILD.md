@@ -854,8 +854,12 @@ And what he asked for the same day:
   - *Giving chips to somebody in a voice channel* with the casino made bigger opened over the channels: a page's place is each viewport's own (`look::page`).
     (Putting that right, I had egui asked who's asking with its data in hand, which stops it for ever. A test that never ended told of it, and another now
     looks through all of the app for the like.)
-  - *Nine at a table*, as every tournament sits them: two of them had a fifth of their face under the name beside them. They're the same way apart along its
-    edge (`table::round`). A tournament's card in a narrower window wrote what it costs over what it is; two levels in one go are one moment, with what both
+  - *Nine at a table*, as every tournament sits them: two of them had a fifth of their face under the name beside them. The two beside whoever is at the bottom are further off, and the rest the same way apart along its
+    edge (`table::round`); on a wide page the table is a longer one, and Omaha's four cards are closer together (`my_card`): nothing of mine is over anybody's
+    name, face or cards, in any window, at any size, with two to nine at the table (`everybody_has_room_of_their_own`).
+  - *How much I'm betting* was said nowhere on a bar that hadn't room for it beside the chips: Keno's, in a window 1600 wide. It's under them there
+    (`rack_over_words`).
+  - A tournament's card in a narrower window wrote what it costs over what it is; two levels in one go are one moment, with what both
     paid; and where a bet and the dealer's button go is worked out once for a table, not in every frame (`table::placed`).
   - Looking at all that in Pyr's window as it first opens, the casino at 150%: a window of it was as wide as it had ever been, on a page that had got narrower
     too; "80 XP t…", "Who will yo…" and the like are said in fewer words, all of them whole (`lobby::{whole, clauses}`).
