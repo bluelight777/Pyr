@@ -566,13 +566,26 @@ pub fn small(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, near: 
     framed(p, who, at, r0, ring, 4.0, near);
 }
 
+/// Which of their small pictures goes in a ring `r0` across the half.
+fn small_cut(ctx: &egui::Context, r0: f32) -> Cut {
+    Cut::Small(step(r0 * 1.06 * ctx.pixels_per_point()))
+}
+
+/// Everybody's small picture got ready for the list of them, in every frame somebody may be about to open it. (Blue, of the Skins page: "can you make them there
+/// before I get there, so it just looks smooth".)
+pub fn everybody_ready(ctx: &egui::Context) {
+    for who in &avatars::ALL {
+        let _ = tex(ctx, who.key, small_cut(ctx, 47.0));
+    }
+}
+
 /// The same, their ring `wide` across.
 pub fn framed(p: &Painter, who: &Avatar, at: Pos2, r0: f32, ring: Color32, wide: f32, near: f32) {
     p.circle_filled(at + vec2(0.0, 2.0), r0 + wide, Color32::from_black_alpha(110));
     room(p, at, r0, near, 0.0);
     look::ring(p, at, r0 + 0.75 * wide + near, wide + near, ring);
     let ctx = p.ctx();
-    let Some(tex) = tex(ctx, who.key, Cut::Small(step(r0 * 1.06 * ctx.pixels_per_point()))) else { return };
+    let Some(tex) = tex(ctx, who.key, small_cut(ctx, r0)) else { return };
     let big = r0 * (1.0 + 0.06 * near);
     let foot = at.y + r0 + (FOOT - 1.0) * big;
     let r = Rect::from_min_max(pos2(at.x - ACROSS * big / 2.0, foot - DOWN * big), pos2(at.x + ACROSS * big / 2.0, foot));
@@ -808,6 +821,10 @@ impl PyrApp {
                             if me {
                                 p.text(pos2(cr.center().x, cr.bottom() - 8.0), Align2::CENTER_CENTER, "You", theme::bold_font(13.5), col::GOLD);
                             }
+                            // (Pointed at: all of them's got ready, to be there when they're clicked.)
+                            if near > 0.6 {
+                                let _ = tex(ctx, who.key, Cut::Whole);
+                            }
                             if resp.on_hover_text(who.line).clicked() {
                                 self.poker.cast.one = Some(One::new(who, None));
                             }
@@ -815,6 +832,8 @@ impl PyrApp {
                     }
                 }
                 ui.add_space(30.0);
+                // (Those further down after the ones that are in sight.)
+                everybody_ready(ctx);
             });
         });
     }
@@ -875,7 +894,14 @@ impl PyrApp {
                 let breath = 0.5 + 0.5 * (t * 1.3).sin();
                 let r = Rect::from_min_max(place(c - fig / 2.0 - vec2(0.0, fig.y * 0.004 * breath)), foot + vec2(fig.x / 2.0 * one.near, 0.0)).translate(vec2(0.0, (1.0 - come) * 26.0));
                 let all = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-                p.image(art.id(), r, all, Color32::WHITE.gamma_multiply(come));
+                // (Close to, they go out softly at the stage's sides: they were cut off there in a straight line.)
+                let seen = r.intersect(view);
+                if seen.is_positive() {
+                    crate::casino::pics::lit_by(&p, art, r, seen, |u, _| {
+                        let x = seen.left() + u * seen.width();
+                        Color32::WHITE.gamma_multiply(come * sm((x - view.left()) / 56.0) * sm((view.right() - x) / 56.0))
+                    });
+                }
                 if plated(who) {
                     // (The light's where the pointer is, while it's on them.)
                     let to = resp.hover_pos().map_or(0.5 + 0.42 * (t * 0.6).sin(), |q| ((q.x - r.left()) / r.width()).clamp(-0.2, 1.2));
@@ -911,6 +937,11 @@ impl PyrApp {
                 button(ui, r, ("by", by), if by < 0 { "‹" } else { "›" }, false).on_hover_text(beside(who, by).name).clicked()
             };
             let (back, on) = (go_by(ui, -1, view.left() + 26.0), go_by(ui, 1, view.right() - 26.0));
+            // (Both of them are got ready while this one's looked at: the stage was empty for a moment each time.)
+            if art.is_some() {
+                [-1, 1].map(|by| tex(ctx, beside(who, by).key, Cut::Whole));
+                everybody_ready(ctx);
+            }
             let (left, right) = ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowLeft), i.consume_key(Modifiers::NONE, Key::ArrowRight)));
             if back || left {
                 go = Some(beside(who, -1));

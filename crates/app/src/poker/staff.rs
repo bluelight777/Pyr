@@ -210,7 +210,7 @@ impl PyrApp {
         let mut give = false;
         let sending = self.poker.gift_sent.is_some();
         let wide = crate::compact::popup_width(ctx, 400.0, 24.0);
-        crate::casino::look::win(ctx, "gift-box", &format!("Give chips to {name}"), wide, &mut open, |w| w.anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]), |ui| {
+        crate::casino::look::dialog(ctx, "gift-box", &format!("Give chips to {name}"), wide, &mut open, |ui| {
                 let Some(left) = left else {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -402,7 +402,7 @@ impl PyrApp {
         let mut g = g;
         let mut open = true;
         let mut send = false;
-        crate::casino::look::win(ctx, "prize-box", "Drop a prize box", 480.0, &mut open, |w| w.default_pos(ctx.content_rect().center() - egui::vec2(264.0, 170.0)), |ui| {
+        crate::casino::look::dialog(ctx, "prize-box", "Drop a prize box", 480.0, &mut open, |ui| {
             ui.label(RichText::new("Whoever wins the hand it lands on opens it, a person or a bot (a bot's chips go on its stack).").color(crate::casino::look::QUIET));
             ui.add_space(6.0);
             ui.horizontal(|ui| chips_box(ui, &mut g.chips, left));

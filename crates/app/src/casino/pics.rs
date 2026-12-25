@@ -404,6 +404,12 @@ pub fn cover(p: &egui::Painter, ctx: &egui::Context, name: &str, r: Rect, max_px
 /// at its sides, or lit from somewhere.
 pub fn lit(p: &egui::Painter, ctx: &egui::Context, name: &str, whole: Rect, r: Rect, max_px: u32, c: impl Fn(f32, f32) -> Color32) -> bool {
     let Some(t) = tex(ctx, name, max_px) else { return false };
+    lit_by(p, &t, whole, r, c);
+    true
+}
+
+/// The same, of a picture that's at hand.
+pub fn lit_by(p: &egui::Painter, t: &TextureHandle, whole: Rect, r: Rect, c: impl Fn(f32, f32) -> Color32) {
     const ACROSS: u32 = 28;
     const DOWN: u32 = 14;
     let mut m = egui::Mesh::with_texture(t.id());
@@ -421,7 +427,6 @@ pub fn lit(p: &egui::Painter, ctx: &egui::Context, name: &str, whole: Rect, r: R
         }
     }
     p.add(egui::Shape::mesh(m));
-    true
 }
 
 /// Like [`cover`], its corners rounded by `radius`, cut about `focus` (a fraction of the

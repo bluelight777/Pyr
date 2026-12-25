@@ -265,6 +265,7 @@ impl PyrApp {
             crate::casino::look::move_light(ui.ctx(), ui.max_rect());
         }
         let whole = ui.max_rect();
+        crate::casino::look::set_page(ui.ctx(), whole);
         self.poker.casino.games_volume = st.settings.games_volume;
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
         cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.classic_cards);
@@ -809,7 +810,7 @@ impl PyrApp {
         let mut open = true;
         let mut create = false;
         // (Measured off 0.13.28: `newtable.rs`.)
-        look::win(ctx, "new-table", "New table", 640.0, &mut open, |w| w.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)), |ui| {
+        look::dialog(ctx, "new-table", "New table", 640.0, &mut open, |ui| {
             ui.label(RichText::new("Name").color(look::QUIET));
             ui.add(egui::TextEdit::singleline(&mut n.name).margin(egui::Margin::symmetric(12, 8)).font(theme::font(16.0)).char_limit(40).desired_width(f32::INFINITY));
             ui.add_space(8.0);

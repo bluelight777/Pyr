@@ -795,6 +795,36 @@ pub fn win<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, ope
     Some(inner)
 }
 
+fn page_id() -> egui::Id {
+    egui::Id::new("casino-page-rect")
+}
+
+/// Told by the casino's page, each frame: where it is.
+pub fn set_page(ctx: &egui::Context, r: Rect) {
+    let now = super::size::pass(ctx);
+    ctx.data_mut(|d| d.insert_temp(page_id(), (r, now)));
+}
+
+/// The casino's page while it's up, for what opens in the middle of it; the whole window where it isn't (chips are given from a server's members too).
+pub fn page(ctx: &egui::Context) -> Rect {
+    let now = super::size::pass(ctx);
+    ctx.data(|d| d.get_temp::<(Rect, u64)>(page_id())).filter(|k| k.1 + 1 >= now).map_or(ctx.content_rect(), |k| k.0)
+}
+
+/// A window that's to be answered before going on: in the middle of the page, which is dimmed behind it and hears nothing meanwhile. (They opened in the
+/// middle of all of Pyr, over the channels, with the lobby as bright as ever round them. A click beside one doesn't shut it: there may be a good deal
+/// filled in. Its cross does, and Esc.)
+pub fn dialog<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, inside: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    let (page, key) = (page(ctx), egui::Id::new(("casino-dialog", id)));
+    let come = coming(ctx, key.with("up"), 0.18);
+    egui::Area::new(key).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
+        ui.set_clip_rect(page);
+        ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::from_black_alpha((150.0 * come) as u8));
+        ui.interact(page, ui.id().with("beside"), Sense::click_and_drag());
+    });
+    win(ctx, id, name, width, open, |w| w.order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, page.center() - ctx.content_rect().center()), inside)
+}
+
 /// The room between a window's edge and what's in it.
 const IN: egui::Margin = egui::Margin { left: 24, right: 24, top: 16, bottom: 22 };
 

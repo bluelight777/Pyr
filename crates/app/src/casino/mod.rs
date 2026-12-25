@@ -1238,7 +1238,7 @@ impl PyrApp {
         }
         let mut open = true;
         let c = &s.poker.casino;
-        look::win(ctx, "every-round", "Every round, checked", 580.0, &mut open, |w| w.default_pos(ctx.content_rect().center() - vec2(314.0, 260.0)), |ui| {
+        look::win(ctx, "every-round", "Every round, checked", 580.0, &mut open, |w| w.default_pos(look::page(ctx).center() - vec2(314.0, 260.0)), |ui| {
             ui.label(RichText::new("Pyr Casino can't choose how a round comes out, and neither can you.").strong().size(15.0));
             ui.add_space(6.0);
             for line in [

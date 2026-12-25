@@ -782,6 +782,15 @@ And what he asked for the same day:
   Its bubble's lower than the margins its tail keeps to, and `f32::clamp` panics when its ends cross. `theme::within` keeps something between two sides
   whatever's between them; every other place a side of something was clamped to uses it. `PYR_DEV_NO_LINKS` (development builds) keeps what's clicked from
   opening a browser, for a Pyr that's clicked all over by a program.
+- **What the film of a table showed** (Dec 25). What a bot says hides the least there is to hide, of a dozen places round them (`table::words_at`, `in_the_way`):
+  off its own name, it was on the next one's. What I've bet is before me, on the side my cards aren't: "All in 3,955" was over the chips and their number.
+  All in, I'm not asked what to do when my turn comes. The pot's come over to whoever won it before a level's moment begins. The people there are to be are all
+  there when the list's opened, and the next one when they're turned to (`cast::everybody_ready`); every poster in the lobby once it's been up a moment. Somebody
+  looked at close to goes out softly at the sides. "Rabbit hunt" is in the casino's look. The forms (New table, New tournament, Which bot, Give chips, a prize
+  box) open in the middle of the casino's page with the rest dimmed (`look::dialog`): they were in the middle of all of Pyr, over the channels.
+- **A real update on Windows, its window where it was** (Dec 25, `pyr-lab/upd29/try.sh`: this version to the next from a website of one's own, on a desktop
+  nobody sees). Maximized, 1500 by 1000 in the bottom right corner and 1210 by 760 in the top left: each time the new one's window is the old one's to the
+  pixel, from before it's shown, and it's up five seconds after the press. Maximized, it's shown once it's drawn (nothing flashes by).
 - **What two outside readers found** (Dec 25; each checked in the code, fixed, and given a test that fails with the fault back).
   - *The middle button, up a long conversation*, ran on by itself: each 50 older messages that came put it at the top of them, which asked for 50 more.
     A list that glides is scrolled by the end of the pass now (`glide::list`: egui keeps a scroll for later, over whatever's come in since), and where

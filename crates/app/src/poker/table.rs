@@ -128,39 +128,87 @@ fn words_wide(lay: &Layout, seat: usize) -> f32 {
     if (lay.c.x - lay.seat(seat).x).abs() < 40.0 { 250.0 } else { 206.0 }
 }
 
-/// Where a bot's words go, `size` big, on this `page`: over their head (and what they've just done, or won, over it), a step away from whoever deals; where
-/// there's no room up there, beside their head, the side their cards aren't; or else under their name. And where its tail points. (0.16.29. They were on
-/// the name and the chips of whoever said them.)
-fn words_at(lay: &Layout, seat: usize, size: Vec2, page: Rect) -> (Rect, Pos2) {
+/// What isn't to be talked over at a table where these seats are taken, and how much each matters: everybody's name and chips the most, then their faces, whoever
+/// deals, my cards, the ones they show and the board.
+fn in_the_way(lay: &Layout, seated: &[usize]) -> Vec<(Rect, f32)> {
+    let k = lay.k;
+    let mut all = vec![(Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(104.0, 130.0) * k), 2.0)];
+    for i in seated {
+        let at = lay.seat(*i) - vec2(0.0, 5.0 * k);
+        let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
+        all.push((Rect::from_center_size(at + vec2(0.0, 66.0 * k), vec2(180.0, 64.0) * k), 4.0));
+        all.push((Rect::from_min_max(at - vec2(49.0, 70.0) * k, at + vec2(49.0, 39.0) * k), 3.0));
+        let cards = if *i == lay.bottom { Rect::from_min_size(at + vec2(52.0, -90.0) * k, vec2(190.0, 190.0) * k) } else { Rect::from_center_size(at + vec2(side * 92.0, -8.0) * k, vec2(86.0, 68.0) * k) };
+        all.push((cards, 1.0));
+    }
+    let (cw, foot) = ((lay.a * 0.22).clamp(60.0, 150.0), board_foot(lay));
+    all.push((Rect::from_min_max(pos2(lay.c.x - 2.8 * cw, foot - 1.4 * cw), pos2(lay.c.x + 2.8 * cw, foot)), 1.0));
+    all
+}
+
+/// Where a bot's words go, `size` big, on this `page`: over their head (and what they've just done, or won, over it); beside it, past what's on their shoulder or
+/// their cards; or under their name. And where its tail points. Of all those, a little to one side or the other, the one that hides the least of what matters
+/// at the table (`in_the_way`). (0.16.29. They were on the name and the chips of whoever said them; and then on somebody else's.)
+fn words_at(lay: &Layout, seat: usize, size: Vec2, page: Rect, seated: &[usize]) -> (Rect, Pos2) {
     let (k, s) = (lay.k, lay.seat(seat));
     let (at, r0) = (s - vec2(0.0, 5.0 * k), 49.0 * k);
     let side = if (lay.c.x - at.x).abs() < 40.0 { 1.0 } else { (lay.c.x - at.x).signum() };
-    let head = at.y - 1.42 * r0;
     let page = page.shrink(6.0);
     let clamp = |x: f32| x.min(page.right() - size.x / 2.0).max(page.left() + size.x / 2.0);
+    let minds = in_the_way(lay, seated);
+    let mut best: Option<(f32, Rect, Pos2)> = None;
+    let mut look_at = |middle: Pos2, tail: Pos2, last: f32| {
+        let r = Rect::from_center_size(middle, size);
+        if !page.expand(0.5).contains_rect(r) {
+            return;
+        }
+        let hides: f32 = minds.iter().map(|(m, much)| (m.right().min(r.right()) - m.left().max(r.left())).max(0.0) * (m.bottom().min(r.bottom()) - m.top().max(r.top())).max(0.0) / (k * k) * much).sum();
+        if best.is_none_or(|b| hides + last < b.0) {
+            best = Some((hides + last, r, tail));
+        }
+    };
     // Over their head.
-    let tail = pos2(at.x, head - 32.0 * k);
-    let mut r = Rect::from_center_size(pos2(clamp(at.x), tail.y - 11.0 * k - size.y / 2.0), size);
-    let deals = Rect::from_center_size(lay.stand() - vec2(0.0, 50.0 * k), vec2(104.0, 130.0) * k);
-    if r.intersects(deals) {
-        let x = if at.x < deals.center().x { deals.left() - 4.0 - size.x / 2.0 } else { deals.right() + 4.0 + size.x / 2.0 };
-        r = Rect::from_center_size(pos2(clamp(x), r.center().y), size);
+    let up = at.y - 1.42 * r0 - 32.0 * k;
+    for (n, off) in [0.0, 0.25, -0.25, 0.42, -0.42, 0.6, -0.6].into_iter().enumerate() {
+        let x = clamp(at.x + side * off * size.x);
+        let tail = pos2(theme::within(at.x, x - size.x / 2.0 + 20.0, x + size.x / 2.0 - 20.0), up);
+        look_at(pos2(x, up - 11.0 * k - size.y / 2.0), tail, 10.0 * n as f32);
     }
-    if r.top() >= page.top() {
-        return (r, pos2(theme::within(at.x, r.left() + 20.0, r.right() - 20.0), tail.y));
-    }
-    // Beside it, past what's on their shoulder; or past their cards, where that's whoever deals.
-    let y = (at.y - 0.45 * r0).max(page.top() + size.y / 2.0);
-    for (way, past) in [(-side, 34.0), (side, 112.0)] {
+    // Beside it.
+    for (n, (way, past)) in [(-side, 34.0), (side, 112.0)].into_iter().enumerate() {
         let x = at.x + way * (r0 + past * k);
-        let r = Rect::from_center_size(pos2(x + way * (11.0 * k + size.x / 2.0), y), size);
-        if page.contains_rect(r) && !r.intersects(deals) {
-            return (r, pos2(x, y));
+        for (m, off) in [0.0, -0.4, 0.4, -0.8, 0.8].into_iter().enumerate() {
+            let y = (at.y - 0.45 * r0 + off * size.y).max(page.top() + size.y / 2.0);
+            let tail = pos2(x, theme::within(at.y - 0.45 * r0, y - size.y / 2.0 + 12.0 * k, y + size.y / 2.0 - 12.0 * k));
+            look_at(pos2(x + way * (11.0 * k + size.x / 2.0), y), tail, 100.0 + 60.0 * n as f32 + 10.0 * m as f32);
         }
     }
     // Under their name, and the hand they showed.
-    let y = at.y + r0 + 72.0 * k;
-    (Rect::from_center_size(pos2(clamp(at.x), y + 11.0 * k + size.y / 2.0), size), pos2(at.x, y))
+    let down = at.y + r0 + 72.0 * k;
+    for (n, off) in [0.0, 0.3, -0.3].into_iter().enumerate() {
+        let x = clamp(at.x + side * off * size.x);
+        look_at(pos2(x, down + 11.0 * k + size.y / 2.0), pos2(theme::within(at.x, x - size.x / 2.0 + 20.0, x + size.x / 2.0 - 20.0), down), 260.0 + 10.0 * n as f32);
+    }
+    // (On a page too small for any of them: under their name whatever it's over.)
+    best.map_or((Rect::from_center_size(pos2(clamp(at.x), down + 11.0 * k + size.y / 2.0), size), pos2(at.x, down)), |b| (b.1, b.2))
+}
+
+/// Where the board's cards end.
+fn board_foot(lay: &Layout) -> f32 {
+    lay.c.y + 0.58 * 1.4 * (lay.a * 0.22).clamp(60.0, 150.0)
+}
+
+/// Where what somebody's bet goes (its middle): on the way from them to the pot. In the middle of the far side, with somebody there (`who`), it's past their
+/// name. In the middle of the near one there's the board over their head, and what they've just done between: it's before them, on the side their cards aren't.
+fn bet_at(lay: &Layout, i: usize, who: bool) -> Pos2 {
+    let (s, k) = (lay.seat(i), lay.k);
+    if !who || (lay.c.x - s.x).abs() >= lay.a * 0.2 {
+        lay.toward(i, 0.36)
+    } else if s.y < lay.c.y {
+        lay.toward(i, 0.48)
+    } else {
+        s - vec2(126.0, 64.0) * k
+    }
 }
 
 /// Where the tail of what's said in `r` leaves it for `tail`, drawn `z` times its size: from the side of it that's nearest to them, clear of its corners.
@@ -788,8 +836,8 @@ impl PyrApp {
                     let (head, foot) = (26.0, 14.0);
                     let size = vec2(5.0 * sw + 4.0 * sg + 2.0 * pad, head + sw * 1.4 + foot);
                     let panel = Rect::from_center_size(pos2(lay.c.x, y + ch / 2.0), size);
-                    p.rect_filled(panel, theme::r(10), Color32::from_rgba_unmultiplied(9, 26, 38, 242));
-                    p.rect_stroke(panel, theme::r(10), Stroke::new(1.5f32, Color32::from_rgb(0x8c, 0xcc, 0xff)), StrokeKind::Middle);
+                    look::shadow(&p, panel, 12.0, 0.7);
+                    look::panel(&p, panel, 12.0, blue, 0.35);
                     p.text(pos2(lay.c.x, panel.top() + 12.0), Align2::CENTER_CENTER, format!("Rabbit hunted by {}", rb.by), theme::bold_font(12.5), blue);
                     for (i, c) in rb.board.iter().enumerate().take(5) {
                         let r = Rect::from_min_size(pos2(panel.left() + pad + i as f32 * (sw + sg), panel.top() + head), vec2(sw, sw * 1.4));
@@ -810,10 +858,9 @@ impl PyrApp {
         // (0.13.28's, measured at two sizes: 150 by 38, round ended, 8 under the board, its word
         // 15; all k times.)
         let r = Rect::from_min_size(pos2(lay.c.x - 75.0 * k, y + ch + 8.3 * k), vec2(150.0, 38.0) * k);
-        let resp = ui.interact(r, ui.id().with(("rabbit", hand)), Sense::click());
-        let round = egui::CornerRadius::same((19.0 * k).round() as u8);
-        p.rect_filled(r, round, if resp.hovered() { Color32::from_rgb(0x34, 0x6c, 0xbc) } else { Color32::from_rgb(0x2b, 0x5e, 0xa8) });
-        p.text(r.center() + vec2(0.0, 0.5 * k), Align2::CENTER_CENTER, "Rabbit", theme::bold_font(15.0 * k), Color32::WHITE);
+        let resp = ui.interact(r, ui.id().with(("rabbit", hand)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        look::enamel(&p, &resp, r, 19.0 * k, Color32::from_rgb(0x2b, 0x5e, 0xa8));
+        look::on_enamel(&p, r.center() + vec2(0.0, 0.5 * k), "Rabbit hunt", 15.0 * k, Color32::WHITE);
         if resp.on_hover_text("See the cards that would have come").clicked() {
             self.poker.rabbit_asked = Some((v.id, hand));
             self.engine.poker(&s.key, ToServer::Rabbit { table: v.id, hand });
@@ -1031,9 +1078,7 @@ impl PyrApp {
         }
         // Their bet in front of them.
         if seat.bet > 0 {
-            // (In the middle of either side it's straight up or down from them: past their name, or over their head and what's said there.)
-            let straight = who.is_some() && (lay.c.x - at.x).abs() < lay.a * 0.2;
-            let b = lay.toward(i, if !straight { 0.36 } else if at.y > lay.c.y { 0.50 } else { 0.48 });
+            let b = bet_at(lay, i, who.is_some());
             // (The chips, and how much beside them: never one over the other, however many stacks there are.)
             let r = 11.0 * k;
             let words = p.layout_no_wrap(chips_short(seat.bet), theme::bold_font(16.0 * k), Color32::from_rgb(0xff, 0xe9, 0xb0));
@@ -1393,7 +1438,11 @@ impl PyrApp {
         let Some(l) = legal else {
             // Not my turn: tick what to do when it comes.
             let in_hand = seat.is_some_and(|s| s.in_hand && !s.folded) && v.to_act.is_some();
-            if in_hand {
+            if in_hand && seat.is_some_and(|s| s.all_in) {
+                // (0.16.29: there's nothing left to choose. It went on asking what to do when my turn came.)
+                self.poker.pre = PreAction::None;
+                p.text(pos2(right, bar.center().y), Align2::RIGHT_CENTER, "You're all in", theme::bold_font(18.0), col::GOLD2);
+            } else if in_hand {
                 // 0.13.4's, as 0.13.28 has them (measured at 1280×800 and 1600×1000): they say what
                 // they'll do: Check / Fold, Check and Call any before anyone bets; Fold, Call N and
                 // Call any once someone has (a bet or raise takes the tick off Check and Call N).
@@ -1652,6 +1701,7 @@ impl PyrApp {
         if self.poker.bots_quiet {
             return;
         }
+        let seated: Vec<usize> = t.view.seats.iter().enumerate().filter(|(_, s)| s.is_some()).map(|(i, _)| i).collect();
         for (seat, text, at) in &t.says {
             let k = ago(*at);
             let life = 4.5 + text.chars().count() as f32 * 0.035;
@@ -1665,7 +1715,7 @@ impl PyrApp {
             let z = lay.k.max(1.0);
             let g = p.layout(text.clone(), theme::font(15.0 * z), ink, words_wide(lay, *seat) * z);
             let size = g.size() + vec2(26.0, 16.0) * z;
-            let (r, tail) = words_at(lay, *seat, size, page);
+            let (r, tail) = words_at(lay, *seat, size, page, &seated);
             let r = Rect::from_center_size(r.center(), size * pop);
             let fill = Color32::from_rgba_unmultiplied(0xfb, 0xf6, 0xec, (242.0 * a) as u8);
             p.rect_filled(r.translate(vec2(0.0, 4.0)), theme::r(14), Color32::from_black_alpha((90.0 * a) as u8));
@@ -1765,7 +1815,7 @@ impl PyrApp {
         let left = limit.unwrap_or(0);
         let mut gift = self.poker.giving.clone();
         let mut give = false;
-        crate::casino::look::win(ctx, "poker-player", &title, 500.0, &mut open, |w| w, |ui| {
+        crate::casino::look::win(ctx, "poker-player", &title, 500.0, &mut open, |w| w.default_pos(crate::casino::look::page(ctx).min + vec2(24.0, 76.0)), |ui| {
             let tally = |ui: &mut egui::Ui, heading: &str, t: &pyr_poker::net::Tally, net: bool| {
                 ui.label(RichText::new(heading).strong().size(15.0));
                 egui::Grid::new(heading).num_columns(4).spacing([18.0, 4.0]).show(ui, |ui| {
@@ -1917,7 +1967,7 @@ impl PyrApp {
                 })
             })
             .collect();
-        crate::casino::look::win(ctx, "poker-hand", &format!("Hand #{}", h.number), 480.0, &mut open, |w| w, |ui| {
+        crate::casino::look::win(ctx, "poker-hand", &format!("Hand #{}", h.number), 480.0, &mut open, |w| w.default_pos(crate::casino::look::page(ctx).min + vec2(24.0, 76.0)), |ui| {
             ui.label(RichText::new(format!("{} · dealt with a shuffle anyone can check", h.rules.name())).color(crate::casino::look::QUIET));
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
@@ -2260,10 +2310,11 @@ mod tests {
                 for n in 2..=9 {
                     let (lay, area, _) = arranged(full, full.top() + 56.0, log, n, 0);
                     let z = lay.k.max(1.0);
+                    let all: Vec<usize> = (0..n).collect();
                     for lines in 1..=3 {
                         for seat in 1..n {
                             let size = vec2(words_wide(&lay, seat) + 26.0, lines as f32 * 18.5 + 16.0) * z;
-                            let (r, tail) = words_at(&lay, seat, size, area);
+                            let (r, tail) = words_at(&lay, seat, size, area, &all);
                             let (k, at) = (lay.k, lay.seat(seat) - vec2(0.0, 5.0 * lay.k));
                             let plate = Rect::from_center_size(at + vec2(0.0, 66.0 * k), vec2(170.0, 54.0) * k);
                             let face = Rect::from_center_size(at, vec2(80.0, 80.0) * k);
@@ -2275,6 +2326,15 @@ mod tests {
                             }
                             assert!(area.expand(1.0).contains_rect(r), "{said} isn't all on the page {area:?}");
                             assert!(!r.intersects(plate) && !r.intersects(face), "{said} is over them, at {at:?}");
+                            // (Nor on anybody else's name and chips, nor most of a face: "And so our hero takes the pot" was over Onyx's next.)
+                            if k >= 1.0 && log == 0.0 && n <= 6 {
+                                for other in (0..n).filter(|o| *o != seat) {
+                                    let there = lay.seat(other) - vec2(0.0, 5.0 * k);
+                                    let name = Rect::from_center_size(there + vec2(0.0, 66.0 * k), vec2(170.0, 54.0) * k);
+                                    let their = Rect::from_center_size(there, vec2(60.0, 60.0) * k);
+                                    assert!(!r.intersects(name) && !r.intersects(their), "{said} is over {other}'s name at {name:?} or their face");
+                                }
+                            }
                             assert!(!r.contains(tail) && r.distance_to_pos(tail) < 40.0 * z, "{said}: its tail's at {tail:?}");
                         }
                     }
@@ -2284,7 +2344,7 @@ mod tests {
                         for lines in 1..=3 {
                             for seat in 1..n {
                                 let size = vec2(wide + 26.0, lines as f32 * 18.5 + 16.0) * z;
-                                let (r, tail) = words_at(&lay, seat, size, area);
+                                let (r, tail) = words_at(&lay, seat, size, area, &all);
                                 for pop in [0.85, 0.93, 1.0] {
                                     let r = Rect::from_center_size(r.center(), size * pop);
                                     let foot = tail_foot(r, tail, z);
@@ -2293,6 +2353,30 @@ mod tests {
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// What I've bet isn't under what I've just done ("All in 3,955" was over the chips and how many they were), nor on the board, my face or anybody's name,
+    /// and it's on the cloth: in every window, with any number of seats.
+    #[test]
+    fn my_bet_is_clear_of_what_i_did() {
+        for (w, h) in [(700.0, 520.0), (900.0, 600.0), (1100.0, 700.0), (1290.0, 900.0), (1600.0, 1000.0), (2200.0, 1100.0), (1000.0, 1400.0), (2250.0, 1390.0)] {
+            for n in 2..=9 {
+                let full = Rect::from_min_size(pos2(90.0, 30.0), vec2(w, h));
+                let (lay, ..) = arranged(full, full.top() + 56.0, 0.0, n, 0);
+                let (k, me) = (lay.k, lay.seat(0) - vec2(0.0, 5.0 * lay.k));
+                let bet = Rect::from_center_size(bet_at(&lay, 0, true), vec2(116.0, 28.0) * k);
+                let said = format!("{w} by {h}, {n} seats: {bet:?}");
+                assert!(bet.top() >= board_foot(&lay), "{said} is on the board, which ends at {}", board_foot(&lay));
+                let did = Rect::from_center_size(me - vec2(0.0, (49.0 * 1.42 + 22.0) * k), vec2(116.0, 24.0) * k);
+                assert!(!bet.intersects(did), "{said} is under {did:?}");
+                assert!(!bet.intersects(Rect::from_center_size(me, vec2(98.0, 98.0) * k)), "{said} is on my face");
+                assert!(bet.bottom() < super::super::felt::on_oval(lay.c, lay.a, lay.b, std::f32::consts::FRAC_PI_2).y, "{said} is off the cloth");
+                for other in 1..n {
+                    let name = Rect::from_center_size(lay.seat(other) + vec2(0.0, 61.0 * k), vec2(170.0, 54.0) * k);
+                    assert!(!bet.intersects(name), "{said} is on {other}'s name at {name:?}");
                 }
             }
         }

@@ -175,7 +175,7 @@ impl PyrApp {
         let Some(mut n) = self.poker.new_tourney.clone() else { return };
         let mut open = true;
         let mut create = false;
-        look::win(ctx, "new-tourney", "New tournament", 640.0, &mut open, |w| w.anchor(egui::Align2::CENTER_CENTER, vec2(0.0, 0.0)), |ui| {
+        look::dialog(ctx, "new-tourney", "New tournament", 640.0, &mut open, |ui| {
             ui.label(RichText::new("Name").color(look::QUIET));
             ui.add(egui::TextEdit::singleline(&mut n.name).margin(egui::Margin::symmetric(12, 8)).font(theme::font(16.0)).char_limit(40).desired_width(f32::INFINITY));
             ui.add_space(8.0);

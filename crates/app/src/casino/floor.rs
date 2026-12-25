@@ -304,8 +304,9 @@ impl PyrApp {
         let (r, resp) = ui.allocate_exact_size(size, Sense::click());
         let p = ui.painter().clone();
         if look::off(&p, r, 40.0) {
-            // (Off the page: not worked out. Its picture's got ready while it's near, so it's there when it's scrolled to.)
-            if !look::off(&p, r, 500.0) {
+            // (Off the page: not worked out. Its picture's got ready, so it's there when it's scrolled to: at once while it's near, and once the lobby's
+            // been up a moment wherever it is.)
+            if !look::off(&p, r, 500.0) || look::up_for(&ctx, egui::Id::new("the lobby's posters")) > 1.2 {
                 lobby::poster_ready(&p, r, poster(&card.art));
             }
             return;

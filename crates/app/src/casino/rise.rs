@@ -18,8 +18,9 @@ use crate::theme;
 /// How long a level's moment is, and a tier's.
 pub const LEVEL: f32 = 4.2;
 pub const TIER: f32 = 7.6;
-/// At a poker table it waits this long after the hand that did it: who won and with what is seen first.
-pub const AFTER_A_HAND: std::time::Duration = std::time::Duration::from_millis(2_300);
+/// At a poker table it waits this long after the hand that did it: who won and with what is seen first, and the pot come over to them and what it was
+/// (the chips are with them 2.4 s after this is told of, and the next hand's dealt at 7.6: a level's moment is over by then).
+pub const AFTER_A_HAND: std::time::Duration = std::time::Duration::from_millis(3_200);
 /// When the medal hits; and for a tier, when the old one bursts and the new one hits. (The sounds in `poker_sfx` keep this time.)
 const LANDS: f32 = 0.30;
 const BREAKS: f32 = 0.85;

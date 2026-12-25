@@ -237,7 +237,7 @@ impl PyrApp {
         }
         let mut open = true;
         let mut light = false;
-        super::look::win(ctx, "bonfire", "The Bonfire", 540.0, &mut open, |w| w.default_pos(ctx.content_rect().center() - vec2(294.0, 300.0)), |ui| {
+        super::look::win(ctx, "bonfire", "The Bonfire", 540.0, &mut open, |w| w.default_pos(super::look::page(ctx).center() - vec2(294.0, 300.0)), |ui| {
                 ui.label(egui::RichText::new(format!("{} chips in the fire · lit in {}", chips_text(v.pool), clock(v.ms_left.saturating_sub(at.elapsed().as_millis() as u64)))).strong().size(16.0).color(col::GOLD2));
                 ui.add_space(6.0);
                 ui.label(format!(

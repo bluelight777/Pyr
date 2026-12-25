@@ -192,6 +192,9 @@ impl PyrApp {
         }
         // Who they are, on a plate on the rail, and the way to be somebody else.
         if let Some(mine) = mine {
+            if since > 0.6 {
+                cast::everybody_ready(&ctx);
+            }
             let (words, gold) = match mine {
                 Some(me) => (format!("{}  ›", me.name), false),
                 None => ("Who will you be?".to_string(), true),

@@ -134,6 +134,10 @@ impl PyrApp {
         let id = ui.id().with("poker-room");
         let resp = ui.interact(r, id, Sense::click());
         let lit = ctx.animate_bool_with_time(id.with("lit"), resp.hovered(), 0.15);
+        // (On the way to who I am tonight, maybe.)
+        if ui.rect_contains_pointer(r) {
+            cast::everybody_ready(&ctx);
+        }
         let p = ui.painter().clone();
         let inside = p.with_clip_rect(r.intersect(p.clip_rect()));
         let dark = Color32::from_rgb(10, 7, 8);

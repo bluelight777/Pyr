@@ -206,7 +206,7 @@ pub fn which_bot(ctx: &egui::Context, picker: &mut Picker, taken: &[String], s: 
     let mut picked = None;
     let by_name = s.has(pyr_proto::control::POKER_PICK_BOT_FEATURE);
     // (In front of whatever opened it: that one keeps its title lit, as in 0.13.28.)
-    look::win(ctx, "which-bot", "Which bot?", if by_name { 640.0 } else { 420.0 }, &mut open, |w| w.order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0)), |ui| {
+    look::dialog(ctx, "which-bot", "Which bot?", if by_name { 640.0 } else { 420.0 }, &mut open, |ui| {
         ui.label(RichText::new("How good").color(look::QUIET));
         ui.horizontal(|ui| {
             for l in levels(s) {

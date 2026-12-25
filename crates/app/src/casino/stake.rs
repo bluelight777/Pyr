@@ -416,7 +416,7 @@ impl PyrApp {
         let mut tab_now = tab;
         let rounds: Vec<RoundView> = c.rounds.iter().rev().filter(|r| r.outcome.stats_key() == key).take(12).cloned().collect();
         let used = self.stake_ui(kind).seeds_used.clone();
-        super::look::win(ctx, "fairness", "Fairness", 640.0, &mut open, |w| w.default_pos(ctx.content_rect().center() - eframe::egui::vec2(344.0, 280.0)), |ui| {
+        super::look::win(ctx, "fairness", "Fairness", 640.0, &mut open, |w| w.default_pos(super::look::page(ctx).center() - eframe::egui::vec2(344.0, 280.0)), |ui| {
             ui.horizontal(|ui| {
                 super::look::option(ui, &mut tab_now, FairTab::Seeds, "Seeds");
                 super::look::option(ui, &mut tab_now, FairTab::Verify, "Verify");
