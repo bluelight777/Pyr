@@ -46,7 +46,7 @@ impl Poker {
                 if matches!(good, Good::Look(w) if rec.gifts.contains(w.id)) {
                     return Err("you have that already".into());
                 }
-                let lux = match good.price() {
+                let lux = match good.price_for(&rec.store) {
                     // (For money: a test. Nothing's charged, by anybody, anywhere.)
                     Price::Cents(_) => 0,
                     Price::Lux(n) if rec.store.lux < n => return Err(format!("that's {} Lux, and you have {}", progress_chips(n), progress_chips(rec.store.lux))),
@@ -86,7 +86,8 @@ impl Poker {
             _ => {}
         }
         let me = Self::view(hub, uid, &rec, st.held(uid));
-        let view = StoreView { purse: rec.store, prices: Good::all().map(|g| (g.id(), g.price())).collect(), commit: commit(&st.store.seed(uid)), opened };
+        let prices = Good::all().map(|g| (g.id(), g.price_for(&rec.store))).collect();
+        let view = StoreView { purse: rec.store, prices, commit: commit(&st.store.seed(uid)), opened };
         hub.send_poker(uid, ToApp::Record { me, gains: None });
         Ok(Some(ToApp::Store { view }))
     }
@@ -123,10 +124,16 @@ mod tests {
         let hub = hub();
         hub.db.insert_user("blue", "Blue", Role::Owner).unwrap();
         assert!(ask(&hub, "gonz", ToServer::Store).is_err() && ask(&hub, "gonz", ToServer::StoreBuy { what: "lux0".into(), once: 1, seed: [0; 32] }).is_err());
-        let start = hub.db.poker_record("blue").0.chips;
         let first = ask(&hub, "blue", ToServer::Store).unwrap();
         assert_eq!((first.purse.lux, first.prices.len()), (0, Good::all().count()));
+        // The first chest's on the house, and it's the first alone.
+        assert_eq!(first.prices.iter().find(|p| p.0 == "chest0").unwrap().1, Price::Lux(0));
+        let gift = buy(&hub, "chest0", 10).unwrap();
+        gift.opened.as_ref().unwrap().check(&first.commit).unwrap();
+        assert_eq!(gift.prices.iter().find(|p| p.0 == "chest0").unwrap().1, Price::Lux(100));
         assert!(buy(&hub, "chest0", 1).unwrap_err().contains("100 Lux"));
+        // (What was in it's put aside: what follows counts from here.)
+        let start = hub.db.poker_record("blue").0.chips;
         assert!(buy(&hub, "chest7", 2).is_err());
         // Lux, for nothing; the same click again, for nothing more.
         assert_eq!(buy(&hub, "lux1", 3).unwrap().purse.lux, LUX[1].1);
@@ -135,17 +142,19 @@ mod tests {
         let before = buy(&hub, "lux2", 4).unwrap();
         let after = buy(&hub, "chest1", 5).unwrap();
         let o = after.opened.clone().unwrap();
-        assert_eq!((o.nth, o.things.len(), o.mine), (0, CHESTS[1].things(), seed_from(5)));
+        assert_eq!((o.nth, o.things.len(), o.mine), (1, CHESTS[1].things(), seed_from(5)));
         o.check(&before.commit).unwrap();
         assert!(o.check(&after.commit).is_err() && after.commit != before.commit);
-        assert_eq!(after.purse.lux, before.purse.lux - CHESTS[1].lux);
+        // (A look that was in the first one too comes back as Lux.)
+        let back: u64 = o.things.iter().map(|t| if let Thing::Look { back, .. } = t { *back } else { 0 }).sum();
+        assert_eq!(after.purse.lux, before.purse.lux - CHESTS[1].lux + back);
         let (rec, _) = hub.db.poker_record("blue");
         let chips: u64 = o.things.iter().map(|t| if let Thing::Chips(n) = t { *n } else { 0 }).sum();
         assert_eq!(rec.chips, start + chips);
         for t in &o.things {
             match t {
                 Thing::Card { who, finish } => assert!(rec.store.cards_of(who)[*finish as usize] > 0),
-                Thing::Look { id, back } => assert!(rec.gifts.contains(id) && *back == 0),
+                Thing::Look { id, .. } => assert!(rec.gifts.contains(id)),
                 Thing::Chips(_) => {}
             }
         }

@@ -259,11 +259,17 @@ pub fn price_button(ui: &mut egui::Ui, r: Rect, id: impl Hash, words: &str, lux:
     look::gold_face(&p, &resp, r, 11.0);
     let r = r.translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
     let size = 17.0;
-    let wide = p.layout_no_wrap(chips_text(lux), theme::bold_font(size), ICE).size().x + size * 1.5 + 24.0;
+    // (Nothing to pay: the word for it.)
+    let free = lux == 0;
+    let wide = p.layout_no_wrap(if free { "Free".into() } else { chips_text(lux) }, theme::bold_font(size), ICE).size().x + if free { 0.0 } else { size * 1.5 } + 24.0;
     let set = Rect::from_min_max(pos2((r.right() - 6.0 - wide).max(r.left() + 6.0), r.top() + 6.0), r.max - vec2(6.0, 6.0));
     look::fill(&p, set, 7.0, 1, |_, y| mix(Color32::from_rgb(16, 10, 30), Color32::from_rgb(44, 32, 78), y));
     look::rim(&p, set, 7.0, 1.0, |_, out, _| if out.y < 0.0 { Color32::from_black_alpha(170) } else { Color32::from_rgba_unmultiplied(255, 244, 204, 110) });
-    amount(&p, set.center(), Align2::CENTER_CENTER, lux, size, ICE);
+    if free {
+        p.text(set.center(), Align2::CENTER_CENTER, "Free", theme::bold_font(size), ICE);
+    } else {
+        amount(&p, set.center(), Align2::CENTER_CENTER, lux, size, ICE);
+    }
     let mid = pos2((r.left() + set.left()) / 2.0 + 1.0, r.center().y);
     if set.left() - r.left() > 34.0 {
         p.text(mid + vec2(0.0, 1.0), Align2::CENTER_CENTER, words, theme::bold_font(17.0), Color32::from_rgba_unmultiplied(255, 244, 204, 120));
@@ -589,6 +595,9 @@ impl PyrApp {
         let t = ui.input(|i| i.time);
         look::panel(&p, r, ROUND, colour, 0.12 + 0.75 * hot);
         on_velvet(&p, velvet, art, if matches!(g, Good::Pack(_)) { 0.75 } else { 1.0 }, colour, hot, t as f32);
+        if in_lux(v, g) == 0 {
+            look::tag(&p, velvet.left_top() + vec2(10.0, 10.0), "YOUR FIRST ONE'S ON THE HOUSE", Color32::from_rgb(206, 60, 32), Color32::WHITE);
+        }
         let x = r.left() + 18.0;
         let mut y = velvet.bottom() + 28.0;
         let mut size = 27.0;

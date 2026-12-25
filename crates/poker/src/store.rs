@@ -266,6 +266,11 @@ impl Good {
         }
     }
 
+    /// What it costs whoever has this: the first thing anybody opens is on the house, if it's an Ember Chest. (Nobody has to pay to see what this is.)
+    pub fn price_for(self, purse: &Purse) -> Price {
+        if purse.opened == 0 && self == Good::Chest(0) { Price::Lux(0) } else { self.price() }
+    }
+
     /// The chest or the pack it is, if it's one: something that's opened.
     pub fn opened(self) -> Option<&'static Case> {
         match self {
