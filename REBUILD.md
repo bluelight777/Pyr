@@ -729,8 +729,12 @@ only the first time, and adds to the Keeper's list after.
     the same kind on two pages have a light each (`look::own`); a second table of somebody with a long name can be made (`a_table_of`); another server's casino is
     left before one's opened.
   - Down for a bot's seat and gone before it's up is not sitting down (`ToServer::Unwatch`), and a bot that's sent away meanwhile goes whoever was coming.
+- **A character's page on a server that hasn't got them yet** (`cast::not_yet`). Blue, minutes after 0.16.29 was out, on The Salamander's page with nothing on it
+  to press: "How do I select a character?" His server was still on the Pyr before, and that was said in small grey words. "Play as …" is there all the same now,
+  quiet, and under it which Pyr the server's on and what it's waiting for. (Tried with the releases' own programs, the server changed under an open page: the
+  button comes by itself within seconds of the server's update.)
 
-0.16.29 (begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
+0.16.29 (published Dec 25, 6:15 PM, built from dabece6; begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
 for you to looks at, tell me what you are going to fix, I will give you the ok or not then fix them"; he OK'd these six of
 the 300 there were.
 - **An app that lost a file gets it again** (`plugins::Plugins::mend`). Chimbrowser "is gone. Antivirus may have removed or
@@ -954,7 +958,7 @@ And what he asked for the same day:
     they're shown, and don't have the window painted for each of their pictures (`VideoStore::put_quietly`). 29% in front, 13% behind another window.
   - *While a list glides* (the middle button), nothing it passes is pointed at: rows lit up one after another under a pointer that hadn't moved.
 
-0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
+0.16.28 (published in the night of Dec 24; begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
 pieces.
 - **Compact mode** (`app::compact`; ARCHITECTURE.md, "Compact mode"). Blue, with a picture of the voice channels'
   list by itself, who's in them, LIVE and Voice Connected under it: "Create a brilliant compact mode. Make it look
