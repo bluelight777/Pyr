@@ -496,6 +496,9 @@ pub fn back_art(design: &str) -> &'static str {
         "back_gold" => "card-back-gold",
         "back_inferno" => "card-back-inferno",
         "back_aurora" => "card-back-aurora",
+        "back_crown" => "card-back-crown",
+        "back_prism" => "card-back-prism",
+        "back_phoenix" => "card-back-phoenix",
         _ => "card-back-ember",
     }
 }
@@ -531,6 +534,9 @@ fn drawn_back(p: &Painter, r: Rect, design: &str) {
         "back_gold" => (Color32::from_rgb(0x16, 0x13, 0x0c), Color32::from_rgb(0x8a, 0x66, 0x18)),
         "back_inferno" => (Color32::from_rgb(0x1a, 0x08, 0x04), Color32::from_rgb(0xd0, 0x4a, 0x10)),
         "back_aurora" => (Color32::from_rgb(0x10, 0x16, 0x2c), Color32::from_rgb(0x2a, 0x8a, 0x8a)),
+        "back_crown" => (Color32::from_rgb(0x44, 0x0a, 0x16), Color32::from_rgb(0xd8, 0xa8, 0x4a)),
+        "back_prism" => (Color32::from_rgb(0x12, 0x10, 0x32), Color32::from_rgb(0xc4, 0xcc, 0xf0)),
+        "back_phoenix" => (Color32::from_rgb(0x10, 0x0d, 0x0d), Color32::from_rgb(0xe0, 0x9a, 0x36)),
         _ => (Color32::from_rgb(0x5a, 0x0c, 0x10), Color32::from_rgb(0xa8, 0x7a, 0x30)),
     };
     p.rect_filled(r, CornerRadius::same(rad.round() as u8), a);
@@ -618,7 +624,7 @@ mod tests {
     fn every_back_has_its_own_picture() {
         use pyr_poker::progress::{COSMETICS, Kind};
         let backs: Vec<&str> = COSMETICS.iter().filter(|c| c.kind == Kind::CardBack).map(|c| c.id).collect();
-        assert_eq!(backs, ["back_ember", "back_midnight", "back_jade", "back_gold", "back_inferno", "back_aurora"]);
+        assert_eq!(backs, ["back_ember", "back_midnight", "back_jade", "back_gold", "back_inferno", "back_aurora", "back_crown", "back_prism", "back_phoenix"]);
         let arts: std::collections::HashSet<&str> = backs.iter().map(|b| back_art(b)).collect();
         assert_eq!(arts.len(), backs.len(), "two backs share a picture");
         for b in &backs {

@@ -146,6 +146,15 @@ pub enum Cue {
     DomSlam,
     /// The tiles shuffled face down for a hand (a second and a half).
     DomShuffle,
+    // The store (0.16.31).
+    /// A chest: its lock shaking, something under the lid getting louder, and two seconds in the lid flying open and what was in it raining down.
+    StoreChest,
+    /// A pack: its foil crackling, and torn open 1.8 seconds in.
+    StorePack,
+    /// Lux coming: glass, struck.
+    StoreLux,
+    /// One of what was in it turned face up, by how seldom it is (`pyr_poker::store::Rarity`, 0 to 3).
+    StoreShown(u8),
 }
 
 impl Cue {
@@ -395,6 +404,10 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
         Cue::LevelUp => ms(2100.0),
         Cue::TierUp => ms(4400.0),
         Cue::Earned => ms(1100.0),
+        Cue::StoreChest => ms(4300.0),
+        Cue::StorePack => ms(3100.0),
+        Cue::StoreLux => ms(2300.0),
+        Cue::StoreShown(rare) => ms([420.0, 900.0, 1500.0, 3000.0][rare.min(3) as usize]),
         _ => 0,
     };
     let mut o = vec![0.0f32; len];
@@ -479,6 +492,91 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
             }
             for (i, f) in [2093.0, 3136.0].into_iter().enumerate() {
                 bell(&mut o, ms(250.0 + 80.0 * i as f32), f, 460.0, 0.022);
+            }
+        }
+        Cue::StoreChest => {
+            // The lock: iron, shaken harder each time.
+            for (i, at) in [120.0f32, 205.0, 640.0, 715.0, 790.0, 1160.0, 1225.0, 1290.0, 1355.0, 1560.0, 1612.0, 1664.0, 1716.0, 1768.0, 1820.0].into_iter().enumerate() {
+                let u = at / 1900.0;
+                knock(&mut o, ms(at), 0.10 + 0.22 * u);
+                click(&mut o, ms(at), 0.06 + 0.16 * u, 720.0 + (233.0 * i as f32) % 480.0, 601 + i as u32);
+            }
+            climb(&mut o, ms(500.0), ms(1500.0), 0.17);
+            rush(&mut o, ms(1250.0), ms(750.0), 0.55);
+            // The lid.
+            thud(&mut o, ms(2000.0), 0.95);
+            swish(&mut o, ms(2000.0), ms(900.0), 0.70, 0.50, 631);
+            for (f, amp) in [(261.63, 0.10), (392.0, 0.09), (523.25, 0.11), (783.99, 0.09)] {
+                bell(&mut o, ms(2020.0), f, 1700.0, amp);
+            }
+            // And the rain of it: thick at first, the last few by themselves.
+            for k in 0..34u32 {
+                let u = k as f32 / 34.0;
+                click(&mut o, ms(2160.0 + 1500.0 * u.powf(1.5)), 0.17 * (1.0 - 0.75 * u), 2000.0 + (467.0 * k as f32) % 2100.0, 641 + k);
+            }
+            for (i, f) in [2093.0, 2637.0, 3136.0, 4186.0, 3136.0].into_iter().enumerate() {
+                bell(&mut o, ms(2350.0 + 130.0 * i as f32), f, 620.0, 0.030);
+            }
+        }
+        Cue::StorePack => {
+            // Foil: crackles closer and closer together.
+            let (mut at, mut k) = (260.0f32, 0u32);
+            while at < 1_740.0 {
+                let u = at / 1_800.0;
+                swish(&mut o, ms(at), ms(26.0 + (k * 13 % 5) as f32 * 9.0), 0.13 + 0.26 * u, 0.80, 701 + k);
+                at += 150.0 - 112.0 * u + (k * 29 % 7) as f32 * 6.0;
+                k += 1;
+            }
+            rush(&mut o, ms(1_050.0), ms(750.0), 0.45);
+            // Torn across, and what's in it let out.
+            swish(&mut o, ms(1_770.0), ms(460.0), 0.95, 0.90, 757);
+            swish(&mut o, ms(1_830.0), ms(700.0), 0.45, 0.35, 761);
+            thud(&mut o, ms(1_800.0), 0.50);
+            for (i, f) in [1046.50f32, 1567.98, 2093.0, 2637.0, 3136.0].into_iter().enumerate() {
+                bell(&mut o, ms(1_840.0 + 62.0 * i as f32), f, 900.0, 0.055);
+            }
+        }
+        Cue::StoreLux => {
+            rush(&mut o, 0, ms(350.0), 0.30);
+            // (E, and the bright notes over it: glass has a fifth and an octave and a bit in it.)
+            for (i, f) in [659.26f32, 987.77, 1318.51, 1661.22, 1975.53, 2637.02].into_iter().enumerate() {
+                bell(&mut o, ms(350.0 + 70.0 * i as f32), f, 1_500.0 - 90.0 * i as f32, 0.105 - 0.008 * i as f32);
+                bell(&mut o, ms(350.0 + 70.0 * i as f32), f * 2.76, 420.0, 0.028);
+            }
+            for i in 0..8u32 {
+                bell(&mut o, ms(850.0 + 105.0 * i as f32), [3322.4f32, 3951.1, 5274.0, 3322.4][(i as usize * 3) % 4], 380.0, 0.024 * (1.0 - i as f32 / 10.0));
+            }
+        }
+        Cue::StoreShown(rare) => {
+            swish(&mut o, 0, ms(150.0), 0.34, 0.60, 801 + rare as u32);
+            knock(&mut o, ms(120.0), 0.22);
+            match rare {
+                0 => bell(&mut o, ms(130.0), 523.25, 280.0, 0.055),
+                1 => {
+                    for (at, f, amp) in [(140.0, 783.99, 0.10), (225.0, 1174.66, 0.115)] {
+                        bell(&mut o, ms(at), f, 640.0, amp);
+                    }
+                }
+                2 => {
+                    for (i, f) in [659.26f32, 830.61, 987.77, 1318.51].into_iter().enumerate() {
+                        bell(&mut o, ms(140.0 + 72.0 * i as f32), f, 1_100.0 - 60.0 * i as f32, 0.12);
+                    }
+                    for (i, f) in [2637.0, 3322.4, 3951.1].into_iter().enumerate() {
+                        bell(&mut o, ms(470.0 + 90.0 * i as f32), f, 480.0, 0.030);
+                    }
+                }
+                _ => {
+                    thud(&mut o, ms(120.0), 0.85);
+                    for (at, f, amp) in [(140.0, 523.25, 0.14), (235.0, 659.26, 0.14), (330.0, 783.99, 0.15), (425.0, 1046.50, 0.16)] {
+                        bell(&mut o, ms(at), f, 1_000.0, amp);
+                    }
+                    for (f, amp) in [(261.63, 0.13), (523.25, 0.13), (659.26, 0.12), (783.99, 0.13), (1318.51, 0.16)] {
+                        bell(&mut o, ms(560.0), f, 2_300.0, amp);
+                    }
+                    for i in 0..12 {
+                        bell(&mut o, ms(780.0 + 112.0 * i as f32), [2093.0, 2637.0, 3136.0, 4186.0][(i * 7) % 4], 480.0, 0.034 * (1.0 - i as f32 / 15.0));
+                    }
+                }
             }
         }
         _ => {}
@@ -585,7 +683,7 @@ mod tests {
 
     #[test]
     fn every_sound_is_there_and_never_clips() {
-        for c in [Cue::Deal, Cue::Card, Cue::Flip, Cue::Chips, Cue::Check, Cue::Fold, Cue::AllIn, Cue::Pot, Cue::Turn, Cue::Win, Cue::Hurry, Cue::Tick, Cue::TickUp, Cue::TimeBank, Cue::TimeOut, Cue::ReelSpin, Cue::ReelStop, Cue::WinSmall, Cue::WinBig, Cue::Jackpot, Cue::BallRoll, Cue::BallDrop, Cue::DiceRoll, Cue::KenoBall, Cue::Coin, Cue::Wheel, Cue::Fuse, Cue::Boom, Cue::Peg(0), Cue::Peg(15), Cue::Bucket(0), Cue::Bucket(8), Cue::DomTile, Cue::DomOpen, Cue::DomSlam, Cue::DomShuffle, Cue::LevelUp, Cue::TierUp, Cue::Earned] {
+        for c in [Cue::Deal, Cue::Card, Cue::Flip, Cue::Chips, Cue::Check, Cue::Fold, Cue::AllIn, Cue::Pot, Cue::Turn, Cue::Win, Cue::Hurry, Cue::Tick, Cue::TickUp, Cue::TimeBank, Cue::TimeOut, Cue::ReelSpin, Cue::ReelStop, Cue::WinSmall, Cue::WinBig, Cue::Jackpot, Cue::BallRoll, Cue::BallDrop, Cue::DiceRoll, Cue::KenoBall, Cue::Coin, Cue::Wheel, Cue::Fuse, Cue::Boom, Cue::Peg(0), Cue::Peg(15), Cue::Bucket(0), Cue::Bucket(8), Cue::DomTile, Cue::DomOpen, Cue::DomSlam, Cue::DomShuffle, Cue::LevelUp, Cue::TierUp, Cue::Earned, Cue::StoreChest, Cue::StorePack, Cue::StoreLux, Cue::StoreShown(0), Cue::StoreShown(1), Cue::StoreShown(2), Cue::StoreShown(3)] {
             let s = render(c, 0.3);
             assert!(s.len() > 2000, "{c:?}");
             let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
@@ -622,7 +720,7 @@ mod tests {
         let small = render_mono(Cue::Earned);
         assert!(most(&small) < 0.75 * most(&win) && loud(&small[small.len() - 2_400..]) < 0.02 * most(&small), "{} beside {}", most(&small), most(&win));
         if let Ok(dir) = std::env::var("PYR_SFX_OUT") {
-            for (c, name) in [(Cue::Earned, "earned"), (Cue::LevelUp, "level"), (Cue::TierUp, "tier"), (Cue::WinBig, "win-big"), (Cue::Win, "win"), (Cue::Jackpot, "jackpot")] {
+            for (c, name) in [(Cue::Earned, "earned"), (Cue::LevelUp, "level"), (Cue::TierUp, "tier"), (Cue::WinBig, "win-big"), (Cue::Win, "win"), (Cue::Jackpot, "jackpot"), (Cue::StoreChest, "store-chest"), (Cue::StorePack, "store-pack"), (Cue::StoreLux, "store-lux"), (Cue::StoreShown(0), "store-0"), (Cue::StoreShown(1), "store-1"), (Cue::StoreShown(2), "store-2"), (Cue::StoreShown(3), "store-3")] {
                 let s = render_mono(c);
                 let mut w = Vec::with_capacity(44 + s.len() * 2);
                 w.extend(b"RIFF");
@@ -639,6 +737,28 @@ mod tests {
                 std::fs::write(std::path::Path::new(&dir).join(format!("{name}.wav")), w).unwrap();
             }
         }
+    }
+
+    /// (0.16.31) What's opened in the store bursts when it should be heard to (its film's lid flies open two seconds in, a pack's torn at 1.8), nothing of it's cut
+    /// off, it's no louder than a big win; and the rarer what's turned over is, the more there is of it.
+    #[test]
+    fn a_chest_bursts_when_its_lid_does() {
+        let loud = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len().max(1) as f32).sqrt();
+        let most = |s: &[f32]| s.chunks(4_800).map(loud).fold(0.0f32, f32::max);
+        let win = most(&render_mono(Cue::WinBig));
+        for (c, burst) in [(Cue::StoreChest, 2.0f32), (Cue::StorePack, 1.8)] {
+            let s = render_mono(c);
+            // (The loudest tenth of a second of it, and where that begins.)
+            let at = s.chunks(2_400).map(loud).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0 as f32 * 0.05;
+            assert!((at - burst).abs() <= 0.11, "{c:?}: loudest at {at}");
+            assert!(most(&s) < 1.8 * win, "{c:?}: {} beside a big win's {win}", most(&s));
+        }
+        for c in [Cue::StoreChest, Cue::StorePack, Cue::StoreLux, Cue::StoreShown(0), Cue::StoreShown(1), Cue::StoreShown(2), Cue::StoreShown(3)] {
+            let s = render_mono(c);
+            assert!(loud(&s[s.len() - 1_200..]) < 0.05 * most(&s) + 1e-4, "{c:?}: cut off at its end");
+        }
+        let all: Vec<f32> = (0..4).map(|r| { let s = render_mono(Cue::StoreShown(r)); loud(&s) * (s.len() as f32).sqrt() }).collect();
+        assert!(all.windows(2).all(|w| w[1] > 1.15 * w[0]), "{all:?}");
     }
 
     #[test]

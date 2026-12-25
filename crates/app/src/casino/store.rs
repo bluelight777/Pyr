@@ -1,0 +1,1027 @@
+//! The casino's store (0.16.31; what's in it and for how much: `pyr_poker::store`). Blue, Dec 24, 2026: "Pyr Casino needs a store to sell chips, cards packs, and
+//! whatever we can reasonably monetize on within the casino … make it amazing". The money's name is Lux, his pick. A test: it's there for the server's owner alone,
+//! and nothing's charged for anything.
+//!
+//! The vault and what I have at the top of the page, and the way to each part of it; the chests and the packs of cards, with what may be in one and how often said
+//! on it before it's bought; the looks one by one; chips; and Lux. What's opened is opened on a stage of its own (`opening`); the people out of the packs go in an
+//! album (`album`). Everything's on black velvet under a light of its own: that's what the pictures were painted on.
+
+use std::hash::Hash;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align2, Color32, CornerRadius, Mesh, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, pos2, vec2};
+use pyr_engine::poker_sfx::Cue;
+use pyr_engine::state::ServerView;
+use pyr_poker::avatars::{self, Avatar};
+use pyr_poker::net::{RecordView, ToServer};
+use pyr_poker::progress::{self, Kind};
+use pyr_poker::store::{self, CHIPS, Case, Finish, Good, LUX, May, Price, Rarity, StoreView, WARES, Ware};
+
+use super::lobby::{GAP, SIDE, fitted, part_head};
+use super::look::{self, Metal, ROUND};
+use super::news::{Kind as Told, News};
+use super::pages::{room, side_by_side};
+use super::{chips, chips_text, col, mix, radial, sharp};
+use crate::app::PyrApp;
+use crate::poker::{cards, cast, felt, looks, table};
+use crate::theme;
+
+/// Lux's own light: ice, and the violet in it.
+pub const ICE: Color32 = Color32::from_rgb(0xe2, 0xdc, 0xff);
+pub const VIOLET: Color32 = Color32::from_rgb(0x9c, 0x88, 0xff);
+
+/// Lettering in its crystal.
+pub static CRYSTAL: Metal = Metal {
+    face: &[
+        (0.0, Color32::from_rgb(255, 255, 255)),
+        (0.30, Color32::from_rgb(230, 224, 255)),
+        (0.53, Color32::from_rgb(176, 172, 255)),
+        (0.57, Color32::from_rgb(112, 122, 220)),
+        (0.80, Color32::from_rgb(180, 216, 255)),
+        (1.0, Color32::from_rgb(248, 252, 255)),
+    ],
+    edge: Color32::from_rgb(22, 16, 58),
+    glow: Color32::from_rgb(146, 124, 255),
+};
+
+/// How seldom something is, as a colour.
+pub fn tint(r: Rarity) -> Color32 {
+    match r {
+        Rarity::Common => Color32::from_rgb(0xc8, 0xa0, 0x78),
+        Rarity::Rare => Color32::from_rgb(0x4e, 0xa6, 0xff),
+        Rarity::Epic => Color32::from_rgb(0xb4, 0x6e, 0xff),
+        Rarity::Legendary => Color32::from_rgb(0xff, 0xa0, 0x30),
+    }
+}
+
+/// The parts of the page, in their order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Chests,
+    Packs,
+    Looks,
+    Chips,
+    Lux,
+}
+
+impl Part {
+    const ALL: [Part; 5] = [Part::Chests, Part::Packs, Part::Looks, Part::Chips, Part::Lux];
+
+    fn name(self) -> &'static str {
+        match self {
+            Part::Chests => "Chests",
+            Part::Packs => "Card packs",
+            Part::Looks => "Looks",
+            Part::Chips => "Chips",
+            Part::Lux => "Lux",
+        }
+    }
+
+    fn sub(self) -> &'static str {
+        match self {
+            Part::Chests => "What may be in one, and how often, is written on it",
+            Part::Packs => "Five people from Emberwick in each. Four of a kind make a finer one",
+            Part::Looks => "Everybody at the table sees them. None of them helps you win",
+            Part::Chips => "To play with. They're never worth money, and never cash out",
+            Part::Lux => "What the store takes",
+        }
+    }
+
+    fn art(self) -> &'static str {
+        match self {
+            Part::Chests => "store-chest1",
+            Part::Packs => "store-pack2",
+            Part::Looks => "",
+            Part::Chips => "store-chips1",
+            Part::Lux => "store-lux1",
+        }
+    }
+
+    fn colour(self) -> Color32 {
+        match self {
+            Part::Chests => Color32::from_rgb(230, 64, 52),
+            Part::Packs => Color32::from_rgb(96, 190, 220),
+            Part::Looks => Color32::from_rgb(255, 128, 40),
+            Part::Chips => col::GOLD,
+            Part::Lux => VIOLET,
+        }
+    }
+}
+
+/// What the store's page keeps between frames.
+#[derive(Default)]
+pub struct StoreUi {
+    /// When it was last asked how it stands.
+    asked: Option<Instant>,
+    /// Bought, and not come yet: the click, what it was, and since when.
+    pub(super) coming: Option<(u64, Good, Instant)>,
+    /// What's being opened.
+    pub(super) stage: Option<super::opening::Stage>,
+    /// All that may be in one of them; a look being looked at; what I hadn't the Lux for.
+    odds: Option<Good>,
+    look: Option<&'static Ware>,
+    short: Option<Good>,
+    /// Which kind of look is on the shelf (none: all of them).
+    shelf: Option<Kind>,
+    pub(super) album: Option<super::album::Open>,
+    to: Option<Part>,
+    /// My Lux as it's shown: it counts to what it is.
+    shown: Option<f64>,
+}
+
+impl StoreUi {
+    /// Whether something's being opened: nothing else comes up over that.
+    pub fn opening(&self) -> bool {
+        self.stage.is_some()
+    }
+}
+
+/// What it costs, as the server says it.
+fn price(v: &StoreView, g: Good) -> Price {
+    let id = g.id();
+    v.prices.iter().find(|p| p.0 == id).map_or(g.price(), |p| p.1)
+}
+
+pub(super) fn in_lux(v: &StoreView, g: Good) -> u64 {
+    if let Price::Lux(n) = price(v, g) { n } else { 0 }
+}
+
+/// Dollars and cents.
+fn dollars(cents: u64) -> String {
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
+/// How much more Lux a dollar brings in this bundle than in the smallest, in hundredths of it.
+fn more_for_it(i: usize) -> u64 {
+    let each = |i: usize| LUX[i].1 as f64 / LUX[i].2 as f64;
+    ((each(i) / each(0) - 1.0) * 100.0).round() as u64
+}
+
+/// The smallest bundle of Lux that covers what I'm short of (the biggest, if none does).
+fn enough(short: u64) -> usize {
+    LUX.iter().position(|l| l.1 >= short).unwrap_or(LUX.len() - 1)
+}
+
+/// How likely something is, said short.
+fn chance(k: f64) -> String {
+    match k {
+        k if k > 0.999_9 => "Always".into(),
+        k if k >= 0.10 => format!("{:.0}%", k * 100.0),
+        k if k >= 0.01 => format!("{:.1}%", k * 100.0),
+        k => format!("{:.2}%", k * 100.0),
+    }
+}
+
+/// What there may be, in words; and how seldom it is.
+fn may_words(m: May) -> (String, Rarity) {
+    match m {
+        May::Chips(n) => (format!("{} chips", chips_text(n)), Rarity::Common),
+        May::Card(f) => (format!("A {} card", f.name()), match f { Finish::Plain => Rarity::Common, Finish::Foil => Rarity::Rare, Finish::Gold => Rarity::Epic }),
+        May::Look(r) => (format!("{} {} look", if matches!(r, Rarity::Epic) { "An" } else { "A" }, r.name()), r),
+    }
+}
+
+/// What's worth playing for in one, on its card: the rarest first, three at the most.
+fn best(of: &Case) -> Vec<(May, f64)> {
+    let mut all: Vec<(May, f64)> = store::odds(of).into_iter().filter(|(m, _)| may_words(*m).1 > Rarity::Common).collect();
+    all.sort_by(|a, b| may_words(b.0).1.cmp(&may_words(a.0).1).then(a.1.total_cmp(&b.1)));
+    // (In a pack it's the cards; in a chest, the looks.)
+    let looks = all.iter().any(|(m, _)| matches!(m, May::Look(_)));
+    all.retain(|(m, _)| !looks || matches!(m, May::Look(_)));
+    all.truncate(3);
+    all
+}
+
+/// Its picture, its colour, and what its name's cast in.
+pub(super) fn dress(g: Good) -> (&'static str, Color32, &'static Metal) {
+    match g {
+        Good::Chest(0) => ("store-chest0", Color32::from_rgb(255, 116, 40), &look::EMBER),
+        Good::Chest(1) => ("store-chest1", Color32::from_rgb(235, 54, 54), &look::GOLD),
+        Good::Chest(_) => ("store-chest2", Color32::from_rgb(255, 190, 80), &look::GOLD),
+        Good::Pack(0) => ("store-pack0", Color32::from_rgb(255, 104, 36), &look::EMBER),
+        Good::Pack(1) => ("store-pack1", Color32::from_rgb(240, 186, 76), &look::GOLD),
+        Good::Pack(_) => ("store-pack2", Color32::from_rgb(128, 156, 255), &CRYSTAL),
+        Good::Chips(0) => ("store-chips0", Color32::from_rgb(230, 104, 60), &look::GOLD),
+        Good::Chips(1) => ("store-chips1", Color32::from_rgb(210, 90, 160), &look::GOLD),
+        Good::Chips(_) => ("store-chips2", col::GOLD, &look::GOLD),
+        Good::Lux(0) => ("store-lux0", VIOLET, &CRYSTAL),
+        Good::Lux(1) => ("store-lux1", VIOLET, &CRYSTAL),
+        Good::Lux(_) => ("store-lux2", VIOLET, &CRYSTAL),
+        Good::Look(w) => ("", tint(w.rarity), &look::GOLD),
+    }
+}
+
+// ---- Lux ----
+
+/// Lux's mark: a star cut from crystal, `r` from its middle to its points. (Drawn, so it's sharp however small.)
+pub fn star(p: &Painter, c: Pos2, r: f32) {
+    let at = |i: usize| {
+        let (y, x) = ((i % 8) as f32 * std::f32::consts::FRAC_PI_4 - std::f32::consts::FRAC_PI_2).sin_cos();
+        c + vec2(x, y) * r * if i % 2 == 0 { 1.0 } else { 0.36 }
+    };
+    // (Each point has a light side and a dark one, as a cut stone has.)
+    const FACE: [Color32; 8] = [
+        Color32::from_rgb(196, 214, 255),
+        Color32::from_rgb(158, 142, 250),
+        Color32::from_rgb(214, 190, 255),
+        Color32::from_rgb(132, 150, 246),
+        Color32::from_rgb(150, 160, 250),
+        Color32::from_rgb(222, 236, 255),
+        Color32::from_rgb(170, 150, 255),
+        Color32::from_rgb(240, 244, 255),
+    ];
+    let mut m = Mesh::default();
+    for (i, k) in FACE.into_iter().enumerate() {
+        let b = m.vertices.len() as u32;
+        m.colored_vertex(c, Color32::WHITE);
+        m.colored_vertex(at(i), k);
+        m.colored_vertex(at(i + 1), k);
+        m.add_triangle(b, b + 1, b + 2);
+    }
+    p.add(Shape::mesh(m));
+    p.add(Shape::closed_line((0..8).map(at).collect(), Stroke::new((0.07 * r).clamp(0.7, 1.6), Color32::from_rgb(0xf6, 0xf3, 0xff))));
+}
+
+/// So much Lux, its star before it. Where that is.
+pub fn amount(p: &Painter, at: Pos2, align: Align2, n: u64, size: f32, ink: Color32) -> Rect {
+    let g = p.layout_no_wrap(chips_text(n), theme::bold_font(size), ink);
+    let (r, gap) = (size * 0.60, size * 0.30);
+    let all = align.anchor_size(at, vec2(2.0 * r + gap + g.size().x, g.size().y.max(2.0 * r)));
+    star(p, pos2(all.left() + r, all.center().y), r);
+    p.galley(pos2(all.left() + 2.0 * r + gap, all.center().y - g.size().y / 2.0), g, ink);
+    all
+}
+
+/// What there is to press to have it: gold, and what it costs set into it.
+pub fn price_button(ui: &mut egui::Ui, r: Rect, id: impl Hash, words: &str, lux: u64) -> Response {
+    let resp = ui.interact(r, ui.id().with(("price", id)), Sense::click());
+    let p = ui.painter().clone();
+    look::gold_face(&p, &resp, r, 11.0);
+    let r = r.translate(vec2(0.0, if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 }));
+    let size = 17.0;
+    let wide = p.layout_no_wrap(chips_text(lux), theme::bold_font(size), ICE).size().x + size * 1.5 + 24.0;
+    let set = Rect::from_min_max(pos2((r.right() - 6.0 - wide).max(r.left() + 6.0), r.top() + 6.0), r.max - vec2(6.0, 6.0));
+    look::fill(&p, set, 7.0, 1, |_, y| mix(Color32::from_rgb(16, 10, 30), Color32::from_rgb(44, 32, 78), y));
+    look::rim(&p, set, 7.0, 1.0, |_, out, _| if out.y < 0.0 { Color32::from_black_alpha(170) } else { Color32::from_rgba_unmultiplied(255, 244, 204, 110) });
+    amount(&p, set.center(), Align2::CENTER_CENTER, lux, size, ICE);
+    let mid = pos2((r.left() + set.left()) / 2.0 + 1.0, r.center().y);
+    if set.left() - r.left() > 34.0 {
+        p.text(mid + vec2(0.0, 1.0), Align2::CENTER_CENTER, words, theme::bold_font(17.0), Color32::from_rgba_unmultiplied(255, 244, 204, 120));
+        p.text(mid, Align2::CENTER_CENTER, words, theme::bold_font(17.0), look::INK);
+    }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("{words} for {} Lux", chips_text(lux))));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+// ---- What's shown on velvet ----
+
+/// `name`'s picture (it was painted on black) on black velvet in `r`, a light on it in its colour; nearer as it's pointed at (`hot`), with sparks going up.
+/// `shape`: how wide it is for its height.
+fn on_velvet(p: &Painter, r: Rect, name: &str, shape: f32, colour: Color32, hot: f32, t: f32) {
+    if look::off(p, r, 0.0) {
+        return;
+    }
+    look::fill(p, r, 12.0, 1, |_, _| Color32::BLACK);
+    let q = p.with_clip_rect(r.shrink(1.0).intersect(p.clip_rect()));
+    let still = Rect::from_center_size(r.center(), on_it(r.size(), shape));
+    if let Some((t, at)) = sharp::tex(p, name, (0, 1), still, (0.5, 0.5)) {
+        // (The picture it has for its size, a little bigger: not one made anew for every step of it.)
+        let at = Rect::from_center_size(at.center() - vec2(0.0, 3.0 * hot), at.size() * (1.0 + 0.05 * hot));
+        q.add(egui::epaint::RectShape::filled(at, CornerRadius::ZERO, Color32::from_gray((232.0 + 23.0 * hot) as u8)).with_texture(t.id(), Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))));
+    }
+    // The light on the velvet under it, added over the black it's painted on.
+    let low = pos2(r.center().x, r.bottom() - r.height() * 0.10);
+    radial(&q, low, r.width() * 0.62, looks::added(colour, 0.13 + 0.16 * hot), Color32::TRANSPARENT);
+    looks::sparks(&q, r, colour, 12, t, hot);
+    look::rim(p, r, 12.0, 1.0, |_, out, _| mix(Color32::from_rgb(20, 12, 14), mix(colour, col::GOLD_DARK, 0.4), (0.35 + 0.35 * out.y).clamp(0.0, 1.0) + 0.3 * hot));
+}
+
+/// How big a picture so wide for its height is on velvet this big.
+fn on_it(velvet: egui::Vec2, shape: f32) -> egui::Vec2 {
+    let high = (velvet.y * 0.98).min(velvet.x / shape * 0.98);
+    vec2(high * shape, high)
+}
+
+/// How high a bundle's velvet is, `w` wide.
+fn bundle_high(w: f32) -> f32 {
+    (w * 0.62).clamp(150.0, 240.0)
+}
+
+/// How high a chest's or a pack's velvet is, `w` wide; and how high its whole card.
+fn velvet_high(w: f32) -> f32 {
+    (w * 0.74).clamp(170.0, 290.0)
+}
+
+fn case_high(w: f32) -> f32 {
+    velvet_high(w) + 8.0 + 72.0 + 3.0 * 22.0 + 12.0 + 48.0 + 14.0
+}
+
+/// How a look appears to whoever's across the table, in the middle of `r`: worn by `who`.
+pub(super) fn look_shown(p: &Painter, r: Rect, id: &str, who: &'static Avatar, hot: f32, t: f32) {
+    let Some(c) = progress::cosmetic(id) else { return };
+    let (mid, k) = (r.center(), (r.height() / 116.0).min(r.width() / 146.0));
+    match c.kind {
+        Kind::Felt => felt::little(p, mid, 62.0 * k, 37.0 * k, id),
+        Kind::CardBack => {
+            // (Two of them, as they're held.)
+            let card = vec2(58.0, 81.0) * k;
+            for (x, y) in [(-19.0f32, -4.0f32), (19.0, 6.0)] {
+                let at = Rect::from_center_size(mid + vec2(x, y) * k, card);
+                p.add(egui::epaint::RectShape::filled(at.translate(vec2(0.0, 5.0 * k)), CornerRadius::same((6.0 * k) as u8), Color32::from_black_alpha(150)).with_blur_width(10.0));
+                cards::back(p, at, id);
+            }
+        }
+        Kind::Chips => {
+            for (x, these) in [(-33.0, &[1_000u64, 1_000, 1_000][..]), (33.0, &[25, 25][..]), (0.0, &[500, 500, 500, 500][..])] {
+                chips::stack(p, mid + vec2(x * k, if x == 0.0 { 17.0 } else { 6.0 } * k), 22.0 * k, these, chips::STEP, id);
+            }
+        }
+        Kind::Frame => {
+            let at = mid + vec2(0.0, 9.0 * k);
+            let colour = table::frame_color(id).unwrap_or(Color32::from_rgb(0x6a, 0x54, 0x46));
+            p.circle_filled(at, 34.0 * k, Color32::from_rgb(0x12, 0x0d, 0x0e));
+            looks::ring(p, at, 38.0 * k, 5.0 * k, id, colour, t);
+            cast::person(p, who, at, 33.0 * k, &cast::Mood { came: 1.0, ..Default::default() }, 5);
+        }
+        Kind::Fire => {
+            let at = mid + vec2(0.0, 18.0 * k);
+            looks::ring(p, at, 34.0 * k, 4.5 * k, "", Color32::from_rgb(0x6a, 0x54, 0x46), t);
+            cast::person(p, who, at, 30.0 * k, &cast::Mood { came: 1.0, all_in: 0.86 + 0.14 * hot, fire: looks::Fire::of(id), ..Default::default() }, 3);
+        }
+        Kind::Light => {
+            let at = mid + vec2(0.0, 14.0 * k);
+            // (As it is once they've won, for good.)
+            cast::person(p, who, at, 28.0 * k, &cast::Mood { came: 1.0, won: Some(3.0), light: looks::Light::of(id), ..Default::default() }, 4);
+        }
+    }
+}
+
+/// What a kind of look is, in a word or two.
+fn kind_name(k: Kind) -> &'static str {
+    match k {
+        Kind::Fire => "Fire, all in",
+        Kind::Light => "Light, when you win",
+        Kind::Frame => "Ring",
+        Kind::CardBack => "Card back",
+        Kind::Chips => "Chips",
+        Kind::Felt => "Table",
+    }
+}
+
+/// The same for a whole shelf of them.
+fn shelf_name(k: Option<Kind>) -> &'static str {
+    match k {
+        None => "All",
+        Some(Kind::Fire) => "Fires",
+        Some(Kind::Light) => "Lights",
+        Some(Kind::Frame) => "Rings",
+        Some(Kind::CardBack) => "Card backs",
+        Some(Kind::Chips) => "Chips",
+        Some(Kind::Felt) => "Tables",
+    }
+}
+
+const SHELVES: [Option<Kind>; 7] = [None, Some(Kind::Fire), Some(Kind::Light), Some(Kind::Frame), Some(Kind::CardBack), Some(Kind::Chips), Some(Kind::Felt)];
+
+/// The looks on a shelf, the rarest first.
+fn on_the_shelf(k: Option<Kind>) -> Vec<&'static Ware> {
+    let mut these: Vec<&'static Ware> = WARES.iter().filter(|w| k.is_none_or(|k| progress::cosmetic(w.id).is_some_and(|c| c.kind == k))).collect();
+    these.sort_by_key(|w| std::cmp::Reverse(w.rarity));
+    these
+}
+
+/// A look's card on the shelf.
+const LOOK: egui::Vec2 = vec2(154.0, 206.0);
+
+impl PyrApp {
+    /// Whether the store's open to me here.
+    pub(crate) fn in_the_store(s: &ServerView) -> bool {
+        s.has(pyr_proto::control::STORE_FEATURE)
+    }
+
+    /// Who a look's shown on: whoever I play as, or somebody who looks well in anything.
+    pub(super) fn worn_by(&self, s: &ServerView) -> &'static Avatar {
+        self.plays_as(s).flatten().or_else(|| avatars::find("luck")).unwrap_or(&avatars::ALL[0])
+    }
+
+    /// The page.
+    pub(crate) fn store_page(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        let ask = &mut self.poker.casino.store.asked;
+        if ask.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
+            *ask = Some(Instant::now());
+            self.engine.store_ask(&s.key);
+        }
+        let Some(v) = s.poker.store.clone() else {
+            room(ui, 320.0, |ui, r| {
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "Opening the vault…", theme::font(17.0), look::QUIET);
+            });
+            return;
+        };
+        self.vault(ui, &v);
+        ui.add_space(GAP);
+        self.ways_in(ui);
+        for part in Part::ALL {
+            ui.add_space(26.0);
+            if self.poker.casino.store.to == Some(part) {
+                self.poker.casino.store.to = None;
+                let at = ui.cursor().min;
+                ui.scroll_to_rect(Rect::from_min_size(pos2(at.x, at.y - 10.0), vec2(1.0, 1.0)), Some(egui::Align::TOP));
+            }
+            part_head(ui, part.name(), part.sub(), None);
+            match part {
+                Part::Chests => self.cases(ui, s, &v, (0..store::CHESTS.len()).map(Good::Chest).collect()),
+                Part::Packs => {
+                    self.album_band(ui, &v);
+                    ui.add_space(GAP);
+                    self.cases(ui, s, &v, (0..store::PACKS.len()).map(Good::Pack).collect());
+                }
+                Part::Looks => self.shelf(ui, s, &v),
+                Part::Chips => self.bundles(ui, s, &v, (0..CHIPS.len()).map(Good::Chips).collect()),
+                Part::Lux => self.bundles(ui, s, &v, (0..LUX.len()).map(Good::Lux).collect()),
+            }
+        }
+        ui.add_space(20.0);
+        room(ui, 44.0, |ui, r| {
+            let words = "This store is a test. Only you can see it, nothing's charged, and what you have from it is wiped before it ever opens to anybody.";
+            let g = ui.painter().layout(words.into(), theme::font(14.5), look::FAINT, r.width());
+            ui.painter().galley(pos2(r.center().x - g.size().x / 2.0, r.top()), g, look::FAINT);
+        });
+        // (The fires burn, the sparks go up.)
+        if self.ui.anim_on {
+            ui.ctx().request_repaint_after(super::pace::PACE);
+        }
+    }
+
+    /// Its pictures got ready, as the way to it's pointed at: they're there when it opens. (Blue, of the Skins page: "can you make them there before I get there,
+    /// so it just looks smooth".)
+    pub(crate) fn store_soon(&self, p: &Painter, page: f32) {
+        let w = page - 2.0 * SIDE;
+        let of = |least: f32, n: usize| {
+            let per = ((w + GAP) / (least + GAP)).floor().clamp(1.0, n as f32);
+            (w - (per - 1.0) * GAP) / per
+        };
+        let (case, bundle) = (of(250.0, 3), of(230.0, 3));
+        for g in Good::all().filter(|g| !matches!(g, Good::Look(_))) {
+            let (velvet, shape) = match g {
+                Good::Chest(_) => (vec2(case - 16.0, velvet_high(case)), 1.0),
+                Good::Pack(_) => (vec2(case - 16.0, velvet_high(case)), 0.75),
+                _ => (vec2(bundle - 16.0, bundle_high(bundle)), 1.0),
+            };
+            sharp::ready(p, dress(g).0, (0, 1), Rect::from_center_size(Pos2::ZERO, on_it(velvet, shape)), (0.5, 0.5));
+        }
+    }
+
+    /// The vault, and what I have.
+    fn vault(&mut self, ui: &mut egui::Ui, v: &StoreView) {
+        let h = ((ui.available_width() - 2.0 * SIDE) * 0.30).clamp(270.0, 350.0);
+        room(ui, h, |ui, r| {
+            let p = ui.painter().clone();
+            let t = ui.input(|i| i.time);
+            self.backdrop(&p, "store-hero", r, (0.5, 0.5), 2.333, Color32::from_rgb(9, 6, 9));
+            radial(&p.with_clip_rect(r.shrink(3.0).intersect(p.clip_rect())), r.left_top() + vec2(80.0, 30.0), 260.0, looks::added(VIOLET, 0.16), Color32::TRANSPARENT);
+            look::gold_rim(&p, r, ROUND, 1.5, 0.35);
+            let x = r.left() + 28.0;
+            p.text(pos2(x, r.top() + 30.0), Align2::LEFT_CENTER, "PYR CASINO STORE", theme::display_font("bebas", 18.0), mix(VIOLET, Color32::WHITE, 0.45));
+            look::metal(&p, pos2(x, r.top() + 72.0), Align2::LEFT_CENTER, "THE VAULT", theme::display_font("anton", 50.0), &look::GOLD, 0.8, look::gleam(t, 7.0, 0.0));
+            let g = p.layout("Chests, cards of everyone in Emberwick, and looks to be seen in.\nNothing in here helps anybody win.".into(), theme::font(16.0), col::TEXT, (r.width() * 0.42).max(260.0));
+            p.galley(pos2(x, r.top() + 108.0), g, col::TEXT);
+            // What I have.
+            let y = r.bottom() - 92.0;
+            star(&p, pos2(x + 17.0, y), 19.0 + 0.8 * (t * 1.7).sin() as f32);
+            look::glint(&p, pos2(x + 17.0, y), 26.0, 0.45 + 0.35 * (t * 0.9).sin() as f32);
+            let n = look::metal(&p, pos2(x + 46.0, y), Align2::LEFT_CENTER, &chips_text(self.lux_shown(ui.ctx(), v)), theme::display_font("anton", 36.0), &CRYSTAL, 0.8, look::gleam(t, 7.0, 3.0));
+            p.text(pos2(n.right() + 12.0, y + 4.0), Align2::LEFT_CENTER, "Lux", theme::display_font("bebas", 24.0), mix(VIOLET, Color32::WHITE, 0.5));
+            let b = Rect::from_min_size(pos2(x, r.bottom() - 62.0), vec2(136.0, 44.0));
+            if look::gold_button(ui, b, "get lux", "Get Lux", 17.0).clicked() {
+                self.poker.casino.store.to = Some(Part::Lux);
+            }
+            let (have, of, _) = v.purse.album();
+            let b = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(190.0, 44.0));
+            if look::dark_button(ui, b, "album", &format!("My album, {have} of {of}"), 16.0).clicked() {
+                self.open_album(v);
+            }
+            if !v.purse.fresh.is_empty() {
+                fresh(&p, b.right_top());
+            }
+        });
+    }
+
+    /// My Lux as it's shown: it counts to what it is, and what's come back out of a chest isn't told before it's been seen there.
+    pub(super) fn lux_shown(&mut self, ctx: &egui::Context, v: &StoreView) -> u64 {
+        let st = &mut self.poker.casino.store;
+        let to = v.purse.lux.saturating_sub(st.stage.as_ref().map_or(0, |s| s.unseen_lux())) as f64;
+        let shown = st.shown.get_or_insert(to);
+        if (*shown - to).abs() < 0.6 {
+            *shown = to;
+        } else {
+            let dt = ctx.input(|i| i.stable_dt.min(0.1)) as f64;
+            *shown += (to - *shown) * (1.0 - (-dt * 7.0).exp());
+            ctx.request_repaint();
+        }
+        shown.round() as u64
+    }
+
+    /// The five parts of the page, each with a way straight to it.
+    fn ways_in(&mut self, ui: &mut egui::Ui) {
+        let (t, mut go) = (ui.input(|i| i.time) as f32, None);
+        room(ui, 84.0, |ui, r| {
+            for (i, part) in Part::ALL.into_iter().enumerate() {
+                let r = side_by_side(r, Part::ALL.len(), i);
+                let resp = ui.interact(r, ui.id().with(("store part", i)), Sense::click());
+                let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.14);
+                let p = ui.painter().clone();
+                look::panel(&p, r, 14.0, part.colour(), 0.9 * hot);
+                // (Its picture on the dark at the left; where there's no room for both, its name alone.)
+                let pic = Rect::from_min_size(r.min + vec2(7.0, 7.0), vec2(70.0, 70.0));
+                let named = p.layout_no_wrap(part.name().to_uppercase(), theme::display_font("bebas", 22.0), col::TEXT);
+                let with = r.width() >= pic.width() + named.size().x + 30.0;
+                if with {
+                    look::fill(&p, pic, 10.0, 1, |_, _| Color32::BLACK);
+                    let q = p.with_clip_rect(pic.intersect(p.clip_rect()));
+                    if part == Part::Looks {
+                        looks::flames(&q, pic.center() + vec2(0.0, 16.0), 15.0, t, 5, 1.0, looks::Fire::Violet);
+                        looks::ring(&q, pic.center() + vec2(0.0, 16.0), 17.0, 3.0, "frame_prism", Color32::WHITE, t);
+                        q.circle_filled(pic.center() + vec2(0.0, 16.0), 13.5, Color32::BLACK);
+                    } else {
+                        sharp::draw(&q, part.art(), (0, 1), pic.shrink(1.0), (0.5, 0.5), 9.0, Color32::from_gray((226.0 + 29.0 * hot) as u8));
+                    }
+                }
+                let x = if with { (pic.right() + r.right()) / 2.0 } else { r.center().x };
+                p.galley(pos2(x - named.size().x / 2.0, r.center().y - named.size().y / 2.0 + 1.0), named, mix(col::TEXT, Color32::WHITE, hot));
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, part.name()));
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    go = Some(part);
+                }
+            }
+        });
+        if go.is_some() {
+            self.poker.casino.store.to = go;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    // ---- The parts ----
+
+    /// Chests, or packs, side by side (one over another where there's no room for that).
+    fn cases(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &StoreView, these: Vec<Good>) {
+        let w = ui.available_width() - 2.0 * SIDE;
+        let per = ((w + GAP) / (250.0 + GAP)).floor().clamp(1.0, these.len() as f32) as usize;
+        for row in these.chunks(per) {
+            let each = (w - (per - 1) as f32 * GAP) / per as f32;
+            room(ui, case_high(each), |ui, r| {
+                for (i, g) in row.iter().enumerate() {
+                    self.case_card(ui, s, v, *g, side_by_side(r, per, i));
+                }
+            });
+            ui.add_space(GAP);
+        }
+    }
+
+    fn case_card(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &StoreView, g: Good, r: Rect) {
+        let Some(of) = g.opened() else { return };
+        let (art, colour, metal) = dress(g);
+        let resp = ui.interact(r, ui.id().with(("case", g.id())), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let velvet = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(r.width() - 16.0, velvet_high(r.width())));
+        let b = Rect::from_min_max(pos2(r.left() + 14.0, r.bottom() - 14.0 - 48.0), r.max - vec2(14.0, 14.0));
+        let over = ui.rect_contains_pointer(r);
+        let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), over, 0.18);
+        let p = ui.painter().clone();
+        let t = ui.input(|i| i.time);
+        look::panel(&p, r, ROUND, colour, 0.12 + 0.75 * hot);
+        on_velvet(&p, velvet, art, if matches!(g, Good::Pack(_)) { 0.75 } else { 1.0 }, colour, hot, t as f32);
+        let x = r.left() + 18.0;
+        let mut y = velvet.bottom() + 28.0;
+        let mut size = 27.0;
+        let wide = p.layout_no_wrap(of.name.to_uppercase(), theme::display_font("anton", size), Color32::WHITE).size().x;
+        size *= ((r.width() - 36.0) / wide).min(1.0);
+        look::metal(&p, pos2(x, y), Align2::LEFT_CENTER, &of.name.to_uppercase(), theme::display_font("anton", size), metal, 0.6, look::gleam(t, 8.0, 1.3 * of.lux as f64));
+        y += 26.0;
+        let sure = fitted(&p, of.sure, theme::font(15.0), look::SAID, r.width() - 36.0, 1);
+        p.galley(pos2(x, y - sure.size().y / 2.0), sure, look::SAID);
+        y += 28.0;
+        for (may, k) in best(of) {
+            let (words, rare) = may_words(may);
+            p.circle_filled(pos2(x + 5.0, y), 4.5, tint(rare));
+            p.text(pos2(x + 18.0, y), Align2::LEFT_CENTER, words, theme::font(15.0), mix(tint(rare), Color32::WHITE, 0.45));
+            p.text(pos2(r.right() - 18.0, y), Align2::RIGHT_CENTER, chance(k), theme::bold_font(15.0), look::SAID);
+            y += 22.0;
+        }
+        let buy = price_button(ui, b, g.id(), "Open", in_lux(v, g));
+        if buy.clicked() {
+            self.have(s, v, g);
+        } else if resp.on_hover_text("Everything that may be in it, and how often").clicked() {
+            self.poker.casino.store.odds = Some(g);
+        }
+    }
+
+    /// Over the packs: the album they fill.
+    fn album_band(&mut self, ui: &mut egui::Ui, v: &StoreView) {
+        let (have, of, gold) = v.purse.album();
+        let mut open = false;
+        room(ui, 78.0, |ui, r| {
+            let resp = ui.interact(r, ui.id().with("album band"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.14);
+            let p = ui.painter().clone();
+            look::panel(&p, r, 14.0, VIOLET, 0.7 * hot);
+            let words = match (have, gold) {
+                (0, _) => "Nobody in it yet. Open a pack, and see who comes.".to_string(),
+                (n, _) if n == of => "Everybody's here.".to_string(),
+                (_, 0) => format!("{} still to meet", of - have),
+                (_, g) => format!("{} still to meet, {g} in gold", of - have),
+            };
+            p.text(pos2(r.left() + 22.0, r.center().y - 12.0), Align2::LEFT_CENTER, "MY ALBUM", theme::display_font("bebas", 24.0), col::GOLD2);
+            p.text(pos2(r.left() + 22.0, r.center().y + 14.0), Align2::LEFT_CENTER, words, theme::font(15.0), look::QUIET);
+            let b = Rect::from_min_max(pos2(r.right() - 16.0 - 132.0, r.center().y - 21.0), pos2(r.right() - 16.0, r.center().y + 21.0));
+            open = look::dark_button(ui, b, "open album", "Look at it", 16.0).clicked() || resp.clicked();
+            if !v.purse.fresh.is_empty() {
+                fresh(&p, b.right_top());
+            }
+            let bar = Rect::from_min_max(pos2(r.left() + r.width() * 0.40, r.center().y - 7.0), pos2(b.left() - 96.0, r.center().y + 7.0));
+            if bar.width() > 80.0 {
+                look::progress(&p, bar, have as f32 / of as f32, VIOLET);
+                p.text(pos2(bar.right() + 14.0, r.center().y), Align2::LEFT_CENTER, format!("{have} of {of}"), theme::bold_font(17.0), look::SAID);
+            }
+        });
+        if open {
+            self.open_album(v);
+        }
+    }
+
+    /// The looks, one by one: which kind, then all of those.
+    fn shelf(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &StoreView) {
+        let on = self.poker.casino.store.shelf;
+        room(ui, 40.0, |ui, r| {
+            let mut x = r.left();
+            for k in SHELVES {
+                let name = shelf_name(k);
+                let wide = ui.painter().layout_no_wrap(name.into(), theme::bold_font(15.0), col::TEXT).size().x + 28.0;
+                let b = Rect::from_min_size(pos2(x, r.top()), vec2(wide, 36.0));
+                x = b.right() + 8.0;
+                if b.right() > r.right() + 1.0 {
+                    break;
+                }
+                let resp = ui.interact(b, ui.id().with(("shelf", name)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+                let p = ui.painter();
+                let lit = k == on;
+                look::fill(p, b, 18.0, 1, |_, y| if lit { mix(Color32::from_rgb(255, 214, 120), Color32::from_rgb(222, 156, 46), y) } else { mix(mix(Color32::from_rgb(50, 34, 28), Color32::from_rgb(84, 60, 40), hot), Color32::from_rgb(34, 24, 21), y) });
+                look::gold_rim(p, b, 18.0, 1.0, if lit { 1.0 } else { 0.6 * hot });
+                p.text(b.center(), Align2::CENTER_CENTER, name, theme::bold_font(15.0), if lit { look::INK } else { mix(col::GOLD2, Color32::WHITE, 0.5 * hot) });
+                if resp.clicked() {
+                    self.poker.casino.store.shelf = k;
+                }
+            }
+        });
+        ui.add_space(12.0);
+        let w = ui.available_width() - 2.0 * SIDE;
+        let these = on_the_shelf(on);
+        // (As many as there's room for, filling the row.)
+        let per = ((w + GAP) / (LOOK.x + GAP)).floor().max(2.0) as usize;
+        let wide = if these.len() >= per { (w - (per - 1) as f32 * GAP) / per as f32 } else { LOOK.x * 1.12 };
+        let me = s.poker.me.clone();
+        for row in these.chunks(per) {
+            room(ui, LOOK.y, |ui, r| {
+                for (k, ware) in row.iter().enumerate() {
+                    self.look_card(ui, s, v, me.as_ref(), ware, Rect::from_min_size(r.min + vec2(k as f32 * (wide + GAP), 0.0), vec2(wide, LOOK.y)));
+                }
+            });
+            ui.add_space(GAP);
+        }
+    }
+
+    fn look_card(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &StoreView, me: Option<&RecordView>, ware: &'static Ware, r: Rect) {
+        let Some(c) = progress::cosmetic(ware.id) else { return };
+        let resp = ui.interact(r, ui.id().with(("ware", ware.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        if look::off(ui.painter(), r, 12.0) {
+            return;
+        }
+        let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.14);
+        let p = ui.painter().clone();
+        let (t, colour) = (ui.input(|i| i.time) as f32, tint(ware.rarity));
+        let have = me.is_some_and(|m| m.unlocked.iter().any(|u| u == ware.id));
+        look::panel(&p, r, 14.0, colour, 0.10 + 0.8 * hot);
+        look::rim(&p, r, 14.0, 1.5, |_, out, _| mix(mix(colour, Color32::BLACK, 0.55), mix(colour, Color32::WHITE, 0.3), (0.35 - 0.35 * out.y + 0.5 * hot).clamp(0.0, 1.0)));
+        let velvet = Rect::from_min_size(r.min + vec2(6.0, 6.0), vec2(r.width() - 12.0, 122.0));
+        look::fill(&p, velvet, 10.0, 8, |x, y| {
+            let d = ((x - 0.5).powi(2) * 1.4 + (y - 0.62).powi(2)).sqrt() * 1.7;
+            mix(mix(colour, Color32::BLACK, 0.74 - 0.10 * hot), Color32::from_rgb(8, 5, 8), d.min(1.0))
+        });
+        look_shown(&p.with_clip_rect(velvet.shrink(1.0).intersect(p.clip_rect())), velvet.shrink(3.0), ware.id, self.worn_by(s), hot, t);
+        let mid = r.center().x;
+        let name = fitted(&p, c.name, theme::bold_font(16.0), look::SAID, r.width() - 14.0, 1);
+        p.galley(pos2(mid - name.size().x / 2.0, velvet.bottom() + 17.0 - name.size().y / 2.0), name, look::SAID);
+        let of = fitted(&p, &format!("{} · {}", ware.rarity.name(), kind_name(c.kind)), theme::font(13.0), mix(colour, Color32::WHITE, 0.35), r.width() - 12.0, 1);
+        p.galley(pos2(mid - of.size().x / 2.0, velvet.bottom() + 37.0 - of.size().y / 2.0), of, colour);
+        let foot = pos2(mid, r.bottom() - 18.0);
+        if have {
+            let g = p.text(foot + vec2(9.0, 0.0), Align2::CENTER_CENTER, "Yours", theme::bold_font(15.5), col::WIN);
+            crate::icons::tick(&p, Rect::from_center_size(pos2(g.left() - 11.0, foot.y), vec2(14.0, 14.0)), col::WIN);
+        } else {
+            amount(&p, foot, Align2::CENTER_CENTER, in_lux(v, Good::Look(ware)), 17.0, ICE);
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, c.name));
+        if resp.clicked() {
+            self.poker.casino.store.look = Some(ware);
+        }
+    }
+
+    /// Heaps of chips, or bundles of Lux: how much, and for what.
+    fn bundles(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &StoreView, these: Vec<Good>) {
+        let w = ui.available_width() - 2.0 * SIDE;
+        let per = ((w + GAP) / (230.0 + GAP)).floor().clamp(1.0, these.len() as f32) as usize;
+        for row in these.chunks(per) {
+            let each = (w - (per - 1) as f32 * GAP) / per as f32;
+            let velvet_h = bundle_high(each);
+            room(ui, velvet_h + 8.0 + 74.0 + 48.0 + 14.0, |ui, r| {
+                for (i, g) in row.iter().copied().enumerate() {
+                    let r = side_by_side(r, per, i);
+                    let (art, colour, metal) = dress(g);
+                    let hot = ui.ctx().animate_bool_with_time(ui.id().with(("bundle", g.id())), ui.rect_contains_pointer(r), 0.18);
+                    let p = ui.painter().clone();
+                    let t = ui.input(|i| i.time);
+                    look::panel(&p, r, ROUND, colour, 0.12 + 0.75 * hot);
+                    let velvet = Rect::from_min_size(r.min + vec2(8.0, 8.0), vec2(r.width() - 16.0, velvet_h));
+                    on_velvet(&p, velvet, art, 1.0, colour, hot, t as f32);
+                    let b = Rect::from_min_max(pos2(r.left() + 14.0, r.bottom() - 14.0 - 48.0), r.max - vec2(14.0, 14.0));
+                    let (name, much) = match g {
+                        Good::Chips(i) => (CHIPS[i].0, chips_text(CHIPS[i].1)),
+                        Good::Lux(i) => (LUX[i].0, chips_text(LUX[i].1)),
+                        _ => return,
+                    };
+                    look::metal(&p, pos2(r.center().x, velvet.bottom() + 26.0), Align2::CENTER_CENTER, &much, theme::display_font("anton", 30.0), metal, 0.7, look::gleam(t, 8.0, 1.1 * i as f64));
+                    p.text(pos2(r.center().x, velvet.bottom() + 53.0), Align2::CENTER_CENTER, if matches!(g, Good::Chips(_)) { format!("chips, a {}", name.to_lowercase()) } else { format!("Lux, a {}", name.to_lowercase()) }, theme::font(15.0), look::QUIET);
+                    match price(v, g) {
+                        Price::Lux(n) => {
+                            if price_button(ui, b, g.id(), "Get it", n).clicked() {
+                                self.have(s, v, g);
+                            }
+                        }
+                        Price::Cents(c) => {
+                            if let Good::Lux(i) = g
+                                && more_for_it(i) > 0
+                            {
+                                look::tag(&p, velvet.left_top() + vec2(10.0, 10.0), &format!("{}% MORE FOR IT", more_for_it(i)), Color32::from_rgb(98, 72, 214), Color32::WHITE);
+                            }
+                            if look::action(ui, b, ("lux", g.id()), &dollars(c), Some("a test: nothing's charged"), col::GOLD, true) {
+                                self.have(s, v, g);
+                            }
+                        }
+                    }
+                }
+            });
+            ui.add_space(GAP);
+        }
+    }
+
+    // ---- Buying ----
+
+    /// Has it, if I've the Lux; or says what's short.
+    pub(super) fn have(&mut self, s: &ServerView, v: &StoreView, g: Good) {
+        let st = &mut self.poker.casino.store;
+        if st.coming.is_some() {
+            return;
+        }
+        if let Price::Lux(n) = price(v, g)
+            && v.purse.lux < n
+        {
+            st.short = Some(g);
+            self.poker.casino.sound_in(0.0, Cue::Check, 0.0, 0.5);
+            return;
+        }
+        let once = self.engine.store_buy(&s.key, g.id());
+        let st = &mut self.poker.casino.store;
+        st.coming = Some((once, g, Instant::now()));
+        (st.odds, st.short) = (None, None);
+        if g.opened().is_some() || matches!(g, Good::Lux(_)) {
+            st.stage = Some(super::opening::Stage::new(g, v.purse.clone()));
+        }
+    }
+
+    /// What's been asked for, come: each frame the store's open.
+    fn store_comes(&mut self, s: &ServerView) {
+        let Some((once, g, since)) = self.poker.casino.store.coming else { return };
+        let st = &mut self.poker.casino.store;
+        if s.poker.store_no == Some(once) || since.elapsed() > Duration::from_secs(15) {
+            // (Why not: the house says it, `poker_page_inner`.)
+            (st.coming, st.stage) = (None, None);
+            st.asked = None;
+            return;
+        }
+        if g.opened().is_some() {
+            if let Some(o) = s.poker.store_opened.as_ref().filter(|o| o.it.once == once) {
+                st.coming = None;
+                if let Some(stage) = &mut st.stage {
+                    stage.has_come(o.it.things.clone(), o.fair.clone());
+                }
+            }
+            return;
+        }
+        if !s.poker.store.as_ref().is_some_and(|v| v.purse.has_had(once)) {
+            return;
+        }
+        st.coming = None;
+        match g {
+            Good::Lux(_) => {
+                if let Some(stage) = &mut st.stage {
+                    stage.has_come(Vec::new(), Ok(()));
+                }
+            }
+            Good::Chips(i) => {
+                self.poker.news.tell(News::new(Told::Gift, "From the store", format!("A {} of chips", CHIPS[i].0.to_lowercase())).paid(CHIPS[i].1, "chips"), Duration::ZERO);
+                self.poker.casino.sound_in(0.0, Cue::Pot, 0.0, 0.9);
+            }
+            Good::Look(_) => self.poker.casino.sound_in(0.0, Cue::Earned, 0.0, 0.9),
+            _ => {}
+        }
+    }
+
+    // ---- Over the page ----
+
+    /// What's over the casino's page, if anything of the store's is.
+    pub(crate) fn store_windows(&mut self, ctx: &egui::Context, s: &ServerView, whole: Rect) {
+        self.store_comes(s);
+        let Some(v) = s.poker.store.clone() else { return };
+        if self.poker.casino.store.stage.is_some() {
+            self.opening_stage(ctx, s, &v, whole);
+            return;
+        }
+        // (Somebody out of the album being looked at, head to toe: that's over it.)
+        if self.poker.casino.store.album.is_some() && self.poker.cast.one.is_none() {
+            self.album_window(ctx, s, &v, whole);
+        }
+        self.odds_window(ctx, s, &v, whole);
+        self.look_window(ctx, s, &v, whole);
+        self.short_window(ctx, s, &v, whole);
+    }
+
+    /// All that may be in one of them, and how often.
+    fn odds_window(&mut self, ctx: &egui::Context, s: &ServerView, v: &StoreView, whole: Rect) {
+        let Some(g) = self.poker.casino.store.odds else { return };
+        let Some(of) = g.opened() else { return };
+        let mut all = store::odds(of);
+        all.sort_by(|a, b| may_words(b.0).1.cmp(&may_words(a.0).1).then(a.1.total_cmp(&b.1)));
+        let mut buy = false;
+        let size = vec2(560.0, 90.0 + 34.0 * all.len() as f32 + 150.0 + 26.0);
+        let open = look::window(ctx, whole, "store-odds", size, &of.name.to_uppercase(), of.sure, |ui, r| {
+            let p = ui.painter().clone();
+            p.text(r.right_top() + vec2(0.0, -4.0), Align2::RIGHT_CENTER, "At least one in it", theme::font(13.5), look::FAINT);
+            let mut y = r.top() + 24.0;
+            for (i, (may, k)) in all.iter().enumerate() {
+                let row = Rect::from_min_max(pos2(r.left(), y - 16.0), pos2(r.right(), y + 16.0));
+                if i % 2 == 0 {
+                    p.rect_filled(row, CornerRadius::same(8), Color32::from_white_alpha(8));
+                }
+                let (words, rare) = may_words(*may);
+                p.circle_filled(pos2(row.left() + 16.0, y), 5.0, tint(rare));
+                p.text(pos2(row.left() + 32.0, y), Align2::LEFT_CENTER, words, theme::font(16.0), mix(tint(rare), Color32::WHITE, 0.45));
+                p.text(pos2(row.right() - 14.0, y), Align2::RIGHT_CENTER, chance(*k), theme::bold_font(16.0), look::SAID);
+                y += 34.0;
+            }
+            let back = |r: Rarity| chips_text(r.back());
+            let words = format!("A look you have already comes back as Lux: {} for a Rare one, {} for an Epic, {} for a Legendary. What's in it comes of two seeds, the house's and your Pyr's own, and your Pyr opens it again itself to check.", back(Rarity::Rare), back(Rarity::Epic), back(Rarity::Legendary));
+            let words = p.layout(words, theme::font(14.5), look::QUIET, r.width());
+            p.galley(pos2(r.left(), y - 6.0), words, look::QUIET);
+            buy = price_button(ui, Rect::from_min_max(pos2(r.center().x - 120.0, r.bottom() - 48.0), pos2(r.center().x + 120.0, r.bottom())), "from odds", "Open", in_lux(v, g)).clicked();
+        });
+        if !open {
+            self.poker.casino.store.odds = None;
+        }
+        if buy {
+            self.have(s, v, g);
+        }
+    }
+
+    /// A look by itself: big, on me, with what it costs, or the way to put it on.
+    fn look_window(&mut self, ctx: &egui::Context, s: &ServerView, v: &StoreView, whole: Rect) {
+        let Some(ware) = self.poker.casino.store.look else { return };
+        let Some(c) = progress::cosmetic(ware.id) else { return };
+        let me = s.poker.me.clone();
+        let have = me.as_ref().is_some_and(|m| m.unlocked.iter().any(|u| u == ware.id));
+        let on = me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == ware.id);
+        let who = self.worn_by(s);
+        let (mut buy, mut wear) = (false, false);
+        let of = format!("{} · {}", ware.rarity.name(), kind_name(c.kind));
+        let open = look::window(ctx, whole, "store-look", vec2(560.0, 520.0), &c.name.to_uppercase(), &of, |ui, r| {
+            let p = ui.painter().clone();
+            let (t, colour) = (ui.input(|i| i.time) as f32, tint(ware.rarity));
+            let stage = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 74.0));
+            look::fill(&p, stage, 14.0, 12, |x, y| {
+                let d = ((x - 0.5).powi(2) * 1.2 + (y - 0.60).powi(2)).sqrt() * 1.6;
+                mix(mix(colour, Color32::BLACK, 0.70), Color32::from_rgb(7, 4, 7), d.min(1.0))
+            });
+            look::rim(&p, stage, 14.0, 1.0, |_, _, _| mix(colour, Color32::BLACK, 0.45));
+            look_shown(&p.with_clip_rect(stage.shrink(1.0).intersect(p.clip_rect())), stage.shrink(8.0), ware.id, who, 1.0, t);
+            let b = Rect::from_min_max(pos2(r.center().x - 130.0, r.bottom() - 52.0), pos2(r.center().x + 130.0, r.bottom() - 2.0));
+            if on {
+                p.text(b.center(), Align2::CENTER_CENTER, "You're wearing it", theme::bold_font(17.0), col::WIN);
+            } else if have {
+                wear = look::gold_button(ui, b, "wear", "Put it on", 18.0).clicked();
+            } else {
+                buy = price_button(ui, b, "look", "Get it", in_lux(v, Good::Look(ware))).clicked();
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+        });
+        if !open {
+            self.poker.casino.store.look = None;
+        }
+        if wear {
+            self.engine.poker(&s.key, ToServer::Equip { id: ware.id.into() });
+            self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
+        }
+        if buy {
+            self.have(s, v, Good::Look(ware));
+        }
+    }
+
+    /// Not enough Lux for it: how much more it takes, and the bundle that covers that.
+    fn short_window(&mut self, ctx: &egui::Context, s: &ServerView, v: &StoreView, whole: Rect) {
+        let Some(g) = self.poker.casino.store.short else { return };
+        let short = in_lux(v, g).saturating_sub(v.purse.lux);
+        if short == 0 {
+            // (It's come: what I wanted's still there to be pressed.)
+            self.poker.casino.store.short = None;
+            return;
+        }
+        let i = enough(short);
+        let what = match g {
+            Good::Look(w) => progress::cosmetic(w.id).map_or("It", |c| c.name).to_string(),
+            Good::Chips(i) => format!("{} chips", chips_text(CHIPS[i].1)),
+            g => g.opened().map_or("It", |o| o.name).to_string(),
+        };
+        let mut get = false;
+        let open = look::window(ctx, whole, "store-short", vec2(480.0, 420.0), &format!("{} LUX SHORT", chips_text(short)), &format!("{what} takes {}, and you have {}", chips_text(in_lux(v, g)), chips_text(v.purse.lux)), |ui, r| {
+            let p = ui.painter().clone();
+            let t = ui.input(|i| i.time) as f32;
+            let velvet = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 76.0));
+            on_velvet(&p, velvet, dress(Good::Lux(i)).0, 1.0, VIOLET, 0.6, t);
+            let name = format!("{} Lux, a {}", chips_text(LUX[i].1), LUX[i].0.to_lowercase());
+            p.text(pos2(velvet.center().x, velvet.bottom() - 16.0), Align2::CENTER_CENTER, name, theme::bold_font(16.0), ICE);
+            let b = Rect::from_min_max(pos2(r.center().x - 130.0, r.bottom() - 54.0), pos2(r.center().x + 130.0, r.bottom()));
+            get = look::action(ui, b, "short", &dollars(LUX[i].2), Some("a test: nothing's charged"), col::GOLD, true);
+        });
+        if !open {
+            self.poker.casino.store.short = None;
+        }
+        if get {
+            self.have(s, v, Good::Lux(i));
+        }
+    }
+
+    pub(super) fn open_album(&mut self, v: &StoreView) {
+        self.poker.casino.store.album = Some(super::album::Open::new(&v.purse));
+    }
+}
+
+/// "Something new": a small light at the corner of what opens it.
+fn fresh(p: &Painter, at: Pos2) {
+    p.circle_filled(at + vec2(-3.0, 3.0), 8.0, Color32::from_rgb(20, 12, 14));
+    p.circle_filled(at + vec2(-3.0, 3.0), 6.0, Color32::from_rgb(0xff, 0x5a, 0x44));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What's said on a chest or a pack is what it's worth having it for, the rarest first; and everything that may be in one has words of its own.
+    #[test]
+    fn whats_on_it_is_worth_reading() {
+        for g in Good::all().filter(|g| g.opened().is_some()) {
+            let of = g.opened().unwrap();
+            let said = best(of);
+            assert!((2..=3).contains(&said.len()), "{}: {}", of.name, said.len());
+            let rare: Vec<Rarity> = said.iter().map(|b| may_words(b.0).1).collect();
+            assert!(rare.windows(2).all(|w| w[0] > w[1]) && *rare.last().unwrap() > Rarity::Common, "{}: {rare:?}", of.name);
+            let words: Vec<String> = store::odds(of).iter().map(|o| may_words(o.0).0).collect();
+            assert!(words.iter().enumerate().all(|(i, w)| !words[..i].contains(w)), "{words:?}");
+        }
+        assert_eq!([0.000_31, 0.016_5, 0.1689, 0.87, 1.0].map(chance), ["0.03%", "1.6%", "17%", "87%", "Always"]);
+        assert_eq!(may_words(May::Look(Rarity::Epic)).0, "An Epic look");
+    }
+
+    /// The bundle offered covers what's short, and isn't bigger than it takes; more for a dollar is said only where it's so.
+    #[test]
+    fn the_bundle_covers_it() {
+        assert_eq!([1, 500, 501, 1_100, 1_101, 60_000].map(enough), [0, 0, 1, 1, 2, 2]);
+        assert_eq!([0, 1, 2].map(more_for_it), [0, 10, 20]);
+        assert_eq!((dollars(499), dollars(4_999), dollars(5)), ("$4.99".into(), "$49.99".into(), "$0.05".into()));
+    }
+
+    /// Every look's on a shelf of its own kind, and on the one that has them all, the rarest first.
+    #[test]
+    fn every_look_is_on_a_shelf() {
+        let all = on_the_shelf(None);
+        assert_eq!(all.len(), WARES.len());
+        assert!(all.windows(2).all(|w| w[0].rarity >= w[1].rarity));
+        assert_eq!(SHELVES[1..].iter().map(|k| on_the_shelf(*k).len()).sum::<usize>(), WARES.len());
+        assert!(SHELVES[1..].iter().all(|k| !on_the_shelf(*k).is_empty()));
+    }
+
+    /// Its pictures are in Pyr, all of them.
+    #[test]
+    fn everything_has_its_picture() {
+        for g in Good::all().filter(|g| !matches!(g, Good::Look(_))) {
+            assert!(super::super::pics::has(dress(g).0), "{}", g.id());
+        }
+        assert!(Part::ALL.iter().filter(|p| !p.art().is_empty()).all(|p| super::super::pics::has(p.art())));
+    }
+}

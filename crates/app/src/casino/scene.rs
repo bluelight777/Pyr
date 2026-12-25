@@ -15,6 +15,7 @@ fn film(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "hero-bonfire" => include_bytes!("../../assets/casino/loop-bonfire.mp4"),
         "hero-phoenix" => include_bytes!("../../assets/casino/loop-phoenix.mp4"),
+        "store-hero" => include_bytes!("../../assets/casino/store-hero.mp4"),
         _ => return None,
     })
 }

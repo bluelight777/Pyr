@@ -81,7 +81,7 @@ fn cards_page(ui: &mut egui::Ui, classic: bool) {
     label(ui, "Backs: Ember, Midnight, Jade, Gilded, Inferno, Aurora; then empty (mine: Jade); then turning over");
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 140.0), egui::Sense::hover());
     let mut x = r.left();
-    for d in ["back_ember", "back_midnight", "back_jade", "back_gold", "back_inferno", "back_aurora", ""] {
+    for d in ["back_ember", "back_midnight", "back_jade", "back_gold", "back_inferno", "back_aurora", "back_crown", "back_prism", "back_phoenix", ""] {
         cards::back(&p, Rect::from_min_size(pos2(x, r.top()), vec2(96.0, 134.0)), d);
         x += 104.0;
     }
@@ -97,7 +97,7 @@ fn cards_page(ui: &mut egui::Ui, classic: bool) {
     }
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 50.0), egui::Sense::hover());
     let mut x = r.left();
-    for d in ["back_ember", "back_midnight", "back_jade", "back_gold", "back_inferno", "back_aurora", ""] {
+    for d in ["back_ember", "back_midnight", "back_jade", "back_gold", "back_inferno", "back_aurora", "back_crown", "back_prism", "back_phoenix", ""] {
         cards::back(&p, Rect::from_min_size(pos2(x, r.top()), vec2(32.0, 45.0)), d);
         x += 40.0;
     }

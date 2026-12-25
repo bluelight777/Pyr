@@ -11,6 +11,7 @@ pub mod cms;
 pub mod deck;
 pub mod emblem;
 pub mod felt;
+pub mod looks;
 pub mod mark;
 pub mod newtable;
 pub mod rank;
@@ -47,6 +48,8 @@ pub enum Tab {
     Cms,
     /// Only the games, to pick one: what a page beside others begins with (0.16.30, `casino::pick`).
     Games,
+    /// The store (0.16.31, `casino::store`): the server's owner's, while it's a test.
+    Store,
 }
 
 /// What a new table will be.
@@ -291,6 +294,7 @@ impl PyrApp {
         if menu {
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
+        self.store_windows(ui.ctx(), s, whole);
         self.cast_windows(ui.ctx(), s, whole);
         self.fairness_window(ui.ctx(), s);
         // The casino's chat, at the table games (0.13.2; dominó's too) and at a poker table, seated
@@ -407,7 +411,7 @@ impl PyrApp {
         if self.poker.table.is_some() && self.poker.log_open {
             page.max.x -= table::LOG_W;
         }
-        let bigger = self.poker.burst.is_some() && !my_turn;
+        let bigger = self.poker.burst.is_some() && !my_turn || self.poker.casino.store.opening();
         self.casino_news(ui.ctx(), page, bigger);
         self.what_is_open(ui, st, s, acts);
     }
@@ -512,7 +516,8 @@ impl PyrApp {
         crate::casino::curtain::begin();
         p.rect_filled(full, 0, dark);
         let back = Rect::from_min_size(full.min, vec2(full.width(), (full.width() * 0.5625).max(full.height() * 0.7)));
-        if crate::casino::pics::cover(&p, &ctx, "hall", back, 2048, Color32::from_gray(172)) {
+        let store = Self::in_the_store(s);
+        if crate::casino::pics::cover(&p, &ctx, if store && self.poker.tab == Tab::Store { "store-hall" } else { "hall" }, back, 2048, Color32::from_gray(172)) {
             // (Down to the dark at its foot, so nothing marks where it ends.)
             crate::casino::vgrad(&p, back, Color32::from_black_alpha(90), dark);
         }
@@ -526,7 +531,7 @@ impl PyrApp {
         let staff = self.my_poker_role(s).is_some() || s.poker.staff.as_ref().is_some_and(|v| v.owner) || (!v13 && s.can(pyr_proto::control::perm::MANAGE_SERVER));
         let levels = s.poker.me.as_ref().is_some_and(crate::casino::levels::has_levels);
         let cms = s.has(pyr_proto::control::CMS_FEATURE) && s.poker.staff.as_ref().is_some_and(|v| v.cms);
-        if (self.poker.tab == Tab::Cms && !cms) || (self.poker.tab == Tab::Vip && !levels) || (self.poker.tab == Tab::Staff && !staff) {
+        if (self.poker.tab == Tab::Cms && !cms) || (self.poker.tab == Tab::Vip && !levels) || (self.poker.tab == Tab::Staff && !staff) || (self.poker.tab == Tab::Store && !store) {
             // (Taken out of it: back to the lobby.)
             self.poker.tab = Tab::Floor;
         }
@@ -558,10 +563,20 @@ impl PyrApp {
             Tab::Staff => Item::Staff,
             Tab::Cms => Item::Cms,
             Tab::Games => Item::Games,
+            Tab::Store => Item::Store,
         });
         let open = if self.poker.casino.games_menu { Some(Item::Games) } else if self.poker.casino.split_menu { Some(Item::Split) } else { self.poker.casino.size_menu.then_some(Item::Size) };
-        let right = [Item::Split, Item::Size, Item::Keys, Item::Fairness];
-        let out = menubar::bar(ui, bar, &left, if self.can_split() { &right } else { &right[1..] }, on, open);
+        let mut right = vec![Item::Size, Item::Keys, Item::Fairness];
+        if self.can_split() {
+            right.insert(0, Item::Split);
+        }
+        if store && bar.width() >= menubar::STORE_FROM {
+            right.insert(0, Item::Store);
+        }
+        let out = menubar::bar(ui, bar, &left, &right, on, open);
+        if out.near == Some(Item::Store) {
+            self.store_soon(&p, page.width());
+        }
         if let Some(item) = out.clicked {
             let tab = match item {
                 Item::Lobby => Some(Tab::Floor),
@@ -570,6 +585,7 @@ impl PyrApp {
                 Item::Profile => Some(Tab::Me),
                 Item::Staff => Some(Tab::Staff),
                 Item::Cms => Some(Tab::Cms),
+                Item::Store => Some(Tab::Store),
                 // (They're what's on it.)
                 Item::Games if self.poker.tab == Tab::Games => Some(Tab::Games),
                 Item::Games => {
@@ -633,6 +649,13 @@ impl PyrApp {
                 self.ui.glide.here(ui, "casino");
                 return;
             }
+            if self.poker.tab == Tab::Store {
+                ui.add_space(24.0);
+                self.store_page(ui, s);
+                ui.add_space(24.0);
+                self.ui.glide.here(ui, "casino");
+                return;
+            }
             ui.add_space(30.0);
             if let Some(me) = &s.poker.me {
                 self.me_card(ui, s, me.clone());
@@ -646,7 +669,7 @@ impl PyrApp {
             ui.add_space(18.0);
             let page = Rect::from_min_size(ui.cursor().min, vec2(page_w, f32::INFINITY));
             ui.scope_builder(egui::UiBuilder::new().max_rect(page).layout(*ui.layout()), |ui| match self.poker.tab {
-                Tab::Floor | Tab::Games => self.casino_floor(ui, s),
+                Tab::Floor | Tab::Games | Tab::Store => self.casino_floor(ui, s),
                 Tab::Vip => match s.poker.me.clone() {
                     Some(me) => self.vip_page(ui, s, &me),
                     None => self.casino_floor(ui, s),

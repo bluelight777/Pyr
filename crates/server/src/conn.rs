@@ -363,7 +363,9 @@ async fn session(hub: Arc<Hub>, conn: quinn::Connection, slot: &mut ConnSlot, de
     let groups = caps.iter().any(|c| c == GROUPS_CAP);
     let feedback = caps.iter().any(|c| c == VIDEO_FEEDBACK_CAP);
     let movable = caps.iter().any(|c| c == MOVE_CAP);
-    let casino = if caps.iter().any(|c| c == PARLAYS_CAP) {
+    let casino = if caps.iter().any(|c| c == STORE_CAP) {
+        pyr_poker::net::CASINO_STORE
+    } else if caps.iter().any(|c| c == PARLAYS_CAP) {
         pyr_poker::net::CASINO_PARLAYS
     } else if caps.iter().any(|c| c == PROPS2_CAP) {
         pyr_poker::net::CASINO_PROPS2

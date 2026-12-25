@@ -176,6 +176,9 @@ pub struct Look {
     pub hide_title: bool,
     /// Who they're playing as (`avatars`), if anyone but themselves.
     pub avatar: String,
+    /// Their fire and their light (0.16.31), if they've picked any.
+    pub fire: String,
+    pub light: String,
 }
 
 #[derive(Clone, Debug)]
@@ -598,6 +601,8 @@ impl Room {
                     card_back: m.map(|m| m.look.card_back.clone()).unwrap_or_default(),
                     frame: m.map(|m| m.look.frame.clone()).unwrap_or_default(),
                     avatar: m.map(|m| m.look.avatar.clone()).unwrap_or_default(),
+                    fire: m.map(|m| m.look.fire.clone()).unwrap_or_default(),
+                    light: m.map(|m| m.look.light.clone()).unwrap_or_default(),
                     bet: p.map(|p| p.street_bet).unwrap_or(0),
                     in_hand: p.is_some(),
                     folded: p.is_some_and(|p| p.folded),

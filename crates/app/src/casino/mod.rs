@@ -6,6 +6,7 @@
 //! each round again from its seeds (see `pyr_engine::casino`), and the count of rounds checked
 //! is on every table's top bar.
 
+pub mod album;
 pub mod art;
 pub mod auto;
 pub mod baccarat;
@@ -15,6 +16,7 @@ pub mod rise;
 pub mod rltable;
 pub mod minis;
 pub mod news;
+pub mod opening;
 pub mod row;
 pub mod row_styles;
 pub mod stake;
@@ -59,6 +61,7 @@ pub mod sharp;
 pub mod slots;
 pub mod spin;
 pub mod split;
+pub mod store;
 
 use std::time::{Duration, Instant};
 
@@ -279,6 +282,8 @@ pub struct CasinoUi {
     pub vip_pick: Option<usize>,
     /// The lobby's pictures that move (0.16.29).
     pub scenes: scene::Scenes,
+    /// The store (0.16.31).
+    pub store: store::StoreUi,
 }
 
 impl Default for CasinoUi {
@@ -349,6 +354,7 @@ impl Default for CasinoUi {
             soon: None,
             vip_pick: None,
             scenes: Default::default(),
+            store: Default::default(),
         }
     }
 }

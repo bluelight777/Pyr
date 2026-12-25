@@ -806,6 +806,10 @@ pub const PROPS2_CAP: &str = "prop_bets_2";
 /// win. Apps say [`PARLAYS_CAP`] to be told about theirs.
 pub const PARLAYS_FEATURE: &str = "prop_parlays";
 pub const PARLAYS_CAP: &str = "prop_parlays";
+/// The casino's store (0.16.31; `pyr_poker::store`): a test, so it's said to the server's owner alone, and nobody else is served in it. Apps say
+/// [`STORE_CAP`] to be sent what's in it.
+pub const STORE_FEATURE: &str = "casino_store";
+pub const STORE_CAP: &str = "casino_store";
 /// In `Login::caps`: this app updates with the new release key (the rebuild's: the one before
 /// was lost). A server tells an app without it, as it logs in, that a new Pyr is out and where
 /// to get it ([`NEW_PYR_NOTE`]): its Update button can't offer it.

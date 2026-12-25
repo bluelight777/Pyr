@@ -321,6 +321,20 @@ pub enum ToServer {
     ParlayPlace { legs: Vec<(u64, usize)>, chips: u64, min_pays: f64 },
     /// My parlays: the ones riding, and the latest that are over.
     ParlayList,
+    /// The casino's store (servers with `STORE_FEATURE`; see `store`): what I have there, and what there is.
+    Store,
+    /// One of its goods, bought (`what`: `store::Good::id`). `once`: this click's own number, so that one that's sent twice buys once; `seed`: my own, for what's
+    /// opened with it.
+    StoreBuy {
+        what: String,
+        once: u64,
+        #[serde(with = "hex32")]
+        seed: [u8; 32],
+    },
+    /// Four of a kind, into one card that's finer.
+    StoreFour { who: String, finish: crate::store::Finish },
+    /// I've looked at the new cards in my album.
+    StoreSeen,
 }
 
 /// The home of Pyr Casino's Game Masters: Brethren of Blood, by its server's fingerprint
@@ -733,6 +747,8 @@ pub enum ToApp {
         #[serde(default)]
         all: bool,
     },
+    /// The store, as asked for, and after everything that's done in it (`ToServer::Store`).
+    Store { view: crate::store::StoreView },
 }
 
 impl ToApp {
@@ -749,6 +765,11 @@ impl ToApp {
     /// One only an app that knows parlays reads (`PARLAYS_CAP`).
     pub fn is_parlays(&self) -> bool {
         matches!(self, ToApp::Parlays { .. })
+    }
+
+    /// One only an app that knows the store reads (`STORE_CAP`).
+    pub fn is_store(&self) -> bool {
+        matches!(self, ToApp::Store { .. })
     }
 }
 
@@ -769,12 +790,14 @@ pub const CASINO_PROPS: u8 = 100;
 pub const CASINO_PROPS2: u8 = 110;
 /// An app that also knows parlays (`PARLAYS_CAP`, 0.16).
 pub const CASINO_PARLAYS: u8 = 120;
+/// An app that also knows the store (`STORE_CAP`, 0.16.31).
+pub const CASINO_STORE: u8 = 130;
 
 impl ToApp {
     /// This message as an app that knows Pyr Casino up to `casino` can read it (`None`: one it
     /// can't, left unsent).
     pub fn for_app(self, casino: u8) -> Option<ToApp> {
-        if self.is_props() && casino < CASINO_PROPS || self.is_props2() && casino < CASINO_PROPS2 || self.is_parlays() && casino < CASINO_PARLAYS {
+        if self.is_props() && casino < CASINO_PROPS || self.is_props2() && casino < CASINO_PROPS2 || self.is_parlays() && casino < CASINO_PARLAYS || self.is_store() && casino < CASINO_STORE {
             return None;
         }
         // (Dominó's tables only to apps that know them.)
@@ -904,6 +927,11 @@ pub struct SeatView {
     /// `avatars::of_bot`.)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub avatar: String,
+    /// Their fire when they're all in, and the light on them as they win (0.16.31, from the store); none, everybody's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fire: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub light: String,
     /// In the current hand: chips in front of them this round, folded, all-in, and cards
     /// (shown ones, or mine).
     pub bet: u64,
@@ -1349,6 +1377,11 @@ pub struct RecordView {
     /// Who I play poker as (0.16.29: `avatars::find`, or nobody but myself). `None`: the server's from before there was anyone to be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// My fire and my light (0.16.31): see [`SeatView`].
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub fire: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub light: String,
     pub unlocked: Vec<String>,
     /// Game Master or Ambassador.
     #[serde(default)]

@@ -1614,6 +1614,48 @@ impl Engine {
         });
     }
 
+    /// The casino's store: what I have there and what there is (`PokerState::store`).
+    pub fn store_ask(&self, key: &str) {
+        self.poker(key, pyr_poker::net::ToServer::Store);
+    }
+
+    /// Something bought there (`what`: `pyr_poker::store::Good::id`). This Pyr adds a seed of its own, fresh from the system, for what's opened with it, and when that's
+    /// come opens it again itself. The click's own number, by which what it was is known when it comes (`store_opened`), or that it was refused (`store_no`).
+    pub fn store_buy(&self, key: &str, what: String) -> u64 {
+        let (mut seed, mut once) = ([0u8; 32], [0u8; 8]);
+        let _ = getrandom::getrandom(&mut seed);
+        let _ = getrandom::getrandom(&mut once);
+        // (Whole in any reader of JSON.)
+        let once = u64::from_le_bytes(once) >> 11;
+        let k = key.to_string();
+        if self.handle(key).is_none() {
+            // (Not inline: the app calls this while drawing, holding the state.)
+            self.poker_later(key, move |p| {
+                p.error = Some("Not connected to that server right now.".into());
+                p.store_no = Some(once);
+            });
+            return once;
+        }
+        self.request_then_or(key, Request::Poker { msg: pyr_poker::net::ToServer::StoreBuy { what, once, seed } }, move |shared, r| {
+            if let Some(s) = shared.state.write().server_mut(&k) {
+                match r {
+                    Ok(Event::Poker { msg }) => {
+                        s.poker.error = None;
+                        s.poker.store_mine = Some((once, seed));
+                        s.poker.apply(msg, std::time::Instant::now());
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        s.poker.store_no = Some(once);
+                        s.poker.error = Some(e);
+                    }
+                }
+            }
+            (shared.repaint)();
+        });
+        once
+    }
+
     // ---------------------------------------------------------------- prop bets
 
     /// A prop bets request (see `pyr_poker::props`): what comes back is kept (`PokerState`'s

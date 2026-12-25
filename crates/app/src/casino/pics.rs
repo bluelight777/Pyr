@@ -202,6 +202,22 @@ const PICS: &[(&str, &[u8])] = pics![
     "poster-plinko",
     "poster-dice",
     "poster-keno",
+    // The store (0.16.31).
+    "store-hall",
+    "store-hero",
+    "store-star",
+    "store-chest0",
+    "store-chest1",
+    "store-chest2",
+    "store-pack0",
+    "store-pack1",
+    "store-pack2",
+    "store-chips0",
+    "store-chips1",
+    "store-chips2",
+    "store-lux0",
+    "store-lux1",
+    "store-lux2",
 ];
 
 enum Slot {
@@ -264,6 +280,9 @@ const CARD_PICS: &[(&str, &[u8])] = &[
     ("card-back-gold", include_bytes!("../../assets/cards/back-gold.webp")),
     ("card-back-inferno", include_bytes!("../../assets/cards/back-inferno.webp")),
     ("card-back-aurora", include_bytes!("../../assets/cards/back-aurora.webp")),
+    ("card-back-crown", include_bytes!("../../assets/cards/back-crown.webp")),
+    ("card-back-prism", include_bytes!("../../assets/cards/back-prism.webp")),
+    ("card-back-phoenix", include_bytes!("../../assets/cards/back-phoenix.webp")),
     ("card-ace-spades", include_bytes!("../../assets/cards/ace-spades.webp")),
     ("card-jc", include_bytes!("../../assets/cards/jc.webp")),
     ("card-jd", include_bytes!("../../assets/cards/jd.webp")),

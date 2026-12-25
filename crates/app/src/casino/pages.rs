@@ -577,11 +577,16 @@ impl PyrApp {
             }
         });
         ui.add_space(GAP + 8.0);
-        for (kind, title) in [(Kind::Felt, "Table felt"), (Kind::CardBack, "Card back"), (Kind::Chips, "Chips"), (Kind::Frame, "Picture frame")] {
+        for (kind, title) in [(Kind::Felt, "Table felt"), (Kind::CardBack, "Card back"), (Kind::Chips, "Chips"), (Kind::Frame, "Picture frame"), (Kind::Fire, "Your fire, all in"), (Kind::Light, "Your light, when you win")] {
+            // (What's only in the store is here where there's a store, or once it's mine; and a kind there's only one of to pick isn't one to pick.)
+            let store = Self::in_the_store(s);
+            let these: Vec<&Cosmetic> = COSMETICS.iter().filter(|c| c.kind == kind && (store || !matches!(c.unlock, Unlock::Store) || me.unlocked.iter().any(|u| u == c.id))).collect();
+            if these.len() < 2 {
+                continue;
+            }
             room(ui, 30.0, |ui, r| {
                 ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::bold_font(16.5), col::TEXT);
             });
-            let these: Vec<&Cosmetic> = COSMETICS.iter().filter(|c| c.kind == kind).collect();
             let per = ((w + GAP) / (LOOK.x + GAP)).floor().max(2.0) as usize;
             let mut from = 0;
             for n in lobby::rows(these.len(), per) {
@@ -681,6 +686,15 @@ impl PyrApp {
             Kind::Frame => {
                 let ring = table::frame_color(c.id).unwrap_or(Color32::from_rgb(0x6a, 0x54, 0x46));
                 self.me_in_a_ring(ui, s, mid + vec2(0.0, 6.0), 32.0, ring, hot);
+                // (One that isn't still, over the same.)
+                if matches!(c.unlock, Unlock::Store) {
+                    crate::poker::looks::ring(p, mid + vec2(0.0, 6.0), 39.0, 7.0, c.id, ring, ui.input(|i| i.time) as f32);
+                }
+            }
+            Kind::Fire | Kind::Light => {
+                let who = self.worn_by(s);
+                let at = Rect::from_center_size(mid, vec2(r.width() - 12.0, 104.0));
+                super::store::look_shown(&p.with_clip_rect(r.shrink(2.0).intersect(p.clip_rect())), at, c.id, who, hot, ui.input(|i| i.time) as f32);
             }
         }
         if !have {
@@ -723,12 +737,14 @@ impl PyrApp {
 const LOOK: egui::Vec2 = vec2(146.0, 158.0);
 
 /// The look of a kind I'm wearing: the one I picked, or everybody's first.
-fn wearing(me: &RecordView, kind: Kind) -> &str {
+pub(super) fn wearing(me: &RecordView, kind: Kind) -> &str {
     let (mine, first) = match kind {
         Kind::Felt => (&me.felt, "felt_classic"),
         Kind::CardBack => (&me.card_back, "back_ember"),
         Kind::Chips => (&me.chip_set, "chips_classic"),
         Kind::Frame => (&me.frame, "frame_none"),
+        Kind::Fire => (&me.fire, "fire_ember"),
+        Kind::Light => (&me.light, "light_gold"),
     };
     if mine.is_empty() { first } else { mine }
 }
@@ -740,6 +756,7 @@ fn takes(u: &Unlock) -> String {
         Unlock::Level(l) => format!("Level {l}"),
         Unlock::Achievement(a) => format!("Earn {}", pyr_poker::progress::achievement(a).map_or(*a, |a| a.name)),
         Unlock::Prize => "From a prize box".into(),
+        Unlock::Store => "In the store".into(),
     }
 }
 
@@ -881,7 +898,7 @@ mod tests {
                "biggest_pot":0,"best_hand":"","achievements":[],"daily_ready":true,"daily_streak":0,"card_back":"","felt":"","chip_set":"","frame":"","unlocked":[]}"#,
         )
         .unwrap();
-        for kind in [Kind::Felt, Kind::CardBack, Kind::Chips, Kind::Frame] {
+        for kind in [Kind::Felt, Kind::CardBack, Kind::Chips, Kind::Frame, Kind::Fire, Kind::Light] {
             let on = COSMETICS.iter().find(|c| c.id == wearing(&me, kind)).expect("there's one");
             assert!(on.kind == kind && matches!(on.unlock, Unlock::Always));
         }

@@ -32,6 +32,10 @@ pub fn frame_color(id: &str) -> Option<Color32> {
         // (0.16.29) The two that only come out of a prize box: they'd had no colour, so whoever won one had nothing to show for it.
         "frame_ember" => Some(Color32::from_rgb(0xff, 0x7a, 0x2a)),
         "frame_diamond" => Some(Color32::from_rgb(0xb6, 0xe6, 0xff)),
+        // The store's (0.16.31), where they're still: `looks::ring` has them move.
+        "frame_comet" => Some(Color32::from_rgb(0x8f, 0xb8, 0xff)),
+        "frame_prism" => Some(Color32::from_rgb(0xd6, 0xc6, 0xff)),
+        "frame_phoenix" => Some(Color32::from_rgb(0xff, 0xa8, 0x3c)),
         // Each tier's (0.13.5): a ring in its color.
         "tier_ember" => Some(crate::casino::levels::tier_color(1)),
         "tier_flame" => Some(crate::casino::levels::tier_color(2)),
@@ -1426,7 +1430,18 @@ impl PyrApp {
             _ => ring,
         };
         p.circle_filled(at, r0 + 1.0 * k, Color32::from_rgb(0x12, 0x0d, 0x0e));
-        look::ring(&p, at, r0 + 4.5 * k, 5.0 * k, ring.gamma_multiply(fade.max(0.6)));
+        let now = ui.input(|i| i.time) as f32 + i as f32 * 1.9;
+        // (0.16.31) As themselves, with a fire or a light they've picked: it's theirs all the same.
+        if who.is_none() && !out {
+            if mood.all_in > 0.0 && !seat.fire.is_empty() {
+                super::looks::flames(&p, at, r0, now, i as u32, mood.all_in, mood.fire);
+            }
+            let light = mood.won.map_or(0.0, |t| super::cast::winning(t).0);
+            if light > 0.0 && !seat.light.is_empty() {
+                super::looks::shone(&p, at, r0, now, light, mood.light);
+            }
+        }
+        super::looks::ring(&p, at, r0 + 4.5 * k, 5.0 * k, if seat.bot.is_some() { "" } else { &seat.frame }, ring.gamma_multiply(fade.max(0.6)), now);
         // (Their clock, behind them as everything of their seat's is.)
         let left = t.clock.filter(|c| c.0 == i && turn).map(|(_, deadline, total, _)| deadline.saturating_duration_since(Instant::now()).as_secs_f32() / total.as_secs_f32().max(0.01));
         let mood = super::cast::Mood { clock: left.map(|l| (l.clamp(0.0, 1.0), clock_color(l))), ..mood };
@@ -1651,6 +1666,8 @@ impl PyrApp {
             all_in: ctx.animate_bool_with_time(id.with("all in"), seat.is_some_and(|s| s.all_in && !s.folded) && won.is_none(), 0.35),
             won,
             clock: None,
+            fire: super::looks::Fire::of(seat.map_or("", |s| s.fire.as_str())),
+            light: super::looks::Light::of(seat.map_or("", |s| s.light.as_str())),
             // (From when this seat was first seen with them in it.)
             came: {
                 let first = id.with("came");
@@ -2500,6 +2517,8 @@ impl PyrApp {
                     card_back: String::new(),
                     frame: String::new(),
                     avatar: String::new(),
+                    fire: String::new(),
+                    light: String::new(),
                     bet: 0,
                     in_hand: true,
                     folded: false,

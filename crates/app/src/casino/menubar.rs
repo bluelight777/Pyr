@@ -38,6 +38,8 @@ const NAMED_PAD: f32 = 45.8;
 /// The same where that's a little too much: 0.13.28's own.
 const NAMED_TIGHT: f32 = 39.8;
 const ARROW_W: f32 = 18.8;
+/// The least a bar with the store on it is.
+pub const STORE_FROM: f32 = 720.0;
 
 /// What a button on the bar is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -49,6 +51,7 @@ pub enum Item {
     Profile,
     Staff,
     Cms,
+    Store,
     Split,
     Size,
     Keys,
@@ -65,6 +68,7 @@ impl Item {
             Item::Profile => "Profile",
             Item::Staff => "Staff",
             Item::Cms => "Control room",
+            Item::Store => "Store",
             Item::Split => "Split",
             Item::Size => "Size",
             Item::Keys => "Keys",
@@ -81,6 +85,8 @@ pub struct Bar {
     /// And its Split and Size buttons, the same way.
     pub split: Option<Rect>,
     pub size: Option<Rect>,
+    /// The one that's pointed at.
+    pub near: Option<Item>,
 }
 
 /// Where everything on the bar goes.
@@ -179,7 +185,7 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
     if plan.titled {
         p.text(pos2(l + 54.0, t + 29.0), Align2::LEFT_CENTER, "PYR CASINO", theme::display_font("anton", 21.0), col::GOLD2);
     }
-    let mut out = Bar { clicked: None, games: None, split: None, size: None };
+    let mut out = Bar { clicked: None, games: None, split: None, size: None, near: None };
     let mut button = |ui: &mut egui::Ui, item: Item, r: Rect, wide: bool| {
         let id = ui.id().with(("casino-bar", item as u8));
         let mut resp = ui.interact(r, id, Sense::click());
@@ -236,6 +242,9 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
         if item == Item::Size {
             out.size = Some(r);
         }
+        if resp.hovered() {
+            out.near = Some(item);
+        }
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             out.clicked = Some(item);
         }
@@ -265,8 +274,8 @@ mod tests {
         let player = vec![Item::Lobby, Item::Games, Item::Vip, Item::Leaderboard, Item::Profile];
         let staff = [player.clone(), vec![Item::Staff]].concat();
         let owner = [staff.clone(), vec![Item::Cms]].concat();
-        // (Split's there where there's room for two pages, or on one of them.)
-        let all = [Item::Split, Item::Size, Item::Keys, Item::Fairness];
+        // (Split's there where there's room for two pages, or on one of them; the store, for who runs the server, where there's room for it.)
+        let all = [Item::Store, Item::Split, Item::Size, Item::Keys, Item::Fairness];
         let _ = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
             for i in owner.iter().chain(&all) {
@@ -274,9 +283,9 @@ mod tests {
             }
             titles = p.layout_no_wrap("PYR CASINO".into(), theme::display_font("anton", 21.0), Color32::WHITE).size().x;
         });
-        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[1..]), (l, &all[..])]) {
+        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[2..]), (l, &all[1..])]).chain([(&owner, &all[..])]) {
             let mut before = (false, false);
-            for w in (640..1600).step_by(5) {
+            for w in (if right.len() > 4 { STORE_FROM as usize } else { 640 }..1600).step_by(5) {
                 let bar = Rect::from_min_size(pos2(240.0, 30.0), vec2(w as f32, BAR_H));
                 let plan = layout(bar, left, right, |i| names[&(i as u8)]);
                 assert_eq!(plan.buttons.len(), left.len() + right.len());
@@ -380,6 +389,8 @@ fn icon(p: &egui::Painter, item: Item, c: Pos2, ink: Color32) {
                 p.line_segment([g + d * 7.0, g + d * 9.3], Stroke::new(3.0f32, ink));
             }
         }
+        // (0.16.31: Lux's star, in its own colours whatever the others are.)
+        Item::Store => super::store::star(p, at(-1.0, 0.0), if ink == LIT { 12.5 } else { 11.0 }),
         // (0.16.29: a small A and a big one)
         Item::Split => super::split::panes(p, Rect::from_center_size(at(-1.0, 0.0), vec2(20.0, 16.0)), 4, ink),
         Item::Size => super::size::letters(p, Rect::from_center_size(at(-1.0, 0.0), vec2(24.0, 20.0)), ink),

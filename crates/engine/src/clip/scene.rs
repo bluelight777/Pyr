@@ -44,6 +44,7 @@ pub struct Scene {
     pub key: VideoKey,
     player: Arc<Mutex<Option<Player>>>,
     looked: Arc<AtomicU64>,
+    once: bool,
     shared: Arc<Shared>,
 }
 
@@ -56,12 +57,25 @@ impl Scene {
         let Some(p) = player.as_ref() else { return false };
         match p.seen().state {
             State::Failed(_) => false,
+            // (One that's played once stays at its last picture.)
+            State::Over if self.once => true,
             State::Over => {
                 p.play(true);
                 true
             }
             _ => true,
         }
+    }
+
+    /// How far into it it is, in seconds, from when its first picture's up (none before, and where it can't be played).
+    pub fn at(&self) -> Option<f64> {
+        let seen = self.player.lock().as_ref()?.seen();
+        (!matches!(seen.state, State::Starting | State::Failed(_))).then_some(seen.at as f64 / 1e6)
+    }
+
+    /// It can't be played here, or has been let go of.
+    pub fn failed(&self) -> bool {
+        self.player.lock().as_ref().is_none_or(|p| matches!(p.seen().state, State::Failed(_)))
     }
 
     /// It's been let go of (nobody looked at it for a while).
@@ -80,8 +94,17 @@ impl Drop for Scene {
 impl Engine {
     /// Sets one of Pyr's own films going round.
     pub fn play_scene(&self, film: &'static [u8]) -> Result<Scene, Trouble> {
+        self.play_rounds(film, ROUNDS)
+    }
+
+    /// Plays one of them once, from its beginning: its last picture stays up ([`Scene::at`]).
+    pub fn play_scene_once(&self, film: &'static [u8]) -> Result<Scene, Trouble> {
+        self.play_rounds(film, 1)
+    }
+
+    fn play_rounds(&self, film: &'static [u8], times: usize) -> Result<Scene, Trouble> {
         let own = Arc::new(Own(film));
-        let film = Arc::new(round_and_round(mp4::read(own.as_ref())?, ROUNDS));
+        let film = Arc::new(round_and_round(mp4::read(own.as_ref())?, times));
         let key = super::sent::next_key();
         let store = self.shared.films.clone();
         let (player, looked) = (Arc::new(Mutex::new(None::<Player>)), Arc::new(AtomicU64::new(now())));
@@ -106,7 +129,7 @@ impl Engine {
         // (It doesn't ask for the window to be painted for each of its pictures: whoever shows it draws at a pace of its own, and takes whichever's up. Two
         // of them, each at its own times, had it painted forty-eight times a second for them alone.)
         *player.lock() = Some(Player::start(film, own, 0, 0.0, show, || (), || None));
-        Ok(Scene { key, player, looked, shared: self.shared.clone() })
+        Ok(Scene { key, player, looked, once: times == 1, shared: self.shared.clone() })
     }
 }
 

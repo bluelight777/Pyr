@@ -20,6 +20,7 @@ use pyr_poker::bots::Level;
 use pyr_poker::net::{SeatView, ToServer};
 
 use crate::app::PyrApp;
+use super::looks::{self, flames, hash, sm};
 use crate::casino::lobby::{fitted, whole};
 use crate::casino::{col, look};
 use crate::theme;
@@ -248,21 +249,6 @@ fn lit(c: [f32; 3], a: f32) -> Color32 {
     Color32::from_rgba_premultiplied(v(c[0]), v(c[1]), v(c[2]), 0)
 }
 
-/// 0 at 0, 1 at 1, smoothly.
-fn sm(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    x * x * (3.0 - 2.0 * x)
-}
-
-/// A number from 0 to 1, the same for the same `n`.
-fn hash(n: u32) -> f32 {
-    let mut x = n.wrapping_mul(0x9E37_79B9) ^ 0x85EB_CA6B;
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x2C1B_3C6D);
-    x ^= x >> 12;
-    (x & 0xFFFF) as f32 / 65535.0
-}
-
 /// A soft round light: `c` in the middle, nothing `r` out.
 fn glow(p: &Painter, at: Pos2, r: f32, c: [f32; 3], a: f32) {
     const N: u32 = 32;
@@ -283,103 +269,7 @@ fn glow(p: &Painter, at: Pos2, r: f32, c: [f32; 3], a: f32) {
     p.add(Shape::mesh(m));
 }
 
-/// The same laid over what's under it, in its own colour whatever that is.
-fn halo(p: &Painter, at: Pos2, r: f32, c: Color32, a: f32) {
-    const N: u32 = 32;
-    let c = |k: f32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * k * 255.0) as u8);
-    let mut m = Mesh::default();
-    m.colored_vertex(at, c(1.0));
-    for ring in [0.45f32, 1.0] {
-        for i in 0..N {
-            let (y, x) = (i as f32 / N as f32 * std::f32::consts::TAU).sin_cos();
-            m.colored_vertex(at + vec2(x, y) * r * ring, if ring < 1.0 { c(0.36) } else { Color32::TRANSPARENT });
-        }
-    }
-    for i in 0..N {
-        let j = (i + 1) % N;
-        m.add_triangle(0, 1 + i, 1 + j);
-        m.add_triangle(1 + i, 1 + N + i, 1 + j);
-        m.add_triangle(1 + j, 1 + N + i, 1 + N + j);
-    }
-    p.add(Shape::mesh(m));
-}
-
 const GOLD: [f32; 3] = [1.0, 0.80, 0.36];
-
-/// Rays of light turning slowly behind somebody who's won.
-fn rays(p: &Painter, at: Pos2, r: f32, t: f32, a: f32) {
-    let mut m = Mesh::default();
-    const N: u32 = 14;
-    for i in 0..N {
-        let k = hash(i * 7 + 3);
-        let dir = t * 0.22 + (i as f32 + 0.35 * k) / N as f32 * std::f32::consts::TAU;
-        let (wide, long) = (0.085 + 0.07 * k, r * if i % 2 == 0 { 1.0 } else { 0.74 } * (0.88 + 0.12 * k));
-        let go = |turn: f32, d: f32| at + vec2((dir + turn).cos(), (dir + turn).sin()) * d;
-        let b = m.vertices.len() as u32;
-        // (Laid over, not added: gold light added to green felt is green.)
-        let gold = |a: f32| Color32::from_rgba_unmultiplied(255, 208, 104, (a * 255.0) as u8);
-        m.colored_vertex(at, gold(a));
-        m.colored_vertex(go(0.0, long * 0.5), gold(a * 0.60));
-        m.colored_vertex(go(-wide, long * 0.6), Color32::TRANSPARENT);
-        m.colored_vertex(go(wide, long * 0.6), Color32::TRANSPARENT);
-        m.colored_vertex(go(0.0, long), Color32::TRANSPARENT);
-        for v in [[0, 1, 2], [0, 3, 1], [1, 4, 2], [1, 3, 4]] {
-            m.add_triangle(b + v[0], b + v[1], b + v[2]);
-        }
-    }
-    p.add(Shape::mesh(m));
-}
-
-/// Fire round a ring, and sparks going up from it: somebody's all in. Three rows of it, the back one tall and red, the front one low and
-/// bright, each tongue leaning and leaping by itself; it burns from the ring's edge, so it's behind whoever's in it.
-fn flames(p: &Painter, at: Pos2, r: f32, t: f32, seed: u32, a: f32) {
-    let solid = |c: [f32; 3], a: f32| Color32::from_rgba_unmultiplied((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8, (a.clamp(0.0, 1.0) * 255.0) as u8);
-    halo(p, at - vec2(0.0, 0.2 * r), r * 2.0, Color32::from_rgb(255, 96, 20), 0.42 * a);
-    let mut m = Mesh::default();
-    // (how high, how wide, how fast; its colour at the foot, half way and near the tip)
-    let rows: [(u32, f32, f32, f32, [[f32; 3]; 3], f32); 3] = [
-        (26, 0.95, 0.20, 5.2, [[0.93, 0.30, 0.06], [0.86, 0.20, 0.04], [0.62, 0.08, 0.03]], 0.88),
-        (30, 0.66, 0.15, 7.1, [[1.0, 0.56, 0.12], [0.98, 0.40, 0.07], [0.90, 0.22, 0.04]], 0.92),
-        (34, 0.36, 0.10, 9.4, [[1.0, 0.92, 0.62], [1.0, 0.78, 0.30], [1.0, 0.52, 0.12]], 0.95),
-    ];
-    for (row, (n, high, wide, quick, c, solid_a)) in rows.into_iter().enumerate() {
-        for i in 0..n {
-            let h = hash(seed * 131 + row as u32 * 977 + i * 17 + 5);
-            let ang = (i as f32 + 0.7 * h) / n as f32 * std::f32::consts::TAU;
-            let dir = vec2(ang.cos(), ang.sin());
-            // (tallest over the top, next to nothing low down, where their name is)
-            let place = ((1.15 - dir.y) / 2.15).clamp(0.0, 1.0).powf(0.8);
-            if place < 0.10 {
-                continue;
-            }
-            let leap = 0.62 + 0.24 * (t * quick * (0.8 + 0.5 * h) + i as f32 * 2.3).sin() + 0.14 * (t * quick * 1.7 + i as f32 * 4.1).sin();
-            let lean = 0.22 * (t * 2.3 + i as f32 * 1.3 + row as f32).sin();
-            let up = (dir * 0.52 + vec2(lean, -0.86)).normalized() * r * high * leap * place * (0.62 + 0.5 * h);
-            let foot = at + dir * r * 0.98;
-            let side = vec2(-dir.y, dir.x) * r * wide * (0.8 + 0.4 * h);
-            let bend = vec2(up.y, -up.x) * 0.16 * (t * quick * 0.6 + i as f32).sin();
-            let b = m.vertices.len() as u32;
-            for (q, k, al) in [(foot - side, 0, 1.0), (foot + side, 0, 1.0), (foot + up * 0.42 - side * 0.72 + bend, 1, 0.95), (foot + up * 0.42 + side * 0.72 + bend, 1, 0.95), (foot + up * 0.76 - side * 0.30 + bend * 1.6, 2, 0.62), (foot + up * 0.76 + side * 0.30 + bend * 1.6, 2, 0.62), (foot + up + bend * 1.2, 2, 0.0)] {
-                m.colored_vertex(q, solid(c[k], solid_a * al * a));
-            }
-            for v in [[0, 1, 2], [1, 3, 2], [2, 3, 4], [3, 5, 4], [4, 5, 6]] {
-                m.add_triangle(b + v[0], b + v[1], b + v[2]);
-            }
-        }
-    }
-    p.add(Shape::mesh(m));
-    for i in 0..12u32 {
-        let h = hash(seed * 57 + i * 29 + 1);
-        let life = t * (0.50 + 0.35 * h) + h * 9.0;
-        let k = life.fract();
-        let ang = std::f32::consts::PI * (1.05 + 0.9 * hash(seed + i * 91 + (life as u32 % 64) * 7));
-        let from = at + vec2(ang.cos(), ang.sin()) * r;
-        let spark = from + vec2((k * 7.0 + h * 6.0).sin() * r * 0.12, -k * r * 1.25);
-        let lit = a * (1.0 - k).powf(0.6);
-        halo(p, spark, r * 0.085 * (1.15 - k), Color32::from_rgb(255, 150, 40), 0.75 * lit);
-        p.circle_filled(spark, r * 0.026 * (1.2 - k), Color32::from_rgba_unmultiplied(255, 226, 150, (255.0 * lit) as u8));
-    }
-}
 
 // ---- At the table ----
 
@@ -398,6 +288,9 @@ pub struct Mood {
     pub came: f32,
     /// Their clock, while it's their turn: how much of it's left (1 to 0), and in what colour.
     pub clock: Option<(f32, Color32)>,
+    /// What they burn in, and the light that's on them as they win (0.16.31).
+    pub fire: looks::Fire,
+    pub light: looks::Light,
 }
 
 /// Who's in a seat, if it's anybody but themselves: who they've picked, or who a bot is.
@@ -409,7 +302,7 @@ pub fn seated(seat: &SeatView) -> Option<&'static Avatar> {
 }
 
 /// How bright the light behind somebody is, `t` seconds after they won; and how high they've hopped (in rings).
-fn winning(t: f32) -> (f32, f32) {
+pub(super) fn winning(t: f32) -> (f32, f32) {
     let light = sm((t - 1.35) / 0.4) * (1.0 - sm((t - 5.3) / 1.2));
     let hop = |at: f32, high: f32| {
         let k = (t - at) / 0.34;
@@ -435,12 +328,10 @@ pub fn person(p: &Painter, who: &Avatar, at: Pos2, r0: f32, m: &Mood, seed: u32)
     let s = seed as f32 * 1.7;
     let (light, hop) = m.won.map_or((0.0, 0.0), winning);
     if m.all_in > 0.0 {
-        flames(p, at, r0, t, seed, m.all_in * (1.0 - m.out));
+        flames(p, at, r0, t, seed, m.all_in * (1.0 - m.out), m.fire);
     }
     if light > 0.0 {
-        rays(p, at + vec2(0.0, -0.25 * r0), r0 * 2.35, t, 0.62 * light);
-        halo(p, at, r0 * 1.9, Color32::from_rgb(255, 204, 96), 0.42 * light);
-        p.circle_filled(at, r0 * 1.085, Color32::from_rgb(0xff, 0xd3, 0x4a).gamma_multiply(light));
+        looks::shone(p, at, r0, t, light, m.light);
     }
     if m.turn > 0.0 {
         let c = m.clock.map_or(theme::GLOW(), |c| c.1);
@@ -1250,7 +1141,7 @@ mod tests {
         let red = Color32::from_rgb(0xef, 0x4b, 0x4b);
         for left in [None, Some(1.0), Some(0.5), Some(0.12), Some(0.0)] {
             for (won, all_in) in [(None, 0.0), (Some(2.5), 0.0), (None, 1.0), (Some(2.5), 1.0)] {
-                let shapes = frame(Mood { turn: 1.0, came: 1.0, clock: left.map(|l| (l, red)), won, all_in, out: 0.0 }, 12.0);
+                let shapes = frame(Mood { turn: 1.0, came: 1.0, clock: left.map(|l| (l, red)), won, all_in, ..Default::default() }, 12.0);
                 let last = shapes.iter().rposition(picture).expect("they aren't there");
                 let after: Vec<&Shape> = shapes[last + 1..].iter().filter(|s| !matches!(s, Shape::Noop)).collect();
                 assert!(after.is_empty(), "{} things over them: {after:?}", after.len());

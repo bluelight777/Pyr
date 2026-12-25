@@ -20,6 +20,11 @@ pub fn cloth(id: &str) -> (Color32, Color32) {
         // The two that only come out of a prize box (0.16.29: they'd been left out of here, and were Classic Green).
         "felt_amethyst" => (Color32::from_rgb(0x86, 0x44, 0xd6), Color32::from_rgb(0x26, 0x0a, 0x4e)),
         "felt_blackgold" => (Color32::from_rgb(0x3a, 0x32, 0x24), Color32::from_rgb(0x0a, 0x08, 0x06)),
+        // The store's (0.16.31). The last two aren't plain cloth: see `woven`.
+        "felt_lagoon" => (Color32::from_rgb(0x1c, 0xa4, 0xb0), Color32::from_rgb(0x04, 0x2c, 0x40)),
+        "felt_wine" => (Color32::from_rgb(0x7a, 0x1c, 0x4a), Color32::from_rgb(0x22, 0x05, 0x18)),
+        "felt_velvet" => (Color32::from_rgb(0x32, 0x30, 0x8c), Color32::from_rgb(0x09, 0x07, 0x2a)),
+        "felt_galaxy" => (Color32::from_rgb(0x34, 0x1e, 0x62), Color32::from_rgb(0x07, 0x05, 0x1a)),
         // Classic green (everyone starts with it).
         _ => (Color32::from_rgb(0x1f, 0x9a, 0x5c), Color32::from_rgb(0x06, 0x36, 0x20)),
     }
@@ -43,6 +48,49 @@ fn hash(x: u32, y: u32) -> f32 {
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
 }
 
+/// Something soft and never the same twice, from 0 to 1: noise at three sizes, one on another.
+fn cloud(x: f32, y: f32) -> f32 {
+    let at = |x: f32, y: f32| {
+        let (i, j) = (x.floor(), y.floor());
+        let (u, v) = (smooth(x - i), smooth(y - j));
+        let h = |a: f32, b: f32| hash((a as i32 + 9_000) as u32, (b as i32 + 9_000) as u32);
+        let (top, foot) = (h(i, j) + (h(i + 1.0, j) - h(i, j)) * u, h(i, j + 1.0) + (h(i + 1.0, j + 1.0) - h(i, j + 1.0)) * u);
+        top + (foot - top) * v
+    };
+    at(x, y) * 0.55 + at(x * 2.1 + 7.3, y * 2.1 + 1.7) * 0.30 + at(x * 4.3 + 3.1, y * 4.3 + 9.2) * 0.15
+}
+
+/// What's in the cloth besides its colour (`c`, there), `u` and `v` across and down it (-1 to 1), `edge` how far to the rail: velvet's pressed by the hands that
+/// have been over it, and the night sky has what the night sky has.
+fn woven(id: &str, c: Color32, u: f32, v: f32, edge: f32) -> Color32 {
+    match id {
+        "felt_velvet" => {
+            let k = cloud(u * 5.0 + 0.9 * cloud(u * 3.0, v * 3.0), v * 2.7);
+            // (Where the nap's turned to the light, it shines.)
+            let shine = smooth((k - 0.42) * 3.2) * (1.0 - 0.65 * edge);
+            mix(mix(c, Color32::BLACK, 0.20), Color32::from_rgb(0x9a, 0x9c, 0xff), 0.34 * shine)
+        }
+        "felt_galaxy" => {
+            // The arm of it across the table, from corner to corner, with its dust.
+            let arm = (-((v * 0.52 + u * 0.36 + 0.22 * (cloud(u * 2.4, v * 1.6) - 0.5)) / 0.26).powi(2)).exp();
+            let (gas, dust) = (cloud(u * 4.6 + 2.0, v * 2.6), cloud(u * 7.0 + 5.0, v * 4.0 + 3.0));
+            let lit = arm * (0.35 + 0.65 * gas) * (1.0 - 0.55 * smooth((dust - 0.52) * 4.0)) * (1.0 - 0.45 * edge);
+            let c = mix(c, mix(Color32::from_rgb(0xe0, 0x4e, 0xb8), Color32::from_rgb(0x4c, 0x8a, 0xff), smooth((gas - 0.3) * 2.0)), 0.62 * lit);
+            mix(c, Color32::from_rgb(0xff, 0xe6, 0xd2), 0.30 * smooth((lit - 0.55) * 2.4))
+        }
+        _ => c,
+    }
+}
+
+/// The stars in the night sky's cloth: where (0 to 1), how big and how bright.
+fn stars() -> impl Iterator<Item = (f32, f32, f32, f32)> {
+    (0..150u32).map(|i| {
+        let h = |k: u32| hash(i * 7 + k, i * 13 + 5 * k);
+        let big = h(3).powi(5);
+        (h(1), h(2), 0.55 + 1.5 * big, 0.35 + 0.65 * h(4))
+    })
+}
+
 /// The cloth as a picture: lit in the middle, darker toward the rail, with a fine weave and
 /// the room's mark printed on it.
 pub fn cloth_image(id: &str) -> ColorImage {
@@ -55,13 +103,24 @@ pub fn cloth_image(id: &str) -> ColorImage {
             let v = y as f32 / (h - 1) as f32 * 2.0 - 1.0;
             // The lamp is a little above the middle.
             let d = (u * u * 0.9 + (v + 0.18) * (v + 0.18) * 1.1).sqrt();
-            let mut c = mix(lit, dark, smooth(d * 0.95));
+            let mut c = woven(id, mix(lit, dark, smooth(d * 0.95)), u, v, smooth(d * 0.95));
             // Weave: fine diagonal threads, and grain.
             let thread = (((x + y) % 3) as f32 - 1.0) * 0.012 + (((x + 2 * h - y) % 4) as f32 - 1.5) * 0.008;
             let grain = (hash(x as u32, y as u32) - 0.5) * 0.07;
             let k = 1.0 + thread + grain;
             c = Color32::from_rgb((c.r() as f32 * k).clamp(0.0, 255.0) as u8, (c.g() as f32 * k).clamp(0.0, 255.0) as u8, (c.b() as f32 * k).clamp(0.0, 255.0) as u8);
             px.push(c);
+        }
+    }
+    if id == "felt_galaxy" {
+        for (x, y, r, a) in stars() {
+            let (cx, cy) = (x * w as f32, y * h as f32);
+            for j in (cy - 3.0).max(0.0) as usize..((cy + 4.0) as usize).min(h) {
+                for i in (cx - 3.0).max(0.0) as usize..((cx + 4.0) as usize).min(w) {
+                    let k = a * (-((i as f32 - cx).powi(2) + (j as f32 - cy).powi(2)) / (r * r)).exp();
+                    px[j * w + i] = mix(px[j * w + i], Color32::from_rgb(0xf6, 0xf2, 0xff), k);
+                }
+            }
         }
     }
     ColorImage::new([w, h], px)
@@ -178,6 +237,38 @@ pub fn little(p: &Painter, c: Pos2, a: f32, b: f32, id: &str) {
         m.add_triangle(a0, b1, b0);
     }
     p.add(Shape::mesh(m));
+    // (What's in it that isn't its colour.)
+    let on = |x: f32, y: f32| pos2(c.x + x * ca * 0.86, c.y + y * cb * 0.86);
+    if id == "felt_galaxy" {
+        let mut m = Mesh::default();
+        const N: u32 = 18;
+        for i in 0..=N {
+            let x = i as f32 / N as f32 * 1.7 - 0.85;
+            let (y, k) = (-0.62 * x, (1.0 - (x / 0.85).powi(2)).max(0.0));
+            let col = mix(Color32::from_rgb(0xe0, 0x5e, 0xc8), Color32::from_rgb(0x5c, 0x96, 0xff), (x + 0.85) / 1.7);
+            for (o, a) in [(-0.36, 0.0), (0.0, 0.62), (0.36, 0.0)] {
+                m.colored_vertex(on(x, y + o), col.gamma_multiply(a * k));
+            }
+            if i > 0 {
+                let b = 3 * (i - 1);
+                for k in 0..2 {
+                    m.add_triangle(b + k, b + k + 1, b + k + 3);
+                    m.add_triangle(b + k + 1, b + k + 4, b + k + 3);
+                }
+            }
+        }
+        p.add(Shape::mesh(m));
+        for (x, y, r, k) in stars().take(46) {
+            let (x, y) = (x * 2.0 - 1.0, y * 2.0 - 1.0);
+            if x * x + y * y < 0.92 {
+                p.circle_filled(on(x, y), 0.30 * r * a / 58.0 + 0.25, Color32::from_white_alpha((255.0 * k) as u8));
+            }
+        }
+    } else if id == "felt_velvet" {
+        for (x, y, r) in [(-0.42f32, -0.18f32, 0.34f32), (0.30, 0.10, 0.40), (-0.05, 0.42, 0.26), (0.56, -0.36, 0.22)] {
+            crate::casino::radial(p, on(x, y), r * ca, Color32::from_rgba_unmultiplied(0x9a, 0x9c, 0xff, 60), Color32::TRANSPARENT);
+        }
+    }
     // The line where the bets go.
     let ink = if id == "felt_blackgold" { Color32::from_rgba_unmultiplied(0xff, 0xd0, 0x62, 120) } else { Color32::from_white_alpha(56) };
     p.add(Shape::line((0..=STEPS).map(|i| on_oval(c, ca * 0.70, cb * 0.62, i as f32 / STEPS as f32 * TAU)).collect(), Stroke::new(1.0f32, ink)));
@@ -360,6 +451,23 @@ mod tests {
         }
         for i in 0..frames.len() {
             assert!((0..i).all(|j| frames[i].1 != frames[j].1 || frames[i].0.starts_with("tier") != frames[j].0.starts_with("tier")), "{} looks like another", frames[i].0);
+        }
+    }
+
+    /// The two that aren't plain cloth: what's in them can be seen, it's never so light that a chip or a word's lost on it, and it goes dark at the rail as
+    /// the others do.
+    #[test]
+    fn what_is_woven_in_can_be_seen() {
+        let lum = |c: Color32| 0.3 * c.r() as f32 + 0.59 * c.g() as f32 + 0.11 * c.b() as f32;
+        for (id, spread) in [("felt_velvet", 9.0), ("felt_galaxy", 12.0), ("", 0.0)] {
+            let img = cloth_image(id);
+            let mid: Vec<f32> = (120..280).step_by(4).flat_map(|y| (200..568).step_by(4).map(move |x| (x, y))).map(|(x, y)| lum(img.pixels[y * img.size[0] + x])).collect();
+            let mean = mid.iter().sum::<f32>() / mid.len() as f32;
+            let off = (mid.iter().map(|l| (l - mean).powi(2)).sum::<f32>() / mid.len() as f32).sqrt();
+            assert!(off >= spread, "{id}: {off} about {mean}");
+            assert!(mean < 125.0, "{id}: too light, {mean}");
+            let rail = (0..768).step_by(8).map(|x| lum(img.pixels[2 * 768 + x])).sum::<f32>() / 96.0;
+            assert!(rail < 0.75 * mean, "{id}: {rail} at the rail, {mean} in the middle");
         }
     }
 

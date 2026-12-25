@@ -226,8 +226,22 @@ pub struct PokerState {
     /// Invites to a table (0.13.6): the table, who from, its name, when it came. (Not from
     /// someone I've blocked; the newest last.)
     pub table_invites: Vec<(pyr_poker::net::TableRef, String, String, Instant)>,
+    /// The casino's store (0.16.31, servers with `STORE_FEATURE`), as last told; my own seed for what I've asked to open there, and the click's number; and what
+    /// I've opened last.
+    pub store: Option<std::sync::Arc<pyr_poker::store::StoreView>>,
+    pub store_mine: Option<(u64, [u8; 32])>,
+    pub store_opened: Option<StoreOpened>,
+    /// The click that was refused last.
+    pub store_no: Option<u64>,
     /// Goes up with everything that happens at a table or a game, or to me (0.16.29: a page where nothing's going on is drawn less often).
     pub heard: u64,
+}
+
+/// Something I've opened in the store, and whether it was fair: my own Pyr opened it again, from the house's seed (it had its fingerprint before) and its own.
+#[derive(Clone, Debug)]
+pub struct StoreOpened {
+    pub it: pyr_poker::store::Opened,
+    pub fair: Result<(), String>,
 }
 
 /// The blackjack table I'm at or watching.
@@ -666,6 +680,18 @@ impl PokerState {
             ToApp::PropAuto { auto } => {
                 self.prop_auto = Some(auto);
                 self.props_version += 1;
+            }
+            ToApp::Store { mut view } => {
+                if let Some(it) = view.opened.take() {
+                    // (The fingerprint I was shown before I bought it is the one that counts.)
+                    let fair = match (&self.store, self.store_mine) {
+                        (Some(before), Some((once, mine))) if once == it.once && mine == it.mine => it.check(&before.commit),
+                        (Some(_), _) => Err("it wasn't opened with this Pyr's own seed".into()),
+                        (None, _) => Err("this Pyr hadn't the house's fingerprint yet".into()),
+                    };
+                    self.store_opened = Some(StoreOpened { it, fair });
+                }
+                self.store = Some(std::sync::Arc::new(view));
             }
             ToApp::Parlays { parlays, all } => {
                 if all {
@@ -1144,6 +1170,8 @@ pub fn prize_words(p: &PrizeView) -> String {
             pyr_poker::progress::Kind::Felt => "table",
             pyr_poker::progress::Kind::Chips => "chips",
             pyr_poker::progress::Kind::Frame => "picture frame",
+            pyr_poker::progress::Kind::Fire => "fire",
+            pyr_poker::progress::Kind::Light => "winner's light",
         };
         format!("the {} {kind}", c.name)
     });
@@ -1182,6 +1210,39 @@ mod tests {
         p.apply(ToApp::GameEmote { game: pyr_poker::net::TableGame::Blackjack, table: 1, seat: 0, emote: "gg".into() }, now);
         p.apply(ToApp::Closed { table: 1 }, now);
         assert_eq!(p.heard, 2);
+    }
+
+    /// (0.16.31) What I open in the store is opened again here: it's fair when it comes of the seed whose fingerprint I had before I bought it, and my own.
+    #[test]
+    fn what_i_open_is_opened_again_here() {
+        use pyr_poker::store::{self, Good, Opened, StoreView};
+        let (house, mine) = (fair::seed_from(1), fair::seed_from(2));
+        let view = |commit: [u8; 32], opened: Option<Opened>| ToApp::Store { view: StoreView { commit, opened, ..Default::default() } };
+        let of = Good::from_id("chest1").and_then(Good::opened).unwrap();
+        let it = |once: u64| Opened { what: "chest1".into(), once, nth: 4, things: store::open(of, store::seed(&house, &mine, 4)), house, mine };
+        let now = Instant::now();
+        let mut ps = PokerState::default();
+        // One that comes before I've seen any fingerprint can't be told.
+        ps.apply(view([3; 32], Some(it(6))), now);
+        assert!(ps.store_opened.take().unwrap().fair.is_err());
+        ps.apply(view(fair::commit(&house), None), now);
+        assert!(ps.store.is_some() && ps.store_opened.is_none());
+        ps.store_mine = Some((7, mine));
+        ps.apply(view([9; 32], Some(it(7))), now);
+        let o = ps.store_opened.clone().unwrap();
+        assert_eq!((o.it.once, o.fair), (7, Ok(())));
+        // (And the next one's fingerprint is the one that's kept, what was opened not with it.)
+        let kept = ps.store.clone().unwrap();
+        assert_eq!((kept.commit, kept.opened.is_none()), ([9; 32], true));
+        // Another house's seed than the one that was shown; another seed than mine; another click than mine.
+        ps.store_mine = Some((8, mine));
+        ps.apply(view(fair::commit(&house), Some(it(8))), now);
+        assert!(ps.store_opened.as_ref().unwrap().fair.is_err());
+        for not_mine in [(9, fair::seed_from(3)), (10, mine)] {
+            ps.store_mine = Some(not_mine);
+            ps.apply(view(fair::commit(&house), Some(it(9))), now);
+            assert!(ps.store_opened.as_ref().unwrap().fair.is_err(), "{not_mine:?}");
+        }
     }
 
     /// Told once each, whatever comes between their being read and being let go of, and afresh when the server's been connected to again.
