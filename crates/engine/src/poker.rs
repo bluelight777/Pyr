@@ -1214,7 +1214,7 @@ mod tests {
         let t0 = Instant::now();
         ps.apply(room.watch("alice"), t0);
         let deliver = |out: pyr_poker::room::Output, ps: &mut PokerState, now: u64| {
-            for (_, m) in out.msgs.into_iter().filter(|(to, _)| *to == Rcpt::All) {
+            for (_, m) in out.msgs.into_iter().filter(|(to, _)| *to == Rcpt::All || *to == Rcpt::User("alice".into())) {
                 ps.apply(m, t0 + Duration::from_millis(now));
             }
         };
