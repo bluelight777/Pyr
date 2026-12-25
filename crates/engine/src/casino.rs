@@ -42,7 +42,7 @@ pub struct CasinoLive {
     pub busy: bool,
     /// Answers to my requests (or refusals) so far: the app's wait is over when it changes.
     pub answers: u64,
-    /// The rounds among them, played or refused: the house's word for one that was on its way is anybody's again when this changes (0.16.30).
+    /// The rounds among them, played or refused: the house's word for one that was on its way is anybody's again when this changes (0.16.31).
     pub turns: u64,
     /// Games' statistics, as last asked for (by statistics key).
     pub game_stats: BTreeMap<String, GameStats>,

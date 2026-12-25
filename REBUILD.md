@@ -673,7 +673,7 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
-0.16.31 (begun Dec 25, in a clone of its own):
+0.16.31 (begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
 - **The casino's store** (`pyr_poker::store`, the server's `poker::store`, `casino::store`). Blue, Dec 24: "Pyr Casino needs a store to sell chips, cards packs,
   and whatever we can reasonably monetize on within the casino look at this with your game dev skills and use your marketing skills too"; "Add a new currency,
   don't call it gems"; "add the payment system later, we won't worry about that right now, this is just to test it". The money's **Lux**, his pick.
@@ -692,8 +692,6 @@ only the first time, and adds to the Keeper's list after.
   - The album (`casino::album`): all 65 of Emberwick's people, a company to a row, those not met yet in the dark.
 - **Looks that move** (`poker::looks`): five fires to burn in all in, five lights to win in (the Northern Lights, a phoenix's wings), three rings that aren't still;
   three card backs, two sets of chips and four cloths with them. An older Pyr sees everybody's own in their place.
-
-0.16.30 (begun Dec 25, while 0.16.29 was being built):
 - **Several games at once** (`casino::split`). Blue, Dec 24, of a sheet of four I'd laid beside each other: "I like this, will I be able to open 4 games at
   once?"; and in one click, "Yes, next Pyr". The Split button, beside Size on the lobby's bar, on a game's and on a poker table's, makes two of the casino's
   page, or four: beside each other, or one over the other where a game's bigger that way (`places`). Each has all a page has: its own lobby, game or table,
@@ -749,8 +747,19 @@ only the first time, and adds to the Keeper's list after.
     the same kind on two pages have a light each (`look::own`); a second table of somebody with a long name can be made (`a_table_of`); another server's casino is
     left before one's opened.
   - Down for a bot's seat and gone before it's up is not sitting down (`ToServer::Unwatch`), and a bot that's sent away meanwhile goes whoever was coming.
+- Pyr Sevens' Play Feature and Fairness have a place of their own on a narrow page (`slots::beside_it`): Fairness lay over "Line bet" on half of one. The words
+  under a Sit & Go that's filling are on the dark, not on the picture's cards.
 
-0.16.29 (begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
+0.16.30 (Dec 25, made in an evening, over 0.16.29 as it went out): one change, for everybody at once.
+- **The Salamander's the casino's face** (`pokerroom::FACE`): he has the front seat at the Poker Room's table till I've picked somebody to be. Blue, of Golden
+  Fatso, who had it: "Choose a better Mascot than Gold Fatty"; of what he'd just been looking at, "Salamander is cool"; and then, "I want other people to see
+  the Salamander in the middle". (Tried beside him: the Young Dragon, the Fox, the Phoenix.)
+- **A character's page on a server that hasn't got them yet** (`cast::not_yet`). Blue, minutes after 0.16.29 was out, on The Salamander's page with nothing on it
+  to press: "How do I select a character?" His server was still on the Pyr before, and that was said in small grey words. "Play as …" is there all the same now,
+  quiet, and under it which Pyr the server's on and what it's waiting for. (Tried with the releases' own programs, the server changed under an open page: the
+  button comes by itself within seconds of the server's update.)
+
+0.16.29 (published Dec 25, 6:15 PM, built from dabece6; begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
 for you to looks at, tell me what you are going to fix, I will give you the ok or not then fix them"; he OK'd these six of
 the 300 there were.
 - **An app that lost a file gets it again** (`plugins::Plugins::mend`). Chimbrowser "is gone. Antivirus may have removed or
@@ -974,7 +983,7 @@ And what he asked for the same day:
     they're shown, and don't have the window painted for each of their pictures (`VideoStore::put_quietly`). 29% in front, 13% behind another window.
   - *While a list glides* (the middle button), nothing it passes is pointed at: rows lit up one after another under a pointer that hadn't moved.
 
-0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
+0.16.28 (published in the night of Dec 24; begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
 pieces.
 - **Compact mode** (`app::compact`; ARCHITECTURE.md, "Compact mode"). Blue, with a picture of the voice channels'
   list by itself, who's in them, LIVE and Voice Connected under it: "Create a brilliant compact mode. Make it look

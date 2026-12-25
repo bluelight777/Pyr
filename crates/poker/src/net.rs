@@ -949,7 +949,7 @@ pub struct SeatView {
     /// in by the server as it's sent, as 0.13.28's server does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<Badge>,
-    /// A bot's seat somebody's asked for (0.16.30): who (their id and name), sitting down there when the hand's over.
+    /// A bot's seat somebody's asked for (0.16.31): who (their id and name), sitting down there when the hand's over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coming: Option<(String, String)>,
 }

@@ -271,6 +271,11 @@ fn under_pointer(angle: f32) -> (usize, f32) {
     (i, 1.0 - q.fract())
 }
 
+/// The dark behind a queue's two lines, `at` the left of the middle of them: on the picture's cards and chips they were hard to read, where the card's narrow.
+pub(super) fn waiting_on(p: &egui::Painter, at: Pos2) {
+    p.add(egui::epaint::RectShape::filled(Rect::from_min_size(at - vec2(6.0, 20.0), vec2(258.0, 42.0)), theme::r(14), Color32::from_black_alpha(190)).with_blur_width(26.0));
+}
+
 impl PyrApp {
     /// The Bomb Pot card in the sit & gos (0.13.4; 50,000 and 100,000 where the server has
     /// them, 0.13.6; the seats' pictures, 0.13.7), as 0.13.28 draws it, measured off its screen
@@ -348,6 +353,7 @@ impl PyrApp {
                     let n = v.entrants.len();
                     let bots_in = (v.rules.start_ms.saturating_sub(wall()) / 1000).min(BOMB_WAIT_MS / 1000);
                     let tx = x + 310.0;
+                    waiting_on(&p, pos2(tx, c));
                     p.text(pos2(tx, c - 9.0), Align2::LEFT_CENTER, format!("Waiting for players · {n} of {}", v.rules.max_players), theme::bold_font(17.0), col::GOLD2);
                     p.text(pos2(tx, c + 11.0), Align2::LEFT_CENTER, format!("Bots take any empty seats in 0:{bots_in:02}"), theme::font(14.5), col::MUTED);
                     ui.ctx().request_repaint_after(Duration::from_millis(250));

@@ -450,7 +450,7 @@ impl PyrApp {
         p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, if me { col::GOLD } else { Color32::from_white_alpha(26) }), StrokeKind::Inside);
         let mark = Rect::from_min_size(r.left_top() + vec2(8.0, 8.0), vec2(5.0, r.height() - 16.0));
         p.rect_filled(mark, theme::r(3), color);
-        // (Too low for two lines, on a small page: it's all on one, 0.16.30. The name lay over the row's edge and what's down under it.)
+        // (Too low for two lines, on a small page: it's all on one, 0.16.31. The name lay over the row's edge and what's down under it.)
         let low = r.height() < 28.0;
         let f = if low { (r.height() * 0.66).clamp(10.0, 13.0) } else { (r.height() * 0.32).clamp(13.0, 16.5) };
         match seat {

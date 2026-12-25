@@ -626,6 +626,15 @@ fn house(ui: &mut egui::Ui, r: Rect, a: f32) -> egui::Response {
     resp
 }
 
+/// Why nobody can be played as here yet: the server's on an older Pyr, and on which, if it says (since 0.16.25). `heard`: it's told me of myself.
+fn not_yet(server: &str, version: &str, heard: bool) -> String {
+    if !heard {
+        return "Asking the server…".into();
+    }
+    let on = if version.is_empty() { "an older Pyr".to_string() } else { format!("Pyr {version}") };
+    format!("{server} is still on {on}. Characters came with 0.16.29: this lights up by itself once the server's updated.")
+}
+
 impl PyrApp {
     /// Who I play as on this server: `None` when its Pyr is from before there was anyone to be.
     pub(crate) fn plays_as(&self, s: &ServerView) -> Option<Option<&'static Avatar>> {
@@ -874,7 +883,11 @@ impl PyrApp {
             let col_r = Rect::from_min_max(words.min + vec2(if wide { 6.0 } else { pad }, if wide { whole.height() * 0.13 } else { 6.0 }), words.max - vec2(pad, 20.0));
             // (The ways to be them, and to the others, are under the words, and always there: in a lower window they were further down than it goes.)
             let ways = if wide { 102.0 } else { 48.0 };
-            let read = Rect::from_min_max(col_r.min, pos2(col_r.right(), (col_r.bottom() - ways - 14.0).max(col_r.top() + 40.0)));
+            // (On a server that hasn't got them yet the button's there all the same, and under it what it's waiting for. Blue, Dec 25, on a page with nothing to
+            // press: "How do I select a character?")
+            let why = (who.set.is_some() && mine.is_none()).then(|| p.layout(not_yet(&s.name, &s.version, s.poker.me.is_some()), theme::font(15.0), col::GOLD2, col_r.width() - 6.0));
+            let said = why.as_ref().map_or(0.0, |g| g.size().y + 14.0);
+            let read = Rect::from_min_max(col_r.min, pos2(col_r.right(), (col_r.bottom() - ways - said - 14.0).max(col_r.top() + 40.0)));
             let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(read));
             let told = egui::ScrollArea::vertical().id_salt(("cast-words", who.key)).auto_shrink([false, false]).show(&mut ui2, |ui| {
                 ui.set_width(col_r.width() - 10.0);
@@ -915,8 +928,6 @@ impl PyrApp {
                 }
                 let about = if who.set.is_none() {
                     "One of the five who deal here. Whoever's free takes a new table, so you never know who you'll get."
-                } else if mine.is_none() {
-                    "This server's Pyr is an older one: nobody can sit down as them here until it's updated."
                 } else {
                     return;
                 };
@@ -925,6 +936,13 @@ impl PyrApp {
             });
             let mut at = pos2(col_r.left(), (read.top() + told.content_size.y + 22.0).min(read.bottom() + 14.0));
             let w = (col_r.width() - 10.0).min(330.0);
+            if let Some(why) = why {
+                // (Under the button; where the buttons are side by side, over them.)
+                let r = Rect::from_min_size(if wide { at } else { at + vec2(0.0, said) }, vec2(w, if wide { 50.0 } else { ways }));
+                look::quiet_button(ui.painter(), r, &format!("Play as {}", who.name), 16.5);
+                ui.painter().galley(if wide { r.left_bottom() + vec2(0.0, 10.0) } else { at }, why, col::GOLD2);
+                at = if wide { r.left_bottom() + vec2(0.0, 10.0 + said) } else { r.right_top() + vec2(12.0, 0.0) };
+            }
             if let (Some(_), Some(mine)) = (who.set, mine) {
                 let r = Rect::from_min_size(at, vec2(w, if wide { 50.0 } else { ways }));
                 if mine.is_some_and(|m| m.key == who.key) {
@@ -1023,6 +1041,15 @@ fn floor(p: &Painter, foot: Pos2, r: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// (Dec 25) On a server from before there was anyone to be, a character's page says so by name and number, and what it's waiting for.
+    #[test]
+    fn an_older_server_says_what_its_on() {
+        assert_eq!(not_yet("The Tavern", "0.16.28", true), "The Tavern is still on Pyr 0.16.28. Characters came with 0.16.29: this lights up by itself once the server's updated.");
+        assert!(not_yet("The Tavern", "", true).starts_with("The Tavern is still on an older Pyr."));
+        // (Nothing's said of its Pyr before it's told me of myself.)
+        assert_eq!(not_yet("The Tavern", "0.16.29", false), "Asking the server…");
+    }
 
     /// Everybody's picture is there, whole, and what a seat and the dealer's place make of it holds a face: something solid at the ring's
     /// middle, nothing outside its foot, nothing cut straight across the top.

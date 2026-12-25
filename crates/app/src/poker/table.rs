@@ -696,7 +696,7 @@ fn did_at(lay: &Layout, i: usize) -> Rect {
     under_the_bar(lay, Rect::from_center_size(lay.seat(i) - vec2(0.0, (5.0 + 49.0 * 1.42 + 10.0) * k + 12.0 * w), vec2(116.0, 24.0) * w))
 }
 
-/// What's said over somebody's head, no higher than the page goes: over whoever sits at the top it was half on the bar (0.16.30).
+/// What's said over somebody's head, no higher than the page goes: over whoever sits at the top it was half on the bar (0.16.31).
 fn under_the_bar(lay: &Layout, r: Rect) -> Rect {
     r.translate(vec2(0.0, (lay.page.top() + 2.0 - r.top()).max(0.0)))
 }
@@ -1637,7 +1637,7 @@ impl PyrApp {
             p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, Color32::from_rgb(0xc8, 0x9a, 0x3a)), StrokeKind::Inside);
             p.text(r.center(), Align2::CENTER_CENTER, name, theme::bold_font(11.5 * w), Color32::from_rgb(0xff, 0xe2, 0x9a));
         }
-        // Somebody's down for a bot's seat (0.16.30): who, over it, till they're in it.
+        // Somebody's down for a bot's seat (0.16.31): who, over it, till they're in it.
         if let Some((_, name)) = &seat.coming {
             let g = p.layout_no_wrap(format!("{} sits here next", name.chars().take(15).collect::<String>()), theme::bold_font(12.5 * w), look::INK);
             let r = Rect::from_center_size(at + vec2(0.0, -r0 * 0.15), g.size() + vec2(18.0, 8.0) * w);
@@ -1864,7 +1864,7 @@ impl PyrApp {
         self.poker.odds.as_ref().filter(|(k, _)| k.starts_with(&format!("{hole:?}"))).map(|(_, e)| *e)
     }
 
-    /// What there is under the table for whoever isn't sitting at it: the way to a seat, a bot's too where they get up for people (0.16.30); or, once I've
+    /// What there is under the table for whoever isn't sitting at it: the way to a seat, a bot's too where they get up for people (0.16.31); or, once I've
     /// asked for one that's in a hand still, that I'm down for it.
     fn not_sitting(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &pyr_poker::net::TableView, bar: Rect, z: f32) {
         let p = ui.painter().clone();
@@ -2467,7 +2467,7 @@ impl PyrApp {
                     }
                 }
             });
-            // (0.16.30: a bot gets up for whoever wants its seat; whoever made the table can send it off.)
+            // (0.16.31: a bot gets up for whoever wants its seat; whoever made the table can send it off.)
             let mine_to_take = seat.as_ref().is_some_and(|x| x.bot.is_some() && x.coming.is_none()) && t.view.my_seat.is_none() && t.view.tourney.is_none() && s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE);
             if mine_to_take || pv.bot.is_some() && owner {
                 ui.add_space(8.0);

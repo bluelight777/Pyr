@@ -215,7 +215,7 @@ struct Layout {
 const PRIZE_FOOT: f32 = 54.0;
 
 /// Where the machine's name goes: `at`, as it's always been; or, where that's under what its top prize is, between that and the reels, as big as there's
-/// room for, or nowhere (it's on the page's bar too). (0.16.30: on any page but a high one it said "RA'S GOLD 50,000×" over the half of "TOMB OF RA".)
+/// room for, or nowhere (it's on the page's bar too). (0.16.31: on any page but a high one it said "RA'S GOLD 50,000×" over the half of "TOMB OF RA".)
 fn named(area: Rect, reels: Rect, cell: f32, at: Pos2) -> Option<(Pos2, f32)> {
     let size = (cell * 0.3).clamp(24.0, 46.0);
     let (from, to) = (area.top() + PRIZE_FOOT + 2.0, reels.top() - cell * 0.07 - 2.0);

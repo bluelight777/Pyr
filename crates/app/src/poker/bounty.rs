@@ -246,6 +246,7 @@ impl PyrApp {
                     let n = v.entrants.len();
                     let bots_in = (v.rules.start_ms.saturating_sub(wall()) / 1000).min(BOUNTY_WAIT_MS / 1000);
                     let tx = x + 120.0 + 38.0 * v.rules.max_players as f32;
+                    super::bomb::waiting_on(&p, pos2(tx, cy));
                     p.text(pos2(tx, cy - 9.0), Align2::LEFT_CENTER, format!("Waiting for players · {n} of {}", v.rules.max_players), theme::bold_font(17.0), col::GOLD2);
                     p.text(pos2(tx, cy + 11.0), Align2::LEFT_CENTER, format!("Bots take any empty seats in 0:{bots_in:02}"), theme::font(14.5), col::MUTED);
                     ui.ctx().request_repaint_after(Duration::from_millis(250));

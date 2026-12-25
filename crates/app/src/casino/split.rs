@@ -1,4 +1,4 @@
-//! Several of the casino's games at once (0.16.30). Blue, Dec 24, 2026, of four I'd set beside each other to compare them: "I like this, will I be
+//! Several of the casino's games at once (0.16.31). Blue, Dec 24, 2026, of four I'd set beside each other to compare them: "I like this, will I be
 //! able to open 4 games at once?"
 //!
 //! The Split button makes two of the casino's page, or four, side by side: each has all a page has, its own lobby, game or table, its windows, its lists

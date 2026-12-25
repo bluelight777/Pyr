@@ -125,6 +125,39 @@ impl SlotsUi {
     }
 }
 
+/// The controls under the cabinet, and what's over its reels.
+const CONTROLS: f32 = 118.0;
+const MARQUEE: f32 = 96.0;
+
+/// The machine in a page: how big one of its cells is, its cabinet, and its controls under that.
+fn cabinet(area: Rect) -> (f32, Rect, Rect) {
+    let max_w = (area.width() - 60.0).min(1040.0);
+    let cell = ((area.height() - CONTROLS - MARQUEE - 70.0) / 3.0).min((max_w - 120.0) / 5.0).clamp(64.0, 170.0);
+    let size = vec2(cell * 5.0 + 4.0 * 10.0 + 120.0, MARQUEE + cell * 3.0 + 40.0);
+    let top = area.top() + ((area.height() - size.y - CONTROLS) / 2.0).max(20.0);
+    let cab = Rect::from_center_size(pos2(area.center().x, top + size.y / 2.0), size);
+    (cell, cab, Rect::from_min_size(pos2(cab.left(), cab.bottom() + 16.0), vec2(cab.width(), CONTROLS - 16.0)))
+}
+
+/// Where Play Feature and Fairness go: beside the cabinet. Where there's no room there, side by side under the controls, or over the cabinet, or at its foot.
+/// (0.16.31: on half a page Fairness lay over "Line bet", and Play Feature on the cabinet with a whole page free under it.)
+fn beside_it(area: Rect, cab: Rect, bar: Rect) -> (Rect, Rect) {
+    if cab.left() - area.left() >= 230.0 {
+        let pf = Rect::from_min_size(pos2(cab.left() - 218.0, cab.center().y - 26.0), vec2(204.0, 52.0));
+        return (pf, Rect::from_min_size(pos2(pf.left(), pf.bottom() + 10.0), vec2(110.0, 30.0)));
+    }
+    let y = if area.bottom() - bar.bottom() >= 66.0 {
+        bar.bottom() + 12.0
+    } else if cab.top() - area.top() >= 66.0 {
+        cab.top() - 60.0
+    } else {
+        // (Between the reels and the controls: there are 56 there.)
+        bar.top() - 52.0
+    };
+    let pf = Rect::from_min_size(pos2(bar.left() + 10.0, y), vec2(204.0, 48.0));
+    (pf, Rect::from_min_size(pos2(pf.right() + 12.0, pf.center().y - 15.0), vec2(110.0, 30.0)))
+}
+
 impl PyrApp {
     pub(super) fn slots_round(&mut self, round: &RoundView) {
         let pyr_poker::casino::Outcome::Slots(o) = &round.outcome else { return };
@@ -184,16 +217,8 @@ impl PyrApp {
         radial(&p, area.center() - vec2(0.0, 60.0), area.width() * 0.6, if free_round { Color32::from_rgba_unmultiplied(0x9a, 0x4a, 0xff, 50) } else { Color32::from_rgba_unmultiplied(0xff, 0x6a, 0x1a, 36) }, Color32::TRANSPARENT);
 
         // The cabinet's size: the reels as big as fit.
-        let controls_h = 118.0;
-        let top_h = 96.0;
-        let max_w = (area.width() - 60.0).min(1040.0);
-        let cell = ((area.height() - controls_h - top_h - 70.0) / 3.0).min((max_w - 120.0) / 5.0).clamp(64.0, 170.0);
+        let (cell, cab, bar) = cabinet(area);
         let reels_w = cell * 5.0 + 4.0 * 10.0;
-        let cab_w = reels_w + 120.0;
-        let cab_h = top_h + cell * 3.0 + 40.0;
-        let block = cab_h + controls_h;
-        let top = area.top() + ((area.height() - block) / 2.0).max(20.0);
-        let cab = Rect::from_center_size(pos2(area.center().x, top + cab_h / 2.0), vec2(cab_w, cab_h));
         p.rect_filled(cab.translate(vec2(0.0, 10.0)), theme::r(28), Color32::from_black_alpha(140));
         vgrad_round(&p, cab, 28.0, Color32::from_rgb(0x5a, 0x10, 0x16), Color32::from_rgb(0x24, 0x06, 0x0a));
         p.rect_stroke(cab, theme::r(28), Stroke::new(3.0f32, col::GOLD), StrokeKind::Inside);
@@ -215,7 +240,7 @@ impl PyrApp {
         p.text(jr.center(), Align2::CENTER_CENTER, format!("PHOENIX JACKPOT  {}", chips_text(jp)), theme::bold_font(15.0), col::GOLD);
 
         // The reels.
-        let reels = Rect::from_min_size(pos2(cab.center().x - reels_w / 2.0, cab.top() + top_h), vec2(reels_w, cell * 3.0));
+        let reels = Rect::from_min_size(pos2(cab.center().x - reels_w / 2.0, cab.top() + MARQUEE), vec2(reels_w, cell * 3.0));
         let frame = reels.expand(10.0);
         p.rect_filled(frame, theme::r(14), Color32::from_rgb(0x1a, 0x10, 0x0c));
         let ui_s = &self.poker.casino.slots;
@@ -380,16 +405,13 @@ impl PyrApp {
             }
         }
         // The controls.
-        let bar = Rect::from_min_size(pos2(cab.left(), cab.bottom() + 16.0), vec2(cab.width(), controls_h - 16.0));
         self.slots_controls(ui, s, bar);
-        // Play Feature (beside the cabinet, or over the controls where there's no room) and
-        // Fairness (0.13.0 servers).
+        // Play Feature and Fairness (0.13.0 servers).
         if s.has(pyr_proto::control::CASINO_013_FEATURE) {
             let kind = SlotKind::Sevens;
-            let pf = if cab.left() - area.left() >= 230.0 { Rect::from_min_size(pos2(cab.left() - 218.0, cab.center().y - 26.0), vec2(204.0, 52.0)) } else { Rect::from_min_size(pos2(bar.left() + 10.0, bar.top() - 58.0), vec2(204.0, 48.0)) };
+            let (pf, fr) = beside_it(area, cab, bar);
             let busy = self.poker.casino.busy() || self.poker.casino.slots.running(now);
             self.play_feature_button(ui, kind, pf, col::EMBER, !busy && !self.poker.casino.slots.auto.on());
-            let fr = Rect::from_min_size(pos2(pf.left(), pf.bottom() + 10.0), vec2(110.0, 30.0));
             self.fairness_button(ui, kind, fr);
             let lb = self.poker.casino.slots.line_bet;
             if let Some(pick) = self.play_feature_menu(ui, kind, area, lb, lb * LINES as u64, col::EMBER, super::chips_now(s)) {
@@ -691,4 +713,29 @@ pub fn line_color(l: usize) -> Color32 {
         Color32::from_rgb(0x6a, 0x9a, 0xff),
     ];
     C[l % C.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On every page the machine's on, a quarter of a small window to a whole big screen, Play Feature and Fairness are on it, off each other, off the reels and
+    /// off the controls; beside the cabinet wherever there's room for that.
+    #[test]
+    fn its_buttons_lie_on_nothing() {
+        for w in (600..2_600).step_by(40) {
+            for h in (420..1_500).step_by(20) {
+                let area = Rect::from_min_size(pos2(312.0, 62.0), vec2(w as f32, h as f32));
+                let (cell, cab, bar) = cabinet(area);
+                let (pf, fr) = beside_it(area, cab, bar);
+                let reels = Rect::from_min_size(pos2(cab.center().x - (cell * 5.0 + 40.0) / 2.0, cab.top() + MARQUEE), vec2(cell * 5.0 + 40.0, cell * 3.0));
+                for r in [pf, fr] {
+                    assert!(!r.intersects(reels) && !r.intersects(bar), "{w} by {h}: {r:?}, the reels {reels:?}, the controls {bar:?}");
+                    assert!(area.contains_rect(r), "{w} by {h}: {r:?} is off the page");
+                }
+                assert!(!pf.intersects(fr), "{w} by {h}: {pf:?} and {fr:?}");
+                assert_eq!(pf.right() <= cab.left(), cab.left() - area.left() >= 230.0);
+            }
+        }
+    }
 }

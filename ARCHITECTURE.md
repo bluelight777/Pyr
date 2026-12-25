@@ -847,7 +847,7 @@ and can't reach the person's servers or messages. Settings → Claude adds it to
 app's `claude_desktop_config.json` (keeping everything else there, with a copy of the file
 as it was) or gives the `claude mcp add` line for Claude Code.
 
-## Pyr Casino (0.9 to 0.16.29)
+## Pyr Casino (0.9 to 0.16.31)
 
 Poker and the casino games run on the server, for play chips kept in each member's record in
 the server's database (`crates/poker` has the rules, `crates/server/src/poker.rs` and
@@ -946,6 +946,14 @@ client's, `crates/app/src/poker` and `casino` the screens).
   its words grow by themselves there (`table::grown`), and what's bet, the dealer's button and what's
   said find a clear place each time (`bet_at`, `button_at`, `words_at`, tried at every size and number
   of seats).
+- **Several games at once** (0.16.31, `casino/split.rs`): two or four of those pages, each a pass of its
+  own with its own `IdTypeMap` and its own state (`PokerUi`). The one the pointer's on is `PyrApp::poker`,
+  so the rest of Pyr needn't know there are more; the others take its place while they're drawn (`lend`,
+  `give_back`). A round against the house is asked for on its word for the next, and there's one of
+  those: whoever has to wait for it does (`Waiting`), and whose round it is is drawn first. What any page
+  hasn't shown yet is kept back on all of them. Sixty frames a second at the most.
+- **A bot's seat** (0.16.31, `Room::sit`, `Coming`, `POKER_BOT_SEATS_FEATURE`): whoever wants one that's
+  playing is down for it, chips and all, till the hand's over.
 - **Its pictures** (`casino/sharp.rs`, `pics.rs`): each is made once from its original at exactly the
   pixels it's shown at, on up to three threads that put what's being looked at before what's got
   ready. A page with a picture still to come is dark for half a second at most, then all of it's
