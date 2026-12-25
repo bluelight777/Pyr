@@ -23,6 +23,7 @@ use super::rmshow::{self, RmShow};
 use super::row_styles::{Button, Frame, Fx, Style, style};
 use super::spin::{Reel, SPEED};
 use super::stake::{Pick, SlotKind, StakeUi};
+use super::split::Soon;
 use super::{col, glow_text, mix, pics, radial, vgrad, vgrad_round};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
@@ -647,7 +648,7 @@ impl PyrApp {
     }
 
     /// A round: a spin (with the armed feature), or a feature bought.
-    fn row_play(&mut self, s: &ServerView, feature: Feature) {
+    pub(super) fn row_play(&mut self, s: &ServerView, feature: Feature) {
         let now = Instant::now();
         let ui = &self.poker.casino.row;
         let ante = ui.remastered && ui.ante && feature == Feature::Spin;
@@ -658,6 +659,9 @@ impl PyrApp {
         }
         if self.poker.casino.busy() || ui.running(now) {
             return;
+        }
+        if self.next_round(s).is_none() {
+            return self.play_soon(Soon::Row(feature));
         }
         let (machine, bet, remastered) = (ui.machine, ui.bet, ui.remastered);
         // (Remastered's Buy Hold & Win doesn't spin.)

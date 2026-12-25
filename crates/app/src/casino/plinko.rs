@@ -15,6 +15,7 @@ use pyr_poker::casino::plinko::{self as pk, Risk};
 use pyr_poker::casino::{Bet, Outcome};
 use pyr_poker::net::RoundView;
 
+use super::split::Soon;
 use super::{col, look};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
@@ -227,17 +228,18 @@ impl PyrApp {
         self.poker.casino.plinko.dropped(o.clone());
     }
 
-    fn plinko_drop(&mut self, s: &ServerView) {
-        let c = &s.poker.casino;
+    pub(super) fn plinko_drop(&mut self, s: &ServerView) {
         let ui = &self.poker.casino.plinko;
         let held: u64 = ui.balls.iter().filter(|b| !b.landed).map(|b| b.o.paid).sum();
         if ui.chips == 0 || ui.chips + held > super::chips_now(s) || self.poker.casino.busy() {
             self.poker.casino.plinko.auto.stop();
             return;
         }
-        let Some(commit) = c.commit else { return };
+        let Some(commit) = self.next_round(s) else { return self.play_soon(Soon::Plinko) };
+        let bet = Bet::Plinko { chips: ui.chips, risk: ui.risk, rows: ui.rows };
+        self.played_on(s, commit);
         self.poker.casino.pending = Some(Instant::now());
-        self.engine.casino_play(&s.key, commit, Bet::Plinko { chips: ui.chips, risk: ui.risk, rows: ui.rows });
+        self.engine.casino_play(&s.key, commit, bet);
     }
 
     pub(super) fn plinko_page(&mut self, ui: &mut egui::Ui, s: &ServerView, area: Rect) {

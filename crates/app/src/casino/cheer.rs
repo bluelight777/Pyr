@@ -46,6 +46,10 @@ impl PyrApp {
     /// under its bar), for a few seconds; with its moment's buttons if it has one. My own wins
     /// have the celebration instead.
     pub(crate) fn big_win_banner(&mut self, ui: &mut egui::Ui, s: &ServerView, area: Rect) {
+        // (On one page of several: the one I'm at.)
+        if self.split.aside {
+            return;
+        }
         let c = &s.poker.casino;
         if c.big_win_seq != self.poker.casino.seen_big_win {
             self.poker.casino.seen_big_win = c.big_win_seq;

@@ -18,6 +18,7 @@ use pyr_poker::net::RoundView;
 use super::stake::{Pick, SlotKind, StakeUi};
 
 use super::spin::{Reel, SPEED};
+use super::split::Soon;
 use super::{col, ease_back, ease_out, glow_text, pics, radial, vgrad, vgrad_round};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
@@ -195,8 +196,7 @@ impl PyrApp {
 
     /// A round: a spin (with Play Feature's choice, on a 0.13.0 server), from my seed for the
     /// slot there.
-    fn dragon_spin_with(&mut self, s: &ServerView, feature: Feature) {
-        let Some(commit) = s.poker.casino.commit else { return };
+    pub(super) fn dragon_spin_with(&mut self, s: &ServerView, feature: Feature) {
         let now = Instant::now();
         let v13 = s.has(pyr_proto::control::CASINO_013_FEATURE);
         let feature = if v13 { feature } else { Feature::Spin };
@@ -209,6 +209,7 @@ impl PyrApp {
         if self.poker.casino.busy() || ui.running(now) {
             return;
         }
+        let Some(commit) = self.next_round(s) else { return self.play_soon(Soon::Dragon(feature)) };
         let bet = ui.bet;
         let growth = Self::dragon_growth(s, bet);
         let (cue, vol) = super::spin::band::spin(false);
@@ -231,6 +232,7 @@ impl PyrApp {
             let b = if feature == Feature::Spin { Bet::Dragon { bet, growth } } else { Bet::DragonPlus { bet, growth, feature } };
             self.play_seeded(s, SlotKind::Dragon, b);
         } else {
+            self.played_on(s, commit);
             self.engine.casino_play(&s.key, commit, Bet::Dragon { bet, growth });
         }
     }

@@ -49,6 +49,7 @@ pub enum Item {
     Profile,
     Staff,
     Cms,
+    Split,
     Size,
     Keys,
     Fairness,
@@ -64,6 +65,7 @@ impl Item {
             Item::Profile => "Profile",
             Item::Staff => "Staff",
             Item::Cms => "Control room",
+            Item::Split => "Split",
             Item::Size => "Size",
             Item::Keys => "Keys",
             Item::Fairness => "Fairness",
@@ -76,7 +78,8 @@ impl Item {
 pub struct Bar {
     pub clicked: Option<Item>,
     pub games: Option<Rect>,
-    /// And its Size button, the same way.
+    /// And its Split and Size buttons, the same way.
+    pub split: Option<Rect>,
     pub size: Option<Rect>,
 }
 
@@ -176,7 +179,7 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
     if plan.titled {
         p.text(pos2(l + 54.0, t + 29.0), Align2::LEFT_CENTER, "PYR CASINO", theme::display_font("anton", 21.0), col::GOLD2);
     }
-    let mut out = Bar { clicked: None, games: None, size: None };
+    let mut out = Bar { clicked: None, games: None, split: None, size: None };
     let mut button = |ui: &mut egui::Ui, item: Item, r: Rect, wide: bool| {
         let id = ui.id().with(("casino-bar", item as u8));
         let mut resp = ui.interact(r, id, Sense::click());
@@ -184,6 +187,7 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
         // over the sizes.)
         let about = match item {
             Item::Keys => Some("Every game's keys: set them as you like"),
+            Item::Split => Some("Two or four games at once"),
             Item::Size => Some("Bigger or smaller: everything in the casino"),
             _ => None,
         };
@@ -226,6 +230,9 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
         if item == Item::Games {
             out.games = Some(r);
         }
+        if item == Item::Split {
+            out.split = Some(r);
+        }
         if item == Item::Size {
             out.size = Some(r);
         }
@@ -258,20 +265,21 @@ mod tests {
         let player = vec![Item::Lobby, Item::Games, Item::Vip, Item::Leaderboard, Item::Profile];
         let staff = [player.clone(), vec![Item::Staff]].concat();
         let owner = [staff.clone(), vec![Item::Cms]].concat();
-        let right = [Item::Size, Item::Keys, Item::Fairness];
+        // (Split's there where there's room for two pages, or on one of them.)
+        let all = [Item::Split, Item::Size, Item::Keys, Item::Fairness];
         let _ = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
-            for i in owner.iter().chain(&right) {
+            for i in owner.iter().chain(&all) {
                 names.insert(*i as u8, p.layout_no_wrap(i.tip().into(), theme::bold_font(13.5), Color32::WHITE).size().x);
             }
             titles = p.layout_no_wrap("PYR CASINO".into(), theme::display_font("anton", 21.0), Color32::WHITE).size().x;
         });
-        for left in [&player, &staff, &owner] {
+        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[1..]), (l, &all[..])]) {
             let mut before = (false, false);
             for w in (640..1600).step_by(5) {
                 let bar = Rect::from_min_size(pos2(240.0, 30.0), vec2(w as f32, BAR_H));
-                let plan = layout(bar, left, &right, |i| names[&(i as u8)]);
-                assert_eq!(plan.buttons.len(), left.len() + 3);
+                let plan = layout(bar, left, right, |i| names[&(i as u8)]);
+                assert_eq!(plan.buttons.len(), left.len() + right.len());
                 let foot = bar.left() + if plan.titled { 54.0 + titles } else { 48.0 };
                 for (i, (item, r, _)) in plan.buttons.iter().enumerate() {
                     assert!(r.left() >= foot && r.right() <= bar.right(), "{item:?} at {w}: {r:?}");
@@ -280,14 +288,15 @@ mod tests {
                     }
                 }
                 let named = |set: &[Item]| plan.buttons.iter().filter(|b| set.contains(&b.0)).all(|b| b.2);
-                let now = (named(left), named(&right));
+                let now = (named(left), named(right));
                 assert!(now.0 || !now.1, "the pages' names go last");
                 assert!(now.0 >= before.0 && now.1 >= before.1, "a wider bar has fewer names, at {w}");
                 before = now;
                 // (Pyr's window as it first opens; and the biggest there is on a big screen, the casino at 130%.)
                 if left.len() == 5 {
-                    assert!(w < 1040 || now == (true, true), "not every name at {w}");
-                    assert!(w < 760 || now.0, "the pages' names aren't there at {w}");
+                    let more = if right.len() > 3 { 60 } else { 0 };
+                    assert!(w < 1040 + 2 * more || now == (true, true), "not every name at {w}");
+                    assert!(w < 760 + more || now.0, "the pages' names aren't there at {w}");
                 }
             }
             assert_eq!(before, (true, true));
@@ -372,6 +381,7 @@ fn icon(p: &egui::Painter, item: Item, c: Pos2, ink: Color32) {
             }
         }
         // (0.16.29: a small A and a big one)
+        Item::Split => super::split::panes(p, Rect::from_center_size(at(-1.0, 0.0), vec2(20.0, 16.0)), 4, ink),
         Item::Size => super::size::letters(p, Rect::from_center_size(at(-1.0, 0.0), vec2(24.0, 20.0)), ink),
         Item::Keys => {
             // A keyboard: its edge, two rows of four keys (the first gold), the space bar.

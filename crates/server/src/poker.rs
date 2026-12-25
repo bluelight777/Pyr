@@ -1275,7 +1275,7 @@ impl Poker {
         for id in ids {
             let Some(r) = st.rooms.get_mut(&id) else { continue };
             r.unwatch(uid);
-            if r.seat_of(uid).is_some()
+            if (r.seat_of(uid).is_some() || r.is_coming(uid))
                 && let Ok(out) = r.stand(uid, now)
             {
                 self.flush(hub, st, id, out);

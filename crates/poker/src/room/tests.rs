@@ -580,3 +580,124 @@ fn leaving_after_folding_takes_what_is_left() {
         assert!(now < 600_000);
     }
 }
+
+/// (0.16.30) A bot keeps a seat warm till somebody wants it. Between hands it's theirs at once; while it's in a hand they're down for it, their chips with them,
+/// and they sit when that's over. Anybody can be shown they're coming; nobody else can take it; and they can think better of it.
+#[test]
+fn a_bot_gets_up_for_whoever_wants_its_seat() {
+    let mut r = room();
+    let mut rng = Stream::new(seed_from(31));
+    r.sit("alice", "Alice", 0, 1000, Look::default(), 0).unwrap();
+    for seat in 1..6 {
+        r.add_bot(seat, Level::Regular, None, 0, &mut rng).unwrap();
+    }
+    // (Nobody's dealt in yet.)
+    r.sit("bob", "Bob", 1, 1500, Look::default(), 0).unwrap();
+    assert_eq!((r.uid_at(1), r.chips_of("bob")), (Some("bob"), 1500));
+    // Into a hand, till a bot's in it that hasn't folded and it's somebody's turn.
+    let mut now = 0;
+    let seat = loop {
+        r.tick(now, &mut rng);
+        now += 250;
+        assert!(now < 600_000);
+        let Some(h) = r.table.hand.as_ref().filter(|h| h.to_act.is_some()) else { continue };
+        if let Some(p) = h.players.iter().find(|p| p.seat > 1 && !p.folded) {
+            break p.seat;
+        }
+    };
+    let bot = r.uid_at(seat).unwrap().to_string();
+    let out = r.sit("carol", "Carol", seat, 1200, Look::default(), now).unwrap();
+    assert!(out.effects.is_empty());
+    assert_eq!((r.uid_at(seat).map(str::to_string), r.seat_of("carol"), r.chips_of("carol"), r.is_coming("carol")), (Some(bot.clone()), None, 1200, true));
+    assert_eq!(r.view(None).seats[seat].as_ref().unwrap().coming, Some(("carol".into(), "Carol".into())));
+    // Nobody else, and no other seat of hers meanwhile; and whoever made the table can't have it stay away either.
+    assert!(r.sit("dan", "Dan", seat, 1000, Look::default(), now).err().unwrap().contains("Carol"));
+    let another = (2..6).find(|s| *s != seat).unwrap();
+    assert!(r.sit("carol", "Carol", another, 1000, Look::default(), now).is_err() && r.sit("alice", "Alice", another, 1000, Look::default(), now).is_err());
+    // She thinks better of it: her chips are hers, and the bot stays.
+    let out = r.stand("carol", now).unwrap();
+    assert_eq!(out.effects, [Effect::Credit { uid: "carol".into(), chips: 1200 }]);
+    assert!(!r.is_coming("carol") && r.view(None).seats[seat].as_ref().unwrap().coming.is_none() && !r.meta[&seat].leaving);
+    // (One that was sent away before she asked goes all the same.)
+    r.remove_bot(seat).unwrap();
+    r.sit("carol", "Carol", seat, 1200, Look::default(), now).unwrap();
+    r.stand("carol", now).unwrap();
+    assert!(r.meta[&seat].leaving);
+    // And asks again: when the hand's over she's sitting there, with all of it, and is dealt in.
+    r.sit("carol", "Carol", seat, 1200, Look::default(), now).unwrap();
+    let hand = r.table.hand.as_ref().unwrap().number;
+    let mut choose = |r: &Room, uid: &str| {
+        let l = r.table.legal(r.seat_of(uid)?)?;
+        Some(if l.can_check { Action::Check } else { Action::Fold })
+    };
+    let (mut log, mut effects) = (Vec::new(), Vec::new());
+    while r.is_coming("carol") {
+        now = run(&mut r, &mut rng, now, now + 250, &mut choose, &mut log, &mut effects);
+        assert!(now < 900_000 && r.table.hand.as_ref().is_none_or(|h| h.number == hand));
+    }
+    assert_eq!((r.uid_at(seat), r.chips_of("carol")), (Some("carol"), 1200));
+    run(&mut r, &mut rng, now, now + 60_000, &mut choose, &mut log, &mut effects);
+    assert!(effects.iter().any(|e| matches!(e, Effect::Hand { uid, result, .. } if uid == "carol" && result.played)));
+}
+
+/// A table that's closed while somebody's waiting for a bot's seat gives them back what they brought.
+#[test]
+fn whoever_was_coming_has_their_chips_when_the_table_closes() {
+    let mut r = room();
+    let mut rng = Stream::new(seed_from(32));
+    r.sit("alice", "Alice", 0, 1000, Look::default(), 0).unwrap();
+    r.add_bot(1, Level::Regular, None, 0, &mut rng).unwrap();
+    let mut now = 0;
+    while r.table.hand.as_ref().is_none_or(|h| h.player(1).is_none_or(|p| p.folded)) {
+        r.tick(now, &mut rng);
+        now += 250;
+        assert!(now < 600_000);
+    }
+    r.sit("carol", "Carol", 1, 1200, Look::default(), now).unwrap();
+    assert!(r.is_coming("carol"));
+    let back: Vec<(String, u64)> = r.close().effects.into_iter().filter_map(|e| if let Effect::Credit { uid, chips } = e { Some((uid, chips)) } else { None }).collect();
+    assert_eq!(back, [("alice".to_string(), 1000), ("carol".to_string(), 1200)]);
+}
+
+/// Whoever sits down where somebody has just folded and left pays nothing for them: what those had put in is in the pot, and paid.
+#[test]
+fn a_seat_that_was_left_in_a_hand_costs_whoever_takes_it_nothing() {
+    let mut r = room();
+    let mut rng = Stream::new(seed_from(23));
+    r.sit("alice", "Alice", 0, 1000, Look::default(), 0).unwrap();
+    r.sit("bob", "Bob", 1, 1000, Look::default(), 0).unwrap();
+    r.add_bot(2, Level::Regular, None, 0, &mut rng).unwrap();
+    r.add_bot(3, Level::Regular, None, 0, &mut rng).unwrap();
+    let mut now = 0;
+    loop {
+        r.tick(now, &mut rng);
+        now += 250;
+        assert!(now < 600_000);
+        let Some(h) = r.table.hand.as_ref() else { continue };
+        let (hand, to_act) = (h.number, h.to_act);
+        let put = h.player(0).map(|p| p.total).unwrap_or(0);
+        let Some(uid) = to_act.and_then(|s| r.uid_at(s)).map(str::to_string).filter(|u| !u.starts_with("bot:")) else { continue };
+        if uid == "alice" && put > 0 {
+            r.act("alice", hand, Action::Fold, now).unwrap();
+            if r.table.hand.as_ref().is_none_or(|h| h.number != hand) {
+                continue;
+            }
+            r.stand("alice", now).unwrap();
+            r.sit("carol", "Carol", 0, 1200, Look::default(), now).unwrap();
+            assert_eq!((r.table.behind(0), r.view(Some("carol")).seats[0].as_ref().map(|s| (s.stack, s.in_hand))), (1200, Some((1200, false))));
+            let mut choose = |r: &Room, uid: &str| {
+                let l = r.table.legal(r.seat_of(uid)?)?;
+                Some(if l.can_check { Action::Check } else { Action::Fold })
+            };
+            let (mut log, mut effects) = (Vec::new(), Vec::new());
+            while r.table.hand.as_ref().is_some_and(|h| h.number == hand) {
+                now = run(&mut r, &mut rng, now, now + 250, &mut choose, &mut log, &mut effects);
+                assert!(now < 900_000);
+            }
+            assert_eq!(r.chips_of("carol"), 1200, "she paid the {put} Alice had put in");
+            return;
+        }
+        let a = if r.table.legal(to_act.unwrap()).unwrap().can_check { Action::Check } else { Action::Call };
+        r.act(&uid, hand, a, now).unwrap();
+    }
+}

@@ -133,7 +133,8 @@ impl Glide {
     /// At the end of what's in a list that scrolls (`salt`: which one). It's on whatever's under the pointer, a picture or a channel too: nothing in
     /// Pyr's lists is pressed by that button but a link in a message, which the chat sees to.
     pub fn here(&mut self, ui: &mut egui::Ui, salt: impl std::hash::Hash) {
-        let (ctx, list) = (ui.ctx().clone(), Id::new(("glide", salt)));
+        // (On this page: of two lobbies side by side, `casino::split`, the one it was clicked in.)
+        let (ctx, list) = (ui.ctx().clone(), Id::new(("glide", ui.ctx().viewport_id(), salt)));
         // (The window's own passes, whichever page this is.)
         let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
         // (Where there's nothing further down or up it doesn't begin: it only took the next click.)

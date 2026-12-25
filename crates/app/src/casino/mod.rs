@@ -57,6 +57,7 @@ pub mod size;
 pub mod sharp;
 pub mod slots;
 pub mod spin;
+pub mod split;
 
 use std::time::{Duration, Instant};
 
@@ -267,6 +268,12 @@ pub struct CasinoUi {
     /// The deck I see, picked just now (the four-color one, the classic faces): kept in the settings once the frame's over.
     pub deck_set: Option<(bool, bool)>,
     pub size_menu: bool,
+    /// The way to pick how many games there are at once is open; how many were picked, till the frame's over; the house's word for the round this page last
+    /// asked for; and one it's to ask for as soon as there's a word for it (`split`).
+    pub split_menu: bool,
+    pub split_set: Option<usize>,
+    pub asked: Option<[u8; 32]>,
+    pub soon: Option<(split::Soon, Instant)>,
     /// The tier picked on the VIP Club's road, to see what it gives.
     pub vip_pick: Option<usize>,
     /// The lobby's pictures that move (0.16.29).
@@ -335,6 +342,10 @@ impl Default for CasinoUi {
             size_set: None,
             deck_set: None,
             size_menu: false,
+            split_menu: false,
+            split_set: None,
+            asked: None,
+            soon: None,
             vip_pick: None,
             scenes: Default::default(),
         }
@@ -803,14 +814,19 @@ impl PyrApp {
         if self.poker.casino.pending.is_some_and(|t| t.elapsed() > Duration::from_secs(10)) {
             self.poker.casino.pending = None;
         }
-        // A round came back: the game animates it.
+        // A round came back: the game animates it. (Of several pages, the one that asked for it: the others wait for theirs.)
         if c.round_seq != self.poker.casino.seen_round {
+            let new = c.round_seq.saturating_sub(self.poker.casino.seen_round) as usize;
             self.poker.casino.seen_round = c.round_seq;
-            self.poker.casino.pending = None;
-            if let Some(r) = c.rounds.back().cloned() {
+            let round = if self.split.is_on() { c.rounds.iter().rev().take(new).find(|r| self.poker.casino.asked == Some(r.commit)) } else { c.rounds.back() };
+            if round.is_some() || !self.split.is_on() {
+                self.poker.casino.pending = None;
+            }
+            if let Some(r) = round.cloned() {
                 self.casino_round(&r, game);
             }
         }
+        self.play_what_waits(s);
         let full = ui.max_rect();
         let p = ui.painter().clone();
         p.rect_filled(full, 0, col::NIGHT);
@@ -918,7 +934,8 @@ impl PyrApp {
         let name_font = || theme::display_font("anton", 20.0);
         let name_w = p.layout_no_wrap(name.clone(), name_font(), col::GOLD2).size().x;
         let embers = s.poker.bonfire.as_ref().map_or(0.0, |(v, _)| p.layout_no_wrap(chips_text(v.my_embers), theme::bold_font(13.0), col::GOLD2).size().x + 54.0);
-        let fits = bar_fits(bar.width(), mine, Extras { name: name_w, invite: table.is_some(), checked: checked.size().x, embers });
+        let splits = self.can_split();
+        let fits = bar_fits(bar.width(), mine, 5 + usize::from(splits), Extras { name: name_w, invite: table.is_some(), checked: checked.size().x, embers });
         let mut x = bar.right() - 12.0;
         let mut button = |ui: &mut egui::Ui, w: f32, on: bool, tip: &str| -> (egui::Response, Rect, Color32) {
             let r = Rect::from_min_size(pos2(x - w, bar.top() + 9.0), vec2(w, 38.0));
@@ -961,6 +978,15 @@ impl PyrApp {
             self.poker.casino.size_menu = !sized;
         }
         self.size_menu(ui.ctx(), r);
+        if splits {
+            let open = self.poker.casino.split_menu;
+            let (resp, r, ink) = button(ui, 40.0, open || self.split.is_on(), "Two or four games at once");
+            split::panes(&p, r.shrink2(vec2(10.0, 11.0)), 4, ink);
+            if resp.clicked() {
+                self.poker.casino.split_menu = !open;
+            }
+            self.split_menu(ui.ctx(), r);
+        }
         // How many rounds this Pyr checked.
         let words = "Every round is played from the house's secret seed and one from your Pyr. Afterwards the house shows its seed, and your Pyr plays the round again to be sure. Click to see how.";
         let tip = if fits.checked { words.to_string() } else { format!("{}. {words}", checked.text().trim_start_matches(['✓', '⚠', ' '])) };
@@ -992,12 +1018,15 @@ impl PyrApp {
         // the level away while the dice were still going, and then came on a roll that had lost.)
         let mut told = self.poker.told.get(&s.key).map_or(0, |t| t.0);
         let untold: u64 = s.poker.gains.new_since(&mut told).iter().map(|g| g.chips).sum();
+        let elsewhere = self.held_elsewhere();
         let cu = &mut self.poker.casino;
         let later = self.poker.burst.as_ref().map_or(0, |b| b.chips) + cu.owed.filter(|o| now < o.1).map_or(0, |o| o.0);
         let held = cu.hold.filter(|h| now < h.1).map(|h| h.0);
         if held.is_none() {
             cu.hold = None;
         }
+        // (Nor is what's been won on a page beside this one, till it's been seen there.)
+        let held = held.into_iter().chain(elsewhere).min();
         let alone = matches!(game, Game::Slots | Game::Dice | Game::Keno | Game::Reels | Game::Dragon);
         let target = to_show(real, held, alone, untold, later);
         if target > cu.last_target && cu.shown_chips.is_some() {
@@ -1371,7 +1400,8 @@ impl PyrApp {
     /// camera and overlays (a full-height column, the stream's own background), and the rest for
     /// the game, which lays itself out in it.
     pub fn stream_split(&self, full: Rect) -> (Rect, Option<Rect>) {
-        if !self.streamer_mode() {
+        // (Nor on one of several pages: there's no room to keep on any of them.)
+        if !self.streamer_mode() || self.split.is_on() {
             return (full, None);
         }
         let w = (full.width() * 0.25).clamp(260.0, 520.0);
@@ -1479,10 +1509,10 @@ struct Extras {
     embers: f32,
 }
 
-/// For a bar `width` wide, with `mine` for my chips.
-fn bar_fits(width: f32, mine: f32, x: Extras) -> BarFits {
+/// For a bar `width` wide, with `mine` for my chips and so many `buttons` at its end.
+fn bar_fits(width: f32, mine: f32, buttons: usize, x: Extras) -> BarFits {
     // (The way back, 12 in and 106 wide; from the other end the buttons, 40 wide and 8 apart; a little room between; and the pictures alone of the two.)
-    let room = width - 118.0 - 12.0 - 12.0 - 5.0 * 48.0 - mine - 48.0 - if x.invite { 48.0 } else { 0.0 };
+    let room = width - 118.0 - 12.0 - 12.0 - buttons as f32 * 48.0 - mine - 48.0 - if x.invite { 48.0 } else { 0.0 };
     let short = room < 0.0;
     // Each in turn, as long as they fit.
     let mut left = room;
@@ -1507,13 +1537,14 @@ mod bar_tests {
     fn a_games_bar_never_runs_over_itself() {
         let long = |n: usize| 56.0 + n as f32 * 19.0 * 0.57;
         let (words, name, embers) = (92.0, 110.0, 99.0);
-        for table in [false, true] {
+        // (With the way to more games at once on it, and without.)
+        for (table, buttons) in [(false, 5), (true, 5), (false, 6), (true, 6)] {
             for digits in [1, 7, 10, 13] {
                 let mut before = 0;
                 for w in (628..1900).step_by(4) {
                     let w = w as f32;
-                    let f = bar_fits(w, long(digits), Extras { name, invite: table, checked: words, embers });
-                    let mut from_right = 12.0 + 5.0 * 48.0;
+                    let f = bar_fits(w, long(digits), buttons, Extras { name, invite: table, checked: words, embers });
+                    let mut from_right = 12.0 + buttons as f32 * 48.0;
                     from_right += if f.checked { 26.0 + words + 8.0 } else { 48.0 };
                     if table {
                         from_right += if f.invite { 106.0 } else { 48.0 };
@@ -1533,7 +1564,7 @@ mod bar_tests {
             }
         }
         // (Pyr's window as it first opens, at a table with a hundred thousand chips and no embers yet: it's all there.)
-        assert!(bar_fits(968.0, long(7), Extras { name, invite: true, checked: words, embers: 63.0 }).embers);
+        assert!(bar_fits(968.0, long(7), 5, Extras { name, invite: true, checked: words, embers: 63.0 }).embers);
     }
 }
 

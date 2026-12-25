@@ -587,7 +587,7 @@ impl PyrApp {
         // A Bomb Pot I'm in, seen being played, now over.
         let mut show: Option<TourneyView> = None;
         for (id, v) in &s.poker.tourney {
-            if v.bomb.is_none() || !v.entrants.iter().any(|e| e.uid == me) {
+            if v.bomb.is_none() || !v.entrants.iter().any(|e| e.uid == me) || !self.told_here(*id) {
                 continue;
             }
             let fx = self.poker.bomb_fx.entry(*id).or_default();

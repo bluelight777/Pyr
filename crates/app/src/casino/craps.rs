@@ -119,7 +119,8 @@ impl PyrApp {
         // Roll once my bets are on the table.
         if self.poker.casino.craps.roll_after && !self.poker.casino.busy() && self.poker.casino.craps.desired.as_ref() == Some(&table.bets) {
             self.poker.casino.craps.roll_after = false;
-            if let Some(commit) = c.commit {
+            if let Some(commit) = self.next_round(s) {
+                self.played_on(s, commit);
                 self.poker.casino.pending = Some(now);
                 self.poker.casino.end_celebration();
                 self.engine.casino_craps_roll(&s.key, commit);

@@ -83,7 +83,7 @@ pub fn wake_for_repaints(
     egui_ctx.set_request_repaint_callback(move |info| {
         log::trace!("request_repaint_callback: {info:?}");
         // (Pyr, 0.16.29: a page inside the window has none of its own to paint. Whoever drew it asks for it, see `crate::inner`.)
-        if info.viewport_id == crate::inner::viewport() {
+        if crate::inner::is_one(info.viewport_id) {
             return;
         }
         tell(UserEvent::RequestRepaint {

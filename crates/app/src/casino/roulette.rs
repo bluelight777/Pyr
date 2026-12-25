@@ -345,7 +345,6 @@ impl PyrApp {
         let p = ui.painter().clone();
         p.rect_filled(bar, theme::r(18), Color32::from_black_alpha(170));
         let total = self.poker.casino.roulette.total();
-        let c = &s.poker.casino;
         let busy = self.poker.casino.busy() || !done;
         let mut x = bar.right() - 16.0;
         let mut button = |ui: &mut egui::Ui, text: &str, w: f32, primary: bool, enabled: bool| -> bool {
@@ -362,8 +361,9 @@ impl PyrApp {
         let (space, double_key, rebet_key, undo_key, clear_key) = (key(Move::RlSpin), key(Move::RlDouble), key(Move::RlRebet), key(Move::RlUndo), key(Move::RlClear));
         let can = total > 0 && total <= super::chips_now(s) && !busy;
         if (button(ui, "Spin", 130.0, true, can) || (space && can))
-            && let Some(commit) = c.commit
+            && let Some(commit) = self.next_round(s)
         {
+            self.played_on(s, commit);
             let chips = self.poker.casino.roulette.merged();
             self.poker.casino.roulette.last = self.poker.casino.roulette.chips.clone();
             self.poker.casino.pending = Some(Instant::now());

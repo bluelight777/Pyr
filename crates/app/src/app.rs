@@ -897,6 +897,8 @@ pub struct PyrApp {
     pub invite_lookups: crate::invites::Lookups,
     /// The poker room and table (when one's open).
     pub poker: crate::poker::PokerUi,
+    /// The casino's other pages, when there's more than one of it.
+    pub(crate) split: crate::casino::split::Split,
     /// Compact mode: the slim window, and what's open in it.
     pub(crate) compact: crate::compact::Compact,
     /// Where the window was left (see `place.rs`).
@@ -956,6 +958,7 @@ impl PyrApp {
             tube: None,
             invite_lookups: Default::default(),
             poker: Default::default(),
+            split: Default::default(),
             compact: Default::default(),
             place,
         }

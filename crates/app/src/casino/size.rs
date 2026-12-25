@@ -168,13 +168,30 @@ pub fn typing(ctx: &egui::Context) -> bool {
     ctx.wants_keyboard_input() || ctx.data(|d| d.get_temp::<u64>(typing_id())).is_some_and(|p| pass(ctx) <= p + 1)
 }
 
-/// `page` over all of `ui`, everything on it `by` times its size.
-pub fn page_at(ui: &mut egui::Ui, by: f32, mut page: impl FnMut(&mut egui::Ui)) {
+/// Which of the casino's pages one is: the only one there is, or one of those beside each other (`split`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Place {
+    /// The `n`th of them.
+    pub n: usize,
+    /// There are others: it's a page of its own then at any size, and its windows, its lists and what's being written on it are nobody else's.
+    pub beside: bool,
+    /// It has the keyboard.
+    pub hears: bool,
+}
+
+impl Place {
+    pub const ALONE: Place = Place { n: 0, beside: false, hears: true };
+}
+
+/// `page` over all of `ui`, everything on it `by` times its size. `memory`: what egui keeps for it (where its lists are, what's open on it), where that's
+/// its own and not all of Pyr's.
+pub fn page_at(ui: &mut egui::Ui, place: Place, mut memory: Option<&mut egui::util::IdTypeMap>, by: f32, mut page: impl FnMut(&mut egui::Ui)) {
     let ctx = ui.ctx().clone();
-    if (by - 1.0).abs() < 0.005 || !eframe::inner::can(&ctx) {
+    if ((by - 1.0).abs() < 0.005 && !place.beside) || !eframe::inner::can(&ctx) {
         page(ui);
         return;
     }
+    let view = eframe::inner::viewport(place.n);
     // Where it goes, on whole pixels of the screen.
     let ppp = ctx.pixels_per_point();
     let whole = ui.max_rect();
@@ -185,7 +202,7 @@ pub fn page_at(ui: &mut egui::Ui, by: f32, mut page: impl FnMut(&mut egui::Ui)) 
     let to = |p: Pos2| ((p - min) / by).to_pos2();
 
     // What it's told of: the window's news, the mouse where it is on the page.
-    let id = egui::Id::new("casino-page-mouse");
+    let id = egui::Id::new("casino-page-mouse").with(place.n);
     let mut mouse: Mouse = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let now = pass(&ctx);
     if now > mouse.seen + 1 {
@@ -198,7 +215,7 @@ pub fn page_at(ui: &mut egui::Ui, by: f32, mut page: impl FnMut(&mut egui::Ui)) 
     let typing = ctx.memory(|m| m.focused()).is_some() || dialog;
     let raw = ctx.input(|i| i.raw.clone());
     let mine = |p: Pos2| !dialog && area.contains(p) && clip.contains(p) && ctx.layer_id_at(p).is_none_or(|l| l == layer || l.order == Order::Background);
-    let events = seen_from(&raw.events, &mut mouse, mine, to, by, !typing);
+    let events = seen_from(&raw.events, &mut mouse, mine, to, by, !typing && place.hears);
     // (Something came up over it with the mouse lying still, or went: that's not on it any more, or is again.)
     let mut events = events;
     if mouse.held != Held::Page
@@ -215,22 +232,25 @@ pub fn page_at(ui: &mut egui::Ui, by: f32, mut page: impl FnMut(&mut egui::Ui)) 
     info.native_pixels_per_point = Some(info.native_pixels_per_point.unwrap_or(1.0) * by);
     info.events.clear();
     let input = RawInput {
-        viewport_id: eframe::inner::viewport(),
-        viewports: [(eframe::inner::viewport(), info)].into_iter().collect(),
+        viewport_id: view,
+        viewports: [(view, info)].into_iter().collect(),
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, area.size() / by)),
         max_texture_side: raw.max_texture_side.or(Some(ctx.input(|i| i.max_texture_side))),
         time: Some(ctx.input(|i| i.time)),
         predicted_dt: raw.predicted_dt,
         modifiers: raw.modifiers,
         events,
-        focused: raw.focused,
+        focused: raw.focused && place.hears,
         system_theme: raw.system_theme,
         ..Default::default()
     };
     let keys = |all: &[Event]| -> Vec<(egui::Key, egui::Modifiers)> { all.iter().filter_map(|e| if let Event::Key { key, pressed: true, modifiers, .. } = e { Some((*key, *modifiers)) } else { None }).collect() };
     let mut used = keys(&input.events);
     let mut writes = false;
-    let Some(done) = eframe::inner::run(&ctx, input, |ctx| {
+    if let Some(m) = &mut memory {
+        ctx.data_mut(|d| std::mem::swap(d, *m));
+    }
+    let done = eframe::inner::run(&ctx, input, |ctx| {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| page(ui));
         writes = ctx.wants_keyboard_input();
         for left in ctx.input(|i| keys(&i.events)) {
@@ -238,14 +258,16 @@ pub fn page_at(ui: &mut egui::Ui, by: f32, mut page: impl FnMut(&mut egui::Ui)) 
                 used.swap_remove(i);
             }
         }
-    }) else {
-        return;
-    };
+    });
+    if let Some(m) = &mut memory {
+        ctx.data_mut(|d| std::mem::swap(d, *m));
+    }
+    let Some(done) = done else { return };
     // (A key that did something on the page does nothing more in the window: Esc shuts one thing.)
     for (key, m) in used {
         ctx.input_mut(|i| i.consume_key(m, key));
     }
-    if writes {
+    if writes && place.hears {
         ctx.data_mut(|d| d.insert_temp(typing_id(), now));
     }
 
@@ -276,11 +298,11 @@ pub fn page_at(ui: &mut egui::Ui, by: f32, mut page: impl FnMut(&mut egui::Ui)) 
         }
         w.commands.extend(o.commands);
         w.mutable_text_under_cursor |= o.mutable_text_under_cursor;
-        if let Some(ime) = o.ime {
+        if let Some(ime) = o.ime.filter(|_| place.hears) {
             w.ime = Some(egui::output::IMEOutput { rect: out * ime.rect, cursor_rect: out * ime.cursor_rect });
         }
     });
-    if let Some(v) = done.viewport_output.get(&eframe::inner::viewport())
+    if let Some(v) = done.viewport_output.get(&view)
         && v.repaint_delay < std::time::Duration::from_secs(3600)
     {
         // (egui takes a frame's time off a wait when it's asked for one, and the page's has had it taken off already: taken off twice, a page that wanted
@@ -454,7 +476,7 @@ mod tests {
                     if !there {
                         return;
                     }
-                    page_at(ui, by, |ui| {
+                    page_at(ui, Place::ALONE, None, by, |ui| {
                         after.borrow_mut().2 = pass(ui.ctx());
                         if let Some(wait) = wait {
                             ui.ctx().request_repaint_after(wait);
@@ -502,6 +524,71 @@ mod tests {
         }
     }
 
+    /// Two pages beside each other, with the same things on them (`split`): a click's the one's it's on, what's written goes to the one that has the keyboard,
+    /// and neither has what the other's kept in egui; each is where it goes, and as big as it's drawn.
+    #[test]
+    fn two_pages_are_nothing_to_each_other() {
+        #[derive(Default)]
+        struct Side {
+            clicks: u32,
+            words: String,
+            kept: u32,
+            memory: egui::util::IdTypeMap,
+            size: Vec2,
+        }
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        egui::Context::set_immediate_viewport_renderer(|ctx, mut v| assert!(eframe::inner::render(ctx, v.ids.this, &mut *v.viewport_ui_cb)));
+        let mut sides = [Side::default(), Side::default()];
+        let mut t = 0.0;
+        let mut frame = |sides: &mut [Side; 2], hears: usize, events: Vec<Event>| {
+            t += 0.05;
+            let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))), time: Some(t), events, ..Default::default() };
+            let mut out = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    for (n, side) in sides.iter_mut().enumerate() {
+                        let r = Rect::from_min_size(pos2(500.0 * n as f32, 0.0), vec2(500.0, 600.0));
+                        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(n).max_rect(r));
+                        let (clicks, words, kept, size) = (&mut side.clicks, &mut side.words, &mut side.kept, &mut side.size);
+                        page_at(&mut child, Place { n, beside: true, hears: n == hears }, Some(&mut side.memory), 1.0 + n as f32, |ui| {
+                            *size = ui.max_rect().size();
+                            let r = Rect::from_min_size(ui.max_rect().min + vec2(20.0, 20.0), vec2(100.0, 40.0));
+                            *clicks += u32::from(ui.interact(r, egui::Id::new("the same"), Sense::click()).clicked());
+                            let field = ui.put(Rect::from_min_size(pos2(20.0, 100.0), vec2(150.0, 24.0)), egui::TextEdit::singleline(words).id(egui::Id::new("words")));
+                            if *clicks == 1 {
+                                field.request_focus();
+                            }
+                            *kept = ui.data_mut(|d| {
+                                let k = d.get_temp_mut_or_insert_with(egui::Id::new("kept"), || 0u32);
+                                *k += 1 + n as u32;
+                                *k
+                            });
+                        });
+                    }
+                });
+            });
+            eframe::inner::settle(&mut out);
+            assert_eq!(out.viewport_output.len(), 1, "nobody makes a window of them");
+            out
+        };
+        let press = |pos, pressed| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(&mut sides, 0, vec![]);
+        // The second's button, at twice its size: 40 to 240 across and 40 to 120 down from the page's corner.
+        let there = pos2(500.0 + 200.0, 100.0);
+        for (hears, at) in [(1, there), (0, pos2(100.0, 40.0))] {
+            frame(&mut sides, hears, vec![Event::PointerMoved(at)]);
+            frame(&mut sides, hears, vec![press(at, true)]);
+            frame(&mut sides, hears, vec![press(at, false)]);
+            frame(&mut sides, hears, vec![]);
+            frame(&mut sides, hears, vec![Event::Text(["left", "right"][hears].into())]);
+        }
+        assert_eq!((sides[0].clicks, sides[1].clicks), (1, 1));
+        assert_eq!((sides[0].words.as_str(), sides[1].words.as_str()), ("left", "right"));
+        assert_eq!((sides[0].size, sides[1].size), (vec2(500.0, 600.0), vec2(250.0, 300.0)));
+        assert_eq!(sides[1].kept, 2 * sides[0].kept);
+        assert!(sides[0].kept > 8 && ctx.data(|d| d.get_temp::<u32>(egui::Id::new("kept"))).is_none());
+    }
+
     /// The middle button scrolls a page at any size (see `glide.rs`): as many of its lines for as far as the pointer's gone, wherever in the window it's
     /// gone to; and the click that ends it is nobody's.
     #[test]
@@ -521,7 +608,7 @@ mod tests {
                     let mut out = ctx.run(raw, |ctx| {
                         egui::SidePanel::left("beside").exact_width(400.0).show(ctx, |ui| ui.label("A channel"));
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                            page_at(ui, by, |ui| {
+                            page_at(ui, Place::ALONE, None, by, |ui| {
                                 let area = egui::ScrollArea::vertical().auto_shrink([false, false]);
                                 let out = glide.scrolls(area).show(ui, |ui| {
                                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -584,7 +671,7 @@ mod tests {
                     let mut out = ctx.run(raw, |ctx| {
                         egui::SidePanel::left("beside").exact_width(400.0).show(ctx, |ui| ui.label("A channel"));
                         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                            page_at(ui, by, |ui| {
+                            page_at(ui, Place::ALONE, None, by, |ui| {
                                 let (ctx, page) = (ui.ctx().clone(), ui.max_rect());
                                 look::set_page(&ctx, page);
                                 let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -677,7 +764,7 @@ mod tests {
         let keep = made.clone();
         let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))), time: Some(9.0), ..Default::default() };
         let mut out = two.ctx.run(input, |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| page_at(ui, 2.0, |ui| *keep.borrow_mut() = Some(ui.ctx().load_texture("a card", egui::ColorImage::filled([2, 2], Color32::RED), Default::default()))));
+            egui::CentralPanel::default().show(ctx, |ui| page_at(ui, Place::ALONE, None, 2.0, |ui| *keep.borrow_mut() = Some(ui.ctx().load_texture("a card", egui::ColorImage::filled([2, 2], Color32::RED), Default::default()))));
         });
         eframe::inner::settle(&mut out);
         let id = made.borrow().as_ref().unwrap().id();

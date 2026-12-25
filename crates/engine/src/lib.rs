@@ -939,6 +939,8 @@ pub struct Engine {
     /// The shortcuts that work anywhere through Hyprland (0.16.23; None elsewhere).
     #[cfg(target_os = "linux")]
     _there: Option<hotkey::anywhere::Shortcuts>,
+    /// See [`Engine::hush_games`].
+    games_hushed: AtomicBool,
 }
 
 impl Engine {
@@ -1152,6 +1154,7 @@ impl Engine {
             _keys: keys,
             #[cfg(target_os = "linux")]
             _there: there,
+            games_hushed: AtomicBool::new(false),
         };
         Ok(engine)
     }
@@ -2460,6 +2463,7 @@ impl Engine {
             _keys: None,
             #[cfg(target_os = "linux")]
             _there: None,
+            games_hushed: AtomicBool::new(false),
         };
         self.shared.rt.spawn(async move {
             let made = tokio::task::spawn_blocking(move || soundboard::encode(&soundboard::prepare(&pcm, start, end))).await;
@@ -2764,6 +2768,11 @@ impl Engine {
         });
     }
 
+    /// The games' sounds left out (`on`) till they aren't: a game beside the one I'm at is being drawn, and it's not that one I'm to hear.
+    pub fn hush_games(&self, on: bool) {
+        self.games_hushed.store(on, Ordering::Relaxed);
+    }
+
     /// A poker table's sound (heard here only; through the call when in one), `pan` -1 to 1.
     pub fn play_poker(&self, cue: poker_sfx::Cue, pan: f32, volume: f32) {
         self.play_poker_after(cue, pan, volume, 0.0);
@@ -2772,6 +2781,9 @@ impl Engine {
     /// `play_poker`, the sound starting `delay` seconds from now (0.13.28's table puts a hand's
     /// sounds a little apart: the blinds' chips after the deal, an action's after the board's card).
     pub fn play_poker_after(&self, cue: poker_sfx::Cue, pan: f32, volume: f32, delay: f32) {
+        if self.games_hushed.load(Ordering::Relaxed) {
+            return;
+        }
         let mut pcm = poker_sfx::render(cue, pan);
         let lead = (delay.clamp(0.0, 2.0) * 48_000.0) as usize * 2;
         if lead > 0 {
@@ -2786,6 +2798,9 @@ impl Engine {
     /// the ~40 ms the speakers already hold of the first (an action's knock then came 44 ms after
     /// the board's card it brought, where 0.13.28 lands it with the card's click).
     pub fn play_poker_set(&self, cues: &[(poker_sfx::Cue, f32, f32, f32)]) {
+        if self.games_hushed.load(Ordering::Relaxed) {
+            return;
+        }
         let (games, device) = self.games_volume();
         let mut mix: Vec<f32> = Vec::new();
         for &(cue, pan, volume, delay) in cues {

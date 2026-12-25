@@ -10,6 +10,7 @@ use pyr_poker::casino::dice::{self as dc, MAX_CHANCE, MIN_CHANCE};
 use pyr_poker::casino::{Bet, Outcome};
 use pyr_poker::net::RoundView;
 
+use super::split::Soon;
 use super::{col, look, times, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
@@ -41,15 +42,15 @@ impl PyrApp {
         self.poker.casino.sound_in(0.0, Cue::DiceRoll, 0.0, 0.5);
     }
 
-    fn dice_roll(&mut self, s: &ServerView) {
-        let c = &s.poker.casino;
+    pub(super) fn dice_roll(&mut self, s: &ServerView) {
         let ui = &self.poker.casino.dice;
         if ui.chips == 0 || ui.chips > super::chips_now(s) || self.poker.casino.busy() {
             self.poker.casino.dice.auto.stop();
             return;
         }
-        let Some(commit) = c.commit else { return };
+        let Some(commit) = self.next_round(s) else { return self.play_soon(Soon::Dice) };
         let bet = Bet::Dice { chips: ui.chips, chance: ui.chance, over: ui.over };
+        self.played_on(s, commit);
         self.poker.casino.pending = Some(Instant::now());
         self.poker.casino.end_celebration();
         self.engine.casino_play(&s.key, commit, bet);

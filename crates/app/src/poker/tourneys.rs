@@ -290,6 +290,7 @@ impl PyrApp {
             let Some(e) = v.entrants.iter().find(|e| e.uid == me) else { continue };
             let was = self.poker.my_place.insert(*id, e.place);
             if was == Some(None)
+                && self.told_here(*id)
                 && let Some(place) = e.place
             {
                 let text = if place == 1 && e.prize > 0 {
@@ -310,7 +311,8 @@ impl PyrApp {
                     // Opened if I was at the old one, in this tournament's lobby, or anywhere in
                     // the room (not if I've wandered off to a cash table).
                     let at_cash = self.poker.table.is_some_and(|x| s.poker.table(x).is_some_and(|l| l.view.tourney.is_none()));
-                    if !at_cash {
+                    // (Of several pages: on the one that has it already, or has nothing on it.)
+                    if !at_cash && self.opens_here(*id) {
                         self.poker.table = Some(t);
                         self.poker.tourney = None;
                         self.poker.banner = (seen.is_some()).then(|| ("Moved to a new table".to_string(), Instant::now()));

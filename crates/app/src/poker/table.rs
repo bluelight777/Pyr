@@ -179,9 +179,9 @@ fn arranged(full: Rect, top: f32, log_w: f32, seats: usize, bottom: usize, grown
 type Wanted = (u8, usize, bool, u16);
 
 thread_local! {
-    /// Where things go at the table there is now, as it was worked out: some hundreds of places are tried for each of them, and there were a dozen to try
-    /// them for in every frame.
-    static PLACED: RefCell<(Which, HashMap<Wanted, Pos2>)> = RefCell::default();
+    /// Where things go at the tables there are now (four at the most, `casino::split`), as it was worked out, the last looked at first: some hundreds of
+    /// places are tried for each of them, and there were a dozen to try them for in every frame.
+    static PLACED: RefCell<Vec<(Which, HashMap<Wanted, Pos2>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What tells one table, as big as it is here, from another.
@@ -213,15 +213,25 @@ fn said_at(lay: &Layout, seat: usize, at: Instant, work: impl FnOnce() -> (Rect,
 /// Where that is, out of what's been worked out for this very table.
 fn placed(lay: &Layout, what: Wanted, work: impl FnOnce() -> Pos2) -> Pos2 {
     let table = this_table(lay);
-    let had = PLACED.with_borrow_mut(|p| {
-        if p.0 != table {
-            *p = (table, HashMap::new());
+    let had = PLACED.with_borrow_mut(|all| {
+        match all.iter().position(|p| p.0 == table) {
+            Some(0) => {}
+            Some(i) => all[..=i].rotate_right(1),
+            None => {
+                all.insert(0, (table, HashMap::new()));
+                all.truncate(crate::casino::split::MOST);
+            }
         }
-        p.1.get(&what).copied()
+        all[0].1.get(&what).copied()
     });
     had.unwrap_or_else(|| {
         let at = work();
-        PLACED.with_borrow_mut(|p| p.1.insert(what, at));
+        // (What it was worked out from may have been looked for at this table in the meantime, never at another.)
+        PLACED.with_borrow_mut(|all| {
+            if let Some(p) = all.iter_mut().find(|p| p.0 == table) {
+                p.1.insert(what, at);
+            }
+        });
         at
     })
 }
@@ -783,7 +793,7 @@ impl PyrApp {
         }
         self.table_sounds(&lay, t);
         self.sit_dialogs(ui.ctx(), ui.max_rect(), s, t);
-        self.history_window(ui.ctx(), s);
+        self.history_window(ui.ctx(), s, t);
         self.player_window(ui.ctx(), s, t);
         self.prize_dialog(ui.ctx(), s, t.view.id, t.view.prize.is_some());
         // A tournament's word to me: on a gold-edged plate, as wide as it is.
@@ -981,6 +991,16 @@ impl PyrApp {
         if full.clicked() || ui.ctx().input(|i| i.key_pressed(egui::Key::F11)) {
             self.poker.casino.fullscreen = !fs;
         }
+        // (Two or four games at once: on the bar where there's room for it, and always in the menu.)
+        let mut hangs = menu.rect;
+        if r.width() > 760.0 && self.can_split() {
+            let (split, ir) = icon(ui, &mut x, "split", "Two or four games at once");
+            crate::casino::split::panes(&p, ir.shrink2(vec2(0.0, 2.0)), 4, if self.split.is_on() { col::GOLD2 } else { ink(&split) });
+            hangs = split.rect;
+            if split.clicked() {
+                self.poker.casino.split_menu = !self.poker.casino.split_menu;
+            }
+        }
         // (The games' volume, under it: 0.13.4's Volume at poker tables.)
         let (sound, ir) = icon(ui, &mut x, "sound", "The table's sounds: cards, chips, your turn");
         if self.poker.casino.mute {
@@ -1112,6 +1132,10 @@ impl PyrApp {
                 clicked = Some("stream");
                 ui.close();
             }
+            if self.can_split() && ui.button("Split…").on_hover_text("Two or four games at once, side by side").clicked() {
+                clicked = Some("split");
+                ui.close();
+            }
             if ui.button("Size…").on_hover_text("Bigger or smaller: the table, the cards and everything else in the casino").clicked() {
                 clicked = Some("size");
                 ui.close();
@@ -1135,6 +1159,7 @@ impl PyrApp {
             }
         });
         self.size_menu(ui.ctx(), menu.rect);
+        self.split_menu(ui.ctx(), hangs);
         match clicked {
             Some("muck") => self.engine.set_auto_muck(!self.engine.auto_muck()),
             Some("prize") => {
@@ -1143,6 +1168,7 @@ impl PyrApp {
             }
             Some("stream") => self.poker.casino.stream_menu = if self.poker.casino.stream_menu.is_some() { None } else { Some(menu.rect) },
             Some("size") => self.poker.casino.size_menu = true,
+            Some("split") => self.poker.casino.split_menu = true,
             Some("keys") => self.ui.dialog = Some(crate::app::Dialog::CasinoKeys(crate::casino::keys::KeysWindow::new(Some(crate::casino::keys::Section::Poker)))),
             Some("leave") => self.engine.poker(&s.key, ToServer::Stand { table: v.id }),
             Some("auto top-up") => {
@@ -1588,11 +1614,19 @@ impl PyrApp {
             p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, Color32::from_rgb(0xc8, 0x9a, 0x3a)), StrokeKind::Inside);
             p.text(r.center(), Align2::CENTER_CENTER, name, theme::bold_font(11.5 * w), Color32::from_rgb(0xff, 0xe2, 0x9a));
         }
+        // Somebody's down for a bot's seat (0.16.30): who, over it, till they're in it.
+        if let Some((_, name)) = &seat.coming {
+            let g = p.layout_no_wrap(format!("{} sits here next", name.chars().take(15).collect::<String>()), theme::bold_font(12.5 * w), look::INK);
+            let r = Rect::from_center_size(at + vec2(0.0, -r0 * 0.15), g.size() + vec2(18.0, 8.0) * w);
+            p.rect_filled(r, theme::r(12), col::GOLD2);
+            p.galley(r.center() - g.size() / 2.0, g, look::INK);
+        }
         // Click a person: their profile card (as anywhere in Pyr).
         let hit = ui.interact(Rect::from_min_max(at - vec2(r0, r0 + over), at + vec2(r0, r0)), ui.id().with(("seat", i)), Sense::click());
         let playing = who.map(|a| format!("Playing as {}. {}\nClick to look at them\n", a.name, a.line)).unwrap_or_default();
         let hit = if seat.bot.is_some() {
-            hit.on_hover_text(format!("{playing}{} bot · plays fair: it sees only its own cards\nRight-click: its hands and history", seat.bot.map(|l| l.name()).unwrap_or("")))
+            let up = if v.my_seat.is_none() && v.tourney.is_none() && seat.coming.is_none() && s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE) { "\nIt gets up for you: right-click to take its seat" } else { "" };
+            hit.on_hover_text(format!("{playing}{} bot · plays fair: it sees only its own cards\nRight-click: its hands and history{up}", seat.bot.map(|l| l.name()).unwrap_or("")))
         } else {
             hit.on_hover_text(format!("{playing}Right-click: their hands and history"))
         };
@@ -1802,6 +1836,37 @@ impl PyrApp {
         self.poker.odds.as_ref().filter(|(k, _)| k.starts_with(&format!("{hole:?}"))).map(|(_, e)| *e)
     }
 
+    /// What there is under the table for whoever isn't sitting at it: the way to a seat, a bot's too where they get up for people (0.16.30); or, once I've
+    /// asked for one that's in a hand still, that I'm down for it.
+    fn not_sitting(&mut self, ui: &mut egui::Ui, s: &ServerView, v: &pyr_poker::net::TableView, bar: Rect, z: f32) {
+        let p = ui.painter().clone();
+        let me = s.me.as_ref().map_or("", |m| m.user_id.as_str());
+        let bots = s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE);
+        let said = |words: String, at: Pos2, how: Align2| p.text(at, how, words, theme::font(17.0), col::TEXT);
+        if let Some(bot) = v.seats.iter().flatten().find(|x| x.coming.as_ref().is_some_and(|c| c.0 == me)) {
+            let b = Rect::from_center_size(bar.center() + vec2(0.0, 22.0 * z), vec2(150.0, 40.0) * z);
+            said(format!("{} is getting up for you: you sit down when this hand's over", bot.name), b.center_top() - vec2(0.0, 14.0 * z), Align2::CENTER_BOTTOM);
+            if look::dark_button(ui, b, "not-coming", "Never mind", 15.0 * z).on_hover_text("Your chips come back to you").clicked() {
+                self.engine.poker(&s.key, ToServer::Stand { table: v.id });
+            }
+            return;
+        }
+        let seat = crate::casino::pokerroom::free_seat(v, me, bots);
+        let Some(seat) = seat.filter(|_| v.tourney.is_none()) else {
+            said(if v.tourney.is_some() { "Watching this tournament table.".into() } else { "Watching. Every seat's taken.".into() }, bar.center(), Align2::CENTER_CENTER);
+            return;
+        };
+        let b = Rect::from_center_size(bar.center() + vec2(0.0, 22.0 * z), vec2(178.0, 46.0) * z);
+        let words = match v.seats[seat].as_ref() {
+            Some(bot) => format!("Watching. {} will get up for you.", bot.name),
+            None => "Watching. Click an empty seat, or:".to_string(),
+        };
+        said(words, b.center_top() - vec2(0.0, 12.0 * z), Align2::CENTER_BOTTOM);
+        if look::gold_button(ui, b, "sit-here", "Sit down", 18.0 * z).clicked() {
+            self.poker.buy_in = Some((v.id, seat, v.rules.big_blind * 100));
+        }
+    }
+
     /// The bar under the table, `z` times its size (0.13.28's: bigger buttons than 0.13.0's, and
     /// the table's size, 0.13.6, but always 16 from the window's edges).
     fn action_bar(&mut self, ui: &mut egui::Ui, s: &ServerView, t: &TableLive, bar: Rect, z: f32) {
@@ -1827,8 +1892,7 @@ impl PyrApp {
             }
         }
         let Some(me) = v.my_seat else {
-            let msg = if v.tourney.is_some() { "Watching this tournament table." } else { "Watching. Click an empty seat to sit down." };
-            p.text(bar.center(), Align2::CENTER_CENTER, msg, theme::font(17.0), col::TEXT);
+            self.not_sitting(ui, s, v, bar, z);
             return;
         };
         let hand = v.hand.unwrap_or(0);
@@ -2271,7 +2335,7 @@ impl PyrApp {
         };
         let pct = |a: u64, b: u64| if b == 0 { "–".to_string() } else { format!("{:.0}%", a as f64 * 100.0 / b as f64) };
         let mut open_hand = None;
-        let mut remove = false;
+        let (mut remove, mut take) = (false, false);
         let seat = t.view.seats.get(pv.seat).cloned().flatten();
         let them = seat.as_ref().map(|x| x.player.clone()).unwrap_or_default();
         let me_uid = s.me.as_ref().map(|m| m.user_id.clone());
@@ -2374,11 +2438,16 @@ impl PyrApp {
                     }
                 }
             });
-            if pv.bot.is_some() && owner {
+            // (0.16.30: a bot gets up for whoever wants its seat; whoever made the table can send it off.)
+            let mine_to_take = seat.as_ref().is_some_and(|x| x.bot.is_some() && x.coming.is_none()) && t.view.my_seat.is_none() && t.view.tourney.is_none() && s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE);
+            if mine_to_take || pv.bot.is_some() && owner {
                 ui.add_space(8.0);
-                if ui.button("Take this bot away").clicked() {
-                    remove = true;
-                }
+                ui.horizontal(|ui| {
+                    take = mine_to_take && crate::casino::look::main_button(ui, "Take its seat", true);
+                    if pv.bot.is_some() && owner && ui.button("Take this bot away").clicked() {
+                        remove = true;
+                    }
+                });
             }
             // A Game Master (or the owner): a gift, right here.
             if gm && pv.bot.is_none() && Some(&them) != me_uid.as_ref() {
@@ -2392,6 +2461,10 @@ impl PyrApp {
         });
         if let Some(n) = open_hand {
             self.engine.poker(&s.key, ToServer::History { table: t.view.id, hand: n });
+        }
+        if take {
+            self.poker.buy_in = Some((t.view.id, pv.seat, t.view.rules.big_blind * 100));
+            open = false;
         }
         if give && !them.is_empty() {
             self.engine.poker(&s.key, ToServer::Gift { uid: them.clone(), chips: gift.chips, item: None, note: String::new() });
@@ -2407,8 +2480,9 @@ impl PyrApp {
         }
     }
 
-    fn history_window(&mut self, ctx: &egui::Context, s: &ServerView) {
-        let Some((_, h)) = &s.poker.history else { return };
+    fn history_window(&mut self, ctx: &egui::Context, s: &ServerView, t: &TableLive) {
+        // (At its own table, where I'm at more than one.)
+        let Some((_, h)) = s.poker.history.as_ref().filter(|(table, _)| *table == t.view.id) else { return };
         let streamer = self.streamer_mode();
         let mut open = true;
         let seats: Vec<Option<SeatView>> = h
@@ -2434,6 +2508,7 @@ impl PyrApp {
                     mmr: None,
                     pending: 0,
                     badge: None,
+                    coming: None,
                 })
             })
             .collect();

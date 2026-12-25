@@ -673,6 +673,29 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.16.30 (begun Dec 25, while 0.16.29 was being built):
+- **Several games at once** (`casino::split`). Blue, Dec 24, of a sheet of four I'd laid beside each other: "I like this, will I be able to open 4 games at
+  once?"; and in one click, "Yes, next Pyr". The Split button, beside Size on the lobby's bar, on a game's and on a poker table's, makes two of the casino's
+  page, or four: beside each other, or one over the other where a game's bigger that way (`places`). Each has all a page has: its own lobby, game or table,
+  its windows, its lists and its size. It's a pass of egui's inside Pyr's own for each (`size::page_at`, `eframe::inner`: up to four of them now, where there
+  was the one), with what egui keeps (`IdTypeMap`) its own too, so two lobbies don't scroll together.
+  - The one the pointer's on is the one I'm at, with gold round it: it has the keyboard, it's the one that's heard (`Engine::hush_games`), and what's told once
+    (a level, an achievement, a gift) is told there. Its state is `PyrApp::poker` as ever, so the rest of Pyr needn't know; the others' take its place for as
+    long as they're drawn (`lend`, `give_back`). While I'm writing on one it's that one till I click on another.
+  - Four poker tables, two machines, any mix. Blackjack, roulette, baccarat, craps and dominó have one table for me at a time (so has the house), so a second
+    page that goes there goes to the page that's there already (`same_place`).
+  - A round against the house is asked for on its word for the next (`commit`), and there's one of those at a time: a page takes its own rounds only
+    (`asked`), and one that has to wait a moment for the next word plays as soon as it's there (`Soon`). What's won on one page isn't in the chips on the one
+    beside it till it's been seen (`held_elsewhere`).
+  - My turn at a table I'm not looking at: YOUR TURN over it, and its edge lit. Where there isn't room for all of them (each at least 600 by 420), those that fit
+    are there under a strip that says what's on each. The button's there where there's room for two.
+- **A bot gets up for whoever wants its seat** (`Room::sit`, `POKER_BOT_SEATS_FEATURE`). The New table window had said so for months and it was never true. At
+  once if it isn't in the hand; if it is, they're down for it (`Coming`, their chips with them, `SeatView::coming`), and sit when the hand's over. Sit down in
+  the lobby finds a bot's seat when there's no empty one (`free_seat`, `seat_for_me`), and at a table I'm watching there's Sit down under it. Older Pyrs see the
+  bot go and somebody sit; on an older server it's all as it was.
+- Found on the way: whoever sat down where somebody had folded and left in the same hand paid what those had put in, and it was gone from the game
+  (`InHand::gone`, `a_seat_that_was_left_in_a_hand_costs_whoever_takes_it_nothing`). The hand I open from a table's list is shown at that table only.
+
 0.16.29 (begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
 for you to looks at, tell me what you are going to fix, I will give you the ok or not then fix them"; he OK'd these six of
 the 300 there were.

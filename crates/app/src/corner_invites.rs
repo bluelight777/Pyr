@@ -53,16 +53,20 @@ impl PyrApp {
         if self.poker.open.as_deref() != Some(key) {
             return false;
         }
-        let c = &self.poker.casino;
         let here = |a: &Option<(String, u64)>, id: u64| a.as_ref().is_some_and(|(k, i)| k == key && *i == id);
-        match table {
-            TableRef::Poker(id) => self.poker.table == Some(id),
-            TableRef::Blackjack(id) => self.poker.table.is_none() && c.game == Some(Game::Blackjack) && here(&c.bjt.at, id),
-            TableRef::Roulette(id) => self.poker.table.is_none() && c.game == Some(Game::Roulette) && here(&c.rlt.at, id),
-            TableRef::Baccarat(id) => self.poker.table.is_none() && c.game == Some(Game::Baccarat) && here(&c.bact.at, id),
-            TableRef::Craps(id) => self.poker.table.is_none() && c.game == Some(Game::Craps) && here(&c.crt.at, id),
-            TableRef::Domino(id) => self.poker.table.is_none() && c.game == Some(Game::Domino) && here(&c.domt.at, id),
-        }
+        // (On any of the casino's pages, where there are several.)
+        let at = |page: &crate::poker::PokerUi| {
+            let c = &page.casino;
+            match table {
+                TableRef::Poker(id) => page.table == Some(id),
+                TableRef::Blackjack(id) => page.table.is_none() && c.game == Some(Game::Blackjack) && here(&c.bjt.at, id),
+                TableRef::Roulette(id) => page.table.is_none() && c.game == Some(Game::Roulette) && here(&c.rlt.at, id),
+                TableRef::Baccarat(id) => page.table.is_none() && c.game == Some(Game::Baccarat) && here(&c.bact.at, id),
+                TableRef::Craps(id) => page.table.is_none() && c.game == Some(Game::Craps) && here(&c.crt.at, id),
+                TableRef::Domino(id) => page.table.is_none() && c.game == Some(Game::Domino) && here(&c.domt.at, id),
+            }
+        };
+        at(&self.poker) || self.elsewhere(at)
     }
 
     /// Join from a table invite: that server's Pyr Casino, at that table (off any other first).
@@ -74,6 +78,23 @@ impl PyrApp {
         self.compact.show_casino();
         if self.poker.open.as_deref() != Some(key) {
             self.open_poker(key);
+        }
+        // (Of several pages, on the one that has that game already, if one has: there's one table of it for me at a time.)
+        let game = match table {
+            TableRef::Poker(_) => None,
+            TableRef::Blackjack(_) => Some(Game::Blackjack),
+            TableRef::Roulette(_) => Some(Game::Roulette),
+            TableRef::Baccarat(_) => Some(Game::Baccarat),
+            TableRef::Craps(_) => Some(Game::Craps),
+            TableRef::Domino(_) => Some(Game::Domino),
+        };
+        // (Or else on one that's only at the lobby, sooner than on what I'm playing.)
+        let there = |p: &crate::poker::PokerUi| match table {
+            TableRef::Poker(id) => p.table == Some(id),
+            _ => p.table.is_none() && p.casino.game == game,
+        };
+        if !there(&self.poker) && !self.go_where(there) {
+            self.go_where_its_free();
         }
         if let Some(old) = self.poker.table.take() {
             self.engine.poker(key, pyr_poker::net::ToServer::Unwatch { table: old });

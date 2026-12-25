@@ -25,7 +25,8 @@ page like that is a window to egui, one shown inside a pass, with its own pixels
 pixels they're going on; but it has no window of the system's: what's drawn on it is handed back to the app, which puts it in its place.
 Both integrations' `render_immediate_viewport` ask `inner::render` first; `EpiIntegration::update` calls `inner::settle` on the app's
 output (the textures that changed while the page was drawn go first, nobody makes a window of it); and `wake_for_repaints` leaves its
-requests to whoever drew it. The app's side, and its tests: `crates/app/src/casino/size.rs`.
+requests to whoever drew it. The app's side, and its tests: `crates/app/src/casino/size.rs`. (0.16.30: up to four of them, `inner::MOST`, one after another in
+the same pass: two or four of the casino's games at once, `crates/app/src/casino/split.rs`.)
 
 ## The graphics card goes away, and the window stays (0.16.24)
 

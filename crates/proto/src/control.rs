@@ -775,6 +775,8 @@ pub const HIDE_TITLE_FEATURE: &str = "hide_title";
 pub const HARD_BOTS_FEATURE: &str = "hard_bots";
 /// Chips added at a poker table at any time, kept till the hand's over (0.13.22).
 pub const POKER_TOP_UP_ANYTIME_FEATURE: &str = "poker_top_up_anytime";
+/// A bot gets up for whoever asks for its seat at a poker table (0.16.30): at once, or after the hand if it's in one.
+pub const POKER_BOT_SEATS_FEATURE: &str = "poker_bot_seats";
 /// Three tables of each table game (0.13.6): high stakes to 100,000 and higher than high to
 /// 10,000,000 (the Crown Room, the Grand Salle, the Imperial Salon, the Sky Rollers), the 500K,
 /// 1000K and 5000K chips. 0.13.28's name.

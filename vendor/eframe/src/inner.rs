@@ -12,9 +12,17 @@ use std::cell::RefCell;
 
 use egui::{Context, FullOutput, Id, RawInput, TexturesDelta, ViewportBuilder, ViewportId};
 
-/// What the page is, to egui.
-pub fn viewport() -> ViewportId {
-    ViewportId(Id::new("pyr-inner-page"))
+/// How many of them there can be in one pass of the app's.
+pub const MOST: usize = 4;
+
+/// What a page is, to egui: the `n`th of those there are at once.
+pub fn viewport(n: usize) -> ViewportId {
+    ViewportId(if n == 0 { Id::new("pyr-inner-page") } else { Id::new(("pyr-inner-page", n)) })
+}
+
+/// Whether that's one of these.
+pub fn is_one(id: ViewportId) -> bool {
+    (0..MOST).any(|n| viewport(n) == id)
 }
 
 #[derive(Default)]
@@ -36,22 +44,23 @@ pub fn can(ctx: &Context) -> bool {
     !ctx.embed_viewports() && ctx.viewport_id() == ViewportId::ROOT
 }
 
-/// Runs `page` in a pass of its own inside the app's, with `input` (its `viewport_id` [`viewport`]'s). What came of it, its
+/// Runs `page` in a pass of its own inside the app's, with `input` (its `viewport_id` one of [`viewport`]'s). What came of it, its
 /// shapes in the page's points; its textures are seen to. None where that can't be done (`page` may have been run then, drawn
 /// straight on the window): ask [`can`] first.
 pub fn run(ctx: &Context, input: RawInput, mut page: impl FnMut(&Context)) -> Option<FullOutput> {
+    let id = input.viewport_id;
     INNER.with(|i| {
         let mut i = i.borrow_mut();
         i.input = Some(input);
         i.output = None;
     });
-    ctx.show_viewport_immediate(viewport(), ViewportBuilder::default(), |ctx, _| page(ctx));
+    ctx.show_viewport_immediate(id, ViewportBuilder::default(), |ctx, _| page(ctx));
     INNER.with(|i| i.borrow_mut().output.take())
 }
 
-/// For whoever shows the windows egui asks for inside a pass: whether `id` is this page. It's been run then.
+/// For whoever shows the windows egui asks for inside a pass: whether `id` is one of these pages. It's been run then.
 pub fn render(ctx: &Context, id: ViewportId, page: &mut dyn FnMut(&Context)) -> bool {
-    if id != viewport() {
+    if !is_one(id) {
         return false;
     }
     let Some(input) = INNER.with(|i| i.borrow_mut().input.take()) else {
@@ -68,17 +77,19 @@ pub fn render(ctx: &Context, id: ViewportId, page: &mut dyn FnMut(&Context)) -> 
     true
 }
 
-/// The app's own output, about to be shown: the page's textures go first (they changed first), its commands with the window's,
-/// and nobody makes a window of it.
+/// The app's own output, about to be shown: the pages' textures go first (they changed first), their commands with the window's,
+/// and nobody makes a window of them.
 pub fn settle(output: &mut FullOutput) {
     let late = INNER.with(|i| std::mem::take(&mut i.borrow_mut().late));
     if !late.is_empty() {
         let own = std::mem::replace(&mut output.textures_delta, late);
         output.textures_delta.append(own);
     }
-    if let Some(page) = output.viewport_output.remove(&viewport())
-        && let Some(root) = output.viewport_output.get_mut(&ViewportId::ROOT)
-    {
-        root.commands.extend(page.commands);
+    for n in 0..MOST {
+        if let Some(page) = output.viewport_output.remove(&viewport(n))
+            && let Some(root) = output.viewport_output.get_mut(&ViewportId::ROOT)
+        {
+            root.commands.extend(page.commands);
+        }
     }
 }

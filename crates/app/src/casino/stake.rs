@@ -525,7 +525,8 @@ impl PyrApp {
 
     /// A slot round played from my seed for it (and the round noted, to check by).
     pub(super) fn play_seeded(&mut self, s: &ServerView, kind: SlotKind, bet: Bet) {
-        let Some(commit) = s.poker.casino.commit else { return };
+        let Some(commit) = self.next_round(s) else { return };
+        self.played_on(s, commit);
         let nonce = s.poker.casino.nonce;
         let key = kind.key();
         let seed = self.engine.casino_seed(&s.key, &key);

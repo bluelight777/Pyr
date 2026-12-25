@@ -287,6 +287,17 @@ fn moment_of(v: &bots::Seen, action: Action) -> Option<Moment> {
     }
 }
 
+/// Somebody who's asked for a bot's seat while it's still in a hand (0.16.30): what they sit down with, once it's got up.
+#[derive(Clone, Debug, PartialEq)]
+struct Coming {
+    uid: String,
+    name: String,
+    chips: u64,
+    look: Look,
+    /// The bot had been sent away already: it goes whether they come or not.
+    sent_away: bool,
+}
+
 pub struct Room {
     pub id: TableId,
     pub name: String,
@@ -296,6 +307,8 @@ pub struct Room {
     /// Who deals here (`avatars::DEALERS`): any of them, picked as it's made (`dealt_by`).
     dealer: &'static str,
     meta: HashMap<usize, SeatMeta>,
+    /// Who's sitting down where a bot's getting up, when the hand it's in is over.
+    coming: BTreeMap<usize, Coming>,
     watchers: BTreeSet<String>,
     phase: Phase,
     next_hand: u64,
@@ -456,6 +469,7 @@ impl Room {
             table: Table::new(rules),
             dealer: crate::avatars::dealer(id).key,
             meta: HashMap::new(),
+            coming: BTreeMap::new(),
             watchers: BTreeSet::new(),
             phase: Phase::Idle { next: None },
             next_hand: 1,
@@ -569,7 +583,7 @@ impl Room {
             .map(|(i, s)| {
                 let s = s.as_ref()?;
                 let m = self.meta.get(&i);
-                let p = hs.and_then(|h| h.player(i));
+                let p = hs.and_then(|h| h.player(i)).filter(|p| !p.gone);
                 let cards = if Some(i) == my_seat { p.map(|p| p.hole.clone()).unwrap_or_default() } else { shown.get(&i).cloned().unwrap_or_default() };
                 Some(SeatView {
                     player: s.player.clone(),
@@ -589,6 +603,7 @@ impl Room {
                     mmr: None,
                     pending: m.map(|m| m.pending).unwrap_or(0),
                     badge: None,
+                    coming: self.coming.get(&i).map(|c| (c.uid.clone(), c.name.clone())),
                 })
             })
             .collect();
@@ -645,6 +660,26 @@ impl Room {
         if chips < self.min_buy_in() || chips > self.max_buy_in() {
             return Err(format!("sit down with {} to {} chips", self.min_buy_in(), self.max_buy_in()));
         }
+        // (0.16.30) A bot keeps a seat warm till somebody wants it: it gets up for them, now, or after the hand if it's in one.
+        if self.is_bot(seat) {
+            if self.table.seat_of(uid).is_some() || self.coming.values().any(|c| c.uid == uid) {
+                return Err("you're sitting here already".into());
+            }
+            if let Some(c) = self.coming.get(&seat) {
+                return Err(format!("{} is taking that seat already", c.name));
+            }
+            let sent_away = self.meta.get(&seat).is_some_and(|m| m.leaving);
+            let mut out = self.remove_bot(seat)?;
+            if self.is_bot(seat) {
+                self.coming.insert(seat, Coming { uid: uid.into(), name: name.into(), chips, look, sent_away });
+                self.watchers.insert(uid.into());
+                self.changed(&mut out);
+                return Ok(out);
+            }
+        }
+        if self.coming.values().any(|c| c.uid == uid) {
+            return Err("you've asked for a seat here already".into());
+        }
         self.table.sit(seat, uid, name, chips)?;
         self.meta.insert(seat, SeatMeta::new(None, look, BANK_START_MS, name));
         self.watchers.insert(uid.into());
@@ -697,6 +732,9 @@ impl Room {
         if !self.is_bot(seat) {
             return Err("there's no bot in that seat".into());
         }
+        if self.meta.get(&seat).is_some_and(|m| m.leaving) {
+            return Ok(Output::default());
+        }
         let mut out = Output::default();
         if self.table.hand.as_ref().is_some_and(|h| h.player(seat).is_some_and(|p| !p.folded)) {
             self.meta.get_mut(&seat).unwrap().leaving = true;
@@ -713,6 +751,16 @@ impl Room {
         if self.tourney.is_some() {
             return Err("in a tournament you play until you're out (sit out to be folded for)".into());
         }
+        // (Not sitting down after all: their chips back, and the bot stays where it is.)
+        if let Some((seat, sent_away)) = self.coming.iter().find(|(_, c)| c.uid == uid).map(|(s, c)| (*s, c.sent_away)) {
+            let mut out = Output::default();
+            self.not_coming(seat, &mut out);
+            if let Some(m) = self.meta.get_mut(&seat) {
+                m.leaving = sent_away;
+            }
+            self.changed(&mut out);
+            return Ok(out);
+        }
         let seat = self.table.seat_of(uid).ok_or("you aren't sitting here")?;
         let mut out = Output::default();
         let in_hand = self.table.hand.as_ref().is_some_and(|h| h.player(seat).is_some_and(|p| !p.folded));
@@ -727,6 +775,18 @@ impl Room {
         }
         self.leave(seat, &mut out);
         Ok(out)
+    }
+
+    /// Whoever was to sit down there isn't going to: their chips go back to them.
+    fn not_coming(&mut self, seat: usize, out: &mut Output) {
+        if let Some(c) = self.coming.remove(&seat) {
+            out.effects.push(Effect::Credit { uid: c.uid, chips: c.chips });
+        }
+    }
+
+    /// Whether they've asked for a bot's seat here, and it's in a hand still.
+    pub fn is_coming(&self, uid: &str) -> bool {
+        self.coming.values().any(|c| c.uid == uid)
     }
 
     fn leave(&mut self, seat: usize, out: &mut Output) {
@@ -1077,6 +1137,8 @@ impl Room {
                 .filter(|(seat, _)| dealt.contains(seat))
                 .filter_map(|(seat, s)| {
                     let (uid, start) = s.as_ref()?;
+                    // (Somebody else's by now: what's there is theirs.)
+                    self.table.seats.get(seat)?.as_ref().filter(|x| x.player == *uid)?;
                     let now_has = *end.get(&seat)?;
                     let name = self.table.seats.get(seat).cloned().flatten().map(|x| x.name).unwrap_or_default();
                     let bot = self.meta.get(&seat).and_then(|m| m.bot);
@@ -1182,6 +1244,16 @@ impl Room {
             }
             if m.leaving {
                 self.leave(seat, out);
+                // (And whoever it got up for sits down, with what they'd brought.)
+                if let Some(c) = self.coming.get(&seat).cloned() {
+                    match self.table.sit(seat, &c.uid, &c.name, c.chips) {
+                        Ok(()) => {
+                            self.coming.remove(&seat);
+                            self.meta.insert(seat, SeatMeta::new(None, c.look, BANK_START_MS, &c.name));
+                        }
+                        Err(_) => self.not_coming(seat, out),
+                    }
+                }
                 continue;
             }
             let bot = m.bot.is_some();
@@ -1509,6 +1581,9 @@ impl Room {
             let pending = self.meta.get(&i).map(|m| m.pending).unwrap_or(0);
             out.effects.push(Effect::Credit { uid: s.player.clone(), chips: chips + pending });
         }
+        for seat in self.coming.keys().copied().collect::<Vec<_>>() {
+            self.not_coming(seat, &mut out);
+        }
         out.all(ToApp::Closed { table: self.id });
         out
     }
@@ -1592,6 +1667,10 @@ impl Room {
 
     /// Chips each person has at this table now (what they'd get back if it closed).
     pub fn chips_of(&self, uid: &str) -> u64 {
+        // (Brought to a seat a bot's still in.)
+        if let Some(c) = self.coming.values().find(|c| c.uid == uid) {
+            return c.chips;
+        }
         let Some(seat) = self.table.seat_of(uid) else { return 0 };
         // (Chips added during a hand are held here too, till it's over.)
         let pending = self.meta.get(&seat).map(|m| m.pending).unwrap_or(0);

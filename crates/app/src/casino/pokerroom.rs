@@ -74,17 +74,23 @@ fn fewer(line: &str) -> Vec<String> {
     ways
 }
 
-/// Where I'd sit down: a table I can buy in at with a seat free, the one with the most company first.
-fn seat_for_me(tables: &[TableSummary], chips: u64) -> Option<&TableSummary> {
-    tables.iter().filter(|t| t.players + t.bots < t.seats && t.buy_in.min_bb.saturating_mul(t.rules.big_blind) <= chips).max_by_key(|t| (t.players, std::cmp::Reverse(t.id)))
+/// Where I'd sit down: a table I can buy in at with a seat for me, the one with the most company first. (`bots`: theirs are, too, 0.16.30.)
+fn seat_for_me(tables: &[TableSummary], chips: u64, bots: bool) -> Option<&TableSummary> {
+    tables.iter().filter(|t| (t.players + t.bots < t.seats || bots && t.bots > 0) && t.buy_in.min_bb.saturating_mul(t.rules.big_blind) <= chips).max_by_key(|t| (t.players, std::cmp::Reverse(t.id)))
 }
 
-/// The seat to offer me at a table I've come to sit down at: the first that's free, unless I'm at it already.
-pub(crate) fn free_seat(v: &pyr_poker::net::TableView, me: &str) -> Option<usize> {
-    if v.tourney.is_some() || v.seats.iter().flatten().any(|s| s.player == me) {
+/// The seat to offer me at a table I've come to sit down at: the first that's free, unless I'm at it already; or, with none free, a bot's, if they get up
+/// for people here (`bots`): one that's out of the hand sooner than one that's in it, and never one somebody's down for.
+pub(crate) fn free_seat(v: &pyr_poker::net::TableView, me: &str, bots: bool) -> Option<usize> {
+    let mine = |s: &pyr_poker::net::SeatView| s.player == me || s.coming.as_ref().is_some_and(|c| c.0 == me);
+    if v.tourney.is_some() || v.seats.iter().flatten().any(mine) {
         return None;
     }
-    v.seats.iter().position(|s| s.is_none())
+    let warm = || {
+        let theirs = |i: &usize| v.seats[*i].as_ref().filter(|s| bots && s.bot.is_some() && s.coming.is_none());
+        (0..v.seats.len()).filter(|i| theirs(i).is_some()).min_by_key(|i| theirs(i).is_some_and(|s| s.in_hand && !s.folded))
+    };
+    v.seats.iter().position(|s| s.is_none()).or_else(warm)
 }
 
 /// What's going on in there, in a line; and whether that's now. (People, by name, and never a bot as if it were one; nor me, as if I were
@@ -136,7 +142,8 @@ impl PyrApp {
             return;
         }
         self.poker.sit_soon = true;
-        match s.poker.lobby.as_deref().and_then(|t| seat_for_me(t, chips)).map(|t| t.id) {
+        let bots = s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE);
+        match s.poker.lobby.as_deref().and_then(|t| seat_for_me(t, chips, bots)).map(|t| t.id) {
             Some(id) => self.open_table(&s.key, id),
             None => self.table_of_my_own(s),
         }
@@ -255,7 +262,7 @@ impl PyrApp {
         let b = Rect::from_min_size(pos2(x, r.bottom() - 28.0 - 54.0), vec2(168.0, 54.0));
         let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
         let seated = my_seat(&tables, my_id).and_then(|id| tables.iter().find(|t| t.id == id));
-        let tip = match (seated, seat_for_me(&tables, chips)) {
+        let tip = match (seated, seat_for_me(&tables, chips, s.has(pyr_proto::control::POKER_BOT_SEATS_FEATURE))) {
             (Some(t), _) => format!("Your seat at {}", t.name),
             (_, Some(t)) if t.players > 0 => format!("At {}, with {}", t.name, lobby::Company::at(t, my_id, |u| s.member_name(u)).said()),
             (_, Some(t)) => format!("At {}", t.name),
@@ -391,11 +398,36 @@ mod tests {
     #[test]
     fn a_seat_with_company_first() {
         let all = [table(1, 0, 5, 100), table(2, 2, 3, 100), table(3, 6, 0, 100), table(4, 5, 0, 1_000_000), table(5, 3, 3, 100)];
-        assert_eq!(seat_for_me(&all, 100_000).map(|t| t.id), Some(2));
-        assert_eq!(seat_for_me(&all[..1], 100_000).map(|t| t.id), Some(1));
-        assert_eq!(seat_for_me(&all[4..], 100_000).map(|t| t.id), None, "bots have the rest of it");
-        assert_eq!(seat_for_me(&all, 10).map(|t| t.id), None, "a table I can't buy in at");
-        assert_eq!(seat_for_me(&[], 100_000).map(|t| t.id), None);
+        let on = |t: &[TableSummary], chips: u64, bots: bool| seat_for_me(t, chips, bots).map(|t| t.id);
+        assert_eq!(on(&all, 100_000, false), Some(2));
+        assert_eq!(on(&all[..1], 100_000, false), Some(1));
+        assert_eq!(on(&all[4..], 100_000, false), None, "bots have the rest of it");
+        assert_eq!(on(&all, 10, false), None, "a table I can't buy in at");
+        assert_eq!(on(&[], 100_000, false), None);
+        // (0.16.30: and a bot's, where they get up for people; people's never.)
+        assert_eq!((on(&all, 100_000, true), on(&all[2..4], 100_000, true)), (Some(5), None));
+    }
+
+    /// The seat I'm offered: an empty one; with none, a bot's, one that's out of the hand first, and none that somebody's down for already.
+    #[test]
+    fn a_seat_for_me_at_a_table() {
+        use pyr_poker::bots::Level;
+        use pyr_poker::net::SeatView;
+        let seat = |who: &str, bot: bool, hand: Option<bool>, coming: Option<&str>| {
+            let s: SeatView = serde_json::from_value(serde_json::json!({
+                "player": who, "name": who, "stack": 1000, "bot": bot.then_some(Level::Regular), "sitting_out": false, "level": 1, "card_back": "", "frame": "",
+                "bet": 0, "in_hand": hand.is_some(), "folded": hand == Some(false), "all_in": false, "cards": [], "coming": coming.map(|c| (c, c)),
+            }))
+            .unwrap();
+            Some(s)
+        };
+        let room = pyr_poker::room::Room::new(1, "Test", "ann", pyr_poker::game::Rules::holdem(5, 10, 6), Default::default()).unwrap();
+        let table = |seats: Vec<Option<SeatView>>| pyr_poker::net::TableView { seats, ..room.view(None) };
+        let full = vec![seat("ann", false, Some(true), None), seat("bot:1", true, Some(true), None), seat("bot:2", true, Some(false), Some("cat")), seat("bot:3", true, Some(false), None)];
+        assert_eq!((free_seat(&table(full.clone()), "me", true), free_seat(&table(full.clone()), "me", false)), (Some(3), None));
+        assert_eq!((free_seat(&table(full.clone()), "ann", true), free_seat(&table(full.clone()), "cat", true)), (None, None), "sitting here, or down for a seat");
+        assert_eq!(free_seat(&table(full[..2].to_vec()), "me", true), Some(1), "in the hand, but the only one");
+        assert_eq!(free_seat(&table([full, vec![None]].concat()), "me", true), Some(4), "an empty one first");
     }
 
     #[test]

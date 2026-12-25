@@ -241,7 +241,6 @@ impl PyrApp {
         p.rect_filled(bar, theme::r(18), Color32::from_black_alpha(170));
         let bets = self.poker.casino.baccarat.bets.clone();
         let total = bets.total();
-        let c = &s.poker.casino;
         let busy = self.poker.casino.busy() || !can_bet;
         let mut x = bar.right() - 16.0;
         let mut button = |ui: &mut egui::Ui, text: &str, w: f32, primary: bool, enabled: bool| -> bool {
@@ -257,8 +256,9 @@ impl PyrApp {
         let (rebet_key, clear_key) = (super::keys::pressed(ui.ctx(), super::keys::Move::BacRebet), super::keys::pressed(ui.ctx(), super::keys::Move::BacClear));
         let ok = total >= 10 && total <= super::chips_now(s) && bets.check().is_ok() && !busy;
         if (button(ui, "Deal", 130.0, true, ok) || (enter && ok))
-            && let Some(commit) = c.commit
+            && let Some(commit) = self.next_round(s)
         {
+            self.played_on(s, commit);
             self.poker.casino.baccarat.last = bets.clone();
             self.poker.casino.pending = Some(Instant::now());
             self.poker.casino.end_celebration();

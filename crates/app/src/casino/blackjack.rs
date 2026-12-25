@@ -264,7 +264,6 @@ impl PyrApp {
         let p = ui.painter().clone();
         p.rect_filled(bar, theme::r(18), Color32::from_black_alpha(170));
         let busy = self.poker.casino.busy();
-        let c = &s.poker.casino;
         use super::keys::{Move, with_key};
         let key = |mv| super::keys::pressed(ui.ctx(), mv);
         let keys = (key(Move::BjHit), key(Move::BjStand), key(Move::BjDouble), key(Move::BjSplit), key(Move::BjDeal), key(Move::BjRebet));
@@ -335,7 +334,8 @@ impl PyrApp {
                 };
                 let can = bet >= 10 && bet <= super::chips_now(s) && !busy;
                 if button(ui, with_key("Deal", Move::BjDeal).as_str(), 170.0, true, can) || (can && keys.4 && !typing) {
-                    if let Some(commit) = c.commit {
+                    if let Some(commit) = self.next_round(s) {
+                        self.played_on(s, commit);
                         self.poker.casino.bj.last_bet = bet;
                         self.poker.casino.bj.over = None;
                         self.poker.casino.bj.appear.clear();

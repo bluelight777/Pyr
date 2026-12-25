@@ -10,6 +10,7 @@ use pyr_poker::casino::keno::{self as kn, MAX_PICKS, PAYS};
 use pyr_poker::casino::{Bet, Outcome};
 use pyr_poker::net::RoundView;
 
+use super::split::Soon;
 use super::{art, col, glow_text, look, vgrad};
 use crate::app::PyrApp;
 use crate::poker::cards::{chips_short, chips_text};
@@ -79,15 +80,15 @@ impl PyrApp {
         }
     }
 
-    fn keno_play(&mut self, s: &ServerView) {
-        let c = &s.poker.casino;
+    pub(super) fn keno_play(&mut self, s: &ServerView) {
         let ui = &self.poker.casino.keno;
         if ui.picks.is_empty() || ui.chips == 0 || ui.chips > super::chips_now(s) || self.poker.casino.busy() {
             self.poker.casino.keno.auto.stop();
             return;
         }
-        let Some(commit) = c.commit else { return };
+        let Some(commit) = self.next_round(s) else { return self.play_soon(Soon::Keno) };
         let bet = Bet::Keno { chips: ui.chips, picks: ui.picks.clone() };
+        self.played_on(s, commit);
         self.poker.casino.pending = Some(Instant::now());
         self.poker.casino.end_celebration();
         self.engine.casino_play(&s.key, commit, bet);
