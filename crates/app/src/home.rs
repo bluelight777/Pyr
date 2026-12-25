@@ -144,7 +144,7 @@ impl PyrApp {
                 let r = ui.max_rect();
                 ui.painter().line_segment([pos2(r.left() - 16.0, r.bottom()), pos2(r.right() + 16.0, r.bottom())], Stroke::new(1.0f32, theme::SHADOW_LINE()));
             });
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        crate::glide::list().show(ui, |ui| {
             ui.add_space(8.0);
             // Friends
             let on_friends = self.ui.dm.is_none();

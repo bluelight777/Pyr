@@ -98,7 +98,7 @@ impl Moving {
             return first.id();
         }
         let mut show = self.show.borrow_mut();
-        let now = self.ctx.cumulative_pass_nr();
+        let now = crate::casino::size::pass(&self.ctx);
         if show.pass != now || show.tex.is_none() {
             show.pass = now;
             if !self.put(&mut show, i, first) {
@@ -112,7 +112,7 @@ impl Moving {
     /// first of them: there's one of it.)
     fn playing(&self, t: f64, first: &egui::TextureHandle) -> egui::TextureId {
         let mut show = self.show.borrow_mut();
-        let now = self.ctx.cumulative_pass_nr();
+        let now = crate::casino::size::pass(&self.ctx);
         if show.plays.is_none_or(|p| p.0 != now) || show.tex.is_none() {
             (show.pass, show.plays) = (now, Some((now, t - clock())));
             if !self.put(&mut show, self.frames.at(t).0, first) {
@@ -292,7 +292,7 @@ impl Images {
 
     fn get_as(&mut self, ctx: &egui::Context, key: &str, file: Option<Kept>, max_side: u32, still: bool) -> &Tex {
         self.collect(ctx);
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::casino::size::pass(ctx);
         if self.bytes.0 > TEX_BUDGET.0 || self.bytes.1 > TEX_BUDGET.1 || self.held.len() > TEX_MAX {
             self.evict(pass);
         }
@@ -377,7 +377,7 @@ impl Images {
         while let Ok(done) = self.rx.try_recv() {
             self.waiting.push_back(done);
         }
-        let pass = ctx.cumulative_pass_nr();
+        let pass = crate::casino::size::pass(ctx);
         if self.uploaded.0 != pass {
             self.uploaded = (pass, 0);
         }

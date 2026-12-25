@@ -108,6 +108,9 @@ fn clock_color(left: f32) -> Color32 {
     if left > 0.5 { Color32::from_rgb(0x5f, 0xd8, 0x7d) } else if left > 0.2 { Color32::from_rgb(0xf5, 0xc4, 0x51) } else { Color32::from_rgb(0xef, 0x4b, 0x4b) }
 }
 
+/// How wide the hand log is, open beside the table.
+pub(super) const LOG_W: f32 = 300.0;
+
 /// Where the table is in a page (`full`, its bar's foot at `top`, the log `log_w` wide): as big as fits, leaving room for the seats round it; what's left for
 /// it between the bars, and how tall the one at the foot is.
 fn arranged(full: Rect, top: f32, log_w: f32, seats: usize, bottom: usize) -> (Layout, Rect, f32) {
@@ -118,6 +121,11 @@ fn arranged(full: Rect, top: f32, log_w: f32, seats: usize, bottom: usize) -> (L
     let a = (area.width() * 0.37).min(b / 0.47).max(180.0);
     let b = b.min(a * 0.5);
     (Layout { c: area.center() + vec2(0.0, -4.0), a, b, n: seats, bottom, k }, area, bar_h)
+}
+
+/// How wide a bot's words may go before a new line: narrower at the table's sides, where there's the page's edge and whoever deals to either side.
+fn words_wide(lay: &Layout, seat: usize) -> f32 {
+    if (lay.c.x - lay.seat(seat).x).abs() < 40.0 { 250.0 } else { 206.0 }
 }
 
 /// Where a bot's words go, `size` big, on this `page`: over their head (and what they've just done, or won, over it), a step away from whoever deals; where
@@ -141,11 +149,14 @@ fn words_at(lay: &Layout, seat: usize, size: Vec2, page: Rect) -> (Rect, Pos2) {
     if r.top() >= page.top() {
         return (r, pos2(at.x.clamp(r.left() + 20.0, r.right() - 20.0), tail.y));
     }
-    // Beside it, past what's on their shoulder.
-    let x = at.x - side * (r0 + 34.0 * k);
-    let r = Rect::from_center_size(pos2(x - side * (11.0 * k + size.x / 2.0), (at.y - 0.45 * r0).max(page.top() + size.y / 2.0)), size);
-    if page.contains_rect(r) {
-        return (r, pos2(x, r.center().y));
+    // Beside it, past what's on their shoulder; or past their cards, where that's whoever deals.
+    let y = (at.y - 0.45 * r0).max(page.top() + size.y / 2.0);
+    for (way, past) in [(-side, 34.0), (side, 112.0)] {
+        let x = at.x + way * (r0 + past * k);
+        let r = Rect::from_center_size(pos2(x + way * (11.0 * k + size.x / 2.0), y), size);
+        if page.contains_rect(r) && !r.intersects(deals) {
+            return (r, pos2(x, y));
+        }
     }
     // Under their name, and the hand they showed.
     let y = at.y + r0 + 72.0 * k;
@@ -167,9 +178,10 @@ impl PyrApp {
         let p = ui.painter().clone();
         // The bar along the top: the table, what it plays, the checks, and leaving.
         let top = Rect::from_min_size(full.min, vec2(full.width(), 56.0));
-        let log_w = if self.poker.log_open { 300.0 } else { 0.0 };
+        let log_w = if self.poker.log_open { LOG_W } else { 0.0 };
         let (lay, area, bar_h) = arranged(full, top.bottom(), log_w, v.seats.len(), v.my_seat.unwrap_or(0));
         let k = lay.k;
+        self.poker.foot = bar_h;
         let felt_id = me.as_ref().map(|m| m.felt.clone()).unwrap_or_default();
         let (lamp, _) = super::felt::cloth(&felt_id);
         super::felt::room(&p, full, lay.c, mix(Color32::from_rgb(0x0b, 0x0a, 0x0c), lamp, 0.22));
@@ -234,13 +246,18 @@ impl PyrApp {
         self.history_window(ui.ctx(), s);
         self.player_window(ui.ctx(), s, t);
         self.prize_dialog(ui.ctx(), s, t.view.id, t.view.prize.is_some());
+        // A tournament's word to me: on a gold-edged plate, as wide as it is.
         if let Some((text, at)) = self.poker.banner.clone() {
-            let k = ago(at);
-            if k < 3.0 {
-                let alpha = (1.0 - ((k - 2.4) / 0.6).max(0.0)).clamp(0.0, 1.0);
-                let r = Rect::from_center_size(lay.c + vec2(0.0, -lay.b * 0.9 - 10.0 * lay.k * ease(k * 2.0)), vec2(260.0, 52.0) * lay.k);
-                p.rect_filled(r, theme::r(26), theme::EMBER().gamma_multiply(alpha));
-                p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(22.0 * lay.k), theme::on_ember().gamma_multiply(alpha));
+            use crate::casino::look;
+            let s = ago(at);
+            if s < 3.4 {
+                let mut p = p.clone();
+                p.set_opacity(ease(s / 0.2) * (1.0 - ((s - 2.9) / 0.5).clamp(0.0, 1.0)));
+                let font = theme::display_font("anton", (30.0 * k).round());
+                let wide = p.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE).size().x + 72.0 * k;
+                let r = Rect::from_center_size(lay.c + vec2(0.0, -lay.b * 0.9 - 10.0 * k * ease(s * 2.0)), vec2(wide.max(240.0 * k), 58.0 * k));
+                look::panel(&p, r, r.height() / 2.0, Color32::from_rgb(255, 170, 70), 1.0);
+                look::metal(&p, r.center(), Align2::CENTER_CENTER, &text, font, &look::GOLD, 0.6, (0.3..1.2).contains(&s).then_some((s - 0.3) / 0.9));
             } else {
                 self.poker.banner = None;
             }
@@ -1628,7 +1645,7 @@ impl PyrApp {
             let ink = Color32::from_rgb(0x22, 0x1c, 0x28);
             // (Never smaller than at a full-size table, as 0.13.28's, measured.)
             let z = lay.k.max(1.0);
-            let g = p.layout(text.clone(), theme::font(15.0 * z), ink, 250.0 * z);
+            let g = p.layout(text.clone(), theme::font(15.0 * z), ink, words_wide(lay, *seat) * z);
             let size = g.size() + vec2(26.0, 16.0) * z;
             let (r, tail) = words_at(lay, *seat, size, page);
             let r = Rect::from_center_size(r.center(), size * pop);
@@ -1681,10 +1698,13 @@ impl PyrApp {
         let bank = s.poker.me.as_ref().map(|m| m.chips).unwrap_or(0);
         // (A tournament's table takes any stack: its most is a quarter of u64's, so this saturates.)
         let (lo, hi) = (v.rules.big_blind.saturating_mul(v.buy_in.min_bb), v.rules.big_blind.saturating_mul(v.buy_in.max_bb));
+        // (Asked at another table, and left open there: that's not the one being looked at.)
+        self.poker.buy_in = self.poker.buy_in.filter(|b| b.0 == v.id);
         if let Some((table, seat, mut chips)) = self.poker.buy_in {
             use crate::casino::{col, look};
             let mut sit = false;
             let known = self.plays_as(s).is_some();
+            let picking = self.poker.cast.one.is_some() || self.poker.cast.all;
             let top = hi.min(bank);
             let enough = top >= lo;
             let bb = v.rules.big_blind.max(1);
@@ -1724,7 +1744,7 @@ impl PyrApp {
                     }
                 }
                 let b = Rect::from_min_max(pos2(r.left(), r.bottom() - 52.0), r.max);
-                sit = look::gold_button(ui, b, "sit", &format!("Sit down with {}", chips_text(chips)), 18.0).clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+                sit = look::gold_button(ui, b, "sit", &format!("Sit down with {}", chips_text(chips)), 18.0).clicked() || (!picking && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             });
             if sit {
                 self.engine.poker(&s.key, ToServer::Sit { table, seat, chips });
@@ -2359,7 +2379,7 @@ mod tests {
     #[test]
     fn a_bots_words_are_never_on_its_name() {
         for (w, h) in [(700.0, 520.0), (900.0, 600.0), (1100.0, 700.0), (1290.0, 900.0), (1600.0, 1000.0), (2200.0, 1100.0), (1000.0, 1400.0)] {
-            for log in [0.0, 300.0] {
+            for log in [0.0, LOG_W] {
                 if w - log < 600.0 {
                     continue;
                 }
@@ -2368,13 +2388,18 @@ mod tests {
                     let (lay, area, _) = arranged(full, full.top() + 56.0, log, n, 0);
                     let z = lay.k.max(1.0);
                     for lines in 1..=3 {
-                        let size = vec2(250.0 + 26.0, lines as f32 * 18.5 + 16.0) * z;
                         for seat in 1..n {
+                            let size = vec2(words_wide(&lay, seat) + 26.0, lines as f32 * 18.5 + 16.0) * z;
                             let (r, tail) = words_at(&lay, seat, size, area);
                             let (k, at) = (lay.k, lay.seat(seat) - vec2(0.0, 5.0 * lay.k));
                             let plate = Rect::from_center_size(at + vec2(0.0, 66.0 * k), vec2(170.0, 54.0) * k);
                             let face = Rect::from_center_size(at, vec2(80.0, 80.0) * k);
                             let said = format!("{w} by {h}, log {log}, seat {seat} of {n}, {lines} lines: {r:?}");
+                            // (Nor on the face of whoever deals, in a window with room to be anywhere else.)
+                            if k >= 1.0 && log == 0.0 && n <= 6 {
+                                let deals = Rect::from_center_size(lay.stand() - vec2(0.0, 80.0 * k), vec2(76.0, 76.0) * k);
+                                assert!(!r.intersects(deals), "{said} is over the dealer at {deals:?}");
+                            }
                             assert!(area.expand(1.0).contains_rect(r), "{said} isn't all on the page {area:?}");
                             assert!(!r.intersects(plate) && !r.intersects(face), "{said} is over them, at {at:?}");
                             assert!(!r.contains(tail) && r.distance_to_pos(tail) < 40.0 * z, "{said}: its tail's at {tail:?}");

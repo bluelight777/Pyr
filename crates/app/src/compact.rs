@@ -384,12 +384,24 @@ fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
     Some((room, (dpi > 0).then_some(dpi as f32 / 96.0)))
 }
 
+/// Whether a window `size` big at `at` has the middle of its top on a screen.
+#[cfg(not(windows))]
+pub(crate) fn on_a_screen(at: Pos2, size: Vec2) -> bool {
+    // (With no saying what there is, it's believed.)
+    x_screen().is_none_or(|all| all.contains(at + vec2(size.x / 2.0, 16.0)))
+}
+
+/// All of X11's screen.
+#[cfg(not(windows))]
+fn x_screen() -> Option<Rect> {
+    let s = pyr_engine::video::list_screens().into_iter().find(|s| s.id == "x11:root")?;
+    Some(Rect::from_min_size(Pos2::ZERO, vec2(s.width as f32, s.height as f32)))
+}
+
 /// (X11's: all its monitors are one screen, as big as they are together. A window left on one that's gone isn't on it.)
 #[cfg(not(windows))]
 fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
-    let s = pyr_engine::video::list_screens().into_iter().find(|s| s.id == "x11:root")?;
-    let all = Rect::from_min_size(Pos2::ZERO, vec2(s.width as f32, s.height as f32));
-    all.contains(at).then_some((all, None))
+    x_screen().filter(|all| all.contains(at)).map(|all| (all, None))
 }
 
 /// Where a maximized window was before that, and how big (pixels): Windows keeps it, and it's there again when it's no longer
@@ -1147,7 +1159,7 @@ impl PyrApp {
                 .frame(egui::Frame::new().fill(theme::panel(theme::SIDE_DARK(), false)))
                 .show(ctx, |ui| self.call_strip(ui, st, call));
         }
-        self.tube_docked(ctx);
+        self.tube_docked(ctx, st, acts);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let area = ui.max_rect();
             let turn = self.compact.turn.map(|(was, at)| (was, ((now - at) / SLIDE) as f32)).filter(|(_, t)| *t < 1.0);

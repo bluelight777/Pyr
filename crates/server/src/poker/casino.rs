@@ -295,7 +295,7 @@ impl Poker {
             dragon: next.then(|| DragonView { growth: Self::dragon_growth(hub, uid), pools: Self::dragon_pools(hub) }),
             row_pools: Self::row_pools(hub),
             playing: Self::playing(st, wall()),
-            here: Self::here(st),
+            here: Self::here(&st.casino.playing, |uid| hub.member(uid).is_some_and(|m| m.online)),
         }
     }
 
@@ -311,17 +311,17 @@ impl Poker {
         all
     }
 
-    /// Who they are, whoever played last first (after `playing`, which leaves out those who've stopped).
-    fn here(st: &State) -> Vec<(String, Vec<String>)> {
-        let mut all: Vec<(String, Vec<String>)> = st
-            .casino
-            .playing
+    /// Who they are, whoever played last first (after `playing`, which leaves out those who've stopped). `shown`: whether everybody sees somebody as
+    /// here. (Somebody invisible looks offline, and isn't named; and nor is anybody who's gone since.)
+    fn here(playing: &HashMap<String, HashMap<String, u64>>, shown: impl Fn(&str) -> bool) -> Vec<(String, Vec<String>)> {
+        let mut all: Vec<(String, Vec<String>)> = playing
             .iter()
             .map(|(key, who)| {
                 let mut who: Vec<(&String, u64)> = who.iter().map(|(uid, at)| (uid, *at)).collect();
                 who.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-                (key.clone(), who.into_iter().take(pyr_poker::net::HERE).map(|(uid, _)| uid.clone()).collect())
+                (key.clone(), who.into_iter().map(|(uid, _)| uid).filter(|uid| shown(uid.as_str())).take(pyr_poker::net::HERE).cloned().collect::<Vec<String>>())
             })
+            .filter(|(_, who)| !who.is_empty())
             .collect();
         all.sort();
         all
@@ -894,5 +894,15 @@ mod tests {
         Poker::casino_after_restart(&hub, &mut State::default());
         assert_eq!(hub.db.poker_record("carol").0.chips, have + riding + extra);
         assert!(Poker::at_risk(&hub).is_empty());
+    }
+
+    /// (0.16.29) The lobby names who's playing: whoever played last first, no more than it shows, and nobody who looks offline to everybody (invisible,
+    /// or gone). A game with nobody left to name isn't there.
+    #[test]
+    fn the_lobby_names_only_whom_everybody_sees() {
+        let playing = HashMap::from([("slots".to_string(), (0..9u64).map(|i| (format!("p{i}"), i)).collect()), ("keno".to_string(), HashMap::from([("ghost".to_string(), 50)]))]);
+        let here = Poker::here(&playing, |uid| !matches!(uid, "ghost" | "p8" | "p3"));
+        assert_eq!(here, [("slots".to_string(), ["p7", "p6", "p5", "p4", "p2", "p1"].map(String::from).to_vec())]);
+        assert_eq!(pyr_poker::net::HERE, 6);
     }
 }

@@ -299,14 +299,19 @@ impl Combo {
 
 /// The keys as changed (the settings' `casino_keys`), for every game to read.
 static CHANGED: RwLock<BTreeMap<String, Vec<String>>> = RwLock::new(BTreeMap::new());
-/// When the Keys window was last drawn (egui's pass, one more; 0 never): while it's open no game
+/// When the Keys window was last drawn (the window's own pass, one more; 0 never): while it's open no game
 /// moves for a key.
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 
 fn window_open(ctx: &egui::Context) -> bool {
     // (Drawn this pass or the one before.)
     let shown = SHOWN.load(Ordering::Relaxed);
-    shown > 0 && shown >= ctx.cumulative_pass_nr()
+    shown > 0 && shown >= super::size::pass(ctx)
+}
+
+/// Whether a key is anything but a move just now: the Keys window's open, something's being written, or a dialog's up.
+fn elsewhere(ctx: &egui::Context) -> bool {
+    window_open(ctx) || ctx.wants_keyboard_input() || ctx.memory(|m| m.top_modal_layer()).is_some()
 }
 
 /// The keys as the settings have them now (each frame).
@@ -331,7 +336,7 @@ fn keys_in(changed: &BTreeMap<String, Vec<String>>, mv: Move) -> Vec<String> {
 /// The move was made this frame: one of its keys pressed (not while typing, not while the Keys
 /// window is open).
 pub fn pressed(ctx: &egui::Context, mv: Move) -> bool {
-    if window_open(ctx) || ctx.wants_keyboard_input() {
+    if elsewhere(ctx) {
         return false;
     }
     let combos: Vec<Combo> = keys_of(mv).iter().filter_map(|k| Combo::parse(k)).collect();
@@ -359,7 +364,7 @@ pub fn bet_step(ctx: &egui::Context) -> i32 {
 
 /// One of the move's keys is held down (for a move that lasts while it's held).
 pub fn held(ctx: &egui::Context, mv: Move) -> bool {
-    if window_open(ctx) || ctx.wants_keyboard_input() {
+    if elsewhere(ctx) {
         return false;
     }
     let combos: Vec<Combo> = keys_of(mv).iter().filter_map(|k| Combo::parse(k)).collect();
@@ -412,7 +417,7 @@ fn same_game(a: Move, b: Move) -> bool {
 /// The Keys window's insides (in the app's dialog frame): `changed` the settings' keys, altered
 /// in place. Returns whether it's done (Done, or Esc while not waiting for a key).
 pub fn window_ui(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<String, Vec<String>>, room: f32) -> bool {
-    SHOWN.store(ui.ctx().cumulative_pass_nr() + 1, Ordering::Relaxed);
+    SHOWN.store(super::size::pass(ui.ctx()) + 1, Ordering::Relaxed);
     let mut done = false;
     // A key pressed while one's waited for: it's that key's now (Esc stops waiting).
     if let Some((mv, slot)) = w.waiting {
@@ -452,7 +457,7 @@ pub fn window_ui(ui: &mut egui::Ui, w: &mut KeysWindow, changed: &mut BTreeMap<S
                 });
             }
         }
-    } else if ui.input(|i| i.key_pressed(Key::Escape)) {
+    } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
         done = true;
     }
     let (over, shut) = look::framed(ui, egui::Id::new("casino-keys"), "Keys", 660.0, |ui| insides(ui, w, changed, room));

@@ -92,8 +92,23 @@ pub enum Checked {
     Found(String),
     /// (0.16.29) A newer version that Windows won't open on this PC yet.
     Held(String),
+    /// (0.16.29) A newer version that Windows is being asked about.
+    Trying(String),
     Failed(String),
 }
+
+/// What a look at the release file comes to.
+#[derive(Debug, PartialEq)]
+enum Look {
+    Nothing,
+    /// Newer, and on offer (its version).
+    Offered(String),
+    Held(String),
+    Trying(String),
+}
+
+/// A quiet trial that couldn't get the release isn't gone through again for this long.
+const UNTRIED: Duration = Duration::from_secs(60 * 60);
 
 /// Who asked for a check: the window (told with a toast) or the tray icon's menu (told with a
 /// Windows notice, since the window may well be hidden).
@@ -122,9 +137,15 @@ pub struct Updater {
     landed: Arc<dyn Fn(&str) + Send + Sync>,
     /// When something being off with the release file was last said.
     stale_said: Arc<Mutex<Option<Instant>>>,
-    /// (0.16.29) The release Windows wouldn't open here (see `held`), and whether one's being tried.
+    /// (0.16.29) The last release tried here, once Windows has turned one away (see `held`); whether one's being tried; when one last
+    /// couldn't be got to try it; and one that was tried and let in, which is what goes in then.
     held: Arc<Mutex<Option<Held>>>,
     trying: Arc<AtomicBool>,
+    untried: Arc<Mutex<Option<Instant>>>,
+    tried: Arc<Mutex<Option<(String, Fetched)>>>,
+    /// Whether Windows would open a program, and which download is this PC's (`held::will_open` and `platform_asset`; tests have their own).
+    opens: Arc<dyn Fn(&Path) -> bool + Send + Sync>,
+    asset: fn(&Manifest) -> Option<&Asset>,
 }
 
 /// What the updater's own thread waits on between its looks: a release heard of.
@@ -184,17 +205,22 @@ impl Updater {
     /// (`heard_of`). `dir` is where what's been seen is kept (Pyr's settings folder). `landed` is told of a
     /// release nobody asked about, once on this PC (from the updater's own thread).
     pub fn start(repaint: Arc<dyn Fn() + Send + Sync>, dir: PathBuf, landed: impl Fn(&str) + Send + Sync + 'static) -> Updater {
-        // (One that's this Pyr or older by now was let in after all.)
-        let held = Held::read(&dir).filter(|h| {
-            let still = release::newer(&h.version, current_version());
-            if !still {
-                Held::forget(&dir);
+        // (One that's this Pyr or older by now was let in after all. It's still a PC to ask first.)
+        let held = Held::read(&dir).map(|h| {
+            if h.let_in || release::newer(&h.version, current_version()) {
+                return h;
             }
-            still
+            let h = Held { let_in: true, ..h };
+            h.keep(&dir);
+            h
         });
         let u = Updater {
             held: Arc::new(Mutex::new(held)),
             trying: Arc::default(),
+            untried: Arc::default(),
+            tried: Arc::default(),
+            opens: Arc::new(held::will_open),
+            asset: platform_asset,
             status: Arc::new(Mutex::new(Status::Idle)),
             repaint,
             dir,
@@ -265,9 +291,10 @@ impl Updater {
         let me = self.clone();
         let _ = std::thread::Builder::new().name("pyr-update-check".into()).spawn(move || {
             let answer = match me.check_and_apply(true) {
-                Ok(Some(version)) if me.held.lock().is_some() => Checked::Held(version),
-                Ok(Some(version)) => Checked::Found(version),
-                Ok(None) => Checked::UpToDate,
+                Ok(Look::Offered(version)) => Checked::Found(version),
+                Ok(Look::Held(version)) => Checked::Held(version),
+                Ok(Look::Trying(version)) => Checked::Trying(version),
+                Ok(Look::Nothing) => Checked::UpToDate,
                 Err(e) => Checked::Failed(e),
             };
             tracing::info!("update check (asked for): {answer:?}");
@@ -285,31 +312,46 @@ impl Updater {
         mine.into_iter().map(|(_, c)| c).collect()
     }
 
-    /// One check. A newer version goes to the Update button; the newer version's number, if
-    /// any, or why the check failed, is returned. (A stale release file is also shown as an
+    /// One check. A newer version goes to the Update button; what it came to, or why the check
+    /// failed, is returned. (A stale release file is also shown as an
     /// error by the regular checks; one someone asked for just answers with it.)
-    fn check_and_apply(&self, asked: bool) -> Result<Option<String>, String> {
-        let _one = self.check_lock.lock();
+    fn check_and_apply(&self, asked: bool) -> Result<Look, String> {
+        let one = self.check_lock.lock();
         self.checking.store(true, Ordering::Relaxed);
         (self.repaint)();
         let found = check(&self.dir);
         self.checking.store(false, Ordering::Relaxed);
-        let answer = match found {
+        // (Another needn't wait while what's been found is tried, which can take a whole download.)
+        drop(one);
+        let answer = self.apply(found, asked);
+        (self.repaint)();
+        answer
+    }
+
+    fn apply(&self, found: Result<Option<Manifest>, Check>, asked: bool) -> Result<Look, String> {
+        match found {
             Ok(Some(m)) => {
                 let version = m.version.clone();
                 // (0.16.29) On a PC whose Windows has turned a release away, one's only offered once that would open it.
                 let held = self.held.lock().clone();
                 match held::found(held.as_ref(), &version, now_secs(), asked) {
                     held::Found::Offer => {}
-                    held::Found::Wait => return self.checked(Ok(Some(version))),
+                    held::Found::Wait => return Ok(Look::Held(version)),
                     held::Found::TryFirst => {
-                        if self.trying.swap(true, Ordering::AcqRel) {
-                            return self.checked(Ok(Some(version)));
+                        let lately = !asked && self.untried.lock().is_some_and(|t| t.elapsed() < UNTRIED);
+                        if lately || self.trying.swap(true, Ordering::AcqRel) {
+                            return Ok(Look::Trying(version));
                         }
                         let opens = self.try_first(&m);
                         self.trying.store(false, Ordering::Release);
-                        if opens != Some(true) {
-                            return self.checked(Ok(Some(version)));
+                        *self.untried.lock() = opens.is_err().then(Instant::now);
+                        match opens {
+                            Ok(true) => {}
+                            Ok(false) => return Ok(Look::Held(version)),
+                            Err(e) => {
+                                tracing::info!("Pyr {version} couldn't be tried: {e}");
+                                return Err(format!("Pyr {version} is out, but {e}"));
+                            }
                         }
                     }
                 }
@@ -326,11 +368,11 @@ impl Updater {
                 if first_told(&self.dir, &version) && !asked {
                     (self.landed)(&version);
                 }
-                Ok(Some(version))
+                Ok(Look::Offered(version))
             }
             Ok(None) => {
                 tracing::debug!("up to date");
-                Ok(None)
+                Ok(Look::Nothing)
             }
             Err(Check::Stale(e)) => {
                 tracing::warn!("update check: {e}");
@@ -346,37 +388,31 @@ impl Updater {
                 tracing::info!("update check failed: {e}");
                 Err(e)
             }
-        };
-        self.checked(answer)
-    }
-
-    fn checked(&self, answer: Result<Option<String>, String>) -> Result<Option<String>, String> {
-        (self.repaint)();
-        answer
-    }
-
-    /// (0.16.29) Whether Windows would open that release here: it's brought (what changed, or all of it) and tried, quietly. None: it
-    /// couldn't be brought, so there's no saying.
-    fn try_first(&self, m: &Manifest) -> Option<bool> {
-        let asset = platform_asset(m)?.clone();
-        let program = match m.parts.is_some().then(|| quick::get(m, asset.size, |_, _| {})) {
-            Some(Ok(made)) => made.program(),
-            _ => fetch(&asset, &m.version, |_| {}).inspect_err(|e| tracing::info!("Pyr {} couldn't be tried: {e}", m.version)).ok()?,
-        };
-        let opens = held::will_open(&program);
-        tracing::info!("Pyr {} {} on this PC", m.version, if opens { "opens" } else { "still isn't let in by Windows" });
-        if opens {
-            *self.held.lock() = None;
-            Held::forget(&self.dir);
-        } else {
-            self.hold(&m.version);
         }
-        Some(opens)
     }
 
-    /// (0.16.29) Windows won't open that one here.
-    fn hold(&self, version: &str) {
-        let held = Held { version: version.to_string(), tried: now_secs() };
+    /// (0.16.29) Whether Windows would open that release here: it's brought (what changed, or all of it) and tried, quietly. An error: it
+    /// couldn't be brought, so there's no saying.
+    fn try_first(&self, m: &Manifest) -> Result<bool, String> {
+        let asset = (self.asset)(m).ok_or("it isn't for this PC")?.clone();
+        let (program, fetched) = match m.parts.is_some().then(|| quick::get(m, asset.size, |_, _| {})) {
+            Some(Ok(made)) => (made.program(), Fetched::Files(made)),
+            _ => {
+                let path = fetch(&asset, &m.version, |_| {})?;
+                (path.clone(), Fetched::Whole(path, asset.sha256.to_lowercase()))
+            }
+        };
+        let opens = (self.opens)(&program);
+        tracing::info!("Pyr {} {} on this PC", m.version, if opens { "opens" } else { "still isn't let in by Windows" });
+        self.hold(&m.version, opens);
+        // (It's here now: what goes in, if it's asked for.)
+        *self.tried.lock() = opens.then(|| (m.version.clone(), fetched));
+        Ok(opens)
+    }
+
+    /// (0.16.29) That one was tried here, and Windows did or didn't let it in.
+    fn hold(&self, version: &str, let_in: bool) {
+        let held = Held::now(version, now_secs(), let_in);
         held.keep(&self.dir);
         *self.held.lock() = Some(held);
     }
@@ -398,7 +434,7 @@ impl Updater {
     }
 
     fn bring(&self, manifest: Manifest, only_what_changed: bool) {
-        let Some(asset) = platform_asset(&manifest).cloned() else { return };
+        let Some(asset) = (self.asset)(&manifest).cloned() else { return };
         *self.status.lock() = Status::Downloading(0, asset.size);
         let (s, r) = (self.status.clone(), self.repaint.clone());
         // (Development builds: a pretend update's pretend download; see dev_pretend_check.)
@@ -419,9 +455,9 @@ impl Updater {
         let _ = std::thread::Builder::new().name("pyr-update-dl".into()).spawn(move || {
             // (0.16.29: Windows is asked whether it'd open it, before anything's replaced.)
             let ready = |program: &Path, fetched: Fetched| {
-                let opens = held::will_open(program);
+                let opens = (me.opens)(program);
                 if !opens {
-                    me.hold(&manifest.version);
+                    me.hold(&manifest.version, false);
                 }
                 *s.lock() = if opens { Status::Ready(fetched) } else { Status::Held(manifest.version.clone()) };
                 r();
@@ -430,6 +466,19 @@ impl Updater {
                 *s.lock() = Status::Downloading(done, total);
                 r();
             };
+            // (Got already, to try it.)
+            let tried = me.tried.lock().take().filter(|(v, _)| *v == manifest.version);
+            match tried.map(|t| t.1) {
+                Some(Fetched::Files(made)) if only_what_changed && made.is_here() => {
+                    ready(&made.program(), Fetched::Files(made));
+                    return;
+                }
+                Some(Fetched::Whole(path, sha256)) if path.is_file() => {
+                    ready(&path.clone(), Fetched::Whole(path, sha256));
+                    return;
+                }
+                _ => {}
+            }
             if only_what_changed && manifest.parts.is_some() {
                 match quick::get(&manifest, asset.size, at) {
                     Ok(made) => {
@@ -977,7 +1026,7 @@ pub fn reopen() -> Result<std::process::Child, String> {
         let run = if new.exists() { new } else { exe };
         std::process::Command::new(&run).env_remove("PYR_DEV_UPDATING").spawn().map_err(|e| {
             // (0.16.29: asked for before it went in, so this is one that's changed its mind.)
-            if held::refuses(&e) { "Windows won't open the new Pyr yet: it's brand new, and Smart App Control only lets in programs Microsoft already knows".to_string() } else { format!("couldn't open Pyr again: {e}") }
+            if held::refuses(&e) { held::REFUSED.to_string() } else { format!("couldn't open Pyr again: {e}") }
         })
     }
     #[cfg(not(windows))]
@@ -1078,7 +1127,111 @@ mod tests {
             stale_said: Arc::default(),
             held: Arc::default(),
             trying: Arc::default(),
+            untried: Arc::default(),
+            tried: Arc::default(),
+            opens: Arc::new(|_| true),
+            asset: |m| m.windows.as_ref(),
         }
+    }
+
+    /// A website with one file on it, and how many times it's been asked for.
+    fn website(file: Vec<u8>) -> (String, Arc<std::sync::atomic::AtomicUsize>) {
+        use std::io::{BufRead, Write};
+        let web = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/pyr-setup.exe", web.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = asked.clone();
+        std::thread::spawn(move || {
+            for mut s in web.incoming().flatten() {
+                let mut r = std::io::BufReader::new(s.try_clone().unwrap());
+                let mut line = String::new();
+                while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                    line.clear();
+                }
+                n.fetch_add(1, Ordering::SeqCst);
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", file.len()).and_then(|_| s.write_all(&file));
+            }
+        });
+        (url, asked)
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let from = Instant::now();
+        while !done() {
+            assert!(from.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// (0.16.29) Windows is asked about the very file that came, before it's ready to go in; turned away, it doesn't go in and it's kept in mind.
+    /// From then on a release is tried there before it's offered: quietly, once a day, and the copy that was tried is the one that goes in. Let in or
+    /// not, the release after it is tried first too.
+    #[test]
+    fn windows_is_asked_before_an_update_goes_in() {
+        let dir = std::env::temp_dir().join(format!("pyr-asked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file: Vec<u8> = (0..4_000u32).map(|i| (i * 7) as u8).collect();
+        let (url, asked) = website(file.clone());
+        let release = |v: &str, url: &str| Manifest { version: v.into(), windows: Some(Asset { url: url.into(), sha256: release::sha256_hex(&file), size: file.len() as u64 }), ..Default::default() };
+        let lets_in = Arc::new(AtomicBool::new(false));
+        let mut u = updater(&dir);
+        let (yes, all) = (lets_in.clone(), file.clone());
+        u.opens = Arc::new(move |p: &Path| {
+            assert_eq!(std::fs::read(p).unwrap(), all, "it's asked about what came");
+            yes.load(Ordering::SeqCst)
+        });
+        let got = || asked.load(Ordering::SeqCst);
+        // An ordinary PC, as far as anybody knows: offered; pressed; got; and turned away.
+        let one = release("99.1.0", &url);
+        assert_eq!(u.apply(Ok(Some(one.clone())), false), Ok(Look::Offered("99.1.0".into())));
+        assert_eq!(got(), 0, "nothing's tried where nothing's been turned away");
+        u.download(one.clone());
+        until("it's turned away", || !matches!(u.status(), Status::Downloading(..)));
+        assert!(matches!(u.status(), Status::Held(v) if v == "99.1.0"), "{:?}", u.status());
+        assert!(Held::read(&dir).is_some_and(|h| h.version == "99.1.0" && !h.let_in));
+        *u.status.lock() = Status::Idle;
+        assert_eq!(u.apply(Ok(Some(one.clone())), false), Ok(Look::Held("99.1.0".into())));
+        assert_eq!(got(), 1, "not tried again for a while");
+        assert!(matches!(u.status(), Status::Idle), "and there's no Update button for it");
+        // They ask: it's tried again there and then. Not yet; then it's let in, and that copy goes in.
+        assert_eq!(u.apply(Ok(Some(one.clone())), true), Ok(Look::Held("99.1.0".into())));
+        lets_in.store(true, Ordering::SeqCst);
+        assert_eq!(u.apply(Ok(Some(one.clone())), true), Ok(Look::Offered("99.1.0".into())));
+        assert_eq!(got(), 3);
+        assert!(matches!(u.status(), Status::Available(_)));
+        u.download(one.clone());
+        until("it's ready", || matches!(u.status(), Status::Ready(_)));
+        assert_eq!(got(), 3, "the copy that was tried goes in");
+        // The next release, on the same PC: tried before it's offered, though the last one was let in in the end.
+        *u.status.lock() = Status::Idle;
+        lets_in.store(false, Ordering::SeqCst);
+        let two = release("99.2.0", &url);
+        assert_eq!(u.apply(Ok(Some(two.clone())), false), Ok(Look::Held("99.2.0".into())));
+        assert_eq!(got(), 4);
+        assert!(matches!(u.status(), Status::Idle));
+        // One that can't be got isn't Windows' doing, and isn't said to be; and by itself it's left alone for a while.
+        let nowhere = release("99.3.0", "http://127.0.0.1:9/nothing");
+        assert!(u.apply(Ok(Some(nowhere)), true).is_err_and(|e| e.contains("99.3.0") && !e.contains("Windows")));
+        let three = release("99.3.0", &url);
+        assert_eq!(u.apply(Ok(Some(three.clone())), false), Ok(Look::Trying("99.3.0".into())));
+        assert_eq!(got(), 4);
+        // While one's being tried, asking doesn't wait for it, and says so.
+        let (hold, held_up) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicBool::new(false)));
+        let (h, up) = (hold.clone(), held_up.clone());
+        u.opens = Arc::new(move |_| {
+            up.store(true, Ordering::SeqCst);
+            while h.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            true
+        });
+        let (me, m) = (u.clone(), three.clone());
+        let slow = std::thread::spawn(move || me.apply(Ok(Some(m)), true));
+        until("it's being tried", || held_up.load(Ordering::SeqCst));
+        assert_eq!(u.apply(Ok(Some(three)), true), Ok(Look::Trying("99.3.0".into())));
+        hold.store(false, Ordering::SeqCst);
+        assert_eq!(slow.join().unwrap(), Ok(Look::Offered("99.3.0".into())));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Only a Pyr newer than this one, and than what's on offer, has it look; none while an update's on its

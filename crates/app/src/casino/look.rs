@@ -686,7 +686,7 @@ pub fn window(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec2, nam
         p.galley(r.left_top() + vec2(26.0, 66.0 - g.size().y / 2.0), g, col::MUTED);
         let shut = cross(ui, Rect::from_center_size(r.right_top() + vec2(-32.0, 32.0), vec2(34.0, 34.0)));
         inside(ui, Rect::from_min_max(r.min + vec2(26.0, 90.0), r.max - vec2(26.0, 26.0)));
-        if shut.clicked() || beside.clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if shut.clicked() || beside.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             open = false;
         }
     });
@@ -1004,6 +1004,8 @@ mod tests {
             ("casino/keys", include_str!("keys.rs")),
         ];
         for (name, code) in all {
+            // (Its tests have a dialog of Pyr's in them, to be over the casino.)
+            let code = if name == "casino/size" { code.split("#[cfg(test)]").next().unwrap_or_default() } else { code };
             assert!(!code.contains("egui::Window::new(") && !code.contains("egui::Modal::new("), "{name} opens one of its own");
             assert!(!code.contains("primary_button(") && !code.contains("dialogs::title("), "{name} has Pyr's own in it");
         }

@@ -309,6 +309,14 @@ pub fn has(name: &str) -> bool {
     bytes(name).is_some()
 }
 
+/// Lets go of what hasn't been drawn for a while (told now and then while the casino's not on the screen: nobody asks for a picture then).
+pub fn rest() {
+    if let Ok(mut c) = cache().lock() {
+        let now = std::time::Instant::now();
+        c.retain(|_, slot| !matches!(slot, Slot::Ready(_, used) if now.duration_since(*used) > UNUSED_FOR));
+    }
+}
+
 /// The picture as a texture, at most `max_px` across or down (0: as it is); None while it's
 /// still being read (the screen is drawn again when it's ready).
 pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle> {

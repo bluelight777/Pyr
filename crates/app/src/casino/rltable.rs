@@ -501,9 +501,13 @@ impl PyrApp {
                 }
             }
             None => {
-                p.text(pos2(mark.right() + 14.0, r.center().y), Align2::LEFT_CENTER, "Open seat", theme::font(f * 0.95), Color32::from_white_alpha(150));
                 let sitting = v.my_seat.is_some();
-                let h = (r.height() - 16.0).min(30.0);
+                let h = (r.height() - 6.0).min(30.0);
+                // (Where there's room for it beside what's to be pressed.)
+                let open = p.layout_no_wrap("Open seat".into(), theme::font(f * 0.95), Color32::from_white_alpha(150));
+                if mark.right() + 14.0 + open.size().x + 8.0 < r.right() - 86.0 - if sitting { 0.0 } else { 72.0 } {
+                    p.galley(pos2(mark.right() + 14.0, r.center().y - open.size().y / 2.0), open, Color32::WHITE);
+                }
                 let br = Rect::from_min_size(pos2(r.right() - 10.0 - 76.0, r.center().y - h / 2.0), vec2(76.0, h));
                 let bresp = super::look::seat_button(ui, br, ("rl-addbot", i), true);
                 if bresp.on_hover_text("Seat a bot here: each bets its own way, with the house's chips").on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {

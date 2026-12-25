@@ -53,6 +53,19 @@ pub fn forget() {
     }
 }
 
+/// One nobody's drawn for a while, and nobody's waiting for.
+fn unused(i: &Made, now: Instant) -> bool {
+    i.making.is_none() && i.have.iter().all(|h| now.duration_since(h.2) > UNUSED) && i.want.iter().all(|w| now.duration_since(w.2) > UNUSED)
+}
+
+/// Lets go of those (told now and then while the casino's not on the screen: nobody asks for a picture then).
+pub fn rest() {
+    if let Ok(mut m) = made().lock() {
+        let now = Instant::now();
+        m.retain(|_, i| !unused(i, now));
+    }
+}
+
 type Job = (Key, &'static [u8], Size, (f32, f32), egui::Context);
 
 /// The thread that makes them, one after another.
@@ -125,9 +138,8 @@ pub fn tex(p: &Painter, name: &str, cell: (u32, u32), r: Rect, focus: (f32, f32)
     let key: Key = (name, cell.0, cell.1, (focus.0 * 1000.0) as u16, (focus.1 * 1000.0) as u16);
     let mut m = made().lock().ok()?;
     let now = Instant::now();
-    let old = |i: &Made| i.making.is_none() && i.have.iter().all(|h| now.duration_since(h.2) > UNUSED) && i.want.iter().all(|w| now.duration_since(w.2) > UNUSED);
-    if m.len() > 8 && m.values().any(old) {
-        m.retain(|_, i| !old(i));
+    if m.len() > 8 && m.values().any(|i| unused(i, now)) {
+        m.retain(|_, i| !unused(i, now));
     }
     let it = m.entry(key).or_default();
     if let Some((img, size)) = it.came.take() {

@@ -82,6 +82,8 @@ pub fn one(p: &Painter, c: Pos2, r: f32, value: u64, lift: bool) {
 }
 
 fn draw(p: &Painter, c: Pos2, r: f32, chips: &[u64], step: f32, set: &str, solid: f32) {
+    /// (`sharp::tex` makes nothing wider.)
+    const WIDEST: f32 = 4096.0;
     let mine;
     let set = if set.is_empty() {
         mine = MINE.lock().map(|m| m.clone()).unwrap_or_default();
@@ -91,6 +93,21 @@ fn draw(p: &Painter, c: Pos2, r: f32, chips: &[u64], step: f32, set: &str, solid
     };
     let ppp = p.ctx().pixels_per_point();
     let side = (PICTURE * r * ppp).round().max(6.0) / ppp;
+    let which_of = |i: usize, v: u64| which(v) * 2 + (i as u32 + v as u32 % 3) % 2;
+    let at = |i: usize| {
+        let at = c - vec2(side / 2.0, side / 2.0 + (i as f32 * step - FACE) * r);
+        pos2((at.x * ppp).round() / ppp, (at.y * ppp).round() / ppp)
+    };
+    // (All of them in one picture, side by side. That's as wide as a graphics card is sure to take; bigger than that, each has its own.)
+    if side * ppp * ACROSS as f32 > WIDEST {
+        for (i, v) in chips.iter().enumerate() {
+            let on = Rect::from_min_size(at(i), vec2(side, side));
+            if !sharp::draw(p, set, (which_of(i, *v), ACROSS), on, (0.5, 0.5), 0.0, Color32::WHITE.gamma_multiply(solid)) {
+                p.add(egui::epaint::EllipseShape::filled(on.center() - vec2(0.0, FACE * r), vec2(r, r * 0.788), super::chip_colors(*v).0));
+            }
+        }
+        return;
+    }
     let strip = Rect::from_min_size(Pos2::ZERO, vec2(side * ACROSS as f32, side));
     let Some((tex, _)) = sharp::tex(p, set, (0, 1), strip, (0.5, 0.5)) else {
         // (Till its picture's made: what's bet is never out of sight.)
@@ -102,11 +119,9 @@ fn draw(p: &Painter, c: Pos2, r: f32, chips: &[u64], step: f32, set: &str, solid
     };
     let mut m = Mesh::with_texture(tex.id());
     for (i, v) in chips.iter().enumerate() {
-        let at = c - vec2(side / 2.0, side / 2.0 + (i as f32 * step - FACE) * r);
-        let at = pos2((at.x * ppp).round() / ppp, (at.y * ppp).round() / ppp);
-        let k = (which(*v) * 2 + (i as u32 + *v as u32 % 3) % 2) as f32;
+        let k = which_of(i, *v) as f32;
         let uv = Rect::from_min_max(pos2(k / ACROSS as f32, 0.0), pos2((k + 1.0) / ACROSS as f32, 1.0));
-        m.add_rect_with_uv(Rect::from_min_size(at, vec2(side, side)), uv, Color32::WHITE.gamma_multiply(solid));
+        m.add_rect_with_uv(Rect::from_min_size(at(i), vec2(side, side)), uv, Color32::WHITE.gamma_multiply(solid));
     }
     p.add(Shape::mesh(m));
 }
@@ -163,6 +178,42 @@ mod tests {
         }
         // (A hundred, whose spots are the set's own. From 25,000 up they're gold in the first set too.)
         assert!([(6, n + 6), (6, 2 * n + 6), (n + 6, 2 * n + 6)].iter().all(|(a, b)| far(&faces[*a], &faces[*b]) > 7), "the sets look alike");
+    }
+
+    /// However big they're drawn, a chip's the chip it says it is: past the size where all of them side by side are too wide for one picture, each is
+    /// drawn from its own part of it.
+    #[test]
+    fn a_big_chip_is_the_right_one() {
+        for ppp in [1.0f32, 2.0] {
+            for r in [20.0, 70.0, 120.0] {
+                let ctx = egui::Context::default();
+                let side = (PICTURE * r * ppp).round() / ppp;
+                let mut seen: Vec<(Rect, Rect)> = Vec::new();
+                for _ in 0..600 {
+                    let raw = egui::RawInput { viewports: [(egui::ViewportId::ROOT, egui::ViewportInfo { native_pixels_per_point: Some(ppp), ..Default::default() })].into_iter().collect(), ..Default::default() };
+                    let out = ctx.run(raw, |ctx| stack(&ctx.layer_painter(egui::LayerId::background()), pos2(400.0, 400.0), r, &[1_000], STEP, "chips_gold"));
+                    // (Its picture's place, and which part of the picture: the shadow under it has none.)
+                    seen = out
+                        .shapes
+                        .iter()
+                        .filter_map(|s| match &s.shape {
+                            Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some((m.calc_bounds(), Rect::from_points(&m.vertices.iter().map(|v| v.uv).collect::<Vec<_>>()))),
+                            Shape::Rect(q) => q.brush.as_ref().map(|b| (q.rect, b.uv)),
+                            _ => None,
+                        })
+                        .collect();
+                    if !seen.is_empty() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                let (at, uv) = *seen.first().unwrap_or_else(|| panic!("nothing drawn at {r}, {ppp}"));
+                assert!((at.width() - side).abs() < 1.0, "{at:?} for {side}");
+                // One of all of them side by side, while they're no wider than a picture may be; past that, all of one of its own.
+                let part = if side * ppp * ACROSS as f32 > 4096.0 { 1.0 } else { 1.0 / ACROSS as f32 };
+                assert!((uv.width() - part).abs() < 0.001, "{uv:?} of its picture at {r}, {ppp}");
+            }
+        }
     }
 
     /// A stack stands on its foot: the lowest chip where it's put, the rest over it, all in one go.

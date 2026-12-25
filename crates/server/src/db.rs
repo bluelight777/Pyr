@@ -596,7 +596,10 @@ impl Db {
         conn.pragma_update(None, "secure_delete", "ON")?;
         conn.execute_batch(SCHEMA)?;
         migrate(&conn)?;
-        conn.execute("DELETE FROM bug_reports WHERE substr(title, 1, length(?1)) = ?1", [OLD_VOICE_REPORT])?;
+        // (Tidying: a server that can't starts all the same.)
+        if let Err(e) = conn.execute("DELETE FROM bug_reports WHERE substr(title, 1, length(?1)) = ?1", [OLD_VOICE_REPORT]) {
+            tracing::warn!("couldn't clear old Pyrs' own reports away: {e}");
+        }
         conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema', '1')", [])?;
         // Databases from before secure delete may still hold old deleted text in free pages:
         // rebuild once to drop it.

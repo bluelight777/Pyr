@@ -689,9 +689,10 @@ impl PyrApp {
         let decided = mine.as_ref().is_some_and(|x| x.decided);
         let rv = v.round.as_ref();
         let my_turn = v.stage == BjStage::Playing && rv.is_some_and(|r| r.to_act == Some(me) && r.phase != Phase::Over);
-        // Stand up, at the far right always.
+        // Stand up, at the far right. (Not in the middle of my hand on a narrow page: my moves need the room.)
+        let crowded = my_turn && bar.width() < 900.0;
         let up = Rect::from_min_size(pos2(bar.right() - 126.0, bar.center().y - 22.0), vec2(112.0, 44.0));
-        if button(ui, up, "stand", "Stand up", None, Color32::from_white_alpha(30), true) {
+        if !crowded && button(ui, up, "stand", "Stand up", None, Color32::from_white_alpha(30), true) {
             self.engine.poker(&s.key, ToServer::BjLeave { table: v.id });
             self.poker.casino.bjt.bet = 0;
             self.poker.casino.bjt.queued = false;
@@ -700,10 +701,10 @@ impl PyrApp {
         }
         // Emotes, beside it.
         let em = Rect::from_min_size(pos2(up.left() - 12.0 - 56.0, bar.center().y - 24.0), vec2(56.0, 48.0));
-        if let Some(e) = super::emotes::button(ui, em, "bj-emotes", &mut self.poker.casino.emote_last) {
+        if !crowded && let Some(e) = super::emotes::button(ui, em, "bj-emotes", &mut self.poker.casino.emote_last) {
             self.engine.poker(&s.key, ToServer::GameEmote { game: TableGame::Blackjack, table: v.id, emote: e });
         }
-        let right = em.left() - 12.0;
+        let right = if crowded { bar.right() - 14.0 } else { em.left() - 12.0 };
         if my_turn && let Some(rv) = rv {
             // My moves (with basic strategy's hint, if wanted), and my time.
             let sp = rv.seats.iter().find(|sp| sp.seat == me);
@@ -721,8 +722,10 @@ impl PyrApp {
                     (Action::Split, with_key("Split", Move::BjSplit), keys.3, Color32::from_rgb(0x2a, 0x5a, 0xc0)),
                 ]
             };
-            let w = 138.0;
-            let total = moves.len() as f32 * (w + 10.0) - 10.0;
+            // (As wide as there's room for right of my time and the hints: they were over those on Pyr's window as it first opens.)
+            let n = moves.len() as f32;
+            let w = ((right - bar.left() - 210.0 + 10.0) / n - 10.0).clamp(80.0, 138.0);
+            let total = n * (w + 10.0) - 10.0;
             let mut x = (bar.center().x - total / 2.0).max(bar.left() + 210.0).min(right - total);
             for (a, label, key, fill) in moves {
                 let r = Rect::from_min_size(pos2(x, bar.center().y - 26.0), vec2(w, 52.0));

@@ -25,9 +25,9 @@ use pyr_engine::state::{AppState, ServerView};
 use pyr_poker::bots::Level;
 use pyr_poker::game::{Limit, Rules, Variant};
 use pyr_poker::net::{BuyIn, TableId, TableSummary, ToServer};
-use pyr_poker::progress;
 
 use crate::app::{Act, PyrApp};
+use crate::casino::news::{Kind, News};
 use crate::theme;
 use cards::{chips_short, chips_text};
 
@@ -122,12 +122,20 @@ pub struct PokerUi {
     pub odds: Option<(String, f64)>,
     /// Being worked out (off the screen's thread): what for, and where it comes back.
     pub odds_job: Option<(String, std::sync::mpsc::Receiver<f64>)>,
-    /// A celebration showing: (text, since).
+    /// A tournament's word over the table (where I finished, a new table): (text, since).
     pub banner: Option<(String, Instant)>,
+    /// What's just been earned or sent me, a plate each (0.16.29).
+    pub news: crate::casino::news::Desk,
+    /// When its pictures were last looked through for what's not been drawn in a while.
+    pub rested: Option<Instant>,
+    /// How tall the bar at the foot of the page is (a poker table's, with what I'm betting with; 0 with none).
+    pub foot: f32,
     /// A level reached, bursting onto the screen.
     pub burst: Option<crate::casino::levels::Burst>,
-    /// A table was just asked for: open it when it comes.
-    pub awaiting_new: bool,
+    /// A table of my own was just asked for (when): it's opened when it comes.
+    pub awaiting_new: Option<Instant>,
+    /// The table that's being opened, and since when: it comes when the server's answered, however far away that is.
+    pub opening: Option<(TableId, Instant)>,
     /// I asked for a seat (the lobby's Sit down): offered one as soon as the table's here.
     pub sit_soon: bool,
     /// Everybody there is to play as, and one of them being looked at (0.16.29).
@@ -165,9 +173,8 @@ pub struct PokerUi {
     pub chat_focus: bool,
     /// Auto-muck as last told to each table I sit at (sent again when it differs).
     pub muck_sent: std::collections::HashMap<TableId, bool>,
-    /// The engine's celebrations already shown, and whether its error has been.
-    pub gains_seen: usize,
-    pub notices_seen: usize,
+    /// How many of each server's celebrations, and of its news, have been shown; and whether its error has been.
+    pub told: std::collections::HashMap<String, (u64, u64)>,
     pub error_shown: bool,
     /// A tournament's lobby open; setting one up; when the list was last asked for; and the
     /// table each tournament had me at (to follow me when I'm moved).
@@ -197,7 +204,26 @@ pub struct PokerUi {
     pub rabbit_asked: Option<(TableId, u64)>,
 }
 
+/// How long a table that's been asked for is waited for.
+const OPENS_IN: std::time::Duration = std::time::Duration::from_secs(10);
+
 impl PyrApp {
+    /// The room, its lamp lit, till its table's here; and if that takes a while, that it's coming.
+    fn table_to_come(&self, ui: &mut egui::Ui) {
+        let (full, p) = (ui.max_rect(), ui.painter().clone());
+        let c = full.center();
+        felt::room(&p, full, c, Color32::from_rgb(0x12, 0x14, 0x12));
+        if crate::casino::sharp::draw(&p, "poker-floor", (0, 1), full, (0.5, 0.5), 0.0, Color32::from_gray(150)) {
+            felt::dusk(&p, full, c);
+        }
+        let waited = self.poker.opening.map_or(1.0, |(_, since)| since.elapsed().as_secs_f32());
+        let a = ((waited - 0.35) / 0.3).clamp(0.0, 1.0);
+        if a > 0.0 {
+            p.text(c, egui::Align2::CENTER_CENTER, "Opening the table…", theme::font(18.0), crate::casino::look::QUIET.gamma_multiply(a));
+        }
+        ui.ctx().request_repaint();
+    }
+
     /// Opens a server's poker room.
     pub fn open_poker(&mut self, key: &str) {
         self.poker.open = Some(key.to_string());
@@ -217,6 +243,7 @@ impl PyrApp {
 
     pub fn open_table(&mut self, key: &str, id: TableId) {
         self.poker.table = Some(id);
+        self.poker.opening = Some((id, Instant::now()));
         self.poker.pre = PreAction::None;
         self.engine.poker(key, ToServer::Watch { table: id });
     }
@@ -225,7 +252,10 @@ impl PyrApp {
     /// The casino, as big as I like it (see `casino::size`).
     pub(crate) fn casino_page(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
         let by = self.casino_by(ui.max_rect().size());
+        self.poker.foot = 0.0;
         crate::casino::size::page_at(ui, by, |ui| self.poker_page(ui, st, s, acts));
+        // (Pyr's own notices stay over what I'm betting with, not on it.)
+        self.ui.notices_over = self.poker.foot * by;
     }
 
     pub fn poker_page(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
@@ -240,7 +270,12 @@ impl PyrApp {
         // (0.16.29: the chips I've unlocked and picked are the ones I see on every table. Till now they were only on my own page.)
         crate::casino::chips::set_mine(s.poker.me.as_ref().map(|m| m.chip_set.as_str()).unwrap_or(""));
         self.cast_escape(ui.ctx());
+        // (A menu that's open is what Esc shuts, and egui's own menus shut without saying they've had it.)
+        let menu = egui::Popup::is_any_open(ui.ctx());
         self.poker_page_inner(ui, st, s, acts);
+        if menu {
+            ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        }
         self.cast_windows(ui.ctx(), s, whole);
         self.fairness_window(ui.ctx(), s);
         // The casino's chat, at the table games (0.13.2; dominó's too) and at a poker table, seated
@@ -254,50 +289,32 @@ impl PyrApp {
     fn poker_page_inner(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
         // Celebrations: experience, achievements, level-ups (taken from the engine's list).
         // (Forgetting them happens a moment later, so each is taken once by counting.)
-        if s.poker.gains.len() < self.poker.gains_seen {
-            self.poker.gains_seen = 0;
-        }
+        let (mut gains, mut notices) = self.poker.told.get(&s.key).copied().unwrap_or_default();
         // (A casino round still playing out on its table keeps its news until it settles there:
         // an achievement for a tie mustn't give away the coup before its cards are turned.)
         let casino_playing = self.poker.casino.game.is_some() && (self.poker.casino.hold.is_some() || s.poker.casino.round_seq != self.poker.casino.seen_round);
-        if s.poker.gains.len() > self.poker.gains_seen && !casino_playing {
-            self.engine.take_poker_gains(&s.key);
-            let from = self.poker.gains_seen;
-            self.poker.gains_seen = s.poker.gains.len();
-            for g in &s.poker.gains[from..] {
-                for a in &g.achievements {
-                    if let Some(a) = progress::achievement(a) {
-                        acts.push(Act::Toast(format!("Achievement: {} (+{} XP). {}", a.name, a.xp, a.about), false));
-                    }
-                }
+        let new = if casino_playing { &[][..] } else { s.poker.gains.new_since(&mut gains) };
+        if !new.is_empty() {
+            self.engine.take_poker_gains(&s.key, gains);
+            let missions: Vec<(String, u64)> = s.poker.me.iter().flat_map(|m| &m.missions).map(|m| (m.text.clone(), m.chips)).collect();
+            // (At a poker table, once it's been seen who won the hand and with what.)
+            let after = if self.poker.table.is_some() { crate::casino::rise::AFTER_A_HAND } else { std::time::Duration::ZERO };
+            for g in new {
                 if let Some(l) = g.level_up {
                     // (0.13.5: the crest bursts onto the screen with the chips it paid, in place of
-                    // the toast: 0.13.28 shows no toast with it, filmed in the casino.)
+                    // a line about it.)
                     if !s.poker.me.as_ref().is_some_and(crate::casino::levels::has_levels) {
-                        self.poker.banner = Some((format!("Level {l}!"), Instant::now()));
-                        acts.push(Act::Toast(format!("You reached level {l}. New looks may be waiting in your profile."), false));
+                        self.poker.news.tell(News::new(Kind::Level, "A level up", format!("Level {l}")).about("New looks may be waiting in your profile."), after);
                     } else {
                         let missions: u64 = g.missions.iter().filter_map(|t| s.poker.me.as_ref()?.missions.iter().find(|m| &m.text == t).map(|m| m.chips)).sum();
                         let chest = if g.all_missions { pyr_poker::levels::MISSIONS_CHEST_CHIPS } else { 0 };
                         let star = if g.star.is_some() { pyr_poker::levels::STAR_PAYS } else { 0 };
                         let paid = g.chips.saturating_sub(missions + chest + star);
-                        self.poker.burst = Some(crate::casino::levels::Burst { level: l, tier_up: g.tier_up.is_some(), chips: paid, since: Instant::now() + if self.poker.table.is_some() { crate::casino::rise::AFTER_A_HAND } else { std::time::Duration::ZERO }, heard: false });
+                        self.poker.burst = Some(crate::casino::levels::Burst { level: l, tier_up: g.tier_up.is_some(), chips: paid, since: Instant::now() + after, heard: false });
                     }
                 }
-                // (The day's chest first, then the mission that finished it: 0.13.28's order, the
-                // mission's toast on top.)
-                if g.all_missions {
-                    acts.push(Act::Toast("All three of today's missions done: the day's chest is yours.".into(), false));
-                }
-                for m in &g.missions {
-                    acts.push(Act::Toast(format!("Mission done: {m}"), false));
-                }
-                if let Some(n) = g.star {
-                    acts.push(Act::Toast(format!("Ember Star {n}! +{}", chips_text(pyr_poker::levels::STAR_PAYS)), false));
-                }
-                // (Ember Back and the weekly bonus claimed: chips and nothing else.)
-                if g.chips > 0 && g.level_up.is_none() && g.missions.is_empty() && !g.all_missions && g.star.is_none() && g.achievements.is_empty() {
-                    acts.push(Act::Toast(format!("Ember Back: +{} chips", chips_text(g.chips)), false));
+                for n in crate::casino::news::of_gains(g, &missions) {
+                    self.poker.news.tell(n, after);
                 }
             }
         }
@@ -305,30 +322,28 @@ impl PyrApp {
         // them), and a log asked for to download.
         self.cms_done(s, acts);
         self.staff_log_saved(s, acts);
-        // Congrats! and drinks for my big wins (0.13.7): a toast each.
-        self.cheers_heard(s, acts);
-        // Gifts and prize boxes: big, and in a toast.
-        if !s.poker.notices.is_empty() {
-            self.engine.take_poker_notices(&s.key);
-            if self.poker.notices_seen != s.poker.notices.len() {
-                for n in &s.poker.notices {
-                    acts.push(Act::Toast(n.clone(), false));
-                }
-                if let Some(n) = s.poker.notices.last() {
-                    self.poker.banner = Some((n.clone(), Instant::now()));
-                }
-                self.poker.notices_seen = s.poker.notices.len();
+        // Congrats! and drinks for my big wins (0.13.7).
+        self.cheers_heard(s);
+        // Gifts, prize boxes, what's said to the whole casino.
+        let new = s.poker.notices.new_since(&mut notices);
+        if !new.is_empty() {
+            self.engine.take_poker_notices(&s.key, notices);
+            for n in new {
+                self.poker.news.tell(crate::casino::news::of_notice(n), std::time::Duration::ZERO);
             }
-        } else {
-            self.poker.notices_seen = 0;
         }
-        // A table's "no" (not enough chips, more than it takes, the dice already rolling) is
-        // shown as an error but never sent in as a bug report by itself (0.13.24).
+        if self.poker.told.get(&s.key) != Some(&(gains, notices)) {
+            self.poker.told.insert(s.key.clone(), (gains, notices));
+        }
+        // A table's "no" (not enough chips, more than it takes, the dice already rolling): said by the house, and never sent in as a
+        // bug report by itself (0.13.24).
         match &s.poker.error {
             Some(e) if !self.poker.error_shown => {
-                acts.push(Act::Refused(e.clone()));
+                self.poker.news.tell(News::new(Kind::No, "The house says no", e.clone()), std::time::Duration::ZERO);
                 self.poker.error_shown = true;
                 self.engine.clear_poker_error(&s.key);
+                // (What was asked for isn't coming.)
+                (self.poker.opening, self.poker.awaiting_new, self.poker.sit_soon) = (None, None, false);
             }
             Some(_) => {}
             None => self.poker.error_shown = false,
@@ -340,11 +355,21 @@ impl PyrApp {
         // A level reached: its medal, big. (Not while I've a hand to play: it waits, or goes.)
         let my_turn = self.poker.table.and_then(|id| s.poker.table(id)).is_some_and(|t| t.view.my_seat.is_some() && t.view.to_act == t.view.my_seat);
         self.level_burst(ui.ctx(), whole, my_turn);
-        if self.poker.awaiting_new
+        // What's been earned and sent me, when that's over: beside the hand log and a streamer's room for a camera, never over them.
+        let mut page = whole;
+        if self.poker.table.is_some() || self.poker.casino.game.is_some() {
+            page = self.stream_split(whole).0;
+        }
+        if self.poker.table.is_some() && self.poker.log_open {
+            page.max.x -= table::LOG_W;
+        }
+        let bigger = self.poker.burst.is_some() && !my_turn;
+        self.casino_news(ui.ctx(), page, bigger);
+        if self.poker.awaiting_new.is_some()
             && let Some(mine) = s.me.as_ref()
             && let Some((id, _)) = s.poker.tables.iter().rev().find(|(_, t)| t.view.owner == mine.user_id)
         {
-            self.poker.awaiting_new = false;
+            self.poker.awaiting_new = None;
             self.poker.table = Some(*id);
         }
         self.stream_menu_ui(ui.ctx(), acts);
@@ -352,6 +377,7 @@ impl PyrApp {
             match s.poker.table(id) {
                 Some(t) => {
                     let t = t.clone();
+                    self.poker.opening = None;
                     self.poker.table_tourney = t.view.tourney;
                     // (Come here by the lobby's Sit down: the first free seat's asked about at once.)
                     if std::mem::take(&mut self.poker.sit_soon)
@@ -370,9 +396,12 @@ impl PyrApp {
                     self.poker_table(&mut tui, st, s, &t);
                 }
                 None => {
+                    // (0.16.29) Just asked for: it's on its way. (It was taken for one that's closed at the very next frame, and the first press of Sit down,
+                    // Join or Watch went nowhere unless the server was on this very PC.)
+                    let coming = self.poker.opening.is_some_and(|(it, since)| it == id && since.elapsed() < OPENS_IN);
                     // It closed (or the connection dropped): back to the room (or, for a
                     // tournament's table, to its lobby: how it ended).
-                    if s.poker.lobby.is_some() {
+                    if !coming && s.poker.lobby.is_some() {
                         self.poker.table = None;
                         let was = self.poker.table_tourney.take().filter(|tid| s.poker.tourney.contains_key(tid));
                         if let Some(tid) = was {
@@ -381,7 +410,7 @@ impl PyrApp {
                             self.poker.tourney = Some(*tid);
                         }
                     }
-                    ui.centered_and_justified(|ui| ui.label(RichText::new("Opening the table…").color(theme::MUTED())));
+                    self.table_to_come(ui);
                 }
             }
             return;
@@ -617,7 +646,7 @@ impl PyrApp {
         let bots = n.bots.iter().enumerate().filter_map(|(i, b)| Some((i, b.as_ref()?.level))).collect();
         let who = n.bots.iter().enumerate().filter_map(|(i, b)| Some((i, b.as_ref()?.who.clone()?))).collect();
         self.engine.poker(&s.key, ToServer::Create { name: n.name.clone(), rules, bots, buy_in: BuyIn::default(), who });
-        self.poker.awaiting_new = true;
+        self.poker.awaiting_new = Some(Instant::now());
     }
 
     /// The same with nothing asked (0.16.29, the Poker Room's Sit down): as the window has it to begin with, at stakes I can pay for.

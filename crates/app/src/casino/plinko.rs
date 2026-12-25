@@ -422,6 +422,36 @@ impl PyrApp {
         look::shadow(&p, r, 18.0, 0.7);
         look::fill(&p, r, 18.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
         look::gold_rim(&p, r, 18.0, 1.5, 0.1);
+        let (x, w) = (r.left() + 20.0, r.width() - 40.0);
+        // The options, then the big button and what it can win. On a page too low for all of that the button's at the panel's foot, and what's over it
+        // scrolls: Auto play's was under the page's edge with the casino made bigger, and it went on betting with no way to stop it.
+        let tall = if self.poker.casino.plinko.auto_tab { AUTO_TALL } else { MANUAL_TALL };
+        let button = if r.height() >= tall {
+            let y = self.plinko_options(ui, s, r);
+            Rect::from_min_size(pos2(x, y + 1.0), vec2(w, 54.0))
+        } else {
+            let button = Rect::from_min_size(pos2(x, r.bottom() - 16.0 - 54.0), vec2(w, 54.0));
+            let over = Rect::from_min_max(r.min + vec2(0.0, 8.0), pos2(r.right(), button.top() - 10.0));
+            let mut top = ui.new_child(egui::UiBuilder::new().max_rect(over));
+            egui::ScrollArea::vertical().id_salt("pk-options").auto_shrink([false, false]).show(&mut top, |ui| {
+                let from = ui.max_rect().min - vec2(0.0, 8.0);
+                let y = self.plinko_options(ui, s, Rect::from_min_size(from, vec2(r.width(), tall)));
+                ui.allocate_rect(Rect::from_min_max(from + vec2(0.0, 8.0), pos2(from.x + r.width(), y)), Sense::hover());
+            });
+            button
+        };
+        self.plinko_go(ui, s, button);
+        if r.height() >= tall {
+            let pu = &self.poker.casino.plinko;
+            let most = pu.chips.saturating_mul(pk::top_x100(pu.risk, pu.rows)) / 100;
+            let most = super::lobby::fitted(&p, &format!("The most this ball can win: {}", chips_text(most)), theme::font(15.0), col::MUTED, w, 2);
+            p.galley(pos2(x, button.bottom() + 15.0), most, col::MUTED);
+        }
+    }
+
+    /// Everything in the panel over its big button; how far down that goes.
+    fn plinko_options(&mut self, ui: &mut egui::Ui, s: &ServerView, r: Rect) -> f32 {
+        let p = ui.painter().clone();
         let x = r.left() + 20.0;
         let w = r.width() - 40.0;
         let mut y = r.top() + 20.0;
@@ -501,11 +531,8 @@ impl PyrApp {
         well(&p, vb);
         p.text(vb.center(), Align2::CENTER_CENTER, rows.to_string(), theme::bold_font(18.0), col::GOLD2);
         y += 60.0;
-        let (risk, rows, chips) = (self.poker.casino.plinko.risk, self.poker.casino.plinko.rows, self.poker.casino.plinko.chips);
-        let top = pk::top_x100(risk, rows);
+        let top = pk::top_x100(self.poker.casino.plinko.risk, self.poker.casino.plinko.rows);
         p.text(pos2(x, y), Align2::LEFT_CENTER, format!("Up to {} · pays back 99%", label(top)), theme::font(15.0), col::MUTED);
-        let have = super::chips_now(s);
-        let ok = chips >= pk::MIN_BET && chips <= have && !busy;
         if self.poker.casino.plinko.auto_tab {
             // Auto play: how many games (0: until stopped), and whether a big win stops it (both
             // dimmed while it runs).
@@ -527,11 +554,20 @@ impl PyrApp {
             if changed {
                 self.poker.casino.plinko.auto.big_stops = stop;
             }
-            y += 23.0;
+        }
+        y + 23.0
+    }
+
+    /// The panel's big button, in `at`: a ball, or Auto play begun or stopped.
+    fn plinko_go(&mut self, ui: &mut egui::Ui, s: &ServerView, at: Rect) {
+        let pu = &self.poker.casino.plinko;
+        let ok = pu.chips >= pk::MIN_BET && pu.chips <= super::chips_now(s) && !self.poker.casino.busy();
+        if pu.auto_tab {
+            let running = pu.auto.on();
             let text = if running { format!("Stop autoplay ({} left)", self.poker.casino.plinko.auto.left_text()) } else { "Start autoplay".to_string() };
             // (0.13.28's words on Start autoplay, pointed at; none while it runs.)
             let tip = if running { "" } else { "Wins never stop it, unless you tick the box above" };
-            if big_button(ui, Rect::from_min_size(at(x, y), vec2(w, 54.0)), &text, running || ok, running, tip) {
+            if big_button(ui, at, &text, running || ok, running, tip) {
                 if running {
                     self.poker.casino.plinko.auto.stop();
                 } else {
@@ -540,24 +576,23 @@ impl PyrApp {
                     self.poker.casino.plinko.next_at = None;
                 }
             }
-            y += 78.0;
         } else {
-            y += 23.0;
             let space = super::keys::pressed(ui.ctx(), super::keys::Move::PlinkoDrop);
             // (0.13.28's words on it, with the key it has.)
             let tip = match super::keys::first_key(super::keys::Move::PlinkoDrop) {
                 Some(k) => format!("Click as fast as you like: every ball falls at once ({k} too)"),
                 None => "Click as fast as you like: every ball falls at once".to_string(),
             };
-            if big_button(ui, Rect::from_min_size(at(x, y), vec2(w, 54.0)), "Drop a ball", ok, false, &tip) || (space && ok) {
+            if big_button(ui, at, "Drop a ball", ok, false, &tip) || (space && ok) {
                 self.plinko_drop(s);
             }
-            y += 78.0;
         }
-        let most = super::lobby::fitted(&p, &format!("The most this ball can win: {}", chips_text(chips.saturating_mul(top) / 100)), theme::font(15.0), col::MUTED, w, 2);
-        p.galley(pos2(x, y - 8.0), most, col::MUTED);
     }
 }
+
+/// How tall the panel is with everything in it: dropping them myself, and with Auto play.
+const MANUAL_TALL: f32 = 476.0;
+const AUTO_TALL: f32 = 590.0;
 
 /// Where something's written: a groove in the lacquer.
 fn well(p: &egui::Painter, r: Rect) {

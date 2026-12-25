@@ -9,8 +9,10 @@
 //! a game is over the whole screen, that's not the window's.)
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use eframe::egui::{self, Rect, ViewportBuilder, pos2, vec2};
+use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 const FILE: &str = "window.json";
@@ -62,8 +64,29 @@ pub fn window(v: ViewportBuilder, was: Option<Place>) -> ViewportBuilder {
     let point = |n: f32| n / was.scale;
     let v = v.with_inner_size(vec2(point(was.size[0] as f32), point(was.size[1] as f32))).with_maximized(was.maximized);
     match was.at {
-        Some([x, y]) => v.with_position(pos2(point(x as f32), point(y as f32))),
-        None => v,
+        Some([x, y]) if on_a_screen([x, y], was.size) => v.with_position(pos2(point(x as f32), point(y as f32))),
+        // (On a screen that's not there now: wherever the system puts it.)
+        _ => v,
+    }
+}
+
+#[cfg(not(windows))]
+fn on_a_screen([x, y]: [i32; 2], size: [u32; 2]) -> bool {
+    crate::compact::on_a_screen(pos2(x as f32, y as f32), vec2(size[0] as f32, size[1] as f32))
+}
+
+/// (Windows' own is in `eframe::place`, where the window's made.)
+#[cfg(windows)]
+fn on_a_screen(_at: [i32; 2], _size: [u32; 2]) -> bool {
+    true
+}
+
+/// Where a maximized window goes back to (`back`), if that's on the screen it's maximized on (`on`: all of that one); on another, the middle of this one.
+/// Dragged to the top of another screen and maximized there, Windows says it goes back to where the drag began, and Pyr would open again on that one.
+fn on_this_screen(back: Rect, on: Option<Rect>) -> Rect {
+    match on {
+        Some(on) if on.is_positive() && !on.expand(1.0).contains(pos2(back.center().x, back.top() + 16.0)) => Rect::from_center_size(on.center(), back.size().min(on.size() * 0.9)),
+        _ => back,
     }
 }
 
@@ -81,6 +104,20 @@ pub struct Keeper {
     seen: Option<(Place, f64)>,
     /// What the window last said of itself, so it's only looked at when that's changed.
     said: Option<(Option<Rect>, egui::Vec2, bool, f32)>,
+    /// What's to be on the disk, and what's been put there: by one at a time, and always the newest there is, so an older one that was slow isn't what
+    /// stays.
+    to_write: Arc<Mutex<Option<Place>>>,
+    written: Arc<Mutex<Option<Place>>>,
+}
+
+/// Puts the newest of them on the disk, if it isn't there.
+fn put(dir: &Path, newest: &Mutex<Option<Place>>, written: &Mutex<Option<Place>>) {
+    let mut written = written.lock();
+    let newest = *newest.lock();
+    if let Some(p) = newest.filter(|_| *written != newest) {
+        write(dir, &p);
+        *written = newest;
+    }
 }
 
 impl Keeper {
@@ -111,7 +148,8 @@ impl Keeper {
             let px = |v: f32| (v * ppp).round();
             let place = if maximized {
                 // (What it goes back to: what the system says that is, or what it was before.)
-                match (before_maximized(), self.kept.or(self.seen.map(|s| s.0))) {
+                let on = outer.map(|r| Rect::from_min_max(pos2(px(r.left()), px(r.top())), pos2(px(r.right()), px(r.bottom()))));
+                match (before_maximized().map(|r| on_this_screen(r, on)), self.kept.or(self.seen.map(|s| s.0))) {
                     (Some(r), _) => Place { at: Some([r.left().round() as i32, r.top().round() as i32]), size: [r.width().round() as u32, r.height().round() as u32], scale, maximized },
                     (None, Some(was)) => Place { maximized, ..was },
                     (None, None) => Place { at: None, size: [px(crate::compact::FULL.x) as u32, px(crate::compact::FULL.y) as u32], scale, maximized },
@@ -133,15 +171,17 @@ impl Keeper {
             eframe::place::open(Some(opens(&place)));
         }
         // (Never the disk in a frame.)
-        let dir = self.dir.clone();
-        let _ = std::thread::Builder::new().name("pyr-window-place".into()).spawn(move || write(&dir, &place));
+        *self.to_write.lock() = Some(place);
+        let (dir, newest, written) = (self.dir.clone(), self.to_write.clone(), self.written.clone());
+        let _ = std::thread::Builder::new().name("pyr-window-place".into()).spawn(move || put(&dir, &newest, &written));
     }
 
     /// Pyr's closing: moved just before that, it's kept too.
     pub fn leave(&mut self) {
         if let Some((place, _)) = self.seen.filter(|(p, _)| Some(*p) != self.kept) {
             self.kept = Some(place);
-            write(&self.dir, &place);
+            *self.to_write.lock() = Some(place);
+            put(&self.dir, &self.to_write, &self.written);
         }
     }
 }
@@ -236,5 +276,23 @@ mod tests {
         // From a bigger screen: no bigger than the one that's there now.
         assert_eq!(how(Some([0, 0]), [3840, 2100]).1, [2560, 1440]);
         assert_eq!(fitted(Opens { at: None, size: [900, 700], maximized: true }, &[]), (None, [900, 700]));
+        // With its own screen gone it's as big as the main one lets it be, whichever's told of first.
+        let small_first = [[-1280, 0, 0, 720], [0, 0, 2560, 1440]];
+        assert_eq!(fitted(Opens { at: Some([5000, 0]), size: [1900, 1200], maximized: false }, &small_first), (None, [1900, 1200]));
+    }
+
+    /// Maximized on another screen than the one it goes back to: it opens on the one it was on.
+    #[test]
+    fn a_maximized_window_is_kept_on_its_own_screen() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let (first, second) = (rect(0.0, 0.0, 2560.0, 1400.0), rect(2560.0, 0.0, 1920.0, 1040.0));
+        let back = rect(300.0, 200.0, 1280.0, 800.0);
+        assert_eq!(on_this_screen(back, Some(first)), back);
+        assert_eq!(on_this_screen(back, None), back);
+        let moved = on_this_screen(back, Some(second));
+        assert!(second.contains_rect(moved) && moved.size() == back.size(), "{moved:?}");
+        // (One too big for it is made to fit.)
+        let big = on_this_screen(rect(10.0, 10.0, 2500.0, 1300.0), Some(second));
+        assert!(second.contains_rect(big) && big.width() > 1700.0, "{big:?}");
     }
 }

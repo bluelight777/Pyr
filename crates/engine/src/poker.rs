@@ -72,6 +72,58 @@ pub struct RabbitLive {
     pub at: Instant,
 }
 
+/// Things to be told of once, as the app shows them: it takes them a moment after it's read them, and one that comes in that moment is still told.
+#[derive(Clone, Debug)]
+pub struct Telling<T> {
+    here: Vec<T>,
+    /// How many there have been before those.
+    gone: u64,
+}
+
+impl<T> Default for Telling<T> {
+    fn default() -> Self {
+        Telling { here: Vec::new(), gone: 0 }
+    }
+}
+
+impl<T> Telling<T> {
+    pub fn tell(&mut self, it: T) {
+        self.here.push(it);
+    }
+
+    /// Those that haven't been told, `told` having been (it's all of them after).
+    pub fn new_since(&self, told: &mut u64) -> &[T] {
+        let all = self.gone + self.here.len() as u64;
+        // (Another count's: the server's been connected to again, and everything here is new.)
+        if *told < self.gone || *told > all {
+            *told = self.gone;
+        }
+        let new = &self.here[(*told - self.gone) as usize..];
+        *told = all;
+        new
+    }
+
+    /// Lets go of what's been told.
+    pub fn take(&mut self, told: u64) {
+        let n = told.saturating_sub(self.gone).min(self.here.len() as u64);
+        self.here.drain(..n as usize);
+        self.gone += n;
+    }
+}
+
+/// News for me from the casino, shown big.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// Said to the whole casino by who runs it.
+    Said { from: String, text: String },
+    /// Something given me: what, and what they wrote with it.
+    Gift { from: String, what: String, note: String },
+    /// A table's prize box, and who won it.
+    Box { name: String, what: String },
+    /// A table I had open was closed.
+    Closed { table: String },
+}
+
 /// Casino chat lines kept here.
 const CHAT_KEPT: usize = 300;
 
@@ -103,9 +155,9 @@ pub struct PokerState {
     /// Someone right-clicked at a table: how they've played, and their last hands.
     pub player: Option<(TableId, PlayerView)>,
     /// Experience, achievements and level-ups to celebrate (the app takes them).
-    pub gains: Vec<GainsView>,
+    pub gains: Telling<GainsView>,
     /// News to show big: a Game Master's gift to me, a prize box won.
-    pub notices: Vec<String>,
+    pub notices: Telling<Notice>,
     /// Pyr Poker's staff, when asked for.
     pub staff: Option<StaffView>,
     /// The whole staff log, when asked for (0.13.4), and how many times it's come (so a
@@ -458,7 +510,7 @@ impl PokerState {
                 }
                 self.me = Some(me);
                 if let Some(g) = gains {
-                    self.gains.push(g);
+                    self.gains.tell(g);
                 }
             }
             ToApp::Leaderboard { rows } => self.leaderboard = Some(rows),
@@ -521,8 +573,7 @@ impl PokerState {
                 pyr_poker::net::CmsRes::Access { owner, people } => self.cms.access = Some((owner, people)),
                 pyr_poker::net::CmsRes::Done { what } => self.cms.done.push(what),
             },
-            // (Big, and in a toast: as gifts are.)
-            ToApp::Announcement { from, text } => self.notices.push(format!("{from}, to the whole casino: {text}")),
+            ToApp::Announcement { from, text } => self.notices.tell(Notice::Said { from, text }),
             // (Taken where who's blocked is known: see the connection's `TableInvite`.)
             ToApp::TableInvite { from, table, name } => self.table_invites.push((table, from, name, now)),
             ToApp::Casino { res } => {
@@ -535,8 +586,7 @@ impl PokerState {
             }
             ToApp::Gifted { from, chips, item, note } => {
                 let what = prize_words(&PrizeView { chips, item, from: from.clone() });
-                let note = if note.is_empty() { String::new() } else { format!(": \u{201c}{note}\u{201d}") };
-                self.notices.push(format!("{from} gave you {what}{note}"));
+                self.notices.tell(Notice::Gift { from, what, note });
             }
             ToApp::Rabbit { table, hand, by, board, had } => {
                 if let Some(t) = self.tables.get_mut(&table) {
@@ -546,13 +596,13 @@ impl PokerState {
             ToApp::PrizeWon { table, name, prize, .. } => {
                 if let Some(t) = self.tables.get_mut(&table) {
                     t.view.prize = None;
-                    self.notices.push(format!("{name} won the prize box: {}", prize_words(&prize)));
+                    self.notices.tell(Notice::Box { name, what: prize_words(&prize) });
                 }
             }
             ToApp::Closed { table } => {
                 // (Said to whoever had it open, as 0.13.28 says it.)
                 if let Some(t) = self.tables.remove(&table) {
-                    self.notices.push(format!("{} was closed: the chips at it went back to whoever had them.", t.view.name));
+                    self.notices.tell(Notice::Closed { table: t.view.name });
                 }
                 if let Some(l) = &mut self.lobby {
                     l.retain(|t| t.id != table);
@@ -1098,6 +1148,30 @@ mod tests {
 
     /// A room as the server runs it, and this Pyr following along as "alice": every hand's
     /// shuffle checks out, her seed included.
+    /// Told once each, whatever comes between their being read and being let go of, and afresh when the server's been connected to again.
+    #[test]
+    fn everything_is_told_once() {
+        let (mut q, mut told) = (Telling::default(), 0u64);
+        assert!(q.new_since(&mut told).is_empty());
+        q.tell(1);
+        assert_eq!(q.new_since(&mut told), [1]);
+        assert!(q.new_since(&mut told).is_empty(), "the next frame, before it's let go of");
+        // One more comes before the first's let go of.
+        let upto = told;
+        q.tell(2);
+        q.take(upto);
+        assert_eq!(q.new_since(&mut told), [2]);
+        q.take(told);
+        q.take(told);
+        q.tell(3);
+        q.tell(4);
+        assert_eq!(q.new_since(&mut told), [3, 4]);
+        // A new connection: a count of its own.
+        let mut q = Telling::default();
+        q.tell(5);
+        assert_eq!(q.new_since(&mut told), [5]);
+    }
+
     #[test]
     fn every_shuffle_checks_out_from_the_players_side() {
         let mut room = Room::new(1, "T", "alice", Rules::holdem(5, 10, 3), BuyIn::default()).unwrap();

@@ -16,14 +16,25 @@ const FILE: &str = "update-held.json";
 /// A release that wasn't let in is tried again after this long. (Windows may show a notice of its own each time.)
 const AGAIN: i64 = 24 * 60 * 60;
 
-/// The release Windows wouldn't open on this PC, and when it was last tried (seconds since 1970).
+/// What's said where the new Pyr can't be opened for this.
+pub const REFUSED: &str = "Windows won't open the new Pyr yet: it's brand new, and Smart App Control only lets in programs Microsoft already knows";
+
+/// The last release that was tried on this PC, once its Windows has turned one away, and when that was (seconds since 1970).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Held {
     pub version: String,
     pub tried: i64,
+    /// Windows lets it in. (It's still a PC to ask first, for the release after it.)
+    #[serde(default)]
+    pub let_in: bool,
 }
 
 impl Held {
+    /// `version` was tried now, and Windows did or didn't let it in.
+    pub fn now(version: &str, now: i64, let_in: bool) -> Held {
+        Held { version: version.to_string(), tried: now, let_in }
+    }
+
     pub fn read(dir: &Path) -> Option<Held> {
         serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok()
     }
@@ -32,10 +43,6 @@ impl Held {
         if let Ok(b) = serde_json::to_vec(self) {
             let _ = std::fs::write(dir.join(FILE), b);
         }
-    }
-
-    pub fn forget(dir: &Path) {
-        let _ = std::fs::remove_file(dir.join(FILE));
     }
 }
 
@@ -54,6 +61,7 @@ pub enum Found {
 pub fn found(held: Option<&Held>, version: &str, now: i64, asked: bool) -> Found {
     match held {
         None => Found::Offer,
+        Some(h) if h.version == version && h.let_in => Found::Offer,
         // (Another release than the one that was turned away, or a clock that's been put back.)
         Some(h) if h.version != version || asked || now - h.tried >= AGAIN || now < h.tried => Found::TryFirst,
         Some(_) => Found::Wait,
@@ -116,13 +124,17 @@ mod tests {
     #[test]
     fn a_pc_that_turned_one_away_is_asked_first() {
         let day = 24 * 60 * 60;
-        let held = Held { version: "0.16.30".into(), tried: 1_000_000 };
+        let held = Held::now("0.16.30", 1_000_000, false);
         assert_eq!(found(None, "0.16.30", 0, false), Found::Offer);
         assert_eq!(found(Some(&held), "0.16.30", 1_000_000 + day - 1, false), Found::Wait);
         assert_eq!(found(Some(&held), "0.16.30", 1_000_000 + day, false), Found::TryFirst);
         assert_eq!(found(Some(&held), "0.16.30", 1_000_010, true), Found::TryFirst, "they asked");
         assert_eq!(found(Some(&held), "0.16.31", 1_000_010, false), Found::TryFirst, "another release");
         assert_eq!(found(Some(&held), "0.16.30", 5, false), Found::TryFirst, "the clock was put back");
+        // Let in in the end: offered. The one after it's tried first again: the PC's the same.
+        let let_in = Held::now("0.16.30", 1_000_000, true);
+        assert_eq!(found(Some(&let_in), "0.16.30", 1_000_010, false), Found::Offer);
+        assert_eq!(found(Some(&let_in), "0.16.31", 1_000_010, false), Found::TryFirst);
     }
 
     #[test]
@@ -130,14 +142,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pyr-held-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(Held::read(&dir), None);
-        let held = Held { version: "0.16.30".into(), tried: 77 };
+        let held = Held::now("0.16.30", 77, true);
         held.keep(&dir);
         assert_eq!(Held::read(&dir), Some(held));
         std::fs::write(dir.join(FILE), b"not that").unwrap();
         assert_eq!(Held::read(&dir), None);
-        Held::forget(&dir);
-        assert!(!dir.join(FILE).exists());
-        std::fs::remove_dir(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Alpha's own error is one of those; a file that's missing, busy or not a program isn't.
@@ -150,6 +160,7 @@ mod tests {
         assert_eq!(refuses(&std::io::Error::from_raw_os_error(4551)), cfg!(windows));
         let said = words("0.16.30");
         assert!(said.contains("0.16.30") && !said.contains("4551") && !said.contains("policy"));
+        assert!(!REFUSED.ends_with('.'), "it's put in a sentence");
     }
 
     /// This very program would open here, and trying it runs none of it (these tests would all start again inside themselves).

@@ -1574,6 +1574,7 @@ impl PyrApp {
                                     crate::update::Checked::UpToDate => ("You have the newest Pyr.".to_string(), theme::ONLINE()),
                                     crate::update::Checked::Found(v) => (format!("Pyr {v} is out."), theme::EMBER2()),
                                     crate::update::Checked::Held(v) => (crate::held::words(v), theme::MUTED()),
+                                    crate::update::Checked::Trying(v) => (format!("Pyr {v} is out. Windows is being asked whether it'll open it on this PC."), theme::EMBER2()),
                                     crate::update::Checked::Failed(e) => (format!("Couldn't check: {e}"), theme::LIVE()),
                                 };
                                 ui.label(RichText::new(text).size(13.0).color(color));

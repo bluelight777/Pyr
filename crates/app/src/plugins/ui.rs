@@ -31,8 +31,13 @@ const SKINS_URL: &str = "https://github.com/bluelight777/pyr/tree/main/skins";
 /// screen, in a few steps (so a card's thumbnail and a page-wide picture of the same skin are
 /// each sharp, and kept apart).
 pub(crate) fn picture_side(ctx: &egui::Context, size: egui::Vec2) -> u32 {
-    let px = size.x.max(size.y) * ctx.pixels_per_point();
-    [256u32, 512, 1024, 2048].into_iter().find(|s| *s as f32 >= px).unwrap_or(2048)
+    side_for(size, ctx.pixels_per_point())
+}
+
+/// (One of the steps is a card's own copy, `pictures::CARD`: past 512 it was 1024, for which the whole picture was unpacked.)
+fn side_for(size: egui::Vec2, ppp: f32) -> u32 {
+    let px = size.x.max(size.y) * ppp;
+    [256u32, 512, super::pictures::CARD, 1024, 2048].into_iter().find(|s| *s as f32 >= px).unwrap_or(2048)
 }
 
 /// What a skin's picture is called once it's unpacked. (Another picture for the same skin is another.)
@@ -658,8 +663,13 @@ impl PyrApp {
 
     pub(crate) fn plugin_icon(&mut self, ui: &mut egui::Ui, id: &str, kind: Kind, side: f32) {
         let (r, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
-        let bytes = self.plugins.icons.get(id).map(|h| h.whole.clone());
         let key = format!("plugin-icon:{id}");
+        if self.images.failed(&key) {
+            // (Damaged on the disk: it's got again.)
+            self.images.forget(&key);
+            self.plugins.lost_picture(id);
+        }
+        let bytes = self.plugins.icons.get(id).map(|h| h.whole.clone());
         let tex = bytes.and_then(|b| self.images.get(ui.ctx(), &key, Some(b), 128).frame(0.0));
         match tex {
             Some((tex, _)) => {

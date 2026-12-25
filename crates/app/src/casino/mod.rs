@@ -14,6 +14,7 @@ pub mod bigwin;
 pub mod rise;
 pub mod rltable;
 pub mod minis;
+pub mod news;
 pub mod row;
 pub mod row_styles;
 pub mod stake;
@@ -848,6 +849,17 @@ impl PyrApp {
             self.dom_table_leave();
         }
         let c = &s.poker.casino;
+        // (0.16.29) What there's room for between the way back and what's always there (the five buttons at the right, and my chips): on a narrow bar the
+        // embers go first, then the words of what's been checked, then those of the invitation. They were painted over the way back.
+        let streaming = self.streamer_mode();
+        let (letters, ph) = if streaming { (24.0, 44.0) } else { (19.0, 40.0) };
+        let held = self.poker.casino.hold.map_or(0, |h| h.0);
+        let mine = 56.0 + chips_text(held.max(chips_now(s))).len() as f32 * letters * 0.57;
+        let table = self.casino_invite_table(s, game);
+        let problems = !c.problems.is_empty();
+        let checked = if problems { format!("⚠ {} round{} didn't check out", c.problems.len(), if c.problems.len() == 1 { "" } else { "s" }) } else { format!("✓ {} checked", chips_text(c.checked)) };
+        let checked = p.layout_no_wrap(checked, theme::bold_font(14.5), if problems { col::LOSE } else { col::WIN });
+        let fits = bar_fits(bar.width(), mine, checked.size().x, table.is_some());
         let mut x = bar.right() - 12.0;
         let mut button = |ui: &mut egui::Ui, w: f32, on: bool, tip: &str| -> (egui::Response, Rect, Color32) {
             let r = Rect::from_min_size(pos2(x - w, bar.top() + 9.0), vec2(w, 38.0));
@@ -891,19 +903,27 @@ impl PyrApp {
         }
         self.size_menu(ui.ctx(), r);
         // How many rounds this Pyr checked.
-        let problems = !c.problems.is_empty();
-        let text = if problems { format!("⚠ {} round{} didn't check out", c.problems.len(), if c.problems.len() == 1 { "" } else { "s" }) } else { format!("✓ {} checked", chips_text(c.checked)) };
-        let text = p.layout_no_wrap(text, theme::bold_font(14.5), if problems { col::LOSE } else { col::WIN });
-        let w = 26.0 + text.size().x;
-        let (resp, r, _) = button(ui, w, false, "Every round is played from the house's secret seed and one from your Pyr. Afterwards the house shows its seed, and your Pyr plays the round again to be sure. Click to see how.");
-        p.galley(r.center() - text.size() / 2.0, text, col::WIN);
+        let words = "Every round is played from the house's secret seed and one from your Pyr. Afterwards the house shows its seed, and your Pyr plays the round again to be sure. Click to see how.";
+        let tip = if fits.checked { words.to_string() } else { format!("{}. {words}", checked.text().trim_start_matches(['✓', '⚠', ' '])) };
+        let (resp, r, _) = button(ui, if fits.checked { 26.0 + checked.size().x } else { 40.0 }, false, &tip);
+        if fits.checked {
+            p.galley(r.center() - checked.size() / 2.0, checked, col::WIN);
+        } else if problems {
+            crate::icons::alert(&p, r.shrink(11.0), col::LOSE);
+        } else {
+            crate::icons::tick(&p, r.shrink(11.0), col::WIN);
+        }
         if resp.clicked() {
             self.poker.casino.fairness_open = true;
         }
         // At a table: invite someone to it (0.13.6).
-        if let Some(table) = self.casino_invite_table(s, game) {
-            let (resp, r, ink) = button(ui, 98.0, false, "Invite someone here to this table");
-            p.text(r.center(), Align2::CENTER_CENTER, "+ Invite", theme::bold_font(15.0), ink);
+        if let Some(table) = table {
+            let (resp, r, ink) = button(ui, if fits.invite { 98.0 } else { 40.0 }, false, "Invite someone here to this table");
+            if fits.invite {
+                p.text(r.center(), Align2::CENTER_CENTER, "+ Invite", theme::bold_font(15.0), ink);
+            } else {
+                crate::icons::add_person(&p, r.shrink(10.0), ink);
+            }
             self.invite_list(&resp, s, table);
         }
         // My chips: a bet comes off at once; a win goes on as the round settles, counting up.
@@ -930,17 +950,17 @@ impl PyrApp {
             _ => target as f64,
         };
         cu.shown_chips = Some(shown);
-        let t = chips_text(shown.round() as u64);
+        // (Millions as "12.3M" where there's no room for all of it.)
+        let said = |n: u64| if fits.short { crate::poker::cards::chips_short(n) } else { chips_text(n) };
+        let t = said(shown.round() as u64);
         // (Bigger in streamer mode: the bankroll is what a stream's viewers watch.)
-        let streaming = self.streamer_mode();
-        let (fs, ph) = if streaming { (24.0, 44.0) } else { (19.0, 40.0) };
-        let w = 56.0 + chips_text(target.max(real)).len() as f32 * fs * 0.57;
+        let w = 56.0 + said(target.max(real)).len() as f32 * letters * 0.57;
         let r = Rect::from_min_size(pos2(x - w, bar.center().y - ph / 2.0), vec2(w, ph));
         let counting = (shown.round() as u64) < target;
         look::fill(&p, r, ph / 2.0, 1, |_, y| mix(Color32::from_rgb(10, 6, 7), Color32::from_rgb(32, 21, 19), y));
         look::gold_rim(&p, r, ph / 2.0, 1.25, if counting { 1.0 } else { 0.15 });
         flat_chip(&p, r.left_center() + vec2(22.0, -1.0), 13.0, 1_000, false);
-        p.text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, t, theme::bold_font(fs), if counting { col::WIN } else { col::GOLD2 });
+        p.text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, t, theme::bold_font(letters), if counting { col::WIN } else { col::GOLD2 });
         let bal = r;
         // Streamer mode: how the session's going, since streamer mode came on (chips up or
         // down), beside the balance.
@@ -957,18 +977,25 @@ impl PyrApp {
                 let text = format!("SESSION {}{}", if d > 0 { "+" } else if d < 0 { "−" } else { "" }, chips_text(d.unsigned_abs()));
                 let sw = 30.0 + text.chars().count() as f32 * 9.0;
                 let sr = Rect::from_min_size(pos2(r.left() - 10.0 - sw, bar.center().y - 17.0), vec2(sw, 34.0));
-                let color = if d > 0 { col::WIN } else if d < 0 { col::LOSE } else { col::MUTED };
-                p.rect_filled(sr, theme::r(17), Color32::from_black_alpha(140));
-                p.rect_stroke(sr, theme::r(17), Stroke::new(1.0f32, color.gamma_multiply(0.6)), StrokeKind::Inside);
-                p.text(sr.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), color);
-                Rect::from_min_max(sr.min, r.max)
+                if sr.left() < back.right() + 10.0 {
+                    // (No room for it on so narrow a bar.)
+                    r
+                } else {
+                    let color = if d > 0 { col::WIN } else if d < 0 { col::LOSE } else { col::MUTED };
+                    p.rect_filled(sr, theme::r(17), Color32::from_black_alpha(140));
+                    p.rect_stroke(sr, theme::r(17), Stroke::new(1.0f32, color.gamma_multiply(0.6)), StrokeKind::Inside);
+                    p.text(sr.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), color);
+                    Rect::from_min_max(sr.min, r.max)
+                }
             }
             _ => r,
         };
         // My embers on the Bonfire, beside the balance.
-        let r = {
+        let r = if fits.embers {
             let left = self.bonfire_pill(&p, s, r.left() - 8.0, bar.center().y);
             Rect::from_min_max(pos2(left, r.top()), r.max)
+        } else {
+            r
         };
         // The game's name and what it is, in the room left of the balance (cut short in a
         // narrow window rather than running under it).
@@ -1010,12 +1037,8 @@ impl PyrApp {
                 p.text(pill.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), col::WIN.gamma_multiply(a));
             }
         }
-        // Esc and F11.
-        let (esc, f11) = ui.ctx().input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F11)));
-        if esc && self.poker.casino.fullscreen && self.poker.casino.stream_menu.is_none() {
-            self.poker.casino.fullscreen = false;
-        }
-        if f11 {
+        // F11. (Esc leaves it too, once it's shut whatever else it shuts: see `casino_stage`.)
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::F11)) {
             self.poker.casino.fullscreen = !self.poker.casino.fullscreen;
         }
     }
@@ -1270,10 +1293,10 @@ impl PyrApp {
             return false;
         }
         let server = server.expect("checked");
-        let menu_open = self.poker.casino.stream_menu.is_some();
+        // (Esc shuts a dialog of Pyr's, or a menu, first; and what's open on the page has had it by the time that's drawn.)
+        let first = self.ui.dialog.is_some() || ctx.memory(|m| m.top_modal_layer()).is_some() || egui::Popup::is_any_open(ctx);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(col::NIGHT)).show(ctx, |ui| self.casino_page(ui, st, &server, acts));
-        // (Esc closes the streaming menu first.)
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !menu_open {
+        if !first && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.poker.casino.fullscreen {
                 self.poker.casino.fullscreen = false;
             } else if staged {
@@ -1361,9 +1384,66 @@ impl PyrApp {
             });
         // Closed by a click anywhere else.
         let clicked_away = ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p));
-        if clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if clicked_away || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.poker.casino.stream_menu = None;
         }
+    }
+}
+
+/// What's on a game's bar besides the way back, the five buttons and my chips: see `casino_top_bar`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct BarFits {
+    embers: bool,
+    /// The words of what's been checked, and of inviting somebody (not their pictures alone).
+    checked: bool,
+    invite: bool,
+    /// My chips, as "12.3M".
+    short: bool,
+}
+
+/// For a bar `width` wide, with `mine` for my chips, `checked` for those words, and somebody to invite (`table`).
+fn bar_fits(width: f32, mine: f32, checked: f32, table: bool) -> BarFits {
+    // (The way back, 12 in and 106 wide; from the other end the buttons, 40 wide and 8 apart; and a little room between.)
+    let room = width - 118.0 - 12.0 - 12.0 - 5.0 * 48.0 - mine;
+    let (words, tick) = (26.0 + checked + 8.0, 48.0);
+    let (asks, plus) = if table { (106.0, 48.0) } else { (0.0, 0.0) };
+    BarFits { embers: room >= words + asks + 104.0, checked: room >= words + asks, invite: room >= tick + asks, short: room < tick + plus }
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+
+    /// Everything on a game's bar is beside everything else, from the narrowest page there is, whatever my chips come to; and more of it's there the wider
+    /// it is.
+    #[test]
+    fn a_games_bar_never_runs_over_itself() {
+        let long = |n: usize| 56.0 + n as f32 * 19.0 * 0.57;
+        for table in [false, true] {
+            for digits in [1, 7, 10, 13] {
+                let mut before = 0;
+                for w in (628..1700).step_by(4) {
+                    let (w, words) = (w as f32, 92.0);
+                    let f = bar_fits(w, long(digits), words, table);
+                    let mut from_right = 12.0 + 5.0 * 48.0;
+                    from_right += if f.checked { 26.0 + words + 8.0 } else { 48.0 };
+                    if table {
+                        from_right += if f.invite { 106.0 } else { 48.0 };
+                    }
+                    from_right += if f.short { long(5) } else { long(digits) };
+                    if f.embers {
+                        from_right += 104.0;
+                    }
+                    assert!(118.0 + from_right <= w, "{f:?} is {} on a bar {w} wide", 118.0 + from_right);
+                    let much = f.embers as u8 + f.checked as u8 + f.invite as u8 + !f.short as u8;
+                    assert!(much >= before, "less on a wider bar, at {w}");
+                    before = much;
+                }
+                assert_eq!(before, 4);
+            }
+        }
+        // (Pyr's window as it first opens, at a table with a hundred thousand chips: all but nothing's missing.)
+        assert!(bar_fits(968.0, long(7), 92.0, true).embers);
     }
 }
 

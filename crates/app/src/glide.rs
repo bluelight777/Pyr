@@ -31,6 +31,12 @@ struct On {
     drawn: u64,
 }
 
+/// A list that glides. What's scrolled in a pass of it is scrolled by the pass's end: left to itself, egui keeps it for some frames later as where to
+/// be then (over whatever's come into the list since), and as far past the list's end as it likes, all of which has to be come back from.
+pub fn list() -> egui::ScrollArea {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).animated(false)
+}
+
 /// How fast it goes (points a second, down is more than nothing) with the pointer `far` under where it was clicked.
 fn speed(far: f32) -> f32 {
     let d = far.abs() - STILL;
@@ -47,6 +53,11 @@ impl Glide {
             return;
         }
         raw.events.retain(|e| match e {
+            // (Down again without having come up: that was heard by nobody, and this one's a press like any other.)
+            Event::PointerButton { button, pressed: true, .. } if self.on.is_none() && self.ended_by == Some(*button) => {
+                self.ended_by = None;
+                true
+            }
             Event::PointerButton { button, pressed: true, .. } if self.on.is_some() => {
                 self.on = None;
                 self.ended_by = Some(*button);
@@ -74,16 +85,22 @@ impl Glide {
         });
     }
 
-    /// At the end of what's in a list that scrolls (`salt`: which one).
+    /// Where the middle button's just gone down in the list `ui` is in, if it's there and nothing's over it.
+    pub fn pressed(ui: &egui::Ui) -> Option<Pos2> {
+        let ctx = ui.ctx();
+        ctx.input(|i| i.pointer.button_pressed(PointerButton::Middle))
+            .then(|| ctx.pointer_latest_pos())?
+            .filter(|q| ui.clip_rect().contains(*q) && ctx.layer_id_at(*q).is_none_or(|l| l == ui.layer_id()))
+    }
+
+    /// At the end of what's in a list that scrolls (`salt`: which one). It's on whatever's under the pointer, a picture or a channel too: nothing in
+    /// Pyr's lists is pressed by that button but a link in a message, which the chat sees to.
     pub fn here(&mut self, ui: &mut egui::Ui, salt: impl std::hash::Hash) {
-        let (ctx, view, list) = (ui.ctx().clone(), ui.clip_rect(), Id::new(("glide", salt)));
+        let (ctx, list) = (ui.ctx().clone(), Id::new(("glide", salt)));
         let pass = ctx.cumulative_pass_nr();
         let pointer = ctx.pointer_latest_pos();
         if self.on.is_none()
-            && ctx.input(|i| i.pointer.button_pressed(PointerButton::Middle))
-            && let Some(from) = pointer.filter(|q| view.contains(*q) && ctx.layer_id_at(*q).is_none_or(|l| l == ui.layer_id()))
-            // (A link opens in the browser by the middle button.)
-            && ctx.output(|o| o.cursor_icon) != CursorIcon::PointingHand
+            && let Some(from) = Glide::pressed(ui)
         {
             self.on = Some(On { list, from, held: true, went: false, over: 0.0, drawn: pass });
             // (A list's also dragged about by whatever button's down on it, the other way.)
@@ -93,7 +110,10 @@ impl Glide {
         on.drawn = pass;
         let far = pointer.map_or(0.0, |q| q.y - on.from.y);
         on.went |= on.held && far.abs() > STILL;
-        on.over += speed(far) * ctx.input(|i| i.stable_dt).min(0.05);
+        // (Once a frame, however many passes it takes.)
+        if ctx.current_pass_index() == 0 {
+            on.over += speed(far) * ctx.input(|i| i.stable_dt).min(0.05);
+        }
         let by = on.over.trunc();
         if by != 0.0 {
             on.over -= by;
@@ -145,9 +165,9 @@ mod tests {
                     if !self.shown {
                         return;
                     }
-                    let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let out = list().show(ui, |ui| {
                         for i in 0..400 {
-                            self.clicks += u32::from(ui.button(format!("line {i}")).clicked());
+                            self.clicks += u32::from(ui.button(format!("line {i}")).on_hover_cursor(CursorIcon::PointingHand).clicked());
                         }
                         self.glide.here(ui, "long");
                     });
@@ -213,6 +233,47 @@ mod tests {
             l.button(PointerButton::Primary, false, at.0, y);
         }
         assert!(l.clicks > clicks, "the next click's a click");
+    }
+
+    /// It begins on anything in the list, one with a hand over it too; and a click whose letting go was never heard doesn't spoil the next.
+    #[test]
+    fn it_begins_on_whats_under_the_pointer() {
+        let mut l = long();
+        for y in [100.0, 106.0, 112.0] {
+            l.at(20.0, y);
+            l.wait(1);
+            l.button(PointerButton::Middle, true, 20.0, y);
+            l.button(PointerButton::Middle, false, 20.0, y);
+            l.at(20.0, y + 80.0);
+            assert!(l.wait(10) > 20.0, "at {y}");
+            // Ended by a click that's let go of outside the window.
+            l.button(PointerButton::Primary, true, 20.0, y);
+            assert_eq!(l.wait(5), 0.0);
+        }
+        let clicks = l.clicks;
+        for y in [100.0, 106.0, 112.0] {
+            l.at(20.0, y);
+            l.button(PointerButton::Primary, true, 20.0, y);
+            l.button(PointerButton::Primary, false, 20.0, y);
+        }
+        assert!(l.clicks > clicks, "the next click's a click");
+        assert!(!l.ctx.input(|i| i.pointer.any_down()), "and nothing's held");
+    }
+
+    /// Held against either end of its list, it turns back at once.
+    #[test]
+    fn it_turns_back_at_once_from_an_end() {
+        let mut l = long();
+        l.at(300.0, 200.0);
+        l.button(PointerButton::Middle, true, 300.0, 200.0);
+        l.button(PointerButton::Middle, false, 300.0, 200.0);
+        for (into, back) in [(90.0, 260.0), (395.0, 140.0)] {
+            l.at(300.0, into);
+            l.wait(400);
+            assert_eq!(l.wait(20), 0.0, "it's at the end");
+            l.at(300.0, back);
+            assert!(l.wait(3).abs() > 1.0, "and goes back at once, from {into} to {back}");
+        }
     }
 
     /// Held down and moved, it's over as it's let go. The wheel, a key and the list going away end it too.

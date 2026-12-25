@@ -86,6 +86,14 @@ pub fn forget() {
     }
 }
 
+/// Lets go of what hasn't been drawn for a while (told now and then while the casino's not on the screen: nobody asks for a picture then).
+pub fn rest() {
+    if let Ok(mut s) = shelf().lock() {
+        let now = Instant::now();
+        s.slots.retain(|_, slot| !matches!(slot, Slot::Ready(_, used) if now.duration_since(*used) > UNUSED_FOR));
+    }
+}
+
 /// One of the pictures as a texture; none while it's still being made (it's drawn again when it's there).
 fn tex(ctx: &egui::Context, key: &str, cut: Cut) -> Option<TextureHandle> {
     let (key, ..) = *art(key)?;

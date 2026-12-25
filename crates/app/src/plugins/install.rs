@@ -204,6 +204,26 @@ fn kept(home: &Path, f: &pyr_proto::library::File) -> Option<Vec<u8>> {
     (sha256_hex(&bytes) == f.sha256).then_some(bytes)
 }
 
+/// Moves what's in the folder `old` and never came from the Library (`came`: what did, the last time) to where it was in `home`, the new version's. What's
+/// there already stays as it is.
+fn bring_over(old: &Path, home: &Path, at: &str, came: &std::collections::HashSet<String>) {
+    for e in std::fs::read_dir(old.join(at)).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let path = if at.is_empty() { name } else { format!("{at}/{name}") };
+        let folder = e.file_type().is_ok_and(|t| t.is_dir());
+        if folder && (home.join(&path).is_dir() || came.iter().any(|c| c.starts_with(&format!("{path}/")))) {
+            // (Some of what's in it came with it.)
+            bring_over(old, home, &path, came);
+        } else if !came.contains(&path) && !home.join(&path).exists() {
+            let to = home.join(&path);
+            let moved = to.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::rename(e.path(), &to));
+            if let Err(e) = moved {
+                tracing::warn!("couldn't keep {}: {e}", to.display());
+            }
+        }
+    }
+}
+
 /// Saves a file into the folder being made (a program's own file able to run).
 fn save(staging: &Path, entry: &Entry, path: &str, bytes: &[u8]) -> Result<(), String> {
     let at = staging.join(path);
@@ -337,6 +357,11 @@ pub fn install(dir: &Path, index_url: &str, entry: &Entry, mut progress: impl Fn
         let _ = std::fs::rename(&old, &home);
         let _ = std::fs::remove_dir_all(&staging);
         return Err(format!("couldn't install it: {e}"));
+    }
+    // (0.16.29: what it's kept there itself, a saved game or its settings, stays with it. An update took it all, and now a damaged program's files are
+    // got again without anybody asking.)
+    if let Some(was) = Installed::load(dir).get(&entry.id) {
+        bring_over(&old, &home, "", &was.files.iter().map(|f| f.path.clone()).collect());
     }
     let _ = std::fs::remove_dir_all(&old);
     // (Wine's own C: drive for Pyr's programs, set up now the first time: it takes a while.)
@@ -733,6 +758,47 @@ mod tests {
         uninstall(&dir, "tool").unwrap();
         assert!(!dir.join("tool").exists());
         assert!(uninstall(&dir, "../x").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// (0.16.29) What an app keeps in its own folder stays when it's updated or got again; what came with the version before and not with this one goes.
+    #[test]
+    fn what_an_app_keeps_stays_with_it() {
+        let dir = super::super::library::temp_dir("install-keeps");
+        let (exe, dll) = (b"the program".to_vec(), b"a library".to_vec());
+        let url = serve(vec![("/library/files/tool/tool.exe".into(), exe.clone()), ("/library/files/tool/lib/helper.dll".into(), dll.clone())]);
+        let both = program(vec![file("tool.exe", &exe), file("lib/helper.dll", &dll)]);
+        let put = |e: &Entry| {
+            let p = install(&dir, &url, e, |_, _| {}).unwrap();
+            let mut l = Installed::load(&dir);
+            l.put(p);
+            l.save(&dir).unwrap();
+        };
+        put(&both);
+        let own = [("save.dat", "level 9"), ("lib/cache/a.bin", "made here"), ("data/deep/b.txt", "and this"), ("lib/mine.txt", "beside theirs")];
+        let write = |path: &str, what: &str| {
+            let at = dir.join("tool").join(path);
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, what).unwrap();
+        };
+        own.iter().for_each(|(p, w)| write(p, w));
+        let all_there = |when: &str| {
+            for (p, w) in own {
+                assert_eq!(std::fs::read_to_string(dir.join("tool").join(p)).ok().as_deref(), Some(w), "{p}, {when}");
+            }
+        };
+        // Its program's gone and its library's been changed: got again.
+        std::fs::remove_file(dir.join("tool/tool.exe")).unwrap();
+        write("lib/helper.dll", "tampered");
+        put(&both);
+        all_there("got again");
+        assert_eq!(std::fs::read(dir.join("tool/lib/helper.dll")).unwrap(), dll);
+        assert_eq!(std::fs::read(dir.join("tool/tool.exe")).unwrap(), exe);
+        // A version without the library: that goes, though it had been changed.
+        write("lib/helper.dll", "tampered");
+        put(&program(vec![file("tool.exe", &exe)]));
+        all_there("updated");
+        assert!(!dir.join("tool/lib/helper.dll").exists() && !dir.join("tool.old").exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 

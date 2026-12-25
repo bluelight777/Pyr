@@ -1191,7 +1191,7 @@ impl PyrApp {
         } else {
             [format!("Ante {} · cover doubles up to:", chips_text(v.ante)), "Cover doubles up to:".to_string(), "Cover:".to_string()]
                 .into_iter()
-                .find(|w| p.layout_no_wrap(w.clone(), theme::bold_font(15.0), col::TEXT).size().x <= room)
+                .find(|w| p.layout_no_wrap(w.clone(), theme::bold_font(17.0), col::TEXT).size().x <= room)
                 .unwrap_or_default()
         };
         say(words, if settled { col::MUTED } else { col::TEXT });

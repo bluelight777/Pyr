@@ -43,15 +43,51 @@ pub struct Made {
 pub enum Undo {
     #[cfg_attr(not(windows), allow(dead_code))]
     Files(pyr_parts::Placed),
+    /// (0.16.29) The whole setup, which sets the program there was aside as it goes in: Pyr's folder.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Setup(PathBuf),
     /// Pyr in your home folder: the version `current` pointed at before.
     #[cfg(target_os = "linux")]
     Folder { root: PathBuf, before: String },
 }
 
+/// The program there was before a setup went in, from where the setup put it aside to where it was. (It's this very one, and it's running: it can be
+/// copied, and nothing's taken away before its copy is whole.)
+fn setup_back(dir: &Path) -> Result<(), String> {
+    let (there, aside, copy) = (dir.join("pyr.exe"), dir.join("pyr.exe.old"), dir.join("pyr.exe.back"));
+    if !aside.is_file() {
+        return Err("the Pyr before it isn't there any more".into());
+    }
+    std::fs::copy(&aside, &copy).map_err(|e| format!("couldn't copy the Pyr before it: {e}"))?;
+    if std::fs::rename(&copy, &there).is_err() {
+        // (Something's holding the new one: it's moved out of the way.)
+        let away = dir.join("pyr.exe.new");
+        let _ = std::fs::remove_file(&away);
+        std::fs::rename(&there, &away).and_then(|_| std::fs::rename(&copy, &there)).map_err(|e| format!("couldn't put the Pyr before it back: {e}"))?;
+    }
+    Ok(())
+}
+
 impl Undo {
+    /// What takes back what a setup's just put in, if it left this Pyr beside it.
+    pub fn of_the_setup() -> Option<Undo> {
+        if !cfg!(windows) {
+            return None;
+        }
+        let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        dir.join("pyr.exe.old").is_file().then_some(Undo::Setup(dir))
+    }
+
     pub fn back(self) -> Result<(), String> {
         match self {
             Undo::Files(placed) => placed.undo(),
+            Undo::Setup(dir) => {
+                setup_back(&dir)?;
+                // (The setup had put its own version there.)
+                #[cfg(windows)]
+                list_this_version(&dir);
+                Ok(())
+            }
             #[cfg(target_os = "linux")]
             Undo::Folder { root, before } => {
                 crate::home_install::go_back(&root, &before)?;
@@ -131,6 +167,11 @@ impl Made {
         if new.is_file() { new } else { self.home.join(PROGRAM) }
     }
 
+    /// Whether they're still where they were made.
+    pub fn is_here(&self) -> bool {
+        self.new.is_dir()
+    }
+
     /// The new files in their places, all of them or (an error) none; what puts it back.
     pub fn put_in_place(&self) -> Result<Option<Undo>, String> {
         let start = Instant::now();
@@ -191,7 +232,7 @@ pub fn tidy(age: Duration) {
 #[cfg(windows)]
 pub fn after_an_update() {
     let Ok(exe) = std::env::current_exe() else { return };
-    let mut left: Vec<PathBuf> = [exe.with_extension("exe.old")].into_iter().filter(|p| p.exists()).collect();
+    let mut left: Vec<PathBuf> = ["exe.old", "exe.new"].map(|e| exe.with_extension(e)).into_iter().filter(|p| p.exists()).collect();
     if let Some(dir) = installed() {
         left.extend(pyr_parts::leftovers(&dir.join(pyr_parts::WORK), Duration::ZERO));
         list_this_version(&dir);
@@ -236,6 +277,51 @@ fn list_this_version(dir: &Path) {
         tracing::info!("Windows' list of installed programs says Pyr {version} now");
     } else {
         tracing::info!("couldn't bring Windows' list of installed programs up to date: {r:?}");
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+
+    /// (0.16.29) A setup that Windows let in has put in a Pyr that Windows won't open: the one before it goes back where it was, still running from
+    /// where the setup put it aside, and it's all there at every moment. With none put aside, what's there stays.
+    #[test]
+    fn what_a_setup_put_in_goes_back_out() {
+        let dir = std::env::temp_dir().join(format!("pyr-setup-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (there, aside) = (dir.join("pyr.exe"), dir.join("pyr.exe.old"));
+        std::fs::write(&there, b"the new one").unwrap();
+        assert!(Undo::Setup(dir.clone()).back().is_err());
+        assert_eq!(std::fs::read(&there).unwrap(), b"the new one");
+        // (On Windows, a program that runs all through it, as Pyr does.)
+        #[cfg(windows)]
+        let (before, mut running) = {
+            let ping = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/PING.EXE");
+            std::fs::copy(ping, &there).unwrap();
+            let running = std::process::Command::new(&there).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            let before = std::fs::read(&there).unwrap();
+            assert!(std::fs::remove_file(&there).is_err(), "it's running");
+            std::fs::rename(&there, &aside).unwrap();
+            std::fs::write(&there, b"the new one").unwrap();
+            (before, running)
+        };
+        #[cfg(not(windows))]
+        let before = {
+            std::fs::write(&aside, b"the one before").unwrap();
+            b"the one before".to_vec()
+        };
+        Undo::Setup(dir.clone()).back().unwrap();
+        assert_eq!(std::fs::read(&there).unwrap(), before);
+        assert!(!dir.join("pyr.exe.back").exists());
+        #[cfg(windows)]
+        {
+            assert!(running.try_wait().unwrap().is_none(), "it went on running");
+            let mut again = std::process::Command::new(&there).args(["-n", "1", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().expect("it opens");
+            let _ = (again.wait(), running.kill(), running.wait());
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 
@@ -387,6 +473,7 @@ mod tests {
         // The new one doesn't open: back. (Without the apps menu, which is the PC's own.)
         match undo {
             Undo::Files(p) => p.undo().unwrap(),
+            Undo::Setup(_) => unreachable!("no setup went in"),
             #[cfg(target_os = "linux")]
             Undo::Folder { root, before } => crate::home_install::go_back(&root, &before).unwrap(),
         }

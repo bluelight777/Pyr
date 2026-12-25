@@ -13,7 +13,8 @@ Games from its Rust source after someone has read it. There are two kinds:
   built by Firelit Games, and Pyr checks every file against the library's signed list
   before installing it and again before opening it. Pyr starts a program with `PYR_EMBED`
   set, so it can start hidden for Pyr to show once it's in place. It should keep its frame:
-  Pyr takes the frame off itself, and gives it back for Pop out.
+  Pyr takes the frame off itself, and gives it back for Pop out. What it saves in its own
+  folder stays there through updates (from Pyr 0.16.29); removing it takes the folder too.
 
 This folder has:
 

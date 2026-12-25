@@ -9,8 +9,9 @@ use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2,
 use pyr_engine::state::ServerView;
 use pyr_poker::net::{CHEER_DRINK_CHIPS, CasinoReq, ToServer};
 
+use super::news::{Kind, News};
 use super::{col, ease_out};
-use crate::app::{Act, PyrApp};
+use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
 use crate::theme;
 
@@ -117,9 +118,8 @@ impl PyrApp {
         }
     }
 
-    /// Congrats! and drinks for my big wins, as they come: a toast each, wherever I am in the
-    /// casino (0.13.28's words).
-    pub(crate) fn cheers_heard(&mut self, s: &ServerView, acts: &mut Vec<Act>) {
+    /// Congrats! and drinks for my big wins, as they come, wherever I am in the casino.
+    pub(crate) fn cheers_heard(&mut self, s: &ServerView) {
         let c = &s.poker.casino;
         if c.cheered_seq == self.poker.casino.seen_cheered {
             return;
@@ -127,7 +127,8 @@ impl PyrApp {
         let new = (c.cheered_seq.saturating_sub(self.poker.casino.seen_cheered) as usize).min(c.cheered.len());
         self.poker.casino.seen_cheered = c.cheered_seq;
         for (from, drink, chips) in &c.cheered[c.cheered.len() - new..] {
-            acts.push(Act::Toast(if *drink { format!("{from} bought you a drink! +{} chips", chips_text(*chips)) } else { format!("{from}: Congrats!") }, false));
+            let news = if *drink { News::new(Kind::Drink, "For your big win", format!("{from} bought you a drink")).paid(*chips, "chips") } else { News::new(Kind::Cheer, "For your big win", format!("{from}: Congrats!")) };
+            self.poker.news.tell(news, std::time::Duration::ZERO);
         }
     }
 }

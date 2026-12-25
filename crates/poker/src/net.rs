@@ -1390,7 +1390,7 @@ pub struct MissionView {
     pub chips: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GainsView {
     pub xp: u64,
     pub achievements: Vec<String>,

@@ -80,7 +80,8 @@ pub fn fitted(how: Opens, screens: &[[i32; 4]]) -> (Option<[i32; 2]>, [u32; 2]) 
         let (mx, my) = (x + how.size[0] as i32 / 2, y + 16);
         screens.iter().find(|s| (s[0]..s[2]).contains(&mx) && (s[1]..s[3]).contains(&my))
     });
-    let room = on.or(screens.first());
+    // (None: the main screen, whose corner everything's counted from.)
+    let room = on.or(screens.iter().min_by_key(|s| s[0].abs() + s[1].abs()));
     let size = room.map_or(how.size, |s| [how.size[0].min((s[2] - s[0]).max(1) as u32), how.size[1].min((s[3] - s[1]).max(1) as u32)]);
     (how.at.filter(|_| on.is_some()), size)
 }

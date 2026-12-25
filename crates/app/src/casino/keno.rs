@@ -142,20 +142,22 @@ impl PyrApp {
         // (As high as what's in it, along the board's foot: the machine the balls come from is over it.)
         let np = picks.len();
         let pays = if np == 0 { 0 } else { PAYS[np - 1].iter().take(np + 1).filter(|m| **m > 0).count() };
-        let high = if np == 0 { 232.0 } else { 60.0 + 34.0 * pays as f32 + if show.is_some() { 104.0 } else { 8.0 } };
-        let side = Rect::from_min_max(pos2(board.right() + 34.0, (board.bottom() + 12.0 - high).max(board.top() - 12.0)), pos2(area.right() - 24.0, board.bottom() + 12.0));
+        let (from, to) = (board.right() + 34.0, area.right() - 24.0);
+        // (How to play, as tall as it comes to: on a narrow page its last line was under the panel.)
+        let how = (np == 0).then(|| {
+            let words = "Click numbers on the board, or Quick pick. Twenty balls come out; the more of yours they catch, the more you win.\n\nPick 1 and catch it: 3.8 times your bet.\nPick 5 and catch all five: 800 times.\nPick 10 and catch all ten: 100,000 times.";
+            let lay = |size: f32| p.layout(words.to_string(), theme::font(size), col::TEXT, to - from - 36.0);
+            let g = lay(16.0);
+            if g.size().y + 66.0 > board.height() + 24.0 { lay(14.5) } else { g }
+        });
+        let high = how.as_ref().map_or(60.0 + 34.0 * pays as f32 + if show.is_some() { 104.0 } else { 8.0 }, |g| g.size().y + 66.0);
+        let side = Rect::from_min_max(pos2(from, (board.bottom() + 12.0 - high).max(board.top() - 12.0)), pos2(to, board.bottom() + 12.0));
         look::shadow(&p, side, 16.0, 0.7);
         look::fill(&p, side, 16.0, 1, |_, y| super::mix(look::TOP, look::FOOT, y).gamma_multiply(0.95));
         look::gold_rim(&p, side, 16.0, 1.5, 0.1);
         p.text(side.left_top() + vec2(18.0, 20.0), Align2::LEFT_CENTER, if np == 0 { "PICK 1 TO 10 NUMBERS".to_string() } else { format!("{np} PICKED · WHAT CATCHES PAY") }, theme::display_font("bebas", 21.0), col::GOLD2);
-        if np == 0 {
-            let galley = p.layout(
-                "Click numbers on the board, or Quick pick. Twenty balls come out; the more of yours they catch, the more you win.\n\nPick 1 and catch it: 3.8 times your bet.\nPick 5 and catch all five: 800 times.\nPick 10 and catch all ten: 100,000 times.".to_string(),
-                theme::font(16.0),
-                col::TEXT,
-                side.width() - 36.0,
-            );
-            p.galley(side.left_top() + vec2(18.0, 44.0), galley, col::TEXT);
+        if let Some(how) = how {
+            p.galley(side.left_top() + vec2(18.0, 44.0), how, col::TEXT);
         }
         if np > 0 {
             let caught_now = drawn.iter().filter(|d| picks.contains(d)).count();
@@ -220,7 +222,10 @@ impl PyrApp {
         let picked = self.poker.casino.chip;
         let auto = self.poker.casino.keno.auto;
         let mut x = cb.right() - 16.0;
+        // (Nine buttons, 882 wide with what's between them: narrower where there isn't that. The first two were off the page.)
+        let squeeze = ((cb.width() - 32.0 - 90.0) / 792.0).min(1.0);
         let mut button_resp = |ui: &mut egui::Ui, text: &str, w: f32, primary: bool, enabled: bool| -> egui::Response {
+            let w = (w * squeeze).floor();
             let r = Rect::from_min_size(pos2(x - w, cb.center().y - 22.0), vec2(w, 44.0));
             x -= w + 10.0;
             let resp = ui.interact(r, ui.id().with(("kn", text)), Sense::click());

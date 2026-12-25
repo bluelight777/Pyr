@@ -108,6 +108,10 @@ fn part_of(p: &Painter, tex: egui::TextureId, at: Rect, r: Rect, round: CornerRa
 impl PyrApp {
     /// Straight to a seat.
     fn sit_down(&mut self, s: &ServerView) {
+        // (Pressed twice: a table of my own's on its way already, and one will do.)
+        if self.poker.awaiting_new.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(5)) {
+            return;
+        }
         let chips = s.poker.me.as_ref().map_or(0, |m| m.chips);
         // (back to the seat I have, before another)
         let me = s.me.as_ref().map_or("", |m| m.user_id.as_str());

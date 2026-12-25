@@ -60,6 +60,8 @@ eframe = { path = "vendor/eframe" }
 # (0.16.24) egui's half on the graphics card: what goes to it by way of a few buffers used again and
 # again, and videos' pictures made there (vendor/egui-wgpu/PYR.md).
 egui-wgpu = { path = "vendor/egui-wgpu" }
+# (0.16.29) egui's words, kept from one pass to the next but one (vendor/epaint/PYR.md).
+epaint = { path = "vendor/epaint" }
 # (0.16.24) OpenH264's source, its memory taken only as it's used, and a build that says so when
 # its fast code can't be made (vendor/openh264-sys2/PYR.md).
 openh264-sys2 = { path = "vendor/openh264-sys2" }

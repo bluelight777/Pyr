@@ -685,7 +685,8 @@ impl PyrApp {
     /// In the slim window (0.16.28; compact.rs) it has a place of its own at the bottom of the page, over the call's buttons
     /// and as wide as the window: there's no corner there that nothing is in. It goes before the page does, so whether its
     /// card's in sight is known from the frame before.
-    pub(crate) fn tube_docked(&mut self, ctx: &egui::Context) {
+    pub(crate) fn tube_docked(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        self.tube_keep_wide(ctx, st, acts);
         self.ui.tube_pull = None;
         let Some(t) = &self.tube else { return };
         if t.seen + 1 >= ctx.cumulative_pass_nr() {

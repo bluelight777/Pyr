@@ -140,12 +140,15 @@ pub type Came = (String, Option<Here>);
 pub struct Getting {
     queue: Arc<Mutex<VecDeque<Wanted>>>,
     hurry: Arc<AtomicBool>,
+    /// Every picture the newest list has: the list Pyr starts with is the last time's, and the new one comes while its pictures are still coming.
+    listed: Arc<Mutex<HashSet<String>>>,
 }
 
 impl Getting {
     /// Gets `wanted`; each goes to `came` as it's here. `listed`: every picture the list has (the rest are taken away in the end).
     pub fn start(&self, shelf: Shelf, index_url: String, wanted: Vec<Wanted>, listed: HashSet<String>, came: impl Fn(Vec<Came>) + Send + Sync + 'static) {
         let me = self.clone();
+        *me.listed.lock() = listed;
         let came = Arc::new(came);
         let _ = std::thread::Builder::new().name("pyr-library-pictures".into()).spawn(move || {
             let (here, not): (Vec<Came>, Vec<Wanted>) = {
@@ -190,6 +193,7 @@ impl Getting {
                     }
                 });
             }
+            let listed = me.listed.lock().clone();
             shelf.tidy(&listed);
         });
     }
@@ -301,7 +305,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let from = Instant::now();
         let fewer: Vec<Wanted> = wanted[..11].to_vec();
-        Getting::default().start(shelf.clone(), url, fewer.clone(), fewer.iter().map(|w| w.1.sha256.clone()).collect(), move |c| {
+        Getting::default().start(shelf.clone(), url.clone(), fewer.clone(), fewer.iter().map(|w| w.1.sha256.clone()).collect(), move |c| {
             let _ = tx.send(c);
         });
         assert_eq!(all_of(&rx, 11).len(), 11);
@@ -310,6 +314,19 @@ mod tests {
         // (The twelfth isn't in the list any more.)
         while rx.recv_timeout(Duration::from_millis(500)).is_ok() {}
         assert!(shelf.find(&wanted[11].1).is_none() && shelf.find(&wanted[0].1).is_some());
+        // The list Pyr had, and a newer one with one more in it while that one's pictures are still coming: the new one's picture stays.
+        shelf.drop(&wanted[0].1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (g, t2) = (Getting::default(), tx.clone());
+        g.start(shelf.clone(), url.clone(), wanted[..2].to_vec(), fewer.iter().map(|w| w.1.sha256.clone()).collect(), move |c| {
+            let _ = tx.send(c);
+        });
+        g.start(shelf.clone(), url, vec![wanted[11].clone()], wanted.iter().map(|w| w.1.sha256.clone()).collect(), move |c| {
+            let _ = t2.send(c);
+        });
+        assert_eq!(all_of(&rx, 3).len(), 3);
+        while rx.recv_timeout(Duration::from_millis(700)).is_ok() {}
+        assert!(shelf.find(&wanted[11].1).is_some() && shelf.find(&wanted[0].1).is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 

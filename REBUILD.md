@@ -755,6 +755,35 @@ And what he asked for the same day:
   tried at every size of window and number of seats). Baccarat's PLAYER and BANKER were their own colour on a glow of the same and couldn't be read:
   they're cast in metal, as other titles are. The page I'm on, pressed again in the bar, goes back up to its top. And the Bonfire's card says who the
   last one went to.
+- **What I've earned, said in the casino's own look** (`casino::news`). An achievement, a mission, the day's chest, an Ember Star, chips back, a gift, a
+  drink, what's said to everybody and what the house won't do were Pyr's plain grey notices at the foot of the page: at a poker table, right over the
+  raise bar while it was my turn. Each comes in under the page's bar now, on a plate with its seal, its name and what it paid, one after another and
+  three at once at the most; a level's own moment comes first. A table's "no" isn't called "Something went wrong" any more. Pyr's own notices keep
+  clear of a table's bets (`notices_over`). The gifts and the rest come from the engine as what they are, not as a sentence (`poker::Notice`), each
+  told once whatever comes between (`poker::Telling`). Two soft bells with what's won (`Cue::Earned`), and the level's and tier's sounds are a little
+  quieter than they were first made.
+- **What two outside readers found** (Dec 25; each checked in the code, fixed, and given a test that fails with the fault back).
+  - *The middle button, up a long conversation*, ran on by itself: each 50 older messages that came put it at the top of them, which asked for 50 more.
+    A list that glides is scrolled by the end of the pass now (`glide::list`: egui keeps a scroll for later, over whatever's come in since), and where
+    a conversation's kept counts from the message at the top however it's being scrolled (`chat::steady_scroll`), the wheel too. It begins on
+    whatever's under the pointer (it wouldn't on a picture or a channel); on a link it opens the link.
+  - *An update by the whole setup that Windows then won't open* left no Pyr that opens: the setup can be let in and `pyr.exe` not. The one before goes
+    back from where the setup put it aside (`quick::Undo::Setup`), a few seconds after nothing's come up. A PC that's turned a release away is asked
+    about every one after it before that's offered (`held`), Check for updates doesn't wait for a trial's download, and the copy that was tried is what
+    goes in.
+  - *The casino at its bigger sizes* (`casino::size`). The click beside a dialog that shuts it pressed what's under it on the page. A mouse button let go
+    of where the page didn't hear it left the page deaf. The casino's keys stopped after the Keys window had been open, and one-letter shortcuts went off
+    while writing in its boxes. And games ran out of room: every game has the least room it needs (`size::room_for`, found by looking at each on smaller
+    and smaller pages) and is drawn as big as that leaves, or a little smaller than its own size in a very small window. Plinko's button stays at its
+    panel's foot, blackjack's moves fit beside the hints, Keno's are all on the page, and a game's bar gives up its extras before it runs over the way back
+    (`bar_fits`). The casino's own bar has its pages' names wherever they fit (`menubar::layout`): made bigger, it was all pictures. Words are laid out
+    once, not in every frame (`vendor/epaint/PYR.md`).
+  - *The lobby named people who were invisible* as playing. It names whom everybody sees as here (`Poker::here`).
+  - *The first press of Sit down, Join or Watch* went back to the lobby at the next frame, unless the server was on this very PC: the table was taken for
+    one that had closed. It's waited for (`PokerUi::opening`). Pressed twice, it makes one table; and Take a seat is the table's it was asked at.
+  - Smaller: big chips showed the next value's face; Esc shuts one thing at a time (it left full screen as well); the casino's pictures go from the
+    graphics card once it's been left; what an app saves in its own folder stays when it's updated or its files are got again; skins' small pictures are
+    used at 150% too; the window's kept on its own screen when it's dragged to another and maximized there.
 
 0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
 pieces.

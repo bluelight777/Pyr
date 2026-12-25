@@ -148,23 +148,49 @@ fn near_screen(clip: Rect) -> Rect {
 const REVEAL_WAIT: Duration = Duration::from_millis(1500);
 
 /// Where a conversation should be scrolled to after laying it out (`drawn`: where this pass
-/// drew it; `placed`: each message's top and bottom): where you scrolled to, else the newest
-/// messages if you were there, else wherever keeps your top message in place.
-fn steady_scroll(out: &egui::scroll_area::ScrollAreaOutput<()>, drawn: f32, memo: Option<&ChatScroll>, placed: &[(MessageId, f32, f32)]) -> f32 {
+/// drew it; `placed`: each message's top and bottom): the newest messages if you were there, else
+/// wherever keeps your top message in place, and as far from it as you scrolled meanwhile. `bar`:
+/// by its scroll bar, whose place is wherever it's been put.
+///
+/// (0.16.29. Scrolling, the place it had come to was taken as it was, whatever had come in above in the same pass: with
+/// older messages arriving that was the top of them, where older ones still are asked for, and so on up. The wheel met
+/// it now and then; the middle button, which never stops, every time.)
+fn steady_scroll(out: &egui::scroll_area::ScrollAreaOutput<()>, drawn: f32, memo: Option<&ChatScroll>, placed: &[(MessageId, f32, f32)], bar: bool) -> f32 {
     let max = (out.content_size.y - out.inner_rect.height()).max(0.0);
     let now = out.state.offset.y;
     let Some(memo) = memo else { return max };
-    if (now - drawn).abs() > 0.5 {
-        // You scrolled (wheel, scroll bar, keys).
-        return now.clamp(0.0, max);
-    }
-    if memo.stuck {
+    let went = if (now - drawn).abs() > 0.5 { now - drawn } else { 0.0 };
+    if memo.stuck && went == 0.0 {
         return max;
     }
-    match memo.anchor.and_then(|(id, from_top)| placed.iter().find(|m| m.0 == id).map(|m| m.1 - from_top)) {
-        Some(at) => at.clamp(0.0, max),
+    match memo.anchor.filter(|_| !bar).and_then(|(id, from_top)| placed.iter().find(|m| m.0 == id).map(|m| m.1 - from_top)) {
+        Some(at) => (at + went).clamp(0.0, max),
         None => now.clamp(0.0, max),
     }
+}
+
+/// How a conversation's to be laid out next, after this pass of it (see `steady_scroll` and `bottom_fit`).
+struct Next {
+    /// How tall the conversation is, the room to leave above it, and where it's scrolled to.
+    body: f32,
+    room: f32,
+    offset: f32,
+    /// Whether this pass showed it in the wrong place (what's above changed size, or came in): it's to be drawn again before anything's seen,
+    /// so nothing jumps.
+    misplaced: bool,
+}
+
+/// `room`: what this pass left above it; `going`: where it's being taken, if it is (to a message).
+fn next(out: &egui::scroll_area::ScrollAreaOutput<()>, drawn: f32, room: f32, memo: Option<&ChatScroll>, placed: &[(MessageId, f32, f32)], going: Option<f32>, bar: bool) -> Next {
+    let at = going.unwrap_or_else(|| steady_scroll(out, drawn, memo, placed, bar));
+    let (body, room_next, offset) = bottom_fit(out.content_size.y, room, out.inner_rect.height(), at);
+    Next { body, room: room_next, offset, misplaced: (offset - out.state.offset.y).abs() > 0.5 && (going.is_none() || (out.state.offset.y - drawn).abs() <= 0.5) }
+}
+
+/// The message at the top of the view once it's scrolled to `offset`, and how far its top is from the view's (`shift`: how much lower the next
+/// pass puts them all).
+fn at_the_top(placed: &[(MessageId, f32, f32)], shift: f32, offset: f32) -> Option<(MessageId, f32)> {
+    placed.iter().find(|m| m.2 + shift > offset).map(|m| (m.0, m.1 + shift - offset))
 }
 
 /// (0.16.17) A conversation shorter than the window sits at its bottom, against the box you write
@@ -418,9 +444,8 @@ impl PyrApp {
             // selects text (see `select.rs`); right-click opens the message menu.
             let mut select_bg: Option<egui::Response> = None;
             let timer = Instant::now();
-            let out = egui::ScrollArea::vertical()
+            let out = crate::glide::list()
                 .id_salt(("msgs", &key, channel))
-                .auto_shrink([false, false])
                 .scroll_bar_visibility(if hidden {
                     egui::scroll_area::ScrollBarVisibility::AlwaysHidden
                 } else {
@@ -525,7 +550,11 @@ impl PyrApp {
                         self.pending_message(ui, st, &key, channel, p, acts);
                     }
                     ui.add_space(6.0);
-                    self.ui.glide.here(ui, ("messages", &key, channel));
+                    // (By the middle button a link opens, as on a web page; anywhere else it's the start of a glide.)
+                    match crate::glide::Glide::pressed(ui).and_then(|p| self.ui.sel.link_at(&memo_key, p)) {
+                        Some(url) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                        None => self.ui.glide.here(ui, ("messages", &key, channel)),
+                    }
                 });
             self.ui.load_rect = None;
             if chat_diag().0
@@ -554,11 +583,10 @@ impl PyrApp {
             // The conversation itself, the room the next pass leaves above it, and where it's
             // scrolled to (see `bottom_fit`).
             let view = out.inner_rect.height();
-            let at = match self.go_to_step(log, &memo_key, &placed, view, acts) {
-                Some(at) => at,
-                None => steady_scroll(&out, drawn, memo.as_ref(), &placed),
-            };
-            let (body, room_next, offset) = bottom_fit(out.content_size.y, room, view, at);
+            let going = self.go_to_step(log, &memo_key, &placed, view, acts);
+            // (egui's own name for the bar down the side.)
+            let bar = ui.ctx().is_being_dragged(out.id.with(1usize));
+            let Next { body, room: room_next, offset, misplaced } = next(&out, drawn, room, memo.as_ref(), &placed, going, bar);
             // Laid out differently next time: drawn again before anything shows, as when misplaced.
             let relaid = (room_next - room).abs() > 0.5;
             if (offset - out.state.offset.y).abs() > 0.5 {
@@ -575,9 +603,6 @@ impl PyrApp {
             if hidden && shown {
                 ui.ctx().request_repaint();
             }
-            // This pass was drawn somewhere else (things above changed size, or the window did):
-            // it's drawn again, right away, before anything shows, so nothing jumps.
-            let misplaced = (offset - drawn).abs() > 0.5 && (out.state.offset.y - drawn).abs() <= 0.5;
             if (misplaced || relaid) && !hidden {
                 ui.ctx().request_discard("conversation kept steady while it loads");
             }
@@ -590,7 +615,7 @@ impl PyrApp {
             // (As it'll be laid out next: with `room_next` above it.)
             let max = (room_next + body - view).max(0.0);
             let shift = room_next - room;
-            let anchor = placed.iter().find(|m| m.2 + shift > offset).map(|m| (m.0, m.1 + shift - offset));
+            let anchor = at_the_top(&placed, shift, offset);
             self.ui.chat_scroll.insert(memo_key, ChatScroll { id: out.id, stuck: offset >= max - 1.0, anchor, shown, since, h: body, room: room_next });
             if offset < 40.0 && !log.complete && log.loaded && !log.loading && body > view {
                 acts.push(Act::LoadHistory { key: key.clone(), channel, older: true });
@@ -3681,6 +3706,176 @@ mod pop_up_tests {
         assert!(near(show(vec2(200.0, 300.0), egui::Align2::RIGHT_BOTTOM, pos2(730.0, 120.0)), pos2(730.0, 300.0)), "down, hung from its bottom corner");
         assert!(near(show(vec2(200.0, 300.0), egui::Align2::RIGHT_TOP, pos2(120.0, 100.0)), pos2(200.0, 100.0)), "right, when it would go off the left");
         assert!(near(show(vec2(200.0, 700.0), egui::Align2::RIGHT_TOP, pos2(730.0, 534.0)), pos2(730.0, -100.0)) || near(show(vec2(200.0, 700.0), egui::Align2::RIGHT_TOP, pos2(730.0, 534.0)), pos2(730.0, 0.0)), "taller than the window: as egui places it");
+    }
+}
+
+/// (0.16.29) Scrolling a conversation while older messages come in over what's shown.
+#[cfg(test)]
+mod steady_tests {
+    use super::*;
+    use crate::glide::{self, Glide};
+    use egui::{Event, PointerButton};
+
+    /// A conversation as the page lays one out: 50 older messages come in at its top a few frames after it's scrolled near it, as from a server.
+    struct Talk {
+        ctx: egui::Context,
+        glide: Glide,
+        time: f64,
+        /// Each message and how tall it is, from the oldest there.
+        rows: Vec<(MessageId, f32)>,
+        memo: Option<ChatScroll>,
+        /// How many frames older ones take to come, and how many are left till they do.
+        takes: u32,
+        coming: Option<u32>,
+        loads: u32,
+        offset: f32,
+    }
+
+    impl Talk {
+        /// A frame, and where each message was in what it showed at the end of it.
+        fn frame(&mut self, events: Vec<Event>) -> Vec<(MessageId, f32)> {
+            self.time += 1.0 / 60.0;
+            if let Some(n) = &mut self.coming {
+                *n -= 1;
+                if *n == 0 {
+                    let first = self.rows[0].0;
+                    self.rows.splice(0..0, (first - 50..first).map(|id| (id, 30.0 + (id * 37 % 61) as f32)));
+                    self.coming = None;
+                    self.loads += 1;
+                }
+            }
+            let mut raw = egui::RawInput { time: Some(self.time), screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0))), events, ..Default::default() };
+            self.glide.hear(self.ctx.cumulative_pass_nr(), &mut raw);
+            let ctx = self.ctx.clone();
+            let mut shown = Vec::new();
+            let _ = ctx.run(raw, |ctx| {
+                egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                    let memo = self.memo.clone();
+                    let drawn = memo.as_ref().and_then(|m| egui::scroll_area::State::load(ctx, m.id)).map_or(0.0, |s| s.offset.y);
+                    let room = memo.as_ref().map_or(0.0, |m| m.room);
+                    let mut placed = Vec::new();
+                    let out = glide::list().scroll_source(egui::scroll_area::ScrollSource { drag: false, ..Default::default() }).show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add_space(room);
+                        let origin = ui.min_rect().top();
+                        for (id, tall) in &self.rows {
+                            let top = ui.cursor().top() - origin;
+                            ui.allocate_exact_size(vec2(ui.available_width(), *tall), Sense::hover());
+                            placed.push((*id, top, top + tall));
+                        }
+                        self.glide.here(ui, "talk");
+                    });
+                    let bar = ctx.is_being_dragged(out.id.with(1usize));
+                    let n = next(&out, drawn, room, memo.as_ref(), &placed, None, bar);
+                    if (n.offset - out.state.offset.y).abs() > 0.5 {
+                        let mut state = out.state;
+                        state.offset.y = n.offset;
+                        state.store(ctx, out.id);
+                    }
+                    if (n.misplaced || (n.room - room).abs() > 0.5) && memo.is_some() {
+                        ctx.request_discard("conversation kept steady");
+                    }
+                    let max = (n.room + n.body - out.inner_rect.height()).max(0.0);
+                    let anchor = at_the_top(&placed, n.room - room, n.offset);
+                    self.memo = Some(ChatScroll { id: out.id, stuck: n.offset >= max - 1.0, anchor, shown: true, since: Instant::now(), h: n.body, room: n.room });
+                    self.offset = n.offset;
+                    if n.offset < 40.0 && self.coming.is_none() && self.rows[0].0 > 1_000 {
+                        self.coming = Some(self.takes);
+                    }
+                    shown = placed.iter().map(|m| (m.0, m.1 - drawn)).collect();
+                });
+            });
+            shown
+        }
+
+        /// `frames` of them, each message's move from one to the next no more than `most` and never up (`way` 1) or down (-1). How far they went.
+        fn steady(&mut self, frames: usize, most: f32, way: f32) -> f32 {
+            let mut was = self.frame(vec![]);
+            let mut far = 0.0;
+            for i in 0..frames {
+                let now = self.frame(vec![]);
+                let (id, y) = *was.iter().find(|m| m.1 > 100.0).expect("something on the screen");
+                let by = (now.iter().find(|m| m.0 == id).expect("it's still there").1 - y) * way;
+                assert!((-0.6..=most).contains(&by), "frame {i}: message {id} went {by}, after {} loads", self.loads);
+                far += by;
+                was = now;
+            }
+            far
+        }
+    }
+
+    fn talk(takes: u32) -> Talk {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let rows = (100_000..100_050).map(|id| (id, 30.0 + (id * 37 % 61) as f32)).collect();
+        let mut t = Talk { ctx, glide: Glide::default(), time: 0.0, rows, memo: None, takes, coming: None, loads: 0, offset: 0.0 };
+        (0..4).for_each(|_| drop(t.frame(vec![])));
+        assert!(t.memo.as_ref().unwrap().stuck, "it opens at the newest");
+        t
+    }
+
+    fn middle(pos: egui::Pos2, pressed: bool) -> Event {
+        Event::PointerButton { pos, button: PointerButton::Middle, pressed, modifiers: Default::default() }
+    }
+
+    /// Gliding up by the middle button, every message goes by, one after another, however many come in over them: none are jumped over, and no
+    /// more are asked for than are looked through. (They were: each 50 that came put it at the top of them, which asked for 50 more, up to the
+    /// very first.)
+    #[test]
+    fn gliding_up_through_older_messages_skips_none() {
+        // (Fast, and waiting at the top for them; and slowly, still on its way up when they come.)
+        for (takes, to, frames) in [(6, 170.0, 1_200), (2, 250.0, 3_600)] {
+            let mut t = talk(takes);
+            let at = pos2(300.0, 300.0);
+            t.frame(vec![Event::PointerMoved(at)]);
+            t.frame(vec![middle(at, true)]);
+            t.frame(vec![middle(at, false)]);
+            t.frame(vec![Event::PointerMoved(pos2(300.0, to))]);
+            let far = t.steady(frames, 30.0, 1.0);
+            assert!(t.loads >= 3 && far > 8_000.0, "it went on up: {far} in {} loads", t.loads);
+            assert!((t.loads as f32) < 2.0 + far / 2_500.0, "{} loads for {far}", t.loads);
+            // And back down.
+            t.frame(vec![Event::PointerMoved(pos2(300.0, 385.0))]);
+            assert!(t.steady(200, 30.0, -1.0) > 1_000.0);
+        }
+    }
+
+    /// The same by the wheel, whose scrolling is spread over the frames the messages come in.
+    #[test]
+    fn the_wheel_skips_none_either() {
+        for (takes, notch) in [(6, 220.0), (2, 45.0)] {
+            let mut t = talk(takes);
+            t.frame(vec![Event::PointerMoved(pos2(300.0, 200.0))]);
+            let mut far = 0.0;
+            while t.loads < 4 {
+                t.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, notch), modifiers: Default::default() }]);
+                far += t.steady(4, 1.2 * notch, 1.0);
+                assert!(far < 60_000.0);
+            }
+            assert!(far > 6_000.0, "four loads in {far}");
+        }
+    }
+
+    /// Left alone, it stays where it is as older ones come in, and at the newest as those do.
+    #[test]
+    fn left_alone_it_stays() {
+        let mut t = talk(6);
+        for _ in 0..40 {
+            let id = t.rows.last().unwrap().0 + 1;
+            t.rows.push((id, 44.0));
+            t.frame(vec![]);
+            let shown = t.frame(vec![]);
+            assert!((shown.last().unwrap().1 + 44.0 - 400.0).abs() < 1.0, "the newest is at the bottom");
+        }
+        t.frame(vec![Event::PointerMoved(pos2(300.0, 200.0))]);
+        while t.coming.is_none() {
+            t.frame(vec![Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, 300.0), modifiers: Default::default() }]);
+        }
+        let loads = t.loads;
+        t.coming = Some(60);
+        (0..40).for_each(|_| drop(t.frame(vec![])));
+        assert_eq!(t.steady(60, 0.6, 1.0).abs().round(), 0.0);
+        assert_eq!(t.loads, loads + 1);
     }
 }
 

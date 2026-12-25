@@ -1239,8 +1239,8 @@ impl Engine {
     }
 
     /// The poker celebrations shown (experience, achievements, level-ups): forgotten.
-    pub fn take_poker_gains(&self, key: &str) {
-        self.poker_later(key, |p| p.gains.clear());
+    pub fn take_poker_gains(&self, key: &str, told: u64) {
+        self.poker_later(key, move |p| p.gains.take(told));
     }
 
     /// The poker news shown (gifts, prize boxes won): forgotten.
@@ -1276,8 +1276,8 @@ impl Engine {
         self.poker_later(key, |p| p.chat_unread = 0);
     }
 
-    pub fn take_poker_notices(&self, key: &str) {
-        self.poker_later(key, |p| p.notices.clear());
+    pub fn take_poker_notices(&self, key: &str, told: u64) {
+        self.poker_later(key, move |p| p.notices.take(told));
     }
 
     /// The control room's "done" lines said (shown as toasts): forgotten.

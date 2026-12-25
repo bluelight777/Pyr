@@ -212,6 +212,7 @@ pub const NAMES: &[&str] = &[
     "puzzle", "tick", "disc", "disc-tick", "disc-cross", "fullscreen", "fullscreen-exit", "star", "star-line", "palette", "dab-0", "dab-1", "dab-2", "dab-3",
     "stop", "soundboard", "mixer", "clock", "gif", "eye", "monitor", "window", "play", "shield", "shield-tick", "shield-line", "shield-warn", "page", "page-line",
     "copy", "paste", "cut", "select", "more", "block", "pop-out", "compact", "expand", "pin", "keyboard", "book", "globe", "remove-person", "image", "waveform",
+    "trophy", "gift", "glass", "chest",
 ];
 
 /// `name`'s shapes, in white. `w`: how thick its line is, for the few that are asked for one.
@@ -402,6 +403,31 @@ pub fn draw(a: &mut Art, name: &str, w: f32) {
         }
         "dab-0" | "dab-1" | "dab-2" | "dab-3" => a.fill(DABS[(name.as_bytes()[4] - b'0') as usize]),
         "stop" => a.fill("R 4.4 4.4 15.2 15.2 3.6"),
+        // (The casino's news, 0.16.29.)
+        "trophy" => {
+            a.line("M7 4.6 H3.4 C3.4 8.6 4.8 10.6 8 11 M17 4.6 H20.6 C20.6 8.6 19.2 10.6 16 11", 1.9);
+            a.soft("M7.4 3.4 H16.6 V8.4 C16.6 11.8 14.8 13.8 12 13.8 C9.2 13.8 7.4 11.8 7.4 8.4 Z", 1.4);
+            a.line("M12 14 V18.4", 2.6);
+            a.fill("R 7 18.2 10 3.2 1.3");
+        }
+        "gift" => {
+            a.line("M12 7.6 C8.4 7.6 6.2 6.4 6.9 4.2 C7.6 2.2 11 3 12 7.4 C13 3 16.4 2.2 17.1 4.2 C17.8 6.4 15.6 7.6 12 7.6", 1.9);
+            a.fill("R 2.8 7.8 18.4 4.8 1.5 R 4.4 11.6 15.2 9.8 1.9");
+            a.gap("M4 12.9 H20", 1.0);
+            a.gap("M12 7.8 V21.6", 2.0);
+        }
+        "glass" => {
+            a.line("M3.8 4 H20.2 L12 13.2 Z", 2.1);
+            a.fill("M7 7.4 H17 L12 13 Z");
+            a.line("M12 13.4 V20 M7.6 20.6 H16.4", 2.1);
+        }
+        "chest" => {
+            a.fill("M2.4 10.4 V9.4 C2.4 6 4.8 3.8 8 3.8 H16 C19.2 3.8 21.6 6 21.6 9.4 V10.4 Z");
+            a.fill("R 2.4 12 19.2 8.6 1.8");
+            a.gap("O 12 12.4 3.4", 1.6);
+            a.fill("O 12 12.4 2.7");
+            a.cut("O 12 12.1 0.95 R 11.5 12.2 1 2 0.4");
+        }
         "soundboard" => {
             a.fill("R 1.8 1.8 9 9 2.4 R 1.8 13.2 9 9 2.4 R 13.2 13.2 9 9 2.4");
             a.fill("O 14.6 9.4 1.6");

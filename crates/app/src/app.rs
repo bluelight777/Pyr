@@ -779,6 +779,8 @@ pub struct UiState {
     /// What's drawn over everything this frame that a program open inside Pyr must keep
     /// clear of (toasts, a call ringing).
     pub overlay_rects: Vec<Rect>,
+    /// How much of the window's foot to leave clear under the notices (0.16.29: a poker table's bets are there).
+    pub notices_over: f32,
     /// Where the voice panel is, and the pass it was drawn in: the noise card stands on it.
     pub voice_panel: Option<(Rect, u64)>,
     /// Text selected in a conversation, and the messages' right-click menu.
@@ -2168,6 +2170,14 @@ impl eframe::App for PyrApp {
             let chimes = self.voice_sounds.step(&st);
             self.ui.program_area = None;
             self.ui.overlay_rects.clear();
+            self.ui.notices_over = 0.0;
+            // (Left, the casino's pictures go from the graphics card after a while: it's asked every few seconds, whatever's on the screen.)
+            if self.poker.open.is_none() && self.poker.rested.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+                self.poker.rested = Some(Instant::now());
+                crate::casino::pics::rest();
+                crate::casino::sharp::rest();
+                crate::poker::cast::rest();
+            }
             crate::casino::keys::sync(&st.settings.casino_keys);
             self.frame_ui(ctx, &st, &mut acts);
             // The title (on the taskbar button and in Alt+Tab) says when something's unread.
@@ -2202,7 +2212,7 @@ impl eframe::App for PyrApp {
             engine.set_window_ptt(held);
         }
         // (A shortcut that's a key on its own just types in Pyr's own boxes, 0.13.22.)
-        engine.set_typing(ctx.wants_keyboard_input());
+        engine.set_typing(crate::casino::size::typing(ctx));
         // (0.16.22) AFK: a key or a click in this window ends it, as one anywhere does (on Wayland,
         // where Pyr hears no other program's, it's all that does).
         let pressed = |i: &egui::InputState| {
@@ -2360,6 +2370,7 @@ impl PyrApp {
             match answer {
                 Checked::UpToDate => self.update_chip.told_up_to_date(),
                 Checked::Found(_) => self.update_chip.told_found(),
+                Checked::Trying(v) => self.toast(format!("Pyr {v} is out. Windows is being asked whether it'll open it on this PC: the Update button comes if it will."), false),
                 Checked::Held(v) => {
                     self.engine.shared.state.write().toast(crate::held::words(&v), false);
                     self.update_chip.told_up_to_date();
@@ -3611,7 +3622,7 @@ impl PyrApp {
             });
         }
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        crate::glide::list().show(ui, |ui| {
             ui.add_space(8.0);
             self.channel_list(ui, st, s, false, acts);
             self.ui.glide.here(ui, "channels");
@@ -4420,7 +4431,7 @@ impl PyrApp {
     // ------------------------------------------------------------ member list
 
     pub(crate) fn member_list(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, channel: Option<ChannelId>, acts: &mut Vec<Act>) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        crate::glide::list().show(ui, |ui| {
             ui.add_space(14.0);
             // Like Discord: a private channel's list is just the people who can see it.
             let private = channel.and_then(|c| s.channel(c)).filter(|c| c.private);
@@ -4712,7 +4723,7 @@ impl PyrApp {
         let mut report: Option<String> = None;
         let mut reopen_report = false;
         let shown = egui::Area::new(egui::Id::new("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -90.0))
+            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -(self.ui.notices_over + 10.0).max(90.0)))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 for t in visible.iter().rev().take(3) {
