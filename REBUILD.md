@@ -862,6 +862,8 @@ And what he asked for the same day:
     than six at the table (`cards::pile`), and the button goes to a corner of its own plate where there's nowhere better (`button_minds`).
     At a table of eight whoever deals stood on somebody's face: they're half way between two as those sit (`Layout::stand`), and the cards come from their
     hands. With somebody opposite me and no height for their bet over the pot, the pot is to one side of it (`Layout::pot`).
+    A winner's words lay on the cards they'd won with: a bot's words mind who's still in the hand and what there is to read just then (`There`), sooner over
+    somebody who's folded, and stay where they began (`said_at`).
   - *Fairness* said the house keeps 5.5% of the slots, as it did till they paid back 99%. It says what the rules do now, out of their own numbers
     (`house_keeps`).
   - *Blackjack for seven*: the cards of whoever is nearer the middle lay over the face of whoever is further out. The seats are drawn from the middle out.

@@ -271,7 +271,7 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   Make your own (on the Apps or Skins page) shows whether yours were approved, with the
   reviewer's note. How to make a skin: [`skins/`](skins).
 
-![The Pyr Library: Chimbrowser, Dice, Dominó Cubano and Pyr Casino, with Dice's panel open](docs/screenshots/apps.jpg)
+![The Pyr Library: Chimbrowser, Dice, Hearthbound, Pyr Casino, Prop Bets, Pyropoly and Torch & Conquer, each with a button to install it](docs/screenshots/apps.jpg)
 
 **Pyr Casino** (0.10; Stake-style slots in 0.13; all but the slots made over in 0.16.29)
 
