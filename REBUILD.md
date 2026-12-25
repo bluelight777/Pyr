@@ -778,6 +778,10 @@ And what he asked for the same day:
   and nineteen times a second for an empty blackjack table, a third of a processor, in 0.16.28 too. While anybody's touching it, the server's saying
   something or a thing's moving it still is, and for three seconds after. On
   Blue's PC, a quick build of each: blackjack 10%, was 30; a poker table waiting for me 15%, was 23 in 0.16.28.
+- **A bot's one-line remark stopped all of Pyr** (never in a release: it came with where remarks go, this morning, and was seen when the table was filmed).
+  Its bubble's lower than the margins its tail keeps to, and `f32::clamp` panics when its ends cross. `theme::within` keeps something between two sides
+  whatever's between them; every other place a side of something was clamped to uses it. `PYR_DEV_NO_LINKS` (development builds) keeps what's clicked from
+  opening a browser, for a Pyr that's clicked all over by a program.
 - **What two outside readers found** (Dec 25; each checked in the code, fixed, and given a test that fails with the fault back).
   - *The middle button, up a long conversation*, ran on by itself: each 50 older messages that came put it at the top of them, which asked for 50 more.
     A list that glides is scrolled by the end of the pass now (`glide::list`: egui keeps a scroll for later, over whatever's come in since), and where

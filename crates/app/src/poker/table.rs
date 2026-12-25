@@ -147,7 +147,7 @@ fn words_at(lay: &Layout, seat: usize, size: Vec2, page: Rect) -> (Rect, Pos2) {
         r = Rect::from_center_size(pos2(clamp(x), r.center().y), size);
     }
     if r.top() >= page.top() {
-        return (r, pos2(at.x.clamp(r.left() + 20.0, r.right() - 20.0), tail.y));
+        return (r, pos2(theme::within(at.x, r.left() + 20.0, r.right() - 20.0), tail.y));
     }
     // Beside it, past what's on their shoulder; or past their cards, where that's whoever deals.
     let y = (at.y - 0.45 * r0).max(page.top() + size.y / 2.0);
@@ -161,6 +161,21 @@ fn words_at(lay: &Layout, seat: usize, size: Vec2, page: Rect) -> (Rect, Pos2) {
     // Under their name, and the hand they showed.
     let y = at.y + r0 + 72.0 * k;
     (Rect::from_center_size(pos2(clamp(at.x), y + 11.0 * k + size.y / 2.0), size), pos2(at.x, y))
+}
+
+/// Where the tail of what's said in `r` leaves it for `tail`, drawn `z` times its size: from the side of it that's nearest to them, clear of its corners.
+fn tail_foot(r: Rect, tail: Pos2, z: f32) -> [Pos2; 2] {
+    let w = 9.0 * z;
+    let (x, y) = (theme::within(tail.x, r.left() + 18.0 * z, r.right() - 18.0 * z), theme::within(tail.y, r.top() + 16.0 * z, r.bottom() - 16.0 * z));
+    if tail.y > r.bottom() {
+        [pos2(x - w, r.bottom() - 1.0), pos2(x + w, r.bottom() - 1.0)]
+    } else if tail.y < r.top() {
+        [pos2(x + w, r.top() + 1.0), pos2(x - w, r.top() + 1.0)]
+    } else if tail.x > r.right() {
+        [pos2(r.right() - 1.0, y + w), pos2(r.right() - 1.0, y - w)]
+    } else {
+        [pos2(r.left() + 1.0, y - w), pos2(r.left() + 1.0, y + w)]
+    }
 }
 
 /// How long ago, in seconds.
@@ -1655,18 +1670,7 @@ impl PyrApp {
             let fill = Color32::from_rgba_unmultiplied(0xfb, 0xf6, 0xec, (242.0 * a) as u8);
             p.rect_filled(r.translate(vec2(0.0, 4.0)), theme::r(14), Color32::from_black_alpha((90.0 * a) as u8));
             p.rect_filled(r, theme::r(14), fill);
-            // (From the side of it that's nearest to them.)
-            let w = 9.0 * z;
-            let (x, y) = (tail.x.clamp(r.left() + 18.0 * z, r.right() - 18.0 * z), tail.y.clamp(r.top() + 16.0 * z, r.bottom() - 16.0 * z));
-            let foot = if tail.y > r.bottom() {
-                [pos2(x - w, r.bottom() - 1.0), pos2(x + w, r.bottom() - 1.0)]
-            } else if tail.y < r.top() {
-                [pos2(x + w, r.top() + 1.0), pos2(x - w, r.top() + 1.0)]
-            } else if tail.x > r.right() {
-                [pos2(r.right() - 1.0, y + w), pos2(r.right() - 1.0, y - w)]
-            } else {
-                [pos2(r.left() + 1.0, y - w), pos2(r.left() + 1.0, y + w)]
-            };
+            let foot = tail_foot(r, tail, z);
             p.add(egui::Shape::convex_polygon(vec![foot[0], foot[1], tail], fill, Stroke::NONE));
             p.galley(r.center() - g.size() / 2.0, g, ink.gamma_multiply(a));
         }
@@ -2272,6 +2276,21 @@ mod tests {
                             assert!(area.expand(1.0).contains_rect(r), "{said} isn't all on the page {area:?}");
                             assert!(!r.intersects(plate) && !r.intersects(face), "{said} is over them, at {at:?}");
                             assert!(!r.contains(tail) && r.distance_to_pos(tail) < 40.0 * z, "{said}: its tail's at {tail:?}");
+                        }
+                    }
+                    // Down to a word, and as small as it is while it's popping up: its tail comes out of its side, whatever there is of that. (It stopped
+                    // all of Pyr: one line, at that size, is lower than the margins its tail keeps to.)
+                    for wide in [6.0, 14.0, 40.0, 130.0, 206.0] {
+                        for lines in 1..=3 {
+                            for seat in 1..n {
+                                let size = vec2(wide + 26.0, lines as f32 * 18.5 + 16.0) * z;
+                                let (r, tail) = words_at(&lay, seat, size, area);
+                                for pop in [0.85, 0.93, 1.0] {
+                                    let r = Rect::from_center_size(r.center(), size * pop);
+                                    let foot = tail_foot(r, tail, z);
+                                    assert!(foot.iter().all(|q| r.expand(9.0 * z).contains(*q)) && r.contains(foot[0] + (foot[1] - foot[0]) / 2.0), "{r:?}: {foot:?}, for {tail:?}");
+                                }
+                            }
                         }
                     }
                 }

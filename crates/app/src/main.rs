@@ -298,6 +298,17 @@ fn main() -> eframe::Result<()> {
                     options,
                     Box::new(move |cc| {
                         theme::install(&cc.egui_ctx);
+                        // Development builds: `PYR_DEV_NO_LINKS`, nothing that's clicked opens a browser (a Pyr that's clicked all over by a program).
+                        #[cfg(debug_assertions)]
+                        if pyr_proto::env_set("DEV_NO_LINKS") {
+                            let stays = |c: &egui::OutputCommand| {
+                                if let egui::OutputCommand::OpenUrl(u) = c {
+                                    tracing::info!("it'd have opened {}", u.url);
+                                }
+                                !matches!(c, egui::OutputCommand::OpenUrl(_))
+                            };
+                            cc.egui_ctx.on_end_pass("no links", Arc::new(move |ctx| ctx.output_mut(|o| o.commands.retain(stays))));
+                        }
                         // (0.16.18) Files dropped on the window on Wayland wake it (see
                         // images::wayland_drops).
                         #[cfg(target_os = "linux")]

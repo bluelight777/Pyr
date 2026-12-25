@@ -50,6 +50,12 @@ pub fn set_look(l: Option<&pyr_proto::skin::Look>) {
     OUTLINES.store(l.outlines, Ordering::Relaxed);
 }
 
+/// `x`, kept from `from` to `to`; the middle of them where those have crossed (something smaller than the margins asked for in it). `clamp` stops the
+/// whole of Pyr there: a bot's one-line remark did, at a poker table (0.16.29, seen as it was being filmed).
+pub fn within(x: f32, from: f32, to: f32) -> f32 {
+    if from <= to { x.clamp(from, to) } else { (from + to) / 2.0 }
+}
+
 /// Corners `n` round in Campfire, as round as the skin in use has them.
 pub fn r(n: u8) -> CornerRadius {
     CornerRadius::same(rf(n as f32).round().min(255.0) as u8)

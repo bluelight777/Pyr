@@ -184,7 +184,7 @@ impl PyrApp {
             p.rect_stroke(panel, CornerRadius::same(16), Stroke::new(1.5f32, col::GOLD_DARK), StrokeKind::Inside);
             p.line_segment([pos2(l + 40.0, t + 1.0), pos2(r - 40.0, t + 1.0)], Stroke::new(2.0f32, col::GOLD.gamma_multiply(0.42)));
             // The caret, pointing up at the button (kept clear of the panel's corners).
-            let cx = button.center().x.clamp(l + 28.0, r - 28.0);
+            let cx = theme::within(button.center().x, l + 28.0, r - 28.0);
             let caret = vec![pos2(cx - 9.0, t + 0.5), pos2(cx, t - 8.5), pos2(cx + 9.0, t + 0.5)];
             p.add(Shape::convex_polygon(caret.clone(), TOP, Stroke::NONE));
             p.add(Shape::line(caret, Stroke::new(1.5f32, col::GOLD_DARK)));
