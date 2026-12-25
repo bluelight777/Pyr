@@ -220,7 +220,7 @@ impl PyrApp {
         ui.add_space(20.0);
         ui.horizontal(|ui| {
             ui.add_space(28.0);
-            ui.label(RichText::new("Play chips only: they can't be bought or cashed out. Every round is checked by your own Pyr.").color(col::MUTED).size(14.5));
+            ui.label(RichText::new(format!("{} Every round is checked by your own Pyr.", super::store::only_play(self.poker.casino.store.here))).color(col::MUTED).size(14.5));
             if ui.link(RichText::new("How?").color(col::GOLD).size(14.5)).clicked() {
                 self.poker.casino.fairness_open = true;
             }

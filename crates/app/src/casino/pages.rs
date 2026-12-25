@@ -566,7 +566,7 @@ impl PyrApp {
             ui.add_space(10.0);
         }
         ui.add_space(16.0);
-        part_head(ui, "Looks", "Unlocked by playing, never bought", None);
+        part_head(ui, "Looks", if self.poker.casino.store.here { "Unlocked by playing. The store has some of its own" } else { "Unlocked by playing, never bought" }, None);
         room(ui, 30.0, |ui, r| {
             ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Card faces", theme::bold_font(16.5), col::TEXT);
         });

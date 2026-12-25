@@ -275,7 +275,7 @@ impl PyrApp {
                     }
                     y += high + APART;
                 }
-                p.text(pos2(l + PAD, y - APART + 4.0), Align2::LEFT_TOP, "Play chips only: they can't be bought or cashed out.", theme::font(12.0), col::MUTED);
+                p.text(pos2(l + PAD, y - APART + 4.0), Align2::LEFT_TOP, super::store::only_play(app.poker.casino.store.here), theme::font(12.0), col::MUTED);
             };
             if HEAD + body <= most {
                 chapters(self, ui, inside.top());

@@ -108,9 +108,16 @@ impl Part {
     }
 }
 
+/// What chips are, and aren't. (Where there's a store some are to be had for Lux; nothing's ever to be had for chips.)
+pub fn only_play(store: bool) -> &'static str {
+    if store { "Play chips only: they're never worth money, and can't be cashed out." } else { "Play chips only: they can't be bought or cashed out." }
+}
+
 /// What the store's page keeps between frames.
 #[derive(Default)]
 pub struct StoreUi {
+    /// Whether there's a store for me on the server whose casino this is.
+    pub here: bool,
     /// When it was last asked how it stands.
     asked: Option<Instant>,
     /// Bought, and not come yet: the click, what it was, and since when.

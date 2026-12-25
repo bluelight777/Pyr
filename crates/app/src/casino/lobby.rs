@@ -445,9 +445,9 @@ impl PyrApp {
             let label = if me.daily_ready { "Daily chips".to_string() } else { format!("Back tomorrow · {}🔥", me.daily_streak) };
             let bw = if narrow { 128.0 } else { 164.0 };
             let b = Rect::from_min_size(pos2(r.right() - 22.0 - bw, r.center().y - 25.0), vec2(bw, 50.0));
-            let about = "Free chips every day, more for each day in a row (up to a week). Chips are only for play: they can't be bought or cashed out.";
+            let about = format!("Free chips every day, more for each day in a row (up to a week). {}", super::store::only_play(self.poker.casino.store.here));
             if me.daily_ready {
-                if look::gold_button(ui, b, "daily", &label, 17.0).on_hover_text(about).clicked() {
+                if look::gold_button(ui, b, "daily", &label, 17.0).on_hover_text(about.as_str()).clicked() {
                     self.engine.poker(&s.key, ToServer::Daily);
                 }
             } else {
