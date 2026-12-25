@@ -264,8 +264,7 @@ impl PyrApp {
                 }
                 None => {
                     let chips = s.poker.me.as_ref().map(|m| m.chips).unwrap_or(0);
-                    for (k, buy_in) in BOUNTY_BUY_INS.iter().enumerate() {
-                        let b = Rect::from_min_size(pos2(x + 122.0 * k as f32, row.top()), vec2(112.0, 50.0));
+                    for (buy_in, b) in BOUNTY_BUY_INS.iter().zip(crate::casino::lobby::buy_ins(row, BOUNTY_BUY_INS.len())) {
                         let can = chips >= *buy_in;
                         let resp = crate::casino::lobby::buy_in(ui, b, ("bounty", *buy_in), *buy_in, can);
                         let tip = if can { format!("{} chips to play; {} on every head", chips_text(*buy_in), chips_text(*buy_in / 2)) } else { format!("You need {} chips", chips_text(*buy_in)) };

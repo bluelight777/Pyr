@@ -168,29 +168,31 @@ pub fn typing(ctx: &egui::Context) -> bool {
     ctx.wants_keyboard_input() || ctx.data(|d| d.get_temp::<u64>(typing_id())).is_some_and(|p| pass(ctx) <= p + 1)
 }
 
-/// Between one frame and the next asked for by one of several pages, at the least: with what a frame takes, about sixty a second.
-const BREATH: std::time::Duration = std::time::Duration::from_millis(7);
+/// From one frame to the next that one of several pages asks for, at the least: about sixty a second, whatever the screen can show (what's asked for a little
+/// after a screen's own beat waits for its next).
+const BEAT: std::time::Duration = std::time::Duration::from_millis(13);
 
 /// Which of the casino's pages one is: the only one there is, or one of those beside each other (`split`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Place {
     /// The `n`th of them.
     pub n: usize,
-    /// There are others: it's a page of its own then at any size, and its windows, its lists and what's being written on it are nobody else's.
-    pub beside: bool,
+    /// There are others: it's a page of its own then at any size, and its windows, its lists and what's being written on it are nobody else's. (When the
+    /// first of them was begun, this frame.)
+    pub beside: Option<std::time::Instant>,
     /// It has the keyboard.
     pub hears: bool,
 }
 
 impl Place {
-    pub const ALONE: Place = Place { n: 0, beside: false, hears: true };
+    pub const ALONE: Place = Place { n: 0, beside: None, hears: true };
 }
 
 /// `page` over all of `ui`, everything on it `by` times its size. `memory`: what egui keeps for it (where its lists are, what's open on it), where that's
 /// its own and not all of Pyr's.
 pub fn page_at(ui: &mut egui::Ui, place: Place, mut memory: Option<&mut egui::util::IdTypeMap>, by: f32, mut page: impl FnMut(&mut egui::Ui)) {
     let ctx = ui.ctx().clone();
-    if ((by - 1.0).abs() < 0.005 && !place.beside) || !eframe::inner::can(&ctx) {
+    if ((by - 1.0).abs() < 0.005 && place.beside.is_none()) || !eframe::inner::can(&ctx) {
         page(ui);
         return;
     }
@@ -312,9 +314,9 @@ pub fn page_at(ui: &mut egui::Ui, place: Place, mut memory: Option<&mut egui::ut
     {
         // (egui takes a frame's time off a wait when it's asked for one, and the page's has had it taken off already: taken off twice, a page that wanted
         // twenty frames a second was drawn sixty times.)
-        // (Of several, sixty times a second at the most: four of them take four times as long to lay out, and a wheel that turns on one is as good at sixty.
+        // (Of several, about sixty times a second at the most: four of them take four times as long to lay out, and a wheel that turns on one is as good at sixty.
         // At a hundred and twenty they had a processor to themselves. What's moved with the mouse is drawn as it moves.)
-        let wait = if place.beside { v.repaint_delay.max(BREATH) } else { v.repaint_delay };
+        let wait = v.repaint_delay.max(place.beside.map_or(std::time::Duration::ZERO, |began| BEAT.saturating_sub(began.elapsed())));
         ctx.request_repaint_after(wait + std::time::Duration::try_from_secs_f32(raw.predicted_dt).unwrap_or_default());
     }
 }
@@ -558,7 +560,7 @@ mod tests {
                         let r = Rect::from_min_size(pos2(500.0 * n as f32, 0.0), vec2(500.0, 600.0));
                         let mut child = ui.new_child(egui::UiBuilder::new().id_salt(n).max_rect(r));
                         let (clicks, words, kept, size) = (&mut side.clicks, &mut side.words, &mut side.kept, &mut side.size);
-                        page_at(&mut child, Place { n, beside: true, hears: n == hears }, Some(&mut side.memory), 1.0 + n as f32, |ui| {
+                        page_at(&mut child, Place { n, beside: Some(std::time::Instant::now()), hears: n == hears }, Some(&mut side.memory), 1.0 + n as f32, |ui| {
                             *size = ui.max_rect().size();
                             let r = Rect::from_min_size(ui.max_rect().min + vec2(20.0, 20.0), vec2(100.0, 40.0));
                             *clicks += u32::from(ui.interact(r, egui::Id::new("the same"), Sense::click()).clicked());

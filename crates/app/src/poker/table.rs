@@ -693,7 +693,12 @@ fn on_cloth(lay: &Layout, at: Pos2, half: Vec2) -> bool {
 /// Where it says what somebody's just done: over the head of whoever's playing there.
 fn did_at(lay: &Layout, i: usize) -> Rect {
     let (k, w) = (lay.k, lay.w);
-    Rect::from_center_size(lay.seat(i) - vec2(0.0, (5.0 + 49.0 * 1.42 + 10.0) * k + 12.0 * w), vec2(116.0, 24.0) * w)
+    under_the_bar(lay, Rect::from_center_size(lay.seat(i) - vec2(0.0, (5.0 + 49.0 * 1.42 + 10.0) * k + 12.0 * w), vec2(116.0, 24.0) * w))
+}
+
+/// What's said over somebody's head, no higher than the page goes: over whoever sits at the top it was half on the bar (0.16.30).
+fn under_the_bar(lay: &Layout, r: Rect) -> Rect {
+    r.translate(vec2(0.0, (lay.page.top() + 2.0 - r.top()).max(0.0)))
 }
 
 /// Where the tail of what's said in `r` leaves it for `tail`, drawn `z` times its size: from the side of it that's nearest to them, clear of its corners.
@@ -999,7 +1004,7 @@ impl PyrApp {
         let mut hangs = menu.rect;
         if r.width() > 760.0 && self.can_split() {
             let (split, ir) = icon(ui, &mut x, "split", "Two or four games at once");
-            crate::casino::split::panes(&p, ir.shrink2(vec2(0.0, 2.0)), 4, if self.split.is_on() { col::GOLD2 } else { ink(&split) });
+            crate::casino::split::panes(&p, ir.shrink2(vec2(0.0, 2.0)), 4, false, if self.split.is_on() { col::GOLD2 } else { ink(&split) });
             hangs = split.rect;
             if split.clicked() {
                 self.poker.casino.split_menu = !self.poker.casino.split_menu;
@@ -1446,11 +1451,13 @@ impl PyrApp {
         let left = t.clock.filter(|c| c.0 == i && turn).map(|(_, deadline, total, _)| deadline.saturating_duration_since(Instant::now()).as_secs_f32() / total.as_secs_f32().max(0.01));
         let mood = super::cast::Mood { clock: left.map(|l| (l.clamp(0.0, 1.0), clock_color(l))), ..mood };
         let who = who.filter(|a| super::cast::person(&p, a, at, r0, &mood, i as u32));
+        let mut lettered = false;
         if who.is_none() {
             match seat.bot {
                 Some(level) => bot_face(&p, at, r0, &seat.name, level),
                 None => {
                     let face = self.face(ui.ctx(), s, &seat.player);
+                    lettered = face.is_none();
                     crate::app::avatar(&p, at, r0, &seat.player, &seat.name, false, theme::SIDE(), face);
                 }
             }
@@ -1480,14 +1487,15 @@ impl PyrApp {
             if left < 10.0 || t.in_bank {
                 let pulse = 0.85 + 0.15 * (left.fract() * std::f32::consts::TAU).cos();
                 let (c, r, size) = if who.is_some() { (at + vec2(-side * r0 * 0.98, -r0 * 0.74), 17.0 * w, 21.0 * w) } else { (at, r0 - 4.0 * k, 34.0 * k) };
-                p.circle_filled(c, r, Color32::from_black_alpha(if who.is_some() { 235 } else { 170 }));
+                // (Nor over a letter, where that's all their picture is: a red 1 on a B was neither.)
+                p.circle_filled(c, r, Color32::from_black_alpha(if who.is_some() || lettered { 238 } else { 170 }));
                 if who.is_some() {
                     p.circle_stroke(c, r, Stroke::new(2.0 * k, col));
                 }
                 p.text(c, Align2::CENTER_CENTER, format!("{}", left.ceil() as u64), theme::bold_font(size * pulse.max(0.9)), col);
             }
             if t.in_bank {
-                let r = Rect::from_center_size(at + vec2(0.0, -r0 - over - 4.0 * k - 12.0 * w), vec2(104.0, 24.0) * w);
+                let r = under_the_bar(lay, Rect::from_center_size(at + vec2(0.0, -r0 - over - 4.0 * k - 12.0 * w), vec2(104.0, 24.0) * w));
                 p.rect_filled(r, theme::r(12), Color32::from_rgb(0x2a, 0x5a, 0xc8));
                 p.text(r.center(), Align2::CENTER_CENTER, "TIME BANK", theme::bold_font(12.5 * w), Color32::WHITE);
             }
@@ -1613,14 +1621,14 @@ impl PyrApp {
         {
             let alpha = (1.0 - (age - 1.6).max(0.0) / 0.6).clamp(0.0, 1.0);
             let pop = 0.85 + 0.15 * ease(age * 6.0);
-            let r = Rect::from_center_size(at + vec2(0.0, -r0 - over - (4.0 + 6.0 * ease(age * 4.0)) * k - 12.0 * w), vec2(16.0 + 7.8 * text.len() as f32, 24.0) * pop * w);
+            let r = under_the_bar(lay, Rect::from_center_size(at + vec2(0.0, -r0 - over - (4.0 + 6.0 * ease(age * 4.0)) * k - 12.0 * w), vec2(16.0 + 7.8 * text.len() as f32, 24.0) * pop * w));
             p.rect_filled(r.translate(vec2(0.0, 2.0)), theme::r(12), Color32::from_black_alpha((100.0 * alpha) as u8));
             p.rect_filled(r, theme::r(12), col.gamma_multiply(alpha));
             p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(12.5 * w), Color32::WHITE.gamma_multiply(alpha));
         }
         // The hand they showed, as it stands with the board so far (an all-in's board comes a
         // street at a time: "Pair of Aces", then "Two Pair", then "Flush, Ace high").
-        let shown_name = t.events.iter().rev().find_map(|(_, e)| if let Event::Shown { seat: si, hand, .. } = e { (*si == i).then(|| hand.clone()) } else { None }).map(|said| {
+        let shown_name = t.events.iter().rev().filter(|_| t.theirs(i)).find_map(|(_, e)| if let Event::Shown { seat: si, hand, .. } = e { (*si == i).then(|| hand.clone()) } else { None }).map(|said| {
             if seat.cards.len() >= 2 { describe_mine(v.rules.variant, &seat.cards, &v.board) } else { said }
         });
         if let Some(name) = shown_name.filter(|n| !n.is_empty()) {
@@ -1659,7 +1667,7 @@ impl PyrApp {
         let v = &t.view;
         let seat = v.seats[i].as_ref();
         let id = egui::Id::new(("mood", v.id, i, seat.map(|s| s.player.as_str())));
-        let won = t.events.iter().rev().find_map(|(at, e)| if let Event::Won { seats, .. } = e { seats.contains(&i).then(|| ago(*at)) } else { None }).filter(|k| *k < 6.6);
+        let won = t.events.iter().rev().find_map(|(at, e)| if let Event::Won { seats, .. } = e { seats.contains(&i).then(|| ago(*at)) } else { None }).filter(|k| *k < 6.6 && t.theirs(i));
         super::cast::Mood {
             out: ctx.animate_bool_with_time(id.with("out"), out && won.is_none(), 0.25),
             turn: ctx.animate_bool_with_time(id.with("turn"), turn, 0.18),
@@ -1715,7 +1723,7 @@ impl PyrApp {
             busy = true;
             // (The pot's chips gather in its middle, where its words were.)
             let from = lay.pot();
-            for (s, amt) in seats.iter().zip(amounts) {
+            for (s, amt) in seats.iter().zip(amounts).filter(|(s, _)| t.theirs(**s)) {
                 let to = lay.seat(*s);
                 if k < WIN_HOLD + WIN_FLY + 0.1 {
                     let f = ease((k - WIN_HOLD) / WIN_FLY);
@@ -1731,7 +1739,10 @@ impl PyrApp {
                         p.circle_stroke(to, r0 + 2.0, Stroke::new(3.0f32, gold.gamma_multiply(shown)));
                     }
                     let rise = 25.0 * z * ease((k - 1.6) / 1.9);
-                    p.text(to - vec2(0.0, 69.0 * z + rise + if t.view.seats.get(*s).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_some() { 22.0 * z } else { 0.0 }), Align2::CENTER_CENTER, format!("+{}", chips_text(*amt)), theme::bold_font(18.0 * lay.w / lay.k), gold.gamma_multiply(shown));
+                    let size = 18.0 * lay.w / lay.k;
+                    let up = 69.0 * z + rise + if t.view.seats.get(*s).and_then(|x| x.as_ref()).and_then(super::cast::seated).is_some() { 22.0 * z } else { 0.0 };
+                    // (No higher than the page goes: over whoever sits at the top of a low one it was on the bar's buttons.)
+                    p.text(pos2(to.x, (to.y - up).max(lay.page.top() + size * 0.7)), Align2::CENTER_CENTER, format!("+{}", chips_text(*amt)), theme::bold_font(size), gold.gamma_multiply(shown));
                 }
             }
             if let Some(h) = hand
@@ -2238,7 +2249,8 @@ impl PyrApp {
         child.add_space(6.0);
         egui::ScrollArea::vertical().stick_to_bottom(true).show(&mut child, |ui| {
             for (_, e) in &t.events {
-                if let Some(line) = describe_event(e, &v.seats, streamer) {
+                // (By the names of those it was dealt to.)
+                if let Some(line) = describe_event(e, &t.dealt, streamer) {
                     ui.label(RichText::new(line).size(14.5).color(col::TEXT));
                 }
             }
@@ -2697,6 +2709,9 @@ fn shown_progress(t: &TableLive, seat: usize) -> f32 {
 
 /// What a seat did last this round: text, color, seconds ago.
 fn last_action(t: &TableLive, seat: usize) -> Option<(String, Color32, f32)> {
+    if !t.theirs(seat) {
+        return None;
+    }
     // A raise with nothing to raise yet this round is a bet.
     let opened_before = |i: usize| {
         t.events[..i]

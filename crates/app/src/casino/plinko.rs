@@ -35,6 +35,16 @@ const FLOAT_S: f32 = 1.4;
 
 /// The column on the board's right for the last results, and how many it shows.
 const RESULTS_W: f32 = 70.0;
+/// The least a multiple's written in its bucket as it's always been ("0.29×"). Where there isn't the room for that it's in fewer signs ("0.29") and a narrower
+/// lettering, as big as its bucket has room for. (0.16.30. On a page a quarter the size they lay over each other. Blue, Dec 25: "put the numbers in the
+/// boxes", "just make the numbers smaller".)
+const READ: f32 = 13.0;
+/// A page narrower than this is a small one.
+const SMALL: f32 = 900.0;
+/// The narrow lettering, and how much of a bucket's width (one of four signs' a little more) and of its height a number in it has.
+const NARROW: &str = "anton";
+const ACROSS: [f32; 2] = [0.76, 0.86];
+const DOWN: f32 = 0.66;
 const RESULTS_SHOWN: usize = 10;
 
 /// The running Auto play's button (0.13.28's).
@@ -95,6 +105,26 @@ pub fn label(x100: u64) -> String {
     pyr_poker::casino::plinko::label(x100)
 }
 
+/// The same in fewer signs: "110", "4", "1.2", "0.29".
+fn short(x100: u64) -> String {
+    label(x100).trim_end_matches('×').trim_end_matches(".0").to_string()
+}
+
+/// How wide the longest of a board's multiples is, 20 high, as its buckets have always said it.
+fn longest(p: &egui::Painter, table: &[u64]) -> f32 {
+    table.iter().map(|m| p.layout_no_wrap(label(*m), theme::bold_font(20.0), Color32::WHITE).size().x).fold(1.0f32, f32::max)
+}
+
+/// How big each of them is in the narrow lettering, in buckets `size` big: all of them alike, but one of four signs ("0.29"), which has less room for each.
+fn narrow(p: &egui::Painter, table: &[u64], size: egui::Vec2) -> Vec<f32> {
+    let wide: Vec<(f32, bool)> = table.iter().map(|m| short(*m)).map(|t| (p.layout_no_wrap(t.clone(), theme::display_font(NARROW, 20.0), Color32::WHITE).size().x, t.len() > 3)).collect();
+    // (Its figures are 0.87 of its size high.)
+    let high = size.y * DOWN / 0.87;
+    let fits = |w: &(f32, bool)| (20.0 * size.x * ACROSS[usize::from(w.1)] / w.0.max(1.0)).min(high);
+    let all = wide.iter().filter(|w| !w.1).map(fits).fold(high, f32::min);
+    wide.iter().map(|w| if w.1 { fits(w).min(all) } else { all }).collect()
+}
+
 /// A bucket's color: yellow in the middle to red at the edges (0.13.28's five, in between
 /// for the rows that have more buckets).
 fn bucket_color(k: usize, n: usize) -> Color32 {
@@ -134,22 +164,42 @@ struct Board {
     ball_r: f32,
     ring_r: f32,
     rows: usize,
+    /// How big its multiples are written, as they've always been; none, where that's too small to read: the narrow way then.
+    said: Option<f32>,
 }
 
 impl Board {
+    /// The board on `panel`: as it's always been, where its multiples (the longest so wide at 20) can be read in its buckets like that; or as wide as there's
+    /// room for.
+    fn new(panel: Rect, rows: u8, longest: f32) -> Board {
+        let b = Board::laid(panel, rows, false);
+        let said = 20.0 * b.dx * 0.8 / longest;
+        if said >= READ { Board { said: Some(said.min(21.0)), ..b } } else { Board::laid(panel, rows, true) }
+    }
+
     /// 0.13.28's layout (its pegs found and fitted at 1280 by 800, 1600 by 1000 and 1600 by 700,
     /// 8 to 16 rows, to a tenth of a pixel): the results take a column on the right; the rest
     /// less 24 each side holds the pegs, n + 2 spacings across (or the pegs are as tall as the
-    /// panel allows), a little below the panel's middle.
-    fn new(panel: Rect, rows: u8) -> Board {
+    /// panel allows), a little below the panel's middle. (`all` of the panel's width: no column for the results, which have the corner the pegs leave them.)
+    fn laid(panel: Rect, rows: u8, all: bool) -> Board {
         let n = rows as f32;
-        let room = panel.width() - RESULTS_W;
-        let dx = ((room - 48.0) / (n + 2.0)).min((panel.height() - 77.76) / (2.288 + 0.88 * (n - 1.0))).max(4.0);
+        let (side, edges) = if all { (0.0, 32.0) } else { (RESULTS_W, 48.0) };
+        let room = panel.width() - side;
+        let dx = ((room - edges) / (n + 2.0)).min((panel.height() - 77.76) / (2.288 + 0.88 * (n - 1.0))).max(4.0);
         let dy = dx * 0.88;
         let mid = panel.top() + 4.9 + panel.height() / 2.0 - 0.35 * dx;
-        let top = pos2(panel.left() + room / 2.0, mid - dy * (n - 1.0) / 2.0);
+        let mut top = pos2(panel.left() + room / 2.0, mid - dy * (n - 1.0) / 2.0);
         // (Pegs and ring as 0.13.28's, at 6x and at each size: the ring no wider than 14.)
-        Board { top, dx, dy, peg_r: (dx * 0.12).clamp(2.0, 6.0), ball_r: (dx * 0.32).clamp(4.0, 11.0), ring_r: (dx * 0.43).clamp(8.0, 14.0), rows: rows as usize }
+        let ring_r = (dx * 0.43).clamp(8.0, 14.0);
+        // (0.16.30: on a low board with few rows the ring hung over its top edge, with room to spare under the buckets.)
+        let (over, under) = (top.y - 1.43 * dx - panel.top(), panel.bottom() - top.y - (n - 1.0) * dy - 1.23 * dx - 3.0);
+        top.y += (ring_r + 8.0 - over).clamp(0.0, (under - 8.0).max(0.0));
+        Board { top, dx, dy, peg_r: (dx * 0.12).clamp(2.0, 6.0), ball_r: (dx * 0.32).clamp(4.0, 11.0), ring_r, rows: rows as usize, said: None }
+    }
+
+    /// Where the last results begin, and how many of them there's room for: down the right of `panel`, or in the corner the pegs leave.
+    fn results(&self, panel: Rect) -> (f32, usize) {
+        if self.said.is_none() { (panel.top() + 20.0, 4) } else { (panel.top() + 35.0, RESULTS_SHOWN) }
     }
 
     /// Peg `j` (0 to `row + 2`) of row `row`.
@@ -251,15 +301,18 @@ impl PyrApp {
         // screen at three sizes).
         super::pics::cover(&p, &ctx, "plinko-back", area, 1376, Color32::WHITE);
         super::vgrad(&p, area, Color32::from_black_alpha(39), Color32::from_black_alpha(127));
-        let left = Rect::from_min_size(area.min + vec2(18.0, 18.0), vec2(332.0, area.height() - 36.0));
-        let board_r = Rect::from_min_max(pos2(left.right() + 18.0, area.top() + 18.0), area.max - vec2(18.0, 18.0));
+        // (On a small page the controls give the board some of their room: 0.16.30.)
+        let (edge, wide) = if area.width() < SMALL { (14.0, 264.0) } else { (18.0, 332.0) };
+        let left = Rect::from_min_size(area.min + vec2(edge, 18.0), vec2(wide, area.height() - 36.0));
+        let board_r = Rect::from_min_max(pos2(left.right() + edge, area.top() + 18.0), area.max - vec2(edge, 18.0));
         self.plinko_controls(ui, s, left, now);
         let pk_ui = &self.poker.casino.plinko;
         let (risk, rows) = (pk_ui.risk, pk_ui.rows);
         // (Balls still falling keep the board they were dropped on.)
         let shown_rows = pk_ui.balls.last().map(|b| b.o.rows).unwrap_or(rows);
         let shown_risk = pk_ui.balls.last().map(|b| b.o.risk).unwrap_or(risk);
-        let b = Board::new(board_r, shown_rows);
+        let table = pk::table(shown_risk, shown_rows);
+        let b = Board::new(board_r, shown_rows, longest(&p, table));
         let n = shown_rows as usize;
         // The board: dark glass, two glows behind the pegs (a warm one that swells every 4.8 s,
         // a wide violet one), a thin gold edge, its name in gold edged in black. (0.13.28's,
@@ -274,7 +327,11 @@ impl PyrApp {
         super::radial(&p, pos2(b.top.x, b.top.y + b.dx * (0.3098 * rn + 0.1584)), b.dx * (0.6103 * rn + 0.37), Color32::from_rgba_unmultiplied(255, 146, 43, (31.0 + 7.0 * swell).round() as u8), Color32::TRANSPARENT);
         super::radial(&p, pos2(b.top.x, b.top.y + b.dx * (0.3943 * rn + 0.2238)), b.dx * (0.7538 * rn + 0.4552), Color32::from_rgba_unmultiplied(132, 72, 220, 31), Color32::TRANSPARENT);
         p.rect_stroke(board_r, theme::r(22), Stroke::new(1.5_f32, col::GOLD.gamma_multiply(0.45)), StrokeKind::Inside);
-        super::glow_text(&p, board_r.left_top() + vec2(26.0, 26.0), Align2::LEFT_CENTER, &format!("PLINKO · {} · {} ROWS", shown_risk.name().to_uppercase(), shown_rows), theme::display_font("bebas", 24.0), col::GOLD2, Color32::from_black_alpha(160));
+        let (name, font) = (format!("PLINKO · {} · {} ROWS", shown_risk.name().to_uppercase(), shown_rows), theme::display_font("bebas", 24.0));
+        // (Not under the ring the balls drop from.)
+        if 26.0 + p.layout_no_wrap(name.clone(), font.clone(), col::GOLD2).size().x + 14.0 < b.ring().x - b.ring_r - board_r.left() {
+            super::glow_text(&p, board_r.left_top() + vec2(26.0, 26.0), Align2::LEFT_CENTER, &name, font, col::GOLD2, Color32::from_black_alpha(160));
+        }
         // The ring the balls drop from, in a warm glow.
         let ring = b.ring();
         // (0.13.28's, filmed: its glow beats, 70 of 255 to 109 and back every 1.4 s; the ring gold
@@ -298,11 +355,9 @@ impl PyrApp {
             }
         }
         // Buckets: pressed down and lit when a ball lands, their multiple floating up above.
-        let table = pk::table(shown_risk, shown_rows);
-        let mut floats = Vec::new();
         // (0.16.29: their multiples all one size, the most the longest of them has room for: "57×" was bigger than the "110×" beside it.)
-        let longest = table.iter().map(|m| p.layout_no_wrap(label(*m), theme::bold_font(20.0), Color32::WHITE).size().x).fold(1.0f32, f32::max);
-        let size = (20.0 * b.dx * 0.8 / longest).clamp(9.0, 21.0);
+        let mut floats = Vec::new();
+        let sizes = narrow(&p, table, b.bucket(0).size());
         for (k, m) in table.iter().enumerate() {
             let mut r = b.bucket(k);
             let since = self.poker.casino.plinko.bounced.get(&(k as u8)).map(|t| (now - *t).as_secs_f32());
@@ -325,7 +380,11 @@ impl PyrApp {
             p.rect_filled(r, theme::r(6), whiter(c, flash));
             let upper = Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * 0.4));
             p.rect_filled(upper, theme::r(4), Color32::from_white_alpha(40));
-            p.text(r.center(), Align2::CENTER_CENTER, label(*m), theme::bold_font(size), Color32::from_rgb(0x2a, 0x08, 0x04));
+            let ink = Color32::from_rgb(0x2a, 0x08, 0x04);
+            match b.said {
+                Some(size) => p.text(r.center(), Align2::CENTER_CENTER, label(*m), theme::bold_font(size), ink),
+                None => p.text(r.center(), Align2::CENTER_CENTER, short(*m), theme::display_font(NARROW, sizes[k]), ink),
+            };
         }
         // The multiple floating up from the bucket a ball landed in (0.13.28's, filmed at 8 and 16
         // rows and caught at 3x): bold 15, light gold for a win and salmon for a loss, with a
@@ -408,8 +467,8 @@ impl PyrApp {
         // dropped, and a level reached shows at once, as 0.13.28's do, filmed side by side.)
         // The last buckets, newest at the top of the column on the right, in their buckets'
         // colors (the older ones dimmer).
-        let mut y = board_r.top() + 35.0;
-        for (i, (bucket, rows, m, at)) in self.poker.casino.plinko.results.iter().enumerate() {
+        let (mut y, most) = b.results(board_r);
+        for (i, (bucket, rows, m, at)) in self.poker.casino.plinko.results.iter().take(most).enumerate() {
             let fresh = (now - *at).as_secs_f32();
             let a = (fresh / 0.15).min(1.0) * if i == 0 { 1.0 } else { 0.77 };
             // (17 in from the board's right, as 0.13.28's at 1280 and 1600 wide.)
@@ -458,7 +517,8 @@ impl PyrApp {
         if r.height() >= tall {
             let pu = &self.poker.casino.plinko;
             let most = pu.chips.saturating_mul(pk::top_x100(pu.risk, pu.rows)) / 100;
-            let most = super::lobby::fitted(&p, &format!("The most this ball can win: {}", chips_text(most)), theme::font(15.0), col::MUTED, w, 2);
+            let ways = [format!("The most this ball can win: {}", chips_text(most)), format!("Can win {}", chips_text(most))];
+            let most = super::lobby::whole(&p, &ways, theme::font(15.0), col::MUTED, w, 1);
             p.galley(pos2(x, button.bottom() + 15.0), most, col::MUTED);
         }
     }
@@ -520,12 +580,12 @@ impl PyrApp {
         // The difficulty.
         p.text(pos2(x, y), Align2::LEFT_CENTER, "Difficulty", theme::font(16.0), col::TEXT);
         y += 18.0;
-        let widths = [58.0, 84.0, 60.0, 72.0];
+        let (widths, letters) = if w < 276.0 { ([46.0, 68.0, 50.0, 57.0], 13.5) } else { ([58.0, 84.0, 60.0, 72.0], 15.0) };
         let gap = (w - widths.iter().sum::<f32>()) / 3.0;
         let mut bx = x;
         for (risk, bw) in Risk::ALL.into_iter().zip(widths) {
             let on = self.poker.casino.plinko.risk == risk;
-            if pill(ui, risk.name(), Rect::from_min_size(at(bx, y), vec2(bw, 40.0)), risk.name(), on, 15.0).clicked() {
+            if pill(ui, risk.name(), Rect::from_min_size(at(bx, y), vec2(bw, 40.0)), risk.name(), on, letters).clicked() {
                 self.poker.casino.plinko.risk = risk;
             }
             bx += bw + gap;
@@ -551,7 +611,8 @@ impl PyrApp {
             // dimmed while it runs).
             let running = self.poker.casino.plinko.auto.on();
             y += 32.0;
-            p.text(pos2(x, y), Align2::LEFT_CENTER, "Number of games (0: until you stop it)", theme::font(15.0), col::TEXT);
+            let said = super::lobby::whole(&p, &["Number of games (0: until you stop it)", "Games (0: until you stop it)"], theme::font(15.0), col::TEXT, w, 1);
+            p.galley(pos2(x, y - said.size().y / 2.0), said, col::TEXT);
             y += 18.0;
             let field = Rect::from_min_size(at(x, y), vec2(w, 40.0));
             well(&p, field);
@@ -563,7 +624,7 @@ impl PyrApp {
             y += 64.0;
             let mut stop = pu.auto.big_stops;
             let row = Rect::from_center_size(pos2(x + w / 2.0, y - 3.0), vec2(w, 22.0));
-            let changed = ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add_enabled(!running, egui::Checkbox::new(&mut stop, egui::RichText::new("Stop on a big win (10× or more)").font(theme::font(15.0)).color(col::TEXT))).changed()).inner;
+            let changed = ui.scope_builder(egui::UiBuilder::new().max_rect(row).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| ui.add_enabled(!running, egui::Checkbox::new(&mut stop, egui::RichText::new(if w < 276.0 { "Stop on a win of 10×" } else { "Stop on a big win (10× or more)" }).font(theme::font(15.0)).color(col::TEXT))).changed()).inner;
             if changed {
                 self.poker.casino.plinko.auto.big_stops = stop;
             }
@@ -577,7 +638,7 @@ impl PyrApp {
         let ok = pu.chips >= pk::MIN_BET && pu.chips <= super::chips_now(s) && !self.poker.casino.busy();
         if pu.auto_tab {
             let running = pu.auto.on();
-            let text = if running { format!("Stop autoplay ({} left)", self.poker.casino.plinko.auto.left_text()) } else { "Start autoplay".to_string() };
+            let text = if !running { "Start autoplay".to_string() } else { format!("{} ({} left)", if at.width() < 276.0 { "Stop" } else { "Stop autoplay" }, self.poker.casino.plinko.auto.left_text()) };
             // (0.13.28's words on Start autoplay, pointed at; none while it runs.)
             let tip = if running { "" } else { "Wins never stop it, unless you tick the box above" };
             if big_button(ui, at, &text, running || ok, running, tip) {
@@ -630,6 +691,43 @@ fn big_button(ui: &mut egui::Ui, r: Rect, text: &str, enabled: bool, stop: bool,
 mod tests {
     use super::*;
 
+    /// On a board of any size every bucket's multiple is all inside it, and big enough to read; none of the buckets is off the board; and the last results are
+    /// clear of the pegs.
+    #[test]
+    fn every_multiple_is_in_its_bucket() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            // (The smallest page there is has a board 454 by 463.)
+            for (w, h) in [(440.0, 460.0), (454.0, 463.0), (454.0, 640.0), (582.0, 648.0), (640.0, 460.0), (900.0, 640.0), (1_600.0, 1_100.0)] {
+                let panel = Rect::from_min_size(pos2(370.0, 80.0), vec2(w, h));
+                for rows in pk::MIN_ROWS..=pk::MAX_ROWS {
+                    for risk in Risk::ALL {
+                        let table = pk::table(risk, rows);
+                        let b = Board::new(panel, rows, longest(&p, table));
+                        let at = format!("{w} by {h}, {rows} rows, {risk:?}");
+                        let sizes = narrow(&p, table, b.bucket(0).size());
+                        for (k, m) in table.iter().enumerate() {
+                            let r = b.bucket(k);
+                            assert!(panel.shrink(3.0).contains_rect(r), "{at}: {} is off the board", label(*m));
+                            let (g, high) = match b.said {
+                                Some(size) => (p.layout_no_wrap(label(*m), theme::bold_font(size), Color32::WHITE), 0.73 * size),
+                                None => (p.layout_no_wrap(short(*m), theme::display_font(NARROW, sizes[k]), Color32::WHITE), 0.87 * sizes[k]),
+                            };
+                            assert!(g.size().x <= r.width() * 0.92 && high <= r.height() * 0.8, "{at}: {} hangs out of {r:?}: {:?}, {high} high", label(*m), g.size());
+                            assert!(high >= 8.5, "{at}: {} is {high} high", label(*m));
+                        }
+                        assert!(panel.shrink(4.0).contains(b.ring() - vec2(0.0, b.ring_r)), "{at}: the ring's off the board");
+                        let (from, most) = b.results(panel);
+                        let results = Rect::from_min_size(pos2(panel.right() - 73.0, from), vec2(56.0, 36.0 * most as f32 - 6.0)).intersect(panel);
+                        assert!((0..rows as usize).flat_map(|row| (0..row + 3).map(move |j| (row, j))).all(|(row, j)| !results.expand(b.ball_r).contains(b.peg(row, j))), "{at}: the results are on the pegs");
+                    }
+                }
+            }
+        });
+    }
+
     /// The buckets read as 0.13.28's did.
     #[test]
     fn multiples_read_as_on_0_13_28s_buckets() {
@@ -637,5 +735,6 @@ mod tests {
         assert_eq!(labels, ["110×", "57×", "26×", "13×", "4.0×", "1.2×", "0.4×", "0.3×", "0.29×", "7.5×", "2.79×", "0.54×", "10K×", "0.5×"]);
         // A thousand times or more, as 0.13.28's buckets and "Up to" have them.
         assert_eq!([100_000, 150_000, 280_000, 530_000].map(label), ["1K×", "1.5K×", "2.8K×", "5.3K×"]);
+        assert_eq!([11000, 400, 1000, 120, 40, 29, 279, 1_000_000].map(short), ["110", "4", "10", "1.2", "0.4", "0.29", "2.79", "10K"]);
     }
 }

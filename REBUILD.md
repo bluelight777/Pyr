@@ -687,14 +687,29 @@ only the first time, and adds to the Keeper's list after.
   - A round against the house is asked for on its word for the next (`commit`), and there's one of those at a time: a page takes its own rounds only
     (`asked`), and one that has to wait a moment for the next word plays as soon as it's there (`Soon`). What's won on one page isn't in the chips on the one
     beside it till it's been seen (`held_elsewhere`).
-  - My turn at a table I'm not looking at: YOUR TURN over it, and its edge lit. Where there isn't room for all of them (each at least 600 by 420), those that fit
-    are there under a strip that says what's on each. The button's there where there's room for two.
+  - A new page begins with **Pick a game** (`casino::pick`, `Tab::Games`): poker across the top, then every game by its picture. Four of the whole lobby was four
+    times my card and the Poker Room, and the games a long way down each. The way back from a game is to there, on a page that began there.
+  - My turn at a table I'm not looking at (poker, blackjack, dominó): YOUR TURN by what I'd bet with, its edge lit, and the chime, the one sound that's heard
+    from a page I'm not at (`Cue::calls_me`). Where there isn't room for all of them (each at least 600 by 420), those that fit are there under a strip that
+    says what's on each. The button's there where there's room for two.
+  - What my chips say is one truth on every page (`not_told`, `without_its_win`): a machine and the dominó table beside it were 6,600 apart, a level's chips.
+  - About sixty frames a second at the most (`size::BEAT`), whatever the screen can show: four pages take four times as long to lay out.
+  - Sit down on a second page is at another table (`tables_not_beside`), one of my own if there's none: "Blue's table 2" (`another_name`, `new_after`). Four of
+    mine at once (`MAX_TABLES_EACH`). Each of a server's tables has a dealer of its own while there are enough of them, and other bots (`Room::made_beside`):
+    side by side it was the same man at three.
+- **What a small page needed**, and a small window has too: Plinko's payouts always inside their buckets (they lay over each other. Blue: "put the numbers in the
+  boxes", "just make the numbers smaller": fewer signs and Anton, as big as the bucket takes, `plinko::narrow`), a slimmer panel and all of the board's width;
+  roulette's seats on one line where they're low; a machine's name clear of what its top prize is (`row::named`); baccarat's circles in a letter where the word
+  can't be read; the buy-ins of a Sit & Go all on their card; a bar's line cut at the end of a sentence; what's said over a head at the top of a table, and "+50",
+  off the bar; a countdown that isn't on a letter.
 - **A bot gets up for whoever wants its seat** (`Room::sit`, `POKER_BOT_SEATS_FEATURE`). The New table window had said so for months and it was never true. At
   once if it isn't in the hand; if it is, they're down for it (`Coming`, their chips with them, `SeatView::coming`), and sit when the hand's over. Sit down in
   the lobby finds a bot's seat when there's no empty one (`free_seat`, `seat_for_me`), and at a table I'm watching there's Sit down under it. Older Pyrs see the
   bot go and somebody sit; on an older server it's all as it was.
 - Found on the way: whoever sat down where somebody had folded and left in the same hand paid what those had put in, and it was gone from the game
-  (`InHand::gone`, `a_seat_that_was_left_in_a_hand_costs_whoever_takes_it_nothing`). The hand I open from a table's list is shown at that table only.
+  (`InHand::gone`, `a_seat_that_was_left_in_a_hand_costs_whoever_takes_it_nothing`). The hand I open from a table's list is shown at that table only. And what
+  happened at a seat stays with whoever it happened to (`TableLive::theirs`): sat down where a bot had just won, I had its chips floating up off me and its
+  words in my mouth.
 
 0.16.29 (begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
 for you to looks at, tell me what you are going to fix, I will give you the ok or not then fix them"; he OK'd these six of

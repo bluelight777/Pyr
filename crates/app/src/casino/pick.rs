@@ -62,10 +62,11 @@ impl PyrApp {
             let y = whole.top() + 17.0;
             let title = look::metal(&p, pos2(whole.left(), y), Align2::LEFT_CENTER, "PICK A GAME", theme::display_font("anton", 30.0), &look::GOLD, 0.6, None);
             if let Some(me) = &s.poker.me {
-                let chips = p.layout_no_wrap(chips_text(me.chips), theme::display_font("anton", 22.0), col::GOLD2);
+                let mine = chips_text(self.chips_in_the_lobby(s, me.chips));
+                let chips = p.layout_no_wrap(mine.clone(), theme::display_font("anton", 22.0), col::GOLD2);
                 let x = whole.right() - chips.size().x;
                 if x - 32.0 > title.right() + 16.0 {
-                    look::metal(&p, pos2(x, y), Align2::LEFT_CENTER, &chips_text(me.chips), theme::display_font("anton", 22.0), &look::GOLD, 0.0, None);
+                    look::metal(&p, pos2(x, y), Align2::LEFT_CENTER, &mine, theme::display_font("anton", 22.0), &look::GOLD, 0.0, None);
                     super::flat_chip(&p, pos2(x - 18.0, y), 11.0, 1_000, false);
                 }
             }
