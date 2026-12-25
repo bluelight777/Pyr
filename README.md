@@ -251,8 +251,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **The audio visualizer** (0.16.28, there too) is how voices look by people's names: bars, a
   spectrum, a wave, dots or a glow, each shown moving, or one a skin brings in its own colors.
 - **24 mouse cursors** (0.16.28; Skins → Yours, or Settings → Appearance, Swap by Cursor): fire,
-  ice, gold, a knight's sword, a cat's paw and the rest, each with an arrow, a hand, a text bar and
-  a grab. Point at one to try it. Skins can bring one of their own too. Over Pyr's window only, as
+  ice, gold, a knight's sword, a cat's paw and the rest, each with an arrow, a hand, a text bar, a
+  grab and every other shape the mouse takes in Pyr (0.16.29). Point at one to try it. Skins can bring one of their own too. Over Pyr's window only, as
   big or small as you like it (50 to 300%); Always use my normal cursor turns them all off.
 - Every app and skin shows **who made it** (a skin someone sends in is listed under the
   name they gave it): click their name for everything they made. **Star** the ones you like,
@@ -273,17 +273,25 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 
 ![The Pyr Library: Chimbrowser, Dice, Dominó Cubano and Pyr Casino, with Dice's panel open](docs/screenshots/apps.jpg)
 
-**Pyr Casino** (0.10; all new art in 0.12; Stake-style slots in 0.13)
+**Pyr Casino** (0.10; Stake-style slots in 0.13; all but the slots made over in 0.16.29)
 
-- Every server has a casino for **play chips** (they can't be bought or cashed out), every
-  game on one floor: fourteen slot machines (**Pyr Sevens** and its Phoenix
-  Jackpot; **Ember Dragon**, hold and spin, with a dragon that grows as it's fed and four
-  jackpots; and the twelve from Chimbita's Reel Row, four of them funny on purpose:
-  Scoville Slots, Sugar Rush, The Daily Grind and Frostbite Fortune), **blackjack** for
-  seven, **craps** and **baccarat** for five (people and bots at the same table),
-  single-zero **roulette** for five, **dice** and **keno**, and **poker**: the tables, Flash
-  Pots, Pyr Friday Night and tournaments. **Casino chat**: one room for everyone in the casino,
-  open from the floor, any game or any table.
+- Every server has a casino for **play chips** (they can't be bought or cashed out). **Poker**
+  comes first: cash tables, Bomb Pots, Bounty Poker and tournaments, with friends and bots, and
+  the Poker Room at the top of the lobby says who's playing. Then **blackjack** for seven,
+  **roulette**, **craps** and **baccarat** for five and **Dominó Cubano** (people and bots at the
+  same table), **dice**, **keno** and **Plinko**, and fourteen slot machines (**Pyr Sevens** and
+  its Phoenix Jackpot; **Ember Dragon**, hold and spin, with a dragon that grows as it's fed and
+  four jackpots; and the twelve from Chimbita's Reel Row, four of them funny on purpose:
+  Scoville Slots, Sugar Rush, The Daily Grind and Frostbite Fortune). **Casino chat**: one room
+  for everyone in the casino, open from any game or any table.
+- **Play poker as somebody** (0.16.29): 65 people, painted from head to toe, each with a story,
+  all from around one town, Emberwick. They sit at the table for you: they lean in on their turn,
+  go grey when they fold and burn when they're all in. Click anyone to look them over, as close as
+  you like. The bots are some of them, and one of five dealers takes each new table.
+- **The Four Houses** (0.16.29): a deck of Pyr's own, a house to each suit with its king, queen,
+  jack and ace. The faces there were before are in your casino profile, under Looks.
+- **As big as you like** (0.16.29): the Size button makes everything in the casino bigger, from
+  100% to 200%, and it's as sharp at any of them.
 - Every slot pays back about 99% over a long run (the tests work it out exactly), and its
   Info panel says so, with what it pays, how everyone on the server has done at it (the last
   day, week, four weeks and all time; its biggest and luckiest wins), how you have, and its
@@ -306,10 +314,10 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   the round is over the server shows its seed and your Pyr plays the whole round again to
   check every reel, card, ball and die. Poker shuffles are checked the same way. The count
   of rounds checked is on every table.
-- **Flash Pots**: a five-player sit & go. A wheel picks the prize when the table fills (3
-  to 1,000 times the buy-in) and the winner takes it all; after a three-minute fuse the Flash
-  Pot goes off and every hand is all in. Bots take any seat nobody sits in. (A flash pot is
-  the stage pyrotechnic that goes off with a bang: a flashpoint, and a pot.)
+- **Bomb Pots**: a five-player sit & go. A wheel picks the prize when the table fills (up to
+  1,000 times the buy-in) and the winner takes it all; the blinds go up every minute, and after
+  three minutes the fuse has burned down and every hand is all in. **Bounty Poker** is the same for
+  six, with a price on every head. Bots take any seat nobody sits in.
 - **Pyr Friday Night**: a free tournament every Friday at 10 PM US Eastern, its prize money
   the week's rake (5% of a cash-table pot, 3 big blinds at most, nothing without a flop).
 - **Bots** take any seat nobody sits in, at four levels up to **Genius**, which plays the
@@ -334,7 +342,12 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   with the session's winnings beside it, and results are called out big enough to read on a
   stream.
 
-![Pyr Casino's Casino tab: The Bonfire with its pool and the clock to when it's lit, then the Phoenix Jackpot](docs/screenshots/casino.jpg)
+![Pyr Casino's lobby: my level and chips, the day's three missions, the Poker Room, the Bonfire and the Phoenix Jackpot](docs/screenshots/casino.jpg)
+
+<p>
+<img src="docs/screenshots/poker.jpg" width="49%" alt="A poker table: characters round it, the dealer, the Four Houses deck, and my cards with what to do">
+<img src="docs/screenshots/cast.jpg" width="49%" alt="One of the 65 people to play as, from head to toe, with their story beside them">
+</p>
 
 ![All fourteen slot machines, each paying back 99%: Pyr Sevens, Ember Dragon, Scoville Slots, Deep Sea Treasure, Cosmic Jackpot, Sugar Rush, Gold Rush, Neon Nights, Tomb of Ra, Frostbite Fortune, Moonlit Cauldron, Dragon's Hoard, The Daily Grind and Starlight Cabaret](docs/screenshots/slots.jpg)
 
@@ -342,11 +355,6 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 <img src="docs/screenshots/ember-dragon.jpg" width="49%" alt="Ember Dragon: the four jackpots over the reels, and an Adult dragon multiplying reel wins by three">
 <img src="docs/screenshots/blackjack.jpg" width="49%" alt="Blackjack for seven, people and bots at one table, with the eighteen emotes open">
 </p>
-<p>
-<img src="docs/screenshots/flash-pot.jpg" width="49%" alt="A Flash Pot's table is full, and the prize wheel spins for 3 to 1,000 times the buy-in">
-<img src="docs/screenshots/flash-pot-win.jpg" width="49%" alt="A Flash Pot's end: Dusk wins the 300 chips, three times the buy-in">
-</p>
-
 **The app**
 
 - Updates itself: a glowing green **Update** button appears at the top of the window, by
@@ -357,10 +365,15 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   Pyr** once there's one) looks right away instead of waiting. An update brings only what
   changed (0.16.26): some 10 MB where the setup is over 100, made ready while your call goes on,
   so Pyr's gone for a second or two.
+- **It opens where you left it** (0.16.29): the same size, in the same place, maximized if it was,
+  after an update too.
+- **The middle mouse button scrolls** (0.16.29), as in a browser: click it in a chat or a long
+  list and move the mouse, or hold it down.
 - **Compact mode** (0.16.28): the button at the top of the window folds Pyr to a slim one, to keep
   beside a game. Who's in your call and who's talking, a friend's screen, your chats and messages,
   and your mic, headphones, soundboard, screen and camera buttons, all in it; a pin keeps it over
-  your other windows. The same button opens Pyr out again, and each window goes back to where you
+  your other windows. Your audio visualizer's over its buttons (0.16.29; right-click it for another
+  look, or to turn it off). The same button opens Pyr out again, and each window goes back to where you
   had it. What has no room in it (Settings, apps) opens the full window meanwhile.
 - On Windows it lives by the clock (closing the window keeps you in voice), and can start
   with Windows, straight into the tray.
@@ -867,7 +880,7 @@ apps and skins sent in kept for the library's owner, signed so only their sender
 send new versions, a skin's big files sent in parts and fetched one by one; the Claude
 connector's tools over both kinds of MCP; and for Pyr Casino, each game's return to player
 worked out exactly and over many played rounds, every round replayed from its seeds and
-checked, tournaments played down to one winner, Flash Pots filled with bots, spun and set
+checked, tournaments played down to one winner, Bomb Pots filled with bots, spun and set
 off, bots that never see what a player couldn't, and the Bonfire drawn again and checked.
 The app is driven through its real UI on a virtual display (visual fixes are checked with
 before-and-after captures), and the Windows builds are run under Wine (the app, the server,

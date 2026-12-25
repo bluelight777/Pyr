@@ -1096,6 +1096,17 @@ pub fn flourish(p: &Painter, left: f32, right: f32, y: f32, colour: Color32) {
     p.add(Shape::convex_polygon(vec![pos2(turn, y - d), pos2(turn + d, y), pos2(turn, y + d), pos2(turn - d, y)], col::GOLD2, egui::Stroke::NONE));
 }
 
+/// How many times as light one color is as another, as an eye has it (4.5 at the least for words, by the web's rules).
+#[cfg(test)]
+pub(super) fn apart(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| {
+        let l = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
+        0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b())
+    };
+    let (a, b) = (lum(a), lum(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1317,11 +1328,6 @@ mod tests {
     /// Words can be read on what they're written on (4.5 to 1).
     #[test]
     fn words_stand_out() {
-        let lum = |c: Color32| {
-            let l = |v: u8| { let v = v as f32 / 255.0; if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) } };
-            0.2126 * l(c.r()) + 0.7152 * l(c.g()) + 0.0722 * l(c.b())
-        };
-        let apart = |a: Color32, b: Color32| { let (a, b) = (lum(a), lum(b)); (a.max(b) + 0.05) / (a.min(b) + 0.05) };
         assert!(apart(INK, c(226, 160, 48)) > 4.5, "on gold");
         for on in [TOP, FOOT, c(50, 34, 28)] {
             for ink in [col::GOLD2, col::TEXT, col::MUTED] {

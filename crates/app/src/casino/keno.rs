@@ -12,7 +12,7 @@ use pyr_poker::net::RoundView;
 
 use super::{art, col, glow_text, look, vgrad};
 use crate::app::PyrApp;
-use crate::poker::cards::chips_text;
+use crate::poker::cards::{chips_short, chips_text};
 use crate::theme;
 
 pub struct KenoUi {
@@ -39,6 +39,33 @@ impl KenoUi {
     fn gap(&self) -> f32 {
         if self.turbo { 0.05 } else { 0.14 }
     }
+}
+
+/// A prize as its multiple of the bet: "100,000×", "0.5×".
+fn times(tenths: u64) -> String {
+    if tenths % 10 == 0 { format!("{}×", chips_text(tenths / 10)) } else { format!("{}.{}×", tenths / 10, tenths % 10) }
+}
+
+/// And in chips; `short`, "2.5B".
+fn prize(chips: u64, picks: usize, caught: usize, short: bool) -> String {
+    let much = kn::payout(chips, picks, caught);
+    if short { chips_short(much) } else { chips_text(much) }
+}
+
+/// How the table of prizes goes in `wide`: how big its words are, whether what they come to is in short, and how far from the right the multiples end.
+/// (With 25,000 down, ten caught are 2,500,000,000: that was written over the "100,000×" before it, and that over "Catch 10".)
+fn prizes(wide: f32, chips: u64, picks: usize, width: impl Fn(&str, f32) -> f32) -> (f32, bool, f32) {
+    let paid: Vec<usize> = (0..=picks).filter(|c| PAYS[picks - 1][*c] > 0).collect();
+    let most = |size: f32, of: &dyn Fn(usize) -> String| paid.iter().map(|c| width(&of(*c), size)).fold(0.0, f32::max);
+    let mut at = (12.0, true, 0.0);
+    for (size, short) in [(15.0, false), (15.0, true), (13.5, true), (12.0, true)] {
+        let over = most(size, &|c| prize(chips, picks, c, short)) + 16.0;
+        at = (size, short, over);
+        if most(size, &|c| format!("Catch {c}")) + 12.0 + most(size, &|c| times(PAYS[picks - 1][c])) + over <= wide {
+            break;
+        }
+    }
+    at
 }
 
 impl PyrApp {
@@ -161,6 +188,8 @@ impl PyrApp {
         }
         if np > 0 {
             let caught_now = drawn.iter().filter(|d| picks.contains(d)).count();
+            let chips = self.poker.casino.keno.chips;
+            let (size, short, over) = prizes(side.width() - 48.0, chips, np, |words, size| p.layout_no_wrap(words.to_string(), theme::bold_font(size), Color32::WHITE).size().x);
             let mut y = side.top() + 52.0;
             for caught in (0..=np).rev() {
                 let m = PAYS[np - 1][caught];
@@ -172,9 +201,9 @@ impl PyrApp {
                 if on || caught == caught_now && !done {
                     p.rect_filled(r, theme::r(8), col::GOLD.gamma_multiply(if on { 0.5 } else { 0.18 }));
                 }
-                p.text(pos2(side.left() + 24.0, y), Align2::LEFT_CENTER, format!("Catch {caught}"), theme::bold_font(15.0), Color32::WHITE);
-                let mult = if m % 10 == 0 { format!("{}×", chips_text(m / 10)) } else { format!("{}.{}×", m / 10, m % 10) };
-                p.text(pos2(side.right() - 24.0, y), Align2::RIGHT_CENTER, format!("{mult}   {}", chips_text(kn::payout(self.poker.casino.keno.chips, np, caught))), theme::bold_font(15.0), col::GOLD2);
+                p.text(pos2(side.left() + 24.0, y), Align2::LEFT_CENTER, format!("Catch {caught}"), theme::bold_font(size), Color32::WHITE);
+                p.text(pos2(side.right() - 24.0 - over, y), Align2::RIGHT_CENTER, times(m), theme::bold_font(size), col::GOLD2);
+                p.text(pos2(side.right() - 24.0, y), Align2::RIGHT_CENTER, prize(chips, np, caught, short), theme::bold_font(size), col::GOLD2);
                 y += 34.0;
             }
         }
@@ -189,7 +218,10 @@ impl PyrApp {
             let since = k - (o.drawn.len() as f32 * gap + 0.2);
             let counted = (o.paid as f64 * super::ease_out((since / WIN_COUNT_S).clamp(0.0, 1.0)) as f64).round() as u64;
             // (A win's words bigger than a loss's, as 0.13.28's: 26 to 21.)
-            p.text(pos2(side.center().x, side.bottom() - 26.0), Align2::CENTER_CENTER, if o.paid > 0 { format!("You won {}", chips_text(counted)) } else { "No win this time".into() }, theme::bold_font(if o.paid > 0 { 26.0 } else { 21.0 }), if o.paid > 0 { col::WIN } else { col::MUTED });
+            // (As big as all of it has room for: what it counts up to, not what it's got to.)
+            let all = p.layout_no_wrap(format!("You won {}", chips_text(o.paid)), theme::bold_font(26.0), col::WIN).size().x;
+            let size = if o.paid > 0 { 26.0 * ((side.width() - 24.0) / all).min(1.0) } else { 21.0 };
+            p.text(pos2(side.center().x, side.bottom() - 26.0), Align2::CENTER_CENTER, if o.paid > 0 { format!("You won {}", chips_text(counted)) } else { "No win this time".into() }, theme::bold_font(size), if o.paid > 0 { col::WIN } else { col::MUTED });
             if !*settled {
                 // Called out over the board too, the size a stream's viewers can read (the amount
                 // counts up beside it, so: a win, as 0.13.28 says it).
@@ -303,5 +335,37 @@ impl PyrApp {
                 self.poker.casino.keno.chips = 1;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (Dec 25, a picture of a big bet at Keno: "Catch 10100,000×   2,500,100,000".) Whatever's down, and however narrow the panel comes to be, each line
+    /// has room between its three parts; and where there's plenty the prizes are in full.
+    #[test]
+    fn the_prizes_never_run_together() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            let width = |words: &str, size: f32| p.layout_no_wrap(words.to_string(), theme::bold_font(size), Color32::WHITE).size().x;
+            // (The panel at the narrowest page Keno's given (`size::room_for`), and up.)
+            let least = super::super::size::room_for(Some(pyr_poker::casino::Game::Keno)).x * 0.38 - 88.0 - 48.0;
+            for wide in [least, 220.0, 260.0, 320.0, 420.0] {
+                for chips in [1u64, 25, 100, 5_000, 25_001, 100_000] {
+                    for picks in 1..=MAX_PICKS {
+                        let (size, short, over) = prizes(wide, chips, picks, width);
+                        for caught in (0..=picks).filter(|c| PAYS[picks - 1][*c] > 0) {
+                            let left = wide - width(&format!("Catch {caught}"), size) - width(&times(PAYS[picks - 1][caught]), size) - over;
+                            assert!(left >= 11.9 && width(&prize(chips, picks, caught, short), size) + 15.9 <= over, "{chips} on {picks}, {caught} caught, {wide} wide: {left} between");
+                        }
+                        assert!(wide < 320.0 || chips > 5_000 || (size == 15.0 && !short), "{chips} on {picks} in {wide}: {size}, {short}");
+                    }
+                }
+            }
+        });
+        assert_eq!([2_500_100_000, 10_000_000_000, 999_990_000, 1_000_000].map(chips_short), ["2.5B", "10B", "999.99M", "1M"]);
     }
 }

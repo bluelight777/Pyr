@@ -43,6 +43,11 @@ const PLAYER_BLUE: Color32 = Color32::from_rgb(0x3d, 0x8b, 0xff);
 const BANKER_RED: Color32 = Color32::from_rgb(0xff, 0x4a, 0x4a);
 const TIE_GREEN: Color32 = Color32::from_rgb(0x3a, 0xd0, 0x7a);
 
+/// One of those for words on the red cloth, to be read: as they are, a quarter let through, they were hardly three times as light as it.
+fn written(c: Color32) -> Color32 {
+    super::mix(c, Color32::WHITE, 0.35)
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Spot {
     Player,
@@ -409,7 +414,7 @@ impl PyrApp {
         let grid = Rect::from_min_max(r.min + vec2(8.0 * k, head), r.max - vec2(8.0 * k, 6.0 * k));
         let cell = (grid.width() / cols as f32).min(grid.height() / rows as f32);
         let count = |s: Side| history.iter().filter(|m| m.winner == s).count();
-        let words = [(format!("BANKER {}", count(Side::Banker)), BANKER_RED), (format!("PLAYER {}", count(Side::Player)), PLAYER_BLUE), (format!("TIE {}", count(Side::Tie)), TIE_GREEN)];
+        let words = [(format!("BANKER {}", count(Side::Banker)), written(BANKER_RED)), (format!("PLAYER {}", count(Side::Player)), written(PLAYER_BLUE)), (format!("TIE {}", count(Side::Tie)), written(TIE_GREEN))];
         let f = (13.5 * k).max(12.0);
         let mut x = r.left() + 12.0 * k;
         for (w, c) in words {
@@ -418,7 +423,7 @@ impl PyrApp {
             p.galley(pos2(x, r.top() + head / 2.0 - g.size().y / 2.0), g, c);
             x += wd + 14.0 * k;
         }
-        p.text(pos2(r.right() - 10.0 * k, r.top() + head / 2.0), Align2::RIGHT_CENTER, crate::poker::cards::count(history.len() as u64, "round", "rounds"), theme::font(f), Color32::from_white_alpha(110));
+        p.text(pos2(r.right() - 10.0 * k, r.top() + head / 2.0), Align2::RIGHT_CENTER, crate::poker::cards::count(history.len() as u64, "round", "rounds"), theme::font(f), Color32::from_white_alpha(160));
         // The last ones that fit, column by column.
         let fits = rows * cols;
         let from = history.len().saturating_sub(fits).div_ceil(rows) * rows;
@@ -447,7 +452,7 @@ impl PyrApp {
             }
         }
         if history.is_empty() {
-            p.text(grid.center(), Align2::CENTER_CENTER, "A new shoe: each round goes here", theme::font(f), Color32::from_white_alpha(90));
+            p.text(grid.center(), Align2::CENTER_CENTER, "A new shoe: each round goes here", theme::font(f), Color32::from_white_alpha(160));
         }
     }
 
@@ -565,7 +570,7 @@ impl PyrApp {
                     let stake = spot.of(&last);
                     let paid = spot.paid(&last, r);
                     if stake == 0 {
-                        p.text(sc, Align2::CENTER_CENTER, spot.label(), theme::bold_font(label_f), color.gamma_multiply(0.75));
+                        p.text(sc, Align2::CENTER_CENTER, spot.label(), theme::bold_font(label_f), written(color));
                     } else if t < res {
                         chip_stack(&p, sc + vec2(0.0, sr * 0.2), chips_r, stake);
                     } else {
@@ -608,7 +613,7 @@ impl PyrApp {
                             chip_stack(&p, sc + vec2(0.0, sr * 0.2), chips_r, amount);
                         }
                     } else {
-                        p.text(sc, Align2::CENTER_CENTER, spot.label(), theme::bold_font(label_f), color.gamma_multiply(0.75));
+                        p.text(sc, Align2::CENTER_CENTER, spot.label(), theme::bold_font(label_f), written(color));
                     }
                 }
             }
@@ -802,3 +807,19 @@ impl PyrApp {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (Dec 25) What's written on the cloth can be read off it: the places to bet, and the count of who's won.
+    #[test]
+    fn the_places_to_bet_can_be_read() {
+        // (The cloth under a circle's own shade, from a picture of it.)
+        for cloth in [Color32::from_rgb(72, 8, 24), Color32::from_rgb(98, 6, 30)] {
+            for ink in [PLAYER_BLUE, BANKER_RED, TIE_GREEN] {
+                let apart = super::super::look::apart(written(ink), cloth);
+                assert!(apart > 5.0, "{ink:?} on {cloth:?}: {apart}");
+            }
+        }
+    }
+}

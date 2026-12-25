@@ -972,10 +972,15 @@ impl PyrApp {
             // Who they are.
             let pad = if wide { 34.0 } else { 26.0 };
             let col_r = Rect::from_min_max(words.min + vec2(if wide { 6.0 } else { pad }, if wide { whole.height() * 0.13 } else { 6.0 }), words.max - vec2(pad, 20.0));
-            let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(col_r));
-            egui::ScrollArea::vertical().id_salt(("cast-words", who.key)).auto_shrink([false, false]).show(&mut ui2, |ui| {
+            // (The ways to be them, and to the others, are under the words, and always there: in a lower window they were further down than it goes.)
+            let ways = if wide { 102.0 } else { 48.0 };
+            let read = Rect::from_min_max(col_r.min, pos2(col_r.right(), (col_r.bottom() - ways - 14.0).max(col_r.top() + 40.0)));
+            let mut ui2 = ui.new_child(egui::UiBuilder::new().max_rect(read));
+            let told = egui::ScrollArea::vertical().id_salt(("cast-words", who.key)).auto_shrink([false, false]).show(&mut ui2, |ui| {
                 ui.set_width(col_r.width() - 10.0);
                 ui.set_opacity(come);
+                // (Dragged over, as whoever moves them about does, their words came up selected.)
+                ui.style_mut().interaction.selectable_labels = false;
                 let set = who.set.map(|i| &SETS[i as usize]);
                 let company = set.map_or("The dealers", |s| s.name);
                 ui.label(egui::RichText::new(company.to_uppercase()).font(theme::display_font("bebas", 21.0)).color(col::GOLD));
@@ -1008,34 +1013,39 @@ impl PyrApp {
                     p.text(r.left_center(), Align2::LEFT_CENTER, what, theme::font(15.0), col::MUTED);
                     p.text(r.left_center() + vec2(78.0, 0.0), Align2::LEFT_CENTER, words, theme::bold_font(15.5), col::TEXT);
                 }
-                ui.add_space(22.0);
-                let w = ui.available_width().min(330.0);
-                if who.set.is_none() {
-                    ui.label(egui::RichText::new("One of the five who deal here. Whoever's free takes a new table, so you never know who you'll get.").font(theme::font(14.0)).color(col::MUTED));
-                } else if let Some(mine) = mine {
-                    let (r, _) = ui.allocate_exact_size(vec2(w, 50.0), Sense::hover());
-                    if mine.is_some_and(|m| m.key == who.key) {
-                        look::quiet_button(ui.painter(), r, "This is you tonight", 16.5);
-                    } else if button(ui, r, "be", &format!("Play as {}", who.name), true).clicked() {
-                        self.play_as(s, Some(who));
-                        // (On my way to a seat: back to it, with them in it.)
-                        if self.poker.buy_in.is_some() || self.poker.top_up.is_some() {
-                            close = true;
-                            self.poker.cast.all = false;
-                        }
-                    }
+                let about = if who.set.is_none() {
+                    "One of the five who deal here. Whoever's free takes a new table, so you never know who you'll get."
+                } else if mine.is_none() {
+                    "This server's Pyr is an older one: nobody can sit down as them here until it's updated."
                 } else {
-                    ui.label(egui::RichText::new("This server's Pyr is an older one: nobody can sit down as them here until it's updated.").font(theme::font(14.0)).color(col::MUTED));
-                }
-                ui.add_space(12.0);
-                let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
-                if self.poker.cast.all {
-                    close |= button(ui, r, "back", "Everybody", false).clicked();
-                } else if button(ui, r, "all", "See everybody", false).clicked() {
-                    self.poker.cast.all = true;
-                    close = true;
-                }
+                    return;
+                };
+                ui.add_space(22.0);
+                ui.label(egui::RichText::new(about).font(theme::font(14.0)).color(col::MUTED));
             });
+            let mut at = pos2(col_r.left(), (read.top() + told.content_size.y + 22.0).min(read.bottom() + 14.0));
+            let w = (col_r.width() - 10.0).min(330.0);
+            if let (Some(_), Some(mine)) = (who.set, mine) {
+                let r = Rect::from_min_size(at, vec2(w, if wide { 50.0 } else { ways }));
+                if mine.is_some_and(|m| m.key == who.key) {
+                    look::quiet_button(ui.painter(), r, "This is you tonight", 16.5);
+                } else if button(ui, r, "be", &format!("Play as {}", who.name), true).clicked() {
+                    self.play_as(s, Some(who));
+                    // (On my way to a seat: back to it, with them in it.)
+                    if self.poker.buy_in.is_some() || self.poker.top_up.is_some() {
+                        close = true;
+                        self.poker.cast.all = false;
+                    }
+                }
+                at = if wide { r.left_bottom() + vec2(0.0, 12.0) } else { r.right_top() + vec2(12.0, 0.0) };
+            }
+            let r = Rect::from_min_size(at, vec2(w.min(col_r.right() - at.x), if wide { 40.0 } else { ways }));
+            if self.poker.cast.all {
+                close |= button(ui, r, "back", "Everybody", false).clicked();
+            } else if button(ui, r, "all", "See everybody", false).clicked() {
+                self.poker.cast.all = true;
+                close = true;
+            }
             let x = Rect::from_center_size(pos2(whole.right() - 36.0, whole.top() + 36.0), vec2(36.0, 36.0));
             if look::cross(ui, x).clicked() {
                 close = true;

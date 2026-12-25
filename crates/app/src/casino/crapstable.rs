@@ -14,7 +14,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::casino::craps::{self as cr, Bets, Decided, HARD_NUMBERS, PLACE_NUMBERS, Table};
@@ -285,6 +285,16 @@ fn button(ui: &mut egui::Ui, r: Rect, id: &str, text: &str, sub: Option<String>,
     super::look::action(ui, r, ("crt", id), text, sub.as_deref(), fill, enabled)
 }
 
+/// The left two thirds of the felt: the numbers, the field and the lines.
+fn numbers_of(felt: Rect) -> Rect {
+    Rect::from_min_max(felt.min + vec2(18.0, 16.0), pos2(felt.left() + felt.width() * 0.68, felt.bottom() - 16.0))
+}
+
+/// How much bigger than its own size what's written on a felt this big is: as it was up to a window of the usual size, and with it from there.
+fn print(main: Vec2) -> f32 {
+    (main.y / 560.0).min(main.x / 860.0).clamp(1.0, 1.75)
+}
+
 impl PyrApp {
     /// Leaves the craps table I'm at (standing up: what may come off comes back; a pass line with
     /// a point on keeps working, and is paid when it's decided).
@@ -394,7 +404,7 @@ impl PyrApp {
                     continue;
                 }
                 let c = chip_at(*r, *spot, i);
-                let cr_ = chip_r(*spot);
+                let cr_ = chip_r(*spot) * print(numbers_of(felt).size());
                 let ring = SEAT_COLORS[i];
                 p.circle_stroke(c + vec2(0.0, 1.0), cr_ + 2.5, Stroke::new(if me { 2.5f32 } else { 1.6 }, ring.gamma_multiply(if me { 1.0 } else { 0.75 })));
                 let mut g = p.clone();
@@ -466,12 +476,13 @@ impl PyrApp {
     /// The layout, with the puck on the point: each bet's spot. `strips`: with LAY and BUY
     /// along each number's box; `lay_odds`: with LAY ODDS beside don't pass on a point.
     fn crt_layout(&self, p: &egui::Painter, felt: Rect, v: &CrapsView, strips: bool, lay_odds: bool) -> Vec<(Spot, Rect)> {
-        let w = felt.width();
         let line = Stroke::new(2.0f32, Color32::from_white_alpha(200));
         let thin = Stroke::new(1.0f32, Color32::from_white_alpha(110));
         let mut spots: Vec<(Spot, Rect)> = Vec::new();
-        let main = Rect::from_min_max(felt.min + vec2(18.0, 16.0), pos2(felt.left() + w * 0.68, felt.bottom() - 16.0));
+        let main = numbers_of(felt);
         let bw = main.width() / 6.0;
+        // (What's written on the felt grows with it: in a big window it was small words in big empty boxes.)
+        let g = print(main.size());
         let place_h = main.height() * if strips { 0.42 } else { 0.34 };
         for (i, n) in PLACE_NUMBERS.iter().enumerate() {
             // A number's box: LAY along its top, the number (its place bet), BUY along its bottom.
@@ -481,7 +492,7 @@ impl PyrApp {
             let size = (place_h * 0.24).min(bw * 0.22);
             let ink = if *n == 6 || *n == 8 { RED_PRINT } else { col::GOLD2 };
             let pays = ["9:5", "7:5", "7:6", "7:6", "7:5", "9:5"][i];
-            let pays_font = theme::bold_font((bw * 0.13).clamp(12.5, 17.0));
+            let pays_font = theme::bold_font((bw * 0.13).clamp(12.5, 17.0 * g));
             let num = if strips {
                 let lay = Rect::from_min_max(r.min, pos2(r.right(), r.top() + place_h * 0.2));
                 let buy = Rect::from_min_max(pos2(r.left(), r.top() + place_h * 0.78), r.max);
@@ -492,15 +503,15 @@ impl PyrApp {
                 spots.push((Spot::Buy(i), buy));
                 p.hline(r.x_range(), lay.bottom(), thin);
                 p.hline(r.x_range(), buy.top(), thin);
-                p.text(lay.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "LAY", theme::bold_font(13.0), Color32::from_white_alpha(180));
-                p.text(buy.left_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, "BUY", theme::bold_font(13.0), col::GOLD2);
+                p.text(lay.left_center() + vec2(6.0 * g, 0.0), Align2::LEFT_CENTER, "LAY", theme::bold_font(13.0 * g), Color32::from_white_alpha(180));
+                p.text(buy.left_center() + vec2(6.0 * g, 0.0), Align2::LEFT_CENTER, "BUY", theme::bold_font(13.0 * g), col::GOLD2);
                 p.text(num.center_top() + vec2(0.0, num.height() * 0.24), Align2::CENTER_CENTER, label, theme::display_font("anton", size * 1.2), ink);
-                p.text(num.center_top() + vec2(0.0, num.height() * 0.44), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(140));
+                p.text(num.center_top() + vec2(0.0, num.height() * 0.44), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
                 num
             } else {
                 // (A table without buys and lays: the box is all the number's, as 0.13.0's.)
                 p.text(r.center_top() + vec2(0.0, place_h * 0.2), Align2::CENTER_CENTER, label, theme::display_font("anton", size * 1.2), ink);
-                p.text(r.center_top() + vec2(0.0, place_h * 0.38), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(140));
+                p.text(r.center_top() + vec2(0.0, place_h * 0.38), Align2::CENTER_CENTER, pays, pays_font, Color32::from_white_alpha(190));
                 r
             };
             spots.push((Spot::Place(i), num));
@@ -518,9 +529,9 @@ impl PyrApp {
         let dont = Rect::from_min_size(pos2(rest.left(), rest.top() + band), vec2(rest.width(), band * 0.8));
         let pass = Rect::from_min_max(pos2(rest.left(), rest.top() + band * 1.8), rest.max);
         p.rect_stroke(field, 0, line, StrokeKind::Inside);
-        p.text(field.left_top() + vec2(16.0, band * 0.3), Align2::LEFT_CENTER, "FIELD", theme::display_font("anton", 24.0), col::GOLD2);
-        p.text(field.left_top() + vec2(16.0, band * 0.62), Align2::LEFT_CENTER, "2 double · 12 triple", theme::font(14.0), Color32::from_white_alpha(210));
-        p.text(field.center_top() + vec2(field.width() * 0.12, band * 0.26), Align2::CENTER_CENTER, "2 · 3 · 4 · 9 · 10 · 11 · 12", theme::display_font("anton", 19.0), Color32::from_white_alpha(235));
+        p.text(field.left_top() + vec2(16.0 * g, band * 0.3), Align2::LEFT_CENTER, "FIELD", theme::display_font("anton", 24.0 * g), col::GOLD2);
+        p.text(field.left_top() + vec2(16.0 * g, band * 0.62), Align2::LEFT_CENTER, "2 double · 12 triple", theme::font(14.0 * g), Color32::from_white_alpha(210));
+        p.text(field.center_top() + vec2(field.width() * 0.12, band * 0.26), Align2::CENTER_CENTER, "2 · 3 · 4 · 9 · 10 · 11 · 12", theme::display_font("anton", 19.0 * g), Color32::from_white_alpha(235));
         spots.push((Spot::Field, field));
         if v.point.is_none() {
             // (At the field's far end since 0.13.23: it covered the word FIELD.)
@@ -533,29 +544,29 @@ impl PyrApp {
         p.rect_stroke(dont, 0, line, StrokeKind::Inside);
         let lay_odds = lay_odds && v.point.is_some();
         let dont_label = if lay_odds { Rect::from_min_size(dont.min, vec2(dont.width() * 0.74, dont.height())) } else { dont };
-        p.text(dont_label.center_top() + vec2(0.0, dont.height() * 0.26), Align2::CENTER_CENTER, "DON'T PASS BAR", theme::display_font("anton", 18.0), Color32::from_white_alpha(235));
+        p.text(dont_label.center_top() + vec2(0.0, dont.height() * 0.26), Align2::CENTER_CENTER, "DON'T PASS BAR", theme::display_font("anton", 18.0 * g), Color32::from_white_alpha(235));
         spots.push((Spot::DontPass, dont_label));
         if lay_odds {
             let behind = Rect::from_min_max(pos2(dont_label.right(), dont.top()), dont.max);
             p.rect_stroke(behind.shrink(5.0), theme::r(10), Stroke::new(1.5f32, col::GOLD), StrokeKind::Inside);
-            p.text(behind.center_top() + vec2(0.0, dont.height() * 0.26), Align2::CENTER_CENTER, "LAY ODDS", theme::bold_font(15.0), col::GOLD2);
+            p.text(behind.center_top() + vec2(0.0, dont.height() * 0.26), Align2::CENTER_CENTER, "LAY ODDS", theme::bold_font(15.0 * g), col::GOLD2);
             spots.push((Spot::DontOdds, behind));
         }
         p.rect_stroke(pass, 0, line, StrokeKind::Inside);
         let pass_label = Rect::from_min_size(pass.min, vec2(pass.width() * 0.74, pass.height()));
-        p.text(pass_label.center_top() + vec2(0.0, pass.height() * 0.26), Align2::CENTER_CENTER, "PASS LINE", theme::display_font("anton", 25.0), Color32::WHITE);
+        p.text(pass_label.center_top() + vec2(0.0, pass.height() * 0.26), Align2::CENTER_CENTER, "PASS LINE", theme::display_font("anton", 25.0 * g), Color32::WHITE);
         spots.push((Spot::Pass, pass_label));
         let odds = Rect::from_min_max(pos2(pass_label.right(), pass.top()), pass.max);
         if v.point.is_some() {
             p.rect_stroke(odds.shrink(5.0), theme::r(10), Stroke::new(1.5f32, col::GOLD), StrokeKind::Inside);
-            p.text(odds.center_top() + vec2(0.0, odds.height() * 0.24), Align2::CENTER_CENTER, "ODDS", theme::bold_font(15.0), col::GOLD2);
+            p.text(odds.center_top() + vec2(0.0, odds.height() * 0.24), Align2::CENTER_CENTER, "ODDS", theme::bold_font(15.0 * g), col::GOLD2);
             spots.push((Spot::Odds, odds));
         }
         let props = Rect::from_min_max(pos2(main.right() + 18.0, main.top()), pos2(felt.right() - 18.0, felt.bottom() - 16.0));
         p.rect_stroke(props, theme::r(10), line, StrokeKind::Inside);
         let ph = props.height() / 4.0;
         let seven = Rect::from_min_size(props.min, vec2(props.width(), ph * 0.9));
-        p.text(seven.center_top() + vec2(0.0, ph * 0.26), Align2::CENTER_CENTER, "ANY SEVEN  ·  4 TO 1", theme::display_font("anton", 17.0), RED_PRINT);
+        p.text(seven.center_top() + vec2(0.0, ph * 0.26), Align2::CENTER_CENTER, "ANY SEVEN  ·  4 TO 1", theme::display_font("anton", 17.0 * g), RED_PRINT);
         spots.push((Spot::AnySeven, seven));
         for (i, n) in HARD_NUMBERS.iter().enumerate() {
             let (cx, cy) = (i % 2, i / 2);
@@ -565,11 +576,11 @@ impl PyrApp {
             let d = (r.height() * 0.24).min(r.width() * 0.2);
             art::die(p, r.center_top() + vec2(-d * 0.62, d * 0.9), d, half, 0.0, Color32::from_rgb(0xf4, 0xf0, 0xe8));
             art::die(p, r.center_top() + vec2(d * 0.62, d * 0.9), d, half, 0.0, Color32::from_rgb(0xf4, 0xf0, 0xe8));
-            p.text(r.center_top() + vec2(0.0, d * 1.9), Align2::CENTER_CENTER, format!("{} to 1", if *n == 4 || *n == 10 { 7 } else { 9 }), theme::bold_font(14.0), col::GOLD2);
+            p.text(r.center_top() + vec2(0.0, d * 1.9), Align2::CENTER_CENTER, format!("{} to 1", if *n == 4 || *n == 10 { 7 } else { 9 }), theme::bold_font(14.0 * g), col::GOLD2);
             spots.push((Spot::Hard(i), r));
         }
         let crapsr = Rect::from_min_max(pos2(props.left(), props.top() + ph * 3.0), props.max);
-        p.text(crapsr.center_top() + vec2(0.0, crapsr.height() * 0.26), Align2::CENTER_CENTER, "ANY CRAPS  ·  7 TO 1", theme::display_font("anton", 17.0), RED_PRINT);
+        p.text(crapsr.center_top() + vec2(0.0, crapsr.height() * 0.26), Align2::CENTER_CENTER, "ANY CRAPS  ·  7 TO 1", theme::display_font("anton", 17.0 * g), RED_PRINT);
         spots.push((Spot::AnyCraps, crapsr));
         spots
     }

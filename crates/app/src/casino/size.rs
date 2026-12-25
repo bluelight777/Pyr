@@ -25,7 +25,7 @@ const SMALLEST: f32 = 0.65;
 /// The least room a game needs, for all of it to be there and nothing over anything else: found by looking at each on smaller and smaller pages. (A
 /// poker table's too: none.) Made bigger by more than that leaves, or in a small window, buttons ran off the page and over each other; now it's drawn as
 /// big as it fits, and in the smallest windows a little smaller than its own size.
-fn room_for(game: Option<Game>) -> Vec2 {
+pub(super) fn room_for(game: Option<Game>) -> Vec2 {
     match game {
         None => vec2(860.0, 640.0),
         Some(Game::Blackjack | Game::Baccarat | Game::Domino) => vec2(860.0, 670.0),

@@ -816,6 +816,10 @@ And what he asked for the same day:
   (`ui.allocate_rect`), not as what's drawn or asked about (`ui.interact`). A click beside the sizes, which is how they're shut, pressed what was there too:
   another page, or Fold; it only shuts them (`size::menu`). Size and Keys said two things at once under the pointer, over the sizes: one, and none while the
   sizes are open. Sit down says "One moment…" when a server takes more than a quarter of a second over the table.
+  With a big bet down Keno's prizes were written into each other ("Catch 10100,000×"): they're in columns, in short where there's no room ("2.5B").
+  In a small window the way to be somebody was further down their page than it went: it's under their story, always there. What's written on the craps
+  felt grows with it (small words in big empty boxes, full screen), its chips too; and the faint words on blackjack's, craps' and baccarat's cloth are two to
+  three times as light as they were (`look::apart` measures it).
 - **A real update on Windows, its window where it was** (Dec 25, `pyr-lab/upd29/try.sh`: this version to the next from a website of one's own, on a desktop
   nobody sees). Maximized, 1500 by 1000 in the bottom right corner and 1210 by 760 in the top left: each time the new one's window is the old one's to the
   pixel, from before it's shown, and it's up five seconds after the press. Maximized, it's shown once it's drawn (nothing flashes by).

@@ -340,7 +340,7 @@ impl PyrApp {
         // The table's rules, on the felt.
         let k = fit.k;
         p.text(fit.at((688.0, 398.0)), Align2::CENTER_CENTER, "BLACKJACK PAYS 3 TO 2", theme::display_font("cinzel", (29.0 * k).max(15.0)), col::GOLD.gamma_multiply(0.72));
-        p.text(fit.at((688.0, 428.0)), Align2::CENTER_CENTER, "Dealer stands on soft 17  ·  Insurance pays 2 to 1", theme::bold_font((15.0 * k).max(12.0)), Color32::from_white_alpha(100));
+        p.text(fit.at((688.0, 428.0)), Align2::CENTER_CENTER, "Dealer stands on soft 17  ·  Insurance pays 2 to 1", theme::bold_font((15.0 * k).max(12.0)), Color32::from_white_alpha(180));
         // The shoe.
         let shoe = fit.at(SHOE_AT);
         super::art::shoe(&p, shoe, 42.0 * k);
@@ -524,7 +524,7 @@ impl PyrApp {
                 chip_stack_centred(&ghost, c, chip_r, self.poker.casino.bjt.bet);
             }
             (_, Some(x)) if x.decided && x.bet == 0 && betting => {
-                p.text(c, Align2::CENTER_CENTER, "OUT", theme::bold_font((14.0 * k).max(12.5)), Color32::from_white_alpha(110));
+                p.text(c, Align2::CENTER_CENTER, "OUT", theme::bold_font((14.0 * k).max(12.5)), Color32::from_white_alpha(180));
             }
             _ => {}
         }

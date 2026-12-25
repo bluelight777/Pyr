@@ -712,6 +712,12 @@ files by themselves too (`crates/parts`):
   the new one, which takes a second or so and joins it again. On Linux the new folder is `current`.
 - **Back again.** If the new Pyr can't be opened, or closes with an error before its window's up, the
   old files go back and Pyr says so.
+- **Where it was** (0.16.29, `app::place`, `vendor/eframe/src/place.rs`): the window's size, place and
+  whether it was maximized are kept beside the settings (`window.json`), and it's made there, from its
+  first frame, if that's still on a screen; after an update too.
+- **Not let in** (0.16.29, `app::held`): Windows' Smart App Control can refuse a program it doesn't know
+  yet. A new Pyr is tried before the old one's put aside; one that's refused leaves the old one as it
+  is, says why, and is asked about again later.
 - **Anything else** (a file that's none of the versions there's a patch of, a new icon, which the
   shortcuts have to be told of, no room, a virus scanner that won't let go) and it's the whole setup,
   as it always was. The setup is still what installs Pyr, and what an update more than five versions
@@ -841,7 +847,7 @@ and can't reach the person's servers or messages. Settings → Claude adds it to
 app's `claude_desktop_config.json` (keeping everything else there, with a copy of the file
 as it was) or gives the `claude mcp add` line for Claude Code.
 
-## Pyr Casino (0.9 to 0.12)
+## Pyr Casino (0.9 to 0.16.29)
 
 Poker and the casino games run on the server, for play chips kept in each member's record in
 the server's database (`crates/poker` has the rules, `crates/server/src/poker.rs` and
@@ -904,7 +910,7 @@ client's, `crates/app/src/poker` and `casino` the screens).
   prize pool; the same week's total sets Game Masters' and Ambassadors' daily allowances.
 - **Tournaments** (`poker::tourney`) seat people across tables, raise the blinds, balance and
   break tables, and pay the top places; the final table stays up 7 seconds after the end.
-  **Flash Pots** (`bomb` in the code: they were Time Bombs) are five-seat tournaments the house starts on demand: bots take seats nobody
+  **Bomb Pots** (`bomb` in the code) are five-seat tournaments the house starts on demand: bots take seats nobody
   takes within 30 seconds, a weighted wheel (`tourney::MULTIPLIERS`, about 4.85 buy-ins back
   for five paid in) sets the prize, and when the fuse runs out the tables' `bomb` flag makes
   every later hand all in (`Room::tick` pushes for everyone; people's own actions are refused).
@@ -929,7 +935,31 @@ client's, `crates/app/src/poker` and `casino` the screens).
   own UI is clipped to the rest, so nothing spills into it), and `CasinoUi::announce` calls a
   round's result out over the table. In a game that narrow, `CasinoUi::rack_and_bet` lets the
   bet in words, then the biggest chips, make way rather than drawing one over the other.
-- **Drawing for nobody**: casino games redraw 60 times a second. Frames run while Pyr is
+- **One look** (0.16.29, `casino/look.rs`): lacquer, gold with one light going over all of it, lettering
+  cast in metal, the windows, buttons and forms. A test looks through the source for a window that
+  isn't in it (the slots are left as they were).
+- **As big as you like it** (0.16.29, `casino/size.rs`, `vendor/eframe/src/inner.rs`): the casino's page
+  is an egui pass of its own inside the window's, laid out for a smaller window and drawn bigger, its
+  fonts made at the size they're seen. The window's events are handed on to it, put where the page is;
+  what it wants (a cursor, the keyboard, the clipboard, another frame) is handed back. A game always
+  has the least room it needs (`room_for`). A poker table is as big as its page whatever the size, so
+  its words grow by themselves there (`table::grown`), and what's bet, the dealer's button and what's
+  said find a clear place each time (`bet_at`, `button_at`, `words_at`, tried at every size and number
+  of seats).
+- **Its pictures** (`casino/sharp.rs`, `pics.rs`): each is made once from its original at exactly the
+  pixels it's shown at, on up to three threads that put what's being looked at before what's got
+  ready. A page with a picture still to come is dark for half a second at most, then all of it's
+  there (`curtain.rs`). At rest it's drawn thirty times a second, and as often as the screen can while
+  anything moves, somebody's touching it or the server says something (`pace.rs`).
+- **People** (0.16.29, `pyr_poker::avatars`, `app/poker/cast.rs`): who somebody plays as is a key in
+  their record (`Record::avatar`) and on their seat (`SeatView::avatar`); older apps and servers go
+  without. Who a bot is follows from its name, and who deals from the table's number, so neither is
+  sent. One painting each, 1,100 high; the seat's, the lists' and the dealer's are cut from it as
+  they're wanted, and go again 20 s after they were last drawn. The **Four Houses** deck is `deck.rs`.
+- **What's won is told as it's seen** (0.16.29): the balance keeps back what a round, a level or a
+  mission paid till that's been shown (`casino::to_show`); news comes one plate after another under the
+  bar (`news.rs`), a level's own moment first (`rise.rs`), and none of it stands in front of my turn.
+- **Drawing for nobody**: frames run while Pyr is
   minimized too, and on Windows they can't be shown; egui-wgpu hands a frame's shapes and
   pictures to the graphics card's queue before it asks for the window's surface, and when that
   fails they waited in the queue for the next submit, 10 to 17 GB of them after a minute or

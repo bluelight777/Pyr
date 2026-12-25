@@ -601,7 +601,9 @@ pub fn chips_short(n: u64) -> String {
             let k = n as f64 / 1000.0;
             if k < 100.0 { format!("{:.1}K", k).replace(".0K", "K") } else { format!("{:.0}K", k) }
         }
-        _ => format!("{:.2}M", n as f64 / 1_000_000.0).replace(".00M", "M"),
+        1_000_000..=999_999_999 => format!("{:.2}M", n as f64 / 1_000_000.0).replace(".00M", "M"),
+        // (Ten caught at Keno, with 25,000 down.)
+        _ => format!("{:.1}B", n as f64 / 1_000_000_000.0).replace(".0B", "B"),
     }
 }
 
