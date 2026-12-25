@@ -89,6 +89,26 @@ impl Spot {
         }
     }
 
+    /// The same in a letter or two, as the board over the table has them.
+    fn letters(self) -> &'static str {
+        match self {
+            Spot::Player => "P",
+            Spot::Banker => "B",
+            Spot::Tie => "T",
+            Spot::PlayerPair => "PP",
+            Spot::BankerPair => "BP",
+        }
+    }
+
+    /// What's written in its circle, `sr` round, and how big: its word, where that can be read in there; or its letters. (0.16.30: "BANKER" hung over the ring's
+    /// edges, and couldn't be read, on any page but a big one.)
+    fn said(self, p: &egui::Painter, sr: f32) -> (&'static str, f32) {
+        let wide = |s: &str, size: f32| p.layout_no_wrap(s.to_string(), theme::bold_font(size), Color32::WHITE).size().x;
+        let most = if matches!(self, Spot::Player | Spot::Banker) { 11.5 } else { 10.5 };
+        let size = most * (2.0 * sr * 0.84 / wide(self.label(), most));
+        if size >= most * 0.95 { (self.label(), size.min(most * 1.35)) } else { (self.letters(), (sr * 1.12).min(sr * 1.6 * 20.0 / wide(self.letters(), 20.0)).clamp(9.0, 22.0)) }
+    }
+
     fn tip(self) -> &'static str {
         match self {
             Spot::Player => "Player: pays 1 to 1",
@@ -564,13 +584,13 @@ impl PyrApp {
             }
             let hit = hit.on_hover_text(spot.tip());
             let chips_r = (sr * if rad > 20.0 { 0.62 } else { 0.8 }).max(7.0);
-            let label_f = (if rad > 20.0 { 11.5 } else { 10.0 } * k).max(9.5);
+            let (word, label_f) = spot.said(&p, sr);
             match (revealing, result_t) {
                 (true, Some((r, t, res))) => {
                     let stake = spot.of(&last);
                     let paid = spot.paid(&last, r);
                     if stake == 0 {
-                        p.text(sc, Align2::CENTER_CENTER, spot.label(), theme::bold_font(label_f), written(color));
+                        p.text(sc, Align2::CENTER_CENTER, word, theme::bold_font(label_f), written(color));
                     } else if t < res {
                         chip_stack(&p, sc + vec2(0.0, sr * 0.2), chips_r, stake);
                     } else {
@@ -613,7 +633,7 @@ impl PyrApp {
                             chip_stack(&p, sc + vec2(0.0, sr * 0.2), chips_r, amount);
                         }
                     } else {
-                        p.text(sc, Align2::CENTER_CENTER, spot.label(), theme::bold_font(label_f), written(color));
+                        p.text(sc, Align2::CENTER_CENTER, word, theme::bold_font(label_f), written(color));
                     }
                 }
             }
@@ -810,6 +830,26 @@ impl PyrApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a page of any size what's in a circle is all inside it, and as big as there's room for.
+    #[test]
+    fn whats_in_a_circle_is_in_it() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for k in [0.55f32, 0.62, 0.75, 0.9, 1.1, 1.6, 2.2] {
+                for spot in SPOTS {
+                    let sr = spot.place().1 * k;
+                    let (word, size) = spot.said(&p, sr);
+                    let g = p.layout_no_wrap(word.into(), theme::bold_font(size), Color32::WHITE).size();
+                    // (A word's as wide as the circle is at the height of its letters.)
+                    assert!((g.x / 2.0).powi(2) + (size * 0.36).powi(2) <= sr * sr * 1.02, "{k}: {word} at {size} in {sr}");
+                    assert!(size >= if sr > 13.0 { 10.9 } else { 9.0 }, "{k}: {word} at {size} in {sr}");
+                }
+            }
+        });
+    }
 
     /// (Dec 25) What's written on the cloth can be read off it: the places to bet, and the count of who's won.
     #[test]

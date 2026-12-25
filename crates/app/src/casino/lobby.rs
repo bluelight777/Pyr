@@ -834,6 +834,13 @@ pub(crate) fn buy_in(ui: &mut egui::Ui, r: Rect, id: impl std::hash::Hash, chips
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// Where so many of them go, along `row`: closer to each other, and narrower, where there isn't room. (0.16.30: on a narrow page the dearest hung out of the card.)
+pub(crate) fn buy_ins(row: Rect, n: usize) -> impl Iterator<Item = Rect> {
+    const APART: f32 = 10.0;
+    let step = ((row.width() + APART) / n.max(1) as f32).min(112.0 + APART);
+    (0..n).map(move |k| Rect::from_min_size(pos2(row.left() + step * k as f32, row.top()), vec2(step - APART, 50.0)))
+}
+
 /// A heading inside a chapter: its name, a line about it, and a button at its right (whether that's clicked).
 pub fn part_head(ui: &mut egui::Ui, title: &str, sub: &str, button: Option<&str>) -> bool {
     let mut clicked = false;
@@ -980,6 +987,20 @@ pub fn ticker(p: &Painter, r: Rect, tag: &str, t: f32) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// However narrow the card, what it costs to play is all on it, each with room for what it says.
+    #[test]
+    fn what_it_costs_is_on_the_card() {
+        for w in [520.0f32, 533.0, 610.0, 900.0] {
+            let row = Rect::from_min_size(pos2(26.0, 300.0), vec2(w, 44.0));
+            for n in [4usize, 5] {
+                let all: Vec<Rect> = buy_ins(row, n).collect();
+                assert_eq!(all.len(), n);
+                assert!(all.iter().all(|r| r.width() >= 90.0 && r.width() <= 112.1 && r.right() <= row.right() + 0.1), "{w}: {all:?}");
+                assert!(all.windows(2).all(|r| r[1].left() - r[0].right() > 9.9), "{w}: {all:?}");
+            }
+        }
+    }
 
     /// A kind's posters fill its rows: none's left by itself at the end of a page with room beside it.
     /// Poker's the biggest of the three, they don't overlap, they fill the width, and nothing's too small for what's on it.
