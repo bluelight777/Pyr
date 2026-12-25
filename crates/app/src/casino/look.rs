@@ -707,6 +707,12 @@ pub fn coming(ctx: &egui::Context, id: egui::Id, secs: f32) -> f32 {
     1.0 - (1.0 - k).powi(3)
 }
 
+/// What something that opens over a page goes by: that page's own. (egui keeps what's on its way from dark to lit in one list for all of them: the same window
+/// open on two of them had one light between its two buttons.)
+pub fn own(ctx: &egui::Context, id: impl Hash) -> egui::Id {
+    egui::Id::new(id).with(ctx.viewport_id())
+}
+
 /// A window of the casino's in the middle of `page`, `size` big, the page dimmed behind it: its name in metal, a line under that, a cross to
 /// shut it (or Esc, or a click beside it), and `inside` in what's left. Whether it's still open.
 pub fn window(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec2, name: &str, about: &str, inside: impl FnOnce(&mut egui::Ui, Rect)) -> bool {
@@ -721,7 +727,7 @@ pub fn window_whole(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec
     let come = coming(ctx, egui::Id::new((id, "up")), 0.18);
     let r = Rect::from_center_size(page.center() + vec2(0.0, 14.0 * (1.0 - come)), size);
     let mut open = true;
-    egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
+    egui::Area::new(own(ctx, id)).order(egui::Order::Foreground).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(page);
         // (What's beside it can't be clicked through to; nor does the wheel move the page behind it: it's as big as all that to egui too.)
         let beside = ui.allocate_rect(page, Sense::click());
@@ -794,7 +800,7 @@ type Foot<'a, R> = (f32, &'a mut dyn FnMut(&mut egui::Ui, &R));
 
 #[allow(clippy::too_many_arguments)]
 fn footed<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, open: &mut bool, how: impl FnOnce(egui::Window<'_>) -> egui::Window<'_>, inside: impl FnOnce(&mut egui::Ui) -> R, foot: Option<Foot<'_, R>>) -> Option<R> {
-    let key = egui::Id::new(("casino-win", id));
+    let key = own(ctx, ("casino-win", id));
     let window = egui::Window::new(name).id(key).title_bar(false).collapsible(false).resizable(false).frame(bare());
     let (inner, shut) = how(window).show(ctx, |ui| framed(ui, key, name, width, room(ctx), inside, foot))?.inner?;
     if shut || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
@@ -1245,7 +1251,8 @@ mod tests {
                             _ => _ = ui.allocate_space(vec2(400.0, 900.0)),
                         });
                     });
-                    sizes.push(ctx.data(|d| d.get_temp::<Vec2>(egui::Id::new(("casino-win", "at rest")))).unwrap_or_default());
+                    let key = own(&ctx, ("casino-win", "at rest"));
+                    sizes.push(ctx.data(|d| d.get_temp::<Vec2>(key)).unwrap_or_default());
                 }
                 assert!(sizes[50..].windows(2).all(|s| s[0] == s[1]), "{what}, on a page {high} high: {:?}", &sizes[60..]);
                 let shown = sizes[69].y;

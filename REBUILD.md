@@ -710,6 +710,25 @@ only the first time, and adds to the Keeper's list after.
   (`InHand::gone`, `a_seat_that_was_left_in_a_hand_costs_whoever_takes_it_nothing`). The hand I open from a table's list is shown at that table only. And what
   happened at a seat stays with whoever it happened to (`TableLive::theirs`): sat down where a bot had just won, I had its chips floating up off me and its
   words in my mouth.
+- **What two outside readers found** (Dec 25), each followed through the code before anything was touched, each with a test:
+  - Chips. A table closed with people at it gave them their chips back and left them counted as at it: the server's next start gave them once more
+    (`ToServer::Close`; it's told, gone, and only then paid back). Whoever sat down in the middle of a hand counted as having nothing there till the next was
+    dealt, and a server stopped before that kept what they'd brought (`Room::chips_of`). Folded, up and down again in the same seat with less, a table closed
+    paid what they'd had before (`Room::close`), and the rating took the difference for the hand's (`RateHand`, by `read_hand` now). All of it but the bots'
+    seats is older than this version.
+  - Every word on the screen was laid out afresh in every frame with two pages up (`epaint`'s `flush_cache` kept the last two passes' words; a frame is up to
+    five).
+  - The page whose round it is is drawn first (`split::first`): drawn before it, another's bar had the win on it while the reels were turning. A bet on one page
+    comes off what every page has aside (`less_the_bet`): a bet lost beside a slower round came out as "+100".
+  - What waits for the house's word (`split::Waiting`) goes with the game it's of; auto play waits for as long as it's on; and only a round, or the house's no to
+    one, frees the word (`CasinoLive::turns`: Ember Dragon asks after its dragon every eight seconds, and that did too).
+  - Pages there's no room for: my turn rings from them, a tournament's table opens where I can see it (`free_page`, `opens_here`), and a win nobody can see being
+    shown isn't waited for.
+  - Streamer mode's stage stays while there's a game on any page; the Bonfire's lit once whatever page I'm on; back on one page an old round isn't played over
+    again; after the graphics card's been opened anew the pages have their pictures; a volume set by a slider let go of on the next page is kept; two windows of
+    the same kind on two pages have a light each (`look::own`); a second table of somebody with a long name can be made (`a_table_of`); another server's casino is
+    left before one's opened.
+  - Down for a bot's seat and gone before it's up is not sitting down (`ToServer::Unwatch`), and a bot that's sent away meanwhile goes whoever was coming.
 
 0.16.29 (begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
 for you to looks at, tell me what you are going to fix, I will give you the ok or not then fix them"; he OK'd these six of

@@ -1070,7 +1070,9 @@ impl GalleyCache {
     pub fn flush_cache(&mut self) {
         let current_generation = self.generation;
         self.cache.retain(|_key, cached| {
-            current_generation.wrapping_sub(cached.last_used) <= 1 // only keep those that were used in this pass or the one before
+            // Only those that were used in this pass or the four before it. (0.16.30: a frame's one pass for the window and one for each of the casino's
+            // pages, up to four: with two of them every word was as old as that by the time it was wanted again.)
+            current_generation.wrapping_sub(cached.last_used) <= 4
         });
         self.generation = self.generation.wrapping_add(1);
     }

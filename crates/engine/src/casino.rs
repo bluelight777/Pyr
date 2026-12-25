@@ -42,6 +42,8 @@ pub struct CasinoLive {
     pub busy: bool,
     /// Answers to my requests (or refusals) so far: the app's wait is over when it changes.
     pub answers: u64,
+    /// The rounds among them, played or refused: the house's word for one that was on its way is anybody's again when this changes (0.16.30).
+    pub turns: u64,
     /// Games' statistics, as last asked for (by statistics key).
     pub game_stats: BTreeMap<String, GameStats>,
     /// Ember Dragon: my dragon's growth at each bet, and the jackpots' pools (0.12.0 servers).
@@ -76,6 +78,7 @@ impl CasinoLive {
         if !matches!(res, CasinoRes::BigWin { .. } | CasinoRes::Jackpot { .. } | CasinoRes::Stats { .. } | CasinoRes::Cheered { .. }) {
             self.answers += 1;
         }
+        self.turns += u64::from(matches!(res, CasinoRes::Round { .. }));
         match res {
             CasinoRes::State { view } => {
                 self.open = true;

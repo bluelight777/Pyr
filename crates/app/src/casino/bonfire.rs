@@ -63,6 +63,13 @@ pub struct BonfireUi {
     pub panel: bool,
 }
 
+impl BonfireUi {
+    /// The show as another of the casino's pages has it: seen on one of them, it's been seen. (It began again on the next one I went to.)
+    pub(super) fn shown_as(&mut self, other: &BonfireUi) {
+        (self.show, self.closed, self.sounded) = (other.show, other.closed, other.sounded);
+    }
+}
+
 /// h(n, salt) in 0..1, the same every time.
 fn h01(n: u32, salt: u32) -> f32 {
     let mut x = n.wrapping_mul(0x9e37_79b9) ^ salt.wrapping_mul(0x85eb_ca6b);
@@ -652,6 +659,16 @@ fn hexs(b: &[u8]) -> String {
 mod tests {
     use super::*;
     use pyr_poker::net::BonfireWinner;
+
+    /// Seen on one of the casino's pages, a fire's been seen: the next page I go to doesn't light it again.
+    #[test]
+    fn a_fire_is_lit_once_whatever_page_im_on() {
+        let since = Instant::now();
+        let seen = BonfireUi { show: Some((7, since)), closed: Some(7), sounded: 0b1011, ..Default::default() };
+        let mut next = BonfireUi { panel: true, ..Default::default() };
+        next.shown_as(&seen);
+        assert_eq!((next.show, next.closed, next.sounded, next.panel), (Some((7, since)), Some(7), 0b1011, true));
+    }
 
     /// Who's named on the card: whoever the most of the last fire went to, whatever order they were drawn in; nobody for one nobody was in.
     #[test]

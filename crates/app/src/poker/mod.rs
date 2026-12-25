@@ -242,6 +242,10 @@ impl PyrApp {
 
     /// Opens a server's poker room.
     pub fn open_poker(&mut self, key: &str) {
+        // (Another server's is open, on however many pages: that's left first, its tables with it.)
+        if self.poker.open.as_deref().is_some_and(|open| open != key) {
+            self.close_poker();
+        }
         self.poker.open = Some(key.to_string());
         self.poker.table = None;
         self.poker.lobby_asked = None;
@@ -389,6 +393,8 @@ impl PyrApp {
                 self.engine.clear_poker_error(&s.key);
                 // (What was asked for isn't coming.)
                 (self.poker.opening, self.poker.awaiting_new, self.poker.sit_soon) = (None, None, false);
+                // (Whichever page asked for it.)
+                self.nothing_new_is_coming();
             }
             Some(_) => {}
             None => self.poker.error_shown = false,
@@ -414,7 +420,8 @@ impl PyrApp {
 
     /// What's on the page: the table, the tournament or the game that's open on it, or the lobby.
     fn what_is_open(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, acts: &mut Vec<Act>) {
-        if self.poker.awaiting_new.is_some()
+        // (It's here in a moment, or it isn't coming.)
+        if self.poker.awaiting_new.is_some_and(|since| since.elapsed() < OPENS_IN)
             && let Some(mine) = s.me.as_ref()
             && let Some((id, _)) = s.poker.tables.iter().rev().find(|(id, t)| **id > self.poker.new_after && t.view.owner == mine.user_id && !self.elsewhere(|p| p.table == Some(**id)))
         {
@@ -732,8 +739,7 @@ impl PyrApp {
 
     /// What a table of mine's called: by my name, and which it is where I've others open.
     fn a_name_of_mine(s: &ServerView) -> String {
-        let name = format!("{}'s table", s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("My"));
-        another_name(name, |n| s.poker.lobby.iter().flatten().any(|t| t.name == n) || s.poker.tables.values().any(|t| t.view.name == n))
+        a_table_of(s.me.as_ref().map(|m| m.name.as_str()).unwrap_or("Pyr"), |n| s.poker.lobby.iter().flatten().any(|t| t.name == n) || s.poker.tables.values().any(|t| t.view.name == n))
     }
 
     /// The table asked for in its window; it's opened as soon as it's there.
@@ -1004,12 +1010,21 @@ struct RowPlaces {
 /// As wide as "Close it now" is.
 const CLOSE_SURE: f32 = 123.0;
 
-/// `name`, or, with others called that already (`taken`), "… 2", "… 3".
-fn another_name(name: String, taken: impl Fn(&str) -> bool) -> String {
-    if !taken(&name) {
-        return name;
+/// The longest a table's name may be (the server's rule).
+const NAME_MOST: usize = 40;
+
+/// "Blue's table", or, with others called that already (`taken`), "Blue's table 2", "… 3": however long who it's named for is called, no longer than a table's
+/// name may be. (Somebody whose own takes 32 letters couldn't sit down at a second.)
+fn a_table_of(who: &str, taken: impl Fn(&str) -> bool) -> String {
+    let named = |more: &str| {
+        let own = "'s table".chars().count() + more.chars().count();
+        format!("{}'s table{more}", who.chars().take(NAME_MOST - own).collect::<String>().trim_end())
+    };
+    let first = named("");
+    if !taken(&first) {
+        return first;
     }
-    (2..100).map(|k| format!("{name} {k}")).find(|n| !taken(n)).unwrap_or(name)
+    (2..100).map(|k| named(&format!(" {k}"))).find(|n| !taken(n)).unwrap_or(first)
 }
 
 /// (How it plays is `pots` wide. What there's no room for isn't said: that first, then who's there.)
@@ -1045,12 +1060,21 @@ mod tests {
     /// (0.16.30) Of my tables beside each other, which is which.
     #[test]
     fn each_of_my_tables_has_a_name_of_its_own() {
-        let named = |there: &[&str]| another_name("Blue's table".into(), |n| there.contains(&n));
+        let named = |there: &[&str]| a_table_of("Blue", |n| there.contains(&n));
         assert_eq!(named(&[]), "Blue's table");
         assert_eq!(named(&["Gonz's table"]), "Blue's table");
         assert_eq!(named(&["Blue's table"]), "Blue's table 2");
         assert_eq!(named(&["Blue's table", "Blue's table 3", "Blue's table 2"]), "Blue's table 4");
         assert_eq!(named(&["Blue's table 2"]), "Blue's table");
+        // (The longest name anybody can have, and none that a server would say no to.)
+        for who in ["Sage of the North and of the South", "Ñandú Ñandú Ñandú Ñandú Ñandú Ña", "B"] {
+            let mut there: Vec<String> = Vec::new();
+            for _ in 0..12 {
+                let next = a_table_of(who, |n| there.iter().any(|t| t == n));
+                assert!((1..=NAME_MOST).contains(&next.chars().count()) && !there.contains(&next), "{next}");
+                there.push(next);
+            }
+        }
     }
 
     /// (Dec 25) "Close" lay over "Pots of 1.2K" for whoever made the table. At every width the casino's page has (584 and up), nothing

@@ -274,7 +274,7 @@ pub struct CasinoUi {
     pub split_menu: bool,
     pub split_set: Option<usize>,
     pub asked: Option<[u8; 32]>,
-    pub soon: Option<(split::Soon, Instant)>,
+    pub soon: Option<split::Waiting>,
     /// The tier picked on the VIP Club's road, to see what it gives.
     pub vip_pick: Option<usize>,
     /// The lobby's pictures that move (0.16.29).
@@ -818,7 +818,10 @@ impl PyrApp {
         // A request answered (or refused, or given up on).
         if c.answers != self.poker.casino.seen_answers {
             self.poker.casino.seen_answers = c.answers;
-            self.poker.casino.pending = None;
+            // (Of several pages: an answer to what another asked isn't one to this one's round.)
+            if !self.on_its_way(s) {
+                self.poker.casino.pending = None;
+            }
         }
         if self.poker.casino.pending.is_some_and(|t| t.elapsed() > Duration::from_secs(10)) {
             self.poker.casino.pending = None;
@@ -835,7 +838,7 @@ impl PyrApp {
                 self.casino_round(&r, game);
             }
         }
-        self.play_what_waits(s);
+        self.play_what_waits(s, game);
         let full = ui.max_rect();
         let p = ui.painter().clone();
         p.rect_filled(full, 0, col::NIGHT);
@@ -908,6 +911,7 @@ impl PyrApp {
         if look::dark_button(ui, back, "back", "‹ Casino", 16.0).clicked() {
             self.poker.casino.game = None;
             self.poker.casino.hold = None;
+            self.poker.casino.soon = None;
             self.poker.to_the_games();
             self.bj_table_leave();
             self.craps_table_leave();
@@ -926,6 +930,8 @@ impl PyrApp {
         let problems = !c.problems.is_empty();
         let checked = if problems { format!("⚠ {} round{} didn't check out", c.problems.len(), if c.problems.len() == 1 { "" } else { "s" }) } else { format!("✓ {} checked", chips_text(c.checked)) };
         let checked = p.layout_no_wrap(checked, theme::bold_font(14.5), if problems { col::LOSE } else { col::WIN });
+        // (Whether there's room for it goes by the widest digits there are: with "4" in it it didn't fit and with "5" it did, and my chips went to and fro with it.)
+        let steady = ['0', '4'].map(|d| p.layout_no_wrap(checked.text().chars().map(|c| if c.is_ascii_digit() { d } else { c }).collect(), theme::bold_font(14.5), col::WIN).size().x).into_iter().fold(checked.size().x, f32::max);
         // (A Reel Row machine is its own name and line.)
         let (name, pitch) = match game {
             Game::Reels if s.has(pyr_proto::control::CASINO_013_FEATURE) => {
@@ -944,7 +950,7 @@ impl PyrApp {
         let name_w = p.layout_no_wrap(name.clone(), name_font(), col::GOLD2).size().x;
         let embers = s.poker.bonfire.as_ref().map_or(0.0, |(v, _)| p.layout_no_wrap(chips_text(v.my_embers), theme::bold_font(13.0), col::GOLD2).size().x + 54.0);
         let splits = self.can_split();
-        let fits = bar_fits(bar.width(), mine, 5 + usize::from(splits), Extras { name: name_w, invite: table.is_some(), checked: checked.size().x, embers });
+        let fits = bar_fits(bar.width(), mine, 5 + usize::from(splits), Extras { name: name_w, invite: table.is_some(), checked: steady, embers });
         let mut x = bar.right() - 12.0;
         let mut button = |ui: &mut egui::Ui, w: f32, on: bool, tip: &str| -> (egui::Response, Rect, Color32) {
             let r = Rect::from_min_size(pos2(x - w, bar.top() + 9.0), vec2(w, 38.0));
@@ -1033,6 +1039,8 @@ impl PyrApp {
             cu.hold = None;
         }
         // (Nor is what's been won on a page beside this one, till it's been seen there.)
+        // (And never more than there is: lost on another page since, it's gone here too.)
+        let elsewhere = elsewhere.map(|h| h.min(real.saturating_sub(untold)));
         let target = to_show(real, held.into_iter().chain(elsewhere).min(), untold, later);
         if target > cu.last_target && cu.shown_chips.is_some() {
             cu.gain = Some((target - cu.last_target, now));
@@ -1363,7 +1371,7 @@ impl PyrApp {
     /// Pyr Casino fullscreen: only the casino, on the whole screen (Esc or the button leaves).
     /// Or streamer mode's stage: only the game, in Pyr's window (see `staged`).
     pub fn casino_fullscreen_ui(&mut self, ctx: &egui::Context, st: &pyr_engine::state::AppState, acts: &mut Vec<crate::app::Act>) -> bool {
-        if self.poker.casino.game.is_none() && self.poker.table.is_none() {
+        if !self.at_a_game() {
             self.poker.casino.stage_off = false;
         }
         let server = self.poker.open.clone().and_then(|k| st.server(&k).cloned());
@@ -1398,7 +1406,13 @@ impl PyrApp {
     /// nothing of which servers and channels are mine). Esc brings them back until the game's
     /// left.
     pub fn staged(&self) -> bool {
-        self.streamer_mode() && self.ui.stream_stage && !self.poker.casino.stage_off && self.poker.open.is_some() && (self.poker.casino.game.is_some() || self.poker.table.is_some())
+        self.streamer_mode() && self.ui.stream_stage && !self.poker.casino.stage_off && self.poker.open.is_some() && self.at_a_game()
+    }
+
+    /// Whether there's a game or a poker table open, on any of the casino's pages. (By the one the pointer was on alone, the stage came and went with it.)
+    fn at_a_game(&self) -> bool {
+        let at = |p: &crate::poker::PokerUi| p.casino.game.is_some() || p.table.is_some();
+        at(&self.poker) || self.elsewhere(at)
     }
 
     /// At a casino game or a poker table in streamer mode: room kept clear down one side for a

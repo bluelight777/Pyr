@@ -430,7 +430,7 @@ impl PyrApp {
             return;
         }
         // The game, dimmed: a click on it closes the panel.
-        let closed = egui::Area::new(egui::Id::new("casino-info-back"))
+        let closed = egui::Area::new(super::look::own(ctx, "casino-info-back"))
             .order(egui::Order::Middle)
             .fixed_pos(area.min)
             .show(ctx, |ui| {
@@ -446,7 +446,7 @@ impl PyrApp {
         let w = (area.width() - 40.0).clamp(320.0, 940.0);
         let h = (area.height() - 36.0).clamp(300.0, 680.0);
         let card = Rect::from_center_size(area.center(), vec2(w, h));
-        egui::Area::new(egui::Id::new("casino-info")).order(egui::Order::Foreground).fixed_pos(card.min).show(ctx, |ui| {
+        egui::Area::new(super::look::own(ctx, "casino-info")).order(egui::Order::Foreground).fixed_pos(card.min).show(ctx, |ui| {
             let (card, _) = ui.allocate_exact_size(card.size(), Sense::hover());
             let p = ui.painter().clone();
             p.rect_filled(card.translate(vec2(0.0, 14.0)), theme::r(24), Color32::from_black_alpha(150));

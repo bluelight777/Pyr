@@ -1723,6 +1723,7 @@ impl eframe::App for PyrApp {
         }
         self.ui.preview_tex = None;
         self.poker.cloth = None;
+        self.split.forget_pictures();
         crate::emoji::forget(ctx);
         icons::forget(ctx);
         crate::casino::pics::forget();

@@ -599,6 +599,45 @@ mod tests {
         assert!(sides[0].kept > 8 && ctx.data(|d| d.get_temp::<u32>(egui::Id::new("kept"))).is_none());
     }
 
+    /// However many pages there are, the words on them, and on the window round them, are laid out once and kept. (With two of them every word on the screen was
+    /// laid out afresh in every frame.)
+    #[test]
+    fn pages_beside_each_other_keep_their_words() {
+        for n in [1, 2, 4] {
+            let ctx = egui::Context::default();
+            ctx.set_embed_viewports(false);
+            egui::Context::set_immediate_viewport_renderer(|ctx, mut v| assert!(eframe::inner::render(ctx, v.ids.this, &mut *v.viewport_ui_cb)));
+            let mut memory: Vec<egui::util::IdTypeMap> = (0..n).map(|_| Default::default()).collect();
+            let mut t = 0.0;
+            let mut frame = || {
+                t += 0.05;
+                let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 600.0))), time: Some(t), ..Default::default() };
+                let words = std::cell::RefCell::new(Vec::new());
+                let say = |ui: &egui::Ui, what: String| words.borrow_mut().push(ui.painter().layout_no_wrap(what, egui::FontId::proportional(14.0), egui::Color32::WHITE));
+                let mut out = ctx.run(input, |ctx| {
+                    egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                        say(ui, "beside them".into());
+                        for (i, memory) in memory.iter_mut().enumerate() {
+                            let r = Rect::from_min_size(pos2(300.0 * i as f32, 0.0), vec2(300.0, 600.0));
+                            let mut child = ui.new_child(egui::UiBuilder::new().id_salt(i).max_rect(r));
+                            page_at(&mut child, Place { n: i, beside: Some(std::time::Instant::now()), hears: i == 0 }, Some(memory), 1.0 + 0.1 * i as f32, |ui| say(ui, format!("page {i}")));
+                        }
+                    });
+                });
+                eframe::inner::settle(&mut out);
+                words.into_inner()
+            };
+            (0..3).for_each(|_| drop(frame()));
+            let was = frame();
+            assert_eq!(was.len(), n + 1);
+            for _ in 0..4 {
+                for (a, b) in was.iter().zip(frame()) {
+                    assert!(std::sync::Arc::ptr_eq(a, &b), "{n} pages: {:?} was laid out again", a.text());
+                }
+            }
+        }
+    }
+
     /// The middle button scrolls a page at any size (see `glide.rs`): as many of its lines for as far as the pointer's gone, wherever in the window it's
     /// gone to; and the click that ends it is nobody's.
     #[test]

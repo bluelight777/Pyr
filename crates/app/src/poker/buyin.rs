@@ -74,8 +74,10 @@ fn up_to(pile: &[(u64, u8)], amount: u64) -> usize {
     pile.iter().take_while(|c| { sum += c.0; sum <= amount }).count()
 }
 
-/// `to`, counted to from what it was in a moment, `step` at a time.
+/// `to`, counted to from what it was in a moment, `step` at a time. (Each of the casino's pages by itself: egui has one list of what's on its way for all of
+/// them, and two of these windows open at once stood at something between the two amounts.)
 fn counted(ctx: &egui::Context, id: egui::Id, to: u64, step: u64) -> u64 {
+    let id = id.with(ctx.viewport_id());
     let (at, step) = (ctx.animate_value_with_time(id, to as f32, 0.16) as f64, step.max(1));
     if (at - to as f64).abs() < step as f64 { to } else { (at / step as f64).round() as u64 * step }
 }
@@ -163,7 +165,7 @@ impl PyrApp {
             super::felt::ledge(&p, Rect::from_min_max(pos2(r.left(), rail), r.max), cx, RAIL_WIDE, tex);
         }
         // The chips: put down one after another as the window opens, and as many more as I choose.
-        let id = egui::Id::new("buying in");
+        let id = egui::Id::new("buying in").with(ctx.viewport_id());
         let since = look::up_for(&ctx, id.with("up"));
         let come = fades(since - 0.10, 0.45);
         if come < 1.0 {

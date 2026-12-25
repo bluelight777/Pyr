@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::util::IdTypeMap;
 use eframe::egui::{self, Align2, Color32, CornerRadius, Order, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::{AppState, ServerView};
 use pyr_poker::casino::Game;
 use pyr_poker::casino::blackjack::Phase;
@@ -51,10 +52,16 @@ pub struct Split {
     /// One I'm not at is being drawn: nothing's told on it that's told once, and it isn't heard. And which.
     pub aside: bool,
     drawn: usize,
-    /// The house's word the last round was asked for on (whoever's next waits for another), how many answers there had been then, and when that was.
+    /// The house's word the last round was asked for on (whoever's next waits for another), how many rounds had been answered then, and when that was.
     asked: Option<([u8; 32], u64, Instant)>,
     /// All there is for them, the last time they were drawn.
     area: Option<Rect>,
+    /// My chips as they were then: what's bet on one page comes off on all of them.
+    chips: Option<u64>,
+    /// Those there's no room for that have rung for me, till it's not my turn there any more.
+    rung: [bool; MOST],
+    /// Which of them could be seen, the last time.
+    seen: [bool; MOST],
 }
 
 /// A round that's to be asked for as soon as there's a word for it: a page beside this one had just asked for its own. (It's a moment; and a button that
@@ -70,10 +77,65 @@ pub enum Soon {
     Plinko,
 }
 
+impl Soon {
+    /// The game it's a round of.
+    fn game(self) -> Game {
+        match self {
+            Soon::Slots(_) => Game::Slots,
+            Soon::Dragon(_) => Game::Dragon,
+            Soon::Row(_) | Soon::Reels(_) => Game::Reels,
+            Soon::Dice => Game::Dice,
+            Soon::Keno => Game::Keno,
+            Soon::Plinko => Game::Plinko,
+        }
+    }
+
+    /// Whether that game's playing by itself on this page.
+    fn by_itself(self, c: &super::CasinoUi) -> bool {
+        match self {
+            Soon::Slots(_) => c.slots.auto.on(),
+            Soon::Dragon(_) => c.dragon.auto.on(),
+            Soon::Row(_) => c.row.auto.on(),
+            Soon::Reels(_) => c.reels.auto.on(),
+            Soon::Dice => c.dice.auto.on(),
+            Soon::Keno => c.keno.auto.on(),
+            Soon::Plinko => c.plinko.auto.on(),
+        }
+    }
+}
+
+/// One that waits: what it is, since when, and whether it's one of auto play's.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waiting {
+    what: Soon,
+    since: Instant,
+    auto: bool,
+}
+
+impl Waiting {
+    /// What becomes of it, on a page at `game` with auto play `on` or not, `word` or no word for a round: played now, waited for still, or let go of. (Nobody wants
+    /// one of a game that's been left, or of auto play that's been stopped. Auto play waits for as long as it's on: it said STOP, and nothing went round. A press
+    /// is for a moment.)
+    fn now(self, game: Game, on: bool, word: bool, waited: Duration) -> Option<bool> {
+        let wanted = self.what.game() == game && if self.auto { on } else { waited < WAITS };
+        wanted.then_some(word)
+    }
+}
+
 impl Split {
     /// Whether there's more than one page.
     pub fn is_on(&self) -> bool {
         self.n > 1
+    }
+
+    /// The graphics card was opened again with nothing on it: what the pages keep of its pictures goes, to be made again as they're shown.
+    pub fn forget_pictures(&mut self) {
+        for memory in &mut self.memory {
+            memory.remove_by_type::<egui::TextureHandle>();
+        }
+        for page in self.kept.iter_mut().flatten() {
+            page.cloth = None;
+        }
     }
 
     /// What the pages that aren't being drawn, or that I'm not at, keep.
@@ -123,6 +185,22 @@ fn laid_out(area: Rect, n: usize, on: usize) -> (Vec<(usize, Rect)>, Option<Rect
     (vec![(on, rest)], Some(strip))
 }
 
+/// The order pages are drawn in: first the one whose round's the last that was asked for (`word`; it puts what it's won aside till that's been seen, and drawn
+/// before it, another's bar had the win on it already), then those at a table others are at too, whose results come by themselves, then the rest.
+fn first(page: Option<&PokerUi>, word: Option<[u8; 32]>) -> u8 {
+    match page {
+        Some(p) if word.is_some() && p.casino.asked == word => 0,
+        Some(p) if p.table.is_none() && p.casino.game.is_some_and(one_table) => 1,
+        _ => 2,
+    }
+}
+
+/// What I had before a win that's being shown still (`held`), once something's been bet on another page: my chips were `was` and are `now`, or, where that
+/// page has just had a round of its own back, they were `bet_left` before its win.
+fn less_the_bet(held: u64, was: u64, now: u64, bet_left: Option<u64>) -> u64 {
+    held.saturating_sub(was.saturating_sub(bet_left.unwrap_or(now)))
+}
+
 /// What's one for the whole casino, however many pages it has, from the page I'm at to one that's about to be drawn: the server it's on, how I like my
 /// cards and its sounds, and when the house was last asked what everybody asks it.
 fn share(from: &PokerUi, to: &mut PokerUi) {
@@ -134,6 +212,7 @@ fn share(from: &PokerUi, to: &mut PokerUi) {
     (b.mute, b.games_volume, b.session_start) = (a.mute, a.games_volume, a.session_start);
     (b.fullscreen, b.fullscreen_on, b.stage_off) = (a.fullscreen, a.fullscreen_on, a.stage_off);
     (b.seen_big_win, b.seen_cheered, b.demo_cheer_shown) = (a.seen_big_win, a.seen_cheered, true);
+    b.bonfire.shown_as(&a.bonfire);
 }
 
 /// And what's told once, or goes with me to the page I'm going to.
@@ -197,9 +276,12 @@ impl PyrApp {
         // (Asked for by one of them, it's been asked for; and what I was last at is kept, whichever page it was on.)
         (mine.lobby_asked, mine.tourneys_asked) = (self.poker.lobby_asked, self.poker.tourneys_asked);
         mine.casino.opened.clone_from(&self.poker.casino.opened);
-        if let Some(all) = self.poker.casino.recent_set.take() {
-            mine.casino.recent_set = Some(all);
-        }
+        // (As is what's been set on one of them, for all of them: a slider that's pulled past its page's edge is let go of on another.)
+        let (from, to) = (&mut self.poker.casino, &mut mine.casino);
+        to.recent_set = from.recent_set.take().or(to.recent_set.take());
+        to.games_volume_set = from.games_volume_set.take().or(to.games_volume_set.take());
+        to.size_set = from.size_set.take().or(to.size_set.take());
+        to.deck_set = from.deck_set.take().or(to.deck_set.take());
         std::mem::swap(&mut self.poker, &mut *mine);
         self.split.kept[i] = Some(mine);
         self.split.aside = false;
@@ -211,6 +293,7 @@ impl PyrApp {
         if n == now || self.split.aside {
             return;
         }
+        self.split.chips = None;
         if n < now {
             // (The row I'm in, of two; the place I'm at, of one.)
             let first = if n == 1 { self.split.on } else { self.split.on / n * n };
@@ -262,8 +345,14 @@ impl PyrApp {
 
     /// Whether what happens in a tournament is told on the page that's being drawn: where its table is, or its lobby; or, if it's on none, where I am.
     pub(crate) fn told_here(&self, tid: TourneyId) -> bool {
-        let at = |p: &PokerUi| p.table_tourney == Some(tid) || p.tourney == Some(tid);
-        !self.split.is_on() || at(&self.poker) || !self.split.aside && !self.split.others().any(at)
+        !self.split.is_on() || at_tourney(&self.poker, tid) || !self.split.aside && !self.others_seen().any(|p| at_tourney(p, tid))
+    }
+
+    /// What the pages that can be seen keep, but the one that's being drawn. (Four picked in fullscreen and there may be room for one after: what happens on the
+    /// others isn't left to them.)
+    fn others_seen(&self) -> impl Iterator<Item = &PokerUi> {
+        let drawn = if self.split.aside { self.split.drawn } else { self.split.on };
+        (0..self.split.n).filter(move |i| *i != drawn && self.split.seen[*i]).filter_map(|i| self.page(i))
     }
 
     /// What the `i`th page keeps, whichever's being drawn (none: it's not been, and is as they begin).
@@ -276,20 +365,20 @@ impl PyrApp {
         }
     }
 
-    /// The first page that's only at the lobby.
+    /// A page that's only at the lobby: the one I'm at, or the first there is to be seen.
     fn free_page(&self) -> Option<usize> {
-        (0..self.split_now()).find(|i| self.page(*i).is_none_or(at_the_lobby))
+        let free = |i: &usize| self.page(*i).is_none_or(at_the_lobby);
+        Some(self.split.on).filter(free).or_else(|| (0..self.split_now()).filter(|i| self.split.seen[*i]).find(free))
     }
 
     /// Whether a tournament's table opens on the page that's being drawn, as I'm sat at it: where that tournament is already, or on one that's only at the
     /// lobby, or, with a game on every one of them, where I am.
     pub(crate) fn opens_here(&self, tid: TourneyId) -> bool {
-        let at = |p: &PokerUi| p.table_tourney == Some(tid) || p.tourney == Some(tid);
-        if !self.split.is_on() || at(&self.poker) {
+        if !self.split.is_on() || at_tourney(&self.poker, tid) {
             return true;
         }
         let drawn = if self.split.aside { self.split.drawn } else { self.split.on };
-        !self.split.others().any(at) && self.free_page().unwrap_or(self.split.on) == drawn
+        !self.others_seen().any(|p| at_tourney(p, tid)) && self.free_page().unwrap_or(self.split.on) == drawn
     }
 
     /// Goes to a page there's nothing on but the lobby, if the one I'm at has something on it and there is one.
@@ -298,6 +387,13 @@ impl PyrApp {
             && let Some(i) = self.free_page()
         {
             self.go_to_page(i);
+        }
+    }
+
+    /// The house said no: a table that was asked for on any of the others isn't coming.
+    pub(crate) fn nothing_new_is_coming(&mut self) {
+        for page in self.split.kept.iter_mut().flatten() {
+            (page.awaiting_new, page.sit_soon) = (None, false);
         }
     }
 
@@ -320,34 +416,44 @@ impl PyrApp {
     /// The house's word for my next round, if it's anybody's: a page beside this one may have just played on it.
     pub(crate) fn next_round(&self, s: &ServerView) -> Option<[u8; 32]> {
         let c = &s.poker.casino;
-        let gone = |word: &[u8; 32]| self.split.asked.is_some_and(|(x, answers, since)| x == *word && answers == c.answers && since.elapsed() < WAITS);
+        let gone = |word: &[u8; 32]| self.split.asked.is_some_and(|(x, turns, since)| x == *word && turns == c.turns && since.elapsed() < WAITS);
         c.commit.filter(|x| !self.split.is_on() || !gone(x))
     }
 
     /// It's been played on.
     pub(crate) fn played_on(&mut self, s: &ServerView, commit: [u8; 32]) {
+        // (Asked on again by another page, after a while with no answer: whoever's it is now, it's one page's.)
+        for page in self.split.kept.iter_mut().flatten().filter(|p| p.casino.asked == Some(commit)) {
+            page.casino.asked = None;
+        }
         self.poker.casino.asked = Some(commit);
-        self.split.asked = Some((commit, s.poker.casino.answers, Instant::now()));
+        self.split.asked = Some((commit, s.poker.casino.turns, Instant::now()));
+    }
+
+    /// Whether the round the page that's being drawn asked for is still on its way. (An answer to something another page asked isn't its.)
+    pub(super) fn on_its_way(&self, s: &ServerView) -> bool {
+        self.split.is_on() && self.split.asked.is_some_and(|(word, turns, since)| self.poker.casino.asked == Some(word) && turns == s.poker.casino.turns && since.elapsed() < WAITS)
     }
 
     /// There's none yet: it's played as soon as there is.
     pub(super) fn play_soon(&mut self, what: Soon) {
         if self.split.is_on() {
-            self.poker.casino.soon = Some((what, Instant::now()));
+            self.poker.casino.soon = Some(Waiting { what, since: Instant::now(), auto: what.by_itself(&self.poker.casino) });
         }
     }
 
     /// And that's now, if there's one.
-    pub(super) fn play_what_waits(&mut self, s: &ServerView) {
-        let Some((what, since)) = self.poker.casino.soon else { return };
-        if since.elapsed() < WAITS && self.next_round(s).is_none() {
+    pub(super) fn play_what_waits(&mut self, s: &ServerView, game: Game) {
+        let Some(w) = self.poker.casino.soon else { return };
+        let go = w.now(game, w.what.by_itself(&self.poker.casino), self.next_round(s).is_some(), w.since.elapsed());
+        if go == Some(false) {
             return;
         }
         self.poker.casino.soon = None;
-        if since.elapsed() >= WAITS {
+        if go.is_none() {
             return;
         }
-        match what {
+        match w.what {
             Soon::Slots(f) => self.slots_spin_with(s, f),
             Soon::Dragon(f) => self.dragon_spin_with(s, f),
             Soon::Row(f) => self.row_play(s, f),
@@ -382,7 +488,7 @@ impl PyrApp {
     /// My chips as the lobby has them: all of them, but what's still being won on a page beside it.
     pub(super) fn chips_in_the_lobby(&self, s: &ServerView, all: u64) -> u64 {
         let (untold, later) = self.not_told(s);
-        self.held_elsewhere(untold).map_or(all, |held| held.saturating_sub(later))
+        self.held_elsewhere(untold).map_or(all, |held| held.min(all).saturating_sub(later))
     }
 
     /// The casino's page: the one, or all of them.
@@ -415,13 +521,23 @@ impl PyrApp {
         {
             self.go_to_page(*i);
         }
-        let (shown, strip) = laid_out(area, self.split.n, self.split.on);
+        let (mut shown, strip) = laid_out(area, self.split.n, self.split.on);
+        self.split.seen = std::array::from_fn(|i| shown.iter().any(|(j, _)| *j == i));
+        let word = self.split.asked.map(|a| a.0);
+        shown.sort_by_key(|(i, _)| first(self.page(*i), word));
+        // (What's been won where nobody can see it isn't kept from anybody.)
+        for i in (0..self.split.n).filter(|i| shown.iter().all(|(j, _)| j != i)) {
+            if let Some(p) = &mut self.split.kept[i] {
+                p.casino.hold = None;
+            }
+        }
+        let was = self.split.chips.replace(super::chips_now(s));
         ui.painter().rect_filled(area, CornerRadius::ZERO, Color32::from_rgb(0x07, 0x05, 0x06));
         let on = self.split.on;
         let mut over = 0.0f32;
         // (How high what I'm betting with is, on each.)
         let mut feet = [0.0f32; MOST];
-        for (i, r) in &shown {
+        for (drawn, (i, r)) in shown.iter().enumerate() {
             let (i, r) = (*i, *r);
             let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("casino page", i)).max_rect(r));
             child.set_clip_rect(r.intersect(ui.clip_rect()));
@@ -430,6 +546,11 @@ impl PyrApp {
                 self.lend(i);
                 self.engine.hush_games(true);
             }
+            // (A page with no game on it is told of no rounds: what's been played beside it isn't there to be played over again once it's by itself.)
+            if self.poker.casino.game.is_none() || self.poker.table.is_some() || self.poker.tourney.is_some() {
+                self.poker.casino.seen_round = s.poker.casino.round_seq;
+            }
+            let held = self.poker.casino.hold.map(|h| h.0);
             let by = self.casino_by(r.size());
             self.poker.foot = 0.0;
             size::page_at(&mut child, size::Place { n: i, beside: Some(began), hears: i == on }, Some(&mut memory), by, |ui| self.poker_page(ui, st, s, acts));
@@ -437,6 +558,14 @@ impl PyrApp {
             // (Pyr's notices are at the window's foot, over whichever page is there.)
             if r.bottom() > area.bottom() - 2.0 {
                 over = over.max(self.poker.foot * by);
+            }
+            // What's been bet since the last frame comes off what the pages have aside too: my chips stood still till the win beside them was over. (The first
+            // that's drawn is the one whose round has just come, if one has: what it has aside is without its bet already, and says how much that was.)
+            if drawn == 0
+                && let Some(was) = was
+            {
+                let round = self.poker.casino.hold.map(|h| h.0).filter(|h| held != Some(*h) && !self.poker.casino.game.is_some_and(one_table));
+                self.bet_since(round.map(|_| i), |h| less_the_bet(h, was, super::chips_now(s), round));
             }
             if i != on {
                 self.engine.hush_games(false);
@@ -475,6 +604,32 @@ impl PyrApp {
         }
         if let Some(strip) = strip {
             self.split_strip(ui, s, strip);
+        }
+        // My turn on one there's no room for: it rings, once, as it would if it was there.
+        for i in 0..self.split.n {
+            let turn = shown.iter().all(|(j, _)| *j != i) && self.split.kept[i].as_ref().is_some_and(|p| my_turn(p, s));
+            if turn && !std::mem::replace(&mut self.split.rung[i], turn) && !self.poker.casino.mute {
+                self.engine.play_poker(Cue::Turn, 0.0, 0.8);
+            }
+            self.split.rung[i] = turn;
+        }
+    }
+
+    /// What every page (but one) has aside while a win's being shown there, changed by `less`.
+    fn bet_since(&mut self, but: Option<usize>, less: impl Fn(u64) -> u64) {
+        let on = self.split.on;
+        let drawn = if self.split.aside { self.split.drawn } else { on };
+        for (j, page) in self.split.kept.iter_mut().enumerate() {
+            // (While one of the others is being drawn, the place it's kept in has the page I'm at in it.)
+            let j = if self.split.aside && j == drawn { on } else { j };
+            if let Some(h) = page.as_mut().filter(|_| Some(j) != but).and_then(|p| p.casino.hold.as_mut()) {
+                h.0 = less(h.0);
+            }
+        }
+        if Some(drawn) != but
+            && let Some(h) = &mut self.poker.casino.hold
+        {
+            h.0 = less(h.0);
         }
     }
 
@@ -528,6 +683,11 @@ impl PyrApp {
             self.poker.casino.split_menu = false;
         }
     }
+}
+
+/// Whether a page is at a tournament: its table, or its lobby. (What a page was last at a table of isn't where it is.)
+fn at_tourney(p: &PokerUi, tid: TourneyId) -> bool {
+    p.table.is_some() && p.table_tourney == Some(tid) || p.tourney == Some(tid)
 }
 
 /// Whether there's nothing on a page but the lobby.
@@ -669,6 +829,71 @@ mod tests {
         assert!(!same_place(&page(None, Some(Game::Reels)), &page(None, Some(Game::Reels))));
         assert!(!same_place(&page(None, None), &page(None, None)));
         assert!(!same_place(&page(Some(4), Some(Game::Blackjack)), &page(None, Some(Game::Blackjack))));
+    }
+
+    /// The page whose round it is comes first, then the tables others are at too, then the rest: what it's won is put aside before anybody says what I have.
+    #[test]
+    fn whose_round_it_is_comes_first() {
+        let page = |game: Option<Game>, asked: Option<u8>, table: Option<u64>| {
+            let mut p = PokerUi { table, ..Default::default() };
+            (p.casino.game, p.casino.asked) = (game, asked.map(|a| [a; 32]));
+            p
+        };
+        let pages = [page(None, None, None), page(Some(Game::Dragon), Some(3), None), page(Some(Game::Baccarat), None, None), page(Some(Game::Reels), Some(9), None), page(Some(Game::Baccarat), None, Some(4))];
+        let order = |word: Option<u8>| {
+            let mut all: Vec<usize> = (0..pages.len()).collect();
+            all.sort_by_key(|i| first(Some(&pages[*i]), word.map(|w| [w; 32])));
+            all
+        };
+        assert_eq!(order(Some(9)), [3, 2, 0, 1, 4]);
+        assert_eq!(order(Some(3)), [1, 2, 0, 3, 4]);
+        // (Nothing's been asked for yet: nobody's is.)
+        assert_eq!(order(None), [2, 0, 1, 3, 4]);
+        assert_eq!(first(None, Some([9; 32])), 2);
+    }
+
+    /// While a win's being shown on one page, what's bet on another comes off what everybody says I have, and a loss there isn't a gain once it's over.
+    #[test]
+    fn a_bet_comes_off_while_a_win_is_shown() {
+        // 10,000: a machine takes 100 and its reels turn (9,900 aside, and 500 on its way). Dice beside it take 100 and lose.
+        let (machine, after_the_spin) = (9_900, 10_400);
+        let (dice, now) = (10_300, 10_300);
+        let machine = less_the_bet(machine, after_the_spin, now, Some(dice));
+        assert_eq!(machine, 9_800);
+        // The dice are over first: 9,800 till the reels stop, and 10,300 then. (It went up by 100, for a bet that was lost.)
+        assert_eq!([Some(machine), Some(dice)].into_iter().flatten().min(), Some(9_800));
+        // The dice won 300: that's the same till it's been seen.
+        assert_eq!(less_the_bet(9_900, 10_400, 10_600, Some(10_300)), 9_800);
+        // A bet that goes down on a table's cloth: my chips are less by that, and nothing's on its way.
+        assert_eq!(less_the_bet(9_900, 10_400, 10_150, None), 9_650);
+        // Something came: it's not said before the win is, and nothing's lost.
+        assert_eq!(less_the_bet(9_900, 10_400, 12_000, None), 9_900);
+        assert_eq!(less_the_bet(50, 10_400, 200, None), 0);
+    }
+
+    /// One that waits for the house's word is played as soon as there's one, by the game it's of; a press is let go of after a moment, auto play when it's
+    /// stopped and not before; and nobody wants one of a game that's been left.
+    #[test]
+    fn what_waits_is_played_or_let_go_of() {
+        let (soon, long) = (Duration::from_millis(200), Duration::from_secs(9));
+        let w = |what: Soon, auto: bool| Waiting { what, since: Instant::now(), auto };
+        for (what, game) in [(Soon::Slots(Feature::default()), Game::Slots), (Soon::Reels(true), Game::Reels), (Soon::Dice, Game::Dice), (Soon::Plinko, Game::Plinko)] {
+            assert_eq!(w(what, false).now(game, false, true, soon), Some(true));
+            assert_eq!(w(what, false).now(game, false, false, soon), Some(false), "not yet");
+            assert_eq!(w(what, false).now(game, false, true, long), None, "a press is for a moment");
+            assert_eq!(w(what, true).now(game, true, false, long), Some(false), "auto play waits for as long as it's on");
+            assert_eq!(w(what, true).now(game, true, true, long), Some(true));
+            assert_eq!(w(what, true).now(game, false, true, soon), None, "stopped");
+            assert_eq!(w(what, false).now(Game::Keno, false, true, soon), None, "at another game");
+        }
+    }
+
+    /// At a tournament's when its table or its lobby is on it; not for having been at one.
+    #[test]
+    fn a_table_thats_been_left_isnt_where_i_am() {
+        let page = |table: Option<u64>, was: Option<TourneyId>, tourney: Option<TourneyId>| PokerUi { table, table_tourney: was, tourney, ..Default::default() };
+        assert!(at_tourney(&page(Some(3), Some(8), None), 8) && at_tourney(&page(None, None, Some(8)), 8));
+        assert!(!at_tourney(&page(None, Some(8), None), 8) && !at_tourney(&page(Some(3), Some(8), None), 9));
     }
 
     /// What's told once goes with me from page to page, and how I like my cards is the same on all of them; what each is at stays where it is.

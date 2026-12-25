@@ -778,7 +778,7 @@ impl PyrApp {
     /// Everybody there is to be, by the company they came in, with where that is.
     fn everybody(&mut self, ctx: &egui::Context, s: &ServerView, whole: Rect) {
         let mine = self.plays_as(s);
-        egui::Area::new(egui::Id::new("cast-all")).order(Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
+        egui::Area::new(look::own(ctx, "cast-all")).order(Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(whole);
             let a = look::coming(ctx, ui.id().with("in"), 0.18);
             house(ui, whole, a);
@@ -867,7 +867,7 @@ impl PyrApp {
         let who = one.who;
         let mut close = false;
         let mut go: Option<&'static Avatar> = None;
-        egui::Area::new(egui::Id::new("cast-one")).order(Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
+        egui::Area::new(look::own(ctx, "cast-one")).order(Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(whole);
             let since = one.since.elapsed().as_secs_f32();
             house(ui, whole, 1.0);
