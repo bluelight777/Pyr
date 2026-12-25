@@ -502,10 +502,10 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
                 click(&mut o, ms(at), 0.06 + 0.16 * u, 720.0 + (233.0 * i as f32) % 480.0, 601 + i as u32);
             }
             climb(&mut o, ms(500.0), ms(1500.0), 0.17);
-            rush(&mut o, ms(1250.0), ms(750.0), 0.55);
+            rush(&mut o, ms(1250.0), ms(750.0), 0.42);
             // The lid.
-            thud(&mut o, ms(2000.0), 0.95);
-            swish(&mut o, ms(2000.0), ms(900.0), 0.70, 0.50, 631);
+            thud(&mut o, ms(2000.0), 0.64);
+            swish(&mut o, ms(2000.0), ms(900.0), 0.55, 0.50, 631);
             for (f, amp) in [(261.63, 0.10), (392.0, 0.09), (523.25, 0.11), (783.99, 0.09)] {
                 bell(&mut o, ms(2020.0), f, 1700.0, amp);
             }
