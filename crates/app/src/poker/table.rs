@@ -706,6 +706,10 @@ impl PyrApp {
     pub fn poker_table(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, t: &TableLive) {
         let _ = st;
         let v = &t.view;
+        // (No server of ours has a table with nowhere to sit.)
+        if v.seats.is_empty() {
+            return;
+        }
         let me = s.poker.me.clone();
         // (Chips on their way, cards being dealt and a win ask for their own frames; somebody all in has a fire going.)
         let burning = v.seats.iter().flatten().any(|s| s.all_in && !s.folded);
