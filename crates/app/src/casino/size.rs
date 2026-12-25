@@ -308,49 +308,61 @@ impl PyrApp {
         drawn_by(area, self.casino_size, LEAST, 1.0)
     }
 
-    /// The way to change that, under the button at `under`: an A for each size, the one it is lit. (Drawn each frame it's open, by whoever
-    /// has the button.)
+    /// The way to change that, under the button at `under`. (Drawn each frame it's open, by whoever has the button.)
     pub(crate) fn size_menu(&mut self, ctx: &egui::Context, under: Rect) {
         if !self.poker.casino.size_menu {
             return;
         }
-        let screen = ctx.content_rect();
-        let (w, h) = (324.0f32.min(screen.width() - 16.0), 132.0);
-        let at = pos2((under.center().x - w / 2.0).clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0)), under.bottom() + 10.0);
-        let r = Rect::from_min_size(at, vec2(w, h));
-        let shown = egui::Area::new(egui::Id::new("casino-size")).order(Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
-            ui.interact(r, ui.id().with("back"), Sense::click());
-            let p = ui.painter().clone();
-            look::panel(&p, r, 14.0, col::GOLD, 0.35);
-            p.text(pos2(r.center().x, r.top() + 24.0), Align2::CENTER_CENTER, "How big everything is", theme::bold_font(16.0), col::TEXT);
-            let n = SIZES.len() as f32;
-            let cw = (w - 28.0 - 6.0 * (n - 1.0)) / n;
-            for (i, size) in SIZES.into_iter().enumerate() {
-                let c = Rect::from_min_size(pos2(r.left() + 14.0 + i as f32 * (cw + 6.0), r.top() + 44.0), vec2(cw, 72.0));
-                let resp = ui.interact(c, ui.id().with(("size", size)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let on = self.casino_size == size;
-                if on {
-                    look::gold_face(&p, &resp, c, 9.0);
-                } else {
-                    look::dark_face(&p, &resp, c, 9.0);
-                }
-                let ink = if on { look::INK } else { col::TEXT };
-                // (On one line, as they'd be written.)
-                p.text(pos2(c.center().x, c.top() + 44.0), Align2::CENTER_BOTTOM, "A", theme::bold_font(14.0 + 3.4 * i as f32), ink);
-                p.text(pos2(c.center().x, c.bottom() - 14.0), Align2::CENTER_CENTER, format!("{size}%"), theme::bold_font(12.0), if on { ink } else { col::MUTED });
-                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, format!("{size} percent")));
-                if resp.clicked() {
-                    self.casino_size = size;
-                    self.poker.casino.size_set = Some(size);
-                }
-            }
-        });
-        // (Shut by a click anywhere else, but the button's own click is its own.)
-        let away = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !r.contains(q) && !under.contains(q)));
-        if (away && !shown.response.hovered()) || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        let (picked, shut) = menu(ctx, under, self.casino_size);
+        if let Some(size) = picked {
+            self.casino_size = size;
+            self.poker.casino.size_set = Some(size);
+        }
+        if shut {
             self.poker.casino.size_menu = false;
         }
     }
+}
+
+/// The sizes to choose from, under the button at `under`: an A for each, the one it's `now` lit. The one that's pressed, and whether it's to be shut.
+fn menu(ctx: &egui::Context, under: Rect, now: u16) -> (Option<u16>, bool) {
+    let screen = ctx.content_rect();
+    let (w, h) = (324.0f32.min(screen.width() - 16.0), 132.0);
+    let at = pos2((under.center().x - w / 2.0).clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0)), under.bottom() + 10.0);
+    let r = Rect::from_min_size(at, vec2(w, h));
+    let mut picked = None;
+    egui::Area::new(egui::Id::new("casino-size")).order(Order::Foreground).fixed_pos(r.min).show(ctx, |ui| {
+        // (A click beside it, on the page, shuts it and presses nothing there: it's the only way most would shut it, and it folded a hand or went to
+        // another page. The bar's buttons are what they are; and the wheel's the page's still, to see it in this size, since this isn't allocated.)
+        ui.interact(Rect::from_min_max(pos2(screen.left(), under.bottom()), screen.max), ui.id().with("beside"), Sense::click());
+        ui.allocate_rect(r, Sense::click());
+        let p = ui.painter().clone();
+        look::panel(&p, r, 14.0, col::GOLD, 0.35);
+        p.text(pos2(r.center().x, r.top() + 24.0), Align2::CENTER_CENTER, "How big everything is", theme::bold_font(16.0), col::TEXT);
+        let n = SIZES.len() as f32;
+        let cw = (w - 28.0 - 6.0 * (n - 1.0)) / n;
+        for (i, size) in SIZES.into_iter().enumerate() {
+            let c = Rect::from_min_size(pos2(r.left() + 14.0 + i as f32 * (cw + 6.0), r.top() + 44.0), vec2(cw, 72.0));
+            let resp = ui.interact(c, ui.id().with(("size", size)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let on = now == size;
+            if on {
+                look::gold_face(&p, &resp, c, 9.0);
+            } else {
+                look::dark_face(&p, &resp, c, 9.0);
+            }
+            let ink = if on { look::INK } else { col::TEXT };
+            // (On one line, as they'd be written.)
+            p.text(pos2(c.center().x, c.top() + 44.0), Align2::CENTER_BOTTOM, "A", theme::bold_font(14.0 + 3.4 * i as f32), ink);
+            p.text(pos2(c.center().x, c.bottom() - 14.0), Align2::CENTER_CENTER, format!("{size}%"), theme::bold_font(12.0), if on { ink } else { col::MUTED });
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, format!("{size} percent")));
+            if resp.clicked() {
+                picked = Some(size);
+            }
+        }
+    });
+    // (Shut by a click anywhere else, but the button's own click is its own.)
+    let away = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|q| !r.contains(q) && !under.contains(q)));
+    (picked, away || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
 }
 
 /// The button's face: a small A and a big one, in `r`.
@@ -545,6 +557,69 @@ mod tests {
             far.push(one);
         }
         assert!(far.iter().all(|f| (f - far[0]).abs() < 30.0), "{far:?}");
+    }
+
+    /// What opens over a page, at its own size and bigger. A window and a dialog hold the page still under the wheel, and a click beside one presses
+    /// nothing behind it. A click beside the sizes only shuts them (it pressed what was there: another page, or Fold); the wheel's the page's still.
+    #[test]
+    fn a_click_beside_presses_nothing_behind() {
+        #[derive(Clone, Copy, PartialEq, Debug)]
+        enum Over {
+            Nothing,
+            Window,
+            Dialog,
+            Sizes,
+        }
+        let button = |pressed, pos| Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        for (over, by) in [Over::Nothing, Over::Window, Over::Dialog, Over::Sizes].into_iter().flat_map(|o| [(o, 1.0), (o, 1.5)]) {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            ctx.set_embed_viewports(false);
+            egui::Context::set_immediate_viewport_renderer(|ctx, mut v| assert!(eframe::inner::render(ctx, v.ids.this, &mut *v.viewport_ui_cb)));
+            let (mut t, mut offset, mut clicks, mut open) = (0.0, 0.0, 0, over != Over::Nothing);
+            let mut frames = |n: usize, mut events: Vec<Event>| {
+                for _ in 0..n {
+                    t += 1.0 / 60.0;
+                    let raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))), time: Some(t), events: std::mem::take(&mut events), ..Default::default() };
+                    let mut out = ctx.run(raw, |ctx| {
+                        egui::SidePanel::left("beside").exact_width(400.0).show(ctx, |ui| ui.label("A channel"));
+                        egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                            page_at(ui, by, |ui| {
+                                let (ctx, page) = (ui.ctx().clone(), ui.max_rect());
+                                look::set_page(&ctx, page);
+                                let out = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                                    for i in 0..200 {
+                                        clicks += u32::from(ui.add_sized([ui.available_width(), 60.0], egui::Button::new(format!("line {i}"))).clicked());
+                                    }
+                                });
+                                offset = out.state.offset.y;
+                                match over {
+                                    Over::Window if open => open = look::window(&ctx, page, "trial", vec2(260.0, 160.0), "A trial", "", |_, _| {}),
+                                    Over::Dialog if open => _ = look::dialog(&ctx, "trial", "A trial", 160.0, &mut open, |ui| ui.label("Yes?")),
+                                    Over::Sizes if open => open = !menu(&ctx, Rect::from_min_size(page.right_top() - vec2(60.0, 0.0), vec2(40.0, 30.0)), 100).1,
+                                    _ => {}
+                                }
+                            });
+                        });
+                    });
+                    eframe::inner::settle(&mut out);
+                }
+                (offset, clicks, open)
+            };
+            let at = pos2(424.0, 585.0);
+            frames(20, vec![Event::PointerMoved(at)]);
+            let wheel = Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: vec2(0.0, -200.0), modifiers: Default::default() };
+            let (offset, clicks, open) = frames(40, vec![wheel]);
+            assert_eq!((offset > 50.0, clicks, open), (matches!(over, Over::Nothing | Over::Sizes), 0, over != Over::Nothing), "{over:?} at {by}: the wheel moved the page {offset}");
+            let mut click = || {
+                frames(1, vec![button(true, at)]);
+                frames(3, vec![button(false, at)])
+            };
+            let first = click();
+            assert_eq!((first.1, first.2), (u32::from(over == Over::Nothing), over == Over::Dialog), "{over:?} at {by}: a click beside it");
+            let second = click();
+            assert_eq!(second.1, [2, 1, 0, 1][over as usize], "{over:?} at {by}: and the next");
+        }
     }
 
     fn texts(out: &egui::FullOutput) -> Vec<(String, Rect, f32)> {

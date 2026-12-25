@@ -144,6 +144,31 @@ fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
     [(Chapter::Slots, slots), (Chapter::Poker, poker), (Chapter::Tables, tables), (Chapter::Originals, originals)]
 }
 
+/// The room over the first headings, under the last lines, and between one row of chapters and the next.
+const HEAD: f32 = 62.0;
+const UNDER: f32 = 45.0;
+const APART: f32 = 12.0;
+
+/// A row of chapters beside each other: which each is (of `columns`), and how many lines wide.
+type Row = Vec<(usize, usize)>;
+
+/// How the chapters go in a menu `w` wide: how many lines across, and which are beside each other. All four of them where their names have room; else poker,
+/// the tables and Pyr's own over the slots, three across or two. (0.16.29, the casino made bigger: "Emb…", "Sco…", "Dee…", and one heading over another.)
+fn laid_out(w: f32) -> (usize, Vec<Row>) {
+    if w >= 1_190.0 {
+        (5, vec![vec![(0, 2), (1, 1), (2, 1), (3, 1)]])
+    } else if w >= 770.0 {
+        (3, vec![vec![(1, 1), (2, 1), (3, 1)], vec![(0, 3)]])
+    } else {
+        (2, vec![vec![(1, 1), (2, 1)], vec![(3, 2)], vec![(0, 2)]])
+    }
+}
+
+/// How high such a row is: its headings, and the longest of its chapters.
+fn high(row: &Row, count: impl Fn(usize) -> usize) -> f32 {
+    45.0 + PITCH * row.iter().map(|(c, across)| count(*c).div_ceil(*across)).max().unwrap_or(0).max(1) as f32
+}
+
 impl PyrApp {
     /// Where a chapter of the lobby, or a part of one, starts: if the Games menu asked to go there, the page goes
     /// so it's at the top, 18 under the bar (as 0.13.28's does: its heading's band at 76 in a
@@ -161,8 +186,6 @@ impl PyrApp {
         let ctx = ui.ctx().clone();
         let screen = ctx.content_rect();
         let cols = columns(s);
-        let slot_rows = cols[0].1.len().div_ceil(2);
-        let rows = cols.iter().skip(1).map(|c| c.1.len()).max().unwrap_or(0).max(slot_rows).max(1);
         // 1198 wide (less in a narrower window), its top a pixel up the bar, hanging from the
         // Games button: its left a little left of the button's, unless that would take it past
         // the bar's right (16 in from either side). (0.13.28 put it 16 in from the bar's right:
@@ -172,7 +195,12 @@ impl PyrApp {
         let (most_left, most_right) = (screen.left() + 16.0, bar.right() - 16.0);
         let w = PANEL_W.min(most_right - most_left).max(400.0);
         let left = (button.left() - HANG_IN).min(most_right - w).max(most_left);
-        let panel = Rect::from_min_size(pos2(left, bar.bottom() - 1.0), vec2(w, 152.0 + PITCH * rows as f32));
+        let (lines, rows) = laid_out(w);
+        let highs: Vec<f32> = rows.iter().map(|r| high(r, |c| cols[c].1.len())).collect();
+        let body = highs.iter().sum::<f32>() + APART * (rows.len() - 1) as f32 + UNDER;
+        // (No further down than the page goes: what's more is scrolled to.)
+        let most = (screen.bottom() - 14.0 - (bar.bottom() - 1.0)).max(HEAD + 120.0);
+        let panel = Rect::from_min_size(pos2(left, bar.bottom() - 1.0), vec2(w, (HEAD + body).min(most)));
         let mut close = false;
         let mut go: Option<Opens> = None;
         let mut lobby = false;
@@ -192,8 +220,8 @@ impl PyrApp {
             let caret = vec![pos2(cx - 9.0, t + 0.5), pos2(cx, t - 8.5), pos2(cx + 9.0, t + 0.5)];
             p.add(Shape::convex_polygon(caret.clone(), TOP, Stroke::NONE));
             p.add(Shape::line(caret, Stroke::new(1.5f32, col::GOLD_DARK)));
-            // The panel takes the pointer (what's under it doesn't).
-            let _ = ui.interact(panel, ui.id().with("panel"), Sense::click());
+            // The panel takes the pointer (what's under it doesn't), and the wheel: it's as big as this to egui too. (The wheel moved the lobby behind it.)
+            let _ = ui.allocate_rect(panel, Sense::click());
             // The heading, the count, the way to the lobby.
             let title = p.layout_no_wrap("ALL GAMES".into(), theme::display_font("anton", 24.0), col::GOLD2);
             let tw = title.size().x;
@@ -214,21 +242,37 @@ impl PyrApp {
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 lobby = true;
             }
-            // The columns: the slots two wide, then poker, the table games, Pyr's own.
-            let x0 = l + PAD;
-            let u = ((w - 2.0 * PAD) - 76.0) / 5.0;
-            let mut x = x0;
-            for (chapter, entries) in &cols {
-                let (chapter, two) = (*chapter, *chapter == Chapter::Slots);
-                let cw = if two { 2.0 * u + 10.0 } else { u };
-                let colr = Rect::from_min_size(pos2(x, t), vec2(cw, panel.height()));
-                if self.games_column(ui, &p, colr, chapter, entries, u, &mut go) {
-                    go = Some(Opens::Lobby(Jump::Chapter(chapter)));
+            // The chapters: the slots two wide, then poker, the table games, Pyr's own; or under each other (`laid_out`).
+            let inside = Rect::from_min_max(pos2(l, t + HEAD), pos2(r, b - 2.0));
+            let mut chapters = |app: &mut Self, ui: &mut egui::Ui, top: f32| {
+                let p = ui.painter().clone();
+                let (gap, within) = (22.0, if lines == 5 { 10.0 } else { 22.0 });
+                let u = if lines == 5 { ((w - 2.0 * PAD) - 76.0) / 5.0 } else { ((w - 2.0 * PAD) - gap * (lines - 1) as f32) / lines as f32 };
+                let mut y = top;
+                for (row, high) in rows.iter().zip(&highs) {
+                    let mut x = l + PAD;
+                    for (c, across) in row {
+                        let (chapter, entries) = &cols[*c];
+                        let cw = *across as f32 * (u + within) - within;
+                        let colr = Rect::from_min_size(pos2(x, y - HEAD), vec2(cw, HEAD + high));
+                        if app.games_column(ui, &p, colr, *chapter, entries, (*across, u, within), &mut go) {
+                            go = Some(Opens::Lobby(Jump::Chapter(*chapter)));
+                        }
+                        x += cw + gap;
+                    }
+                    y += high + APART;
                 }
-                x += cw + 22.0;
+                p.text(pos2(l + PAD, y - APART + 4.0), Align2::LEFT_TOP, "Play chips only: they can't be bought or cashed out.", theme::font(12.0), col::MUTED);
+            };
+            if HEAD + body <= most {
+                chapters(self, ui, inside.top());
+            } else {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inside));
+                egui::ScrollArea::vertical().id_salt("casino-games").auto_shrink([false, false]).show(&mut child, |ui| {
+                    let (all, _) = ui.allocate_exact_size(vec2(w - 16.0, body), Sense::hover());
+                    chapters(self, ui, all.top());
+                });
             }
-            let last = t + 112.0 + PITCH * (rows - 1) as f32 + LINE;
-            p.text(pos2(x0, last + 21.0), Align2::LEFT_TOP, "Play chips only: they can't be bought or cashed out.", theme::font(12.0), col::MUTED);
         });
         // A click anywhere else closes it (and does what it does there).
         if ctx.input(|i| i.pointer.any_click()) && let Some(at) = ctx.input(|i| i.pointer.interact_pos()) {
@@ -262,9 +306,9 @@ impl PyrApp {
     }
 
     /// A column: its heading (icon, name, how many, "See all ›" — true if that's clicked), a
-    /// line under it in its color, then its games (the slots' in two columns `u` wide).
+    /// line under it in its color, then its games (the slots' in two columns, or three: how many, how wide each is, and how far apart).
     #[allow(clippy::too_many_arguments)]
-    fn games_column(&mut self, ui: &mut egui::Ui, p: &egui::Painter, colr: Rect, chapter: Chapter, entries: &[Entry], u: f32, go: &mut Option<Opens>) -> bool {
+    fn games_column(&mut self, ui: &mut egui::Ui, p: &egui::Painter, colr: Rect, chapter: Chapter, entries: &[Entry], (across, u, within): (usize, f32, f32), go: &mut Option<Opens>) -> bool {
         let color = chapter.color();
         let (l, t) = (colr.left(), colr.top());
         let hy = t + 84.5;
@@ -279,10 +323,10 @@ impl PyrApp {
         p.galley(all_r.min, all, if resp.hovered() { Color32::WHITE } else { color });
         let see_all = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
         p.line_segment([pos2(l, t + 102.5), pos2(colr.right(), t + 102.5)], Stroke::new(1.0f32, color.gamma_multiply(0.45)));
-        let per = if chapter == Chapter::Slots { entries.len().div_ceil(2) } else { entries.len() };
+        let per = entries.len().div_ceil(across);
         for (i, e) in entries.iter().enumerate() {
             let (c, k) = (i / per.max(1), i % per.max(1));
-            let item = Rect::from_min_size(pos2(l + c as f32 * (u + 10.0), t + 108.0 + PITCH * k as f32), vec2(u, LINE + 8.0));
+            let item = Rect::from_min_size(pos2(l + c as f32 * (u + within), t + 108.0 + PITCH * k as f32), vec2(u, LINE + 8.0));
             if self.games_line(ui, p, item, chapter, e) {
                 *go = Some(e.opens);
             }
@@ -362,5 +406,38 @@ pub(super) fn heading_icon(p: &egui::Painter, chapter: Chapter, l: f32, y: f32) 
             }
         }
         Chapter::Originals => crate::icons::flame(p, Rect::from_center_size(pos2(l + 11.5, y + 0.8), vec2(18.0, 18.0))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every name in the menu is all there, in a menu of any width there is one of, and no heading's under its "See all"; each chapter is in it once.
+    #[test]
+    fn every_name_is_all_there() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            let wide = |words: &str, font| p.layout_no_wrap(words.into(), font, Color32::WHITE).size().x;
+            // (The longest there are, with the word they have at their end, if any.)
+            let names = [("Dominó Cubano", 31.0 + 10.0), ("Bounty Poker", 31.0 + 10.0), ("Pyr Sevens", wide("JACKPOT", theme::bold_font(9.0)) + 12.0 + 10.0), ("Deep Sea Treasure", 6.0), ("Frostbite Fortune", 6.0), ("Moonlit Cauldron", 6.0)];
+            for w in [600.0, 640.0, 770.0, 826.0, 960.0, 1_100.0, 1_189.0, 1_190.0, 1_198.0] {
+                let (lines, rows) = laid_out(w);
+                let mut all: Vec<usize> = rows.iter().flatten().map(|c| c.0).collect();
+                all.sort();
+                assert_eq!(all, [0, 1, 2, 3], "{w}");
+                assert!(rows.iter().all(|r| r.iter().map(|c| c.1).sum::<usize>() == lines), "{w}: {rows:?}");
+                let u = if lines == 5 { ((w - 2.0 * PAD) - 76.0) / 5.0 } else { ((w - 2.0 * PAD) - 22.0 * (lines - 1) as f32) / lines as f32 };
+                for (name, end) in names {
+                    // ("Dominó Cubano" has never had room beside its NEW in the widest.)
+                    let short = lines == 5 && name.starts_with("Dominó");
+                    assert!(short || 72.0 + wide(name, theme::bold_font(13.5)) + end <= u, "{w}: {name} in {u}");
+                }
+                let head = 28.0 + wide("PYR ORIGINALS", theme::display_font("bebas", 19.0)) + 6.0 + wide("14", theme::bold_font(11.0));
+                assert!(head + 8.0 + wide("See all ›", theme::bold_font(11.5)) <= u, "{w}: {head} in {u}");
+            }
+        });
     }
 }

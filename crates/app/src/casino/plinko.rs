@@ -209,10 +209,22 @@ fn fall_s(rows: usize) -> f32 {
     DROP_S + rows as f32 * ROW_S + LAND_S
 }
 
+impl PlinkoUi {
+    /// A ball let go, which falls as `o` says it did.
+    pub fn dropped(&mut self, o: pk::Outcome) {
+        self.balls.push(Ball { o, start: Instant::now(), struck: 0, landed: false, last: None });
+    }
+
+    /// How long till the last of the balls is in its bucket.
+    pub fn falling(&self) -> Duration {
+        self.balls.iter().filter(|b| !b.landed).map(|b| Duration::from_secs_f32(fall_s(b.o.rows as usize)).saturating_sub(b.start.elapsed())).max().unwrap_or_default()
+    }
+}
+
 impl PyrApp {
     pub(super) fn plinko_round(&mut self, r: &RoundView) {
         let Outcome::Plinko(o) = &r.outcome else { return };
-        self.poker.casino.plinko.balls.push(Ball { o: o.clone(), start: Instant::now(), struck: 0, landed: false, last: None });
+        self.poker.casino.plinko.dropped(o.clone());
     }
 
     fn plinko_drop(&mut self, s: &ServerView) {

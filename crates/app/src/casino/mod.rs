@@ -206,6 +206,8 @@ pub struct CasinoUi {
     /// The balance while a round plays out on screen: the chips with the bet taken but not yet
     /// the win, until the round settles there (or the time given, at the latest).
     pub hold: Option<(u64, Instant)>,
+    /// What came besides a round's win (a mission done, an achievement), till it's told of: it goes on the balance then.
+    pub owed: Option<(u64, Instant)>,
     /// The balance as shown (it counts up to a win), what it last counted to, and the last
     /// gain, since when (it floats up from the balance).
     pub shown_chips: Option<f64>,
@@ -289,6 +291,7 @@ impl Default for CasinoUi {
             floor_drawn: 0.0,
             floor_asked: 0.0,
             hold: None,
+            owed: None,
             shown_chips: None,
             last_target: 0,
             gain: None,
@@ -339,6 +342,12 @@ impl CasinoUi {
         if paid > 0 {
             self.sound_in(after + if won { 0.2 } else { 0.0 }, Cue::Chips, 0.0, 0.7);
         }
+    }
+
+    /// How long what a round brought besides its win (a level, a mission done) waits to be told, till it's been seen how it came out: a ball of Plinko's
+    /// has yet to fall.
+    pub fn after_a_round(&self) -> Duration {
+        rise::AFTER_A_ROUND + if self.game == Some(Game::Plinko) { self.plinko.falling() } else { Duration::ZERO }
     }
 
     /// The round's on the table: the win goes on the balance now.
@@ -404,6 +413,15 @@ pub fn chips_now(s: &ServerView) -> u64 {
 /// "x12.50" from hundredths.
 pub fn times(x100: u64) -> String {
     if x100 % 100 == 0 { format!("{}×", x100 / 100) } else { format!("{}.{:02}×", x100 / 100, x100 % 100) }
+}
+
+/// What a game's bar says I have. `real`: all of it. `held`: while a round's still going, what I had without its win; in a game played `alone` that's
+/// worked out of what I had after, with whatever else came with it (`untold`: a level's chips). `later`: what's come but isn't told of yet.
+fn to_show(real: u64, held: Option<u64>, alone: bool, untold: u64, later: u64) -> u64 {
+    match held {
+        Some(held) if !alone => held.saturating_sub(later),
+        held => held.unwrap_or(real).saturating_sub(untold + later),
+    }
 }
 
 /// Slows down to a stop, overshooting a little and settling back.
@@ -955,14 +973,18 @@ impl PyrApp {
         // My chips: a bet comes off at once; a win goes on as the round settles, counting up.
         let real = chips_now(s);
         let now = Instant::now();
+        // (What a level or a mission pays is in my chips as the round comes. It goes on them as it's told of, a level's once its moment is over: it gave
+        // the level away while the dice were still going, and then came on a roll that had lost.)
+        let mut told = self.poker.told.get(&s.key).map_or(0, |t| t.0);
+        let untold: u64 = s.poker.gains.new_since(&mut told).iter().map(|g| g.chips).sum();
         let cu = &mut self.poker.casino;
-        let target = match cu.hold {
-            Some((held, until)) if now < until => held,
-            _ => {
-                cu.hold = None;
-                real
-            }
-        };
+        let later = self.poker.burst.as_ref().map_or(0, |b| b.chips) + cu.owed.filter(|o| now < o.1).map_or(0, |o| o.0);
+        let held = cu.hold.filter(|h| now < h.1).map(|h| h.0);
+        if held.is_none() {
+            cu.hold = None;
+        }
+        let alone = matches!(game, Game::Slots | Game::Dice | Game::Keno | Game::Reels | Game::Dragon);
+        let target = to_show(real, held, alone, untold, later);
         if target > cu.last_target && cu.shown_chips.is_some() {
             cu.gain = Some((target - cu.last_target, now));
         }
@@ -1485,6 +1507,33 @@ mod bar_tests {
 #[cfg(test)]
 mod rack_tests {
     use super::*;
+
+    /// (Dec 25, filmed: "Not this time" with "+175,000" by my chips, a second before the level that paid it.) What came besides a round's win isn't on my
+    /// chips till it's told of: not while the dice are still going, not as they stop, not in the frame between.
+    #[test]
+    fn a_levels_chips_come_with_the_level() {
+        // Dice: 5,000,000, 25,010 of it bet and lost, and level 60 with it, which pays 175,000.
+        let after = 5_000_000 - 25_010 + 175_000;
+        let quiet = 5_000_000 - 25_010;
+        assert_eq!(to_show(after, Some(after), true, 175_000, 0), quiet, "still going");
+        assert_eq!(to_show(after, None, true, 175_000, 0), quiet, "stopped, the level not yet taken in");
+        assert_eq!(to_show(after, None, true, 0, 175_000), quiet, "its moment to come, or on");
+        assert_eq!(to_show(after, None, true, 0, 0), after, "over");
+        // At a table what I had is from before the hand: nothing in it to take off, but what's from the hand before.
+        assert_eq!(to_show(after, Some(quiet), false, 175_000, 0), quiet);
+        assert_eq!(to_show(after + 20_000, Some(after), false, 0, 175_000), quiet);
+        // A bet of more than what's left without it, while it's on: nothing under nothing.
+        assert_eq!(to_show(100_000, None, true, 0, 175_000), 0);
+        // And a ball's level waits for the ball.
+        let mut c = CasinoUi { game: Some(Game::Dice), ..Default::default() };
+        assert_eq!(c.after_a_round(), rise::AFTER_A_ROUND);
+        c.game = Some(Game::Plinko);
+        assert_eq!(c.after_a_round(), rise::AFTER_A_ROUND);
+        let o = pyr_poker::casino::plinko::Outcome { rows: 16, ..Default::default() };
+        c.plinko.dropped(o);
+        let wait = (c.after_a_round() - rise::AFTER_A_ROUND).as_secs_f32();
+        assert!((1.7..2.0).contains(&wait), "{wait}");
+    }
 
     #[test]
     fn a_smaller_or_bigger_chip() {

@@ -303,8 +303,15 @@ impl PyrApp {
         if !new.is_empty() {
             self.engine.take_poker_gains(&s.key, gains);
             let missions: Vec<(String, u64)> = s.poker.me.iter().flat_map(|m| &m.missions).map(|m| (m.text.clone(), m.chips)).collect();
-            // (At a poker table, once it's been seen who won the hand and with what.)
-            let after = if self.poker.table.is_some() { crate::casino::rise::AFTER_A_HAND } else { std::time::Duration::ZERO };
+            // (At a poker table, once it's been seen who won the hand and with what; in a game, once it's been seen how the round came out.)
+            let after = if self.poker.table.is_some() {
+                crate::casino::rise::AFTER_A_HAND
+            } else if self.poker.casino.game.is_some() {
+                self.poker.casino.after_a_round()
+            } else {
+                std::time::Duration::ZERO
+            };
+            let mut owed: u64 = new.iter().map(|g| g.chips).sum();
             for g in new {
                 if let Some(l) = g.level_up {
                     // (0.13.5: the crest bursts onto the screen with the chips it paid, in place of
@@ -316,6 +323,7 @@ impl PyrApp {
                         let chest = if g.all_missions { pyr_poker::levels::MISSIONS_CHEST_CHIPS } else { 0 };
                         let star = if g.star.is_some() { pyr_poker::levels::STAR_PAYS } else { 0 };
                         let paid = g.chips.saturating_sub(missions + chest + star);
+                        owed = owed.saturating_sub(paid);
                         self.poker.burst = Some(crate::casino::levels::Burst { level: l, tier_up: g.tier_up.is_some(), chips: paid, since: Instant::now() + after, heard: false });
                     }
                 }
@@ -323,6 +331,10 @@ impl PyrApp {
                     self.poker.news.tell(n, after);
                 }
             }
+            // (On my chips as it's told of; a level's once its moment is over. See `casino_top_bar`.)
+            let now = Instant::now();
+            let before = self.poker.casino.owed.filter(|o| now < o.1).map_or(0, |o| o.0);
+            self.poker.casino.owed = (owed + before > 0).then(|| (owed + before, now + after));
         }
         // The control room's "done" (the server's words; before the notices, as 0.13.28 shows
         // them), and a log asked for to download.

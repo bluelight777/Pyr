@@ -245,7 +245,14 @@ impl PyrApp {
             (_, Some(t)) => format!("At {}", t.name),
             _ => "At a table of your own, with three bots and two seats for your friends".to_string(),
         };
-        let sit = look::gold_button(ui, b, "sit-down", if seated.is_some() { "Back to it" } else { "Sit down" }, 20.0).on_hover_text(tip).clicked();
+        // (Pressed, and the server's taking its time over the table: it's been heard.)
+        let coming = self.poker.awaiting_new.is_some_and(|t| (0.25..5.0).contains(&t.elapsed().as_secs_f32()));
+        let sit = if coming {
+            look::quiet_button(&p, b, "One moment…", 19.0);
+            false
+        } else {
+            look::gold_button(ui, b, "sit-down", if seated.is_some() { "Back to it" } else { "Sit down" }, 20.0).on_hover_text(tip).clicked()
+        };
         let c = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(128.0, 54.0));
         let all = look::dark_button(ui, c, "all-tables", "All tables", 16.5).on_hover_text("Every table, Sit & Go and tournament").clicked();
 

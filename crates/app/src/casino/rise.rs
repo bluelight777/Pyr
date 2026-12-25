@@ -21,6 +21,8 @@ pub const TIER: f32 = 7.6;
 /// At a poker table it waits this long after the hand that did it: who won and with what is seen first, and the pot come over to them and what it was
 /// (the chips are with them 2.4 s after this is told of, and the next hand's dealt at 7.6: a level's moment is over by then).
 pub const AFTER_A_HAND: std::time::Duration = std::time::Duration::from_millis(3_200);
+/// And how long after a round in a game. (Dec 25, filmed: it began in the very frame the dice stopped in, over what they'd come to.)
+pub const AFTER_A_ROUND: std::time::Duration = std::time::Duration::from_millis(900);
 /// When the medal hits; and for a tier, when the old one bursts and the new one hits. (The sounds in `poker_sfx` keep this time.)
 const LANDS: f32 = 0.30;
 const BREAKS: f32 = 0.85;

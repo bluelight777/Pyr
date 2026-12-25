@@ -723,8 +723,8 @@ pub fn window_whole(ctx: &egui::Context, page: Rect, id: &'static str, size: Vec
     let mut open = true;
     egui::Area::new(egui::Id::new(id)).order(egui::Order::Foreground).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(page);
-        // (What's beside it can't be clicked through to.)
-        let beside = ui.interact(page, ui.id().with("beside"), Sense::click());
+        // (What's beside it can't be clicked through to; nor does the wheel move the page behind it: it's as big as all that to egui too.)
+        let beside = ui.allocate_rect(page, Sense::click());
         ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::from_black_alpha((150.0 * come) as u8));
         ui.interact(r, ui.id().with("body"), Sense::click());
         ui.set_opacity(come);
@@ -820,7 +820,7 @@ pub fn dialog<R>(ctx: &egui::Context, id: &'static str, name: &str, width: f32, 
     egui::Area::new(key).order(egui::Order::Middle).fixed_pos(page.min).constrain(false).show(ctx, |ui| {
         ui.set_clip_rect(page);
         ui.painter().rect_filled(page, CornerRadius::ZERO, Color32::from_black_alpha((150.0 * come) as u8));
-        ui.interact(page, ui.id().with("beside"), Sense::click_and_drag());
+        ui.allocate_rect(page, Sense::click_and_drag());
     });
     win(ctx, id, name, width, open, |w| w.order(egui::Order::Foreground).anchor(Align2::CENTER_CENTER, page.center() - ctx.content_rect().center()), inside)
 }

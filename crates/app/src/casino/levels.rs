@@ -54,7 +54,9 @@ pub fn next_line(me: &RecordView) -> (String, String) {
     let title = levels::title(me.level);
     let to_go = me.level_to.saturating_sub(me.xp);
     if me.level >= levels::MAX_LEVEL {
-        return (format!("{title} · ★ {}", me.stars), format!("{} XP to the next star (pays {})", chips_text(to_go), chips_text(me.next_reward)));
+        // (Not "★ 0", for the first ten thousand.)
+        let (title, next) = if me.stars > 0 { (format!("{title} · ★ {}", me.stars), "the next star") } else { (title, "your first star") };
+        return (title, format!("{} XP to {next} (pays {})", chips_text(to_go), chips_text(me.next_reward)));
     }
     // ("almost there" in the last 15% of a level, as 0.13.28 said it.)
     let near = to_go * 100 <= (me.level_to - me.level_from).max(1) * 15;

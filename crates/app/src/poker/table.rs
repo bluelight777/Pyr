@@ -1391,7 +1391,7 @@ impl PyrApp {
         let cards_left = base.x - cw * 0.5 - cw * spread * (k as f32 - 1.0) / 2.0;
         let left = cards_left.max(lay.seat(me).x + 85.0 * w + 5.0 * z);
         // (Kept clear of the bar under the table: 0.13.28 lifts it to sit 7 over it.)
-        let high = if w > z * 1.01 { 50.0 } else { 72.0 };
+        let (wide, high) = if w > z * 1.01 { (320.0, 50.0) } else { (280.0, 72.0) };
         let top = (base.y + ch * 0.5 + 10.0 * z).min(bar_top - 7.0 - high * w);
         let Some(eq) = eq else {
             // Just my hand in words.
@@ -1401,7 +1401,7 @@ impl PyrApp {
             p.text(r.center(), Align2::CENTER_CENTER, what, theme::bold_font(15.5 * w), Color32::from_rgb(0xff, 0xe2, 0x9a));
             return;
         };
-        meter(p, Rect::from_min_size(pos2(left, top), vec2(280.0, high) * w), &what, eq, live, w);
+        meter(p, Rect::from_min_size(pos2(left, top), vec2((wide * w).min(ui.max_rect().right() - 10.0 - left), high * w)), &what, eq, live, w);
     }
 
     /// My chance of winning this hand against everyone still in it (dealt out thousands of

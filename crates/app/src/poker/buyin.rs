@@ -228,7 +228,7 @@ impl PyrApp {
         let all = pile(lo, hi);
         let under = if enough { 198.0 } else { 92.0 };
         let scene = SCENE.min(page.height() - 16.0 - under).max(170.0);
-        let mut sit = false;
+        let (mut sit, mut daily) = (false, false);
         let about = format!("{} · {}", v.name, v.rules.name());
         let open = look::window_whole(ctx, page, "sit-down", vec2(WIDE, scene + under), "TAKE A SEAT", &about, 0.55, |ui, r| {
             let place = Rect::from_min_max(r.min + vec2(1.5, 1.5), pos2(r.right() - 1.5, r.top() + scene));
@@ -242,9 +242,13 @@ impl PyrApp {
                 let high = g.size().y;
                 p.galley(pos2(x, y - 26.0), g, col::TEXT);
                 p.text(pos2(x, y - 26.0 + high + 14.0), Align2::LEFT_CENTER, format!("You have {}", chips_text(bank)), theme::font(15.0), look::QUIET);
-                let words = "Take the daily chips in the lobby, or find a table with smaller blinds.";
-                let g = p.layout(words.into(), theme::font(15.5), look::SAID, r.width() - 52.0);
-                p.galley(pos2(x, r.top() + scene + 22.0), g, look::SAID);
+                // (Today's free chips, if they're still to be had, from right here: it sent me back to the lobby for them.)
+                let ready = s.poker.me.as_ref().is_some_and(|m| m.daily_ready);
+                let b = Rect::from_min_size(pos2(r.right() - 26.0 - 216.0, r.bottom() - 26.0 - 48.0), vec2(216.0, 48.0));
+                let words = if ready { "Today's free chips are still to be had." } else { "There are more free chips tomorrow. Until then, find a table with smaller blinds." };
+                let g = p.layout(words.into(), theme::font(15.5), look::SAID, if ready { b.left() - 16.0 - x } else { r.right() - 26.0 - x });
+                p.galley(pos2(x, b.center().y - g.size().y / 2.0), g, look::SAID);
+                daily = ready && look::gold_button(ui, b, "daily", "Take the daily chips", 16.5).clicked();
                 return;
             }
             let said = counted(ui.ctx(), ui.id().with("much"), much, bb);
@@ -269,6 +273,9 @@ impl PyrApp {
             let b = Rect::from_min_max(pos2(x, r.bottom() - 26.0 - 56.0), r.max - vec2(26.0, 26.0));
             sit = look::gold_button(ui, b, "sit", &format!("Sit down with {}", chips_text(much)), 19.0).clicked() || (!picking && !ui.ctx().wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         });
+        if daily {
+            self.engine.poker(&s.key, ToServer::Daily);
+        }
         if sit {
             self.engine.poker(&s.key, ToServer::Sit { table, seat, chips: much });
             self.poker.buy_in = None;

@@ -180,16 +180,17 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
     let mut button = |ui: &mut egui::Ui, item: Item, r: Rect, wide: bool| {
         let id = ui.id().with(("casino-bar", item as u8));
         let mut resp = ui.interact(r, id, Sense::click());
-        if !wide {
-            resp = resp.on_hover_text(item.tip());
-        }
-        // (Keys says what it's for as well, named or not: under its name when that's a tip too,
-        // as 0.13.28 shows it.)
-        if item == Item::Keys {
-            resp = resp.on_hover_text("Every game's keys: set them as you like");
-        }
-        if item == Item::Size {
-            resp = resp.on_hover_text("Bigger or smaller: everything in the casino");
+        // (Its name, where that's not on the bar, and what it's for where that needs saying, in one tip. None while what it opens is open: Size's two were
+        // over the sizes.)
+        let about = match item {
+            Item::Keys => Some("Every game's keys: set them as you like"),
+            Item::Size => Some("Bigger or smaller: everything in the casino"),
+            _ => None,
+        };
+        let name = (!wide).then(|| item.tip());
+        let tip: Vec<&str> = name.into_iter().chain(about).collect();
+        if !tip.is_empty() && open != Some(item) {
+            resp = resp.on_hover_text(tip.join("\n"));
         }
         let lit = on == Some(item);
         let opened = open == Some(item);

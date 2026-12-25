@@ -808,6 +808,14 @@ And what he asked for the same day:
   where it covers nothing (`button_at`), and so is what anybody bets (`bet_at`). The room's name on the cloth was half under my cards: it's between them and
   the board (`print_at`). The Staff page and the Control room, which only the Owner of the Game and those they let in ever see, were still as they'd been:
   they're in the casino's look (`look::card`, `poker::{staff, cms}`; `PYR_DEV_HOME` has a development server be the Game Masters' home, to see them).
+  The Games menu cut its names short on a page that's narrower, or made bigger ("Emb…", "Sco…"): it's poker, the tables and Pyr's own over the slots there,
+  and scrolls where it's higher than the page (`games_menu::laid_out`). What a level pays was in my chips while the dice were still going, and its moment
+  began in the frame they stopped in: both wait (`rise::AFTER_A_ROUND`; a ball of Plinko's has to land first), and its chips go on mine as its moment ends,
+  where they're seen to ("Not this time" had "+175,000" beside it). With too few chips for a seat, the day's free ones are taken from its window.
+  The wheel over the Games menu, the sizes and the casino's own windows moved the page behind them: to egui an `Area` is as big as what's allocated in it
+  (`ui.allocate_rect`), not as what's drawn or asked about (`ui.interact`). A click beside the sizes, which is how they're shut, pressed what was there too:
+  another page, or Fold; it only shuts them (`size::menu`). Size and Keys said two things at once under the pointer, over the sizes: one, and none while the
+  sizes are open. Sit down says "One moment…" when a server takes more than a quarter of a second over the table.
 - **A real update on Windows, its window where it was** (Dec 25, `pyr-lab/upd29/try.sh`: this version to the next from a website of one's own, on a desktop
   nobody sees). Maximized, 1500 by 1000 in the bottom right corner and 1210 by 760 in the top left: each time the new one's window is the old one's to the
   pixel, from before it's shown, and it's up five seconds after the press. Maximized, it's shown once it's drawn (nothing flashes by).
