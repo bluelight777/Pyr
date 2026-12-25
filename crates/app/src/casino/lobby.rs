@@ -454,6 +454,18 @@ impl PyrApp {
                 look::quiet_button(&p, b, &label, if narrow { 12.0 } else { 14.0 });
                 ui.interact(b, ui.id().with("daily-taken"), Sense::hover()).on_hover_text(about);
             }
+            // (0.16.31) What I have of the store's money, under them: the way to the store.
+            if Self::in_the_store(s) {
+                self.store_kept(s);
+                let lux = s.poker.store.clone().map_or(0, |v| self.lux_shown(&ctx, &v));
+                let at = Rect::from_center_size(pos2(b.center().x, r.bottom() - 22.0), vec2(bw, 28.0));
+                let resp = ui.interact(at, ui.id().with("my lux"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let hot = ctx.animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+                super::store::amount(&p, at.center(), Align2::CENTER_CENTER, lux, 16.5, mix(super::store::ICE, Color32::WHITE, hot));
+                if resp.on_hover_text("Your Lux. The store's where it goes.").clicked() {
+                    self.poker.tab = crate::poker::Tab::Store;
+                }
+            }
             let size = if narrow { 27.0 } else { 38.0 };
             let chips = look::metal(&p, pos2(b.left() - 26.0, r.center().y - 8.0), Align2::RIGHT_CENTER, &chips_text(self.chips_in_the_lobby(s, me.chips)), theme::display_font("anton", size), &look::GOLD, 0.6, look::gleam(t, 9.0, 0.0));
             let at = if me.at_tables > 0 { format!("chips · {} at tables", chips_text(me.at_tables)) } else { "chips".to_string() };

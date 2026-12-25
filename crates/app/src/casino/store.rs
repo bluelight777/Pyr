@@ -417,13 +417,18 @@ impl PyrApp {
         self.plays_as(s).flatten().or_else(|| avatars::find("luck")).unwrap_or(&avatars::ALL[0])
     }
 
-    /// The page.
-    pub(crate) fn store_page(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+    /// How it stands, asked for now and then while it's shown.
+    pub(super) fn store_kept(&mut self, s: &ServerView) {
         let ask = &mut self.poker.casino.store.asked;
         if ask.is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
             *ask = Some(Instant::now());
             self.engine.store_ask(&s.key);
         }
+    }
+
+    /// The page.
+    pub(crate) fn store_page(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        self.store_kept(s);
         let Some(v) = s.poker.store.clone() else {
             room(ui, 320.0, |ui, r| {
                 ui.painter().text(r.center(), Align2::CENTER_CENTER, "Opening the vault…", theme::font(17.0), look::QUIET);
