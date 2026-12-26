@@ -252,8 +252,8 @@ pub struct PokerState {
     my_seeds: BTreeMap<(SeedAt, u64), MySeeds>,
     /// Bomb Pots whose wheel was spun with this Pyr there to hear of it: when that was by the house's clock, and when I heard.
     spun: BTreeMap<TourneyId, (u64, Instant)>,
-    /// The casino's tables I've left ([`PokerState::left_table`]).
-    left: BTreeSet<(SeedAt, u64)>,
+    /// The casino's tables I've left ([`PokerState::left_table`]), and at which click.
+    left: BTreeMap<(SeedAt, u64), u64>,
     /// How I stand after a hand that's still being shown ([`PokerState::keep_quiet`]), and what it brought me.
     later: Vec<(RecordView, Option<GainsView>)>,
 }
@@ -290,6 +290,8 @@ struct MySeeds {
     seen: Option<Looked>,
     /// How many have been shown.
     showings: u64,
+    /// The last round I had chips riding on (craps: they stay from roll to roll, and my seed doesn't).
+    rides: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -460,7 +462,8 @@ impl MySeeds {
     /// `round` has been shown: made of `commit`, with these seeds in it (`apart`: see [`Shown`]). What it comes to; if there's no telling yet, `settle` says.
     fn shown(&mut self, round: u64, commit: [u8; 32], seeds: &[(u8, String)], apart: bool, now: Instant) -> Comes {
         self.showings += 1;
-        let skipped = self.bets.iter().any(|b| b.round < round && !b.over && !b.late && !b.empty && b.said == Said::Taken);
+        // (With my chips on it and no seed of mine sent for it, it's the house's alone: nothing's wrong with it that can be told, and it isn't checked either.)
+        let skipped = self.rides == Some(round) || self.bets.iter().any(|b| b.round < round && !b.over && !b.late && !b.empty && b.said == Said::Taken);
         let it = Shown { nth: self.showings, round, commit, used: seeds.iter().map(|(_, h)| h.clone()).collect(), since: now, apart, skipped };
         self.bets.iter_mut().filter(|b| b.round == round && !b.over).for_each(|b| b.shown = Some(it.nth));
         self.went_by(round);
@@ -743,18 +746,6 @@ impl PokerState {
                 }
                 ToApp::Tourneys { list }
             }
-            ToApp::Player { table, mut player } if showing.contains(&table) => {
-                let now = self.tables.get(&table).and_then(|t| t.view.hand);
-                if let Some(i) = player.hands.iter().position(|h| Some(h.number) == now) {
-                    let it = player.hands.remove(i);
-                    for t in std::iter::once(&mut player.here).chain(player.overall.as_mut()) {
-                        t.net -= it.net;
-                        t.hands = t.hands.saturating_sub(1);
-                        t.won = t.won.saturating_sub(u64::from(it.net > 0));
-                    }
-                }
-                ToApp::Player { table, player }
-            }
             msg => msg,
         })
     }
@@ -823,6 +814,8 @@ impl PokerState {
             | ToApp::Clock { table, .. }
             | ToApp::Say { table, .. }
             | ToApp::PrizeWon { table, .. }
+            // (What somebody's won there has the hand in it, down to their biggest pot and how they do at showdowns: it comes with the hand's end.)
+            | ToApp::Player { table, .. }
             | ToApp::Closed { table } => Some(*table),
             ToApp::Snapshot { table } => Some(table.id),
             ToApp::Tourney { view } => self.held.iter().find(|(id, q)| !q.is_empty() && self.tables.get(id).is_some_and(|t| t.view.tourney == Some(view.id))).map(|(id, _)| *id),
@@ -1235,12 +1228,26 @@ impl PokerState {
         }
     }
 
+    /// Whether it's a table I've left, whose view isn't for the screen. That my seat's gone (`gone`: the round it's gone for) is taken in all the same, and my seed for
+    /// that round with it: chips put down, a click on a text channel, and back at the table with somebody else's round just over, was an honest round called wrong.
+    fn away(&mut self, at: SeedAt, table: u64, gone: Option<u64>) -> bool {
+        if !self.left.contains_key(&(at, table)) {
+            return false;
+        }
+        if let Some(coming) = gone
+            && let Some(mine) = self.my_seeds.get_mut(&(at, table))
+        {
+            mine.stood_up(coming);
+        }
+        true
+    }
+
     /// A blackjack table as it is now. A round just over is played again here from its seeds
     /// (the house's, shown only now, against the fingerprint it showed before the deal; and
     /// mine, which has to be among them), and counted in my statistics.
     fn bj_view(&mut self, view: pyr_poker::net::BjView, now: Instant) {
         use pyr_poker::net::BjStage;
-        if self.left.contains(&(SeedAt::Blackjack, view.id)) {
+        if self.away(SeedAt::Blackjack, view.id, (view.my_seat.is_none() && matches!(view.stage, BjStage::Waiting | BjStage::Betting)).then_some(view.round_no)) {
             return;
         }
         let mut anew = false;
@@ -1304,9 +1311,14 @@ impl PokerState {
     /// house's, shown only now, against the fingerprint it showed before; and mine, which has to
     /// be among them).
     fn craps_view(&mut self, view: pyr_poker::net::CrapsView, now: Instant) {
-        if self.left.contains(&(SeedAt::Craps, view.id)) {
+        if self.away(SeedAt::Craps, view.id, view.my_seat.is_none().then_some(view.roll_no)) {
             return;
         }
+        // (What I had on the layout for the roll that was to come.)
+        let riding = self.craps.as_ref().filter(|c| c.view.id == view.id).and_then(|c| {
+            let me = c.view.seats.get(c.view.my_seat? as usize)?.as_ref()?;
+            (me.bets.total() > 0).then_some(c.view.roll_no)
+        });
         let c = match self.craps.as_mut() {
             Some(c) if c.view.id == view.id => {
                 c.view = view;
@@ -1316,6 +1328,7 @@ impl PokerState {
             _ => self.craps.insert(SharedLive::new(view, now)),
         };
         let mine = my_seeds(&mut self.my_seeds, SeedAt::Craps, c.view.id);
+        mine.rides = riding.or(mine.rides);
         c.commits.show(c.view.roll_no, c.view.commit);
         // (Not sitting: my seed for the coming roll went with my seat; see the blackjack tables.)
         if c.view.my_seat.is_none() {
@@ -1349,7 +1362,7 @@ impl PokerState {
 
     /// A baccarat table as it is now; a coup just dealt is dealt again here from its seeds.
     fn bac_view(&mut self, view: pyr_poker::net::BacView, now: Instant) {
-        if self.left.contains(&(SeedAt::Baccarat, view.id)) {
+        if self.away(SeedAt::Baccarat, view.id, view.my_seat.is_none().then_some(view.coup_no)) {
             return;
         }
         let b = match self.bac.as_mut() {
@@ -1389,7 +1402,7 @@ impl PokerState {
 
     /// A roulette table as it is now; a spin just decided is spun again here from its seeds.
     fn rl_view(&mut self, view: pyr_poker::net::RlView, now: Instant) {
-        if self.left.contains(&(SeedAt::Roulette, view.id)) {
+        if self.away(SeedAt::Roulette, view.id, view.my_seat.is_none().then_some(view.spin_no)) {
             return;
         }
         let b = match self.rl.as_mut() {
@@ -1440,11 +1453,12 @@ impl PokerState {
 
     /// I've left a table of the casino's (`at`, its number): what comes of it after that isn't put back on the screen. (The house answers with how it stands, and
     /// that brought it back, a hand behind, with nobody to say how it went on; and it was followed again whenever the connection came back. 0.16.32.)
-    pub fn left_table(&mut self, at: SeedAt, table: u64) {
+    /// (`click`: which of my clicks it was, counted up.)
+    pub fn left_table(&mut self, at: SeedAt, table: u64, click: u64) {
         while self.left.len() > 200 {
             self.left.pop_first();
         }
-        self.left.insert((at, table));
+        self.left.insert((at, table), click);
         match at {
             SeedAt::Blackjack => self.bj = None,
             SeedAt::Craps => self.craps = None,
@@ -1454,14 +1468,19 @@ impl PokerState {
         }
     }
 
-    /// I'm at that one again, or going to be: what the house says of it is for the screen.
-    pub fn back_at_table(&mut self, at: SeedAt, table: u64) {
-        self.left.remove(&(at, table));
+    /// I'm at that one again, or going to be: what the house says of it is for the screen. (Not if I've left it since that `click`: the answer to the one that
+    /// opened it can come after the one that left it.)
+    pub fn back_at_table(&mut self, at: SeedAt, table: u64, click: u64) {
+        if self.left.get(&(at, table)).is_some_and(|left| *left < click) {
+            self.left.remove(&(at, table));
+        }
     }
 
     /// The connection's gone. The tables stay as they were till it's back (`rewatch_poker` follows them again), but a server that comes back may have been
     /// started again: what it showed for its rounds to come is held against nobody (`Commits::before`), and there's no knowing what's become of my bets.
     pub fn line_went(&mut self) {
+        // (Nor is a table of its with the number of one I'd left that one. What I left isn't told to me any more on another line.)
+        self.left.clear();
         self.my_seeds.values_mut().for_each(MySeeds::cut_off);
         for commits in [self.bj.as_mut().map(|t| &mut t.commits), self.craps.as_mut().map(|t| &mut t.commits), self.bac.as_mut().map(|t| &mut t.commits), self.rl.as_mut().map(|t| &mut t.commits), self.dom.as_mut().map(|t| &mut t.commits)].into_iter().flatten() {
             commits.line_went();
@@ -1537,7 +1556,7 @@ impl PokerState {
     /// which has to be among them if I was in it), and my hand counted in my statistics.
     fn dom_view(&mut self, view: pyr_poker::net::DomView, now: Instant) {
         use pyr_poker::net::DomStage;
-        if self.left.contains(&(SeedAt::Domino, view.id)) {
+        if self.away(SeedAt::Domino, view.id, (view.my_seat.is_none() && matches!(view.stage, DomStage::Waiting | DomStage::Gathering)).then_some(view.round_no)) {
             return;
         }
         let mut anew = false;
@@ -1615,6 +1634,12 @@ impl PokerState {
         d.commits.tidy(last.round);
         seeds.tidy(last.round);
     }
+}
+
+/// My clicks at the casino's tables, counted up (which came first: [`PokerState::back_at_table`]).
+pub fn next_click() -> u64 {
+    static CLICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    CLICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// What's wrong with a round that isn't the one that was on the table.
@@ -2256,7 +2281,9 @@ mod tests {
         // Left, and the table opened again.
         let mut p = start(&[9], Said::Taken);
         p.rl_view(shown.clone(), t0);
-        p.rl = None;
+        p.left_table(SeedAt::Roulette, 7, 1);
+        p.rl_view(pyr_poker::net::RlView { my_seat: None, ..shown.clone() }, t0);
+        p.back_at_table(SeedAt::Roulette, 7, 2);
         p.rl_view(shown.clone(), t0);
         p.pump(t0 + SEEDS_NOTED);
         assert_eq!(comes_to(p), (0, wrong.clone()));
@@ -2494,6 +2521,125 @@ mod tests {
         assert!(m.bets.len() <= SEEDS_KEPT.0 as usize && m.waiting.is_empty(), "{}", m.bets.len());
     }
 
+    /// Chips down, a click on a text channel, and back at the table: the house gave them back as I went, and told a Pyr that wasn't looking any more. The round
+    /// that was made since is an honest one, without my seed as it is.
+    #[test]
+    fn a_table_left_with_a_bet_down_is_come_back_to() {
+        use pyr_poker::net::{BjStage, RlView};
+        let t0 = Instant::now();
+        let (spin, before, shown) = spun(5);
+        let bet = || {
+            let mut p = PokerState::default();
+            p.rl_view(before.clone(), t0);
+            p.bet_sent(SeedAt::Roulette, 7, Coming { no: spin, print: before.commit }, 9, [9; 32], false);
+            p.bet_answered(SeedAt::Roulette, 7, 9, Said::Taken, t0);
+            p
+        };
+        // (Nothing said of my seat, it's still mine, as far as anybody's told me: then it's without my seed for no reason.)
+        for (said_so, of) in [(true, vec![]), (false, vec![format!("Roulette table: spin {spin}: my Pyr's seed wasn't used")])] {
+            let mut p = bet();
+            p.left_table(SeedAt::Roulette, 7, 1);
+            if said_so {
+                p.rl_view(RlView { my_seat: None, ..before.clone() }, t0);
+            }
+            assert!(p.rl.is_none(), "it's off the screen");
+            p.back_at_table(SeedAt::Roulette, 7, 2);
+            p.rl_view(shown.clone(), t0);
+            p.pump(t0 + SEEDS_NOTED);
+            assert_eq!(comes_to(p), (0, of), "{said_so}");
+        }
+        // The same at blackjack, with somebody else there to be dealt to.
+        let mut rng = Stream::new(fair::seed_from(6));
+        let mut t = pyr_poker::bjroom::BjRoom::new(2, "Test", 10, 1_000, 0, &mut rng);
+        t.sit("me", "Me", Default::default(), 0, 0).unwrap();
+        t.sit("bo", "Bo", Default::default(), 1, 0).unwrap();
+        let mut p = PokerState::default();
+        let coming = t.view(Some("me"), 0);
+        p.bj_view(coming.clone(), t0);
+        p.bet_sent(SeedAt::Blackjack, 2, Coming { no: coming.round_no, print: coming.commit }, 1, [7; 32], false);
+        t.bet("me", 50, [7; 32], 0).unwrap();
+        p.bet_answered(SeedAt::Blackjack, 2, 1, Said::Taken, t0);
+        p.left_table(SeedAt::Blackjack, 2, 3);
+        t.leave("me", 100);
+        p.bj_view(t.view(Some("me"), 100), t0);
+        t.bet("bo", 50, [8; 32], 200).unwrap();
+        let mut now = 200;
+        while t.view(None, now).stage != BjStage::Settled {
+            now += 250;
+            t.tick(now, &mut rng);
+            assert!(now < 3_600_000);
+        }
+        p.back_at_table(SeedAt::Blackjack, 2, 4);
+        p.bj_view(t.view(Some("me"), now), t0);
+        p.pump(t0 + ANSWERS_COME);
+        assert_eq!(comes_to(p), (0, vec![]));
+        // The answer to the click that opened it can come after the one that left it: that doesn't bring it back.
+        let mut p = bet();
+        p.left_table(SeedAt::Roulette, 7, 5);
+        p.back_at_table(SeedAt::Roulette, 7, 4);
+        p.rl_view(before.clone(), t0);
+        assert!(p.rl.is_none());
+        // And a server that's been started again counts its tables from one again: its seventh isn't the one I left.
+        p.line_went();
+        p.rl_view(before.clone(), t0);
+        assert!(p.rl.is_some());
+    }
+
+    /// Craps: my chips stay on the layout from roll to roll. One that's made with a seed of mine sent for it is checked; one with none is the house's alone: it
+    /// isn't counted with those, and nothing's said against it.
+    #[test]
+    fn a_roll_with_my_chips_riding_is_checked_by_a_seed_of_mine() {
+        use pyr_poker::casino::craps::Bets;
+        use pyr_poker::crapsroom::CrapsRoom;
+        use pyr_poker::net::CrapsStage;
+        let t0 = Instant::now();
+        let mut rode = [0; 2];
+        for with in [true, false] {
+            for from in 0..12 {
+                let mut rng = Stream::new(fair::seed_from(from));
+                let mut t = CrapsRoom::new(4, "Test", 10, 1_000, 0, &mut rng);
+                t.sit("me", "Me", Default::default(), 0, 0).unwrap();
+                let mut p = PokerState::default();
+                let (mut now, mut nth, mut checked) = (0, 0, 0);
+                t.tick(now, &mut rng);
+                // (A bet to begin with, and then whatever's left of it.)
+                for roll in 0..5 {
+                    while t.view(None, now).stage != CrapsStage::Betting {
+                        now += 250;
+                        t.tick(now, &mut rng);
+                    }
+                    let v = t.view(Some("me"), now);
+                    p.craps_view(v.clone(), t0);
+                    let mine = v.seats[0].as_ref().unwrap().bets.clone();
+                    let bets = if roll == 0 { Bets { pass: 100, ..Bets::default() } } else { mine };
+                    if bets.total() == 0 {
+                        break;
+                    }
+                    let sent = roll == 0 || with;
+                    if sent {
+                        nth += 1;
+                        let seed = [nth as u8 + 1; 32];
+                        p.bet_sent(SeedAt::Craps, 4, Coming { no: v.roll_no, print: v.commit }, nth, seed, false);
+                        t.place("me", bets, seed, false, now).unwrap();
+                        p.bet_answered(SeedAt::Craps, 4, nth, Said::Taken, t0);
+                        p.craps_view(t.view(Some("me"), now), t0);
+                    }
+                    while t.view(None, now).roll_no == v.roll_no {
+                        now += 250;
+                        t.tick(now, &mut rng);
+                        assert!(now < 3_600_000);
+                    }
+                    p.craps_view(t.view(Some("me"), now), t0);
+                    p.pump(t0 + ANSWERS_COME);
+                    checked += u64::from(sent);
+                    rode[usize::from(with)] += u32::from(roll > 0);
+                    assert_eq!((p.casino.checked, p.casino.problems.clone()), (checked, vec![]), "roll {roll} with my seed: {sent}");
+                }
+            }
+        }
+        assert!(rode.iter().all(|n| *n > 5), "{rode:?}");
+    }
+
     /// What lies on a blackjack table as its round's over is what's played again: other cards there than the house's own record has are found out.
     #[test]
     fn the_cards_on_the_table_are_the_ones_that_are_checked() {
@@ -2541,10 +2687,10 @@ mod tests {
         p.bj_view(before.clone(), t0);
         p.bet_sent(SeedAt::Blackjack, 2, Coming { no: before.round_no, print: before.commit }, 1, [7; 32], false);
         p.bet_answered(SeedAt::Blackjack, 2, 1, Said::Taken, t0);
-        p.left_table(SeedAt::Blackjack, 2);
+        p.left_table(SeedAt::Blackjack, 2, next_click());
         p.bj_view(before.clone(), t0);
         assert!(p.bj.is_none(), "what comes after I've left doesn't bring it back");
-        p.back_at_table(SeedAt::Blackjack, 2);
+        p.back_at_table(SeedAt::Blackjack, 2, next_click());
         p.bj_view(over, t0);
         assert_eq!((p.casino.checked, p.casino.problems.len(), hands(&p), p.bj.is_some()), (1, 0, 0, true));
     }

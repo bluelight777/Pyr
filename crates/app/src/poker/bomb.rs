@@ -68,8 +68,11 @@ fn wall() -> u64 {
 /// Its prize multiplier, once the wheel's stopped on it, `now` by the house's clock. (It was on the lobby's card, and all over the tournament's own page, with the
 /// wheel still turning at the table beside them. 0.16.32.)
 pub(super) fn picked(v: &TourneyView, now: u64) -> Option<u32> {
-    let m = v.bomb?.multiplier?;
-    let turning = Wheel::of(v).is_some_and(|w| now.saturating_sub(w.spun_ms) as f32 / 1000.0 < INTRO_S + w.spins());
+    let b = v.bomb?;
+    let m = b.multiplier?;
+    // (Once a hand's been dealt it's stopped, whatever my PC's clock says: one that's well behind, with Pyr started again since, had it turning for minutes.)
+    let dealt = b.exploded || v.phase != TourneyPhase::Running || v.entrants.iter().any(|e| e.chips != v.rules.stack);
+    let turning = !dealt && Wheel::of(v).is_some_and(|w| now.saturating_sub(w.spun_ms) as f32 / 1000.0 < INTRO_S + w.spins());
     (!turning).then_some(m)
 }
 
@@ -677,7 +680,9 @@ impl PyrApp {
         let at = felt_c - vec2(0.0, felt_b * 0.62 + 6.0);
         if b.exploded {
             // (Seen and heard by whoever saw it burn: opened minutes later, on another page or with Pyr started again, its table went off as if just then.)
-            if fx.lit {
+            // (Nor the one who saw it lit, went to the lobby, and is back when it's long gone off.)
+            let just = b.goes_off_ms.is_none_or(|off| now < off + 8_000);
+            if fx.lit && (just || fx.boom.is_some()) {
                 let first = *fx.boom.get_or_insert_with(|| {
                     cues.push(Cue::Boom);
                     Instant::now()

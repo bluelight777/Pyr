@@ -49,8 +49,10 @@ pub struct BjTableUi {
     /// When the tables were last asked for, and the table to watch.
     asked: Option<Instant>,
     watch_asked: Option<Instant>,
-    /// A table I opened: the newest table (above this id) is the one to go to.
-    follow_new: Option<u64>,
+    /// A table I opened: the newest table (above this id) is the one to go to, once it's here. (Asked for when.)
+    follow_new: Option<(u64, Instant)>,
+    /// The one I went to so, and when: the list of them hasn't got it for a moment yet.
+    opened: Option<(u64, Instant)>,
     /// My bet for the next round as I put it together, my last one, and whether it's placed
     /// again by itself every round; a bet made while the last round was still on the table.
     pub bet: u64,
@@ -310,16 +312,23 @@ impl PyrApp {
         }
         let tables = s.poker.bj_tables.clone().unwrap_or_default();
         // (A table I opened: go to it once it's here.)
-        if let Some(above) = self.poker.casino.bjt.follow_new
+        const COMES: Duration = Duration::from_secs(5);
+        self.poker.casino.bjt.follow_new.take_if(|(_, asked)| asked.elapsed() > COMES);
+        self.poker.casino.bjt.opened.take_if(|(id, came)| came.elapsed() > 2 * COMES || tables.iter().any(|t| t.id == *id));
+        if let Some((above, _)) = self.poker.casino.bjt.follow_new
             && let Some(b) = s.poker.bj.as_ref().filter(|b| b.view.id > above)
         {
             self.poker.casino.bjt.follow_new = None;
+            self.poker.casino.bjt.opened = Some((b.view.id, now));
             self.poker.casino.bjt.at = Some((key.clone(), b.view.id));
             self.poker.casino.bjt.asked = None;
         }
         let mine = self.poker.casino.bjt.at.clone().filter(|(k, _)| *k == key).map(|(_, id)| id);
         let at = match mine {
-            Some(id) if tables.is_empty() || tables.iter().any(|t| t.id == id) => Some(id),
+            // (Just opened, it's not in the list yet, and on its way there's no other to sit at meanwhile: until now that was the first of them, which took
+            // me off the one I'd opened.)
+            Some(id) if tables.is_empty() || tables.iter().any(|t| t.id == id) || self.poker.casino.bjt.opened.is_some_and(|(o, _)| o == id) => Some(id),
+            None if self.poker.casino.bjt.follow_new.is_some() => None,
             _ => tables.first().map(|t| t.id),
         };
         let live = s.poker.bj.clone().filter(|b| Some(b.view.id) == at);
@@ -459,7 +468,7 @@ impl PyrApp {
         // Another table: one of my own.
         if super::picker::another(ui, strip, "Open a table of your own (10 to 1,000 a hand)") {
             self.bj_table_leave();
-            self.poker.casino.bjt.follow_new = Some(tables.iter().map(|t| t.id).max().unwrap_or(0));
+            self.poker.casino.bjt.follow_new = Some((tables.iter().map(|t| t.id).max().unwrap_or(0), Instant::now()));
             self.engine.poker(&s.key, ToServer::BjNew);
         }
     }

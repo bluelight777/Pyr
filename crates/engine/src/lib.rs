@@ -1446,7 +1446,8 @@ impl Engine {
 
     /// I've left one of the casino's tables: it's off the screen, and what the house still says of it stays off it (`PokerState::left_table`).
     pub fn table_left(&self, key: &str, at: poker::SeedAt, table: u64) {
-        self.poker_later(key, move |p| p.left_table(at, table));
+        let click = poker::next_click();
+        self.poker_later(key, move |p| p.left_table(at, table, click));
     }
 
     /// My bets at a craps table for roll `roll`, with this Pyr's own seed (fresh from the system)
@@ -1541,9 +1542,9 @@ impl Engine {
         };
         let about = msg.table();
         // (One of the casino's tables opened: one I'd left, it may be. Heard before its answer's taken in, and again as that comes, whichever's first.)
-        let opens = poker::SeedAt::opened(&msg);
-        if let Some((at, table)) = opens {
-            self.poker_later(key, move |p| p.back_at_table(at, table));
+        let opens = poker::SeedAt::opened(&msg).map(|(at, table)| (at, table, poker::next_click()));
+        if let Some((at, table, click)) = opens {
+            self.poker_later(key, move |p| p.back_at_table(at, table, click));
         }
         let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
         let round = matches!(msg, pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Play { .. } | pyr_poker::net::CasinoReq::CrapsRoll { .. } });
@@ -1553,8 +1554,8 @@ impl Engine {
             {
                 let mut st = shared.state.write();
                 if let Some(s) = st.server_mut(&k) {
-                    if let (Ok(_), Some((at, table))) = (&r, opens) {
-                        s.poker.back_at_table(at, table);
+                    if let (Ok(_), Some((at, table, click))) = (&r, opens) {
+                        s.poker.back_at_table(at, table, click);
                     }
                     match r {
                         Ok(Event::Poker { msg }) => {

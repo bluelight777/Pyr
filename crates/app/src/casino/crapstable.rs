@@ -249,6 +249,8 @@ pub struct CrapsTableUi {
     watch_asked: Option<Instant>,
     /// My bets as I put them down, for roll `.0` (shown till the table has them).
     desired: Option<(u64, Bets)>,
+    /// The table and the roll I've last sent a seed of mine for.
+    seeded: Option<(u64, u64)>,
     /// The roll on the table and when the dice flew; everyone's bets as the dice flew (shown
     /// till they land: nothing gives the roll away early), with the shooter then.
     rolled: Option<(u64, Instant)>,
@@ -357,6 +359,15 @@ impl PyrApp {
             return;
         };
         let v = live.view.clone();
+        // (My chips stay on the layout from roll to roll, and my seed goes with each: without one of mine the dice are the house's alone, with it knowing what
+        // rides. So as a roll's betting opens, the same bets go to it again with a new one.)
+        if v.stage == CrapsStage::Betting
+            && self.poker.casino.crt.seeded != Some((v.id, v.roll_no))
+            && let Some(mine) = v.my_seat.and_then(|i| v.seats.get(i as usize)?.as_ref()).filter(|x| x.bets.total() > 0)
+        {
+            self.poker.casino.crt.seeded = Some((v.id, v.roll_no));
+            self.engine.craps_bets(&key, v.id, Coming { no: v.roll_no, print: v.commit }, mine.bets.clone(), mine.ready);
+        }
         // (What this server's tables take: buys and lays since 0.13.23, lay odds since 0.13.6.
         // An older server's table keeps the layout it knows, as 0.13.28 shows it there.)
         let strips = s.has(pyr_proto::control::CRAPS_BUY_LAY_FEATURE);
@@ -671,6 +682,7 @@ impl PyrApp {
     /// My bets to the table (shown at once; the table's own once it has them).
     fn crt_send(&mut self, s: &ServerView, v: &CrapsView, bets: Bets, ready: bool) {
         self.poker.casino.crt.desired = Some((v.roll_no, bets.clone()));
+        self.poker.casino.crt.seeded = Some((v.id, v.roll_no));
         self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.45);
         self.engine.craps_bets(&s.key, v.id, Coming { no: v.roll_no, print: v.commit }, bets, ready);
     }

@@ -128,13 +128,14 @@ impl PyrApp {
                     ui.label(RichText::new(if s.poker.chat_loaded { "Nobody's said anything yet. Say hello." } else { "Loading…" }).color(col::MUTED).size(13.0));
                 }
                 for l in shown {
+                    // (Its words are what's clicked, not the row they're in: a right click on them never got to that, and "Take down my line" couldn't be had.)
                     let resp = ui
                         .horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(RichText::new(&l.name).strong().size(13.5).color(name_color(&l.uid)));
-                            ui.label(RichText::new(&l.text).size(13.5).color(col::TEXT));
+                            let words = |t: RichText| egui::Label::new(t.size(13.5)).sense(Sense::click());
+                            ui.add(words(RichText::new(&l.name).strong().color(name_color(&l.uid)))) | ui.add(words(RichText::new(&l.text).color(col::TEXT)))
                         })
-                        .response
+                        .inner
                         .on_hover_text(ago(l.at_ms));
                     if l.uid == me || staff {
                         super::menus::right_click(&resp, |ui| {

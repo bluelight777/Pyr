@@ -122,7 +122,7 @@ pub fn someone(ui: &mut egui::Ui, uid: &str, name: &str, online: bool, face: Opt
         // (Dim, as someone who isn't here is in the list of members; and it says so, to whoever can't see that.)
         p.circle_filled(at, 11.5, look::FOOT.gamma_multiply(0.55));
         let words = p.layout_no_wrap(name.to_string(), theme::font(15.5), Color32::WHITE).size().x;
-        let lit = p.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.09);
+        let lit = p.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered() || resp.has_focus(), 0.09);
         p.text(pos2(resp.rect.left() + 11.0 + SLOT + words + 8.0, resp.rect.center().y + 0.5), Align2::LEFT_CENTER, "offline", theme::font(13.0), mix(look::FAINT, c(96, 56, 14), lit));
     }
     resp
@@ -144,7 +144,8 @@ fn any(ui: &mut egui::Ui, icon: Option<Icon>, text: &str, end: End, red: bool, e
     // (As wide as the menu is, which is as wide as the widest of them.)
     let (r, resp) = ui.allocate_at_least(vec2(left + g.size().x + right, ROW), if enabled { Sense::click() } else { Sense::hover() });
     let ctx = ui.ctx().clone();
-    let hot = ctx.animate_bool_with_time(resp.id.with("hot"), enabled && resp.hovered(), 0.09);
+    // (Pointed at, or come to with the Tab key: Enter's for whichever is lit.)
+    let hot = ctx.animate_bool_with_time(resp.id.with("hot"), enabled && (resp.hovered() || resp.has_focus()), 0.09);
     let down = if enabled && resp.is_pointer_button_down_on() { 0.16 } else { 0.0 };
     let p = ui.painter();
     if hot > 0.0 {

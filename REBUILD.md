@@ -747,6 +747,13 @@ only the first time, and adds to the Keeper's list after.
   - What an all-in comes to is told when its board has been shown (`keep_quiet`): "10,250 at tables" was in the lobby beside it, and the hand under "Last hands
     here", with the flop still to come. A Bomb Pot's pick is told once the wheel's stopped (`bomb::picked`), which goes by the house's clock (`house_ms`); its bang's for
     whoever saw it burn; and whoever won, their name fits the page.
+- **And a fourth** (Dec 25, 11:38 PM), who stopped the release: chips put down, a click on a text channel (that leaves the table), and back at it, and an honest
+  round somebody else had played on was called wrong. The view that says my seat's gone was dropped with the rest of what's said of a table I've left; it's taken
+  in now (`PokerState::away`). And older things the same reader found: at craps my chips ride from roll to roll and my seed didn't, so the house alone had
+  made a roll that had its "✓" (as each roll's betting opens the same bets go again with a new one: `CrapsTableUi::seeded`, `MySeeds::rides`); "+ Another
+  table" at blackjack and "+ New table" at dominó never took me to the one I'd opened (`opened`); what somebody's won at a table, right-clicked in the
+  middle of an all-in, had the hand in it (it waits with the hand: `hold`); a line in the casino's chat couldn't be taken down; and the row the keyboard's on
+  in the casino's menus is lit.
 - **At the tables** too: a pot won with a flush in a suit that's new to me is said, with what's left to win for the Four Houses (`news::of_flushes`). A table's cloth is
   made beside the drawing (`felt::Cloth`: its weave held a frame up, and the store's two, velvet and the night sky, several times as long). "Who are you
   tonight?" gives way to a table that opens by itself, as a tournament starts. Omaha's cards on a small page never lose their corner under the next one
