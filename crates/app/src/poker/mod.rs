@@ -14,6 +14,7 @@ pub mod felt;
 pub mod mark;
 pub mod newtable;
 pub mod rank;
+pub mod sharp_deck;
 pub mod staff;
 pub mod table;
 pub mod tourney_page;
@@ -118,8 +119,8 @@ pub struct PokerUi {
     /// folds; the turn passing forgets it.
     pub fold_armed: Option<(u64, usize)>,
     pub four_color: bool,
-    /// The classic faces on every card I see, not the Four Houses' (`deck`).
-    pub classic_cards: bool,
+    /// The deck I've picked to see every card in (and which I do, here: `Faces::here`).
+    pub faces: cards::Faces,
     /// Bots' table talk hidden.
     pub bots_quiet: bool,
     /// The leaderboard by chips (not MMR); and when the MMR ladder was last asked for.
@@ -285,7 +286,7 @@ impl PyrApp {
         crate::casino::look::set_page(ui.ctx(), whole);
         self.poker.casino.games_volume = st.settings.games_volume;
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
-        cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.classic_cards);
+        cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.faces.here(s.poker.me.as_ref()));
         // (0.16.29: the chips I've unlocked and picked are the ones I see on every table. Till now they were only on my own page.)
         crate::casino::chips::set_mine(s.poker.me.as_ref().map(|m| m.chip_set.as_str()).unwrap_or(""));
         self.cast_escape(ui.ctx());

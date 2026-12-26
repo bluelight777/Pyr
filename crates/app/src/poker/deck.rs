@@ -1,6 +1,7 @@
-//! Pyr's own deck, the Four Houses (0.16.29): a house to a suit, of the night, of fire, of gold and of the forest. Blue, Dec 25, with a
-//! picture of a table and the faces there had been since 0.13.22: "design much cooler looking awesome card faces". Those are the classic deck
-//! now (`cards::classic`), for whoever likes them better.
+//! The Four Houses (0.16.29): a house to a suit, of the night, of fire, of gold and of the forest. Blue, Dec 25, with a picture of a table and
+//! the faces there had been since 0.13.22: "design much cooler looking awesome card faces". And that evening, having played with them: "These
+//! look really really good and I want them as a deck I can earn/buy." It's won with a flush of every suit since 0.16.31 (`cards::HOUSES`); what
+//! everybody plays with is the deck that's made for reading (`sharp_deck`).
 //!
 //! A royal or an ace is a picture up to the gold round it. A number is its suit, cut as a gem, set in a fine engraving of its ace. The
 //! corner's drawn over them, bigger the smaller the card is (a seat's, one in a hand's story): what a card is has to be read at a glance,
@@ -80,7 +81,7 @@ fn corner(px: f32) -> f32 {
 }
 
 /// The whole of a card that's in `r`: turning over, it's squeezed. And whether it is.
-fn whole(r: Rect) -> (Rect, bool) {
+pub(super) fn whole(r: Rect) -> (Rect, bool) {
     let across = r.height() * SHAPE;
     if r.width() < across * 0.93 { (Rect::from_center_size(r.center(), vec2(across, r.height())), true) } else { (r, false) }
 }

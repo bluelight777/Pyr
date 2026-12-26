@@ -1349,6 +1349,9 @@ pub struct RecordView {
     /// Who I play poker as (0.16.29: `avatars::find`, or nobody but myself). `None`: the server's from before there was anyone to be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
+    /// The suits I've won with a flush in (0.16.31: `progress::Record::flushes`). `None`: the server's from before they were counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flushes: Option<u8>,
     pub unlocked: Vec<String>,
     /// Game Master or Ambassador.
     #[serde(default)]

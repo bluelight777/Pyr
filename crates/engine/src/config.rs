@@ -372,7 +372,8 @@ pub struct Settings {
     pub casino_recent: Vec<String>,
     /// How big the casino's drawn, in hundredths of its own size (0.16.29).
     pub casino_size: u16,
-    /// The faces I see on every card (0.16.29): empty, the Four Houses'; "classic", the ones there were before.
+    /// The faces I see on every card (0.16.29): empty, the deck that's made for reading (0.16.31; the Four Houses' before); "classic", the ones there
+    /// were before; "houses", the Four Houses', where I've won them.
     pub card_faces: String,
     /// The four-color deck: clubs green, diamonds blue (0.16.29: kept, where it was forgotten as Pyr closed).
     pub four_color: bool,

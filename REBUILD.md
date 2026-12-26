@@ -729,6 +729,23 @@ only the first time, and adds to the Keeper's list after.
     the same kind on two pages have a light each (`look::own`); a second table of somebody with a long name can be made (`a_table_of`); another server's casino is
     left before one's opened.
   - Down for a bot's seat and gone before it's up is not sitting down (`ToServer::Unwatch`), and a bot that's sent away meanwhile goes whoever was coming.
+- **Sharp, the deck everybody plays with** (`poker::sharp_deck`). Blue, an evening's poker after the Four Houses came out, with a picture of his hand (a mint jack
+  on black beside a dark six on ivory, both of clubs): "These look really really good and I want them as a deck I can earn/buy. But it's hard to know what I have
+  cause the cards are so non traditional. I want good looking cards, but easy to read as well as a poker player." Of two looks drawn on that very picture he took
+  what's between them ("go with this", "beautiful"): A's fat corner, a rank a quarter of the card high with its suit as wide under it, and B's pips and
+  double-ended royals. One white, one gold, and **one colour a suit on every card it's on** (`a_suit_is_one_colour_on_every_card`). Small cards, in a seat or
+  a hand's story, are their corner alone, half as big again. In a deck of four colours the royals of diamonds are dressed in blue.
+  - **The Four Houses are won**: a pot with a flush in every one of the four suits (`Record::flushes`, `Achievement` "four_houses", `COSMETICS` "deck_houses",
+    the first of a new `Kind::Deck`). Game Masters can give them. Whoever had them on sees Sharp till they're theirs; Classic is everybody's as it was
+    (`cards::Faces`, kept in the settings: which deck I see cards in is my own Pyr's business). The Looks page has the three of them, with the four suits lit
+    as they're won.
+  - Its pictures: `rebuild/tools/cards/sharp` (from the Four Houses' own paintings; nothing new was generated).
+- **Gary the Shark**, from the land Down Under (`avatars`, key "shark" as ever). Blue: "name him Gary the Shark, make him come from the land Down Under".
+- **A fair round was called wrong** (`poker::MySeeds`): "⚠ 1 round didn't check out", "Roulette table: spin 2: my Pyr's seed wasn't used", after five chips put
+  down in a second. Every bet goes with a seed of my Pyr's own and the round's to have the last one the house took; but the answers to bets are taken in by
+  tasks of their own, so they could be noted in another order than they were sent, and after the round had been shown. They're numbered as they're sent now, and
+  a round without the seed I have for it has three seconds for the rest to be noted before it's called wrong. Roulette, craps, baccarat and dominó; and
+  blackjack, which noted a bet's seed before the house had said yes to it: a second click on Bet, refused, did it every time. Older than this version.
 - Pyr Sevens' Play Feature and Fairness have a place of their own on a narrow page (`slots::beside_it`): Fairness lay over "Line bet" on half of one. The words
   under a Sit & Go that's filling are on the dark, not on the picture's cards.
 

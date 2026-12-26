@@ -216,6 +216,7 @@ impl Poker {
             chip_set: rec.chip_set.clone(),
             frame: rec.frame.clone(),
             avatar: Some(rec.avatar.clone()),
+            flushes: Some(rec.flushes),
             unlocked: rec.unlocked().iter().map(|c| c.id.to_string()).collect(),
             role: Self::role(hub, uid),
             mmr: rec.rating.mmr.round() as u32,
@@ -745,6 +746,8 @@ impl Poker {
                     Kind::Felt => rec.felt = id,
                     Kind::Chips => rec.chip_set = id,
                     Kind::Frame => rec.frame = id,
+                    // (It's their own Pyr that shows them cards in it: there's nothing to keep, or to show anybody.)
+                    Kind::Deck => {}
                 }
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
                 // Where they're sitting, their seat shows it now: a card back picked at a table
