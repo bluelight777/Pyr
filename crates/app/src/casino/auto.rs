@@ -1,9 +1,9 @@
 //! Autoplay for the slots: a number of spins or until it's stopped, and whether a big win
 //! stops it. Shared by every slot machine in Pyr Casino.
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 
-use crate::theme;
+use super::menus;
 
 /// Spinning until it's stopped (STOP, leaving, or running out of chips).
 pub const FOREVER: u32 = u32::MAX;
@@ -59,21 +59,20 @@ impl Auto {
 /// stopped, and whether a big win stops it. The number chosen, when one was.
 pub fn menu(resp: &egui::Response, auto: &mut Auto) -> Option<u32> {
     let mut chosen = None;
-    egui::Popup::menu(resp).align(egui::RectAlign::TOP_END).show(|ui| {
-        crate::menu::style(ui);
-        ui.label(RichText::new("SPIN BY ITSELF").font(theme::bold_font(11.0)).color(theme::DIM()));
+    menus::under(resp, egui::RectAlign::TOP_END, |ui| {
+        menus::title(ui, "Spin by itself");
         for n in COUNTS {
-            if ui.button(format!("{} spins", crate::poker::cards::chips_text(n as u64))).clicked() {
+            if menus::row(ui, menus::again, &format!("{} spins", crate::poker::cards::chips_text(n as u64))).clicked() {
                 chosen = Some(n);
                 ui.close();
             }
         }
-        if ui.button("Until I stop it  ∞").clicked() {
+        if menus::row(ui, menus::for_ever, "Until I stop it").clicked() {
             chosen = Some(FOREVER);
             ui.close();
         }
-        ui.separator();
-        if crate::menu::check(ui, auto.big_stops, "A big win stops it", false).clicked() {
+        menus::line(ui);
+        if menus::switch(ui, crate::icons::trophy, auto.big_stops, "A big win stops it").clicked() {
             auto.big_stops = !auto.big_stops;
         }
     });

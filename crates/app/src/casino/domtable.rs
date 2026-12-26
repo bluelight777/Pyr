@@ -745,9 +745,8 @@ impl PyrApp {
             crate::poker::cast::bot_face(&p, face_c, fr, &x.name, pyr_poker::bots::Level::Regular);
             let resp = ui.interact(plate, ui.id().with(("dom-botplate", seat)), Sense::click()).on_hover_text(format!("{}: a Havana regular, playing with the house's chips. Right-click to ask them to leave.", x.name));
             if v.stage != DomStage::Playing {
-                resp.context_menu(|ui| {
-                    crate::menu::style(ui);
-                    if ui.button(format!("Ask {} to leave", x.name)).clicked() {
+                super::menus::right_click(&resp, |ui| {
+                    if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
                         self.engine.poker(&s.key, ToServer::DomBot { table: v.id, seat, add: false });
                         ui.close();
                     }

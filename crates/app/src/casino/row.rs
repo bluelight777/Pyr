@@ -1484,10 +1484,10 @@ impl PyrApp {
         let aresp = ui.interact(amount, ui.id().with("rowbet-pick"), Sense::click()).on_hover_text("Choose the bet");
         p.text(amount.center(), Align2::CENTER_CENTER, chips_text(bet), theme::bold_font(20.0 * k), col::GOLD2);
         if !busy {
-            egui::Popup::menu(&aresp).align(egui::RectAlign::TOP_START).show(|ui| {
-                crate::menu::style(ui);
+            super::menus::under(&aresp, egui::RectAlign::TOP_START, |ui| {
+                super::menus::title(ui, "Your bet");
                 for &b in super::slot_bets(s) {
-                    if ui.button(format!("{} chips", chips_text(b))).clicked() {
+                    if super::menus::bet(ui, b == bet, b, &format!("{} chips", chips_text(b))).clicked() {
                         self.poker.casino.row.bet = b;
                         ui.close();
                     }

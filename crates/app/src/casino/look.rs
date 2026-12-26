@@ -1120,12 +1120,23 @@ pub fn cross(ui: &mut egui::Ui, x: Rect) -> Response {
 
 /// Something to slide: a groove filled with gold as far as `k` (0 to 1), and a knob on it. Whether it was moved.
 pub fn slider(ui: &mut egui::Ui, r: Rect, id: impl Hash, k: &mut f32) -> bool {
+    slide(ui, r, id, k).0
+}
+
+/// The same: whether it was moved, and whether it's been let go of (or moved by a key: the arrows, a twentieth at a time, once it's tabbed to).
+pub fn slide(ui: &mut egui::Ui, r: Rect, id: impl Hash, k: &mut f32) -> (bool, bool) {
     let resp = ui.interact(r.expand2(vec2(10.0, 8.0)), ui.id().with(("slide", id)), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let was = *k;
     if let Some(q) = resp.interact_pointer_pos() {
         *k = ((q.x - r.left()) / r.width()).clamp(0.0, 1.0);
     }
-    let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered() || resp.dragged(), 0.12);
+    let mut keys = 0;
+    if resp.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(resp.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        keys = ui.input(|i| i.num_presses(egui::Key::ArrowRight) as i32 - i.num_presses(egui::Key::ArrowLeft) as i32);
+        *k = (*k + keys as f32 * 0.05).clamp(0.0, 1.0);
+    }
+    let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered() || resp.dragged() || resp.has_focus(), 0.12);
     let p = ui.painter();
     let groove = Rect::from_center_size(r.center(), vec2(r.width(), 10.0));
     progress(p, groove, (*k).max(0.02), col::GOLD);
@@ -1136,7 +1147,7 @@ pub fn slider(ui: &mut egui::Ui, r: Rect, id: impl Hash, k: &mut f32) -> bool {
     fill(p, knob, big, 8, |x, y| mix(mix(Color32::from_rgb(255, 244, 206), Color32::from_rgb(196, 122, 30), y), Color32::WHITE, 0.6 * sheen(knob, x, y)));
     rim(p, knob, big, 1.25, |_, out, _| mix(Color32::from_rgb(96, 50, 8), Color32::from_rgb(255, 250, 226), 0.5 - 0.5 * out.y));
     resp.widget_info(|| egui::WidgetInfo::slider(true, *k as f64, ""));
-    (*k - was).abs() > f32::EPSILON
+    ((*k - was).abs() > f32::EPSILON, resp.drag_stopped() || resp.clicked() || keys != 0)
 }
 
 /// Something that's on or off: what it is, a line about it, and a switch at its right end, on a panel of its own (all of it's pressed).

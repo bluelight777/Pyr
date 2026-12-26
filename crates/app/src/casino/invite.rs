@@ -6,18 +6,19 @@
 //! Servers from 0.13.6 on take them (the ones with `voice_invite`, which came with it; 0.13.28's
 //! server names no feature of its own for it).
 
-use eframe::egui::{self, RichText};
+use eframe::egui;
 use pyr_engine::state::ServerView;
 use pyr_poker::casino::Game;
 use pyr_poker::net::{TableRef, ToServer};
 use pyr_proto::control::RelationKind;
 
+use super::menus;
 use crate::app::PyrApp;
 use crate::theme;
 
-/// The list's width (0.13.28's: 600 with its frame) and how tall it gets before it scrolls.
-const LIST_W: f32 = 586.0;
-const LIST_H: f32 = 260.0;
+/// The list's width, and how tall it gets before it scrolls.
+const LIST_W: f32 = 340.0;
+const LIST_H: f32 = 330.0;
 
 /// Who can be invited: everyone here but me, bots and anyone I've blocked; online first, then
 /// by name; with a query, the names that have it in them.
@@ -64,21 +65,25 @@ impl PyrApp {
         // reading it again here could wait on itself.)
         let me = s.me.as_ref().map(|m| m.user_id.clone()).unwrap_or_default();
         let mut chose: Option<(String, String)> = None;
-        egui::Popup::menu(resp).gap(0.0).align_alternatives(&[egui::RectAlign::BOTTOM_END]).show(|ui| {
-            crate::menu::style(ui);
+        menus::under(resp, egui::RectAlign::BOTTOM_START, |ui| {
             ui.set_width(LIST_W);
-            // (6 under the heading, 2 under the box: each widget's space after it is the spacing
-            // when it's put down.)
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.label(RichText::new("Invite to this table").font(theme::bold_font(14.0)).color(theme::BODY()));
-            ui.spacing_mut().item_spacing.y = 2.0;
+            menus::title(ui, "Invite to this table");
+            // (Typed in at once. A click on it used to shut the list, as one anywhere on a menu of Pyr's does.)
             let q = &mut self.poker.casino.invite_query;
-            ui.add(egui::TextEdit::singleline(q).hint_text("Look for someone").desired_width(f32::INFINITY));
-            let list = people(s, &me, q);
+            let field = egui::TextEdit::singleline(q).hint_text("Look for someone").font(theme::font(15.5)).margin(egui::Margin::symmetric(11, 8)).desired_width(f32::INFINITY);
+            let field = ui.add(field);
+            if resp.clicked() {
+                field.request_focus();
+            }
+            ui.add_space(4.0);
+            let list = people(s, &me, &self.poker.casino.invite_query);
+            if list.is_empty() {
+                menus::note(ui, if self.poker.casino.invite_query.trim().is_empty() { "There's nobody else here yet." } else { "Nobody here goes by that." }, LIST_W);
+            }
             egui::ScrollArea::vertical().max_height(LIST_H).show(ui, |ui| {
                 for (uid, name, online) in &list {
-                    let label = if *online { name.clone() } else { format!("{name} (offline)") };
-                    if ui.add(egui::Button::new(label).min_size(egui::vec2(ui.available_width(), 0.0))).clicked() {
+                    let face = self.face(ui.ctx(), s, uid);
+                    if menus::someone(ui, uid, name, *online, face).clicked() {
                         chose = Some((uid.clone(), name.clone()));
                         ui.close();
                     }

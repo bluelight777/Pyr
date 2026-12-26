@@ -60,6 +60,12 @@ impl eframe::App for Gallery {
             });
             return;
         }
+        // (`menus`: what drops down from the casino's buttons, a few of them open.)
+        if self.which == "menus" {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(0x14, 0x4a, 0x30))).show(ctx, crate::casino::menus::gallery);
+            ctx.request_repaint();
+            return;
+        }
         // (`boom`: its bang, over and over; `boom@0.4` held there.)
         if let Some(at) = self.which.strip_prefix("boom") {
             let clock = ctx.input(|i| i.time) as f32;

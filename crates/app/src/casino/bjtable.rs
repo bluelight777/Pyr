@@ -582,9 +582,8 @@ impl PyrApp {
                     let who = pyr_poker::bots::persona::of(&x.name);
                     let bot_resp = ui.interact(plate, ui.id().with(("bj-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that {}. It plays with the house's chips.", x.name, who.bj_style()));
                     if v.stage != BjStage::Playing {
-                        bot_resp.context_menu(|ui| {
-                            crate::menu::style(ui);
-                            if ui.button(format!("Ask {} to leave", x.name)).clicked() {
+                        super::menus::right_click(&bot_resp, |ui| {
+                            if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
                                 self.engine.poker(&s.key, ToServer::BjBot { table: v.id, seat: i, add: false });
                                 ui.close();
                             }

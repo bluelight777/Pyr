@@ -17,7 +17,7 @@ use pyr_poker::net::{SeatView, TableView, ToServer};
 use super::cards::{self, chips_short, chips_text};
 use super::{PreAction, arc};
 use crate::app::PyrApp;
-use crate::casino::{col, look};
+use crate::casino::{col, look, menus};
 use crate::theme;
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -1040,13 +1040,11 @@ impl PyrApp {
         crate::icons::clock(&p, ir, ink(&log));
         let mut log_toggled = false;
         let mut last = false;
-        egui::Popup::menu(&log).gap(0.0).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-            crate::menu::style(ui);
-            if crate::menu::check(ui, self.poker.log_open, "Hand log", false).on_hover_text("What's happened at the table, beside it").clicked() {
+        menus::under(&log, egui::RectAlign::BOTTOM_END, |ui| {
+            if menus::switch(ui, menus::written, self.poker.log_open, "Hand log").on_hover_text("What's happened at the table, beside it").clicked() {
                 log_toggled = true;
-                ui.close();
             }
-            if ui.add_enabled(!v.recent.is_empty(), egui::Button::new("Last hand")).on_hover_text("The whole hand just played, as it went").clicked() {
+            if menus::row_if(ui, !v.recent.is_empty(), crate::icons::play, "Last hand").on_hover_text("The whole hand just played, as it went").clicked() {
                 last = true;
                 ui.close();
             }
@@ -1096,56 +1094,52 @@ impl PyrApp {
         let can_straddle = s.has(pyr_proto::control::POKER_STRADDLE_FEATURE);
         let hide_title_here = s.has(pyr_proto::control::HIDE_TITLE_FEATURE);
         let title_hidden = s.poker.me.as_ref().is_some_and(|m| m.hide_title);
-        egui::Popup::menu(&menu).gap(0.0).align(egui::RectAlign::BOTTOM_END).show(|ui| {
-            crate::menu::style(ui);
+        menus::under(&menu, egui::RectAlign::BOTTOM_END, |ui| {
+            // (Those that are on or off stay up as they're pressed: there may be another to see to.)
             let mut any = false;
             // Auto top-up and Straddle (0.13.22, 0.13.4), where the server has them.
             if mine.is_some() && !tourney && anytime {
-                if crate::menu::check(ui, auto_top_up, "Auto top-up", false)
+                if menus::switch(ui, menus::again, auto_top_up, "Auto top-up")
                     .on_hover_text("Keep your stack at the table's most: chips go on from yours whenever it's lower (after the hand, if you're in one), and you're bought back in if it's gone.")
                     .clicked()
                 {
                     clicked = Some("auto top-up");
-                    ui.close();
                 }
                 any = true;
             }
             if mine.is_some() && !tourney && can_straddle {
-                if crate::menu::check(ui, straddling, "Straddle", false)
+                if menus::switch(ui, menus::twice, straddling, "Straddle")
                     .on_hover_text("When you're under the gun (three or more at the table), put in twice the big blind before the cards and act last before the flop.")
                     .clicked()
                 {
                     clicked = Some("straddle");
-                    ui.close();
                 }
                 any = true;
             }
             if mine.is_some() && v13 {
                 let auto = self.engine.auto_muck();
-                if crate::menu::check(ui, auto, "Auto-muck", false)
+                if menus::switch(ui, menus::card_down, auto, "Auto-muck")
                     .on_hover_text("A hand of yours that can't win goes in face down at a showdown (you can still show it after).")
                     .clicked()
                 {
                     clicked = Some("muck");
-                    ui.close();
                 }
                 any = true;
             }
             // (0.13.6: staff may keep their title off their seat.)
             if staff && hide_title_here {
-                if crate::menu::check(ui, !title_hidden, "Show my title", false)
+                if menus::switch(ui, crate::icons::crown, !title_hidden, "Show my title")
                     .on_hover_text("Your title (Game Master, Ambassador) on your seat for everyone to see; off, you look like anyone else at the tables.")
                     .clicked()
                 {
                     clicked = Some("title");
-                    ui.close();
                 }
                 any = true;
             }
             if any {
-                ui.separator();
+                menus::line(ui);
             }
-            if staff && !tourney && v.prize.is_none() && ui.button("Drop a prize box").on_hover_text("Whoever wins the next hand opens it").clicked() {
+            if staff && !tourney && v.prize.is_none() && menus::row(ui, crate::icons::gift, "Drop a prize box").on_hover_text("Whoever wins the next hand opens it").clicked() {
                 clicked = Some("prize");
                 ui.close();
             }
@@ -1154,32 +1148,32 @@ impl PyrApp {
             } else {
                 ("Streamer mode…", "For when you're live: set it up")
             };
-            if ui.button(stream_label).on_hover_text(stream_tip).clicked() {
+            if menus::row(ui, menus::on_camera, stream_label).on_hover_text(stream_tip).clicked() {
                 clicked = Some("stream");
                 ui.close();
             }
-            if self.can_split() && ui.button("Split…").on_hover_text("Two or four games at once, side by side").clicked() {
+            if self.can_split() && menus::row(ui, menus::four, "Split…").on_hover_text("Two or four games at once, side by side").clicked() {
                 clicked = Some("split");
                 ui.close();
             }
-            if ui.button("Size…").on_hover_text("Bigger or smaller: the table, the cards and everything else in the casino").clicked() {
+            if menus::row(ui, menus::letters, "Size…").on_hover_text("Bigger or smaller: the table, the cards and everything else in the casino").clicked() {
                 clicked = Some("size");
                 ui.close();
             }
-            if ui.button("Keys…").on_hover_text("Fold, call, raise and the rest on keys of your own").clicked() {
+            if menus::row(ui, crate::icons::keyboard, "Keys…").on_hover_text("Fold, call, raise and the rest on keys of your own").clicked() {
                 clicked = Some("keys");
                 ui.close();
             }
             let leave = mine.is_some() && !tourney;
             if leave || (owner && !tourney) {
-                ui.separator();
+                menus::line(ui);
             }
-            if leave && crate::menu::danger(ui, "Leave seat").on_hover_text("Stand up: your chips go back to you (after the hand, if you're in one)").clicked() {
+            if leave && menus::red(ui, crate::icons::leave, "Leave seat").on_hover_text("Stand up: your chips go back to you (after the hand, if you're in one)").clicked() {
                 clicked = Some("leave");
                 ui.close();
             }
             // (0.13.24: for everyone at once, a hand being played called off.)
-            if owner && !tourney && crate::menu::danger(ui, "Close this table…").on_hover_text("Close it for everyone: the chips at it go back to whoever had them").clicked() {
+            if owner && !tourney && menus::red(ui, crate::icons::trash, "Close this table…").on_hover_text("Close it for everyone: the chips at it go back to whoever had them").clicked() {
                 clicked = Some("close");
                 ui.close();
             }

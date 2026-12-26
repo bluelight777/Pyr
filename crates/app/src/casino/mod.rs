@@ -43,6 +43,7 @@ pub mod levels;
 pub mod keys;
 pub mod lobby;
 pub mod look;
+pub(crate) mod menus;
 pub(crate) mod pages;
 pub mod pick;
 pub(crate) mod pokerroom;
@@ -796,24 +797,22 @@ impl PyrApp {
         let volume = self.poker.casino.games_volume;
         let mut toggled = false;
         let mut set: Option<(f32, bool)> = None;
-        egui::Popup::menu(resp).gap(0.0).align_alternatives(&[egui::RectAlign::BOTTOM_END]).show(|ui| {
-            // (Laid out as 0.13.28's, measured: its heading a label of its own, not a menu's.)
-            crate::menu::style(ui);
-            ui.label(RichText::new("GAME VOLUME").font(theme::bold_font(11.0)).color(theme::DIM()));
-            let mut v = volume * 100.0;
-            let r = ui.add(egui::Slider::new(&mut v, 0.0..=100.0).suffix("%"));
-            if r.changed() {
-                set = Some((v / 100.0, !r.dragged()));
+        menus::under(resp, egui::RectAlign::BOTTOM_START, |ui| {
+            menus::title(ui, "Game volume");
+            let (r, _) = ui.allocate_at_least(vec2(270.0, 38.0), Sense::hover());
+            let (mut k, quiet) = (volume, mute || volume <= 0.0);
+            let at = Rect::from_center_size(pos2(r.left() + 21.0, r.center().y), vec2(18.0, 18.0));
+            if quiet { crate::icons::speaker_off(ui.painter(), at, col::GOLD) } else { crate::icons::speaker(ui.painter(), at, col::GOLD) }
+            let groove = Rect::from_min_max(pos2(r.left() + 54.0, r.center().y - 11.0), pos2(r.right() - 76.0, r.center().y + 11.0));
+            let (moved, let_go) = look::slide(ui, groove, "games-volume", &mut k);
+            if moved || let_go {
+                set = Some((k, let_go));
             }
-            if r.drag_stopped() {
-                set = Some((v / 100.0, true));
-            }
-            ui.add_space(4.0);
-            if crate::menu::check(ui, mute, "Sound off", false).clicked() {
+            ui.painter().text(pos2(r.right() - 11.0, r.center().y), Align2::RIGHT_CENTER, format!("{:.0}%", k * 100.0), theme::bold_font(15.5), if quiet { look::QUIET } else { look::SAID });
+            if menus::switch(ui, crate::icons::speaker_off, mute, "Sound off").clicked() {
                 toggled = true;
-                ui.close();
             }
-            ui.label(RichText::new("Every game here, poker too. Pyr's other sounds follow Settings → Sounds.").font(theme::font(11.5)).color(theme::DIM()));
+            menus::note(ui, "Every game here, poker too. Pyr's other sounds follow Settings → Sounds.", 270.0);
         });
         if toggled {
             self.poker.casino.mute = !mute;

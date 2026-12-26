@@ -137,9 +137,8 @@ impl PyrApp {
                         .response
                         .on_hover_text(ago(l.at_ms));
                     if l.uid == me || staff {
-                        resp.context_menu(|ui| {
-                            crate::menu::style(ui);
-                            if ui.button(if l.uid == me { "Take down my line" } else { "Take this line down" }).clicked() {
+                        super::menus::right_click(&resp, |ui| {
+                            if super::menus::red(ui, crate::icons::trash, if l.uid == me { "Take down my line" } else { "Take this line down" }).clicked() {
                                 take_down = Some(l.id);
                                 ui.close();
                             }

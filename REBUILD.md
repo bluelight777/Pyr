@@ -726,6 +726,10 @@ only the first time, and adds to the Keeper's list after.
   - What pours down as somebody wins is the casino's own coin turning over (`coin.py`, `look::coin`), there and at a big win.
 - **What's won is in metal** (`glow_text`, `look::cast_in`): wins were flat letters with eight copies of themselves round them, on sixty places, on pages where every
   title's cast. Each is in the metal of its own colour now.
+- **What drops down in the casino is the casino's** (`casino/menus.rs`): a table's ☰, the hand log's, Auto, the bets, the games' volume, + Invite, the emotes and
+  every right click were Pyr's own menus, flat and in whatever skin Pyr's in, in the middle of the gold. Lacquer in a gold rim now, a picture to each row, a
+  switch on what's on or off, a chip to each bet. A row with a switch leaves the menu up; and so does the box to look for somebody in under + Invite, which
+  had shut the list as it was clicked on. Whoever can be invited has their face there.
 - **What an outside reader found** in the odds and the store (Dec 25), each with a test: a flush was told of, and a level, with cards still to come
   (`PokerState::playing_out`); with chips nobody called going back between them, the pot was pushed in the moment the river came (`hold`); an all-in's odds
   started from the last one's, and were said while the cards were turning; a double click on something I was short of could buy a bundle (`StoreUi::just_up`); the

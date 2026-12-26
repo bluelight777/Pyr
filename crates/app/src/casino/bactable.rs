@@ -679,9 +679,8 @@ impl PyrApp {
                     p.rect_filled(tag, theme::r(5), Color32::from_rgb(0x3d, 0x5f, 0xc4));
                     p.text(tag.center(), Align2::CENTER_CENTER, "BOT", theme::bold_font(f * 0.72), Color32::WHITE);
                     let bot_resp = ui.interact(plate, ui.id().with(("bac-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that bets {}. It plays with the house's chips.", x.name, x.style));
-                    bot_resp.context_menu(|ui| {
-                        crate::menu::style(ui);
-                        if ui.button(format!("Ask {} to leave", x.name)).clicked() {
+                    super::menus::right_click(&bot_resp, |ui| {
+                        if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
                             self.engine.poker(&s.key, ToServer::BacBot { table: v.id, seat: i, add: false });
                             ui.close();
                         }

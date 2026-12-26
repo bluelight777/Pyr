@@ -552,15 +552,17 @@ fn ready(last: &Option<Instant>) -> bool {
 fn grid(resp: &egui::Response, id: &str, ready: bool, align: egui::RectAlign) -> Option<Emote> {
     let ctx = resp.ctx.clone();
     let mut picked = None;
-    egui::Popup::menu(resp).align(align).show(|ui| {
-        crate::menu::style(ui);
+    super::menus::under(resp, align, |ui| {
         let mut section = |ui: &mut egui::Ui, title: &str, list: Vec<Emote>, grid_id: &str| {
-            ui.label(egui::RichText::new(title).strong().color(col::GOLD2));
+            super::menus::title(ui, title);
             egui::Grid::new((id, grid_id)).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
                 for (n, e) in list.into_iter().enumerate() {
                     let (cell, resp) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::click());
                     let hot = resp.hovered();
-                    ui.painter().rect_filled(cell, theme::r(10), if hot { Color32::from_white_alpha(30) } else { Color32::from_white_alpha(8) });
+                    ui.painter().rect_filled(cell, theme::r(10), if hot { Color32::from_rgb(92, 60, 30) } else { Color32::from_white_alpha(10) });
+                    if hot {
+                        super::look::gold_rim(ui.painter(), cell, 10.0, 1.25, 0.8);
+                    }
                     draw_any(ui.painter(), &ctx, e, cell.shrink(if hot { 1.0 } else { 5.0 }), hot, if ready { Color32::WHITE } else { Color32::from_white_alpha(120) });
                     if resp.on_hover_text(words(e)).clicked() && ready {
                         picked = Some(e);

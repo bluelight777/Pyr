@@ -833,11 +833,11 @@ impl PyrApp {
         let aresp = ui.interact(amount, ui.id().with("dbet-pick"), Sense::click()).on_hover_text("Choose the bet (each bet has its own dragon)");
         p.text(amount.center(), Align2::CENTER_CENTER, chips_text(bet), theme::bold_font(20.0), col::GOLD2);
         if !busy {
-            egui::Popup::menu(&aresp).align(egui::RectAlign::TOP_START).show(|ui| {
-                crate::menu::style(ui);
+            super::menus::under(&aresp, egui::RectAlign::TOP_START, |ui| {
+                super::menus::title(ui, "Your bet, and its dragon");
                 for &b in super::slot_bets(s) {
                     let g = Self::dragon_growth(s, b);
-                    if ui.button(format!("{} chips  ·  {} dragon", chips_text(b), AGES[dg::age(g)].1)).clicked() {
+                    if super::menus::bet(ui, b == bet, b, &format!("{} chips  ·  {} dragon", chips_text(b), AGES[dg::age(g)].1)).clicked() {
                         self.poker.casino.dragon.bet = b;
                         self.poker.casino.dragon.shown_growth = None;
                         ui.close();
