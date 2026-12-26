@@ -1100,21 +1100,9 @@ impl PokerState {
         mine.tidy(last.spin);
     }
 
-    /// The round a bet sent now is for, where the house isn't told which: the coming one there.
-    fn coming_round(&self, at: SeedAt, table: u64) -> Option<u64> {
-        use pyr_poker::net::{BjStage, DomStage};
-        let (no, open) = match at {
-            SeedAt::Blackjack => self.bj.as_ref().filter(|b| b.view.id == table).map(|b| (b.view.round_no, matches!(b.view.stage, BjStage::Waiting | BjStage::Betting)))?,
-            SeedAt::Domino => self.dom.as_ref().filter(|d| d.view.id == table).map(|d| (d.view.round_no, matches!(d.view.stage, DomStage::Waiting | DomStage::Gathering)))?,
-            SeedAt::Craps | SeedAt::Baccarat | SeedAt::Roulette => return None,
-        };
-        Some(no + u64::from(!open))
-    }
-
-    /// A bet of mine's gone to a table, the `nth` I've sent, for `round` there (the coming one, if it isn't said), with `seed`: what that round's checked by
-    /// (see [`MySeeds`]).
-    pub fn bet_sent(&mut self, at: SeedAt, table: u64, round: Option<u64>, nth: u64, seed: [u8; 32]) {
-        let Some(round) = round.or_else(|| self.coming_round(at, table)) else { return };
+    /// A bet of mine's gone to a table, the `nth` I've sent, for `round` there, with `seed`: what that round's checked by (see [`MySeeds`]). (The house isn't
+    /// told at blackjack or dominó which round it's for: it's the coming one as I saw it, and it's taken for that one or not at all.)
+    pub fn bet_sent(&mut self, at: SeedAt, table: u64, round: u64, nth: u64, seed: [u8; 32]) {
         // (Tables left long ago, as others are bet at: as many as anybody goes between.)
         if self.my_seeds.len() > 24 {
             self.my_seeds.retain(|k, m| *k == (at, table) || !m.waiting.is_empty());
@@ -1604,7 +1592,7 @@ mod tests {
         let roll = t.roll_no();
         ps.craps_view(t.view(Some("alice"), now), t0);
         t.place("alice", Bets { field: 10, ..Default::default() }, [7; 32], false, now).unwrap();
-        ps.bet_sent(SeedAt::Craps, 1, Some(roll), 1, [7; 32]);
+        ps.bet_sent(SeedAt::Craps, 1, roll, 1, [7; 32]);
         ps.bet_answered(SeedAt::Craps, 1, 1, Said::Taken, t0);
         ps.craps_view(t.view(Some("alice"), now), t0);
         t.leave("alice", now);
@@ -1625,7 +1613,7 @@ mod tests {
             t.tick(now, &mut rng);
         }
         t.place("alice", Bets { field: 10, ..Default::default() }, [9; 32], true, now).unwrap();
-        ps.bet_sent(SeedAt::Craps, 1, Some(roll), 2, [9; 32]);
+        ps.bet_sent(SeedAt::Craps, 1, roll, 2, [9; 32]);
         ps.bet_answered(SeedAt::Craps, 1, 2, Said::Taken, t0);
         ps.craps_view(t.view(Some("alice"), now), t0);
         t.place("bob", Bets { field: 10, ..Default::default() }, [8; 32], true, now).unwrap();
@@ -1639,7 +1627,7 @@ mod tests {
         assert_eq!(ps.casino.checked, 2);
         // (The same roll, to a Pyr whose seed for it was another: it wasn't used.)
         let mut other = PokerState::default();
-        other.bet_sent(SeedAt::Craps, 1, Some(roll), 1, [5; 32]);
+        other.bet_sent(SeedAt::Craps, 1, roll, 1, [5; 32]);
         other.bet_answered(SeedAt::Craps, 1, 1, Said::Taken, t0);
         other.craps_view(shown.clone(), t0);
         assert_eq!((other.casino.problems.len(), other.casino.checked), (0, 0), "a later bet may still be on its way to being noted");
@@ -1702,7 +1690,7 @@ mod tests {
             let mut p = PokerState::default();
             p.rl_view(before.clone(), t0);
             for n in 1..=5 {
-                p.bet_sent(SeedAt::Roulette, 7, Some(spin), n, [n as u8; 32]);
+                p.bet_sent(SeedAt::Roulette, 7, spin, n, [n as u8; 32]);
             }
             for n in noted {
                 p.bet_answered(SeedAt::Roulette, 7, *n, Said::Taken, t0);
@@ -1732,7 +1720,7 @@ mod tests {
             let mut p = PokerState::default();
             p.rl_view(was, t0);
             for n in sent {
-                p.bet_sent(SeedAt::Roulette, 7, Some(spin), *n, [*n as u8; 32]);
+                p.bet_sent(SeedAt::Roulette, 7, spin, *n, [*n as u8; 32]);
             }
             for (n, said) in before {
                 p.bet_answered(SeedAt::Roulette, 7, *n, *said, t0);
@@ -1784,7 +1772,7 @@ mod tests {
             let mut p = PokerState::default();
             p.rl_view(before.clone(), t0);
             for n in bets {
-                p.bet_sent(SeedAt::Roulette, 7, Some(spin), *n, [*n as u8; 32]);
+                p.bet_sent(SeedAt::Roulette, 7, spin, *n, [*n as u8; 32]);
                 p.bet_answered(SeedAt::Roulette, 7, *n, said, t0);
             }
             p
@@ -1824,7 +1812,7 @@ mod tests {
         // Up again before the answer to my bet's been noted: the seed goes with my seat, and the answer brings nothing back.
         let mut p = PokerState::default();
         p.rl_view(before.clone(), t0);
-        p.bet_sent(SeedAt::Roulette, 7, Some(spin), 9, [9; 32]);
+        p.bet_sent(SeedAt::Roulette, 7, spin, 9, [9; 32]);
         p.rl_view(pyr_poker::net::RlView { my_seat: None, ..before.clone() }, t0);
         p.bet_answered(SeedAt::Roulette, 7, 9, Said::Taken, t0);
         p.rl_view(shown.clone(), t0);
@@ -1839,8 +1827,7 @@ mod tests {
         assert_eq!(comes_to(p), (1, vec![]));
     }
 
-    /// Dominó: my seed's looked for in the hand I was in, though I've stood up since, and the hand's in my numbers; and what I put up while the last hand's
-    /// still on the table is for the next.
+    /// Dominó: my seed's looked for in the hand I was in, though I've stood up since, and the hand's in my numbers; and so in the next one.
     #[test]
     fn a_domino_hands_seed_is_looked_for_after_i_stand_up() {
         use pyr_poker::casino::domino::Kind;
@@ -1853,7 +1840,7 @@ mod tests {
             let mut p = PokerState::default();
             t.sit("me", "Me", Default::default(), 0, 0).unwrap();
             p.dom_view(t.view(Some("me"), 0), t0);
-            p.bet_sent(SeedAt::Domino, 3, None, 1, mine);
+            p.bet_sent(SeedAt::Domino, 3, t.view(None, 0).round_no, 1, mine);
             t.ready("me", 10, [1; 32], 0).unwrap();
             p.bet_answered(SeedAt::Domino, 3, 1, Said::Taken, t0);
             let mut now = 0;
@@ -1883,13 +1870,17 @@ mod tests {
             let (.., p) = played(&mut rng, [2; 32], up);
             assert_eq!((p.casino.checked, p.casino.problems.len()), (0, 1), "{up}: {:?}", p.casino.problems);
         }
-        // Dealt in again as it's still on the table: that's for the next hand, which has it in it.
+        // Dealt in again: the next hand has that one's in it.
         let (mut t, mut now, mut p) = played(&mut rng, [1; 32], false);
-        assert_eq!(t.view(Some("me"), now).stage, DomStage::Settled);
-        t.ready("me", 10, [7; 32], now).unwrap();
-        p.bet_sent(SeedAt::Domino, 3, None, 2, [7; 32]);
-        p.bet_answered(SeedAt::Domino, 3, 2, Said::Taken, t0);
         let first = t.view(None, now).last.unwrap().round;
+        while t.view(None, now).stage == DomStage::Settled {
+            now += 250;
+            t.tick(now, &mut rng);
+        }
+        assert_eq!(t.view(None, now).round_no, first + 1);
+        t.ready("me", 10, [7; 32], now).unwrap();
+        p.bet_sent(SeedAt::Domino, 3, first + 1, 2, [7; 32]);
+        p.bet_answered(SeedAt::Domino, 3, 2, Said::Taken, t0);
         while t.view(None, now).last.unwrap().round == first {
             now += 250;
             t.tick(now, &mut rng);

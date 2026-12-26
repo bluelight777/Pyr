@@ -1429,15 +1429,15 @@ impl Engine {
         self.poker(key, ToServer::Casino { req: CasinoReq::CrapsRoll { commit, seed } });
     }
 
-    /// A bet at a blackjack table for its next round (0 sits it out): this Pyr adds a seed of
+    /// A bet at a blackjack table for `round`, the coming one there (0 sits it out): this Pyr adds a seed of
     /// its own (fresh from the system) to the round's shuffle, and remembers it to check the
     /// round when it's over.
-    pub fn bj_bet(&self, key: &str, table: u64, chips: u64) {
+    pub fn bj_bet(&self, key: &str, table: u64, round: u64, chips: u64) {
         if chips == 0 {
             // (Sat out, there's no seed of mine in it.)
             return self.poker(key, pyr_poker::net::ToServer::BjBet { table, chips, seed: [0; 32] });
         }
-        self.table_bets(key, poker::SeedAt::Blackjack, table, None, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
+        self.table_bets(key, poker::SeedAt::Blackjack, table, round, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
     }
 
     /// Leaves the blackjack table I'm watching (standing up first if I'm sitting).
@@ -1448,22 +1448,22 @@ impl Engine {
     /// My bets at a craps table for roll `roll`, with this Pyr's own seed (fresh from the system)
     /// for the dice; the seed's remembered, to check the roll by, once the server's taken them.
     pub fn craps_bets(&self, key: &str, table: u64, roll: u64, bets: pyr_poker::casino::craps::Bets, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Craps, table, Some(roll), |seed| pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready });
+        self.table_bets(key, poker::SeedAt::Craps, table, roll, |seed| pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready });
     }
 
     /// My bets at a baccarat table for coup `coup` (as `craps_bets`).
     pub fn bac_bets(&self, key: &str, table: u64, coup: u64, bets: pyr_poker::casino::baccarat::Bets, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Baccarat, table, Some(coup), |seed| pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready });
+        self.table_bets(key, poker::SeedAt::Baccarat, table, coup, |seed| pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready });
     }
 
     /// My chips at a roulette table for spin `spin` (as `craps_bets`).
     pub fn rl_bets(&self, key: &str, table: u64, spin: u64, chips: Vec<pyr_poker::casino::roulette::Chip>, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Roulette, table, Some(spin), |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
+        self.table_bets(key, poker::SeedAt::Roulette, table, spin, |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
     }
 
-    /// Sends bets to a table, for `round` there (or the coming one), with a fresh seed of this Pyr's own. It's noted as it goes, with which bet it is of all
-    /// sent, and what the house says of it when it does (see `poker::MySeeds`).
-    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: Option<u64>, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
+    /// Sends bets to a table, for `round` there (the coming one as I saw it), with a fresh seed of this Pyr's own. It's noted as it goes, with which bet it is of
+    /// all sent, and what the house says of it when it does (see `poker::MySeeds`).
+    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: u64, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
         static SENT: AtomicU64 = AtomicU64::new(1);
         let Some(h) = self.handle(key) else {
             // (Not inline: the app calls this while drawing, holding the state. As `poker`.)
@@ -1501,11 +1501,11 @@ impl Engine {
         });
     }
 
-    /// In for the next hand at a dominó table, putting up `chips` (the ante to eight times it):
+    /// In for the coming hand at a dominó table, `round`, putting up `chips` (the ante to eight times it):
     /// this Pyr adds a seed of its own (fresh from the system) to the hand's shuffle, and
     /// remembers it to check the hand when it's over.
-    pub fn dom_ready(&self, key: &str, table: u64, chips: u64) {
-        self.table_bets(key, poker::SeedAt::Domino, table, None, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
+    pub fn dom_ready(&self, key: &str, table: u64, round: u64, chips: u64) {
+        self.table_bets(key, poker::SeedAt::Domino, table, round, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
     }
 
     /// Leaves the dominó table I'm watching.
