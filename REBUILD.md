@@ -673,7 +673,7 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
-0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28):
+0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28; published Dec 26, 2026, 3:13 PM, built from c00414e, and all pyr.gg serves of it checked):
 - **The Studio** (`app::studio`, `engine::studio`, `proto::made`): apps, plugins and skins made inside Pyr. Blue: "We want people to be able to make an app within
   Pyr, we also want plugins that change the way Pyr functions. please show me a comp of what it could look like"; "make it make sense"; of the pictures,
   "show me studio", "build it"; and "allow connect via mcp in the Studio". What people read is in `apps/STUDIO.md`.
