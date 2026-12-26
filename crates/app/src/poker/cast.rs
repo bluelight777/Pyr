@@ -538,8 +538,13 @@ impl Cast {
     /// A table that's come by itself under either window (a tournament starts, or moves me) isn't left waiting behind it: my clock's running there.
     pub fn give_way(&mut self, was: Option<TableId>, is: Option<TableId>) {
         if is.is_some() && is != was {
-            (self.one, self.all) = (None, false);
+            self.leave();
         }
+    }
+
+    /// Neither window's up any more.
+    pub fn leave(&mut self) {
+        (self.one, self.all) = (None, false);
     }
 }
 

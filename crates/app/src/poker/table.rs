@@ -12,7 +12,7 @@ use pyr_poker::bots::{self, Level};
 use pyr_poker::cards::Card;
 use pyr_poker::eval;
 use pyr_poker::game::{Action, Event, Variant};
-use pyr_poker::net::{SeatView, ToServer};
+use pyr_poker::net::{SeatView, TableView, ToServer};
 
 use super::cards::{self, chips_short, chips_text};
 use super::{PreAction, arc};
@@ -258,6 +258,18 @@ fn my_cards(lay: &Layout, me: usize, n: usize) -> Rect {
     let (wide, apart) = my_card(n);
     let size = vec2(wide * (1.0 + apart * (n as f32 - 1.0)), 1.4 * wide) * lay.k;
     Rect::from_min_size(lay.seat(me) + vec2(54.0, 28.8) * lay.k - vec2(0.0, size.y), size)
+}
+
+/// Where "Rabbit hunt" goes (0.13.28's, measured at two sizes: 150 by 38, round ended, 8 under the board, its word 15; all k times): in the middle, or as far to
+/// the left of that as it takes to be clear of my own cards, where they come up to it (`mine`: it was over the end of them).
+fn rabbit_at(lay: &Layout, mine: Option<Rect>) -> Rect {
+    let k = lay.k;
+    let ch = board_card(lay) * 1.4;
+    let r = Rect::from_min_size(pos2(lay.c.x - 75.0 * k, lay.c.y - ch * 0.42 + ch + 8.3 * k), vec2(150.0, 38.0) * k);
+    match mine {
+        Some(cards) if cards.expand(8.0 * k).intersects(r) => r.translate(vec2(cards.left() - 10.0 * k - r.right(), 0.0)),
+        _ => r,
+    }
 }
 
 /// How wide each of `n` cards of mine is, and how much of it there is to see before the next one. (0.16.29: Omaha's four were far enough apart to be over the
@@ -761,6 +773,9 @@ impl PyrApp {
             super::felt::table(&p, lay.c, lay.a, lay.b, &cloth.tex);
             if let Some((y, high)) = print_at(&lay) {
                 super::felt::print(&p, pos2(lay.c.x, y), high, "PYR CASINO", &format!("{} · {}", s.name, v.rules.name()));
+            }
+            if v.tourney.and_then(|id| s.poker.tourney.get(&id)?.bomb).is_some_and(|b| b.exploded) {
+                super::bomb::scorch(&p, lay.c, lay.a, lay.b);
             }
         }
         self.board_and_pot(&p, &lay, t);
@@ -1366,9 +1381,7 @@ impl PyrApp {
         if t.rabbit.as_ref().is_some_and(|rb| rb.hand == hand) || self.poker.rabbit_asked == Some((v.id, hand)) {
             return;
         }
-        // (0.13.28's, measured at two sizes: 150 by 38, round ended, 8 under the board, its word
-        // 15; all k times.)
-        let r = Rect::from_min_size(pos2(lay.c.x - 75.0 * k, y + ch + 8.3 * k), vec2(150.0, 38.0) * k);
+        let r = rabbit_at(lay, v.my_seat.and_then(|me| v.seats[me].as_ref().filter(|x| x.in_hand && !x.cards.is_empty()).map(|x| my_cards(lay, me, x.cards.len()))));
         let resp = ui.interact(r, ui.id().with(("rabbit", hand)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         look::enamel(&p, &resp, r, 19.0 * k, Color32::from_rgb(0x2b, 0x5e, 0xa8));
         look::on_enamel(&p, r.center() + vec2(0.0, 0.5 * k), "Rabbit hunt", 15.0 * k, Color32::WHITE);
@@ -1558,7 +1571,7 @@ impl PyrApp {
         let line = plate.center() + vec2(0.0, 12.0 * w);
         if let Some((_, share)) = self.poker.shares_now.iter().find(|x| x.0 == i) {
             // (All in, the cards up: how often they'd win it from here, going to what the next card makes of it.)
-            let share = p.ctx().animate_value_with_time(ui.id().with(("share", i)), *share as f32, 0.45);
+            let share = share_shown(ui, v, i, *share);
             let a = p.layout_no_wrap(stack, theme::bold_font(17.0 * w), stack_col);
             let b = p.layout_no_wrap(in_a_hundred(share), theme::bold_font(17.0 * w), heat(share, 1.0 / self.poker.shares_now.len() as f32));
             let left = line.x - (a.size().x + 9.0 * w + b.size().x) / 2.0;
@@ -1570,7 +1583,8 @@ impl PyrApp {
         }
         // Chips added in this hand, waiting (0.13.22): small and green at the plate's right; what
         // they are when pointed at (0.13.28's words).
-        if seat.pending > 0 {
+        // (Not beside how often they'd win it: the two were over each other.)
+        if seat.pending > 0 && !self.poker.shares_now.iter().any(|x| x.0 == i) {
             let r = p.text(pos2(plate.right() - 7.0 * w, plate.center().y + 12.0 * w), Align2::RIGHT_CENTER, format!("+{}", chips_text(seat.pending)), theme::bold_font(12.5 * w), Color32::from_rgb(0x5f, 0xd3, 0x7e));
             ui.interact(r, ui.id().with(("pending", i)), Sense::hover()).on_hover_text("Chips on their way: they join the stack when this hand is over.");
         }
@@ -1642,7 +1656,7 @@ impl PyrApp {
         }
         // The hand they showed, as it stands with the board so far (an all-in's board comes a
         // street at a time: "Pair of Aces", then "Two Pair", then "Flush, Ace high").
-        let shown_name = t.events.iter().rev().filter(|_| t.theirs(i)).find_map(|(_, e)| if let Event::Shown { seat: si, hand, .. } = e { (*si == i).then(|| hand.clone()) } else { None }).map(|said| {
+        let shown_name = t.events.iter().rev().filter(|_| t.theirs(i)).filter(|_| shown_progress(t, i) >= 1.0).find_map(|(_, e)| if let Event::Shown { seat: si, hand, .. } = e { (*si == i).then(|| hand.clone()) } else { None }).map(|said| {
             if seat.cards.len() >= 2 { describe_mine(v.rules.variant, &seat.cards, board_seen(t, Instant::now())) } else { said }
         });
         if let Some(name) = shown_name.filter(|n| !n.is_empty()) {
@@ -1758,8 +1772,9 @@ impl PyrApp {
                     // (No higher than the page goes: over whoever sits at the top of a low one it was on the bar's buttons. And beside whoever's at the bottom
                     // where "Rabbit hunt" is over them: that hid what they'd won.)
                     let short: usize = t.events.iter().map(|(_, e)| if let Event::Street { cards, .. } = e { cards.len() } else { 0 }).sum();
-                    let (x, up) = if *s == lay.bottom && short < 5 { (to.x - 80.0 * z, 6.0 * z + rise) } else { (to.x, up) };
-                    p.text(pos2(x, (to.y - up).max(lay.page.top() + size * 0.7)), Align2::CENTER_CENTER, format!("+{}", chips_text(*amt)), theme::bold_font(size), gold.gamma_multiply(shown));
+                    // (Its end clear of their picture, their level and their rank, however much it is.)
+                    let (x, up, align) = if *s == lay.bottom && short < 5 { (to.x - 70.0 * z, 6.0 * z + rise, Align2::RIGHT_CENTER) } else { (to.x, up, Align2::CENTER_CENTER) };
+                    p.text(pos2(x, (to.y - up).max(lay.page.top() + size * 0.7)), align, format!("+{}", chips_text(*amt)), theme::bold_font(size), gold.gamma_multiply(shown));
                 }
             }
             if let Some(h) = hand
@@ -1796,7 +1811,10 @@ impl PyrApp {
         // never shows my cards.
         let span = all.expand(6.0 * z);
         let streamer = self.streamer_mode();
-        let peek = !streamer || crate::casino::keys::held(ui.ctx(), crate::casino::keys::Move::PokerPeek) || ui.rect_contains_pointer(span);
+        // (Once they've been turned over for the whole table there's nothing left to hide: what I had was on my plate, and how often I'd win it, under two
+        // backs. 0.16.32.)
+        let public = t.events.iter().any(|(_, e)| matches!(e, Event::Shown { seat, .. } if *seat == me));
+        let peek = !streamer || public || crate::casino::keys::held(ui.ctx(), crate::casino::keys::Move::PokerPeek) || ui.rect_contains_pointer(span);
         for (c, card) in seat.cards.iter().enumerate() {
             let off = (c as f32 - (k as f32 - 1.0) / 2.0) * cw * apart;
             let tilt = (c as f32 - (k as f32 - 1.0) / 2.0) * 4.0 * z;
@@ -1836,7 +1854,7 @@ impl PyrApp {
         let live = v.seats.iter().flatten().filter(|s| s.in_hand && !s.folded).count().saturating_sub(1);
         // (All in with their cards up, it's what it is against those. And once it's over there's no chance of anything: having lost it, "73% to win" was still
         // said till the next was dealt. 0.16.32.)
-        let share = self.poker.shares_now.iter().find(|x| x.0 == me).map(|x| p.ctx().animate_value_with_time(ui.id().with(("share", me)), x.1 as f32, 0.45) as f64);
+        let share = self.poker.shares_now.iter().find(|x| x.0 == me).map(|x| share_shown(ui, v, me, x.1) as f64);
         let over = t.events.iter().any(|(_, e)| matches!(e, Event::HandEnded { .. }));
         let eq = if self.poker.hide_odds || over { None } else { share.or_else(|| self.chance(v.rules.variant, &seat.cards, board, live, ui.ctx())) };
         // (Nor under the hand log, where that's open: the table's all there is left of it.)
@@ -1855,7 +1873,7 @@ impl PyrApp {
     /// What everybody wins of an all-in with their cards face up, by seat: worked out off the drawing's thread, from every board there can still be, as a match
     /// on television has it. The last street's till the next one's is there. `None` at any other time.
     fn shares(&mut self, t: &TableLive, ctx: &egui::Context) -> Option<Vec<(usize, f64)>> {
-        let (seats, hands) = face_up(t)?;
+        let (seats, hands) = face_up(t, Instant::now())?;
         let v = &t.view;
         let board = board_seen(t, Instant::now());
         let of = format!("{hands:?}");
@@ -2496,7 +2514,8 @@ impl PyrApp {
                     for k in 0..n {
                         let cr = Rect::from_min_size(pos2(x, r.top() + 4.0), vec2(31.0, 44.0));
                         match h.cards.get(k) {
-                            Some(c) => cards::face(p, cr, *c, four, false),
+                            // (The next one's over the end of it: 26 of its 31 are clear.)
+                            Some(c) => cards::face_seen(p, cr, *c, four, false, (26.0 / 31.0, if k + 1 < n { 26.0 / 31.0 } else { 1.0 })),
                             None => cards::back(p, cr, ""),
                         }
                         x += 26.0;
@@ -2754,7 +2773,13 @@ fn deal_progress(t: &TableLive, seat: usize) -> Vec<f32> {
 
 /// How far a seat's shown cards have turned over.
 fn shown_progress(t: &TableLive, seat: usize) -> f32 {
-    t.events.iter().find_map(|(at, e)| if let Event::Shown { seat: s, .. } = e { (*s == seat).then(|| ago(*at) / 0.3) } else { None }).unwrap_or(1.0)
+    shown_by(t, seat, Instant::now())
+}
+
+/// The same, by `now`.
+fn shown_by(t: &TableLive, seat: usize, now: Instant) -> f32 {
+    let shown = t.events.iter().find_map(|(at, e)| if let Event::Shown { seat: s, .. } = e { (*s == seat).then_some(*at) } else { None });
+    shown.map_or(1.0, |at| now.saturating_duration_since(at).as_secs_f32() / 0.3)
 }
 
 /// What a seat did last this round: text, color, seconds ago.
@@ -2811,13 +2836,21 @@ fn board_seen(t: &TableLive, now: Instant) -> &[Card] {
     &board[..board.len().saturating_sub(t.events.iter().map(turning).sum())]
 }
 
-/// Whose cards are face up in an all-in with nothing left to bet, and what they are: everybody's that's still in it. (Not once it's over.)
-fn face_up(t: &TableLive) -> Option<(Vec<usize>, Vec<Vec<Card>>)> {
+/// How often seat `i` wins from here as it's shown: going to what the last card makes of it. (By the hand: at the same seat's next one it began where the last had
+/// ended, at "100%".)
+fn share_shown(ui: &egui::Ui, v: &TableView, i: usize, share: f64) -> f32 {
+    ui.ctx().animate_value_with_time(ui.id().with(("share", v.id, v.hand, i)), share as f32, 0.45)
+}
+
+/// Whose cards are face up in an all-in with nothing left to bet, and what they are: everybody's that's still in it, once the last of them has turned over. (Not
+/// once it's over.)
+fn face_up(t: &TableLive, now: Instant) -> Option<(Vec<usize>, Vec<Vec<Card>>)> {
     let v = &t.view;
     let live: Vec<(usize, &SeatView)> = v.seats.iter().enumerate().filter_map(|(i, s)| Some((i, s.as_ref().filter(|s| s.in_hand && !s.folded)?))).collect();
     let betting = live.iter().filter(|(_, s)| !s.all_in).count() > 1;
     let hidden = live.iter().any(|(_, s)| s.cards.len() != v.rules.hole_cards());
-    if live.len() < 2 || betting || hidden || t.events.iter().any(|(_, e)| matches!(e, Event::HandEnded { .. })) {
+    let turning = live.iter().any(|(i, _)| shown_by(t, *i, now) < 1.0);
+    if live.len() < 2 || betting || hidden || turning || t.events.iter().any(|(_, e)| matches!(e, Event::HandEnded { .. })) {
         return None;
     }
     Some(live.into_iter().map(|(i, s)| (i, s.cards.clone())).unzip())
@@ -3306,13 +3339,41 @@ mod tests {
         });
     }
 
+    /// "Rabbit hunt" is under the board and over nothing of mine: my cards (two of them, or Omaha's four) lie up against it once I've folded, and it was over the
+    /// end of them. It's on the cloth still, and in the middle where nothing's in its way.
+    #[test]
+    fn rabbit_hunt_is_clear_of_my_cards() {
+        let mut moved = 0;
+        for (w, h) in [(1_287.0, 919.0), (1_287.0, 744.0), (2_250.0, 1_410.0), (1_700.0, 1_000.0), (640.0, 900.0), (640.0, 460.0), (900.0, 640.0)] {
+            for (n, held) in (2..=9).flat_map(|n| [(n, 2), (n, 4)]) {
+                let full = Rect::from_min_size(pos2(312.0, 32.0), vec2(w, h));
+                let (lay, area, _) = arranged(full, full.top() + 56.0, 0.0, n, 0, grown(100, n));
+                let cards = my_cards(&lay, 0, held);
+                let (alone, mine) = (rabbit_at(&lay, None), rabbit_at(&lay, Some(cards)));
+                assert!((alone.center().x - lay.c.x).abs() < 0.01 && alone.top() >= board_foot(&lay));
+                assert!(!mine.intersects(cards), "{w} by {h}, {n} seats, {held} cards: {mine:?} over {cards:?}");
+                assert!(area.contains_rect(mine) && mine.left() > lay.c.x - lay.a * 0.8, "{w} by {h}, {n} seats: {mine:?}");
+                moved += usize::from(mine != alone);
+            }
+        }
+        assert!(moved > 0, "nowhere it was in the way");
+    }
+
     /// An all-in has its odds from when the cards are turned over till the pot's pushed, for both of them, and at no other time: nobody's told anything their eyes
-    /// don't (before that there's a hand face down in it), and it isn't said of a hand that's over.
+    /// don't (before that there's a hand face down in it), and it isn't said of a hand that's over. Whoever has more: with chips nobody called going back between
+    /// the river and the pot, the pot was pushed as the river came.
     #[test]
     fn the_odds_are_there_while_an_all_in_runs() {
+        for stacks in [[1000, 1000], [1000, 640], [640, 1000]] {
+            an_all_in(stacks);
+        }
+        // (What's all but sure isn't sure.)
+        assert_eq!([0.0, 0.002, 0.2727, 0.5, 0.998, 1.0].map(in_a_hundred), ["0%", "1%", "27%", "50%", "99%", "100%"]);
+    }
+
+    fn an_all_in(stacks: [u64; 2]) {
         use pyr_engine::poker::PokerState;
         use pyr_poker::game::Rules;
-        use pyr_poker::net::TableView;
         use pyr_poker::room::{RUNOUT_FIRST_MS, RUNOUT_SHOW_MS, RUNOUT_STREET_MS, RUNOUT_WIN_MS, Rcpt, Room};
         let mut room = Room::new(1, "T", "alice", Rules::holdem(5, 10, 3), Default::default()).unwrap();
         let mut rng = pyr_poker::fair::Stream::new(pyr_poker::fair::seed_from(3));
@@ -3324,31 +3385,34 @@ mod tests {
             }
         };
         for (seat, who) in ["alice", "bob"].into_iter().enumerate() {
-            feed(room.sit(who, who, seat, 1000, Default::default(), 0).unwrap(), &mut ps);
+            feed(room.sit(who, who, seat, stacks[seat], Default::default(), 0).unwrap(), &mut ps);
         }
         let mut now = 0;
         while room.table.hand.as_ref().and_then(|h| h.to_act).is_none() {
             feed(room.tick(now, &mut rng), &mut ps);
             now += 100;
         }
-        let odds = |ps: &PokerState| face_up(ps.table(1).unwrap()).map(|(seats, hands)| (seats, hands.iter().map(|h| h.len()).collect::<Vec<_>>()));
+        let odds = |ps: &PokerState, now: Instant| face_up(ps.table(1).unwrap(), now).map(|(seats, hands)| (seats, hands.iter().map(|h| h.len()).collect::<Vec<_>>()));
         let board = |ps: &PokerState| -> usize { let v: &TableView = &ps.table(1).unwrap().view; v.board.len() };
-        assert_eq!(odds(&ps), None, "a hand like any other");
+        assert_eq!(odds(&ps, t0), None, "a hand like any other");
         for a in [Action::AllIn, Action::Call] {
             let h = room.table.hand.as_ref().unwrap();
             let (hand, who) = (h.number, ["alice", "bob"][h.to_act.unwrap()]);
             feed(room.act(who, hand, a, now).unwrap(), &mut ps);
-            assert_eq!(odds(&ps), None, "bob's are face down");
+            assert_eq!(odds(&ps, t0), None, "bob's are face down");
         }
         let mut at = |ms: u64| {
-            ps.pump(t0 + Duration::from_millis(ms));
-            (board(&ps), odds(&ps))
+            let now = t0 + Duration::from_millis(ms);
+            ps.pump(now);
+            (board(&ps), odds(&ps, now))
         };
         let both = Some((vec![0, 1], vec![2, 2]));
-        assert_eq!(at(RUNOUT_SHOW_MS), (0, both.clone()));
+        assert_eq!(at(RUNOUT_SHOW_MS), (0, None), "they're turning over still");
+        assert_eq!(at(RUNOUT_SHOW_MS + 310), (0, both.clone()));
         assert_eq!(at(RUNOUT_FIRST_MS), (3, both.clone()));
         assert_eq!(at(RUNOUT_FIRST_MS + RUNOUT_STREET_MS), (4, both.clone()));
-        assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS), (5, both));
+        assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS), (5, both.clone()), "{stacks:?}");
+        assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS + RUNOUT_WIN_MS - 1), (5, both), "the river's seen before the pot's pushed: {stacks:?}");
         assert_eq!(at(RUNOUT_FIRST_MS + 2 * RUNOUT_STREET_MS + RUNOUT_WIN_MS), (5, None), "it's over");
         // (And what they have is said by the cards that have turned over, not by those still turning. Each street's noted as it's shown.)
         let t = ps.table(1).unwrap();
@@ -3359,8 +3423,6 @@ mod tests {
         for (when, seen) in [(streets[0], 0), (streets[0] + three - bit, 0), (streets[0] + three + bit, 3), (streets[1] + one - bit, 3), (streets[1] + one + bit, 4), (streets[2], 4), (streets[2] + one + bit, 5)] {
             assert_eq!(board_seen(t, when).len(), seen);
         }
-        // (What's all but sure isn't sure.)
-        assert_eq!([0.0, 0.002, 0.2727, 0.5, 0.998, 1.0].map(in_a_hundred), ["0%", "1%", "27%", "50%", "99%", "100%"]);
     }
 
     #[test]

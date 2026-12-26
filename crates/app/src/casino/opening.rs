@@ -506,12 +506,10 @@ impl PyrApp {
                     let at = amount(&p, row.center() + vec2(-14.0, 13.0), Align2::CENTER_CENTER, *back, 15.0, ICE.gamma_multiply(k));
                     p.text(pos2(at.right() + 6.0, at.center().y), Align2::LEFT_CENTER, "back", theme::font(13.0), look::QUIET.gamma_multiply(k));
                 } else if let Some(c) = progress::cosmetic(id) {
-                    let on = s.poker.me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == c.id);
-                    if on {
+                    if self.has_on(s, c.id, c.kind) {
                         p.text(row.center(), Align2::CENTER_CENTER, super::store::put_on(c.kind).1, theme::font(14.0), col::WIN.gamma_multiply(k));
                     } else if look::dark_button(ui, row, ("wear", c.id), super::store::put_on(c.kind).0, 14.5).clicked() {
-                        self.engine.poker(&s.key, ToServer::Equip { id: c.id.into() });
-                        self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
+                        self.wear(s, c.id, c.kind);
                     }
                 }
             }

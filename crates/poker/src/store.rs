@@ -17,7 +17,7 @@ use crate::fair::Stream;
 /// Which edition of all this it is: what there is, what it costs, what may be in it and how often, and who there is to be on a card. My Pyr writes on a chest
 /// what it knows itself, and opens it again itself, so whoever sells it to me has to know the same: another edition's nothing sold, and one of the two to be
 /// updated. **A number changed in here, or somebody new in `avatars::ALL`, is another edition** (`its_the_edition_it_says` says so).
-pub const EDITION: u32 = 1;
+pub const EDITION: u32 = 2;
 
 /// How seldom something is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -775,7 +775,7 @@ mod tests {
         let all = format!("{CHESTS:?}{FIRST:?}{PACKS:?}{WARES:?}{LUX:?}{CHIPS:?}{:?}", avatars::ALL.iter().map(|a| a.key).collect::<Vec<_>>());
         let sum = Sha256::digest(all.as_bytes());
         let sum: String = sum[..6].iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!((EDITION, sum.as_str()), (1, "3a376a73d7be"));
+        assert_eq!((EDITION, sum.as_str()), (2, "3a376a73d7be"));
     }
 
     /// Both seeds count, and so does which it is.

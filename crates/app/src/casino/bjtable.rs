@@ -199,10 +199,19 @@ impl BjTableUi {
     }
 }
 
+/// How far each of the dealer's cards is from the one before it, of a card's width.
+pub(crate) const APART: f32 = 0.72;
+
+/// And each of a hand of `m`: closer the more there are, past four.
+pub(crate) fn fan(m: usize) -> f32 {
+    if m > 1 { (1.6 / (m - 1) as f32).min(0.5) } else { 0.5 }
+}
+
 /// A card sliding out of the shoe to `at`, turning over as it lands (or staying face down);
-/// `turn`: a face-down card turning over then.
+/// `turn`: a face-down card turning over then. `seen`: how much of each in its hand is clear of the next one, across, and how much of this (a small one's corner is
+/// kept to that: `cards::face_seen`).
 #[allow(clippy::too_many_arguments)]
-fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>, turn: Option<Instant>, appear: Instant, now: Instant) {
+fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>, turn: Option<Instant>, appear: Instant, now: Instant, seen: (f32, f32)) {
     if now < appear {
         return;
     }
@@ -216,12 +225,12 @@ fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>,
     match face {
         Some(f) if flip > 0.5 => {
             let w = size.x * (flip - 0.5) * 2.0;
-            cards::face(p, Rect::from_center_size(c, vec2(w.max(2.0), size.y)), f, cards::four(), false);
+            cards::face_seen(p, Rect::from_center_size(c, vec2(w.max(2.0), size.y)), f, cards::four(), false, seen);
         }
         _ => {
             let w = if face.is_none() { size.x } else { size.x * (1.0 - flip * 2.0).abs().max(0.04) };
             if let Some(f) = face {
-                cards::soon(p, Rect::from_center_size(c, size), f, cards::four());
+                cards::soon_seen(p, Rect::from_center_size(c, size), f, cards::four(), seen);
             }
             cards::back(p, Rect::from_center_size(c, vec2(w, size.y)), "");
         }
@@ -386,11 +395,11 @@ impl PyrApp {
             let c = fit.at(DEALER_AT);
             let mut seen = Vec::new();
             for i in 0..n {
-                let pos = c + vec2((i as f32 - (n as f32 - 1.0) / 2.0) * cw * 0.72, 0.0);
+                let pos = c + vec2((i as f32 - (n as f32 - 1.0) / 2.0) * cw * APART, 0.0);
                 let Some((appear, _)) = self.poker.casino.bjt.appear.get(&(DEALER, 0, i)).copied() else { continue };
                 let face = rv.dealer.get(i).copied().filter(|_| !(i == 1 && rv.hole_hidden));
                 let turn = if i == 1 { reveal.map(|(h, _)| h).or(Some(now + Duration::from_secs(3600))) } else { None };
-                card(&p, shoe, pos, size, face, turn, appear, now);
+                card(&p, shoe, pos, size, face, turn, appear, now, (APART, if i + 1 < n { APART } else { 1.0 }));
                 let up = match turn {
                     Some(t) => now >= t + Duration::from_millis(200),
                     None => now >= appear + Duration::from_secs_f32(SLIDE),
@@ -612,7 +621,6 @@ impl PyrApp {
         let hs = size * scale;
         // Each card steps far enough right that the one under it shows its rank and suit (a
         // "10" too), closing up a little past four cards.
-        let fan = |m: usize| if m > 1 { (1.6 / (m - 1) as f32).min(0.5) } else { 0.5 };
         let widest = sp.hands.iter().map(|h| 1.0 + fan(h.cards.len()) * h.cards.len().saturating_sub(1) as f32).fold(1.0f32, f32::max);
         let spread = hs.x * (widest + 0.22);
         let playing_hand = turn && v.stage == BjStage::Playing;
@@ -627,7 +635,8 @@ impl PyrApp {
             let mut seen = Vec::new();
             for (ci, cd) in hand.cards.iter().enumerate() {
                 let Some((appear, _)) = self.poker.casino.bjt.appear.get(&(sp.seat, h, ci)).copied() else { continue };
-                card(&p, shoe, first + step * ci as f32, hs, Some(*cd), None, appear, now);
+                let apart = fan(hand.cards.len());
+                card(&p, shoe, first + step * ci as f32, hs, Some(*cd), None, appear, now, (apart, if ci + 1 < hand.cards.len() { apart } else { 1.0 }));
                 if now >= appear + Duration::from_secs_f32(SLIDE) {
                     seen.push(*cd);
                 }

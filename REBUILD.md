@@ -714,6 +714,24 @@ only the first time, and adds to the Keeper's list after.
   though theirs were on the table; and once a hand's over it says what I had, where it had stood at "73% to win" after I'd lost.
   - What somebody has is said by the cards that have turned over (`board_seen`): "Three of a Kind, Jacks" was under whoever had the other two while the jack was
     still face down. "+20" is beside me where "Rabbit hunt" is over me: that lay on what I'd won.
+- **The Bomb Pot's moments** (`poker/bomb.rs`), which were the plainest things left in the casino: a wheel of flat slices, and a yellow haze with "BOOM!" on it.
+  - The prize wheel's modelled and rendered (`release-0.16.32/prizewheel.py`, Blender): enamel over engraved metal, brass, a bomb in the middle with its fuse
+    burning. Four pictures: the disk, which turns and is lit the same all round; the rim, the bomb and the pointer, which stand still and are lit from the upper left.
+    Turning fast it's drawn all the way along since the frame before, as a camera has it. Its numbers are upright as they come to the pointer.
+  - Beside it, where there's room, every prize, what it comes to and **how often it comes** (`how_often`, from the server's own weights): its slices are all the
+    same size, and they aren't as likely as each other.
+  - The bang's a film of 36 pictures (`bang.py`: fire and smoke worked out by Mantaflow, seen from above), with a mark burnt into the cloth from then on (`scorch.py`).
+  - What pours down as somebody wins is the casino's own coin turning over (`coin.py`, `look::coin`), there and at a big win.
+- **What's won is in metal** (`glow_text`, `look::cast_in`): wins were flat letters with eight copies of themselves round them, on sixty places, on pages where every
+  title's cast. Each is in the metal of its own colour now.
+- **What an outside reader found** in the odds and the store (Dec 25), each with a test: a flush was told of, and a level, with cards still to come
+  (`PokerState::playing_out`); with chips nobody called going back between them, the pot was pushed in the moment the river came (`hold`); an all-in's odds
+  started from the last one's, and were said while the cards were turning; a double click on something I was short of could buy a bundle (`StoreUi::just_up`); the
+  Four Houses out of a chest couldn't be put on; "+N" lay on my own face.
+- **And in the seeds** (0.16.31's `MySeeds`), another: they never heard that a connection had gone (`line_went`). A server that had been started again (every update
+  of it) was called crooked by whoever had been at a table, for as many spins as they'd seen: its rounds count from one again, and were held to the
+  fingerprints from before. Those are kept apart now (`Commits`): a round that differs from one of them alone is neither right nor wrong. A bet that came
+  too late is looked for in the next round; one pressed with nothing down, at craps, isn't held against the house; and an answer's waited for as long as a line can stall.
 - **At the tables** too: a pot won with a flush in a suit that's new to me is said, with what's left to win for the Four Houses (`news::of_flushes`). A table's cloth is
   made beside the drawing (`felt::Cloth`: its weave held a frame up, and the store's two, velvet and the night sky, several times as long). "Who are you
   tonight?" gives way to a table that opens by itself, as a tournament starts. Omaha's cards on a small page never lose their corner under the next one

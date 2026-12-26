@@ -145,6 +145,16 @@ const PICS: &[(&str, &[u8])] = pics![
     "rr-plaques",
     "win-crown",
     "win-laurel",
+    // What pours down when somebody wins (0.16.32, `coin.py`): the casino's own coin, in sixteen pictures of half a turn.
+    "coin",
+    // The Bomb Pot's wheel (0.16.32, rebuild/tools/release-0.16.32/prizewheel.py): its disk, which turns, and what stands still round and over it.
+    "bombwheel-disk",
+    "bombwheel-rim",
+    "bombwheel-hub",
+    "bombwheel-pointer",
+    // Its bang (`bang.py`): a film of it, picture by picture; and what it leaves on the cloth.
+    "bomb-bang",
+    "bomb-scorch",
     "rr-scoville-splash",
     "rr-deepsea-splash",
     "rr-cosmic-splash",

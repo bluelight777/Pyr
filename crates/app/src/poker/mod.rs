@@ -337,9 +337,13 @@ impl PyrApp {
         // (A casino round still playing out on its table keeps its news until it settles there:
         // an achievement for a tie mustn't give away the coup before its cards are turned.)
         let casino_playing = self.poker.casino.game.is_some() && (self.poker.casino.hold.is_some() || s.poker.casino.round_seq != self.poker.casino.seen_round) || self.held_elsewhere(0).is_some();
+        // (And a hand that's still being shown keeps what came of it: a flush that's new to me was told of with two cards of it still to come, and a level
+        // with the river face down. Wherever I am: at four tables it's another page that tells. 0.16.32.)
+        let casino_playing = casino_playing || s.poker.playing_out();
         let new = if casino_playing { &[][..] } else { s.poker.gains.new_since(&mut gains) };
         // (At a poker table, once it's been seen who won the hand and with what; in a game, once it's been seen how the round came out.)
-        let after = if self.poker.table.is_some() {
+        let just_over = s.poker.tables.values().any(|t| t.view.my_seat.is_some() && t.ended_at.is_some_and(|at| at.elapsed() < crate::casino::rise::AFTER_A_HAND));
+        let after = if self.poker.table.is_some() || just_over {
             crate::casino::rise::AFTER_A_HAND
         } else if self.poker.casino.game.is_some() {
             self.poker.casino.after_a_round()
@@ -600,8 +604,11 @@ impl PyrApp {
         if store {
             right.insert(0, Item::Store);
             // (On the narrowest it's there in Keys' place: whoever has the casino at twice its size, or four of it, has a way in too.)
-            if bar.width() < menubar::room_for(left.len() + right.len()) {
-                right.retain(|i| *i != Item::Keys);
+            // (And on one narrower still Fairness goes, which every game has a button of its own for. Never Size: it's the way back from too big a one.)
+            for less in [Item::Keys, Item::Fairness] {
+                if bar.width() < menubar::room_for(left.len() + right.len()) {
+                    right.retain(|i| *i != less);
+                }
             }
         }
         let out = menubar::bar(ui, bar, &left, &right, on, open);

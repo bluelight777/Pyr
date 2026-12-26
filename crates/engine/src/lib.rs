@@ -725,6 +725,10 @@ impl Shared {
     }
 
     pub fn server_disconnected(&self, key: &str) {
+        // (What the casino there showed me, and my bets: it may be another server that comes back.)
+        if let Some(s) = self.state.write().server_mut(key) {
+            s.poker.line_went();
+        }
         self.forward_call_event(key, CallEvent::Disconnected);
     }
 
@@ -1437,7 +1441,7 @@ impl Engine {
             // (Sat out, there's no seed of mine in it.)
             return self.poker(key, pyr_poker::net::ToServer::BjBet { table, chips, seed: [0; 32] });
         }
-        self.table_bets(key, poker::SeedAt::Blackjack, table, round, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
+        self.table_bets(key, poker::SeedAt::Blackjack, table, round, false, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
     }
 
     /// Leaves the blackjack table I'm watching (standing up first if I'm sitting).
@@ -1448,22 +1452,22 @@ impl Engine {
     /// My bets at a craps table for roll `roll`, with this Pyr's own seed (fresh from the system)
     /// for the dice; the seed's remembered, to check the roll by, once the server's taken them.
     pub fn craps_bets(&self, key: &str, table: u64, roll: u64, bets: pyr_poker::casino::craps::Bets, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Craps, table, roll, |seed| pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready });
+        self.table_bets(key, poker::SeedAt::Craps, table, roll, bets.is_empty(), |seed| pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready });
     }
 
     /// My bets at a baccarat table for coup `coup` (as `craps_bets`).
     pub fn bac_bets(&self, key: &str, table: u64, coup: u64, bets: pyr_poker::casino::baccarat::Bets, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Baccarat, table, coup, |seed| pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready });
+        self.table_bets(key, poker::SeedAt::Baccarat, table, coup, false, |seed| pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready });
     }
 
     /// My chips at a roulette table for spin `spin` (as `craps_bets`).
     pub fn rl_bets(&self, key: &str, table: u64, spin: u64, chips: Vec<pyr_poker::casino::roulette::Chip>, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Roulette, table, spin, |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
+        self.table_bets(key, poker::SeedAt::Roulette, table, spin, false, |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
     }
 
     /// Sends bets to a table, for `round` there (the coming one as I saw it), with a fresh seed of this Pyr's own. It's noted as it goes, with which bet it is of
-    /// all sent, and what the house says of it when it does (see `poker::MySeeds`).
-    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: u64, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
+    /// all sent, whether there's nothing down with it (`empty`), and what the house says of it when it does (see `poker::MySeeds`).
+    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: u64, empty: bool, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
         static SENT: AtomicU64 = AtomicU64::new(1);
         let Some(h) = self.handle(key) else {
             // (Not inline: the app calls this while drawing, holding the state. As `poker`.)
@@ -1478,7 +1482,7 @@ impl Engine {
         let answer = h.request(Request::Poker { msg: bets(seed) });
         self.shared.rt.spawn(async move {
             if let Some(s) = shared.state.write().server_mut(&k) {
-                s.poker.bet_sent(at, table, round, nth, seed);
+                s.poker.bet_sent(at, table, round, nth, seed, empty);
             }
             let (said, error) = match answer.await {
                 Ok(Event::Error { message, .. }) if message == server::LOST => (poker::Said::Unknown, Some(server::LOST.to_string())),
@@ -1505,7 +1509,7 @@ impl Engine {
     /// this Pyr adds a seed of its own (fresh from the system) to the hand's shuffle, and
     /// remembers it to check the hand when it's over.
     pub fn dom_ready(&self, key: &str, table: u64, round: u64, chips: u64) {
-        self.table_bets(key, poker::SeedAt::Domino, table, round, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
+        self.table_bets(key, poker::SeedAt::Domino, table, round, false, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
     }
 
     /// Leaves the dominó table I'm watching.
@@ -5242,16 +5246,18 @@ pub(crate) fn rewatch_poker(shared: Arc<Shared>, key: String) {
     // was at stayed on the screen as it was when the connection went, 0.13.28's too (a server
     // updated under a game left its table standing still till I went out and came back).
     use pyr_poker::net::ToServer;
-    let (bj, craps, bac, rl) = {
+    let (bj, craps, bac, rl, dom) = {
         let st = shared.state.read_recursive();
         let p = st.servers.iter().find(|s| s.key == key).map(|s| &s.poker);
-        (p.and_then(|p| p.bj.as_ref().map(|b| b.view.id)), p.and_then(|p| p.craps.as_ref().map(|b| b.view.id)), p.and_then(|p| p.bac.as_ref().map(|b| b.view.id)), p.and_then(|p| p.rl.as_ref().map(|b| b.view.id)))
+        (p.and_then(|p| p.bj.as_ref().map(|b| b.view.id)), p.and_then(|p| p.craps.as_ref().map(|b| b.view.id)), p.and_then(|p| p.bac.as_ref().map(|b| b.view.id)), p.and_then(|p| p.rl.as_ref().map(|b| b.view.id)), p.and_then(|p| p.dom.as_ref().map(|b| b.view.id)))
     };
-    let asks: [(Option<u64>, fn(u64) -> ToServer, fn(&mut poker::PokerState)); 4] = [
+    let asks: [(Option<u64>, fn(u64) -> ToServer, fn(&mut poker::PokerState)); 5] = [
         (bj, |table| ToServer::BjWatch { table }, |p| p.bj = None),
         (craps, |table| ToServer::CrapsWatch { table }, |p| p.craps = None),
         (bac, |table| ToServer::BacWatch { table }, |p| p.bac = None),
         (rl, |table| ToServer::RlWatch { table }, |p| p.rl = None),
+        // (0.16.32: dominó's too. That one stood still till I went out and came back.)
+        (dom, |table| ToServer::DomWatch { table }, |p| p.dom = None),
     ];
     for (table, watch, forget) in asks {
         let Some(table) = table else { continue };

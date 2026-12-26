@@ -71,6 +71,8 @@ impl PyrApp {
 
     /// Join from a table invite: that server's Pyr Casino, at that table (off any other first).
     pub(crate) fn go_to_table(&mut self, key: &str, table: TableRef) {
+        // (Nor is it under who there is to be: that was for before I sat down.)
+        self.poker.cast.leave();
         self.ui.home = false;
         self.ui.plugins_open = false;
         self.ui.server = Some(key.to_string());

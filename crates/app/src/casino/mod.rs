@@ -598,13 +598,37 @@ pub fn oval(p: &egui::Painter, r: Rect, inner: Color32, outer: Color32) {
     p.add(Shape::mesh(m));
 }
 
-/// Text with a soft glow behind it.
+/// What's just happened, in letters: cast in `color`'s own metal and as solid as it is, with light of `glow`'s colour round them (none for a dark one: they've
+/// a dark edge as it is). (0.16.32. They were flat, with eight copies of them round them: a win was the plainest thing on a page where every title's of
+/// metal.)
 pub fn glow_text(p: &egui::Painter, at: Pos2, align: Align2, text: &str, font: egui::FontId, color: Color32, glow: Color32) {
-    for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (1.5, -1.5), (-1.5, 1.5)] {
-        p.text(at + vec2(dx, dy), align, text, font.clone(), glow);
+    if font.size < LETTERS {
+        // (Too small for a metal to be seen in them.)
+        for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (1.5, -1.5), (-1.5, 1.5)] {
+            p.text(at + vec2(dx, dy), align, text, font.clone(), glow);
+        }
+        p.text(at, align, text, font, color);
+        return;
     }
-    p.text(at, align, text, font, color);
+    if color.a() < 3 {
+        return;
+    }
+    let whole = |c: Color32| {
+        let v = |x: u8| (x as f32 * 255.0 / c.a().max(1) as f32).min(255.0) as u8;
+        Color32::from_rgb(v(c.r()), v(c.g()), v(c.b()))
+    };
+    let (face, edge) = look::cast_in(whole(color));
+    let shine = whole(glow);
+    let strong = if glow.a() == 0 || shine.r().max(shine.g()).max(shine.b()) < 90 { 0.0 } else { 0.85 };
+    // (The casino's own letters for a word or a number; a sentence is as it was.)
+    let font = if font == theme::bold_font(font.size) && text.chars().count() <= 26 { theme::display_font("anton", font.size) } else { font };
+    let mut p = p.clone();
+    p.set_opacity(p.opacity() * color.a() as f32 / 255.0);
+    look::lettering(&p, at, align, text, font, &face, edge, shine, strong, None);
 }
+
+/// The smallest letters that are cast.
+const LETTERS: f32 = 17.0;
 
 /// A chip, with its value on it: by itself, `lift` for one that's off the felt.
 pub fn flat_chip(p: &egui::Painter, c: Pos2, r: f32, value: u64, lift: bool) {

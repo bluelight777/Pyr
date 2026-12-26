@@ -11,11 +11,11 @@ use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, Stro
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::net::{ToServer, TourneyId, TourneyPhase, TourneyView};
-use pyr_poker::tourney::{BOMB_BUY_INS, BOMB_FUSE_MS, BOMB_SEATS, BOMB_WAIT_MS, SMALL_BOMB_BUY_INS, WHEEL_MS};
+use pyr_poker::tourney::{BOMB_BUY_INS, BOMB_FUSE_MS, BOMB_SEATS, BOMB_WAIT_MS, MULTIPLIERS, SMALL_BOMB_BUY_INS, WHEEL_MS};
 
 use super::cards::chips_text;
 use crate::app::PyrApp;
-use crate::casino::{col, ease_out, glow_text, look, pics, radial};
+use crate::casino::{col, ease_out, glow_text, look, pics, radial, rise};
 use crate::theme;
 
 const TAU: f32 = std::f32::consts::TAU;
@@ -27,7 +27,7 @@ const WHEEL: [u32; 16] = [3, 5, 3, 8, 3, 15, 3, 5, 3, 40, 3, 8, 3, 150, 5, 1000]
 const SPIN_S: f32 = 3.2;
 const INTRO_S: f32 = 0.55;
 /// The bang, then the warning stays.
-const BOOM_S: f32 = 2.6;
+const BOOM_S: f32 = 3.0;
 /// The winner's moment after the last hand: the crown win (0.13.4), timed off films of 0.13.28's
 /// (it fades out over its last 0.3 s).
 const FINALE_S: f32 = 12.4;
@@ -125,71 +125,304 @@ pub fn bomb_icon(p: &egui::Painter, c: Pos2, r: f32, t: f32, lit: bool, left: f3
     }
 }
 
-/// The prize wheel at `angle`, centered on `c`: the segment `lit` glowing (it's landed), the
-/// lights round its rim chasing (`spinning`) or flashing, and its pointer kicked aside by the
-/// pegs as they pass (`flap`, 0 to 1).
-fn prize_wheel(p: &egui::Painter, c: Pos2, r: f32, angle: f32, lit: Option<usize>, t: f32, spinning: bool, flap: f32) {
-    p.circle_filled(c + vec2(0.0, r * 0.05), r * 1.16, Color32::from_black_alpha(150));
-    // The rim: dark wood with lights all round.
-    p.circle_filled(c, r * 1.13, Color32::from_rgb(0x2a, 0x16, 0x0a));
-    p.circle_stroke(c, r * 1.13, Stroke::new(r * 0.02, col::GOLD_DARK));
-    let bulbs = 32;
-    for b in 0..bulbs {
-        let a = b as f32 / bulbs as f32 * TAU + t * 0.15;
-        let at = c + vec2(a.cos(), a.sin()) * r * 1.095;
-        let on = if spinning { (b + (t * 14.0) as usize) % 4 < 2 } else if lit.is_some() { (t * 6.0) as usize % 2 == b % 2 } else { true };
-        let glow = if lit.is_some() && !spinning { seg_color(lit.map(|i| WHEEL[i]).unwrap_or(3)) } else { col::GOLD2 };
-        if on {
-            radial(p, at, r * 0.05, glow.gamma_multiply(0.7), Color32::TRANSPARENT);
-            p.circle_filled(at, r * 0.018, Color32::from_rgb(0xff, 0xf6, 0xd8));
-        } else {
-            p.circle_filled(at, r * 0.016, Color32::from_rgb(0x5a, 0x40, 0x20));
+/// Where things are on the wheel's pictures, of its rim's half: how wide each picture is, where the slices begin and end, the bulbs (the first at the top),
+/// the pointer's pivot, how far under that its picture's middle is, and the end of the bomb's fuse.
+const DISK: f32 = 1.72;
+const RIM: f32 = 2.04;
+const HUB: f32 = 0.48;
+const POINTER: f32 = 0.24;
+const SLICES: (f32, f32) = (0.216, 0.788);
+const BULB: f32 = 0.912;
+const BULBS: usize = 32;
+const PIVOT: f32 = 0.985;
+const HANGS: f32 = 0.090;
+const FUSE: egui::Vec2 = vec2(0.1498, -0.1053);
+
+/// The wheel's pictures, asked for before they're wanted: it comes in all at once, or not at all. Whether they're all there.
+fn wheel_ready(ctx: &egui::Context) -> bool {
+    ["bombwheel-disk", "bombwheel-rim", "bombwheel-hub", "bombwheel-pointer"].iter().fold(true, |all, name| pics::tex(ctx, name, 1024).is_some() && all)
+}
+
+/// A piece of a ring round `c`, from `inner` to `outer` out and from angle `from` on, `wide` round: `colour` at so far out (0 to 1) and so far round.
+fn ring_piece(p: &egui::Painter, c: Pos2, (inner, outer): (f32, f32), from: f32, wide: f32, (rows, steps): (u32, u32), colour: impl Fn(f32, f32) -> Color32) {
+    let mut m = egui::Mesh::default();
+    for j in 0..=rows {
+        let out = j as f32 / rows as f32;
+        for i in 0..=steps {
+            let along = i as f32 / steps as f32;
+            let (y, x) = (from + wide * along).sin_cos();
+            m.colored_vertex(c + vec2(x, y) * egui::lerp(inner..=outer, out), colour(out, along));
         }
     }
-    p.circle_filled(c, r * 1.06, Color32::from_rgb(0x3a, 0x22, 0x10));
+    let across = steps + 1;
+    for j in 0..rows {
+        for i in 0..steps {
+            let q = j * across + i;
+            m.add_triangle(q, q + 1, q + across);
+            m.add_triangle(q + 1, q + across + 1, q + across);
+        }
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// The prize wheel at `angle`, centered on `c`, its rim `r` out: `swept` is how far it's turned since the frame before, which it's drawn all the way along
+/// (as a camera has it: a wheel this fast drawn where it is alone stands still, or goes backwards). The slice `lit` shining and the others in the dark,
+/// `since` when; the lights round its rim chasing (`spinning`) or flashing; its pointer kicked aside by the pegs as they pass (`flap`, 0 to 1).
+#[allow(clippy::too_many_arguments)]
+fn prize_wheel(p: &egui::Painter, c: Pos2, r: f32, angle: f32, swept: f32, lit: Option<(usize, f32)>, t: f32, spinning: bool, flap: f32) {
+    let ctx = p.ctx().clone();
+    // It stands off the page.
+    radial(p, c + vec2(0.0, r * 0.08), r * 1.24, Color32::from_black_alpha(235), Color32::TRANSPARENT);
+    let n = ((swept.abs() / 0.011).ceil() as usize).clamp(1, 10);
+    for i in 0..n {
+        // (Each a little less solid than the one before: together, as if they'd all been there as long.)
+        art(p, &ctx, "bombwheel-disk", c, r * DISK, angle - swept * i as f32 / n as f32, Color32::WHITE.gamma_multiply(1.0 / (i + 1) as f32));
+    }
     let seg = TAU / WHEEL.len() as f32;
-    for (i, m) in WHEEL.iter().enumerate() {
-        let a0 = angle + i as f32 * seg - TAU / 4.0;
-        let steps = 6;
-        let mut pts = vec![c];
-        for k in 0..=steps {
-            let a = a0 + seg * k as f32 / steps as f32;
-            pts.push(c + vec2(a.cos(), a.sin()) * r);
+    let slices = (r * SLICES.0, r * SLICES.1);
+    if let Some((won, since)) = lit {
+        let k = rise::sm(since / 0.30);
+        let a0 = |i: usize| angle + i as f32 * seg - TAU / 4.0;
+        for i in (0..WHEEL.len()).filter(|i| *i != won) {
+            ring_piece(p, c, slices, a0(i), seg, (1, 6), |_, _| Color32::from_black_alpha((150.0 * k) as u8));
         }
-        let mut fill = seg_color(*m);
-        if lit == Some(i) {
-            fill = crate::casino::mix(fill, Color32::WHITE, 0.25 + 0.2 * (t * 7.0).sin().abs());
-        } else if lit.is_some() {
-            fill = crate::casino::mix(fill, Color32::BLACK, 0.35);
+        // (Bright at once, and then breathing.)
+        let beat = 0.13 + 0.55 * (1.0 - since / 0.45).max(0.0).powi(2) + 0.10 * (since * 5.0).sin().max(0.0);
+        ring_piece(p, c, slices, a0(won), seg, (3, 6), |out, along| rise::lit(Color32::from_rgb(255, 246, 222), beat * k * (0.45 + 0.55 * out) * (0.6 + 0.4 * (along * std::f32::consts::PI).sin())));
+        for side in [a0(won), a0(won) + seg] {
+            ring_piece(p, c, slices, side - 0.022, 0.044, (1, 2), |_, along| rise::lit(Color32::from_rgb(255, 222, 140), if along == 0.5 { 0.9 * k } else { 0.0 }));
         }
-        p.add(Shape::convex_polygon(pts, fill, Stroke::new(1.0f32, Color32::from_black_alpha(80))));
-        // Its multiplier, out by the rim, reading outwards.
-        let mid = a0 + seg / 2.0;
-        let at = c + vec2(mid.cos(), mid.sin()) * r * 0.72;
-        let text = format!("{m}×");
-        let size = if *m >= 100 { r * 0.1 } else { r * 0.12 };
-        let galley = p.layout_no_wrap(text, theme::bold_font(size), Color32::WHITE);
-        let pos = at - galley.size() / 2.0;
-        p.add(egui::epaint::TextShape::new(pos, galley, Color32::WHITE).with_angle_and_anchor(mid, Align2::CENTER_CENTER));
     }
-    // The rim, its pegs, and the hub.
-    p.circle_stroke(c, r, Stroke::new(r * 0.05, col::GOLD));
-    for i in 0..WHEEL.len() {
-        let a = angle + i as f32 * seg - TAU / 4.0;
-        p.circle_filled(c + vec2(a.cos(), a.sin()) * r * 0.97, r * 0.025, col::GOLD2);
+    // The light on its glass stays where it is as it turns.
+    ring_piece(p, c, (r * 0.26, r * 0.80), TAU * 0.515, TAU * 0.23, (4, 18), |out, along| {
+        let soft = |x: f32| (x * std::f32::consts::PI).sin().max(0.0);
+        rise::lit(Color32::from_rgb(255, 248, 236), 0.115 * soft(out).powf(0.8) * soft(along).powi(2))
+    });
+    radial(p, c + vec2(r * 0.014, r * 0.026), r * 0.32, Color32::from_black_alpha(190), Color32::TRANSPARENT);
+    art(p, &ctx, "bombwheel-rim", c, r * RIM, 0.0, Color32::WHITE);
+    let glow = match lit {
+        Some((i, _)) if !spinning => crate::casino::mix(seg_color(WHEEL[i]), Color32::from_rgb(255, 236, 190), 0.45),
+        _ => Color32::from_rgb(255, 190, 84),
+    };
+    for b in 0..BULBS {
+        let (x, y) = (b as f32 / BULBS as f32 * TAU).sin_cos();
+        let at = c + vec2(x, -y) * r * BULB;
+        let on = if spinning { (BULBS + b - (t * 16.0) as usize % BULBS) % 4 < 2 } else if lit.is_some() { (t * 6.0) as usize % 2 == b % 2 } else { true };
+        if on {
+            radial(p, at, r * 0.066, rise::lit(glow, 0.62), Color32::TRANSPARENT);
+            radial(p, at, r * 0.021, rise::lit(Color32::from_rgb(255, 244, 214), 0.85), rise::lit(glow, 0.30));
+        } else {
+            p.circle_filled(at, r * 0.017, Color32::from_black_alpha(96));
+        }
     }
-    radial(p, c, r * 0.24, Color32::from_rgb(0x4a, 0x4a, 0x54), Color32::from_rgb(0x10, 0x10, 0x14));
-    p.circle_stroke(c, r * 0.24, Stroke::new(2.0f32, col::GOLD));
-    bomb_icon(p, c + vec2(-r * 0.02, r * 0.03), r * 0.12, t, true, 0.7);
+    art(p, &ctx, "bombwheel-hub", c, r * HUB, 0.0, Color32::WHITE);
+    fuse_sparks(p, c + FUSE * r, r * 0.12, t);
     // The pointer, at the top, on its pivot: kicked aside by each peg as it passes.
-    let pivot = c - vec2(0.0, r * 1.17);
+    let pivot = c - vec2(0.0, r * PIVOT);
     let tilt = -flap * 0.42;
-    let rot = |v: egui::Vec2| pivot + vec2(v.x * tilt.cos() - v.y * tilt.sin(), v.x * tilt.sin() + v.y * tilt.cos());
-    let pts = vec![rot(vec2(-r * 0.1, -r * 0.02)), rot(vec2(r * 0.1, -r * 0.02)), rot(vec2(0.0, r * 0.27))];
-    p.add(Shape::convex_polygon(pts.iter().map(|q| *q + vec2(2.0, 3.0)).collect(), Color32::from_black_alpha(120), Stroke::NONE));
-    p.add(Shape::convex_polygon(pts, col::GOLD2, Stroke::new(2.0f32, Color32::from_rgb(0x5a, 0x34, 0x10))));
-    p.circle_filled(pivot, r * 0.045, col::GOLD);
-    p.circle_stroke(pivot, r * 0.045, Stroke::new(1.5f32, Color32::from_rgb(0x5a, 0x34, 0x10)));
+    let mid = pivot + vec2(-tilt.sin(), tilt.cos()) * r * HANGS;
+    art(p, &ctx, "bombwheel-pointer", mid + vec2(r * 0.012, r * 0.024), r * POINTER, tilt, Color32::from_black_alpha(120));
+    art(p, &ctx, "bombwheel-pointer", mid, r * POINTER, tilt, Color32::WHITE);
+}
+
+/// What flies off a lit fuse's end, `r` far.
+fn fuse_sparks(p: &egui::Painter, tip: Pos2, r: f32, t: f32) {
+    let flick = 0.78 + 0.22 * (t * 31.0).sin().abs();
+    radial(p, tip, r * 1.5 * flick, rise::lit(Color32::from_rgb(255, 150, 50), 0.60), Color32::TRANSPARENT);
+    radial(p, tip, r * 0.55 * flick, rise::lit(Color32::from_rgb(255, 240, 200), 0.95), Color32::TRANSPARENT);
+    for i in 0..12u32 {
+        // (Each its own way, its own while, again and again.)
+        let every = 0.26 + 0.22 * h01(i, 41);
+        let k = (t / every + h01(i, 43)).fract();
+        let turn = (h01(i, 47) + (t / every + h01(i, 43)).floor() * 0.381).fract() * TAU;
+        let way = vec2(turn.cos(), turn.sin());
+        let at = |k: f32| tip + way * r * (0.2 + 1.15 * ease_out(k)) + vec2(0.0, r * 0.5 * k * k);
+        p.line_segment([at((k - 0.16).max(0.0)), at(k)], Stroke::new((r * 0.075).max(1.0) * (1.0 - 0.6 * k), rise::lit(Color32::from_rgb(255, 214, 120), 0.95 * (1.0 - k))));
+    }
+}
+
+/// How long after it's landed the prize has been counted.
+const COUNTED_S: f32 = 1.7;
+
+/// A spin of the prize wheel: what it gives and when it was spun, what it cost to play, and how long there is before the first hand (seconds).
+pub struct Wheel {
+    pub multiplier: u32,
+    pub spun_ms: u64,
+    pub buy_in: u64,
+    pub prize: u64,
+    pub window: f32,
+}
+
+impl Wheel {
+    /// How long it turns.
+    pub fn spins(&self) -> f32 {
+        (self.window - INTRO_S - 3.2).max(SPIN_S)
+    }
+
+    /// It, `since` seconds after it was spun, on a page (`area`, the table's bar along its top): it comes in big over the table, spins, slows to a creep over
+    /// the last pegs (its pointer kicked aside by each), rocks to a stop, and the prize it landed on bursts out, counting up. (`t`: the clock its lights go
+    /// by; `frame`: how long since it was last drawn.)
+    pub fn draw(&self, p: &egui::Painter, area: Rect, since: f32, t: f32, frame: f32) {
+        let m = self.multiplier;
+        let mut p = p.clone();
+        p.set_opacity(p.opacity() * ((self.window + 0.6 - since) / 0.9).clamp(0.0, 1.0) * (since / 0.3).clamp(0.0, 1.0));
+        let s = since - INTRO_S;
+        let after = s - self.spins();
+        let (landed, big) = (after >= 0.0, m >= 40);
+        // The room goes dark, a light on the wheel.
+        p.rect_filled(area, 0, Color32::from_black_alpha(196));
+        let Moment { c, r, title, foot, k, list } = moment(Rect::from_min_max(pos2(area.left(), area.top() + 56.0), area.max));
+        // (A big prize shakes it as it lands.)
+        let c = c + if landed && big { rise::knock(after * 0.45, 16.0 * k) } else { egui::Vec2::ZERO };
+        let r = r * (0.55 + 0.45 * crate::casino::ease_back((since / INTRO_S).min(1.0)));
+        let i = landing(m, self.spun_ms);
+        let colour = seg_color(m);
+        let glow = if landed { crate::casino::mix(colour, col::GOLD2, 0.25) } else { col::GOLD };
+        let strong = if landed { 0.62 + 0.38 * (1.0 - after / 0.8).max(0.0) } else { 0.26 };
+        radial(&p, c, r * 1.95, rise::lit(glow, 0.34 * strong), Color32::TRANSPARENT);
+        rise::beams(&p, c, r * 2.5, 19, 0.62, t * 0.12, glow, 0.52 * strong);
+        rise::beams(&p, c, r * 1.9, 11, 0.40, -t * 0.08, Color32::from_rgb(255, 214, 140), 0.40 * strong);
+        let turning = s > 0.0 && !landed;
+        let angle = wheel_angle(i, s.max(0.0), self.spins());
+        let swept = if turning { angle - wheel_angle(i, (s - frame * 0.9).max(0.0), self.spins()) } else { 0.0 };
+        let past = under_pointer(angle).1;
+        let flap = if turning && past < 0.22 { 1.0 - past / 0.22 } else { 0.0 };
+        if wheel_ready(p.ctx()) {
+            prize_wheel(&p, c, r, angle, swept, landed.then_some((i, after)), t, turning, flap);
+        }
+        if let Some(list) = list {
+            let mut p = p.clone();
+            p.set_opacity(p.opacity() * rise::sm((since - 0.35) / 0.4));
+            prizes(&p, list, self.buy_in, landed.then_some((m, after)));
+        }
+        let room = area.width() - 40.0;
+        if !landed {
+            rise::words(&p, title, "SPINNING FOR THE PRIZE", 46.0 * k, &look::GOLD, since - 0.10, k, room);
+            rise::under(&p, foot, &format!("{} to play, and the winner takes it all", chips_text(self.buy_in)), (25.0 * k).round().max(15.0), col::GOLD2, since - 0.45, k);
+            return;
+        }
+        // The prize bursts out: a flash and a ring of its own light, embers off the rim, and for a big one confetti and two more bursts beside it.
+        let warm = crate::casino::mix(colour, Color32::from_rgb(255, 226, 160), 0.45);
+        radial(&p, c, r * (1.0 + 1.1 * (after / 0.34).min(1.0)), rise::lit(Color32::from_rgb(255, 246, 226), 0.80 * (1.0 - after / 0.34).max(0.0).powi(2)), Color32::TRANSPARENT);
+        rise::wave(&p, c, r * 0.95, r * if big { 2.6 } else { 1.9 }, 26.0 * k, warm, after / 0.85);
+        rise::wave(&p, c, r * 0.95, r * 1.55, 13.0 * k, Color32::from_rgb(255, 240, 210), (after - 0.08) / 0.7);
+        rise::embers(&p, c, r * 0.98, k * if big { 1.5 } else { 1.0 }, if big { 74 } else { 40 }, 10, warm, after);
+        rise::embers(&p, c, r * 0.94, k * 0.7, 26, 40, Color32::from_rgb(255, 176, 76), after - 0.05);
+        if m >= 15 {
+            let colors = [crate::casino::mix(colour, Color32::WHITE, 0.25), col::GOLD2, Color32::WHITE, col::EMBER];
+            burst(&p, c - vec2(0.0, r * 1.02), r * if big { 1.9 } else { 1.2 }, after, &colors, if big { 90 } else { 50 }, 7);
+            if big {
+                burst(&p, c + vec2(-r * 1.15, -r * 0.3), r * 1.3, after - 0.35, &colors, 50, 19);
+                burst(&p, c + vec2(r * 1.15, -r * 0.3), r * 1.3, after - 0.55, &colors, 50, 23);
+            }
+        }
+        // The multiplier over the bomb, in gold with its own colour round it.
+        let metal = look::Metal { face: look::GOLD.face, edge: look::GOLD.edge, glow: crate::casino::mix(colour, Color32::WHITE, 0.15) };
+        let come = rise::sm(after / 0.16);
+        radial(&p, c, r * 0.62, Color32::from_black_alpha((235.0 * come) as u8), Color32::TRANSPARENT);
+        let mut q = p.clone();
+        q.set_opacity(q.opacity() * come);
+        let size = r * if m >= 1000 { 0.36 } else if m >= 100 { 0.42 } else { 0.50 };
+        let gleam = (0.35..1.25).contains(&after).then_some((after - 0.35) / 0.9);
+        look::metal(&q, c + vec2(0.0, r * 0.10 * (1.0 - ease_out(after / 0.22))), Align2::CENTER_CENTER, &format!("{m}×"), theme::display_font("anton", size.round()), &metal, 1.0, gleam);
+        let word = match m {
+            1000 => "JACKPOT!",
+            150 => "MEGA PRIZE!",
+            40 => "HUGE PRIZE!",
+            15 => "BIG PRIZE!",
+            _ => "THE PRIZE",
+        };
+        rise::words(&p, title, word, if m >= 15 { 58.0 } else { 46.0 } * k, &metal, after, k, room);
+        // What it comes to, counting up from the buy-in.
+        let part = ((after - 0.3) / (COUNTED_S - 0.3)).clamp(0.0, 1.0);
+        let shown = self.buy_in as f64 + self.prize.saturating_sub(self.buy_in) as f64 * ease_out(part) as f64;
+        prize_plate(&p, foot, shown.round() as u64, self.prize, 36.0 * k, crate::casino::mix(colour, Color32::WHITE, 0.2), after);
+    }
+}
+
+/// What the wheel gave, on a plate: `shown` of the `whole` of it so far, and whose it'll be.
+fn prize_plate(p: &egui::Painter, at: Pos2, shown: u64, whole: u64, size: f32, colour: Color32, since: f32) {
+    let mut p = p.clone();
+    p.set_opacity(p.opacity() * rise::sm((since - 0.12) / 0.18));
+    let font = || theme::display_font("anton", size.round());
+    // (As wide as it'll come to, so nothing shifts as it counts.)
+    let full = p.layout_no_wrap(chips_text(whole), font(), Color32::WHITE).size().x;
+    let word = p.layout_no_wrap("PRIZE".into(), theme::display_font("bebas", (size * 0.72).round()), colour);
+    let gap = size * 0.34;
+    let plate = Rect::from_center_size(at, vec2(full + gap + word.size().x + size * 1.5, size * 1.56));
+    look::fill(&p, plate, plate.height() / 2.0, 1, |_, y| crate::casino::mix(Color32::from_rgb(20, 10, 10), Color32::from_rgb(48, 26, 18), y));
+    look::gold_rim(&p, plate, plate.height() / 2.0, 1.5, 0.35 + 0.65 * (1.0 - (since - COUNTED_S).abs() * 3.0).max(0.0));
+    let x = plate.left() + size * 0.75;
+    p.galley(pos2(x, at.y - word.size().y / 2.0 + size * 0.03), word.clone(), colour);
+    look::metal(&p, pos2(x + word.size().x + gap, at.y), Align2::LEFT_CENTER, &chips_text(shown), font(), &look::GOLD, 0.5, (COUNTED_S..COUNTED_S + 0.8).contains(&since).then_some((since - COUNTED_S) / 0.8));
+    p.text(pos2(at.x, plate.bottom() + size * 0.44), Align2::CENTER_CENTER, "The winner takes it all", theme::bold_font((size * 0.42).max(12.0)), Color32::from_white_alpha(205));
+}
+
+/// How often one of the wheel's prizes comes, in words: so many in ten thousand.
+fn how_often(weight: u32) -> String {
+    let all: u32 = MULTIPLIERS.iter().map(|m| m.1).sum();
+    if weight * 2 > all {
+        // (Two times in three: "one in one" says nothing.)
+        return "2 in 3".into();
+    }
+    format!("1 in {}", chips_text((all as f64 / weight.max(1) as f64).round() as u64))
+}
+
+/// Where the wheel's moment goes on a page: its middle and its rim's half, the title's middle and size, the middle of what's under it, how big all that is,
+/// and the list of prizes beside it, where there's room for one.
+struct Moment {
+    c: Pos2,
+    r: f32,
+    title: Pos2,
+    foot: Pos2,
+    k: f32,
+    list: Option<Rect>,
+}
+
+/// How wide the list is, at its own size.
+const LIST_W: f32 = 292.0;
+
+/// It, on `page` (what's under the table's bar).
+fn moment(page: Rect) -> Moment {
+    let k = (page.height() / 880.0).min(page.width() / 620.0).clamp(0.46, 1.15);
+    let (over, under) = (88.0 * k, 108.0 * k);
+    let room = ((page.height() - over - under) / 2.04).min(page.width() * 0.5 / 1.05).clamp(40.0, 350.0);
+    // The list beside it, if it needn't be much smaller for that.
+    let (wide, high) = (LIST_W * k.max(0.84), 412.0 * k.max(0.84));
+    let beside = ((page.width() * 0.5 - wide - 34.0) / 1.03).min(room);
+    let has = beside >= 0.80 * room && beside >= 150.0 && high <= page.height() - 24.0;
+    let r = if has { beside } else { room };
+    let c = pos2(page.center().x, page.top() + over + r * 1.02 + ((page.height() - over - under) / 2.0 - r * 1.02).max(0.0));
+    let list = has.then(|| Rect::from_center_size(pos2((c.x + r * 1.03 + page.right()) / 2.0, c.y), vec2(wide, high)));
+    Moment { c, r, title: pos2(c.x, c.y - r * 1.02 - over * 0.56), foot: pos2(c.x, c.y + r * 1.02 + under * 0.46), k, list }
+}
+
+/// The wheel's prizes, what each comes to and how often it does; the one it's landed on lit up.
+fn prizes(p: &egui::Painter, r: Rect, buy_in: u64, lit: Option<(u32, f32)>) {
+    let z = r.width() / LIST_W;
+    look::panel(p, r, 14.0, col::GOLD, 0.0);
+    p.text(pos2(r.center().x, r.top() + 24.0 * z), Align2::CENTER_CENTER, "THE PRIZES", theme::display_font("bebas", 22.0 * z), col::GOLD2);
+    let from = r.top() + 46.0 * z;
+    let high = (r.bottom() - 12.0 * z - from) / MULTIPLIERS.len() as f32;
+    for (i, (m, weight)) in MULTIPLIERS.iter().rev().enumerate() {
+        let row = Rect::from_min_size(pos2(r.left() + 10.0 * z, from + high * i as f32), vec2(r.width() - 20.0 * z, high)).shrink2(vec2(0.0, 3.0 * z));
+        let mine = lit.is_some_and(|l| l.0 == *m);
+        let quiet = if mine || lit.is_none() { 1.0 } else { 0.38 };
+        let colour = seg_color(*m);
+        if let Some((_, since)) = lit.filter(|_| mine) {
+            let k = rise::sm(since / 0.25);
+            look::fill(p, row, 9.0 * z, 1, |_, y| crate::casino::mix(colour, Color32::BLACK, 0.30 + 0.35 * y).gamma_multiply(k));
+            look::gold_rim(p, row, 9.0 * z, 1.5, 0.4 + 0.6 * (since * 5.0).sin().max(0.0));
+        }
+        let pill = Rect::from_min_size(row.min + vec2(7.0 * z, (row.height() - 30.0 * z) / 2.0), vec2(66.0, 30.0) * z);
+        look::fill(p, pill, 8.0 * z, 1, |_, y| crate::casino::mix(crate::casino::mix(colour, Color32::WHITE, 0.16), Color32::BLACK, 0.40 * y).gamma_multiply(quiet));
+        p.rect_stroke(pill, theme::r((8.0 * z) as u8), Stroke::new(1.0f32, Color32::from_white_alpha((46.0 * quiet) as u8)), StrokeKind::Inside);
+        p.text(pill.center(), Align2::CENTER_CENTER, format!("{m}×"), theme::display_font("anton", 17.0 * z), Color32::WHITE.gamma_multiply(quiet));
+        let often = p.text(pos2(row.right() - 9.0 * z, row.center().y), Align2::RIGHT_CENTER, how_often(*weight), theme::font(14.0 * z), col::MUTED.gamma_multiply(quiet));
+        // (A thousand times a hundred thousand is as much as there's room for, in letters that are a little smaller.)
+        let much = crate::casino::lobby::fitted(p, &chips_text(buy_in * *m as u64), theme::bold_font(17.0 * z), col::GOLD2.gamma_multiply(quiet), often.left() - pill.right() - 22.0 * z, 1);
+        p.galley(pos2(pill.right() + 12.0 * z, row.center().y - much.size().y / 2.0), much, col::GOLD2);
+    }
 }
 
 /// A little hash for where things go (the same each frame, different for each `i`).
@@ -199,16 +432,6 @@ fn h01(i: u32, salt: u32) -> f32 {
     x = x.wrapping_mul(0x2c1b_3c6d);
     x ^= x >> 12;
     (x % 10_000) as f32 / 10_000.0
-}
-
-/// Light rays turning slowly behind something, from `c` out to `len`.
-fn rays(p: &egui::Painter, c: Pos2, len: f32, t: f32, color: Color32, n: usize) {
-    for k in 0..n {
-        let a = k as f32 / n as f32 * TAU + t * 0.25;
-        let w = TAU / n as f32 * 0.3;
-        let tip = |d: f32| c + vec2((a + d).cos(), (a + d).sin()) * len;
-        p.add(Shape::convex_polygon(vec![c, tip(-w), tip(w)], color, Stroke::NONE));
-    }
 }
 
 /// Sparks and confetti flying out of `c` and falling, `k` seconds after the burst.
@@ -325,6 +548,8 @@ impl PyrApp {
             let c = row.center().y;
             match &mine {
                 Some(v) if v.phase == TourneyPhase::Registering => {
+                    // (Its wheel's next.)
+                    wheel_ready(ui.ctx());
                     let b = Rect::from_min_size(pos2(x, c - 18.0), vec2(90.0, 36.0));
                     if look::dark_button(ui, b, ("leave", v.id), "Leave", 15.0).on_hover_text("Your buy-in back").clicked() {
                         self.engine.poker(&s.key, ToServer::TourneyUnregister { id: v.id });
@@ -374,7 +599,9 @@ impl PyrApp {
                     for (buy_in, b) in buy_ins.iter().zip(crate::casino::lobby::buy_ins(row, buy_ins.len())) {
                         let can = chips >= *buy_in;
                         let resp = crate::casino::lobby::buy_in(ui, b, ("bomb", *buy_in), *buy_in, can);
-                        let tip = if can { format!("{} chips to play; win up to {}", chips_text(*buy_in), chips_text(*buy_in * 1000)) } else { format!("You need {} chips", chips_text(*buy_in)) };
+                        // (And how often: the wheel's own list isn't there on a small page.)
+                        let often = || MULTIPLIERS.map(|(m, weight)| format!("{m}×: {}", how_often(weight))).join("\n");
+                        let tip = if can { format!("{} chips to play; win up to {}\n\nThe wheel gives\n{}", chips_text(*buy_in), chips_text(*buy_in * 1000), often()) } else { format!("You need {} chips", chips_text(*buy_in)) };
                         if resp.on_hover_text(tip).clicked() && can {
                             self.engine.poker(&s.key, ToServer::TimeBomb { buy_in: *buy_in });
                         }
@@ -403,7 +630,7 @@ impl PyrApp {
         let mut fx = self.poker.bomb_fx.get(&tid).copied().unwrap_or_default();
         let mut cues: Vec<Cue> = Vec::new();
         // The wheel: from the spin until the first hand's dealt.
-        if self.bomb_wheel(ui, v, &b, &mut fx, felt_c, felt_b, t, &mut cues) {
+        if self.bomb_wheel(ui, v, &b, &mut fx, t, &mut cues) {
             self.poker.bomb_fx.insert(tid, fx);
             self.play_bomb(cues);
             return;
@@ -421,10 +648,11 @@ impl PyrApp {
             }
             let plate = Rect::from_center_size(at, vec2(300.0, 40.0));
             let pulse = 0.8 + 0.2 * (t * 5.0).sin().abs();
-            p.rect_filled(plate, theme::r(20), Color32::from_rgba_unmultiplied(0x8a, 0x10, 0x14, 230));
-            p.rect_stroke(plate, theme::r(20), Stroke::new(2.0f32, Color32::from_rgb(0xff, 0x8a, 0x5a).gamma_multiply(pulse)), StrokeKind::Inside);
+            look::shadow(&p, plate, 20.0, 0.8);
+            look::fill(&p, plate, 20.0, 1, |_, y| crate::casino::mix(Color32::from_rgb(0xc8, 0x22, 0x1e), Color32::from_rgb(0x5a, 0x08, 0x0c), y));
+            look::gold_rim(&p, plate, 20.0, 2.0, 0.3 + 0.7 * pulse);
             bomb_icon(&p, plate.left_center() + vec2(24.0, 2.0), 13.0, t, false, 0.05);
-            p.text(plate.center() + vec2(12.0, 0.0), Align2::CENTER_CENTER, "ALL IN EVERY HAND", theme::bold_font(17.0), Color32::WHITE);
+            p.text(plate.center() + vec2(12.0, 1.0), Align2::CENTER_CENTER, "ALL IN EVERY HAND", theme::display_font("anton", 20.0), Color32::from_rgb(0xff, 0xf2, 0xde));
             p.text(at + vec2(0.0, 32.0), Align2::CENTER_CENTER, format!("Winner takes {}", chips_text(v.prize_pool)), theme::bold_font(13.0), col::GOLD2);
         } else if let Some(off) = b.goes_off_ms {
             let left_ms = off.saturating_sub(now);
@@ -432,6 +660,10 @@ impl PyrApp {
             let frac = left_ms as f32 / b.fuse_ms.max(1) as f32;
             let hot = secs <= 30;
             let urgent = secs <= 10;
+            if hot {
+                // (The bang's film and what it leaves are read by the time they're wanted.)
+                let _ = (pics::tex(ui.ctx(), "bomb-bang", 0), pics::tex(ui.ctx(), "bomb-scorch", 0));
+            }
             let plate = Rect::from_center_size(at, vec2(236.0, 44.0));
             let pulse = if urgent { 0.5 + 0.5 * (t * 10.0).sin().abs() } else if hot { 0.7 + 0.3 * (t * 4.0).sin().abs() } else { 1.0 };
             p.rect_filled(plate, theme::r(22), Color32::from_black_alpha(200));
@@ -473,111 +705,44 @@ impl PyrApp {
         }
     }
 
-    /// The prize wheel, from its spin until the first hand's dealt (the server says when: the
-    /// window it leaves before the first hand). It comes in big over the table, spins, slows
-    /// to a creep over the last pegs (clicking on each, its pointer kicked aside), rocks to a
-    /// stop, and the prize it landed on bursts out, counting up. True while it's showing.
-    #[allow(clippy::too_many_arguments)]
-    fn bomb_wheel(&mut self, ui: &mut egui::Ui, v: &TourneyView, b: &pyr_poker::net::BombView, fx: &mut BombFx, felt_c: Pos2, felt_b: f32, t: f32, cues: &mut Vec<Cue>) -> bool {
-        let (Some(m), Some(spun)) = (b.multiplier, b.spun_ms) else { return false };
-        let now = wall();
-        let since = now.saturating_sub(spun) as f32 / 1000.0;
+    /// The prize wheel, from its spin until the first hand's dealt (the server says when: the window it leaves before the first hand), and its sounds. True
+    /// while it's showing.
+    fn bomb_wheel(&mut self, ui: &mut egui::Ui, v: &TourneyView, b: &pyr_poker::net::BombView, fx: &mut BombFx, t: f32, cues: &mut Vec<Cue>) -> bool {
+        let (Some(multiplier), Some(spun_ms)) = (b.multiplier, b.spun_ms) else { return false };
+        let since = wall().saturating_sub(spun_ms) as f32 / 1000.0;
         // (The first hand comes when the wheel's window is over.)
-        let window = b.goes_off_ms.map(|g| g.saturating_sub(b.fuse_ms).saturating_sub(spun) as f32 / 1000.0).unwrap_or(WHEEL_MS as f32 / 1000.0).clamp(4.0, 12.0);
-        let spin = (window - INTRO_S - 3.2).max(SPIN_S);
-        let show_until = window + 0.6;
-        if since >= show_until {
+        let window = b.goes_off_ms.map(|g| g.saturating_sub(b.fuse_ms).saturating_sub(spun_ms) as f32 / 1000.0).unwrap_or(WHEEL_MS as f32 / 1000.0).clamp(4.0, 12.0);
+        let w = Wheel { multiplier, spun_ms, buy_in: v.rules.buy_in, prize: v.prize_pool, window };
+        if since >= w.window + 0.6 {
             return false;
         }
-        let p = ui.painter().clone();
-        let area = ui.max_rect();
-        let fade = ((show_until - since) / 0.9).clamp(0.0, 1.0) * (since / 0.3).clamp(0.0, 1.0);
-        let s_spin = since - INTRO_S;
-        let landed = s_spin >= spin;
-        let after = s_spin - spin;
-        let big = m >= 40;
-        // The room goes dark, a light on the wheel.
-        p.rect_filled(area, 0, Color32::from_black_alpha((165.0 * fade) as u8));
-        let r = (felt_b * 1.12).clamp(110.0, 250.0);
-        // (A big prize shakes the table as it lands.)
-        let shake = if landed && big && after < 0.7 { vec2((after * 70.0).sin(), (after * 53.0).cos()) * 9.0 * (1.0 - after / 0.7) } else { vec2(0.0, 0.0) };
-        let c = felt_c - vec2(0.0, felt_b * 0.12) + shake;
-        let grow = crate::casino::ease_back((since / INTRO_S).min(1.0));
-        let r = r * (0.55 + 0.45 * grow);
-        let lit = landed.then(|| landing(m, spun));
-        let glow_c = if landed { seg_color(m) } else { col::GOLD };
-        rays(&p, c, r * 2.4, t, glow_c.gamma_multiply(if landed { 0.16 } else { 0.07 } * fade), 18);
-        radial(&p, c, r * 1.9, Color32::from_rgba_unmultiplied(0xff, 0xc0, 0x50, (50.0 * fade) as u8), Color32::TRANSPARENT);
-        let i = landing(m, spun);
-        let angle = wheel_angle(i, s_spin.max(0.0), spin);
-        let (under, past) = under_pointer(angle);
-        let flap = if s_spin > 0.0 && past < 0.22 { 1.0 - past / 0.22 } else { 0.0 };
-        prize_wheel(&p, c, r, angle, lit, t, s_spin > 0.0 && !landed, flap * if landed { 0.0 } else { 1.0 });
-        // Sounds: the launch, a click for each peg (as many as can be heard), the landing.
+        let frame = ui.ctx().input(|i| i.stable_dt).clamp(0.004, 0.034);
+        w.draw(ui.painter(), ui.max_rect(), since, t, frame);
+        // The launch, a click for each peg (as many as can be heard), the landing, and the prize when it's all been counted.
         if !fx.wheel && since < 1.5 {
             cues.push(Cue::ReelSpin);
         }
         fx.wheel = true;
-        if s_spin > 0.0 && !landed && fx.seg != Some(under) {
+        let s = since - INTRO_S;
+        let under = under_pointer(wheel_angle(landing(multiplier, spun_ms), s.max(0.0), w.spins())).0;
+        if s > 0.0 && s < w.spins() && fx.seg != Some(under) {
             fx.seg = Some(under);
             if fx.clicked.is_none_or(|at| at.elapsed() >= Duration::from_millis(70)) {
                 fx.clicked = Some(Instant::now());
                 cues.push(Cue::ReelStop);
             }
         }
-        // The title, over it all.
-        let title_at = c - vec2(0.0, r * 1.5);
-        if !landed {
-            let pulse = 0.85 + 0.15 * (t * 5.0).sin().abs();
-            glow_text(&p, title_at, Align2::CENTER_CENTER, "SPINNING FOR THE PRIZE", theme::bold_font((r * 0.16).clamp(18.0, 34.0)), Color32::WHITE.gamma_multiply(fade), col::EMBER.gamma_multiply(0.6 * fade * pulse));
-            p.text(c + vec2(0.0, r * 1.3), Align2::CENTER_CENTER, format!("{} buy-in · the winner takes it all", chips_text(v.rules.buy_in)), theme::bold_font(15.0), col::GOLD2.gamma_multiply(fade));
-        } else {
-            if !fx.landed {
-                fx.landed = true;
-                cues.push(if m >= 150 {
-                    Cue::Jackpot
-                } else if m >= 15 {
-                    Cue::WinBig
-                } else {
-                    Cue::WinSmall
-                });
-            }
-            // The prize bursts out: sparks and confetti in its colors, the multiplier big over the
-            // wheel, and the prize counting up from the buy-in.
-            let colors = [seg_color(m), col::GOLD2, Color32::WHITE, col::EMBER];
-            burst(&p, c - vec2(0.0, r * 1.05), r * if big { 2.2 } else { 1.3 }, after, &colors, if big { 90 } else { 50 }, 7);
-            if big {
-                burst(&p, c + vec2(-r * 1.2, -r * 0.3), r * 1.4, after - 0.35, &colors, 50, 19);
-                burst(&p, c + vec2(r * 1.2, -r * 0.3), r * 1.4, after - 0.55, &colors, 50, 23);
-            }
-            let pop = crate::casino::ease_back((after / 0.45).min(1.0));
-            let label = format!("{m}×");
-            let size = r * if big { 0.62 } else { 0.5 } * pop.max(0.05);
-            p.circle_filled(c, r * 0.5 * pop.max(0.05), Color32::from_black_alpha((190.0 * fade) as u8));
-            glow_text(&p, c, Align2::CENTER_CENTER, &label, theme::bold_font(size), col::GOLD2.gamma_multiply(fade), seg_color(m).gamma_multiply(0.9 * fade));
-            let word = match m {
-                1000 => "JACKPOT!",
-                150 => "MEGA PRIZE!",
-                40 => "HUGE PRIZE!",
-                15 => "BIG PRIZE!",
-                _ => "THE PRIZE",
-            };
-            glow_text(&p, title_at, Align2::CENTER_CENTER, word, theme::bold_font((r * 0.2).clamp(22.0, 44.0) * pop.max(0.3)), Color32::WHITE.gamma_multiply(fade), seg_color(m).gamma_multiply(0.8 * fade));
-            // The prize, counting up from the buy-in.
-            let k = ((after - 0.3) / 1.4).clamp(0.0, 1.0);
-            let shown = v.rules.buy_in as f64 + (v.prize_pool.saturating_sub(v.rules.buy_in)) as f64 * ease_out(k) as f64;
-            if k >= 1.0 && !fx.counted {
-                fx.counted = true;
-                cues.push(Cue::Chips);
-            }
-            let words = format!("PRIZE {}", chips_text(shown.round() as u64));
-            let font = theme::bold_font((r * 0.17).clamp(20.0, 36.0));
-            let galley = p.layout_no_wrap(words.clone(), font.clone(), col::GOLD2);
-            let plate = Rect::from_center_size(c + vec2(0.0, r * 1.38), galley.size() + vec2(48.0, 18.0));
-            p.rect_filled(plate, theme::r(18), Color32::from_black_alpha((225.0 * fade) as u8));
-            p.rect_stroke(plate, theme::r(18), Stroke::new(2.0f32, seg_color(m).gamma_multiply(fade)), StrokeKind::Inside);
-            glow_text(&p, plate.center(), Align2::CENTER_CENTER, &words, font, col::GOLD2.gamma_multiply(fade), col::EMBER.gamma_multiply(0.5 * fade));
-            p.text(plate.center_bottom() + vec2(0.0, 16.0), Align2::CENTER_CENTER, "Winner takes it all", theme::bold_font(13.0), Color32::WHITE.gamma_multiply(0.8 * fade));
+        if s >= w.spins() && !fx.landed {
+            fx.landed = true;
+            cues.push(match multiplier {
+                150.. => Cue::Jackpot,
+                15.. => Cue::WinBig,
+                _ => Cue::WinSmall,
+            });
+        }
+        if s >= w.spins() + COUNTED_S && !fx.counted {
+            fx.counted = true;
+            cues.push(Cue::Chips);
         }
         ui.ctx().request_repaint();
         true
@@ -645,7 +810,9 @@ impl PyrApp {
             let c = area.center() - vec2(0.0, area.height() * 0.08);
             let unit = (area.height() * 0.11).clamp(48.0, 96.0);
             // (Its rays turn at 0.23 a second, 0.13.28's: 0.92 of the table's.)
-            rays(&p, c, area.width().max(area.height()), t * 0.92, Color32::from_rgba_unmultiplied(0xff, 0xc8, 0x50, (26.0 * fade) as u8), 24);
+            let far = area.width().max(area.height()) * 0.8;
+            rise::beams(&p, c, far, 24, 0.62, t * 0.23, Color32::from_rgb(0xff, 0xc8, 0x50), 0.30 * fade);
+            rise::beams(&p, c, far * 0.7, 13, 0.40, -t * 0.15, Color32::from_rgb(0xff, 0xe2, 0xa0), 0.22 * fade);
             radial(&p, c, unit * 4.2, Color32::from_rgba_unmultiplied(0xff, 0xb0, 0x40, (90.0 * fade) as u8), Color32::TRANSPARENT);
             // Fireworks going off round the edges, one after another.
             let colors = [col::GOLD2, col::EMBER, Color32::from_rgb(0x6a, 0xe8, 0x8a), Color32::from_rgb(0x6a, 0xa8, 0xff), Color32::from_rgb(0xff, 0x6a, 0xc8), Color32::WHITE];
@@ -669,11 +836,7 @@ impl PyrApp {
                 let fall = (area.height() + 80.0) * ((k * (0.32 + h01(n, 13) * 0.3)) % 1.0);
                 let x = area.left() + area.width() * h01(n, 17);
                 let q = pos2(x + (k * 2.0 + n as f32).sin() * 14.0, area.top() - 40.0 + fall);
-                let turn = (k * (4.0 + h01(n, 19) * 5.0)).cos();
-                let rr = 9.0 + h01(n, 23) * 7.0;
-                let coin = Rect::from_center_size(q, vec2(rr * 2.0 * turn.abs().max(0.12), rr * 2.0));
-                p.add(egui::epaint::EllipseShape::filled(coin.center(), coin.size() / 2.0, Color32::from_rgb(0xd8, 0x98, 0x20).gamma_multiply(fade)));
-                p.add(egui::epaint::EllipseShape::filled(coin.center(), coin.size() / 2.0 * 0.78, Color32::from_rgb(0xff, 0xd8, 0x5a).gamma_multiply(fade)));
+                look::coin(&p, q, 11.0 + h01(n, 23) * 11.0, k * (4.0 + h01(n, 19) * 5.0) + n as f32, (n as f32 * 1.7 + k * 0.6).sin() * 0.8, fade);
             }
             // The winner: their picture pops up as a ring of light goes out from it, the laurel
             // comes round it, then the crown drops onto it, swaying.
@@ -779,37 +942,135 @@ fn glint(p: &egui::Painter, c: Pos2, r: f32, fade: f32) {
     }
 }
 
-/// The bang: a flash, a fireball, smoke rings and sparks, and BOOM shaking over the table.
-fn boom(p: &egui::Painter, area: Rect, c: Pos2, a: f32, k: f32) {
-    let fade = (1.0 - k / BOOM_S).clamp(0.0, 1.0);
-    // The flash.
-    if k < 0.25 {
-        p.rect_filled(area, 0, Color32::from_white_alpha((200.0 * (1.0 - k / 0.25)) as u8));
+/// The bang's film: how many pictures to a row, and how many rows.
+const FILM: (usize, usize) = (6, 6);
+
+/// Which of its pictures it's at, `t` seconds in: the fire goes by as it was, and its smoke hangs over the table, slower and slower.
+fn film_at(t: f32) -> f32 {
+    let (rate, slow) = (24.0, 0.75);
+    if t < slow { t * rate } else { slow * rate + (t - slow) * 9.0 }
+}
+
+/// The bang, `t` seconds in, over a table `a` wide to each side of `c`: a flash, the fire and its smoke, rings of light and embers, and BOOM! in the middle
+/// of it.
+pub fn boom(p: &egui::Painter, area: Rect, c: Pos2, a: f32, t: f32) {
+    let ctx = p.ctx().clone();
+    let k = (a / 420.0).clamp(0.42, 1.5);
+    let mut p = p.with_clip_rect(area);
+    p.set_opacity(p.opacity() * rise::sm((BOOM_S - t) / 0.55));
+    // Its light on everything, white at first.
+    let hot = (1.0 - t / 1.5).max(0.0).powi(2);
+    radial(&p, c, area.width().max(area.height()) * 0.75, rise::lit(Color32::from_rgb(255, 120, 34), 0.62 * hot), Color32::TRANSPARENT);
+    // The fire: from one picture to the next.
+    if let Some(film) = pics::tex(&ctx, "bomb-bang", 0) {
+        let (cols, rows) = FILM;
+        let at = film_at(t);
+        let thin = 1.0 - rise::sm((t - 1.5) / 1.2);
+        let r = Rect::from_center_size(c, vec2(a, a) * 2.5);
+        for (i, solid) in [(at.floor() as usize, 1.0 - at.fract()), (at.floor() as usize + 1, at.fract())] {
+            if i < cols * rows && solid * thin > 0.01 {
+                // (Not to its picture's very edge, or a line of the next one's in it.)
+                let cell = vec2(1.0 / cols as f32, 1.0 / rows as f32);
+                let uv = Rect::from_min_size(pos2((i % cols) as f32 * cell.x, (i / cols) as f32 * cell.y), cell).shrink2(cell * 0.004);
+                p.image(film.id(), r, uv, Color32::WHITE.gamma_multiply(solid * thin));
+            }
+        }
     }
-    let grow = ease_out((k / 0.6).min(1.0));
-    radial(p, c, a * (0.3 + 0.9 * grow), Color32::from_rgba_unmultiplied(0xff, 0xb0, 0x30, (230.0 * fade) as u8), Color32::TRANSPARENT);
-    radial(p, c, a * (0.15 + 0.5 * grow), Color32::from_rgba_unmultiplied(0xff, 0xf0, 0xb0, (250.0 * fade * fade) as u8), Color32::TRANSPARENT);
-    for ring in 0..3 {
-        let rr = a * (0.2 + grow * (0.6 + ring as f32 * 0.25));
-        p.circle_stroke(c, rr, Stroke::new(6.0 - ring as f32 * 1.5, Color32::from_rgba_unmultiplied(0x60, 0x50, 0x48, (140.0 * fade) as u8)));
+    let warm = Color32::from_rgb(255, 176, 84);
+    rise::wave(&p, c, a * 0.10, a * 1.9, 46.0 * k, Color32::from_rgb(255, 236, 200), t / 0.62);
+    rise::wave(&p, c, a * 0.10, a * 1.35, 24.0 * k, warm, (t - 0.10) / 0.80);
+    rise::embers(&p, c, a * 0.12, k * 1.9, 84, 3, warm, t);
+    rise::embers(&p, c, a * 0.10, k * 1.15, 60, 23, Color32::from_rgb(255, 120, 40), t - 0.06);
+    // What's still alight comes down for a while after.
+    for i in 0..34u32 {
+        let (from, life) = (0.35 + 0.5 * h01(i, 61), 1.1 + 1.0 * h01(i, 67));
+        let u = (t - from) / life;
+        if !(0.0..1.0).contains(&u) {
+            continue;
+        }
+        let (s, co) = (h01(i, 71) * TAU).sin_cos();
+        let far = a * (0.25 + 0.95 * h01(i, 73));
+        let at = c + vec2(co, s * 0.62) * far + vec2((t * 2.3 + i as f32).sin() * 9.0, u * 46.0 - 20.0) * k;
+        let bright = (u * std::f32::consts::PI).sin() * (0.6 + 0.4 * (t * 13.0 + i as f32 * 2.0).sin());
+        radial(&p, at, 7.0 * k, rise::lit(Color32::from_rgb(255, 130, 44), 0.75 * bright), Color32::TRANSPARENT);
+        p.circle_filled(at, 1.4 * k, rise::lit(Color32::from_rgb(255, 226, 160), bright));
     }
-    for i in 0..36 {
-        let ang = i as f32 * 2.399 + 0.3;
-        let speed = 0.55 + ((i * 37 % 11) as f32 / 11.0) * 0.8;
-        let d = a * speed * ease_out((k / 1.4).min(1.0));
-        let q = c + vec2(ang.cos(), ang.sin()) * d + vec2(0.0, k * k * 60.0);
-        p.circle_filled(q, 3.5 * fade + 1.0, Color32::from_rgba_unmultiplied(0xff, 0xd0, 0x60, (255.0 * fade) as u8));
+    let flash = (1.0 - t / 0.24).max(0.0).powi(2);
+    p.rect_filled(area, 0, rise::lit(Color32::from_rgb(255, 244, 222), 0.92 * flash));
+    let at = c + rise::knock(t * 0.42, 22.0 * k);
+    let size = (150.0 * k).round();
+    // (Dark behind the words, or they're lost on the fire.)
+    radial(&p, at, 330.0 * k, Color32::from_black_alpha((128.0 * rise::sm((t - 0.45) / 0.5)) as u8), Color32::TRANSPARENT);
+    rise::words(&p, at - vec2(0.0, 8.0 * k), "BOOM!", size, &look::EMBER, t - 0.06, k, area.width() - 60.0);
+    rise::under(&p, at + vec2(0.0, 94.0 * k), "Everyone's all in, every hand, till one is left", (27.0 * k).round().max(15.0), Color32::from_rgb(255, 232, 196), t - 0.30, k);
+}
+
+/// What a bang left on the cloth, for as long as the game goes on after it.
+pub fn scorch(p: &egui::Painter, c: Pos2, a: f32, b: f32) {
+    if let Some(t) = pics::tex(p.ctx(), "bomb-scorch", 0) {
+        p.image(t.id(), Rect::from_center_size(c, vec2(a * 1.5, b * 1.62)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
-    // BOOM, shaking.
-    let shake = vec2((k * 63.0).sin(), (k * 47.0).cos()) * 10.0 * (1.0 - (k / 0.9).min(1.0));
-    let size = 70.0 + 50.0 * crate::casino::ease_back((k / 0.4).min(1.0));
-    glow_text(p, c + shake, Align2::CENTER_CENTER, "BOOM!", theme::bold_font(size), Color32::from_rgba_unmultiplied(0xff, 0xf2, 0xc0, (255.0 * fade) as u8), Color32::from_rgba_unmultiplied(0xc0, 0x30, 0x10, (200.0 * fade) as u8));
-    p.text(c + vec2(0.0, size * 0.75) + shake * 0.5, Align2::CENTER_CENTER, "Everyone's all in, every hand, till one is left", theme::bold_font(16.0), Color32::WHITE.gamma_multiply(fade));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Its title, what's under it and the list of its prizes are all on the page, and none of them on another, whatever the page: a whole one, half of
+    /// one, a quarter, a small window's.
+    #[test]
+    fn the_wheels_moment_fits_the_page() {
+        for (w, h) in [(1288.0, 920.0), (2248.0, 1384.0), (1920.0, 1024.0), (640.0, 920.0), (640.0, 430.0), (900.0, 560.0), (420.0, 640.0), (360.0, 300.0)] {
+            let page = Rect::from_min_size(pos2(312.0, 88.0), vec2(w, h));
+            let Moment { c, r, title, foot, k, list } = moment(page);
+            let wheel = Rect::from_center_size(c, vec2(2.0, 2.0) * r * 1.02);
+            assert!(page.expand(0.5).contains_rect(wheel), "{w} by {h}: the wheel's at {wheel:?}");
+            // (Its letters are 58 high at the most, and as wide as the page lets them.)
+            let over = Rect::from_center_size(title, vec2(100.0, 62.0 * k));
+            assert!(over.top() >= page.top() && over.bottom() <= wheel.top() + 1.0, "{w} by {h}: the title's at {over:?}, the wheel at {wheel:?}");
+            let plate = Rect::from_center_size(foot, vec2(100.0, 36.0 * k * 1.56));
+            assert!(plate.top() >= wheel.bottom() - 1.0 && plate.bottom() + 36.0 * k * 0.44 + 7.0 <= page.bottom() + 0.5, "{w} by {h}: what it came to is at {plate:?}");
+            if let Some(list) = list {
+                assert!(page.contains_rect(list) && list.left() >= wheel.right(), "{w} by {h}: the list's at {list:?}, the wheel at {wheel:?}");
+            }
+            assert_eq!(list.is_some(), w >= 1200.0, "{w} by {h}");
+        }
+    }
+
+    /// The bang's film is all seen before it's over, and has as many pictures as there's room for on it.
+    #[test]
+    fn the_bang_is_seen_to_its_end() {
+        let last = (FILM.0 * FILM.1 - 1) as f32;
+        assert!(film_at(BOOM_S) >= last && film_at(1.5) < last, "{} at 1.5 s, {} at the end", film_at(1.5), film_at(BOOM_S));
+        assert!((0..60).all(|i| film_at(i as f32 * 0.05 + 0.05) > film_at(i as f32 * 0.05)));
+        for name in ["bomb-bang", "bomb-scorch", "coin"] {
+            assert!(pics::has(name), "{name}");
+        }
+        let (_, data) = pics::bytes("bomb-bang").unwrap();
+        let film = image::load_from_memory_with_format(data, image::ImageFormat::WebP).unwrap();
+        assert_eq!((film.width() % FILM.0 as u32, film.height() % FILM.1 as u32, film.width() / FILM.0 as u32), (0, 0, film.height() / FILM.1 as u32));
+    }
+
+    /// What's said of each prize is what the server draws them by.
+    #[test]
+    fn how_often_each_prize_comes() {
+        assert_eq!(MULTIPLIERS.map(|(m, w)| (m, how_often(w))).map(|(m, s)| format!("{m}x {s}")).join(", "), "3x 2 in 3, 5x 1 in 5, 8x 1 in 14, 15x 1 in 33, 40x 1 in 125, 150x 1 in 667, 1000x 1 in 5,000");
+        assert!((0.62..0.72).contains(&(MULTIPLIERS[0].1 as f64 / MULTIPLIERS.iter().map(|m| m.1).sum::<u32>() as f64)));
+    }
+
+    /// The wheel that's drawn has its slices where the app has them, and is as wide as it says.
+    #[test]
+    fn the_picture_is_of_this_wheel() {
+        let made = include_str!("../../../../rebuild/tools/release-0.16.32/prizewheel.py");
+        assert!(made.contains(&format!("WHEEL = {WHEEL:?}")), "its slices");
+        for (name, wide) in [("disk", DISK), ("rim", RIM)] {
+            assert!(made.contains(&format!("shoot('{name}.png', {name}, 2 * {}", wide / 2.0)), "{name}");
+        }
+        assert!(made.contains(&format!("BULB = 0.640, 0.815, {BULB}")) && made.contains(&format!("BULBS = {BULBS}")));
+        for name in ["bombwheel-disk", "bombwheel-rim", "bombwheel-hub", "bombwheel-pointer"] {
+            assert!(pics::has(name), "{name}");
+        }
+    }
 
     #[test]
     fn the_wheel_lands_on_the_multiplier_under_the_pointer() {

@@ -352,6 +352,29 @@ pub static PEARL: Metal = Metal {
 /// round it (`glow`, 0 for none), and a gleam that goes across it (`gleam`: how far, 0 to 1). Where it was put.
 #[allow(clippy::too_many_arguments)]
 pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: &Metal, glow: f32, gleam: Option<f32>) -> Rect {
+    lettering(p, at, align, text, font, m.face, m.edge, m.glow, glow, gleam)
+}
+
+/// The metal somebody's own colour would be: gold for a gold, pearl for a white, and any other one from its light to its dark and back; and its edge.
+pub fn cast_in(colour: Color32) -> (Vec<(f32, Color32)>, Color32) {
+    let (r, g, b) = (colour.r() as f32, colour.g() as f32, colour.b() as f32);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    if most > 0.0 && least / most > 0.86 {
+        return (PEARL.face.to_vec(), PEARL.edge);
+    }
+    // (Its hue between orange and lemon, and a good deal of it: they were all to be gold.)
+    if r >= g && g >= b && g / r > 0.62 && g / r < 0.94 && b / r < 0.72 {
+        return (GOLD.face.to_vec(), GOLD.edge);
+    }
+    // (Bright enough to be read on the dark, whatever it was.)
+    let up = mix(colour, Color32::WHITE, ((150.0 - most) / 255.0).max(0.0));
+    let (light, dark) = (|k| mix(up, Color32::WHITE, k), |k| mix(up, Color32::BLACK, k));
+    (vec![(0.0, light(0.74)), (0.30, light(0.36)), (0.53, up), (0.57, dark(0.30)), (0.80, light(0.10)), (1.0, light(0.58))], dark(0.84))
+}
+
+/// The same, from its colours themselves.
+#[allow(clippy::too_many_arguments)]
+pub fn lettering(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, colours: &[(f32, Color32)], edge: Color32, shine: Color32, glow: f32, gleam: Option<f32>) -> Rect {
     let size = font.size;
     let ppp = p.ctx().pixels_per_point();
     let galley = p.layout_no_wrap(text.to_string(), font, Color32::WHITE);
@@ -397,7 +420,7 @@ pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: 
         for (far, a) in [(0.17, 0.028), (0.11, 0.045), (0.06, 0.07)] {
             for i in 0..12 {
                 let (s, c) = (i as f32 / 12.0 * TAU).sin_cos();
-                stamp(vec2(c, s) * size * far, m.glow.gamma_multiply(a * glow));
+                stamp(vec2(c, s) * size * far, shine.gamma_multiply(a * glow));
             }
         }
     }
@@ -405,17 +428,17 @@ pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: 
     let thin = (size * 0.022).clamp(0.7, 1.6);
     for i in 0..8 {
         let (s, c) = (i as f32 / 8.0 * TAU).sin_cos();
-        stamp(vec2(c, s) * thin, m.edge.gamma_multiply(0.5));
+        stamp(vec2(c, s) * thin, edge.gamma_multiply(0.5));
     }
     let deep = ((size * 0.055 * ppp).round() as i32).clamp(1, 7);
     for i in (1..=deep).rev() {
-        stamp(vec2(0.0, i as f32 / ppp + thin * 0.4), mix(m.edge, Color32::BLACK, 0.45 * i as f32 / deep as f32));
+        stamp(vec2(0.0, i as f32 / ppp + thin * 0.4), mix(edge, Color32::BLACK, 0.45 * i as f32 / deep as f32));
     }
     // Its face, cut across where its colour turns, and down where the gleam is.
     let high = (foot - top).max(1.0);
     let lit = if glow > 0.0 { 0.62 } else { 0.40 };
     let face = |x: f32, y: f32| {
-        let base = along(m.face, ((y - top) / high).clamp(0.0, 1.0));
+        let base = along(colours, ((y - top) / high).clamp(0.0, 1.0));
         // (The light over it, leaning as the letters' own shine does.)
         let far = x + (foot - y) * 0.35 - light();
         let base = mix(base, Color32::from_rgb(255, 255, 246), lit * streak(far, size * 0.55) + 0.3 * lit * streak(far, size * 1.7));
@@ -432,7 +455,7 @@ pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: 
     let cols = 4;
     for (q, uv) in &letters {
         let mut ys = vec![q.top()];
-        ys.extend(m.face.iter().map(|s| top + s.0 * high).filter(|y| *y > q.top() + 0.01 && *y < q.bottom() - 0.01));
+        ys.extend(colours.iter().map(|s| top + s.0 * high).filter(|y| *y > q.top() + 0.01 && *y < q.bottom() - 0.01));
         ys.push(q.bottom());
         let first = mesh.vertices.len() as u32;
         for y in &ys {
@@ -453,6 +476,28 @@ pub fn metal(p: &Painter, at: Pos2, align: Align2, text: &str, font: FontId, m: 
     }
     p.add(Shape::mesh(mesh));
     where_it_is
+}
+
+/// The casino's own gold coin, `r` to its edge, turning over in the air (`spin`: how far, in radians) and leaning (`lean`), so `solid`. Whether its picture's there
+/// yet.
+pub fn coin(p: &Painter, c: Pos2, r: f32, spin: f32, lean: f32, solid: f32) -> bool {
+    const ACROSS: u32 = 8;
+    const FRAMES: u32 = 16;
+    // (Its pictures no bigger than they're drawn, or it's all sparkles.)
+    let Some(t) = super::pics::tex(p.ctx(), "coin", (r * 2.06 * ACROSS as f32) as u32) else { return false };
+    let i = ((spin / std::f32::consts::PI).rem_euclid(1.0) * FRAMES as f32) as u32 % FRAMES;
+    let cell = vec2(1.0 / ACROSS as f32, 1.0 / (FRAMES / ACROSS) as f32);
+    let uv = Rect::from_min_size(pos2((i % ACROSS) as f32 * cell.x, (i / ACROSS) as f32 * cell.y), cell).shrink2(cell * 0.006);
+    let (s, co) = lean.sin_cos();
+    let mut m = egui::Mesh::with_texture(t.id());
+    for (x, y) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+        let d = vec2(x * 2.0 - 1.0, y * 2.0 - 1.0) * r * 1.03;
+        m.vertices.push(egui::epaint::Vertex { pos: c + vec2(d.x * co - d.y * s, d.x * s + d.y * co), uv: uv.min + vec2(x, y) * uv.size(), color: Color32::WHITE.gamma_multiply(solid) });
+    }
+    m.add_triangle(0, 1, 2);
+    m.add_triangle(0, 2, 3);
+    p.add(Shape::mesh(m));
+    true
 }
 
 /// How far a gleam's got: across in a second, every `every` seconds, `off` into it (none while it's away).

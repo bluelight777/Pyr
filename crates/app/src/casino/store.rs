@@ -126,6 +126,8 @@ pub struct StoreUi {
     /// What was pressed last to have it, and when: a double click isn't two. And what's pressed till then isn't meant for what's under it (a stage just shut).
     pressed: Option<(Good, Instant)>,
     deaf_till: Option<Instant>,
+    /// Which windows are up, and since when they've been those.
+    up: ([Option<Good>; 3], Option<Instant>),
     /// What's being opened.
     pub(super) stage: Option<super::opening::Stage>,
     /// All that may be in one of them; a look being looked at; what I hadn't the Lux for.
@@ -168,9 +170,25 @@ impl StoreUi {
         self.here = here;
     }
 
-    /// Whether a click on `g` is one to be heard: not the second of two, nor one that was on its way as a stage was shut.
+    /// Which windows are up now (told each frame).
+    fn windows(&mut self, now: Instant) {
+        let up = [self.odds, self.look.map(Good::Look), self.short];
+        if up != self.up.0 {
+            // (One that's shut leaves what was under it, and that's been there.)
+            let came = up.iter().zip(&self.up.0).any(|(now, was)| now.is_some() && now != was);
+            self.up = (up, if came { Some(now) } else { self.up.1 });
+        }
+    }
+
+    /// A window has only just come up: whatever's pressed was meant for what brought it, twice. (Short of a chest, the second of two clicks was on a bundle for
+    /// $20, or beside the window, and shut it: nothing seemed to have happened at all.)
+    fn just_up(&self, now: Instant) -> bool {
+        self.up.1.is_some_and(|t| now.duration_since(t) < TWICE)
+    }
+
+    /// Whether a click on `g` is one to be heard: not the second of two, nor one that was on its way as a stage was shut, or as a window came up.
     fn heard(&mut self, g: Good, now: Instant) -> bool {
-        if self.deaf_till.is_some_and(|t| now < t) || self.pressed.is_some_and(|(p, at)| p == g && now.duration_since(at) < TWICE) {
+        if self.just_up(now) || self.deaf_till.is_some_and(|t| now < t) || self.pressed.is_some_and(|(p, at)| p == g && now.duration_since(at) < TWICE) {
             return false;
         }
         self.pressed = Some((g, now));
@@ -769,6 +787,7 @@ impl PyrApp {
             self.have(s, v, g);
         } else if resp.on_hover_text("Everything that may be in it, and how often").clicked() {
             self.poker.casino.store.odds = Some(g);
+            self.poker.casino.store.windows(Instant::now());
         }
     }
 
@@ -881,6 +900,7 @@ impl PyrApp {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, c.name));
         if resp.clicked() {
             self.poker.casino.store.look = Some(ware);
+            self.poker.casino.store.windows(Instant::now());
         }
     }
 
@@ -944,6 +964,7 @@ impl PyrApp {
             && v.purse.lux < n
         {
             st.short = Some(g);
+            st.windows(Instant::now());
             self.poker.casino.sound_in(0.0, Cue::Check, 0.0, 0.5);
             return;
         }
@@ -1023,6 +1044,7 @@ impl PyrApp {
         self.odds_window(ctx, s, &v, whole);
         self.look_window(ctx, s, &v, whole);
         self.short_window(ctx, s, &v, whole);
+        self.poker.casino.store.windows(Instant::now());
     }
 
     /// All that may be in one of them, and how often.
@@ -1056,7 +1078,7 @@ impl PyrApp {
             p.galley(pos2(r.left(), y - each / 2.0 + 10.0), words, look::QUIET);
             buy = price_button(ui, Rect::from_min_max(pos2(r.center().x - 120.0, r.bottom() - 48.0), pos2(r.center().x + 120.0, r.bottom())), "from odds", "Open", in_lux(v, g)).clicked();
         });
-        if !open {
+        if !open && !self.poker.casino.store.just_up(Instant::now()) {
             self.poker.casino.store.odds = None;
         }
         if buy {
@@ -1072,7 +1094,7 @@ impl PyrApp {
         let have = me.as_ref().is_some_and(|m| m.unlocked.iter().any(|u| u == ware.id));
         // (Which deck I see cards in is my own Pyr's to know.)
         let deck = c.kind == Kind::Deck;
-        let on = if deck { self.poker.faces.here(me.as_ref()) == cards::Faces::Houses } else { me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == ware.id) };
+        let on = self.has_on(s, c.id, c.kind);
         let who = self.worn_by(s);
         let won = (!have && matches!(c.unlock, Unlock::Achievement("four_houses"))).then(|| me.as_ref().and_then(|m| m.flushes).unwrap_or(0));
         let (mut buy, mut wear, anim) = (false, false, self.ui.anim_on);
@@ -1109,20 +1131,33 @@ impl PyrApp {
                 ui.ctx().request_repaint_after(super::pace::PACE);
             }
         });
-        if !open {
+        if !open && !self.poker.casino.store.just_up(Instant::now()) {
             self.poker.casino.store.look = None;
         }
-        if wear && deck {
-            self.poker.faces = cards::Faces::Houses;
-            self.poker.casino.deck_set = Some((self.poker.four_color, self.poker.faces));
-            self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
-        } else if wear {
-            self.engine.poker(&s.key, ToServer::Equip { id: ware.id.into() });
-            self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
+        if wear {
+            self.wear(s, c.id, c.kind);
         }
         if buy {
             self.have(s, v, Good::Look(ware));
         }
+    }
+
+    /// Whether I've a look on, or am playing with it.
+    pub(super) fn has_on(&self, s: &ServerView, id: &str, kind: Kind) -> bool {
+        let me = s.poker.me.as_ref();
+        if kind == Kind::Deck { self.poker.faces.here(me) == cards::Faces::Houses } else { me.is_some_and(|m| super::pages::wearing(m, kind) == id) }
+    }
+
+    /// Puts a look on, or plays with it: a deck's my own Pyr's to see, and everything else the server's to know. (Out of a chest the Four Houses were asked of the
+    /// server, which has no such thing to put on anybody: "Play with it" did nothing.)
+    pub(super) fn wear(&mut self, s: &ServerView, id: &str, kind: Kind) {
+        if kind == Kind::Deck {
+            self.poker.faces = cards::Faces::Houses;
+            self.poker.casino.deck_set = Some((self.poker.four_color, self.poker.faces));
+        } else {
+            self.engine.poker(&s.key, ToServer::Equip { id: id.into() });
+        }
+        self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
     }
 
     /// Not enough Lux for it: how much more it takes, and the smallest bundle that covers that; or all of them, to go by.
@@ -1153,6 +1188,8 @@ impl PyrApp {
             all = look::dark_button(ui, Rect::from_center_size(pos2(r.center().x, r.bottom() - 17.0), vec2(190.0, 34.0)), "all the bundles", "See every bundle", 15.0).clicked();
         });
         let st = &mut self.poker.casino.store;
+        let early = st.just_up(Instant::now());
+        let (open, all) = (open || early, all && !early);
         if !open || all {
             st.short = None;
         }
@@ -1214,6 +1251,16 @@ mod tests {
         assert_eq!(may_words(May::Look(Rarity::Epic)).0, "An Epic look");
     }
 
+    /// A look is put on in one place, which knows that a deck isn't the server's to put on anybody: asked of it out of a chest, nothing happened.
+    #[test]
+    fn a_look_is_put_on_in_one_place() {
+        let code = [include_str!("store.rs"), include_str!("opening.rs"), include_str!("album.rs")];
+        let asked = concat!("ToServer::", "Equip");
+        assert_eq!(code.map(|c| c.matches(asked).count()), [1, 0, 0]);
+        let wear = &code[0][code[0].find("fn wear(").unwrap()..];
+        assert!(wear.find(asked).unwrap() < wear.find("\n    }\n").unwrap());
+    }
+
     /// A second click on the same thing right after the first is the same one, and nothing's bought by a click that was meant for a stage that's just shut; and
     /// what's open on one server isn't on another.
     #[test]
@@ -1227,6 +1274,23 @@ mod tests {
         assert!(st.heard(Good::Chest(2), t + ms(1_200)));
         st.stage_shut(t + ms(3_000));
         assert!(!st.heard(Good::Chips(0), t + ms(3_200)) && st.heard(Good::Chips(0), t + ms(3_400)));
+        // (Nor by the second of two that brought a window up, whatever that one's on: one shut leaves what was there before it, and that may be pressed at once.)
+        let t = t + ms(10_000);
+        st.look = Some(&WARES[0]);
+        st.windows(t);
+        assert!(st.just_up(t + ms(300)) && !st.heard(Good::Look(&WARES[0]), t + ms(300)) && st.heard(Good::Look(&WARES[0]), t + ms(700)));
+        st.short = Some(Good::Look(&WARES[0]));
+        st.windows(t + ms(700));
+        assert!(!st.heard(Good::Lux(1), t + ms(950)), "a bundle that was only where the pointer was");
+        st.windows(t + ms(1_400));
+        st.short = None;
+        st.windows(t + ms(2_000));
+        assert!(!st.just_up(t + ms(2_010)) && st.heard(Good::Look(&WARES[0]), t + ms(2_010)));
+        st.look = None;
+        st.windows(t + ms(3_000));
+        st.look = Some(&WARES[0]);
+        st.windows(t + ms(3_100));
+        assert!(st.just_up(t + ms(3_200)), "the same one, up again");
         st.stage = Some(super::super::opening::Stage::new(Good::Chest(0), Default::default()));
         st.at("a", true);
         assert!(st.opening() && st.here);

@@ -463,6 +463,10 @@ fn rays(p: &egui::Painter, c: Pos2, area: Rect, w: f32, color: Color32, a: f32, 
 
 /// A gold coin, turning (`spin`) as it flies: a bright rim, a ring inside it, a glint.
 fn coin(p: &egui::Painter, c: Pos2, r: f32, spin: f32, a: f32) {
+    // (0.16.32: the casino's own, as it is. This is how it was drawn, for the moment before its picture's read.)
+    if super::look::coin(p, c, r * 1.12, spin, (spin * 0.37).sin() * 0.7, a) {
+        return;
+    }
     let k = spin.cos().abs().max(0.14);
     let e = |c, rx: f32, ry: f32, col| egui::epaint::EllipseShape::filled(c, vec2(rx, ry), col);
     p.add(e(c + vec2(0.0, r * 0.08), r * k, r, faded(Color32::from_rgb(0xa8, 0x6c, 0x0c), a)));

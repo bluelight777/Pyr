@@ -303,6 +303,7 @@ mod tests {
         // all of them.)
         let all = [Item::Store, Item::Split, Item::Size, Item::Keys, Item::Fairness];
         let fewer = [Item::Store, Item::Split, Item::Size, Item::Fairness];
+        let fewest = [Item::Store, Item::Split, Item::Size];
         let _ = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
             for i in owner.iter().chain(&all) {
@@ -310,9 +311,10 @@ mod tests {
             }
             titles = p.layout_no_wrap("PYR CASINO".into(), theme::display_font("anton", 21.0), Color32::WHITE).size().x;
         });
-        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[2..]), (l, &all[1..])]).chain([(&owner, &all[..]), (&owner, &fewer[..]), (&player, &all[..])]) {
+        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[2..]), (l, &all[1..])]).chain([(&owner, &all[..]), (&owner, &fewer[..]), (&owner, &fewest[..]), (&player, &all[..])]) {
             let mut before = (false, false);
-            for w in ((room_for(left.len() + right.len()).ceil() as usize).max(640)..1600).step_by(5) {
+            // (From the narrowest a page is: a quarter of the smallest there's room for four on.)
+            for w in ((room_for(left.len() + right.len()).ceil() as usize).max(600)..1600).step_by(5) {
                 let bar = Rect::from_min_size(pos2(240.0, 30.0), vec2(w as f32, BAR_H));
                 let plan = layout(bar, left, right, |i| names[&(i as u8)]);
                 assert_eq!(plan.buttons.len(), left.len() + right.len());
@@ -341,6 +343,7 @@ mod tests {
             }
             assert_eq!(before, (true, true));
         }
+        assert!(room_for(owner.len() + fewest.len()) <= 600.0, "whoever runs the casino has a page it doesn't fit on");
     }
 }
 
