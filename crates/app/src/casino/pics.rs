@@ -220,6 +220,7 @@ const PICS: &[(&str, &[u8])] = pics![
     "store-lux0",
     "store-lux1",
     "store-lux2",
+    "store-lux3",
 ];
 
 enum Slot {

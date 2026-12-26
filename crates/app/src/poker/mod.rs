@@ -140,6 +140,11 @@ pub struct PokerUi {
     pub odds: Option<(String, f64)>,
     /// Being worked out (off the screen's thread): what for, and where it comes back.
     pub odds_job: Option<(String, std::sync::mpsc::Receiver<f64>)>,
+    /// An all-in with everybody's cards face up (0.16.32): what each of them wins of it, by the cards it was worked out for, and that being worked out; and
+    /// whose is what now, by seat.
+    pub shares: Option<(String, Vec<f64>)>,
+    pub shares_job: Option<(String, std::sync::mpsc::Receiver<Vec<f64>>)>,
+    pub shares_now: Vec<(usize, f64)>,
     /// A tournament's word over the table (where I finished, a new table): (text, since).
     pub banner: Option<(String, Instant)>,
     /// What's just been earned or sent me, a plate each (0.16.29).
@@ -592,8 +597,12 @@ impl PyrApp {
         if self.can_split() {
             right.insert(0, Item::Split);
         }
-        if store && bar.width() >= menubar::STORE_FROM {
+        if store {
             right.insert(0, Item::Store);
+            // (On the narrowest it's there in Keys' place: whoever has the casino at twice its size, or four of it, has a way in too.)
+            if bar.width() < menubar::room_for(left.len() + right.len()) {
+                right.retain(|i| *i != Item::Keys);
+            }
         }
         let out = menubar::bar(ui, bar, &left, &right, on, open);
         if out.near == Some(Item::Store) {

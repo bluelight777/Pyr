@@ -791,9 +791,12 @@ pub(super) fn wearing(me: &RecordView, kind: Kind) -> &str {
 pub(super) const SUITS: [&str; 4] = ["clubs", "diamonds", "hearts", "spades"];
 pub(super) const LIT: [Color32; 4] = [Color32::from_rgb(0x4c, 0xd0, 0x7d), Color32::from_rgb(0xff, 0xb5, 0x4a), Color32::from_rgb(0xff, 0x5a, 0x5f), Color32::from_rgb(0xe8, 0xec, 0xf6)];
 
+/// How wide the four of them are side by side.
+pub(super) const FOUR_SUITS: f32 = 100.0;
+
 /// The four suits side by side, their right edge's middle at `to`: the ones I've won with a flush in lit, the rest still to win. Where they begin.
-fn four_suits(p: &egui::Painter, to: Pos2, got: u8) -> f32 {
-    const EACH: f32 = 25.0;
+pub(super) fn four_suits(p: &egui::Painter, to: Pos2, got: u8) -> f32 {
+    const EACH: f32 = FOUR_SUITS / 4.0;
     for (i, suit) in [0u8, 1, 2, 3].into_iter().enumerate() {
         let c = pos2(to.x - EACH / 2.0 - i as f32 * EACH, to.y);
         let at = Rect::from_center_size(c, vec2(18.0, 18.0));
@@ -805,7 +808,7 @@ fn four_suits(p: &egui::Painter, to: Pos2, got: u8) -> f32 {
             cards::suit(p, at, suit, Color32::from_white_alpha(84));
         }
     }
-    to.x - 4.0 * EACH
+    to.x - FOUR_SUITS
 }
 
 /// Which suits I've still to win with a flush in.

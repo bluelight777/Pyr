@@ -508,8 +508,8 @@ impl PyrApp {
                 } else if let Some(c) = progress::cosmetic(id) {
                     let on = s.poker.me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == c.id);
                     if on {
-                        p.text(row.center(), Align2::CENTER_CENTER, "You're wearing it", theme::font(14.0), col::WIN.gamma_multiply(k));
-                    } else if look::dark_button(ui, row, ("wear", c.id), "Put it on", 14.5).clicked() {
+                        p.text(row.center(), Align2::CENTER_CENTER, super::store::put_on(c.kind).1, theme::font(14.0), col::WIN.gamma_multiply(k));
+                    } else if look::dark_button(ui, row, ("wear", c.id), super::store::put_on(c.kind).0, 14.5).clicked() {
                         self.engine.poker(&s.key, ToServer::Equip { id: c.id.into() });
                         self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
                     }

@@ -14,7 +14,7 @@ use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::avatars::{self, Avatar};
 use pyr_poker::net::{RecordView, ToServer};
-use pyr_poker::progress::{self, Kind};
+use pyr_poker::progress::{self, Kind, Unlock};
 use pyr_poker::store::{self, CHIPS, Case, Finish, Good, LUX, May, Price, Rarity, StoreView, WARES, Ware};
 
 use super::lobby::{self, GAP, SIDE, fitted, part_head};
@@ -275,7 +275,8 @@ pub(super) fn dress(g: Good) -> (&'static str, Color32, &'static Metal) {
         Good::Chips(_) => ("store-chips2", col::GOLD, &look::GOLD),
         Good::Lux(0) => ("store-lux0", VIOLET, &CRYSTAL),
         Good::Lux(1) => ("store-lux1", VIOLET, &CRYSTAL),
-        Good::Lux(_) => ("store-lux2", VIOLET, &CRYSTAL),
+        Good::Lux(2) => ("store-lux2", VIOLET, &CRYSTAL),
+        Good::Lux(_) => ("store-lux3", VIOLET, &CRYSTAL),
         Good::Look(w) => ("", tint(w.rarity), &look::GOLD),
     }
 }
@@ -466,6 +467,14 @@ fn kind_does(k: Kind) -> &'static str {
     }
 }
 
+/// What it's put on with, and what's said once it is: a deck isn't worn.
+pub(super) fn put_on(k: Kind) -> (&'static str, &'static str) {
+    match k {
+        Kind::Fire | Kind::Light | Kind::Frame => ("Put it on", "You're wearing it"),
+        Kind::CardBack | Kind::Chips | Kind::Felt | Kind::Deck => ("Play with it", "You're playing with it"),
+    }
+}
+
 /// The same for a whole shelf of them.
 fn shelf_name(k: Option<Kind>) -> &'static str {
     match k {
@@ -490,16 +499,19 @@ fn on_the_shelf(k: Option<Kind>) -> Vec<&'static Ware> {
 }
 
 /// The least a look's card on the shelf is wide; and how high its velvet is, and all of it, when it's `w` wide.
-const LOOK: f32 = 196.0;
+const LOOK: f32 = 190.0;
 
 fn look_high(w: f32) -> (f32, f32) {
     let velvet = (w * 0.68).clamp(122.0, 172.0);
     (velvet, velvet + 88.0)
 }
 
-/// How many looks go side by side on a page with `w` for them, and how wide each is: the row's filled, but for a shelf with only a few.
+/// How many looks go side by side on a page with `w` for them, and how wide each is: as many as there's room for, or a few less where the last row's fuller
+/// that way (of twenty-one by fives, the last was one by itself). A shelf with only a few has them no bigger than that.
 fn looks_across(w: f32, n: usize) -> (usize, f32) {
-    let per = ((w + GAP) / (LOOK + GAP)).floor().max(2.0) as usize;
+    let most = ((w + GAP) / (LOOK + GAP)).floor().max(2.0) as usize;
+    let missing = |per: usize| (per - n % per) % per;
+    let per = if n <= most { most } else { ((2 * most).div_ceil(3).max(2)..=most).rev().min_by_key(|p| missing(*p)).unwrap_or(most) };
     let wide = (w - (per - 1) as f32 * GAP) / per as f32;
     (per, if n >= per { wide } else { wide.min(LOOK * 1.2) })
 }
@@ -576,12 +588,15 @@ impl PyrApp {
             let per = ((w + GAP) / (least + GAP)).floor().clamp(1.0, n as f32);
             (w - (per - 1.0) * GAP) / per
         };
-        let (case, bundle) = (of(250.0, 3), of(230.0, 3));
+        let case = of(250.0, 3);
         for g in Good::all().filter(|g| !matches!(g, Good::Look(_))) {
             let (velvet, shape) = match g {
                 Good::Chest(_) => (vec2(case - 16.0, velvet_high(case)), 1.0),
                 Good::Pack(_) => (vec2(case - 16.0, velvet_high(case)), 0.75),
-                _ => (vec2(bundle - 16.0, bundle_high(bundle)), 1.0),
+                _ => {
+                    let bundle = of(230.0, if matches!(g, Good::Lux(_)) { LUX.len() } else { CHIPS.len() });
+                    (vec2(bundle - 16.0, bundle_high(bundle)), 1.0)
+                }
             };
             sharp::ready(p, dress(g).0, (0, 1), Rect::from_center_size(Pos2::ZERO, on_it(velvet, shape)), (0.5, 0.5));
         }
@@ -594,13 +609,18 @@ impl PyrApp {
             let p = ui.painter().clone();
             let t = ui.input(|i| i.time);
             self.backdrop(&p, "store-hero", r, (0.5, 0.5), 2.333, Color32::from_rgb(9, 6, 9));
+            // (As wide as it is, wherever there's room; and never over what I have, under it.)
+            let g = lobby::whole(&p, &VAULT, theme::font(16.0), col::TEXT, vault_words(r.width()), 2);
+            // (The picture's dark for the words on its left. Where they go further than that, on a narrow page, so does the dark.)
+            let end = (28.0 + g.size().x + 90.0) / r.width();
+            if end > 0.55 {
+                look::fill(&p, r, ROUND, 24, |u, _| Color32::from_black_alpha((200.0 * (1.0 - (u / end.min(1.0)).powi(4)).clamp(0.0, 1.0)) as u8));
+            }
             radial(&p.with_clip_rect(r.shrink(3.0).intersect(p.clip_rect())), r.left_top() + vec2(80.0, 30.0), 260.0, looks::added(VIOLET, 0.16), Color32::TRANSPARENT);
             look::gold_rim(&p, r, ROUND, 1.5, 0.35);
             let x = r.left() + 28.0;
             p.text(pos2(x, r.top() + 30.0), Align2::LEFT_CENTER, "PYR CASINO STORE", theme::display_font("bebas", 18.0), mix(VIOLET, Color32::WHITE, 0.45));
             look::metal(&p, pos2(x, r.top() + 72.0), Align2::LEFT_CENTER, "THE VAULT", theme::display_font("anton", 50.0), &look::GOLD, 0.8, look::gleam(t, 7.0, 0.0));
-            // (As wide as it is, wherever there's room; and never over what I have, under it.)
-            let g = lobby::whole(&p, &VAULT, theme::font(16.0), col::TEXT, vault_words(r.width()), 2);
             p.galley(pos2(x, r.top() + 106.0), g, col::TEXT);
             // What I have.
             let y = r.bottom() - 92.0;
@@ -817,9 +837,11 @@ impl PyrApp {
         let high = look_high(wide).1;
         let me = s.poker.me.clone();
         for row in these.chunks(per) {
+            // (The last of several rows is in the middle, if it isn't full.)
+            let aside = if these.len() > per { (per - row.len()) as f32 * (wide + GAP) / 2.0 } else { 0.0 };
             room(ui, high, |ui, r| {
                 for (k, ware) in row.iter().enumerate() {
-                    self.look_card(ui, s, v, me.as_ref(), ware, Rect::from_min_size(r.min + vec2(k as f32 * (wide + GAP), 0.0), vec2(wide, high)));
+                    self.look_card(ui, s, v, me.as_ref(), ware, Rect::from_min_size(r.min + vec2(aside + k as f32 * (wide + GAP), 0.0), vec2(wide, high)));
                 }
             });
             ui.add_space(GAP);
@@ -1052,11 +1074,12 @@ impl PyrApp {
         let deck = c.kind == Kind::Deck;
         let on = if deck { self.poker.faces.here(me.as_ref()) == cards::Faces::Houses } else { me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == ware.id) };
         let who = self.worn_by(s);
+        let won = (!have && matches!(c.unlock, Unlock::Achievement("four_houses"))).then(|| me.as_ref().and_then(|m| m.flushes).unwrap_or(0));
         let (mut buy, mut wear, anim) = (false, false, self.ui.anim_on);
         let open = look::window(ctx, whole, "store-look", vec2(600.0, 560.0), &c.name.to_uppercase(), &format!("{} {}", ware.rarity.name(), kind_name(c.kind).to_lowercase()), |ui, r| {
             let p = ui.painter().clone();
             let (t, colour) = (ui.input(|i| i.time) as f32, tint(ware.rarity));
-            let stage = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 106.0));
+            let stage = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - if won.is_some() { 130.0 } else { 106.0 }));
             look::fill(&p, stage, 14.0, 12, |x, y| {
                 let d = ((x - 0.5).powi(2) * 1.2 + (y - 0.60).powi(2)).sqrt() * 1.6;
                 mix(mix(colour, Color32::BLACK, 0.70), Color32::from_rgb(7, 4, 7), d.min(1.0))
@@ -1064,12 +1087,20 @@ impl PyrApp {
             look::rim(&p, stage, 14.0, 1.0, |_, _, _| mix(colour, Color32::BLACK, 0.45));
             look_shown(&p.with_clip_rect(stage.shrink(1.0).intersect(p.clip_rect())), stage.shrink(8.0), ware.id, who, 1.0, t);
             let does = fitted(&p, kind_does(c.kind), theme::font(16.0), look::SAID, r.width(), 1);
-            p.galley(pos2(r.center().x - does.size().x / 2.0, r.bottom() - 82.0 - does.size().y / 2.0), does, look::SAID);
+            p.galley(pos2(r.center().x - does.size().x / 2.0, stage.bottom() + 24.0 - does.size().y / 2.0), does, look::SAID);
+            // (The deck that can be won says so where it's sold, with the suits I've won already.)
+            if let Some(got) = won {
+                let y = stage.bottom() + 50.0;
+                let how = p.layout_no_wrap("Or win it with a flush in every suit".into(), theme::font(15.0), col::GOLD2);
+                let all = how.size().x + 14.0 + super::pages::FOUR_SUITS;
+                p.galley(pos2(r.center().x - all / 2.0, y - how.size().y / 2.0), how, col::GOLD2);
+                super::pages::four_suits(&p, pos2(r.center().x + all / 2.0, y), got);
+            }
             let b = Rect::from_min_max(pos2(r.center().x - 130.0, r.bottom() - 52.0), pos2(r.center().x + 130.0, r.bottom() - 2.0));
             if on {
-                p.text(b.center(), Align2::CENTER_CENTER, "You're wearing it", theme::bold_font(17.0), col::WIN);
+                p.text(b.center(), Align2::CENTER_CENTER, put_on(c.kind).1, theme::bold_font(17.0), col::WIN);
             } else if have {
-                wear = look::gold_button(ui, b, "wear", "Put it on", 18.0).clicked();
+                wear = look::gold_button(ui, b, "wear", put_on(c.kind).0, 18.0).clicked();
             } else {
                 buy = price_button(ui, b, "look", "Get it", in_lux(v, Good::Look(ware))).clicked();
             }
@@ -1094,7 +1125,7 @@ impl PyrApp {
         }
     }
 
-    /// Not enough Lux for it: how much more it takes, and the bundle that covers that.
+    /// Not enough Lux for it: how much more it takes, and the smallest bundle that covers that; or all of them, to go by.
     fn short_window(&mut self, ctx: &egui::Context, s: &ServerView, v: &StoreView, whole: Rect) {
         let Some(g) = self.poker.casino.store.short else { return };
         let short = in_lux(v, g).saturating_sub(v.purse.lux);
@@ -1109,19 +1140,24 @@ impl PyrApp {
             Good::Chips(i) => format!("{} chips", chips_text(CHIPS[i].1)),
             g => g.opened().map_or("It", |o| o.name).to_string(),
         };
-        let mut get = false;
-        let open = look::window(ctx, whole, "store-short", vec2(480.0, 420.0), &format!("{} LUX SHORT", chips_text(short)), &format!("{what} takes {}, and you have {}", chips_text(in_lux(v, g)), chips_text(v.purse.lux)), |ui, r| {
+        let (mut get, mut all) = (false, false);
+        let open = look::window(ctx, whole, "store-short", vec2(480.0, 470.0), &format!("{} LUX SHORT", chips_text(short)), &format!("{what}: {} Lux. You have {}.", chips_text(in_lux(v, g)), chips_text(v.purse.lux)), |ui, r| {
             let p = ui.painter().clone();
             let t = ui.input(|i| i.time) as f32;
-            let velvet = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 76.0));
+            let velvet = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 144.0));
             on_velvet(&p, velvet, dress(Good::Lux(i)).0, 1.0, VIOLET, 0.6, t);
             let name = format!("{}: {}", heap(LUX[i].0, "Lux"), chips_text(LUX[i].1));
-            p.text(pos2(velvet.center().x, velvet.bottom() - 16.0), Align2::CENTER_CENTER, name, theme::bold_font(16.0), ICE);
-            let b = Rect::from_min_max(pos2(r.center().x - 130.0, r.bottom() - 54.0), pos2(r.center().x + 130.0, r.bottom()));
+            p.text(pos2(velvet.center().x, velvet.bottom() + 20.0), Align2::CENTER_CENTER, name, theme::bold_font(17.0), ICE);
+            let b = Rect::from_min_max(pos2(r.center().x - 130.0, r.bottom() - 102.0), pos2(r.center().x + 130.0, r.bottom() - 48.0));
             get = look::action(ui, b, "short", &dollars(LUX[i].2), Some("a test: nothing's charged"), col::GOLD, true);
+            all = look::dark_button(ui, Rect::from_center_size(pos2(r.center().x, r.bottom() - 17.0), vec2(190.0, 34.0)), "all the bundles", "See every bundle", 15.0).clicked();
         });
-        if !open {
-            self.poker.casino.store.short = None;
+        let st = &mut self.poker.casino.store;
+        if !open || all {
+            st.short = None;
+        }
+        if all {
+            (st.look, st.odds, st.to) = (None, None, Some(Part::Lux));
         }
         if get {
             self.have(s, v, Good::Lux(i));
@@ -1140,9 +1176,9 @@ const VAULT: [&str; 3] = [
     "Chests, cards and looks.\nNone of them helps anybody win.",
 ];
 
-/// How wide the words at the top of the vault may be, in one that's `w` wide: all of a line where there's room, and else what there is.
+/// How wide the words at the top of the vault may be, in one that's `w` wide: the dark part of its picture (they ran over the door and the chest, on a narrow page).
 fn vault_words(w: f32) -> f32 {
-    (w * 0.44).max(520.0).min(w - 56.0)
+    (w * 0.44).max(260.0).min(w - 56.0)
 }
 
 /// How high each of `n` rows of what may be in one is, in a window with `h` for them, the `words` under them and the button.
@@ -1209,6 +1245,8 @@ mod tests {
             for w in (364..1_700).step_by(12).map(|w| w as f32) {
                 let g = lobby::whole(&p, &VAULT, theme::font(16.0), col::TEXT, vault_words(w), 2);
                 assert!(g.rows.len() == 2 && g.size().x <= w - 56.0 && g.size().y < 46.0, "{w}: {:?} in {}", g.size(), g.rows.len());
+                // (The chest begins half way across, and the door a little before that.)
+                assert!(w < 580.0 || 28.0 + g.size().x < 0.49 * w, "{w}: the words end at {}", 28.0 + g.size().x);
             }
         });
         for (h, words) in [(266.0f32, 60.0f32), (300.0, 60.0), (380.0, 60.0), (470.0, 40.0)] {
@@ -1223,7 +1261,7 @@ mod tests {
     /// A tenth more is a tenth more.
     #[test]
     fn more_lux_is_as_much_more_as_it_says() {
-        assert_eq!([0, 1, 2].map(more_for_it), [0, 10, 20]);
+        assert_eq!([0, 1, 2, 3].map(more_for_it), [0, 10, 15, 20]);
         for (i, l) in LUX.iter().enumerate() {
             assert!(l.1 * LUX[0].2 * 100 >= LUX[0].1 * l.2 * (100 + more_for_it(i)), "{}", l.0);
         }
@@ -1233,7 +1271,7 @@ mod tests {
     #[test]
     fn heaps_are_called_what_they_are() {
         let all: Vec<String> = CHIPS.iter().map(|c| heap(c.0, "chips")).chain(LUX.iter().map(|l| heap(l.0, "Lux"))).collect();
-        assert_eq!(all, ["A stack of chips", "Towers of chips", "A mountain of chips", "A pouch of Lux", "A casket of Lux", "A vault of Lux"]);
+        assert_eq!(all, ["A stack of chips", "Towers of chips", "A mountain of chips", "A pouch of Lux", "A casket of Lux", "A strongbox of Lux", "A vault of Lux"]);
     }
 
     /// The looks fill their rows on any page, none of them narrower than it can be read; what each kind is and does fits the card and the window it's said in.
@@ -1243,8 +1281,9 @@ mod tests {
             let (per, wide) = looks_across(w, WARES.len());
             assert!((per as f32 * (wide + GAP) - GAP - w).abs() < 0.1 && wide >= LOOK.min((w - GAP) / 2.0), "{w}: {per} of {wide}");
         }
-        // (The page in Pyr's window as it first opens, and as wide as mine: whole rows of all twenty.)
-        assert_eq!([1_232.0, 2_190.0].map(|w| looks_across(w, 20).0), [5, 10]);
+        // (The page in Pyr's window as it first opens: the six Legendary ones in a row, and the six Epic ones. As wide as mine, and in half of that: whole rows
+        // of all twenty-one.)
+        assert_eq!([1_232.0, 2_190.0, 900.0].map(|w| looks_across(w, WARES.len()).0), [6, 7, 3]);
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let _ = ctx.run(Default::default(), |_| {});
@@ -1262,8 +1301,9 @@ mod tests {
     /// The bundle offered covers what's short, and isn't bigger than it takes; more for a dollar is said only where it's so.
     #[test]
     fn the_bundle_covers_it() {
-        assert_eq!([1, 500, 501, 1_100, 1_101, 60_000].map(enough), [0, 0, 1, 1, 2, 2]);
-        assert_eq!([0, 1, 2].map(more_for_it), [0, 10, 20]);
+        assert_eq!([1, 500, 501, 1_100, 1_101, 2_300, 2_301, 60_000].map(enough), [0, 0, 1, 1, 2, 2, 3, 3]);
+        // (Nobody who wants one look is shown the biggest there is, however little they have.)
+        assert!(WARES.iter().all(|w| enough(w.rarity.price()) < LUX.len() - 1));
         assert_eq!((dollars(499), dollars(4_999), dollars(5)), ("$4.99".into(), "$49.99".into(), "$0.05".into()));
     }
 

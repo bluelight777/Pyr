@@ -692,6 +692,10 @@ only the first time, and adds to the Keeper's list after.
     turned over the rarest last, each held back longer as it's rarer. A click goes on to the next moment of it. Where a film can't be played its picture's lit
     from inside. Its sounds are made here (`Cue::StoreChest` and the rest).
   - The album (`casino::album`): all 65 of Emberwick's people, a company to a row, those not met yet in the dark.
+  - Four bundles of Lux, the Strongbox (2,300 for $20) between the Casket and the Vault: one Legendary look takes 1,800, and whoever was short of that was shown the
+    $50 one. "See every bundle" is in that window too, and the deck that can be won says so where it's sold, with the suits won already.
+  - It's on the bar however narrow that is (a quarter of the page, the casino at 200%), in Keys' place if it must be. The looks go six to a row where there's
+    room for that: the Legendary ones, the Epic ones, and nobody by themselves in the last.
 - **Looks that move** (`poker::looks`): five fires to burn in all in, five lights to win in (the Northern Lights, a phoenix's wings), three rings that aren't still;
   three card backs, two sets of chips and four cloths with them. An older Pyr sees everybody's own in their place.
 - **What two outside readers found** in it (Dec 25), each followed through the code first, each with a test:
@@ -704,7 +708,13 @@ only the first time, and adds to the Keeper's list after.
   - Game Masters and Ambassadors could give the store's looks away; every server's owner was let in (it's the casino's own, at home, while it's a test).
   - A stage left up went along to another server, and lay over a poker table that opened by itself. It's over the casino's own pages alone.
   - The chest's sound was ahead of its lid; the words at the top of the vault ran over the Lux on a narrow page; "10% more" was 9.89%.
-- **At the tables**: a pot won with a flush in a suit that's new to me is said, with what's left to win for the Four Houses (`news::of_flushes`). A table's cloth is
+- **An all-in has its odds** (`bots::shares`, `PokerUi::shares_now`): once the cards are up and there's nothing left to bet, how often each of them wins it from here
+  is by their chips, "ALL IN 30%", and goes to what the next card makes of it, as a match on television has it. Counted from every board there can still be (from
+  the flop on; 20,000 dealt before it), off the drawing's thread. My own meter says the same: it had gone on with my chance against anybody's cards,
+  though theirs were on the table; and once a hand's over it says what I had, where it had stood at "73% to win" after I'd lost.
+  - What somebody has is said by the cards that have turned over (`board_seen`): "Three of a Kind, Jacks" was under whoever had the other two while the jack was
+    still face down. "+20" is beside me where "Rabbit hunt" is over me: that lay on what I'd won.
+- **At the tables** too: a pot won with a flush in a suit that's new to me is said, with what's left to win for the Four Houses (`news::of_flushes`). A table's cloth is
   made beside the drawing (`felt::Cloth`: its weave held a frame up, and the store's two, velvet and the night sky, several times as long). "Who are you
   tonight?" gives way to a table that opens by itself, as a tournament starts. Omaha's cards on a small page never lose their corner under the next one
   (`cards::face_seen`); Ember Dragon's Fairness is clear of its reels on a quarter of the page.

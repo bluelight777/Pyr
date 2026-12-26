@@ -38,8 +38,12 @@ const NAMED_PAD: f32 = 45.8;
 /// The same where that's a little too much: 0.13.28's own.
 const NAMED_TIGHT: f32 = 39.8;
 const ARROW_W: f32 = 18.8;
-/// The least a bar with the store on it is.
-pub const STORE_FROM: f32 = 780.0;
+
+/// How wide a bar has to be for so many buttons with no names by them, nor the casino's.
+pub fn room_for(buttons: usize) -> f32 {
+    // (The first one's middle 76 in, the last one's 36 in from the other end, 20 for the line and a little between the two sets.)
+    76.0 + 36.0 + 20.0 + CLEAR + BUTTON.x + STEP * buttons.saturating_sub(2) as f32
+}
 
 /// What a button on the bar is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -126,7 +130,7 @@ fn layout(bar: Rect, left: &[Item], right: &[Item], name: impl Fn(Item) -> f32) 
         &[(NAMED_FROM, Words::All), (NAMED_FROM, Words::None), (UNTITLED_FROM, Words::None)]
     };
     let found = ways.iter().flat_map(|(from, rest)| [NAMED_PAD, NAMED_TIGHT].map(|pad| (*from, *rest, pad))).find(|(from, rest, pad)| fits(*from, *rest, *pad));
-    let (pages_named, rest_named, titled) = found.map_or((false, Words::None, bar.width() > TITLED), |(from, rest, _)| (true, rest, from == NAMED_FROM));
+    let (pages_named, rest_named, titled) = found.map_or((false, Words::None, bar.width() > TITLED.max(room_for(left.len() + right.len()) + 111.0)), |(from, rest, _)| (true, rest, from == NAMED_FROM));
     let pad = found.map_or(NAMED_PAD, |f| f.2);
     let named = |item: Item| wide(item, pad);
     let mut plan = Plan { buttons: Vec::new(), titled, line: None };
@@ -295,8 +299,10 @@ mod tests {
         let player = vec![Item::Lobby, Item::Games, Item::Vip, Item::Leaderboard, Item::Profile];
         let staff = [player.clone(), vec![Item::Staff]].concat();
         let owner = [staff.clone(), vec![Item::Cms]].concat();
-        // (Split's there where there's room for two pages, or on one of them; the store, for who runs the server, where there's room for it.)
+        // (Split's there where there's room for two pages, or on one of them; the store's for who runs the server, in Keys' place where there's no room for
+        // all of them.)
         let all = [Item::Store, Item::Split, Item::Size, Item::Keys, Item::Fairness];
+        let fewer = [Item::Store, Item::Split, Item::Size, Item::Fairness];
         let _ = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
             for i in owner.iter().chain(&all) {
@@ -304,9 +310,9 @@ mod tests {
             }
             titles = p.layout_no_wrap("PYR CASINO".into(), theme::display_font("anton", 21.0), Color32::WHITE).size().x;
         });
-        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[2..]), (l, &all[1..])]).chain([(&owner, &all[..])]) {
+        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[2..]), (l, &all[1..])]).chain([(&owner, &all[..]), (&owner, &fewer[..]), (&player, &all[..])]) {
             let mut before = (false, false);
-            for w in (if right.len() > 4 { STORE_FROM as usize } else { 640 }..1600).step_by(5) {
+            for w in ((room_for(left.len() + right.len()).ceil() as usize).max(640)..1600).step_by(5) {
                 let bar = Rect::from_min_size(pos2(240.0, 30.0), vec2(w as f32, BAR_H));
                 let plan = layout(bar, left, right, |i| names[&(i as u8)]);
                 assert_eq!(plan.buttons.len(), left.len() + right.len());
@@ -328,7 +334,7 @@ mod tests {
                 }
                 // (Pyr's window as it first opens; and the biggest there is on a big screen, the casino at 130%.)
                 if left.len() == 5 {
-                    let more = if right.len() > 3 { 60 } else { 0 };
+                    let more = 60 * (right.len() - 3);
                     assert!(w < 1040 + 2 * more || now == (true, true), "not every name at {w}");
                     assert!(w < 760 + more || now.0, "the pages' names aren't there at {w}");
                 }

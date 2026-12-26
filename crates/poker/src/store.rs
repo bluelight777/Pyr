@@ -153,8 +153,8 @@ pub enum Price {
 }
 
 /// The bundles of Lux: what it's called, how much, for how many cents.
-/// (In even dollars: the Casket's a tenth more for them than the Pouch, and the Vault a fifth.)
-pub const LUX: [(&str, u64, u64); 3] = [("Pouch", 500, 500), ("Casket", 1_100, 1_000), ("Vault", 6_000, 5_000)];
+/// (In even dollars, each a little more for them than the one before. The Strongbox is there so that whoever wants one Legendary look needn't buy the Vault.)
+pub const LUX: [(&str, u64, u64); 4] = [("Pouch", 500, 500), ("Casket", 1_100, 1_000), ("Strongbox", 2_300, 2_000), ("Vault", 6_000, 5_000)];
 /// The heaps of chips: how many, for how much Lux.
 pub const CHIPS: [(&str, u64, u64); 3] = [("Stack", 50_000, 100), ("Towers", 300_000, 500), ("Mountain", 2_000_000, 2_500)];
 
@@ -250,7 +250,7 @@ pub const PACKS: [Case; 3] = [
     Case {
         name: "Phoenix Pack",
         lux: 550,
-        sure: "Five people, all Foil or better, one of them Gold for sure",
+        sure: "Five people, all Foil or better, one Gold",
         draws: &[Draw { times: 4, of: &[(Card(Foil), 8_600), (Card(Gold), 1_400)] }, Draw { times: 1, of: &[(Card(Gold), 10_000)] }],
     },
 ];
@@ -672,9 +672,9 @@ mod tests {
         }
         // (What's sure to be in one, in words, is sure to be.)
         assert!(sure(&PACKS[2], May::Card(Finish::Gold)) > 0.999_999);
-        let each = |t: &[(&str, u64, u64); 3]| t.iter().map(|x| x.1 as f64 / x.2 as f64).collect::<Vec<_>>();
+        let each = |t: &[(&str, u64, u64)]| t.iter().map(|x| x.1 as f64 / x.2 as f64).collect::<Vec<_>>();
         for by in [each(&LUX), each(&CHIPS)] {
-            assert!(by[0] < by[1] && by[1] < by[2], "{by:?}");
+            assert!(by.windows(2).all(|w| w[0] < w[1]), "{by:?}");
         }
     }
 
@@ -775,7 +775,7 @@ mod tests {
         let all = format!("{CHESTS:?}{FIRST:?}{PACKS:?}{WARES:?}{LUX:?}{CHIPS:?}{:?}", avatars::ALL.iter().map(|a| a.key).collect::<Vec<_>>());
         let sum = Sha256::digest(all.as_bytes());
         let sum: String = sum[..6].iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!((EDITION, sum.as_str()), (1, "fcc97c59c80c"));
+        assert_eq!((EDITION, sum.as_str()), (1, "3a376a73d7be"));
     }
 
     /// Both seeds count, and so does which it is.
