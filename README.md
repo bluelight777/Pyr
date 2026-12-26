@@ -354,8 +354,10 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 
 ![Pyr Casino's lobby: my level and chips, the day's three missions, the Poker Room, the Bonfire and the Phoenix Jackpot](docs/screenshots/casino.jpg)
 
+![Four games at once in one window: a poker table, Ember Dragon, blackjack and roulette](docs/screenshots/split.jpg)
+
 <p>
-<img src="docs/screenshots/poker.jpg" width="49%" alt="A poker table: characters round it, the dealer, the Four Houses deck, and my cards with what to do">
+<img src="docs/screenshots/poker.jpg" width="49%" alt="A poker table: characters round it, the dealer, five cards on the board that can be read at a glance, and my two with what to do">
 <img src="docs/screenshots/cast.jpg" width="49%" alt="One of the 65 people to play as, from head to toe, with their story beside them">
 </p>
 
