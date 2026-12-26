@@ -1239,11 +1239,15 @@ pub(super) mod win {
     /// One of a program's own windows showed, hid or moved: Pyr steps its programs at once
     /// (puts it back in its place, or takes in a window it showed outside Pyr), even while
     /// nothing in Pyr moves.
-    unsafe extern "system" fn program_changed(_: HWINEVENTHOOK, _event: u32, w: HWND, object: i32, child: i32, _: u32, _: u32) {
+    unsafe extern "system" fn program_changed(_: HWINEVENTHOOK, event: u32, w: HWND, object: i32, child: i32, _: u32, _: u32) {
         if object != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || w.is_invalid() {
             return;
         }
         if unsafe { GetAncestor(w, GA_ROOT) } != w {
+            return;
+        }
+        // (Only gone along with Pyr's window: there's nothing to put right. Each step of a drag had all of Pyr laid out and painted anew for that.)
+        if event == EVENT_OBJECT_LOCATIONCHANGE && window_rect(w).is_some_and(|r| WENT_ALONG.lock().unwrap_or_else(|e| e.into_inner()).contains(&(w.0 as isize, (r.0, r.1, r.2 - r.0, r.3 - r.1)))) {
             return;
         }
         let f = REPAINT.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1260,6 +1264,8 @@ pub(super) mod win {
     struct Follow(isize, isize, (i32, i32, i32, i32), Insets);
 
     static FOLLOW: Mutex<Option<Follow>> = Mutex::new(None);
+    /// Where a program's window was last put as Pyr's was dragged, the newest first: it's told of that a moment after, and there may be a few steps on their way by then.
+    static WENT_ALONG: Mutex<std::collections::VecDeque<(isize, (i32, i32, i32, i32))>> = Mutex::new(std::collections::VecDeque::new());
     static HOOK: AtomicIsize = AtomicIsize::new(0);
     /// The program windows taken in, their processes, and whether Pyr cut the window down (for
     /// hiding to the tray, counting as Pyr in front, and closing with Pyr).
@@ -1295,6 +1301,11 @@ pub(super) mod win {
             let mut origin = POINT { x, y };
             let _ = ClientToScreen(hwnd(main), &mut origin);
             let at = inset.around((origin.x, origin.y, cw, ch));
+            {
+                let mut went = WENT_ALONG.lock().unwrap_or_else(|e| e.into_inner());
+                went.truncate(15);
+                went.push_front((prog, at));
+            }
             let _ = SetWindowPos(hwnd(prog), None, at.0, at.1, at.2, at.3, SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
         }
     }

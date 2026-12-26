@@ -3697,6 +3697,41 @@ mod delete_tests {
 }
 
 #[cfg(test)]
+mod reading_tests {
+    use super::*;
+
+    /// How many are said to have come in below: those from the "NEW" line on that others wrote, and none once they've been read, though the line's there still.
+    #[test]
+    fn whats_come_in_below_is_counted() {
+        let msg = |id: MessageId, author: &str| serde_json::from_value::<Message>(serde_json::json!({ "id": id, "channel_id": 7, "author": author, "content": "hi", "created_at": 1 })).unwrap();
+        let (mut s, mut log) = (ServerView::new("camp".into(), "Camp".into(), String::new()), ChannelLog::default());
+        for (id, who) in [(1, "mara"), (2, "mara"), (3, "me"), (4, "pest"), (5, "theo")] {
+            log.upsert(msg(id, who));
+        }
+        let blocked = std::collections::HashSet::from(["pest".to_string()]);
+        let n = |s: &ServerView| came_since(s, &log, "me", &blocked);
+        assert_eq!(n(&s), 0);
+        s.unread.insert(7);
+        s.new_since.insert(7, 2);
+        assert_eq!(n(&s), 2, "Mara's second and Theo's: not mine, nor one of somebody I've blocked");
+        s.unread.remove(&7);
+        assert_eq!(n(&s), 0);
+        assert_eq!(came_since(&s, &ChannelLog::default(), "me", &blocked), 0);
+    }
+
+    /// A page doesn't say for itself that there's no conversation on it to be read: the Library, the Studio, every game that's played in Pyr and all that fills the screen never did, and what came
+    /// to the one that had been open went as read, with no sound (Blue, Dec 26). It's what's drawn that counts, and it's only the conversation that says so.
+    #[test]
+    fn only_whats_drawn_is_read() {
+        let app = include_str!("app.rs");
+        let (before, pages, after) = (app.find("self.ui.reads = None;").unwrap(), app.find("self.pages(ctx, st, acts);").unwrap(), app.find("match self.ui.reads {").unwrap());
+        assert!(before < pages && pages < after && after - before < 1200, "asked anew around every page there is");
+        let says = |src: &str| src.matches(concat!("ui.reads = ", "Some(")).count();
+        assert_eq!((says(include_str!("chat.rs")), says(app), says(include_str!("home.rs")), says(include_str!("compact.rs")), says(include_str!("plugins/ui.rs"))), (1, 0, 0, 0, 0));
+    }
+}
+
+#[cfg(test)]
 mod pop_up_tests {
     use super::*;
 

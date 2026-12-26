@@ -291,9 +291,16 @@ mod win {
                 let up = self.o.now().up.take();
                 if let Some(picture) = up {
                     self.o.over.store(true, Ordering::Release);
-                    let t = self.o.now().taken;
+                    let (t, elsewhere) = {
+                        let s = self.o.now();
+                        (s.taken, s.place.is_none())
+                    };
                     if let Some(t) = t {
                         self.veiled.retain(|h| *h != t.window);
+                        // (They've gone elsewhere meanwhile: it's put away before it's whole. It was there over the chat they'd gone to for a frame.)
+                        if elsewhere {
+                            let _ = unsafe { ShowWindow(hwnd(t.window), SW_HIDE) };
+                        }
                         comes_up(t, picture);
                     }
                     break;
