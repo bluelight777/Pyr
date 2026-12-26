@@ -558,7 +558,10 @@ fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, 
             }
             Widget::Unknown => {}
         }
-        ui.add_space(4.0);
+        // (Between two of them, and not after the last: a card had more room at its foot than at its head.)
+        if i + 1 < widgets.len() {
+            ui.add_space(4.0);
+        }
     }
 }
 
@@ -610,6 +613,25 @@ mod tests {
                 assert!(used.width() <= wide + 1.0 && used.height() < 50.0 * lines, "{} by {} in {wide}: {row:?}", used.width(), used.height());
             }
         }
+    }
+
+    /// A card's as high as what's in it, with nothing left over at its foot.
+    #[test]
+    fn a_card_ends_where_its_words_do() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let mut high = |widgets: &[Widget]| {
+            let mut h = 0.0;
+            let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    h = egui::Frame::new().show(ui, |ui| draw(ui, widgets, &mut BTreeMap::new(), &mut Vec::new())).response.rect.height();
+                });
+            });
+            h
+        };
+        let word = Widget::Heading { text: "5d 15h".into() };
+        let (one, two) = (high(std::slice::from_ref(&word)), high(&[word.clone(), word.clone()]));
+        assert!(one < 24.0 && two > one * 2.0 + 4.0, "{one} {two}");
     }
 
     /// Opened from its button it's typed in at once, Enter goes on to the next box, and at the last one the plugin's told of it.
