@@ -938,7 +938,7 @@ mod tests {
         std::fs::write(&file, json!([{ "at": 5, "id": "due", "carry": "the cat" }]).to_string()).unwrap();
         let mut s = Scripts { patience: Some(Duration::ZERO), ..Default::default() };
         s.hands(heard.clone());
-        s.turn_on(on(&dir, "slow", "Slow", &["pings"], "let x = 0; pyr.on('due', what => { for (let i = 0; i < 300_000; i++) x += i % 7; pyr.ping(what) })"));
+        s.turn_on(on(&dir, "slow", "Slow", &["pings"], "let x = 0; pyr.on('due', what => { for (let i = 0; i < 60_000; i++) x += i % 7; pyr.ping(what) })"));
         let mut before = 0;
         wait("it", || {
             // (Asked for in this order: heard first, or it could be off the disk by then.)

@@ -941,13 +941,15 @@ mod tests {
 
     /// (0.16.29, Blue: "I can hear the video playing after I stop it. Sometimes it's hard to click the video") Its thread flooded, so
     /// there's a next message whenever one's done with, as there was on his PC: a click on it is heard as soon as ever, and closed it's
-    /// gone at once, its browser with it. (Before, what it was told waited till there were none.)
+    /// gone at once, its browser with it. (Before, what it was told waited till there were none.) There are never more than a few thousand
+    /// waiting: Windows holds 10,000 for a thread, and past that WebView2's own would be thrown away, which leaves it deaf for good. And
+    /// it has drawn first: a browser throws away what's pressed on a page before there's anything of it to see.
     #[test]
     fn its_told_things_however_busy_it_is() {
         if !super::can() {
             return;
         }
-        let page = "<!doctype html><body style='margin:0;background:#123'><script>const tell = {tell}; tell('hello'); addEventListener('mousedown', () => tell('pressed'));</script>";
+        let page = "<!doctype html><body style='margin:0;background:#123'><script>const tell = {tell}; requestAnimationFrame(() => requestAnimationFrame(() => tell('hello'))); addEventListener('mousedown', () => tell('pressed'));</script>";
         let web = Web::open(&eframe::egui::Context::default(), page.into(), Size { w: 320, h: 180, scale: 1.0 });
         let mut heard = Vec::new();
         wait("its word", || {
@@ -955,12 +957,21 @@ mod tests {
             heard.contains(&Said::Words("hello".into()))
         });
         let (thread, browser, going) = (web.own.thread, web.own.browser.clone(), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)));
+        let its = || super::COUNTED.lock().get(&(0, super::WM_APP)).copied().unwrap_or(0);
+        let (before, sent) = (its(), std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)));
         let flood: Vec<_> = (0..3)
             .map(|_| {
-                let going = going.clone();
+                let (going, sent) = (going.clone(), sent.clone());
                 std::thread::spawn(move || {
                     while going.load(std::sync::atomic::Ordering::Acquire) {
-                        super::wake(thread);
+                        if sent.load(std::sync::atomic::Ordering::Acquire).saturating_sub(its() - before) > 3000 {
+                            std::thread::yield_now();
+                            continue;
+                        }
+                        for _ in 0..50 {
+                            super::wake(thread);
+                        }
+                        sent.fetch_add(50, std::sync::atomic::Ordering::AcqRel);
                     }
                 })
             })
@@ -985,7 +996,9 @@ mod tests {
         for f in flood {
             f.join().unwrap();
         }
-        eprintln!("the click was heard after {} ms; closed, its browser was gone after {} ms", clicked.as_millis(), closed.as_millis());
+        let (sent, heard) = (sent.load(std::sync::atomic::Ordering::Acquire), its() - before);
+        eprintln!("of {sent} messages {heard} were seen to; the click was heard after {} ms; closed, its browser was gone after {} ms", clicked.as_millis(), closed.as_millis());
+        assert!(sent > 20_000, "that's no flood: {sent}");
         assert!(pressed && clicked < Duration::from_millis(1500), "the click: {clicked:?}");
         assert!(closed < super::GRACE, "its browser had to be ended: {closed:?}");
     }
