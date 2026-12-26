@@ -365,7 +365,7 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 
 <p>
 <img src="docs/screenshots/ember-dragon.jpg" width="49%" alt="Ember Dragon: the four jackpots over the reels, and an Adult dragon multiplying reel wins by three">
-<img src="docs/screenshots/blackjack.jpg" width="49%" alt="Blackjack for seven at one table: two of them have a blackjack, and it's my turn">
+<img src="docs/screenshots/blackjack.jpg" width="49%" alt="Blackjack for seven at one table: the dealer has an ace showing, and it's my turn">
 </p>
 **The app**
 

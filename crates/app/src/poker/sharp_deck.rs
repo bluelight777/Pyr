@@ -4,8 +4,8 @@
 //! corner of the one, the pips and the royals both ways up of the other.
 //!
 //! Every card's the same white in the same gold. A suit's one colour on every card it's on: in the corner, in the pips, on a royal as on a
-//! seven, so what's suited looks it. A small card (a seat's, one in a hand's story) is its corner alone, bigger: that's what's read, and a
-//! royal's still a royal behind it. In a deck of four colours the royals of diamonds are dressed in blue: in red they'd be taken for hearts.
+//! seven, so what's suited looks it. A small card (a seat's, one in a hand's story) is its corner, bigger, and its suit once more: that's what's
+//! read, and a royal's still a royal behind it. In a deck of four colours the royals of diamonds are dressed in blue: in red they'd be taken for hearts.
 //!
 //! How the pictures were made is in `rebuild/tools/cards`.
 
@@ -107,6 +107,16 @@ fn pip(on: Rect, (x, y): (f32, f32), size: f32) -> Rect {
     Rect::from_center_size(on.min + vec2(x * on.width(), y * on.height()), Vec2::splat(size / IN_CELL * on.width()))
 }
 
+/// Beside a corner that's `grown`, on a card with no room for pips: its suit once more at the foot, as big as there's room for there. (The other of the two
+/// looks he had to pick from: "A is easy to read, I like that".)
+fn beside(on: Rect, grown: f32) -> Rect {
+    const RIGHT: f32 = 0.935;
+    // (The widest rank there is ends at 0.381 of the card.)
+    let size = RIGHT - (FROM.x + (0.381 - FROM.x) * grown + 0.02);
+    let c = pos2(RIGHT - size / 2.0, 1.4 - (1.0 - RIGHT) - size / 2.0);
+    Rect::from_center_size(on.min + c.to_vec2() * on.width(), Vec2::splat(size / IN_CELL * on.width()))
+}
+
 /// A place on a card (in shares of its width) that's `grown` times its size, on one that's in `on`.
 fn at(on: Rect, q: Rect, grown: f32) -> Rect {
     let to = |c: Pos2| on.min + (FROM + (c - FROM) * grown).to_vec2() * on.width();
@@ -131,7 +141,9 @@ pub fn soon(p: &Painter, r: Rect, card: Card, four: bool) {
     if it.royal {
         let _ = sharp::tex(p, "sharp-ranks-edge", (card.rank() as u32 - 9, 3), at(on, RANK, grown), middle);
         let _ = sharp::tex(p, "sharp-suits-edge", (SHAPES[card.suit() as usize & 3], 4), at(on, SUIT, grown), middle);
-    } else if card.rank() < 9 && grown <= ALONE {
+    } else if grown > ALONE {
+        let _ = sharp::tex(p, "sharp-suits", (it.suit, 6), beside(on, grown), middle);
+    } else if card.rank() < 9 {
         let _ = sharp::tex(p, "sharp-suits", (it.suit, 6), pip(on, (0.5, 0.5), pips(card.rank()).1), middle);
     }
 }
@@ -202,6 +214,9 @@ pub fn face(p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
         }
     }
     if !it.royal {
+        if alone {
+            put("sharp-suits", (it.suit, 6), beside(on, grown), Way::Up);
+        }
         if !put("sharp-suits", (it.suit, 6), suit, Way::Up) && !turning {
             cards::suit(p, Rect::from_center_size(suit.center(), suit.size() * IN_CELL), card.suit(), ink);
         }
@@ -362,6 +377,27 @@ mod tests {
                     assert!(!a.expand(0.02).intersects(r) && !a.expand(0.02).intersects(s), "{rank} {suit}: {a:?}");
                     assert!(on.shrink(GOLD_IN + GOLD_WIDE + 0.012).contains_rect(*a), "{rank} {suit}: {a:?}");
                     assert!(all[i + 1..].iter().all(|b| !a.intersects(*b)), "{rank} {suit}");
+                }
+            }
+        }
+    }
+
+    /// A small card's suit at its foot is clear of its corner, however big that's grown, and of the gold; and big enough to be worth having.
+    #[test]
+    fn a_small_cards_suit_is_clear_of_its_corner() {
+        let on = Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.4));
+        let (ranks, suits) = (picture("sharp-ranks-red"), picture("sharp-suits"));
+        let solid = |cell: Rect, ink: Rect| Rect::from_min_max(cell.min + ink.min.to_vec2() * cell.size(), cell.min + ink.max.to_vec2() * cell.size());
+        for px in 30..=91 {
+            let grown = corner(px as f32);
+            assert!(grown > ALONE, "{px}");
+            for suit in 0..4 {
+                let ink = ink_of(&suits, suit, 6).1;
+                let (foot, s) = (solid(beside(on, grown), ink), solid(at(on, SUIT, grown), ink));
+                assert!(!foot.expand(0.01).intersects(s) && on.shrink(GOLD_IN + GOLD_WIDE + 0.012).contains_rect(foot), "{px} {suit}: {foot:?} {s:?}");
+                assert!(foot.height() > 0.30, "{px} {suit}: {foot:?}");
+                for rank in (0..9).chain([12]) {
+                    assert!(!foot.expand(0.01).intersects(solid(at(on, RANK, grown), ink_of(&ranks, rank, 13).1)), "{px} {suit} {rank}");
                 }
             }
         }
