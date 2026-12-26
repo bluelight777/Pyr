@@ -238,9 +238,11 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - **The Studio** (0.17.0; Library → Studio) makes an app, a plugin or a skin without leaving Pyr,
   with nothing to download and nothing to build. Tell an AI of your own what you want (Claude, or
   any other that speaks MCP: **Connect** lets it work on the project that's open and nothing
-  else), or write it yourself with the thing itself running beside the code. **Try it with
-  friends** hands it to whoever's in your call, and **Publish** sends it in to be read. How, from
-  the first file to the last: [`apps/STUDIO.md`](apps/STUDIO.md).
+  else), or write it yourself with the thing itself running beside the code. What you make you can
+  use at once: a plugin's switched **On in your Pyr**, and a skin is worn as you make it (pick a
+  color and the rest goes with it), and yours to keep. **Try it with friends** hands an app or a
+  plugin to whoever's in your call, and **Publish** sends it in to be read. How, from the first
+  file to the last: [`apps/STUDIO.md`](apps/STUDIO.md).
 - **Programs** open inside Pyr's window, on a page of their own (with a button in the
   server list while they run); **Pop out** puts one in a window of its own. Firelit Games builds
   each from its source, and Pyr checks it again before opening it. The first is
@@ -292,6 +294,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 ![The Library's plugins, each with a switch: Polls is on, and beside it is what it adds to Pyr, lit up, and what it can and can't do](docs/screenshots/plugins.jpg)
 
 ![Pyr's Studio: a dart counter being made by an AI that's told what to do on the left, and running on the right, with confetti for a leg that's won](docs/screenshots/studio.jpg)
+
+![A skin an AI made in the Studio, asked for "a night in the mountains, dark blue, with a green glow" and then "a little cabin in the valley, with a warm light in its window": snowy mountains under northern lights behind all of Pyr](docs/screenshots/skin-mountains.jpg)
 
 **Pyr Casino** (0.10; Stake-style slots in 0.13; all but the slots made over in 0.16.29)
 
@@ -363,8 +367,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   only on Brethren of Blood, Pyr Casino's home, by the Owner of the Game, and staff on every
   server by a certificate it signs with its server key; a server's owner, as such, names
   nobody and gives nothing.
-- **Emotes**: eighteen big stickers at every table (poker, blackjack, craps and baccarat),
-  popping up over whoever sent them.
+- **Emotes**: thirty-two of them at every table (poker, blackjack, craps and baccarat), each a
+  little story in 3D that moves (0.16.32), popping up over whoever sent them.
 - **Fullscreen** (F11) and **Streamer mode**: hole cards stay face down until you hold Space,
   and invite links are hidden; it turns on by itself while you share your screen. While you
   play, the game fills Pyr's window (a window capture shows nothing of your servers), a
