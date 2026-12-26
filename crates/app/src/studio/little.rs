@@ -150,10 +150,10 @@ impl PyrApp {
                         });
                     }
                 });
-                if !info.menus.is_empty() {
+                if info.menus.iter().any(|m| m.is_for(&text)) {
                     let resp = ui.interact(row.response.rect, ui.id().with(("little-message", i)), Sense::click());
                     resp.on_hover_text("Right-click it: its menu has what the plugin adds").context_menu(|ui| {
-                        for m in &info.menus {
+                        for m in info.menus.iter().filter(|m| m.is_for(&text)) {
                             if ui.button(&m.words).clicked() {
                                 ask = Some((Request::Menu { id: m.id.clone(), message: json!({ "id": i + 1, "from": who, "text": text, "at": pyr_proto::now_ms() }) }, From::Opens));
                                 ui.close();
@@ -285,6 +285,7 @@ pub fn icon_named(name: &str) -> crate::menu::Icon {
         },
         "bell" => icons::bell,
         "book" => icons::book,
+        "calendar" => icons::calendar,
         "chat" => icons::chat,
         "clock" => icons::clock,
         "dice" => icons::dice,
@@ -298,6 +299,7 @@ pub fn icon_named(name: &str) -> crate::menu::Icon {
         "play" => icons::play,
         "smile" => icons::smile,
         "star" => |p, r, c| icons::star(p, r, c, true),
+        "trophy" => icons::trophy,
         _ => icons::puzzle,
     }
 }
@@ -308,8 +310,26 @@ pub fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
 
 /// Draws what a plugin asked for. `values`: what's in its boxes and switches; `events`: what was pressed or changed.
 pub fn draw(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, Value>, events: &mut Vec<(String, Value)>) {
+    // (What was typed in a box has been taken in with Enter, and it's another box now, for the next: the cursor's in that one. Names go in one after another without the mouse.)
+    let entered = ui.id().with(ENTERED);
+    let boxes = || widgets.iter().filter_map(|w| if let Widget::Input { id, .. } = w { Some(id) } else { None });
+    if let Some(was) = ui.data(|d| d.get_temp::<String>(entered)).filter(|was| boxes().all(|b| b != was)) {
+        ui.data_mut(|d| d.remove_temp::<String>(entered));
+        if let Some(to) = boxes().find(|b| same_box(&was, b)) {
+            ui.data_mut(|d| d.insert_temp(ui.id().with(NEXT), (to.clone(), u64::MAX)));
+        }
+    }
     draw_in(ui, widgets, values, events, None);
     ui.data_mut(|d| d.remove_temp::<bool>(first()));
+}
+
+/// Which box the cursor goes to next, and which one Enter was pressed in last.
+const NEXT: &str = "a-panels-next-box";
+const ENTERED: &str = "a-panels-entered-box";
+
+/// Whether two boxes are the same one to whoever types in them: "name-3", and "name-4" once that's been taken in.
+fn same_box(a: &str, b: &str) -> bool {
+    a != b && a.rsplit_once('-').is_some_and(|(a, _)| b.rsplit_once('-').is_some_and(|(b, _)| a == b))
 }
 
 fn first() -> egui::Id {
@@ -382,7 +402,7 @@ fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, 
                 if e.changed() {
                     *v = json!(text);
                 }
-                let (next, pass) = (ui.id().with("a-panels-next-box"), ui.ctx().cumulative_pass_nr());
+                let (next, pass) = (ui.id().with(NEXT), ui.ctx().cumulative_pass_nr());
                 let its_turn = ui.data_mut(|d| {
                     let turn = d.get_temp::<(String, u64)>(next).is_some_and(|(to, at)| to == *id && at != pass);
                     if turn {
@@ -394,6 +414,7 @@ fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, 
                     e.request_focus();
                 }
                 if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    ui.data_mut(|d| d.insert_temp(ui.id().with(ENTERED), id.clone()));
                     events.push((id.clone(), json!(text)));
                     // (On to the box under it: a form's filled in without the mouse. In the frame after: in this one it would take the same Enter for its own.)
                     if let Some(Widget::Input { id: to, .. }) = widgets.get(i + 1) {
@@ -518,6 +539,38 @@ mod tests {
         let (values, did) = shown(vec![egui::Event::Text("lost".into())], false);
         assert!(did.is_empty());
         assert_eq!(values.values().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), ["Friday", "Saturday", "Game night?"]);
+    }
+
+    /// Names go in one after another without the mouse: taken in with Enter, the box is another one, empty, with the cursor in it.
+    #[test]
+    fn the_next_name_goes_in_the_box_thats_drawn_next() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let (mut values, mut events, mut names) = (BTreeMap::new(), Vec::new(), 0);
+        for (typed, wants) in [("Mara", "name-0"), ("Theo", "name-1"), ("Wren", "name-2")] {
+            for step in 0..4 {
+                let key = egui::Event::Key { key: Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+                let said = match step {
+                    1 => vec![egui::Event::Text(typed.into())],
+                    2 => vec![key],
+                    _ => vec![],
+                };
+                let _ = ctx.run(egui::RawInput { events: said, ..Default::default() }, |ctx| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        if names == 0 && step == 0 {
+                            type_in_the_first(ctx);
+                        }
+                        draw(ui, &[Widget::Input { id: format!("name-{names}"), hint: "A name".into(), value: None }, Widget::Button { id: "again".into(), label: "New game".into() }], &mut values, &mut events);
+                    });
+                });
+                if let Some((id, v)) = events.pop() {
+                    assert_eq!((id.as_str(), v), (wants, json!(typed)));
+                    names += 1;
+                }
+            }
+        }
+        assert_eq!(names, 3);
+        assert!(!same_box("name-1", "name-1") && !same_box("minutes", "hours") && !same_box("day-1", "name-2"));
     }
 
     /// Each of Pyr's own icons that a manifest can name is there to be drawn, and none of them comes out as the one for a name nobody knows.

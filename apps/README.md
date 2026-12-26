@@ -25,7 +25,7 @@ This folder has:
 
 | Folder | What it is |
 |---|---|
-| [`made`](made) | what was made in the Studio: Trivia Night, Polls, Remind me and Quiet hours, each as it's in the Library |
+| [`made`](made) | what was made in the Studio: Trivia Night, Polls, Remind me, Quiet hours, Scoreboard and Event board, each as it's in the Library |
 | [`starters`](starters) | what the Studio begins a new app, plugin or skin with |
 | [`kit`](kit) | `pyr-plugin`, the crate an add-on is written with |
 | [`template`](template) | a starting point: a `/hello` command and a panel with a counter, plus a `CLAUDE.md` that teaches Claude how add-ons work |

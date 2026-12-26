@@ -1,0 +1,10 @@
+{
+  "name": "Scoreboard",
+  "version": "1.0",
+  "summary": "Keeps the score of your game nights, in a panel beside the chat.",
+  "author": "Firelit Games",
+  "uses": ["panel", "chat", "saves"],
+  "panel": "side",
+  "icon": "trophy",
+  "cover": "cover.webp"
+}

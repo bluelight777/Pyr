@@ -911,6 +911,129 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What a panel of one of them shows, once it's been drawn.
+    fn drawn(s: &mut Scripts, id: &str, at: &str, place: &Place) -> String {
+        wait("its panel", || {
+            s.step();
+            s.panel(id, at, place).filter(|p| !p.widgets.is_empty()).map(|p| format!("{:?}", p.widgets))
+        })
+    }
+
+    /// Scoreboard, as it's sent in: names go in one after another, each into a box of its own, the points count up and down, whoever has most is at the top, and it's
+    /// posted with a medal for the first three (the same one for as many points).
+    #[test]
+    fn the_scoreboard_keeps_the_score_and_posts_it() {
+        let dir = super::super::library::temp_dir("scripts-scoreboard");
+        let mut s = Scripts::default();
+        s.turn_on(ours(&dir, "scoreboard"));
+        let (place, here) = (Place { me: "Rae".into(), ..Default::default() }, Some(("camp".to_string(), 4)));
+        drawn(&mut s, "scoreboard", "side", &place);
+        let mut did = |id: &str, value: Value| {
+            s.ask("scoreboard", Request::Did { id: id.into(), value, values: json!({}) }, From::Panel("side".into()), place.clone(), here.clone());
+            let mut out = Vec::new();
+            wait("an answer", || {
+                out.extend(s.step());
+                (!s.busy("scoreboard")).then_some(())
+            });
+            let shown = s.panel("scoreboard", "side", &place).unwrap();
+            assert!(shown.wrong.is_none(), "{:?}", shown.wrong);
+            let bars: Vec<String> = shown.widgets.iter().filter_map(|w| if let Widget::Bar { label, value, .. } = w { Some(format!("{label} {value}")) } else { None }).collect();
+            let box_now = shown.widgets.iter().find_map(|w| if let Widget::Input { id, .. } = w { Some(id.clone()) } else { None });
+            (bars.join(", "), box_now.unwrap_or_default(), out)
+        };
+        assert_eq!(did("name-0", json!("Mara")).1, "name-1");
+        assert_eq!(did("name-1", json!(" Theo ")).0, "Mara 0, Theo 0");
+        assert_eq!(did("name-2", json!("theo")).0, "Mara 0, Theo 0", "he's playing already");
+        assert_eq!(did("name-2", json!("Wren")).1, "name-3");
+        for (id, now) in [("more-2", "Theo 1, Mara 0, Wren 0"), ("more-2", "Theo 2, Mara 0, Wren 0"), ("more-3", "Theo 2, Wren 1, Mara 0"), ("more-1", "Theo 2, Mara 1, Wren 1"), ("less-2", "Mara 1, Theo 1, Wren 1"), ("more-2", "Theo 2, Mara 1, Wren 1")] {
+            assert_eq!(did(id, Value::Null).0, now, "{id}");
+        }
+        let out = did("post", Value::Null).2;
+        let text = "🏆 **Scoreboard**\n🥇 Theo: 2 points\n🥈 Mara: 1 point\n🥈 Wren: 1 point";
+        assert!(matches!(&out[..], [Outcome::Send { text: t, channel: 4, .. }] if t == text), "{}", out.len());
+        assert_eq!(did("gone-3", Value::Null).0, "Theo 2, Mara 1");
+        assert_eq!(did("again", Value::Null).0, "Mara 0, Theo 0");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Event board, as it's sent in: what's put up is over the channels, told in the chat with its day and time, and goes on somebody else's board from that message as
+    /// the very same moment; it rings when it starts, once, and what's taken down doesn't.
+    #[test]
+    fn an_event_goes_from_one_board_to_another_and_rings() {
+        let dir = super::super::library::temp_dir("scripts-event-board");
+        let begin = |name: &str| {
+            let (dir, heard) = (dir.join(name), Arc::new(Heard::default()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let mut s = Scripts::default();
+            s.hands(heard.clone());
+            s.turn_on(ours(&dir, "event-board"));
+            (s, heard, dir)
+        };
+        let (place, here) = (Place { me: "Rae".into(), ..Default::default() }, Some(("camp".to_string(), 4)));
+        let answer = |s: &mut Scripts, q: Request, from: From| {
+            s.ask("event-board", q, from, place.clone(), here.clone());
+            let mut out = Vec::new();
+            wait("an answer", || {
+                out.extend(s.step());
+                (!s.busy("event-board")).then_some(())
+            });
+            out
+        };
+        let did = |id: &str, values: Value| Request::Did { id: id.into(), value: values.get(id).cloned().unwrap_or_default(), values };
+        let window = || From::Panel("window".into());
+        let up = |dir: &Path| -> Vec<Value> { serde_json::from_slice::<Value>(&std::fs::read(dir.join("event-board.saves.json")).unwrap()).unwrap()["events"].as_array().unwrap().clone() };
+        let timers = |dir: &Path| serde_json::from_slice::<Vec<Timer>>(&std::fs::read(dir.join("event-board.timers.json")).unwrap_or_default()).unwrap_or_default();
+        let (mut mine, _, my_dir) = begin("mine");
+        drawn(&mut mine, "event-board", "window", &place);
+        assert!(drawn(&mut mine, "event-board", "channels", &place).contains("Nothing yet."));
+        // Without a name it says so. Then: tomorrow, at half past nine in the evening, by this PC's clock.
+        answer(&mut mine, did("put", json!({ "what-0": " ", "day": "Tomorrow", "hour": "9:30 PM" })), window());
+        assert!(format!("{:?}", mine.panel("event-board", "window", &place).unwrap().widgets).contains("Give it a name"));
+        answer(&mut mine, did("put", json!({ "what-0": "Game night", "day": "Tomorrow", "hour": "9:30 PM" })), window());
+        let event = up(&my_dir)[0].clone();
+        let tomorrow = (chrono::Local::now().date_naive() + chrono::Days::new(1)).and_hms_opt(21, 30, 0).unwrap().and_local_timezone(chrono::Local).unwrap();
+        assert_eq!((event["name"].as_str(), event["at"].as_i64()), (Some("Game night"), Some(tomorrow.timestamp_millis())));
+        wait("it's over the channels", || drawn(&mut mine, "event-board", "channels", &place).contains("Tomorrow, 9:30 PM").then_some(()));
+        wait("both its rings", || (timers(&my_dir).len() == 2).then_some(()));
+        // Told: whoever has a board too puts it on theirs.
+        let out = answer(&mut mine, did(&format!("tell-{}", event["id"].as_str().unwrap()), json!({})), window());
+        let Some(Outcome::Send { text, channel: 4, .. }) = out.first() else { panic!("{} came of it", out.len()) };
+        assert!(text.starts_with(&format!("📅 **Game night**\n{}, 9:30 PM (UTC", tomorrow.format("%A, %B %-d, %Y"))), "{text}");
+        let (mut theirs, _, their_dir) = begin("theirs");
+        let menu = |text: &str| Request::Menu { id: "board".into(), message: json!({ "id": 5, "from": "Rae", "text": text }) };
+        for _ in 0..2 {
+            let out = answer(&mut theirs, menu(text), From::Menu(Pos2::ZERO));
+            assert!(matches!(&out[..], [Outcome::Toast(..)]));
+        }
+        assert_eq!(up(&their_dir).iter().map(|e| e["at"].clone()).collect::<Vec<_>>(), [event["at"].clone()], "the same moment, and once");
+        // From a place where it's another time of day; and one that no board can read.
+        answer(&mut theirs, menu("📅 **Breakfast**\nSaturday, January 1, 2095, 12:15 AM (UTC+5:30)"), From::Menu(Pos2::ZERO));
+        answer(&mut theirs, menu("📅 **Lunch**\nsome time next week"), From::Menu(Pos2::ZERO));
+        let at = chrono::DateTime::parse_from_rfc3339("2095-01-01T00:15:00+05:30").unwrap().timestamp_millis();
+        assert_eq!(up(&their_dir).iter().map(|e| (e["name"].as_str().unwrap().to_string(), e["at"].as_i64().unwrap())).collect::<Vec<_>>(), [("Game night".to_string(), tomorrow.timestamp_millis()), ("Breakfast".to_string(), at)]);
+        // Taken down again, it doesn't ring.
+        answer(&mut mine, did(&format!("down-{}", event["id"].as_str().unwrap()), json!({})), window());
+        wait("its rings are gone", || timers(&my_dir).is_empty().then_some(()));
+        assert!(up(&my_dir).is_empty());
+        // Pyr's closed, and it's as it starts that it's opened again: one ring for that, and nothing of the quarter of an hour before.
+        drop(theirs);
+        let now = pyr_proto::now_ms();
+        let mut saves: Value = serde_json::from_slice(&std::fs::read(their_dir.join("event-board.saves.json")).unwrap()).unwrap();
+        saves["events"][0]["at"] = json!(now - 1000);
+        std::fs::write(their_dir.join("event-board.saves.json"), saves.to_string()).unwrap();
+        let mut t = serde_json::to_value(timers(&their_dir)).unwrap();
+        for t in t.as_array_mut().unwrap().iter_mut().filter(|t| t["at"].as_i64().unwrap() <= tomorrow.timestamp_millis()) {
+            let soon = t["id"].as_str().unwrap().starts_with("soon");
+            t["at"] = json!(now - if soon { 900_000 } else { 1000 });
+        }
+        std::fs::write(their_dir.join("event-board.timers.json"), t.to_string()).unwrap();
+        let (_theirs, heard, _) = begin("theirs");
+        wait("it to ring", || (!heard.0.lock().is_empty()).then_some(()));
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(*heard.0.lock(), ["Event board: Game night starts now"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// What a script asks for as it starts is done like anything else it asks for; and what it sets each time it starts, it has once.
     #[test]
     fn what_a_script_asks_for_as_it_starts_is_done() {

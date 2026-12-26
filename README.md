@@ -233,7 +233,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   sites it names) is written on it. In a call, one can be the same game for everyone who opens
   it: **Trivia Night** is the first.
 - **Plugins made in the Studio** (0.17.0) add a button to the chat, a line to a message's menu, a
-  `/command` or a panel, each with a switch: **Polls**, **Remind me** and **Quiet hours** to start.
+  `/command` or a panel, each with a switch: **Polls**, **Remind me**, **Quiet hours**, **Scoreboard** and
+  **Event board** to start.
 - **The Studio** (0.17.0; Library → Studio) makes an app, a plugin or a skin without leaving Pyr,
   with nothing to download and nothing to build. Tell an AI of your own what you want (Claude, or
   any other that speaks MCP: **Connect** lets it work on the project that's open and nothing

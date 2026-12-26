@@ -66,6 +66,14 @@ pub struct Handle {
     pub icon: String,
     pub tip: String,
     pub words: String,
+    /// A line in the menu of those messages alone that begin with this (all of them, if it's nothing).
+    pub starts: String,
+}
+
+impl Handle {
+    pub fn is_for(&self, message: &str) -> bool {
+        message.trim_start().starts_with(self.starts.trim())
+    }
 }
 
 /// What an add-on says it is.
@@ -484,6 +492,7 @@ fn tidy_info(i: &mut AddonInfo) -> Result<(), String> {
         clip(&mut h.icon, 32);
         clip(&mut h.tip, 60);
         clip(&mut h.words, 40);
+        clip(&mut h.starts, 40);
     }
     Ok(())
 }
@@ -875,6 +884,7 @@ mod tests {
             pyr.button('poll', { icon: 'poll', tip: 'Start a poll' }, () => [pyr.heading('New poll'), pyr.input('q', 'Ask'), pyr.choice('days', ['Friday', 'Saturday'], 'Friday'), pyr.toggle('many', 'More than one', true), pyr.action('post', 'Post it')]);
             pyr.on('post', (_, all) => { pyr.say(`**${all.q}** ${all.days} ${all.many}`); pyr.close() });
             pyr.menu('later', 'Remind me later', m => { pyr.after(60, 'due', { id: m.id }); pyr.toast('In a minute') });
+            pyr.menu('board', 'Put it on my board', () => {}, { starts: '📅' });
             pyr.on('due', c => pyr.ping(`It's time: ${c.id}`));
             pyr.on('ping', p => { if (!p.mention) pyr.hold() });
             pyr.panel('side', async () => { await null; return [pyr.bar('Friday', 7, 10), pyr.dim(`${pyr.saved.rolls || 0} rolls`)] });
@@ -885,6 +895,8 @@ mod tests {
         assert_eq!((first.log[0].text.as_str(), first.timers[0].id.as_str(), first.say.is_none()), ("ready", "tick", true), "what it asked for as it started");
         assert!(a.first().is_none(), "once");
         assert_eq!((a.info.name.as_str(), a.info.commands[0].name.as_str(), a.info.buttons[0].tip.as_str(), a.info.menus[0].words.as_str(), a.info.panels.as_slice()), ("Polls", "roll", "Start a poll", "Remind me later", &["side".to_string()][..]));
+        let for_these = |m: &str| a.info.menus.iter().filter(|h| h.is_for(m)).map(|h| h.id.as_str()).collect::<Vec<_>>().join(" ");
+        assert_eq!((for_these("hi").as_str(), for_these("📅 **Game night**").as_str()), ("later", "later board"), "a line may be for some messages alone");
         let place = Place { me: "Rae".into(), server: "Camp".into(), channel: "General".into() };
         let r = wait(a.ask(Request::Command { name: "roll".into(), args: "2d6".into() }, place.clone())).unwrap();
         assert_eq!((r.say.as_deref(), r.log[0].text.as_str()), (Some("🎲 2d6 for Rae in General"), "rolled 2d6"));

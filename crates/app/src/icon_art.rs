@@ -212,7 +212,7 @@ pub const NAMES: &[&str] = &[
     "puzzle", "tick", "disc", "disc-tick", "disc-cross", "fullscreen", "fullscreen-exit", "star", "star-line", "palette", "dab-0", "dab-1", "dab-2", "dab-3",
     "stop", "soundboard", "mixer", "clock", "gif", "eye", "monitor", "window", "play", "shield", "shield-tick", "shield-line", "shield-warn", "page", "page-line",
     "copy", "paste", "cut", "select", "more", "block", "pop-out", "compact", "expand", "pin", "keyboard", "book", "globe", "remove-person", "image", "waveform",
-    "trophy", "gift", "glass", "chest", "moon", "dice",
+    "trophy", "gift", "glass", "chest", "moon", "dice", "calendar",
 ];
 
 /// `name`'s shapes, in white. `w`: how thick its line is, for the few that are asked for one.
@@ -378,6 +378,10 @@ pub fn draw(a: &mut Art, name: &str, w: f32) {
             a.cut("O 3.6 14.6 2.5 O 9.6 20.8 2.5");
         }
         "tick" => a.line("M5 12.8 L9.8 17.4 L19 7", 3.3),
+        "calendar" => {
+            a.line("R 3 4.6 18 16.4 3.8", 2.1);
+            a.line("M3.4 10 H20.6 M8 2.4 V6.6 M16 2.4 V6.6", 2.1);
+        }
         "moon" => a.soft("M20.4 14.9 C19.3 15.4 18.1 15.6 16.9 15.6 C12.1 15.6 8.4 11.9 8.4 7.1 C8.4 5.9 8.6 4.7 9.1 3.6 C5.4 5 3 8.4 3 12.3 C3 17.2 6.8 21 11.7 21 C15.6 21 19 18.6 20.4 14.9 Z", 1.2),
         "dice" => {
             a.line("R 3 3 18 18 4.4", 2.1);

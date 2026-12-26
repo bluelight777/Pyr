@@ -638,6 +638,11 @@ pub fn moon(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "moon", c);
 }
 
+/// A page of a calendar.
+pub fn calendar(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "calendar", c);
+}
+
 /// A die.
 pub fn dice(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "dice", c);

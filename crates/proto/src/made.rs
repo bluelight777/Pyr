@@ -127,7 +127,7 @@ pub const CANS: &[Can] = &[
 ];
 
 /// Pyr's own icons, drawn in the colors of whatever skin's worn: `icon` can name one, and so can a plugin's button.
-pub const ICONS: &[&str] = &["bell", "book", "chat", "clock", "dice", "gear", "globe", "image", "moon", "music", "pencil", "people", "play", "poll", "puzzle", "smile", "star"];
+pub const ICONS: &[&str] = &["bell", "book", "calendar", "chat", "clock", "dice", "gear", "globe", "image", "moon", "music", "pencil", "people", "play", "poll", "puzzle", "smile", "star", "trophy"];
 
 pub fn can_of(key: &str) -> Option<&'static Can> {
     CANS.iter().find(|c| c.key == key)
@@ -506,7 +506,7 @@ mod tests {
         for name in ICONS {
             assert!(with(&format!(r#""icon":"{name}""#)).is_empty(), "{name}");
         }
-        assert!(with(r#""icon":"pole""#)[0].contains("Pyr has none called \"pole\". It has bell, book"));
+        assert!(with(r#""icon":"pole""#)[0].contains("Pyr has none called \"pole\". It has bell, book, calendar"));
         for none in [r#""icon":"poll.png""#, r#""cover":"poll""#, r#""cover":"cover.webp""#] {
             assert!(with(none)[0].contains("there's no picture"), "{none}: {:?}", with(none));
         }

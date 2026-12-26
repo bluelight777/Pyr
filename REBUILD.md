@@ -700,8 +700,8 @@ only the first time, and adds to the Keeper's list after.
 - **A poll in the chat** (`polls.rs`) is drawn as one, as the comp had it: a message that goes `📊 **question**`, then an answer a line after its number. Its votes
   are the message's own reactions with those numbers, so an older Pyr shows the words with the numbers to press. The plugin presses all of them for whoever asked:
   that's nobody's vote (theirs is when it's one alone).
-- The first things in it were made there: Trivia Night (played together in a call; its 112 questions were read through one by one), Polls, Remind Me and Quiet
-  Hours. (Trivia Night by the Studio's own tools for an AI, with me at the AI's end of the line, by hand.)
+- The first things in it were made there: Trivia Night (played together in a call; its 112 questions were read through one by one), Polls, Remind me, Quiet
+  hours, Scoreboard and Event board (the last two on Dec 26, from the comp: one at the side, one over the channels). (Trivia Night by the Studio's own tools for an AI, with me at the AI's end of the line, by hand.)
 - What a critical reading of it found (Dec 24), each with a test where it could have one: a file called `App.json` gave an app the internet (Windows takes it for the same
   file: `made::windows_takes`); the AI could swap its question as the person was about to say yes; a page could fill the memory by talking, put anything
   in what's copied, open links by itself or write to the disk without end; `pyr.say` wrote in the real channel from an app still being made; a plugin

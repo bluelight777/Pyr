@@ -33,7 +33,7 @@
 
     command(name, help, does) { may('commands', 'pyr.command'); need(typeof does === 'function', 'pyr.command(name, help, what it does)'); own.commands.set(id(name.toLowerCase()), { help: text(help), does }); },
     button(name, opts, does) { may('button', 'pyr.button'); need(typeof does === 'function', 'pyr.button(name, { icon, tip }, what it does)'); own.buttons.set(id(name), { ...opts, does }); },
-    menu(name, words, does) { may('menu', 'pyr.menu'); need(typeof does === 'function', 'pyr.menu(name, words, what it does)'); own.menus.set(id(name), { words: text(words), does }); },
+    menu(name, words, does, opts) { may('menu', 'pyr.menu'); need(typeof does === 'function', 'pyr.menu(name, words, what it does)'); own.menus.set(id(name), { words: text(words), starts: text(opts && opts.starts), does }); },
     panel(where, draws) { may('panel', 'pyr.panel'); need(['side', 'channels', 'window'].includes(where), 'pyr.panel is on the "side", over the "channels", or a "window"'); own.panels.set(where, draws); },
     on(what, does) { need(typeof does === 'function', 'pyr.on(what, what it does)'); if (what === 'ping') may('pings', 'pyr.on("ping")'); if (what === 'message') may('messages', 'pyr.on("message")'); own.on.set(text(what), does); },
 
@@ -80,7 +80,7 @@
     name: own.name,
     commands: [...own.commands].map(([name, c]) => ({ name, help: c.help })),
     buttons: [...own.buttons].map(([name, b]) => ({ id: name, icon: text(b.icon), tip: text(b.tip) })),
-    menus: [...own.menus].map(([name, m]) => ({ id: name, words: m.words })),
+    menus: [...own.menus].map(([name, m]) => ({ id: name, words: m.words, starts: m.starts })),
     panels: [...own.panels.keys()], on: [...own.on.keys()],
   });
   const drawn = async v => { v = await v; return v === undefined || v === null ? undefined : { widgets: [Array.isArray(v) ? v : v.widgets || v].flat(Infinity).filter(Boolean) }; };

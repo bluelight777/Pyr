@@ -139,7 +139,8 @@ impl PyrApp {
 
     /// Their lines in a message's menu.
     pub(crate) fn plugin_items(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, m: &Message) {
-        let all = self.plugins.scripts.menus();
+        let mut all = self.plugins.scripts.menus();
+        all.retain(|(_, h)| h.is_for(&m.content));
         if all.is_empty() {
             return;
         }

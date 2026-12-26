@@ -1,0 +1,10 @@
+{
+  "name": "Event board",
+  "version": "1.0",
+  "summary": "What's coming up, at the top of your channels. It pings you when it starts, and friends can put it on theirs.",
+  "author": "Firelit Games",
+  "uses": ["menu", "panel", "chat", "pings", "saves"],
+  "panel": "channels",
+  "icon": "calendar",
+  "cover": "cover.webp"
+}

@@ -20,7 +20,8 @@ A folder with these, and whatever else it needs (scripts, styles, pictures, soun
 ```
 
 `icon` is a square picture of its own, or the name of one of Pyr's, which is drawn in the colors of whatever skin's worn: `bell`,
-`book`, `chat`, `clock`, `dice`, `gear`, `globe`, `image`, `moon`, `music`, `pencil`, `people`, `play`, `poll`, `puzzle`, `smile` or `star`.
+`book`, `calendar`, `chat`, `clock`, `dice`, `gear`, `globe`, `image`, `moon`, `music`, `pencil`, `people`, `play`, `poll`, `puzzle`,
+`smile`, `star` or `trophy`.
 `cover` is a picture about twice as wide as it's high, for its card in the Library.
 
 It runs in a page of its own inside Pyr. It can't see your files, your messages or the internet; what it can use, it says in
@@ -86,7 +87,7 @@ pyr.on('post', (_, { question, answers }) => {
 | (nothing) | `pyr.me` `{ name }`, `pyr.server` and `pyr.channel` (their names), `pyr.now`, `pyr.toast("…")` |
 | `commands` | `pyr.command(name, help, args => …)`: what it returns is sent as your message |
 | `button` | `pyr.button(name, { icon, tip }, () => widgets)`: a button by the message box, and what opens from it. (`icon`: one of the names above) |
-| `menu` | `pyr.menu(name, words, message => widgets)`: in a message's menu. It sees that message: `{ id, from, text, at }` |
+| `menu` | `pyr.menu(name, words, message => widgets)`: in a message's menu. It sees that message: `{ id, from, text, at }`. With `{ starts: '📅' }` after that, only in the menu of messages that begin so |
 | `panel` | `pyr.panel("side", () => widgets)`: drawn again whenever something in it is pressed, or a timer rings |
 | `chat` | `pyr.say("text")`: writes as you, right after you've pressed something in it. `pyr.say("text", { react: ["1️⃣", "2️⃣"] })` puts those emoji under it, for everyone to press |
 | `pings` | `pyr.on("ping", p => …)`: `p` is `{ from, server, channel, mention }`; `pyr.hold()` keeps that one quiet. `pyr.ping("text")` makes one |
@@ -105,7 +106,8 @@ poll, voted on with a press, whoever writes it. Put the numbers under it too (`r
 
 What it can draw: `pyr.heading`, `pyr.text`, `pyr.dim`, `pyr.row(…)`, `pyr.divider()`, `pyr.action(name, label)`,
 `pyr.input(name, hint)`, `pyr.choice(name, ["A", "B"], value)`, `pyr.toggle(name, label, on)`, `pyr.bar(label, value, most)`.
-What a button opens can be typed in at once, and Enter goes on to the next box.
+What a button opens can be typed in at once, and Enter goes on to the next box. A box called `name-1` that's drawn as `name-2` once
+what's in it has been taken in is empty, and ready for the next.
 `pyr.on(name, (value, all) => …)` hears each one (a box, at Enter), with what's in every box and switch in `all`, and what it returns is drawn in
 place of what was there. `pyr.on("*", (value, all, name) => …)` hears those that nothing else does: names made up as it draws.
 A name is letters, digits and dashes.
