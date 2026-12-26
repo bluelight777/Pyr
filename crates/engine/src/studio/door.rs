@@ -70,6 +70,11 @@ pub struct News {
     pub undone: bool,
 }
 
+/// The window a skin's shown in, for one that's this wide and high: no smaller than Pyr's own can be, and no bigger than any is.
+pub fn a_window((w, h): (u32, u32)) -> (u32, u32) {
+    (w.clamp(360, 8192), h.clamp(300, 8192))
+}
+
 /// The most a drawing may come to, in an app or a plugin: that's as much as a page can hand over.
 pub const DRAWN: usize = 2_200_000;
 
@@ -139,9 +144,9 @@ pub trait Studio: Send + Sync {
     fn wears(&self) -> bool {
         true
     }
-    /// Whether the person has gone back a step, or on, since it was last asked.
-    fn undone(&self) -> bool {
-        false
+    /// How often the person has gone back a step, or on, so far.
+    fn undone(&self) -> u64 {
+        0
     }
     /// How wide and high the person's window is (points).
     fn window(&self) -> Option<(u32, u32)> {
@@ -189,7 +194,22 @@ pub struct Guest {
     pub last: Instant,
     /// It's changed something, and hasn't listened or said it's done since.
     pub wrote: bool,
+    /// It listens here: it says when it's done with something, so it's given longer to think.
+    pub listened: bool,
+    /// How often the person had gone back a step, or on, when it was last told.
+    pub undone: u64,
 }
+
+impl Guest {
+    /// It's in the middle of something it's changing. (One that was told what to do in a window of its own never says when that's done, and one that was stopped can't.)
+    fn is_at_work(&self) -> bool {
+        self.wrote && (self.busy || self.last.elapsed() < if self.listened { THINKS } else { DONE })
+    }
+}
+
+/// An AI that's asked for nothing this long is done with what it was at, or stopped; and one that listens here is thinking till then.
+pub const DONE: Duration = Duration::from_secs(240);
+pub const THINKS: Duration = Duration::from_secs(900);
 
 /// One that's asked for nothing this long is at work no more: its program's there still, and that's all. (It said goodbye, and was "working" for three hours.)
 const AT_REST: Duration = Duration::from_secs(600);
@@ -247,8 +267,9 @@ impl Door {
                 }
                 let g = i.clone();
                 let made = std::thread::Builder::new().name("pyr-studio-guest".into()).spawn(move || {
+                    // (Also if something it asked for goes wrong altogether: after eight of those nobody could come in any more.)
+                    let _here = Here(&g.here);
                     let _ = g.guest(s);
-                    g.here.fetch_sub(1, Ordering::AcqRel);
                 });
                 if made.is_err() {
                     i.here.fetch_sub(1, Ordering::AcqRel);
@@ -264,6 +285,15 @@ impl Door {
             (g.works, g.at_it) = (false, None);
         }
         g
+    }
+}
+
+/// One of those on the line, till it's gone.
+struct Here<'a>(&'a AtomicUsize);
+
+impl Drop for Here<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -326,7 +356,7 @@ impl Inside {
         from.get_ref().set_read_timeout(None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.lines.lock().push((id, s));
-        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false, at_it: None, busy: false, last: Instant::now(), wrote: false });
+        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false, at_it: None, busy: false, last: Instant::now(), wrote: false, listened: false, undone: self.studio.undone() });
         (self.changed)();
         let gone = Gone { inside: self, id };
         writeln!(out, "{}", json!({ "ok": self.describe().unwrap_or(Value::Null) }))?;
@@ -364,7 +394,7 @@ impl Inside {
             a["id"] = q.get("id").cloned().unwrap_or(Value::Null);
             // (An AI's first game worked for twelve minutes without anybody telling it that what it had written had gone wrong since, or that the person had said something.)
             // (Of this project, and for whoever's at it: not with a no to one that was at another.)
-            let news = if r_is_anothers { News::default() } else { News { undone: self.studio.undone(), ..if listens { News::default() } else { self.studio.news() } } };
+            let news = if r_is_anothers { News::default() } else { News { undone: self.undone(id), ..if listens { News::default() } else { self.studio.news() } } };
             if news != News::default() {
                 a["news"] = json!(news);
             }
@@ -374,10 +404,19 @@ impl Inside {
         Ok(())
     }
 
+    /// Whether the person has gone back a step, or on, since this one was told. (With two in, the one that only listened was told, and the one that had written it wasn't.)
+    fn undone(&self, id: u64) -> bool {
+        if self.studio.open().is_none() {
+            return false;
+        }
+        let now = self.studio.undone();
+        self.guests.lock().iter_mut().find(|g| g.id == id).is_some_and(|g| std::mem::replace(&mut g.undone, now) != now)
+    }
+
     /// What a guest is at: listening, or at work.
     fn does(&self, id: u64, listens: bool) {
         if let Some(g) = self.guests.lock().iter_mut().find(|g| g.id == id) {
-            (g.listens, g.works, g.busy, g.last, g.wrote) = (listens, true, true, Instant::now(), g.wrote && !listens);
+            (g.listens, g.works, g.busy, g.last, g.wrote, g.listened) = (listens, true, true, Instant::now(), g.wrote && !listens, g.listened || listens);
             g.at_it = if listens { None } else { g.at_it.or_else(|| Some(Instant::now())) };
         }
         (self.changed)();
@@ -401,7 +440,7 @@ impl Inside {
 
     /// With nobody's work on it half done any more, it's the person's again. (One that was only there, beside the one that has gone, kept it from being that for minutes.)
     fn nobodys(&self, gone: bool) {
-        if gone && !self.guests.lock().iter().any(|g| g.wrote) && !self.shut.load(Ordering::Acquire) {
+        if gone && !self.guests.lock().iter().any(Guest::is_at_work) && !self.shut.load(Ordering::Acquire) {
             self.studio.theirs();
         }
     }
@@ -427,8 +466,8 @@ impl Inside {
         Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes, "step": step, "talk": talk, "window": self.studio.window() }))
     }
 
-    /// Writes a file, and says so in the Studio. What it may use isn't changed by that.
-    fn write(&self, p: &Project, path: &str, bytes: &[u8]) -> Result<Value> {
+    /// Writes a file, and says so in the Studio. What it may use isn't changed by that. (`was`: what it's to be in place of, if it's to be that and nothing else.)
+    fn write(&self, p: &Project, path: &str, bytes: &[u8], was: Option<&[u8]>) -> Result<Value> {
         if path == p.sort.manifest() && p.sort != Sort::Skin {
             let new: Manifest = serde_json::from_slice(bytes).with_context(|| format!("{path} wouldn't be readable"))?;
             let old: Manifest = p.read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -439,6 +478,10 @@ impl Inside {
         }
         let there = p.read(path).is_ok();
         self.studio.before();
+        // (That waits for whatever's on its way to the disk: the person's Undo, say, or what they've typed. An edit made in what was there before that wrote over it.)
+        if was.is_some_and(|was| !p.read(path).is_ok_and(|now| now == was)) {
+            bail!("{path} was changed while that was on its way, by the person or by their Undo, so nothing was written: read it again, and change what's there now.");
+        }
         p.write(path, bytes)?;
         self.studio.changed(&format!("{} {path}", if there { "Changed" } else { "Made" }));
         let l = self.studio.looked(p);
@@ -447,14 +490,14 @@ impl Inside {
     }
 
     /// Draws a picture and writes it. What it was drawn from is kept, to be changed.
-    fn draw(&self, p: &Project, path: &str, svg: &str, long: Option<u32>) -> Result<Value> {
+    fn draw(&self, p: &Project, path: &str, svg: &str, long: Option<u32>, was: Option<&[u8]>) -> Result<Value> {
         let picture = self.studio.draws(svg, path, long)?;
         // (That may have been twenty seconds, and the project closed meanwhile, or another opened: the picture was in it all the same, with nothing said of it and no way back.)
         let now = self.project()?;
         if self.shut.load(Ordering::Acquire) || now.id != p.id {
             bail!("The project was closed while that was drawn, so nothing was written. Call studio_open to see what's there now.");
         }
-        let mut r = self.write(&now, path, &picture)?;
+        let mut r = self.write(&now, path, &picture, was)?;
         match now.keep_drawing(&picture, svg) {
             Ok(()) => (r["drawn"], r["most"]) = (json!(true), json!(p.sort.most().2.min(DRAWN))),
             Err(e) => tracing::warn!("a drawing couldn't be kept: {e:#}"),
@@ -500,14 +543,14 @@ impl Inside {
                 // (An AI that fills in every box there is leaves those it has nothing for empty: that's no empty file.)
                 let given = |k: &str| word(k).filter(|t| !t.is_empty());
                 if let Some(t) = word("text").filter(|t| !t.is_empty() || ["svg", "file", "data"].iter().all(|k| given(k).is_none())) {
-                    return self.write(&p, path, t.as_bytes());
+                    return self.write(&p, path, t.as_bytes(), None);
                 }
                 if let Some(s) = given("svg") {
                     let long = q.get("size").and_then(Value::as_f64).filter(|n| *n >= 1.0).map(|n| n as u32);
-                    return self.draw(&p, path, s, long);
+                    return self.draw(&p, path, s, long, None);
                 }
                 if let Some(f) = given("file") {
-                    let r = self.write(&p, path, &p.handed_in(f)?)?;
+                    let r = self.write(&p, path, &p.handed_in(f)?, None)?;
                     // (It's in there now, and there's one of it.)
                     if let Some(name) = std::path::Path::new(f.trim()).file_name() {
                         let _ = std::fs::remove_file(p.door_step().join(name));
@@ -515,7 +558,7 @@ impl Inside {
                     return Ok(r);
                 }
                 match given("data") {
-                    Some(d) => self.write(&p, path, &b64::decode(d).map_err(|_| anyhow!("`data` isn't base64."))?),
+                    Some(d) => self.write(&p, path, &b64::decode(d).map_err(|_| anyhow!("`data` isn't base64."))?, None),
                     None => bail!("Give `text`; or for a picture `svg`, `file` or `data`."),
                 }
             }
@@ -531,6 +574,7 @@ impl Inside {
                     None => vec![one(q)?],
                 };
                 let b = p.read(path)?;
+                let was = b.clone();
                 // (A picture's changed by what it was drawn from, and drawn again as big as it is.)
                 let drawing = Some(&b).filter(|_| is_picture(path)).and_then(|b| p.drawing(b).zip(pyr_proto::control::image_size(b)));
                 let (text, long) = match drawing {
@@ -552,7 +596,7 @@ impl Inside {
                     }
                     text = text.replace(old.as_str(), new);
                 }
-                if long.is_some() { self.draw(&p, path, &text, long) } else { self.write(&p, path, text.as_bytes()) }
+                if long.is_some() { self.draw(&p, path, &text, long, Some(&was)) } else { self.write(&p, path, text.as_bytes(), Some(&was)) }
             }
             "remove" => {
                 let path = need("path")?;
@@ -583,7 +627,7 @@ impl Inside {
                 };
                 let put = |s: &Picture| json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h, "at": s.at });
                 // (Of a skin it's as a window has it: which window that is.)
-                let window = size.or_else(|| self.studio.window()).filter(|_| p.sort == Sort::Skin);
+                let window = size.or_else(|| self.studio.window()).filter(|_| p.sort == Sort::Skin).map(a_window);
                 Ok(json!({ "pictures": s.iter().map(put).collect::<Vec<_>>(), "window": window, "near": part.len() == 4 }))
             }
             "press" => {
@@ -799,7 +843,9 @@ mod tests {
         yes: Said,
         /// It's the person's just now: a try begins one apart.
         theirs: AtomicBool,
-        undone: AtomicBool,
+        undone: AtomicU64,
+        /// What happens as its way back is kept.
+        keeps: Mutex<Option<Box<dyn FnOnce() + Send>>>,
         /// What happens while it draws.
         meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
@@ -844,8 +890,13 @@ mod tests {
         fn news(&self) -> News {
             std::mem::take(&mut self.news.lock())
         }
-        fn undone(&self) -> bool {
-            self.undone.swap(false, Ordering::AcqRel)
+        fn undone(&self) -> u64 {
+            self.undone.load(Ordering::Acquire)
+        }
+        fn before(&self) {
+            if let Some(f) = self.keeps.lock().take() {
+                f();
+            }
         }
         fn ask_plugin(&self, _: &Value) -> Result<Value> {
             bail!("it's an app")
@@ -870,7 +921,7 @@ mod tests {
         let p = crate::studio::start(&c, Sort::App, "Trivia Night", "Blue").unwrap();
         crate::studio::start(&c, Sort::App, "Another", "Blue").unwrap();
         let (tx, rx) = mpsc::channel();
-        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No, theirs: AtomicBool::new(false), undone: AtomicBool::new(false), meanwhile: Mutex::default() }), tx)
+        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No, theirs: AtomicBool::new(false), undone: AtomicU64::new(3), keeps: Mutex::default(), meanwhile: Mutex::default() }), tx)
     }
 
     fn soon(what: &str, mut f: impl FnMut() -> bool) {
@@ -951,11 +1002,46 @@ mod tests {
         drop(a);
         soon("it's theirs", || theirs() > was);
         let mut a = b;
-        f.undone.store(true, Ordering::Release);
+        // What's undone each of them is told, whichever asks first, and once.
+        let mut b = Line::to(&c, "B").unwrap();
+        b.ask(json!({ "op": "read", "path": "game.js" })).unwrap();
+        assert!(!b.news.undone);
+        f.undone.fetch_add(1, Ordering::AcqRel);
         say.send("green".into()).unwrap();
         assert_eq!(a.ask(json!({ "op": "listen", "seconds": 5 })).unwrap()["said"], "green");
-        assert!(a.news.undone);
-        a.ask(json!({ "op": "read", "path": "game.js" })).unwrap();
+        for l in [&mut a, &mut b] {
+            l.ask(json!({ "op": "read", "path": "game.js" })).unwrap();
+            assert!(std::mem::take(&mut l.news).undone);
+            l.ask(json!({ "op": "read", "path": "game.js" })).unwrap();
+            assert!(!l.news.undone);
+        }
+        // One that wrote and never listens, told what to do in a window of its own, keeps the other's work from the person for as long as it may be at it, and no longer.
+        b.ask(json!({ "op": "write", "path": "game.js", "text": "once" })).unwrap();
+        a.ask(json!({ "op": "write", "path": "more.js", "text": "done" })).unwrap();
+        let was = theirs();
+        a.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap();
+        assert_eq!(theirs(), was);
+        door.inside.guests.lock().iter_mut().filter(|g| g.who == "B").for_each(|g| g.last = Instant::now().checked_sub(DONE + Duration::from_secs(1)).unwrap());
+        a.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap();
+        assert_eq!(theirs(), was + 1);
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// An edit goes in the file it was made for: what the person's changed or undone while that was on its way isn't written over with what was there before, in a drawing neither.
+    #[test]
+    fn an_edit_writes_over_nothing_newer() {
+        let (c, f, _) = there("edit");
+        let _door = Door::open(&c, f.clone(), || {}).unwrap();
+        let mut l = Line::to(&c, "A").unwrap();
+        let p = f.p.lock().clone().unwrap();
+        l.ask(json!({ "op": "write", "path": "game.js", "text": "let a = 1\nlet b = 1\n" })).unwrap();
+        l.ask(json!({ "op": "write", "path": "art/street.webp", "svg": "<svg>one</svg>" })).unwrap();
+        for (path, old, new) in [("game.js", "a = 1", "a = 2"), ("art/street.webp", "one", "two")] {
+            let (q, at) = (p.clone(), path.to_string());
+            *f.keeps.lock() = Some(Box::new(move || q.write(&at, b"theirs").unwrap()));
+            let e = l.ask(json!({ "op": "edit", "path": path, "old": old, "new": new })).unwrap_err().to_string();
+            assert!(e.contains("changed while that was on its way") && p.read(path).unwrap() == b"theirs", "{path}: {e}");
+        }
         let _ = std::fs::remove_dir_all(c);
     }
 

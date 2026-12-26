@@ -244,6 +244,22 @@ pub fn lit() -> Color32 {
     mix(ELEV(), EMBER(), 0.06)
 }
 
+/// Behind a reaction that's mine too, and behind my name where somebody means me: the accent on the darkest of the skin's own, a breath of it and a bit more. (Campfire's browns, as
+/// they were in every skin till now.)
+pub fn mine() -> Color32 {
+    mix(SIDE_DARK(), EMBER(), 0.155)
+}
+
+pub fn my_name() -> Color32 {
+    mix(SIDE_DARK(), EMBER(), 0.21)
+}
+
+/// Over the row of a message that means me.
+pub fn means_me() -> Color32 {
+    let g = GLOW();
+    Color32::from_rgba_unmultiplied(g.r(), g.g(), g.b(), 14)
+}
+
 /// `fg`, or brighter if it's too faint on `bg` (0.13.14: "when a skin's secondary text is too
 /// faint on its background, Pyr brightens it just enough"): moved towards `TEXT` a tenth at a
 /// time until the two contrast at least `ratio` to 1 (WCAG's contrast), `TEXT` itself at most.
@@ -579,6 +595,37 @@ pub fn app_icon() -> egui::IconData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A font that says its letters are a hundred times as big as they're written, as a skin may bring one: it's found out, and where it isn't, Pyr goes on without its letters.
+    /// (It was gone at once, and at every start after that.)
+    #[test]
+    fn a_font_with_giants_in_it_takes_nothing_down() {
+        let mut font = include_bytes!("../assets/fonts/display/Anton-Regular.ttf").to_vec();
+        assert!(pyr_engine::skins::font_ok(&font));
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let head = (0..tables).map(|i| 12 + i * 16).find(|at| &font[*at..at + 4] == b"head").map(|at| u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize).unwrap();
+        font[head + 18..head + 20].copy_from_slice(&16u16.to_be_bytes());
+        assert!(pyr_engine::skins::font_wrong(&font).is_some_and(|w| w.contains("as high as lines are")));
+        let ctx = egui::Context::default();
+        let mut fonts = FontDefinitions::default();
+        fonts.font_data.insert("giant".into(), Arc::new(FontData::from_owned(font)));
+        fonts.families.insert(FontFamily::Proportional, vec!["giant".into()]);
+        ctx.set_fonts(fonts);
+        for size in [2.0, 14.0, 40.0, 200.0] {
+            let out = ctx.run(Default::default(), |ctx| {
+                ctx.layer_painter(egui::LayerId::background()).text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, "Wide & high", egui::FontId::proportional(size), Color32::WHITE);
+            });
+            ctx.tessellate(out.shapes, 1.5);
+        }
+    }
+
+    /// What was Campfire's own brown in every skin follows the skin now, and in Campfire it's as it was.
+    #[test]
+    fn campfires_browns_are_what_they_were() {
+        let near = |a: Color32, b: [u8; 3]| a.to_array()[..3].iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 2);
+        assert!(near(mine(), [0x3d, 0x26, 0x18]) && near(my_name(), [0x4a, 0x2c, 0x1a]), "{:?} {:?}", mine(), my_name());
+        assert_eq!(means_me(), Color32::from_rgba_unmultiplied(0xff, 0xa9, 0x4d, 14));
+    }
 
     #[test]
     fn the_palette_is_the_skins_list_in_its_order() {

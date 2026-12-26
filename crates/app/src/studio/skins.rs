@@ -333,8 +333,21 @@ fn its_picture(files: &[(String, Vec<u8>)]) -> Option<(Manifest, Background, ima
     let b = m.background.clone().filter(|b| Background::SHOW.contains(&b.show))?;
     let bytes = of(&b.file)?;
     pyr_proto::control::image_size(bytes).filter(|(w, h)| *w.max(h) <= skin::MAX_PICTURE_SIDE)?;
-    let i = image::load_from_memory(bytes).ok()?.to_rgb8();
+    // (Where it's see-through the window has `main` under it. Without that, a soft white glow was a white box.)
+    let i = over(image::load_from_memory(bytes).ok()?, color(&m.palette(), "main"));
     Some((m, b, i))
+}
+
+/// A picture on a ground of this color.
+fn over(i: image::DynamicImage, under: [u8; 3]) -> image::RgbImage {
+    if !i.color().has_alpha() {
+        return i.to_rgb8();
+    }
+    let i = i.to_rgba8();
+    image::RgbImage::from_fn(i.width(), i.height(), |x, y| {
+        let [r, g, b, a] = i.get_pixel(x, y).0;
+        image::Rgb(between([r, g, b], under, f32::from(a) / 255.0))
+    })
 }
 
 fn color(palette: &[[u8; 3]; 25], k: &str) -> [u8; 3] {
@@ -353,8 +366,10 @@ const HIGH: f32 = 1200.0;
 /// It as Pyr wears it, in a window this big (points): the servers, the channels, the chat and who's there, with a bit of everything in them. It's drawn for whoever asks, and not on the
 /// person's screen: they may have any page of Pyr before them. (The little Pyr beside an AI's work is taller than it's wide: one that had drawn a street never saw the shops at both
 /// ends of it, and another's submarine was behind the words.) `part`: so much of that picture (from where, how wide and how high, in its own dots), nearer. How big it is, and itself.
-pub fn as_worn(ctx: &egui::Context, files: &[(String, Vec<u8>)], window: egui::Vec2, part: Option<[f32; 4]>) -> ([u32; 2], Vec<u8>) {
-    let window = window.clamp(vec2(360.0, 300.0), vec2(3840.0, 3840.0));
+pub fn as_worn(ctx: &egui::Context, files: &[(String, Vec<u8>)], window: (u32, u32), part: Option<[f32; 4]>) -> ([u32; 2], Vec<u8>) {
+    // (As the door says which it was.)
+    let (w, h) = pyr_engine::studio::door::a_window(window);
+    let window = vec2(w as f32, h as f32);
     let scale = (LONG / window.x).min(HIGH / window.y).min(1.5);
     let whole = window * scale;
     let [x, y, w, h] = part.map_or([0.0, 0.0, whole.x, whole.y], |[x, y, w, h]| {
@@ -845,7 +860,7 @@ fn little(ui: &mut egui::Ui, r: Rect, picture: Option<(egui::TextureId, egui::Ve
             let c = pos2(rail.center().x, r.top() + 34.0 + i as f32 * step);
             let b = Rect::from_center_size(c, vec2(big, big));
             p.rect_filled(b, if on { CornerRadius::same(12) } else { round }, if on { theme::EMBER() } else { theme::ELEV() });
-            p.text(c, Align2::CENTER_CENTER, word, theme::bold_font(15.0), if on { theme::readable(theme::MAIN(), theme::EMBER(), 4.5) } else { theme::TEXT() });
+            p.text(c, Align2::CENTER_CENTER, word, theme::bold_font(15.0), if on { theme::on_ember() } else { theme::TEXT() });
             if on {
                 p.rect_filled(Rect::from_center_size(pos2(rail.left() + 2.0, c.y), vec2(4.0, 24.0)), 2.0, theme::TEXT());
             } else if i == 1 {
@@ -862,7 +877,7 @@ fn little(ui: &mut egui::Ui, r: Rect, picture: Option<(egui::TextureId, egui::Ve
             for (name, is) in [("general", 0), ("clips", 1), ("game-night", 2)] {
                 let row = Rect::from_min_size(pos2(list.left() + 8.0, y - 14.0), vec2(list.width() - 16.0, 28.0));
                 match is {
-                    0 => theme::selected(&p, row, 7, theme::ELEV()),
+                    0 => theme::selected(&p, row, 7, theme::ELEV2()),
                     2 => _ = p.rect_filled(row, theme::r(7), theme::HOVER()),
                     _ => {}
                 }
@@ -907,7 +922,10 @@ fn little(ui: &mut egui::Ui, r: Rect, picture: Option<(egui::TextureId, egui::Ve
             c.add_space((chat.bottom() - 74.0 - its - c.cursor().top()).max(0.0));
         }
         let from = c.cursor().top();
+        let me = ["You".to_string()];
         let word = |ui: &mut egui::Ui, who: &str, ink: Color32, text: &str| {
+            // (Somebody means me: that row's lit, as the chat has it.)
+            let (top, lit) = (ui.cursor().top(), text.contains("@You").then(|| ui.painter().add(egui::Shape::Noop)));
             let row = ui.horizontal_top(|ui| {
                 let (f, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
                 face(ui.painter(), f.center(), 16.0, who, false);
@@ -917,11 +935,15 @@ fn little(ui: &mut egui::Ui, r: Rect, picture: Option<(egui::TextureId, egui::Ve
                         ui.label(RichText::new(who).font(theme::bold_font(14.5)).color(ink));
                         ui.label(RichText::new("9:41 PM").font(theme::font(11.5)).color(theme::DIM()));
                     });
-                    crate::markdown::show(ui, text, theme::BODY(), &[], &mut |_| None);
+                    crate::markdown::show(ui, text, theme::BODY(), &me, &mut |_| None);
                 });
             });
+            if let Some(at) = lit {
+                let r = Rect::from_min_max(pos2(chat.left(), top - 3.0), pos2(chat.right(), row.response.rect.bottom() + 3.0));
+                ui.painter().set(at, egui::Shape::rect_filled(r, 0, theme::means_me()));
+                ui.painter().line_segment([r.left_top(), r.left_bottom()], Stroke::new(2.0f32, theme::GLOW()));
+            }
             ui.add_space(8.0);
-            row.response.rect
         };
         if real {
             for (who, ink, text) in [
@@ -938,15 +960,11 @@ fn little(ui: &mut egui::Ui, r: Rect, picture: Option<(egui::TextureId, egui::Ve
         if list_w > 0.0 {
             word(&mut c, "Theo", theme::ADMIN(), "I'm in. `/roll 2d6` says so too.");
         }
-        let at = word(&mut c, "Juno", theme::TEXT(), "**@You** bring the snacks!");
-        // (Somebody means me: that row's lit.)
-        p.rect_filled(Rect::from_x_y_ranges(chat.left() + 4.0..=chat.left() + 7.0, at.y_range()), 2.0, theme::EMBER2());
+        word(&mut c, "Juno", theme::TEXT(), "@You bring the snacks!");
         c.horizontal(|ui| {
             ui.add_space(42.0);
-            for (e, n, mine) in [("🍕", "3", true), ("🔥", "1", false)] {
-                egui::Frame::new().fill(if mine { theme::mix(theme::ELEV(), theme::EMBER(), 0.3) } else { theme::ELEV() }).corner_radius(theme::r(8)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                    crate::emoji::label(ui, &format!("{e} {n}"), theme::font(13.0), theme::BODY(), None, &mut |_| None);
-                });
+            for (e, n, mine) in [("🍕", 3, true), ("🔥", 1, false)] {
+                crate::emoji_picker::reaction_pill(ui, e, n, mine, &mut |_| None);
             }
         });
         c.add_space(14.0);
@@ -1237,40 +1255,49 @@ mod tests {
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let _ = ctx.run(Default::default(), |_| {});
-        let seen = |under: &str, window: egui::Vec2, part: Option<[f32; 4]>| {
+        let seen = |under: &str, window: (u32, u32), part: Option<[f32; 4]>| {
             let (size, dots) = as_worn(&ctx, &files(under), window, part);
             image::RgbaImage::from_raw(size[0], size[1], dots).unwrap()
         };
         let most = |i: &image::RgbaImage, x: u32, y: u32| { let p = i.get_pixel(x, y).0; (0..3).max_by_key(|n| p[*n]).unwrap() };
-        let i = seen("window", vec2(1600.0, 1000.0), None);
+        let i = seen("window", (1600, 1000), None);
         assert_eq!(i.dimensions(), (1600, 1000));
         assert_eq!((most(&i, 5, 700), most(&i, 800, 60), most(&i, 1590, 700)), (0, 1, 2));
         // (There are words on it, and more of them than a few: in the chat, over its box, and in the lists.)
         let light = |i: &image::RgbaImage, x: std::ops::Range<u32>, y: std::ops::Range<u32>| y.flat_map(|y| x.clone().map(move |x| (x, y))).filter(|(x, y)| i.get_pixel(*x, *y).0[..3].iter().all(|v| *v > 170)).count();
         assert!(light(&i, 320..1350, 500..900) > 2000 && light(&i, 80..310, 0..260) > 300 && light(&i, 1365..1600, 0..260) > 200, "{} {} {}", light(&i, 320..1350, 500..900), light(&i, 80..310, 0..260), light(&i, 1365..1600, 0..260));
         // In a tall one its sides are cut off.
-        let i = seen("window", vec2(600.0, 800.0), None);
+        let i = seen("window", (600, 800), None);
         assert_eq!((i.dimensions(), most(&i, 5, 800), most(&i, 895, 800)), ((900, 1200), 1, 1));
         // Only behind the chat, the lists are in their own color alone.
-        let i = seen("chat", vec2(1600.0, 1000.0), None);
+        let i = seen("chat", (1600, 1000), None);
         let side = color(&serde_json::from_slice::<Manifest>(&files("chat")[0].1).unwrap().palette(), "side");
         assert_eq!((&i.get_pixel(200, 700).0[..3], most(&i, 800, 60)), (&side[..], 1));
         // The left end of the chat, four times as near.
-        let whole = seen("window", vec2(1600.0, 1000.0), None);
-        let part = seen("window", vec2(1600.0, 1000.0), Some([320.0, 600.0, 400.0, 250.0]));
+        let whole = seen("window", (1600, 1000), None);
+        let part = seen("window", (1600, 1000), Some([320.0, 600.0, 400.0, 250.0]));
         assert_eq!(part.dimensions(), (1600, 1000));
         let of = |i: &image::RgbaImage, x: u32, y: u32, n: u32| (0..n * n).map(|k| i.get_pixel(x + k % n, y + k / n).0[1] as u32).sum::<u32>() / (n * n);
         assert!((0..20).all(|k| of(&part, k * 80, k * 45, 64).abs_diff(of(&whole, 320 + k * 20, 600 + k * 45 / 4, 16)) < 22));
-        assert_eq!(seen("window", vec2(100.0, 9000.0), Some([-5.0, 9e9, 1.0, f32::MAX])).dimensions(), (40, 1200), "whatever's asked for");
+        assert_eq!(seen("window", (100, 9000), Some([-5.0, 9e9, 1.0, f32::MAX])).dimensions(), (40, 1200), "whatever's asked for");
         // One that's all but a line is as big as it is, and no bigger: made as wide as the window first, it took seventeen gigabytes, and there was no Pyr.
         for (w, h) in [(1, 4096), (4096, 1), (1, 1)] {
             let mut out = std::io::Cursor::new(Vec::new());
             image::RgbImage::from_pixel(w, h, image::Rgb([0, 255, 0])).write_to(&mut out, image::ImageFormat::Png).unwrap();
             let mut f = files("window");
             f[1].1 = out.into_inner();
-            let (size, dots) = as_worn(&ctx, &f, vec2(1600.0, 1000.0), None);
+            let (size, dots) = as_worn(&ctx, &f, (1600, 1000), None);
             assert_eq!((size, dots[..3].iter().max()), ([1600, 1000], Some(&dots[1])));
         }
+    }
+
+    /// Where its picture's see-through there's the skin's own color under it, in what an AI's shown and in what's said of its words, as in the window.
+    #[test]
+    fn whats_see_through_is_on_its_own_color() {
+        let glow = image::DynamicImage::ImageRgba8(image::RgbaImage::from_fn(4, 1, |x, _| image::Rgba([255, 255, 255, [0, 51, 255, 0][x as usize]])));
+        let i = over(glow, [10, 20, 30]);
+        assert_eq!(i.pixels().map(|p| p.0).collect::<Vec<_>>(), [[10, 20, 30], [59, 67, 75], [255, 255, 255], [10, 20, 30]]);
+        assert_eq!(over(image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(1, 1, image::Rgb([1, 2, 3]))), [9, 9, 9]).get_pixel(0, 0).0, [1, 2, 3]);
     }
 
     /// What came off a camera is made to fit; what fits is left as it is.

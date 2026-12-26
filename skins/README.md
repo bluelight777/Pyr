@@ -77,7 +77,7 @@ Each is written `#rrggbb`:
 | `side_dark` | the bars under the channel list (your name, voice) |
 | `main` | the chat |
 | `elev` | cards, boxes to type in, and buttons |
-| `elev2` | a button or card under the pointer |
+| `elev2` | the channel that's open; a button or card under the pointer |
 | `hover` | a row under the pointer |
 | `line` | lines between things |
 | `shadow_line` | the darker line under headers |
@@ -101,7 +101,9 @@ Each is written `#rrggbb`:
 What else there is, and what it goes by:
 
 - What's written on `ember` is dark or light, whichever can be read.
-- A reaction is on `elev`; one that's yours too has a third of `ember` in it.
+- A reaction is on `elev`; one that's yours too is on `side_dark` with a breath of `ember` in it, and has a line of `ember` round it.
+- A message that means you has a line of `glow` at its left and a breath of that over it. Your name in it is `ember2`, on what's
+  behind a reaction of yours.
 - Somebody without a picture has a letter on a color of their own, which no skin changes.
 - The letters of code are Pyr's own (`#f2d9c4`); what's behind them is `code_bg`.
 
@@ -172,7 +174,7 @@ coat of paint.
 |---|---|
 | `corners` | How round corners are, from 0 (square) through 1 (Pyr's own) to 2 (twice as round): buttons, boxes, cards, menus, server icons and the call buttons. |
 | `avatars` | People's pictures: `"circle"`, `"rounded"` (a rounded square) or `"square"`. |
-| `selected` | How the channel or page you have open is marked: `"fill"` (with `elev`), `"bar"` (a bar of the accent at its left) or `"outline"` (a line of the accent around it). |
+| `selected` | How the channel or page you have open is marked: `"fill"` (with `elev2`), `"bar"` (a bar of the accent at its left) or `"outline"` (a line of the accent around it). |
 | `outlines` | `true` gives buttons and boxes to type in a thin outline. |
 
 A skin that sets `look` is listed in the Pyr Library for 0.8.1 and newer only.

@@ -60,9 +60,19 @@ pub fn gather(folder: &Path) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
-/// Whether a font file parses (the text renderer is only handed fonts that do).
+/// What's wrong with a font file, if anything: the text renderer is only handed those with nothing. (It stops the program at one it can't read. And with lines a thousand times as
+/// high as their letters all of Pyr would be off the screen, with what takes the skin off again.)
+pub fn font_wrong(bytes: &[u8]) -> Option<&'static str> {
+    use ab_glyph::Font;
+    let Ok(f) = ab_glyph::FontRef::try_from_slice(bytes) else { return Some("the font can't be read (is it a whole .ttf or .otf file?)") };
+    let em = f.units_per_em().unwrap_or(0.0);
+    let (up, down, gap) = (f.ascent_unscaled() / em, -f.descent_unscaled() / em, f.line_gap_unscaled() / em);
+    let fine = em > 0.0 && [up, down, gap].iter().all(|v| v.is_finite() && v.abs() <= 4.0) && (0.2..=5.0).contains(&(up + down + gap));
+    (!fine).then_some("the font's lines aren't as high as lines are: it isn't made for text")
+}
+
 pub fn font_ok(bytes: &[u8]) -> bool {
-    ab_glyph::FontRef::try_from_slice(bytes).is_ok()
+    font_wrong(bytes).is_none()
 }
 
 /// The checks every skin gets (see [`skin::check`]), and its fonts parsed.
@@ -70,8 +80,10 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
     let mut r = skin::check(files);
     if r.ok() {
         for (path, what) in r.manifest.uses() {
-            if what == Use::Font && !files.iter().any(|(p, b)| p == path && font_ok(b)) {
-                r.problems.push(format!("{path}: the font can't be read (is it a whole .ttf or .otf file?)."));
+            if what == Use::Font
+                && let Some(why) = files.iter().find(|(p, _)| p == path).map_or(Some("it isn't there"), |(_, b)| font_wrong(b))
+            {
+                r.problems.push(format!("{path}: {why}."));
             }
         }
     }

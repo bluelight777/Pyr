@@ -395,7 +395,8 @@ impl FontImpl {
             let bb = outlined.px_bounds();
             let glyph_width = bb.width() as usize;
             let glyph_height = bb.height() as usize;
-            if glyph_width == 0 || glyph_height == 0 {
+            // (Pyr: one there'd be no room for isn't drawn. See PYR.md.)
+            if glyph_width == 0 || glyph_height == 0 || !atlas.has_room_for((glyph_width, glyph_height)) {
                 UvRect::default()
             } else {
                 let glyph_pos = {

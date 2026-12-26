@@ -122,7 +122,7 @@ pub fn list() -> Value {
             "name": "studio_look", "title": "See it",
             "description": "A picture of the app as it is on the person's screen now, or several in a row. Of a plugin, it's the little Pyr it's tried in: its panel, what its button has opened, what it wrote. Of a skin, it's Pyr wearing it, with a bit of everything in it, as wide and high as the person's own window is now (or as you say, to see it at another shape). Look at it before you say it's done: at how it looks, and whether everything's there and can be read.",
             "inputSchema": { "type": "object", "properties": { "pictures": row, "every": every, "width": { "type": "integer", "description": "To see an app or a skin in another size than the person has it in, 640 x 400 say: how wide." }, "height": { "type": "integer", "description": "And how high." },
-                "near": { "type": "object", "description": "Of a skin: only this part of the picture you were given, by its own pixels, up to six times as big.", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } }, "required": ["x", "y", "width", "height"] } } },
+                "near": { "type": "object", "description": "Of a skin: only this part of the picture you were given, by its own pixels, up to six times as big. (If that was in a size you asked for, give the same `width` and `height` with this.)", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } }, "required": ["x", "y", "width", "height"] } } },
             "annotations": looks,
         },
         {
@@ -357,6 +357,7 @@ fn wrote(v: &Value, path: &str, told: &mut Vec<String>, anew: bool) -> String {
         (true, true) if v.get("worn").and_then(Value::as_bool) == Some(false) => " It's been looked over as the Library does: nothing keeps it out of there. (The person has \"Wear it\" off just now, so Pyr is in their own skin.)",
         (true, true) => " It's been looked over as the Library does: nothing keeps it out of there, and Pyr wears it.",
         (true, false) => " It runs again, and there's nothing to put right in how it's put together. (What goes wrong as it runs, studio_run tells you.)",
+        (false, true) if v.get("worn").and_then(Value::as_bool) == Some(false) => " (The person has \"Wear it\" off just now, so Pyr is in their own skin.)",
         // (With a file in it that nothing names, the rest of it's worn all the same.)
         (false, true) if v["problems"].as_array().is_some_and(|p| p.iter().all(|p| p.as_str().is_some_and(|p| p.contains("doesn't use it")))) => " Pyr wears the rest of it.",
         (false, true) => " Pyr goes on wearing it as it was before that, till it's right:",

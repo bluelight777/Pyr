@@ -3452,8 +3452,8 @@ impl PyrApp {
                 let b = Rect::from_center_size(r.center(), vec2(420f32.min(r.width() - 24.0), 120.0));
                 ui.painter().rect_filled(b, crate::theme::r(14), theme::EMBER());
                 let what = if crate::chat::files_go_here(&server, channel) { "Drop files to send" } else { "Drop images to send" };
-                ui.painter().text(b.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, what, theme::bold_font(20.0), Color32::from_rgb(0x1b, 0x14, 0x11));
-                ui.painter().text(b.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, format!("in {name}"), theme::font(14.0), Color32::from_rgb(0x3a, 0x22, 0x14));
+                ui.painter().text(b.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, what, theme::bold_font(20.0), theme::on_ember());
+                ui.painter().text(b.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, format!("in {name}"), theme::font(14.0), theme::mix(theme::on_ember(), theme::EMBER(), 0.15));
             });
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
@@ -3598,7 +3598,7 @@ impl PyrApp {
                     .take(2)
                     .collect::<String>()
                     .to_uppercase();
-                let tc = if selected { Color32::from_rgb(0x1b, 0x14, 0x11) } else { theme::TEXT() };
+                let tc = if selected { theme::on_ember() } else { theme::TEXT() };
                 if icon.is_none() {
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, initials, theme::bold_font(15.0), tc);
                 }

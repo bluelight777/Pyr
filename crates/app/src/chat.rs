@@ -1093,7 +1093,7 @@ impl PyrApp {
             // (Just gone to: it stays a moment, and fades.)
             theme::EMBER().gamma_multiply(0.16 * (lit * 2.0).min(1.0))
         } else if mention {
-            Color32::from_rgba_unmultiplied(0xff, 0xaa, 0x4d, 14)
+            theme::means_me()
         } else if hovered || self.ui.sel.menu.as_ref().is_some_and(|w| w.msg == Some(m.id)) {
             // (Its menu open: it stays lit, to see which it's about.)
             theme::HOVER()

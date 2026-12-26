@@ -565,6 +565,40 @@ fn one_without_a_verdict_is_left_for_a_person() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A skin's picture is Claude's to look at whatever it's called in there, as Pyr shows it whatever it's called; and one that brings another font is a person's to try on first.
+#[test]
+fn a_skins_picture_is_seen_whatever_its_called() {
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-seen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let mara = Identity::generate().user_id();
+    let first = submit(&db, &mara, "Sunset", "skin", "1.0", 0, src(&[("skin.json", &skin_json("1.0", "#ff7a3d"))]));
+    db.set_submission_status(first, SubmissionStatus::Listed, "").unwrap();
+    let with = |version: &str, font: bool| {
+        let mut v: serde_json::Value = serde_json::from_slice(&skin_json(version, "#ff7a3d")).unwrap();
+        v["background"] = serde_json::json!({ "file": "bg.dat", "show": 0.3, "under": "chat" });
+        if font {
+            v["fonts"] = serde_json::json!({ "body": "Anton.ttf" });
+        }
+        serde_json::to_vec_pretty(&v).unwrap()
+    };
+    let of = |path: &str| std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)).unwrap();
+    let (picture, font) = (of("skins/pixel-cursors/cursors/normal.png"), of("crates/app/assets/fonts/display/Anton-Regular.ttf"));
+    let claude = FakeClaude { answer: RefCell::new(vec!["approve", "approve"]), seen: RefCell::new(vec![]) };
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    let one = submit(&db, &mara, "Sunset", "skin", "1.1", first, src(&[("skin.json", &with("1.1", false)), ("bg.dat", &picture)]));
+    k.pass().unwrap();
+    assert_eq!((status(&db, one).0, claude.seen.borrow().len()), (SubmissionStatus::Listed, 1), "{:?}", status(&db, one));
+    assert!(claude.seen.borrow()[0].starts_with("Sunset 1.0→1.1 images:1\n"), "{:?}", claude.seen.borrow());
+    let two = submit(&db, &mara, "Sunset", "skin", "1.2", one, src(&[("skin.json", &with("1.2", true)), ("bg.dat", &picture), ("Anton.ttf", &font)]));
+    k.pass().unwrap();
+    let (s, note) = status(&db, two);
+    assert!(s == SubmissionStatus::New && note.contains("another font (Anton.ttf)") && claude.seen.borrow().len() == 1, "{s:?} {note}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// It takes Claude minutes to read a big one, and what a person says of it meanwhile is what counts: it isn't put up over their no, nor turned down over their yes.
 #[test]
 fn what_a_person_says_meanwhile_is_what_counts() {

@@ -227,7 +227,7 @@ pub(crate) fn choice_card(ui: &mut egui::Ui, id: &str, badge: Option<&str>, head
                     ui.label(RichText::new(heading).font(theme::bold_font(15.0)).color(theme::TEXT()));
                     if let Some(b) = badge {
                         egui::Frame::new().fill(theme::EMBER()).corner_radius(4).inner_margin(egui::Margin::symmetric(5, 1)).show(ui, |ui| {
-                            ui.label(RichText::new(b).font(theme::bold_font(10.5)).color(Color32::from_rgb(0x1b, 0x14, 0x11)));
+                            ui.label(RichText::new(b).font(theme::bold_font(10.5)).color(theme::on_ember()));
                         });
                     }
                 });

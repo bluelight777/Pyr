@@ -713,7 +713,10 @@ impl Looks {
         let scale = (sw / w as f32).max(sh / h as f32);
         let (cw, ch) = (sw / scale / w as f32, sh / scale / h as f32);
         let uv = Rect::from_min_max(pos2((1.0 - cw) / 2.0, (1.0 - ch) / 2.0), pos2((1.0 + cw) / 2.0, (1.0 + ch) / 2.0));
-        ctx.layer_painter(egui::LayerId::background()).image(tex.id(), screen, uv, Color32::WHITE);
+        let p = ctx.layer_painter(egui::LayerId::background());
+        // (Under one that's see-through there's the skin's own color, and not the black of the window's.)
+        p.rect_filled(screen, 0.0, crate::theme::MAIN());
+        p.image(tex.id(), screen, uv, Color32::WHITE);
     }
 
     /// Something's being tried: its name and author (for the banner that says so and takes it

@@ -204,6 +204,19 @@ pub fn list(config: &Path) -> Vec<Project> {
     v
 }
 
+/// Something done to a file, tried again for a moment where something else has hold of it: on Windows whoever looks over what's just been written has it open, and it can't be given
+/// another name till they're done. (An AI's work went on with no way back from it, and what the person had saved wasn't kept with one. An outside reader, Dec 26.)
+fn held<T>(mut go: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let began = std::time::Instant::now();
+    loop {
+        match go() {
+            // ("Access denied", "in use by another program", and a part of it locked.)
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) && began.elapsed() < std::time::Duration::from_secs(2) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            done => return done,
+        }
+    }
+}
+
 /// Where it's written which plugins are on in this very Pyr as they're being made. (No project's called that.)
 const HERE: &str = "_on.json";
 
@@ -219,7 +232,7 @@ pub fn keep_on_here(config: &Path, ids: &[String]) -> Result<()> {
         if at.exists() { std::fs::remove_file(&at) } else { Ok(()) }
     } else {
         let tmp = at.with_extension("new");
-        std::fs::write(&tmp, serde_json::to_vec(ids)?).and_then(|()| std::fs::rename(&tmp, &at))
+        std::fs::write(&tmp, serde_json::to_vec(ids)?).and_then(|()| held(|| std::fs::rename(&tmp, &at)))
     };
     r.with_context(|| format!("couldn't write {}", at.display()))
 }
@@ -424,7 +437,7 @@ impl Project {
             std::fs::create_dir_all(under).with_context(|| format!("couldn't make {}", under.display()))?;
         }
         let tmp = at.with_file_name(format!(".{:08x}.new", u32::from_le_bytes(pyr_proto::crypto::random_bytes::<4>())));
-        let put = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, &at));
+        let put = std::fs::write(&tmp, bytes).and_then(|()| held(|| std::fs::rename(&tmp, &at)));
         if put.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -525,7 +538,7 @@ impl Project {
             a.talk.drain(..a.talk.len() - TALK);
         }
         let (at, tmp) = (self.about_at(), self.dir.with_extension("json.new"));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&a)?).and_then(|()| std::fs::rename(&tmp, &at)).with_context(|| format!("couldn't write {}", at.display()))
+        std::fs::write(&tmp, serde_json::to_vec_pretty(&a)?).and_then(|()| held(|| std::fs::rename(&tmp, &at))).with_context(|| format!("couldn't write {}", at.display()))
     }
 
     /// Where it keeps what it saves while it's on in this very Pyr, and what it's to be woken for: not what it saves as it's tried in the Studio.

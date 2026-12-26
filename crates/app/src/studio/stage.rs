@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
@@ -127,13 +128,15 @@ pub struct Now {
     /// There's a way back from what an AI last did; and one on again, once that's been gone.
     pub can_go_back: bool,
     pub can_go_on: bool,
-    /// As it was before what an AI's at now has been kept; and when one last changed something.
+    /// As it was before what an AI's at now has been kept (that's what goes back with what they had saved); whether the person's changed something by hand since, which is to have a way
+    /// back of its own; and when an AI last changed something.
     kept: bool,
+    by_hand: bool,
     did: Option<Instant>,
     /// It's at something that it heard here, and will say when it's done with that.
     heard: bool,
-    /// The person has gone back a step, or on, and no AI has been told.
-    undone: bool,
+    /// How often the person has gone back a step, or on.
+    undone: u64,
     /// All of Pyr is to wear it, if it's a skin (its switch).
     pub wears: bool,
     around: Around,
@@ -153,13 +156,16 @@ impl Now {
         self.started
     }
 
-    /// Nothing that runs of it saves anything from now on: what's on the disk is to be what it begins with next.
-    fn hold(&mut self) {
-        self.running.iter_mut().for_each(Running::hold);
+    /// Nothing that runs of it saves anything from now on: what's on the disk is to be what it begins with next. What it had yet to put there is for whoever asked to put there, with
+    /// none of this held: the window waits for it.
+    #[must_use]
+    fn hold(&mut self) -> Option<running::Left> {
+        let left = self.running.as_mut().and_then(Running::hold);
         // (Asked for its panel as the files came back, one that had been undone saved over what had come back with them.)
         if let Some(a) = self.trying.as_mut().and_then(|t| t.addon.take()) {
             a.hold();
         }
+        left
     }
 
     /// How it's gone since it was started.
@@ -248,10 +254,12 @@ fn hear(words: &Mutex<VecDeque<String>>, said: &Condvar, till: Instant, here: &d
 /// What an AI does so long after what it did last is something else: as it is by then can be come back to.
 const ANOTHER: Duration = Duration::from_secs(300);
 /// An AI that's asked for nothing this long is done with it, or stopped: it's the person's again. (It may think for minutes over a long file.)
-const APART: Duration = Duration::from_secs(240);
+const APART: Duration = door::DONE;
 /// Both, for one that's at what it heard here: it says when it's done with that, so till then it's thinking. (Five minutes over a picture, and the half of its work was theirs, and what
 /// Undo went back to.)
-const HEARD: Duration = Duration::from_secs(900);
+const HEARD: Duration = door::THINKS;
+/// How long an AI waits for the way back from what it's about to do.
+const KEEPS: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 40 });
 
 impl Stage {
     /// (`about`: what's known of it, read before by whoever may wait for the disk.)
@@ -294,9 +302,10 @@ impl Stage {
                 can_go_back: false,
                 can_go_on: false,
                 kept: false,
+                by_hand: false,
                 did: None,
                 heard: false,
-                undone: false,
+                undone: 0,
                 wears: true,
                 around,
                 place,
@@ -356,23 +365,24 @@ impl Stage {
 
     /// It's the person's again, if it was apart for an AI: from the start, with what they have saved.
     fn theirs(self: &Arc<Self>) {
-        let wrote = {
+        let (wrote, ais) = {
             let mut n = self.now.lock();
             // (Whatever it does after this has a way back of its own. Told more in a window of its own, it was undone together with what they'd been happy with. And where none could
             // be kept, nothing goes with the one there is: that's from before something else.)
             let wrote = n.did.take().is_some() && n.kept;
-            (n.kept, n.heard) = (false, false);
+            (n.kept, n.by_hand, n.heard) = (false, false, false);
             if !std::mem::take(&mut n.apart) {
                 return;
             }
             n.with = false;
-            if std::mem::take(&mut n.about.ais) {
-                self.keep_about(&n);
-            }
-            wrote
+            (wrote, std::mem::take(&mut n.about.ais))
         };
         if wrote {
             self.begins();
+        }
+        // (That it's theirs is noted after that: with Pyr gone in between, what they had saved is seen to as it's opened again.)
+        if ais {
+            self.keep_about(&self.now.lock());
         }
         self.start();
     }
@@ -594,8 +604,9 @@ impl Stage {
     fn touched(&self, by_hand: bool) {
         let mut n = self.now.lock();
         (n.changed, n.settles) = (Some(Instant::now()), SETTLED);
-        // (What an AI does after that has a way back of its own: with none, what they'd done by hand went with what it did.)
-        n.kept &= !by_hand;
+        // (What an AI does after that has a way back of its own: with none, what they'd done by hand went with what it did. What it's done till now is as it was: a switch flipped
+        // while it was at it, and what they had saved went with no way back at all. An outside reader, Dec 26.)
+        n.by_hand |= by_hand;
         n.turn += 1;
         self.ctx.request_repaint_after(SETTLED);
     }
@@ -702,16 +713,21 @@ impl Stage {
             (n.can_go_back, n.can_go_on, n.going, n.rested) = (false, false, true, true);
             let ais = n.apart && n.did.is_some() && n.kept;
             // (What an AI writes after this has a way back of its own.)
-            (n.apart, n.about.ais, n.kept, n.did) = (false, false, false, None);
+            (n.apart, n.about.ais, n.kept, n.by_hand, n.did) = (false, false, false, false, None);
             ais
         };
         let me = self.clone();
         self.change(move |p| {
-            let r = what(p, &|| me.now.lock().hold());
+            let r = what(p, &|| {
+                let left = me.now.lock().hold();
+                if let Some(left) = left {
+                    left.put();
+                }
+            });
             match &r {
                 Ok(true) => {
                     let mut n = me.now.lock();
-                    n.undone = true;
+                    n.undone += 1;
                     me.line(&mut n, Who::Did, said.into());
                 }
                 // (It's as it was. If that's an AI's, half done, it's theirs now.)
@@ -734,12 +750,19 @@ impl Stage {
     /// As it is now, to come back to from what an AI does next, before any of that's written: it's waited for. (After whatever's on its way to the disk: with a start going on there, what
     /// the last version had been given of the person's was kept with this one, and with none in the end.)
     fn keeps(&self, p: &Project) {
-        let (p, (tell, kept)) = (p.clone(), std::sync::mpsc::channel());
-        self.disk.does(move || _ = tell.send(p.keep()));
-        match kept.recv_timeout(Duration::from_secs(40)) {
+        let (p, (tell, kept), late) = (p.clone(), std::sync::mpsc::channel(), Arc::new(AtomicBool::new(false)));
+        let too_late = late.clone();
+        self.disk.does(move || {
+            // (Not once it's been given up on: by then there's the half of an AI's in it.)
+            if !too_late.load(Ordering::Acquire) {
+                _ = tell.send(p.keep());
+            }
+        });
+        match kept.recv_timeout(KEEPS) {
             Ok(Ok(())) => {}
             // (Then the next thing it writes tries again; and nothing goes with the one before.)
             r => {
+                late.store(true, Ordering::Release);
                 self.now.lock().kept = false;
                 tracing::warn!("the Studio couldn't keep a way back: {}", r.map_or("it took too long".to_string(), |r| r.err().map_or(String::new(), |e| format!("{e:#}"))));
             }
@@ -811,18 +834,24 @@ impl Stage {
 
     /// A skin as Pyr wears it: in the person's own window, or in one this big; or a part of that picture, nearer.
     fn worn(self: &Arc<Self>, size: Option<(u32, u32)>, part: Option<[f32; 4]>) -> Result<Picture> {
-        self.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(()));
-        self.ctx.request_repaint();
-        // (Its colors are Pyr's own by then: it has them on in the next frame.)
-        let there = self.until(Duration::from_secs(3), |n| (n.skin.is_none() || n.worn == Some(n.started)).then_some(()));
-        let (files, window, wrong) = {
-            let n = self.now.lock();
-            (n.skin.clone(), n.window, n.looked.problems.join(" "))
-        };
-        let files = files.ok_or_else(|| anyhow!("It isn't right yet, so Pyr doesn't wear it: {wrong}"))?;
-        there.ok_or_else(|| anyhow!("Pyr isn't wearing it just now, so there's no picture of it: the person has \"Wear it\" off in the Studio, or Pyr's window is away."))?;
-        let (dots, pixels) = super::skins::as_worn(&self.ctx, &files, size.map_or(window, |(w, h)| vec2(w as f32, h as f32)), part);
-        running::png(dots, &pixels).ok_or_else(|| anyhow!("No picture could be made of it."))
+        for _ in 0..3 {
+            self.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(()));
+            self.ctx.request_repaint();
+            // (Its colors are Pyr's own by then: it has them on in the next frame.)
+            let there = self.until(Duration::from_secs(3), |n| (n.skin.is_none() || n.worn == Some(n.started)).then_some(()));
+            let (files, window, wrong, start) = {
+                let n = self.now.lock();
+                (n.skin.clone(), n.window, n.looked.problems.join(" "), n.started)
+            };
+            let files = files.ok_or_else(|| anyhow!("It isn't right yet, so Pyr doesn't wear it: {wrong}"))?;
+            there.ok_or_else(|| anyhow!("Pyr isn't wearing it just now, so there's no picture of it: the person has \"Wear it\" off in the Studio, or Pyr's window is away."))?;
+            let (dots, pixels) = super::skins::as_worn(&self.ctx, &files, size.unwrap_or((window.x.round() as u32, window.y.round() as u32)), part);
+            // (Taken off, or changed, while it was drawn, it has the half of its colors of another.)
+            if self.now.lock().worn == Some(start) {
+                return running::png(dots, &pixels).ok_or_else(|| anyhow!("No picture could be made of it."));
+            }
+        }
+        bail!("It's changing all the time, or being put on and taken off, so no picture of it came to be: look again in a moment.")
     }
 
     /// Waits till `f` says it's come to something (the app is stepped meanwhile), `most` at the longest.
@@ -918,10 +947,10 @@ impl door::Studio for Through {
         let p = {
             let mut n = s.now.lock();
             // (The first thing it writes after it's heard something: what's been saved while it thought is to come back too.)
-            if n.kept && n.did.is_some_and(|t| t.elapsed() < if n.heard { HEARD } else { ANOTHER }) {
+            if n.kept && !n.by_hand && n.did.is_some_and(|t| t.elapsed() < if n.heard { HEARD } else { ANOTHER }) {
                 return;
             }
-            n.kept = true;
+            (n.kept, n.by_hand) = (true, false);
             n.project.clone()
         };
         s.keeps(&p);
@@ -985,8 +1014,8 @@ impl door::Studio for Through {
         self.stage().is_ok_and(|s| s.now.lock().wears)
     }
 
-    fn undone(&self) -> bool {
-        self.stage().is_ok_and(|s| std::mem::take(&mut s.now.lock().undone))
+    fn undone(&self) -> u64 {
+        self.stage().map_or(0, |s| s.now.lock().undone)
     }
 
     fn window(&self) -> Option<(u32, u32)> {
@@ -995,7 +1024,11 @@ impl door::Studio for Through {
     }
 
     fn near(&self, size: Option<(u32, u32)>, part: [f32; 4]) -> Result<Picture> {
-        self.stage()?.worn(size, Some(part))
+        let s = self.stage()?;
+        if s.now.lock().project.sort != Sort::Skin {
+            bail!("Only a skin can be looked at nearer. An app can be looked at in another size, `width` and `height`.");
+        }
+        s.worn(size, Some(part))
     }
 
     fn tries(&self) -> bool {
@@ -1137,7 +1170,7 @@ impl door::Studio for Through {
                             n.about.unheard.remove(i);
                             s.keep_about(&n);
                         }
-                        (n.kept, n.heard) = (true, true);
+                        (n.kept, n.by_hand, n.heard) = (true, false, true);
                         // (Unless another's in the middle of something: that's yet to be theirs.)
                         if !n.apart {
                             n.did = None;
@@ -1431,7 +1464,7 @@ mod tests {
             let mine = mine.clone();
             move |p| p.write("main.js", mine.as_bytes())
         });
-        s.until(LONG, |n| (!n.kept).then_some(())).unwrap();
+        s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
         writes(&s, &p, &script("five", ""));
         ready(&s);
         goes(&s, Stage::back);
@@ -1472,14 +1505,13 @@ mod tests {
         drop(s);
         let s = again();
         assert_eq!(add(&s), "eight 1");
-        // An AI that hasn't heard of that is told once.
         let its = Through(Arc::downgrade(&s));
-        assert!(!its.undone());
+        assert_eq!(its.undone(), 0);
         goes(&s, Stage::back);
         assert_eq!(add(&s), "seven 9");
         goes(&s, Stage::back);
         assert_eq!(add(&s), "one 8");
-        assert!(its.undone() && !its.undone());
+        assert_eq!(its.undone(), 2);
         // They've typed the next wish while it was at this one, and the disk's busy with a start as it listens: each version has the way back from it, with what they had saved.
         writes(&s, &p, &script("nine", FORGETS));
         s.tell("and ten");
@@ -1493,6 +1525,28 @@ mod tests {
         assert_eq!(add(&s), "nine 1", "(it forgets as it begins)");
         goes(&s, Stage::back);
         assert_eq!(add(&s), "one 9");
+        // They flip a switch while it's at it, and what it wrote begins by forgetting all they had: that comes back with Undo all the same. (It was gone for good.)
+        writes(&s, &p, &script("ten and a half", FORGETS));
+        s.change(|_| Ok(()));
+        s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
+        its.theirs();
+        assert_eq!(add(&s), "ten and a half 1");
+        goes(&s, Stage::back);
+        assert_eq!(add(&s), "one 10");
+        // With the disk at something for longer than it's waited for, nothing's kept late, with the half of an AI's in it.
+        let ways = p.ways_back().len();
+        s.disk.does(|| std::thread::sleep(KEEPS + Duration::from_millis(700)));
+        writes(&s, &p, &script("late", ""));
+        assert!(!s.now().kept);
+        ready(&s);
+        assert_eq!(p.ways_back().len(), ways);
+        its.theirs();
+        assert_eq!(add(&s), "late 11");
+        s.change({
+            let one = script("one", "");
+            move |p| p.write("main.js", one.as_bytes())
+        });
+        s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
         // One that's thinking over what it heard here is waited for longer than one that was told in a window of its own.
         writes(&s, &p, &script("eleven", ""));
         for (heard, there) in [(true, true), (false, false)] {

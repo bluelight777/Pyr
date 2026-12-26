@@ -121,7 +121,7 @@ impl Project {
         let (to, half) = (self.kept(way, at), Project { dir: self.beside(way, at, "new"), ..self.clone() });
         let _ = std::fs::remove_dir_all(&half.dir);
         let put = std::fs::create_dir_all(&half.dir).with_context(|| format!("couldn't make {}", half.dir.display())).and_then(|()| half.just(files)).and_then(|()| {
-            std::fs::rename(&half.dir, &to.dir).with_context(|| format!("couldn't make {}", to.dir.display()))
+            held(|| std::fs::rename(&half.dir, &to.dir)).with_context(|| format!("couldn't make {}", to.dir.display()))
         });
         if let Err(e) = put {
             let _ = std::fs::remove_dir_all(&half.dir);
@@ -136,7 +136,7 @@ impl Project {
     fn used_up(&self, way: Way, at: i64) {
         // (Off the list first: what's left of one that couldn't all be taken away isn't one.)
         let gone = self.beside(way, at, "gone");
-        let from = if std::fs::rename(self.kept(way, at).dir, &gone).is_ok() { gone } else { self.kept(way, at).dir };
+        let from = if held(|| std::fs::rename(self.kept(way, at).dir, &gone)).is_ok() { gone } else { self.kept(way, at).dir };
         for what in ["since", "saves", "own", "timers", "version"] {
             let _ = std::fs::remove_file(self.beside(way, at, what));
         }
@@ -190,7 +190,7 @@ impl Project {
         self.saved(which).into_iter().try_for_each(|(now, what)| {
             let was = self.beside(way, at, what);
             let r = if was.exists() {
-                std::fs::copy(&was, &tmp).and_then(|_| std::fs::rename(&tmp, &now))
+                std::fs::copy(&was, &tmp).and_then(|_| held(|| std::fs::rename(&tmp, &now)))
             } else if now.exists() {
                 std::fs::remove_file(&now)
             } else {
@@ -363,6 +363,24 @@ mod tests {
     fn writes(p: &Project, js: &str) {
         p.keep().unwrap();
         p.write("main.js", js.as_bytes()).unwrap();
+    }
+
+    /// What something else has hold of for a moment is waited for, on Windows, and what can't be done for any other reason isn't.
+    #[test]
+    fn what_somebody_has_open_is_waited_for() {
+        use std::io::{Error, ErrorKind};
+        let tries = |code: i32, till: u32| {
+            let mut n = 0;
+            let r = held(|| {
+                n += 1;
+                if n > till { Ok(n) } else { Err(Error::from_raw_os_error(code)) }
+            });
+            r.unwrap_or(0)
+        };
+        assert_eq!(tries(32, 3), if cfg!(windows) { 4 } else { 0 });
+        let t = std::time::Instant::now();
+        assert!(held(|| Err::<(), _>(Error::from(ErrorKind::NotFound))).is_err() && t.elapsed().as_millis() < 500);
+        assert_eq!(tries(32, u32::MAX), 0, "not for good");
     }
 
     /// Before an AI starts on something it's kept as it is, and it goes back to that, one step at a time; and on again, one at a time, as far as it went.

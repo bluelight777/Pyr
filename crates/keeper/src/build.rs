@@ -42,12 +42,14 @@ impl std::fmt::Display for TooMuch {
 
 impl std::error::Error for TooMuch {}
 
-/// What the sandbox's own `sh` ends with where the thing has filled all the room it was given to be built in.
+/// What the sandbox's own `sh` ends with where the thing has filled all the room it was given to be built in; and where there's nothing in it to build with.
 const FULL: i32 = 97;
+const NO_TOOLS: i32 = 98;
 
-/// What's done in the sandbox: it's built, and the module copied out of `$T` (which goes with the sandbox) into `$S`. With none there it's looked whether there's room at all: what
+/// What's done in the sandbox: it's looked whether there's what builds it (whatever's wrong with that isn't the thing's doing, and is said where only its own is); it's built, and the module copied out of `$T` (which goes with the sandbox) into `$S`. With none there it's looked whether there's room at all: what
 /// builds it says that there isn't among everything else it says, and that may be anything.
-const SCRIPT: &str = "cargo build --release --offline --target wasm32-unknown-unknown --lib 2>&1 | tail -n 40
+const SCRIPT: &str = "cargo --version > /dev/null 2>&1 && [ -d \"$(rustc --print target-libdir --target wasm32-unknown-unknown 2> /dev/null)\" ] || exit 98
+cargo build --release --offline --target wasm32-unknown-unknown --lib 2>&1 | tail -n 40
 cp $T/target/wasm32-unknown-unknown/release/*.wasm $S/out.wasm && exit 0
 head -c 8000000 /dev/zero > $S/room; rm -f $S/room
 head -c 8000000 /dev/zero > $T/room 2> /dev/null || exit 97
@@ -202,7 +204,11 @@ impl Builder for Sandbox {
         let dir = self.work.join(format!("b{}", std::process::id() as u64 * 1_000_003 + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64));
         let src = dir.join("src-tree");
         // (Not writable, or full: that's nothing the thing has done.)
-        let ours = |e: std::io::Error| Machines(format!("its folder to build in can't be written to: {e}"));
+        // (What two of its own names do to each other, a file `a` beside an `a/b`, is its doing.)
+        let ours = |e: std::io::Error| -> anyhow::Error {
+            use std::io::ErrorKind::{AlreadyExists, IsADirectory, NotADirectory};
+            if matches!(e.kind(), AlreadyExists | IsADirectory | NotADirectory) { anyhow::anyhow!("two of its files can't both be there: {e}") } else { Machines(format!("its folder to build in can't be written to: {e}")).into() }
+        };
         std::fs::create_dir_all(&src).map_err(ours)?;
         let result = (|| -> Result<Vec<u8>> {
             for (path, bytes) in files {
@@ -254,6 +260,7 @@ impl Builder for Sandbox {
             let builds = String::from_utf8_lossy(&out.stdout);
             match out.status.code() {
                 Some(124 | 137) => return Err(TooMuch(format!("it took longer than {} seconds", self.timeout.as_secs())).into()),
+                Some(NO_TOOLS) => return Err(Machines("there's no Rust to build with, or it's without WebAssembly (setup-keeper.sh puts it there)".into()).into()),
                 Some(FULL) => return Err(TooMuch("it filled all the room there is for that".into()).into()),
                 Some(0) => {}
                 _ if ["signal: 9, SIGKILL", "memory allocation of "].iter().any(|w| builds.contains(w)) => return Err(TooMuch("it took more memory than there is for that".into()).into()),
@@ -297,6 +304,25 @@ mod tests {
         }
     }
 
+    /// Two files that can't both be there are its own doing: it's turned down, and not tried again every hour for good with the owner told that the disk's full.
+    #[test]
+    fn files_in_each_others_way_are_its_own_doing() {
+        let d = std::env::temp_dir().join(format!("pyr-keeper-ways-{}", std::process::id()));
+        let none = PathBuf::from("/nowhere/at/all");
+        let sandbox = |work: PathBuf| Sandbox { rustup_home: none.clone(), cargo_home: none.clone(), kit: none.clone(), vendor: none.clone(), work, bwrap: none.clone(), timeout: Duration::from_secs(5), memory_mb: 100 };
+        let mut files = cargo("[package]\nname = \"a\"\nversion = \"1.0.0\"\n");
+        files.extend([("a".to_string(), b"1".to_vec()), ("a/b".to_string(), b"2".to_vec())]);
+        let e = sandbox(d.join("work")).build_addon(&files).unwrap_err();
+        assert!(!e.is::<Machines>() && !e.is::<TooMuch>() && format!("{e:#}").contains("can't both be there"), "{e:#}");
+        files.swap(2, 3);
+        assert!(!sandbox(d.join("work")).build_addon(&files).unwrap_err().is::<Machines>());
+        // Where nothing can be written at all, that's the machine's.
+        std::fs::write(d.join("no"), "").unwrap();
+        files.truncate(2);
+        assert!(sandbox(d.join("work")).build_addon(&files).unwrap_err().is::<Machines>(), "there's no sandbox there");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     /// The sandbox's own words, with nothing round them, in a place with room and in one with none: with none it says so on its own account, whatever the compiler makes of that.
     /// (A disk of a megabyte takes somebody who may make one: this is only tried by who can.)
     #[cfg(target_os = "linux")]
@@ -318,15 +344,26 @@ mod tests {
         }
         let run = |cargo: &str| {
             let at = d.0.join("bin/cargo");
-            std::fs::write(&at, format!("#!/bin/sh\n{cargo}\n")).unwrap();
+            std::fs::write(&at, format!("#!/bin/sh\n[ \"$1\" = --version ] && exit 0\n{cargo}\n")).unwrap();
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
             let path = format!("{}:{}", d.0.join("bin").display(), std::env::var("PATH").unwrap());
             let out = Command::new("sh").args(["-c", SCRIPT]).env("PATH", path).env("T", d.0.join("t")).env("S", d.0.join("s")).output().unwrap();
             (out.status.code().unwrap_or(-1), machines(&String::from_utf8_lossy(&out.stderr)))
         };
+        std::fs::write(d.0.join("bin/rustc"), format!("#!/bin/sh\necho {}\n", d.0.join("bin").display())).unwrap();
+        std::fs::set_permissions(d.0.join("bin/rustc"), std::fs::Permissions::from_mode(0o755)).unwrap();
         let builds = "mkdir -p $T/target/wasm32-unknown-unknown/release; head -c 3000000 /dev/zero > $T/target/wasm32-unknown-unknown/release/a.wasm";
         assert_eq!(run("echo 'error: No space left on device (os error 28)'; exit 101"), (1, false), "it's what the thing's own words say, and there's room");
         assert_eq!(run(builds), (0, false));
+        let _ = std::fs::remove_dir_all(d.0.join("t/target"));
+        // With nothing to build with, that's not the thing's doing. (All that was sent in was turned down for it.)
+        std::fs::remove_file(d.0.join("bin/rustc")).unwrap();
+        let there = Command::new("sh").args(["-c", "[ -d \"$(rustc --print target-libdir --target wasm32-unknown-unknown 2> /dev/null)\" ]"]).output().unwrap().status.success();
+        assert_eq!(run(builds).0, if there { 0 } else { NO_TOOLS });
+        std::fs::write(d.0.join("bin/rustc"), "#!/bin/sh\necho /nowhere/at/all\n").unwrap();
+        std::fs::set_permissions(d.0.join("bin/rustc"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(run(builds), (NO_TOOLS, false));
+        std::fs::write(d.0.join("bin/rustc"), format!("#!/bin/sh\necho {}\n", d.0.join("bin").display())).unwrap();
         let _ = std::fs::remove_dir_all(d.0.join("t/target"));
         let small = |at: &str| Command::new("mount").args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"]).arg(d.0.join(at)).output().is_ok_and(|o| o.status.success());
         if !small("s") {

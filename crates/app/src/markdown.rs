@@ -157,7 +157,7 @@ pub fn layout_emoji(
             f.color = theme::LINK();
         }
         if mention {
-            f.background = Color32::from_rgb(0x4a, 0x2c, 0x1a);
+            f.background = theme::my_name();
             f.color = theme::EMBER2();
         }
         f

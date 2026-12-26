@@ -754,9 +754,9 @@ impl<'a> Keeper<'a> {
         let before: BTreeMap<&str, &Vec<u8>> = old.iter().map(|(p, b)| (p.as_str(), b)).collect();
         let mut images = Vec::new();
         for (path, bytes) in files {
-            // (By what's in it: a WebP that's called .jpg, as many from the web are, was refused for that three times over, and a person's then.)
-            let named = path.rsplit_once('.').is_some_and(|(_, e)| ["png", "jpg", "jpeg", "webp", "gif"].iter().any(|x| e.eq_ignore_ascii_case(x)));
-            let Some(media) = pyr_proto::control::sniff_image(bytes).filter(|_| named) else { continue };
+            // (By what's in it, whatever it's called, as Pyr takes them: a WebP that's called .jpg was refused for that three times over; and a skin's picture that was called bg.dat was
+            // "binary" to Claude, and went up unseen.)
+            let Some(media) = pyr_proto::control::sniff_image(bytes) else { continue };
             if before.get(path.as_str()) == Some(&bytes) {
                 continue;
             }
@@ -841,6 +841,11 @@ impl<'a> Keeper<'a> {
             Ok(i) => i,
             Err(why) => return Ok(Decision::Hold(why)),
         };
+        // (Nobody can tell from its bytes what a font does: a Pyr of the older ones is gone at once with some.)
+        let new = |path: &str| files.iter().find(|(p, _)| p == path).is_some_and(|f| !old.contains(f));
+        if let Some((font, _)) = report.manifest.uses().into_iter().find(|(p, what)| *what == pyr_proto::skin::Use::Font && new(p)) {
+            return Ok(Decision::Hold(format!("it brings another font ({font}): a person tries that on first")));
+        }
         let req = review::Request {
             kind: "skin".into(),
             name: current.name.clone(),

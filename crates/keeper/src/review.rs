@@ -199,10 +199,23 @@ impl Claude {
     }
 }
 
-impl Reviewer for Claude {
-    fn review(&self, req: &Request) -> Result<Verdict> {
+/// What came of asking (`ask`) the model there is; and where that's gone since it was looked up, the one that's the newest now, once. (It was told to the owner that there was none, at
+/// once, and all was well a minute later.)
+fn of_the_newest(newest: &std::sync::Mutex<Option<String>>, model: impl Fn() -> Result<String>, ask: impl Fn(&str) -> Result<(u16, Value)>) -> Result<(u16, Value)> {
+    let first = model()?;
+    let (status, v) = ask(&first)?;
+    if status != 404 {
+        return Ok((status, v));
+    }
+    *newest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let now = model()?;
+    if now == first { Ok((status, v)) } else { ask(&now) }
+}
+
+impl Claude {
+    fn ask(&self, model: &str, req: &Request) -> Result<(u16, Value)> {
         let body = json!({
-            "model": self.model()?,
+            "model": model,
             // (What it thinks before it answers is in this too, and it always does: a long change left no room for the verdict.)
             "max_tokens": 16_000,
             "system": SYSTEM,
@@ -215,12 +228,14 @@ impl Reviewer for Claude {
             .header("content-type", "application/json")
             .send_json(&body)
             .map_err(waited)?;
-        let status = r.status().as_u16();
-        // (That model's gone since it was looked up: it was asked for every minute for good.)
-        if status == 404 {
-            *self.newest.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        }
-        verdict_in(status, &r.body_mut().read_json().map_err(waited)?)
+        Ok((r.status().as_u16(), r.body_mut().read_json().map_err(waited)?))
+    }
+}
+
+impl Reviewer for Claude {
+    fn review(&self, req: &Request) -> Result<Verdict> {
+        let (status, v) = of_the_newest(&self.newest, || self.model(), |m| self.ask(m, req))?;
+        verdict_in(status, &v)
     }
 }
 
@@ -235,6 +250,17 @@ mod tests {
         for (kind, dropped) in [(ErrorKind::ConnectionReset, true), (ErrorKind::UnexpectedEof, true), (ErrorKind::ConnectionRefused, false), (ErrorKind::NetworkUnreachable, false)] {
             assert_eq!(waited(ureq::Error::Io(Error::from(kind))).is::<Dropped>(), dropped, "{kind:?}");
         }
+    }
+
+    /// A model that's gone since it was looked up is looked up again in the same go; and one that's asked for by name, or is the newest and gone all the same, is told of.
+    #[test]
+    fn a_model_thats_gone_is_looked_up_again() {
+        let ask = |m: &str| Ok(if m == "old" { (404, json!({})) } else { (200, json!({ "by": m })) });
+        let newest = std::sync::Mutex::new(Some("old".to_string()));
+        let model = || Ok(newest.lock().unwrap().get_or_insert_with(|| "new".into()).clone());
+        assert_eq!(of_the_newest(&newest, model, ask).unwrap(), (200, json!({ "by": "new" })));
+        assert_eq!(newest.lock().unwrap().as_deref(), Some("new"));
+        assert_eq!(of_the_newest(&newest, || Ok("old".into()), ask).unwrap().0, 404);
     }
 
     #[test]

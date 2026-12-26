@@ -204,6 +204,20 @@ fn put(at: &std::path::Path, data: &str) {
     }
 }
 
+/// What one that's been held had yet to put on the disk.
+pub struct Left {
+    at: PathBuf,
+    data: String,
+}
+
+impl Left {
+    /// (On whichever thread may wait for that.)
+    pub fn put(self) {
+        put(&self.at, &self.data);
+        last::done(&self.at.to_string_lossy());
+    }
+}
+
 /// Where what it saves is kept (none: nowhere), and what it had saved. (Read by whoever may wait for the disk, before it's started.)
 pub struct Saves {
     pub at: Option<PathBuf>,
@@ -731,16 +745,14 @@ impl Running {
     }
 
     /// Nothing it saves is kept from now on, nor what's on its way to the disk: what's there is to be what it's begun with next.
-    /// (What it has said and isn't there yet goes there first: "Put it back" had all but the last second and a half.)
-    pub fn hold(&mut self) {
+    /// (What it has said and isn't there yet is to go there first, by whoever asked: "Put it back" had all but the last second and a half.)
+    pub fn hold(&mut self) -> Option<Left> {
         self.let_go.store(true, Ordering::Release);
-        if let Some(at) = self.saves.take() {
-            if let Some(data) = self.unwritten.take() {
-                put(&at, &data);
-            }
+        let (at, data) = (self.saves.take()?, self.unwritten.take());
+        if data.is_none() {
             last::done(&at.to_string_lossy());
         }
-        self.unwritten = None;
+        Some(Left { at, data: data? })
     }
 
     /// Whether what's drawn of it is as big as it is now.

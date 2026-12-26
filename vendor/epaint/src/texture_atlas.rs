@@ -210,6 +210,11 @@ impl TextureAtlas {
         }
     }
 
+    /// Pyr: whether one this big can be put anywhere at all: no wider than all of it, and no higher than what's left once it's begun again from a third of the way down.
+    pub fn has_room_for(&self, (w, h): (usize, usize)) -> bool {
+        w <= self.image.width() && h <= self.max_height() / 4
+    }
+
     /// Returns the coordinates of where the rect ended up,
     /// and invalidates the region.
     pub fn allocate(&mut self, (w, h): (usize, usize)) -> ((usize, usize), &mut ColorImage) {

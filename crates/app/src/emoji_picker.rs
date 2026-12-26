@@ -1,7 +1,7 @@
 //! The emoji picker, like Discord's: search, the server's own emoji, frequently used, every
 //! emoji by category with a skin tone choice, and a preview of the one under the pointer.
 
-use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Rect, RichText, Sense, Stroke, pos2, vec2};
 use pyr_engine::state::AppState;
 
 use crate::app::{Act, PyrApp};
@@ -297,7 +297,7 @@ pub fn reaction_pill(
     let w = 8.0 + 20.0 + 6.0 + galley.size().x + 9.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let fill = if mine {
-        Color32::from_rgb(0x3d, 0x26, 0x18)
+        theme::mine()
     } else if resp.hovered() {
         theme::ELEV2()
     } else {

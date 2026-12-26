@@ -757,7 +757,7 @@ mod tests {
     #[test]
     fn the_box_goes_once_an_ai_has_begun() {
         let (mut s, d) = studio("begun");
-        let ai = |works: bool| Guest { id: 1, who: "Claude".into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now(), wrote: false };
+        let ai = |works: bool| Guest { id: 1, who: "Claude".into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now(), wrote: false, listened: false, undone: 0 };
         s.connect_waits = true; // (As `show_connect` has it with none at work. That itself looks at the AIs on this PC.)
         assert!(!s.has_begun(&[]) && !s.has_begun(&[ai(false)]), "it's here, and hasn't been told to work");
         assert!(s.has_begun(&[ai(false), ai(true)]));

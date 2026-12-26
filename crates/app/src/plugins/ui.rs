@@ -354,9 +354,9 @@ impl PyrApp {
                 ui.painter().rect_filled(r, CornerRadius::ZERO, Color32::from_black_alpha(160));
                 let b = Rect::from_center_size(r.center(), vec2(460.0, 120.0));
                 ui.painter().rect_filled(b, crate::theme::r(14), theme::EMBER());
-                let ink = Color32::from_rgb(0x1b, 0x14, 0x11);
+                let ink = theme::on_ember();
                 ui.painter().text(b.center() - vec2(0.0, 12.0), egui::Align2::CENTER_CENTER, "Drop it to check it for sending", theme::bold_font(20.0), ink);
-                ui.painter().text(b.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "an app's folder, or a .zip of it", theme::font(14.0), Color32::from_rgb(0x3a, 0x22, 0x14));
+                ui.painter().text(b.center() + vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, "an app's folder, or a .zip of it", theme::font(14.0), theme::mix(ink, theme::EMBER(), 0.15));
             });
         }
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());

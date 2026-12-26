@@ -836,7 +836,19 @@ only the first time, and adds to the Keeper's list after.
   - A picture's kind is told by what's in it: many a WebP from the web is called .jpg, and Claude's API refuses one that's handed over as that.
   - The Keeper: too much time, room or memory for one thing is a person's after three (`build::TooMuch`), and so is a line that goes down each time, after eight. A model that's gone is looked up
     again, and the owner hears of it.
-- What's on (the members' button, a voice panel's) was Campfire's brown in every skin (`theme::lit`).
+- What a tenth found (Dec 26, 11:46 AM, of what a skin's drawn with for an AI and of the ninth's mends), each followed through the code first:
+  - What they'd saved was lost with no way back if they changed anything by hand (a switch, a letter) while an AI was at it, and it was handed over then: that they had is another thing
+    (`Now::by_hand`) than that there's a way back from it (`Now::kept`).
+  - On Windows a way back that's just been written may be held for a moment by whoever looks over new files, and wasn't kept then: it's waited for (`studio::held`, as `crates/parts` does).
+  - One AI that wrote something and never listened, told what to do in a window of its own, held up the other's finished work for good (`Guest::is_at_work`). An Undo is told to each of
+    them (`Guest::undone`); an edit goes in the file it was made for, and not over what they've changed since; a way back that was given up on isn't kept late.
+  - **A font whose letters are a hundred times too big took Pyr down at every start** (in every version with skins): `vendor/epaint` (its `PYR.md`), and a font whose lines have no measure
+    isn't worn (`skins::font_wrong`). The Keeper leaves a skin that brings another font to a person, for the older Pyrs' sake.
+  - The Keeper shows Claude every picture of a skin, whatever it's called: one named `bg.dat` was "binary" to it, and went up unseen.
+  - A picture that's see-through has the skin's own `main` under it, in the window as in what an AI's shown.
+  - The Keeper: files in each other's way are the thing's own doing; a toolchain that's gone from the VPS isn't. A model that's gone is looked up again in the same go.
+- What's on (the members' button, a voice panel's) was Campfire's brown in every skin (`theme::lit`); so was a reaction of one's own, one's name in a message and the row that's in
+  (`theme::mine`, `my_name`, `means_me`), and the letters of the server that's open were dark whatever the accent. In Campfire all of it is as it was.
 - **"Start in the tray" put Pyr's window up with Windows all the same** (0.16.32 and before): eframe shows a window after its first frame, whatever the program asked
   for meanwhile (`vendor/eframe`, `starts_hidden`, in its `PYR.md`). Tried on a desktop of its own: hidden and connected for as long as it was watched, up with a second start.
 - "Ann is typing…" stayed under her message for eight seconds: whoever's message is there isn't typing any more (`server.rs`; `tests/forward.rs`).
