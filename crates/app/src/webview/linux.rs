@@ -343,6 +343,8 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
                 Msg::Do(Do::Type(text)) => door.tell(&format!("document.execCommand('insertText', false, {})", serde_json::Value::from(text))),
                 Msg::Do(Do::Again) => door.tell("location.reload()"),
                 Msg::Do(Do::Run(line)) => door.tell(&line),
+                // (It is here.)
+                Msg::Do(Do::White) => {}
                 Msg::Do(Do::Watched(on)) => {
                     watched = on;
                     // (Somebody wants to see it: as many pictures as ever, whether the window paints them or not. An AI that looked while the window was away had

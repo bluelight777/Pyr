@@ -82,7 +82,7 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_write", "title": "Write a file",
-            "description": "Writes a file of the open project, whole (a new one, or over the one there). It runs again by itself a moment later. Text goes in `text`; a picture, sound or font in `data`.",
+            "description": "Writes a file of the open project, whole (a new one, or over the one there). It runs again by itself a moment later: write a page last, after the scripts, styles and pictures it uses, or the person watches it look for them. Text goes in `text`; a picture, sound or font in `data`.",
             "inputSchema": { "type": "object", "properties": { "path": path, "text": text("All that's in it."), "data": text("Its bytes, base64 (for what isn't text).") }, "required": ["path"] },
             "annotations": does,
         },

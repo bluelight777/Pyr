@@ -298,7 +298,7 @@ impl PyrApp {
             ui.add_space(12.0);
             if sort != Sort::Skin {
                 let (can, cant) = m.says(if sort == Sort::App { What::App } else { What::Plugin });
-                ui.label(small("Who gets it reads: it can"));
+                ui.label(small("What people read before they get it: it can"));
                 ui.add_space(4.0);
                 for c in can {
                     ui.horizontal(|ui| {

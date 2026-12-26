@@ -635,6 +635,8 @@ impl PyrApp {
             "Get it, and turn it on"
         };
         if resp.on_hover_text(tip).clicked() {
+            // (What it can do, and what it can't, is beside it as it's switched on.)
+            self.plugins.picked = Some(p.key());
             match (&p.made, &p.addon) {
                 (Some(_), _) if here => self.plugins.set_made_enabled(&p.id, !on),
                 (Some(m), _) => self.plugins.install_made(m),

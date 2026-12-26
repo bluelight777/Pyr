@@ -113,8 +113,9 @@ pub struct Running {
     sent: VecDeque<Instant>,
     /// They pressed Ctrl+C (or X) in it, and what's to be copied hasn't come yet.
     copies: Option<Instant>,
-    /// It has said it's there.
+    /// It has said it's there. What it's told before that waits for it, in order.
     pub ready: bool,
+    waiting: Vec<String>,
     /// It's been seen: as it begins again its last picture stays till there's another. (Each thing that was written blinked.)
     seen: bool,
     began: Instant,
@@ -255,6 +256,7 @@ impl Running {
             sent: VecDeque::new(),
             copies: None,
             ready: false,
+            waiting: Vec::new(),
             seen: false,
             began: Instant::now(),
             over: None,
@@ -269,6 +271,8 @@ impl Running {
     /// From the start, with these files. (Its browser stays, if it can: that's a moment rather than a second.)
     pub fn anew(&mut self, ctx: &egui::Context, files: &[(String, Vec<u8>)], manifest: Manifest) {
         let app = made_of(files, &manifest, &self.around, &self.people, &self.saved);
+        // (It begins with how things are now.)
+        self.waiting.clear();
         (self.errors, self.log, self.ready, self.began, self.kept) = (Vec::new(), Vec::new(), false, Instant::now(), false);
         self.manifest = manifest;
         if self.over.take().is_some() || !self.web.anew(app) {
@@ -280,6 +284,7 @@ impl Running {
     /// From the start, as it is.
     pub fn from_the_start(&mut self, ctx: &egui::Context) {
         let b = bridge(&self.manifest, &self.around, &self.people, &self.saved);
+        self.waiting.clear();
         (self.errors, self.log, self.ready, self.began, self.kept) = (Vec::new(), Vec::new(), false, Instant::now(), false);
         let ended = self.over.take().is_some();
         self.web.restart(ctx, b, self.size, ended);
@@ -290,8 +295,15 @@ impl Running {
         self.people.get(1..).unwrap_or_default()
     }
 
-    fn tell(&self, what: &str, v: &Value) {
-        self.web.does(Do::Run(format!("__pyr({}, {})", json!(what), v.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029"))));
+    /// Tells its page something. (One that isn't there yet is told once it is. On Windows it was said to nobody: whoever opened a game somebody was in already was alone
+    /// in it, by what it knew. And no more of it is kept than a page could make sense of.)
+    fn tell(&mut self, what: &str, v: &Value) {
+        let line = format!("__pyr({}, {})", json!(what), v.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029"));
+        if self.ready {
+            self.web.does(Do::Run(line));
+        } else if self.waiting.len() < 500 {
+            self.waiting.push(line);
+        }
     }
 
     /// How things are around it now: it's told of what's changed, as far as it's its to know.
@@ -319,7 +331,7 @@ impl Running {
     }
 
     /// Something another's sent it.
-    pub fn heard(&self, data: &str, from: &Person) {
+    pub fn heard(&mut self, data: &str, from: &Person) {
         if self.manifest.uses("together") {
             self.tell("heard", &json!({ "data": data, "from": from }));
         }
@@ -365,7 +377,13 @@ impl Running {
                     let Ok(v) = serde_json::from_str::<Value>(&w) else { continue };
                     let word = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
                     match word("m").as_str() {
-                        "ready" => self.ready = true,
+                        "ready" => {
+                            self.ready = true;
+                            self.web.does(Do::White);
+                            for line in std::mem::take(&mut self.waiting) {
+                                self.web.does(Do::Run(line));
+                            }
+                        }
                         "kept" => self.kept = true,
                         "error" => {
                             let (text, wher) = (word("text"), word("where"));
@@ -762,6 +780,32 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         r.step();
         assert!(r.ran().running, "it's where it was: {:?}", r.over);
+    }
+
+    /// Whoever's in it already, and what they say, is known to a page that isn't there yet as it comes to be: opened second, a game had only me in it.
+    #[test]
+    fn what_its_told_before_its_there_waits_for_it() {
+        if !crate::webview::can() {
+            println!("no web view here: not tried");
+            return;
+        }
+        let page = r#"<!doctype html><body><script>
+            let said = 'nothing'
+            pyr.on('heard', (what, from) => { said = `${what} from ${from.name}` })
+            setInterval(() => console.log(`${pyr.together.people.length} here, ${pyr.together.host.name} first: ${said}`), 100)
+        </script>"#;
+        let m: Manifest = serde_json::from_str(r#"{"name":"Two","version":"1","uses":["together"]}"#).unwrap();
+        let mut r = Running::start(&egui::Context::default(), &[("index.html".into(), page.into())], m, around(), None, Disk::new(), egui::vec2(300.0, 200.0));
+        let mara = Person { id: "m".into(), name: "Mara".into(), talking: false, host: true };
+        r.with(vec![Person { host: false, ..around().me }, mara.clone()]);
+        r.heard("\"hello\"", &mara);
+        assert!(!r.ready, "it can't be there yet");
+        let t = Instant::now();
+        while !r.ran().log.iter().any(|l| l == "2 here, Mara first: hello from Mara") {
+            assert!(t.elapsed() < Duration::from_secs(40), "{:?}", r.ran());
+            r.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     /// Whoever's called one of the words the script's put together with is only somebody with a funny name.

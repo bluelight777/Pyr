@@ -162,6 +162,9 @@ pub enum Do {
     Run(String),
     /// Whether anyone can see it (it plays on, but no pictures are taken).
     Watched(bool),
+    /// Its page is there: where that has nothing of its own behind it, it's white, as in any browser. (Black till then, which is how it's known that there's no page yet.
+    /// Left at that, whoever began with a heading and no colors had black on black.)
+    White,
     /// (To see what becomes of one whose thread is held up, as it may be in the browser.)
     #[cfg(test)]
     Stuck(std::time::Duration),

@@ -534,6 +534,7 @@ impl View {
                 Do::Type(text) => self.view.CallDevToolsProtocolMethod(w!("Input.insertText"), &HSTRING::from(serde_json::json!({ "text": text }).to_string()), None),
                 Do::Again => self.view.Navigate(&HSTRING::from(APP_AT)),
                 Do::Run(line) => self.view.ExecuteScript(&HSTRING::from(line), None),
+                Do::White => self.ctl.cast::<ICoreWebView2Controller3>()?.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: 255, G: 255, B: 255 }),
                 Do::Watched(on) => {
                     self.pictures.wanted.store(on, Ordering::Release);
                     // (What it's come to since, while nobody looked: a page where nothing moves makes no other.)
