@@ -1165,9 +1165,9 @@ mod tests {
         assert!(is().unwrap().file == "another.jpg" && p.ways_back().len() == n);
         put_in(&p, "icon.png", small(200)).unwrap();
         assert_eq!((p.ways_back().len(), p.read("icon.png").unwrap()), (n + 1, small(200)));
-        assert!(p.back(|| ()).unwrap() && p.read("icon.png").unwrap() == small(9));
-        assert!(p.back(|| ()).unwrap() && is().unwrap().file == "Our-lake.jpg");
-        assert!(p.back(|| ()).unwrap() && p.all().unwrap() == first);
+        assert!(p.back(|| ()).unwrap().went && p.read("icon.png").unwrap() == small(9));
+        assert!(p.back(|| ()).unwrap().went && is().unwrap().file == "Our-lake.jpg");
+        assert!(p.back(|| ()).unwrap().went && p.all().unwrap() == first);
         let _ = std::fs::remove_dir_all(d);
     }
 

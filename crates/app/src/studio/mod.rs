@@ -92,25 +92,42 @@ struct Back {
     unsent: Option<String>,
     ais: Option<Vec<ais::Ai>>,
     /// What came of clicking on one of them.
-    brought: Vec<(&'static str, Result<ais::Brought, String>)>,
+    brought: Vec<Came>,
     toasts: Vec<(String, bool)>,
     /// Projects that were left with something changed a moment before, once that's on the disk. (Whether it's to go on as it was here: what's in it is an AI's, half done.)
     left: Vec<(String, bool)>,
 }
 
+/// Which AI that was, and what came of the click on it, with the window that was opened for it, if one was.
+type Came = (&'static str, Result<(ais::Brought, Option<crate::terminal::Window>), String>);
+
 /// An AI that was clicked, on its way in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Coming {
     pub name: &'static str,
+    /// When that was, and since when what came of it has been known.
+    clicked: Instant,
     since: Instant,
     /// What came of the click. (None yet: it's being seen to.)
     pub brought: Option<ais::Brought>,
+    /// The window that was opened for it has closed.
+    closed: bool,
 }
 
 impl Coming {
+    fn new(name: &'static str) -> Coming {
+        Coming { name, clicked: Instant::now(), since: Instant::now(), brought: None, closed: false }
+    }
+
     /// It may well come yet. After this long it can be clicked again.
     pub fn on_its_way(&self) -> bool {
-        self.brought != Some(ais::Brought::SetUp) && self.since.elapsed() < Duration::from_secs(60)
+        !self.closed && self.brought != Some(ais::Brought::SetUp) && self.since.elapsed() < Duration::from_secs(60)
+    }
+
+    /// Whether that's the one that was clicked. (In a window of its own it came after that; and one that was there already has asked for something since. Another Claude Code of theirs, with
+    /// nothing to do with this, was taken for the one that was on its way. An outside reader, Dec 26.)
+    pub fn is(&self, g: &Guest) -> bool {
+        g.who == self.name && if matches!(self.brought, Some(ais::Brought::Opened { .. })) { g.since >= self.clicked } else { g.last >= self.clicked }
     }
 
     /// What's said meanwhile. (`there`: its program has found Pyr, and hasn't been told to work here.)
@@ -119,9 +136,11 @@ impl Coming {
         let (name, long) = (self.name, self.since.elapsed().as_secs());
         match self.brought {
             None | Some(SetUp) => String::new(),
-            Some(Opened { first: true }) if !there => format!("{name} is opening in a window of its own. The first time, it asks if you trust the folder Pyr gave it: choose “Yes, I trust this folder” there, and it comes in by itself."),
-            Some(Opened { .. }) if there || long < 12 => format!("{name} is opening in a window of its own, and comes in by itself."),
-            Some(Opened { .. }) => format!("It's taking a while. {name} may be asking you something: its window is on the taskbar."),
+            Some(Opened { .. }) if self.closed => format!("{name}'s window closed before it had come in. Click on it to open it again."),
+            Some(Opened { first: true }) if !there && long < 45 => format!("{name} is opening in a window of its own. The first time, it asks if you trust the folder Pyr gave it: choose “Yes, I trust this folder” there, and it comes in by itself."),
+            Some(Opened { .. }) if long < 20 => format!("{name} is opening in a window of its own, and comes in by itself. It can touch the project that's open here, and nothing else."),
+            // (It never comes where it's to sign in first, say, or is at its limit: "comes in by itself" was said for good.)
+            Some(Opened { .. }) => format!("{name} hasn't come in yet. Look at its window{}: it says there what it's waiting for.", if cfg!(windows) { ", on the taskbar" } else { "" }),
             Some(Typed { .. }) if there || long < 20 => format!("{name} is open with the words typed in. Press Enter there."),
             // (It looks for programs like Pyr's as it starts, and at no other time.)
             Some(Typed { .. }) => format!("{name} is open with the words typed in: press Enter there. If it says it can't find Pyr, it was open before Pyr was added: right-click its icon by the clock, choose Quit, and click on it here again."),
@@ -176,6 +195,7 @@ pub struct Studio {
     /// The AIs on this PC, once they've been looked for, and the one that was clicked last.
     pub ais: Option<Vec<ais::Ai>>,
     pub coming: Option<Coming>,
+    its_window: Option<crate::terminal::Window>,
     pub connect_open: bool,
     /// It was opened to have an AI begin: none was at work then.
     connect_waits: bool,
@@ -250,6 +270,7 @@ impl Studio {
             last: None,
             ais: None,
             coming: None,
+            its_window: None,
             connect_open: false,
             connect_waits: false,
             publish: false,
@@ -536,7 +557,7 @@ impl Studio {
     /// One of them was clicked: it's brought in. (On a thread of its own. It waits for programs that aren't Pyr's, and what's typed is to be written meanwhile.)
     pub fn bring(&mut self, ctx: &egui::Context, ai: &ais::Ai) {
         let Some(exe) = crate::connector::connector() else { return };
-        self.coming = Some(Coming { name: ai.name, since: Instant::now(), brought: None });
+        (self.coming, self.its_window) = (Some(Coming::new(ai.name)), None);
         let (config, back, ctx, ai) = (self.config.clone(), self.back.clone(), ctx.clone(), ai.clone());
         let name = ai.name;
         let made = std::thread::Builder::new().name("pyr-studio-ai".into()).spawn(move || {
@@ -554,21 +575,28 @@ impl Studio {
     }
 
     /// What came of it; and whether it's in.
-    fn comes(&mut self, brought: Vec<(&'static str, Result<ais::Brought, String>)>, guests: &[Guest]) {
+    fn comes(&mut self, brought: Vec<Came>, guests: &[Guest]) {
         for (name, r) in brought {
             match r {
-                Ok(how) => {
+                Ok((how, window)) => {
                     if let Some(c) = self.coming.as_mut().filter(|c| c.name == name) {
                         (c.since, c.brought) = (Instant::now(), Some(how));
+                        self.its_window = window;
                     }
                 }
                 Err(e) => {
-                    self.coming = None;
+                    // (Another may have been clicked since, and be on its way.)
+                    self.coming.take_if(|c| c.name == name);
                     self.toasts.push((e, true));
                 }
             }
         }
-        if let Some(c) = self.coming.take_if(|c| guests.iter().any(|g| g.works && g.who == c.name)) {
+        if let Some(c) = self.coming.as_mut().filter(|_| self.its_window.as_ref().is_some_and(crate::terminal::Window::is_over)) {
+            c.closed = true;
+            self.its_window = None;
+        }
+        if let Some(c) = self.coming.take_if(|c| guests.iter().any(|g| g.works && c.is(g))) {
+            self.its_window = None;
             if matches!(c.brought, Some(ais::Brought::Opened { .. })) {
                 let config = self.config.clone();
                 self.disk.does(move || ais::came(&config, c.name));
@@ -863,13 +891,24 @@ mod tests {
         let (mut s, d) = studio("clicked");
         std::fs::create_dir_all(pyr_engine::studio::dir(&d).join("_ai")).unwrap();
         let guest = |who: &str, works: bool| Guest { id: 1, who: who.into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now(), wrote: false, writes: false, listened: false, undone: 0 };
-        let ago = |s: u64, brought: Brought| Coming { name: "Claude Code", since: Instant::now() - Duration::from_secs(s), brought: Some(brought) };
-        s.coming = Some(Coming { name: "Claude Code", since: Instant::now(), brought: None });
+        let ago = |s: u64, brought: Brought| Coming { since: Instant::now() - Duration::from_secs(s), brought: Some(brought), ..Coming::new("Claude Code") };
+        // (One of theirs that has nothing to do with this: it's been there since before that.)
+        let theirs = guest("Claude Code", true);
+        std::thread::sleep(Duration::from_millis(5));
+        s.coming = Some(Coming::new("Claude Code"));
         assert!(s.coming.unwrap().on_its_way() && s.coming.unwrap().words(false).is_empty());
-        s.comes(vec![("Claude Code", Ok(Brought::Opened { first: true }))], &[]);
+        s.comes(vec![("Claude Code", Ok((Brought::Opened { first: true }, None)))], &[]);
         assert!(s.coming.unwrap().words(false).contains("Yes, I trust this folder"));
         assert!(s.coming.unwrap().words(true).contains("comes in by itself") && !s.coming.unwrap().words(true).contains("trust"));
-        assert!(ago(30, Brought::Opened { first: false }).words(false).contains("taskbar"));
+        assert!(!s.coming.unwrap().is(&theirs) && s.coming.unwrap().is(&guest("Claude Code", false)));
+        s.comes(Vec::new(), std::slice::from_ref(&theirs));
+        assert!(s.coming.is_some());
+        // It says for no longer than it's likely that it comes in by itself, whether its program has found Pyr or not; and that its window's gone, if it is.
+        for there in [false, true] {
+            assert!(ago(30, Brought::Opened { first: false }).words(there).contains("Look at its window") && ago(50, Brought::Opened { first: true }).words(there).contains("Look at its window"));
+        }
+        let gone = Coming { closed: true, ..ago(3, Brought::Opened { first: false }) };
+        assert!(gone.words(true).contains("closed") && !gone.on_its_way());
         assert!(!ago(3, Brought::Typed { new: true }).words(false).contains("Quit") && ago(30, Brought::Typed { new: true }).words(false).contains("choose Quit"));
         assert!(!ago(61, Brought::Opened { first: false }).on_its_way() && !ago(0, Brought::SetUp).on_its_way());
         // Another that's at work here isn't it, and neither is it while it only knows of Pyr.
@@ -878,8 +917,16 @@ mod tests {
         s.comes(Vec::new(), &[guest("Claude Code", true)]);
         assert!(s.coming.is_none());
         soon("it's noted that it came", || pyr_engine::studio::dir(&d).join("_ai").join("claude-code.came").is_file());
-        // And one that couldn't be opened says why.
-        s.coming = Some(Coming { name: "Claude Code", since: Instant::now(), brought: None });
+        // One that was open already comes in by doing something here.
+        s.coming = Some(Coming { brought: Some(Brought::Typed { new: false }), ..Coming::new("Claude Code") });
+        s.comes(Vec::new(), std::slice::from_ref(&theirs));
+        assert!(s.coming.is_some());
+        s.comes(Vec::new(), &[Guest { last: Instant::now(), ..theirs }]);
+        assert!(s.coming.is_none());
+        // And one that couldn't be opened says why: that's no word on another.
+        s.coming = Some(Coming::new("Claude Code"));
+        s.comes(vec![("Codex", Err("Codex didn't take it.".into()))], &[]);
+        assert!(s.coming.is_some() && s.toasts.pop().is_some());
         s.comes(vec![("Claude Code", Err("Claude Code didn't open: no".into()))], &[]);
         assert_eq!((s.coming, s.toasts.pop()), (None, Some(("Claude Code didn't open: no".to_string(), true))));
         let _ = std::fs::remove_dir_all(d);
@@ -1039,7 +1086,7 @@ mod tests {
         s.write_open();
         soon("it's written", || q.read("index.html").is_ok_and(|b| b == mine.as_bytes()));
         till(&mut s, "it's said", &|s| s.toasts.iter().any(|t| t.0.contains("changed while you typed")));
-        assert!(q.back(|| ()).unwrap());
+        assert!(q.back(|| ()).unwrap().went);
         assert_eq!(q.read("index.html").unwrap(), b"<p>an AI's");
         let _ = std::fs::remove_dir_all(d);
     }

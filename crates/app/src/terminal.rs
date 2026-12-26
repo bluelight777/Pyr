@@ -2,9 +2,45 @@
 
 use std::path::Path;
 
+/// A window that was opened, to ask whether it's over with it.
+#[derive(Debug)]
+pub struct Window {
+    /// The program that was started, as Windows has it.
+    #[cfg(windows)]
+    it: isize,
+    #[cfg(not(windows))]
+    over: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[cfg(windows)]
+impl Window {
+    /// What was started in it has ended, and the window's closed with that.
+    pub fn is_over(&self) -> bool {
+        use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+        // SAFETY: the handle's ours till this is dropped, and it isn't waited for.
+        unsafe { windows::Win32::System::Threading::WaitForSingleObject(HANDLE(self.it as *mut _), 0) == WAIT_OBJECT_0 }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Window {
+    fn drop(&mut self) {
+        // SAFETY: it's ours, and let go of once.
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(windows::Win32::Foundation::HANDLE(self.it as *mut _)) };
+    }
+}
+
+#[cfg(not(windows))]
+impl Window {
+    /// It's closed, as far as that's known. (Some terminals hand their windows to a program of theirs that's there already, and nobody says when one of those closes.)
+    pub fn is_over(&self) -> bool {
+        self.over.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
 /// Opens `program` in a terminal, at `dir`. `small`: on the taskbar, with what they're at left before them. (Only Windows can be told that.)
 #[cfg(windows)]
-pub fn open(program: &Path, args: &[String], dir: &Path, small: bool) -> Result<(), String> {
+pub fn open(program: &Path, args: &[String], dir: &Path, small: bool) -> Result<Window, String> {
     use std::os::windows::ffi::OsStrExt;
 
     use windows::Win32::Foundation::CloseHandle;
@@ -22,12 +58,12 @@ pub fn open(program: &Path, args: &[String], dir: &Path, small: bool) -> Result<
     // nothing and is gone.)
     let how = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESHOWWINDOW, wShowWindow: if small { SW_SHOWMINNOACTIVE } else { SW_SHOWNORMAL }.0 as u16, ..Default::default() };
     let mut it = PROCESS_INFORMATION::default();
-    // SAFETY: both texts end in a nought and outlive the call, the line's its own to write in, and the two handles it gives are let go of.
+    // SAFETY: both texts end in a nought and outlive the call, the line's its own to write in, and of the two handles it gives one is let go of, and the other's the window's to.
     unsafe {
         CreateProcessW(None, Some(PWSTR(line.as_mut_ptr())), None, None, false, CREATE_NEW_CONSOLE, None, PCWSTR(dir.as_ptr()), &how, &mut it).map_err(|e| e.message())?;
-        let _ = (CloseHandle(it.hThread), CloseHandle(it.hProcess));
+        let _ = CloseHandle(it.hThread);
     }
-    Ok(())
+    Ok(Window { it: it.hProcess.0 as isize })
 }
 
 /// The line that starts it. (npm's `claude.cmd` is a script: it's the old command line's to run.)
@@ -68,8 +104,12 @@ fn quoted(word: &str) -> String {
 }
 
 #[cfg(not(windows))]
-pub fn open(program: &Path, args: &[String], dir: &Path, _small: bool) -> Result<(), String> {
+pub fn open(program: &Path, args: &[String], dir: &Path, _small: bool) -> Result<Window, String> {
     use std::process::{Command, Stdio};
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use std::time::{Duration, Instant};
+    /// One that can't open anything here has said so by then, and is gone.
+    const SOON: Duration = Duration::from_secs(1);
     let theirs = std::env::var("TERMINAL").ok().filter(|t| !t.trim().is_empty());
     let mut why = "Pyr found no terminal on this PC to open it in.".to_string();
     for t in theirs.iter().map(String::as_str).chain(KNOWN.iter().map(|k| k.0)) {
@@ -77,9 +117,28 @@ pub fn open(program: &Path, args: &[String], dir: &Path, _small: bool) -> Result
         let begun = Command::new(&at).args(takes(&at)).args(inside(program, args, dir)).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         match begun {
             Ok(mut it) => {
-                // (Whoever starts one is to hear of its end, or it's kept for ever.)
-                let _ = std::thread::Builder::new().name("pyr-terminal".into()).spawn(move || _ = it.wait());
-                return Ok(());
+                let (over, began) = (Arc::new(AtomicBool::new(false)), Instant::now());
+                let ended = loop {
+                    match it.try_wait() {
+                        Ok(Some(how)) => break Some(how),
+                        _ if began.elapsed() > SOON => break None,
+                        _ => std::thread::sleep(Duration::from_millis(20)),
+                    }
+                };
+                // (There may be another that can. The first there was had been taken for one that did, and nothing ever opened.)
+                if let Some(how) = ended.filter(|h| !h.success()) {
+                    why = format!("{t} didn't open it ({how})");
+                    continue;
+                }
+                if ended.is_none() {
+                    // (Whoever starts one is to hear of its end, or it's kept for ever.)
+                    let tell = over.clone();
+                    let _ = std::thread::Builder::new().name("pyr-terminal".into()).spawn(move || {
+                        let _ = it.wait();
+                        tell.store(true, Ordering::Relaxed);
+                    });
+                }
+                return Ok(Window { over });
             }
             Err(e) => why = format!("{t} didn't open: {e}"),
         }

@@ -262,7 +262,7 @@ impl PyrApp {
         ui.add_space(8.0);
         let (talk, asks, can_go_back, can_go_on, sort, then) = {
             let n = stage.now();
-            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.can_go_on, n.project.sort, n.then.is_some())
+            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.can_go_on, n.project.sort, n.then)
         };
         let box_h = 76.0;
         let room = ui.available_height() - box_h - 8.0;
@@ -305,10 +305,13 @@ impl PyrApp {
                 });
             }
             // (Which of the two they want nobody else can know.)
-            if then && !writes {
+            if let Some(at) = then.filter(|_| !writes) {
                 ui.add_space(6.0);
-                ui.label(RichText::new("You'd used it since, so what's saved in it stays as it is now.").font(theme::font(13.0)).color(theme::MUTED()));
-                if ui.add(egui::Button::new(RichText::new("Bring back what was saved then").font(theme::font(13.0)).color(theme::LINK())).frame(false)).on_hover_text("What's saved now is kept: you can have that back again").clicked() {
+                ui.label(RichText::new("What's saved in it stays as you have it now.").font(theme::font(13.0)).color(theme::MUTED()));
+                // (By when: it's there till it's wanted, and there may have been more said and done since.)
+                let when = crate::chat::when(at).replacen("Today", "today", 1).replacen("Yesterday", "yesterday", 1);
+                let words = RichText::new(format!("Bring back what it had saved before ({when})")).font(theme::font(13.0)).color(theme::LINK());
+                if ui.add(egui::Button::new(words).frame(false).wrap()).on_hover_text("What's saved now is kept: you can have that back again").clicked() {
                     self.own_rests(stage, Stage::saved_then);
                 }
             }

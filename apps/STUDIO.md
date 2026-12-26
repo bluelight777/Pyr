@@ -171,5 +171,5 @@ skins** puts it among the skins of whoever's making it, to wear for good, withou
 ## Trying it, and sending it in
 
 It runs beside the code as you go. **Try it with friends** hands it to people you pick, as it is then, to run on their Pyr once they've said
-yes. What an AI has done can be undone with **Undo what it did**, all of it since it was last told something. What you had saved in it comes back with that; once you've
-used the new one for ten minutes it stays as it is, and there's a press to have back what was saved then. **Publish** sends it to Firelit Games, who read it before it's in the Library; a new version later goes the same way.
+yes. What an AI has done can be undone with **Undo what it did**, all of it since it was last told something. What you had saved in it comes back with that if
+the new one has lost some of it. Else, and once you've used the new one for ten minutes, it stays as you have it now, and there's a press to have back what it had saved before. **Publish** sends it to Firelit Games, who read it before it's in the Library; a new version later goes the same way.

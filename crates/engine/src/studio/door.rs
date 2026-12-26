@@ -693,16 +693,22 @@ impl Inside {
             }
             "remove" => {
                 let path = need("path")?;
-                if p.read(path).is_ok() {
-                    // (With a film in its folder there's no keeping it as it is, and this is how it gets smaller: as it is for the person, who's told that Undo hasn't got it.)
-                    match self.before(p) {
-                        Err(_) if p.is_far_too_big() => drop(self.still(p)?),
-                        r => r?,
+                // (With a film in its folder there's no keeping it as it is, and this is how it gets smaller. Undo can't have it then, so it isn't thrown away, and that's said. The only copy
+                // of it there was went for good, whatever Undo said. An outside reader, Dec 26.)
+                let out = match if p.has(path) { self.before(p) } else { Ok(()) } {
+                    Err(_) if p.is_far_too_big() => Some(self.still(p)?.takes_out(path)?),
+                    r => {
+                        r?;
+                        p.remove(path)?;
+                        None
                     }
-                }
-                p.remove(path)?;
-                self.studio.changed(&format!("Took out {}", need("path")?));
-                Ok(json!({ "name": p.name }))
+                };
+                let folder = |out: &std::path::Path| out.parent().and_then(|d| d.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+                self.studio.changed(&match &out {
+                    None => format!("Took out {path}"),
+                    Some(at) => format!("Took out {path}. There's too much in this for Undo to have it, so it's kept: it's in the folder {}, beside this one's", folder(at)),
+                });
+                Ok(json!({ "name": p.name, "kept": out.map(|at| at.display().to_string()) }))
             }
             "rename" => {
                 self.before(&p)?;

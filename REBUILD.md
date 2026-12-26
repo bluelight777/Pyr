@@ -729,6 +729,27 @@ only the first time, and adds to the Keeper's list after.
 - The twelfth reader's (`reader-170l.md`): what's saved is kept aside where a version begins that nobody can go back from; ten minutes are counted by what they do and by no clock; Undo leaves what's saved
   alone where nothing of it's gone (`ways::fits`: no list shorter, no number lower), and the version that was on it is the one that goes on in one's own Pyr, there and
   back (`the_version_that_was_on_it_goes_on`).
+- **A message that pings is always told of** (`engine::notes`, `Shared::rings`, `Shared::reads`; `tests/notes.rs`). Blue, Dec 26: "when someone gets a message it doesn't always give a
+  notification in Pyr". Every way one can come in was gone through:
+  - The conversation that had been open last counted as open for as long as nothing said otherwise, and the Library, the Studio, every game that's played in Pyr, a film, a video or a share that
+    fills the screen never did: what came to it then went as read, with no sound, no dot and no badge. It's the other way round now: a conversation's open while it's drawn (`UiState::reads`), and
+    with Settings over it it isn't.
+  - Nor is it read with nobody there (five minutes without a key or the mouse, or the AFK key: `AppState::at_the_pc`), or scrolled up to what's older (`Shared::reading_older`): there's a button for
+    what's come in below (`chat::new_below`).
+  - What came while the connection was down (a server that starts again for its update, a line that drops, a laptop that sleeps) pings once it's back, all of it together (`ServerView::caught_up`).
+  - With Pyr's window behind another, minimized or by the clock there was the sound and nothing to see. The desktop says who, where and what now: from the icon by the clock on Windows (a click goes
+    there; the taskbar button flashes for a direct message or a mention), by the desktop's own notices on Linux. Settings → Notifications has the switches. Not in Do Not Disturb or streamer mode,
+    and without the words while my screen's shared.
+  - On Linux a window on another workspace is drawn no more, so it never heard that it had lost the keyboard, and what came was read: it's asked of the system's own word (`eframe::focus`).
+- **The window's dragged smoothly** (gorpnostic's pull request #11, `Redraws::moved` in vendor/eframe): a move alone draws nothing, and the app's run once it rests.
+- **What two outside readers found** of 0.17.1 (Dec 26, `reader-171a.md`, `reader-171b.md`), each followed through the code first, with a test where it could have one. Of how things open: several at
+  once, closed, popped out, or Pyr quit while one opens (it's ended, whichever; `programs::own_again`), and one that takes longer than three minutes. Of the Studio:
+  - Undo threw away the one copy of what they'd saved where the new version had put something else of the same kind in its place ("Write here" over their notes). What isn't the very same is put aside, it's
+    said that it's there till it's wanted (`Project::then`), and of twenty copies those go first that say no more than what's saved now.
+  - Pressed the moment the new one had emptied their list, Undo looked before that was on the disk: what runs is held first now. Reminders it had called off come back too. 0.17.0's own notes are read.
+  - An older Claude Code, which can't be kept to Pyr's tools, was opened with all its own: it's told to be updated. "It comes in by itself" is said for as long as that's likely, and that its
+    window has closed when it has. Another Claude Code of theirs isn't taken for it. Two Claude apps on one PC both get the connector.
+  - An AI could take out a file that no way back could hold, for good: it's put beside the project, and that's said to both.
 
 0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28; published Dec 26, 2026, 3:13 PM, built from c00414e, and all pyr.gg serves of it checked):
 - **The Studio** (`app::studio`, `engine::studio`, `proto::made`): apps, plugins and skins made inside Pyr. Blue: "We want people to be able to make an app within

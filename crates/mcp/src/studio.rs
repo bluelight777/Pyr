@@ -112,7 +112,7 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_remove", "title": "Take a file out",
-            "description": "Takes a file out of the open project. Tell the person which one, and why, when you say what you've done. (They can undo what you did. You can't read what was in it any more: read it first if you may want it.)",
+            "description": "Takes a file out of the open project. Tell the person which one, and why, when you say what you've done. (They can undo what you did, unless the answer says otherwise. You can't read what was in it any more: read it first if you may want it.)",
             "inputSchema": { "type": "object", "properties": { "path": path }, "required": ["path"] },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
         },
@@ -400,6 +400,11 @@ fn joined(v: &Value) -> String {
     format!("They have it open now: {me} (the person's own), {names}. {host} has had it open longest, so that's the host. `as` says whose you look at, press or type in.")
 }
 
+/// What went wrong with something the Pyr that's open has never heard of, said as that. (`before`: what it's from before.)
+fn older(e: anyhow::Error, op: &str, before: &str) -> anyhow::Error {
+    if e.to_string().contains(&format!("doesn't know \"{op}\"")) { anyhow!("This Pyr is from before {before}") } else { e }
+}
+
 /// Keys, with the waits between them ("Enter wait:500 ArrowUp"): what's pressed, and how long after that the next is.
 fn in_time(keys: &str) -> Result<Vec<(String, Duration)>> {
     let mut all: Vec<(Vec<&str>, Duration)> = vec![(Vec::new(), Duration::ZERO)];
@@ -641,7 +646,10 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
             q
         }, its).map(|v| wrote(&v, &word("path"), &mut ctx.noted.lock().unwrap_or_else(|e| e.into_inner()), true, more_comes(args)).into()),
         "studio_edit" => asked(ctx, with("edit", &["path", "old", "new", "all", "edits", "more"]), its).map(|v| wrote(&v, &word("path"), &mut ctx.noted.lock().unwrap_or_else(|e| e.into_inner()), false, more_comes(args)).into()),
-        "studio_remove" => asked(ctx, with("remove", &["path"]), its).map(|v| format!("{} is out{}.", word("path"), of(&v)).into()),
+        "studio_remove" => asked(ctx, with("remove", &["path"]), its).map(|v| {
+            let kept = v.get("kept").and_then(Value::as_str).map(|at| format!(" Undo can't bring it back: with that in it there was too much in the project to keep a way back. So it's been put here, and not thrown away: {at} Tell the person so."));
+            format!("{} is out{}.{}", word("path"), of(&v), kept.unwrap_or_default()).into()
+        }),
         "studio_run" => asked(ctx, with("run", &["saved"]), its).map(|v| {
             let is = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
             let wrong = lines(&v, "errors", "What went wrong:");
@@ -655,7 +663,10 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
         }),
         "studio_look" => looked(ctx, "", its, args),
         // (With several pictures to come, it isn't given a moment first: that's what they're of.)
-        "studio_press" => asked(ctx, { let mut q = with("press", &["on", "x", "y", "path", "as"]); soon(&mut q, args); q }, its).and_then(|v| looked(ctx, &pressed(&v, args)?, its, &shown(args))),
+        "studio_press" => asked(ctx, { let mut q = with("press", &["on", "x", "y", "path", "as"]); soon(&mut q, args); q }, its)
+            // (What it asks for then it's just been given.)
+            .map_err(|e| if args.get("on").is_some() && e.to_string().starts_with("Give `x`,") { anyhow!("This Pyr is from before something could be pressed by what's written on it: 0.17.1 can. Give `x` and `y`, in the picture's pixels.") } else { e })
+            .and_then(|v| looked(ctx, &pressed(&v, args)?, its, &shown(args))),
         "studio_keys" => typed(ctx, its, args).and_then(|did| looked(ctx, &did, its, &shown(args))),
         "studio_friends" => asked(ctx, {
             let mut q = with("friends", &["back", "leaves"]);
@@ -665,7 +676,7 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
             q
         }, its)
         .map(|v| joined(&v).into())
-        .map_err(|e| if e.to_string().contains("doesn't know \"friends\"") { anyhow!("This Pyr is from before there were pretend friends: 0.17.1 has them.") } else { e }),
+        .map_err(|e| older(e, "friends", "there were pretend friends: 0.17.1 has them.")),
         "studio_try" => asked(ctx, json!({ "op": "ask", "what": args }), its).map(|v| {
             let v: serde_json::Map<String, Value> = v.as_object().cloned().unwrap_or_default().into_iter().filter(|(_, v)| !(v.is_null() || v == &json!([]) || v == &json!(false))).collect();
             serde_json::to_string_pretty(&v).unwrap_or_default().into()
@@ -706,7 +717,8 @@ fn typed(ctx: &Ctx, its: Option<&str>, args: &Value) -> Result<String> {
             q["after"] = json!(60);
         }
         soon(&mut q, args);
-        if let Some(not_yet) = only_begun(&asked(ctx, q, its)?, whose.as_deref())? {
+        let typed = asked(ctx, q, its).map_err(|e| older(e, "type", "text could be typed in one go: 0.17.1 can. Give `keys`."))?;
+        if let Some(not_yet) = only_begun(&typed, whose.as_deref())? {
             return Ok(not_yet.into());
         }
         did.push(format!("Typed {t:?}."));

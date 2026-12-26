@@ -36,6 +36,12 @@ pub struct Friend {
     pub run: Option<Running>,
 }
 
+impl Friend {
+    pub fn is_ais(&self) -> bool {
+        self.ais
+    }
+}
+
 /// What's been said, on its way: when it's there, who's to hear it, who says it, and what it is.
 struct Letter {
     at: Instant,

@@ -79,9 +79,16 @@ fn ai_row(ui: &mut egui::Ui, ai: &Ai, stands: Stands) -> bool {
     resp.clicked()
 }
 
+/// The one that's at work here and has asked for nothing for a minute or more, though it doesn't listen, and for how many: all of them, that is.
+fn quiet(guests: &[Guest]) -> Option<(String, u64)> {
+    let g = guests.iter().filter(|g| g.works).min_by_key(|g| g.last.elapsed())?;
+    let mins = g.last.elapsed().as_secs() / 60;
+    (!g.busy && !g.listens && mins > 0).then(|| (g.who.clone(), mins))
+}
+
 /// What to say to one that Pyr can't open.
 fn say_this(ui: &mut egui::Ui) {
-    ui.label(RichText::new("Then say this to it, once:").color(theme::MUTED()));
+    ui.label(RichText::new("Say this to it, once:").color(theme::MUTED()));
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         egui::Frame::new().fill(theme::mix(theme::SIDE(), Color32::BLACK, 0.2)).corner_radius(theme::r(8)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -259,7 +266,7 @@ impl PyrApp {
         let (ais, coming, no_connector) = (self.studio.ais.clone(), self.studio.coming, connector::connector().is_none());
         let resp = egui::Modal::new(egui::Id::new("studio-connect")).frame(frame()).show(ctx, |ui| {
             ui.set_width(500.0);
-            title(ui, "Connect your AI", "Click the one you have. It can touch the project that's open here, and nothing else.");
+            title(ui, "Connect your AI", "Click the one you have. It works on the project that's open here.");
             ui.add_space(14.0);
             match &ais {
                 None => _ = ui.spinner(),
@@ -290,7 +297,7 @@ impl PyrApp {
                         ui.add_space(8.0);
                     }
                     if let Some((c, ai)) = coming.and_then(|c| Some((c, v.iter().find(|a| a.name == c.name)?))) {
-                        let words = c.words(guests.iter().any(|g| g.who == ai.name));
+                        let words = c.words(guests.iter().any(|g| c.is(g)));
                         if !words.is_empty() {
                             ui.add_space(4.0);
                             ui.add(egui::Label::new(RichText::new(words).color(theme::BODY())).wrap());
@@ -301,6 +308,13 @@ impl PyrApp {
                             ui.add_space(6.0);
                             say_this(ui);
                         }
+                    } else if let Some((who, mins)) = quiet(&guests) {
+                        // (One that was stopped in its own window says nothing of that: it was "connected" for ten minutes, with nothing to click.)
+                        ui.add_space(4.0);
+                        let long = if mins == 1 { "a minute".to_string() } else { format!("{mins} minutes") };
+                        ui.add(egui::Label::new(RichText::new(format!("{who} has been quiet for {long}. It may be thinking. If it's stopped, it goes on once it's told, in its own window:")).color(theme::BODY())).wrap());
+                        ui.add_space(6.0);
+                        say_this(ui);
                     }
                 }
             }

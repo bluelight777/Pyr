@@ -1803,7 +1803,7 @@ mod tests {
         s.start_own("countdown");
         till(&mut s, "it's on", |s| says(s).as_deref() == Some("an AI 61"));
         s.own_rests("countdown");
-        assert!(p.back(|| ()).unwrap());
+        assert!(p.back(|| ()).unwrap().went);
         // (All that was there is in what there is now, and one more: that stays.)
         assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":61}");
         s.own_goes_on("countdown");
@@ -1838,7 +1838,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         s.own_rests("countdown");
-        assert!(p.back(|| ()).unwrap());
+        assert!(p.back(|| ()).unwrap().went);
         assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":63}");
         s.own_goes_on("countdown");
         till(&mut s, "the one before is on once more", |s| says(s).as_deref() == Some("quick 64"));

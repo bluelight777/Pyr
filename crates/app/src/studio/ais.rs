@@ -8,12 +8,16 @@
 //!   words typed in. It's the person who sends them: no app sends what a link says.
 //! - The others are set up in the same way, or by a command of their own, and it's for the person to tell them.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
 use crate::connector::{self, NAME, Setup};
+use crate::terminal::Window;
 
 /// What brings one in, once it's said to it.
 pub const WORDS: &str = "Work with me in Pyr's Studio.";
@@ -22,8 +26,9 @@ pub const WORDS: &str = "Work with me in Pyr's Studio.";
 pub enum How {
     /// Opened in a window of its own, with Pyr's connector and the words.
     Window { program: PathBuf },
-    /// Its settings: they get the connector. And the link that opens it with the words typed in, where there is one.
-    File { at: PathBuf, opens: Option<String> },
+    /// Its settings: they get the connector. (Each of them, where there's more than one of it here: which of those is opened isn't known.) And the link that opens it with the words typed
+    /// in, where there is one.
+    File { at: Vec<PathBuf>, opens: Option<String> },
     /// Its own command for it (`codex mcp add ...`), and the settings file where that shows.
     Command { program: PathBuf, before: Vec<&'static str>, shows: PathBuf },
 }
@@ -78,12 +83,13 @@ fn claudes_link(words: &str) -> String {
 /// Those that are here. (It looks at the disk: not from the window's own thread.)
 pub fn here(exe: &Path, args: &[String]) -> Vec<Ai> {
     let mut v = Vec::new();
-    let mut file = |name, at: PathBuf, opens: Option<String>, does, then| {
-        let set_up = connector::status(&at, exe, args) == Setup::Here;
+    let mut file = |name, at: Vec<PathBuf>, opens: Option<String>, does, then| {
+        let set_up = at.iter().all(|at| connector::status(at, exe, args) == Setup::Here);
         v.push(Ai { name, how: How::File { at, opens }, set_up, does, then });
     };
-    if let Some(at) = connector::claude_configs().into_iter().find(|c| c.parent().is_some_and(Path::is_dir)) {
-        file("Claude", at, Some(claudes_link(WORDS)), "Opens the app with the words typed in: press Enter there.", "Close the Claude app and open it again, once.");
+    let claudes: Vec<PathBuf> = connector::claude_configs().into_iter().filter(|c| c.parent().is_some_and(Path::is_dir)).collect();
+    if !claudes.is_empty() {
+        file("Claude", claudes, Some(claudes_link(WORDS)), "Opens the app with the words typed in: press Enter there.", "Close the Claude app and open it again, once.");
     }
     if let Some(h) = home() {
         if let Some(program) = program("claude") {
@@ -91,7 +97,7 @@ pub fn here(exe: &Path, args: &[String]) -> Vec<Ai> {
         }
         let mut file = |name, at: PathBuf| {
             let set_up = connector::status(&at, exe, args) == Setup::Here;
-            v.push(Ai { name, how: How::File { at, opens: None }, set_up, does: "Sets it up. Then you tell it to come.", then: "Open it again, once, if it was open." });
+            v.push(Ai { name, how: How::File { at: vec![at], opens: None }, set_up, does: "Sets it up. Then you tell it to come.", then: "Open it again, once, if it was open." });
         };
         for (name, dir, its) in [("Cursor", h.join(".cursor"), "mcp.json"), ("Gemini CLI", h.join(".gemini"), "settings.json"), ("Windsurf", h.join(".codeium").join("windsurf"), "mcp_config.json"), ("LM Studio", h.join(".lmstudio"), "mcp.json")] {
             if dir.is_dir() {
@@ -125,24 +131,58 @@ pub fn came(config: &Path, name: &str) {
     }
 }
 
-/// Runs one of its own commands, with no window for it.
-fn quietly(program: &Path, args: &[String]) -> std::io::Result<std::process::Output> {
+/// How long one of its own commands may take.
+const TAKES: Duration = Duration::from_secs(30);
+
+/// Runs one of its own commands, with no window for it. (One that never ends is ended: the row it was clicked in went round and round for good.)
+fn quietly(program: &Path, args: &[String], most: Duration) -> std::io::Result<std::process::Output> {
+    // (Read as it comes, or one with much to say waits for that. Something it's left running may have hold of the other end yet: that isn't waited for long.)
+    fn reads(from: Option<impl Read + Send + 'static>) -> mpsc::Receiver<Vec<u8>> {
+        let (tell, all) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut b = Vec::new();
+            let _ = from.map(|mut f| f.read_to_end(&mut b));
+            let _ = tell.send(b);
+        });
+        all
+    }
     let mut c = std::process::Command::new(program);
-    c.args(args).stdin(Stdio::null());
+    c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
-    c.output()
+    let (mut it, began) = (c.spawn()?, Instant::now());
+    let (out, err) = (reads(it.stdout.take()), reads(it.stderr.take()));
+    let status = loop {
+        if let Some(s) = it.try_wait()? {
+            break s;
+        }
+        if began.elapsed() > most {
+            let _ = it.kill();
+            let _ = it.wait();
+            return Err(std::io::Error::other(format!("it hadn't answered after {} seconds", most.as_secs())));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let said = |from: mpsc::Receiver<Vec<u8>>| from.recv_timeout(Duration::from_secs(2)).unwrap_or_default();
+    Ok(std::process::Output { status, stdout: said(out), stderr: said(err) })
 }
+
+/// Whether it takes that, by what it says of itself.
+fn knows(says: &str, flag: &str) -> bool {
+    says.split_whitespace().any(|w| w.trim_end_matches(',') == flag)
+}
+
+/// What Claude Code has to take to be opened from here: that it's to use Pyr's connector and no other, and none of its own tools.
+const KEPT_TO_IT: [&str; 2] = ["--strict-mcp-config", "--tools"];
 
 /// What Claude Code's started with: the words first (its lists would take them for one of their own), then Pyr's connector, which it needn't ask about, and no other;
 /// and none of its own tools. With those it'd come to a question sooner or later, in a window nobody's looking at, and the project that's open is all it's to touch.
-/// (`knows`: what it says of itself. An older one stops at what it's never heard of.)
-fn told(knows: &str, settings: &Path) -> Vec<String> {
-    let known = |f: &str| knows.split_whitespace().any(|w| w.trim_end_matches(',') == f);
+/// (`says`: what it says of itself. An older one stops at what it's never heard of.)
+fn told(says: &str, settings: &Path) -> Vec<String> {
     let mut v: Vec<String> = vec![WORDS.into(), "--mcp-config".into(), settings.display().to_string(), "--allowedTools".into(), format!("mcp__{NAME}")];
     // (`--no-chrome`: whoever has its extension in their browser was asked about that first, and it never came.)
     for (flag, what) in [("--strict-mcp-config", None), ("--tools", Some("")), ("--no-chrome", None), ("--name", Some("Pyr's Studio"))] {
-        if known(flag) {
+        if knows(says, flag) {
             v.push(flag.into());
             v.extend(what.map(String::from));
         }
@@ -176,31 +216,44 @@ fn follow(link: &str) -> Result<(), String> {
 }
 
 /// One click on it: whatever it takes for it to come in. (It starts programs, and waits for some: not from the window's own thread, nor the one that writes.)
-pub fn bring(ai: &Ai, exe: &Path, args: &[String], config: &Path) -> Result<Brought, String> {
+/// (And the window it's in, if Pyr opened one.)
+pub fn bring(ai: &Ai, exe: &Path, args: &[String], config: &Path) -> Result<(Brought, Option<Window>), String> {
     match &ai.how {
         How::Window { program } => {
             let dir = room(config);
             let at = dir.join("pyr.json");
             std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&at, settings(exe, args).to_string())).map_err(|e| format!("{} couldn't be got ready: {e}", ai.name))?;
-            let knows = quietly(program, &["--help".into()]).map_err(|e| format!("{} didn't start: {e}", ai.name))?;
+            let says = quietly(program, &["--help".into()], TAKES).map_err(|e| format!("{} didn't start: {e}", ai.name))?;
+            let says = String::from_utf8_lossy(&says.stdout);
+            // (It's said beside it that it can touch what's open here and nothing else. One that couldn't be told so was opened all the same, with every tool of its own. An outside
+            // reader, Dec 26.)
+            if !says.contains("--") {
+                return Err(format!("{} is there, but it isn't running as it should. Open it once by itself to see what it says, then click on it here again.", ai.name));
+            }
+            if !KEPT_TO_IT.iter().all(|f| knows(&says, f)) {
+                return Err(format!("This {} is an older one, which can't be kept to what's open here. Update it (“claude update”, in a terminal), then click on it here again.", ai.name));
+            }
             let first = !mark(config, ai.name).is_file();
-            crate::terminal::open(program, &told(&String::from_utf8_lossy(&knows.stdout), &at), &dir, !first).map_err(|e| format!("{} didn't open: {e}", ai.name))?;
-            Ok(Brought::Opened { first })
+            let w = crate::terminal::open(program, &told(&says, &at), &dir, !first).map_err(|e| format!("{} didn't open: {e}", ai.name))?;
+            Ok((Brought::Opened { first }, Some(w)))
         }
         How::File { at, opens } => {
-            let new = connector::status(at, exe, args) != Setup::Here;
-            if new {
-                connector::add(at, exe, args)?;
+            let is_there = |at: &PathBuf| connector::status(at, exe, args) == Setup::Here;
+            let lack: Vec<&PathBuf> = at.iter().filter(|at| !is_there(at)).collect();
+            let wrong: Vec<String> = lack.iter().filter_map(|at| connector::add(at, exe, args).err()).collect();
+            // (One of two that can't be written may be one that's long out of use.)
+            if let Some(e) = wrong.into_iter().next().filter(|_| !at.iter().any(is_there)) {
+                return Err(e);
             }
-            let Some(link) = opens else { return Ok(Brought::SetUp) };
+            let Some(link) = opens else { return Ok((Brought::SetUp, None)) };
             follow(link).map_err(|_| format!("{} is set up, but it didn't open. Open it yourself, and say to it: {WORDS}", ai.name))?;
-            Ok(Brought::Typed { new })
+            Ok((Brought::Typed { new: !lack.is_empty() }, None))
         }
         How::Command { program, before, shows } => {
             let all: Vec<String> = before.iter().map(|b| b.to_string()).chain([NAME.into(), "--".into(), exe.display().to_string()]).chain(args.iter().cloned()).collect();
-            let out = quietly(program, &all).map_err(|e| format!("{} didn't start: {e}", ai.name))?;
+            let out = quietly(program, &all, TAKES).map_err(|e| format!("{} didn't start: {e}", ai.name))?;
             if out.status.success() || names(shows, exe) {
-                return Ok(Brought::SetUp);
+                return Ok((Brought::SetUp, None));
             }
             let said = String::from_utf8_lossy(&out.stderr).trim().chars().take(300).collect::<String>();
             Err(format!("{} didn't take it{}{said}", ai.name, if said.is_empty() { "." } else { ": " }))
@@ -231,12 +284,18 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let (at, exe) = (d.join("mcp.json"), d.join("pyr-mcp"));
         std::fs::write(&at, r#"{ "mcpServers": { "other": { "command": "x" } } }"#).unwrap();
-        let ai = Ai { name: "Cursor", how: How::File { at: at.clone(), opens: None }, set_up: false, does: "", then: "" };
+        let brings = |at: Vec<PathBuf>| bring(&Ai { name: "Cursor", how: How::File { at, opens: None }, set_up: false, does: "", then: "" }, &exe, &[], &d).map(|b| b.0);
+        let has = |at: &Path, name: &str| serde_json::from_str::<serde_json::Value>(&std::fs::read_to_string(at).unwrap()).unwrap()["mcpServers"][name]["command"].as_str().map(str::to_string);
         for _ in 0..2 {
-            assert_eq!(bring(&ai, &exe, &[], &d), Ok(Brought::SetUp));
-            let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
-            assert_eq!((m["mcpServers"]["other"]["command"].as_str(), m["mcpServers"]["pyr"]["command"].as_str()), (Some("x"), exe.to_str()));
+            assert_eq!(brings(vec![at.clone()]), Ok(Brought::SetUp));
+            assert_eq!((has(&at, "other").as_deref(), has(&at, "pyr").as_deref()), (Some("x"), exe.to_str()));
         }
+        // Two of it on this PC (the Claude app from its own site, and the Store's): both get it, whichever's opened. And one that can't be read is in nobody's way.
+        let (second, broken) = (d.join("second.json"), d.join("broken.json"));
+        std::fs::write(&broken, "{ this is").unwrap();
+        assert_eq!(brings(vec![at.clone(), second.clone(), broken.clone()]), Ok(Brought::SetUp));
+        assert_eq!(has(&second, "pyr").as_deref(), exe.to_str());
+        assert!(brings(vec![broken.clone()]).is_err() && std::fs::read_to_string(broken).unwrap() == "{ this is");
         std::fs::remove_dir_all(d).unwrap();
     }
 
@@ -255,12 +314,12 @@ mod tests {
             at
         };
         let said = d.join("said");
-        let claude = script("claude", &format!("#!/bin/sh\n[ \"$1\" = --help ] && {{ echo '  --tools <tools...>'; exit; }}\npwd > {0}.new\nfor a; do echo \"[$a]\" >> {0}.new; done\nmv {0}.new {0}\n", said.display()));
+        let claude = script("claude", &format!("#!/bin/sh\n[ \"$1\" = --help ] && {{ echo '  --tools <tools...> --strict-mcp-config'; exit; }}\npwd > {0}.new\nfor a; do echo \"[$a]\" >> {0}.new; done\nmv {0}.new {0}\n", said.display()));
         let ai = Ai { name: "Claude Code", how: How::Window { program: claude }, set_up: false, does: "", then: "" };
         // (`TERMINAL` is this whole program's: no other test of its looks at it.)
         unsafe { std::env::set_var("TERMINAL", script("terminal", "#!/bin/sh\nshift\nexec \"$@\"\n")) };
         for first in [true, false] {
-            assert_eq!(bring(&ai, Path::new("/opt/pyr/pyr-mcp"), &[], &d), Ok(Brought::Opened { first }));
+            assert_eq!(bring(&ai, Path::new("/opt/pyr/pyr-mcp"), &[], &d).map(|b| (b.0, b.1.is_some())), Ok((Brought::Opened { first }, true)));
             let t = std::time::Instant::now();
             while !said.is_file() {
                 assert!(t.elapsed().as_secs() < 10, "it never opened");
@@ -268,10 +327,19 @@ mod tests {
             }
             let got = std::fs::read_to_string(&said).unwrap();
             let its = room(&d).join("pyr.json").display().to_string();
-            assert_eq!(got.lines().collect::<Vec<_>>(), [room(&d).to_str().unwrap(), &format!("[{WORDS}]"), "[--mcp-config]", &format!("[{its}]"), "[--allowedTools]", "[mcp__pyr]", "[--tools]", "[]"]);
+            assert_eq!(got.lines().collect::<Vec<_>>(), [room(&d).to_str().unwrap(), &format!("[{WORDS}]"), "[--mcp-config]", &format!("[{its}]"), "[--allowedTools]", "[mcp__pyr]", "[--strict-mcp-config]", "[--tools]", "[]"]);
             assert!(std::fs::read_to_string(its).unwrap().contains("\"command\":\"/opt/pyr/pyr-mcp\""));
             std::fs::remove_file(&said).unwrap();
             came(&d, "Claude Code");
+        }
+        // One that can't be kept to what's open here isn't opened at all, nor is one that says nothing, or never answers.
+        for (help, says) in [("echo '  --tools <tools...>'", "Update it"), ("echo '  --strict-mcp-config'", "Update it"), ("", "Open it once by itself"), ("exec sleep 60", "hadn't answered")] {
+            let old = script("old", &format!("#!/bin/sh\n[ \"$1\" = --help ] && {{ {help}\n exit; }}\ntouch {}\n", said.display()));
+            let ai = Ai { name: "Claude Code", how: How::Window { program: old.clone() }, set_up: false, does: "", then: "" };
+            let r = if help.contains("sleep") { quietly(&old, &["--help".into()], Duration::from_millis(300)).map(|_| ()).map_err(|e| e.to_string()) } else { bring(&ai, Path::new("/opt/pyr/pyr-mcp"), &[], &d).map(|_| ()) };
+            assert!(r.as_ref().is_err_and(|e| e.contains(says)), "{help}: {r:?}");
+            std::thread::sleep(Duration::from_millis(100));
+            assert!(!said.exists(), "{help}");
         }
         std::fs::remove_dir_all(d).unwrap();
     }

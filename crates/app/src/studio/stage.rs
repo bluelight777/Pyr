@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow, bail};
 use eframe::egui::{self, Vec2, vec2};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use pyr_engine::studio::door::{self, News, Picture, Ran, Said};
-use pyr_engine::studio::{About, Line, Looked, Project, Saved, Sort, Who};
+use pyr_engine::studio::{About, Line, Looked, Project, Saved, Sort, Stepped, Who};
 use pyr_proto::made::{Manifest, can_of};
 use serde_json::{Value, json};
 
@@ -143,7 +143,7 @@ pub struct Now {
     /// There's a way back from what an AI last did; and one on again, once that's been gone.
     pub can_go_back: bool,
     pub can_go_on: bool,
-    /// The last step left what's saved as it is (they'd used it for a while since), and what was saved back then is there yet: put aside, as this ([`Project::saved_then`]).
+    /// A step has left what's saved as it is, and what was saved back then is something else, and there yet: put aside, as this ([`Project::then`]).
     pub then: Option<i64>,
     /// As it was before what an AI's at now has been kept (that's what goes back with what they had saved); whether the person's changed something by hand since, which is to have a way
     /// back of its own; and when an AI last changed something.
@@ -517,6 +517,8 @@ impl Stage {
                 tracing::warn!("what {} had saved couldn't be kept, so it isn't begun on that: {e:#}", project.id);
             }
             let (can_go_back, can_go_on) = (!project.ways_back().is_empty(), project.can_go_on());
+            // (Also the first time it's opened here: it's known on the disk.)
+            let then = project.then();
             let trying = (project.sort == Sort::Plugin).then(|| {
                 let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
                 let ctx = s.ctx.clone();
@@ -583,6 +585,9 @@ impl Stage {
             }
             // (Not while a step's on its way: that was read before it.)
             let still = !n.going;
+            if still {
+                n.then = then;
+            }
             (n.project, n.looked, n.files, n.trying, n.can_go_back, n.can_go_on, n.plays) = (project, looked, its, trying, can_go_back && still, can_go_on && still, plays);
             n.started = turn;
             n.turn += 1;
@@ -725,10 +730,12 @@ impl Stage {
     pub fn friends(self: &Arc<Self>, many: usize, ais: bool) {
         let mut n = self.now.lock();
         let n = &mut *n;
-        let there: Vec<String> = n.friends.all().iter().map(|f| f.name.clone()).collect();
-        there.iter().skip(many).for_each(|name| n.friends.leaves(name));
+        let there = n.friends.all().len();
+        // (An AI sends away those it had join, and none of the person's own.)
+        let go: Vec<String> = n.friends.all().iter().rev().filter(|f| !ais || f.is_ais()).take(there.saturating_sub(many)).map(|f| f.name.clone()).collect();
+        go.iter().for_each(|name| n.friends.leaves(name));
         let me = n.around.me.name.clone();
-        let came = (there.len()..many).filter_map(|_| n.friends.joins(&me, ais)).count();
+        let came = (there..many).filter_map(|_| n.friends.joins(&me, ais)).count();
         self.friends_are(n);
         if came > 0 {
             self.friends_begin();
@@ -873,11 +880,11 @@ impl Stage {
     /// What was saved back then comes back too, once a step has left that as it is: only they know which of the two they want.
     pub fn saved_then(self: &Arc<Self>) -> bool {
         let Some(at) = self.now.lock().then else { return false };
-        self.goes("Brought back what was saved then", false, |n| n.then.is_some(), move |p, hold| p.saved_then(at, hold).map(|()| true))
+        self.goes("Brought back what was saved then", false, |n| n.then.is_some(), move |p, hold| p.saved_then(at, hold).map(|()| Stepped { went: true, saves: true }))
     }
 
     /// (`step`: its files are others after it.)
-    fn goes(self: &Arc<Self>, said: &'static str, step: bool, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<bool> + Send + 'static) -> bool {
+    fn goes(self: &Arc<Self>, said: &'static str, step: bool, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<Stepped> + Send + 'static) -> bool {
         {
             let mut n = self.now.lock();
             // (Pressed twice it went two steps, before the first had even been seen.)
@@ -887,30 +894,30 @@ impl Stage {
             (n.can_go_back, n.can_go_on, n.going, n.rested, n.then) = (false, false, true, true, None);
             // (What an AI writes after this has a way back of its own.)
             (n.apart, n.kept, n.by_hand, n.did) = (false, false, false, None);
+            // (The friends it had join were there for what's undone now.)
+            n.friends.ais_leave();
+            self.friends_are(&mut n);
         }
         let me = self.clone();
         self.change(move |p| {
-            let (before, saves) = (p.aside(), std::cell::Cell::new(false));
             let r = what(p, &|| {
-                saves.set(true);
                 let left = me.now.lock().hold();
                 if let Some(left) = left {
                     left.put();
                 }
             });
             // (Else it's as it was. If that's an AI's, half done, it's theirs now.)
-            if let Ok(true) = &r {
-                let then = p.aside().into_iter().rev().find(|at| !before.contains(at));
+            if let Ok(Stepped { went: true, saves }) = r {
                 let mut n = me.now.lock();
                 n.undone += u64::from(step);
-                n.then = then;
                 // (What was saved comes back or stays, by what fits: that's said, or a list that's as it was an hour ago is a riddle.)
-                me.line(&mut n, Who::Did, if step && saves.get() { format!("{said}, with what was saved then") } else { said.into() });
+                me.line(&mut n, Who::Did, if step && saves { format!("{said}, with what was saved then") } else { said.into() });
             }
             // (Also where it couldn't be done. What's running of it may save nothing any more: begun again it does. It went on as if all were well, and what was done in it after
             // that was lost.)
+            let then = p.then();
             let mut n = me.now.lock();
-            (n.going, n.changed) = (false, Some(Instant::now()));
+            (n.going, n.changed, n.then) = (false, Some(Instant::now()), then);
             drop(n);
             r.map(drop)
         });
@@ -1143,7 +1150,6 @@ impl door::Studio for Through {
         if n.project.sort != Sort::Skin {
             (n.apart, n.with, n.asked_at) = (true, false, n.did);
         }
-        n.then = None;
         s.line(&mut n, Who::Did, did.to_string());
         n.turn += 1;
         s.ctx.request_repaint_after(AN_AIS);
@@ -1610,7 +1616,7 @@ mod tests {
         writes("{ \"a\": 1 }");
         writes("{ \"a\": 2 }");
         assert_eq!(p.ways_back().len(), 1, "one step for all it did");
-        assert!(p.back(|| ()).unwrap());
+        assert!(p.back(|| ()).unwrap().went);
         assert_eq!(p.read("skin.json").unwrap(), was);
         // Told something here, there's a way back to how it was then; and what it does after that, once it's listened again, has another.
         s.tell("make it blue");
@@ -1620,7 +1626,7 @@ mod tests {
         assert_eq!(p.ways_back().len(), n);
         assert_eq!(listens(&its, Duration::from_millis(20)), None);
         writes("{ \"a\": 4 }");
-        assert!(p.back(|| ()).unwrap());
+        assert!(p.back(|| ()).unwrap().went);
         assert_eq!(p.read("skin.json").unwrap(), b"{ \"a\": 3 }");
         drop(s);
         let _ = std::fs::remove_dir_all(d);
