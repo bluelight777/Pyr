@@ -741,7 +741,11 @@ only the first time, and adds to the Keeper's list after.
     there; the taskbar button flashes for a direct message or a mention), by the desktop's own notices on Linux. Settings → Notifications has the switches. Not in Do Not Disturb or streamer mode,
     and without the words while my screen's shared.
   - On Linux a window on another workspace is drawn no more, so it never heard that it had lost the keyboard, and what came was read: it's asked of the system's own word (`eframe::focus`).
-- **The window's dragged smoothly** (gorpnostic's pull request #11, `Redraws::moved` in vendor/eframe): a move alone draws nothing, and the app's run once it rests.
+- **The card that asks whether to join a server** is a welcome (`join_card`). Blue, of the one that said the server would see their IP address, and to join only people they trust: "this is a scary message,
+  Discord doesn't tell people this when they connect to a server"; "rework it". The server's picture by a campfire, its name, who invited them, who's online, one wide button (Enter joins too). Whose server it is, where, and
+  that it sees where they come from as any website does is behind the little i in its corner: true, and there to be asked for. A server nobody's told the name of is "a Pyr server", never a number.
+- **The window's dragged smoothly** (gorpnostic's pull request #11, `Redraws::moved` in vendor/eframe): a move alone draws nothing, and the app's run once it rests. A game that's open in it goes along by a hook of its own
+  (`programs::moved`), and is no reason to draw anything either (`WENT_ALONG`): each step had been one.
 - **What two outside readers found** of 0.17.1 (Dec 26, `reader-171a.md`, `reader-171b.md`), each followed through the code first, with a test where it could have one. Of how things open: several at
   once, closed, popped out, or Pyr quit while one opens (it's ended, whichever; `programs::own_again`), and one that takes longer than three minutes. Of the Studio:
   - Undo threw away the one copy of what they'd saved where the new version had put something else of the same kind in its place ("Write here" over their notes). What isn't the very same is put aside, it's

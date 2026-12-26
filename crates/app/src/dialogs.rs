@@ -399,12 +399,6 @@ impl PyrApp {
                     if let Some(e) = &error {
                         ui.label(RichText::new(e).color(theme::LIVE()).size(12.5));
                     }
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("A full link (pyr://…) includes the server's fingerprint, so your connection is checked against it and can't be impersonated. A short one (pyr.gg/…) gets the full link from pyr.gg first.")
-                            .size(12.0)
-                            .color(theme::DIM()),
-                    );
                     ui.add_space(14.0);
                     let mut create = false;
                     ui.horizontal(|ui| {
@@ -965,110 +959,7 @@ impl PyrApp {
                         self.ui.dialog = Some(Dialog::ServerSettings { key, name, tab });
                     }
                 }
-                Dialog::ConfirmJoin { link } => {
-                    crate::compact::dialog_width(ui, 440.0);
-                    // A short link is looked up at pyr.gg first: its full link is what joins.
-                    let (full, name, counts, inviter) = match pyr_proto::directory::short_code(&link) {
-                        Some(code) => match self.invite_lookups.get(&code, ui.ctx()) {
-                            crate::invites::Lookup::Found(l) => {
-                                let counts = match (l.online, l.members) {
-                                    (Some(o), Some(m)) => Some(format!("{o} online · {m} {}", if m == 1 { "member" } else { "members" })),
-                                    (None, Some(m)) => Some(format!("{m} {}", if m == 1 { "member" } else { "members" })),
-                                    _ => None,
-                                };
-                                (Some(l.link.clone()), Some(l.name.clone()), counts, l.inviter.clone())
-                            }
-                            crate::invites::Lookup::Pending => {
-                                title(ui, "Opening the invite…");
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(RichText::new(format!("Looking up pyr.gg/{code}")).color(theme::MUTED()));
-                                });
-                                ui.add_space(12.0);
-                                if ui.button("Cancel").clicked() {
-                                    close = true;
-                                }
-                                (None, None, None, None)
-                            }
-                            crate::invites::Lookup::Missing => {
-                                title(ui, "This invite isn't valid");
-                                ui.label(RichText::new(format!("Nothing opens at pyr.gg/{code}. Is it spelled right? If it is, it has run out, or been taken back: ask whoever sent it for a new one.")).color(theme::MUTED()));
-                                ui.add_space(14.0);
-                                ui.horizontal(|ui| {
-                                    if ui.add(theme::primary_button("Change it").min_size(vec2(100.0, 34.0))).clicked() {
-                                        self.ui.next_dialog = Some(Dialog::AddServer { link: code.clone(), error: None });
-                                    }
-                                    if ui.button("Cancel").clicked() {
-                                        close = true;
-                                    }
-                                });
-                                (None, None, None, None)
-                            }
-                            crate::invites::Lookup::Failed(why) => {
-                                title(ui, "Couldn't open the invite");
-                                notice(ui, &why, true);
-                                ui.add_space(14.0);
-                                ui.horizontal(|ui| {
-                                    if ui.add(theme::primary_button("Try again").min_size(vec2(100.0, 34.0))).clicked() {
-                                        self.invite_lookups.forget(&code);
-                                    }
-                                    if ui.button("Cancel").clicked() {
-                                        close = true;
-                                    }
-                                });
-                                (None, None, None, None)
-                            }
-                        },
-                        None => (Some(link.clone()), crate::invites::name_in(&link), None, None),
-                    };
-                    if let Some(full) = full {
-                        match pyr_proto::invite::InviteLink::parse(&full) {
-                            Ok(l) => {
-                                let known = st.servers.iter().find(|s| pyr_proto::b64::decode_array::<32>(&s.key).is_some_and(|fp| l.matches(&fp)));
-                                ui.label(RichText::new(match &inviter {
-                                    Some(who) => format!("{who} invited you to join"),
-                                    None => "You're invited to join".to_string(),
-                                }).size(13.0).color(theme::MUTED()));
-                                ui.add_space(2.0);
-                                title(ui, name.as_deref().unwrap_or("this server"));
-                                if let Some(c) = &counts {
-                                    ui.label(RichText::new(c).size(13.0).color(theme::DIM()));
-                                }
-                                ui.label(RichText::new(l.authority()).font(theme::mono(12.5)).color(theme::DIM()));
-                                ui.add_space(8.0);
-                                if known.is_some() {
-                                    ui.label(RichText::new("You're in this server already.").color(theme::MUTED()));
-                                } else {
-                                    ui.label(
-                                        RichText::new(
-                                            "Joining connects to it: the server sees your IP address and your Pyr identity. Only join servers \
-                                             from people you trust.",
-                                        )
-                                        .size(12.5)
-                                        .color(theme::MUTED()),
-                                    );
-                                }
-                                ui.add_space(14.0);
-                                ui.horizontal(|ui| {
-                                    let (label, act) = if known.is_some() { ("Open it", Act::OfferJoin(full.clone())) } else { ("Join", Act::AddServer(full.clone())) };
-                                    if ui.add(theme::primary_button(label).min_size(vec2(100.0, 34.0))).clicked() {
-                                        acts.push(act);
-                                        close = true;
-                                    }
-                                    if ui.button("Cancel").clicked() {
-                                        close = true;
-                                    }
-                                });
-                            }
-                            Err(e) => {
-                                ui.label(RichText::new(format!("That link doesn't work: {e}")).color(theme::LIVE()));
-                                if ui.button("OK").clicked() {
-                                    close = true;
-                                }
-                            }
-                        }
-                    }
-                }
+                Dialog::ConfirmJoin { link } => close |= self.invited(ui, st, &link, acts),
                 Dialog::LeaveServer { key, name } => {
                     crate::compact::dialog_width(ui, 400.0);
                     title(ui, &format!("Leave '{name}'?"));

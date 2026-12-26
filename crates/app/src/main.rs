@@ -51,6 +51,7 @@ mod tips;
 mod titlebar;
 mod instance;
 mod invites;
+mod join_card;
 mod updating;
 mod looks;
 mod markdown;

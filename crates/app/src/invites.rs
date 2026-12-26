@@ -122,7 +122,7 @@ impl Lookups {
 
     /// The picture of the server `code` opens (pyr.gg says it has one), once it's here: asked of pyr.gg in
     /// the background the first time, and again when it's old.
-    fn icon(&self, code: &str, keeper: impl FnOnce() -> Keeper, ctx: &egui::Context) -> Option<Kept> {
+    pub(crate) fn icon(&self, code: &str, keeper: impl FnOnce() -> Keeper, ctx: &egui::Context) -> Option<Kept> {
         let mut m = self.icons.lock();
         if let Some(i) = m.get(code).filter(|i| i.asked.elapsed() < ICON_KEEP) {
             return i.file.clone();
