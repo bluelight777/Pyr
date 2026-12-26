@@ -91,6 +91,8 @@ pub struct Running {
     /// another size.
     told: (usize, usize),
     by_hand: Option<Instant>,
+    /// They've done something in it since it began.
+    used: bool,
     really: Option<Size>,
     /// What's to be said about how it began.
     words: Option<Asked>,
@@ -182,7 +184,7 @@ pub fn png([w, h]: [u32; 2], pixels: &[u8]) -> Option<Picture> {
     let img = image::RgbaImage::from_raw(w, h, pixels.to_vec())?;
     let mut png = Vec::new();
     image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
-    Some(Picture { png, w, h, at: 0 })
+    Some(Picture { png, w, h, at: 0, scale: 1.0 })
 }
 
 /// One more, and the oldest gone if there are too many: the last ones are those somebody wants to know. (`told`: how many of them somebody knows.) A game that writes a line for
@@ -198,7 +200,7 @@ fn kept(v: &mut Vec<String>, more: String, told: &mut usize) {
 /// Writes what it's saved.
 fn put(at: &std::path::Path, data: &str) {
     let tmp = at.with_extension("new");
-    let put = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&tmp, data)).and_then(|()| std::fs::rename(&tmp, at));
+    let put = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| pyr_engine::studio::held(|| std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, at))));
     if let Err(e) = put {
         tracing::warn!("an app's saves couldn't be written: {e}");
     }
@@ -218,42 +220,45 @@ impl Left {
     }
 }
 
+/// What's been saved there (none: nothing has). What will never be read, by what's in it, is put by for whoever may want to look at it. (An error: it's there, and can't be read just
+/// now. That isn't nothing: it'd be saved over.)
+pub fn saved_at(at: &std::path::Path, fits: impl Fn(&Value) -> bool) -> std::io::Result<Option<Value>> {
+    let Some(b) = pyr_engine::studio::there(at)? else { return Ok(None) };
+    let had = serde_json::from_slice(&b).ok().filter(fits);
+    if had.is_none() && !b.is_empty() {
+        let _ = std::fs::rename(at, at.with_extension("unreadable"));
+    }
+    Ok(had)
+}
+
 /// Where what it saves is kept (none: nowhere), and what it had saved. (Read by whoever may wait for the disk, before it's started.)
 pub struct Saves {
     pub at: Option<PathBuf>,
     pub had: Value,
-    /// There's something there, and it can't be read just now.
-    unread: bool,
+    /// There's something there that it isn't to begin on, and why.
+    left: Option<&'static str>,
 }
 
 impl Saves {
     /// Kept nowhere, with this to begin with.
     pub fn nowhere(had: Value) -> Saves {
-        Saves { at: None, had, unread: false }
+        Saves { at: None, had, left: None }
     }
 
     /// (What's there and can't be read isn't taken for nothing: that was saved over it. Something else may have it open for a moment.)
     pub fn read(at: &std::path::Path) -> Saves {
-        for _ in 0..8 {
-            let b = match std::fs::read(at) {
-                Ok(b) => b,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Saves { at: Some(at.to_path_buf()), had: json!({}), unread: false },
-                Err(_) => {
-                    std::thread::sleep(Duration::from_millis(60));
-                    continue;
-                }
-            };
-            let had = serde_json::from_slice(&b).ok().filter(Value::is_object).unwrap_or_else(|| {
-                // (It'll never be read: it's put by, for whoever may want to look at it.)
-                if !b.is_empty() {
-                    let _ = std::fs::rename(at, at.with_extension("unreadable"));
-                }
-                json!({})
-            });
-            return Saves { at: Some(at.to_path_buf()), had, unread: false };
+        match saved_at(at, Value::is_object) {
+            Ok(had) => Saves { at: Some(at.to_path_buf()), had: had.unwrap_or_else(|| json!({})), left: None },
+            Err(e) => {
+                tracing::warn!("what an app had saved can't be read: {e}");
+                Saves::left("can't be read just now")
+            }
         }
-        tracing::warn!("what an app had saved can't be read: {}", at.display());
-        Saves { at: None, had: json!({}), unread: true }
+    }
+
+    /// Left alone, and why: "What Tally had saved ...".
+    pub fn left(why: &'static str) -> Saves {
+        Saves { at: None, had: json!({}), left: Some(why) }
     }
 }
 
@@ -336,7 +341,7 @@ impl Running {
     /// (`saves`: where they're kept, and what's there.)
     pub fn start(ctx: &egui::Context, files: &[(String, Vec<u8>)], manifest: Manifest, around: Around, saves: Saves, disk: Disk, r: Vec2) -> Running {
         let size = sized(r, ctx.pixels_per_point());
-        let (Saves { at: saves, had: saved, unread }, name) = (saves, manifest.name.trim().to_string());
+        let (Saves { at: saves, had: saved, left: why }, name) = (saves, manifest.name.trim().to_string());
         let alone = vec![Person { host: true, ..around.me.clone() }];
         let start = new_start();
         let web = Web::app(ctx, made_of(files, &manifest, &around, &alone, &saved, &start), size);
@@ -345,8 +350,9 @@ impl Running {
             readies: VecDeque::new(),
             told: (0, 0),
             by_hand: None,
+            used: false,
             really: None,
-            words: unread.then(|| Asked::Pyrs(format!("What {name} had saved can't be read just now. It isn't touched, and what's done now isn't kept: close it, and open it again in a moment."))),
+            words: why.map(|why| Asked::Pyrs(format!("What {name} had saved {why}. It isn't touched, and what's done now isn't kept: close it, and open it again in a moment."))),
             manifest,
             web,
             size,
@@ -408,7 +414,7 @@ impl Running {
     fn begins(&mut self) {
         self.waiting.clear();
         (self.errors, self.log, self.ready, self.began, self.kept, self.told) = (Vec::new(), Vec::new(), false, Instant::now(), false, (0, 0));
-        (self.left, self.asked_again) = (false, true);
+        (self.left, self.asked_again, self.used) = (false, true, false);
     }
 
     /// One that's been asked to begin again and hasn't, for so long that it never heard it: a loop in it that never ends, say. It's given a page of its own then, in a
@@ -739,9 +745,24 @@ impl Running {
         self.by_hand.is_some_and(|t| t.elapsed() < Duration::from_secs(8))
     }
 
+    /// They've done something in it since it began.
+    pub fn been_used(&self) -> bool {
+        self.used
+    }
+
     /// Whether what it saves is kept.
     pub fn keeps(&self) -> bool {
         self.saves.is_some()
+    }
+
+    /// What it's said is to be saved goes to the disk now, before whatever's given to it next.
+    pub fn flush(&mut self) {
+        self.write(true);
+    }
+
+    /// How many of its picture's pixels one of the page's own is.
+    pub fn scale(&self) -> f32 {
+        self.size.scale
     }
 
     /// Nothing it saves is kept from now on, nor what's on its way to the disk: what's there is to be what it's begun with next.
@@ -888,7 +909,7 @@ impl Running {
                 let twice = self.last_down.is_some_and(|(t, (a, b), second)| !second && t.elapsed() < Duration::from_millis(500) && (a - x).abs() <= 5 && (b - y).abs() <= 5);
                 self.web.does(Do::Mouse(if twice { Mouse::Twice } else { Mouse::Down }, x, y, true));
                 (self.last_down, self.held, self.did, self.pays) = (Some((Instant::now(), (x, y), twice)), true, Some(Instant::now()), Some(Instant::now()));
-                self.by_hand = self.did;
+                (self.by_hand, self.used) = (self.did, true);
             }
             for (is, pressed) in right.into_iter().zip([true, false]) {
                 if is && over {
@@ -942,7 +963,7 @@ impl Running {
         let told = self.keys.hear(&events, with);
         if !told.is_empty() {
             self.did = Some(Instant::now());
-            self.by_hand = self.did;
+            (self.by_hand, self.used) = (self.did, true);
         }
         for d in told {
             self.web.does(d);
@@ -1075,7 +1096,7 @@ mod tests {
         let m: Manifest = serde_json::from_str(r#"{"name":"Again","version":"1","uses":["together","saves"]}"#).unwrap();
         let at = std::env::temp_dir().join(format!("pyr-again-{}-{}.json", std::process::id(), pyr_proto::now_ms()));
         let files = [("index.html".to_string(), page.into()), ("other.html".to_string(), page.into())];
-        let mut r = Running::start(&egui::Context::default(), &files, m, around(), Saves { at: Some(at.clone()), had: json!({ "n": 5, "best": 90 }), unread: false }, Disk::new(), egui::vec2(300.0, 200.0));
+        let mut r = Running::start(&egui::Context::default(), &files, m, around(), Saves { at: Some(at.clone()), had: json!({ "n": 5, "best": 90 }), left: None }, Disk::new(), egui::vec2(300.0, 200.0));
         let mara = Person { id: "m".into(), name: "Mara".into(), talking: false, host: false };
         r.with(vec![Person { host: true, ..around().me }, mara]);
         till(&mut r, "the third page", &|r| r.log.iter().any(|l| l.starts_with("other.html 8, with")));
@@ -1109,7 +1130,7 @@ mod tests {
         </script>"#;
         let m: Manifest = serde_json::from_str(r#"{"name":"Half","version":"1","uses":["saves"]}"#).unwrap();
         let at = std::env::temp_dir().join(format!("pyr-half-{}-{}.json", std::process::id(), pyr_proto::now_ms()));
-        let mut r = Running::start(&egui::Context::default(), &[("index.html".to_string(), page.into())], m, around(), Saves { at: Some(at.clone()), had: json!({}), unread: false }, Disk::new(), egui::vec2(300.0, 200.0));
+        let mut r = Running::start(&egui::Context::default(), &[("index.html".to_string(), page.into())], m, around(), Saves { at: Some(at.clone()), had: json!({}), left: None }, Disk::new(), egui::vec2(300.0, 200.0));
         till(&mut r, "it's saved", &|r| r.saved.get("name").is_some());
         assert_eq!(r.saved, json!({ "name": "🔥\u{fffd}", "code": "\u{fffd} and \\ud83d" }));
         assert!(r.log.iter().any(|l| l.contains("is an object")) && r.log.iter().any(|l| l == "and \u{fffd} that"), "{:?}", r.log);
@@ -1157,7 +1178,7 @@ mod tests {
         let files = [("index.html".to_string(), page.into()), ("b.js".to_string(), b"\n\nsetTimeout(() => { throw new Error('in b') }, 50)".to_vec())];
         let m: Manifest = serde_json::from_str(r#"{"name":"Rows","version":"1","uses":["saves"]}"#).unwrap();
         let at = std::env::temp_dir().join(format!("pyr-rows-{}-{}.json", std::process::id(), pyr_proto::now_ms()));
-        let mut r = Running::start(&egui::Context::default(), &files, m, around(), Saves { at: Some(at), had: json!({ "note": "{word} {first} {tell}" }), unread: false }, Disk::new(), egui::vec2(300.0, 200.0));
+        let mut r = Running::start(&egui::Context::default(), &files, m, around(), Saves { at: Some(at), had: json!({ "note": "{word} {first} {tell}" }), left: None }, Disk::new(), egui::vec2(300.0, 200.0));
         till(&mut r, "all three", &|r| r.errors.len() >= 3);
         for (what, at) in [("nobody is not defined", "(index.html:9)"), ("needs \"chat\"", "(index.html:11)"), ("in b", "(b.js:3)")] {
             assert!(r.errors.iter().any(|e| e.contains(what) && e.ends_with(at)), "{what} {at}: {:?}", r.errors);

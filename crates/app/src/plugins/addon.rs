@@ -264,6 +264,8 @@ struct Running {
     call: TypedFunc<(i32, i32), i64>,
     data: Value,
     keeps: Option<Keeps>,
+    /// What of its data isn't on the disk yet.
+    unwritten: Option<Vec<u8>>,
     /// (Tests: a time zone that isn't this PC's.)
     zones: Option<Value>,
     /// It's a script's engine: stopped by the clock, and it does only what it says it uses.
@@ -415,12 +417,12 @@ fn instance(engine: &Engine, module: &Module, keeps: Option<Keeps>) -> Result<Ru
     let alloc = instance.get_typed_func::<i32, i32>(&store, &export("alloc")).map_err(need)?;
     let free = instance.get_typed_func::<(i32, i32), ()>(&store, &export("free")).map_err(need)?;
     let call = instance.get_typed_func::<(i32, i32), i64>(&store, &export("call")).map_err(need)?;
-    let data = keeps
-        .as_ref()
-        .and_then(|k| std::fs::read(&k.at).ok())
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or(Value::Null);
-    Ok(Running { store, memory, alloc, free, call, data, keeps, zones: None, script: None, first: None })
+    // (What's there and can't be read just now isn't nothing: a list was begun anew, and written over, for somebody else having had it open for a moment. An outside reader, Dec 26.)
+    let data = match &keeps {
+        Some(k) => crate::studio::running::saved_at(&k.at, |_| true).map_err(|e| format!("what it has saved can't be read just now, so it wasn't started: {e}"))?,
+        None => None,
+    };
+    Ok(Running { store, memory, alloc, free, call, data: data.unwrap_or(Value::Null), keeps, unwritten: None, zones: None, script: None, first: None })
 }
 
 fn clip(s: &mut String, max: usize) {
@@ -620,23 +622,41 @@ impl Running {
             if bytes.len() > STORE_MAX {
                 r.error.get_or_insert_with(|| format!("its data grew past {} KB, so it wasn't kept", STORE_MAX >> 10));
             } else {
-                self.data = new;
-                if let Some(Keeps { at, held }) = &self.keeps {
-                    // (While it's being written nobody can say that it's not to be: once they have, nothing more comes.)
-                    let held = held.lock();
-                    if !*held {
-                        if let Some(parent) = at.parent() {
-                            let _ = std::fs::create_dir_all(parent);
-                        }
-                        let tmp = at.with_extension("json.tmp");
-                        if std::fs::write(&tmp, &bytes).is_ok() {
-                            let _ = std::fs::rename(&tmp, at);
-                        }
-                    }
+                (self.data, self.unwritten) = (new, Some(bytes));
+            }
+        }
+        // (Not what it saves as it starts, till it's said what it is after that: one that had emptied a list and then fell over was no version of it, and the one before went on with
+        // what that had left. An outside reader, Dec 26.)
+        if msg["op"] != "start" {
+            self.put();
+        }
+        Ok(r)
+    }
+
+    /// Puts what it's saved on the disk, unless nobody's to have that any more. (Where it can't be, it goes with what it saves next.)
+    fn put(&mut self) {
+        let Some((Keeps { at, held }, bytes)) = self.keeps.as_ref().zip(self.unwritten.take()) else { return };
+        let (tmp, began) = (at.with_extension("json.tmp"), Instant::now());
+        loop {
+            let r = {
+                // (While it's being written nobody can say that it's not to be: once they have, nothing more comes.)
+                let held = held.lock();
+                if *held {
+                    return;
+                }
+                at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&tmp, &bytes)).and_then(|()| std::fs::rename(&tmp, at))
+            };
+            match r {
+                Ok(()) => return,
+                // (Whoever's looking it over has it open. Nobody's kept waiting for that but whoever asked it something.)
+                Err(e) if pyr_engine::studio::elsewhere(&e) && began.elapsed() < Duration::from_secs(2) => std::thread::sleep(Duration::from_millis(40)),
+                Err(e) => {
+                    tracing::warn!("what {} is to have couldn't be written: {e}", at.display());
+                    self.unwritten = Some(bytes);
+                    return;
                 }
             }
         }
-        Ok(r)
     }
 }
 

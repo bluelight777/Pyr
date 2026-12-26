@@ -477,7 +477,7 @@ impl PyrApp {
                     paint_switch(ui, sw, on, a.hovered(), a.id.with("switch"));
                     let b = ui.add(egui::Label::new(RichText::new("On in your Pyr").font(theme::font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).selectable(false).sense(Sense::click()));
                     if (a | b).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if on { "Turn it off in your own Pyr" } else { "Use it for real, in your own Pyr, as it is now and after each change" }).clicked() {
-                        self.plugins.set_own(&id, !on);
+                        self.plugins.set_own(&id, !on, apart);
                     }
                 }
                 // (What there's room for: in a small window it ran on under the switch.)

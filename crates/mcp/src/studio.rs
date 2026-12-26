@@ -254,12 +254,16 @@ fn looked(ctx: &Ctx, first: &str, its: Option<&str>, args: &Value) -> Result<Ans
     let v = asked(ctx, q, its)?;
     let these = v.get("pictures").and_then(Value::as_array).cloned().unwrap_or_default();
     let side = |k: &str| these.first().and_then(|p| p.get(k)).and_then(Value::as_u64).unwrap_or(0);
-    let size = format!("{} × {} pixels", side("w"), side("h"));
+    // (A screen at 150% has one and a half of its own for each of the page's: 640 across is 960 in the picture. It was told that it hadn't been shown what it had, and laid things
+    // out by the wrong ones.)
+    let scale = these.first().and_then(|p| p.get("scale")).and_then(Value::as_f64).filter(|s| *s > 0.0).unwrap_or(1.0);
+    let own = |k: &str| (side(k) as f64 / scale).round() as u64;
+    let size = format!("{} × {} pixels{}", side("w"), side("h"), if (scale - 1.0).abs() > 0.01 { format!(" ({} × {} by its own CSS)", own("w"), own("h")) } else { String::new() });
     let at: Vec<String> = these.iter().map(|p| p["at"].to_string()).collect();
     let text = if these.len() == 1 { format!("{first}As it is now, {size}.") } else { format!("{first}{} pictures of it, {size}, {} ms from the first.", these.len(), at.join(", ")) };
     // (It was given in the size it had, with nothing said, and told the person where in the window something was by that.)
     let asked = |k: &str| args.get(k).and_then(Value::as_u64);
-    let other = asked("width").zip(asked("height")).is_some_and(|(w, h)| w.abs_diff(side("w")) > 2 || h.abs_diff(side("h")) > 2);
+    let other = asked("width").zip(asked("height")).is_some_and(|(w, h)| w.abs_diff(own("w")) > 2 || h.abs_diff(own("h")) > 2);
     let text = if other && !these.is_empty() { format!("{text} (That's as the person has it: only an app can be seen in another size.)") } else { text };
     // (Of a skin it's a window's, and which that is.)
     let text = match window(&v) {
@@ -273,7 +277,7 @@ fn looked(ctx: &Ctx, first: &str, its: Option<&str>, args: &Value) -> Result<Ans
 /// What it pressed or typed (`did`), or why that wasn't done.
 fn pressed(v: &Value, did: &'static str) -> &'static str {
     if v.get("begun").and_then(Value::as_bool) == Some(true) {
-        "Nothing was pressed yet: this was the person's own, with what they have in it, and what you try is begun apart from that. It's just begun, so look where you are, and press again. "
+        "Nothing was pressed yet: it has only just begun, from the start and with nothing saved in it (what you try is apart from what the person has). So look where you are, and press again. "
     } else {
         did
     }

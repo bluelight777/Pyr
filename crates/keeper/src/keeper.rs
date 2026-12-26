@@ -922,15 +922,20 @@ impl<'a> Keeper<'a> {
         let of = pyr_proto::release::sha256_hex(files.iter().map(|(p, b)| format!("{p} {}\n", pyr_proto::release::sha256_hex(b))).collect::<String>().as_bytes());
         let wasm = match self.built.get(&sub.id).filter(|(its, _)| *its == of) {
             Some((_, w)) => w.clone(),
-            None => match self.builder.build_addon(files) {
-                Ok(w) => {
-                    self.built.insert(sub.id, (of, w.clone()));
-                    w
+            None => {
+                let built = self.builder.build_addon(files);
+                // (That may have been ten minutes. What's been taken off the list meanwhile, from outside, stays off it: where it didn't build, what was written down next was from before.)
+                self.reload();
+                match built {
+                    Ok(w) => {
+                        self.built.insert(sub.id, (of, w.clone()));
+                        w
+                    }
+                    // (With no room on the disk to build it in, or no time, it's no fault of its own.)
+                    Err(e) if e.is::<build::Machines>() || e.is::<build::TooMuch>() || no_room(&e) => return Err(e),
+                    Err(e) => return Ok(Decision::Reject(format!("it didn't build in the Library's sandbox: {e:#}"))),
                 }
-                // (With no room on the disk to build it, or no time, it's no fault of its own.)
-                Err(e) if e.is::<build::Machines>() || e.is::<build::TooMuch>() || no_room(&e) => return Err(e),
-                Err(e) => return Ok(Decision::Reject(format!("it didn't build in the Library's sandbox: {e:#}"))),
-            },
+            }
         };
         let changed: Vec<(String, String)> = files
             .iter()

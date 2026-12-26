@@ -847,6 +847,18 @@ only the first time, and adds to the Keeper's list after.
   - The Keeper shows Claude every picture of a skin, whatever it's called: one named `bg.dat` was "binary" to it, and went up unseen.
   - A picture that's see-through has the skin's own `main` under it, in the window as in what an AI's shown.
   - The Keeper: files in each other's way are the thing's own doing; a toolchain that's gone from the VPS isn't. A model that's gone is looked up again in the same go.
+- What an eleventh found (Dec 26, 12:42 PM, of the tenth's mends), each followed through the code first:
+  - **What's saved goes with the ways back where another version begins on it** (`Project::begins_on`, asked right before each start: `Stage::start`, `Plugins::own_starts`), and no longer where an
+    AI hands over what it's done. That had one more road past it each time somebody looked: where the last way led nowhere else, where a switch had been flipped by hand, where "On in your Pyr" went
+    off and on with an AI at it, where a start was on its way. It goes with every way that has none of it yet, and where it can't be kept nothing begins on it.
+  - Its ten minutes are counted from when the person's first at the new version (`Project::used`), not from when that began. They'd gone for lunch while an AI was at work, and Undo had their files
+    back, and took the one copy of what they had saved away. What doesn't come back with a step is put aside (`<project>.aside`), and never thrown away with it.
+  - An AI's write is refused where what it changes can't be kept, or the project's been closed meanwhile (`Inside::before`); and its try of a plugin never lands in the person's own (`Trying::apart`).
+  - A plugin that saves as it starts and falls over right after has saved nothing (`addon::Running::put`), and one whose saves can't be read just now isn't started (`running::saved_at`). What's known
+    of a project isn't gone for a file that something else had open (`About::unread`).
+  - A wish that's heard as its AI goes away is there for the next one. What's taken off the Library's list while the Keeper builds something stays off it.
+  - Letters many times as big as they're written aren't drawn, however well behaved the font's lines are (`vendor/epaint`), and such a font isn't worn (`skins::font_wrong`).
+  - On a screen at 150% an AI that looked at an app in another size was told that it hadn't (`Picture::scale`).
 - What's on (the members' button, a voice panel's) was Campfire's brown in every skin (`theme::lit`); so was a reaction of one's own, one's name in a message and the row that's in
   (`theme::mine`, `my_name`, `means_me`), and the letters of the server that's open were dark whatever the accent. In Campfire all of it is as it was.
 - **"Start in the tray" put Pyr's window up with Windows all the same** (0.16.32 and before): eframe shows a window after its first frame, whatever the program asked

@@ -209,7 +209,8 @@ impl Builder for Sandbox {
             use std::io::ErrorKind::{AlreadyExists, IsADirectory, NotADirectory};
             if matches!(e.kind(), AlreadyExists | IsADirectory | NotADirectory) { anyhow::anyhow!("two of its files can't both be there: {e}") } else { Machines(format!("its folder to build in can't be written to: {e}")).into() }
         };
-        std::fs::create_dir_all(&src).map_err(ours)?;
+        // (The folder it's all built in is ours, whatever's in the way of it. With `work` a file, all that was sent in was turned down as having two files in each other's way.)
+        std::fs::create_dir_all(&src).map_err(|e| Machines(format!("its folder to build in can't be made: {e}")))?;
         let result = (|| -> Result<Vec<u8>> {
             for (path, bytes) in files {
                 let Some(rel) = safe_rel(path) else { bail!("{path}: not a plain path") };
@@ -316,8 +317,12 @@ mod tests {
         assert!(!e.is::<Machines>() && !e.is::<TooMuch>() && format!("{e:#}").contains("can't both be there"), "{e:#}");
         files.swap(2, 3);
         assert!(!sandbox(d.join("work")).build_addon(&files).unwrap_err().is::<Machines>());
-        // Where nothing can be written at all, that's the machine's.
+        // Where nothing can be written at all, that's the machine's; and so it is with no sandbox there.
         std::fs::write(d.join("no"), "").unwrap();
+        for work in ["no", "no/deeper"] {
+            let e = sandbox(d.join(work)).build_addon(&files).unwrap_err();
+            assert!(e.is::<Machines>(), "{work}: {e:#}");
+        }
         files.truncate(2);
         assert!(sandbox(d.join("work")).build_addon(&files).unwrap_err().is::<Machines>(), "there's no sandbox there");
         let _ = std::fs::remove_dir_all(d);

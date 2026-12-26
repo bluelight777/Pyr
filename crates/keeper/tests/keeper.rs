@@ -909,6 +909,40 @@ fn whats_the_machines_trouble_isnt_the_authors() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A build may take ten minutes, and what's taken off the list meanwhile stays off it, whether it builds or not. (Where it didn't, what was written down after it was from before that.)
+#[test]
+fn whats_taken_off_while_it_builds_stays_off() {
+    struct Meanwhile<'a>(Box<dyn Fn() + 'a>, bool);
+    impl Builder for Meanwhile<'_> {
+        fn build_addon(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+            (self.0)();
+            if self.1 { FakeBuild.build_addon(files) } else { anyhow::bail!("it didn't build (exit status: 1)") }
+        }
+    }
+    for builds in [false, true] {
+        let dir = std::env::temp_dir().join(format!("pyr-keeper-meanwhile-{builds}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let release = Identity::generate();
+        let (db, cfg) = setup(&dir, &release);
+        let mara = Identity::generate().user_id();
+        let of = |version: &str, lib: &[u8]| src(&[("Cargo.toml", CARGO_V1.replace("1.0.0", version).as_bytes()), ("src/lib.rs", lib)]);
+        let first = submit(&db, &mara, "Dice", "addon", "1.0.0", 0, of("1.0.0", b"// v1\n"));
+        db.set_submission_status(first, SubmissionStatus::Listed, "").unwrap();
+        submit(&db, &mara, "Dice", "addon", "1.1.0", first, of("1.1.0", b"// v1\n// faster\n"));
+        let listed = || std::fs::read_to_string(cfg.state_dir.join("state.json")).unwrap();
+        let claude = FakeClaude { answer: RefCell::new(vec!["approve"]), seen: RefCell::new(vec![]) };
+        let theirs = FakeClaude { answer: RefCell::new(vec![]), seen: RefCell::new(vec![]) };
+        let off = Meanwhile(Box::new(|| drop(Keeper::new(cfg.clone(), &theirs, &FakeBuild).unwrap().unlist("dice").unwrap())), builds);
+        let mut k = Keeper::new(cfg.clone(), &claude, &off).unwrap();
+        k.pass().unwrap();
+        k.pass().unwrap();
+        let st: serde_json::Value = serde_json::from_str(&listed()).unwrap();
+        assert!(st["unlisted"].as_array().unwrap().iter().any(|u| u == "dice") && !st["library"].to_string().contains("\"dice\""), "{builds}: {st}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 /// What's been built is built once, however long Claude can't be asked. A line that goes down once Claude's been asked, which may be paid for, is tried less and less often. And
 /// one that isn't built in all the time there is is a person's to look at, after a few times.
 #[test]

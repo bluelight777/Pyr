@@ -68,7 +68,26 @@ pub fn font_wrong(bytes: &[u8]) -> Option<&'static str> {
     let em = f.units_per_em().unwrap_or(0.0);
     let (up, down, gap) = (f.ascent_unscaled() / em, -f.descent_unscaled() / em, f.line_gap_unscaled() / em);
     let fine = em > 0.0 && [up, down, gap].iter().all(|v| v.is_finite() && v.abs() <= 4.0) && (0.2..=5.0).contains(&(up + down + gap));
-    (!fine).then_some("the font's lines aren't as high as lines are: it isn't made for text")
+    if !fine {
+        return Some("the font's lines aren't as high as lines are: it isn't made for text");
+    }
+    // (And its letters: with lines like any other's, and each letter a thousand times as wide as it's written, every word of Pyr was off the screen. An outside reader, Dec 26.)
+    let (mut wide, mut many) = (0.0, 0);
+    for c in ('a'..='z').chain('A'..='Z').chain('0'..='9').chain([' ', '.', ',', '…']) {
+        let id = f.glyph_id(c);
+        if id.0 == 0 {
+            continue;
+        }
+        let far = |v: f32| !v.is_finite() || (v / em).abs() > 4.0;
+        let on = f.h_advance_unscaled(id);
+        let out = f.outline(id).is_some_and(|o| [o.bounds.min.x, o.bounds.min.y, o.bounds.max.x, o.bounds.max.y].into_iter().any(far));
+        if far(on) || on < 0.0 || far(f.h_side_bearing_unscaled(id)) || out {
+            return Some("the font's letters are far bigger than they're written: it isn't made for text");
+        }
+        (wide, many) = (wide + on / em, many + 1);
+    }
+    // (One on top of the other they can't be read either.)
+    (many > 0 && wide / (many as f32) < 0.05).then_some("the font's letters take up no room: it isn't made for text")
 }
 
 pub fn font_ok(bytes: &[u8]) -> bool {

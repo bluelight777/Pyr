@@ -395,8 +395,11 @@ impl FontImpl {
             let bb = outlined.px_bounds();
             let glyph_width = bb.width() as usize;
             let glyph_height = bb.height() as usize;
-            // (Pyr: one there'd be no room for isn't drawn. See PYR.md.)
-            if glyph_width == 0 || glyph_height == 0 || !atlas.has_room_for((glyph_width, glyph_height)) {
+            // (Pyr: one there'd be no room for isn't drawn, and nor is one that's many times as big as it's written: a few of those filled all there is, each frame anew. The widest there
+            // are, "﷽" say, are a dozen times as wide as they're high. See PYR.md.)
+            let em = metrics.px_scale_factor * self.ab_glyph_font.units_per_em().unwrap_or(1000.0);
+            let giant = bb.width() > 16.0 * em.max(8.0) || bb.height() > 8.0 * em.max(8.0);
+            if glyph_width == 0 || glyph_height == 0 || giant || !atlas.has_room_for((glyph_width, glyph_height)) {
                 UvRect::default()
             } else {
                 let glyph_pos = {

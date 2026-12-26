@@ -619,6 +619,39 @@ mod tests {
         }
     }
 
+    /// Nor one whose lines are like any other's, and whose letters aren't: it's found out, and where it isn't, its giants aren't drawn. (They filled all the room there is for letters, a
+    /// gigabyte, in each frame anew.)
+    #[test]
+    fn a_font_with_giants_in_its_lines_takes_nothing_down() {
+        let mut font = include_bytes!("../assets/fonts/display/Anton-Regular.ttf").to_vec();
+        let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+        let of = |font: &[u8], name: &[u8]| (0..tables).map(|i| 12 + i * 16).find(|at| &font[*at..at + 4] == name).map(|at| u32::from_be_bytes(font[at + 8..at + 12].try_into().unwrap()) as usize).unwrap();
+        // Its letters are sixty times as big as they were, and what says how high its lines are is made to say what it said: a sixtieth of that.
+        let k = 60;
+        let (head, hhea, os2) = (of(&font, b"head"), of(&font, b"hhea"), of(&font, b"OS/2"));
+        let em = u16::from_be_bytes([font[head + 18], font[head + 19]]);
+        font[head + 18..head + 20].copy_from_slice(&(em / k).max(16).to_be_bytes());
+        for at in [hhea + 4, hhea + 6, hhea + 8, os2 + 68, os2 + 70, os2 + 72] {
+            let v = i16::from_be_bytes([font[at], font[at + 1]]);
+            font[at..at + 2].copy_from_slice(&(v / k as i16).to_be_bytes());
+        }
+        let wrong = pyr_engine::skins::font_wrong(&font);
+        assert!(wrong.is_some_and(|w| w.contains("far bigger")), "{wrong:?}");
+        let ctx = egui::Context::default();
+        let mut fonts = FontDefinitions::default();
+        fonts.font_data.insert("giant".into(), Arc::new(FontData::from_owned(font)));
+        fonts.families.insert(FontFamily::Proportional, vec!["giant".into()]);
+        ctx.set_fonts(fonts);
+        for size in [14.0, 40.0, 200.0] {
+            let out = ctx.run(Default::default(), |ctx| {
+                ctx.layer_painter(egui::LayerId::background()).text(egui::pos2(0.0, 0.0), egui::Align2::LEFT_TOP, "Wide & high, and all of these", egui::FontId::proportional(size), Color32::WHITE);
+            });
+            ctx.tessellate(out.shapes, 1.5);
+        }
+        let [_, high] = ctx.fonts(|f| f.font_image_size());
+        assert!(high < 2048, "{high} of it is filled");
+    }
+
     /// What was Campfire's own brown in every skin follows the skin now, and in Campfire it's as it was.
     #[test]
     fn campfires_browns_are_what_they_were() {

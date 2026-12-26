@@ -10,6 +10,8 @@
 pub mod door;
 mod ways;
 
+pub use ways::{Given, Saved};
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -135,8 +137,9 @@ pub struct About {
     pub unheard: Vec<String>,
     /// What files that were put in are called here, by their names on the PC, where that isn't the same.
     pub names: BTreeMap<String, String>,
-    /// An AI was still at it when it was left: what it had written by then hasn't begun on what the person has saved (`Project::begins`).
-    pub ais: bool,
+    /// It's there, and couldn't be read: nothing's written over it.
+    #[serde(skip)]
+    pub unread: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -206,13 +209,30 @@ pub fn list(config: &Path) -> Vec<Project> {
 
 /// Something done to a file, tried again for a moment where something else has hold of it: on Windows whoever looks over what's just been written has it open, and it can't be given
 /// another name till they're done. (An AI's work went on with no way back from it, and what the person had saved wasn't kept with one. An outside reader, Dec 26.)
-fn held<T>(mut go: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+pub fn held<T>(mut go: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
     let began = std::time::Instant::now();
     loop {
         match go() {
-            // ("Access denied", "in use by another program", and a part of it locked.)
-            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33)) && began.elapsed() < std::time::Duration::from_secs(2) => std::thread::sleep(std::time::Duration::from_millis(40)),
+            Err(e) if elsewhere(&e) && began.elapsed() < std::time::Duration::from_secs(2) => std::thread::sleep(std::time::Duration::from_millis(40)),
             done => return done,
+        }
+    }
+}
+
+/// Whether it's only that something else has hold of it ("access denied", "in use by another program", and a part of it locked).
+pub fn elsewhere(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// A file's bytes (none: it isn't there). An error is one that's there and can't be read just now, for half a second on end: that isn't nothing, and taken for it, it's written over.
+pub fn there(at: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let began = std::time::Instant::now();
+    loop {
+        match std::fs::read(at) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if began.elapsed() > std::time::Duration::from_millis(500) => return Err(e),
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
         }
     }
 }
@@ -529,10 +549,20 @@ impl Project {
     }
 
     pub fn about(&self) -> About {
-        std::fs::read(self.about_at()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        match there(&self.about_at()) {
+            Ok(b) => b.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+            // (With it open elsewhere for a moment, all that had been said was gone at the next word, and so was which of the Library's it is.)
+            Err(e) => {
+                tracing::warn!("what's known of {} can't be read just now: {e}", self.id);
+                About { unread: true, ..About::default() }
+            }
+        }
     }
 
     pub fn keep_about(&self, a: &About) -> Result<()> {
+        if a.unread {
+            bail!("it couldn't be read, so nothing's written over it");
+        }
         let mut a = a.clone();
         if a.talk.len() > TALK {
             a.talk.drain(..a.talk.len() - TALK);
@@ -619,11 +649,14 @@ impl Project {
     /// Takes it off the PC, everything that was kept of it too.
     pub fn delete(self) -> Result<()> {
         std::fs::remove_dir_all(&self.dir).with_context(|| format!("couldn't take {} away", self.dir.display()))?;
-        for more in ["back", "ahead", "drawn", "send", "in"] {
+        for more in ["back", "ahead", "aside", "drawn", "send", "in"] {
             let _ = std::fs::remove_dir_all(self.dir.with_extension(more));
         }
         let (saves, timers) = self.own();
-        for more in [self.saves(), self.dir.with_extension("undo.new"), self.saves().with_extension("try"), self.saves().with_extension("unreadable"), saves, timers, self.own_version(), self.about_at()] {
+        for more in ["run.on", "own.on"] {
+            let _ = std::fs::remove_file(self.dir.with_extension(more));
+        }
+        for more in [self.saves(), self.dir.with_extension("undo.new"), self.saves().with_extension("try"), self.saves().with_extension("unreadable"), saves.with_extension("unreadable"), saves, timers, self.own_version(), self.about_at()] {
             let _ = std::fs::remove_file(more);
         }
         Ok(())
@@ -636,8 +669,11 @@ impl Project {
         if !looked.problems.is_empty() {
             bail!("It isn't ready yet: {}", looked.problems.join(" "));
         }
-        let files = self.all()?;
-        let update_of = self.about().sent.last().map_or(0, |s| s.number);
+        let (files, about) = (self.all()?, self.about());
+        if about.unread {
+            bail!("What was sent in of it before can't be read just now. Try again in a moment.");
+        }
+        let update_of = about.sent.last().map_or(0, |s| s.number);
         let kind = match self.sort {
             Sort::App => What::App.sent_as(),
             Sort::Plugin => What::Plugin.sent_as(),
@@ -840,8 +876,9 @@ mod tests {
         // Deleted, it's all gone: what it had saved as it was tried, what's been packed of it for friends, and its ways back.
         p.keep().unwrap();
         p.write("index.html", b"<p>two").unwrap();
-        p.begins();
-        p.begins_here();
+        for w in [Saved::Run, Saved::Own] {
+            p.begins_on(w, &p.all().unwrap(), "two").unwrap();
+        }
         p.back(|| ()).unwrap();
         p.keep_drawing(b"a picture", "<svg/>").unwrap();
         std::fs::write(p.dir.with_extension("saves.json"), b"{\"best\":4}").unwrap();

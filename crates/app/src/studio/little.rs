@@ -310,6 +310,7 @@ impl PyrApp {
         }
         (self.studio.tried.panel, self.studio.tried.open) = (panel, open);
         if let Some((q, from)) = ask.filter(|_| self.studio.tried.asked.is_none()) {
+            stage.is_used();
             self.studio.tried.asked = Some((addon.ask(q, place), from));
         }
     }

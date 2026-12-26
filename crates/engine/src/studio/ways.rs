@@ -1,18 +1,21 @@
 //! A project's ways back and on: as it was before an AI started on something, to go back to ([`Project::back`]), and as it was before that again ([`Project::on`]), a step at a
 //! time, each as far as it goes. What a step leaves is kept with the other way first, so nothing's lost by pressing either, however often.
 //!
-//! With a way goes what the person had saved right before what came after it began on that: a new version may begin by writing over it all. It comes back with the step while
-//! that's new ([`NEW`]): what they've saved in the hours since is theirs. And one that never began on it had nothing to do with it. There's two of what's saved ([`Saved`]), and
-//! another version may begin on the one today, and on the other tomorrow or never.
+//! With a way goes what had been saved right before something else first began on that after it: a new version may begin by writing over it all. That's seen to where a version's
+//! begun, whoever made it and however it came to be there ([`Project::begins_on`]): when it was left to whatever had made the change, there was always one more road past it. It comes
+//! back with the step while what came after is new: till the person's been at that for ten minutes ([`NEW`], [`Project::used`]), and not before they've so much as seen it. What
+//! they've saved in the hours since is theirs. There's two of what's saved ([`Saved`]), and another version may begin on the one today, and on the other tomorrow or never.
 //!
 //! All of it is beside the project's folder, so it's the same after Pyr's been closed: `<id>.back/<when>/` and `<id>.ahead/<when>/` are its files, `<when>.saves` and the like what
-//! was saved, and `<when>.since` which of that is there, and since when.
+//! was saved, and `<when>.run.json` and `<when>.own.json` say that it's there, and since when. `<id>.run.on` and `<id>.own.on` say which files are on what's saved now.
 
 use super::*;
 
 /// Ways kept of a project, back and on each.
 pub(super) const WAYS: usize = 20;
-/// So long after another version's begun on what's saved, that goes back with it (ms).
+/// As many files are put aside of what a project had saved.
+const ASIDE: usize = 40;
+/// So long after the person's begun to use another version, what had been saved before that goes back with it (ms).
 const NEW: i64 = 600_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,31 +42,44 @@ impl Way {
 
 /// What it's saved: as it's run in the Studio, or as it's on in this very Pyr (with what it's to be woken for there, and which version of it that is).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Saved {
+pub enum Saved {
     Run,
     Own,
 }
 
-/// Since when what comes after a way has been on what was saved (none: it never was, or that couldn't be kept).
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
-#[serde(default)]
+impl Saved {
+    const BOTH: [Saved; 2] = [Saved::Run, Saved::Own];
+
+    /// What says since when, beside a way.
+    fn since(self) -> &'static str {
+        match self {
+            Saved::Run => "run.json",
+            Saved::Own => "own.json",
+        }
+    }
+}
+
+/// Since when what comes after a way has been on what was saved, and since when the person's been at that (none: they haven't yet).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 struct Since {
-    run: Option<i64>,
-    own: Option<i64>,
+    at: i64,
+    #[serde(default)]
+    used: Option<i64>,
 }
 
 impl Since {
-    fn of(&self, which: Saved) -> Option<i64> {
-        match which {
-            Saved::Run => self.run,
-            Saved::Own => self.own,
-        }
+    fn is_new(&self) -> bool {
+        // (Counted from when they were at it: they'd gone for lunch while an AI was at work, and Undo had its files back and none of what they had saved, and took the one copy
+        // of that away. An outside reader, Dec 26. Either way: this PC's clock may have been set.)
+        self.used.is_none_or(|t| pyr_proto::now_ms().saturating_sub(t).abs() < NEW)
     }
+}
 
-    fn is_new(&self, which: Saved) -> bool {
-        // (Either way: this PC's clock may have been set.)
-        self.of(which).is_some_and(|t| pyr_proto::now_ms().saturating_sub(t).abs() < NEW)
-    }
+/// The ways that got what was saved as a version began on it ([`Project::begins_on`]), and which files were on that till then.
+#[derive(Debug, Default, PartialEq)]
+pub struct Given {
+    to: Vec<(Way, i64)>,
+    before: Option<String>,
 }
 
 type Files = [(String, Vec<u8>)];
@@ -99,8 +115,10 @@ impl Project {
         self.ways(way).join(format!("{at}.{what}"))
     }
 
-    fn since(&self, way: Way, at: i64) -> Since {
-        std::fs::read(self.beside(way, at, "since")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    /// (None: nothing else has begun on that since. One that's there and can't be read, or was cut off as it was written, says that there's something all the same: it's written last.)
+    fn since(&self, way: Way, at: i64, which: Saved) -> Option<Since> {
+        let b = there(&self.beside(way, at, which.since())).map_or_else(|_| Some(Vec::new()), |b| b)?;
+        Some(serde_json::from_slice(&b).unwrap_or(Since { at: 0, used: None }))
     }
 
     /// Where it saves, and what each goes by beside a way.
@@ -137,51 +155,73 @@ impl Project {
         // (Off the list first: what's left of one that couldn't all be taken away isn't one.)
         let gone = self.beside(way, at, "gone");
         let from = if held(|| std::fs::rename(self.kept(way, at).dir, &gone)).is_ok() { gone } else { self.kept(way, at).dir };
-        for what in ["since", "saves", "own", "timers", "version"] {
-            let _ = std::fs::remove_file(self.beside(way, at, what));
+        for w in Saved::BOTH {
+            self.puts_aside(way, at, w);
+            self.lets_go(way, at, w);
         }
         let _ = std::fs::remove_dir_all(from);
+    }
+
+    /// What had been saved goes with a way that's used up, and isn't what there is now: they'd been at what came after it for a while, so what they have saved since is theirs. It's the one
+    /// copy there is of what was there before, so it's put aside and not thrown away. (The last [`ASIDE`] files of that.)
+    fn puts_aside(&self, way: Way, at: i64, which: Saved) {
+        if self.since(way, at, which).is_none() || self.saved_as(way, at, which) {
+            return;
+        }
+        let dir = self.dir.with_extension("aside");
+        let _ = std::fs::create_dir_all(&dir);
+        for (_, what) in self.saved(which) {
+            let (from, to) = (self.beside(way, at, what), dir.join(format!("{at}.{what}")));
+            let _ = held(|| std::fs::rename(&from, &to));
+        }
+        let mut all: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
+        all.sort();
+        for old in all.iter().take(all.len().saturating_sub(ASIDE)) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+
+    /// What had been saved doesn't go with that way any more. (What says it's there first.)
+    fn lets_go(&self, way: Way, at: i64, which: Saved) {
+        for what in std::iter::once(which.since()).chain(self.saved(which).into_iter().map(|s| s.1)) {
+            let _ = std::fs::remove_file(self.beside(way, at, what));
+        }
     }
 
     /// Keeps it as it is now, to come back to: before an AI starts on something, or a file's put in another's place. Nothing's kept twice over. (One that has what was saved before
     /// something else began on that is another: that's what it's there for.)
     pub fn keep(&self) -> Result<()> {
         let files = self.all()?;
-        if self.along(Way::Back).last().is_some_and(|at| self.since(Way::Back, *at) == Since::default() && self.is_as(Way::Back, *at, &files)) {
+        if self.along(Way::Back).last().is_some_and(|at| self.has_nothing_else(*at, &files)) {
             return Ok(());
         }
         self.puts_by(Way::Back, &files).map(drop)
     }
 
-    fn is_as(&self, way: Way, at: i64, files: &Files) -> bool {
-        self.kept(way, at).all().is_ok_and(|k| k == files)
+    /// Whether that way back leads to what's there now, and to nothing that was saved.
+    fn has_nothing_else(&self, at: i64, files: &Files) -> bool {
+        Saved::BOTH.into_iter().all(|w| self.since(Way::Back, at, w).is_none()) && self.leads_to(Way::Back, at, files)
     }
 
-    /// What it has saved, as it is at this moment, goes with that way: what comes after it begins on that now.
+    /// What it has saved, as it is at this moment, goes with that way: what comes after it begins on that now. (All of it, or none.)
     fn goes_with(&self, way: Way, at: i64, which: Saved) -> Result<()> {
         let copied = self.saved(which).into_iter().try_for_each(|(now, what)| {
             let to = self.beside(way, at, what);
-            let r = if now.exists() {
-                std::fs::copy(&now, &to).map(drop)
-            } else if to.exists() {
-                std::fs::remove_file(&to)
-            } else {
-                Ok(())
-            };
+            let r = held(|| match std::fs::copy(&now, &to) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound && !now.exists() => if to.exists() { std::fs::remove_file(&to) } else { Ok(()) },
+                r => r.map(drop),
+            });
             r.with_context(|| format!("couldn't keep {}", now.display()))
         });
-        // (Half of it isn't what was saved then, and having none would take away what there is now: with a disk that's full, nothing comes back.)
-        let (mut since, when) = (self.since(way, at), copied.is_ok().then(pyr_proto::now_ms));
-        match which {
-            Saved::Run => since.run = when,
-            Saved::Own => since.own = when,
-        }
-        let its = self.beside(way, at, "since");
-        let noted = serde_json::to_vec(&since).map_err(std::io::Error::from).and_then(|b| std::fs::write(&its, b));
+        let its = self.beside(way, at, which.since());
+        let noted = copied.and_then(|()| {
+            let b = serde_json::to_vec(&Since { at: pyr_proto::now_ms(), used: None })?;
+            std::fs::write(&its, b).with_context(|| format!("couldn't write {}", its.display()))
+        });
         if noted.is_err() {
-            let _ = std::fs::remove_file(&its);
+            self.lets_go(way, at, which);
         }
-        copied.and(noted.with_context(|| format!("couldn't write {}", its.display())))
+        noted
     }
 
     /// What it had saved then is what it has saved.
@@ -203,45 +243,85 @@ impl Project {
         })
     }
 
-    /// What an AI has written begins on what the person has saved in it: it's theirs now. That goes with the last way back, as it is at this moment. (And with nothing changed in the
-    /// end, there's no way back from it.)
-    pub fn begins(&self) {
-        let Some(at) = self.last_back() else { return };
-        if self.since(Way::Back, at) == Since::default() && self.all().is_ok_and(|now| self.is_as(Way::Back, at, &now)) {
-            return self.used_up(Way::Back, at);
+    /// These files of it (`its`: what they go by, the same for the same version of it alone) are about to begin on what's saved: here in the Studio, or in this very Pyr. What that is at this moment goes with each way that leads to something else and has
+    /// none of it yet, back or on: it's how things were when what came after that began. This is asked right before each start of it on that, with nothing in between, and where it can't
+    /// be done it doesn't begin on that. Which ways those were, for where it doesn't begin after all.
+    ///
+    /// (Where it's the version that's been on it all along there's nothing to keep: it goes on, and what they save next is no other version's doing.)
+    ///
+    /// (It was done as an AI handed over what it had written, and went with the last way: nothing went with any where the last led nowhere else, where something had been changed by hand
+    /// meanwhile, or where the switch that has it on in this very Pyr was flipped while the AI was at it. An outside reader, Dec 26.)
+    pub fn begins_on(&self, which: Saved, files: &Files, its: &str) -> Result<Given> {
+        // (A skin saves nothing.)
+        if self.sort == Sort::Skin {
+            return Ok(Given::default());
         }
-        self.goes_back_with(at, Saved::Run);
+        let mut given = Given { to: Vec::new(), before: std::fs::read_to_string(self.on_it(which)).ok() };
+        if given.before.as_deref() == Some(its) {
+            return Ok(given);
+        }
+        for way in [Way::Back, Way::On] {
+            for at in self.along(way) {
+                if self.since(way, at, which).is_some() || self.leads_to(way, at, files) {
+                    continue;
+                }
+                if let Err(e) = self.goes_with(way, at, which) {
+                    self.didnt_begin(which, given);
+                    return Err(e);
+                }
+                given.to.push((way, at));
+            }
+        }
+        self.goes_on(which, its);
+        Ok(given)
     }
 
-    /// And as it's on in this very Pyr: another version of it's about to begin there. The one before was on till now, and saved. That goes with the way back that this version came after,
-    /// the first time it begins: maybe days after it did in the Studio, where it was off here till now. (There may be a way since that's kept what nobody has begun: they had typed their
-    /// next wish while an AI was at this one, and what they had here went with neither.) Which that is, for where it doesn't begin after all.
-    pub fn begins_here(&self) -> Option<i64> {
-        let at = self.along(Way::Back).into_iter().rev().find(|at| self.since(Way::Back, *at).run.is_some())?;
-        if self.since(Way::Back, at).own.is_some() {
-            return None;
-        }
-        self.goes_back_with(at, Saved::Own);
-        Some(at)
+    /// That version is on what's saved, and has been: it goes on. (Where this can't be written it's taken for another the next time it begins: then more is kept than there need be.)
+    pub fn goes_on(&self, which: Saved, its: &str) {
+        let _ = std::fs::write(self.on_it(which), its);
     }
 
-    /// It didn't begin: what there is here is the one before's still.
-    pub fn didnt_begin_here(&self, at: i64) {
-        let s = Since { own: None, ..self.since(Way::Back, at) };
-        if self.kept(Way::Back, at).dir.is_dir() {
-            let _ = serde_json::to_vec(&s).map(|b| std::fs::write(self.beside(Way::Back, at, "since"), b));
+    /// Where it's said which files are on what's saved.
+    fn on_it(&self, which: Saved) -> PathBuf {
+        self.dir.with_extension(match which {
+            Saved::Run => "run.on",
+            Saved::Own => "own.on",
+        })
+    }
+
+    /// It didn't begin on it: what there is goes on being the one before's, and what the next one begins on is still to come.
+    pub fn didnt_begin(&self, which: Saved, given: Given) {
+        given.to.into_iter().for_each(|(way, at)| self.lets_go(way, at, which));
+        let its = self.on_it(which);
+        let _ = given.before.map_or_else(|| std::fs::remove_file(&its), |b| std::fs::write(&its, b));
+    }
+
+    /// The person's at it, as it's been since something else began on what's saved: ten minutes from here on, that's theirs.
+    pub fn used(&self, which: Saved) {
+        for way in [Way::Back, Way::On] {
+            for at in self.along(way) {
+                if let Some(s) = self.since(way, at, which).filter(|s| s.used.is_none()) {
+                    let _ = serde_json::to_vec(&Since { used: Some(pyr_proto::now_ms()), ..s }).map(|b| std::fs::write(self.beside(way, at, which.since()), b));
+                }
+            }
         }
     }
 
-    /// (A skin saves nothing.)
-    fn last_back(&self) -> Option<i64> {
-        self.along(Way::Back).last().copied().filter(|_| self.sort != Sort::Skin)
+    /// Whoever was at it is done. With nothing changed in the end there's no way back from it: pressed then, Undo had what was done since.
+    pub fn is_done(&self) {
+        let Ok(now) = self.all() else { return };
+        while let Some(at) = self.along(Way::Back).last().copied().filter(|at| self.has_nothing_else(*at, &now)) {
+            self.used_up(Way::Back, at);
+            // (One that can't be taken away isn't asked for again and again.)
+            if self.along(Way::Back).last() == Some(&at) {
+                break;
+            }
+        }
     }
 
-    fn goes_back_with(&self, at: i64, which: Saved) {
-        if let Err(e) = self.goes_with(Way::Back, at, which) {
-            tracing::warn!("what {} had saved couldn't be kept with a way back: {e:#}", self.id);
-        }
+    /// Whether these are the files a way leads to. (In whatever order they were read.)
+    fn leads_to(&self, way: Way, at: i64, files: &Files) -> bool {
+        self.kept(way, at).all().is_ok_and(|k| k.len() == files.len() && k.iter().all(|f| files.contains(f)))
     }
 
     /// Whether what it has saved is what went with that way.
@@ -273,8 +353,8 @@ impl Project {
         let now = self.all()?;
         let mut to = None;
         for at in self.along(way).into_iter().rev() {
-            let (was, since) = (self.kept(way, at).all()?, self.since(way, at));
-            let with: Vec<Saved> = [Saved::Run, Saved::Own].into_iter().filter(|w| since.is_new(*w)).collect();
+            let was = self.kept(way, at).all()?;
+            let with: Vec<Saved> = Saved::BOTH.into_iter().filter(|w| self.since(way, at, *w).is_some_and(|s| s.is_new())).collect();
             // (Its files may be put back by hand already, and what had been saved isn't.)
             if was != now || !with.iter().all(|w| self.saved_as(way, at, *w)) {
                 to = Some((at, was, with));
@@ -295,8 +375,7 @@ impl Project {
         };
         if let Err(e) = go() {
             // (As it was, as far as that goes, and the step's there to be tried again. It was used up, with the only copy there was of what had been saved.)
-            let since = self.since(other, by);
-            let saved = with.iter().filter(|w| since.of(**w).is_some()).map(|w| self.saved_again(other, by, *w)).fold(true, |all, r| all && r.is_ok());
+            let saved = with.iter().filter(|w| self.since(other, by, **w).is_some()).map(|w| self.saved_again(other, by, *w)).fold(true, |all, r| all && r.is_ok());
             let files = self.all().and_then(|half| self.becomes(&half, &now)).is_ok();
             // (Where that couldn't be done either, there's no other copy of it: it's there to be gone on to.)
             if saved && files {
@@ -305,10 +384,6 @@ impl Project {
             return Err(e);
         }
         self.used_up(way, at);
-        // (It begins on what there's saved now, and maybe for the first time: it may be one an AI wrote over a moment later. Where it isn't, what it began on then is kept.)
-        if let Some(at) = self.last_back().filter(|at| !self.since(Way::Back, *at).is_new(Saved::Run)) {
-            self.goes_back_with(at, Saved::Run);
-        }
         Ok(true)
     }
 }
@@ -324,15 +399,45 @@ mod tests {
         (c, p)
     }
 
-    /// Makes it as it'd be ten minutes on.
-    fn ten_minutes(p: &Project) {
-        for way in [Way::Back, Way::On] {
+    /// Makes it as it'd be so long on.
+    fn later(p: &Project, ms: i64) {
+        for (way, which) in [Way::Back, Way::On].into_iter().flat_map(|w| Saved::BOTH.map(|s| (w, s))) {
             for at in p.along(way) {
-                let s = p.since(way, at);
-                let s = Since { run: s.run.map(|t| t - NEW), own: s.own.map(|t| t - NEW) };
-                std::fs::write(p.beside(way, at, "since"), serde_json::to_vec(&s).unwrap()).unwrap();
+                if let Some(s) = p.since(way, at, which) {
+                    let s = Since { at: s.at - ms, used: s.used.map(|t| t - ms) };
+                    std::fs::write(p.beside(way, at, which.since()), serde_json::to_vec(&s).unwrap()).unwrap();
+                }
             }
         }
+    }
+
+    /// The person's been at it for ten minutes, here and there.
+    fn ten_minutes(p: &Project) {
+        Saved::BOTH.into_iter().for_each(|w| p.used(w));
+        later(p, NEW);
+    }
+
+    /// It begins as it is now, here in the Studio or in this very Pyr. Whether that was on what's saved for the first time after some way.
+    fn begins(p: &Project, which: Saved) -> bool {
+        let its = p.read("main.js").map(|b| String::from_utf8(b).unwrap()).unwrap_or_default();
+        !p.begins_on(which, &p.most_of_it(), &its).unwrap().to.is_empty()
+    }
+
+    fn both_begin(p: &Project) {
+        Saved::BOTH.into_iter().for_each(|w| _ = begins(p, w));
+    }
+
+    /// A step, and what's there then begins, as it does in the Studio and in one's own Pyr.
+    fn back(p: &Project, hold: impl FnOnce()) -> bool {
+        let r = p.back(hold).unwrap();
+        both_begin(p);
+        r
+    }
+
+    fn on(p: &Project, hold: impl FnOnce()) -> bool {
+        let r = p.on(hold).unwrap();
+        both_begin(p);
+        r
     }
 
     /// What it's saved as it runs in the Studio, and as it's on here (with its timers and its version).
@@ -423,8 +528,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(c);
     }
 
-    /// What they had saved comes back with a step while the version that's undone has only just begun on that: as it was when it did, and not when that was begun to be written. And
-    /// on again, as it was after all.
+    /// What they had saved comes back with a step while the version that's undone is new to them: as it was when that began on it, and not when it was begun to be written. And on
+    /// again, as it was after all.
     #[test]
     fn whats_saved_goes_back_with_the_version_that_began_on_it() {
         let (c, p) = project("saved", Sort::Plugin);
@@ -435,42 +540,101 @@ mod tests {
         writes(&p, "// two");
         // The one that's on here goes on while the next is written, and saves; and while the next begins in the Studio.
         has.own("list a b");
-        p.begins();
+        begins(&p, Saved::Run);
         has.own("list a b c");
-        p.begins_here();
+        begins(&p, Saved::Own);
         // (It wrote over both. Begun here again, after a change by hand: that's not what they had before.)
         has.run("");
         has.own("");
-        p.begins_here();
+        assert!(!begins(&p, Saved::Own));
         let held = std::cell::Cell::new(0);
         let hold = || held.set(held.get() + 1);
-        assert!(p.back(hold).unwrap());
+        assert!(back(&p, hold));
         assert_eq!((js(&p), has.is(), held.get()), (one.clone(), now("best 4", "list a b c"), 1));
-        assert!(p.on(hold).unwrap());
+        assert!(on(&p, hold));
         assert_eq!((js(&p), has.is(), held.get()), ("// two".into(), now("", ""), 2));
-        assert!(p.back(hold).unwrap());
+        assert!(back(&p, hold));
         assert_eq!((js(&p), has.is(), held.get()), (one.clone(), now("best 4", "list a b c"), 3));
         // What's done in the one that was gone back to is there when that's gone back to again.
         has.run("best 5");
-        assert!(p.on(hold).unwrap() && has.is().0.is_empty() && p.back(hold).unwrap());
+        assert!(on(&p, hold) && has.is().0.is_empty() && back(&p, hold));
         assert_eq!((js(&p), has.is().0), (one.clone(), "best 5".into()));
-        // Ten minutes on it's all theirs, and its files alone come and go. Nobody's to hold on to anything.
+        // Once they've been at it for ten minutes it's all theirs, and its files alone come and go. Nobody's to hold on to anything.
         ten_minutes(&p);
         held.set(0);
-        assert!(p.on(hold).unwrap());
+        assert!(on(&p, hold));
         assert_eq!((js(&p), has.is().0, held.get()), ("// two".into(), "best 5".into(), 0));
         // (That began on it just now, though.)
         has.run("");
-        assert!(p.back(hold).unwrap());
+        assert!(back(&p, hold));
         assert_eq!((js(&p), has.is().0, held.get()), (one, "best 5".into(), 1));
         // Nothing had been saved by then.
         writes(&p, "// three");
         for (at, _) in p.saved(Saved::Run) {
             std::fs::remove_file(at).unwrap();
         }
-        p.begins();
+        begins(&p, Saved::Run);
         has.run("best 1");
-        assert!(p.back(hold).unwrap() && !p.saves().exists());
+        assert!(back(&p, hold) && !p.saves().exists());
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// They'd gone for lunch while an AI was at work: what they had is there with Undo however long after that is. It's only once they've been at the new one for a while that what they
+    /// have is theirs. (Ten minutes after the AI was done, Undo had its files back, and took away the one copy there was of what had been saved.)
+    #[test]
+    fn whoevers_away_loses_nothing() {
+        let (c, p) = project("away", Sort::Plugin);
+        let has = Has(&p);
+        let one = js(&p);
+        let both = |t: &str| {
+            has.run(t);
+            has.own(t);
+        };
+        both("a long list");
+        writes(&p, "// two");
+        both_begin(&p);
+        both("");
+        later(&p, 48 * NEW);
+        assert!(back(&p, || ()));
+        assert_eq!((js(&p), has.is()), (one.clone(), now("a long list", "a long list")));
+        assert!(on(&p, || ()) && has.is() == now("", ""));
+        // Back from lunch, and at it for five minutes.
+        p.used(Saved::Run);
+        later(&p, NEW / 2);
+        p.used(Saved::Run);
+        assert!(back(&p, || ()) && has.is() == now("a long list", "a long list"));
+        // At one of the two for ten, and not at the other yet.
+        assert!(on(&p, || ()));
+        both("milk");
+        p.used(Saved::Own);
+        later(&p, NEW / 2);
+        p.used(Saved::Own);
+        later(&p, NEW / 2);
+        assert!(back(&p, || ()));
+        assert_eq!((js(&p), has.is()), (one, now("a long list", "milk")));
+        // (That they'd had a list before is known yet, for whoever looks for it: it was the one copy of that. What came back isn't there twice.)
+        let aside = || {
+            let mut v: Vec<(String, String)> = std::fs::read_dir(p.dir.with_extension("aside")).unwrap().flatten().map(|e| (e.file_name().to_string_lossy().split_once('.').unwrap().1.to_string(), std::fs::read_to_string(e.path()).unwrap())).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(aside(), ["own", "timers", "version"].map(|w| (w.to_string(), "a long list".to_string())));
+        for n in 0..ASIDE {
+            writes(&p, &format!("// {n}"));
+            has.run(&format!("{n}"));
+            begins(&p, Saved::Run);
+            has.run("");
+            ten_minutes(&p);
+            assert!(back(&p, || ()));
+        }
+        assert!(aside().len() == ASIDE && aside().iter().all(|(w, _)| w == "saves"));
+        // Cut off in the middle of its being noted since when: it's there, and comes back.
+        writes(&p, "// three");
+        has.run("another long list");
+        begins(&p, Saved::Run);
+        has.run("");
+        std::fs::write(p.beside(Way::Back, *p.ways_back().last().unwrap(), Saved::Run.since()), "{\"at\":17").unwrap();
+        assert!(back(&p, || ()) && has.is().0 == "another long list");
         let _ = std::fs::remove_dir_all(c);
     }
 
@@ -485,64 +649,122 @@ mod tests {
         has.own("list a");
         writes(&p, "// two, which begins with nothing");
         writes(&p, "// three");
-        p.begins();
+        begins(&p, Saved::Run);
         // (It didn't start as it's on here: the one before is on still, and saves.)
         has.run("");
         has.own("list a b");
-        assert!(p.back(|| ()).unwrap());
+        assert!(back(&p, || ()));
         assert_eq!((js(&p).as_str(), has.is()), ("// two, which begins with nothing", now("best 4", "list a b")));
-        p.begins_here();
         has.run("");
         has.own("");
-        assert!(p.back(|| ()).unwrap());
+        assert!(back(&p, || ()));
         assert_eq!((js(&p), has.is()), (one.clone(), now("best 4", "list a b")));
         // Undone while it was still being written.
         writes(&p, "// four");
         has.own("list a b c");
-        assert!(p.back(|| panic!("nothing of theirs runs in that")).unwrap());
+        assert!(back(&p, || panic!("nothing of theirs runs in that")));
         assert_eq!((js(&p), has.is()), (one, now("best 4", "list a b c")));
         // It was off here, or didn't start: it begins days later, for the first time. What there was here till then comes back with it.
         writes(&p, "// five");
-        p.begins();
+        begins(&p, Saved::Run);
         ten_minutes(&p);
         has.own("list a b c d");
-        let at = p.begins_here().unwrap();
         // (It doesn't start after all, and the one before goes on.)
-        p.didnt_begin_here(at);
+        let given = p.begins_on(Saved::Own, &p.most_of_it(), &js(&p)).unwrap();
+        assert!(!given.to.is_empty());
+        p.didnt_begin(Saved::Own, given);
         has.own("list a b c d e");
-        assert_eq!(p.begins_here(), Some(at));
+        assert!(begins(&p, Saved::Own));
         has.own("");
-        assert!(p.back(|| ()).unwrap());
+        assert!(back(&p, || ()));
         assert_eq!(has.is().1, "list a b c d e");
         // Days after that, one they've changed by hand begins here again: that's theirs.
         writes(&p, "// six");
-        p.begins();
-        p.begins_here();
+        both_begin(&p);
         ten_minutes(&p);
         has.own("list f");
-        assert_eq!(p.begins_here(), None);
-        assert!(p.back(|| ()).unwrap());
+        p.write("main.js", b"// six and a half").unwrap();
+        assert!(!begins(&p, Saved::Own));
+        assert!(back(&p, || ()));
         assert_eq!(has.is().1, "list f");
         let _ = std::fs::remove_dir_all(c);
     }
 
-    /// They've typed the next wish while an AI was at the one before: the way back from that is there already as this one begins here. What they had here goes with this one's all the same.
+    /// Whichever way back there is by then, and wherever the last of them leads: what they had goes with each that had none of it. They've typed the next wish while an AI was at the one
+    /// before; an AI was to write something that couldn't be written; and it was switched on here while the AI was at it.
     #[test]
-    fn the_next_wish_is_no_reason_to_lose_whats_here() {
+    fn whatever_ways_there_are_nothings_lost() {
         let (c, p) = project("next", Sort::Plugin);
         let has = Has(&p);
         let one = js(&p);
         has.run("best 4");
         has.own("list a");
         writes(&p, "// two");
-        p.begins();
+        // (The last leads to what's there already, and is no way back of itself.)
         p.keep().unwrap();
-        p.begins_here();
+        both_begin(&p);
+        has.run("");
         has.own("");
         p.write("main.js", b"// three").unwrap();
-        p.begins();
-        p.begins_here();
-        assert!(p.back(|| ()).unwrap() && js(&p) == "// two" && p.back(|| ()).unwrap());
+        both_begin(&p);
+        assert!(back(&p, || ()) && js(&p) == "// two" && has.is() == now("", "") && back(&p, || ()));
+        assert_eq!((js(&p), has.is()), (one.clone(), now("best 4", "list a")));
+        // Its half is on here for a moment, as the switch is flipped: that's no reason to have what it made of the list back.
+        writes(&p, "// half of four");
+        begins(&p, Saved::Own);
+        has.own("");
+        p.write("main.js", b"// four").unwrap();
+        begins(&p, Saved::Run);
+        begins(&p, Saved::Own);
+        has.run("");
+        assert!(back(&p, || ()));
+        assert_eq!((js(&p), has.is()), (one, now("best 4", "list a")));
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// What's on in their own Pyr goes on as it was while an AI's version comes and goes in the Studio: what they add to their list meanwhile is no other version's doing, and stays.
+    #[test]
+    fn one_that_goes_on_is_no_other_version() {
+        let (c, p) = project("goes-on", Sort::Plugin);
+        let has = Has(&p);
+        let one = js(&p);
+        both_begin(&p);
+        has.run("best 4");
+        has.own("milk");
+        writes(&p, "// two");
+        begins(&p, Saved::Run);
+        has.run("");
+        // (Undone before it was ever on there, and it's told to go on as it is now: that's as it was.)
+        assert!(back(&p, || ()));
+        has.own("milk, bread");
+        p.used(Saved::Own);
+        assert!(p.on(|| ()).unwrap());
+        assert_eq!((js(&p).as_str(), has.is()), ("// two", now("", "milk, bread")));
+        // Begun there now, it has that to go back to.
+        both_begin(&p);
+        has.own("");
+        assert!(back(&p, || ()));
+        assert_eq!((js(&p), has.is()), (one, now("best 4", "milk, bread")));
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// Where what's saved can't be kept, it's said, and no way has the half of it: it isn't to begin on that then.
+    #[test]
+    fn it_begins_on_nothing_that_cant_be_kept() {
+        let (c, p) = project("full", Sort::Plugin);
+        let has = Has(&p);
+        let one = js(&p);
+        has.run("best 4");
+        has.own("list a");
+        writes(&p, "// two");
+        let at = p.ways_back()[0];
+        // (There's a folder in the way of one of them.)
+        std::fs::create_dir_all(p.beside(Way::Back, at, "timers").join("a")).unwrap();
+        assert!(p.begins_on(Saved::Own, &p.all().unwrap(), "two").unwrap_err().to_string().contains("couldn't keep"));
+        assert!(p.since(Way::Back, at, Saved::Own).is_none() && !p.beside(Way::Back, at, "own").exists());
+        begins(&p, Saved::Run);
+        has.run("");
+        assert!(back(&p, || ()));
         assert_eq!((js(&p), has.is()), (one, now("best 4", "list a")));
         let _ = std::fs::remove_dir_all(c);
     }
@@ -557,7 +779,7 @@ mod tests {
         std::fs::write(half.join("plugin.json"), "{}").unwrap();
         assert_eq!(p.ways_back().len(), 1);
         std::fs::write(p.saves(), "best 4").unwrap();
-        p.begins();
+        begins(&p, Saved::Run);
         std::fs::write(p.saves(), "best 0").unwrap();
         // (There's a folder where what comes back is made ready: neither goes.)
         std::fs::create_dir_all(p.dir.with_extension("undo.new").join("a")).unwrap();
@@ -575,31 +797,36 @@ mod tests {
         let (c, p) = project("by-hand", Sort::Plugin);
         let has = Has(&p);
         let one = js(&p);
+        let done = |p: &Project| {
+            p.is_done();
+            begins(p, Saved::Run);
+        };
         has.run("best 4");
         writes(&p, "// two");
         p.write("main.js", one.as_bytes()).unwrap();
-        p.begins();
+        done(&p);
         assert!(p.ways_back().is_empty());
         writes(&p, "// three");
-        p.begins();
+        done(&p);
         has.run("");
         p.write("main.js", one.as_bytes()).unwrap();
-        assert!(p.back(|| ()).unwrap());
+        begins(&p, Saved::Run);
+        assert!(back(&p, || ()));
         assert_eq!((js(&p), has.is().0), (one.clone(), "best 4".into()));
-        assert!(p.on(|| ()).unwrap() && has.is().0.is_empty() && p.back(|| ()).unwrap());
-        assert!(!p.back(|| ()).unwrap());
+        assert!(on(&p, || ()) && has.is().0.is_empty() && back(&p, || ()));
+        assert!(!back(&p, || ()));
         // It's told to put it back, and to do something else then: each has its own.
         writes(&p, "// four");
-        p.begins();
+        done(&p);
         has.run("best 0");
         writes(&p, &one);
-        p.begins();
+        done(&p);
         has.run("best 1");
         writes(&p, "// five");
-        p.begins();
+        done(&p);
         has.run("best 2");
         for (text, best) in [(one.as_str(), "best 1"), ("// four", "best 0"), (one.as_str(), "best 4")] {
-            assert!(p.back(|| ()).unwrap());
+            assert!(back(&p, || ()));
             assert_eq!((js(&p).as_str(), has.is().0.as_str()), (text, best));
         }
         let _ = std::fs::remove_dir_all(c);
@@ -613,7 +840,7 @@ mod tests {
         let one = js(&p);
         has.run("best 4");
         writes(&p, "// two");
-        p.begins();
+        begins(&p, Saved::Run);
         has.run("best 0");
         // What's saved can't be written, and then its files can't: there's a folder in the way.
         for (in_the_way, text) in [(p.saves(), "best 0"), (p.dir.join("main.js"), "// two")] {
@@ -636,8 +863,9 @@ mod tests {
         let (c, p) = project("skin", Sort::Skin);
         p.keep().unwrap();
         p.write("a.txt", b"a").unwrap();
-        p.begins();
-        p.begins_here();
+        for w in Saved::BOTH {
+            assert!(!begins(&p, w));
+        }
         assert_eq!(std::fs::read_dir(p.ways(Way::Back)).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(c);
     }

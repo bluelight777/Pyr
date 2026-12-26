@@ -1068,7 +1068,7 @@ impl PyrApp {
             let (sw, resp) = row.end.allocate_exact_size(vec2(44.0, 25.0), Sense::click());
             paint_switch(&row.end, sw, true, resp.hovered(), resp.id.with("switch"));
             if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Turn it off. It stays in the Studio").clicked() {
-                self.plugins.set_own(&project, false);
+                self.plugins.set_own(&project, false, false);
             }
         }
         if st.settings.poker_installed {

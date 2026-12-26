@@ -14,4 +14,5 @@ in this pass or the one before is kept.
 
 A font says itself how big its letters are, and it may say anything: with 16 units to an em one of them can be four thousand times as wide as it's written. egui stops the program
 at a letter that's wider than the picture all of them are kept in. A skin brings fonts of its own, and with such a one on Pyr was gone at every start, before anybody could take it
-off. (A reader's find, not something that's happened.) Here a letter that's wider than that picture, or higher than a quarter of it, is empty.
+off. (A reader's find, not something that's happened.) Here a letter that's wider than that picture, or higher than a quarter of it, is empty. So is one that's more than sixteen
+times as wide or eight times as high as it's written: letters that just fitted filled the whole picture, a gigabyte, four at a time, and it was begun again in every frame.

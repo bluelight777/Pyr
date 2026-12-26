@@ -303,7 +303,7 @@ fn keep(at: &Path, its: &[Timer]) {
         if at.exists() { std::fs::remove_file(at) } else { Ok(()) }
     } else {
         let tmp = at.with_extension("new");
-        std::fs::write(&tmp, serde_json::to_vec(its).unwrap_or_default()).and_then(|()| std::fs::rename(&tmp, at))
+        std::fs::write(&tmp, serde_json::to_vec(its).unwrap_or_default()).and_then(|()| pyr_engine::studio::held(|| std::fs::rename(&tmp, at)))
     };
     if let Err(e) = r {
         tracing::warn!("a plugin's timers couldn't be kept: {e}");
@@ -369,6 +369,8 @@ pub struct Scripts {
     shown: HashMap<(String, String), Shown>,
     /// Those whose panel is in a window that's open.
     pub windows: Vec<String>,
+    /// Those the person's done something in since that was last asked.
+    pub used: HashSet<String>,
     /// Those that go beside the chat are up in windows, as there's no room there.
     pub sides_up: bool,
     /// The newest message in the open channel that they've been told of.
@@ -471,6 +473,9 @@ impl Scripts {
     /// Asks one something. `here`: the channel that's open, where what it writes goes.
     pub fn ask(&mut self, id: &str, q: Request, from: From, place: Place, here: Option<(String, ChannelId)>) {
         let Some(on) = self.get(id).cloned() else { return };
+        if !matches!(from, From::Draw(_)) {
+            self.used.insert(id.to_string());
+        }
         let rx = on.addon.ask(q, place.clone());
         self.asked.push(Asked { on, rx, from, here, place });
     }

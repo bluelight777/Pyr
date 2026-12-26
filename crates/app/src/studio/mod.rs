@@ -136,6 +136,8 @@ pub struct Studio {
     /// Which project was open the last time, and at which start of it; and those that were left with something changed that hadn't begun yet.
     own_at: Option<(String, u64)>,
     left_off: Vec<(String, bool)>,
+    /// The project that was closed last, and the thread that what's still to be written of it is on.
+    last: Option<(String, disk::Disk)>,
     /// The AIs on this PC, once they've been looked for, and the one that's being set up.
     pub ais: Option<Vec<ais::Ai>>,
     pub connecting: Option<&'static str>,
@@ -200,6 +202,7 @@ impl Studio {
             kept: None,
             own_at: None,
             left_off: Vec::new(),
+            last: None,
             ais: None,
             connecting: None,
             connect_open: false,
@@ -257,7 +260,9 @@ impl Studio {
     pub fn open(&mut self, ctx: &egui::Context, id: &str) {
         self.opening = true;
         let (config, back, ctx, id) = (self.config.clone(), self.back.clone(), ctx.clone(), id.to_string());
-        self.disk.does(move || {
+        // (One that was open a moment ago has something on its way to the disk yet, what was said last maybe: it's read once that's there, on the thread that writes it.)
+        let disk = self.last.as_ref().filter(|l| l.0 == id).map_or(&self.disk, |l| &l.1);
+        disk.does(move || {
             let r = pyr_engine::studio::open(&config, &id).map(|p| (p.clone(), p.about())).map_err(|e| format!("{e:#}"));
             back.lock().opened = Some(r);
             ctx.request_repaint();
@@ -282,6 +287,7 @@ impl Studio {
         let writes = self.writes;
         self.write_open();
         if let Some(s) = self.stage.take() {
+            self.last = Some((s.now().project.id.clone(), s.its_disk()));
             self.write_picks(&s);
             {
                 // (Changed a moment ago, it hasn't begun as it is now yet: one that's on in this very Pyr would've stayed as it was.)
@@ -430,9 +436,10 @@ impl Studio {
         let before = std::mem::replace(&mut o.was, o.text.clone());
         let (path, text, back, hand) = (o.path.clone(), o.text.clone(), self.back.clone(), o.hand);
         s.change(move |p| {
-            // (An AI may have written in it while it was typed in. What the person has before them is what goes there, and what it wrote can be come back to.)
-            let others = !before.is_empty() && p.read(&path).is_ok_and(|now| now != before.as_bytes() && now != text.as_bytes());
-            if others && p.keep().is_ok() {
+            // (An AI may have written in it while it was typed in. What the person has before them is what goes there, and what it wrote can be come back to. With nothing known of what
+            // was there before, it had been empty, say, or couldn't be written the last time, that's kept too, and nothing's said: it may be their own.)
+            let others = p.read(&path).is_ok_and(|now| now != before.as_bytes() && now != text.as_bytes());
+            if others && p.keep().is_ok() && !before.is_empty() {
                 back.lock().toasts.push((format!("{path} had been changed while you typed. It has what you typed now: Undo, under Say it, has it as it was."), false));
             }
             let r = p.write(&path, text.as_bytes());
@@ -757,7 +764,7 @@ mod tests {
     #[test]
     fn the_box_goes_once_an_ai_has_begun() {
         let (mut s, d) = studio("begun");
-        let ai = |works: bool| Guest { id: 1, who: "Claude".into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now(), wrote: false, listened: false, undone: 0 };
+        let ai = |works: bool| Guest { id: 1, who: "Claude".into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now(), wrote: false, writes: false, listened: false, undone: 0 };
         s.connect_waits = true; // (As `show_connect` has it with none at work. That itself looks at the AIs on this PC.)
         assert!(!s.has_begun(&[]) && !s.has_begun(&[ai(false)]), "it's here, and hasn't been told to work");
         assert!(s.has_begun(&[ai(false), ai(true)]));
