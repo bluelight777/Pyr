@@ -1,0 +1,20 @@
+[package]
+name = "pyr-stage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Pyr Casino's slots, on their stage: what a round's beats look and sound like. It knows nothing of the app it's shown in, so it can be drawn by itself (examples/lab.rs)."
+
+[dependencies]
+egui = "0.33.3"
+image = { version = "0.25", default-features = false, features = ["webp"] }
+pyr-poker = { path = "../poker" }
+serde_json = "1.0.152"
+
+[dev-dependencies]
+# (examples/lab.rs draws a game to pictures and films, on a graphics card but in no window.)
+egui-wgpu = "0.33.3"
+pollster = "0.4"
+openh264 = "0.9.8"
+image = { version = "0.25", default-features = false, features = ["webp", "png"] }

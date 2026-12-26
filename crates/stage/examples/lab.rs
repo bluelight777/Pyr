@@ -1,0 +1,407 @@
+//! A slot drawn off the screen, frame by frame, to pictures and films: nothing's shown, and it takes as long as it takes, so a film's as smooth as the game's meant to be.
+//!
+//!   lab film <out.mp4> <wide> <high> <dots a point> <films' folder> <what happens…>
+//!   lab stills <folder> <wide> <high> <dots a point> <films' folder> <what happens…>
+//!
+//! What happens, one after another, each once the one before it is over:
+//!   spin:any | none | win | chain:<n> | bolt | mult:<n> | fit | storm | tease | seat | party:<level> [:<seed to look from>]
+//!   way:<0-2>      how the goat sits, once it's asked
+//!   wait:<seconds>   at:<seconds> (go on, whatever's happening, after so long)   shot:<name> (stills: a picture here)
+//!   bet:<chips>   grudge:<n>   quick   hurry   mouse:<x>,<y>
+//!
+//! The sounds go to <out>.txt, each with its time, for the track to be mixed from.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use egui::{Color32, FontData, FontDefinitions, FontFamily, FontId, Pos2, Rect, pos2, vec2};
+use egui_wgpu::wgpu;
+use pyr_poker::casino::remaster::Draw;
+use pyr_poker::casino::show::zeus::{self as rules, Beat, RULES};
+use pyr_stage::zeus::Zeus;
+use pyr_stage::{Film, House, Is, Sound};
+
+/// Numbers from a seed (wyrand).
+struct Quick(u64);
+impl Draw for Quick {
+    fn below(&mut self, n: u32) -> u32 {
+        self.0 = self.0.wrapping_add(0xa076_1d64_78bd_642f);
+        let t = (self.0 as u128) * ((self.0 ^ 0xe703_7ed1_a0b4_28db) as u128);
+        let v = ((t >> 64) as u64) ^ (t as u64);
+        (((v >> 32) * n as u64) >> 32) as u32
+    }
+}
+
+/// A film as Pyr plays it: H.264, the colours over how much of them there is.
+struct H264 {
+    units: Vec<Vec<u8>>,
+    dec: openh264::decoder::Decoder,
+    next: usize,
+    size: [usize; 2],
+    made: Option<(u64, Vec<u8>)>,
+    want: Option<u64>,
+}
+
+impl H264 {
+    fn open(path: &str) -> Option<H264> {
+        let all = std::fs::read(path).ok()?;
+        let mut units: Vec<Vec<u8>> = Vec::new();
+        // (One picture is all its units up to the next picture's first.)
+        let mut now: Vec<u8> = Vec::new();
+        for n in openh264::nal_units(&all) {
+            let at = if n[2] == 1 { 3 } else { 4 };
+            let kind = n[at] & 31;
+            now.extend_from_slice(n);
+            if kind == 1 || kind == 5 {
+                units.push(std::mem::take(&mut now));
+            }
+        }
+        let mut f = H264 { units, dec: openh264::decoder::Decoder::new().ok()?, next: 0, size: [0, 0], made: None, want: None };
+        f.make(0);
+        Some(f)
+    }
+
+    fn make(&mut self, n: u64) {
+        use openh264::formats::YUVSource;
+        let i = (n % self.units.len() as u64) as usize;
+        if i < self.next {
+            self.dec = openh264::decoder::Decoder::new().unwrap();
+            self.next = 0;
+        }
+        while self.next <= i {
+            let last = self.next == i;
+            let yuv = self.dec.decode(&self.units[self.next]).ok().flatten();
+            self.next += 1;
+            let Some(yuv) = yuv.filter(|_| last) else { continue };
+            let (w, h) = yuv.dimensions();
+            let h2 = h / 2;
+            self.size = [w, h2];
+            let (sy, su, sv) = yuv.strides();
+            let (y, u, v) = (yuv.y(), yuv.u(), yuv.v());
+            let mut out = vec![0u8; w * h2 * 4];
+            for j in 0..h2 {
+                for i in 0..w {
+                    // (All of the range, bt709: as it's written.)
+                    let l = y[j * sy + i] as f32;
+                    let (cb, cr) = (u[j / 2 * su + i / 2] as f32 - 128.0, v[j / 2 * sv + i / 2] as f32 - 128.0);
+                    let a = y[(j + h2) * sy + i] as f32;
+                    let o = &mut out[(j * w + i) * 4..][..4];
+                    o[0] = (l + 1.5748 * cr).clamp(0.0, a) as u8;
+                    o[1] = (l - 0.1873 * cb - 0.4681 * cr).clamp(0.0, a) as u8;
+                    o[2] = (l + 1.8556 * cb).clamp(0.0, a) as u8;
+                    o[3] = a as u8;
+                }
+            }
+            if n < 3 && std::env::var("LAB_DUMP").is_ok() {
+                println!("{w}x{h2}, strides {sy} {su}, y {}", y.len());
+                image::RgbaImage::from_raw(w as u32, h2 as u32, out.clone()).unwrap().save(format!("dump-{n}.png")).unwrap();
+            }
+            self.made = Some((n, out));
+        }
+    }
+}
+
+impl Film for H264 {
+    fn size(&self) -> [usize; 2] {
+        self.size
+    }
+    fn pictures(&self) -> u64 {
+        self.units.len() as u64
+    }
+    fn rate(&self) -> f64 {
+        60.0
+    }
+    fn want(&mut self, n: u64) {
+        if self.want != Some(n) {
+            self.want = Some(n);
+            self.make(n);
+        }
+    }
+    fn take(&mut self, show: &mut dyn FnMut(&[u8])) -> Option<u64> {
+        let (n, px) = self.made.take()?;
+        show(&px);
+        Some(n)
+    }
+}
+
+struct Lab {
+    films: String,
+    heard: Vec<(f64, String)>,
+    now: f64,
+}
+
+impl House for Lab {
+    fn film(&mut self, name: &'static str) -> Option<Box<dyn Film>> {
+        H264::open(&format!("{}/{name}.h264", self.films)).map(|f| Box::new(f) as Box<dyn Film>)
+    }
+    fn sound(&mut self, s: Sound) {
+        self.heard.push((self.now, format!("{} {} {} {}", s.name, s.loud, s.pan, s.cents)));
+    }
+    fn music(&mut self, name: Option<&'static str>) {
+        self.heard.push((self.now, format!("music:{} 1 0 0", name.unwrap_or("none"))));
+    }
+    fn font(&self, size: f32, bold: bool) -> FontId {
+        FontId::new(size, if bold { FontFamily::Name("bold".into()) } else { FontFamily::Proportional })
+    }
+}
+
+fn fonts(ctx: &egui::Context) {
+    let mut f = FontDefinitions::default();
+    let dir = std::env::var("LAB_FONTS").unwrap_or_else(|_| "crates/app/assets/fonts".into());
+    let find = |want: &str| std::fs::read_dir(&dir).ok().and_then(|d| d.flatten().map(|e| e.path()).find(|p| p.file_name().unwrap().to_string_lossy().starts_with(want))).and_then(|p| std::fs::read(p).ok());
+    for (name, file) in [("inter", "Inter-Regular"), ("bold", "Inter-Bold")] {
+        if let Some(b) = find(file).or_else(|| find("Inter")) {
+            f.font_data.insert(name.into(), FontData::from_owned(b).into());
+        }
+    }
+    let has = f.font_data.contains_key("inter");
+    if has {
+        f.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "inter".into());
+    }
+    let mut bold = f.families[&FontFamily::Proportional].clone();
+    if has {
+        bold.insert(0, "bold".into());
+    }
+    f.families.insert(FontFamily::Name("bold".into()), bold);
+    ctx.set_fonts(f);
+}
+
+/// A round of the kind that's asked for, looked for from `seed` on: its beats, and the source of numbers as it left it (his seat goes on from there).
+fn look_for(what: &str, seed: u64, grudge: u32) -> (Vec<Beat>, u64) {
+    let mut parts = what.split(':');
+    let kind = parts.next().unwrap_or("any");
+    let n: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
+    let from: u64 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(seed);
+    for s in from..from + 40_000_000 {
+        let mut d = Quick(s.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut tape: Vec<Beat> = Vec::new();
+        let r = rules::play(&RULES, grudge, false, &mut d, &mut tape);
+        let bursts = tape.iter().filter(|b| matches!(b, Beat::Burst { .. })).count() as u32;
+        let bolts = tape.iter().filter(|b| matches!(b, Beat::Bolts { .. })).count() as u32;
+        let mult = tape.iter().find_map(|b| if let Beat::Over { won, mult, .. } = b { (*won > 0).then_some(*mult) } else { None }).unwrap_or(0);
+        let fit = tape.iter().any(|b| matches!(b, Beat::Fit { .. }));
+        let storm = tape.iter().any(|b| matches!(b, Beat::Storm { .. }));
+        let thrones = tape.iter().find_map(|b| if let Beat::Drop { grid } = b { Some(grid.iter().filter(|x| **x == rules::THRONE).count() as u32) } else { None }).unwrap_or(0);
+        let ok = match kind {
+            "none" => bursts == 0 && !fit && thrones < 2,
+            "win" => bursts == 1 && bolts == 0 && !fit,
+            "chain" => bursts == n && !fit && !r.seat,
+            "bolt" => bursts <= 2 && bolts == 1 && !fit && !r.seat,
+            "mult" => mult >= n && !fit && !r.seat,
+            "fit" => fit && !r.seat,
+            "storm" => storm && !r.seat,
+            "tease" => thrones == 3 && bursts == 0 && !fit,
+            "seat" => r.seat && thrones >= 4 && bursts <= 1,
+            "party" => pyr_stage::zeus::party_level(r.paid) as u32 == n && !r.seat,
+            _ => true,
+        };
+        if ok {
+            println!("{what}: seed {s}, pays {:.2} times the bet", r.paid as f64 / 100.0);
+            return (tape, d.0);
+        }
+    }
+    panic!("no {what} to be found");
+}
+
+fn main() {
+    let a: Vec<String> = std::env::args().skip(1).collect();
+    let (mode, out, films) = (a[0].as_str(), a[1].clone(), a[5].clone());
+    let (w, h, dots): (u32, u32, f32) = (a[2].parse().unwrap(), a[3].parse().unwrap(), a[4].parse().unwrap());
+    let mut todo: std::collections::VecDeque<String> = a[6..].iter().cloned().collect();
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+    let card = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() })).expect("a graphics card");
+    println!("{} ({:?})", card.get_info().name, card.get_info().backend);
+    let limits = wgpu::Limits { max_texture_dimension_2d: 8192, ..Default::default() };
+    let (device, queue) = pollster::block_on(card.request_device(&wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() })).expect("a device");
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let mut renderer = egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&Default::default());
+    let row = (w * 4).next_multiple_of(256);
+    let back = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+
+    let ctx = egui::Context::default();
+    ctx.set_pixels_per_point(dots);
+    fonts(&ctx);
+    let mut lab = Lab { films, heard: Vec::new(), now: 0.0 };
+    let mut game = Zeus::new();
+    let mut pipe = (mode == "film").then(|| {
+        Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgra", "-s", &format!("{w}x{h}"), "-r", "60", "-i", "-", "-vf", "scale=out_color_matrix=bt709:flags=accurate_rnd+full_chroma_int,format=yuv420p", "-c:v", "libx264", "-preset", "medium", "-crf", "17", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", &out])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("ffmpeg")
+    });
+    let (mut t, mut frame) = (0.0f64, 0u64);
+    let mut began = false;
+    let mut hold_until = 0.0f64;
+    let mut after: Option<f64> = None;
+    let mut numbers = 0u64;
+    let mut seed = 1u64;
+    let mut mouse = Pos2::new(-100.0, -100.0);
+    let mut slowest = 0.0f64;
+    let mut shot: Option<String> = None;
+    let mut over_at: Option<f64> = None;
+    loop {
+        lab.now = t;
+        if began {
+            // What's next, once what was before it is over.
+            while t >= hold_until && shot.is_none() {
+                let Some(cmd) = todo.front().cloned() else { break };
+                let (c, rest) = cmd.split_once(':').unwrap_or((cmd.as_str(), ""));
+                let free = game.is() == Is::Still || after.is_some_and(|x| t >= x);
+                match c {
+                    "bet" => game.bet = rest.parse().unwrap(),
+                    "grudge" => game.grudge = rest.parse().unwrap(),
+                    "quick" => game.quick = true,
+                    "slow" => game.quick = false,
+                    "hurry" => game.hurries(),
+                    "mouse" => {
+                        let (x, y) = rest.split_once(',').unwrap();
+                        mouse = pos2(x.parse().unwrap(), y.parse().unwrap());
+                    }
+                    "wait" => hold_until = t + rest.parse::<f64>().unwrap(),
+                    "at" => {
+                        // (Whatever's going on.)
+                        after = Some(t);
+                        hold_until = t + rest.parse::<f64>().unwrap();
+                    }
+                    "shot" => shot = Some(rest.into()),
+                    "spin" if free => {
+                        let (beats, left) = look_for(rest, seed, game.grudge);
+                        (numbers, seed) = (left, seed + 1_000_003);
+                        game.spins(&mut lab);
+                        game.comes(beats);
+                        after = None;
+                    }
+                    "way" if game.is() == Is::Asks => {
+                        let way: usize = rest.parse().unwrap();
+                        game.sits(way, &mut lab);
+                        let mut d = Quick(numbers);
+                        let mut tape = Vec::new();
+                        let paid = rules::sit(&RULES, way, 4, game.paid, &mut d, &mut tape);
+                        println!("the goat sits ({way}): {:.2} times the bet", paid as f64 / 100.0);
+                        game.comes(tape);
+                        after = None;
+                    }
+                    _ => break,
+                }
+                todo.pop_front();
+            }
+            if todo.is_empty() && shot.is_none() && (game.is() == Is::Still || after.is_some()) && t >= hold_until {
+                if *over_at.get_or_insert(t) + 0.8 < t || mode == "stills" {
+                    break;
+                }
+            } else {
+                over_at = None;
+            }
+        }
+        let start = std::time::Instant::now();
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(w as f32 / dots, h as f32 / dots))),
+            time: Some(t),
+            events: vec![egui::Event::PointerMoved(mouse)],
+            ..Default::default()
+        };
+        let mut ready = false;
+        let mut res = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::BLACK)).show(ctx, |ui| {
+                let all = ui.ctx().content_rect();
+                let bar = 92.0f32.min(all.height() * 0.14);
+                let area = Rect::from_min_max(all.min, pos2(all.right(), all.bottom() - bar));
+                ready = game.show(ui, area, t, &mut lab);
+                ui.painter().rect_filled(Rect::from_min_max(pos2(all.left(), area.bottom()), all.max), 0.0, Color32::from_rgb(14, 14, 28));
+            });
+        });
+        for (id, delta) in std::mem::take(&mut res.textures_delta.set) {
+            if std::env::var("LAB_DUMP").is_ok() && delta.image.height() > 1100 && delta.image.width() < 900 && frame < 2 {
+                let egui::ImageData::Color(c) = &delta.image;
+                println!("{id:?} {:?} at {:?} {:?}", c.size, delta.pos, delta.options);
+                let px: Vec<u8> = c.pixels.iter().flat_map(|p| p.to_array()).collect();
+                image::RgbaImage::from_raw(c.size[0] as u32, c.size[1] as u32, px).unwrap().save("dump2.png").unwrap();
+            }
+            renderer.update_texture(&device, &queue, id, &delta);
+        }
+        let prims = ctx.tessellate(res.shapes, dots);
+        let cpu = start.elapsed().as_secs_f64();
+        if !ready {
+            // (Its pictures are being read: no time goes by.)
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            continue;
+        }
+        if !began {
+            began = true;
+            lab.heard.push((0.0, "music:calm 1 0 0".into()));
+        }
+        if frame > 5 {
+            slowest = slowest.max(cpu);
+        }
+        if mode == "film" || shot.is_some() {
+            let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: [w, h], pixels_per_point: dots };
+            let mut enc = device.create_command_encoder(&Default::default());
+            let more = renderer.update_buffers(&device, &queue, &mut enc, &prims, &screen);
+            {
+                let pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &view, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store }, depth_slice: None })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                renderer.render(&mut pass.forget_lifetime(), &prims, &screen);
+            }
+            enc.copy_texture_to_buffer(target.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &back, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } }, wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 });
+            renderer.submit(&queue, more.into_iter().chain([enc.finish()]));
+            let slice = back.slice(..);
+            slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
+            device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            {
+                let px = slice.get_mapped_range();
+                let mut tight = Vec::with_capacity((w * h * 4) as usize);
+                for y in 0..h {
+                    tight.extend_from_slice(&px[(y * row) as usize..][..(w * 4) as usize]);
+                }
+                if let Some(p) = &mut pipe {
+                    p.stdin.as_mut().unwrap().write_all(&tight).unwrap();
+                }
+                if let Some(name) = shot.take() {
+                    for p in tight.chunks_exact_mut(4) {
+                        p.swap(0, 2);
+                        p[3] = 255;
+                    }
+                    std::fs::create_dir_all(if mode == "stills" { out.as_str() } else { "." }).ok();
+                    let to = if mode == "stills" { format!("{out}/{name}.png") } else { format!("{out}-{name}.png") };
+                    image::RgbaImage::from_raw(w, h, tight).unwrap().save(&to).unwrap();
+                    println!("{to} at {t:.2} s");
+                }
+            }
+            back.unmap();
+        }
+        for id in &res.textures_delta.free {
+            renderer.free_texture(id);
+        }
+        t += 1.0 / 60.0;
+        frame += 1;
+        if t > 400.0 {
+            println!("it went on for too long");
+            break;
+        }
+    }
+    if let Some(mut p) = pipe {
+        drop(p.stdin.take());
+        p.wait().unwrap();
+        let list: String = lab.heard.iter().map(|(t, s)| format!("{t:.3} {s}\n")).collect();
+        std::fs::write(format!("{out}.txt"), list).unwrap();
+    }
+    println!("{frame} pictures, {t:.1} s; at the most {:.1} ms of a frame's work", slowest * 1000.0);
+}

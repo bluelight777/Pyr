@@ -24,6 +24,7 @@ pub mod reels;
 pub mod reelrow;
 pub mod remaster;
 pub mod roulette;
+pub mod show;
 pub mod slots;
 
 #[cfg(test)]
