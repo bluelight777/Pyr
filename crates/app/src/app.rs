@@ -1727,6 +1727,7 @@ impl eframe::App for PyrApp {
         crate::emoji::forget(ctx);
         icons::forget(ctx);
         crate::casino::pics::forget();
+        crate::casino::emotes::forget();
         crate::casino::sharp::forget();
         crate::poker::cast::forget();
         crate::poker::mark::forget(ctx);
@@ -1765,6 +1766,8 @@ impl eframe::App for PyrApp {
         // (Development builds: `PYR_DEV_TIMES=1`, how long each takes.)
         #[cfg(debug_assertions)]
         let _timed = crate::dev_times::frame(ctx, frame.info().cpu_usage);
+        #[cfg(debug_assertions)]
+        crate::dev_film::step(ctx);
         // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` takes the graphics card away from the
         // window every so many seconds, for real, to see it opened again.
         #[cfg(debug_assertions)]
@@ -2189,6 +2192,7 @@ impl eframe::App for PyrApp {
             if self.poker.open.is_none() && self.poker.rested.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
                 self.poker.rested = Some(Instant::now());
                 crate::casino::pics::rest();
+                crate::casino::emotes::rest();
                 crate::casino::sharp::rest();
                 crate::poker::cast::rest();
             }

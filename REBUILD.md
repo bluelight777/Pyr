@@ -674,6 +674,17 @@ scripts that put it up the repository's). On Blue's PC in
 only the first time, and adds to the Keeper's list after.
 
 0.16.32 (the casino's store; begun Dec 24, and it was to be 0.16.31's, till two outside readers had found what's under "What two outside readers found" here):
+- **Every emote moves** (`casino/emotes.rs`, `clip::Reel`). Blue, Dec 25, of the eighteen that stood still and the fourteen that changed their picture a few times a
+  second: "remake all the emotes so they all move. and the ones that currently move look terrible. make them move smoothly this is ridiculous and don't make a
+  category called moving, just make them all moving and make them amazing."
+  - Thirty-two little stories of 3.2 seconds, 192 pictures each, whose end runs into its beginning: modelled and moved by numbers in Blender
+    (`rebuild/tools/release-0.16.32/emotes`; its README says how to change one). The names on the wire are the ones there were, so older Pyrs show the stickers they have.
+  - H.264 has no way to be seen through, so a picture of a reel has how much of each dot there is under its colours. OpenH264 makes one in under a millisecond, on a
+    thread of the reel's own, a frame ahead of its being drawn. One reel has them all small (the menu), one has the bar's, and each that's sent has its own, big, from
+    its beginning. Two and a half seconds off the screen, a reel's gone.
+  - A screen's frames aren't quite even, and a picture is only two of them long at a hundred and twenty a second: `Beat` goes on by how long frames have been taking and
+    leans to the clock, so each is up for as long as the next.
+  - `dev_film.rs` (development builds) films the window at its own speed: from outside it came to twenty pictures a second.
 - **The casino's store** (`pyr_poker::store`, the server's `poker::store`, `casino::store`). Blue, Dec 24: "Pyr Casino needs a store to sell chips, cards packs,
   and whatever we can reasonably monetize on within the casino look at this with your game dev skills and use your marketing skills too"; "Add a new currency,
   don't call it gems"; "add the payment system later, we won't worry about that right now, this is just to test it". The money's **Lux**, his pick.

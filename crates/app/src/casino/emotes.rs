@@ -1,182 +1,266 @@
-//! Emotes at the tables: eighteen stickers made with Meshy (the Pyr flame's nine faces, and nine
-//! casino ones: GG, ALL IN, aces, a crying chip, laughing dice, a cool chip, a bad beat, a bag of
-//! chips, the crown), sent as `e:<name>` and shown big over the sender's seat: popping in, a
-//! bounce, a float up, and gone. And fourteen that move (0.13.23), from their own sheet of
-//! Meshy's pictures (eight by eight): each has its little act over the seat, its pictures in
-//! turn and its tears, steam, notes or Zs, as 0.13.28 plays them (filmed there and fitted
-//! picture by picture: `rebuild/measured/emotes.md`). At poker, blackjack, craps, baccarat and
-//! roulette alike.
+//! Emotes at the tables: thirty-two of them, and every one moves (0.16.32. Blue, Dec 25: "remake all the emotes so they all move. and the ones that currently
+//! move look terrible. make them move smoothly this is ridiculous and don't make a category called moving, just make them all moving and make them amazing").
+//!
+//! The Pyr flame, and the casino's own things with faces, made and moved in Blender by numbers (`rebuild/tools/release-0.16.32/emotes`): each is a little
+//! story of 3.2 seconds, sixty pictures of it a second, whose end runs into its beginning. They're films that can be seen through (`pyr_engine::clip::Reel`):
+//! one with all of them small, for the menu; one with the bar's; and one for each, big, over the seat of whoever sent it. Only what's on the screen is
+//! decoded, beside the drawing, and it's let go of as soon as it's off it.
+//!
+//! Sent as `e:<name>`. The names are 0.13.2's and 0.13.23's: an older Pyr shows the sticker it has for each.
 
-use std::f32::consts::{PI, TAU};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, emath::Rot2, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, ColorImage, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, TextureHandle, TextureId, TextureOptions, pos2, vec2};
+use pyr_engine::clip::Reel;
 use pyr_poker::net::TableGame;
 
-use super::{col, ease_back, pics, radial};
+use super::{col, ease_back, radial};
 use crate::theme;
 
-/// Each sticker: its name on the wire (after `e:`), and what it says (a tooltip).
-pub const EMOTES: [(&str, &str); 18] = [
-    ("laugh", "Crying laughing"),
-    ("cry", "Crying"),
-    ("cool", "Cool"),
-    ("wow", "Wow"),
-    ("angry", "Steaming"),
-    ("think", "Hmm"),
-    ("nice", "Nice!"),
-    ("love", "Love it"),
-    ("rich", "Rich"),
-    ("gg", "GG"),
-    ("allin", "All in"),
-    ("aces", "Aces"),
-    ("sob", "Bad chip day"),
-    ("lol", "Dice LOL"),
-    ("boss", "Boss chip"),
-    ("badbeat", "Bad beat"),
-    ("bag", "Bag of chips"),
-    ("king", "King of the table"),
+macro_rules! emotes {
+    ($($name:literal $words:literal),* $(,)?) => {
+        /// Each one: its name on the wire (after `e:`), and what it says (a tooltip). In the order they're in the menu, and in the film of all of them.
+        pub const EMOTES: [(&str, &str); 32] = [$(($name, $words)),*];
+        const FILMS: [&[u8]; 32] = [$(include_bytes!(concat!("../../assets/casino/emotes/", $name, ".mp4"))),*];
+    };
+}
+
+emotes![
+    "laugh" "Crying laughing",
+    "rofl" "Rolling on the floor laughing",
+    "nice" "Nice!",
+    "gg" "GG",
+    "allin" "All in",
+    "love" "Love it",
+    "wow" "Wow",
+    "think" "Hmm",
+    "cool" "Cool",
+    "shades" "Deal with it",
+    "fire" "On fire",
+    "dance" "Victory dance",
+    "king" "King of the table",
+    "rich" "Rich",
+    "rain" "Making it rain",
+    "aces" "Aces",
+    "cry" "Crying",
+    "river" "Crying a river",
+    "angry" "Steaming",
+    "rage" "Rage",
+    "mindblown" "Mind blown",
+    "badbeat" "Bad beat",
+    "sob" "Bad chip day",
+    "boss" "Boss chip",
+    "lol" "Dice LOL",
+    "bag" "Bag of chips",
+    "popcorn" "Popcorn",
+    "salty" "Salty",
+    "sleep" "Wake me up",
+    "fish" "Fish!",
+    "clown" "Clown",
+    "chicken" "Chicken",
 ];
 
-/// The ones that move: their names on the wire (after `e:`) and what they say, as 0.13.28's.
-pub const MOVING: [(&str, &str); 14] = [
-    ("rofl", "Rolling on the floor laughing"),
-    ("river", "Crying a river"),
-    ("mindblown", "Mind blown"),
-    ("rage", "Rage"),
-    ("shades", "Deal with it"),
-    ("rain", "Making it rain"),
-    ("fire", "On fire"),
-    ("dance", "Victory dance"),
-    ("clown", "Clown"),
-    ("fish", "Fish!"),
-    ("popcorn", "Popcorn"),
-    ("salty", "Salty"),
-    ("sleep", "Wake me up"),
-    ("chicken", "Chicken"),
-];
+/// All of them, small: eight across and four down.
+const ALL: &[u8] = include_bytes!("../../assets/casino/emotes/all.mp4");
+const ALL_IN: (usize, usize) = (8, 4);
 
-/// Each moving one's pictures on its sheet: the first, how many, and the one it shows standing
-/// still (in the picker).
-const MOVES: [(usize, usize, usize); 14] = [
-    (0, 4, 3),
-    (4, 4, 1),
-    (8, 4, 2),
-    (12, 6, 3),
-    (18, 3, 2),
-    (22, 4, 2),
-    (26, 4, 1),
-    (30, 4, 0),
-    (34, 4, 1),
-    (38, 4, 3),
-    (42, 6, 5),
-    (48, 4, 2),
-    (52, 4, 3),
-    (56, 4, 2),
-];
-
-/// The shades on their own (that come down for "Deal with it").
-const SHADES: usize = 21;
-
-/// "Wake me up"'s Zs, as 0.13.28's: when each comes (k), from where and how fast (in the emote's
-/// size, about its middle; measured, the same in every film of it).
-const ZS: [(f32, egui::Vec2, egui::Vec2); 5] = [
-    (0.12, vec2(0.304, -0.367), vec2(0.278, -0.448)),
-    (0.28, vec2(0.242, -0.403), vec2(0.17, -0.51)),
-    (1.40, vec2(0.242, -0.394), vec2(0.269, -0.439)),
-    (1.70, vec2(0.304, -0.358), vec2(0.295, -0.439)),
-    (1.88, vec2(0.233, -0.385), vec2(0.179, -0.51)),
-];
-
-/// The ones on the bar (the rest are a click away), as 0.13.28's: three of them move.
+/// The ones on the bar (the rest are a click away), smaller still, side by side in a film of their own; and the one that's on the button for all of them.
 pub const QUICK: [&str; 6] = ["gg", "nice", "rofl", "rage", "shades", "allin"];
+const ON_THE_BUTTON: &str = "laugh";
+const QUICK_FILM: &[u8] = include_bytes!("../../assets/casino/emotes/quick.mp4");
 
-/// How long one shows over a seat.
-pub const SHOW_S: f32 = 3.2;
+/// How long one shows over a seat: all of its story, and what it takes to come and to go.
+pub const SHOW_S: f32 = 3.7;
+const COMES_S: f32 = 0.10;
+const GOES_S: f32 = 0.42;
 
-/// How much bigger one that moves is than a sticker.
-const MOVING_SCALE: f32 = 1.1;
+/// How much bigger its picture is than what's asked for: there's room in it round whoever's there, for what flies off them.
+const ROOMY: f32 = 1.32;
 
-/// A sticker or one that moves, from what's sent (`e:gg`, `e:rofl`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Emote {
-    Sticker(usize),
-    Moving(usize),
-}
-
-pub fn which(emote: &str) -> Option<Emote> {
+/// Which one, from what's sent (`e:gg`).
+pub fn which(emote: &str) -> Option<usize> {
     let name = emote.strip_prefix("e:")?;
-    EMOTES.iter().position(|(n, _)| *n == name).map(Emote::Sticker).or_else(|| MOVING.iter().position(|(n, _)| *n == name).map(Emote::Moving))
+    EMOTES.iter().position(|(n, _)| *n == name)
 }
 
-pub fn wire(e: Emote) -> String {
-    match e {
-        Emote::Sticker(i) => format!("e:{}", EMOTES[i].0),
-        Emote::Moving(j) => format!("e:{}", MOVING[j].0),
+pub fn wire(i: usize) -> String {
+    format!("e:{}", EMOTES[i].0)
+}
+
+// ------------------------------------------------------------------ the films
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Film {
+    All,
+    Quick,
+    /// One of them, big, for whoever sent it (each time it's sent it begins at its beginning, so each has a film of its own).
+    One(usize, u64),
+}
+
+/// One that's on the screen.
+struct Live {
+    /// None: it can't be played.
+    reel: Option<Reel>,
+    tex: Option<TextureHandle>,
+    beat: Beat,
+    used: Instant,
+}
+
+/// Off the screen for this long, a film's let go of.
+const RESTS: Duration = Duration::from_millis(2_500);
+
+thread_local! {
+    static LIVE: RefCell<HashMap<Film, Live>> = RefCell::default();
+}
+
+/// What time it is in a film. By the clock alone it would be a picture up for one of the screen's frames here and for three there: a frame's drawn a little early
+/// or a little late, and a picture's only two of them long (or one). So it goes on evenly, by how long the frames have been taking, and only leans toward the clock.
+#[derive(Clone, Copy, Debug)]
+struct Beat {
+    at: f64,
+    clock: f64,
+    /// How long a frame's been taking, and of how many that's been seen.
+    frame: f64,
+    seen: u32,
+}
+
+impl Beat {
+    fn new() -> Beat {
+        Beat { at: f64::MIN, clock: f64::MIN, frame: 0.0, seen: 0 }
+    }
+
+    /// `clock` seconds in, by the clock.
+    fn on(&mut self, clock: f64) -> f64 {
+        let gone = clock - self.clock;
+        // (Asked again in the same frame: a second page has it too.)
+        if (0.0..0.002).contains(&gone) {
+            return self.at;
+        }
+        self.clock = clock;
+        if !(0.0..0.1).contains(&gone) || (clock - self.at).abs() > 0.05 {
+            self.at = clock;
+            return clock;
+        }
+        // (The first few count for as much as each other, and a new one for less and less.)
+        self.seen += 1;
+        self.frame += (gone - self.frame) * (1.0 / f64::from(self.seen)).max(0.1);
+        let even = self.at + self.frame;
+        self.at = (even + (clock - even) * 0.08).max(self.at);
+        self.at
     }
 }
 
-fn words(e: Emote) -> &'static str {
-    match e {
-        Emote::Sticker(i) => EMOTES[i].1,
-        Emote::Moving(j) => MOVING[j].1,
+impl Live {
+    fn open(film: Film) -> Live {
+        let bytes = match film {
+            Film::All => ALL,
+            Film::Quick => QUICK_FILM,
+            Film::One(i, _) => FILMS[i],
+        };
+        let reel = Reel::open(bytes).inspect_err(|e| tracing::warn!("an emote's film doesn't open: {}", e.words())).ok();
+        Live { reel, tex: None, beat: Beat::new(), used: Instant::now() }
+    }
+
+    /// The picture that's up `at` seconds in (the one before it, on its way; none before the first).
+    fn picture(&mut self, ctx: &egui::Context, at: f64) -> Option<TextureId> {
+        self.used = Instant::now();
+        let reel = self.reel.as_ref()?;
+        let n = reel.number(self.beat.on(at));
+        let (size, tex) = (reel.size(), &mut self.tex);
+        reel.want(n, |rgba| {
+            let image = ColorImage::from_rgba_premultiplied(size, rgba);
+            match tex {
+                Some(t) => t.set(image, TextureOptions::LINEAR),
+                None => *tex = Some(ctx.load_texture("emote", image, TextureOptions::LINEAR)),
+            }
+        });
+        self.tex.as_ref().map(|t| t.id())
     }
 }
 
-/// Sticker `i` drawn in `r`.
-pub fn draw(p: &egui::Painter, ctx: &egui::Context, i: usize, r: Rect, tint: Color32) {
-    let (cx, cy) = ((i % 6) as f32, (i / 6) as f32);
-    let uv = Rect::from_min_max(pos2(cx / 6.0, cy / 3.0), pos2((cx + 1.0) / 6.0, (cy + 1.0) / 3.0));
-    let px = ((r.width() * 6.0).max(384.0) as u32).min(1152);
-    pics::part(p, ctx, "emotes", uv, r, px, tint);
+/// `film`'s picture `at` seconds in. It's asked for again with the next frame, for as long as it's shown. (Those on the bar are always there, and so is the table
+/// they're at: sixty frames a second for them, whatever the screen can do. A wait has a frame's time taken off it.)
+fn picture(ctx: &egui::Context, film: Film, at: f64) -> Option<TextureId> {
+    if film == Film::Quick { ctx.request_repaint_after(Duration::from_millis(33)) } else { ctx.request_repaint() }
+    LIVE.with_borrow_mut(|live| {
+        live.retain(|f, l| *f == film || l.used.elapsed() < RESTS);
+        live.entry(film).or_insert_with(|| Live::open(film)).picture(ctx, at)
+    })
 }
 
-/// The moving ones' sheet, made for pictures about `base` across (one texture for the whole
-/// act, whatever it grows to: from the size it settles at). None while it's still being read.
-fn sheet(ctx: &egui::Context, base: f32) -> Option<egui::TextureHandle> {
-    pics::tex(ctx, "emotes-anim", ((base * 8.0).max(512.0) as u32).min(1792))
+/// Lets go of those that have gone off the screen (told now and then, whether any are on it or not).
+pub fn rest() {
+    LIVE.with_borrow_mut(|live| live.retain(|_, l| l.used.elapsed() < RESTS));
 }
 
-/// Picture `i` of the moving ones' sheet, `size` across about `c`, turned `turn` (radians,
-/// clockwise), from the sheet made for `base`. False while the sheet's still being read.
-fn picture(p: &egui::Painter, ctx: &egui::Context, i: usize, c: Pos2, size: f32, base: f32, turn: f32, tint: Color32) -> bool {
-    let (x, y) = ((i % 8) as f32, (i / 8) as f32);
-    let uv = Rect::from_min_max(pos2(x / 8.0, y / 8.0), pos2((x + 1.0) / 8.0, (y + 1.0) / 8.0));
-    let Some(t) = sheet(ctx, base) else { return false };
-    let mut m = egui::Mesh::with_texture(t.id());
-    m.add_rect_with_uv(Rect::from_center_size(c, vec2(size, size)), uv, tint);
-    if turn != 0.0 {
-        m.rotate(Rot2::from_angle(turn), c);
+/// The graphics card was opened again, with nothing on it.
+pub fn forget() {
+    LIVE.with_borrow_mut(|live| live.values_mut().for_each(|l| l.tex = None));
+}
+
+/// Seconds since the first of them was looked at. (Not egui's own time: each of the casino's pages has that to itself, and a film's the same on all of them.)
+fn clock() -> f64 {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    START.elapsed().as_secs_f64() / slower()
+}
+
+/// How many times slower they go than they should: once. (Development builds: `PYR_DEV_SLOW=2`, to film them with `dev_film`, which takes more time than a frame has, and
+/// play that twice as fast.)
+fn slower() -> f64 {
+    #[cfg(debug_assertions)]
+    {
+        static SLOWER: LazyLock<f64> = LazyLock::new(|| std::env::var("PYR_DEV_SLOW").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0));
+        *SLOWER
     }
+    #[cfg(not(debug_assertions))]
+    1.0
+}
+
+/// Tile `i` of `film`, which has `across` by `down` of them, in `r`: wherever they've got to by now, all of them go round for as long as anybody looks.
+fn tile(p: &egui::Painter, ctx: &egui::Context, film: Film, (across, down): (usize, usize), i: usize, r: Rect, tint: Color32) {
+    let Some(tex) = picture(ctx, film, clock()) else { return };
+    let (x, y) = ((i % across) as f32, (i / across) as f32);
+    let (w, h) = (1.0 / across as f32, 1.0 / down as f32);
+    let mut m = egui::Mesh::with_texture(tex);
+    m.add_rect_with_uv(r, Rect::from_min_size(pos2(x * w, y * h), vec2(w, h)), tint);
     p.add(Shape::mesh(m));
-    true
 }
 
-/// An emote over a seat at `at`, `k` seconds after it came: a pop, a bounce, a float up, gone
-/// (one that moves: its act, after the same pop and before the same fade). (Anything else is
-/// drawn as it came: an emoji or a word, as before.)
-pub fn pop(p: &egui::Painter, ctx: &egui::Context, emote: &str, at: Pos2, k: f32, size: f32) {
+/// Emote `i`, small, in the menu.
+fn small(p: &egui::Painter, ctx: &egui::Context, i: usize, r: Rect, tint: Color32) {
+    tile(p, ctx, Film::All, ALL_IN, i, r, tint);
+}
+
+/// One of those on the bar.
+fn quick(p: &egui::Painter, ctx: &egui::Context, name: &str, r: Rect, tint: Color32) {
+    let all = QUICK.len() + 1;
+    let i = QUICK.iter().position(|q| *q == name).unwrap_or(all - 1);
+    tile(p, ctx, Film::Quick, (all, 1), i, r, tint);
+}
+
+// ------------------------------------------------------------------ over a seat
+
+/// An emote over a seat at `at`, `k` seconds after it came (`came`: when that was, as a number of its own): it pops up, does what it does, floats up a little and
+/// is gone. (Anything else is drawn as it came: an emoji or a word, as before.)
+pub fn pop(p: &egui::Painter, ctx: &egui::Context, emote: &str, came: u64, at: Pos2, k: f32, size: f32) {
+    let k = k / slower() as f32;
     if !(0.0..SHOW_S).contains(&k) {
         return;
     }
-    let fade = (1.0 - (k - (SHOW_S - 0.6)).max(0.0) / 0.6).clamp(0.0, 1.0);
-    let lift = 26.0 * (k / SHOW_S);
-    let c = at - vec2(0.0, lift);
-    let grow = ease_back((k / 0.38).min(1.0));
+    let fade = (1.0 - (k - (SHOW_S - GOES_S)).max(0.0) / GOES_S).clamp(0.0, 1.0);
+    let c = at - vec2(0.0, 26.0 * (k / SHOW_S));
     match which(emote) {
-        Some(Emote::Sticker(i)) => {
-            // (A little bounce after landing, then it breathes.)
-            let bob = if k > 0.38 { 1.0 + 0.05 * ((k - 0.38) * 9.0).sin() * (-(k - 0.38) * 2.2).exp() } else { 1.0 };
-            let s = size * grow.max(0.05) * bob;
-            radial(p, c, s * 0.75, col::GOLD.gamma_multiply(0.28 * fade), Color32::TRANSPARENT);
-            draw(p, ctx, i, Rect::from_center_size(c, vec2(s, s)), Color32::WHITE.gamma_multiply(fade));
-        }
-        Some(Emote::Moving(j)) => {
-            // (A tenth bigger than a sticker, glow and all: their pictures leave more room round
-            // them. Measured: 111.7 px where a sticker's 101.6.)
-            let s = size * MOVING_SCALE * grow.max(0.05);
-            radial(p, c, s * 0.75, col::GOLD.gamma_multiply(0.28 * fade), Color32::TRANSPARENT);
-            act(p, ctx, j, k, c, s, size * MOVING_SCALE, fade);
+        Some(i) => {
+            let grow = ease_back((k / 0.32).min(1.0)).max(0.05);
+            radial(p, c, size * 0.78 * grow, col::GOLD.gamma_multiply(0.26 * fade), Color32::TRANSPARENT);
+            // (Its first picture's asked for as it comes, and is there with the frame after.)
+            if let Some(tex) = picture(ctx, Film::One(i, came), f64::from(k - COMES_S).max(0.0)) {
+                let r = Rect::from_center_size(c, egui::Vec2::splat(size * ROOMY * grow));
+                p.image(tex, r, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE.gamma_multiply(fade));
+            }
         }
         None => {
             p.circle_filled(c, size * 0.3, Color32::from_black_alpha((160.0 * fade) as u8));
@@ -185,296 +269,28 @@ pub fn pop(p: &egui::Painter, ctx: &egui::Context, emote: &str, at: Pos2, k: f32
     }
 }
 
-/// A number from 0 to 1 for little thing `i`'s `k`th choice (the same every frame, everywhere).
-fn rnd(i: u32, k: u32) -> f32 {
-    let mut x = i.wrapping_mul(0x9e37_79b1) ^ k.wrapping_mul(0x85eb_ca77) ^ 0x2545_f491;
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x2c1b_3c6d);
-    x ^= x >> 12;
-    x = x.wrapping_mul(0x297a_2d39);
-    x ^= x >> 15;
-    x as f32 / u32::MAX as f32
+/// A number for one that came at `at` to `seat`, that no other has: the film it plays in is its own.
+pub fn came(seat: usize, at: Instant) -> u64 {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let mut h = std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default().build_hasher();
+    (seat, at).hash(&mut h);
+    h.finish()
 }
 
-/// Little things given out one every `every` seconds from `from` on (until `until`), each living
-/// `life`: for each one about at `k`, its number and how far through its life it is (0 to 1).
-fn spray(k: f32, from: f32, until: f32, every: f32, life: f32) -> impl Iterator<Item = (u32, f32)> {
-    let k0 = k - from;
-    let last = if k0 < 0.0 { -1 } else { ((k0.min(until - from)) / every).floor() as i64 };
-    let first = ((k0 - life) / every).ceil().max(0.0) as i64;
-    (first..=last).filter_map(move |n| {
-        let age = (k0 - n as f32 * every) / life;
-        (0.0..1.0).contains(&age).then_some((n as u32, age))
-    })
-}
-
-/// How much of a little thing shows at `age` (0 to 1 through its life): in quickly, out slowly.
-fn shows(age: f32) -> f32 {
-    (age / 0.12).min(1.0) * (1.0 - ((age - 0.55) / 0.45).max(0.0))
-}
-
-fn with_alpha(c: Color32, a: f32) -> Color32 {
-    let [r, g, b, _] = c.to_array();
-    Color32::from_rgba_unmultiplied(r, g, b, (a.clamp(0.0, 1.0) * 255.0) as u8)
-}
-
-const TEAR: Color32 = Color32::from_rgb(0x74, 0xcb, 0xf6);
-const STEAM: Color32 = Color32::from_rgb(0xf0, 0xf0, 0xf0);
-const SMOKE: Color32 = Color32::from_rgb(0x96, 0x96, 0x96);
-const BILL: Color32 = Color32::from_rgb(0x4c, 0xa6, 0x5a);
-const COIN: Color32 = Color32::from_rgb(0xf2, 0xc2, 0x3e);
-
-/// A little thing thrown at `v` (face sizes a second) from `from`, falling at `g`, `t` seconds on.
-fn thrown(from: Pos2, v: egui::Vec2, g: f32, t: f32, s: f32) -> Pos2 {
-    from + (v * t + vec2(0.0, 0.5 * g * t * t)) * s
-}
-
-/// Moving one `j`'s act `k` seconds in, about `c`, `s` across (settling at `base`), faded to
-/// `fade`. Each as 0.13.28 plays it (filmed there at 60 frames a second and fitted picture by
-/// picture: `rebuild/measured/emotes.md`); its little things (tears, steam, sparks...) as many,
-/// as big, where and as fast as 0.13.28's, though not the very same ones.
-fn act(p: &egui::Painter, ctx: &egui::Context, j: usize, k: f32, c: Pos2, s: f32, base: f32, fade: f32) {
-    let (first, count, _) = MOVES[j];
-    let tint = Color32::WHITE.gamma_multiply(fade);
-    let loop_at = |fps: f32| first + (k * fps) as usize % count;
-    let face = |i: usize, at: Pos2, size: f32, turn: f32| {
-        picture(p, ctx, i, at, size, base, turn, tint);
-    };
-    let dot = |at: Pos2, r: f32, color: Color32, a: f32| p.circle_filled(at, r, with_alpha(color, a * fade));
-    match MOVING[j].0 {
-        "rofl" => {
-            // Rolling: tipping side to side and back, hopping as it goes, tears coming off its
-            // eyes (over its face, a few falling away).
-            let a = TAU * 1.3 * k;
-            let at = c + vec2(0.092 * s * a.sin(), -0.0386 * s * (2.0 * a).sin().abs());
-            let turn = 0.417 * a.sin();
-            face(loop_at(6.0), at, s, turn);
-            let rot = Rot2::from_angle(turn);
-            for (n, age) in spray(k, 0.12, SHOW_S, 0.085, 0.7) {
-                let side = if n % 2 == 0 { -1.0 } else { 1.0 };
-                let eye = at + rot * vec2(side * (0.12 + 0.08 * rnd(n, 3)), -0.09) * s;
-                let v = vec2(side * (0.15 + 0.25 * rnd(n, 1)), -(0.1 + 0.25 * rnd(n, 2)));
-                dot(thrown(eye, v, 1.2, age * 0.7, s), s * 0.018, TEAR, shows(age));
-            }
+/// The emotes lately at a blackjack, craps or baccarat table, each over the seat it came from
+/// (`seat_at`).
+pub fn pops(p: &egui::Painter, ctx: &egui::Context, list: &[(TableGame, u64, u8, String, Instant)], game: TableGame, table: u64, size: f32, seat_at: impl Fn(u8) -> Pos2) {
+    for (g, t, seat, e, at) in list {
+        if *g == game && *t == table {
+            pop(p, ctx, e, came(usize::from(*seat), *at), seat_at(*seat), at.elapsed().as_secs_f32(), size);
         }
-        "river" => {
-            // Sobbing (a little shake), tears running from its eyes down its face and off it.
-            let at = c + vec2(0.012 * s * (TAU * 7.0 * k).sin(), 0.0);
-            face(loop_at(4.0), at, s, 0.0);
-            for (n, age) in spray(k, 0.08, SHOW_S, 0.075, 0.85) {
-                let side = if n % 2 == 0 { -1.0 } else { 1.0 };
-                let eye = at + vec2(side * (0.1 + 0.05 * rnd(n, 1)), -0.03) * s;
-                let v = vec2(side * 0.03 * rnd(n, 2), 0.05 + 0.1 * rnd(n, 3));
-                dot(thrown(eye, v, 1.4, age * 0.85, s), s * 0.016, TEAR, shows(age));
-            }
-        }
-        "mindblown" => {
-            // Shocked, cracking, the blast (it shakes and jumps, a gold ring goes out), burnt out
-            // and smoking.
-            let i = first
-                + match k {
-                    k if k < 0.55 => 0,
-                    k if k < 0.92 => 1,
-                    k if k < 1.5 => 2,
-                    _ => 3,
-                };
-            let mut at = c;
-            if (0.92..1.58).contains(&k) {
-                at.x += 0.031 * s * (TAU * 6.74 * k).sin();
-            }
-            if (0.92..1.44).contains(&k) {
-                at.y -= 0.036 * s * (PI * (k - 0.92) / 0.52).sin();
-            } else if (1.44..1.61).contains(&k) {
-                at.y += 0.012 * s * (PI * (k - 1.44) / 0.17).sin();
-            }
-            face(i, at, s, 0.0);
-            if (0.92..1.53).contains(&k) {
-                let u = (k - 0.92) / 0.61;
-                p.circle_stroke(at, s * (0.48 + 0.985 * (k - 0.92)), Stroke::new((0.025 * s).max(1.5), with_alpha(col::GOLD, 0.75 * (1.0 - u) * fade)));
-            }
-            for (n, age) in spray(k, 1.85, SHOW_S, 0.45, 0.8) {
-                let t = age * 0.8;
-                let from = at + vec2((rnd(n, 1) - 0.55) * 0.26 * s, -0.45 * s);
-                let to = from + vec2((rnd(n, 2) - 0.5) * 0.28 * s * t, -0.28 * s * t);
-                dot(to, s * (0.055 + 0.06 * t), SMOKE, 0.55 * shows(age));
-            }
-        }
-        "rage" => {
-            // Fuming: shaking, swelling a little, steam pouring off the top of its head.
-            let grow = 1.0 + (0.05 * k).min(0.06);
-            let drift = if k < 0.9 { 0.0224 } else { 0.0224 - 0.0493 * ((k - 0.9) / 1.5).min(1.0) };
-            let at = c + vec2(0.0245 * s * (TAU * 6.2 * k).sin(), drift * s);
-            for (n, age) in spray(k, 0.1, SHOW_S, 0.1, 0.55) {
-                let t = age * 0.55;
-                let from = at + vec2((rnd(n, 1) - 0.5) * 0.56 * s, -0.4 * s);
-                let to = from + vec2((rnd(n, 2) - 0.5) * 0.28 * s * t, -0.63 * s * t);
-                dot(to, s * (0.035 + 0.03 * rnd(n, 3)), STEAM, 0.62 * shows(age));
-            }
-            face(loop_at(7.0), at, s * grow, 0.0);
-        }
-        "shades" => {
-            // Deal with it: a smirk, then the shades come down and stay on.
-            let landed = 1.133;
-            if k < landed {
-                face(first + (k * 3.0) as usize % 2, c, s, 0.0);
-                if k >= 0.455 {
-                    let u = ((k - 0.455) / (landed - 0.455)).clamp(0.0, 1.0);
-                    let a = ((k - 0.455) / 0.21).min(1.0);
-                    picture(p, ctx, SHADES, c - vec2(0.0, 0.902 * s * (1.0 - u * u)), s, base, 0.0, Color32::WHITE.gamma_multiply(fade * a));
-                }
-            } else {
-                let bump = if k < landed + 0.12 { 0.008 * s * (PI * (k - landed) / 0.12).sin() } else { 0.0 };
-                face(first + 2, c + vec2(0.0, bump), s, 0.0);
-            }
-        }
-        "rain" => {
-            // Making it rain: bills and coins coming down round its head.
-            face(loop_at(5.0), c, s, 0.0);
-            for (n, age) in spray(k, 0.05, SHOW_S, 0.085, 0.6) {
-                let t = age * 0.6;
-                let x = (rnd(n, 1) - 0.5) * 1.0;
-                let from = c + vec2(x, -0.55 - 0.12 * rnd(n, 2)) * s;
-                let at = from + vec2(x * 0.35 * t, 0.5 * t) * s;
-                let a = shows(age);
-                if n % 3 == 0 {
-                    dot(at, s * 0.026, COIN, a);
-                } else {
-                    let turn = Rot2::from_angle((rnd(n, 3) - 0.5) * 3.0 + t * (rnd(n, 4) - 0.5) * 8.0);
-                    let (w, h) = (0.062 * s, 0.03 * s);
-                    let pts = [vec2(-w, -h), vec2(w, -h), vec2(w, h), vec2(-w, h)].map(|d| at + turn * (d * 0.5)).to_vec();
-                    p.add(Shape::convex_polygon(pts, with_alpha(BILL, a * fade), Stroke::NONE));
-                }
-            }
-        }
-        "fire" => {
-            // On fire: an orange blaze round it, flickering bigger and smaller, sparks going up.
-            let grow = 1.0 + 0.03 * (TAU * 3.0 * k).sin();
-            radial(p, c, s * 0.6, Color32::from_rgb(0xff, 0x8c, 0x26).gamma_multiply(0.33 * fade), Color32::TRANSPARENT);
-            face(loop_at(4.0), c, s * grow, 0.0);
-            for (n, age) in spray(k, 0.05, SHOW_S, 0.035, 0.4) {
-                let t = age * 0.4;
-                let from = c + vec2((rnd(n, 1) - 0.5) * 0.9, -0.3 - 0.25 * rnd(n, 2)) * s;
-                let to = from + vec2((rnd(n, 3) - 0.5) * 0.2 * t, -(0.7 + 0.45 * rnd(n, 4)) * t) * s;
-                let color = if rnd(n, 5) < 0.5 { Color32::from_rgb(0xff, 0x8c, 0x2a) } else { Color32::from_rgb(0xff, 0xd2, 0x5c) };
-                dot(to, s * (0.012 + 0.008 * rnd(n, 6)), color, shows(age));
-            }
-        }
-        "dance" => {
-            // The victory dance: swaying and hopping to the beat, notes going up over its head.
-            let a = TAU * 1.1 * k;
-            let at = c + vec2(0.08 * s * a.sin(), -0.07 * s * (2.0 * a).sin().abs());
-            face(first + (k * 2.2) as usize % count, at, s, 0.12 * a.sin());
-            for (n, age) in spray(k, 0.13, SHOW_S, 0.28, 0.7) {
-                let t = age * 0.7;
-                let from = c + vec2(-0.17 + 0.3 * rnd(n, 1), -0.41) * s;
-                let to = from + vec2((rnd(n, 2) - 0.5) * 0.15 * t + 0.015 * (t * 7.0 + rnd(n, 3) * 6.0).sin(), -0.5 * t) * s;
-                p.text(to, Align2::CENTER_CENTER, "♪", theme::bold_font(s * 0.16), with_alpha(col::GOLD2, shows(age) * fade));
-            }
-        }
-        "clown" => {
-            // A clown: honking its nose (rocking a little as it does).
-            let i = loop_at(3.0);
-            let turn = if i == first + 1 { 0.054 * (TAU * 2.0 * k + 0.19).sin() } else { 0.0 };
-            face(i, c, s, turn);
-        }
-        "fish" => {
-            // A fish out of water: flopping from side to side, splashing.
-            let a = TAU * 0.9 * k;
-            let at = c + vec2(0.0, -0.1207 * s * (2.0 * a).sin().abs());
-            face(loop_at(5.0), at, s, 0.35 * a.sin());
-            for (n, age) in spray(k, 0.15, SHOW_S, 0.07, 0.3) {
-                let side = if rnd(n, 0) < 0.4 { -1.0 } else { 1.0 };
-                let from = at + vec2(-0.2 + 0.6 * rnd(n, 1), 0.35) * s;
-                let v = vec2(side * (0.3 + 0.3 * rnd(n, 2)), -(0.2 + 0.3 * rnd(n, 3)));
-                dot(thrown(from, v, 2.0, age * 0.3, s), s * 0.016, TEAR, shows(age));
-            }
-        }
-        "popcorn" => {
-            // Watching the show: eating popcorn, a piece hopping out of the box now and then.
-            face(loop_at(3.0), c, s, 0.0);
-            for (n, age) in spray(k, 0.3, SHOW_S, 0.4, 0.35) {
-                let from = c + vec2(-0.28 + 0.12 * (rnd(n, 1) - 0.5), -0.03) * s;
-                let v = vec2((rnd(n, 2) - 0.5) * 0.3, -(0.3 + 0.2 * rnd(n, 3)));
-                let at = thrown(from, v, 1.5, age * 0.35, s);
-                dot(at, s * 0.021, Color32::from_rgb(0xff, 0xf4, 0xd8), shows(age));
-                dot(at + vec2(0.006, 0.006) * s, s * 0.011, Color32::from_rgb(0xf6, 0xc8, 0x6a), shows(age));
-            }
-        }
-        "salty" => {
-            // Salty: shaking salt out (its spout low on the left), then arms crossed.
-            let i = loop_at(1.6);
-            let pouring = i - first < 2;
-            let turn = if pouring { 0.125 + 0.125 * (TAU * 8.0 * k).sin() } else { 0.0 };
-            face(i, c, s, turn);
-            if pouring {
-                for (n, age) in spray(k, 0.0, SHOW_S, 0.045, 0.4) {
-                    let from = c + vec2(-0.33 + 0.08 * (rnd(n, 1) - 0.5), 0.28) * s;
-                    let v = vec2(-(0.05 + 0.25 * rnd(n, 2)), 0.1 + 0.25 * rnd(n, 3));
-                    dot(thrown(from, v, 1.0, age * 0.4, s), s * (0.009 + 0.004 * rnd(n, 4)), Color32::WHITE, shows(age));
-                }
-            }
-        }
-        "sleep" => {
-            // Wake me up: breathing slowly, Zs drifting up off the top of its head, two and then
-            // three of them, as 0.13.28's (the same ones every time: born when, where, how fast).
-            let grow = 1.0 + 0.0245 * (TAU * 0.6 * k).sin();
-            face(loop_at(1.5), c, s * grow, 0.0);
-            for (born, from, v) in ZS {
-                let age = (k - born) / 1.15;
-                if !(0.0..1.0).contains(&age) {
-                    continue;
-                }
-                let at = c + (from + v * (k - born)) * s;
-                let a = (age / 0.07).min(1.0) * ((1.0 - age) / 0.25).min(1.0);
-                let font = theme::bold_font(s * 0.15 * (0.55 + 0.45 * (age / 0.18).min(1.0)));
-                p.text(at, Align2::CENTER_CENTER, "Z", font, with_alpha(Color32::from_rgb(0xb0, 0xc4, 0xde), a * fade));
-            }
-        }
-        "chicken" => {
-            // Chicken: running from side to side, a hop at every step, bits of feather flying.
-            let run = TAU * 0.8 * k;
-            let at = c + vec2(0.1786 * s * run.sin(), -0.042 * s * (TAU * 3.0 * k).sin().abs());
-            face(loop_at(6.0), at, s, 0.0);
-            let back = if run.cos() > 0.0 { -1.0 } else { 1.0 };
-            for (n, age) in spray(k, 0.2, SHOW_S, 0.19, 0.3) {
-                let from = at + vec2((rnd(n, 1) - 0.5) * 0.3, 0.1 + 0.2 * rnd(n, 2)) * s;
-                let v = vec2(back * (0.8 + 0.4 * rnd(n, 3)), -0.2 * rnd(n, 4));
-                let to = thrown(from, v, 0.5, age * 0.3, s);
-                let color = if rnd(n, 5) < 0.6 { Color32::from_rgb(0xd6, 0x99, 0x4d) } else { Color32::from_rgb(0xb8, 0x3a, 0x26) };
-                let turn = Rot2::from_angle(rnd(n, 6) * 6.0 + age * 5.0);
-                let (w, h) = (0.04 * s, 0.016 * s);
-                let pts: Vec<Pos2> = (0..8)
-                    .map(|q| {
-                        let ang = q as f32 / 8.0 * TAU;
-                        to + turn * vec2(ang.cos() * w * 0.5, ang.sin() * h * 0.5)
-                    })
-                    .collect();
-                p.add(Shape::convex_polygon(pts, with_alpha(color, shows(age) * fade), Stroke::NONE));
-            }
-        }
-        _ => face(first, c, s, 0.0),
     }
-}
-
-/// A moving one standing still (its picture in the picker), or acting (hovered: its act from
-/// where the pop ends, round and round).
-fn still_or_acting(p: &egui::Painter, ctx: &egui::Context, j: usize, r: Rect, acting: bool, tint: Color32) {
-    if acting {
-        let k = 0.38 + (ctx.input(|i| i.time) as f32) % (SHOW_S - 0.6);
-        act(p, ctx, j, k, r.center(), r.width(), r.width(), 1.0);
+    if list.iter().any(|(g, t, .., at)| *g == game && *t == table && at.elapsed().as_secs_f32() < SHOW_S) {
         ctx.request_repaint();
-    } else {
-        picture(p, ctx, MOVES[j].0 + MOVES[j].2, r.center(), r.width(), r.width(), 0.0, tint);
     }
 }
 
-/// Any emote in `r` in the picker or on the bar.
-fn draw_any(p: &egui::Painter, ctx: &egui::Context, e: Emote, r: Rect, hot: bool, tint: Color32) {
-    match e {
-        Emote::Sticker(i) => draw(p, ctx, i, r, tint),
-        Emote::Moving(j) => still_or_acting(p, ctx, j, r, hot, tint),
-    }
-}
+// ------------------------------------------------------------------ to send one
 
 /// How far it is from one on the bar to the next, each `size` big.
 const NEXT: f32 = 6.0;
@@ -485,24 +301,24 @@ pub fn fit(room: f32, size: f32) -> Option<usize> {
     (n >= 1.0).then(|| (n as usize - 1).min(QUICK.len()))
 }
 
-/// The emote bar: `quick` of the quick ones, and More (all of them). What was picked, if anything (at
+/// The emote bar: `room` of the quick ones, and More (all of them). What was picked, if anything (at
 /// most one every so often, so nobody floods the table).
-pub fn bar(ui: &mut egui::Ui, at: Pos2, size: f32, quick: usize, id: &str, last: &mut Option<Instant>) -> Option<String> {
+pub fn bar(ui: &mut egui::Ui, at: Pos2, size: f32, room: usize, id: &str, last: &mut Option<Instant>) -> Option<String> {
     let ctx = ui.ctx().clone();
     let p = ui.painter().clone();
     let ready = ready(last);
     let mut picked = None;
     let mut x = at.x;
-    for name in QUICK.iter().take(quick) {
+    for name in QUICK.iter().take(room) {
         let Some(e) = which(&format!("e:{name}")) else { continue };
         let r = Rect::from_min_size(pos2(x, at.y), vec2(size, size));
         x += size + NEXT;
         let resp = ui.interact(r, ui.id().with((id, name)), Sense::click());
         let hot = resp.hovered() && ready;
         p.rect_filled(r, theme::r(12), if hot { Color32::from_white_alpha(34) } else { Color32::from_white_alpha(12) });
-        let grow = if hot { 1.08 } else { 0.92 };
-        draw_any(&p, &ctx, e, Rect::from_center_size(r.center(), r.size() * grow), hot, if ready { Color32::WHITE } else { Color32::from_white_alpha(110) });
-        if resp.on_hover_text(words(e)).clicked() && ready {
+        let grow = 1.16 + 0.22 * ctx.animate_bool_with_time(resp.id.with("hot"), hot, 0.12);
+        quick(&p, &ctx, name, Rect::from_center_size(r.center(), r.size() * grow), if ready { Color32::WHITE } else { Color32::from_white_alpha(110) });
+        if resp.on_hover_text(EMOTES[e].1).clicked() && ready {
             picked = Some(wire(e));
         }
     }
@@ -522,7 +338,7 @@ pub fn bar(ui: &mut egui::Ui, at: Pos2, size: f32, quick: usize, id: &str, last:
     picked
 }
 
-/// One button for them all (where a table's controls leave no room for the bar): a sticker that
+/// One button for them all (where a table's controls leave no room for the bar): one of them, that
 /// opens them all.
 pub fn button(ui: &mut egui::Ui, r: Rect, id: &str, last: &mut Option<Instant>) -> Option<String> {
     let ctx = ui.ctx().clone();
@@ -532,8 +348,8 @@ pub fn button(ui: &mut egui::Ui, r: Rect, id: &str, last: &mut Option<Instant>) 
     let hot = resp.hovered();
     p.rect_filled(r, theme::r(14), if hot { Color32::from_white_alpha(36) } else { Color32::from_white_alpha(16) });
     p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, if hot { col::GOLD } else { col::GOLD_DARK }), StrokeKind::Inside);
-    let s = r.height().min(r.width()) * if hot { 0.98 } else { 0.86 };
-    draw(&p, &ctx, 0, Rect::from_center_size(r.center(), vec2(s, s)), if ready { Color32::WHITE } else { Color32::from_white_alpha(110) });
+    let s = r.height().min(r.width()) * (1.14 + 0.12 * ctx.animate_bool_with_time(resp.id.with("hot"), hot, 0.12));
+    quick(&p, &ctx, ON_THE_BUTTON, Rect::from_center_size(r.center(), vec2(s, s)), if ready { Color32::WHITE } else { Color32::from_white_alpha(110) });
     let resp = resp.on_hover_text("Emotes: send one to the table");
     let picked = grid(&resp, id, ready, egui::RectAlign::TOP_END).map(wire);
     if picked.is_some() {
@@ -547,57 +363,68 @@ fn ready(last: &Option<Instant>) -> bool {
     last.is_none_or(|t| t.elapsed() > Duration::from_millis(1_200))
 }
 
-/// All of them, big, in a menu opened from `resp` (the stickers, then the ones that move); the
-/// one clicked.
-fn grid(resp: &egui::Response, id: &str, ready: bool, align: egui::RectAlign) -> Option<Emote> {
+/// How big one is in the menu, and what's between two.
+const CELL: f32 = 70.0;
+const BETWEEN: f32 = 6.0;
+
+/// How many beside each other in the menu, on a page `wide`: all eight that are in a row of the film, or as many as leave no row half empty.
+fn across(wide: f32) -> usize {
+    if wide >= 8.0 * (CELL + BETWEEN) + 60.0 { 8 } else { 4 }
+}
+
+/// All of them, moving, in a menu opened from `resp`; the one clicked.
+fn grid(resp: &egui::Response, id: &str, ready: bool, align: egui::RectAlign) -> Option<usize> {
     let ctx = resp.ctx.clone();
     let mut picked = None;
+    let n = across(ctx.content_rect().width());
+    let cell = if n == 8 { CELL } else { CELL * 0.8 };
     super::menus::under(resp, align, |ui| {
-        let mut section = |ui: &mut egui::Ui, title: &str, list: Vec<Emote>, grid_id: &str| {
-            super::menus::title(ui, title);
-            egui::Grid::new((id, grid_id)).spacing(vec2(6.0, 6.0)).show(ui, |ui| {
-                for (n, e) in list.into_iter().enumerate() {
-                    let (cell, resp) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::click());
-                    let hot = resp.hovered();
-                    ui.painter().rect_filled(cell, theme::r(10), if hot { Color32::from_rgb(92, 60, 30) } else { Color32::from_white_alpha(10) });
-                    if hot {
-                        super::look::gold_rim(ui.painter(), cell, 10.0, 1.25, 0.8);
-                    }
-                    draw_any(ui.painter(), &ctx, e, cell.shrink(if hot { 1.0 } else { 5.0 }), hot, if ready { Color32::WHITE } else { Color32::from_white_alpha(120) });
-                    if resp.on_hover_text(words(e)).clicked() && ready {
-                        picked = Some(e);
-                        ui.close();
-                    }
-                    if n % 6 == 5 {
-                        ui.end_row();
-                    }
+        super::menus::title(ui, "Emotes");
+        egui::Grid::new((id, "emote-grid")).spacing(vec2(BETWEEN, BETWEEN)).show(ui, |ui| {
+            for (i, (_, words)) in EMOTES.iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(vec2(cell, cell), Sense::click());
+                let hot = resp.hovered();
+                let k = ctx.animate_bool_with_time(resp.id.with("hot"), hot, 0.12);
+                ui.painter().rect_filled(r, theme::r(10), super::mix(Color32::from_white_alpha(10), Color32::from_rgb(92, 60, 30), k));
+                if hot {
+                    super::look::gold_rim(ui.painter(), r, 10.0, 1.25, 0.8);
                 }
-            });
-        };
-        section(ui, "Emotes", (0..EMOTES.len()).map(Emote::Sticker).collect(), "emote-grid");
-        section(ui, "Moving", (0..MOVING.len()).map(Emote::Moving).collect(), "moving-grid");
+                small(ui.painter(), &ctx, i, r.expand(cell * (0.08 + 0.10 * k)), if ready { Color32::WHITE } else { Color32::from_white_alpha(120) });
+                if resp.on_hover_text(*words).clicked() && ready {
+                    picked = Some(i);
+                    ui.close();
+                }
+                if i % n == n - 1 {
+                    ui.end_row();
+                }
+            }
+        });
     });
     picked
 }
 
-/// The moving ones' pictures read before they're wanted (at a table, for its emotes `size`
-/// across), so the first one sent shows whole at once. (Better than 0.13.28, whose first one
-/// at a table showed its tears and glow without its face for a second.)
-pub fn get_ready(ctx: &egui::Context, size: f32) {
-    let _ = sheet(ctx, size);
-}
-
-/// The emotes lately at a blackjack, craps or baccarat table, each over the seat it came from
-/// (`seat_at`).
-pub fn pops(p: &egui::Painter, ctx: &egui::Context, list: &[(TableGame, u64, u8, String, Instant)], game: TableGame, table: u64, size: f32, seat_at: impl Fn(u8) -> Pos2) {
-    get_ready(ctx, size);
-    for (g, t, seat, e, at) in list {
-        if *g == game && *t == table {
-            pop(p, ctx, e, seat_at(*seat), at.elapsed().as_secs_f32(), size);
-        }
+/// The gallery's page of them (development only): all of them as they are in the menu, and as big as over a seat.
+pub fn gallery(ui: &mut egui::Ui) {
+    let (ctx, p) = (ui.ctx().clone(), ui.painter().clone());
+    let at = ui.max_rect().min + vec2(16.0, 16.0);
+    let t = ctx.input(|i| i.time);
+    for i in 0..EMOTES.len() {
+        let r = Rect::from_min_size(at + vec2((i % 8) as f32 * 76.0, (i / 8) as f32 * 76.0), vec2(CELL, CELL));
+        p.rect_filled(r, theme::r(10), Color32::from_white_alpha(10));
+        small(&p, &ctx, i, r.expand(CELL * 0.08), Color32::WHITE);
     }
-    if list.iter().any(|(g, t, .., at)| *g == game && *t == table && at.elapsed().as_secs_f32() < SHOW_S) {
-        ctx.request_repaint();
+    for (j, name) in QUICK.iter().chain([&ON_THE_BUTTON]).enumerate() {
+        let r = Rect::from_min_size(at + vec2(j as f32 * 52.0, 316.0), vec2(46.0, 46.0));
+        p.rect_filled(r, theme::r(12), Color32::from_white_alpha(12));
+        quick(&p, &ctx, name, r.expand(46.0 * 0.08), Color32::WHITE);
+    }
+    // (Four at a time, the next four each time they've been gone through.)
+    let round = f64::from(SHOW_S) + 0.3;
+    let first = (t / round) as usize * 4;
+    for j in 0..4 {
+        let i = (first + j) % EMOTES.len();
+        pop(&p, &ctx, &wire(i), (first + j) as u64, at + vec2(720.0 + (j % 2) as f32 * 230.0, 140.0 + (j / 2) as f32 * 230.0), (t % round) as f32, 150.0);
+        p.text(at + vec2(720.0 + (j % 2) as f32 * 230.0, 240.0 + (j / 2) as f32 * 230.0), Align2::CENTER_CENTER, EMOTES[i].1, theme::font(12.0), col::MUTED);
     }
 }
 
@@ -607,41 +434,132 @@ mod tests {
 
     #[test]
     fn every_name_is_its_own() {
-        let mut names: Vec<&str> = EMOTES.iter().map(|e| e.0).chain(MOVING.iter().map(|e| e.0)).collect();
-        let n = names.len();
+        let mut names: Vec<&str> = EMOTES.iter().map(|e| e.0).collect();
         names.sort();
         names.dedup();
-        assert_eq!(names.len(), n);
-        for e in (0..EMOTES.len()).map(Emote::Sticker).chain((0..MOVING.len()).map(Emote::Moving)) {
+        assert_eq!(names.len(), 32);
+        for e in 0..EMOTES.len() {
             assert_eq!(which(&wire(e)), Some(e));
             // (the server takes at most sixteen characters)
             assert!(wire(e).chars().count() <= 16);
         }
-        for q in QUICK {
+        for q in QUICK.iter().chain([&ON_THE_BUTTON]) {
             assert!(which(&format!("e:{q}")).is_some(), "{q}");
         }
     }
 
+    /// What older Pyrs send and can show, name for name: a sticker of 0.13.2's or one of 0.13.23's that move. None's been lost, and there's none they don't know.
     #[test]
-    fn the_pictures_fit_the_sheet() {
-        let mut next = 0;
-        for (first, count, still) in MOVES {
-            assert_eq!(first, next, "in order, none missed");
-            assert!(still < count);
-            next = first + count + usize::from(first == 18);
+    fn older_pyrs_have_every_one() {
+        let theirs = "laugh cry cool wow angry think nice love rich gg allin aces sob lol boss badbeat bag king rofl river mindblown rage shades rain fire dance clown fish popcorn salty sleep chicken";
+        let mut theirs: Vec<&str> = theirs.split(' ').collect();
+        let mut ours: Vec<&str> = EMOTES.iter().map(|e| e.0).collect();
+        theirs.sort();
+        ours.sort();
+        assert_eq!(ours, theirs);
+    }
+
+    /// Every one of them moves, sixty pictures a second, for just as long as is made for it over a seat; none has a seam where its end meets its beginning; none has
+    /// anything cut off at its edges that isn't there on purpose; and none's ever off the screen altogether.
+    #[test]
+    fn they_all_move_smoothly() {
+        let film = |bytes: &'static [u8]| {
+            let reel = Reel::open(bytes).unwrap();
+            let n = reel.number(reel.long() - 1e-4) + 1;
+            (reel, n)
+        };
+        let get = |reel: &Reel, n: u64| -> Vec<u8> {
+            reel.want(n, |_| ());
+            let t0 = Instant::now();
+            loop {
+                let mut got = None;
+                assert!(reel.want(n, |p| got = Some(p.to_vec())));
+                if let Some(p) = got {
+                    return p;
+                }
+                assert!(t0.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_micros(300));
+            }
+        };
+        // How far two pictures are from each other: the dots' differences, on the whole.
+        let apart = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| u64::from(a.abs_diff(*b))).sum::<u64>() as f64 / a.len() as f64;
+        for (i, (name, _)) in EMOTES.iter().enumerate() {
+            let (reel, n) = film(FILMS[i]);
+            assert_eq!(n, 192, "{name}");
+            assert!((reel.long() - 3.2).abs() < 0.01 && reel.long() + f64::from(COMES_S) <= f64::from(SHOW_S - 0.3), "{name}: {}", reel.long());
+            let mut was = get(&reel, n - 1);
+            let mut steps = Vec::new();
+            for k in 0..n {
+                let now = get(&reel, n + k);
+                let there = now.chunks_exact(4).filter(|d| d[3] > 128).count() as f64 / (now.len() / 4) as f64;
+                assert!(there > 0.06, "{name}: hardly there {k} pictures in ({there:.3})");
+                steps.push(apart(&was, &now));
+                was = now;
+            }
+            // (Nothing stands still for longer than a blink, and going round is a step like any other.)
+            let mut all = steps.clone();
+            all.sort_by(f64::total_cmp);
+            let usual = all[all.len() / 2];
+            assert!(usual > 0.15, "{name} hardly moves: {usual:.3}");
+            let round = steps[steps.len() - 2..].iter().chain(&steps[1..3]).fold(0.0f64, |a, b| a.max(*b));
+            assert!(steps[0] <= round * 1.8 + 1.0, "{name} jumps as it goes round: {:.2}, where it's {round:.2} just before and after", steps[0]);
+            let still = steps.iter().fold((0, 0), |(run, longest), s| if *s < 0.02 { (run + 1, longest.max(run + 1)) } else { (0, longest) }).1;
+            assert!(still <= 6, "{name} stands still for {still} pictures");
         }
-        assert_eq!(next, 60);
-        assert_eq!(SHADES, 21);
+        for (bytes, tiles) in [(ALL, ALL_IN), (QUICK_FILM, (QUICK.len() + 1, 1))] {
+            let (reel, n) = film(bytes);
+            let [w, h] = reel.size();
+            assert_eq!((n, w % tiles.0, h % tiles.1, w / tiles.0), (192, 0, 0, h / tiles.1), "square ones, as many as there are");
+        }
+    }
+
+    /// A screen's frames aren't quite even, and each picture's up for as many of them as the next: two at a hundred and twenty a second, one at sixty.
+    #[test]
+    fn each_picture_is_up_as_long_as_the_next() {
+        for (rate, each) in [(120.0, 2), (60.0, 1)] {
+            let mut beat = Beat::new();
+            let mut jitter = 7u32;
+            let mut ups = Vec::new();
+            let (mut last, mut up) = (u64::MAX, 0);
+            for f in 0..(rate as usize * 6) {
+                // (Each up to a millisecond and a half early or late.)
+                jitter = jitter.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let clock = 0.0061 + f as f64 / rate + (f64::from(jitter >> 16) / 65_535.0 - 0.5) * 0.003;
+                let n = (beat.on(clock) * 60.0) as u64;
+                // (Two pages ask, in the same frame.)
+                assert_eq!((beat.on(clock + 0.0004) * 60.0) as u64, n);
+                if n == last {
+                    up += 1;
+                } else {
+                    ups.push(up);
+                    (last, up) = (n, 1);
+                }
+                assert!((beat.at - clock).abs() < 0.012, "it keeps to the clock");
+            }
+            let odd = ups[8..].iter().filter(|u| **u != each).count();
+            assert!(odd <= ups.len() / 25, "{rate}: {odd} of {} pictures", ups.len());
+        }
+        // Looked at again after a while away, it's where the clock is.
+        let mut beat = Beat::new();
+        beat.on(1.0);
+        assert_eq!(beat.on(9.0), 9.0);
+        assert_eq!(beat.on(0.0), 0.0);
+    }
+
+    /// Two of the same, sent a moment apart, or by two people: each has its own film, and keeps it.
+    #[test]
+    fn each_thats_sent_begins_at_its_beginning() {
+        let t = Instant::now();
+        assert_eq!(came(3, t), came(3, t));
+        assert_ne!(came(3, t), came(4, t));
+        assert_ne!(came(3, t), came(3, t + Duration::from_millis(1)));
     }
 
     #[test]
-    fn little_things_come_and_go() {
-        // nothing before it starts; one born every `every`, each gone after `life`
-        assert_eq!(spray(0.05, 0.1, 9.0, 0.1, 0.5).count(), 0);
-        let alive: Vec<_> = spray(1.0, 0.0, 9.0, 0.1, 0.5).collect();
-        assert!((4..=6).contains(&alive.len()), "{alive:?}");
-        assert!(alive.iter().all(|(_, a)| (0.0..1.0).contains(a)));
-        // none born after `until`
-        assert!(spray(3.0, 0.0, 1.0, 0.1, 0.5).next().is_none());
+    fn the_menu_fits_the_page() {
+        assert_eq!([2400.0, 700.0, 660.0, 480.0].map(across), [8, 8, 4, 4]);
+        for n in [8, 4] {
+            assert_eq!(EMOTES.len() % n, 0, "no row's half empty");
+        }
     }
 }

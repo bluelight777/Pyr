@@ -60,6 +60,12 @@ impl eframe::App for Gallery {
             });
             return;
         }
+        // (`emotes`: all of them, as they are in the menu, on the bar, and over a seat, four at a time.)
+        if self.which == "emotes" {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(0x10, 0x3e, 0x30))).show(ctx, crate::casino::emotes::gallery);
+            ctx.request_repaint();
+            return;
+        }
         // (`menus`: what drops down from the casino's buttons, a few of them open.)
         if self.which == "menus" {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(0x14, 0x4a, 0x30))).show(ctx, crate::casino::menus::gallery);

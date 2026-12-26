@@ -1991,7 +1991,7 @@ impl PyrApp {
         }
         let seat = v.seats[me].as_ref();
         let broke = v.tourney.is_none() && seat.is_some_and(|x| x.stack == 0 && x.pending == 0 && !x.in_hand);
-        // Emotes, bottom left: as many of the quick ones as there's room for, and all eighteen behind +.
+        // Emotes, bottom left: as many of the quick ones as there's room for, and all of them behind +.
         if let Some(quick) = crate::casino::emotes::fit(for_emotes(bar.width(), z, broke), 46.0)
             && let Some(e) = crate::casino::emotes::bar(ui, pos2(bar.left() + EDGE, bar.bottom() - 62.0), 46.0, quick, "poker-emotes", &mut self.poker.emote_last)
         {
@@ -2350,9 +2350,9 @@ impl PyrApp {
 
     /// Emotes, big over the face of whoever sent them (a sticker, or an older Pyr's emoji).
     fn emotes(&self, p: &egui::Painter, ctx: &egui::Context, lay: &Layout, t: &TableLive) {
-        crate::casino::emotes::get_ready(ctx, 120.0 * lay.k);
         for (seat, e, at) in t.emotes.iter().filter(|w| w.0 < lay.n) {
-            crate::casino::emotes::pop(p, ctx, e, lay.seat(*seat) + vec2(0.0, -34.0 * lay.k), ago(*at), 120.0 * lay.k);
+            let came = crate::casino::emotes::came(*seat, *at);
+            crate::casino::emotes::pop(p, ctx, e, came, lay.seat(*seat) + vec2(0.0, -34.0 * lay.k), ago(*at), 120.0 * lay.k);
         }
     }
 

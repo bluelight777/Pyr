@@ -3,7 +3,7 @@
 //! every shuffle (this Pyr adds a seed to each hand it's dealt into, and checks the dealer's
 //! seed against its promise when the hand is over).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 use pyr_poker::cards::Card;

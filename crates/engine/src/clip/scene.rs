@@ -15,7 +15,7 @@ use crate::video::codec::DecodedFrame;
 use crate::{Engine, Shared};
 
 /// A film that's part of Pyr.
-struct Own(&'static [u8]);
+pub(super) struct Own(pub(super) &'static [u8]);
 
 impl Bytes for Own {
     fn len(&self) -> u64 {

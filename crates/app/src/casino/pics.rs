@@ -19,8 +19,6 @@ const PICS: &[(&str, &[u8])] = pics![
     "floor",
     "dragon-lair",
     "bonfire",
-    "emotes",
-    "emotes-anim",
     "table-poker",
     "table-blackjack",
     "table-baccarat",
@@ -406,6 +404,7 @@ fn tex_at(ctx: &egui::Context, name: &str, size: u32) -> Option<TextureHandle> {
         {
             *swept = Some(now);
             c.retain(|_, slot| !slot.unused(now));
+            super::emotes::rest();
         }
     }
     match c.get_mut(&key) {

@@ -1,0 +1,116 @@
+//! Development builds: a film of the window as it draws it, each of its frames (`PYR_DEV_FILM=<folder>`). Photographed from outside, a window that draws a hundred and twenty
+//! frames a second comes to twenty.
+//!
+//! A file called `go` in the folder starts it: how many seconds, and which part of the window (left, top, how wide and how high, in the screen's dots): `5 0 0 1200 900`. Its
+//! pictures are written once it's over, `0000.jpg` and on, and after them `when.txt`: when each was drawn, in milliseconds from the first.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Event, UserData, ViewportCommand};
+
+/// A picture on its way to being small: when it was drawn, how big it is, and its dots.
+type Raw = (f64, [usize; 2], Vec<u8>);
+
+struct Film {
+    since: Instant,
+    long: Duration,
+    part: [usize; 4],
+    /// Asked for and not come yet.
+    due: usize,
+    to: mpsc::Sender<Raw>,
+}
+
+#[derive(Default)]
+struct Kept {
+    looked: Option<Instant>,
+    film: Option<Film>,
+}
+
+fn dir() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| std::env::var_os("PYR_DEV_FILM").map(PathBuf::from)).as_ref()
+}
+
+/// At the start of each of the window's frames.
+pub fn step(ctx: &egui::Context) {
+    static KEPT: Mutex<Kept> = Mutex::new(Kept { looked: None, film: None });
+    let Some(dir) = dir() else { return };
+    let Ok(mut kept) = KEPT.lock() else { return };
+    if kept.film.is_none() {
+        if kept.looked.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+            return;
+        }
+        kept.looked = Some(Instant::now());
+        ctx.request_repaint_after(Duration::from_millis(120));
+        let Ok(go) = std::fs::read_to_string(dir.join("go")) else { return };
+        let _ = std::fs::remove_file(dir.join("go"));
+        let n: Vec<f64> = go.split_whitespace().filter_map(|w| w.parse().ok()).collect();
+        let [secs, x, y, w, h] = n[..] else { return };
+        kept.film = Some(Film { since: Instant::now(), long: Duration::from_secs_f64(secs), part: [x, y, w, h].map(|v| v as usize), due: 0, to: small(dir.clone()) });
+    }
+    let Some(film) = &mut kept.film else { return };
+    let came: Vec<(f64, Arc<egui::ColorImage>)> = ctx.input(|i| {
+        let shot = |e: &Event| match e {
+            Event::Screenshot { user_data, image, .. } => user_data.data.as_ref().and_then(|d| d.downcast_ref::<f64>()).map(|t| (*t, image.clone())),
+            _ => None,
+        };
+        i.raw.events.iter().filter_map(shot).collect()
+    });
+    for (t, image) in came {
+        film.due = film.due.saturating_sub(1);
+        let [x, y, w, h] = film.part;
+        let (w, h) = (w.min(image.size[0].saturating_sub(x)), h.min(image.size[1].saturating_sub(y)));
+        let mut dots = Vec::with_capacity(w * h * 3);
+        for row in 0..h {
+            dots.extend(image.pixels[(y + row) * image.size[0] + x..][..w].iter().flat_map(|c| [c.r(), c.g(), c.b()]));
+        }
+        let _ = film.to.send((t, [w, h], dots));
+    }
+    if film.since.elapsed() < film.long {
+        let t = film.since.elapsed().as_secs_f64() * 1000.0;
+        film.due += 1;
+        ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(t)));
+        ctx.request_repaint();
+    } else if film.due == 0 || film.since.elapsed() > film.long + Duration::from_secs(3) {
+        // (Its sender goes with it, and that's the end of the pictures for whoever makes them small.)
+        kept.film = None;
+    } else {
+        ctx.request_repaint();
+    }
+}
+
+/// Makes pictures small as they come, several at a time, and writes them all once there are no more.
+fn small(dir: PathBuf) -> mpsc::Sender<Raw> {
+    let (to, from) = mpsc::channel::<Raw>();
+    let (from, done, left) = (Arc::new(Mutex::new(from)), Arc::new(Mutex::new(Vec::<(f64, Vec<u8>)>::new())), Arc::new(AtomicUsize::new(8)));
+    for _ in 0..8 {
+        let (from, done, left, dir) = (from.clone(), done.clone(), left.clone(), dir.clone());
+        std::thread::spawn(move || {
+            loop {
+                let got = from.lock().ok().and_then(|f| f.recv().ok());
+                let Some((t, [w, h], dots)) = got else { break };
+                let mut jpeg = Vec::new();
+                if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 94).encode(&dots, w as u32, h as u32, image::ExtendedColorType::Rgb8).is_ok()
+                    && let Ok(mut d) = done.lock()
+                {
+                    d.push((t, jpeg));
+                }
+            }
+            if left.fetch_sub(1, Ordering::AcqRel) == 1
+                && let Ok(mut d) = done.lock()
+            {
+                d.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let first = d.first().map_or(0.0, |p| p.0);
+                for (i, (_, jpeg)) in d.iter().enumerate() {
+                    let _ = std::fs::write(dir.join(format!("{i:04}.jpg")), jpeg);
+                }
+                let when: String = d.iter().map(|(t, _)| format!("{:.2}\n", t - first)).collect();
+                let _ = std::fs::write(dir.join("when.txt"), when);
+            }
+        });
+    }
+    to
+}
