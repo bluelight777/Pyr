@@ -12,6 +12,22 @@ don't trail a frame behind as one drawn in the window would. Both integrations c
 after egui-winit's `handle_platform_output`. Until the app has set any, nothing's different.
 `crates/app/examples/cursor.rs` asks Windows what its pointer is then, without the mouse.
 
+## The window opens where it was left (0.16.29)
+
+`src/place.rs`: the app says where its window goes in the screens' own pixels, and whether it's maximized (`place::open`), and both
+integrations put it there once it's made, before it's first shown (`place::put`). Windows shows a window as it's maximized, to be seen yet
+or not, so it's cloaked meanwhile. The app's side: `crates/app/src/place.rs`.
+
+## A page at a size of its own (0.16.29)
+
+`src/inner.rs`: the casino can be drawn bigger than the rest of the window (Blue, Dec 24: "Make an option to scale Pyr Casino's UI"). A
+page like that is a window to egui, one shown inside a pass, with its own pixels per point, so its letters and pictures are made for the
+pixels they're going on; but it has no window of the system's: what's drawn on it is handed back to the app, which puts it in its place.
+Both integrations' `render_immediate_viewport` ask `inner::render` first; `EpiIntegration::update` calls `inner::settle` on the app's
+output (the textures that changed while the page was drawn go first, nobody makes a window of it); and `wake_for_repaints` leaves its
+requests to whoever drew it. The app's side, and its tests: `crates/app/src/casino/size.rs`. (0.16.31: up to four of them, `inner::MOST`, one after another in
+the same pass: two or four of the casino's games at once, `crates/app/src/casino/split.rs`.)
+
 ## The graphics card goes away, and the window stays (0.16.24)
 
 A graphics card can go away under a window: its driver's restarted or updated, Windows takes it back, or

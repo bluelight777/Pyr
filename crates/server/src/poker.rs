@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use parking_lot::Mutex;
+use pyr_poker::avatars;
 use pyr_poker::net::{LeaderRow, PrizeView, RecordView, Role, StaffLog, StaffMember, StaffView, TableId, TableRef, ToApp, ToServer, TourneyId};
 use pyr_poker::levels;
 use pyr_poker::progress::{self, COSMETICS, Kind, Record};
@@ -33,7 +34,8 @@ pub mod props;
 
 /// The most tables a server keeps, and that one person can have made at once.
 pub const MAX_TABLES: usize = 40;
-pub const MAX_TABLES_EACH: usize = 3;
+/// (As many as the casino can show beside each other, 0.16.31.)
+pub const MAX_TABLES_EACH: usize = 4;
 /// A table nobody (no person) has sat at or watched for this long is closed.
 pub const EMPTY_CLOSE_MS: u64 = 30 * 60 * 1000;
 
@@ -213,6 +215,8 @@ impl Poker {
             felt: rec.felt.clone(),
             chip_set: rec.chip_set.clone(),
             frame: rec.frame.clone(),
+            avatar: Some(rec.avatar.clone()),
+            flushes: Some(rec.flushes),
             unlocked: rec.unlocked().iter().map(|c| c.id.to_string()).collect(),
             role: Self::role(hub, uid),
             mmr: rec.rating.mmr.round() as u32,
@@ -231,7 +235,7 @@ impl Poker {
     }
 
     fn look(rec: &Record) -> Look {
-        Look { level: rec.level(), card_back: rec.card_back.clone(), frame: rec.frame.clone(), hide_title: rec.hide_title }
+        Look { level: rec.level(), card_back: rec.card_back.clone(), frame: rec.frame.clone(), hide_title: rec.hide_title, avatar: rec.avatar.clone() }
     }
 
     /// Someone's look changed: every table they sit at (poker, tournaments, blackjack,
@@ -288,6 +292,11 @@ impl Poker {
 
     /// The home server's fingerprint (Brethren of Blood's, or a test's).
     fn home(hub: &Hub) -> Option<[u8; 32]> {
+        // (Development builds: a server of one's own can be it, to see the casino's staff pages.)
+        #[cfg(debug_assertions)]
+        if std::env::var_os("PYR_DEV_HOME").is_some() {
+            return Some(hub.fingerprint);
+        }
         hub.poker.home_for_tests.get().copied().or_else(gm::home)
     }
 
@@ -536,7 +545,7 @@ impl Poker {
         match msg {
             ToServer::Lobby => {
                 let tables = st.rooms.values().map(|r| r.summary()).collect();
-                Ok(Some(ToApp::Lobby { tables, me: self.me(hub, st, uid) }))
+                Ok(Some(ToApp::Lobby { tables, me: self.me(hub, st, uid), face: Self::face(hub) }))
             }
             ToServer::Create { name, rules, bots, buy_in, who } => {
                 if st.rooms.len() >= MAX_TABLES {
@@ -547,6 +556,7 @@ impl Poker {
                 }
                 let id = self.next_id.fetch_add(1, Ordering::Relaxed);
                 let mut room = Room::new(id, &name, uid, rules, buy_in)?;
+                room.made_beside(st.rooms.values(), self.wall());
                 // The ones picked by name first, so that none of them is taken by an "anyone".
                 let named = |seat: usize| who.iter().find(|(s, _)| *s == seat).map(|(_, n)| n.as_str());
                 let (picked, anyone): (Vec<_>, Vec<_>) = bots.into_iter().partition(|(seat, _)| named(*seat).is_some());
@@ -562,6 +572,12 @@ impl Poker {
             ToServer::Watch { table } => Ok(Some(Self::dress(hub, room!(table).watch(uid)))),
             ToServer::Ratings => Ok(Some(ToApp::Ratings { rows: Self::ladder(hub) })),
             ToServer::Unwatch { table } => {
+                // (Down for a bot's seat, and gone before it was free: that's not sitting down. They'd be dealt in where they aren't looking. Their chips
+                // go back to them.)
+                if st.room(table).is_some_and(|r| r.is_coming(uid)) {
+                    let out = room!(table).stand(uid, now)?;
+                    self.flush(hub, st, table, out);
+                }
                 if let Some(r) = st.room_mut(table) {
                     r.unwatch(uid);
                 }
@@ -705,6 +721,18 @@ impl Poker {
                 let gains = progress::Gains { chips, ..Default::default() }.view(0);
                 Ok(Some(ToApp::Record { me: Self::view(hub, uid, &rec, st.held(uid)), gains: Some(gains) }))
             }
+            // (0.16.29) Who they play poker as: anyone, from the start; or themselves again.
+            ToServer::Equip { id } if id.starts_with(avatars::EQUIP) => {
+                let key = &id[avatars::EQUIP.len()..];
+                if !key.is_empty() && avatars::playable(key).is_none() {
+                    return Err("there's nobody called that to play as on this server's Pyr".into());
+                }
+                let (mut rec, held) = hub.db.poker_record(uid);
+                rec.avatar = key.into();
+                hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
+                self.relook(hub, st, uid, &Self::look(&rec), now);
+                Ok(Some(ToApp::Record { me: Self::view(hub, uid, &rec, st.held(uid)), gains: None }))
+            }
             ToServer::Equip { id } => {
                 let (mut rec, held) = hub.db.poker_record(uid);
                 let c = COSMETICS.iter().find(|c| c.id == id).ok_or("there's no such look")?;
@@ -718,6 +746,8 @@ impl Poker {
                     Kind::Felt => rec.felt = id,
                     Kind::Chips => rec.chip_set = id,
                     Kind::Frame => rec.frame = id,
+                    // (It's their own Pyr that shows them cards in it: there's nothing to keep, or to show anybody.)
+                    Kind::Deck => {}
                 }
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
                 // Where they're sitting, their seat shows it now: a card back picked at a table
@@ -1070,9 +1100,11 @@ impl Poker {
                     return Err("only whoever made the table can close it".into());
                 }
                 let out = room.close();
-                // Told while it's still there (its audience), then gone.
-                self.flush(hub, st, table, out);
+                // Told while it's still there (its audience), then gone; and only then are its chips given back. (While it was there they were counted as at it
+                // too: on the record as both, they came back once more when the server was next started.)
+                self.flush(hub, st, table, Output { msgs: out.msgs, ..Default::default() });
                 st.rooms.remove(&table);
+                self.flush(hub, st, table, Output { effects: out.effects, ..Default::default() });
                 Ok(None)
             }
             ToServer::Tourneys => Ok(Some(ToApp::Tourneys { list: st.tourneys.values().map(|t| t.summary(uid)).collect() })),
@@ -1255,7 +1287,7 @@ impl Poker {
         for id in ids {
             let Some(r) = st.rooms.get_mut(&id) else { continue };
             r.unwatch(uid);
-            if r.seat_of(uid).is_some()
+            if (r.seat_of(uid).is_some() || r.is_coming(uid))
                 && let Ok(out) = r.stand(uid, now)
             {
                 self.flush(hub, st, id, out);
@@ -1352,7 +1384,7 @@ mod tests {
     fn chips_go_to_the_table_and_come_back() {
         let hub = hub();
         let p = &hub.poker;
-        let Some(ToApp::Lobby { tables, me }) = p.handle(&hub, "alice", false, ToServer::Lobby).unwrap() else { panic!() };
+        let Some(ToApp::Lobby { tables, me, .. }) = p.handle(&hub, "alice", false, ToServer::Lobby).unwrap() else { panic!() };
         assert!(tables.is_empty());
         assert_eq!(me.chips, progress::STARTING_CHIPS);
         let Some(ToApp::Snapshot { table }) = p
@@ -1376,9 +1408,40 @@ mod tests {
         p.gone(&hub, "alice");
         let (rec, held) = hub.db.poker_record("alice");
         assert_eq!((rec.chips, held), (progress::STARTING_CHIPS, 0));
+        // Closed with somebody sitting there: theirs again, once. (They were counted at the table still, and came back a second time as the server started.)
+        p.handle(&hub, "alice", false, ToServer::Sit { table: table.id, seat: 0, chips: 2000 }).unwrap();
         assert!(p.handle(&hub, "alice", false, ToServer::Close { table: table.id }).unwrap().is_none());
+        let (rec, held) = hub.db.poker_record("alice");
+        assert_eq!((rec.chips, held, hub.db.poker_return_held()), (progress::STARTING_CHIPS, 0, 0));
         let Some(ToApp::Lobby { tables, .. }) = p.handle(&hub, "alice", false, ToServer::Lobby).unwrap() else { panic!() };
         assert!(tables.is_empty());
+    }
+
+    /// Down for the seat of a bot that's in a hand: it's counted as at the table, and it's theirs again if they go before it's free.
+    #[test]
+    fn gone_before_the_bot_was_up() {
+        let hub = hub();
+        let p = &hub.poker;
+        let make = ToServer::Create { name: "Friday".into(), rules: Rules::holdem(10, 20, 6), bots: vec![(1, Level::Regular), (2, Level::Regular)], buy_in: BuyIn::default(), who: vec![] };
+        let Some(ToApp::Snapshot { table }) = p.handle(&hub, "alice", false, make).unwrap() else { panic!() };
+        let mut rng = SysRandom;
+        let mut now = 0;
+        while !p.state.lock().rooms[&table.id].view(Some("alice")).seats[1].as_ref().unwrap().in_hand {
+            now += 250;
+            p.state.lock().rooms.get_mut(&table.id).unwrap().tick(now, &mut rng);
+            assert!(now < 600_000);
+        }
+        p.handle(&hub, "bob", false, ToServer::Watch { table: table.id }).unwrap();
+        p.handle(&hub, "bob", false, ToServer::Sit { table: table.id, seat: 1, chips: 2000 }).unwrap();
+        // (A bot that's folded is up at once.)
+        let (rec, held) = hub.db.poker_record("bob");
+        assert_eq!((rec.chips, held), (progress::STARTING_CHIPS - 2000, 2000), "wherever they are, they're counted once");
+        if p.state.lock().rooms[&table.id].is_coming("bob") {
+            p.handle(&hub, "bob", false, ToServer::Unwatch { table: table.id }).unwrap();
+            let (rec, held) = hub.db.poker_record("bob");
+            assert_eq!((rec.chips, held), (progress::STARTING_CHIPS, 0));
+            assert!(!p.state.lock().rooms[&table.id].is_coming("bob"));
+        }
     }
 
     /// A card back picked while sitting at a table: everyone there sees it on that seat at once
@@ -1403,6 +1466,38 @@ mod tests {
         p.handle(&hub, "erin", false, ToServer::Equip { id: "back_ember".into() }).unwrap();
         assert_eq!(back_here("erin"), "back_ember");
         assert_eq!(back_here("someone-watching"), "back_ember");
+    }
+
+    /// (0.16.29) Somebody picks who they play as: it's on their seat for everybody at once, at the next table too, and gone again when they
+    /// play as themselves. Nobody that isn't there to be played as; a dealer deals.
+    #[test]
+    fn who_somebody_plays_as_is_seen_at_their_seat() {
+        let hub = hub();
+        let p = &hub.poker;
+        let Some(ToApp::Snapshot { table }) = p
+            .handle(&hub, "erin", false, ToServer::Create { name: "Late".into(), rules: Rules::holdem(10, 20, 6), bots: vec![(1, Level::Rookie)], buy_in: BuyIn::default(), who: vec![] })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let equip = |id: &str| p.handle(&hub, "erin", false, ToServer::Equip { id: id.into() });
+        let here = |who: &str, seat: usize| p.state.lock().rooms[&table.id].view(Some(who)).seats[seat].as_ref().unwrap().avatar.clone();
+        // (their record says there's a choice, though none's been made)
+        assert_eq!(Poker::view(&hub, "erin", &hub.db.poker_record("erin").0, 0).avatar.as_deref(), Some(""));
+        let Some(ToApp::Record { me, .. }) = equip("avatar_grandma").unwrap() else { panic!() };
+        assert_eq!(me.avatar.as_deref(), Some("grandma"));
+        p.handle(&hub, "erin", false, ToServer::Sit { table: table.id, seat: 0, chips: 2000 }).unwrap();
+        assert_eq!((here("erin", 0), here("someone-watching", 0)), ("grandma".into(), "grandma".into()));
+        equip("avatar_reaper").unwrap();
+        assert_eq!(here("someone-watching", 0), "reaper");
+        for nobody in ["avatar_nobody", "avatar_jade", "avatar_Grandma"] {
+            assert!(equip(nobody).is_err(), "{nobody}");
+        }
+        assert_eq!(here("erin", 0), "reaper");
+        // (a bot's is known by its name: nothing's sent)
+        assert_eq!(here("erin", 1), "");
+        equip("avatar_").unwrap();
+        assert_eq!((here("erin", 0), hub.db.poker_record("erin").0.avatar), (String::new(), String::new()));
     }
 
     #[test]
@@ -1724,6 +1819,24 @@ mod tests {
         assert_eq!(o.recent[0].what, "let Carol into the control room");
         assert_eq!(o.recent[1].what, format!("announced: \u{201c}{}\u{201d}", "x".repeat(280)));
         assert_eq!(o.log, 3 + 1);
+        // (0.16.31) Who has the front seat in the lobby: anybody there is to be, said with everybody's lobby; nobody's, and it's the casino's own again.
+        let face = |uid: &str| {
+            let Some(ToApp::Lobby { face, .. }) = p.handle(&hub, uid, false, ToServer::Lobby).unwrap() else { panic!() };
+            face
+        };
+        assert_eq!(face("pro"), "");
+        let Some(ToApp::Cms { res: CmsRes::Done { what } }) = cms("car", CmsReq::Face { key: "fox".into() }).unwrap() else { panic!() };
+        assert_eq!((what.as_str(), face("pro").as_str(), face("blue").as_str()), ("The Fox has the front seat in the lobby", "fox", "fox"));
+        assert!(cms("pro", CmsReq::Face { key: "shark".into() }).is_err() && cms("blue", CmsReq::Face { key: "jade".into() }).is_err(), "who may, and who may be");
+        assert_eq!(face("pro"), "fox");
+        let logged = |st: &str| hub.db.meta_json::<Vec<StaffLog>>(STAFF_LOG).unwrap_or_default().iter().filter(|l| l.what.contains(st)).count();
+        cms("blue", CmsReq::Face { key: "fox".into() }).unwrap();
+        assert_eq!(logged("The Fox has the front seat"), 1);
+        for own in ["", avatars::FACE] {
+            cms("blue", CmsReq::Face { key: own.into() }).unwrap();
+            assert_eq!(face("pro"), "");
+        }
+        assert_eq!(avatars::front_seat(&face("pro")).key, avatars::FACE);
         cms("blue", CmsReq::SetAccess { uid: "car".into(), on: false }).unwrap();
         assert!(cms("car", CmsReq::Overview).is_err());
         let Some(ToApp::StaffLogAll { log }) = p.handle(&hub, "blue", false, ToServer::StaffLogAll).unwrap() else { panic!() };

@@ -129,7 +129,7 @@ impl PyrApp {
             });
         // A little point on its left, towards the icon.
         let card = area.response.rect;
-        let y = icon.center().y.clamp(card.top() + 12.0, card.bottom() - 12.0);
+        let y = theme::within(icon.center().y, card.top() + 12.0, card.bottom() - 12.0);
         let tip = pos2(card.left() - 6.0, y);
         let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new(("server-card-point", &s.key))));
         p.add(egui::Shape::convex_polygon(vec![tip, pos2(card.left() + 1.0, y - 7.0), pos2(card.left() + 1.0, y + 7.0)], theme::ELEV(), Stroke::NONE));

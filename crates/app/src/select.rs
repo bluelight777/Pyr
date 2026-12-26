@@ -219,7 +219,7 @@ impl Selection {
         self.shown(chat)?.pieces.iter().find(|x| x.rect().contains(p))
     }
 
-    fn link_at(&self, chat: &Chat, p: Pos2) -> Option<String> {
+    pub fn link_at(&self, chat: &Chat, p: Pos2) -> Option<String> {
         self.piece_at(chat, p).and_then(|x| x.link_at(p)).map(str::to_string)
     }
 

@@ -363,7 +363,9 @@ impl PyrApp {
         let mut close = false;
         // (Settings is a big sheet of its own: see settings.rs.)
         let sheet = matches!(dialog, Dialog::Settings { .. });
-        let frame = if sheet { crate::settings::sheet_frame() } else { modal_frame() };
+        // (The casino's Keys are in the casino's look: it draws its own.)
+        let casino = matches!(dialog, Dialog::CasinoKeys(_));
+        let frame = if sheet { crate::settings::sheet_frame() } else if casino { crate::casino::look::bare() } else { modal_frame() };
         let mut modal = egui::Modal::new(egui::Id::new("dialog")).frame(frame).backdrop_color(Color32::from_black_alpha(170));
         let mut top = None;
         if was_create {

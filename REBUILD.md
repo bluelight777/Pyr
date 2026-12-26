@@ -673,7 +673,355 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
-0.16.28 (begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
+0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28):
+- **The Studio** (`app::studio`, `engine::studio`, `proto::made`): apps, plugins and skins made inside Pyr. Blue: "We want people to be able to make an app within
+  Pyr, we also want plugins that change the way Pyr functions. please show me a comp of what it could look like"; "make it make sense"; of the pictures,
+  "show me studio", "build it"; and "allow connect via mcp in the Studio". What people read is in `apps/STUDIO.md`.
+  - A project is a folder of text, pictures and sounds, with a file that says what it is and what it uses (`uses`). Nothing's downloaded to make one and nothing's
+    built: it runs as it's saved, beside its code (`desk`, `stage`).
+  - **An app** is a page (`index.html`) in the web view YouTube's videos have (`webview`: WebView2 on Windows, the PC's own Chromium on a screen of its own on
+    Linux). Pyr answers for its files; it has no internet but the sites it names, no files, no messages. What it gets is `pyr` in the page
+    (`studio/page.js`, `running`).
+  - **A plugin** is a script (`main.js`) run by QuickJS (quickjs-ng 0.18.0, built to WebAssembly by `plugins/script/build.sh`) inside the sandbox add-ons
+    have (`wasmi`): no way out but what Pyr asks it and what it answers. Buttons by the message box, lines in a message's menu, commands, a panel, the pings
+    (`plugins::places`, `plugins::scripts`). A call into it runs in slices and is stopped by the clock: fuel tells nothing true of an engine in an engine.
+  - **An AI of one's own comes in by one click** (`studio::ais`, `engine::studio::door`, `pyr-mcp`'s `studio_*` tools): a line on this PC alone, open while a
+    project is and the person has said so; that's the light. It works on the project that's open and has no way to name another. What a thing may
+    use it can only ask for; the person says yes, and the button to say it with wakes up only once the question's been seen. What's typed in the Studio comes to it
+    (`studio_listen`), it sees the app running (`studio_look`), and each change it makes has a way back.
+  - **Played together** (`proto::play`, `engine::play`, `PLAY_FEATURE`): the same app open on the Pyrs of people in a call. What it says goes with the call's
+    own keys, on a track of its own (`track::PLAY`): the server passes it on and can't read which app it is. Whoever's had it open longest is the host.
+  - **Try it with friends** (`studio::share`): what's being made, handed over as a file in a direct message; on their side a card that says what it can do and
+    that nobody has looked it over. Gone when it's closed.
+- **The Library** (`plugins::shelf`): Apps, Plugins, Installed, Studio, as Blue picked them from pictures. Apps on cards with their covers; plugins with a switch each,
+  what of Pyr they change lit up, and what they can and can't do beside them.
+  - What's made is a list of its own in the Library's (`Library::made`, in `index4.json`): a Pyr from before reads the rest as it did. The Keeper on pyr.gg signs
+    lists again, so **it has to be the new one first**, or it drops what it doesn't know of. Sent in, read by Firelit Games and listed as skins are.
+- The first things in it were made there: Trivia Night (played together in a call; its 112 questions were read through one by one), Polls, Remind Me and Quiet
+  Hours. (Trivia Night by the Studio's own tools for an AI, with me at the AI's end of the line, by hand.)
+- What a critical reading of it found (Dec 24), each with a test where it could have one: a file called `App.json` gave an app the internet (Windows takes it for the same
+  file: `made::windows_takes`); the AI could swap its question as the person was about to say yes; a page could fill the memory by talking, put anything
+  in what's copied, open links by itself or write to the disk without end; `pyr.say` wrote in the real channel from an app still being made; a plugin
+  could ping, or wake itself, without end.
+
+0.16.31 (begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
+- **The front seat's the control room's to give** (`CmsReq::Face`, `ToApp::Lobby::face`, `FRONT_SEAT_FEATURE`, `cms_face`). The Salamander was made the casino's face
+  by a release (0.16.30), and Blue: "You're telling me it takes you about 1 hour to move one character around?" Whoever's picked there is in the middle of the
+  Poker Room for everybody on the server who hasn't picked a character of their own, within seconds. Nobody picked, or
+  somebody this Pyr doesn't know: the casino's own (`avatars::FACE`).
+- **Several games at once** (`casino::split`). Blue, Dec 24, of a sheet of four I'd laid beside each other: "I like this, will I be able to open 4 games at
+  once?"; and in one click, "Yes, next Pyr". The Split button, beside Size on the lobby's bar, on a game's and on a poker table's, makes two of the casino's
+  page, or four: beside each other, or one over the other where a game's bigger that way (`places`). Each has all a page has: its own lobby, game or table,
+  its windows, its lists and its size. It's a pass of egui's inside Pyr's own for each (`size::page_at`, `eframe::inner`: up to four of them now, where there
+  was the one), with what egui keeps (`IdTypeMap`) its own too, so two lobbies don't scroll together.
+  - The one the pointer's on is the one I'm at, with gold round it: it has the keyboard, it's the one that's heard (`Engine::hush_games`), and what's told once
+    (a level, an achievement, a gift) is told there. Its state is `PyrApp::poker` as ever, so the rest of Pyr needn't know; the others' take its place for as
+    long as they're drawn (`lend`, `give_back`). While I'm writing on one it's that one till I click on another.
+  - Four poker tables, two machines, any mix. Blackjack, roulette, baccarat, craps and dominó have one table for me at a time (so has the house), so a second
+    page that goes there goes to the page that's there already (`same_place`).
+  - A round against the house is asked for on its word for the next (`commit`), and there's one of those at a time: a page takes its own rounds only
+    (`asked`), and one that has to wait a moment for the next word plays as soon as it's there (`Soon`). What's won on one page isn't in the chips on the one
+    beside it till it's been seen (`held_elsewhere`).
+  - A new page begins with **Pick a game** (`casino::pick`, `Tab::Games`): poker across the top, then every game by its picture. Four of the whole lobby was four
+    times my card and the Poker Room, and the games a long way down each. The way back from a game is to there, on a page that began there.
+  - My turn at a table I'm not looking at (poker, blackjack, dominó): YOUR TURN by what I'd bet with, its edge lit, and the chime, the one sound that's heard
+    from a page I'm not at (`Cue::calls_me`). Where there isn't room for all of them (each at least 600 by 420), those that fit are there under a strip that
+    says what's on each. The button's there where there's room for two.
+  - What my chips say is one truth on every page (`not_told`, `without_its_win`): a machine and the dominó table beside it were 6,600 apart, a level's chips.
+  - About sixty frames a second at the most (`size::BEAT`), whatever the screen can show: four pages take four times as long to lay out.
+  - Sit down on a second page is at another table (`tables_not_beside`), one of my own if there's none: "Blue's table 2" (`another_name`, `new_after`). Four of
+    mine at once (`MAX_TABLES_EACH`). Each of a server's tables has a dealer of its own while there are enough of them, and other bots (`Room::made_beside`):
+    side by side it was the same man at three.
+- **What a small page needed**, and a small window has too: Plinko's payouts always inside their buckets (they lay over each other. Blue: "put the numbers in the
+  boxes", "just make the numbers smaller": fewer signs and Anton, as big as the bucket takes, `plinko::narrow`), a slimmer panel and all of the board's width;
+  roulette's seats on one line where they're low; a machine's name clear of what its top prize is (`row::named`); baccarat's circles in a letter where the word
+  can't be read; the buy-ins of a Sit & Go all on their card; a bar's line cut at the end of a sentence; what's said over a head at the top of a table, and "+50",
+  off the bar; a countdown that isn't on a letter.
+- **A bot gets up for whoever wants its seat** (`Room::sit`, `POKER_BOT_SEATS_FEATURE`). The New table window had said so for months and it was never true. At
+  once if it isn't in the hand; if it is, they're down for it (`Coming`, their chips with them, `SeatView::coming`), and sit when the hand's over. Sit down in
+  the lobby finds a bot's seat when there's no empty one (`free_seat`, `seat_for_me`), and at a table I'm watching there's Sit down under it. Older Pyrs see the
+  bot go and somebody sit; on an older server it's all as it was.
+- Found on the way: whoever sat down where somebody had folded and left in the same hand paid what those had put in, and it was gone from the game
+  (`InHand::gone`, `a_seat_that_was_left_in_a_hand_costs_whoever_takes_it_nothing`). The hand I open from a table's list is shown at that table only. And what
+  happened at a seat stays with whoever it happened to (`TableLive::theirs`): sat down where a bot had just won, I had its chips floating up off me and its
+  words in my mouth.
+- **What two outside readers found** (Dec 25), each followed through the code before anything was touched, each with a test:
+  - Chips. A table closed with people at it gave them their chips back and left them counted as at it: the server's next start gave them once more
+    (`ToServer::Close`; it's told, gone, and only then paid back). Whoever sat down in the middle of a hand counted as having nothing there till the next was
+    dealt, and a server stopped before that kept what they'd brought (`Room::chips_of`). Folded, up and down again in the same seat with less, a table closed
+    paid what they'd had before (`Room::close`), and the rating took the difference for the hand's (`RateHand`, by `read_hand` now). All of it but the bots'
+    seats is older than this version.
+  - Every word on the screen was laid out afresh in every frame with two pages up (`epaint`'s `flush_cache` kept the last two passes' words; a frame is up to
+    five).
+  - The page whose round it is is drawn first (`split::first`): drawn before it, another's bar had the win on it while the reels were turning. A bet on one page
+    comes off what every page has aside (`less_the_bet`): a bet lost beside a slower round came out as "+100".
+  - What waits for the house's word (`split::Waiting`) goes with the game it's of; auto play waits for as long as it's on; and only a round, or the house's no to
+    one, frees the word (`CasinoLive::turns`: Ember Dragon asks after its dragon every eight seconds, and that did too).
+  - Pages there's no room for: my turn rings from them, a tournament's table opens where I can see it (`free_page`, `opens_here`), and a win nobody can see being
+    shown isn't waited for.
+  - Streamer mode's stage stays while there's a game on any page; the Bonfire's lit once whatever page I'm on; back on one page an old round isn't played over
+    again; after the graphics card's been opened anew the pages have their pictures; a volume set by a slider let go of on the next page is kept; two windows of
+    the same kind on two pages have a light each (`look::own`); a second table of somebody with a long name can be made (`a_table_of`); another server's casino is
+    left before one's opened.
+  - Down for a bot's seat and gone before it's up is not sitting down (`ToServer::Unwatch`), and a bot that's sent away meanwhile goes whoever was coming.
+- **Sharp, the deck everybody plays with** (`poker::sharp_deck`). Blue, an evening's poker after the Four Houses came out, with a picture of his hand (a mint jack
+  on black beside a dark six on ivory, both of clubs): "These look really really good and I want them as a deck I can earn/buy. But it's hard to know what I have
+  cause the cards are so non traditional. I want good looking cards, but easy to read as well as a poker player." Of two looks drawn on that very picture he took
+  what's between them ("go with this", "beautiful"): A's fat corner, a rank a quarter of the card high with its suit as wide under it, and B's pips and
+  double-ended royals. One white, one gold, and **one colour a suit on every card it's on** (`a_suit_is_one_colour_on_every_card`). Small cards, in a seat or
+  a hand's story, are their corner alone, half as big again. In a deck of four colours the royals of diamonds are dressed in blue.
+  - **The Four Houses are won**: a pot with a flush in every one of the four suits (`Record::flushes`, `Achievement` "four_houses", `COSMETICS` "deck_houses",
+    the first of a new `Kind::Deck`). Game Masters can give them. Whoever had them on sees Sharp till they're theirs; Classic is everybody's as it was
+    (`cards::Faces`, kept in the settings: which deck I see cards in is my own Pyr's business). The Looks page has the three of them, with the four suits lit
+    as they're won.
+  - Its pictures: `rebuild/tools/cards/sharp` (from the Four Houses' own paintings; nothing new was generated).
+- **Gary the Shark**, from the land Down Under (`avatars`, key "shark" as ever). Blue: "name him Gary the Shark, make him come from the land Down Under".
+- **A fair round was called wrong** (`poker::MySeeds`): "⚠ 1 round didn't check out", "Roulette table: spin 2: my Pyr's seed wasn't used", after five chips put
+  down in a second. Every bet goes with a seed of my Pyr's own and the round's to have the last one the house took; but the answers to bets are taken in by
+  tasks of their own, so they could be noted in another order than they were sent, and after the round had been shown. They're numbered as they're sent now, and
+  a round without the seed I have for it has three seconds for the rest to be noted before it's called wrong. Roulette, craps, baccarat and dominó; and
+  blackjack, which noted a bet's seed before the house had said yes to it: a second click on Bet, refused, did it every time. Older than this version.
+- Pyr Sevens' Play Feature and Fairness have a place of their own on a narrow page (`slots::beside_it`): Fairness lay over "Line bet" on half of one. The words
+  under a Sit & Go that's filling are on the dark, not on the picture's cards.
+
+0.16.30 (Dec 25, made in an evening, over 0.16.29 as it went out): one change, for everybody at once.
+- **The Salamander's the casino's face** (`pokerroom::FACE`): he has the front seat at the Poker Room's table till I've picked somebody to be. Blue, of Golden
+  Fatso, who had it: "Choose a better Mascot than Gold Fatty"; of what he'd just been looking at, "Salamander is cool"; and then, "I want other people to see
+  the Salamander in the middle". (Tried beside him: the Young Dragon, the Fox, the Phoenix.)
+- **Nobody bends as the mouse moves** (`cast::standing_in`, `pokerroom::PLACES`). Whoever stands behind a table leaned with the mouse, their feet where they were:
+  a picture pulled out of its shape. They slide now, each as one piece, less than the table in front of them and more than the wall behind; and the star that ran
+  along the table's edge with the mouse is gone. Blue: "I want a similar effect I just don't want the characters stretching weird angles and I'm not sure I like
+  the star or whatever it is light effect on the table moving left and right with the mouse". The dealer at a table the same.
+- **A character's page on a server that hasn't got them yet** (`cast::not_yet`). Blue, minutes after 0.16.29 was out, on The Salamander's page with nothing on it
+  to press: "How do I select a character?" His server was still on the Pyr before, and that was said in small grey words. "Play as …" is there all the same now,
+  quiet, and under it which Pyr the server's on and what it's waiting for. (Tried with the releases' own programs, the server changed under an open page: the
+  button comes by itself within seconds of the server's update.)
+
+0.16.29 (published Dec 25, 6:15 PM, built from dabece6; begun Dec 24, while 0.16.28 was in its last checks): what the bug reports said. Blue: "I've submitted new bugs
+for you to looks at, tell me what you are going to fix, I will give you the ok or not then fix them"; he OK'd these six of
+the 300 there were.
+- **An app that lost a file gets it again** (`plugins::Plugins::mend`). Chimbrowser "is gone. Antivirus may have removed or
+  blocked it", three times, on a PC where Windows Security had no record of it. As it's opened, a file that's gone, can't be
+  read or isn't what was installed is got again from the Library, only that one, checked as ever, and the app opens by
+  itself. If it's gone again within half an hour, something there is taking it, and only then is that said.
+- **A download that breaks off is asked for again** (`install::download`): the file it was, up to three times, a second,
+  three and eight apart; once more where what came wasn't it; never for one that isn't there. It gave up the first time, and
+  a hundred files were as good as their worst moment. What's come is counted once.
+- **242 of the 300 were one old Pyr's own**: "Automatic: my voice went up and down for the others", sent by 0.13.19 to
+  0.13.28 whenever a voice's loudness moved about. The server thanks for it and keeps none, and those there go as it starts
+  (`db::OLD_VOICE_REPORT`). Nothing of the voice's own is touched.
+- **"Pyropoly closed by mistake (1073807364)"**: that number is Windows, ending it as the PC shut down
+  (`programs::ended_with_windows`). Nothing's said and nothing's sent.
+- **"There's already a GIF called pasted image"**: every pasted picture is called that. A name that's taken is numbered.
+- Kicked from a server, or an app taken out of the Library (by its name now, not its id): said, and not sent in as a bug; nor
+  is an install that no connection, no room or an open app got in the way of. Only a file that isn't what the Library's list
+  says it is still is.
+
+And what he asked for the same day:
+- **Somebody to be at a poker table** (`pyr_poker::avatars`, `app::poker::cast`). "Create 64 avatars that people can play as at a
+  Pyr Poker table"; "add some fantastical characters, but don't make them all fantastical"; "Create 5 Dealers, and I want those
+  dealers to change randomly"; "Create a fantasy world that ties all these characters together"; "I want a way to look at the
+  entire character... from head to toe."
+  - Painted head to toe by Higgsfield (1100 high, WebP, 8.8 MB in all: `assets/avatars`). Everything else is made from that one
+    picture as it's wanted, off the screen's thread: a seat's (the face's place and size are `cast_art.rs`), a small one for the
+    lists, the dealer to the waist; each goes again when it hasn't been drawn for 20 s.
+  - In their seat they rise out of the ring, breathing: lean in on their turn, go grey when they fold, burn when they're all in,
+    have the light behind them and a hop when they win. Nothing of a seat's is drawn over anybody ("the circle is showing
+    through her image"): the clock is behind them, running down both sides at once to just over their name, and the last ten
+    seconds count on a badge by their head. What they show at the end is beside them, not over their face.
+  - Click anybody for the whole of them: the wheel goes nearer to what's pointed at, the rail goes from their hat to their
+    shoes, the arrows to the next; their story, where they're from, what they brought and how they play beside them.
+  - It's kept in the record by its key (`Record::avatar`) and goes round on the seat (`SeatView::avatar`), chosen as any look is
+    (`ToServer::Equip`, "avatar_grandma"): an older server says there's no such look, and its apps are shown no choice
+    (`RecordView::avatar` is none). An older app sees people as it did. Who a bot is follows from its name (each plays the way
+    whoever it is does: Flint, the rock, is Granite), and who deals from the table's number, so nothing's sent for either.
+  - The 65th is Golden Fatso, from a picture of his of a big lad in another game: "make him gold plated, name him Golden Fatso", "the donut is
+    funnier I think", "crumbs on the chin is better".
+- **Pyr Casino made anew** (`casino::look` and what's drawn with it). Of a picture of its old home page: "this looks cheap, please improve
+  the graphics on Pyr Casino". One look all through it: dark lacquer, gold with a light that goes over all of it at once ("if these are
+  metallic why aren't they shining"), lettering cast in metal (`look::metal`), Higgsfield's pictures. The slots are as they were ("don't
+  overhaul the slots yet").
+  - Poker comes first ("Poker will be the meta"): the Poker Room's at the top of the lobby, with Sit down beside whoever's there; the
+    Games button is as it was ("for whatever reason this button pleases me").
+  - **As big as you like it** (`casino::size`): "Make an option to scale Pyr Casino's UI, I want to make the fonts bigger for anyone with
+    reading problems, but I don't want it looking tacky". 100 to 200%, everything in it, not its letters alone: the page is a pass inside
+    egui's pass (`vendor/eframe/src/inner.rs`), laid out for a smaller window and drawn bigger, so it's as sharp at any of them. A poker table's always
+    as big as its page, so nothing on it but its bar came out any bigger: its names, chips, bets, buttons and what's said at it grow by themselves
+    (`table::grown`, `Layout::w`: by up to a third, less with more than six seats), and the bets and the dealer's button find room beside them.
+  - **Its pictures are made at the size they're shown** (`casino::sharp`): "the die need to be sharper and the 7 there".
+  - Roulette, craps, dice, keno and Plinko are at real tables; the VIP Club, the leaderboard, the profile, a tournament's page and every
+    window it opens are in the same look. A guard in `look.rs` looks for any that aren't.
+  - Winning's told as it is: what pays back the bet or less sounds like chips, not like a win (`CasinoUi::paid_sound`).
+  - **A level reached is a moment** (`casino::rise`): its medal comes down like a seal and lands, with a sound of its own (there was none),
+    what it paid and what's next; for a new tier the old one bursts, and what it gives is shown beside what I had. At a poker table it waits
+    till the hand's been seen, and it goes if my turn comes.
+- **A deck of Pyr's own, the Four Houses** (`poker::deck`, `assets/cards/deck`). Of a table with the faces there'd been since 0.13.22: "design
+  much cooler looking awesome card faces". A house to a suit: night, fire, gold, forest. Twelve royals and four aces painted by Higgsfield (the
+  royals keep to the old decks' ways: the King of Hearts has no mustache and his sword behind his head, the King of Diamonds an axe and one eye,
+  the Jacks of Hearts and Spades one eye each); a number's its suit cut as a gem, in a fine engraving of its ace. The corner's bigger the smaller
+  the card. They're made ready while a card's still turning over, and a royal comes up in its house's light. The four-color deck works as it did,
+  and it's kept now (it was forgotten as Pyr closed). The faces there were are the Classic ones: Profile, Looks, Card faces.
+- **Every shape the mouse takes is the cursor's own** (`cursor_sets`): "when I put the cursor over the 100% I see a double sided arrow that
+  doesn't follow the theme of the cursor, please add all those to the cursor designs".
+- **The Skins page is there when you are**: its pictures are kept made, small, and made ahead ("can you make them there before I get there").
+- **The YouTube player** is quiet once it's stopped, takes a click wherever it's clicked, and its card in the chat is pulled to any size. Stopped,
+  it's muted before anything else is done to it, and one whose own thread is held up, and can't be, has its browser ended after 0.4 s (`webview::windows`).
+  Its browser's gone 0.4 s after the click, and Pyr didn't know: WebView2 tells only whoever still holds what it was opened with, so four seconds were
+  waited for each one closed, as Pyr quit with a video open too. Windows is asked now.
+- **Compact mode's visualizer** is turned off and on from its own right click.
+- **Names in the voice list are in line**, whatever's beside them.
+- **An update Windows won't open** (`held`): Alpha's Smart App Control stopped the new Pyr ("An Application Control policy has blocked this
+  file", 4551). It's told from one that's broken, the old one stays, and what can be done about it is said. (Signing: "Not now".)
+- **Pyr opens where it was** (`place`, `vendor/eframe/src/place.rs`), from its first frame, on whichever screen, maximized or full screen too; after an
+  update as well. Gonz: "If I am in full screen mode and I update, the updated pyr starts in windowed mode... keep the same window size and
+  positioning".
+- **The middle button scrolls** (`glide`): pressed and let go, the page goes after the mouse till the next click; held, till it's let go. Gonz: "I
+  cannot middle-mouse scroll through my chats". So do the channels, the people, friends, Settings, Apps, Skins, the slim window's lists and the
+  casino's pages at any of its sizes.
+- **What a morning's playing on Windows turned up** (Dec 25). Who's at a table: a bot was named as if it were somebody ("Blue, Ivy and 2 more is
+  playing now"), and so was I. A table's summary says which of the names are people's now (`TableSummary::people`; an older server doesn't, and
+  then it's how many there are): people by name, bots by how many, and a table I've a seat at is my seat to go back to, on the Poker Room's button,
+  in the lobby's row and in the list (`lobby::Company`). What a bot says goes over its head, not over its name and its chips (`table::words_at`,
+  tried at every size of window and number of seats). Baccarat's PLAYER and BANKER were their own colour on a glow of the same and couldn't be read:
+  they're cast in metal, as other titles are. The page I'm on, pressed again in the bar, goes back up to its top. And the Bonfire's card says who the
+  last one went to.
+- **What I've earned, said in the casino's own look** (`casino::news`). An achievement, a mission, the day's chest, an Ember Star, chips back, a gift, a
+  drink, what's said to everybody and what the house won't do were Pyr's plain grey notices at the foot of the page: at a poker table, right over the
+  raise bar while it was my turn. Each comes in under the page's bar now, on a plate with its seal, its name and what it paid, one after another and
+  three at once at the most; a level's own moment comes first. A table's "no" isn't called "Something went wrong" any more. Pyr's own notices keep
+  clear of a table's bets (`notices_over`). The gifts and the rest come from the engine as what they are, not as a sentence (`poker::Notice`), each
+  told once whatever comes between (`poker::Telling`). Two soft bells with what's won (`Cue::Earned`), and the level's and tier's sounds are a little
+  quieter than they were first made.
+- **Buying in is a moment** (`poker::buyin`). Blue, Dec 25, of 0.16.28's Sit down (a box with a slider in it): "I don't like this sitdown menu, make it look
+  much better"; and of the first of it in the casino's look, "nice". It's the seat as it'll be: whoever I play as at the rail with the hall behind them
+  (nobody chosen: three of the sixty-five, another three each day, and "Who will you be?"), and the chips I'm putting down before them, a pile that grows
+  one chip at a time as I drag, heard as they land. More chips are always more on the felt (`pile`, tried at every table's blinds). How much in metal,
+  how many big blinds and what a stack like that's called (short, full, deep), and the least, the usual and the most with their amounts on them. "Add
+  chips" is the same window, with what I have there already. Whoever I pick on my way to a seat brings me back to it. The casino's windows really come in
+  now (`look::coming`: egui's `animate_bool` begins at its end the first time it's asked, so they never had). And the casino's sounds are let out on every
+  page of it: picking who to play as was heard at the next game I opened.
+- **The tables' pictures are twice as big** (blackjack, baccarat, craps, roulette: 2400 by 1350). Blackjack's and baccarat's were 1376 across and shown at
+  1930 on Blue's screen; they're done again from themselves, everything where it was (0.75 credits each), and blackjack's chip tray has chips in it: empty,
+  it looked like a grille. (`pics::nine`: a table's rim out of a picture its own size, its cloth out of all there is.) The cards come out of a dealing shoe
+  (`art::shoe`), black lacquer with the next card in its mouth: it was a brown box with a card on it, and baccarat's hung over the rail.
+- **A table at rest is drawn thirty times a second** (`casino::pace`). Every game's page was drawn as often as the screen can, whatever was on it: a hundred
+  and nineteen times a second for an empty blackjack table, a third of a processor, in 0.16.28 too. While anybody's touching it, the server's saying
+  something or a thing's moving it still is, and for three seconds after. On
+  Blue's PC, a quick build of each: blackjack 10%, was 30; a poker table waiting for me 15%, was 23 in 0.16.28.
+- **A bot's one-line remark stopped all of Pyr** (never in a release: it came with where remarks go, this morning, and was seen when the table was filmed).
+  Its bubble's lower than the margins its tail keeps to, and `f32::clamp` panics when its ends cross. `theme::within` keeps something between two sides
+  whatever's between them; every other place a side of something was clamped to uses it. `PYR_DEV_NO_LINKS` (development builds) keeps what's clicked from
+  opening a browser, for a Pyr that's clicked all over by a program.
+- **What the film of a table showed** (Dec 25). What a bot says hides the least there is to hide, of a dozen places round them (`table::words_at`, `in_the_way`):
+  off its own name, it was on the next one's. What I've bet is before me, on the side my cards aren't: "All in 3,955" was over the chips and their number.
+  All in, I'm not asked what to do when my turn comes. The pot's come over to whoever won it before a level's moment begins. The people there are to be are all
+  there when the list's opened, and the next one when they're turned to (`cast::everybody_ready`); every poster in the lobby once it's been up a moment. Somebody
+  looked at close to goes out softly at the sides. In a wide window the Bomb Pot and Bounty Poker are side by side: each across all of it was a hole with
+  words at one end and a picture at the other. "Rabbit hunt" is in the casino's look. The forms (New table, New tournament, Which bot, Give chips, a prize
+  box) open in the middle of the casino's page with the rest dimmed (`look::dialog`): they were in the middle of all of Pyr, over the channels.
+- **A page comes in whole** (`casino::curtain`; filmed on Windows, each opened for the first time). A table's felt came a moment after its lettering, the VIP
+  Club's medals one after another, and the lobby's pictures over a second and a half. A page with anything on it still to be made is dark till it's there,
+  half a second at the most, and comes out of that in a moment; one that's all there is there at once, as ever. The pictures come five to twenty times as fast
+  (`casino::sharp`): on three threads instead of one, what's looked at before what's got ready, a sheet read once for all its pieces, and made smaller by
+  our own hand, the same to a two hundredth as the `image` crate's (a table's rim took 0.76 s, and takes 0.05). The VIP Club's and the leaderboard's are got
+  ready from the lobby. The small faces in the list of who to be come in softly (another of egui's that began at its end).
+- **What looking at every page once more found** (Dec 25). The third on the leaderboard had their numbers on the card's edge. Tournaments, Bomb Pot and Bounty
+  Poker in the Games menu went to the top of poker's chapter, not to themselves (`Jump::{SitGo, Tournaments}`). A tournament nobody had paid into yet said
+  it was free, over what it cost. At a table made bigger, "13s · time bank 30s" was written over the emotes: as many are shown as there's room for
+  (`for_emotes`), in small windows too, which had none. The dealer's button lay on the cards of whoever sat at the table's sides, or on their chips: it's
+  where it covers nothing (`button_at`), and so is what anybody bets (`bet_at`). The room's name on the cloth was half under my cards: it's between them and
+  the board (`print_at`). The Staff page and the Control room, which only the Owner of the Game and those they let in ever see, were still as they'd been:
+  they're in the casino's look (`look::card`, `poker::{staff, cms}`; `PYR_DEV_HOME` has a development server be the Game Masters' home, to see them).
+  The Games menu cut its names short on a page that's narrower, or made bigger ("Emb…", "Sco…"): it's poker, the tables and Pyr's own over the slots there,
+  and scrolls where it's higher than the page (`games_menu::laid_out`). What a level pays was in my chips while the dice were still going, and its moment
+  began in the frame they stopped in: both wait (`rise::AFTER_A_ROUND`; a ball of Plinko's has to land first), and its chips go on mine as its moment ends,
+  where they're seen to ("Not this time" had "+175,000" beside it). With too few chips for a seat, the day's free ones are taken from its window.
+  The wheel over the Games menu, the sizes and the casino's own windows moved the page behind them: to egui an `Area` is as big as what's allocated in it
+  (`ui.allocate_rect`), not as what's drawn or asked about (`ui.interact`). A click beside the sizes, which is how they're shut, pressed what was there too:
+  another page, or Fold; it only shuts them (`size::menu`). Size and Keys said two things at once under the pointer, over the sizes: one, and none while the
+  sizes are open. Sit down says "One moment…" when a server takes more than a quarter of a second over the table.
+  With a big bet down Keno's prizes were written into each other ("Catch 10100,000×"): they're in columns, in short where there's no room ("2.5B").
+  In a small window the way to be somebody was further down their page than it went: it's under their story, always there. What's written on the craps
+  felt grows with it (small words in big empty boxes, full screen), its chips too; and the faint words on blackjack's, craps' and baccarat's cloth are two to
+  three times as light as they were (`look::apart` measures it).
+- **A real update on Windows, its window where it was** (Dec 25, `pyr-lab/upd29/try.sh`: this version to the next from a website of one's own, on a desktop
+  nobody sees). Maximized, 1500 by 1000 in the bottom right corner and 1210 by 760 in the top left: each time the new one's window is the old one's to the
+  pixel, from before it's shown, and it's up five seconds after the press. Maximized, it's shown once it's drawn (nothing flashes by).
+- **What two outside readers found** (Dec 25; each checked in the code, fixed, and given a test that fails with the fault back).
+  - *The middle button, up a long conversation*, ran on by itself: each 50 older messages that came put it at the top of them, which asked for 50 more.
+    A list that glides is scrolled by the end of the pass now (`glide::list`: egui keeps a scroll for later, over whatever's come in since), and where
+    a conversation's kept counts from the message at the top however it's being scrolled (`chat::steady_scroll`), the wheel too. It begins on
+    whatever's under the pointer (it wouldn't on a picture or a channel); on a link it opens the link.
+  - *An update by the whole setup that Windows then won't open* left no Pyr that opens: the setup can be let in and `pyr.exe` not. The one before goes
+    back from where the setup put it aside (`quick::Undo::Setup`), a few seconds after nothing's come up. A PC that's turned a release away is asked
+    about every one after it before that's offered (`held`), Check for updates doesn't wait for a trial's download, and the copy that was tried is what
+    goes in.
+  - *The casino at its bigger sizes* (`casino::size`). The click beside a dialog that shuts it pressed what's under it on the page. A mouse button let go
+    of where the page didn't hear it left the page deaf. The casino's keys stopped after the Keys window had been open, and one-letter shortcuts went off
+    while writing in its boxes. And games ran out of room: every game has the least room it needs (`size::room_for`, found by looking at each on smaller
+    and smaller pages) and is drawn as big as that leaves, or a little smaller than its own size in a very small window. Plinko's button stays at its
+    panel's foot, blackjack's moves fit beside the hints, Keno's are all on the page, and a game's bar gives up its extras before it runs over the way back
+    (`bar_fits`). The casino's own bar has its pages' names wherever they fit (`menubar::layout`): made bigger, it was all pictures. Words are laid out
+    once, not in every frame (`vendor/epaint/PYR.md`).
+- **What a third outside reader found** (Dec 25, of what came after that; each checked in the code, fixed, and given a test).
+  - *New table and New tournament* were higher than most pages the casino's made bigger on, and could be neither scrolled nor moved: from 130% in Pyr's window
+    as it first opens their button and their cross were both off the page. In any of the casino's windows what there's no room for is scrolled to, a form's
+    button always in sight under it (`look::{framed, form}`); the forms' lines go on under themselves, and the picture of the table is as narrow as it has to
+    be. Which bot? takes New table's place while it's open: a click on that one's edge had put it behind, and Esc shut them both.
+  - *Roulette's and craps' tables* are as big as the page has room for, so a window being pulled bigger asked for another picture of the rim in every frame, each
+    made on a thread of its own out of all of it; and those that came too late to be drawn were kept for good. They're made in steps (`pics::rim_wide`), the
+    whole picture stands in till one's there, and what nobody's asked for in a while goes, drawn or not (the characters' too).
+  - *The hand log open, at a bigger size*: my clock and the way to more time were off the page's edge. What's bigger at a table is never more than its bar has
+    room for (`table::arranged`), and the meter ends where the log begins.
+  - *The middle button*: letting go of it brought the pointer back, and everything that went by under it lit up. It's gone again after that; and a list with
+    nothing further down doesn't glide, which only took the next click.
+  - *Giving chips to somebody in a voice channel* with the casino made bigger opened over the channels: a page's place is each viewport's own (`look::page`).
+    (Putting that right, I had egui asked who's asking with its data in hand, which stops it for ever. A test that never ended told of it, and another now
+    looks through all of the app for the like.)
+  - *Nine at a table*, as every tournament sits them: two of them had a fifth of their face under the name beside them. The two beside whoever is at the bottom are further off, and the rest the same way apart along its
+    edge (`table::round`); on a wide page the table is a longer one, and Omaha's four cards are closer together (`my_card`): nothing of mine is over anybody's
+    name, face or cards, in any window, at any size, with two to nine at the table (`everybody_has_room_of_their_own`). The two at either side of the dealer
+    showed their cards on each other's, two people's bets were in one place, and the dealer's button lay on a third: everybody's cards are on a side where
+    nobody else's are (`cards_side`), all the bets are placed together (`bets_found`), off the pot too and with two stacks of chips at the most where there are more
+    than six at the table (`cards::pile`), and the button goes to a corner of its own plate where there's nowhere better (`button_minds`).
+    At a table of eight whoever deals stood on somebody's face: they're half way between two as those sit (`Layout::stand`), and the cards come from their
+    hands. With somebody opposite me and no height for their bet over the pot, the pot is to one side of it (`Layout::pot`).
+    A winner's words lay on the cards they'd won with: a bot's words mind who's still in the hand and what there is to read just then (`There`), sooner over
+    somebody who's folded, and stay where they began (`said_at`). With the hand log open in a small window two names lay on the board's first card and its last:
+    the cards are as wide as there's room for between the names (`board_card`).
+  - *A hand sat out* counted as one of somebody's for their rating (25 on the Leaderboard, 2 on the Profile), and there are only so many before a rating
+    settles. It's the hands they were dealt (`a_hand_sat_out_is_nobodys_to_rate`).
+  - A line cut short after a dot ("with friends and bots ·…") says one thing less instead (`lobby::clauses`); a table's row says its stakes where there's no
+    room for all of what's played there.
+  - What the last outside reader found: *a window that scrolled in one frame and not in the next, for ever* (a part opened in it, as "Check the shuffle
+    yourself"; a list that takes all the room it's given). What's in it has the same ids either way, and one that scrolls goes on till it's well within the
+    room (`look::framed`, `a_window_comes_to_rest`); and a list in one is as high as it is (`min_scrolled_height`): of a player's last hands there was one to be
+    seen. *What's shown at the two ends of a full table* went off the page, Omaha's four most: it's all on it (`shown_at`), and so in the test, for two cards and
+    four, with the log open too. A bot's words for a seat there isn't would have stopped Pyr. Two levels at once in the lobby are one moment there as well; the
+    page stays dark between one window that asks something and the next; a form keeps to the page and off the channels; and "1000M" is 1B (`chips_short`).
+  - *Fairness* said the house keeps 5.5% of the slots, as it did till they paid back 99%. It says what the rules do now, out of their own numbers
+    (`house_keeps`).
+  - *Blackjack for seven*: the cards of whoever is nearer the middle lay over the face of whoever is further out. The seats are drawn from the middle out.
+  - *How much I'm betting* was said nowhere on a bar that hadn't room for it beside the chips: Keno's, in a window 1600 wide. It's under them there
+    (`rack_over_words`).
+  - A tournament's card in a narrower window wrote what it costs over what it is; two levels in one go are one moment, with what both
+    paid; and where a bet and the dealer's button go is worked out once for a table, not in every frame (`table::placed`).
+  - Looking at all that in Pyr's window as it first opens, the casino at 150%: a window of it was as wide as it had ever been, on a page that had got narrower
+    too; "80 XP t…", "Who will yo…" and the like are said in fewer words, all of them whole (`lobby::{whole, clauses}`).
+  - *The lobby named people who were invisible* as playing. It names whom everybody sees as here (`Poker::here`).
+  - *The first press of Sit down, Join or Watch* went back to the lobby at the next frame, unless the server was on this very PC: the table was taken for
+    one that had closed. It's waited for (`PokerUi::opening`). Pressed twice, it makes one table; and Take a seat is the table's it was asked at.
+  - Smaller: big chips showed the next value's face; Esc shuts one thing at a time (it left full screen as well); the casino's pictures go from the
+    graphics card once it's been left; what an app saves in its own folder stays when it's updated or its files are got again; skins' small pictures are
+    used at 150% too; the window's kept on its own screen when it's dragged to another and maximized there.
+  - *The new lobby cost more than the old one* (measured on Windows, the same quick build of each, the lobby in front: 32% of a processor for 0.16.28, 78%
+    for this). Everything on it was worked out in every frame, on the page or scrolled off it: what's off it draws nothing now (`look::off`; its pictures
+    are got ready a screen ahead). egui takes a frame's time off a wait, so what asked for thirty frames a second got sixty: the lobby's lights and
+    people keep to `lobby::PACE`, thirty. A page at another size had it taken off twice (`size::page_at`). Its two films are 960 by 540, as big as
+    they're shown, and don't have the window painted for each of their pictures (`VideoStore::put_quietly`). 29% in front, 13% behind another window.
+  - *While a list glides* (the middle button), nothing it passes is pointed at: rows lit up one after another under a pointer that hadn't moved.
+
+0.16.28 (published in the night of Dec 24; begun Dec 23, while 0.16.27 was in its last checks): compact mode, and an audio visualizer among a skin's
 pieces.
 - **Compact mode** (`app::compact`; ARCHITECTURE.md, "Compact mode"). Blue, with a picture of the voice channels'
   list by itself, who's in them, LIVE and Voice Connected under it: "Create a brilliant compact mode. Make it look
@@ -780,6 +1128,21 @@ pieces.
   back in a call, one could be cut short as Pyr was stopped, and what was left of it counted as that day's copy two days on,
   in place of the whole ones, which were deleted. Only whole copies count (`backup::prune`). Restoring a window that had been
   maximized through compact mode had it small in the corner; Windows is asked where it was (`compact::before_maximized`).
+- **And a fifth**, the server's copy of its database. The copy was right, but nothing looked at what was in it: SQLite hands
+  over a page it can't read as zeros, and a damaged one as it is, without a word. A server's database going bad would have been
+  backed up every hour as if it were whole, over `latest.db` too, the one "Restore from a backup" takes; until then the copying
+  itself failed on that, and its owner was told. It's looked through first now, at the one moment it's copied (`PRAGMA
+  quick_check`: 84 ms for 89 MB of messages; in the made-up call no skips, nor with the server on one processor). What doesn't
+  pass, or is over the 2 GB SQLite hands over at once, is copied the old way, row by row, which says what's wrong. Smaller: a
+  failure that came after one the connection had cut short was never announced; two of the owner's PCs on one backup folder
+  wrote into the same file; a power cut could leave an empty file with a copy's name; and a copy of the database someone had
+  made by hand and named by its date (`backup-2026122403100000.db`) would have been wiped as a leftover.
+- **And a sixth**, in what that left open; nothing that would have held it. With some kinds of damage the old way of copying goes
+  through without a word too, with half of what there was not in it: that copy's looked through as well. One that comes to
+  nothing isn't written again every five minutes, but once an hour, with the same answer in between. A backup the connection cut
+  short leaves the reason that was there on the Backups page, and a day without a whole one is said, once. A database that takes
+  minutes to look through is waited for (ten; it was one). The test for a damaged database failed when run by itself: it looked
+  at a page the server still had in memory.
 - **Found, not touched**: "Start in the tray" doesn't: signed in with Windows, Pyr's window opens all the same (eframe shows
   it after its first frame, whatever it was told). Seen on a hidden desktop, with `--autostart`. It would change what everyone
   sees as their PC starts, so it's his to say.

@@ -81,7 +81,7 @@ impl PyrApp {
         let id = format!("~{}", running::digest(&files));
         if self.apps.get(&id).is_none() {
             if let Some((_, b)) = files.iter().find(|(p, _)| !p.is_empty() && *p == manifest.icon) {
-                self.plugins.icons.insert(format!("{MADE}{id}"), Arc::new(b.clone()));
+                self.plugins.icons.insert(format!("{MADE}{id}"), crate::plugins::pictures::Here::by_itself(b.clone()));
             }
             self.begin_app(ctx, st, id.clone(), manifest, id.clone(), move || Ok((files, None)));
         }
@@ -191,7 +191,7 @@ impl PyrApp {
     /// skin's color.
     pub(crate) fn made_icon(&mut self, p: &egui::Painter, ctx: &egui::Context, r: Rect, id: &str) {
         let key = format!("{MADE}{id}");
-        let bytes = self.plugins.icons.get(&key).cloned();
+        let bytes = self.plugins.icons.get(&key).map(|h| h.whole.clone());
         let round = CornerRadius::same((r.width() / 4.5) as u8);
         if let Some((tex, size)) = bytes.and_then(|b| self.images.get(ctx, &format!("made-icon:{id}"), Some(b), 128).frame(0.0)) {
             p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex, crate::plugins::ui::cover_uv(size, r.size())));

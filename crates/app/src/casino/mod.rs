@@ -11,8 +11,10 @@ pub mod auto;
 pub mod baccarat;
 pub mod bactable;
 pub mod bigwin;
+pub mod rise;
 pub mod rltable;
 pub mod minis;
+pub mod news;
 pub mod row;
 pub mod row_styles;
 pub mod stake;
@@ -20,9 +22,11 @@ pub mod bjtable;
 pub mod blackjack;
 pub mod bonfire;
 pub mod chat;
+pub mod chips;
 pub mod cheer;
 pub mod craps;
 pub mod crapstable;
+pub mod curtain;
 pub mod dice;
 pub mod domtable;
 pub mod dragon;
@@ -35,16 +39,26 @@ pub mod invite;
 pub mod keno;
 pub mod levels;
 pub mod keys;
+pub mod lobby;
+pub mod look;
+pub(crate) mod pages;
+pub mod pick;
+pub(crate) mod pokerroom;
 pub mod picker;
 pub mod menubar;
 pub mod plinko;
 pub mod pics;
+pub mod pace;
 pub mod reel_themes;
 pub mod reels;
 pub mod rmshow;
 pub mod roulette;
+pub mod scene;
+pub mod size;
+pub mod sharp;
 pub mod slots;
 pub mod spin;
+pub mod split;
 
 use std::time::{Duration, Instant};
 
@@ -90,6 +104,21 @@ pub fn table_chips(min_bet: u64, max_bet: u64) -> (u64, u64) {
 /// (10 a side), as 0.13.28's.
 const CELL: f32 = 52.0;
 const MIN_CELL: f32 = 10.0 * CELL / 22.0;
+
+/// How big the bet's words are under the chips, on a bar with no room for them beside those.
+const BELOW: f32 = 16.0;
+
+/// `n` chips with the bet's words (`words` big) under them, in `room` along a bar: how wide a chip's cell is, how far the chips go up from where they'd be by
+/// themselves, and how far under the bar's middle the words begin. `None` where the chips would be too small to press, or the words don't fit.
+fn rack_over_words(room: f32, n: f32, words: egui::Vec2) -> Option<(f32, f32, f32)> {
+    let cell = (room / n).min(40.0);
+    (cell >= MIN_CELL && words.x <= room).then(|| {
+        // (A chip by itself has its middle 4 over the bar's; and the one that's picked is 6 higher than the rest.)
+        let r = cell * 22.0 / CELL;
+        let top = -(2.0 * r + 3.0 + words.y) / 2.0 + 2.0;
+        (cell, -(top + r) - 4.0, top + 2.0 * r + 3.0)
+    })
+}
 
 /// The bets Reel Row's and Ember Dragon's spins can be at this house: to 100,000 where it takes
 /// them (`big_slot_bets`, 0.13.4), else to 10,000.
@@ -194,6 +223,8 @@ pub struct CasinoUi {
     /// The balance while a round plays out on screen: the chips with the bet taken but not yet
     /// the win, until the round settles there (or the time given, at the latest).
     pub hold: Option<(u64, Instant)>,
+    /// What came besides a round's win (a mission done, an achievement), till it's told of: it goes on the balance then.
+    pub owed: Option<(u64, Instant)>,
     /// The balance as shown (it counts up to a win), what it last counted to, and the last
     /// gain, since when (it floats up from the balance).
     pub shown_chips: Option<f64>,
@@ -230,6 +261,24 @@ pub struct CasinoUi {
     pub info: Option<info::InfoTab>,
     pub info_stats: info::StatsTab,
     pub info_asked: Option<(String, Instant)>,
+    /// The game that's open, by its statistics key, and since when; and what I was last at, to be kept after the frame.
+    pub at: Option<(String, Instant)>,
+    pub recent_set: Option<Vec<String>>,
+    /// The size picked for it, to be kept once the frame's over; and whether the way to pick one is open.
+    pub size_set: Option<u16>,
+    /// The deck I see, picked just now (the four-color one, its faces): kept in the settings once the frame's over.
+    pub deck_set: Option<(bool, crate::poker::cards::Faces)>,
+    pub size_menu: bool,
+    /// The way to pick how many games there are at once is open; how many were picked, till the frame's over; the house's word for the round this page last
+    /// asked for; and one it's to ask for as soon as there's a word for it (`split`).
+    pub split_menu: bool,
+    pub split_set: Option<usize>,
+    pub asked: Option<[u8; 32]>,
+    pub soon: Option<split::Waiting>,
+    /// The tier picked on the VIP Club's road, to see what it gives.
+    pub vip_pick: Option<usize>,
+    /// The lobby's pictures that move (0.16.29).
+    pub scenes: scene::Scenes,
 }
 
 impl Default for CasinoUi {
@@ -265,6 +314,7 @@ impl Default for CasinoUi {
             floor_drawn: 0.0,
             floor_asked: 0.0,
             hold: None,
+            owed: None,
             shown_chips: None,
             last_target: 0,
             gain: None,
@@ -288,6 +338,17 @@ impl Default for CasinoUi {
             info: None,
             info_stats: Default::default(),
             info_asked: None,
+            at: None,
+            recent_set: None,
+            size_set: None,
+            deck_set: None,
+            size_menu: false,
+            split_menu: false,
+            split_set: None,
+            asked: None,
+            soon: None,
+            vip_pick: None,
+            scenes: Default::default(),
         }
     }
 }
@@ -296,6 +357,24 @@ impl CasinoUi {
     /// A sound `after` from now.
     pub fn sound_in(&mut self, after: f32, cue: Cue, pan: f32, vol: f32) {
         self.sounds.push((Instant::now() + Duration::from_secs_f32(after.max(0.0)), cue, pan, vol));
+    }
+
+    /// What a round pays comes back, `after` from now: it sounds like a win when it's more than was bet, and like chips when it isn't.
+    /// (0.16.29: keno, roulette, baccarat and craps sounded like a win for half the bet back.)
+    pub fn paid_sound(&mut self, paid: u64, wagered: u64, after: f32) {
+        let won = paid > wagered;
+        if won {
+            self.sound_in(after, Cue::WinSmall, 0.0, 0.8);
+        }
+        if paid > 0 {
+            self.sound_in(after + if won { 0.2 } else { 0.0 }, Cue::Chips, 0.0, 0.7);
+        }
+    }
+
+    /// How long what a round brought besides its win (a level, a mission done) waits to be told, till it's been seen how it came out: a ball of Plinko's
+    /// has yet to fall.
+    pub fn after_a_round(&self) -> Duration {
+        rise::AFTER_A_ROUND + if self.game == Some(Game::Plinko) { self.plinko.falling() } else { Duration::ZERO }
     }
 
     /// The round's on the table: the win goes on the balance now.
@@ -361,6 +440,23 @@ pub fn chips_now(s: &ServerView) -> u64 {
 /// "x12.50" from hundredths.
 pub fn times(x100: u64) -> String {
     if x100 % 100 == 0 { format!("{}×", x100 / 100) } else { format!("{}.{:02}×", x100 / 100, x100 % 100) }
+}
+
+/// Whether a game's played by myself, and what I had before a win at it is worked out of what I had after.
+fn played_alone(game: Game) -> bool {
+    matches!(game, Game::Slots | Game::Dice | Game::Keno | Game::Reels | Game::Dragon)
+}
+
+/// What I had without the win of a round that's still going, as its page has it (`held`). In a game played `alone` whatever else came with it is in that too
+/// (`untold`: a level's chips), and comes off.
+fn without_its_win(held: u64, alone: bool, untold: u64) -> u64 {
+    if alone { held.saturating_sub(untold) } else { held }
+}
+
+/// What a game's bar says I have. `real`: all of it, a level's chips I've not been told of among them (`untold`). `held`: while a round's still going, here or
+/// on a page beside this one, what I had without its win ([`without_its_win`]). `later`: what's been told of but isn't on my chips yet.
+fn to_show(real: u64, held: Option<u64>, untold: u64, later: u64) -> u64 {
+    held.unwrap_or(real.saturating_sub(untold)).saturating_sub(later)
 }
 
 /// Slows down to a stop, overshooting a little and settling back.
@@ -464,6 +560,9 @@ pub fn text_exact(p: &egui::Painter, pos: Pos2, galley: &std::sync::Arc<egui::Ga
 
 /// A disc shading from `inner` at the middle to `outer` at the edge.
 pub fn radial(p: &egui::Painter, c: Pos2, r: f32, inner: Color32, outer: Color32) {
+    if look::off(p, Rect::from_center_size(c, vec2(2.0 * r, 2.0 * r)), 0.0) {
+        return;
+    }
     let mut m = egui::Mesh::default();
     m.colored_vertex(c, inner);
     let n = 64;
@@ -501,38 +600,9 @@ pub fn glow_text(p: &egui::Painter, at: Pos2, align: Align2, text: &str, font: e
     p.text(at, align, text, font, color);
 }
 
-/// A chip seen from above, with its value on it.
+/// A chip, with its value on it: by itself, `lift` for one that's off the felt.
 pub fn flat_chip(p: &egui::Painter, c: Pos2, r: f32, value: u64, lift: bool) {
-    let (base, edge) = chip_colors(value);
-    if lift {
-        p.circle_filled(c + vec2(0.0, 3.0), r, Color32::from_black_alpha(110));
-    }
-    p.circle_filled(c, r, base);
-    for k in 0..8 {
-        let a = k as f32 / 8.0 * std::f32::consts::TAU;
-        let q = c + vec2(a.cos(), a.sin()) * r * 0.82;
-        p.add(Shape::convex_polygon(
-            {
-                let w = 0.16;
-                let (a1, a2) = (a - w, a + w);
-                vec![c + vec2(a1.cos(), a1.sin()) * r * 0.98, c + vec2(a2.cos(), a2.sin()) * r * 0.98, c + vec2(a2.cos(), a2.sin()) * r * 0.66, c + vec2(a1.cos(), a1.sin()) * r * 0.66]
-            },
-            edge,
-            Stroke::NONE,
-        ));
-        let _ = q;
-    }
-    p.circle_filled(c, r * 0.62, base);
-    p.circle_stroke(c, r * 0.62, Stroke::new(1.0f32, edge.gamma_multiply(0.8)));
-    let label = chip_label(value);
-    let text = if base.r() as u32 + base.g() as u32 + base.b() as u32 > 500 { Color32::from_rgb(0x20, 0x1a, 0x14) } else { Color32::WHITE };
-    // (A long one smaller, to fit across the chip, but never under 7: 0.13.28's.)
-    let mut size = (r * 0.62).max(8.0);
-    let w = p.layout_no_wrap(label.clone(), theme::bold_font(size), text).size().x;
-    if w > r * 1.1 {
-        size = (size * r * 1.1 / w).max(7.0);
-    }
-    p.text(c, Align2::CENTER_CENTER, label, theme::bold_font(size), text);
+    chips::one(p, c, r, value, lift);
 }
 
 /// What a chip says on it: 1, 5, 25, 100, 500, then 1K, 5K, 25K, 100K, 500K, 1000K, 5000K (as
@@ -585,7 +655,7 @@ pub fn chip_stack_centred(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
         return;
     }
     let n = stack_of(amount).len() as f32;
-    chip_stack(p, c + vec2(0.0, (n - 1.0) * r * 0.22 / 2.0), r, amount);
+    chip_stack(p, c + vec2(0.0, (n - 1.0) * r * chips::STEP / 2.0), r, amount);
 }
 
 /// Chips for an amount, stacked (biggest at the bottom), drawn from above at `c`.
@@ -593,12 +663,10 @@ pub fn chip_stack(p: &egui::Painter, c: Pos2, r: f32, amount: u64) {
     if amount == 0 {
         return;
     }
-    let chips = stack_of(amount);
-    for (i, v) in chips.iter().enumerate() {
-        flat_chip(p, c + vec2(0.0, -(i as f32) * r * 0.22), r, *v, i == 0);
-    }
-    if chips.len() > 1 || amount != chips[0] {
-        chips_tag(p, c + vec2(0.0, -(chips.len() as f32) * r * 0.22 - r - 9.0), amount);
+    let them = stack_of(amount);
+    chips::stack(p, c, r, &them, chips::STEP, "");
+    if them.len() > 1 || amount != them[0] {
+        chips_tag(p, c + vec2(0.0, -(them.len() as f32) * r * chips::STEP - r - 9.0), amount);
     }
 }
 
@@ -615,18 +683,16 @@ fn chips_tag(p: &egui::Painter, at: Pos2, amount: u64) {
 pub const PILE_SHOWN: usize = 12;
 
 /// How much higher each chip of a pile sits than the one under it, in chip radii (0.13.26: "the
-/// chips in a pile stand a little taller, so a pile reads as a pile"; a stack worked out from an
-/// amount keeps 0.22).
-const PILE_STEP: f32 = 0.3;
+/// chips in a pile stand a little taller, so a pile reads as a pile"; 0.16.29's chips are as thick
+/// as that by themselves).
+const PILE_STEP: f32 = chips::STEP;
 
 /// A pile of chips as they were put down (0.13.24's, measured off 0.13.28's screen): the first
 /// at the bottom, each chip its own (a stack of 25s stays a stack of 25s), the last twelve drawn
 /// when there are more, and what they all come to on a tag once there's more than one.
 pub fn chip_pile(p: &egui::Painter, c: Pos2, r: f32, chips: &[u64]) {
     let shown = &chips[chips.len().saturating_sub(PILE_SHOWN)..];
-    for (i, v) in shown.iter().enumerate() {
-        flat_chip(p, c + vec2(0.0, -(i as f32) * r * PILE_STEP), r, *v, i == 0);
-    }
+    self::chips::stack(p, c, r, shown, PILE_STEP, "");
     if chips.len() > 1 {
         chips_tag(p, c + vec2(0.0, -(shown.len() as f32) * r * PILE_STEP - r - 9.0), chips.iter().sum());
     }
@@ -725,32 +791,61 @@ impl PyrApp {
         }
     }
 
+    /// The game that's open is one I was at once I've stayed a little: the lobby has the last ones ready (Carry on).
+    fn casino_at(&mut self, game: Game) {
+        const STAYED: Duration = Duration::from_secs(20);
+        let key = if game == Game::Reels { pyr_poker::casino::reels_key(self.poker.casino.reels.machine) } else { game.id().to_string() };
+        match &self.poker.casino.at {
+            Some((k, since)) if *k == key => {
+                if since.elapsed() > STAYED && self.casino_recent.first() != Some(&key) {
+                    let mut all = self.casino_recent.clone();
+                    all.retain(|k| *k != key);
+                    all.insert(0, key);
+                    all.truncate(8);
+                    self.casino_recent = all.clone();
+                    self.poker.casino.recent_set = Some(all);
+                }
+            }
+            _ => self.poker.casino.at = Some((key, Instant::now())),
+        }
+    }
+
     /// A casino game's page: the top bar, then the game.
     pub fn casino_game(&mut self, ui: &mut egui::Ui, s: &ServerView, game: Game) {
         self.casino_open(s);
+        self.casino_at(game);
         let c = &s.poker.casino;
         // A request answered (or refused, or given up on).
         if c.answers != self.poker.casino.seen_answers {
             self.poker.casino.seen_answers = c.answers;
-            self.poker.casino.pending = None;
+            // (Of several pages: an answer to what another asked isn't one to this one's round.)
+            if !self.on_its_way(s) {
+                self.poker.casino.pending = None;
+            }
         }
         if self.poker.casino.pending.is_some_and(|t| t.elapsed() > Duration::from_secs(10)) {
             self.poker.casino.pending = None;
         }
-        // A round came back: the game animates it.
+        // A round came back: the game animates it. (Of several pages, the one that asked for it: the others wait for theirs.)
         if c.round_seq != self.poker.casino.seen_round {
+            let new = c.round_seq.saturating_sub(self.poker.casino.seen_round) as usize;
             self.poker.casino.seen_round = c.round_seq;
-            self.poker.casino.pending = None;
-            if let Some(r) = c.rounds.back().cloned() {
+            let round = if self.split.is_on() { c.rounds.iter().rev().take(new).find(|r| self.poker.casino.asked == Some(r.commit)) } else { c.rounds.back() };
+            if round.is_some() || !self.split.is_on() {
+                self.poker.casino.pending = None;
+            }
+            if let Some(r) = round.cloned() {
                 self.casino_round(&r, game);
             }
         }
+        self.play_what_waits(s, game);
         let full = ui.max_rect();
         let p = ui.painter().clone();
         p.rect_filled(full, 0, col::NIGHT);
         let bar = Rect::from_min_size(full.min, vec2(full.width(), 56.0));
         let area = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        curtain::begin();
         match game {
             Game::Slots => self.slots_page(&mut child, s, area),
             // (A table of seven where the server has them; blackjack alone where it doesn't.)
@@ -771,15 +866,17 @@ impl PyrApp {
             Game::Plinko => self.plinko_page(&mut child, s, area),
             Game::Domino => self.dom_table_page(&mut child, s, area),
         }
+        curtain::end(ui, area, ("game", game.id(), if game == Game::Reels { self.poker.casino.reels.machine } else { 0 }));
         self.bonfire_keep(s);
         self.casino_top_bar(ui, s, game, bar);
         self.big_win_banner(ui, s, area);
         self.announcement(ui, area);
         self.celebration(ui, area);
         self.info_panel(&ui.ctx().clone(), s, area);
-        self.fairness_window(ui.ctx(), s);
-        self.casino_sounds();
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        // (A slot at rest has its own lights and embers to show: it's drawn twice as often as a table.)
+        let still = if matches!(game, Game::Slots | Game::Reels | Game::Dragon) { Duration::from_millis(33) } else { pace::PACE };
+        let going = self.poker.casino.busy() || !self.poker.casino.sounds.is_empty();
+        ui.ctx().request_repaint_after(if going { pace::QUICK } else { self.ui.stirred.next(Instant::now(), pace::QUICK, still) });
     }
 
     /// Hands a finished round to its game's table to animate. The balance shows the bet taken
@@ -809,13 +906,13 @@ impl PyrApp {
 
     fn casino_top_bar(&mut self, ui: &mut egui::Ui, s: &ServerView, game: Game, bar: Rect) {
         let p = ui.painter().clone();
-        vgrad(&p, bar, Color32::from_rgb(0x1b, 0x16, 0x24), Color32::from_rgb(0x0e, 0x0c, 0x14));
-        p.line_segment([bar.left_bottom(), bar.right_bottom()], Stroke::new(1.0f32, col::GOLD_DARK));
-        let back = Rect::from_min_size(bar.left_top() + vec2(12.0, 11.0), vec2(104.0, 34.0));
-        if ui.put(back, egui::Button::new(RichText::new("‹ Casino").font(theme::bold_font(13.5)).color(col::TEXT)).fill(Color32::from_white_alpha(14)).corner_radius(theme::r(8))).clicked() {
+        look::top_bar(&p, bar);
+        let back = Rect::from_min_size(bar.left_top() + vec2(12.0, 9.0), vec2(106.0, 38.0));
+        if look::dark_button(ui, back, "back", "‹ Casino", 16.0).clicked() {
             self.poker.casino.game = None;
             self.poker.casino.hold = None;
-            self.poker.tab = crate::poker::Tab::Floor;
+            self.poker.casino.soon = None;
+            self.poker.to_the_games();
             self.bj_table_leave();
             self.craps_table_leave();
             self.bac_table_leave();
@@ -823,69 +920,128 @@ impl PyrApp {
             self.dom_table_leave();
         }
         let c = &s.poker.casino;
+        // (0.16.29) What there's room for between the way back and what's always there (the five buttons at the right, and my chips): on a narrow bar the
+        // embers go first, then the words of what's been checked, then those of the invitation, then the game's name. They were painted over the way back.
+        let streaming = self.streamer_mode();
+        let (letters, ph) = if streaming { (24.0, 44.0) } else { (19.0, 40.0) };
+        let held = self.poker.casino.hold.map_or(0, |h| h.0);
+        let mine = 56.0 + chips_text(held.max(chips_now(s))).len() as f32 * letters * 0.57;
+        let table = self.casino_invite_table(s, game);
+        let problems = !c.problems.is_empty();
+        let checked = if problems { format!("⚠ {} round{} didn't check out", c.problems.len(), if c.problems.len() == 1 { "" } else { "s" }) } else { format!("✓ {} checked", chips_text(c.checked)) };
+        let checked = p.layout_no_wrap(checked, theme::bold_font(14.5), if problems { col::LOSE } else { col::WIN });
+        // (Whether there's room for it goes by the widest digits there are: with "4" in it it didn't fit and with "5" it did, and my chips went to and fro with it.)
+        let steady = ['0', '4'].map(|d| p.layout_no_wrap(checked.text().chars().map(|c| if c.is_ascii_digit() { d } else { c }).collect(), theme::bold_font(14.5), col::WIN).size().x).into_iter().fold(checked.size().x, f32::max);
+        // (A Reel Row machine is its own name and line.)
+        let (name, pitch) = match game {
+            Game::Reels if s.has(pyr_proto::control::CASINO_013_FEATURE) => {
+                let m = self.poker.casino.reels.machine;
+                let th = reel_themes::theme(m);
+                (th.name.to_string(), format!("{} 243 ways, and the {}. Reel Row by Chimbita.", th.tagline, pyr_poker::casino::reelrow::GAMES[(m as usize).min(11)].0))
+            }
+            Game::Reels => {
+                let th = reel_themes::theme(self.poker.casino.reels.machine);
+                (th.name.to_string(), format!("{} 243 ways, and {}. Reel Row by Chimbita.", th.tagline, th.bonus))
+            }
+            _ => (game.name().to_string(), game.pitch().to_string()),
+        };
+        let name = name.to_uppercase();
+        let name_font = || theme::display_font("anton", 20.0);
+        let name_w = p.layout_no_wrap(name.clone(), name_font(), col::GOLD2).size().x;
+        let embers = s.poker.bonfire.as_ref().map_or(0.0, |(v, _)| p.layout_no_wrap(chips_text(v.my_embers), theme::bold_font(13.0), col::GOLD2).size().x + 54.0);
+        let splits = self.can_split();
+        let fits = bar_fits(bar.width(), mine, 5 + usize::from(splits), Extras { name: name_w, invite: table.is_some(), checked: steady, embers });
         let mut x = bar.right() - 12.0;
-        let mut button = |ui: &mut egui::Ui, w: f32, on: bool, tip: &str| -> (egui::Response, Rect) {
-            let r = Rect::from_min_size(pos2(x - w, bar.top() + 11.0), vec2(w, 34.0));
+        let mut button = |ui: &mut egui::Ui, w: f32, on: bool, tip: &str| -> (egui::Response, Rect, Color32) {
+            let r = Rect::from_min_size(pos2(x - w, bar.top() + 9.0), vec2(w, 38.0));
             x -= w + 8.0;
-            let resp = ui.interact(r, ui.id().with(("casino-bar", tip)), Sense::click());
-            let fill = if on { col::GOLD.gamma_multiply(0.85) } else if resp.hovered() { Color32::from_white_alpha(30) } else { Color32::from_white_alpha(14) };
-            ui.painter().rect_filled(r, theme::r(8), fill);
-            (resp.on_hover_text(tip), r)
+            let (resp, ink) = look::icon_button(ui, r, ("casino-bar", tip), on, tip);
+            (resp, r, ink)
         };
         // Fullscreen, streamer mode, sound, keys (as 0.13.28 has them, from the right).
         let fs = self.poker.casino.fullscreen;
-        let (resp, r) = button(ui, 38.0, fs, if fs { "Leave fullscreen (Esc)" } else { "Fullscreen: just the casino, the whole screen (F11)" });
-        crate::icons::fullscreen(&p, r.shrink(10.0), if fs { col::NIGHT } else { col::TEXT }, fs);
+        let (resp, r, ink) = button(ui, 40.0, fs, if fs { "Leave fullscreen (Esc)" } else { "Fullscreen: just the casino, the whole screen (F11)" });
+        crate::icons::fullscreen(&p, r.shrink(11.0), ink, fs);
         if resp.clicked() {
             self.poker.casino.fullscreen = !fs;
         }
         let streamer = self.streamer_mode();
-        let (resp, r) = button(ui, 38.0, streamer, if streamer { "Streamer mode is on: your cards at poker stay face down until you peek, invite links are hidden, and the game is laid out for a stream. Click for its layout." } else { "Streamer mode, for when you're live: click to set it up" });
-        crate::icons::eye(&p, r.shrink(10.0), if streamer { col::NIGHT } else { col::TEXT });
+        let (resp, r, ink) = button(ui, 40.0, streamer, if streamer { "Streamer mode is on: your cards at poker stay face down until you peek, invite links are hidden, and the game is laid out for a stream. Click for its layout." } else { "Streamer mode, for when you're live: click to set it up" });
+        crate::icons::eye(&p, r.shrink(10.5), ink);
         if resp.clicked() {
             self.poker.casino.stream_menu = if self.poker.casino.stream_menu.is_some() { None } else { Some(r) };
         }
         // The games' volume (0.13.4): its slider and Sound off, under the speaker.
         let mute = self.poker.casino.mute;
-        let (resp, r) = button(ui, 38.0, false, if mute { "Sound off: click for the volume" } else { "Volume" });
+        let (resp, r, ink) = button(ui, 40.0, false, if mute { "Sound off: click for the volume" } else { "Volume" });
         if mute {
-            crate::icons::speaker_off(&p, r.shrink(9.0), col::MUTED);
+            crate::icons::speaker_off(&p, r.shrink(10.0), ink);
         } else {
-            crate::icons::speaker(&p, r.shrink(9.0), col::TEXT);
+            crate::icons::speaker(&p, r.shrink(10.0), ink);
         }
         self.games_volume_menu(&resp);
         let keys_open = matches!(self.ui.dialog, Some(crate::app::Dialog::CasinoKeys(_)));
-        let (resp, r) = button(ui, 38.0, keys_open, "Keys: this game's (and every game's), set as you like");
-        menubar::top_bar_keyboard_icon(&p, r.center(), if keys_open { col::NIGHT } else { col::TEXT });
+        let (resp, r, ink) = button(ui, 40.0, keys_open, "Keys: this game's (and every game's), set as you like");
+        menubar::top_bar_keyboard_icon(&p, r.center(), ink);
         if resp.clicked() {
             self.ui.dialog = Some(crate::app::Dialog::CasinoKeys(keys::KeysWindow::new(Some(keys::Section::of(game)))));
         }
+        let sized = self.poker.casino.size_menu;
+        let (resp, r, ink) = button(ui, 40.0, sized, "Bigger or smaller: everything in the casino");
+        size::letters(&p, r, ink);
+        if resp.clicked() {
+            self.poker.casino.size_menu = !sized;
+        }
+        self.size_menu(ui.ctx(), r);
+        if splits {
+            let open = self.poker.casino.split_menu;
+            let (resp, r, ink) = button(ui, 40.0, open || self.split.is_on(), "Two or four games at once");
+            split::panes(&p, r.shrink2(vec2(10.0, 11.0)), 4, false, ink);
+            if resp.clicked() {
+                self.poker.casino.split_menu = !open;
+            }
+            self.split_menu(ui.ctx(), r);
+        }
         // How many rounds this Pyr checked.
-        let problems = !c.problems.is_empty();
-        let text = if problems { format!("⚠ {} round{} didn't check out", c.problems.len(), if c.problems.len() == 1 { "" } else { "s" }) } else { format!("✓ {} checked", chips_text(c.checked)) };
-        let w = 26.0 + text.chars().count() as f32 * 7.4;
-        let (resp, r) = button(ui, w, false, "Every round is played from the house's secret seed and one from your Pyr. Afterwards the house shows its seed, and your Pyr plays the round again to be sure. Click to see how.");
-        p.text(r.center(), Align2::CENTER_CENTER, text, theme::bold_font(12.5), if problems { col::LOSE } else { col::WIN });
+        let words = "Every round is played from the house's secret seed and one from your Pyr. Afterwards the house shows its seed, and your Pyr plays the round again to be sure. Click to see how.";
+        let tip = if fits.checked { words.to_string() } else { format!("{}. {words}", checked.text().trim_start_matches(['✓', '⚠', ' '])) };
+        let (resp, r, _) = button(ui, if fits.checked { 26.0 + checked.size().x } else { 40.0 }, false, &tip);
+        if fits.checked {
+            p.galley(r.center() - checked.size() / 2.0, checked, col::WIN);
+        } else if problems {
+            crate::icons::alert(&p, r.shrink(11.0), col::LOSE);
+        } else {
+            crate::icons::tick(&p, r.shrink(11.0), col::WIN);
+        }
         if resp.clicked() {
             self.poker.casino.fairness_open = true;
         }
         // At a table: invite someone to it (0.13.6).
-        if let Some(table) = self.casino_invite_table(s, game) {
-            let (resp, r) = button(ui, 92.0, false, "Invite someone here to this table");
-            p.text(r.center(), Align2::CENTER_CENTER, "+ Invite", theme::bold_font(13.0), col::TEXT);
+        if let Some(table) = table {
+            let (resp, r, ink) = button(ui, if fits.invite { 98.0 } else { 40.0 }, false, "Invite someone here to this table");
+            if fits.invite {
+                p.text(r.center(), Align2::CENTER_CENTER, "+ Invite", theme::bold_font(15.0), ink);
+            } else {
+                crate::icons::add_person(&p, r.shrink(10.0), ink);
+            }
             self.invite_list(&resp, s, table);
         }
         // My chips: a bet comes off at once; a win goes on as the round settles, counting up.
         let real = chips_now(s);
         let now = Instant::now();
+        // (What a level or a mission pays is in my chips as the round comes. It goes on them as it's told of, a level's once its moment is over: it gave
+        // the level away while the dice were still going, and then came on a roll that had lost.)
+        let (untold, later) = self.not_told(s);
+        let elsewhere = self.held_elsewhere(untold);
         let cu = &mut self.poker.casino;
-        let target = match cu.hold {
-            Some((held, until)) if now < until => held,
-            _ => {
-                cu.hold = None;
-                real
-            }
-        };
+        let held = cu.hold.filter(|h| now < h.1).map(|h| without_its_win(h.0, played_alone(game), untold));
+        if held.is_none() {
+            cu.hold = None;
+        }
+        // (Nor is what's been won on a page beside this one, till it's been seen there.)
+        // (And never more than there is: lost on another page since, it's gone here too.)
+        let elsewhere = elsewhere.map(|h| h.min(real.saturating_sub(untold)));
+        let target = to_show(real, held.into_iter().chain(elsewhere).min(), untold, later);
         if target > cu.last_target && cu.shown_chips.is_some() {
             cu.gain = Some((target - cu.last_target, now));
         }
@@ -899,17 +1055,17 @@ impl PyrApp {
             _ => target as f64,
         };
         cu.shown_chips = Some(shown);
-        let t = chips_text(shown.round() as u64);
+        // (Millions as "12.3M" where there's no room for all of it.)
+        let said = |n: u64| if fits.short { crate::poker::cards::chips_short(n) } else { chips_text(n) };
+        let t = said(shown.round() as u64);
         // (Bigger in streamer mode: the bankroll is what a stream's viewers watch.)
-        let streaming = self.streamer_mode();
-        let (fs, ph) = if streaming { (22.0, 42.0) } else { (17.0, 38.0) };
-        let w = 52.0 + chips_text(target.max(real)).len() as f32 * fs * 0.56;
+        let w = 56.0 + said(target.max(real)).len() as f32 * letters * 0.57;
         let r = Rect::from_min_size(pos2(x - w, bar.center().y - ph / 2.0), vec2(w, ph));
         let counting = (shown.round() as u64) < target;
-        p.rect_filled(r, theme::r(19), Color32::from_black_alpha(140));
-        p.rect_stroke(r, theme::r(19), Stroke::new(if counting { 1.5f32 } else { 1.0 }, if counting { col::GOLD } else { col::GOLD_DARK }), StrokeKind::Inside);
-        flat_chip(&p, r.left_center() + vec2(19.0, 0.0), 12.0, 1_000, false);
-        p.text(r.left_center() + vec2(38.0, 0.0), Align2::LEFT_CENTER, t, theme::bold_font(fs), if counting { col::WIN } else { col::GOLD2 });
+        look::fill(&p, r, ph / 2.0, 1, |_, y| mix(Color32::from_rgb(10, 6, 7), Color32::from_rgb(32, 21, 19), y));
+        look::gold_rim(&p, r, ph / 2.0, 1.25, if counting { 1.0 } else { 0.15 });
+        flat_chip(&p, r.left_center() + vec2(22.0, -1.0), 13.0, 1_000, false);
+        p.text(r.left_center() + vec2(42.0, 0.0), Align2::LEFT_CENTER, t, theme::bold_font(letters), if counting { col::WIN } else { col::GOLD2 });
         let bal = r;
         // Streamer mode: how the session's going, since streamer mode came on (chips up or
         // down), beside the balance.
@@ -926,37 +1082,38 @@ impl PyrApp {
                 let text = format!("SESSION {}{}", if d > 0 { "+" } else if d < 0 { "−" } else { "" }, chips_text(d.unsigned_abs()));
                 let sw = 30.0 + text.chars().count() as f32 * 9.0;
                 let sr = Rect::from_min_size(pos2(r.left() - 10.0 - sw, bar.center().y - 17.0), vec2(sw, 34.0));
-                let color = if d > 0 { col::WIN } else if d < 0 { col::LOSE } else { col::MUTED };
-                p.rect_filled(sr, theme::r(17), Color32::from_black_alpha(140));
-                p.rect_stroke(sr, theme::r(17), Stroke::new(1.0f32, color.gamma_multiply(0.6)), StrokeKind::Inside);
-                p.text(sr.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), color);
-                Rect::from_min_max(sr.min, r.max)
+                if sr.left() < back.right() + 10.0 {
+                    // (No room for it on so narrow a bar.)
+                    r
+                } else {
+                    let color = if d > 0 { col::WIN } else if d < 0 { col::LOSE } else { col::MUTED };
+                    p.rect_filled(sr, theme::r(17), Color32::from_black_alpha(140));
+                    p.rect_stroke(sr, theme::r(17), Stroke::new(1.0f32, color.gamma_multiply(0.6)), StrokeKind::Inside);
+                    p.text(sr.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), color);
+                    Rect::from_min_max(sr.min, r.max)
+                }
             }
             _ => r,
         };
         // My embers on the Bonfire, beside the balance.
-        let r = {
+        let r = if fits.embers {
             let left = self.bonfire_pill(&p, s, r.left() - 8.0, bar.center().y);
             Rect::from_min_max(pos2(left, r.top()), r.max)
+        } else {
+            r
         };
-        // The game's name and what it is, in the room left of the balance (cut short in a
-        // narrow window rather than running under it).
-        // (A Reel Row machine is its own name and line.)
-        let (name, pitch) = match game {
-            Game::Reels if s.has(pyr_proto::control::CASINO_013_FEATURE) => {
-                let m = self.poker.casino.reels.machine;
-                let th = reel_themes::theme(m);
-                (th.name.to_string(), format!("{} 243 ways, and the {}. Reel Row by Chimbita.", th.tagline, pyr_poker::casino::reelrow::GAMES[(m as usize).min(11)].0))
-            }
-            Game::Reels => {
-                let th = reel_themes::theme(self.poker.casino.reels.machine);
-                (th.name.to_string(), format!("{} 243 ways, and {}. Reel Row by Chimbita.", th.tagline, th.bonus))
-            }
-            _ => (game.name().to_string(), game.pitch().to_string()),
-        };
-        let words = p.with_clip_rect(Rect::from_min_max(bar.min, pos2(r.left() - 14.0, bar.max.y)));
-        words.text(pos2(back.right() + 16.0, bar.center().y - 8.0), Align2::LEFT_CENTER, name, theme::bold_font(17.0), col::GOLD2);
-        words.text(pos2(back.right() + 16.0, bar.center().y + 11.0), Align2::LEFT_CENTER, pitch, theme::font(12.0), col::MUTED);
+        // The game's name and what it is, in the room left of the balance.
+        // (As much of what it is as there's room for; none of it, and the name by itself, where that'd be a word or two.)
+        let x = back.right() + 16.0;
+        let room = r.left() - 14.0 - x;
+        let about = room > 220.0;
+        if room >= name_w {
+            look::metal(&p, pos2(x, bar.center().y - if about { 9.0 } else { 0.0 }), Align2::LEFT_CENTER, &name, name_font(), &look::GOLD, 0.35, None);
+        }
+        if about {
+            let g = lobby::whole(&p, &lobby::clauses(&pitch), theme::font(14.0), col::MUTED, room, 1);
+            p.galley(pos2(x, bar.center().y + 13.0 - g.size().y / 2.0), g, col::MUTED);
+        }
         // The gain, floating up off the balance.
         if let Some((g, since)) = self.poker.casino.gain {
             let k = since.elapsed().as_secs_f32() / 1.8;
@@ -972,12 +1129,8 @@ impl PyrApp {
                 p.text(pill.center(), Align2::CENTER_CENTER, text, theme::bold_font(15.0), col::WIN.gamma_multiply(a));
             }
         }
-        // Esc and F11.
-        let (esc, f11) = ui.ctx().input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F11)));
-        if esc && self.poker.casino.fullscreen && self.poker.casino.stream_menu.is_none() {
-            self.poker.casino.fullscreen = false;
-        }
-        if f11 {
+        // F11. (Esc leaves it too, once it's shut whatever else it shuts: see `casino_stage`.)
+        if ui.ctx().input(|i| i.key_pressed(egui::Key::F11)) {
             self.poker.casino.fullscreen = !self.poker.casino.fullscreen;
         }
     }
@@ -985,33 +1138,36 @@ impl PyrApp {
     /// A game's rack of chips and its bet in words, in the room its controls leave left of
     /// their buttons (`right`: the leftmost button's edge, less its gap). As 0.13.28 lays it out:
     /// each chip has a cell 52 wide at most (22 a side and 8 between), narrower to fit the room;
-    /// the words go beside the chips while the cells can still be 33 wide, else the chips have
-    /// the room to themselves; and a chip is never under 10 a side. Where even that doesn't fit
+    /// the words go beside the chips while the cells can still be 33 wide, else under them, both a
+    /// little smaller; and a chip is never under 10 a side. Where even that doesn't fit
     /// (0.13.28's chips ran under the buttons then), the rack and the words sit on a tray of
     /// their own over the controls' left end: never one over the other. Returns where the words
     /// went.
-    pub fn rack_and_bet(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, max_chip: u64, text: String, color: Color32) -> Option<Rect> {
+    pub fn rack_and_bet(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, max_chip: u64, text: String, color: Color32) -> Rect {
         self.rack_and_bet_from(ui, bar, right, (1, max_chip), text, color)
     }
 
     /// The same with the rack's chips from `range.0` to `range.1` (a table's, see `table_chips`).
-    pub fn rack_and_bet_from(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, range: (u64, u64), text: String, color: Color32) -> Option<Rect> {
+    pub fn rack_and_bet_from(&mut self, ui: &mut egui::Ui, bar: Rect, right: f32, range: (u64, u64), text: String, color: Color32) -> Rect {
         let at = pos2(bar.left() + 16.0, bar.center().y - 26.0);
         let room = right - 10.0 - at.x;
         let n = CHIPS.iter().filter(|v| (range.0..=range.1).contains(*v)).count().max(1) as f32;
-        let galley = ui.painter().layout_no_wrap(text, theme::bold_font(16.0), color);
+        let galley = ui.painter().layout_no_wrap(text.clone(), theme::bold_font(16.0), color);
         let words = galley.size().x;
         let beside = ((room - 18.0 - words) / n).min(CELL);
-        let alone = (room / n).min(CELL);
         if beside >= 33.0 {
             self.chip_rack(ui, at, range, beside);
             let r = Rect::from_min_size(pos2(right - 10.0 - words, bar.center().y - galley.size().y / 2.0), galley.size());
             ui.painter().galley(r.min, galley, color);
-            return Some(r);
+            return r;
         }
-        if alone >= MIN_CELL {
-            self.chip_rack(ui, at, range, alone);
-            return None;
+        // (0.16.29: how much I was betting was said nowhere, here.)
+        let below = ui.painter().layout_no_wrap(text, theme::bold_font(BELOW), color);
+        if let Some((cell, up, down)) = rack_over_words(room, n, below.size()) {
+            self.chip_rack(ui, at - vec2(0.0, up), range, cell);
+            let r = Rect::from_min_size(pos2(at.x, bar.center().y + down), below.size());
+            ui.painter().galley(r.min, below, color);
+            return r;
         }
         // The tray: the chips full size, the words beside them.
         let tray = Rect::from_min_size(pos2(bar.left(), bar.top() - 8.0 - 60.0), vec2(16.0 + n * CELL - 8.0 + 18.0 + words + 16.0, 60.0));
@@ -1020,7 +1176,7 @@ impl PyrApp {
         self.chip_rack(ui, at, range, CELL);
         let r = Rect::from_min_size(pos2(tray.right() - 16.0 - words, tray.center().y - galley.size().y / 2.0), galley.size());
         ui.painter().galley(r.min, galley, color);
-        Some(r)
+        r
     }
 
     /// The rack of chips to bet with (those from `range.0` to `range.1`), from `at` (its top
@@ -1159,14 +1315,15 @@ impl PyrApp {
         }
     }
 
-    /// How the rounds are checked, and any that didn't check out.
-    fn fairness_window(&mut self, ctx: &egui::Context, s: &ServerView) {
+    /// How the rounds are checked, and any that didn't check out: on whichever of the casino's pages I ask from. (0.16.29: it was
+    /// drawn in the games alone, so Fairness in the bar did nothing on the pages that have the bar.)
+    pub(crate) fn fairness_window(&mut self, ctx: &egui::Context, s: &ServerView) {
         if !self.poker.casino.fairness_open {
             return;
         }
         let mut open = true;
         let c = &s.poker.casino;
-        egui::Window::new("Every round, checked").collapsible(false).resizable(false).default_width(520.0).open(&mut open).show(ctx, |ui| {
+        look::win(ctx, "every-round", "Every round, checked", 580.0, &mut open, |w| w.default_pos(look::page(ctx).center() - vec2(314.0, 260.0)), |ui| {
             ui.label(RichText::new("Pyr Casino can't choose how a round comes out, and neither can you.").strong().size(15.0));
             ui.add_space(6.0);
             for line in [
@@ -1175,7 +1332,7 @@ impl PyrApp {
                 "3. The reels, cards, ball, dice or numbers come from both seeds together and the round's number.",
                 "4. After the round the house shows its seed. Your Pyr checks it matches the fingerprint, then plays the whole round again itself, to be sure every reel, card, ball and die came out exactly as the house said.",
             ] {
-                ui.label(RichText::new(line).size(13.5));
+                ui.label(RichText::new(line).size(14.5));
             }
             ui.add_space(8.0);
             ui.label(RichText::new(format!("This Pyr has checked {} round{} on {} so far.", chips_text(c.checked), if c.checked == 1 { "" } else { "s" }, s.name)).color(col::WIN).strong());
@@ -1190,11 +1347,11 @@ impl PyrApp {
                     ui.label(RichText::new(format!("Fingerprint shown first: {}", hex(&r.commit))).monospace().size(11.0));
                     ui.label(RichText::new(format!("House seed shown after: {}", hex(&r.server_seed))).monospace().size(11.0));
                     ui.label(RichText::new(format!("Your Pyr's seed: {}", hex(&r.client_seed))).monospace().size(11.0));
-                    ui.label(RichText::new("The round's seed is SHA-256 of \"pyr-casino round v1\", the house seed, your seed, the game's id and the round's number; its random numbers are SHA-256 in counter mode, each draw by rejection sampling so every result is equally likely.").size(11.5).color(theme::DIM()));
+                    ui.label(RichText::new("The round's seed is SHA-256 of \"pyr-casino round v1\", the house seed, your seed, the game's id and the round's number; its random numbers are SHA-256 in counter mode, each draw by rejection sampling so every result is equally likely.").size(11.5).color(look::FAINT));
                 });
             }
             ui.add_space(6.0);
-            ui.label(RichText::new("What the house keeps over time: slots 5.5% (1% of it goes back through the Phoenix Jackpot), blackjack about 0.5% played well, roulette 2.7%, baccarat 1.06% on Banker, craps 1.4% on the pass line (0% on the odds), dice 1%, keno about 5%.").size(12.5).color(theme::MUTED()));
+            ui.label(RichText::new(house_keeps()).size(14.0).color(look::QUIET));
         });
         if !open {
             self.poker.casino.fairness_open = false;
@@ -1214,7 +1371,7 @@ impl PyrApp {
     /// Pyr Casino fullscreen: only the casino, on the whole screen (Esc or the button leaves).
     /// Or streamer mode's stage: only the game, in Pyr's window (see `staged`).
     pub fn casino_fullscreen_ui(&mut self, ctx: &egui::Context, st: &pyr_engine::state::AppState, acts: &mut Vec<crate::app::Act>) -> bool {
-        if self.poker.casino.game.is_none() && self.poker.table.is_none() {
+        if !self.at_a_game() {
             self.poker.casino.stage_off = false;
         }
         let server = self.poker.open.clone().and_then(|k| st.server(&k).cloned());
@@ -1231,10 +1388,10 @@ impl PyrApp {
             return false;
         }
         let server = server.expect("checked");
-        let menu_open = self.poker.casino.stream_menu.is_some();
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(col::NIGHT)).show(ctx, |ui| self.poker_page(ui, st, &server, acts));
-        // (Esc closes the streaming menu first.)
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !menu_open {
+        // (Esc shuts a dialog of Pyr's, or a menu, first; and what's open on the page has had it by the time that's drawn.)
+        let first = self.ui.dialog.is_some() || ctx.memory(|m| m.top_modal_layer()).is_some() || egui::Popup::is_any_open(ctx);
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(col::NIGHT)).show(ctx, |ui| self.casino_page(ui, st, &server, acts));
+        if !first && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             if self.poker.casino.fullscreen {
                 self.poker.casino.fullscreen = false;
             } else if staged {
@@ -1249,14 +1406,21 @@ impl PyrApp {
     /// nothing of which servers and channels are mine). Esc brings them back until the game's
     /// left.
     pub fn staged(&self) -> bool {
-        self.streamer_mode() && self.ui.stream_stage && !self.poker.casino.stage_off && self.poker.open.is_some() && (self.poker.casino.game.is_some() || self.poker.table.is_some())
+        self.streamer_mode() && self.ui.stream_stage && !self.poker.casino.stage_off && self.poker.open.is_some() && self.at_a_game()
+    }
+
+    /// Whether there's a game or a poker table open, on any of the casino's pages. (By the one the pointer was on alone, the stage came and went with it.)
+    fn at_a_game(&self) -> bool {
+        let at = |p: &crate::poker::PokerUi| p.casino.game.is_some() || p.table.is_some();
+        at(&self.poker) || self.elsewhere(at)
     }
 
     /// At a casino game or a poker table in streamer mode: room kept clear down one side for a
     /// camera and overlays (a full-height column, the stream's own background), and the rest for
     /// the game, which lays itself out in it.
     pub fn stream_split(&self, full: Rect) -> (Rect, Option<Rect>) {
-        if !self.streamer_mode() {
+        // (Nor on one of several pages: there's no room to keep on any of them.)
+        if !self.streamer_mode() || self.split.is_on() {
             return (full, None);
         }
         let w = (full.width() * 0.25).clamp(260.0, 520.0);
@@ -1322,15 +1486,176 @@ impl PyrApp {
             });
         // Closed by a click anywhere else.
         let clicked_away = ctx.input(|i| i.pointer.any_pressed()) && ctx.pointer_interact_pos().is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p));
-        if clicked_away || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if clicked_away || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.poker.casino.stream_menu = None;
         }
+    }
+}
+
+/// What the house keeps over time, game by game, out of the rules' own numbers. (0.16.29: it said 5.5% of the slots, as it was before they paid back 99%.)
+fn house_keeps() -> String {
+    let of = |g: Game| format!("{:.2}", g.house_edge_bp() as f32 / 100.0).trim_end_matches('0').trim_end_matches('.').to_string() + "%";
+    format!(
+        "What the house keeps over time: {} at the slots, dice and Plinko, about {} at blackjack played well, {} at roulette, {} at baccarat on Banker, {} at craps on the pass line (and nothing on the odds), about {} at keno, and {} of the pot at Dominó.",
+        of(Game::Slots),
+        of(Game::Blackjack),
+        of(Game::Roulette),
+        of(Game::Baccarat),
+        of(Game::Craps),
+        of(Game::Keno),
+        of(Game::Domino)
+    )
+}
+
+/// What's on a game's bar besides the way back, the five buttons and my chips: see `casino_top_bar`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct BarFits {
+    embers: bool,
+    /// The words of what's been checked, and of inviting somebody (not their pictures alone).
+    checked: bool,
+    invite: bool,
+    /// My chips, as "12.3M".
+    short: bool,
+}
+
+/// How wide each of those is: the game's name, the words of what's been checked, my embers with the room round them; and whether there's a table to
+/// invite somebody to.
+#[derive(Clone, Copy)]
+struct Extras {
+    name: f32,
+    invite: bool,
+    checked: f32,
+    embers: f32,
+}
+
+/// For a bar `width` wide, with `mine` for my chips and so many `buttons` at its end.
+fn bar_fits(width: f32, mine: f32, buttons: usize, x: Extras) -> BarFits {
+    // (The way back, 12 in and 106 wide; from the other end the buttons, 40 wide and 8 apart; a little room between; and the pictures alone of the two.)
+    let room = width - 118.0 - 12.0 - 12.0 - buttons as f32 * 48.0 - mine - 48.0 - if x.invite { 48.0 } else { 0.0 };
+    let short = room < 0.0;
+    // Each in turn, as long as they fit.
+    let mut left = room;
+    let mut take = |w: f32| {
+        let ok = left >= w;
+        left = if ok { left - w } else { -1.0 };
+        ok
+    };
+    let _name = take(x.name + 30.0);
+    let invite = take(if x.invite { 58.0 } else { 0.0 });
+    let checked = take(x.checked - 14.0);
+    BarFits { invite, checked, embers: take(x.embers), short }
+}
+
+#[cfg(test)]
+mod bar_tests {
+    use super::*;
+
+    /// Everything on a game's bar is beside everything else, from the narrowest page there is, whatever my chips come to; and more of it's there the wider
+    /// it is.
+    #[test]
+    fn a_games_bar_never_runs_over_itself() {
+        let long = |n: usize| 56.0 + n as f32 * 19.0 * 0.57;
+        let (words, name, embers) = (92.0, 110.0, 99.0);
+        // (With the way to more games at once on it, and without.)
+        for (table, buttons) in [(false, 5), (true, 5), (false, 6), (true, 6)] {
+            for digits in [1, 7, 10, 13] {
+                let mut before = 0;
+                for w in (628..1900).step_by(4) {
+                    let w = w as f32;
+                    let f = bar_fits(w, long(digits), buttons, Extras { name, invite: table, checked: words, embers });
+                    let mut from_right = 12.0 + buttons as f32 * 48.0;
+                    from_right += if f.checked { 26.0 + words + 8.0 } else { 48.0 };
+                    if table {
+                        from_right += if f.invite { 106.0 } else { 48.0 };
+                    }
+                    from_right += if f.short { long(5) } else { long(digits) };
+                    if f.embers {
+                        from_right += embers;
+                    }
+                    // (The name's there before any of the words.)
+                    let left = 118.0 + if f.invite && table || f.checked || f.embers { 16.0 + name } else { 0.0 };
+                    assert!(left + from_right <= w, "{f:?} is {} on a bar {w} wide", left + from_right);
+                    let much = f.embers as u8 + f.checked as u8 + f.invite as u8 + !f.short as u8;
+                    assert!(much >= before, "less on a wider bar, at {w}");
+                    before = much;
+                }
+                assert_eq!(before, 4);
+            }
+        }
+        // (Pyr's window as it first opens, at a table with a hundred thousand chips and no embers yet: it's all there.)
+        assert!(bar_fits(968.0, long(7), 5, Extras { name, invite: true, checked: words, embers: 63.0 }).embers);
     }
 }
 
 #[cfg(test)]
 mod rack_tests {
     use super::*;
+
+    /// (Dec 25, filmed: "Not this time" with "+175,000" by my chips, a second before the level that paid it.) What came besides a round's win isn't on my
+    /// chips till it's told of: not while the dice are still going, not as they stop, not in the frame between.
+    #[test]
+    fn a_levels_chips_come_with_the_level() {
+        // Dice: 5,000,000, 25,010 of it bet and lost, and level 60 with it, which pays 175,000.
+        let after = 5_000_000 - 25_010 + 175_000;
+        let quiet = 5_000_000 - 25_010;
+        let held = |held, alone| Some(without_its_win(held, alone, 175_000));
+        assert_eq!(to_show(after, held(after, played_alone(Game::Dice)), 175_000, 0), quiet, "still going");
+        assert_eq!(to_show(after, None, 175_000, 0), quiet, "stopped, the level not yet taken in");
+        assert_eq!(to_show(after, None, 0, 175_000), quiet, "its moment to come, or on");
+        assert_eq!(to_show(after, None, 0, 0), after, "over");
+        // At a table what I had is from before the hand: nothing in it to take off, but what's from the hand before.
+        assert_eq!(to_show(after, held(quiet, played_alone(Game::Blackjack)), 175_000, 0), quiet);
+        assert_eq!(to_show(after + 20_000, Some(after), 0, 175_000), quiet);
+        // A bet of more than what's left without it, while it's on: nothing under nothing.
+        assert_eq!(to_show(100_000, None, 0, 175_000), 0);
+        // (0.16.31) Dominó's table beside the machine a bonus is playing at: neither says what's been won, nor the level that came with it. (It said 106,200,
+        // and the machine 99,600.)
+        let (real, paid, level) = (106_200, 5_000, 1_600);
+        let machine = without_its_win(real - paid, played_alone(Game::Reels), level);
+        assert_eq!((to_show(real, Some(machine), level, 0), to_show(real, [Some(machine), None].into_iter().flatten().min(), level, 0)), (99_600, 99_600));
+        // And a ball's level waits for the ball.
+        let mut c = CasinoUi { game: Some(Game::Dice), ..Default::default() };
+        assert_eq!(c.after_a_round(), rise::AFTER_A_ROUND);
+        c.game = Some(Game::Plinko);
+        assert_eq!(c.after_a_round(), rise::AFTER_A_ROUND);
+        let o = pyr_poker::casino::plinko::Outcome { rows: 16, ..Default::default() };
+        c.plinko.dropped(o);
+        let wait = (c.after_a_round() - rise::AFTER_A_ROUND).as_secs_f32();
+        assert!((1.7..2.0).contains(&wait), "{wait}");
+    }
+
+    /// What the house is said to keep is what it keeps: every game's, and all three that share a number do.
+    #[test]
+    fn what_the_house_keeps_is_what_it_says() {
+        assert_eq!(house_keeps(), "What the house keeps over time: 1% at the slots, dice and Plinko, about 0.5% at blackjack played well, 2.7% at roulette, 1.06% at baccarat on Banker, 1.41% at craps on the pass line (and nothing on the odds), about 5% at keno, and 3% of the pot at Dominó.");
+        for g in [Game::Slots, Game::Reels, Game::Dragon, Game::Dice, Game::Plinko] {
+            assert_eq!(g.house_edge_bp(), 100, "{}", g.name());
+        }
+        assert_eq!(pyr_poker::casino::slot_rtp_bp(Game::Slots.id()), Some(9_900));
+        assert_eq!(pyr_poker::casino::domino::RAKE_PCT, 3);
+    }
+
+    /// (Dec 25, Keno in a window 1600 wide: eight chips, nine buttons, and nothing said of the bet.) On a bar that hasn't room for the words beside the chips
+    /// they're under them, on the bar: whatever's bet, however many chips.
+    #[test]
+    fn the_bets_always_said() {
+        for n in [5.0, 7.0, 8.0] {
+            for wide in [40.0, 80.0, 120.0, 180.0] {
+                let words = vec2(wide, 20.0);
+                for room in (100..460).step_by(3).map(|r| r as f32) {
+                    let Some((cell, up, down)) = rack_over_words(room, n, words) else {
+                        assert!(room < n * MIN_CELL || room < wide, "{room} for {n} chips and {wide}: neither beside, nor under, nor a tray");
+                        continue;
+                    };
+                    let (r, middle) = (cell * 22.0 / CELL, -4.0 - up);
+                    assert!(n * cell <= room + 0.01 && r >= 9.99, "{n} chips {cell} wide each in {room}");
+                    assert!(middle + r + 2.0 <= down, "{room}: the words begin at {down}, the chips end at {}", middle + r);
+                    // (The bar is 70 high; the picked one's ring may touch its rim.)
+                    assert!(down + words.y <= 33.0 && middle - r - 6.0 - 4.0 >= -37.0, "{room}: from {} to {}", middle - r - 10.0, down + words.y);
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_smaller_or_bigger_chip() {
@@ -1350,6 +1675,25 @@ mod rack_tests {
         assert_eq!(table_chips(10, 1_000), (5, 1_000));
         assert_eq!(table_chips(500, 100_000), (500, 100_000));
         assert_eq!(next_chip(5_000, (5_000, 5_000_000), -1), 5_000);
+    }
+
+    /// (0.16.29) Half the bet back isn't a win, and doesn't sound like one: keno's two of six, a number out of ten at roulette. What comes
+    /// back is heard as chips; nothing back, nothing heard.
+    #[test]
+    fn only_a_real_win_sounds_like_one() {
+        let heard = |paid: u64, bet: u64| {
+            let mut c = CasinoUi::default();
+            c.paid_sound(paid, bet, 0.0);
+            c.sounds.iter().map(|s| s.1).collect::<Vec<_>>()
+        };
+        assert_eq!(heard(0, 100), []);
+        assert_eq!(heard(50, 100), [Cue::Chips]);
+        assert_eq!(heard(100, 100), [Cue::Chips]);
+        assert_eq!(heard(101, 100), [Cue::WinSmall, Cue::Chips]);
+        // (Nothing at the tables is left that sounds a win of its own for less.)
+        for (name, code) in [("keno", include_str!("keno.rs")), ("roulette", include_str!("roulette.rs")), ("rltable", include_str!("rltable.rs")), ("baccarat", include_str!("baccarat.rs")), ("craps", include_str!("craps.rs"))] {
+            assert!(!code.contains("Cue::WinSmall") && code.contains("paid_sound("), "{name}");
+        }
     }
 
     /// The chips say what 0.13.28's say.

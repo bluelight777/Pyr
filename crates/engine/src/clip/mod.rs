@@ -19,6 +19,7 @@ pub mod mp4;
 mod media;
 mod parts;
 mod player;
+mod scene;
 mod sent;
 pub(crate) mod sound;
 mod video;
@@ -27,6 +28,7 @@ use std::sync::Arc;
 
 pub use parts::{Disk, Parts};
 pub use player::{Player, Seen, Speaker, State};
+pub use scene::Scene;
 pub use sent::{Sent, TRACK};
 
 /// Where a film's bytes come from: a file on the disk, or one that's still on its way.

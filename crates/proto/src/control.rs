@@ -781,6 +781,8 @@ pub const HIDE_TITLE_FEATURE: &str = "hide_title";
 pub const HARD_BOTS_FEATURE: &str = "hard_bots";
 /// Chips added at a poker table at any time, kept till the hand's over (0.13.22).
 pub const POKER_TOP_UP_ANYTIME_FEATURE: &str = "poker_top_up_anytime";
+/// A bot gets up for whoever asks for its seat at a poker table (0.16.31): at once, or after the hand if it's in one.
+pub const POKER_BOT_SEATS_FEATURE: &str = "poker_bot_seats";
 /// Three tables of each table game (0.13.6): high stakes to 100,000 and higher than high to
 /// 10,000,000 (the Crown Room, the Grand Salle, the Imperial Salon, the Sky Rollers), the 500K,
 /// 1000K and 5000K chips. 0.13.28's name.
@@ -810,6 +812,8 @@ pub const PROPS2_CAP: &str = "prop_bets_2";
 /// win. Apps say [`PARLAYS_CAP`] to be told about theirs.
 pub const PARLAYS_FEATURE: &str = "prop_parlays";
 pub const PARLAYS_CAP: &str = "prop_parlays";
+/// Who has the front seat in the casino's lobby is the control room's to pick (0.16.31).
+pub const FRONT_SEAT_FEATURE: &str = "casino_front_seat";
 /// In `Login::caps`: this app updates with the new release key (the rebuild's: the one before
 /// was lost). A server tells an app without it, as it logs in, that a new Pyr is out and where
 /// to get it ([`NEW_PYR_NOTE`]): its Update button can't offer it.

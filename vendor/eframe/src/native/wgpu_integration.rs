@@ -1146,6 +1146,8 @@ fn create_window(
 
     let window = egui_winit::create_window(egui_ctx, event_loop, &viewport_builder)?;
     epi_integration::apply_window_settings(&window, window_settings);
+    // (Pyr, 0.16.29: where it was left.)
+    crate::place::put(&window);
     Ok((window, viewport_builder))
 }
 
@@ -1161,6 +1163,14 @@ fn render_immediate_viewport(
         builder,
         mut viewport_ui_cb,
     } = immediate_viewport;
+
+    // (Pyr, 0.16.29: a page inside the window)
+    {
+        let egui_ctx = shared.borrow().egui_ctx.clone();
+        if crate::inner::render(&egui_ctx, ids.this, &mut *viewport_ui_cb) {
+            return;
+        }
+    }
 
     let input = {
         let SharedState {

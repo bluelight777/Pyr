@@ -144,7 +144,7 @@ impl PyrApp {
                 let r = ui.max_rect();
                 ui.painter().line_segment([pos2(r.left() - 16.0, r.bottom()), pos2(r.right() + 16.0, r.bottom())], Stroke::new(1.0f32, theme::SHADOW_LINE()));
             });
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        crate::glide::list().show(ui, |ui| {
             ui.add_space(8.0);
             // Friends
             let on_friends = self.ui.dm.is_none();
@@ -228,6 +228,7 @@ impl PyrApp {
                 ui.add(egui::Label::new(RichText::new("Message someone from Friends or a server's member list.").size(12.5).color(theme::DIM())).wrap());
             });
         }
+        self.ui.glide.here(ui, "people");
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -375,7 +376,7 @@ impl PyrApp {
                     ui.label(RichText::new("Nobody by that name in your servers.").color(theme::DIM()));
                     return;
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                self.ui.glide.scrolls(egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
                     for f in found {
                         let sub = f.says.as_deref().unwrap_or(f.presence().label());
                         let rel = st.relation(&f.uid);
@@ -401,6 +402,7 @@ impl PyrApp {
                             }
                         });
                     }
+                    self.ui.glide.here(ui, "add-friend");
                 });
                 return;
             }
@@ -433,7 +435,7 @@ impl PyrApp {
                 });
                 return;
             }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().auto_shrink([false, false])).show(ui, |ui| {
                 for (uid, kind) in rows {
                     let f = people.iter().find(|f| f.uid == uid);
                     let fallback = Friend { uid: uid.clone(), name: st.name_of(&uid), online: false, idle: false, dnd: false, afk: false, says: None, servers: Vec::new() };
@@ -483,6 +485,7 @@ impl PyrApp {
                         }
                     });
                 }
+                self.ui.glide.here(ui, "friends");
             });
         });
     }

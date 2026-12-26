@@ -623,7 +623,13 @@ impl Default for BuyIn {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ToApp {
-    Lobby { tables: Vec<TableSummary>, me: RecordView },
+    /// (`face`, 0.16.31: who has the front seat in it, picked in the control room; nobody: the casino's own, `avatars::FACE`.)
+    Lobby {
+        tables: Vec<TableSummary>,
+        me: RecordView,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        face: String,
+    },
     Snapshot { table: TableView },
     /// Something at a table (hole cards only to their owner).
     Event { table: TableId, hand: u64, event: Event },
@@ -879,8 +885,11 @@ pub struct TableSummary {
     pub seats: usize,
     pub average_pot: u64,
     pub hands_per_hour: u32,
-    /// Names of who's sitting (to find friends).
+    /// Names of who's sitting (to find friends), the bots' among them.
     pub names: Vec<String>,
+    /// (0.16.29) The people among them, by user id. (Nobody, from an older server: it doesn't say which of the names are bots'.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<String>,
     /// Who made it (0.13.24: they can close it from the lobby).
     #[serde(default)]
     pub owner: String,
@@ -897,6 +906,10 @@ pub struct SeatView {
     /// Their chosen looks (card back and frame).
     pub card_back: String,
     pub frame: String,
+    /// Who they're playing as (0.16.29, `avatars::find`); none, as themselves, their own picture. (Who a bot is follows from its name:
+    /// `avatars::of_bot`.)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub avatar: String,
     /// In the current hand: chips in front of them this round, folded, all-in, and cards
     /// (shown ones, or mine).
     pub bet: u64,
@@ -914,6 +927,9 @@ pub struct SeatView {
     /// in by the server as it's sent, as 0.13.28's server does).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<Badge>,
+    /// A bot's seat somebody's asked for (0.16.31): who (their id and name), sitting down there when the hand's over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coming: Option<(String, String)>,
 }
 
 /// A staff title on a seat, as 0.13.28 sends it: the Owner of the Game, a Game Master, an
@@ -954,6 +970,10 @@ pub struct TableView {
     /// A Bomb Pot gone off: everyone's all in, every hand (nobody chooses anything).
     #[serde(default)]
     pub bomb: bool,
+    /// Who deals here (0.16.29: one of `avatars::DEALERS`), picked as the table's made. Nobody, from an older server: then it follows from
+    /// the table's number (`avatars::dealer`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dealer: String,
 }
 
 /// What I ask Pyr Casino.
@@ -1081,7 +1101,13 @@ pub struct CasinoView {
     /// says it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub playing: Vec<(String, u32)>,
+    /// And who they are (0.16.29): their user ids by the same key, whoever played last first, [`HERE`] of them at the most.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub here: Vec<(String, Vec<String>)>,
 }
+
+/// How many of those playing a game are told by name.
+pub const HERE: usize = 6;
 
 /// Ember Dragon as it stands for me: how grown my dragon is at each bet, and the jackpots'
 /// pools (Mini to Grand).
@@ -1171,6 +1197,8 @@ pub enum CmsReq {
     Access,
     /// Let someone into the control room, or take them out (the Owner of the Game only).
     SetAccess { uid: String, on: bool },
+    /// Who has the front seat in the lobby, by their key; nobody's: the casino's own (0.16.31, servers with `FRONT_SEAT_FEATURE`).
+    Face { key: String },
 }
 
 /// The control room's answers (0.13.5), as 0.13.28 sends them.
@@ -1326,6 +1354,12 @@ pub struct RecordView {
     pub felt: String,
     pub chip_set: String,
     pub frame: String,
+    /// Who I play poker as (0.16.29: `avatars::find`, or nobody but myself). `None`: the server's from before there was anyone to be.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<String>,
+    /// The suits I've won with a flush in (0.16.31: `progress::Record::flushes`). `None`: the server's from before they were counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flushes: Option<u8>,
     pub unlocked: Vec<String>,
     /// Game Master or Ambassador.
     #[serde(default)]
@@ -1370,7 +1404,7 @@ pub struct MissionView {
     pub chips: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GainsView {
     pub xp: u64,
     pub achievements: Vec<String>,
@@ -2102,6 +2136,7 @@ mod tests {
             dragon: Some(DragonView { growth: [(100, 3), (2_000, 41)].into_iter().collect(), pools: [1, 2, 3, 4] }),
             row_pools: vec![(4, 123_456_789), (9, 100_000_000)],
             playing: vec![("plinko".to_string(), 1), ("reels:3".to_string(), 2)],
+            here: vec![("plinko".to_string(), vec!["u1".to_string()]), ("reels:3".to_string(), vec!["u2".to_string(), "u1".to_string()])],
         };
         let m = ToApp::Casino { res: CasinoRes::State { view } };
         let j = serde_json::to_string(&m).unwrap();
@@ -2116,6 +2151,8 @@ mod tests {
         let m: ToApp = serde_json::from_str(j).unwrap();
         let ToApp::Casino { res: CasinoRes::State { view } } = m else { panic!("not the casino's state") };
         assert_eq!(view.playing, vec![("plinko".to_string(), 1)]);
+        // (Who they are is told from 0.16.29 on.)
+        assert!(view.here.is_empty());
     }
 
     /// Every name 0.13.28's server stores for bots' levels, games, the Bonfire's prizes and staff

@@ -15,6 +15,8 @@ mod corner_invites;
 mod create;
 mod cursor_sets;
 mod custom_status;
+#[cfg(debug_assertions)]
+mod dev_times;
 mod dialogs;
 mod draw;
 mod icon_art;
@@ -36,6 +38,8 @@ mod game_bridge;
 mod giphy;
 mod graphics;
 mod klipy;
+mod glide;
+mod held;
 mod home;
 mod soundboard;
 mod sounds;
@@ -57,6 +61,7 @@ mod server_card;
 mod server_gifs;
 mod server_menu;
 mod pieces;
+mod place;
 mod play_invites;
 mod plugins;
 mod props;
@@ -252,7 +257,9 @@ fn main() -> eframe::Result<()> {
     // Started with Windows: stay in the tray (the icon opens the window), like Discord.
     let hidden = autostart && cfg!(windows) && start_settings.start_hidden;
     // (As big as it was left: the full window, or compact mode's slim one.)
-    let viewport = compact::window(&start_settings)
+    // (0.16.29: and the full one where it was left, maximized if it was.)
+    let left = place::read(&config_dir).filter(|_| !start_settings.compact);
+    let viewport = place::window(compact::window(&start_settings), left)
         .with_visible(!hidden)
         .with_title(&title)
         // Windows: Pyr's own dark title strip (titlebar.rs) is the window's frame, in place of the white one.
@@ -292,6 +299,17 @@ fn main() -> eframe::Result<()> {
                     options,
                     Box::new(move |cc| {
                         theme::install(&cc.egui_ctx);
+                        // Development builds: `PYR_DEV_NO_LINKS`, nothing that's clicked opens a browser (a Pyr that's clicked all over by a program).
+                        #[cfg(debug_assertions)]
+                        if pyr_proto::env_set("DEV_NO_LINKS") {
+                            let stays = |c: &egui::OutputCommand| {
+                                if let egui::OutputCommand::OpenUrl(u) = c {
+                                    tracing::info!("it'd have opened {}", u.url);
+                                }
+                                !matches!(c, egui::OutputCommand::OpenUrl(_))
+                            };
+                            cc.egui_ctx.on_end_pass("no links", Arc::new(move |ctx| ctx.output_mut(|o| o.commands.retain(stays))));
+                        }
                         // (0.16.18) Files dropped on the window on Wayland wake it (see
                         // images::wayland_drops).
                         #[cfg(target_os = "linux")]

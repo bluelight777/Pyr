@@ -651,6 +651,26 @@ pub fn fullscreen(p: &Painter, r: Rect, c: Color32, exit: bool) {
     put_as(p, r, if exit { "fullscreen-exit" } else { "fullscreen" }, c, 2.0 * GRID / r.width().max(1.0), 0.0);
 }
 
+/// A cup with two handles (something achieved).
+pub fn trophy(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "trophy", c);
+}
+
+/// A present, tied with a bow.
+pub fn gift(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "gift", c);
+}
+
+/// A glass on a stem, filled (a drink bought).
+pub fn glass(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "glass", c);
+}
+
+/// A treasure chest.
+pub fn chest(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "chest", c);
+}
+
 /// A five-pointed star, filled (a favorite) or outlined.
 pub fn star(p: &Painter, r: Rect, c: Color32, filled: bool) {
     put(p, mid(r), if filled { "star" } else { "star-line" }, c);

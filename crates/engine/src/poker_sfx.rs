@@ -125,6 +125,12 @@ pub enum Cue {
     /// A ball dropping into a bucket this many from the middle: a thump and a ding, a step and a
     /// half higher (and a little louder) each bucket out.
     Bucket(u8),
+    /// A level reached (0.16.29): the medal coming down, its thud, and four bells going up. (In time with `casino::rise`.)
+    LevelUp,
+    /// A new tier: the old medal shaking till it bursts, the new one's landing, and a fanfare of bells.
+    TierUp,
+    /// Something smaller earned (0.16.29): an achievement, a mission. Two bells, a fourth apart, and a little light on them.
+    Earned,
     /// One of the Reel Row machines' own sounds (`bands::BANDS`, 0.13.28's files).
     Band(u16),
     /// One of those, played this many hundredths of a semitone higher (faster; lower when
@@ -140,6 +146,13 @@ pub enum Cue {
     DomSlam,
     /// The tiles shuffled face down for a hand (a second and a half).
     DomShuffle,
+}
+
+impl Cue {
+    /// Whether it says I'm wanted at the table: it's my turn, or my time at it's running out. (The one thing that's heard from a table beside the one I'm at.)
+    pub fn calls_me(self) -> bool {
+        matches!(self, Cue::Turn | Cue::Hurry)
+    }
 }
 
 /// A small, fast noise (the same every time, so a sound is the same every time).
@@ -183,6 +196,48 @@ fn bell(out: &mut [f32], at: usize, freq: f32, dur_ms: f32, amp: f32) {
         let w = (TAU * freq * t).sin() + 0.3 * (TAU * 2.0 * freq * t).sin() + 0.08 * (TAU * 3.01 * freq * t).sin();
         if let Some(o) = out.get_mut(at + i) {
             *o += w * env * amp;
+        }
+    }
+}
+
+/// Something heavy landing: a low thump that drops as it goes, and the dull knock of what it lands on.
+fn thud(out: &mut [f32], at: usize, amp: f32) {
+    let mut turn = 0.0f32;
+    for i in 0..ms(420.0) {
+        let t = i as f32 / RATE;
+        turn += TAU * (46.0 + 62.0 * (-t * 22.0).exp()) / RATE;
+        let env = (i as f32 / ms(2.0) as f32).min(1.0) * (-t * 9.5).exp();
+        if let Some(o) = out.get_mut(at + i) {
+            *o += (turn.sin() + 0.25 * (2.0 * turn).sin()) * env * amp * 0.62;
+        }
+    }
+    knock(out, at, amp * 0.45);
+}
+
+/// The air of something coming, louder till it's here, and gone at once.
+fn rush(out: &mut [f32], at: usize, len: usize, amp: f32) {
+    let mut n = Noise(613);
+    let (mut lp, mut prev) = (0.0f32, 0.0f32);
+    for i in 0..len {
+        let u = i as f32 / len as f32;
+        lp += (n.next() - lp) * (0.04 + 0.30 * u);
+        let hp = lp - prev * 0.5;
+        prev = lp;
+        if let Some(o) = out.get_mut(at + i) {
+            *o += hp * u.powi(3) * (((len - i) as f32) / ms(8.0) as f32).min(1.0) * amp;
+        }
+    }
+}
+
+/// A note going up an octave and a half, trembling faster as it goes.
+fn climb(out: &mut [f32], at: usize, len: usize, amp: f32) {
+    let mut turn = 0.0f32;
+    for i in 0..len {
+        let u = i as f32 / len as f32;
+        turn += TAU * 130.81 * 2f32.powf(1.5 * u * u) / RATE;
+        let shake = 0.62 + 0.38 * (TAU * (9.0 + 13.0 * u) * i as f32 / RATE).sin();
+        if let Some(o) = out.get_mut(at + i) {
+            *o += (turn.sin() + 0.45 * (2.0 * turn).sin() + 0.2 * (3.0 * turn).sin()) * u.powf(1.5) * shake * (((len - i) as f32) / ms(12.0) as f32).min(1.0) * amp;
         }
     }
 }
@@ -337,6 +392,9 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
         Cue::DomTile | Cue::DomOpen => ms(90.0),
         Cue::DomSlam => ms(225.0),
         Cue::DomShuffle => ms(1500.0),
+        Cue::LevelUp => ms(2100.0),
+        Cue::TierUp => ms(4400.0),
+        Cue::Earned => ms(1100.0),
         _ => 0,
     };
     let mut o = vec![0.0f32; len];
@@ -374,6 +432,55 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
             }
         }
         Cue::DomShuffle => shuffle(&mut o),
+        Cue::LevelUp => {
+            rush(&mut o, 0, ms(300.0), 0.30);
+            thud(&mut o, ms(300.0), 0.68);
+            // (C major, up: C5, E5, G5 and the C over it, that one let ring.)
+            for (at, f, long, amp) in [(330.0, 523.25, 800.0, 0.17), (430.0, 659.26, 800.0, 0.17), (530.0, 783.99, 900.0, 0.18), (650.0, 1046.50, 1400.0, 0.22)] {
+                bell(&mut o, ms(at), f, long, amp);
+            }
+            bell(&mut o, ms(650.0), 523.25, 1400.0, 0.10);
+            for (i, f) in [2093.0, 2637.0, 3136.0].into_iter().enumerate() {
+                bell(&mut o, ms(820.0 + 95.0 * i as f32), f, 520.0, 0.035);
+            }
+        }
+        Cue::TierUp => {
+            // The old one shakes: a rattle that quickens, over a note climbing under it.
+            let mut at = 40.0;
+            let mut k = 0;
+            while at < 830.0 {
+                let u = at / 850.0;
+                click(&mut o, ms(at), 0.05 + 0.20 * u, 1500.0 + 1300.0 * u, 501 + k);
+                at += 96.0 - 66.0 * u;
+                k += 1;
+            }
+            climb(&mut o, 0, ms(850.0), 0.16);
+            // It bursts; the new one comes down and lands.
+            thud(&mut o, ms(850.0), 0.70);
+            swish(&mut o, ms(850.0), ms(520.0), 0.60, 0.55, 547);
+            for k in 0..9 {
+                click(&mut o, ms(900.0 + 41.0 * k as f32), 0.15 - 0.013 * k as f32, 2300.0 + (389.0 * k as f32) % 1500.0, 551 + k);
+            }
+            thud(&mut o, ms(1200.0), 0.80);
+            // A fanfare: G4, C5, E5, G5, then the whole of it an octave up.
+            for (at, f, amp) in [(1230.0, 392.0, 0.13), (1340.0, 523.25, 0.14), (1450.0, 659.26, 0.15), (1560.0, 783.99, 0.16)] {
+                bell(&mut o, ms(at), f, 900.0, amp);
+            }
+            for (f, amp) in [(261.63, 0.12), (523.25, 0.13), (659.26, 0.12), (783.99, 0.13), (1046.50, 0.19)] {
+                bell(&mut o, ms(1720.0), f, 2500.0, amp);
+            }
+            for i in 0..12 {
+                bell(&mut o, ms(1950.0 + 118.0 * i as f32), [2093.0, 2637.0, 3136.0, 4186.0][(i * 7) % 4], 480.0, 0.030 * (1.0 - i as f32 / 15.0));
+            }
+        }
+        Cue::Earned => {
+            for (at, f, long, amp) in [(0.0, 783.99, 620.0, 0.115), (105.0, 1046.50, 950.0, 0.135)] {
+                bell(&mut o, ms(at), f, long, amp);
+            }
+            for (i, f) in [2093.0, 3136.0].into_iter().enumerate() {
+                bell(&mut o, ms(250.0 + 80.0 * i as f32), f, 460.0, 0.022);
+            }
+        }
         _ => {}
     }
     // Never past full scale.
@@ -478,12 +585,59 @@ mod tests {
 
     #[test]
     fn every_sound_is_there_and_never_clips() {
-        for c in [Cue::Deal, Cue::Card, Cue::Flip, Cue::Chips, Cue::Check, Cue::Fold, Cue::AllIn, Cue::Pot, Cue::Turn, Cue::Win, Cue::Hurry, Cue::Tick, Cue::TickUp, Cue::TimeBank, Cue::TimeOut, Cue::ReelSpin, Cue::ReelStop, Cue::WinSmall, Cue::WinBig, Cue::Jackpot, Cue::BallRoll, Cue::BallDrop, Cue::DiceRoll, Cue::KenoBall, Cue::Coin, Cue::Wheel, Cue::Fuse, Cue::Boom, Cue::Peg(0), Cue::Peg(15), Cue::Bucket(0), Cue::Bucket(8), Cue::DomTile, Cue::DomOpen, Cue::DomSlam, Cue::DomShuffle] {
+        for c in [Cue::Deal, Cue::Card, Cue::Flip, Cue::Chips, Cue::Check, Cue::Fold, Cue::AllIn, Cue::Pot, Cue::Turn, Cue::Win, Cue::Hurry, Cue::Tick, Cue::TickUp, Cue::TimeBank, Cue::TimeOut, Cue::ReelSpin, Cue::ReelStop, Cue::WinSmall, Cue::WinBig, Cue::Jackpot, Cue::BallRoll, Cue::BallDrop, Cue::DiceRoll, Cue::KenoBall, Cue::Coin, Cue::Wheel, Cue::Fuse, Cue::Boom, Cue::Peg(0), Cue::Peg(15), Cue::Bucket(0), Cue::Bucket(8), Cue::DomTile, Cue::DomOpen, Cue::DomSlam, Cue::DomShuffle, Cue::LevelUp, Cue::TierUp, Cue::Earned] {
             let s = render(c, 0.3);
             assert!(s.len() > 2000, "{c:?}");
             let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
             assert!(peak > 0.02 && peak <= 0.91, "{c:?} {peak}");
             assert!(s.iter().all(|x| x.is_finite()));
+        }
+    }
+
+    /// (0.16.29) A level gained, and a tier: no louder than a big win, a thud with something under it, bells that climb to the last and longest of
+    /// them, and over by the time it says, with nothing cut off. (PYR_SFX_OUT=<folder>: written there, to be listened to.)
+    #[test]
+    fn a_levels_moment_climbs_and_dies_away() {
+        let loud = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+        // (how much of a stretch is under `hz`: a low-pass of one pole, twice)
+        let low = |s: &[f32], hz: f32| {
+            let k = 1.0 - (-std::f32::consts::TAU * hz / 48_000.0).exp();
+            let (mut a, mut b) = (0.0f32, 0.0f32);
+            let v: Vec<f32> = s.iter().map(|x| { a += (x - a) * k; b += (a - b) * k; b }).collect();
+            loud(&v) / loud(s).max(1e-6)
+        };
+        let win = render_mono(Cue::WinBig);
+        let most = |s: &[f32]| s.chunks(4_800).map(loud).fold(0.0f32, f32::max);
+        for (c, thud) in [(Cue::LevelUp, 300.0), (Cue::TierUp, 0.0)] {
+            let s = render_mono(c);
+            let at = |ms: f32| ((ms * 48.0) as usize).min(s.len());
+            assert!(most(&s) < 1.6 * most(&win), "{c:?}: {} beside a big win's {}", most(&s), most(&win));
+            assert!(loud(&s[s.len() - 2_400..]) < 0.02 * most(&s) + 1e-4, "{c:?}: cut off at its end");
+            if thud > 0.0 {
+                assert!(low(&s[at(thud)..at(thud + 90.0)], 160.0) > 0.45, "{c:?}: no weight in its thud");
+                assert!(low(&s[at(1_000.0)..at(1_400.0)], 160.0) < 0.2, "{c:?}: its bells are dull");
+            }
+        }
+        // (Something smaller earned is a good deal quieter: it may come in the middle of a hand.)
+        let small = render_mono(Cue::Earned);
+        assert!(most(&small) < 0.75 * most(&win) && loud(&small[small.len() - 2_400..]) < 0.02 * most(&small), "{} beside {}", most(&small), most(&win));
+        if let Ok(dir) = std::env::var("PYR_SFX_OUT") {
+            for (c, name) in [(Cue::Earned, "earned"), (Cue::LevelUp, "level"), (Cue::TierUp, "tier"), (Cue::WinBig, "win-big"), (Cue::Win, "win"), (Cue::Jackpot, "jackpot")] {
+                let s = render_mono(c);
+                let mut w = Vec::with_capacity(44 + s.len() * 2);
+                w.extend(b"RIFF");
+                w.extend((36 + s.len() as u32 * 2).to_le_bytes());
+                w.extend(b"WAVEfmt ");
+                w.extend(16u32.to_le_bytes());
+                w.extend([1u8, 0, 1, 0]);
+                w.extend(48_000u32.to_le_bytes());
+                w.extend(96_000u32.to_le_bytes());
+                w.extend([2u8, 0, 16, 0]);
+                w.extend(b"data");
+                w.extend((s.len() as u32 * 2).to_le_bytes());
+                s.iter().for_each(|x| w.extend(((x.clamp(-1.0, 1.0) * 32_767.0) as i16).to_le_bytes()));
+                std::fs::write(std::path::Path::new(&dir).join(format!("{name}.wav")), w).unwrap();
+            }
         }
     }
 

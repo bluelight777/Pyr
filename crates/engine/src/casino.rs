@@ -42,6 +42,8 @@ pub struct CasinoLive {
     pub busy: bool,
     /// Answers to my requests (or refusals) so far: the app's wait is over when it changes.
     pub answers: u64,
+    /// The rounds among them, played or refused: the house's word for one that was on its way is anybody's again when this changes (0.16.31).
+    pub turns: u64,
     /// Games' statistics, as last asked for (by statistics key).
     pub game_stats: BTreeMap<String, GameStats>,
     /// Ember Dragon: my dragon's growth at each bet, and the jackpots' pools (0.12.0 servers).
@@ -51,6 +53,8 @@ pub struct CasinoLive {
     /// How many are playing each game now, by statistics key (0.13.4 servers; none for the games
     /// nobody is).
     pub playing: BTreeMap<String, u32>,
+    /// And who they are (0.16.29 servers): user ids, whoever played last first.
+    pub here: BTreeMap<String, Vec<String>>,
     /// Congrats! and drinks for my big wins (0.13.7): who, a drink or not, its chips; and how
     /// many have come altogether (the app tells me of each once).
     pub cheered: Vec<(String, bool, u64)>,
@@ -74,6 +78,7 @@ impl CasinoLive {
         if !matches!(res, CasinoRes::BigWin { .. } | CasinoRes::Jackpot { .. } | CasinoRes::Stats { .. } | CasinoRes::Cheered { .. }) {
             self.answers += 1;
         }
+        self.turns += u64::from(matches!(res, CasinoRes::Round { .. }));
         match res {
             CasinoRes::State { view } => {
                 self.open = true;
@@ -91,6 +96,7 @@ impl CasinoLive {
                 }
                 self.row_pools = view.row_pools.into_iter().collect();
                 self.playing = view.playing.into_iter().collect();
+                self.here = view.here.into_iter().collect();
                 self.busy = false;
             }
             CasinoRes::Round { round } => {

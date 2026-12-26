@@ -208,10 +208,10 @@ fn said(ui: &mut egui::Ui, head: &str, all: &[String], can: bool) {
 impl PyrApp {
     fn cover(&mut self, p: &egui::Painter, ctx: &egui::Context, r: Rect, round: CornerRadius, a: &App, whole: bool) {
         let ours = OURS.iter().find(|o| o.0 == a.id() && !matches!(a, App::Made(_)));
-        let its = if let App::Made(m) = a { self.plugins.icons.get(&format!("cover:{}", m.id)).cloned() } else { None };
         let side = super::ui::picture_side(ctx, r.size());
+        let its = if let App::Made(m) = a { self.plugins.icons.get(&format!("cover:{}", m.id)).map(|h| h.for_side(side)) } else { None };
         let key = format!("app-cover:{}:{side}", a.key());
-        let bytes = ours.map(|o| std::sync::Arc::new(o.2.to_vec())).or(its);
+        let bytes = ours.map(|o| pyr_engine::files::Kept::from(std::sync::Arc::new(o.2.to_vec()))).or(its);
         if let Some((tex, size)) = bytes.and_then(|b| self.images.get(ctx, &key, Some(b), side).frame(0.0)) {
             let mut uv = cover_uv(size, r.size());
             // (Hearthbound's is a wide one: on a card, the house.)
@@ -465,11 +465,11 @@ impl PyrApp {
         byline(ui, pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.82), &format!("{} · {}", if a.game() { "Game" } else { "Tool" }, a.author()), 14.5, Color32::from_gray(205), is_ours(a.author()));
         let about = few_lines(ui, LINE, theme::font(16.0), light, (w * 0.5).min(660.0), 1);
         p.galley(pos2(x, icon.bottom() + if small { 10.0 } else { 16.0 }), about, light);
-        let here = self.plugins.installed.get(a.id()).is_some();
+        let (here, newer) = self.plugins.installed.get(a.id()).map_or((false, false), |p| (true, self.plugins.update_for(p).is_some()));
         let ui = &mut on(ui, r, "featured");
         let b = Rect::from_min_size(pos2(x, r.bottom() - if small { 52.0 } else { 70.0 }), vec2(if here { 126.0 } else { 156.0 }, if small { 38.0 } else { 46.0 }));
         // (Here it's the thing to do, whichever it is.)
-        if here && self.plugins.progress(a.id()).is_none() && self.plugins.newer_version(a.id()).is_none() {
+        if here && self.plugins.progress(a.id()).is_none() && !newer {
             if ui.put(b, theme::primary_button("Open").corner_radius(theme::r(9))).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 acts.push(Act::PluginOpen(a.id().to_string()));
             }

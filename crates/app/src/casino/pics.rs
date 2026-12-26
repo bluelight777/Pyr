@@ -27,6 +27,8 @@ const PICS: &[(&str, &[u8])] = pics![
     "felt-green",
     "card-back",
     "chip",
+    "room-back",
+    "room-table",
     "tile-sevens",
     "tile-blackjack",
     "tile-dragon",
@@ -41,7 +43,6 @@ const PICS: &[(&str, &[u8])] = pics![
     "tile-tourney",
     "tile-friday",
     "tile-bombpot",
-    "tier-crests",
     "tile-plinko",
     "plinko-back",
     "tile-domino",
@@ -156,14 +157,68 @@ const PICS: &[(&str, &[u8])] = pics![
     "rr-hoard-splash",
     "rr-grind-splash",
     "rr-cabaret-splash",
+    // The lobby (0.16.29): the games' posters, its wide cards, the hall behind it, the pages' heads, the small pieces.
+    "icons",
+    "tier-medals",
+    "chip-heaps",
+    "chips-classic",
+    "chips-neon",
+    "chips-gold",
+    "dealer-button",
+    "poker-floor",
+    "table-roulette",
+    "table-craps",
+    "wheel-bowl",
+    "wheel-rotor",
+    "back-dice",
+    "back-keno",
+    "hall",
+    "hero-bonfire",
+    "hero-phoenix",
+    "hero-bounty",
+    "hero-friday",
+    "hero-tables",
+    "head-vip",
+    "head-leaders",
+    "poster-sevens",
+    "poster-dragon",
+    "poster-scoville",
+    "poster-deepsea",
+    "poster-cosmic",
+    "poster-sugar",
+    "poster-goldrush",
+    "poster-neon",
+    "poster-tomb",
+    "poster-frost",
+    "poster-cauldron",
+    "poster-hoard",
+    "poster-grind",
+    "poster-cabaret",
+    "poster-blackjack",
+    "poster-roulette",
+    "poster-baccarat",
+    "poster-craps",
+    "poster-domino",
+    "poster-plinko",
+    "poster-dice",
+    "poster-keno",
 ];
 
 enum Slot {
     Reading,
-    Read(ColorImage),
+    /// Made, and since when: it's a texture the next time it's asked for.
+    Read(ColorImage, std::time::Instant),
     /// The texture, and when it was last drawn.
     Ready(TextureHandle, std::time::Instant),
     Failed,
+}
+
+impl Slot {
+    /// Nobody's asked for it in a good while. (One that came too late to be drawn too, the size of a window that was being pulled bigger: it was kept for
+    /// good, up to 13 MB of it.)
+    fn unused(&self, now: std::time::Instant) -> bool {
+        matches!(self, Slot::Read(_, since) | Slot::Ready(_, since) if now.duration_since(*since) > UNUSED_FOR)
+    }
 }
 
 /// A picture not drawn for this long is let go (the graphics card's memory and Pyr's): the
@@ -224,8 +279,47 @@ const CARD_PICS: &[(&str, &[u8])] = &[
     ("card-ks", include_bytes!("../../assets/cards/ks.webp")),
 ];
 
-fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
-    PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
+pub(crate) fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
+    PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).chain(crate::poker::deck::PICS.iter()).chain(crate::poker::sharp_deck::PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
+}
+
+/// A picture as a frame goes round something: its corners as they are, its sides stretched along their length alone, its middle both ways. `outer`: all of
+/// it. `cut`: how far in its corners go (left, top, right, bottom), and `scale`: how many points for each of that, both as if the picture were 1600 across,
+/// whatever it is. Whether it's there yet.
+pub fn nine(p: &egui::Painter, name: &str, outer: egui::Rect, cut: [f32; 4], scale: f32) -> bool {
+    // (Its middle's the biggest thing on the page and has all the picture there is; its rim's a good deal smaller than that, and out of one its own size it
+    // isn't all jags.)
+    let Some(whole) = tex(p.ctx(), name, 0) else { return false };
+    // (In steps, so that a window that's being pulled bigger keeps the one it has: at each its own to the pixel, every frame asked for another, and none of
+    // them came in time to be drawn. And never without one.)
+    let wide = rim_wide(1600.0 * scale * p.ctx().pixels_per_point(), whole.size()[0]);
+    let rim = (wide > 0).then(|| tex_at(p.ctx(), name, wide)).flatten().unwrap_or_else(|| whole.clone());
+    let size = egui::vec2(1600.0, 1600.0 * whole.size_vec2().y / whole.size_vec2().x);
+    // (Never more corner than there's room for.)
+    let k = scale.min(outer.width() / (cut[0] + cut[2])).min(outer.height() / (cut[1] + cut[3]));
+    let xs = [outer.left(), outer.left() + cut[0] * k, outer.right() - cut[2] * k, outer.right()];
+    let ys = [outer.top(), outer.top() + cut[1] * k, outer.bottom() - cut[3] * k, outer.bottom()];
+    let us = [0.0, cut[0] / size.x, 1.0 - cut[2] / size.x, 1.0];
+    let vs = [0.0, cut[1] / size.y, 1.0 - cut[3] / size.y, 1.0];
+    let mut m = egui::Mesh::with_texture(rim.id());
+    for (y, v) in ys.iter().zip(vs) {
+        for (x, u) in xs.iter().zip(us) {
+            m.vertices.push(egui::epaint::Vertex { pos: egui::pos2(*x, *y), uv: egui::pos2(u, v), color: egui::Color32::WHITE });
+        }
+    }
+    for a in (0..3u32).flat_map(|j| (0..3).map(move |i| j * 4 + i)).filter(|a| *a != 5) {
+        m.add_triangle(a, a + 1, a + 4);
+        m.add_triangle(a + 1, a + 5, a + 4);
+    }
+    p.add(egui::Shape::mesh(m));
+    p.image(whole.id(), Rect::from_min_max(pos2(xs[1], ys[1]), pos2(xs[2], ys[2])), Rect::from_min_max(pos2(us[1], vs[1]), pos2(us[2], vs[2])), Color32::WHITE);
+    true
+}
+
+/// How wide a picture its rim's drawn out of, for one that comes to `px` across on the screen, of a picture `all` across: in steps, and 0 for all there is.
+fn rim_wide(px: f32, all: usize) -> u32 {
+    let wide = (px.clamp(1.0, 8192.0).ceil() as u32).div_ceil(128) * 128;
+    if wide as usize >= all { 0 } else { wide }
 }
 
 /// Whether there's a picture by this name.
@@ -234,14 +328,41 @@ pub fn has(name: &str) -> bool {
     bytes(name).is_some()
 }
 
+/// Lets go of what hasn't been drawn for a while (told now and then while the casino's not on the screen: nobody asks for a picture then).
+pub fn rest() {
+    if let Ok(mut c) = cache().lock() {
+        let now = std::time::Instant::now();
+        c.retain(|_, slot| !slot.unused(now));
+    }
+}
+
+thread_local! {
+    /// How many pictures were asked for that weren't there yet (see [`super::curtain`]).
+    static NOT_YET: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Something drawn is still being read or made.
+pub fn not_yet() {
+    NOT_YET.set(NOT_YET.get().saturating_add(1));
+}
+
+/// How many that was since this was last asked.
+pub fn were_not_yet() -> u32 {
+    NOT_YET.replace(0)
+}
+
 /// The picture as a texture, at most `max_px` across or down (0: as it is); None while it's
 /// still being read (the screen is drawn again when it's ready).
 pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle> {
-    let (name, data) = bytes(name)?;
     // Sizes go in steps, so a picture drawn a little bigger or smaller keeps its texture (and
     // in the screen's own pixels: a scaled-up screen gets a sharper one).
     let max_px = (max_px as f32 * ctx.pixels_per_point()).round() as u32;
-    let size = if max_px == 0 { 0 } else { max_px.next_power_of_two().max(32) };
+    tex_at(ctx, name, if max_px == 0 { 0 } else { max_px.next_power_of_two().max(32) })
+}
+
+/// The same, at most `size` of the screen's own pixels across or down, to the pixel.
+fn tex_at(ctx: &egui::Context, name: &str, size: u32) -> Option<TextureHandle> {
+    let (name, data) = bytes(name)?;
     let key = (name, size);
     let mut c = cache().lock().ok()?;
     let now = std::time::Instant::now();
@@ -252,7 +373,7 @@ pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle
             && swept.is_none_or(|t| now.duration_since(t) > std::time::Duration::from_secs(15))
         {
             *swept = Some(now);
-            c.retain(|_, slot| !matches!(slot, Slot::Ready(_, used) if now.duration_since(*used) > UNUSED_FOR));
+            c.retain(|_, slot| !slot.unused(now));
         }
     }
     match c.get_mut(&key) {
@@ -260,9 +381,13 @@ pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle
             *used = now;
             return Some(t.clone());
         }
-        Some(Slot::Reading) | Some(Slot::Failed) => return None,
-        Some(slot @ Slot::Read(_)) => {
-            let Slot::Read(img) = std::mem::replace(slot, Slot::Failed) else { return None };
+        Some(Slot::Reading) => {
+            not_yet();
+            return None;
+        }
+        Some(Slot::Failed) => return None,
+        Some(slot @ Slot::Read(..)) => {
+            let Slot::Read(img, _) = std::mem::replace(slot, Slot::Failed) else { return None };
             let t = ctx.load_texture(format!("casino-{name}-{size}"), img, TextureOptions::LINEAR);
             *slot = Slot::Ready(t.clone(), now);
             return Some(t);
@@ -270,18 +395,28 @@ pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle
         None => {}
     }
     c.insert(key, Slot::Reading);
+    not_yet();
     let ctx = ctx.clone();
     std::thread::spawn(move || {
+        #[cfg(debug_assertions)]
+        let t = std::time::Instant::now();
         let read = image::load_from_memory_with_format(data, image::ImageFormat::WebP).map(|im| {
-            let im = if size > 0 && (im.width() > size || im.height() > size) { im.resize(size, size, image::imageops::FilterType::Lanczos3) } else { im };
-            let rgba = im.to_rgba8();
-            ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw())
+            let im = im.into_rgba8();
+            let (w, h) = im.dimensions();
+            if size > 0 && w.max(h) > size {
+                let k = size as f64 / w.max(h) as f64;
+                let to = |n: u32| ((n as f64 * k).round() as u32).max(1);
+                return super::sharp::smaller(&im, [to(w), to(h)]);
+            }
+            ColorImage::from_rgba_unmultiplied([w as usize, h as usize], im.as_raw())
         });
+        #[cfg(debug_assertions)]
+        crate::dev_times::took(format_args!("{name} at {size}"), t);
         if let Ok(mut c) = cache().lock() {
             c.insert(
                 key,
                 match read {
-                    Ok(img) => Slot::Read(img),
+                    Ok(img) => Slot::Read(img, std::time::Instant::now()),
                     Err(e) => {
                         tracing::warn!("casino picture {name} couldn't be read: {e}");
                         Slot::Failed
@@ -296,7 +431,7 @@ pub fn tex(ctx: &egui::Context, name: &str, max_px: u32) -> Option<TextureHandle
 
 /// The part of a picture `size` big that covers `r` (cut to `r`'s shape about `focus`, a
 /// fraction across and down: the middle is (0.5, 0.5)).
-fn cover_uv(size: [usize; 2], r: Rect, focus: (f32, f32)) -> Rect {
+pub(super) fn cover_uv(size: [usize; 2], r: Rect, focus: (f32, f32)) -> Rect {
     let (iw, ih) = (size[0] as f32, size[1] as f32);
     let (want, have) = (r.width() / r.height().max(1.0), iw / ih.max(1.0));
     if have > want {
@@ -315,6 +450,35 @@ pub fn cover(p: &egui::Painter, ctx: &egui::Context, name: &str, r: Rect, max_px
     let Some(t) = tex(ctx, name, max_px) else { return false };
     p.image(t.id(), r, cover_uv(t.size(), r, (0.5, 0.5)), tint);
     true
+}
+
+/// What of a picture drawn over `whole` is in `r`, each place in it in the tint `c` gives it (how far across and down `r` it is, 0 to 1): to have it fade out
+/// at its sides, or lit from somewhere.
+pub fn lit(p: &egui::Painter, ctx: &egui::Context, name: &str, whole: Rect, r: Rect, max_px: u32, c: impl Fn(f32, f32) -> Color32) -> bool {
+    let Some(t) = tex(ctx, name, max_px) else { return false };
+    lit_by(p, &t, whole, r, c);
+    true
+}
+
+/// The same, of a picture that's at hand.
+pub fn lit_by(p: &egui::Painter, t: &TextureHandle, whole: Rect, r: Rect, c: impl Fn(f32, f32) -> Color32) {
+    const ACROSS: u32 = 28;
+    const DOWN: u32 = 14;
+    let mut m = egui::Mesh::with_texture(t.id());
+    for j in 0..=DOWN {
+        for i in 0..=ACROSS {
+            let (u, v) = (i as f32 / ACROSS as f32, j as f32 / DOWN as f32);
+            let q = r.min + egui::vec2(u * r.width(), v * r.height());
+            let uv = pos2((q.x - whole.left()) / whole.width(), (q.y - whole.top()) / whole.height());
+            m.vertices.push(egui::epaint::Vertex { pos: q, uv, color: c(u, v) });
+            if i < ACROSS && j < DOWN {
+                let k = j * (ACROSS + 1) + i;
+                m.add_triangle(k, k + 1, k + ACROSS + 1);
+                m.add_triangle(k + 1, k + ACROSS + 2, k + ACROSS + 1);
+            }
+        }
+    }
+    p.add(egui::Shape::mesh(m));
 }
 
 /// Like [`cover`], its corners rounded by `radius`, cut about `focus` (a fraction of the
@@ -404,9 +568,27 @@ mod tests {
 
     #[test]
     fn every_picture_reads() {
-        for (name, data) in PICS.iter().chain(PROP_PICS).chain(CARD_PICS) {
+        for (name, data) in PICS.iter().chain(PROP_PICS).chain(CARD_PICS).chain(crate::poker::deck::PICS).chain(crate::poker::sharp_deck::PICS) {
             let im = image::load_from_memory_with_format(data, image::ImageFormat::WebP).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(im.width() >= 64 && im.height() >= 64, "{name}");
         }
+    }
+
+    /// (What an outside reader found, Dec 25: roulette's and craps' tables are as big as the page has room for, so a window that was being pulled bigger
+    /// asked for another rim in every frame, each read from the whole picture on a thread of its own, and kept each of them for good.)
+    #[test]
+    fn a_window_pulled_bigger_makes_a_handful_of_rims() {
+        let mut asked = std::collections::BTreeSet::new();
+        for px in 600..4_200 {
+            let wide = rim_wide(px as f32, 2400);
+            assert!(wide == 0 && px > 2_100 || wide >= px, "{px}: {wide}");
+            asked.insert(wide);
+        }
+        assert!(asked.len() <= 16, "{asked:?}");
+        assert_eq!((rim_wide(f32::NAN, 2400), rim_wide(0.0, 2400), rim_wide(f32::INFINITY, 2400)), (0, 128, 0));
+        // And one that nobody drew goes, as one that was drawn does.
+        let (then, img) = (std::time::Instant::now(), ColorImage::filled([2, 2], Color32::WHITE));
+        let made = Slot::Read(img, then);
+        assert!(!made.unused(then + UNUSED_FOR) && made.unused(then + UNUSED_FOR + std::time::Duration::from_secs(1)) && !Slot::Reading.unused(then + 9 * UNUSED_FOR));
     }
 }

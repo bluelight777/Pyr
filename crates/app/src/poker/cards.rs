@@ -7,18 +7,67 @@ use std::sync::Mutex;
 use eframe::egui::{self, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pyr_poker::cards::Card;
 
-/// My deck: the back I picked and the four-color deck (set as the casino's drawn, from my
-/// record and settings). Cards that are nobody else's come in it: blackjack's and baccarat's,
-/// the shoes, and mine at a poker table.
-static MINE: Mutex<(String, bool)> = Mutex::new((String::new(), false));
+use crate::casino::chips;
 
-pub fn set_mine(back: &str, four: bool) {
+/// The decks there are to see cards in. (It's what I see; the rest see their own.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Faces {
+    /// Made to be read (`sharp_deck`, 0.16.31): what everybody has till they pick another.
+    #[default]
+    Sharp,
+    /// As a printed deck has them (0.13.22's).
+    Classic,
+    /// The Four Houses (`deck`, 0.16.29's), for whoever's won them: [`HOUSES`].
+    Houses,
+}
+
+/// The look that's the Four Houses, among those there are to unlock (`pyr_poker::progress::COSMETICS`).
+pub const HOUSES: &str = "deck_houses";
+
+impl Faces {
+    pub const ALL: [Faces; 3] = [Faces::Sharp, Faces::Classic, Faces::Houses];
+
+    /// How it's kept in the settings. (Nothing written there was the Four Houses till 0.16.31, when it was everybody's: it's Sharp now.)
+    pub fn kept(self) -> &'static str {
+        match self {
+            Faces::Sharp => "",
+            Faces::Classic => "classic",
+            Faces::Houses => "houses",
+        }
+    }
+
+    pub fn from_kept(s: &str) -> Faces {
+        Faces::ALL.into_iter().find(|f| f.kept() == s).unwrap_or_default()
+    }
+
+    /// Whether it's mine to see cards in, by what I've unlocked where I'm playing.
+    pub fn mine(self, me: Option<&pyr_poker::net::RecordView>) -> bool {
+        self != Faces::Houses || me.is_some_and(|m| m.unlocked.iter().any(|u| u == HOUSES))
+    }
+
+    /// What I see cards in there: the one I picked, or Sharp till that's mine.
+    pub fn here(self, me: Option<&pyr_poker::net::RecordView>) -> Faces {
+        if self.mine(me) { self } else { Faces::Sharp }
+    }
+}
+
+/// My deck: the back I picked, the four-color deck, and its faces (set as the casino's drawn, from
+/// my record and settings). Cards that are nobody else's come in it: blackjack's and baccarat's,
+/// the shoes, and mine at a poker table; and I see every face in the one I picked.
+static MINE: Mutex<(String, bool, Faces)> = Mutex::new((String::new(), false, Faces::Sharp));
+
+pub fn set_mine(back: &str, four: bool, faces: Faces) {
     if let Ok(mut m) = MINE.lock() {
         if m.0 != back {
             m.0 = back.to_string();
         }
-        m.1 = four;
+        (m.1, m.2) = (four, faces);
     }
+}
+
+/// The deck I see cards in.
+fn faces() -> Faces {
+    MINE.lock().map(|m| m.2).unwrap_or_default()
 }
 
 /// The back I picked (empty: Ember, everyone's first).
@@ -215,7 +264,7 @@ fn outline(pts: &[[f32; 2]]) -> Outline {
     Outline { points: pts.to_vec(), triangles, normals }
 }
 
-fn rank_text(rank: u8) -> &'static str {
+pub(super) fn rank_text(rank: u8) -> &'static str {
     ["2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A"][rank as usize]
 }
 
@@ -249,8 +298,38 @@ fn pip_spots(rank: u8) -> &'static [(f32, f32)] {
     }
 }
 
-/// A card face up in `r` (about 5:7). `dim`: not part of the winning hand, or folded.
+/// A card face up in `r` (about 5:7), of the deck I see. `dim`: not part of the winning hand, or folded.
 pub fn face(p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
+    of(faces(), p, r, card, four, dim)
+}
+
+/// A card face up in `r`, of one of the decks.
+pub fn of(faces: Faces, p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
+    match faces {
+        Faces::Sharp => super::sharp_deck::face(p, r, card, four, dim),
+        Faces::Classic => classic(p, r, card, four, dim),
+        Faces::Houses => super::deck::face(p, r, card, four, dim),
+    }
+}
+
+/// It'll be face up in `r` in a moment (it's on its way, or turning over): its pictures are made ready.
+pub fn soon(p: &Painter, r: Rect, card: Card, four: bool) {
+    match faces() {
+        Faces::Sharp => super::sharp_deck::soon(p, r, card, four),
+        Faces::Classic => {}
+        Faces::Houses => super::deck::soon(p, r, card, four),
+    }
+}
+
+/// It came up on the board in `r`, `t` seconds ago: what's behind it for a moment, if it's a royal or an ace.
+pub fn lands(p: &Painter, r: Rect, card: Card, t: f32) {
+    if faces() != Faces::Classic {
+        super::deck::lands(p, r, card, t);
+    }
+}
+
+/// The classic deck (0.13.22's): pips, and royals as a printed deck has them.
+pub fn classic(p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
     let (w, h) = (r.width(), r.height());
     let round = CornerRadius::same((w * 0.09).round() as u8);
     // A soft shadow; the card itself.
@@ -517,32 +596,12 @@ fn drawn_back(p: &Painter, r: Rect, design: &str) {
 
 /// Chip colors by value: white 1, red 5, green 25, black 100, purple 500, yellow 1,000,
 /// orange 5,000, blue 25,000 (the set's look tints them).
-fn chip_color(value: u64, set: &str) -> (Color32, Color32) {
-    let base = match value {
-        0..=4 => Color32::from_rgb(0xee, 0xee, 0xea),
-        5..=24 => Color32::from_rgb(0xd0, 0x2b, 0x3a),
-        25..=99 => Color32::from_rgb(0x1e, 0x9a, 0x55),
-        100..=499 => Color32::from_rgb(0x24, 0x24, 0x28),
-        500..=999 => Color32::from_rgb(0x7b, 0x3f, 0xc6),
-        1000..=4999 => Color32::from_rgb(0xf0, 0xc0, 0x2e),
-        5000..=24_999 => Color32::from_rgb(0xf0, 0x7a, 0x1e),
-        _ => Color32::from_rgb(0x2a, 0x6c, 0xe0),
-    };
-    let edge = match set {
-        "chips_gold" => Color32::from_rgb(0xff, 0xd7, 0x6a),
-        "chips_neon" => Color32::from_rgb(0x5f, 0xf4, 0xff),
-        _ => Color32::from_rgb(0xf5, 0xf2, 0xea),
-    };
-    (base, edge)
-}
 
-const DENOMS: [u64; 8] = [25_000, 5_000, 1_000, 500, 100, 25, 5, 1];
-
-/// A pile of chips for `amount` (a few stacks side by side, bottom center at `at`), sized `r`.
-pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, set: &str) {
+/// The stacks a pile of `amount` is made of: which chips, and how many of each.
+fn stacks_of(amount: u64) -> Vec<(u64, u32)> {
     let mut left = amount;
     let mut stacks: Vec<(u64, u32)> = Vec::new();
-    for d in DENOMS {
+    for d in chips::VALUES.into_iter().rev() {
         let n = (left / d) as u32;
         if n > 0 {
             stacks.push((d, n.min(12)));
@@ -552,35 +611,21 @@ pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, set: &str) {
             break;
         }
     }
-    let w = stacks.len() as f32 * r * 2.1;
-    let mut x = at.x - w / 2.0 + r;
-    for (d, n) in stacks {
-        for i in 0..n {
-            chip(p, pos2(x, at.y - r * 0.45 - i as f32 * r * 0.28), r, d, set);
-        }
-        x += r * 2.1;
-    }
+    stacks
 }
 
-/// One chip seen from a little above.
-pub fn chip(p: &Painter, c: Pos2, r: f32, value: u64, set: &str) {
-    let (base, edge) = chip_color(value, set);
-    let squash = 0.55;
-    // The side, then the top: an ellipse with stripes on its edge.
-    let side = Rect::from_center_size(c + vec2(0.0, r * 0.14), vec2(r * 2.0, r * 2.0 * squash));
-    p.add(egui::epaint::EllipseShape::filled(side.center(), side.size() / 2.0, darker(base)));
-    let top = Rect::from_center_size(c, vec2(r * 2.0, r * 2.0 * squash));
-    p.add(egui::epaint::EllipseShape::filled(top.center(), top.size() / 2.0, base));
-    for k in 0..6 {
-        let a = k as f32 * std::f32::consts::TAU / 6.0;
-        let pt = c + vec2(a.cos() * r * 0.85, a.sin() * r * 0.85 * squash);
-        p.add(egui::epaint::EllipseShape::filled(pt, vec2(r * 0.16, r * 0.16 * squash), edge));
-    }
-    p.add(egui::epaint::EllipseShape::stroke(c, vec2(r * 0.55, r * 0.55 * squash), Stroke::new(1.0f32, edge.gamma_multiply(0.7))));
+/// How wide a pile for `amount` is, `r` a chip's half, with `most` stacks in it (4 at the most as it is).
+pub fn pile_width(amount: u64, r: f32, most: usize) -> f32 {
+    stacks_of(amount).len().min(most) as f32 * r * 2.08
 }
 
-fn darker(c: Color32) -> Color32 {
-    Color32::from_rgb((c.r() as f32 * 0.62) as u8, (c.g() as f32 * 0.62) as u8, (c.b() as f32 * 0.62) as u8)
+/// A pile of chips for `amount` (a few stacks side by side, `most` of them, the dearest; bottom center at `at`), sized `r`; in `set` (empty: mine).
+pub fn pile(p: &Painter, at: Pos2, amount: u64, r: f32, most: usize, set: &str) {
+    let mut x = at.x - pile_width(amount, r, most) / 2.0 + r * 1.04;
+    for (d, n) in stacks_of(amount).into_iter().take(most) {
+        chips::stack(p, pos2(x, at.y - r * (chips::FOOT - 0.24)), r, &[d; 12][..n as usize], chips::STEP, set);
+        x += r * 2.08;
+    }
 }
 
 /// "12,500"
@@ -603,13 +648,16 @@ pub fn count(n: u64, one: &str, many: &str) -> String {
 
 /// "12.5K", "1.2M": short, for tight spots.
 pub fn chips_short(n: u64) -> String {
+    // (Each up to where it'd be said as a thousand of itself.)
     match n {
         0..=9_999 => chips_text(n),
-        10_000..=999_999 => {
+        10_000..=999_499 => {
             let k = n as f64 / 1000.0;
             if k < 100.0 { format!("{:.1}K", k).replace(".0K", "K") } else { format!("{:.0}K", k) }
         }
-        _ => format!("{:.2}M", n as f64 / 1_000_000.0).replace(".00M", "M"),
+        999_500..=999_994_999 => format!("{:.2}M", n as f64 / 1_000_000.0).replace(".00M", "M"),
+        // (Ten caught at Keno, with 25,000 down.)
+        _ => format!("{:.1}B", n as f64 / 1_000_000_000.0).replace(".0B", "B"),
     }
 }
 
@@ -631,7 +679,7 @@ mod tests {
         }
         assert_eq!(back_art("back_ember"), "card-back-ember");
         assert_eq!(back_art("back_jade"), "card-back-jade");
-        set_mine("back_midnight", true);
+        set_mine("back_midnight", true, Faces::Sharp);
         assert_eq!((my_back(), four()), ("back_midnight".to_string(), true));
         // Every court card has its figure.
         for rank in 9..=11u8 {
@@ -668,5 +716,7 @@ mod tests {
         assert_eq!(chips_short(250_000), "250K");
         assert_eq!(chips_short(1_500_000), "1.50M");
         assert_eq!(chips_short(2_000_000), "2M");
+        // (Not "1000K", nor "1000M".)
+        assert_eq!([999_499, 999_500, 999_999, 999_994_999, 999_995_000, 1_000_000_000].map(chips_short), ["999K", "1M", "1M", "999.99M", "1B", "1B"]);
     }
 }

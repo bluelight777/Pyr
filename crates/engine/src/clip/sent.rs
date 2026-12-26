@@ -29,6 +29,12 @@ const EASY: u64 = 3 << 20;
 /// A card's picture is this many pixels across at most.
 const CARD: u32 = 960;
 
+/// A film's own key.
+pub(super) fn next_key() -> VideoKey {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    VideoKey { session: NEXT.fetch_add(1, Ordering::Relaxed), track: TRACK }
+}
+
 /// A film sent in a conversation, open here. Dropped, what's come of it goes.
 pub struct Sent {
     pub parts: Arc<Parts>,
@@ -56,7 +62,6 @@ impl Drop for Sent {
 impl Engine {
     /// Opens a film sent in a conversation on this server, by its file's id. Nothing's fetched yet.
     pub fn open_film(&self, server: &str, file_id: &str) -> Result<Arc<Sent>, String> {
-        static NEXT: AtomicU32 = AtomicU32::new(1);
         let shared = &self.shared;
         let size = {
             let st = shared.state.read_recursive();
@@ -95,7 +100,7 @@ impl Engine {
                 });
             })
         });
-        let key = VideoKey { session: NEXT.fetch_add(1, Ordering::Relaxed), track: TRACK };
+        let key = next_key();
         Ok(Arc::new(Sent { parts, key, playing, shared: shared.clone() }))
     }
 

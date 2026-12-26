@@ -15,17 +15,10 @@ use pyr_poker::tourney::{BOUNTY_BUY_INS, BOUNTY_STACK, BOUNTY_WAIT_MS};
 
 use super::cards::chips_text;
 use crate::app::PyrApp;
-use crate::casino::{col, ease_out, glow_text, radial};
+use crate::casino::{col, ease_out, glow_text, look, radial};
 use crate::theme;
 
 const TAU: f32 = std::f32::consts::TAU;
-/// The Bounty Poker card's colors (0.13.28's): the card, its edge, the line over its name, the
-/// glow behind its name, and the words on a gold button.
-const CARD_BASE: Color32 = Color32::from_rgb(0x0c, 0x06, 0x08);
-const CARD_EDGE: Color32 = Color32::from_rgb(0xa8, 0x2a, 0x22);
-const KICKER: Color32 = Color32::from_rgb(0xff, 0x8a, 0x7a);
-const ON_GOLD: Color32 = Color32::from_rgb(0x2a, 0x10, 0x04);
-const PLAY_INK: Color32 = Color32::from_rgb(0x4a, 0x1a, 0x06);
 /// The crosshair's red, the chip's marks and the star on it, and the ring inside its edge.
 const RED: Color32 = Color32::from_rgb(0xe8, 0x3a, 0x2c);
 const CREAM: Color32 = Color32::from_rgb(0xff, 0xf2, 0xc8);
@@ -34,9 +27,7 @@ const CHIP_RING: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x10);
 /// The price on a head at the table: its pill, the pill's edge.
 const PILL: Color32 = Color32::from_rgb(0x8a, 0x16, 0x12);
 const PILL_EDGE: Color32 = Color32::from_rgb(0xff, 0x9a, 0x7a);
-/// The wide glow round the crosshair on the card (premultiplied: it darkens what it's over),
-/// and the Games menu picture's dark red.
-const WIDE_GLOW: Color32 = Color32::from_rgba_premultiplied(50, 8, 6, 117);
+/// The Games menu picture's dark red.
 const THUMB: Color32 = Color32::from_rgb(0x2a, 0x08, 0x08);
 
 /// My knockouts at Bounty Poker: what I'd won from bounties when each tournament was last seen,
@@ -190,8 +181,8 @@ impl PyrApp {
 
     /// The Bounty Poker card in the sit & gos (0.13.6), as 0.13.28 draws it: what it is, a Play
     /// button for each buy-in, the one I'm waiting in (Leave, its six seats, the bots'
-    /// countdown), or the one I'm playing; the crosshair turning on the right.
-    pub fn bounty_card(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+    /// countdown), or the one I'm playing. At least `least` high; how high it'd be by itself.
+    pub fn bounty_card(&mut self, ui: &mut egui::Ui, s: &ServerView, least: f32) -> f32 {
         let me = s.me.as_ref().map(|m| m.user_id.clone()).unwrap_or_default();
         let mine: Option<TourneyView> = s
             .poker
@@ -202,7 +193,7 @@ impl PyrApp {
             .cloned();
         let hunting = s.poker.tourneys.as_ref().map(|l| l.iter().filter(|x| x.rules.bounty.is_some() && x.phase == TourneyPhase::Running).count()).unwrap_or(0);
         let ctx = ui.ctx().clone();
-        let t = ctx.input(|i| i.time) as f32;
+        let mut high = 0.0;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(28.0);
@@ -212,36 +203,24 @@ impl PyrApp {
                     "Six players, {} chips each, a turbo. Half of every buy-in is the price on that player's head: knock someone out and half their bounty is yours on the spot, the other half goes onto your head. The top two share the prize pool, and the last one standing collects their own bounty too.",
                     chips_text(BOUNTY_STACK)
                 ),
-                theme::font(13.0),
+                theme::font(15.0),
                 col::TEXT,
                 w * 0.5,
             );
-            let by = (76.0 + desc.size().y + 16.0).max(146.0);
-            let (r, _) = ui.allocate_exact_size(vec2(w, by + 50.0), Sense::hover());
+            let own = (86.0 + desc.size().y + 16.0).max(150.0);
+            high = own + 70.0;
+            let by = own.max(least - 70.0);
+            let (r, _) = ui.allocate_exact_size(vec2(w, by + 70.0), Sense::hover());
             let p = ui.painter().clone();
-            // Its shadow; the card; the crosshair's glow (over the card's edges, and past them);
-            // its edge.
-            p.rect_filled(r.translate(vec2(0.0, 8.0)), theme::r(16), Color32::from_black_alpha(115));
-            p.rect_filled(r, theme::r(16), CARD_BASE);
-            let c = pos2(r.right() - 150.0, r.center().y);
-            // (A wide dark red glow round the crosshair, over the card's edge and past it: it
-            // darkens the Bomb Pot card's corner above, as 0.13.28's does.)
-            radial(&p, c, 260.0, WIDE_GLOW, Color32::TRANSPARENT);
-            crosshair(&p, c, 1.0, t);
-            p.rect_stroke(r, theme::r(16), Stroke::new(1.5f32, CARD_EDGE), StrokeKind::Inside);
-            ctx.request_repaint();
-            let x = r.left() + 26.0;
             let kicker = if hunting > 0 { format!("SIT & GO · {hunting} HUNTING NOW") } else { "SIT & GO · 6 PLAYERS".to_string() };
-            p.text(pos2(x, r.top() + 17.0), Align2::LEFT_TOP, kicker, theme::bold_font(12.5), KICKER);
-            let glow = Color32::from_rgba_unmultiplied(0xe8, 0x20, 0x10, 110);
-            glow_text(&p, pos2(x, r.top() + 54.0), Align2::LEFT_CENTER, "BOUNTY POKER", theme::bold_font(32.0), col::GOLD2, glow);
-            p.galley(pos2(x, r.top() + 76.0), desc, col::TEXT);
+            self.feature(&p, r, "hero-bounty", (0.5, 0.5), &kicker, "BOUNTY POKER", desc, RED, 0.2);
+            let x = r.left() + 26.0;
             let row = Rect::from_min_size(pos2(x, r.top() + by), vec2(r.right() - 26.0 - x, 44.0));
             let cy = row.center().y;
             match &mine {
                 Some(v) if v.phase == TourneyPhase::Registering => {
                     let b = Rect::from_min_size(pos2(x, cy - 18.0), vec2(90.0, 36.0));
-                    if ui.put(b, egui::Button::new("Leave").corner_radius(theme::r(10))).on_hover_text("Your buy-in back").clicked() {
+                    if look::dark_button(ui, b, ("leave", v.id), "Leave", 15.0).on_hover_text("Your buy-in back").clicked() {
                         self.engine.poker(&s.key, ToServer::TourneyUnregister { id: v.id });
                     }
                     for k in 0..v.rules.max_players {
@@ -256,7 +235,7 @@ impl PyrApp {
                         }
                         if let Some(e) = e {
                             match e.bot {
-                                Some(level) => super::table::bot_face(&p, at, 14.0, &e.name, level),
+                                Some(level) => super::cast::bot_face(&p, at, 14.0, &e.name, level),
                                 None => {
                                     let face = self.face(&ctx, s, &e.uid);
                                     crate::app::avatar(&p, at, 14.0, &e.uid, &e.name, false, theme::SIDE(), face);
@@ -267,34 +246,28 @@ impl PyrApp {
                     let n = v.entrants.len();
                     let bots_in = (v.rules.start_ms.saturating_sub(wall()) / 1000).min(BOUNTY_WAIT_MS / 1000);
                     let tx = x + 120.0 + 38.0 * v.rules.max_players as f32;
-                    p.text(pos2(tx, cy - 9.0), Align2::LEFT_CENTER, format!("Waiting for players · {n} of {}", v.rules.max_players), theme::bold_font(15.0), col::GOLD2);
-                    p.text(pos2(tx, cy + 11.0), Align2::LEFT_CENTER, format!("Bots take any empty seats in 0:{bots_in:02}"), theme::font(12.5), col::MUTED);
+                    super::bomb::waiting_on(&p, pos2(tx, cy));
+                    p.text(pos2(tx, cy - 9.0), Align2::LEFT_CENTER, format!("Waiting for players · {n} of {}", v.rules.max_players), theme::bold_font(17.0), col::GOLD2);
+                    p.text(pos2(tx, cy + 11.0), Align2::LEFT_CENTER, format!("Bots take any empty seats in 0:{bots_in:02}"), theme::font(14.5), col::MUTED);
                     ui.ctx().request_repaint_after(Duration::from_millis(250));
                 }
                 Some(v) => {
                     let b = Rect::from_min_size(pos2(x, row.top() + 4.0), vec2(170.0, 38.0));
                     if let Some(t) = v.my_table
-                        && ui.put(b, theme::primary_button("Go to my table")).clicked()
+                        && look::gold_button(ui, b, ("to-my-table", t), "Go to my table", 16.0).clicked()
                     {
                         self.open_table(&s.key, t);
                     }
                     let mine = v.entrants.iter().find(|e| e.uid == me);
                     let line = mine.map(|e| format!("The price on your head: {} · bounties won: {}", chips_text(e.bounty), chips_text(e.bounties_won))).unwrap_or_default();
-                    p.text(pos2(b.right() + 16.0, cy - 8.0), Align2::LEFT_CENTER, "You're in Bounty Poker", theme::bold_font(15.0), col::GOLD2);
-                    p.text(pos2(b.right() + 16.0, cy + 12.0), Align2::LEFT_CENTER, line, theme::font(12.5), col::MUTED);
+                    p.text(pos2(b.right() + 16.0, cy - 8.0), Align2::LEFT_CENTER, "You're in Bounty Poker", theme::bold_font(17.0), col::GOLD2);
+                    p.text(pos2(b.right() + 16.0, cy + 12.0), Align2::LEFT_CENTER, line, theme::font(14.5), col::MUTED);
                 }
                 None => {
                     let chips = s.poker.me.as_ref().map(|m| m.chips).unwrap_or(0);
-                    for (k, buy_in) in BOUNTY_BUY_INS.iter().enumerate() {
-                        let b = Rect::from_min_size(pos2(x + 128.0 * k as f32, row.top()), vec2(118.0, 44.0));
+                    for (buy_in, b) in BOUNTY_BUY_INS.iter().zip(crate::casino::lobby::buy_ins(row, BOUNTY_BUY_INS.len())) {
                         let can = chips >= *buy_in;
-                        let resp = ui.interact(b, ui.id().with(("bounty", *buy_in)), Sense::click());
-                        p.rect_filled(b.translate(vec2(0.0, 3.0)), theme::r(12), Color32::from_black_alpha(128));
-                        let fill = if !can { Color32::from_white_alpha(14) } else if resp.hovered() { col::GOLD2 } else { col::GOLD };
-                        p.rect_filled(b, theme::r(12), fill);
-                        let ink = if can { ON_GOLD } else { col::MUTED };
-                        p.text(b.center() - vec2(0.0, 8.0), Align2::CENTER_CENTER, "PLAY", theme::bold_font(10.5), if can { PLAY_INK } else { col::MUTED });
-                        p.text(b.center() + vec2(0.0, 8.0), Align2::CENTER_CENTER, chips_text(*buy_in), theme::bold_font(17.0), ink);
+                        let resp = crate::casino::lobby::buy_in(ui, b, ("bounty", *buy_in), *buy_in, can);
                         let tip = if can { format!("{} chips to play; {} on every head", chips_text(*buy_in), chips_text(*buy_in / 2)) } else { format!("You need {} chips", chips_text(*buy_in)) };
                         if resp.on_hover_text(tip).clicked() && can {
                             self.engine.poker(&s.key, ToServer::Bounty { buy_in: *buy_in });
@@ -303,5 +276,6 @@ impl PyrApp {
                 }
             }
         });
+        high
     }
 }

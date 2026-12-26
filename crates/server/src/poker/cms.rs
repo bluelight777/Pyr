@@ -3,7 +3,7 @@
 //! the whole log, a word to everyone in the casino, and who else may open it. It's the Owner of
 //! the Game's, and whoever they let in (`cms_access`, kept as 0.13.28 keeps it).
 
-use pyr_poker::levels;
+use pyr_poker::{avatars, levels};
 use pyr_poker::net::{CmsOverview, CmsPlayer, CmsReq, CmsRes, PeriodStats, StaffLog, ToApp};
 use tracing::info;
 
@@ -12,6 +12,8 @@ use crate::hub::Hub;
 
 /// Who else may open the control room (their ids, in the order they were let in).
 const ACCESS: &str = "cms_access";
+/// Who has the front seat in the lobby, by their key (0.16.31).
+const FACE: &str = "casino_face";
 /// What the overview shows of the biggest wins and of the log, and the most players a look-up
 /// lists (most chips first).
 const BIG_WINS: usize = 8;
@@ -35,6 +37,11 @@ impl Poker {
     /// Whether `uid` may open the control room: the Owner of the Game, or someone they let in.
     pub(super) fn can_cms(hub: &Hub, uid: &str) -> bool {
         Self::is_game_owner(hub, uid) || Self::cms_people(hub).iter().any(|p| p == uid)
+    }
+
+    /// Who has the front seat in the lobby (empty: the casino's own).
+    pub(super) fn face(hub: &Hub) -> String {
+        hub.db.meta_json(FACE).unwrap_or_default()
     }
 
     fn the_log(hub: &Hub) -> Vec<StaffLog> {
@@ -124,6 +131,17 @@ impl Poker {
                 self.log_staff(hub, uid, format!("announced: \u{201c}{text}\u{201d}"));
                 hub.broadcast_poker_from(pyr_poker::net::CASINO_013, ToApp::Announcement { from: Self::name_of(hub, uid), text });
                 Ok(CmsRes::Done { what: "Said to everyone in the casino".into() })
+            }
+            // (Everybody's lobby asks how it stands every few seconds: there's nobody to tell.)
+            CmsReq::Face { key } => {
+                let who = if key.is_empty() { avatars::find(avatars::FACE) } else { avatars::playable(&key) }.ok_or("there's nobody called that on this server's Pyr")?;
+                // (The casino's own is nobody's pick: who that is may change with a new version.)
+                let key = if key == avatars::FACE { String::new() } else { key };
+                if key != Self::face(hub) {
+                    hub.db.set_meta(FACE, &serde_json::to_string(&key).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                    self.log_staff(hub, uid, format!("{} has the front seat in the lobby", who.name));
+                }
+                Ok(CmsRes::Done { what: format!("{} has the front seat in the lobby", who.name) })
             }
             CmsReq::Access => Ok(Self::cms_access_view(hub, uid)),
             CmsReq::SetAccess { uid: them, on } => {

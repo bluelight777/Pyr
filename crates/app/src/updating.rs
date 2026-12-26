@@ -20,6 +20,8 @@ use crate::update::Installing;
 
 /// How long the new Pyr may take to open after it's installed before this screen says so.
 const LATE: Duration = Duration::from_secs(45);
+/// A setup opens the new Pyr itself, and says nothing if it can't: not up after this long, Windows is asked whether it'll have it.
+const ASKED: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
@@ -53,13 +55,15 @@ pub struct Updating {
     opening: Option<std::sync::mpsc::Receiver<Result<std::process::Child, String>>>,
     opened: Option<std::process::Child>,
     undo: Option<Undo>,
+    /// (0.16.29) Windows being asked whether it opens the Pyr a setup put in.
+    asking: Option<std::sync::mpsc::Receiver<bool>>,
     /// Development builds' preview (`PYR_DEV_UPDATING`): nothing's installed and nothing closes.
     preview: bool,
 }
 
 impl Updating {
     pub fn new(version: String, installing: Installing, dir: PathBuf, holding_on: bool, password: bool, quick: bool) -> Updating {
-        Updating { version, installing: Some(installing), since: Instant::now(), stage: Stage::Installing, dir, holding_on, password, quick, opening: None, opened: None, undo: None, preview: false }
+        Updating { version, installing: Some(installing), since: Instant::now(), stage: Stage::Installing, dir, holding_on, password, quick, opening: None, opened: None, undo: None, asking: None, preview: false }
     }
 
     /// Opens Pyr: the new one (or, when that didn't go in, this one as it was).
@@ -88,12 +92,32 @@ impl Updating {
                 self.put_back(format!("the new {} closed as it opened ({status})", pyr_proto::APP_NAME));
             }
         }
+        // (0.16.29) What a setup put in, and nothing's come of. The setup itself was let in, but each file is judged by itself.
+        if let Some(Undo::Setup(dir)) = &self.undo
+            && self.asking.is_none()
+            && self.opening.is_none()
+            && matches!(self.stage, Stage::Opening(at) if at.elapsed() > ASKED)
+        {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let program = dir.join("pyr.exe");
+            let _ = std::thread::Builder::new().name("pyr-ask-windows".into()).spawn(move || {
+                let _ = tx.send(crate::held::will_open(&program));
+            });
+            self.asking = Some(rx);
+        }
+        if self.asking.as_ref().and_then(|rx| rx.try_recv().ok()) == Some(false) {
+            self.put_back(crate::held::REFUSED.to_string());
+        }
     }
 
     /// The new Pyr couldn't be opened, or closed as it opened: the one before (this one) goes back, where it
     /// can.
     fn put_back(&mut self, why: String) {
         tracing::warn!("the new Pyr didn't open: {why}");
+        if why == crate::held::REFUSED {
+            // (It's not offered again here till Windows has let it in.)
+            crate::held::Held::now(&self.version, chrono::Utc::now().timestamp(), false).keep(&self.dir);
+        }
         self.stage = match self.undo.take().map(Undo::back) {
             Some(Ok(())) => {
                 tracing::info!("the Pyr before it is back");
@@ -127,7 +151,7 @@ impl Updating {
             "failed" => (Stage::Failed("the installer stopped with code 2".into()), false),
             _ => (Stage::Installing, false),
         };
-        Some(Updating { version: "0.14.1".into(), installing: None, since: now, stage, dir, holding_on, password: holding_on, quick: false, opening: None, opened: None, undo: None, preview: true })
+        Some(Updating { version: "0.14.1".into(), installing: None, since: now, stage, dir, holding_on, password: holding_on, quick: false, opening: None, opened: None, undo: None, asking: None, preview: true })
     }
 }
 
@@ -158,7 +182,10 @@ impl PyrApp {
                         self.leave_for_update();
                         self.updating.as_mut().expect("still updating").open();
                     }
-                    Ok(_) => u.stage = Stage::Opening(now),
+                    Ok(_) => {
+                        u.undo = Undo::of_the_setup();
+                        u.stage = Stage::Opening(now);
+                    }
                     // (Still holding on: nothing was let go of, so Pyr just carries on.)
                     Err(e) if u.holding_on => {
                         let quick = u.quick;

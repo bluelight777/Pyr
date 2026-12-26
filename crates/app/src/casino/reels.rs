@@ -16,6 +16,7 @@ use pyr_poker::net::RoundView;
 use super::humor::Fun;
 use super::reel_themes::{Theme, theme};
 use super::spin::{Reel, SPEED};
+use super::split::Soon;
 use super::{col, ease_out, glow_text, pics, radial, vgrad, vgrad_round};
 use crate::app::PyrApp;
 use crate::poker::cards::chips_text;
@@ -167,8 +168,7 @@ impl PyrApp {
         }
     }
 
-    fn reels_spin(&mut self, s: &ServerView, buy: bool) {
-        let Some(commit) = s.poker.casino.commit else { return };
+    pub(super) fn reels_spin(&mut self, s: &ServerView, buy: bool) {
         let now = Instant::now();
         let ui = &self.poker.casino.reels;
         if ui.cost(buy) > super::chips_now(s) {
@@ -178,7 +178,9 @@ impl PyrApp {
         if self.poker.casino.busy() || ui.running(now) {
             return;
         }
+        let Some(commit) = self.next_round(s) else { return self.play_soon(Soon::Reels(buy)) };
         let (machine, bet) = (ui.machine, ui.bet);
+        self.played_on(s, commit);
         if !buy {
             self.poker.casino.sound_in(0.0, Cue::ReelSpin, 0.0, 0.6);
         }

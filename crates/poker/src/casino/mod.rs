@@ -114,7 +114,7 @@ impl Game {
             Game::Keno => "Pick up to ten numbers; twenty balls come out. Ten for ten pays 100,000 to 1.",
             Game::Reels => "Twelve machines, 243 ways, wilds, a pick-and-dodge bonus or a prize wheel.",
             Game::Dragon => "243 ways. Feed the dragon eggs to grow its wins to 5×; six fireballs for Ember Respins and four jackpots.",
-            Game::Plinko => "Drop a ball through the pegs. Pick the difficulty and the rows: up to 10,000 times the bet on Expert.",
+            Game::Plinko => "Drop a ball through the pegs. Up to 10,000 times the bet on Expert.",
             Game::Domino => "Double-nine Cuban dominoes for chips: play in pairs or on your own, double the stake, and win big on a Capicúa.",
         }
     }

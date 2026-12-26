@@ -136,7 +136,7 @@ struct Ready {
     picture: Option<(egui::ColorImage, f32, bool)>,
     fonts: Option<theme::SkinFonts>,
     sounds: Vec<(pyr_engine::sfx::Sound, std::sync::Arc<Vec<f32>>)>,
-    pointers: Vec<(&'static str, image::RgbaImage, [u32; 2], f32)>,
+    pointers: Vec<Drawn>,
     visualizer: Option<skin::Visualizer>,
 }
 
@@ -173,6 +173,7 @@ impl Ready {
                 pointers.push((name, img, c.at, r.manifest.cursors.size));
             }
         }
+        let pointers = in_order(pointers);
         Ok(Ready {
             palette: from(Piece::Colors).map(|r| r.manifest.palette()),
             look: from(Piece::Shapes).map(|r| r.manifest.look.clone()),
@@ -205,17 +206,103 @@ pub(crate) fn can_be_seen(img: &image::RgbaImage, at: [u32; 2]) -> bool {
     n * 50 >= img.width() * img.height() && inside(at[0], x) && inside(at[1], y)
 }
 
-/// Which of egui's pointers a skin's stand in for. The rest (resizing, waiting, not allowed) say
-/// something of their own, and stay the system's.
+/// Which of egui's pointers a skin's stand in for (0.16.29: every one of them has a name here; Blue, over the size slider: "I see a
+/// double sided arrow that doesn't follow the theme of the cursor"). One a skin hasn't stays the system's, for it says something of
+/// its own.
 fn stands_for(name: &str) -> &'static [egui::CursorIcon] {
     use egui::CursorIcon as C;
     match name {
-        "normal" => &[C::Default],
+        // (The last six Pyr never shows.)
+        "normal" => &[C::Default, C::ContextMenu, C::Help, C::Alias, C::Copy, C::ZoomIn, C::ZoomOut],
         "pointing" => &[C::PointingHand],
         "typing" => &[C::Text, C::VerticalText],
-        "dragging" => &[C::Grab, C::Grabbing, C::Move, C::AllScroll],
+        "open" => &[C::Grab],
+        // (Where a skin has no `open` or `moving`, this is for those too: see `in_order`.)
+        "dragging" => &[C::Grabbing, C::Grab, C::Move, C::AllScroll],
+        "moving" => &[C::Move, C::AllScroll],
+        "resizing" => &[C::ResizeHorizontal, C::ResizeColumn, C::ResizeEast, C::ResizeWest],
+        "resizing_vertical" => &[C::ResizeVertical, C::ResizeRow, C::ResizeNorth, C::ResizeSouth],
+        "resizing_nwse" => &[C::ResizeNwSe, C::ResizeNorthWest, C::ResizeSouthEast],
+        "resizing_nesw" => &[C::ResizeNeSw, C::ResizeNorthEast, C::ResizeSouthWest],
+        "not_allowed" => &[C::NotAllowed, C::NoDrop],
+        "waiting" => &[C::Wait, C::Progress],
+        "aiming" => &[C::Crosshair, C::Cell],
         _ => &[],
     }
+}
+
+/// A skin's pointer as it's read: its name, its picture, the pixel of it that clicks, and how long its longer side shows.
+type Drawn = (&'static str, image::RgbaImage, [u32; 2], f32);
+
+/// A skin's pointers with its arrow both ways turned for up and down and for the slants, where they've no pictures of their own; and
+/// `dragging` last, so the open hand and the arrow every way come before it (the first that stands for one of egui's is shown).
+fn in_order(mut all: Vec<Drawn>) -> Vec<Drawn> {
+    if let Some((_, img, at, size)) = all.iter().find(|p| p.0 == "resizing").cloned() {
+        for (name, turn) in [("resizing_vertical", 90.0), ("resizing_nwse", 45.0), ("resizing_nesw", -45.0)] {
+            if !all.iter().any(|p| p.0 == name) {
+                let (t, to, long) = turned(&img, at, turn);
+                all.push((name, t, to, size * long));
+            }
+        }
+    }
+    all.sort_by_key(|p| p.0 == "dragging");
+    all
+}
+
+/// A skin's pointers as they'd be put on: each one's name, which of egui's it stands for, its picture, where it clicks, and how long
+/// its longer side is.
+#[cfg(test)]
+pub(crate) fn pointers_of(files: &[(String, Vec<u8>)]) -> Result<Vec<(&'static str, &'static [egui::CursorIcon], image::RgbaImage, [u32; 2], f32)>, String> {
+    let r = Read::new(files.to_vec())?;
+    Ok(Ready::new(|p| (p == Piece::Cursor).then_some(&r))?.pointers.into_iter().map(|(name, img, at, size)| (name, stands_for(name), img, at, size)).collect())
+}
+
+/// `img` turned about the pixel that clicks (degrees, the way a clock goes), cut to what's in it; where that pixel came to, and how
+/// long its longer side is beside what it was.
+fn turned(img: &image::RgbaImage, at: [u32; 2], degrees: f32) -> (image::RgbaImage, [u32; 2], f32) {
+    let was = img.width().max(img.height()).max(1) as f32;
+    if degrees == 90.0 {
+        // (Pixel for pixel.)
+        let t = image::imageops::rotate90(img);
+        return (t, [img.height() - 1 - at[1], at[0]], 1.0);
+    }
+    let (sin, cos) = degrees.to_radians().sin_cos();
+    let c = [at[0] as f32 + 0.5, at[1] as f32 + 0.5];
+    let far = [(0.0, 0.0), (img.width() as f32, 0.0), (0.0, img.height() as f32), (img.width() as f32, img.height() as f32)].map(|(x, y)| (x - c[0]).hypot(y - c[1])).into_iter().fold(0.0, f32::max);
+    let half = far.ceil() as u32 + 1;
+    let solid = |x: i64, y: i64| -> [f32; 4] {
+        if x < 0 || y < 0 || x >= img.width() as i64 || y >= img.height() as i64 {
+            return [0.0; 4];
+        }
+        let p = img.get_pixel(x as u32, y as u32).0.map(|v| v as f32 / 255.0);
+        [p[0] * p[3], p[1] * p[3], p[2] * p[3], p[3]]
+    };
+    let mut out = image::RgbaImage::from_fn(half * 2 + 1, half * 2 + 1, |x, y| {
+        let (dx, dy) = (x as f32 - half as f32, y as f32 - half as f32);
+        // (Where it comes from.)
+        let (sx, sy) = (c[0] + dx * cos + dy * sin - 0.5, c[1] - dx * sin + dy * cos - 0.5);
+        let (fx, fy) = (sx - sx.floor(), sy - sy.floor());
+        let (x0, y0) = (sx.floor() as i64, sy.floor() as i64);
+        let mut p = [0.0f32; 4];
+        for (ox, oy, w) in [(0, 0, (1.0 - fx) * (1.0 - fy)), (1, 0, fx * (1.0 - fy)), (0, 1, (1.0 - fx) * fy), (1, 1, fx * fy)] {
+            let q = solid(x0 + ox, y0 + oy);
+            for i in 0..4 {
+                p[i] += q[i] * w;
+            }
+        }
+        let c = |v: f32| if p[3] > 0.0 { (v / p[3] * 255.0).round().clamp(0.0, 255.0) as u8 } else { 0 };
+        image::Rgba([c(p[0]), c(p[1]), c(p[2]), (p[3] * 255.0).round() as u8])
+    });
+    let (mut x, mut y) = ((half, half), (half, half));
+    for (px, py, p) in out.enumerate_pixels() {
+        if p[3] > 0 {
+            x = (x.0.min(px), x.1.max(px));
+            y = (y.0.min(py), y.1.max(py));
+        }
+    }
+    let (w, h) = (x.1 - x.0 + 1, y.1 - y.0 + 1);
+    let cut = image::imageops::crop(&mut out, x.0, y.0, w, h).to_image();
+    (cut, [half - x.0, half - y.0], w.max(h) as f32 / was)
 }
 
 /// A pointer at the size a screen shows it (its longer side `side` pixels, and neither under `least`), and where it

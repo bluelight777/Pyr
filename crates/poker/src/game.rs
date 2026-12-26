@@ -164,6 +164,9 @@ pub struct InHand {
     /// The number of full raises this round when they last acted (a raise all-in for less
     /// than a full raise doesn't give back the right to raise to those who already acted).
     seen_raises: u32,
+    /// They folded and got up: the seat's nobody's, or somebody else's by now.
+    #[serde(default)]
+    pub gone: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -356,6 +359,10 @@ impl Table {
         if self.hand.as_ref().is_some_and(|h| h.player(seat).is_some_and(|p| !p.folded)) {
             return None;
         }
+        // (What they put in is the pot's; whoever sits down there next, before this hand's over, has nothing to do with it.)
+        if let Some(p) = self.hand.as_mut().and_then(|h| h.players.iter_mut().find(|p| p.seat == seat)) {
+            p.gone = true;
+        }
         self.seats.get_mut(seat).and_then(|s| s.take())
     }
 
@@ -413,7 +420,7 @@ impl Table {
             board: Vec::new(),
             players: order
                 .iter()
-                .map(|&seat| InHand { seat, hole: Vec::new(), street_bet: 0, total: 0, folded: false, all_in: false, acted: false, seen_raises: 0 })
+                .map(|&seat| InHand { seat, hole: Vec::new(), street_bet: 0, total: 0, folded: false, all_in: false, acted: false, seen_raises: 0, gone: false })
                 .collect(),
             to_act: None,
             button,
@@ -494,7 +501,7 @@ impl Table {
     /// What's left in front of a player during a hand (their stack less what they've put in).
     pub fn behind(&self, seat: usize) -> u64 {
         let stack = self.seats.get(seat).and_then(|s| s.as_ref()).map(|s| s.stack).unwrap_or(0);
-        let put = self.hand.as_ref().and_then(|h| h.player(seat)).map(|p| p.total).unwrap_or(0);
+        let put = self.hand.as_ref().and_then(|h| h.player(seat)).filter(|p| !p.gone).map(|p| p.total).unwrap_or(0);
         stack - put
     }
 
@@ -876,7 +883,8 @@ impl Table {
             out.push((To::Everyone, Event::Won { pot: i, seats: winners, amounts, hand: Some(best.describe()), best: five }));
         }
         // Stacks: less what they put in, plus what they won.
-        for p in &hs.players {
+        // (Not whoever's sat down since where somebody got up: they paid what those had put in.)
+        for p in hs.players.iter().filter(|p| !p.gone) {
             if let Some(s) = self.seats[p.seat].as_mut() {
                 s.stack = s.stack - p.total + won[p.seat];
             }

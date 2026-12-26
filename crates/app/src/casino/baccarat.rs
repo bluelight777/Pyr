@@ -96,6 +96,7 @@ impl PyrApp {
                     if flip > 0.5 {
                         cards::face(&p, Rect::from_center_size(q, vec2(cw * (flip - 0.5) * 2.0, ch)), *card, cards::four(), false);
                     } else {
+                        cards::soon(&p, Rect::from_center_size(q, vec2(cw, ch)), *card, cards::four());
                         cards::back(&p, Rect::from_center_size(q, vec2(cw * (1.0 - flip * 2.0).max(0.05), ch)), "");
                     }
                     if flip >= 1.0 {
@@ -141,9 +142,7 @@ impl PyrApp {
                     if let Some(sh) = ui_s.show.as_mut() {
                         sh.2 = true;
                     }
-                    if o.paid > 0 {
-                        self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.8);
-                    }
+                    self.poker.casino.paid_sound(o.paid, o.bets.total(), 0.0);
                     self.poker.casino.settle_balance();
                     self.poker.casino.celebrate(o.paid, o.bets.total(), false, 0.1);
                 }
@@ -242,7 +241,6 @@ impl PyrApp {
         p.rect_filled(bar, theme::r(18), Color32::from_black_alpha(170));
         let bets = self.poker.casino.baccarat.bets.clone();
         let total = bets.total();
-        let c = &s.poker.casino;
         let busy = self.poker.casino.busy() || !can_bet;
         let mut x = bar.right() - 16.0;
         let mut button = |ui: &mut egui::Ui, text: &str, w: f32, primary: bool, enabled: bool| -> bool {
@@ -258,8 +256,9 @@ impl PyrApp {
         let (rebet_key, clear_key) = (super::keys::pressed(ui.ctx(), super::keys::Move::BacRebet), super::keys::pressed(ui.ctx(), super::keys::Move::BacClear));
         let ok = total >= 10 && total <= super::chips_now(s) && bets.check().is_ok() && !busy;
         if (button(ui, "Deal", 130.0, true, ok) || (enter && ok))
-            && let Some(commit) = c.commit
+            && let Some(commit) = self.next_round(s)
         {
+            self.played_on(s, commit);
             self.poker.casino.baccarat.last = bets.clone();
             self.poker.casino.pending = Some(Instant::now());
             self.poker.casino.end_celebration();

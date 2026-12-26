@@ -138,6 +138,9 @@ impl CallCounters {
     }
 }
 
+/// What's said when a casino table's gone (closed while I was away, say).
+const TABLE_CLOSED: &str = "That table has closed: nobody had played at it or watched it for half an hour. Pick another, or make one.";
+
 pub struct Shared {
     /// This copy of the engine is a bot's ([`EngineOptions::bot`]).
     pub bot: bool,
@@ -954,6 +957,8 @@ pub struct Engine {
     /// The shortcuts that work anywhere through Hyprland (0.16.23; None elsewhere).
     #[cfg(target_os = "linux")]
     _there: Option<hotkey::anywhere::Shortcuts>,
+    /// See [`Engine::hush_games`].
+    games_hushed: AtomicBool,
 }
 
 impl Engine {
@@ -1169,6 +1174,7 @@ impl Engine {
             _keys: keys,
             #[cfg(target_os = "linux")]
             _there: there,
+            games_hushed: AtomicBool::new(false),
         };
         Ok(engine)
     }
@@ -1256,8 +1262,8 @@ impl Engine {
     }
 
     /// The poker celebrations shown (experience, achievements, level-ups): forgotten.
-    pub fn take_poker_gains(&self, key: &str) {
-        self.poker_later(key, |p| p.gains.clear());
+    pub fn take_poker_gains(&self, key: &str, told: u64) {
+        self.poker_later(key, move |p| p.gains.take(told));
     }
 
     /// The poker news shown (gifts, prize boxes won): forgotten.
@@ -1293,8 +1299,8 @@ impl Engine {
         self.poker_later(key, |p| p.chat_unread = 0);
     }
 
-    pub fn take_poker_notices(&self, key: &str) {
-        self.poker_later(key, |p| p.notices.clear());
+    pub fn take_poker_notices(&self, key: &str, told: u64) {
+        self.poker_later(key, move |p| p.notices.take(told));
     }
 
     /// The control room's "done" lines said (shown as toasts): forgotten.
@@ -1444,16 +1450,7 @@ impl Engine {
     /// its own (fresh from the system) to the round's shuffle, and remembers it to check the
     /// round when it's over.
     pub fn bj_bet(&self, key: &str, table: u64, chips: u64) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.poker_later(key, move |p| {
-            if let Some(b) = p.bj.as_mut().filter(|b| b.view.id == table) {
-                let round = b.view.round_no;
-                b.my_seeds.retain(|(r, _)| *r != round);
-                b.my_seeds.push((round, seed));
-            }
-        });
-        self.poker(key, pyr_poker::net::ToServer::BjBet { table, chips, seed });
+        self.table_bets(key, poker::SeedAt::Blackjack, table, None, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
     }
 
     /// Leaves the blackjack table I'm watching (standing up first if I'm sitting).
@@ -1464,44 +1461,34 @@ impl Engine {
     /// My bets at a craps table for roll `roll`, with this Pyr's own seed (fresh from the system)
     /// for the dice; the seed's remembered, to check the roll by, once the server's taken them.
     pub fn craps_bets(&self, key: &str, table: u64, roll: u64, bets: pyr_poker::casino::craps::Bets, ready: bool) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.table_bets(key, pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready }, move |p| {
-            if let Some(c) = p.craps.as_mut().filter(|c| c.view.id == table) {
-                c.my_seeds.retain(|(r, _)| *r != roll);
-                c.my_seeds.push((roll, seed));
-            }
-        });
+        self.table_bets(key, poker::SeedAt::Craps, table, Some(roll), |seed| pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready });
     }
 
     /// My bets at a baccarat table for coup `coup` (as `craps_bets`).
     pub fn bac_bets(&self, key: &str, table: u64, coup: u64, bets: pyr_poker::casino::baccarat::Bets, ready: bool) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.table_bets(key, pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready }, move |p| {
-            if let Some(b) = p.bac.as_mut().filter(|b| b.view.id == table) {
-                b.my_seeds.retain(|(r, _)| *r != coup);
-                b.my_seeds.push((coup, seed));
-            }
-        });
+        self.table_bets(key, poker::SeedAt::Baccarat, table, Some(coup), |seed| pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready });
     }
 
     /// My chips at a roulette table for spin `spin` (as `craps_bets`).
     pub fn rl_bets(&self, key: &str, table: u64, spin: u64, chips: Vec<pyr_poker::casino::roulette::Chip>, ready: bool) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.table_bets(key, pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready }, move |p| {
-            if let Some(b) = p.rl.as_mut().filter(|b| b.view.id == table) {
-                b.my_seeds.retain(|(r, _)| *r != spin);
-                b.my_seeds.push((spin, seed));
-            }
-        });
+        self.table_bets(key, poker::SeedAt::Roulette, table, Some(spin), |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
     }
 
-    /// Sends bets to a table; once they're taken, `taken` notes the seed sent with them.
-    fn table_bets(&self, key: &str, msg: pyr_poker::net::ToServer, taken: impl FnOnce(&mut poker::PokerState) + Send + 'static) {
+    /// Sends bets to a table, for `round` there (or the coming one), with a fresh seed of this Pyr's own; once they're
+    /// taken, the seed's noted with which bet it was of all sent (the answers may be noted in another order: see
+    /// [`poker::MySeeds`]).
+    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: Option<u64>, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
+        static SENT: AtomicU64 = AtomicU64::new(1);
+        if self.handle(key).is_none() {
+            // (Not inline: the app calls this while drawing, holding the state. As `poker`.)
+            self.poker_later(key, |p| p.error = Some("Not connected to that server right now.".into()));
+            return;
+        }
+        let mut seed = [0u8; 32];
+        let _ = getrandom::getrandom(&mut seed);
+        let nth = SENT.fetch_add(1, Ordering::Relaxed);
         let k = key.to_string();
-        self.request_then_or(key, Request::Poker { msg }, move |shared, r| {
+        self.request_then_or(key, Request::Poker { msg: bets(seed) }, move |shared, r| {
             {
                 let mut st = shared.state.write();
                 if let Some(s) = st.server_mut(&k) {
@@ -1511,8 +1498,9 @@ impl Engine {
                             if let Event::Poker { msg } = ev {
                                 let _ = s.poker.apply(msg, std::time::Instant::now());
                             }
-                            taken(&mut s.poker);
+                            s.poker.bet_taken(at, table, round, nth, seed);
                         }
+                        Err(e) if e.contains("that table has closed") => s.poker.error = Some(TABLE_CLOSED.into()),
                         Err(e) => s.poker.error = Some(e),
                     }
                 }
@@ -1525,15 +1513,7 @@ impl Engine {
     /// this Pyr adds a seed of its own (fresh from the system) to the hand's shuffle, and
     /// remembers it to check the hand when it's over.
     pub fn dom_ready(&self, key: &str, table: u64, chips: u64) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.table_bets(key, pyr_poker::net::ToServer::DomReady { table, chips, seed }, move |p| {
-            if let Some(d) = p.dom.as_mut().filter(|d| d.view.id == table) {
-                let round = d.view.round_no;
-                d.my_seeds.retain(|(r, _)| *r != round);
-                d.my_seeds.push((round, seed));
-            }
-        });
+        self.table_bets(key, poker::SeedAt::Domino, table, None, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
     }
 
     /// Leaves the dominó table I'm watching.
@@ -1583,6 +1563,7 @@ impl Engine {
         }
         let about = msg.table();
         let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
+        let round = matches!(msg, pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Play { .. } | pyr_poker::net::CasinoReq::CrapsRoll { .. } });
         self.request_then_or(key, Request::Poker { msg }, move |shared, r| {
             let mut seed = None;
             let mut resync = false;
@@ -1601,13 +1582,14 @@ impl Engine {
                             if let Some(t) = about {
                                 s.poker.forget_table(t);
                             }
-                            s.poker.error = Some("That table has closed: nobody had played at it or watched it for half an hour. Pick another, or make one.".into());
+                            s.poker.error = Some(TABLE_CLOSED.into());
                         }
                         Err(e) => {
                             s.poker.casino.busy = false;
                             if casino {
                                 s.poker.casino.answers += 1;
                             }
+                            s.poker.casino.turns += u64::from(round);
                             if e.contains("out of step with the house") {
                                 resync = true;
                             }
@@ -2298,7 +2280,9 @@ impl Engine {
     // ------------------------------------------------------------- server GIFs
 
     /// Adds a picture (a GIF, animated WebP or PNG, or a still one) as one of server `key`'s
-    /// GIFs, for everyone there (`GIFS_FEATURE`; needs Manage emoji, GIFs and sounds).
+    /// GIFs, for everyone there (`GIFS_FEATURE`; needs Manage emoji, GIFs and sounds). Under a name
+    /// that's taken it's numbered: "pasted image 2" (0.16.29: every picture that's pasted is called
+    /// "pasted image", and the second one was refused).
     pub fn add_server_gif(&self, key: &str, name: &str, bytes: Vec<u8>) {
         let shared = self.shared.clone();
         let (key, name) = (key.to_string(), name.trim().chars().take(pyr_proto::control::MAX_GIF_NAME).collect::<String>());
@@ -2318,10 +2302,20 @@ impl Engine {
                 }
             };
             shared.files.lock().insert(file_id.clone(), Arc::new(bytes));
-            match h.request(Request::AddGif { name: name.clone(), file_id }).await {
-                Ok(Event::Error { message, .. }) => shared.state.write().refused(message),
-                Ok(_) => shared.state.write().toast(format!("Added the GIF “{name}” for everyone here"), false),
-                Err(_) => {}
+            let mut taken: Vec<String> = shared.state.read_recursive().server(&key).map(|s| s.info.gifs.iter().map(|g| g.name.clone()).collect()).unwrap_or_default();
+            // (Another go or two: somebody may take the same name in the same moment.)
+            for left in [2, 1, 0] {
+                let name = free_name(&name, &taken, pyr_proto::control::MAX_GIF_NAME);
+                match h.request(Request::AddGif { name: name.clone(), file_id: file_id.clone() }).await {
+                    Ok(Event::Error { message, .. }) if left > 0 && message.starts_with("There's already a GIF called") => {
+                        taken.push(name);
+                        continue;
+                    }
+                    Ok(Event::Error { message, .. }) => shared.state.write().refused(message),
+                    Ok(_) => shared.state.write().toast(format!("Added the GIF “{name}” for everyone here"), false),
+                    Err(_) => {}
+                }
+                break;
             }
             (shared.repaint)();
         });
@@ -2465,6 +2459,7 @@ impl Engine {
             _keys: None,
             #[cfg(target_os = "linux")]
             _there: None,
+            games_hushed: AtomicBool::new(false),
         };
         self.shared.rt.spawn(async move {
             let made = tokio::task::spawn_blocking(move || soundboard::encode(&soundboard::prepare(&pcm, start, end))).await;
@@ -2769,6 +2764,12 @@ impl Engine {
         });
     }
 
+    /// The games' sounds left out (`on`) till they aren't: a game beside the one I'm at is being drawn, and it's not that one I'm to hear. (All but what calls
+    /// me there: it's my turn, my time's running out.)
+    pub fn hush_games(&self, on: bool) {
+        self.games_hushed.store(on, Ordering::Relaxed);
+    }
+
     /// A poker table's sound (heard here only; through the call when in one), `pan` -1 to 1.
     pub fn play_poker(&self, cue: poker_sfx::Cue, pan: f32, volume: f32) {
         self.play_poker_after(cue, pan, volume, 0.0);
@@ -2777,6 +2778,9 @@ impl Engine {
     /// `play_poker`, the sound starting `delay` seconds from now (0.13.28's table puts a hand's
     /// sounds a little apart: the blinds' chips after the deal, an action's after the board's card).
     pub fn play_poker_after(&self, cue: poker_sfx::Cue, pan: f32, volume: f32, delay: f32) {
+        if self.games_hushed.load(Ordering::Relaxed) && !cue.calls_me() {
+            return;
+        }
         let mut pcm = poker_sfx::render(cue, pan);
         let lead = (delay.clamp(0.0, 2.0) * 48_000.0) as usize * 2;
         if lead > 0 {
@@ -2791,9 +2795,10 @@ impl Engine {
     /// the ~40 ms the speakers already hold of the first (an action's knock then came 44 ms after
     /// the board's card it brought, where 0.13.28 lands it with the card's click).
     pub fn play_poker_set(&self, cues: &[(poker_sfx::Cue, f32, f32, f32)]) {
+        let hushed = self.games_hushed.load(Ordering::Relaxed);
         let (games, device) = self.games_volume();
         let mut mix: Vec<f32> = Vec::new();
-        for &(cue, pan, volume, delay) in cues {
+        for &(cue, pan, volume, delay) in cues.iter().filter(|c| !hushed || c.0.calls_me()) {
             let pcm = poker_sfx::render(cue, pan);
             let lead = (delay.clamp(0.0, 2.0) * 48_000.0) as usize * 2;
             if mix.len() < lead + pcm.len() {
@@ -5345,6 +5350,44 @@ pub fn random_seed_text() -> String {
     let mut b = [0u8; 16];
     let _ = getrandom::getrandom(&mut b);
     b.iter().map(|x| ABC[*x as usize % ABC.len()] as char).collect()
+}
+
+/// `name`, or if that's taken (in any case), the first of "name 2", "name 3"... that isn't, no longer than `most` letters. One
+/// that's numbered already goes on from there.
+fn free_name(name: &str, taken: &[String], most: usize) -> String {
+    let is_taken = |n: &str| taken.iter().any(|t| t.eq_ignore_ascii_case(n));
+    if !is_taken(name) {
+        return name.to_string();
+    }
+    let base = name.rsplit_once(' ').filter(|(b, n)| !b.is_empty() && n.parse::<u32>().is_ok()).map_or(name, |(b, _)| b);
+    (2u32..)
+        .map(|n| {
+            let tail = format!(" {n}");
+            let room = most.saturating_sub(tail.chars().count());
+            format!("{}{tail}", base.chars().take(room).collect::<String>().trim_end())
+        })
+        .find(|n| !is_taken(n))
+        .unwrap_or_else(|| name.to_string())
+}
+
+#[cfg(test)]
+mod free_name_tests {
+    use super::free_name;
+
+    /// (0.16.29) "There's already a GIF called pasted image": the second one's "pasted image 2", and so on.
+    #[test]
+    fn a_name_thats_taken_is_numbered() {
+        let taken = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(free_name("pasted image", &taken(&["party cat"]), 40), "pasted image");
+        assert_eq!(free_name("pasted image", &taken(&["Pasted Image"]), 40), "pasted image 2");
+        assert_eq!(free_name("pasted image", &taken(&["pasted image", "pasted image 2", "pasted image 4"]), 40), "pasted image 3");
+        assert_eq!(free_name("pasted image 2", &taken(&["pasted image", "pasted image 2"]), 40), "pasted image 3");
+        assert_eq!(free_name("2", &taken(&["2"]), 40), "2 2");
+        let long = "a".repeat(40);
+        let n = free_name(&long, &taken(&[&long]), 40);
+        assert_eq!((n.chars().count(), n.ends_with("a 2")), (40, true));
+        assert_eq!(free_name("café", &taken(&["café"]), 5), "caf 2");
+    }
 }
 
 #[cfg(test)]

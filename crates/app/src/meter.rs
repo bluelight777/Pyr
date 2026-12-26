@@ -148,6 +148,20 @@ impl Style {
     }
 }
 
+/// The looks to pick from, as a menu's rows, `now` marked: the one that's picked. (`can`: not while a skin's being tried,
+/// which has its own on, whatever's picked.)
+pub fn look_rows(ui: &mut egui::Ui, now: Style, can: bool) -> Option<Style> {
+    let mut picked = None;
+    for s in Style::LOOKS {
+        let row = ui.add_enabled(can, egui::Button::selectable(s == now, s.name()));
+        if row.on_hover_text(s.about()).on_disabled_hover_text("You're trying a skin on: stop trying it to pick one").clicked() {
+            picked = Some(s);
+            ui.close();
+        }
+    }
+    picked
+}
+
 /// Whether a skin's visualizer is worn now, and which look it is.
 pub fn of_the_skin() -> Option<Style> {
     worn().map(|w| w.0)
@@ -567,7 +581,8 @@ fn bars(p: &Pen, r: Rect, t: &Track, c: &Colors) {
     if n % 2 == 0 {
         n -= 1;
     }
-    let n = n.min(25);
+    // (Twenty-five at most, in the middle of what there is; along a whole window's bar, as compact mode has it, enough to fill it.)
+    let n = if r.width() > 240.0 { n.min(61) } else { n.min(25) };
     let total = n as f32 * bw + (n - 1) as f32 * gap;
     let x0 = r.center().x - total / 2.0;
     let mid = r.center().y;

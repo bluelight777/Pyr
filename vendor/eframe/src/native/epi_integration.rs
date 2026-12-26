@@ -270,7 +270,7 @@ impl EpiIntegration {
 
         app.raw_input_hook(&self.egui_ctx, &mut raw_input);
 
-        let full_output = self.egui_ctx.run(raw_input, |egui_ctx| {
+        let mut full_output = self.egui_ctx.run(raw_input, |egui_ctx| {
             if let Some(viewport_ui_cb) = viewport_ui_cb {
                 // Child viewport
                 profiling::scope!("viewport_callback");
@@ -280,6 +280,9 @@ impl EpiIntegration {
                 app.update(egui_ctx, &mut self.frame);
             }
         });
+
+        // (Pyr, 0.16.29)
+        crate::inner::settle(&mut full_output);
 
         let is_root_viewport = viewport_ui_cb.is_none();
         if is_root_viewport && close_requested {

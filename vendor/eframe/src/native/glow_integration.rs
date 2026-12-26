@@ -175,6 +175,8 @@ impl<'app> GlowWinitApp<'app> {
             let viewport = &glutin_window_context.viewports[&ViewportId::ROOT];
             let window = viewport.window.as_ref().unwrap(); // Can't fail - we just called `initialize_all_viewports`
             epi_integration::apply_window_settings(window, window_settings);
+            // (Pyr, 0.16.29: where it was left.)
+            crate::place::put(window);
         }
 
         let gl = unsafe {
@@ -1553,6 +1555,11 @@ fn render_immediate_viewport(
     } = immediate_viewport;
 
     let viewport_id = ids.this;
+
+    // (Pyr, 0.16.29: a page inside the window)
+    if crate::inner::render(egui_ctx, viewport_id, &mut *viewport_ui_cb) {
+        return;
+    }
 
     {
         let mut glutin = glutin.borrow_mut();

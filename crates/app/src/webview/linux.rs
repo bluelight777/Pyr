@@ -337,6 +337,8 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
                     watched = on;
                     screen.watched(on && unseen <= UNSEEN);
                 }
+                #[cfg(test)]
+                Msg::Do(Do::Stuck(so_long)) => std::thread::sleep(so_long),
             }
         }
     }

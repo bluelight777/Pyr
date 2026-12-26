@@ -34,6 +34,8 @@ pub const SLIM_LEAST: Vec2 = vec2(300.0, 380.0);
 /// How tall the bar at the top is, and the call's buttons along the bottom.
 const HEAD: f32 = 50.0;
 const DOCK: f32 = 68.0;
+/// And as much more while my visualizer shows over the call's buttons.
+const VOICE: f32 = 22.0;
 /// And the strip over those on any page but the call's own: who's in it.
 const STRIP: f32 = 38.0;
 /// How long a page takes to slide in, in seconds.
@@ -240,6 +242,11 @@ impl Compact {
         self.on
     }
 
+    /// The window's not the full one, or it's on its way to being that or not, or it's only that for a while.
+    pub(crate) fn busy(&self) -> bool {
+        self.on || self.aside || self.due.is_some() || self.leaving.is_some()
+    }
+
     /// The window's opened out only for as long as something needs the room: what's behind that isn't being read.
     pub(crate) fn aside(&self) -> bool {
         self.aside
@@ -377,18 +384,30 @@ fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
     Some((room, (dpi > 0).then_some(dpi as f32 / 96.0)))
 }
 
+/// Whether a window `size` big at `at` has the middle of its top on a screen.
+#[cfg(not(windows))]
+pub(crate) fn on_a_screen(at: Pos2, size: Vec2) -> bool {
+    // (With no saying what there is, it's believed.)
+    x_screen().is_none_or(|all| all.contains(at + vec2(size.x / 2.0, 16.0)))
+}
+
+/// All of X11's screen.
+#[cfg(not(windows))]
+fn x_screen() -> Option<Rect> {
+    let s = pyr_engine::video::list_screens().into_iter().find(|s| s.id == "x11:root")?;
+    Some(Rect::from_min_size(Pos2::ZERO, vec2(s.width as f32, s.height as f32)))
+}
+
 /// (X11's: all its monitors are one screen, as big as they are together. A window left on one that's gone isn't on it.)
 #[cfg(not(windows))]
 fn screen_at(at: Pos2) -> Option<(Rect, Option<f32>)> {
-    let s = pyr_engine::video::list_screens().into_iter().find(|s| s.id == "x11:root")?;
-    let all = Rect::from_min_size(Pos2::ZERO, vec2(s.width as f32, s.height as f32));
-    all.contains(at).then_some((all, None))
+    x_screen().filter(|all| all.contains(at)).map(|all| (all, None))
 }
 
 /// Where a maximized window was before that, and how big (pixels): Windows keeps it, and it's there again when it's no longer
 /// maximized. (Nobody else can say.)
 #[cfg(windows)]
-fn before_maximized() -> Option<Rect> {
+pub fn before_maximized() -> Option<Rect> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, WINDOWPLACEMENT};
     let window = crate::tray::main_window()?;
@@ -408,7 +427,7 @@ fn before_maximized() -> Option<Rect> {
 }
 
 #[cfg(not(windows))]
-fn before_maximized() -> Option<Rect> {
+pub fn before_maximized() -> Option<Rect> {
     None
 }
 
@@ -516,6 +535,23 @@ fn dock_sizes(width: f32, round: usize) -> (f32, f32, f32) {
     let (size, hang) = if width < 330.0 { (38.0, 48.0) } else { (42.0, 56.0) };
     let gap = (width - 24.0 - round as f32 * size - hang) / round as f32;
     (size, hang, gap.clamp(5.0, 14.0))
+}
+
+/// Where my visualizer goes in the call's bar: over its buttons, as wide as they are.
+fn voice_at(bar: Rect) -> Rect {
+    Rect::from_min_max(pos2(bar.left() + 14.0, bar.top() + 6.0), pos2(bar.right() - 14.0, bar.bottom() - DOCK + 6.0))
+}
+
+/// Whether my visualizer shows over the call's buttons.
+pub(crate) fn my_voice_shows(set: &Settings) -> bool {
+    set.compact_visualizer && set.voice_meters_on()
+}
+
+/// The settings with it on, or off. (Off: only there; the small ones by everyone's names stay, and the full window's.
+/// On, with them all turned off: they're all back.)
+fn my_voice_set(set: &Settings, on: bool) -> Settings {
+    let all = if on && !set.voice_meters_on() { Style::look_of(&set.voice_meter).setting().to_string() } else { set.voice_meter.clone() };
+    Settings { compact_visualizer: on, voice_meter: all, ..set.clone() }
 }
 
 /// How one of the call's buttons looks.
@@ -845,7 +881,9 @@ impl PyrApp {
             self.ui.plugins_open |= std::mem::take(&mut self.compact.apps);
         }
         egui::Popup::close_all(ctx);
-        let was = self.compact.full.unwrap_or(Spot { size: FULL, at: None, maximized: false });
+        // (Pyr was opened slim: as the full one was the last time there was one, 0.16.29.)
+        let left = || self.place.kept().map(|p| Spot { size: vec2(p.size[0] as f32, p.size[1] as f32) / (p.scale * ctx.zoom_factor()), at: p.at.map(|[x, y]| pos2(x as f32, y as f32)), maximized: p.maximized });
+        let was = self.compact.full.or_else(left).unwrap_or(Spot { size: FULL, at: None, maximized: false });
         // (A tile's, it's whatever that is.)
         let tile = self.compact.tile.take();
         let tiled = tile.as_ref().is_some_and(|w| !w.floating);
@@ -1095,7 +1133,8 @@ impl PyrApp {
             acts.push(Act::ClearActive);
         }
 
-        let dock = if st.call.is_some() { DOCK } else if page == Page::Chat { 0.0 } else { 56.0 };
+        let voice = ctx.animate_bool_with_time(egui::Id::new("compact-my-voice"), my_voice_shows(&st.settings), 0.16);
+        let dock = if st.call.is_some() { DOCK + VOICE * voice } else if page == Page::Chat { 0.0 } else { 56.0 };
         if st.call.is_none() && st.voice_rejoin.is_some() {
             egui::TopBottomPanel::bottom("compact-rejoin")
                 .exact_height(56.0)
@@ -1120,7 +1159,7 @@ impl PyrApp {
                 .frame(egui::Frame::new().fill(theme::panel(theme::SIDE_DARK(), false)))
                 .show(ctx, |ui| self.call_strip(ui, st, call));
         }
-        self.tube_docked(ctx);
+        self.tube_docked(ctx, st, acts);
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
             let area = ui.max_rect();
             let turn = self.compact.turn.map(|(was, at)| (was, ((now - at) / SLIDE) as f32)).filter(|(_, t)| *t < 1.0);
@@ -1222,6 +1261,10 @@ impl PyrApp {
                 acts.push(Act::CompactOnTop(top));
             }
         }
+        let mut voice = my_voice_shows(set);
+        if crate::settings::toggle_row(ui, &mut voice, "Show my audio visualizer in the compact window", "Over the call's buttons, as in the full window. Right-click it there to turn it off, or the bar round the buttons to turn it back on.") {
+            acts.push(Act::Settings(my_voice_set(set, voice)));
+        }
     }
 
     // ------------------------------------------------------------ the channels
@@ -1233,7 +1276,7 @@ impl PyrApp {
             .show_separator_line(false)
             .frame(egui::Frame::new().fill(theme::inner(theme::SIDE(), false)).inner_margin(egui::Margin { left: 8, right: 8, top: 0, bottom: 0 }))
             .show_inside(ui, |ui| self.compact_head(ui, st, s.as_ref(), acts));
-        egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false]).show(ui, |ui| {
+        self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("compact-list").auto_shrink([false, false])).show(ui, |ui| {
             ui.add_space(8.0);
             self.waiting_rows(ui, st);
             match &st.call {
@@ -1244,7 +1287,10 @@ impl PyrApp {
                     }
                 }
             }
-            let Some(s) = &s else { return };
+            let Some(s) = &s else {
+                self.ui.glide.here(ui, "compact-list");
+                return;
+            };
             if let Some((text, failed)) = crate::app::short_status(&s.status) {
                 egui::Frame::new().fill(if failed { Color32::from_rgb(0x4a, 0x1f, 0x1f) } else { theme::ELEV() }).inner_margin(10).corner_radius(theme::r(10)).outer_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1255,6 +1301,7 @@ impl PyrApp {
                 });
             }
             self.channel_list(ui, st, s, true, acts);
+            self.ui.glide.here(ui, "compact-list");
         });
     }
 
@@ -1630,9 +1677,9 @@ impl PyrApp {
             self.meters.show(ui.painter(), m, style, p.session, true);
             x -= 48.0;
         }
-        for m in voice_marks(s, p, false).iter().filter(|m| !matches!(m, VoiceMark::Live)) {
+        for m in voice_marks(s, p).iter().filter(|m| !matches!(m, VoiceMark::Live)) {
             x -= m.width();
-            m.paint(ui.painter(), pos2(x, r.center().y), (&self.meters, p.session, style));
+            m.paint(ui.painter(), pos2(x, r.center().y));
         }
         // Pointed at: a button to write to them.
         let can_dm = !me && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected() && !s.is_bot(&uid);
@@ -1664,7 +1711,7 @@ impl PyrApp {
         if live {
             // LIVE, and watching it (or not) one click away.
             let y = line(10.0);
-            VoiceMark::Live.paint(ui.painter(), pos2(left - 4.0, y), (&self.meters, p.session, style));
+            VoiceMark::Live.paint(ui.painter(), pos2(left - 4.0, y));
             let words = if me { "You're sharing" } else if watching { "Stop watching" } else { "Watch" };
             let g = ui.painter().layout_no_wrap(words.into(), theme::bold_font(12.0), if me { theme::MUTED() } else { theme::EMBER2() });
             let b = Rect::from_center_size(pos2(left + 44.0 + g.size().x / 2.0, y), g.size() + vec2(12.0, 6.0));
@@ -1825,14 +1872,60 @@ impl PyrApp {
         });
     }
 
+    /// Over the call's buttons, as in the full window: my own visualizer, which moves with all I send.
+    fn my_voice(&mut self, ui: &mut egui::Ui, st: &AppState, call: &CallView, bar: Rect, acts: &mut Vec<Act>) {
+        // (It comes and goes with the bar's height.)
+        let how = ((bar.height() - DOCK) / VOICE).clamp(0.0, 1.0);
+        if how <= 0.0 {
+            return;
+        }
+        let r = voice_at(bar);
+        let mut p = ui.painter().with_clip_rect(bar);
+        p.set_opacity(how);
+        let now = Style::now(&st.settings);
+        let style = if now == Style::Off { Style::look_of(&st.settings.voice_meter) } else { now };
+        self.meters.show(&p, r, style, call.session, true);
+        if my_voice_shows(&st.settings) {
+            let resp = ui.interact(r, ui.id().with("my-voice"), Sense::click()).on_hover_ui(|ui| {
+                ui.set_max_width(230.0);
+                ui.label("You, as everyone hears you. Right-click to turn it off, or pick another look.");
+            });
+            self.my_voice_menu(&resp, st, acts);
+        }
+    }
+
+    /// Its menu, on it and on the bar round the call's buttons (where it's turned back on): off and on, and its looks.
+    fn my_voice_menu(&self, resp: &egui::Response, st: &AppState, acts: &mut Vec<Act>) {
+        resp.context_menu(|ui| {
+            menu::style(ui);
+            let on = my_voice_shows(&st.settings);
+            if menu::check_item(ui, icons::waveform, on, "My audio visualizer", false).clicked() {
+                acts.push(Act::Settings(my_voice_set(&st.settings, !on)));
+                if on {
+                    acts.push(Act::Toast("Your visualizer is off in the compact window. Right-click the bar round the call's buttons to turn it back on.".into(), false));
+                }
+                ui.close();
+            }
+            ui.separator();
+            menu::header(ui, "Its look");
+            let now = if on { Style::now(&st.settings) } else { Style::Off };
+            if let Some(s) = crate::meter::look_rows(ui, now, self.looks.trying_name().is_none()) {
+                acts.push(Act::Settings(my_voice_set(&s.picked(&st.settings), true)));
+            }
+        });
+    }
+
     /// The call's buttons, along the bottom.
     fn dock(&mut self, ui: &mut egui::Ui, st: &AppState, call: &CallView, acts: &mut Vec<Act>) {
         let full = ui.max_rect();
         ui.painter().line_segment([full.left_top(), full.right_top()], Stroke::new(1.0f32, theme::SHADOW_LINE()));
         self.ui.voice_panel = Some((full, ui.ctx().cumulative_pass_nr()));
+        let around = ui.interact(full, ui.id().with("dock-around"), Sense::click());
+        self.my_voice_menu(&around, st, acts);
+        self.my_voice(ui, st, call, full, acts);
         let (size, hang, gap) = dock_sizes(full.width(), 5);
         let mut x = full.center().x - (5.0 * (size + gap) + hang) / 2.0 + size / 2.0;
-        let y = full.center().y;
+        let y = full.bottom() - DOCK / 2.0;
         let mut next = || {
             let at = pos2(x, y);
             x += size + gap;
@@ -1962,10 +2055,11 @@ impl PyrApp {
         if self.compact.friends {
             self.friends_page(ui, st, acts);
         } else {
-            egui::ScrollArea::vertical().id_salt("compact-messages").auto_shrink([false, false]).show(ui, |ui| {
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("compact-messages").auto_shrink([false, false])).show(ui, |ui| {
                 ui.add_space(8.0);
                 self.conversations(ui, st, acts);
                 ui.add_space(8.0);
+                self.ui.glide.here(ui, "compact-messages");
             });
         }
     }
@@ -2374,6 +2468,35 @@ mod tests {
             assert!(all <= w - 8.0, "{w}: {all}");
             assert!(gap >= 5.0 && size >= 38.0, "{w}: big enough to hit, and apart");
         }
+    }
+
+    /// My visualizer goes over them, clear of them, and nothing's drawn on it.
+    #[test]
+    fn my_visualizer_is_over_the_buttons() {
+        for w in [SLIM_LEAST.x, SLIM.x, 600.0] {
+            let bar = Rect::from_min_size(pos2(0.0, 500.0), vec2(w, DOCK + VOICE));
+            let (size, _, _) = dock_sizes(w, 5);
+            let (r, buttons) = (voice_at(bar), bar.bottom() - DOCK / 2.0 - size / 2.0);
+            assert!(bar.contains_rect(r) && r.height() >= 20.0 && r.width() >= w - 30.0, "{w}: {r:?}");
+            assert!(r.bottom() + 5.0 <= buttons, "{w}: {} on the buttons at {buttons}", r.bottom());
+        }
+    }
+
+    /// Off and on, by itself: the small ones by everyone's names stay, and the look that's picked.
+    #[test]
+    fn my_visualizer_goes_off_and_on() {
+        let set = Settings { voice_meter: "wave".into(), ..Default::default() };
+        assert!(my_voice_shows(&set), "it's there from the start");
+        let off = my_voice_set(&set, false);
+        assert!(!my_voice_shows(&off) && off.voice_meters_on() && Style::look_of(&off.voice_meter) == Style::Wave);
+        assert_eq!(my_voice_set(&off, true), set);
+        // All of them were turned off in Settings: turned on here, they're back as they were.
+        let none = Settings { voice_meter: Style::off_setting("wave"), ..set.clone() };
+        assert!(!my_voice_shows(&none));
+        assert_eq!(my_voice_set(&none, true), set);
+        // A look picked while it's off shows it.
+        let picked = my_voice_set(&Style::Bars.picked(&off), true);
+        assert!(my_voice_shows(&picked) && picked.voice_meter == "bars");
     }
 
     #[test]

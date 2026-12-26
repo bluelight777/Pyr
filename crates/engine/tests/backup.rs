@@ -79,7 +79,10 @@ async fn back_up_and_restore_elsewhere() {
     a.set_backup_dir(Some(backups.clone()));
     a.backup_now(&key);
     let folder = a.backup_folder(&key);
-    wait_for("backed up", 30, || pyr_engine::backup::info(&folder).is_some()).await;
+    // (Over, and not only written: the last thing it writes is flushed to the disk, which takes as long as the disk likes, and
+    // another that's asked for until then is refused, as one's running.)
+    let over = |since: i64| a.state().backups.get(&key).is_some_and(|s| !s.running && s.last_ok.unwrap_or(0) > since);
+    wait_for("backed up", 30, || over(0)).await;
     let info = pyr_engine::backup::info(&folder).unwrap();
     assert_eq!(info.key, key);
     assert_eq!(info.name, "Brethren");
@@ -106,7 +109,7 @@ async fn back_up_and_restore_elsewhere() {
     }
     // A second backup only adds what's new (and keeps dated copies).
     a.backup_now(&key);
-    wait_for("second backup", 30, || a.state().backups.get(&key).map(|s| !s.running && s.last_ok.unwrap_or(0) > info.last_backup).unwrap_or(false)).await;
+    wait_for("second backup", 30, || over(info.last_backup)).await;
 
     // The VPS is gone.
     server.shutdown().await;

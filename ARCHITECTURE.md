@@ -712,6 +712,12 @@ files by themselves too (`crates/parts`):
   the new one, which takes a second or so and joins it again. On Linux the new folder is `current`.
 - **Back again.** If the new Pyr can't be opened, or closes with an error before its window's up, the
   old files go back and Pyr says so.
+- **Where it was** (0.16.29, `app::place`, `vendor/eframe/src/place.rs`): the window's size, place and
+  whether it was maximized are kept beside the settings (`window.json`), and it's made there, from its
+  first frame, if that's still on a screen; after an update too.
+- **Not let in** (0.16.29, `app::held`): Windows' Smart App Control can refuse a program it doesn't know
+  yet. A new Pyr is tried before the old one's put aside; one that's refused leaves the old one as it
+  is, says why, and is asked about again later.
 - **Anything else** (a file that's none of the versions there's a patch of, a new icon, which the
   shortcuts have to be told of, no room, a virus scanner that won't let go) and it's the whole setup,
   as it always was. The setup is still what installs Pyr, and what an update more than five versions
@@ -784,6 +790,15 @@ anyway (an undecorated one that keeps room round itself for its shadow, say) is 
 bigger and cut down to the part it draws in, so that part fills the page to its edges.
 **Pop out** gives it its frame back.
 
+**What's made in the Studio** (0.17.0: `proto/src/made.rs`, `engine/src/studio.rs`, `app/src/studio`, `app/src/plugins/made.rs`)
+is an app (a page, `app.json` and `index.html`) or a plugin (a script, `plugin.json` and `main.js`). An app runs in the web
+view (`app/src/webview`), its files answered for by Pyr itself under a policy that lets it reach the sites it names and no
+others. A plugin's script runs in QuickJS, built to WebAssembly, in the sandbox add-ons have. Both say what they use, and
+what isn't said isn't there. An AI works on the project that's open over a line on this PC (`engine/src/studio/door.rs`,
+`pyr-mcp`'s `studio_*` tools); an app that's open on several Pyrs in a call talks through the call's server, sealed with the
+call's keys (`proto/src/play.rs`, `engine/src/play.rs`). They're in the Library's signed list apart from the rest (`made`),
+which older Pyrs pass over.
+
 **Apps and skins sent in** (`engine/src/plugins.rs`): anyone's Pyr (or the Claude
 connector) sends an app's Rust source (never a built file) or a skin's files to the library
 server, which is the bug report server unless Pyr was built with `PYR_LIBRARY_SERVER`,
@@ -841,7 +856,7 @@ and can't reach the person's servers or messages. Settings → Claude adds it to
 app's `claude_desktop_config.json` (keeping everything else there, with a copy of the file
 as it was) or gives the `claude mcp add` line for Claude Code.
 
-## Pyr Casino (0.9 to 0.12)
+## Pyr Casino (0.9 to 0.16.31)
 
 Poker and the casino games run on the server, for play chips kept in each member's record in
 the server's database (`crates/poker` has the rules, `crates/server/src/poker.rs` and
@@ -904,7 +919,7 @@ client's, `crates/app/src/poker` and `casino` the screens).
   prize pool; the same week's total sets Game Masters' and Ambassadors' daily allowances.
 - **Tournaments** (`poker::tourney`) seat people across tables, raise the blinds, balance and
   break tables, and pay the top places; the final table stays up 7 seconds after the end.
-  **Flash Pots** (`bomb` in the code: they were Time Bombs) are five-seat tournaments the house starts on demand: bots take seats nobody
+  **Bomb Pots** (`bomb` in the code) are five-seat tournaments the house starts on demand: bots take seats nobody
   takes within 30 seconds, a weighted wheel (`tourney::MULTIPLIERS`, about 4.85 buy-ins back
   for five paid in) sets the prize, and when the fuse runs out the tables' `bomb` flag makes
   every later hand all in (`Room::tick` pushes for everyone; people's own actions are refused).
@@ -929,7 +944,44 @@ client's, `crates/app/src/poker` and `casino` the screens).
   own UI is clipped to the rest, so nothing spills into it), and `CasinoUi::announce` calls a
   round's result out over the table. In a game that narrow, `CasinoUi::rack_and_bet` lets the
   bet in words, then the biggest chips, make way rather than drawing one over the other.
-- **Drawing for nobody**: casino games redraw 60 times a second. Frames run while Pyr is
+- **One look** (0.16.29, `casino/look.rs`): lacquer, gold with one light going over all of it, lettering
+  cast in metal, the windows, buttons and forms. A test looks through the source for a window that
+  isn't in it (the slots are left as they were).
+- **As big as you like it** (0.16.29, `casino/size.rs`, `vendor/eframe/src/inner.rs`): the casino's page
+  is an egui pass of its own inside the window's, laid out for a smaller window and drawn bigger, its
+  fonts made at the size they're seen. The window's events are handed on to it, put where the page is;
+  what it wants (a cursor, the keyboard, the clipboard, another frame) is handed back. A game always
+  has the least room it needs (`room_for`). A poker table is as big as its page whatever the size, so
+  its words grow by themselves there (`table::grown`), and what's bet, the dealer's button and what's
+  said find a clear place each time (`bet_at`, `button_at`, `words_at`, tried at every size and number
+  of seats).
+- **Several games at once** (0.16.31, `casino/split.rs`): two or four of those pages, each a pass of its
+  own with its own `IdTypeMap` and its own state (`PokerUi`). The one the pointer's on is `PyrApp::poker`,
+  so the rest of Pyr needn't know there are more; the others take its place while they're drawn (`lend`,
+  `give_back`). A round against the house is asked for on its word for the next, and there's one of
+  those: whoever has to wait for it does (`Waiting`), and whose round it is is drawn first. What any page
+  hasn't shown yet is kept back on all of them. Sixty frames a second at the most.
+- **The front seat** (0.16.31, `CmsReq::Face`, `ToApp::Lobby::face`, `avatars::front_seat`): who's in the middle of
+  the lobby's Poker Room for whoever plays as nobody yet is the control room's to pick, for everybody at once.
+- **The decks** (`poker::cards::Faces`): Sharp (`sharp_deck`, everybody's from 0.16.31), Classic (`cards::classic`)
+  and the Four Houses (`deck`), won with a flush in every suit (`Record::flushes`). Which one's mine is in my own
+  Pyr's settings: it's what I see cards in.
+- **A bot's seat** (0.16.31, `Room::sit`, `Coming`, `POKER_BOT_SEATS_FEATURE`): whoever wants one that's
+  playing is down for it, chips and all, till the hand's over.
+- **Its pictures** (`casino/sharp.rs`, `pics.rs`): each is made once from its original at exactly the
+  pixels it's shown at, on up to three threads that put what's being looked at before what's got
+  ready. A page with a picture still to come is dark for half a second at most, then all of it's
+  there (`curtain.rs`). At rest it's drawn thirty times a second, and as often as the screen can while
+  anything moves, somebody's touching it or the server says something (`pace.rs`).
+- **People** (0.16.29, `pyr_poker::avatars`, `app/poker/cast.rs`): who somebody plays as is a key in
+  their record (`Record::avatar`) and on their seat (`SeatView::avatar`); older apps and servers go
+  without. Who a bot is follows from its name, and who deals from the table's number, so neither is
+  sent. One painting each, 1,100 high; the seat's, the lists' and the dealer's are cut from it as
+  they're wanted, and go again 20 s after they were last drawn. The **Four Houses** deck is `deck.rs`.
+- **What's won is told as it's seen** (0.16.29): the balance keeps back what a round, a level or a
+  mission paid till that's been shown (`casino::to_show`); news comes one plate after another under the
+  bar (`news.rs`), a level's own moment first (`rise.rs`), and none of it stands in front of my turn.
+- **Drawing for nobody**: frames run while Pyr is
   minimized too, and on Windows they can't be shown; egui-wgpu hands a frame's shapes and
   pictures to the graphics card's queue before it asks for the window's surface, and when that
   fails they waited in the queue for the next submit, 10 to 17 GB of them after a minute or

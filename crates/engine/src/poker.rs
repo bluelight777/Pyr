@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use pyr_poker::cards::Card;
 use pyr_poker::fair;
 use pyr_poker::game::Event;
-use pyr_poker::net::{GainsView, HandHistory, LeaderRow, PlayerView, PrizeView, StaffView, RecordView, TableId, TableSummary, TableView, ToApp, TourneyId, TourneySummary, TourneyView};
+use pyr_poker::net::{GainsView, HandHistory, LeaderRow, PlayerView, PrizeView, StaffView, RecordView, SeatView, TableId, TableSummary, TableView, ToApp, TourneyId, TourneySummary, TourneyView};
 
 /// How a hand's shuffle checked out.
 #[derive(Clone, Debug, PartialEq)]
@@ -40,6 +40,8 @@ pub struct TableLive {
     pub view: TableView,
     /// This hand's events as they came (for the table to animate and show the log).
     pub events: Vec<(Instant, Event)>,
+    /// Who sat where as it began: whose those events are. (Somebody may have sat down since where another got up: see [`TableLive::theirs`].)
+    pub dealt: Vec<Option<SeatView>>,
     /// Whose turn and when their time runs out; their time bank.
     pub clock: Option<(usize, Instant, Duration, u64)>,
     pub emotes: Vec<(usize, String, Instant)>,
@@ -61,6 +63,17 @@ pub struct TableLive {
     pub rabbit: Option<RabbitLive>,
 }
 
+impl TableLive {
+    /// Whether what's happened at a seat this hand happened to whoever's in it now. (0.16.31: sat down where a bot had just won a hand, I had its fifty chips
+    /// floating up off me, and its words in my mouth.)
+    pub fn theirs(&self, seat: usize) -> bool {
+        fn who(seats: &[Option<SeatView>], i: usize) -> Option<&str> {
+            Some(seats.get(i)?.as_ref()?.player.as_str())
+        }
+        who(&self.dealt, seat).is_none_or(|was| who(&self.view.seats, seat).is_none_or(|is| is == was))
+    }
+}
+
 /// A hunted rabbit: the board a hand would have had, and when it came.
 #[derive(Clone, Debug)]
 pub struct RabbitLive {
@@ -70,6 +83,58 @@ pub struct RabbitLive {
     /// How many of the board were really dealt.
     pub had: usize,
     pub at: Instant,
+}
+
+/// Things to be told of once, as the app shows them: it takes them a moment after it's read them, and one that comes in that moment is still told.
+#[derive(Clone, Debug)]
+pub struct Telling<T> {
+    here: Vec<T>,
+    /// How many there have been before those.
+    gone: u64,
+}
+
+impl<T> Default for Telling<T> {
+    fn default() -> Self {
+        Telling { here: Vec::new(), gone: 0 }
+    }
+}
+
+impl<T> Telling<T> {
+    pub fn tell(&mut self, it: T) {
+        self.here.push(it);
+    }
+
+    /// Those that haven't been told, `told` having been (it's all of them after).
+    pub fn new_since(&self, told: &mut u64) -> &[T] {
+        let all = self.gone + self.here.len() as u64;
+        // (Another count's: the server's been connected to again, and everything here is new.)
+        if *told < self.gone || *told > all {
+            *told = self.gone;
+        }
+        let new = &self.here[(*told - self.gone) as usize..];
+        *told = all;
+        new
+    }
+
+    /// Lets go of what's been told.
+    pub fn take(&mut self, told: u64) {
+        let n = told.saturating_sub(self.gone).min(self.here.len() as u64);
+        self.here.drain(..n as usize);
+        self.gone += n;
+    }
+}
+
+/// News for me from the casino, shown big.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Notice {
+    /// Said to the whole casino by who runs it.
+    Said { from: String, text: String },
+    /// Something given me: what, and what they wrote with it.
+    Gift { from: String, what: String, note: String },
+    /// A table's prize box, and who won it.
+    Box { name: String, what: String },
+    /// A table I had open was closed.
+    Closed { table: String },
 }
 
 /// Casino chat lines kept here.
@@ -94,6 +159,8 @@ pub struct PokerState {
     pub chat_loaded: bool,
     pub chat_unread: u32,
     pub lobby: Option<Vec<TableSummary>>,
+    /// Who has the front seat in the lobby, by their key (0.16.31; nobody: the casino's own).
+    pub face: String,
     pub me: Option<RecordView>,
     pub tables: BTreeMap<TableId, TableLive>,
     pub leaderboard: Option<Vec<LeaderRow>>,
@@ -103,9 +170,9 @@ pub struct PokerState {
     /// Someone right-clicked at a table: how they've played, and their last hands.
     pub player: Option<(TableId, PlayerView)>,
     /// Experience, achievements and level-ups to celebrate (the app takes them).
-    pub gains: Vec<GainsView>,
+    pub gains: Telling<GainsView>,
     /// News to show big: a Game Master's gift to me, a prize box won.
-    pub notices: Vec<String>,
+    pub notices: Telling<Notice>,
     /// Pyr Poker's staff, when asked for.
     pub staff: Option<StaffView>,
     /// The whole staff log, when asked for (0.13.4), and how many times it's come (so a
@@ -174,6 +241,83 @@ pub struct PokerState {
     /// Invites to a table (0.13.6): the table, who from, its name, when it came. (Not from
     /// someone I've blocked; the newest last.)
     pub table_invites: Vec<(pyr_poker::net::TableRef, String, String, Instant)>,
+    /// Goes up with everything that happens at a table or a game, or to me (0.16.29: a page where nothing's going on is drawn less often).
+    pub heard: u64,
+}
+
+/// The seeds my Pyr sent a table with its bets, each with the round (roll, coup, spin, hand) it was for: what that
+/// round's checked by.
+///
+/// A bet can be changed until the round, each time with a new seed, and the house is to use the one that came with the
+/// last bet it took. The answers to bets are taken in by tasks of their own, though: several bets one after another can
+/// be noted in another order than they were sent, and the last of them after the round itself has been shown. So they're
+/// numbered as they're sent, and the latest the house took stands whatever order they're noted in; and a round shown
+/// without the seed I have for it isn't called wrong before the rest have had time to be noted. (Up to 0.16.30 a few
+/// chips put down fast could say "my Pyr's seed wasn't used" of a round that was fair.)
+#[derive(Clone, Debug, Default)]
+pub struct MySeeds {
+    /// (the round, which one it was of all I've sent, the seed): the latest taken, for each round.
+    taken: Vec<(u64, u64, [u8; 32])>,
+    /// A round shown without the seed I have for it, the seeds it did have (in hex), and when it was shown.
+    doubt: Option<(u64, Vec<String>, Instant)>,
+}
+
+/// How long a round shown without my seed waits for the answers still being noted.
+const SEEDS_NOTED: Duration = Duration::from_secs(3);
+
+impl MySeeds {
+    /// The house took a bet for `round`: the `nth` I've sent, with `seed`. Whether that's the seed a round was shown
+    /// with, and was only waiting for (it's fair after all).
+    pub fn took(&mut self, round: u64, nth: u64, seed: [u8; 32]) -> bool {
+        if self.taken.iter().any(|(r, n, _)| *r == round && *n > nth) {
+            return false;
+        }
+        self.taken.retain(|(r, ..)| *r != round);
+        self.taken.push((round, nth, seed));
+        let hex = pyr_poker::net::hex32::to_hex(&seed);
+        self.doubt.take_if(|(r, used, _)| *r == round && used.contains(&hex)).is_some()
+    }
+
+    /// The seed `round` is to have been made with, if I bet on it.
+    pub fn of(&self, round: u64) -> Option<[u8; 32]> {
+        self.taken.iter().find(|(r, ..)| *r == round).map(|(.., s)| *s)
+    }
+
+    /// I'm not sitting there anymore: my seeds for `coming` and after went with my seat.
+    fn stood_up(&mut self, coming: u64) {
+        self.taken.retain(|(r, ..)| *r < coming);
+    }
+
+    /// Whether `round` was made with my seed, by the seeds it was shown with (or I had none in it). If not, it's kept
+    /// for the answers still to be noted, and `overdue` says when they've had their time.
+    fn used_in(&mut self, round: u64, seeds: &[(u8, String)], now: Instant) -> bool {
+        let Some(mine) = self.of(round).map(|s| pyr_poker::net::hex32::to_hex(&s)) else { return true };
+        if seeds.iter().any(|(_, h)| *h == mine) {
+            return true;
+        }
+        self.doubt = Some((round, seeds.iter().map(|(_, h)| h.clone()).collect(), now));
+        false
+    }
+
+    /// The round that was shown without my seed, once there's been time for every answer to be noted: it wasn't used.
+    fn overdue(&mut self, now: Instant) -> Option<u64> {
+        self.doubt.take_if(|(.., at)| now.saturating_duration_since(*at) >= SEEDS_NOTED).map(|(r, ..)| r)
+    }
+
+    /// Forgets the seeds of long ago.
+    fn tidy(&mut self, last: u64) {
+        self.taken.retain(|(r, ..)| *r + 50 > last);
+    }
+}
+
+/// A table my bets go to with a seed of my Pyr's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeedAt {
+    Blackjack,
+    Craps,
+    Baccarat,
+    Roulette,
+    Domino,
 }
 
 /// The blackjack table I'm at or watching.
@@ -185,7 +329,7 @@ pub struct BjLive {
     /// The house's fingerprint for each round, as shown before the round was dealt; my Pyr's
     /// seed for each round I bet in. (Checked against what's shown when the round's over.)
     pub commits: BTreeMap<u64, [u8; 32]>,
-    pub my_seeds: Vec<(u64, [u8; 32])>,
+    pub my_seeds: MySeeds,
     /// The last round checked, and how many have checked out here.
     pub checked_round: u64,
     pub fair: u64,
@@ -193,7 +337,7 @@ pub struct BjLive {
 
 impl BjLive {
     fn new(view: pyr_poker::net::BjView, now: Instant) -> BjLive {
-        BjLive { view, at: now, commits: BTreeMap::new(), my_seeds: Vec::new(), checked_round: 0, fair: 0 }
+        BjLive { view, at: now, commits: BTreeMap::new(), my_seeds: MySeeds::default(), checked_round: 0, fair: 0 }
     }
 }
 
@@ -205,7 +349,7 @@ pub struct SharedLive<V> {
     /// When it came (its clock counts down from then).
     pub at: Instant,
     pub commits: BTreeMap<u64, [u8; 32]>,
-    pub my_seeds: Vec<(u64, [u8; 32])>,
+    pub my_seeds: MySeeds,
     /// The last roll (or coup) checked, how many have checked out, and the dice of the last few
     /// rolls (craps) seen here, newest first.
     pub checked: u64,
@@ -215,7 +359,7 @@ pub struct SharedLive<V> {
 
 impl<V> SharedLive<V> {
     fn new(view: V, now: Instant) -> SharedLive<V> {
-        SharedLive { view, at: now, commits: BTreeMap::new(), my_seeds: Vec::new(), checked: 0, fair: 0, rolls: Vec::new() }
+        SharedLive { view, at: now, commits: BTreeMap::new(), my_seeds: MySeeds::default(), checked: 0, fair: 0, rolls: Vec::new() }
     }
 }
 
@@ -224,6 +368,24 @@ pub struct SendSeed {
     pub table: TableId,
     pub hand: u64,
     pub seed: [u8; 32],
+}
+
+/// A list, or how the Bonfire stands: what's asked for every few seconds whatever's going on.
+fn how_things_stand(msg: &ToApp) -> bool {
+    matches!(
+        msg,
+        ToApp::Lobby { .. }
+            | ToApp::Leaderboard { .. }
+            | ToApp::Ratings { .. }
+            | ToApp::BjTables { .. }
+            | ToApp::DomTables { .. }
+            | ToApp::CrapsTables { .. }
+            | ToApp::BacTables { .. }
+            | ToApp::RlTables { .. }
+            | ToApp::Tourneys { .. }
+            | ToApp::Bonfire { .. }
+            | ToApp::Staff { .. }
+    )
 }
 
 impl PokerState {
@@ -325,10 +487,14 @@ impl PokerState {
     }
 
     fn apply_now(&mut self, msg: ToApp, now: Instant) -> Option<SendSeed> {
+        if !how_things_stand(&msg) {
+            self.heard += 1;
+        }
         match msg {
-            ToApp::Lobby { tables, me } => {
+            ToApp::Lobby { tables, me, face } => {
                 self.lobby = Some(tables);
                 self.me = Some(me);
+                self.face = face;
             }
             ToApp::Snapshot { table } => {
                 let id = table.id;
@@ -337,6 +503,7 @@ impl PokerState {
                         // A new hand: the last one's events go.
                         if t.view.hand != table.hand && table.hand.is_some() {
                             t.events.clear();
+                            t.dealt.clone_from(&table.seats);
                             t.ended_at = None;
                         }
                         let mut table = table;
@@ -355,10 +522,16 @@ impl PokerState {
                                 }
                             }
                         }
+                        // (0.16.31) What was said at a seat was said by whoever sat there: it isn't put in the mouth of whoever's taken it since.
+                        let who = |v: &TableView, i: usize| v.seats.get(i).and_then(|s| s.as_ref()).map(|s| s.player.clone());
+                        let same = |i: usize| who(&t.view, i) == who(&table, i);
+                        t.says.retain(|w| same(w.0));
+                        t.emotes.retain(|w| same(w.0));
                         t.view = table;
                     }
                     None => {
-                        self.tables.insert(id, TableLive { view: table, events: Vec::new(), clock: None, emotes: Vec::new(), says: Vec::new(), checks: BTreeMap::new(), fair_total: 0, in_bank: false, clock_events: 0, ended_at: None, rabbit: None });
+                        let dealt = table.seats.clone();
+                        self.tables.insert(id, TableLive { view: table, events: Vec::new(), dealt, clock: None, emotes: Vec::new(), says: Vec::new(), checks: BTreeMap::new(), fair_total: 0, in_bank: false, clock_events: 0, ended_at: None, rabbit: None });
                     }
                 }
             }
@@ -366,6 +539,7 @@ impl PokerState {
                 let Some(t) = self.tables.get_mut(&table) else { return None };
                 if t.view.hand != Some(hand) {
                     t.events.clear();
+                    t.dealt.clone_from(&t.view.seats);
                     t.view.hand = Some(hand);
                 }
                 apply_event(t, hand, &event);
@@ -458,7 +632,7 @@ impl PokerState {
                 }
                 self.me = Some(me);
                 if let Some(g) = gains {
-                    self.gains.push(g);
+                    self.gains.tell(g);
                 }
             }
             ToApp::Leaderboard { rows } => self.leaderboard = Some(rows),
@@ -521,8 +695,7 @@ impl PokerState {
                 pyr_poker::net::CmsRes::Access { owner, people } => self.cms.access = Some((owner, people)),
                 pyr_poker::net::CmsRes::Done { what } => self.cms.done.push(what),
             },
-            // (Big, and in a toast: as gifts are.)
-            ToApp::Announcement { from, text } => self.notices.push(format!("{from}, to the whole casino: {text}")),
+            ToApp::Announcement { from, text } => self.notices.tell(Notice::Said { from, text }),
             // (Taken where who's blocked is known: see the connection's `TableInvite`.)
             ToApp::TableInvite { from, table, name } => self.table_invites.push((table, from, name, now)),
             ToApp::Casino { res } => {
@@ -535,8 +708,7 @@ impl PokerState {
             }
             ToApp::Gifted { from, chips, item, note } => {
                 let what = prize_words(&PrizeView { chips, item, from: from.clone() });
-                let note = if note.is_empty() { String::new() } else { format!(": \u{201c}{note}\u{201d}") };
-                self.notices.push(format!("{from} gave you {what}{note}"));
+                self.notices.tell(Notice::Gift { from, what, note });
             }
             ToApp::Rabbit { table, hand, by, board, had } => {
                 if let Some(t) = self.tables.get_mut(&table) {
@@ -546,13 +718,13 @@ impl PokerState {
             ToApp::PrizeWon { table, name, prize, .. } => {
                 if let Some(t) = self.tables.get_mut(&table) {
                     t.view.prize = None;
-                    self.notices.push(format!("{name} won the prize box: {}", prize_words(&prize)));
+                    self.notices.tell(Notice::Box { name, what: prize_words(&prize) });
                 }
             }
             ToApp::Closed { table } => {
                 // (Said to whoever had it open, as 0.13.28 says it.)
                 if let Some(t) = self.tables.remove(&table) {
-                    self.notices.push(format!("{} was closed: the chips at it went back to whoever had them.", t.view.name));
+                    self.notices.tell(Notice::Closed { table: t.view.name });
                 }
                 if let Some(l) = &mut self.lobby {
                     l.retain(|t| t.id != table);
@@ -673,6 +845,9 @@ impl PokerState {
             }
             _ => self.bj.insert(BjLive::new(view, now)),
         };
+        if let Some(r) = b.my_seeds.overdue(now) {
+            self.casino.problems.push(format!("Blackjack table: round {r}: my Pyr's seed wasn't used"));
+        }
         // (Before the deal, the fingerprint shown is the coming round's.)
         if matches!(b.view.stage, BjStage::Waiting | BjStage::Betting) {
             b.commits.entry(b.view.round_no).or_insert(b.view.commit);
@@ -680,29 +855,24 @@ impl PokerState {
         // (Not sitting: my seed for the coming round went with my seat. Until now a bet put
         // down, then standing up before the deal, said "my Pyr's seed wasn't used": 0.13.28 too.)
         if b.view.my_seat.is_none() && matches!(b.view.stage, BjStage::Waiting | BjStage::Betting) {
-            let coming = b.view.round_no;
-            b.my_seeds.retain(|(r, _)| *r < coming);
+            b.my_seeds.stood_up(b.view.round_no);
         }
         let Some(last) = b.view.last.clone().filter(|l| l.round != b.checked_round) else { return };
         b.checked_round = last.round;
-        let mine = b.my_seeds.iter().find(|(r, _)| *r == last.round).map(|(_, s)| *s);
         let result = pyr_poker::bjroom::checked(&last).and_then(|o| {
             if b.commits.get(&last.round).is_some_and(|c| *c != last.commit) {
                 return Err(format!("round {}: the house showed a different fingerprint before the deal", last.round));
-            }
-            if let Some(seed) = mine
-                && !last.seeds.iter().any(|(_, h)| *h == pyr_poker::bjroom::seed_hex(&seed))
-            {
-                return Err(format!("round {}: my Pyr's seed wasn't used", last.round));
             }
             Ok(o)
         });
         match result {
             Ok(o) => {
-                b.fair += 1;
-                self.casino.checked += 1;
+                if b.my_seeds.used_in(last.round, &last.seeds, now) {
+                    b.fair += 1;
+                    self.casino.checked += 1;
+                }
                 // My hands, in my statistics as the server counts them.
-                if mine.is_some()
+                if b.my_seeds.of(last.round).is_some()
                     && let Some(seat) = b.view.my_seat
                     && let Some(me) = o.for_seat(seat)
                 {
@@ -713,7 +883,7 @@ impl PokerState {
             Err(e) => self.casino.problems.push(format!("Blackjack table: {e}")),
         }
         b.commits.retain(|r, _| *r + 50 > last.round);
-        b.my_seeds.retain(|(r, _)| *r + 50 > last.round);
+        b.my_seeds.tidy(last.round);
     }
 
     /// A craps table as it is now. A roll just made is rolled again here from its seeds (the
@@ -728,29 +898,27 @@ impl PokerState {
             }
             _ => self.craps.insert(SharedLive::new(view, now)),
         };
+        if let Some(r) = c.my_seeds.overdue(now) {
+            self.casino.problems.push(format!("Craps table: roll {r}: my Pyr's seed wasn't used"));
+        }
         c.commits.entry(c.view.roll_no).or_insert(c.view.commit);
         // (Not sitting: my seed for the coming roll went with my seat; see the blackjack tables.)
         if c.view.my_seat.is_none() {
-            let coming = c.view.roll_no;
-            c.my_seeds.retain(|(r, _)| *r < coming);
+            c.my_seeds.stood_up(c.view.roll_no);
         }
         let Some(last) = c.view.last.clone().filter(|l| l.roll != c.checked) else { return };
         c.checked = last.roll;
         c.rolls.insert(0, last.dice);
         c.rolls.truncate(24);
-        let mine = c.my_seeds.iter().find(|(r, _)| *r == last.roll).map(|(_, s)| *s);
         let result = pyr_poker::crapsroom::check(&last).and_then(|()| {
             if c.commits.get(&last.roll).is_some_and(|x| *x != last.commit) {
                 return Err(format!("roll {}: the house showed a different fingerprint before the dice flew", last.roll));
             }
-            if let Some(seed) = mine
-                && !last.seeds.iter().any(|(_, h)| *h == pyr_poker::crapsroom::seed_hex(&seed))
-            {
-                return Err(format!("roll {}: my Pyr's seed wasn't used", last.roll));
-            }
             Ok(())
         });
         match result {
+            // (Without my seed in it, it waits a moment for the answers to my last bets: `MySeeds`.)
+            Ok(()) if !c.my_seeds.used_in(last.roll, &last.seeds, now) => {}
             Ok(()) => {
                 c.fair += 1;
                 self.casino.checked += 1;
@@ -758,7 +926,7 @@ impl PokerState {
             Err(e) => self.casino.problems.push(format!("Craps table: {e}")),
         }
         c.commits.retain(|r, _| *r + 50 > last.roll);
-        c.my_seeds.retain(|(r, _)| *r + 50 > last.roll);
+        c.my_seeds.tidy(last.roll);
     }
 
     /// A baccarat table as it is now; a coup just dealt is dealt again here from its seeds.
@@ -771,26 +939,24 @@ impl PokerState {
             }
             _ => self.bac.insert(SharedLive::new(view, now)),
         };
+        if let Some(r) = b.my_seeds.overdue(now) {
+            self.casino.problems.push(format!("Baccarat table: coup {r}: my Pyr's seed wasn't used"));
+        }
         b.commits.entry(b.view.coup_no).or_insert(b.view.commit);
         if b.view.my_seat.is_none() {
-            let coming = b.view.coup_no;
-            b.my_seeds.retain(|(r, _)| *r < coming);
+            b.my_seeds.stood_up(b.view.coup_no);
         }
         let Some(last) = b.view.last.clone().filter(|l| l.coup != b.checked) else { return };
         b.checked = last.coup;
-        let mine = b.my_seeds.iter().find(|(r, _)| *r == last.coup).map(|(_, s)| *s);
         let result = pyr_poker::bacroom::check(&last).and_then(|()| {
             if b.commits.get(&last.coup).is_some_and(|x| *x != last.commit) {
                 return Err(format!("coup {}: the house showed a different fingerprint before the deal", last.coup));
             }
-            if let Some(seed) = mine
-                && !last.seeds.iter().any(|(_, h)| *h == pyr_poker::bacroom::seed_hex(&seed))
-            {
-                return Err(format!("coup {}: my Pyr's seed wasn't used", last.coup));
-            }
             Ok(())
         });
         match result {
+            // (Without my seed in it, it waits a moment for the answers to my last bets: `MySeeds`.)
+            Ok(()) if !b.my_seeds.used_in(last.coup, &last.seeds, now) => {}
             Ok(()) => {
                 b.fair += 1;
                 self.casino.checked += 1;
@@ -798,7 +964,7 @@ impl PokerState {
             Err(e) => self.casino.problems.push(format!("Baccarat table: {e}")),
         }
         b.commits.retain(|r, _| *r + 50 > last.coup);
-        b.my_seeds.retain(|(r, _)| *r + 50 > last.coup);
+        b.my_seeds.tidy(last.coup);
     }
 
     /// A roulette table as it is now; a spin just decided is spun again here from its seeds.
@@ -811,26 +977,24 @@ impl PokerState {
             }
             _ => self.rl.insert(SharedLive::new(view, now)),
         };
+        if let Some(r) = b.my_seeds.overdue(now) {
+            self.casino.problems.push(format!("Roulette table: spin {r}: my Pyr's seed wasn't used"));
+        }
         b.commits.entry(b.view.spin_no).or_insert(b.view.commit);
         if b.view.my_seat.is_none() {
-            let coming = b.view.spin_no;
-            b.my_seeds.retain(|(r, _)| *r < coming);
+            b.my_seeds.stood_up(b.view.spin_no);
         }
         let Some(last) = b.view.last.clone().filter(|l| l.spin != b.checked) else { return };
         b.checked = last.spin;
-        let mine = b.my_seeds.iter().find(|(r, _)| *r == last.spin).map(|(_, s)| *s);
         let result = pyr_poker::rlroom::check(&last).and_then(|()| {
             if b.commits.get(&last.spin).is_some_and(|x| *x != last.commit) {
                 return Err(format!("spin {}: the house showed a different fingerprint before the ball went", last.spin));
             }
-            if let Some(seed) = mine
-                && !last.seeds.iter().any(|(_, h)| *h == pyr_poker::rlroom::seed_hex(&seed))
-            {
-                return Err(format!("spin {}: my Pyr's seed wasn't used", last.spin));
-            }
             Ok(())
         });
         match result {
+            // (Without my seed in it, it waits a moment for the answers to my last bets: `MySeeds`.)
+            Ok(()) if !b.my_seeds.used_in(last.spin, &last.seeds, now) => {}
             Ok(()) => {
                 b.fair += 1;
                 self.casino.checked += 1;
@@ -838,7 +1002,25 @@ impl PokerState {
             Err(e) => self.casino.problems.push(format!("Roulette table: {e}")),
         }
         b.commits.retain(|r, _| *r + 50 > last.spin);
-        b.my_seeds.retain(|(r, _)| *r + 50 > last.spin);
+        b.my_seeds.tidy(last.spin);
+    }
+
+    /// A table took a bet of mine for `round` (the coming one there, if it isn't said), the `nth` bet I've sent, with
+    /// `seed`: what that round's checked by (see [`MySeeds`]).
+    pub fn bet_taken(&mut self, at: SeedAt, table: u64, round: Option<u64>, nth: u64, seed: [u8; 32]) {
+        let here = match at {
+            SeedAt::Blackjack => self.bj.as_mut().filter(|b| b.view.id == table).map(|b| (b.view.round_no, &mut b.my_seeds, &mut b.fair)),
+            SeedAt::Craps => self.craps.as_mut().filter(|c| c.view.id == table).map(|c| (c.view.roll_no, &mut c.my_seeds, &mut c.fair)),
+            SeedAt::Baccarat => self.bac.as_mut().filter(|b| b.view.id == table).map(|b| (b.view.coup_no, &mut b.my_seeds, &mut b.fair)),
+            SeedAt::Roulette => self.rl.as_mut().filter(|r| r.view.id == table).map(|r| (r.view.spin_no, &mut r.my_seeds, &mut r.fair)),
+            SeedAt::Domino => self.dom.as_mut().filter(|d| d.view.id == table).map(|d| (d.view.round_no, &mut d.my_seeds, &mut d.fair)),
+        };
+        if let Some((coming, seeds, fair)) = here
+            && seeds.took(round.unwrap_or(coming), nth, seed)
+        {
+            *fair += 1;
+            self.casino.checked += 1;
+        }
     }
 
     /// Forgets the tables (the connection dropped: the server stood us up).
@@ -865,33 +1047,32 @@ impl PokerState {
             }
             _ => self.dom.insert(SharedLive::new(view, now)),
         };
+        if let Some(r) = d.my_seeds.overdue(now) {
+            self.casino.problems.push(format!("Dominó table: hand {r}: my Pyr's seed wasn't used"));
+        }
         // (Before the deal, the fingerprint shown is the coming hand's.)
         if !matches!(d.view.stage, DomStage::Playing) {
             d.commits.entry(d.view.round_no).or_insert(d.view.commit);
         }
         if d.view.my_seat.is_none() && !matches!(d.view.stage, DomStage::Playing) {
-            let coming = d.view.round_no;
-            d.my_seeds.retain(|(r, _)| *r < coming);
+            d.my_seeds.stood_up(d.view.round_no);
         }
         let Some(last) = d.view.last.clone().filter(|l| l.round != d.checked) else { return };
         d.checked = last.round;
-        let mine = d.my_seeds.iter().find(|(r, _)| *r == last.round).map(|(_, s)| *s);
+        let mine = d.my_seeds.of(last.round);
         let ante = d.view.ante;
         let result = pyr_poker::domroom::check(&last, ante).and_then(|pay| {
             if d.commits.get(&last.round).is_some_and(|c| *c != last.commit) {
                 return Err(format!("hand {}: the house showed a different fingerprint before the deal", last.round));
             }
-            if let Some(seed) = mine
-                && !last.seeds.iter().any(|(_, h)| *h == pyr_poker::net::hex32::to_hex(&seed))
-            {
-                return Err(format!("hand {}: my Pyr's seed wasn't used", last.round));
-            }
             Ok(pay)
         });
         match result {
             Ok(pay) => {
-                d.fair += 1;
-                self.casino.checked += 1;
+                if d.my_seeds.used_in(last.round, &last.seeds, now) {
+                    d.fair += 1;
+                    self.casino.checked += 1;
+                }
                 // My hand, in my statistics as the server counts it.
                 if mine.is_some()
                     && let Some(seat) = d.view.my_seat.or_else(|| last.seeds.iter().find(|(_, h)| Some(h.as_str()) == mine.map(|s| pyr_poker::net::hex32::to_hex(&s)).as_deref()).map(|(s, _)| *s))
@@ -920,7 +1101,7 @@ impl PokerState {
             Err(e) => self.casino.problems.push(format!("Dominó table: {e}")),
         }
         d.commits.retain(|r, _| *r + 50 > last.round);
-        d.my_seeds.retain(|(r, _)| *r + 50 > last.round);
+        d.my_seeds.tidy(last.round);
     }
 }
 
@@ -1071,6 +1252,7 @@ pub fn prize_words(p: &PrizeView) -> String {
             pyr_poker::progress::Kind::Felt => "table",
             pyr_poker::progress::Kind::Chips => "chips",
             pyr_poker::progress::Kind::Frame => "picture frame",
+            pyr_poker::progress::Kind::Deck => "deck",
         };
         format!("the {} {kind}", c.name)
     });
@@ -1098,6 +1280,98 @@ mod tests {
 
     /// A room as the server runs it, and this Pyr following along as "alice": every hand's
     /// shuffle checks out, her seed included.
+    /// Something happening at a table is told from the lists that are asked for all the time.
+    #[test]
+    fn whats_going_on_is_told_from_how_things_stand() {
+        let (mut p, now) = (PokerState::default(), Instant::now());
+        for list in [ToApp::BjTables { tables: vec![] }, ToApp::RlTables { tables: vec![] }, ToApp::Tourneys { list: vec![] }, ToApp::Leaderboard { rows: vec![] }] {
+            p.apply(list, now);
+        }
+        assert_eq!(p.heard, 0);
+        p.apply(ToApp::GameEmote { game: pyr_poker::net::TableGame::Blackjack, table: 1, seat: 0, emote: "gg".into() }, now);
+        p.apply(ToApp::Closed { table: 1 }, now);
+        assert_eq!(p.heard, 2);
+    }
+
+    /// Whoever takes a bot's seat isn't who won the hand there, and didn't say what was said there: that's theirs who sat there, till the next hand's dealt.
+    #[test]
+    fn a_seats_past_is_whoevers_it_was() {
+        let mut room = Room::new(1, "T", "alice", Rules::holdem(5, 10, 3), BuyIn::default()).unwrap();
+        let mut rng = Stream::new(fair::seed_from(4));
+        let mut ps = PokerState::default();
+        let t0 = Instant::now();
+        ps.apply(room.watch("alice"), t0);
+        let deliver = |out: pyr_poker::room::Output, ps: &mut PokerState, now: u64| {
+            for (_, m) in out.msgs.into_iter().filter(|(to, _)| *to == Rcpt::All || *to == Rcpt::User("alice".into())) {
+                ps.apply(m, t0 + Duration::from_millis(now));
+            }
+        };
+        for seat in 0..3 {
+            let out = room.add_bot(seat, pyr_poker::bots::Level::Regular, None, 0, &mut rng).unwrap();
+            deliver(out, &mut ps, 0);
+        }
+        // Till one of them's won a hand.
+        let mut now = 0;
+        let won = loop {
+            let out = room.tick(now, &mut rng);
+            deliver(out, &mut ps, now);
+            ps.pump(t0 + Duration::from_millis(now));
+            let t = ps.table(1).unwrap();
+            assert!((0..3).all(|i| t.theirs(i)), "nobody's moved");
+            if t.ended_at.is_some()
+                && let Some(s) = t.events.iter().find_map(|(_, e)| if let Event::Won { seats, .. } = e { seats.first().copied() } else { None })
+            {
+                break s;
+            }
+            now += 250;
+            assert!(now < 600_000);
+        };
+        let said = |seat: usize| ToApp::Say { table: 1, seat, text: "Free chips!".into() };
+        let other = (won + 1) % 3;
+        ps.apply(said(won), t0 + Duration::from_millis(now));
+        ps.apply(said(other), t0 + Duration::from_millis(now));
+        let out = room.sit("alice", "Alice", won, 1000, Look::default(), now).unwrap();
+        deliver(out, &mut ps, now);
+        let t = ps.table(1).unwrap();
+        assert_eq!(t.view.seats[won].as_ref().unwrap().player, "alice");
+        assert!(!t.theirs(won) && t.theirs(other), "the hand's the one who got up's");
+        assert_eq!(t.says.iter().map(|w| w.0).collect::<Vec<_>>(), [other]);
+        assert_ne!(t.dealt[won].as_ref().unwrap().player, "alice");
+        // The next one's hers.
+        let hand = t.view.hand;
+        while ps.table(1).unwrap().view.hand == hand {
+            now += 250;
+            let out = room.tick(now, &mut rng);
+            deliver(out, &mut ps, now);
+            assert!(now < 900_000);
+        }
+        assert!(ps.table(1).unwrap().theirs(won));
+    }
+
+    /// Told once each, whatever comes between their being read and being let go of, and afresh when the server's been connected to again.
+    #[test]
+    fn everything_is_told_once() {
+        let (mut q, mut told) = (Telling::default(), 0u64);
+        assert!(q.new_since(&mut told).is_empty());
+        q.tell(1);
+        assert_eq!(q.new_since(&mut told), [1]);
+        assert!(q.new_since(&mut told).is_empty(), "the next frame, before it's let go of");
+        // One more comes before the first's let go of.
+        let upto = told;
+        q.tell(2);
+        q.take(upto);
+        assert_eq!(q.new_since(&mut told), [2]);
+        q.take(told);
+        q.take(told);
+        q.tell(3);
+        q.tell(4);
+        assert_eq!(q.new_since(&mut told), [3, 4]);
+        // A new connection: a count of its own.
+        let mut q = Telling::default();
+        q.tell(5);
+        assert_eq!(q.new_since(&mut told), [5]);
+    }
+
     #[test]
     fn every_shuffle_checks_out_from_the_players_side() {
         let mut room = Room::new(1, "T", "alice", Rules::holdem(5, 10, 3), BuyIn::default()).unwrap();
@@ -1191,7 +1465,7 @@ mod tests {
         let roll = t.roll_no();
         ps.craps_view(t.view(Some("alice"), now), t0);
         t.place("alice", Bets { field: 10, ..Default::default() }, [7; 32], false, now).unwrap();
-        ps.craps.as_mut().unwrap().my_seeds.push((roll, [7; 32]));
+        ps.bet_taken(SeedAt::Craps, 1, Some(roll), 1, [7; 32]);
         ps.craps_view(t.view(Some("alice"), now), t0);
         t.leave("alice", now);
         ps.craps_view(t.view(Some("alice"), now), t0);
@@ -1211,7 +1485,7 @@ mod tests {
             t.tick(now, &mut rng);
         }
         t.place("alice", Bets { field: 10, ..Default::default() }, [9; 32], true, now).unwrap();
-        ps.craps.as_mut().unwrap().my_seeds.push((roll, [9; 32]));
+        ps.bet_taken(SeedAt::Craps, 1, Some(roll), 2, [9; 32]);
         ps.craps_view(t.view(Some("alice"), now), t0);
         t.place("bob", Bets { field: 10, ..Default::default() }, [8; 32], true, now).unwrap();
         while t.roll_no() == roll {
@@ -1226,10 +1500,81 @@ mod tests {
         let mut other = PokerState::default();
         other.craps_view(shown.clone(), t0);
         other.craps.as_mut().unwrap().checked = 0;
-        other.craps.as_mut().unwrap().my_seeds.push((roll, [5; 32]));
-        other.craps_view(shown, t0);
+        other.bet_taken(SeedAt::Craps, 1, Some(roll), 1, [5; 32]);
+        other.craps_view(shown.clone(), t0);
+        assert_eq!((other.casino.problems.len(), other.casino.checked), (0, 1), "the answer to a later bet may still be on its way to being noted");
+        other.craps_view(shown.clone(), t0 + SEEDS_NOTED);
         assert_eq!(other.casino.problems.len(), 1, "{:?}", other.casino.problems);
         assert!(other.casino.problems[0].ends_with("my Pyr's seed wasn't used"), "{:?}", other.casino.problems);
+        other.craps_view(shown, t0 + SEEDS_NOTED * 2);
+        assert_eq!((other.casino.problems.len(), other.casino.checked), (1, 1), "once");
+    }
+
+    /// Chips put down one after another at roulette, each bet with a seed of its own: the spin's fair whatever order
+    /// their answers are noted in, the last of them after the spin's been shown even. (Five chips in a second said
+    /// "my Pyr's seed wasn't used", Dec 25.) What the house does wrong is still found: an older seed than the last it
+    /// took, or none of mine.
+    #[test]
+    fn chips_put_down_fast_are_no_reason_to_doubt_a_spin() {
+        use pyr_poker::casino::roulette::{Chip, Spot};
+        use pyr_poker::rlroom::RlRoom;
+        struct Rng(pyr_poker::fair::Stream);
+        impl pyr_poker::room::Random for Rng {
+            fn seed(&mut self) -> [u8; 32] {
+                let mut s = [0u8; 32];
+                for b in &mut s {
+                    *b = self.0.below(256) as u8;
+                }
+                s
+            }
+            fn below(&mut self, n: u32) -> u32 {
+                self.0.below(n)
+            }
+        }
+        // A spin with `last` of my bets' seeds in it, as the house shows it, and as it was before.
+        let spun = |last: u8| {
+            let mut rng = Rng(pyr_poker::fair::Stream::new(pyr_poker::fair::seed_from(11)));
+            let mut t = RlRoom::new(7, "Test", 10, 1_000, 0, &mut rng);
+            t.sit("me", "Me", Default::default(), 0, 0).unwrap();
+            let spin = t.spin_no();
+            for n in 1..=last {
+                t.place("me", vec![Chip { spot: Spot::Red, chips: 10 * n as u64 }], [n; 32], n == last, 0).unwrap();
+            }
+            let before = t.view(Some("me"), 0);
+            let mut now = 0;
+            while t.spin_no() == spin {
+                now += 250;
+                t.tick(now, &mut rng);
+            }
+            (spin, before, t.view(Some("me"), now))
+        };
+        let t0 = Instant::now();
+        let (spin, before, shown) = spun(5);
+        let at = |noted: &[u8], late: &[u8]| {
+            let mut p = PokerState::default();
+            p.rl_view(before.clone(), t0);
+            for n in noted {
+                p.bet_taken(SeedAt::Roulette, 7, Some(spin), *n as u64, [*n; 32]);
+            }
+            p.rl_view(shown.clone(), t0);
+            for n in late {
+                p.bet_taken(SeedAt::Roulette, 7, Some(spin), *n as u64, [*n; 32]);
+            }
+            p.rl_view(shown.clone(), t0 + SEEDS_NOTED);
+            (p.casino.checked, p.rl.as_ref().unwrap().fair, p.casino.problems)
+        };
+        // In the order they were sent; the last two the other way round; all of them anyhow.
+        assert_eq!(at(&[1, 2, 3, 4, 5], &[]), (1, 1, vec![]));
+        assert_eq!(at(&[1, 2, 3, 5, 4], &[]), (1, 1, vec![]));
+        assert_eq!(at(&[5, 3, 1, 4, 2], &[]), (1, 1, vec![]));
+        // The spin shown before the last answers were noted.
+        assert_eq!(at(&[1, 2, 3, 4], &[5]), (1, 1, vec![]));
+        assert_eq!(at(&[2, 1], &[5, 4, 3]), (1, 1, vec![]));
+        assert_eq!(at(&[], &[1, 2, 3, 4, 5]), (1, 1, vec![]));
+        // The house took a sixth and spun with the fifth's; or with none of mine.
+        let wrong = vec![format!("Roulette table: spin {spin}: my Pyr's seed wasn't used")];
+        assert_eq!(at(&[1, 2, 3, 4, 5, 6], &[]), (0, 0, wrong.clone()));
+        assert_eq!(at(&[8], &[9]), (0, 0, wrong));
     }
 
     /// Everyone all in before the flop: their cards turn over, then the flop, the turn and the

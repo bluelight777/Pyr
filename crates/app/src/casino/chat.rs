@@ -54,7 +54,7 @@ impl PyrApp {
         // The button: a speech bubble on the right edge, a little above the middle.
         let c = pos2(area.right() - 30.0, area.top() + area.height() * 0.42);
         let mut toggle = false;
-        egui::Area::new(egui::Id::new("casino-chat-button")).order(egui::Order::Foreground).fixed_pos(c - vec2(24.0, 24.0)).show(&ctx, |ui| {
+        egui::Area::new(super::look::own(&ctx, "casino-chat-button")).order(egui::Order::Foreground).fixed_pos(c - vec2(24.0, 24.0)).show(&ctx, |ui| {
             let (r, resp) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::click());
             let p = ui.painter();
             let fill = if open { theme::EMBER() } else if resp.hovered() { Color32::from_rgb(0x3a, 0x2c, 0x24) } else { Color32::from_rgb(0x24, 0x1c, 0x18) };
@@ -98,7 +98,7 @@ impl PyrApp {
         let mut send: Option<String> = None;
         let mut take_down: Option<u64> = None;
         let mut close = false;
-        egui::Area::new(egui::Id::new("casino-chat-panel")).order(egui::Order::Foreground).fixed_pos(panel.min).show(&ctx, |ui| {
+        egui::Area::new(super::look::own(&ctx, "casino-chat-panel")).order(egui::Order::Foreground).fixed_pos(panel.min).show(&ctx, |ui| {
             let (r, _) = ui.allocate_exact_size(panel.size(), Sense::hover());
             let p = ui.painter().clone();
             p.rect_filled(r.translate(vec2(0.0, 6.0)), theme::r(16), Color32::from_black_alpha(110));
@@ -120,7 +120,7 @@ impl PyrApp {
             // The lines.
             let list = Rect::from_min_max(r.left_top() + vec2(10.0, 56.0), r.right_bottom() - vec2(10.0, 54.0));
             let mut lui = ui.new_child(egui::UiBuilder::new().max_rect(list));
-            egui::ScrollArea::vertical().id_salt("casino-chat-lines").stick_to_bottom(true).auto_shrink([false, false]).show(&mut lui, |ui| {
+            self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("casino-chat-lines").stick_to_bottom(true).auto_shrink([false, false])).show(&mut lui, |ui| {
                 ui.set_width(list.width() - 12.0);
                 let shown: Vec<_> = s.poker.chat.iter().filter(|l| !st.blocked.contains(&l.uid)).collect();
                 if shown.is_empty() {
@@ -147,6 +147,7 @@ impl PyrApp {
                     }
                     ui.add_space(4.0);
                 }
+                self.ui.glide.here(ui, "casino-chat");
             });
             // Typing.
             let input = Rect::from_min_max(pos2(r.left() + 12.0, r.bottom() - 44.0), pos2(r.right() - 12.0, r.bottom() - 12.0));
@@ -165,7 +166,7 @@ impl PyrApp {
                 resp.request_focus();
             }
         });
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) && self.poker.chat_open {
+        if close || (self.poker.chat_open && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
             self.poker.chat_open = false;
         }
         if let Some(text) = send {

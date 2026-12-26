@@ -240,7 +240,10 @@ impl Fun {
         let board = r.shrink2(vec2(4.0, 4.0));
         vgrad_round(p, board, 10.0, Color32::from_rgb(0x6a, 0x42, 0x22), Color32::from_rgb(0x3a, 0x22, 0x10));
         p.rect_stroke(board, theme::r(10), Stroke::new(2.0f32, Color32::from_rgb(0x2a, 0x16, 0x08)), StrokeKind::Inside);
-        p.text(pos2(board.center().x, board.top() + 16.0), Align2::CENTER_CENTER, "BIGGEST CATCHES", theme::bold_font(13.0), Color32::from_rgb(0xff, 0xe2, 0x9a));
+        // (As big as there's room for on the board: on a small page it hung over both its sides.)
+        let name = |size: f32| p.layout_no_wrap("BIGGEST CATCHES".into(), theme::bold_font(size), Color32::from_rgb(0xff, 0xe2, 0x9a));
+        let name = name((13.0 * (board.width() - 14.0) / name(13.0).size().x).clamp(9.0, 13.0));
+        p.galley(pos2(board.center().x, board.top() + 16.0) - name.size() / 2.0, name, Color32::WHITE);
         if self.tales.is_empty() {
             let g = p.layout("No wins yet.".into(), theme::font(12.0), Color32::from_rgb(0xe8, 0xd8, 0xc0), board.width() - 24.0);
             p.galley(pos2(board.left() + 12.0, board.top() + 36.0), g, Color32::WHITE);

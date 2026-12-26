@@ -279,7 +279,8 @@ async fn session(
                 };
                 if let Event::Kicked { reason } = &f.ev {
                     let reason = reason.clone();
-                    shared.state.write().toast(reason.clone(), true);
+                    // (Somebody's doing, and no bug of Pyr's to be sent in: 0.16.29.)
+                    shared.state.write().refused(reason.clone());
                     break SessionEnd::Kicked(reason);
                 }
                 // Encrypted messages are opened before anything else sees them.

@@ -18,7 +18,8 @@
 //! buttons and boxes. A skin that sets it is listed in the Library for 0.8.1 and newer only.
 //!
 //! `cursors` (Pyr 0.16.27 and newer) are the mouse's pointer while it's over Pyr's window. Listed
-//! for those Pyrs only, as `look` is.
+//! for those Pyrs only, as `look` is. Those for resizing, moving, taking hold of something, what's not
+//! allowed, waiting and aiming are Pyr 0.16.29's and newer's.
 //!
 //! `visualizer` (Pyr 0.16.28 and newer) is how voices look as people talk: one of Pyr's looks, in colors of
 //! the skin's own if it says. Listed for those Pyrs only too.
@@ -204,6 +205,24 @@ pub struct Cursors {
     pub typing: Option<Cursor>,
     /// Over what can be dragged, and while it is.
     pub dragging: Option<Cursor>,
+    /// (0.16.29, this and those below.) Over what can be dragged, before it is: an open hand, say. Then `dragging` is for while it is.
+    pub open: Option<Cursor>,
+    /// Where something's made wider or narrower: an arrow both ways, left and right. Pyr turns it for up and down and for the two
+    /// slants, but where those have pictures of their own (pixel art doesn't turn well).
+    pub resizing: Option<Cursor>,
+    pub resizing_vertical: Option<Cursor>,
+    /// From the top left to the bottom right.
+    pub resizing_nwse: Option<Cursor>,
+    /// From the top right to the bottom left.
+    pub resizing_nesw: Option<Cursor>,
+    /// Over what can be moved any way.
+    pub moving: Option<Cursor>,
+    /// Over what can't be clicked now, and where what's dragged can't go.
+    pub not_allowed: Option<Cursor>,
+    /// While something's on its way.
+    pub waiting: Option<Cursor>,
+    /// Where a spot is picked.
+    pub aiming: Option<Cursor>,
 }
 
 /// One pointer: its picture, and the pixel of it that clicks (from its top left).
@@ -216,7 +235,22 @@ pub struct Cursor {
 
 impl Default for Cursors {
     fn default() -> Cursors {
-        Cursors { size: 32.0, normal: None, pointing: None, typing: None, dragging: None }
+        Cursors {
+            size: 32.0,
+            normal: None,
+            pointing: None,
+            typing: None,
+            dragging: None,
+            open: None,
+            resizing: None,
+            resizing_vertical: None,
+            resizing_nwse: None,
+            resizing_nesw: None,
+            moving: None,
+            not_allowed: None,
+            waiting: None,
+            aiming: None,
+        }
     }
 }
 
@@ -224,14 +258,37 @@ impl Cursors {
     pub const SIZE: std::ops::RangeInclusive<f32> = 16.0..=64.0;
     /// Largest side of a pointer's picture.
     pub const MAX_SIDE: u32 = 256;
-    /// The first Pyr that knows `cursors`.
+    /// The first Pyr that knows `cursors`, and the first that knows all of them.
     pub const SINCE: &str = "0.16.27";
+    pub const MORE_SINCE: &str = "0.16.29";
+    /// Their names, those 0.16.27 knows first.
+    pub const NAMES: [&str; 13] =
+        ["normal", "pointing", "typing", "dragging", "open", "resizing", "resizing_vertical", "resizing_nwse", "resizing_nesw", "moving", "not_allowed", "waiting", "aiming"];
+    const FIRST: usize = 4;
 
-    /// The ones it has, by name.
+    /// The ones it has, by name (in [`Cursors::NAMES`]' order).
     pub fn each(&self) -> impl Iterator<Item = (&'static str, &Cursor)> {
-        [("normal", &self.normal), ("pointing", &self.pointing), ("typing", &self.typing), ("dragging", &self.dragging)]
-            .into_iter()
-            .filter_map(|(n, c)| c.as_ref().map(|c| (n, c)))
+        let all = [
+            &self.normal,
+            &self.pointing,
+            &self.typing,
+            &self.dragging,
+            &self.open,
+            &self.resizing,
+            &self.resizing_vertical,
+            &self.resizing_nwse,
+            &self.resizing_nesw,
+            &self.moving,
+            &self.not_allowed,
+            &self.waiting,
+            &self.aiming,
+        ];
+        Cursors::NAMES.into_iter().zip(all).filter_map(|(n, c)| c.as_ref().map(|c| (n, c)))
+    }
+
+    /// The first Pyr that takes these.
+    pub fn since(&self) -> &'static str {
+        if self.each().any(|(n, _)| !Cursors::NAMES[..Cursors::FIRST].contains(&n)) { Cursors::MORE_SINCE } else { Cursors::SINCE }
     }
 
     pub fn is_set(&self) -> bool {
@@ -389,7 +446,10 @@ impl Manifest {
     /// The first Pyr that takes it ("": any with skins): older ones refuse a skin.json with
     /// something in it they don't know, so the Library doesn't list it for them.
     pub fn needs(&self) -> &'static str {
-        if self.visualizer.is_set() {
+        // (The newest of what's in it.)
+        if self.cursors.since() == Cursors::MORE_SINCE {
+            Cursors::MORE_SINCE
+        } else if self.visualizer.is_set() {
             Visualizer::SINCE
         } else if self.cursors.is_set() {
             Cursors::SINCE
@@ -700,8 +760,9 @@ fn unknown_keys(v: &serde_json::Value, problems: &mut Vec<String>) {
     };
     known(v, &["name", "version", "summary", "author", "colors", "background", "fonts", "sounds", "look", "cursors", "visualizer"], "", problems);
     known(&v["visualizer"], &["style", "colors"], " visualizer", problems);
-    known(&v["cursors"], &["size", "normal", "pointing", "typing", "dragging"], " cursors", problems);
-    for k in ["normal", "pointing", "typing", "dragging"] {
+    let pointers: Vec<&str> = std::iter::once("size").chain(Cursors::NAMES).collect();
+    known(&v["cursors"], &pointers, " cursors", problems);
+    for k in Cursors::NAMES {
         known(&v["cursors"][k], &["file", "at"], &format!(" cursors.{k}"), problems);
     }
     known(&v["look"], &["corners", "avatars", "selected", "outlines"], " look", problems);
@@ -850,6 +911,15 @@ mod tests {
         assert!(bad(&json(r#""sparkle": {}"#), vec![]).contains("sparkle"));
         assert!(bad(&json(r#""normal": { "file": "n.png", "hot": [0, 0] }"#), vec![("n.png", png(32, 32))]).contains("hot"));
         assert!(bad(&json(r#""normal": { "file": "n.gif" }"#), vec![("n.gif", b"GIF89a....".to_vec())]).contains("PNG or WebP"));
+        // (0.16.29) Those for resizing and the rest: each by its own name, and a skin with any of them is for that Pyr and newer.
+        for name in Cursors::NAMES {
+            let r = check(&skin(&json(&format!(r#""{name}": {{ "file": "n.png", "at": [3, 2] }}"#)), vec![("n.png", png(32, 32))]));
+            assert!(r.ok(), "{name}: {:?}", r.problems);
+            assert_eq!(r.manifest.cursors.each().map(|(n, _)| n).collect::<Vec<_>>(), [name]);
+            assert_eq!(r.manifest.needs(), if ["normal", "pointing", "typing", "dragging"].contains(&name) { Cursors::SINCE } else { Cursors::MORE_SINCE }, "{name}");
+        }
+        let both = r#"{ "name": "X", "version": "1", "cursors": { "aiming": { "file": "n.png", "at": [3, 2] } }, "visualizer": { "style": "wave" } }"#;
+        assert_eq!(check(&skin(both, vec![("n.png", png(32, 32))])).manifest.needs(), Cursors::MORE_SINCE);
     }
 
     #[test]

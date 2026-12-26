@@ -263,6 +263,13 @@ pub struct Programs {
     pub open: Vec<Program>,
 }
 
+/// Whether a program ended with this code was ended by Windows itself, as it shut down or its user signed out (0.16.29: Pyr said
+/// "Pyropoly closed by mistake (1073807364)" as the PC was turned off, and sent it in as a bug). DBG_TERMINATE_PROCESS, and
+/// STATUS_DLL_INIT_FAILED_LOGOFF, which one that was starting then ends with.
+fn ended_with_windows(code: i32) -> bool {
+    [0x4001_0004, 0xC000_026Bu32 as i32].contains(&code)
+}
+
 impl Programs {
     pub fn get(&self, id: &str) -> Option<&Program> {
         self.open.iter().find(|p| p.id == id)
@@ -365,7 +372,7 @@ impl Programs {
                 let ok = exit.is_some_and(|s| s.success());
                 let code = exit.and_then(|s| s.code());
                 let errors: Vec<String> = p.bridge.errors.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
-                let fine = ok || p.updating.is_some() || p.closing;
+                let fine = ok || p.updating.is_some() || p.closing || code.is_some_and(ended_with_windows);
                 if fine {
                     tracing::info!(program = %p.id, "{} closed", p.name);
                 } else {
@@ -1274,6 +1281,14 @@ mod win {
 mod tests {
     use super::*;
     use eframe::egui::{pos2, vec2};
+
+    /// (0.16.29) "Pyropoly closed by mistake (1073807364)": Windows was shutting down.
+    #[test]
+    fn a_program_windows_ends_as_it_shuts_down_isnt_a_mistake() {
+        assert!(ended_with_windows(1_073_807_364) && ended_with_windows(-1_073_741_205));
+        // (one that crashed, one that says it couldn't start, and one that ended as it should)
+        assert!(![-1_073_741_819, 1, 101, 0, -1].into_iter().any(ended_with_windows));
+    }
 
     #[test]
     fn programs_ask_pyr_on_their_output() {

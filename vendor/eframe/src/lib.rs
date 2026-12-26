@@ -199,6 +199,14 @@ pub mod again;
 #[cfg(any(feature = "glow", feature = "wgpu"))]
 pub mod cursors;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(feature = "glow", feature = "wgpu"))]
+pub mod inner;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(feature = "glow", feature = "wgpu"))]
+pub mod place;
+
 // (Pyr has both.)
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(all(feature = "glow", feature = "wgpu"))]

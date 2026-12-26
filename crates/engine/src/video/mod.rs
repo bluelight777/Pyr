@@ -88,6 +88,20 @@ impl VideoStore {
         }
     }
 
+    /// The same, and nobody's told unless it's the first: whoever shows it draws at a pace of its own (0.16.29: the casino's lobby).
+    pub fn put_quietly(&self, key: VideoKey, f: codec::DecodedFrame, colors: Colors) -> Option<Vec<u8>> {
+        let generation = self.generation.fetch_add(1, Ordering::Relaxed);
+        let was = self.frames.lock().insert(key, Arc::new(VideoFrame { width: f.width, height: f.height, pixels: Pixels::I420(f.i420), colors, generation }));
+        let Some(was) = was else {
+            (self.repaint)();
+            return None;
+        };
+        match Arc::into_inner(was)?.pixels {
+            Pixels::I420(room) => Some(room),
+            Pixels::Rgba(_) => None,
+        }
+    }
+
     /// A picture as it is, up for `key` (a film's first, small, 0.16.25).
     pub fn place(&self, key: VideoKey, f: VideoFrame) {
         self.next(key, f.width, f.height, f.pixels, f.colors);

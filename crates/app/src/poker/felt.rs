@@ -17,6 +17,9 @@ pub fn cloth(id: &str) -> (Color32, Color32) {
         "felt_blaze" => (Color32::from_rgb(0xd8, 0x8a, 0x1a), Color32::from_rgb(0x4a, 0x22, 0x04)),
         "felt_wildfire" => (Color32::from_rgb(0x1a, 0xa8, 0x5a), Color32::from_rgb(0x04, 0x3a, 0x1c)),
         "felt_starfire" => (Color32::from_rgb(0x3a, 0x5a, 0xd8), Color32::from_rgb(0x0c, 0x14, 0x4c)),
+        // The two that only come out of a prize box (0.16.29: they'd been left out of here, and were Classic Green).
+        "felt_amethyst" => (Color32::from_rgb(0x86, 0x44, 0xd6), Color32::from_rgb(0x26, 0x0a, 0x4e)),
+        "felt_blackgold" => (Color32::from_rgb(0x3a, 0x32, 0x24), Color32::from_rgb(0x0a, 0x08, 0x06)),
         // Classic green (everyone starts with it).
         _ => (Color32::from_rgb(0x1f, 0x9a, 0x5c), Color32::from_rgb(0x06, 0x36, 0x20)),
     }
@@ -100,6 +103,33 @@ pub fn room(p: &Painter, r: Rect, center: Pos2, warm: Color32) {
     p.with_clip_rect(r).add(Shape::mesh(m));
 }
 
+/// The lamp over the table on whatever's under it: the dark, clear about `center` and black out by the walls.
+pub fn dusk(p: &Painter, r: Rect, center: Pos2) {
+    let mut m = Mesh::default();
+    let (ra, rb) = (r.width() * 0.70, r.height() * 0.86);
+    let rings = [(0.0, 40u8), (0.45, 70), (0.72, 150), (1.0, 222)];
+    for (k, dark) in rings {
+        for i in 0..STEPS {
+            let (y, x) = (i as f32 / STEPS as f32 * TAU).sin_cos();
+            m.colored_vertex(center + vec2(x * ra * k, y * rb * k), Color32::from_black_alpha(dark));
+        }
+    }
+    // (And past the last of them, to the corners.)
+    for i in 0..STEPS {
+        let (y, x) = (i as f32 / STEPS as f32 * TAU).sin_cos();
+        m.colored_vertex(center + vec2(x * ra * 3.0, y * rb * 3.0), Color32::from_black_alpha(222));
+    }
+    for n in 0..rings.len() as u32 {
+        for i in 0..STEPS as u32 {
+            let j = (i + 1) % STEPS as u32;
+            let (a, b) = (n * STEPS as u32, (n + 1) * STEPS as u32);
+            m.add_triangle(a + i, b + i, b + j);
+            m.add_triangle(a + i, b + j, a + j);
+        }
+    }
+    p.with_clip_rect(r.intersect(p.clip_rect())).add(Shape::mesh(m));
+}
+
 /// A ring of the oval between two sizes, colored per point.
 fn band(m: &mut Mesh, c: Pos2, (a0, b0): (f32, f32), (a1, b1): (f32, f32), col0: impl Fn(f32) -> Color32, col1: impl Fn(f32) -> Color32) {
     let base = m.vertices.len() as u32;
@@ -116,8 +146,112 @@ fn band(m: &mut Mesh, c: Pos2, (a0, b0): (f32, f32), (a1, b1): (f32, f32), col0:
     }
 }
 
+/// A little table with a cloth on it (a look to choose), `a` across the half and `b` down it.
+pub fn little(p: &Painter, c: Pos2, a: f32, b: f32, id: &str) {
+    let (lit, dark) = cloth(id);
+    let light = |t: f32| 0.5 - 0.5 * t.sin();
+    let ring = |f: f32| (a * (1.0 - f * b / a), b * (1.0 - f));
+    let (leather, sheen, edge) = (Color32::from_rgb(0x30, 0x20, 0x19), Color32::from_rgb(0x9a, 0x76, 0x5e), Color32::from_rgb(0x0c, 0x08, 0x07));
+    let mut m = Mesh::default();
+    let soft = 0.75 / p.ctx().pixels_per_point().max(0.5);
+    band(&mut m, c + vec2(0.0, 5.0), (a + 7.0, b + 7.0), (a - 4.0, b - 4.0), |_| Color32::TRANSPARENT, |_| Color32::from_black_alpha(170));
+    band(&mut m, c, (a + soft, b + soft), ring(0.0), |_| Color32::TRANSPARENT, |_| edge);
+    band(&mut m, c, ring(0.0), ring(0.11), |_| edge, move |t| mix(leather, sheen, light(t)));
+    band(&mut m, c, ring(0.11), ring(0.24), move |t| mix(leather, sheen, light(t)), |_| edge);
+    let brass = if id == "felt_blackgold" { Color32::from_rgb(0xff, 0xd0, 0x62) } else { Color32::from_rgb(0xe8, 0xc0, 0x6a) };
+    band(&mut m, c, ring(0.24), ring(0.29), move |t| mix(Color32::from_rgb(0x6a, 0x4a, 0x1e), brass, 0.25 + 0.75 * light(t)), move |t| mix(Color32::from_rgb(0x6a, 0x4a, 0x1e), brass, 0.6 * light(t)));
+    // The cloth, lit a little above its middle.
+    let lamp = c - vec2(0.0, b * 0.14);
+    let first = m.vertices.len() as u32;
+    m.colored_vertex(lamp, mix(lit, Color32::WHITE, 0.10));
+    let (ca, cb) = ring(0.29);
+    for i in 0..STEPS {
+        let q = on_oval(c, ca, cb, i as f32 / STEPS as f32 * TAU);
+        m.colored_vertex(lamp + (q - lamp) * 0.55, mix(lit, dark, 0.35));
+        m.colored_vertex(q, mix(lit, dark, 0.92));
+    }
+    for i in 0..STEPS as u32 {
+        let j = (i + 1) % STEPS as u32;
+        let (a0, a1, b0, b1) = (first + 1 + 2 * i, first + 2 + 2 * i, first + 1 + 2 * j, first + 2 + 2 * j);
+        m.add_triangle(first, a0, b0);
+        m.add_triangle(a0, a1, b1);
+        m.add_triangle(a0, b1, b0);
+    }
+    p.add(Shape::mesh(m));
+    // The line where the bets go.
+    let ink = if id == "felt_blackgold" { Color32::from_rgba_unmultiplied(0xff, 0xd0, 0x62, 120) } else { Color32::from_white_alpha(56) };
+    p.add(Shape::line((0..=STEPS).map(|i| on_oval(c, ca * 0.70, cb * 0.62, i as f32 / STEPS as f32 * TAU)).collect(), Stroke::new(1.0f32, ink)));
+}
+
+/// The table's far side from close to, as somebody stands at it: the rail across `r`, `wide` of it (its top at `r`'s own where `cx` is, a little nearer to
+/// either side of that), the brass along it, and the cloth (`tex`) before it, lit about `cx`. It thins out to nothing at the sides and the foot.
+pub fn ledge(p: &Painter, r: Rect, cx: f32, wide: f32, tex: &TextureHandle) {
+    const N: usize = 56;
+    let half = (cx - r.left()).max(r.right() - cx).max(1.0);
+    let x = |i: usize| r.left() + r.width() * i as f32 / N as f32;
+    let bow = |x: f32| 10.0 * ((x - cx) / half).powi(2);
+    let near = |x: f32| (-((x - cx) / (0.66 * half)).powi(2)).exp();
+    let there = |x: f32| smooth((x - r.left()) / 34.0) * smooth((r.right() - x) / 34.0);
+    let strip = |m: &mut Mesh, (y0, y1): (f32, f32), c0: &dyn Fn(f32) -> Color32, c1: &dyn Fn(f32) -> Color32| {
+        let base = m.vertices.len() as u32;
+        for i in 0..=N {
+            let x = x(i);
+            m.colored_vertex(pos2(x, r.top() + bow(x) + y0), c0(x).gamma_multiply(there(x)));
+            m.colored_vertex(pos2(x, r.top() + bow(x) + y1), c1(x).gamma_multiply(there(x)));
+            if i < N {
+                let k = base + 2 * i as u32;
+                m.add_triangle(k, k + 1, k + 2);
+                m.add_triangle(k + 1, k + 3, k + 2);
+            }
+        }
+    };
+    // The cloth: its own weave, its lit part under whoever's there, the rail's shadow along the top of it.
+    let (top, foot) = (wide + 3.0, r.height() + 10.0);
+    const DOWN: usize = 12;
+    let mut m = Mesh::with_texture(tex.id());
+    for j in 0..=DOWN {
+        let v = j as f32 / DOWN as f32;
+        for i in 0..=N {
+            let x = x(i);
+            let shade = 0.42 + 0.58 * smooth((v * (foot - top)) / 22.0);
+            let k = (0.34 + 0.86 * near(x)) * shade;
+            let g = (255.0 * k).min(255.0) as u8;
+            let c = Color32::from_rgb(g, g, g).gamma_multiply(there(x) * smooth((1.0 - v) / 0.42));
+            m.vertices.push(Vertex { pos: pos2(x, r.top() + bow(x) + top + v * (foot - top)), uv: pos2(0.5 + (x - cx) / 1000.0, 0.27 + 0.20 * v), color: c });
+            if i < N && j < DOWN {
+                let a = (j * (N + 1) + i) as u32;
+                let b = a + N as u32 + 1;
+                m.add_triangle(a, a + 1, b);
+                m.add_triangle(a + 1, b + 1, b);
+            }
+        }
+    }
+    p.add(Shape::mesh(m));
+    // The rail: as the table's, padded leather lit from over it.
+    let (leather, sheen, dark) = (Color32::from_rgb(0x2a, 0x1c, 0x16), Color32::from_rgb(0x92, 0x6c, 0x54), Color32::from_rgb(0x0c, 0x08, 0x07));
+    let lit = |k: f32| move |x: f32| mix(dark, mix(leather, sheen, k), 0.30 + 0.70 * near(x));
+    let edge = |_: f32| dark;
+    let mut m = Mesh::default();
+    strip(&mut m, (-7.0, 0.0), &|_| Color32::TRANSPARENT, &|_| Color32::from_black_alpha(120));
+    strip(&mut m, (0.0, 0.10 * wide), &edge, &lit(0.30));
+    strip(&mut m, (0.10 * wide, 0.36 * wide), &lit(0.30), &lit(1.0));
+    strip(&mut m, (0.36 * wide, 0.74 * wide), &lit(1.0), &lit(0.30));
+    strip(&mut m, (0.74 * wide, wide), &lit(0.30), &edge);
+    let (low, high) = (Color32::from_rgb(0x6a, 0x4a, 0x1e), Color32::from_rgb(0xff, 0xdc, 0x8c));
+    strip(&mut m, (wide - 0.5, wide + 1.2), &|x| mix(low, high, 0.15 + 0.85 * near(x)), &|x| mix(low, high, 0.10 + 0.75 * near(x)));
+    strip(&mut m, (wide + 1.2, wide + 3.4), &|x| mix(low, high, 0.10 + 0.75 * near(x)), &|x| mix(dark, low, 0.3 + 0.7 * near(x)));
+    p.add(Shape::mesh(m));
+    // Its stitches.
+    let mut at = r.left() + 8.0;
+    while at < r.right() - 8.0 {
+        let c = Color32::from_rgb(0xe8, 0xd2, 0xb0).gamma_multiply(0.24 * there(at) * (0.3 + 0.7 * near(at)));
+        p.line_segment([pos2(at, r.top() + bow(at) + 0.17 * wide), pos2(at + 6.0, r.top() + bow(at + 6.0) + 0.17 * wide)], Stroke::new(1.0f32, c));
+        at += 11.0;
+    }
+}
+
 /// The table: shadow, rail, trim, cloth (`tex`), the line where bets go, and the room's mark.
-pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle, mark: &str, rules: &str) {
+pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle) {
     let rail = (a * 0.075).clamp(22.0, 40.0);
     // A soft shadow on the floor.
     let mut m = Mesh::default();
@@ -186,21 +320,48 @@ pub fn table(p: &Painter, c: Pos2, a: f32, b: f32, tex: &TextureHandle, mark: &s
     band(&mut m, c, (ca, cb), (ca - 26.0, cb - 22.0), |_| Color32::from_black_alpha(110), |_| Color32::TRANSPARENT);
     p.add(Shape::mesh(m));
 
-    // The line where bets go, and the room's mark, printed on the cloth.
+    // The line where bets go, printed on the cloth.
     let ink = Color32::from_white_alpha(30);
     let mut pts: Vec<Pos2> = (0..=STEPS).map(|i| on_oval(c, ca * 0.74, cb * 0.68, i as f32 / STEPS as f32 * TAU)).collect();
     pts.dedup();
     p.add(Shape::line(pts, Stroke::new(1.5f32, ink)));
-    // The mark (see `mark`), and the room's name spaced out under it like a casino's print.
-    super::mark::paint(p, c + vec2(0.0, cb * 0.44), cb * 0.2, Color32::from_white_alpha(30));
-    let spaced: String = mark.chars().map(|ch| if ch == ' ' { "\u{2003}".to_string() } else { format!("{ch}\u{200A}") }).collect();
-    p.text(c + vec2(0.0, cb * 0.585), egui::Align2::CENTER_CENTER, spaced.trim_end(), crate::theme::bold_font((cb * 0.06).clamp(11.0, 17.0)), Color32::from_white_alpha(34));
-    p.text(c + vec2(0.0, cb * 0.64), egui::Align2::CENTER_CENTER, rules, crate::theme::font(12.0), Color32::from_white_alpha(40));
+}
+
+/// The room's print on the cloth, about `c` and no more than `high`: its mark (see `mark`), its name spaced out as a casino's is, and what's played. Where it
+/// is. (0.16.29: one over the other they were half under my own cards and the dealer's button.)
+pub fn print(p: &Painter, c: Pos2, high: f32, name: &str, rules: &str) -> egui::Rect {
+    let k = (high / 34.0).clamp(0.6, 1.25);
+    let spaced: String = name.chars().map(|ch| if ch == ' ' { "\u{2003}".to_string() } else { format!("{ch}\u{200A}") }).collect();
+    let name = p.layout_no_wrap(spaced.trim_end().to_string(), crate::theme::bold_font(14.0 * k), Color32::from_white_alpha(46));
+    let rules = p.layout_no_wrap(rules.to_string(), crate::theme::font(12.0 * k), Color32::from_white_alpha(50));
+    let (mark, gap) = (32.0 * k, 9.0 * k);
+    let words = name.size().x.max(rules.size().x);
+    let at = egui::Rect::from_center_size(c, vec2(mark + gap + words, 32.0 * k));
+    super::mark::paint(p, pos2(at.left() + mark / 2.0, c.y), mark, Color32::from_white_alpha(44));
+    let x = at.left() + mark + gap;
+    p.galley(pos2(x, c.y - 8.0 * k - name.size().y / 2.0), name, Color32::WHITE);
+    p.galley(pos2(x, c.y + 8.5 * k - rules.size().y / 2.0), rules, Color32::WHITE);
+    at
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every felt there is to have looks like itself: one that only a prize box gives was the same green as the one everybody has.
+    #[test]
+    fn every_felt_and_every_frame_is_its_own() {
+        use pyr_poker::progress::{COSMETICS, Kind};
+        let felts: Vec<_> = COSMETICS.iter().filter(|c| c.kind == Kind::Felt).map(|c| (c.id, cloth(c.id))).collect();
+        let frames: Vec<_> = COSMETICS.iter().filter(|c| c.kind == Kind::Frame && c.id != "frame_none").map(|c| (c.id, super::super::table::frame_color(c.id).unwrap_or_else(|| panic!("{} has no colour", c.id)))).collect();
+        assert!(felts.len() >= 10 && frames.len() >= 15);
+        for i in 0..felts.len() {
+            assert!((0..i).all(|j| felts[i].1 != felts[j].1), "{} looks like another", felts[i].0);
+        }
+        for i in 0..frames.len() {
+            assert!((0..i).all(|j| frames[i].1 != frames[j].1 || frames[i].0.starts_with("tier") != frames[j].0.starts_with("tier")), "{} looks like another", frames[i].0);
+        }
+    }
 
     #[test]
     fn cloth_is_lit_in_the_middle() {

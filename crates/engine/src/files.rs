@@ -48,9 +48,17 @@ enum At {
         /// What was read back last, while anyone still has it.
         lately: Weak<Vec<u8>>,
     },
+    /// (0.16.29) A file of its own that stays there (the Library's pictures): only read as it's wanted, and only believed if it's
+    /// what it was, where that's known.
+    Own { path: PathBuf, sha256: Option<String>, lately: Weak<Vec<u8>> },
 }
 
 impl Kept {
+    /// A file that's on the disk already and stays there: `len` bytes, whose SHA-256 is this if it's given.
+    pub fn on_disk(path: PathBuf, len: usize, sha256: Option<String>) -> Kept {
+        Kept(Arc::new(Held { len, at: Mutex::new(At::Own { path, sha256, lately: Weak::new() }) }))
+    }
+
     pub fn len(&self) -> usize {
         self.0.len
     }
@@ -76,6 +84,19 @@ impl Kept {
                 *lately = Arc::downgrade(&b);
                 Some(b)
             }
+            At::Own { path, sha256, lately } => {
+                if let Some(b) = lately.upgrade() {
+                    return Some(b);
+                }
+                let b = std::fs::read(&*path).inspect_err(|e| tracing::warn!("{} can't be read: {e}", path.display())).ok()?;
+                if sha256.as_ref().is_some_and(|s| *s != pyr_proto::release::sha256_hex(&b)) {
+                    tracing::warn!("{} isn't what it was", path.display());
+                    return None;
+                }
+                let b = Arc::new(b);
+                *lately = Arc::downgrade(&b);
+                Some(b)
+            }
         }
     }
 
@@ -89,7 +110,7 @@ impl Kept {
         // (The lock isn't held while it's written.)
         let b = match &*self.0.at.lock() {
             At::Memory(b) => b.clone(),
-            At::Disk { .. } => return Ok(()),
+            At::Disk { .. } | At::Own { .. } => return Ok(()),
         };
         let (key, there) = sealed::seal_file(&b);
         let from = store.space.lock().take(blocks(there.len()));

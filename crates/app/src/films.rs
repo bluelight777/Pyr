@@ -399,7 +399,7 @@ impl PyrApp {
         if let Some(q) = grab.hover_pos().filter(|_| length > 0) {
             // What time the pointer's at.
             let g = p.layout_no_wrap(clock((f64::from(spot(q.x)) * length as f64) as i64), theme::bold_font(11.5 * k), Color32::WHITE);
-            let c = pos2(q.x.clamp(area.left() + 26.0, area.right() - 26.0), line.top() - 16.0 * k);
+            let c = pos2(theme::within(q.x, area.left() + 26.0, area.right() - 26.0), line.top() - 16.0 * k);
             let r = Rect::from_center_size(c, g.size() + vec2(12.0, 6.0));
             p.rect_filled(r, theme::r(5), Color32::from_black_alpha(215));
             p.galley(r.min + vec2(6.0, 3.0), g, Color32::WHITE);

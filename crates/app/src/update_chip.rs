@@ -136,7 +136,7 @@ impl Chip {
             }
             Status::Downloading(done, total) => return Look::Downloading(done, total),
             Status::Ready(..) => return Look::Restarting,
-            Status::Idle | Status::Failed(_) | Status::Stale(_) => {}
+            Status::Idle | Status::Failed(_) | Status::Held(_) | Status::Stale(_) => {}
         }
         // (Its answer comes within the check's time limits; past that, stop turning anyway.)
         if self.asking.is_some_and(|t| t.elapsed() < Duration::from_secs(100)) {

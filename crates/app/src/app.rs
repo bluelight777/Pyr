@@ -406,10 +406,41 @@ const VOICE_MEMBER_H: f32 = 30.0;
 /// The same, when what's by their name goes on a line under it.
 const VOICE_MEMBER_TWO_H: f32 = 44.0;
 
+/// How somebody in a voice channel is laid out on their row, `row_w` wide: how high it is, where their name's line is from its top and
+/// what's under it, if anything is, and how wide their voice meter is, if there's room for it by their name.
+///
+/// (0.16.29) Blue: "Bongo's name doesn't line up". His name and the meter didn't quite fit on one line, so it went on one of its own
+/// under the name, and there's nothing to see of it till he talks: a tall row, his name high in it and his picture in the middle. A
+/// row's only tall for what's there to be seen now; the meter takes what the name leaves it, and where that's too little the light
+/// round their picture moves with their voice instead.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct VoiceRow {
+    pub h: f32,
+    pub name_y: f32,
+    pub under: Option<f32>,
+    pub meter: Option<f32>,
+}
+
+/// The room somebody's voice meter takes, its gaps with it; and the least there's any use in.
+const METER: f32 = 36.0;
+const LEAST_METER: f32 = 22.0;
+
+/// (`name_w`: their name's, with the shield by it; `marks_w`: the marks' but the meter's; `live`: they're sharing, which always goes
+/// under their name, so it's in the same place for everybody who is.)
+pub(crate) fn voice_row(row_w: f32, name_w: f32, marks_w: f32, live: bool, meter_on: bool) -> VoiceRow {
+    // (The name starts 78 in and stops 10 short of the right.)
+    let room = row_w - 88.0;
+    if marks_w > 0.0 && (live || name_w + 6.0 + marks_w > room) {
+        // The name and what's under it, the two of them in the middle of the row as the picture is; the meter's under it too.
+        return VoiceRow { h: VOICE_MEMBER_TWO_H, name_y: 13.5, under: Some(32.0), meter: meter_on.then_some(METER) };
+    }
+    let left = room - name_w - 6.0 - marks_w;
+    VoiceRow { h: VOICE_MEMBER_H, name_y: VOICE_MEMBER_H / 2.0, under: None, meter: (meter_on && left >= LEAST_METER).then(|| left.min(METER)) }
+}
+
 /// What can show by someone's name under a voice channel.
 #[derive(Clone, Copy)]
 pub(crate) enum VoiceMark {
-    Meter,
     /// They walked away (their AFK key).
     Afk,
     Live,
@@ -418,13 +449,10 @@ pub(crate) enum VoiceMark {
     Mute(Color32),
 }
 
-/// What shows by the name of someone in a voice channel, from the right: their voice meter (so everyone's line
-/// up), LIVE, camera, deafened, muted.
-pub(crate) fn voice_marks(s: &ServerView, p: &pyr_proto::control::VoiceParticipant, meter_on: bool) -> Vec<VoiceMark> {
+/// What shows by the name of someone in a voice channel, from the right (after their voice meter: `voice_row`): that they're away,
+/// LIVE, camera, deafened, muted.
+pub(crate) fn voice_marks(s: &ServerView, p: &pyr_proto::control::VoiceParticipant) -> Vec<VoiceMark> {
     let mut marks: Vec<VoiceMark> = Vec::new();
-    if meter_on {
-        marks.push(VoiceMark::Meter);
-    }
     // (Walked away: the first thing to know, right by their name.)
     if s.members.get(&p.user_id).is_some_and(|m| m.afk) {
         marks.push(VoiceMark::Afk);
@@ -455,22 +483,16 @@ impl VoiceMark {
     /// The room it takes, gap included.
     pub(crate) fn width(&self) -> f32 {
         match self {
-            VoiceMark::Meter => 36.0,
             VoiceMark::Live | VoiceMark::Afk => 40.0,
             _ => 20.0,
         }
     }
 
     /// Drawn in its room, which starts at `at.x` (centered on `at.y`).
-    /// (`meter`: everyone's, whose this is, and how it looks.)
-    pub(crate) fn paint(&self, p: &egui::Painter, at: egui::Pos2, (meters, who, style): (&crate::meter::Meters, SessionId, crate::meter::Style)) {
+    pub(crate) fn paint(&self, p: &egui::Painter, at: egui::Pos2) {
         let y = at.y;
         let icon = |x: f32| Rect::from_center_size(pos2(x + 10.0, y), vec2(16.0, 16.0));
         match *self {
-            VoiceMark::Meter => {
-                let m = Rect::from_min_max(pos2(at.x + 4.0, y - 7.0), pos2(at.x + 32.0, y + 7.0));
-                meters.show(p, m, style, who, false);
-            }
             VoiceMark::Afk => afk_tag(p, pos2(at.x + 3.0, y)),
             VoiceMark::Live => {
                 let b = Rect::from_min_max(pos2(at.x + 3.0, y - 8.0), pos2(at.x + 37.0, y + 8.0));
@@ -557,6 +579,8 @@ pub struct UiState {
     anim_last: Option<f64>,
     /// The window is in front (moving pictures play).
     pub anim_on: bool,
+    /// When something last went on in it (0.16.29: a table at rest is drawn less often).
+    pub stirred: crate::casino::pace::Stirred,
     /// When moving pictures in chat play (`Settings::play_gifs`), as of this frame.
     pub play_gifs: String,
     /// Which pictures move (by file id; known once looked at).
@@ -626,6 +650,8 @@ pub struct UiState {
     /// is playing there.
     pub viewer: Option<(String, Attachment)>,
     pub viewer_play: crate::chat::ViewerPlay,
+    /// Scrolling with the middle button (see `glide.rs`).
+    pub glide: crate::glide::Glide,
     /// Where each conversation is scrolled to, kept steady while things load (see `chat.rs`).
     pub chat_scroll: HashMap<(String, ChannelId), crate::chat::ChatScroll>,
     /// Each conversation's messages' heights as last laid out (see `chat::MsgHeight`).
@@ -639,6 +665,9 @@ pub struct UiState {
     /// its edges, from what.
     pub tube_box: Option<[i32; 3]>,
     pub tube_pull: Option<crate::tube::Pull>,
+    /// The video that plays in the chat, being pulled wider or narrower: how wide it is, till that's kept; and by what.
+    pub tube_wide: Option<i32>,
+    pub tube_wider: Option<crate::tube::Wider>,
     /// And where it's been put, since Pyr was opened, over what fills the screen and over a program (which are never kept).
     pub tube_else: [Option<[i32; 3]>; 2],
     /// YouTube stopped a video that played here: till Pyr's opened again, they play in the browser.
@@ -758,6 +787,8 @@ pub struct UiState {
     /// What's drawn over everything this frame that a program open inside Pyr must keep
     /// clear of (toasts, a call ringing).
     pub overlay_rects: Vec<Rect>,
+    /// How much of the window's foot to leave clear under the notices (0.16.29: a poker table's bets are there).
+    pub notices_over: f32,
     /// Where the voice panel is, and the pass it was drawn in: the noise card stands on it.
     pub voice_panel: Option<(Rect, u64)>,
     /// Text selected in a conversation, and the messages' right-click menu.
@@ -814,6 +845,10 @@ impl eframe::video::Frame for ForCard {
 pub struct PyrApp {
     pub engine: Arc<Engine>,
     pub ui: UiState,
+    /// The casino's games I was last at (`Settings::casino_recent`), as of this frame.
+    pub(crate) casino_recent: Vec<String>,
+    /// How big the casino's drawn (`Settings::casino_size`), the same way.
+    pub(crate) casino_size: u16,
     /// The films in conversations that are open (films.rs).
     pub(crate) films: crate::films::Films,
     /// Where a song was played: it stops when that's left.
@@ -880,8 +915,12 @@ pub struct PyrApp {
     pub invite_lookups: crate::invites::Lookups,
     /// The poker room and table (when one's open).
     pub poker: crate::poker::PokerUi,
+    /// The casino's other pages, when there's more than one of it.
+    pub(crate) split: crate::casino::split::Split,
     /// Compact mode: the slim window, and what's open in it.
     pub(crate) compact: crate::compact::Compact,
+    /// Where the window was left (see `place.rs`).
+    pub(crate) place: crate::place::Keeper,
 }
 
 impl PyrApp {
@@ -904,6 +943,7 @@ impl PyrApp {
         let looks = crate::looks::Looks::new(engine.shared.config_dir.clone());
         let studio = crate::studio::Studio::new(&engine.shared.config_dir);
         let updating = crate::updating::Updating::preview(engine.shared.config_dir.clone());
+        let place = crate::place::Keeper::new(&engine.shared.config_dir);
         PyrApp {
             looks,
             engine,
@@ -937,12 +977,16 @@ impl PyrApp {
             noise_shows: false,
             meter_style: crate::meter::Style::Off,
             videos_shown: Vec::new(),
+            casino_recent: Vec::new(),
+            casino_size: 100,
             films: Default::default(),
             song_place: None,
             tube: None,
             invite_lookups: Default::default(),
             poker: Default::default(),
+            split: Default::default(),
             compact: Default::default(),
+            place,
         }
     }
 
@@ -1213,7 +1257,8 @@ impl PyrApp {
                     // Inside Pyr (Windows): its page.
                     Ok(()) if cfg!(windows) => self.show_program(&id),
                     Ok(()) => {}
-                    Err(e) => self.toast(&e, true),
+                    // (What it says is for whoever's there to put right, and no bug of Pyr's: 0.16.29.)
+                    Err(err) => self.engine.shared.state.write().refused(err),
                 }
             }
             Act::OpenProgram { id, room } => {
@@ -1221,7 +1266,8 @@ impl PyrApp {
                 match self.open_program(&id, room, &me) {
                     Ok(()) if cfg!(windows) => self.show_program(&id),
                     Ok(()) => {}
-                    Err(e) => self.toast(&e, true),
+                    // (What it says is for whoever's there to put right, and no bug of Pyr's: 0.16.29.)
+                    Err(err) => self.engine.shared.state.write().refused(err),
                 }
             }
             Act::PlayInvite { game, room } => {
@@ -1673,6 +1719,8 @@ impl eframe::App for PyrApp {
     /// moving pictures') and in its voice meters, and nothing's laid out: see `eframe::again`. Before,
     /// each of those had the whole window laid out twice.
     fn paint_again(&mut self, ctx: &egui::Context) -> bool {
+        #[cfg(debug_assertions)]
+        crate::dev_times::count("painted again");
         if self.updating.is_some() {
             return false;
         }
@@ -1720,9 +1768,13 @@ impl eframe::App for PyrApp {
         }
         self.ui.preview_tex = None;
         self.poker.cloth = None;
+        self.split.forget_pictures();
         crate::emoji::forget(ctx);
         icons::forget(ctx);
         crate::casino::pics::forget();
+        crate::casino::sharp::forget();
+        crate::poker::cast::forget();
+        crate::poker::mark::forget(ctx);
         ctx.data_mut(|d| d.remove_by_type::<egui::TextureHandle>());
         crate::watchdog::reopening(false);
         let is = card.adapter.get_info();
@@ -1736,29 +1788,28 @@ impl eframe::App for PyrApp {
         }
     }
 
-    #[cfg(all(feature = "shots", not(target_os = "linux")))]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(all(feature = "shots", not(target_os = "linux")))]
         self.ui.shots.click(raw_input);
-    }
-
-    /// (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
-    /// them there on X11 and Windows (see `images::wayland_drops`).
-    #[cfg(target_os = "linux")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // (0.16.18) Files dragged onto the window on Wayland, put into egui's input as winit puts
+        // them there on X11 and Windows (see `images::wayland_drops`).
+        #[cfg(target_os = "linux")]
         crate::images::wayland_drops(&mut self.ui.wayland_drag, raw_input);
-    }
-
-    /// Development builds only (`PYR_DEV_KEEP_MOUSE`): the mouse is never said to have left the window. On a desktop nobody
-    /// sees it's posted to the window, and Windows, which knows better, says so after every move: nothing could be dragged.
-    #[cfg(all(windows, debug_assertions, not(feature = "shots")))]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        // Development builds only (`PYR_DEV_KEEP_MOUSE`): the mouse is never said to have left the window. On a desktop nobody
+        // sees it's posted to the window, and Windows, which knows better, says so after every move: nothing could be dragged.
+        #[cfg(all(windows, debug_assertions, not(feature = "shots")))]
         if pyr_proto::env_set("DEV_KEEP_MOUSE") {
             raw_input.events.retain(|e| !matches!(e, egui::Event::PointerGone));
         }
+        // (0.16.29) What ends a middle-click scroll ends that, and does nothing else.
+        self.ui.glide.hear(ctx.cumulative_pass_nr(), raw_input);
     }
 
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // (Development builds: `PYR_DEV_TIMES=1`, how long each takes.)
+        #[cfg(debug_assertions)]
+        let _timed = crate::dev_times::frame(ctx, frame.info().cpu_usage);
         // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` takes the graphics card away from the
         // window every so many seconds, for real, to see it opened again.
         #[cfg(debug_assertions)]
@@ -1827,7 +1878,19 @@ impl eframe::App for PyrApp {
             }
             self.ui.anim_last = Some(now);
             self.ui.anim_on = front;
+            let heard = engine.state().servers.iter().map(|s| s.poker.heard).sum();
+            self.ui.stirred.look(ctx, Instant::now(), heard);
             self.ui.play_gifs = engine.state().settings.play_gifs.clone();
+            if self.poker.casino.recent_set.is_none() {
+                self.casino_recent = engine.state().settings.casino_recent.clone();
+            }
+            if self.poker.casino.size_set.is_none() {
+                self.casino_size = engine.state().settings.casino_size;
+            }
+            if self.poker.casino.deck_set.is_none() {
+                let settings = &engine.state().settings;
+                (self.poker.four_color, self.poker.faces) = (settings.four_color, crate::poker::cards::Faces::from_kept(&settings.card_faces));
+            }
             self.ui.youtube_previews = engine.state().settings.youtube_previews;
             self.ui.link_previews = engine.state().settings.link_previews;
         }
@@ -1916,6 +1979,7 @@ impl eframe::App for PyrApp {
             ctx.request_repaint();
             return;
         }
+        self.plugins.looked_at(self.ui.plugins_open);
         self.studio_step(ctx, &mut acts);
         self.apps_step(ctx, &mut acts);
         // What plugins handed back: add-ons' messages to send, notices.
@@ -1924,6 +1988,12 @@ impl eframe::App for PyrApp {
                 crate::plugins::Outcome::Send { key, channel, text, reply_to } => acts.push(Act::Send { key, channel, text, reply_to, files: Vec::new(), cards: None }),
                 crate::plugins::Outcome::React { key, channel, text, emoji } => self.to_react.push(crate::plugins::places::ToReact { key, channel, text, emoji, since: std::time::Instant::now() }),
                 crate::plugins::Outcome::Toast(t, error) => acts.push(Act::Toast(t, error)),
+                crate::plugins::Outcome::Refused(t) => acts.push(Act::Refused(t)),
+                crate::plugins::Outcome::Opened(id) => {
+                    if cfg!(windows) {
+                        self.show_program(&id);
+                    }
+                }
                 crate::plugins::Outcome::Installed(id) => self.plugin_installed(&id, &mut acts),
             }
         }
@@ -2144,6 +2214,9 @@ impl eframe::App for PyrApp {
             }
         }
         self.compact_step(ctx);
+        // (0.16.29) Where the window is, for the next time Pyr opens.
+        let other = self.compact.busy() || self.covered();
+        self.place.look(ctx, other, crate::compact::before_maximized);
         {
             let covered = self.covered();
             let (chip, updater) = (&mut self.update_chip, &self.updater);
@@ -2159,6 +2232,7 @@ impl eframe::App for PyrApp {
         self.meter_style = crate::meter::Style::now(&engine.state().settings);
         self.move_meters();
         self.videos_shown.clear();
+        self.scenes_keep();
         crate::watchdog::step("waiting to read the shared state");
         let chimes = {
             let st = engine.state();
@@ -2166,6 +2240,14 @@ impl eframe::App for PyrApp {
             let chimes = self.voice_sounds.step(&st);
             self.ui.program_area = None;
             self.ui.overlay_rects.clear();
+            self.ui.notices_over = 0.0;
+            // (Left, the casino's pictures go from the graphics card after a while: it's asked every few seconds, whatever's on the screen.)
+            if self.poker.open.is_none() && self.poker.rested.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+                self.poker.rested = Some(Instant::now());
+                crate::casino::pics::rest();
+                crate::casino::sharp::rest();
+                crate::poker::cast::rest();
+            }
             crate::casino::keys::sync(&st.settings.casino_keys);
             self.frame_ui(ctx, &st, &mut acts);
             // The title (on the taskbar button and in Alt+Tab) says when something's unread.
@@ -2200,7 +2282,7 @@ impl eframe::App for PyrApp {
             engine.set_window_ptt(held);
         }
         // (A shortcut that's a key on its own just types in Pyr's own boxes, 0.13.22.)
-        engine.set_typing(ctx.wants_keyboard_input());
+        engine.set_typing(crate::casino::size::typing(ctx));
         // (0.16.22) AFK: a key or a click in this window ends it, as one anywhere does (on Wayland,
         // where Pyr hears no other program's, it's all that does).
         let pressed = |i: &egui::InputState| {
@@ -2231,6 +2313,18 @@ impl eframe::App for PyrApp {
         if let Some((v, keep)) = self.poker.casino.games_volume_set.take() {
             self.engine.set_games_volume(v, keep);
         }
+        if let Some(casino_recent) = self.poker.casino.recent_set.take() {
+            let settings = self.engine.state().settings.clone();
+            self.engine.update_settings(pyr_engine::config::Settings { casino_recent, ..settings });
+        }
+        if let Some(casino_size) = self.poker.casino.size_set.take() {
+            let settings = self.engine.state().settings.clone();
+            self.engine.update_settings(pyr_engine::config::Settings { casino_size, ..settings });
+        }
+        if let Some((four_color, faces)) = self.poker.casino.deck_set.take() {
+            let settings = self.engine.state().settings.clone();
+            self.engine.update_settings(pyr_engine::config::Settings { four_color, card_faces: faces.kept().into(), ..settings });
+        }
         crate::watchdog::step("in a file dialog");
         crate::images::run_wanted_dialog();
         // Drop textures for tiles that are gone.
@@ -2258,6 +2352,7 @@ impl eframe::App for PyrApp {
         }
         self.plugins.programs.close_all();
         self.keep_desk_place();
+        self.place.leave();
         self.engine.shutdown();
         // (A video that was playing: its browser and its folder go with Pyr.)
         crate::webview::settle(Duration::from_millis(800));
@@ -2349,6 +2444,11 @@ impl PyrApp {
             match answer {
                 Checked::UpToDate => self.update_chip.told_up_to_date(),
                 Checked::Found(_) => self.update_chip.told_found(),
+                Checked::Trying(v) => self.toast(format!("Pyr {v} is out. Windows is being asked whether it'll open it on this PC: the Update button comes if it will."), false),
+                Checked::Held(v) => {
+                    self.engine.shared.state.write().toast(crate::held::words(&v), false);
+                    self.update_chip.told_up_to_date();
+                }
                 Checked::Failed(e) => {
                     self.engine.shared.state.write().toast(format!("Couldn't check for updates: {e}"), true);
                     self.update_chip.told_failed(e);
@@ -2369,6 +2469,12 @@ impl PyrApp {
             Status::Failed(e) => {
                 self.engine.shared.state.write().toast(format!("Update failed: {e}"), true);
                 self.updater.dismiss_error(self.update_seen.clone());
+            }
+            // (0.16.29) Windows won't open it on this PC yet: nothing was replaced, and Pyr's as it was.
+            Status::Held(version) => {
+                self.engine.shared.state.write().toast(crate::held::words(&version), false);
+                self.updater.dismiss_error(None);
+                self.update_seen = None;
             }
             // Something's off with the website (or Firelit hasn't signed the release file again
             // in a long while): say so, once each time it's found.
@@ -2901,7 +3007,7 @@ impl PyrApp {
                     }
                     egui::CentralPanel::default()
                         .frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true)))
-                        .show(ctx, |ui| self.poker_page(ui, st, &server, acts));
+                        .show(ctx, |ui| self.casino_page(ui, st, &server, acts));
                 } else if self.ui.call_view && in_call_here {
                     let call = st.call.as_ref().expect("checked");
                     if self.ui.call_chat_open {
@@ -3597,10 +3703,11 @@ impl PyrApp {
             });
         }
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        crate::glide::list().show(ui, |ui| {
             ui.add_space(8.0);
             self.plugin_cards(ui, st);
             self.channel_list(ui, st, s, false, acts);
+            self.ui.glide.here(ui, "channels");
         });
     }
 
@@ -3800,7 +3907,7 @@ impl PyrApp {
                     for p in s.voice_in(c.id) {
                         let name = s.member_name(&p.user_id);
                         let meter_on = !matches!(style, crate::meter::Style::Off | crate::meter::Style::Glow);
-                        let marks = voice_marks(s, p, meter_on);
+                        let marks = voice_marks(s, p);
                         let marks_w: f32 = marks.iter().map(|m| m.width()).sum();
                         // Their name comes first: when it and the marks don't both fit on
                         // one line, the marks go on a line of their own under the name, so
@@ -3809,13 +3916,9 @@ impl PyrApp {
                         let name_font = theme::font(14.0);
                         let name_w = crate::emoji::text_width(ui.painter(), &name, name_font.clone());
                         let row_w = ui.available_width() - 8.0;
-                        // (The name starts 78 in and stops 10 short of the right.)
-                        // (Someone streaming: LIVE always goes under their name, so it sits in
-                        // the same place for everyone who's live.)
                         let live = marks.iter().any(|m| matches!(m, VoiceMark::Live));
-                        let two_lines = !marks.is_empty() && (live || name_w + shield_room + 6.0 + marks_w > row_w - 88.0);
-                        let h = if two_lines { VOICE_MEMBER_TWO_H } else { VOICE_MEMBER_H };
-                        let (r, _) = ui.allocate_exact_size(vec2(row_w, h), Sense::hover());
+                        let laid = voice_row(row_w, name_w + shield_room, marks_w, live, meter_on);
+                        let (r, _) = ui.allocate_exact_size(vec2(row_w, laid.h), Sense::hover());
                         // Where the channel's name starts (its row is 8 in, the name 34 more).
                         let indent = r.left() + 42.0;
                         // Only that part lights up and takes clicks, like Discord.
@@ -3835,39 +3938,41 @@ impl PyrApp {
                         let center = pos2(indent + 13.5, r.center().y);
                         // (A moving picture moves while they talk, or while it's pointed at.)
                         let face = self.face_moving(ui.ctx(), s, &uid, speaking.contains(&p.session) || pointer_in);
-                        if style == crate::meter::Style::Glow {
+                        if style == crate::meter::Style::Glow || meter_on && laid.meter.is_none() {
                             self.meters.show_halo(ui.painter(), center, 12.0, p.session);
                         }
-                        let meter = (&self.meters, p.session, style);
                         avatar(ui.painter(), center, 12.0, &uid, &name, speaking.contains(&p.session), theme::SIDE(), face);
                         // (Names a step brighter than Discord's grey, so they stand out over a
                         // skin's picture too; the one talking or pointed at, brightest.)
                         let col = if speaking.contains(&p.session) || pointer_in { theme::TEXT() } else { theme::BODY() };
                         // The name's line, and the marks' (the same line, or the one under it).
-                        let name_y = if two_lines { r.top() + 14.0 } else { r.center().y };
-                        let marks_y = if two_lines { r.bottom() - 11.0 } else { r.center().y };
+                        let name_y = r.top() + laid.name_y;
+                        let marks_y = r.top() + laid.under.unwrap_or(laid.name_y);
                         let right = r.right() - 10.0;
-                        if two_lines {
-                            // Under the name, left to right (the meter stays at the right).
+                        // Hovering someone: a button to message them (like the chat bubble on a
+                        // voice channel), where their meter is.
+                        let can_dm = uid != st.my_uid && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected();
+                        // (The meters at the right, so everyone's line up.)
+                        let meter = laid.meter.filter(|_| laid.under.is_some() || !(can_dm && pointer_in));
+                        let mut mx = right - meter.unwrap_or(0.0);
+                        if let Some(w) = meter {
+                            self.meters.show(ui.painter(), Rect::from_min_max(pos2(right - w + 4.0, marks_y - 7.0), pos2(right - 4.0, marks_y + 7.0)), style, p.session, false);
+                        }
+                        let x = if laid.under.is_some() {
+                            // Under the name, left to right.
                             let mut mx = indent + 36.0;
-                            for m in marks.iter().rev().filter(|m| !matches!(m, VoiceMark::Meter)) {
-                                m.paint(ui.painter(), pos2(mx, marks_y), meter);
+                            for m in marks.iter().rev() {
+                                m.paint(ui.painter(), pos2(mx, marks_y));
                                 mx += m.width();
                             }
-                            if meter_on {
-                                VoiceMark::Meter.paint(ui.painter(), pos2(right - VoiceMark::Meter.width(), marks_y), meter);
-                            }
+                            right
                         } else {
-                            let mut mx = right;
                             for m in &marks {
                                 mx -= m.width();
-                                m.paint(ui.painter(), pos2(mx, marks_y), meter);
+                                m.paint(ui.painter(), pos2(mx, marks_y));
                             }
-                        }
-                        let x = if two_lines { right } else { right - marks_w };
-                        // Hovering someone: a button to message them (like the chat bubble on a
-                        // voice channel).
-                        let can_dm = uid != st.my_uid && s.has(pyr_proto::control::DMS_FEATURE) && s.status.is_connected();
+                            mx
+                        };
                         // Their name (emoji and all), cut short before what's on the right.
                         let name_x = indent + 36.0;
                         let end = if can_dm && pointer_in { x - 24.0 } else { x };
@@ -4177,13 +4282,8 @@ impl PyrApp {
             resp.context_menu(|ui| {
                 crate::menu::style(ui);
                 crate::menu::header(ui, "Audio visualizer");
-                // (A skin that's being tried has its own on, whatever's picked.)
-                let can = self.looks.trying_name().is_none();
-                for s in crate::meter::Style::LOOKS {
-                    if ui.add_enabled(can, egui::Button::selectable(s == style, s.name())).on_hover_text(s.about()).on_disabled_hover_text("You're trying a skin on: stop trying it to pick one").clicked() {
-                        acts.push(Act::Settings(s.picked(&st.settings)));
-                        ui.close();
-                    }
+                if let Some(s) = crate::meter::look_rows(ui, style, self.looks.trying_name().is_none()) {
+                    acts.push(Act::Settings(s.picked(&st.settings)));
                 }
                 ui.separator();
                 if crate::menu::item(ui, crate::icons::close, "None: voices don't show").on_hover_text("Turn it back on in Settings → Appearance, or Voice & Video").clicked() {
@@ -4413,7 +4513,7 @@ impl PyrApp {
     // ------------------------------------------------------------ member list
 
     pub(crate) fn member_list(&mut self, ui: &mut egui::Ui, st: &AppState, s: &ServerView, channel: Option<ChannelId>, acts: &mut Vec<Act>) {
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        crate::glide::list().show(ui, |ui| {
             ui.add_space(14.0);
             // Like Discord: a private channel's list is just the people who can see it.
             let private = channel.and_then(|c| s.channel(c)).filter(|c| c.private);
@@ -4569,6 +4669,7 @@ impl PyrApp {
                 }
                 ui.add_space(12.0);
             }
+            self.ui.glide.here(ui, "members");
         });
     }
 
@@ -4704,7 +4805,7 @@ impl PyrApp {
         let mut report: Option<String> = None;
         let mut reopen_report = false;
         let shown = egui::Area::new(egui::Id::new("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -90.0))
+            .anchor(egui::Align2::RIGHT_BOTTOM, vec2(-20.0, -(self.ui.notices_over + 10.0).max(90.0)))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 for t in visible.iter().rev().take(3) {
@@ -4932,6 +5033,38 @@ pub(crate) fn person_menu(ui: &mut egui::Ui, st: &AppState, uid: &str, acts: &mu
 #[cfg(test)]
 mod tests {
     /// The owner's Bug reports window, of reports the server counts and its list hasn't got.
+    /// Blue, of a voice channel: "Bongo's name doesn't line up". However long a name is, with a shield or without, with the meters on or
+    /// off: it's level with the picture, on a row as high as everybody's, unless there's something to see under it; and then the two
+    /// lines are in the middle of theirs together. The meter has what the name leaves it, and is never over the name.
+    #[test]
+    fn a_name_in_a_voice_channel_lines_up_with_its_picture() {
+        use super::{LEAST_METER, METER, VOICE_MEMBER_H, VoiceRow, voice_row};
+        // (his row, as wide as the list of channels leaves it)
+        let row_w = 224.0;
+        for name in (10..200).map(|w| w as f32) {
+            for shield in [0.0, 16.0] {
+                for meter_on in [true, false] {
+                    let r = voice_row(row_w, name + shield, 0.0, false, meter_on);
+                    assert_eq!((r.h, r.name_y, r.under), (VOICE_MEMBER_H, VOICE_MEMBER_H / 2.0, None), "{name} wide: his name isn't level with his picture");
+                    if let Some(w) = r.meter {
+                        assert!((LEAST_METER..=METER).contains(&w) && name + shield + 6.0 + w <= row_w - 88.0 + 0.01, "{name} wide: the meter's on his name");
+                    }
+                }
+            }
+        }
+        // His: "Bongo Congo" and a shield left 30 of the 36 a meter takes.
+        assert_eq!(voice_row(row_w, 100.0, 0.0, false, true), VoiceRow { h: VOICE_MEMBER_H, name_y: 15.0, under: None, meter: Some(30.0) });
+        assert_eq!(voice_row(row_w, 60.0, 0.0, false, true).meter, Some(METER));
+        // Muted, and sharing: by the name while they fit, and under it when they don't (LIVE always).
+        for (name, marks, live) in [(60.0, 20.0, false), (118.0, 20.0, false), (60.0, 40.0, true), (190.0, 80.0, true)] {
+            let r = voice_row(row_w, name, marks, live, true);
+            match r.under {
+                None => assert!(!live && r.name_y == r.h / 2.0),
+                Some(y) => assert!((live || name + 6.0 + marks > row_w - 88.0) && ((r.name_y + y) / 2.0 - r.h / 2.0).abs() <= 1.0 && y - r.name_y >= 17.0, "{r:?}"),
+            }
+        }
+    }
+
     #[test]
     fn reports_the_list_has_no_room_for_are_said() {
         let one = crate::dialogs::unlisted_words(1);
