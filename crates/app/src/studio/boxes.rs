@@ -195,7 +195,11 @@ impl PyrApp {
             return;
         }
         let (mut close, mut copy) = (false, false);
-        let guests = self.studio.stage.as_ref().and_then(|s| s.door.lock().as_ref().map(|d| d.guests())).unwrap_or_default();
+        let guests = self.studio.guests();
+        if self.studio.has_begun(&guests) {
+            (self.studio.connect_open, self.studio.just_connected) = (false, None);
+            return;
+        }
         let resp = egui::Modal::new(egui::Id::new("studio-connect")).frame(frame()).show(ctx, |ui| {
             ui.set_width(500.0);
             title(ui, "Connect your AI", "Use the one you have. It can touch the project that's open here, and nothing else.");

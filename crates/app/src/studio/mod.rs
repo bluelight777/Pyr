@@ -32,6 +32,7 @@ use eframe::egui;
 use parking_lot::Mutex;
 use pyr_engine::Engine;
 use pyr_engine::state::AppState;
+use pyr_engine::studio::door::Guest;
 use pyr_engine::studio::{About, Project, Sent, Sort};
 use pyr_proto::control::PluginSubmission;
 
@@ -138,6 +139,8 @@ pub struct Studio {
     pub ais: Option<Vec<ais::Ai>>,
     pub connecting: Option<&'static str>,
     pub connect_open: bool,
+    /// It was opened to have an AI begin: none was at work then.
+    connect_waits: bool,
     pub just_connected: Option<&'static str>,
     pub publish: bool,
     pub contact: String,
@@ -199,6 +202,7 @@ impl Studio {
             ais: None,
             connecting: None,
             connect_open: false,
+            connect_waits: false,
             just_connected: None,
             publish: false,
             contact: String::new(),
@@ -302,8 +306,18 @@ impl Studio {
 
     /// Which AI to let in.
     pub fn show_connect(&mut self, ctx: &egui::Context) {
-        self.connect_open = true;
+        (self.connect_open, self.connect_waits) = (true, !self.guests().iter().any(|g| g.works));
         self.look_for_ais(ctx);
+    }
+
+    /// The AIs that are here.
+    fn guests(&self) -> Vec<Guest> {
+        self.stage.as_ref().and_then(|s| s.door.lock().as_ref().map(|d| d.guests())).unwrap_or_default()
+    }
+
+    /// Whether that box has been seen to: an AI has begun since. (It stayed till "Done" was pressed, over what the AI was making.)
+    fn has_begun(&self, guests: &[Guest]) -> bool {
+        self.connect_waits && guests.iter().any(|g| g.works)
     }
 
     /// Gets it ready to go to the Library (`outgoing`). One at a time.
@@ -730,6 +744,19 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(10), "{what}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The box that says how an AI's let in goes once one has begun, and only if that's what it was opened for: with one at work it's for another, and stays till it's closed.
+    #[test]
+    fn the_box_goes_once_an_ai_has_begun() {
+        let (mut s, d) = studio("begun");
+        let ai = |works: bool| Guest { id: 1, who: "Claude".into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now() };
+        s.connect_waits = true; // (As `show_connect` has it with none at work. That itself looks at the AIs on this PC.)
+        assert!(!s.has_begun(&[]) && !s.has_begun(&[ai(false)]), "it's here, and hasn't been told to work");
+        assert!(s.has_begun(&[ai(false), ai(true)]));
+        s.connect_waits = false;
+        assert!(!s.has_begun(&[ai(true)]));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// What's sent in is noted with its project by the number it's given, also after a try that failed, and one that couldn't even be got ready. Sent and never noted,

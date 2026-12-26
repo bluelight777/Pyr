@@ -802,6 +802,10 @@ only the first time, and adds to the Keeper's list after.
     person has the Studio before them (`Now::seen`); and `studio_open` says what was said last.
   - Not there: a close-up, the visualizer in the little Pyr, a color for code.
 - What's on (the members' button, a voice panel's) was Campfire's brown in every skin (`theme::lit`).
+- **"Start in the tray" put Pyr's window up with Windows all the same** (0.16.32 and before): eframe shows a window after its first frame, whatever the program asked
+  for meanwhile (`vendor/eframe`, `starts_hidden`, in its `PYR.md`). Tried on a desktop of its own: hidden and connected for as long as it was watched, up with a second start.
+- "Ann is typing…" stayed under her message for eight seconds: whoever's message is there isn't typing any more (`server.rs`; `tests/forward.rs`).
+- pyr.gg and the readme show the skin that third AI made, worn, with made-up people in it (`skin-mountains`), and say of the emotes what 0.16.32 made of them.
 - **In a window as small as it gets, and in a very wide one** (Dec 26; `960 x 600` in the Terminal skin, whose letters are the widest, and `2533 x 1400`): what's said of a thing
   stays in its card (`shelf::byline`, `few_lines`), an AI's line gives its name where there's no room for more, a scroll bar has a strip of its own (`desk::scrolls`), and the
   featured game's picture is drawn no bigger than it is (`FEATURED_WIDE`): two and a half times over, it was a blur with the top of a house in it.
