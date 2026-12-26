@@ -706,8 +706,14 @@ mod tests {
         assert!(p.look().problems.iter().any(|x| x.contains("app.json can't be read")));
         p.write("app.json", br#"{ "name": "Other", "version": "2" }"#).unwrap();
         assert_eq!(open(&c, "mine").map(|p| (p.name, p.version)).unwrap(), ("Other".to_string(), "2".to_string()));
+        // Deleted, it's all gone: what it had saved as it was tried, what's been packed of it for friends, and its ways back.
+        p.keep().unwrap();
+        std::fs::write(p.dir.with_extension("saves.json"), b"{\"best\":4}").unwrap();
+        std::fs::create_dir_all(p.dir.with_extension("send")).unwrap();
+        std::fs::write(p.dir.with_extension("send").join("Mine 2.pyrapp"), b"x").unwrap();
         p.delete().unwrap();
-        assert!(list(&c).is_empty() && std::fs::read_dir(dir(&c)).unwrap().next().is_none());
+        let left: Vec<String> = std::fs::read_dir(dir(&c)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert!(list(&c).is_empty() && left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(c);
     }
 

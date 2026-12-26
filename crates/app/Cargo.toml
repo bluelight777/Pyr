@@ -63,6 +63,8 @@ spellbook = "0.4.2"
 wasmi = { version = "2.0.0", default-features = false, features = ["std", "validate", "stable", "portable-dispatch"] }
 # Reading a plugin's Cargo.toml before sending it in.
 toml = "1.1"
+# (0.17.0) The engine a plugin's script runs in is kept packed (plugins/addon.rs). And see Pyr in your home folder on Linux, below.
+flate2 = "1.1"
 
 # Choosing and saving files (native dialogs; the desktop portal on Linux).
 [target.'cfg(windows)'.dependencies.rfd]
@@ -143,7 +145,7 @@ png = "0.18"
 pollster = "0.4"
 
 # (0.16.7) Pyr in your home folder on Linux (home_install.rs): its update is a .tar.gz of its
-# folder. (Both already in the build: DeepFilterNet reads its model with them.)
+# folder, unpacked with this and flate2. (Both already in the build: DeepFilterNet reads its model with them.)
 [target.'cfg(target_os = "linux")'.dependencies]
 # (0.16.27) YouTube's player (webview/linux.rs): the browser that draws it has a screen that's only Pyr's
 # (webview/screen.rs), a Wayland compositor. (The other side of the libraries egui's window uses there.)
@@ -151,7 +153,6 @@ wayland-server = "0.31.14"
 wayland-protocols = { version = "0.32.13", features = ["server", "staging", "unstable"] }
 libc = "0.2"
 tar = "0.4.46"
-flate2 = "1.1"
 # (0.16.18) Files dropped on the window on Wayland: heard by egui's own Wayland clipboard (the
 # vendored one, see the root Cargo.toml), the same crate as egui's.
 smithay-clipboard = "0.7.3"
