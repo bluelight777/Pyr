@@ -26,7 +26,8 @@ pub struct ClaudeSetup {
 
 impl PyrApp {
     pub(crate) fn appearance_tab(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, close: &mut bool) {
-        if let Some((name, author, what)) = self.looks.trying_name() {
+        let mine = matches!(self.looks.trying_name(), Some((.., Trial::Studio { .. }))) && self.wears_its_own(st);
+        if let Some((name, author, what)) = self.looks.trying_name().filter(|_| !mine) {
             let from = match what {
                 Trial::Claude { .. } => "from Claude",
                 Trial::SentIn { .. } => "sent in for the Pyr Library",

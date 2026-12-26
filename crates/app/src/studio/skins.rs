@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use pyr_engine::state::AppState;
 use pyr_engine::studio::{Project, Sort};
 use pyr_proto::skin::{self, Background, Manifest, color_hex};
 
@@ -346,8 +347,8 @@ impl PyrApp {
         }
     }
 
-    /// It's mine to wear for good, with nobody having read it: a button that puts it among my skins, or puts it there anew once it's another than the one that's there.
-    pub(super) fn skin_kept(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+    /// Whether the one that's open is among my skins, and whether it's there as it is now.
+    fn skin_there(&mut self, stage: &Arc<Stage>) -> (bool, bool) {
         let (id, files, start) = {
             let n = stage.now();
             (n.project.id.clone(), n.skin.clone(), n.has_started())
@@ -365,7 +366,24 @@ impl PyrApp {
                 }
             }
         });
-        let words = if same { "In your skins" } else if there.is_some() { "Update my skins" } else { "Add to my skins" };
+        (there.is_some(), same)
+    }
+
+    /// What all of Pyr has on as it's being made is what I wear for good, just as it is: there's no other to come back.
+    pub(crate) fn wears_its_own(&mut self, st: &AppState) -> bool {
+        let Some(stage) = self.studio.stage.clone() else { return false };
+        let id = format!("{}{}", crate::plugins::skins::OWN, stage.now().project.id);
+        st.settings.skin == id && !st.settings.skin_changes.contains_key(&id) && self.skin_there(&stage).1
+    }
+
+    /// It's mine to wear for good, with nobody having read it: a button that puts it among my skins, or puts it there anew once it's another than the one that's there.
+    pub(super) fn skin_kept(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+        let (id, files) = {
+            let n = stage.now();
+            (n.project.id.clone(), n.skin.clone())
+        };
+        let (there, same) = self.skin_there(stage);
+        let words = if same { "In your skins" } else if there { "Update my skins" } else { "Add to my skins" };
         let b = egui::Button::new(RichText::new(words).font(theme::bold_font(14.5)).color(if same { theme::MUTED() } else { theme::TEXT() })).fill(theme::ELEV2()).corner_radius(theme::r(8)).min_size(vec2(158.0, 38.0));
         let resp = ui.add_enabled(!same && files.is_some(), b).on_hover_text("Wear it for good, as it is now").on_disabled_hover_text(if same { "It's there as it is now: Skins, Yours" } else { "There's something to put right first" });
         if resp.clicked()
@@ -753,7 +771,7 @@ mod tests {
                 c
             };
             let press = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-            let mut click = |pos: Pos2, frame: &mut dyn FnMut(Vec<Event>) -> [u8; 3]| {
+            let click = |pos: Pos2, frame: &mut dyn FnMut(Vec<Event>) -> [u8; 3]| {
                 frame(vec![Event::PointerMoved(pos)]);
                 frame(vec![press(pos, true)]);
                 frame(vec![press(pos, false)]);

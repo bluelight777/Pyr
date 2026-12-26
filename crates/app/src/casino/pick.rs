@@ -1,7 +1,7 @@
 //! Pick a game (0.16.31): what a page beside others begins with. The whole lobby on each of four was four times my card, my daily chips and the Poker
 //! Room, with the games a long way down every one of them. What's to have a game on it has the games on it: poker across the top, then each by its picture.
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Response, Sense, Vec2, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, CornerRadius, Rect, Response, Sense, pos2, vec2};
 use pyr_engine::state::ServerView;
 
 use super::floor::{self, Opens};
@@ -168,7 +168,7 @@ impl PyrApp {
 
 /// How big the page is that these are on, at the least (`split::LEAST`), less the bar over it.
 #[cfg(test)]
-const SMALLEST: Vec2 = vec2(600.0, 420.0 - super::menubar::BAR_H);
+const SMALLEST: egui::Vec2 = vec2(600.0, 420.0 - super::menubar::BAR_H);
 
 #[cfg(test)]
 mod tests {

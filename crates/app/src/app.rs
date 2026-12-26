@@ -2960,7 +2960,7 @@ impl PyrApp {
             self.toasts(ctx, st, acts);
             return;
         }
-        self.trying_banner(ctx, acts);
+        self.trying_banner(ctx, st, acts);
         // Pick a server if none selected.
         if self.ui.server.as_ref().map(|k| st.server(k).is_none()).unwrap_or(true) {
             self.ui.server = st.servers.first().map(|s| s.key.clone());
@@ -4779,8 +4779,9 @@ impl PyrApp {
     /// While a skin is being tried on: a strip across the top, under the title bar, saying which
     /// and where it's from, with Stop. It takes its own room, so it never covers a dialog's title
     /// or a channel's header.
-    fn trying_banner(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        let Some((name, author, what)) = self.looks.trying_name() else { return };
+    fn trying_banner(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        let mine = matches!(self.looks.trying_name(), Some((.., crate::looks::Trial::Studio { .. }))) && self.wears_its_own(st);
+        let Some((name, author, what)) = self.looks.trying_name().filter(|_| !mine) else { return };
         let by = if author.is_empty() { String::new() } else { format!(" by {author}") };
         let from = match what {
             crate::looks::Trial::Claude { .. } => "from Claude",

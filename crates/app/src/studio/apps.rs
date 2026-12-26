@@ -1,7 +1,6 @@
 //! Apps made in the Studio, open in Pyr (0.17.0): one from the Library, or one somebody handed me to try. Each has a page of its
 //! own, and goes on while another page is open, as a program does; its button is under the programs' in the rail.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -9,7 +8,6 @@ use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, p
 use parking_lot::Mutex;
 use pyr_engine::state::AppState;
 use pyr_proto::made::Manifest;
-use serde_json::Value;
 
 use super::disk::Disk;
 use super::running::{self, Running, Saves};
