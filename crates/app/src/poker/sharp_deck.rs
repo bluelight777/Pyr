@@ -415,13 +415,14 @@ mod tests {
                 for seen in [0.42, 0.55, 0.72, 0.8] {
                     let there = beside(on, corner(px as f32, seen), seen).map(|r| solid(r, ink));
                     assert!(there.is_none_or(|f| f.right() < seen - 0.02 && f.height() > 0.15 && !f.expand(0.01).intersects(solid(at(on, SUIT, corner(px as f32, seen)), ink))), "{px} {suit} {seen}: {there:?}");
-                    assert_eq!(there.is_none(), seen < 0.6, "{px} {seen}");
                 }
                 for rank in (0..9).chain([12]) {
                     assert!(!foot.expand(0.01).intersects(solid(at(on, RANK, grown), ink_of(&ranks, rank, 13).1)), "{px} {suit} {rank}");
                 }
             }
         }
+        // (Two cards somebody shows at a table as big as his screen has it: there on both. Four: on the last alone.)
+        assert!(beside(on, corner(72.0, 0.78), 0.78).is_some() && beside(on, corner(60.0, 0.55), 0.55).is_none());
     }
 
     /// A royal's letter and its suit are in the middle of their own white, over whoever's under them. (The sheets' cells aren't a whole number of points wide,

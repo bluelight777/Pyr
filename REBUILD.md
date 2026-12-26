@@ -800,7 +800,7 @@ only the first time, and adds to the Keeper's list after.
 - Pyr Sevens' Play Feature and Fairness have a place of their own on a narrow page (`slots::beside_it`): Fairness lay over "Line bet" on half of one. The words
   under a Sit & Go that's filling are on the dark, not on the picture's cards.
 
-0.16.30 (Dec 25, made in an evening, over 0.16.29 as it went out): one change, for everybody at once.
+0.16.30 (Dec 25, made in an evening, over 0.16.29 as it went out; published that evening at 8:33): one change, for everybody at once.
 - **The Salamander's the casino's face** (`pokerroom::FACE`): he has the front seat at the Poker Room's table till I've picked somebody to be. Blue, of Golden
   Fatso, who had it: "Choose a better Mascot than Gold Fatty"; of what he'd just been looking at, "Salamander is cool"; and then, "I want other people to see
   the Salamander in the middle". (Tried beside him: the Young Dragon, the Fox, the Phoenix.)
