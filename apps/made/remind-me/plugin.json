@@ -3,5 +3,7 @@
   "version": "1.0",
   "summary": "Right-click a message, say when, and it comes back to you. Also after Pyr was closed.",
   "author": "Firelit Games",
-  "uses": ["commands", "menu", "pings", "saves"]
+  "uses": ["commands", "menu", "pings", "saves"],
+  "icon": "clock",
+  "cover": "cover.webp"
 }

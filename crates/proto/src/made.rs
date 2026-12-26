@@ -126,6 +126,9 @@ pub const CANS: &[Can] = &[
     can("internet", true, false, "The internet", "Use the internet", "Use the internet"),
 ];
 
+/// Pyr's own icons, drawn in the colors of whatever skin's worn: `icon` can name one, and so can a plugin's button.
+pub const ICONS: &[&str] = &["bell", "book", "chat", "clock", "dice", "gear", "globe", "image", "moon", "music", "pencil", "people", "play", "poll", "puzzle", "smile", "star"];
+
 pub fn can_of(key: &str) -> Option<&'static Can> {
     CANS.iter().find(|c| c.key == key)
 }
@@ -141,7 +144,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 5] = [Part::Chat, Part::MessageBox, Part::Channels, Part::Side, Part::Pings];
+    pub const ALL: [Part; 5] = [Part::MessageBox, Part::Chat, Part::Channels, Part::Side, Part::Pings];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -174,7 +177,8 @@ pub struct Manifest {
     /// Where a plugin's panel goes: "side" (the default), "channels" or "window".
     #[serde(skip_serializing_if = "String::is_empty")]
     pub panel: String,
-    /// Its icon (a square picture), and an app's cover (a wide one), by their paths in it.
+    /// Its icon (a square picture, or the name of one of Pyr's own: [`ICONS`]), and its cover (a wide picture: an app's, or a plugin
+    /// at work), by their paths in it.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub icon: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -200,7 +204,7 @@ impl Manifest {
         Part::ALL
             .into_iter()
             .filter(|p| match p {
-                Part::Chat => self.uses("menu") || self.uses("messages"),
+                Part::Chat => self.uses("menu") || self.uses("messages") || self.uses("chat"),
                 Part::MessageBox => self.uses("button") || self.uses("commands"),
                 Part::Channels => self.uses("panel") && self.panel == "channels",
                 Part::Side => self.uses("panel") && matches!(self.panel.as_str(), "" | "side"),
@@ -447,7 +451,10 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
         r.problems.push(format!("sites: {s:?} isn't a site's name (like \"api.example.com\")."));
     }
     for (which, p) in [("icon", &m.icon), ("cover", &m.cover)] {
-        if !p.is_empty() && !(find(p).is_some() && sort_of(p).is_some_and(|(s, _)| s == Sort::Picture)) {
+        let there = find(p).is_some() && sort_of(p).is_some_and(|(s, _)| s == Sort::Picture);
+        if which == "icon" && !p.is_empty() && !p.contains('.') && !ICONS.contains(&p.as_str()) {
+            r.problems.push(format!("icon: Pyr has none called {p:?}. It has {}. Or name a picture of its own.", ICONS.join(", ")));
+        } else if !p.is_empty() && !there && !(which == "icon" && ICONS.contains(&p.as_str())) {
             r.problems.push(format!("{which}: there's no picture {p:?} in it."));
         }
     }
@@ -486,7 +493,23 @@ mod tests {
         assert_eq!((r.what, r.manifest.name.as_str(), r.manifest.uses("sound"), r.manifest.uses("internet")), (What::App, "Trivia Night", true, false));
         let r = check(&one(What::Plugin, r#"{"name":"Polls","version":"1.2","summary":"Ask, and everyone votes.","uses":["button","chat"]}"#, &[]));
         assert!(r.ok(), "{:?}", r.problems);
-        assert_eq!((r.what, r.manifest.parts()), (What::Plugin, vec![Part::MessageBox]));
+        assert_eq!((r.what, r.manifest.parts()), (What::Plugin, vec![Part::MessageBox, Part::Chat]));
+    }
+
+    /// An icon's a picture of its own or one of Pyr's by its name; a cover's a picture, and a plugin may have one too.
+    #[test]
+    fn an_icon_can_be_one_of_pyrs() {
+        let with = |more: &str| {
+            let polls = format!(r#"{{"name":"Polls","version":"1.2","summary":"Ask, and everyone votes.","uses":["button","chat"],{more}}}"#);
+            check(&one(What::Plugin, &polls, &[])).problems
+        };
+        for name in ICONS {
+            assert!(with(&format!(r#""icon":"{name}""#)).is_empty(), "{name}");
+        }
+        assert!(with(r#""icon":"pole""#)[0].contains("Pyr has none called \"pole\". It has bell, book"));
+        for none in [r#""icon":"poll.png""#, r#""cover":"poll""#, r#""cover":"cover.webp""#] {
+            assert!(with(none)[0].contains("there's no picture"), "{none}: {:?}", with(none));
+        }
     }
 
     /// Whatever anybody sends is looked over in a moment, and what's said of it is no longer than can be read: twenty files that are nothing but addresses, each

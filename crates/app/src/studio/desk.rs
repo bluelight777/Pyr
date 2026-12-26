@@ -553,7 +553,11 @@ impl PyrApp {
                     ui.painter().add(egui::epaint::RectShape::filled(r, theme::r(12), Color32::WHITE).with_texture(tex, crate::plugins::ui::cover_uv(size, r.size())));
                 } else {
                     ui.painter().rect_filled(r, theme::r(12), theme::mix(theme::ELEV2(), theme::EMBER(), 0.2));
-                    sort_icon(ui.painter(), r.shrink(15.0), sort);
+                    if pyr_proto::made::ICONS.contains(&m.icon.as_str()) {
+                        super::little::icon(ui.painter(), r.shrink(15.0), &m.icon, theme::EMBER2());
+                    } else {
+                        sort_icon(ui.painter(), r.shrink(15.0), sort);
+                    }
                 }
                 ui.vertical(|ui| {
                     ui.add_space(6.0);

@@ -3,5 +3,7 @@
   "version": "1.0",
   "summary": "A poll button by the message box. Everyone votes with a click, right in the chat.",
   "author": "Firelit Games",
-  "uses": ["commands", "button", "chat"]
+  "uses": ["commands", "button", "chat"],
+  "icon": "poll",
+  "cover": "cover.webp"
 }

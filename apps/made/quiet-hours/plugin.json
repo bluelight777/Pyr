@@ -4,5 +4,7 @@
   "summary": "No message sounds while you sleep. Calls still ring, and so can a mention if you want.",
   "author": "Firelit Games",
   "uses": ["commands", "panel", "pings", "saves"],
-  "panel": "window"
+  "panel": "window",
+  "icon": "moon",
+  "cover": "cover.webp"
 }

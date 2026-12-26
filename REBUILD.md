@@ -697,6 +697,9 @@ only the first time, and adds to the Keeper's list after.
   what of Pyr they change lit up, and what they can and can't do beside them.
   - What's made is a list of its own in the Library's (`Library::made`, in `index4.json`): a Pyr from before reads the rest as it did. The Keeper on pyr.gg signs
     lists again, so **it has to be the new one first**, or it drops what it doesn't know of. Sent in, read by Firelit Games and listed as skins are.
+- **A poll in the chat** (`polls.rs`) is drawn as one, as the comp had it: a message that goes `📊 **question**`, then an answer a line after its number. Its votes
+  are the message's own reactions with those numbers, so an older Pyr shows the words with the numbers to press. The plugin presses all of them for whoever asked:
+  that's nobody's vote (theirs is when it's one alone).
 - The first things in it were made there: Trivia Night (played together in a call; its 112 questions were read through one by one), Polls, Remind Me and Quiet
   Hours. (Trivia Night by the Studio's own tools for an AI, with me at the AI's end of the line, by hand.)
 - What a critical reading of it found (Dec 24), each with a test where it could have one: a file called `App.json` gave an app the internet (Windows takes it for the same

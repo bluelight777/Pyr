@@ -268,12 +268,10 @@ impl PyrApp {
             return;
         }
         p.rect_filled(r, round, theme::mix(theme::ELEV2(), theme::EMBER(), 0.22));
-        let what = self.plugins.library.as_ref().and_then(|l| l.find_made(id)).map(|m| m.what).or(self.plugins.made.get(id).map(|m| m.what)).unwrap_or_default();
-        let inner = r.shrink(r.width() * 0.26);
-        match what {
-            pyr_proto::made::What::App => icons::window(p, inner, theme::EMBER2()),
-            pyr_proto::made::What::Plugin => icons::puzzle(p, inner, theme::EMBER2()),
-        }
+        let its = self.plugins.library.as_ref().and_then(|l| l.find_made(id)).map(|m| (m.what, m.manifest.icon.clone()));
+        let its = its.or_else(|| self.plugins.made.get(id).map(|m| (m.what, m.manifest.icon.clone())));
+        let (what, named) = its.or_else(|| self.apps.get(id).map(|a| (Default::default(), a.manifest.icon.clone()))).unwrap_or_default();
+        super::little::its_icon(p, r.shrink(r.width() * 0.26), what, &named, theme::EMBER2());
     }
 
     /// An app's page: its name, who's in it with me, and it.

@@ -145,7 +145,8 @@ impl PyrApp {
         }
         ui.separator();
         for (id, h) in all {
-            if crate::menu::item(ui, icons::puzzle, h.words.clone()).clicked() {
+            let icon = self.plugins.scripts.get(&id).map_or(icons::puzzle as crate::menu::Icon, |o| little::icon_named(&o.manifest.icon));
+            if crate::menu::item(ui, icon, h.words.clone()).clicked() {
                 let at = ui.input(|i| i.pointer.interact_pos()).unwrap_or(ui.min_rect().min);
                 let its = s.channel(m.channel_id).map_or_else(|| Place { me: st.my_name.clone(), server: s.info.name.clone(), channel: String::new() }, |c| place(st, s, c));
                 self.plugins.scripts.ask(&id, Request::Menu { id: h.id.clone(), message: told(s, m) }, From::Menu(at), its, Some((s.key.clone(), m.channel_id)));

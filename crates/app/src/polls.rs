@@ -194,7 +194,7 @@ impl PyrApp {
                     let fill = p.with_clip_rect(Rect::from_min_max(r.min, pos2(to, r.bottom())).intersect(p.clip_rect()));
                     fill.rect_filled(r, round, theme::EMBER().gamma_multiply(if chose || ahead { 0.36 } else { 0.2 } + 0.06 * hot));
                     if part < 0.995 {
-                        p.vline(to - 0.75, r.top()..=r.bottom(), Stroke::new(1.5f32, theme::EMBER().gamma_multiply(0.7)));
+                        p.vline(to - 0.5, r.top()..=r.bottom(), Stroke::new(1.0f32, theme::EMBER().gamma_multiply(0.35)));
                     }
                 }
                 if on > 0.0 {

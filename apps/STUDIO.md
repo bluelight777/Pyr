@@ -19,6 +19,10 @@ A folder with these, and whatever else it needs (scripts, styles, pictures, soun
   "kind": "game", "uses": ["call", "together", "saves", "sound"], "icon": "icon.png", "cover": "cover.webp" }
 ```
 
+`icon` is a square picture of its own, or the name of one of Pyr's, which is drawn in the colors of whatever skin's worn: `bell`,
+`book`, `chat`, `clock`, `dice`, `gear`, `globe`, `image`, `moon`, `music`, `pencil`, `people`, `play`, `poll`, `puzzle`, `smile` or `star`.
+`cover` is a picture about twice as wide as it's high, for its card in the Library.
+
 It runs in a page of its own inside Pyr. It can't see your files, your messages or the internet; what it can use, it says in
 `uses`, and gets as `pyr`:
 
@@ -57,7 +61,8 @@ one is it: send everything they'd need to go on, now and then.
 
 ## A plugin
 
-- `plugin.json`: what it is, as an app's, with `"panel": "side"`, `"channels"` or `"window"` if it has one.
+- `plugin.json`: what it is, as an app's, with `"panel": "side"`, `"channels"` or `"window"` if it has one. Its `cover` is a picture of
+  it at work, shown beside its switch. (Without one: Pyr's window, small, with what it changes lit up.)
 - `main.js`: a script that says what it adds. It isn't a page: there's no `document`, no timers and nothing that waits.
   Pyr asks, it answers.
 
@@ -80,7 +85,7 @@ pyr.on('post', (_, { question, answers }) => {
 |---|---|
 | (nothing) | `pyr.me` `{ name }`, `pyr.server` and `pyr.channel` (their names), `pyr.now`, `pyr.toast("…")` |
 | `commands` | `pyr.command(name, help, args => …)`: what it returns is sent as your message |
-| `button` | `pyr.button(name, { icon, tip }, () => widgets)`: a button by the message box, and what opens from it |
+| `button` | `pyr.button(name, { icon, tip }, () => widgets)`: a button by the message box, and what opens from it. (`icon`: one of the names above) |
 | `menu` | `pyr.menu(name, words, message => widgets)`: in a message's menu. It sees that message: `{ id, from, text, at }` |
 | `panel` | `pyr.panel("side", () => widgets)`: drawn again whenever something in it is pressed, or a timer rings |
 | `chat` | `pyr.say("text")`: writes as you, right after you've pressed something in it. `pyr.say("text", { react: ["1️⃣", "2️⃣"] })` puts those emoji under it, for everyone to press |

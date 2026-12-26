@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, Key, Layout, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2};
 use pyr_engine::state::AppState;
+use pyr_proto::made::What;
 use serde_json::{Value, json};
 
 use super::stage::Stage;
@@ -263,31 +264,46 @@ impl PyrApp {
     }
 }
 
-/// An icon a plugin asks for, by its name.
-pub fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
+/// The icon of something made here that has no picture for one: one of Pyr's own, if it names one, or its sort's.
+pub fn its_icon(p: &egui::Painter, r: Rect, what: What, named: &str, c: Color32) {
+    match what {
+        _ if pyr_proto::made::ICONS.contains(&named) => icon(p, r, named, c),
+        What::App => icons::window(p, r, c),
+        What::Plugin => icons::puzzle(p, r, c),
+    }
+}
+
+/// One of Pyr's own icons, by its name ([`pyr_proto::made::ICONS`]): what draws it. One nobody knows is a piece of a puzzle.
+pub fn icon_named(name: &str) -> crate::menu::Icon {
     match name {
-        "poll" | "bars" => {
+        "poll" | "bars" => |p, r, c| {
             for (i, h) in [0.55, 1.0, 0.75].into_iter().enumerate() {
                 let w = r.width() / 4.2;
                 let x = r.left() + i as f32 * (r.width() - w) / 2.0;
                 p.rect_filled(Rect::from_min_max(pos2(x, r.bottom() - h * r.height()), pos2(x + w, r.bottom())), theme::r(1), c);
             }
-        }
-        "bell" => icons::bell(p, r, c),
-        "clock" => icons::clock(p, r, c),
-        "globe" => icons::globe(p, r, c),
-        "star" => icons::star(p, r, c, true),
-        "people" => icons::people(p, r, c),
-        "pencil" => icons::pencil(p, r, c),
-        "play" => icons::play(p, r, c),
-        "image" => icons::image(p, r, c),
-        "chat" => icons::chat(p, r, c),
-        "book" => icons::book(p, r, c),
-        "smile" => icons::smile(p, r, c),
-        "gear" => icons::gear(p, r, c),
-        "music" => icons::waveform(p, r, c),
-        _ => icons::puzzle(p, r, c),
+        },
+        "bell" => icons::bell,
+        "book" => icons::book,
+        "chat" => icons::chat,
+        "clock" => icons::clock,
+        "dice" => icons::dice,
+        "gear" => icons::gear,
+        "globe" => icons::globe,
+        "image" => icons::image,
+        "moon" => icons::moon,
+        "music" => icons::waveform,
+        "pencil" => icons::pencil,
+        "people" => icons::people,
+        "play" => icons::play,
+        "smile" => icons::smile,
+        "star" => |p, r, c| icons::star(p, r, c, true),
+        _ => icons::puzzle,
     }
+}
+
+pub fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
+    icon_named(name)(p, r, c);
 }
 
 /// Draws what a plugin asked for. `values`: what's in its boxes and switches; `events`: what was pressed or changed.
@@ -502,5 +518,33 @@ mod tests {
         let (values, did) = shown(vec![egui::Event::Text("lost".into())], false);
         assert!(did.is_empty());
         assert_eq!(values.values().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), ["Friday", "Saturday", "Game night?"]);
+    }
+
+    /// Each of Pyr's own icons that a manifest can name is there to be drawn, and none of them comes out as the one for a name nobody knows.
+    #[test]
+    fn every_icon_that_can_be_named_is_drawn() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let drawn = |name: &str| {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                icon(&ctx.debug_painter(), Rect::from_min_size(pos2(10.0, 10.0), vec2(24.0, 24.0)), name, Color32::WHITE);
+            });
+            // (Where each is on the picture they're all kept on; or, one that's drawn out of bars, those.)
+            out.shapes
+                .iter()
+                .map(|s| match &s.shape {
+                    egui::Shape::Mesh(m) => format!("{:?}", m.vertices.iter().map(|v| (v.uv.x.to_bits(), v.uv.y.to_bits())).collect::<Vec<_>>()),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let _ = drawn("puzzle");
+        let unknown = drawn("nobody-knows-this-one");
+        assert_eq!(unknown, drawn("puzzle"));
+        for name in pyr_proto::made::ICONS.iter().filter(|n| **n != "puzzle") {
+            let its = drawn(name);
+            assert!(!its.is_empty(), "{name}");
+            assert_ne!(its, unknown, "{name}");
+        }
     }
 }

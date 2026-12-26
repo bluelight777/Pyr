@@ -24,6 +24,8 @@ const OURS: &[(&str, bool, &[u8])] = &[
     ("chimbrowser", false, include_bytes!("../../assets/covers/chimbrowser.webp")),
     (CASINO_ID, true, include_bytes!("../../assets/casino/tile-phoenix.webp")),
 ];
+/// And the ones that are add-ons in Rust, each at work. (What's made in the Studio brings its own.)
+const PLUGINS: &[(&str, &[u8])] = &[("dice", include_bytes!("../../assets/covers/dice.webp"))];
 /// The one across the top.
 const FEATURED: &str = "hearthbound";
 /// So long after a version's been put up it says so.
@@ -696,7 +698,9 @@ impl PyrApp {
             return;
         }
         let (c, u) = (theme::BODY(), |k: &str| p.m.uses(k));
-        if u("pings") {
+        if pyr_proto::made::ICONS.contains(&p.m.icon.as_str()) {
+            crate::studio::little::icon(&painter, r, &p.m.icon, c);
+        } else if u("pings") {
             icons::bell(&painter, r, c);
         } else if u("button") {
             icons::plus(&painter, r, c, 2.0);
@@ -787,10 +791,14 @@ impl PyrApp {
             byline(ui, r.left_center(), who, 14.0, theme::MUTED(), is_ours(who));
             painter.text(r.right_center(), Align2::RIGHT_CENTER, format!("Version {}", p.m.version), theme::font(13.5), theme::DIM());
             ui.add_space(4.0);
-            let (pic, _) = ui.allocate_exact_size(vec2(w, (w * 0.5).min(200.0)), Sense::hover());
-            painter.rect_filled(pic, theme::r(10), theme::mix(theme::SIDE(), Color32::BLACK, 0.18));
-            let h = pic.height() - 40.0;
-            super::places::lit(&painter, Rect::from_center_size(pic.center(), vec2((h * 1.62).min(w - 40.0), h)), &p.m.parts());
+            // (Twice as wide as it's high, and no bigger than it needs to be under a plugin in a narrow window.)
+            let wide = w.min(460.0);
+            let (pic, _) = ui.allocate_exact_size(vec2(wide, wide * 0.5), Sense::hover());
+            if !self.plug_cover(&painter, p, pic) {
+                painter.rect_filled(pic, theme::r(10), theme::mix(theme::SIDE(), Color32::BLACK, 0.18));
+                let h = pic.height() - 40.0;
+                super::places::lit(&painter, Rect::from_center_size(pic.center(), vec2((h * 1.62).min(wide - 40.0), h)), &p.m.parts());
+            }
             ui.label(RichText::new("Lit up: what it adds to Pyr").font(theme::font(14.0)).color(theme::EMBER2()));
             ui.add(egui::Label::new(RichText::new(&p.m.summary).color(theme::BODY())).wrap());
             let (can, cant) = p.m.says(What::Plugin);
@@ -812,6 +820,16 @@ impl PyrApp {
                 ui.add(egui::Label::new(RichText::new(&p.review).font(theme::font(13.0)).color(theme::DIM())).wrap());
             }
         });
+    }
+
+    /// A picture of it at work, if it has one.
+    fn plug_cover(&mut self, painter: &egui::Painter, p: &Plug, r: Rect) -> bool {
+        let (ctx, side) = (painter.ctx().clone(), super::ui::picture_side(painter.ctx(), r.size()));
+        let ours = PLUGINS.iter().find(|o| o.0 == p.id && p.addon.is_some()).map(|o| pyr_engine::files::Kept::from(std::sync::Arc::new(o.1.to_vec())));
+        let its = ours.or_else(|| self.plugins.icons.get(&format!("cover:{}", p.id)).filter(|_| p.made.is_some()).map(|h| h.for_side(side)));
+        let Some((tex, size)) = its.and_then(|b| self.images.get(&ctx, &format!("plug-cover:{}:{side}", p.key()), Some(b), side).frame(0.0)) else { return false };
+        painter.add(egui::epaint::RectShape::filled(r, theme::r(10), Color32::WHITE).with_texture(tex, cover_uv(size, r.size())));
+        true
     }
 
     fn plug_buttons(&mut self, ui: &mut egui::Ui, p: &Plug, acts: &mut Vec<Act>) {

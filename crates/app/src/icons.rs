@@ -633,6 +633,16 @@ pub fn tick(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "tick", c);
 }
 
+/// A moon: what keeps quiet at night.
+pub fn moon(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "moon", c);
+}
+
+/// A die.
+pub fn dice(p: &Painter, r: Rect, c: Color32) {
+    put(p, mid(r), "dice", c);
+}
+
 /// A tick in a circle (a finished step).
 pub fn done(p: &Painter, r: Rect, c: Color32) {
     put(p, mid(r), "disc", c);
