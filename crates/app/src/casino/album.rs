@@ -82,7 +82,10 @@ pub fn card(p: &Painter, r: Rect, who: &'static Avatar, finish: Finish, t: f32, 
     look::rim(p, win, 6.0 * k, 1.0 * k.max(0.7), |_, out, _| if finish == Finish::Plain { mix(rgb(24, 16, 16), rgb(150, 116, 88), 0.5 + 0.5 * out.y) } else { mix(rgb(70, 46, 16), Color32::WHITE, 0.30 + 0.30 * out.y) });
     // Who they are, and where from.
     let mid = r.center().x;
-    let name = fitted(p, who.name, theme::bold_font(15.0 * k), ink, r.width() - 2.0 * rim, 1);
+    // (All of their name, a little smaller if it's long: "The Bounty …" was on his card.)
+    let full = p.layout_no_wrap(who.name.into(), theme::bold_font(15.0 * k), ink).size().x;
+    let size = 15.0 * k * ((r.width() - 2.0 * rim) / full.max(1.0)).min(1.0);
+    let name = p.layout_no_wrap(who.name.into(), theme::bold_font(size), ink);
     p.galley(pos2(mid - name.size().x / 2.0, win.bottom() + 13.5 * k - name.size().y / 2.0), name, ink);
     let from = who.set.map_or("The house", |s| SETS[s as usize].name);
     let from = fitted(p, from, theme::font(11.5 * k), ink, r.width() - 2.0 * rim, 1);
