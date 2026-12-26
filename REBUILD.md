@@ -784,6 +784,24 @@ only the first time, and adds to the Keeper's list after.
     note that it did, and when its certificate is near its end; what's taken off the list while Claude reads stays off; a list longer than Pyr reads never goes up.
   - An app that empties its tab's store went back to what it had saved an hour before; one whose saves couldn't be read for a moment began with nothing, and saved that over them
     (`running::Saves`); one that loads itself again was said to be in a loop; its console was full after 200 lines, for good.
+- What a seventh outside reader found (Dec 26, 8:53 AM, of whoever makes one using it), each followed through the code first:
+  - **Undo** (`Project::keep`, `back`, `on`; `stage`: `way`, `handed`, `kept`): each piece of an AI's work has a way back of its own, and so has what the person changes between two of them.
+    What they had saved comes back with a step only where that step's version has run on it, in the last ten minutes: also what the plugin that's on in their own Pyr has, with its timers.
+    What's undone saves nothing more (`Running::hold`, `AddOn::hold`), and an Undo that can't be done leaves all of it going on.
+  - An AI's press right after it had written was in the person's own app, which ran on till the new one had begun, and was saved (`Stage::put_apart` waits; `Through::does` refuses).
+  - The version that's on in one's own Pyr is put by as it starts (`own.version.json`) and goes on at Pyr's next start, whatever half of the next is in the project; the newest one is on
+    after each change, the first start after opening too (`studio::begun`), and once (`own_turns`, `only_one`).
+  - The Keeper told a full disk from what doesn't build by the words, the compiler's too: `compile_error!("no space left")` was built every minute (`build::Machines`).
+- What's typed in a file that's open was replaced by what had been read of it before that was written, now and then (its test failed one time in fifteen, on Windows alone; `Studio::writes`).
+- **A third AI that had never seen it made a skin** (Dec 26, 8:50 AM): "A night in the mountains, dark blue, with a green glow." It painted a mountain range under northern lights with a
+  program of its own, and then "a little cabin in the valley, with a warm light in its window". What it was missing, and has now:
+  - A picture had to be typed, 220,000 letters of base64. `studio_write` takes `svg` (`studio/draw.rs`: a sealed page of Pyr's draws it, with blurs and turbulence and all that a browser
+    can, so an AI with nothing but words can make one too), or `file`, what a program of the AI's has left in `<project>.in` (`Project::handed_in`; nothing else of the PC's is read).
+  - What can hardly be read over a skin's picture is said, on the desk too (`skins::over_its_picture`): the colors were only judged against the chat's own.
+  - The guide to skins says what's different in the Studio, how a picture is fitted and mixed; each file that's written is said to have been looked over; an empty wait says whether the
+    person has the Studio before them (`Now::seen`); and `studio_open` says what was said last.
+  - Not there: a close-up, the visualizer in the little Pyr, a color for code.
+- What's on (the members' button, a voice panel's) was Campfire's brown in every skin (`theme::lit`).
 - **In a window as small as it gets, and in a very wide one** (Dec 26; `960 x 600` in the Terminal skin, whose letters are the widest, and `2533 x 1400`): what's said of a thing
   stays in its card (`shelf::byline`, `few_lines`), an AI's line gives its name where there's no room for more, a scroll bar has a strip of its own (`desk::scrolls`), and the
   featured game's picture is drawn no bigger than it is (`FEATURED_WIDE`): two and a half times over, it was a blur with the top of a house in it.
