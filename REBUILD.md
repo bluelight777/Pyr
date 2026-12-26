@@ -752,7 +752,7 @@ only the first time, and adds to the Keeper's list after.
   tonight?" gives way to a table that opens by itself, as a tournament starts. Omaha's cards on a small page never lose their corner under the next one
   (`cards::face_seen`); Ember Dragon's Fairness is clear of its reels on a quarter of the page.
 
-0.16.31 (begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
+0.16.31 (published Dec 25, 10:50 PM, built from 9739c9f; begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
 - **The front seat's the control room's to give** (`CmsReq::Face`, `ToApp::Lobby::face`, `FRONT_SEAT_FEATURE`, `cms_face`). The Salamander was made the casino's face
   by a release (0.16.30), and Blue: "You're telling me it takes you about 1 hour to move one character around?" Whoever's picked there is in the middle of the
   Poker Room for everybody on the server who hasn't picked a character of their own, within seconds. Nobody picked, or
