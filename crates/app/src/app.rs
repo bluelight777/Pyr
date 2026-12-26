@@ -1670,8 +1670,8 @@ impl PyrApp {
         if let Some(left) = self.images.play_on(pass) {
             eframe::again::at(crate::images::next_beat(left));
         }
-        // (The casino's emotes have another on every beat.)
-        if crate::casino::emotes::shown(pass) {
+        // (The casino's emotes have another on every beat. With another window in front they go by the page's own thirty a second: a game that's played has better use for the rest.)
+        if self.ui.anim_on && crate::casino::emotes::shown(pass) {
             eframe::again::at(crate::images::next_beat(Duration::from_millis(1)));
         }
     }
