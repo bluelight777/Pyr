@@ -422,7 +422,7 @@ fn prizes(p: &egui::Painter, r: Rect, buy_in: u64, lit: Option<(u32, f32)>) {
         p.text(pill.center(), Align2::CENTER_CENTER, format!("{m}×"), theme::display_font("anton", 17.0 * z), Color32::WHITE.gamma_multiply(quiet));
         let often = p.text(pos2(row.right() - 9.0 * z, row.center().y), Align2::RIGHT_CENTER, how_often(*weight), theme::font(14.0 * z), col::MUTED.gamma_multiply(quiet));
         let chips = buy_in * *m as u64;
-        let words = if chips >= 10_000_000 { super::cards::chips_short(chips) } else { chips_text(chips) };
+        let words = if chips >= 1_000_000 { super::cards::chips_short(chips) } else { chips_text(chips) };
         let much = crate::casino::lobby::fitted(p, &words, theme::bold_font(17.0 * z), col::GOLD2.gamma_multiply(quiet), often.left() - pill.right() - 20.0 * z, 1);
         p.galley(pos2(pill.right() + 12.0 * z, row.center().y - much.size().y / 2.0), much, col::GOLD2);
     }
@@ -968,9 +968,10 @@ pub fn boom(p: &egui::Painter, area: Rect, c: Pos2, a: f32, t: f32) {
     if let Some(film) = pics::tex(&ctx, "bomb-bang", 0) {
         let (cols, rows) = FILM;
         let at = film_at(t);
-        let thin = 1.0 - rise::sm((t - 1.5) / 1.2);
-        let r = Rect::from_center_size(c, vec2(a, a) * 2.5);
-        for (i, solid) in [(at.floor() as usize, 1.0 - at.fract()), (at.floor() as usize + 1, at.fract())] {
+        let thin = 1.0 - rise::sm((t - 1.15) / 1.15);
+        let r = Rect::from_center_size(c, vec2(a, a) * 2.2);
+        // (The next one coming up over the one before, that's there whole till it has: each half there, the table was to be seen through the fire.)
+        for (i, solid) in [(at.floor() as usize, 1.0), (at.floor() as usize + 1, at.fract())] {
             if i < cols * rows && solid * thin > 0.01 {
                 // (Not to its picture's very edge, or a line of the next one's in it.)
                 let cell = vec2(1.0 / cols as f32, 1.0 / rows as f32);
@@ -1011,7 +1012,7 @@ pub fn boom(p: &egui::Painter, area: Rect, c: Pos2, a: f32, t: f32) {
 /// What a bang left on the cloth, for as long as the game goes on after it.
 pub fn scorch(p: &egui::Painter, c: Pos2, a: f32, b: f32) {
     if let Some(t) = pics::tex(p.ctx(), "bomb-scorch", 0) {
-        p.image(t.id(), Rect::from_center_size(c, vec2(a * 1.5, b * 1.62)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+        p.image(t.id(), Rect::from_center_size(c, vec2(a, b) * 1.90), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
     }
 }
 

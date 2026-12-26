@@ -382,9 +382,9 @@ pub fn draw(p: &egui::Painter, ctx: &egui::Context, area: Rect, cel: &Celebratio
     q.set_opacity(q.opacity() * a);
     let gleam = (t - end - 0.1) / 0.9;
     look::metal(&q, pos2(c.x, ay), Align2::CENTER_CENTER, &chips_text(amount), theme::display_font("anton", (76.0 * s).round()), &look::GOLD, 0.9, (0.0..1.0).contains(&gleam).then_some(gleam));
-    q.text(pos2(c.x, c.y + area.height() * 0.347), Align2::CENTER_CENTER, format!("{} your bet", times(x100)), theme::display_font("bebas", (28.0 * s).round()), super::mix(line, Color32::WHITE, 0.25));
+    q.text(pos2(c.x, c.y + area.height() * 0.356), Align2::CENTER_CENTER, format!("{} your bet", times(x100)), theme::display_font("bebas", (28.0 * s).round()), super::mix(line, Color32::WHITE, 0.25));
     let hint = if t < end { "click to skip" } else { "click to carry on" };
-    p.text(pos2(c.x, c.y + area.height() * 0.382), Align2::CENTER_CENTER, hint, theme::font(13.5 * s), faded(Color32::from_gray(0xc8), 0.75 * a));
+    p.text(pos2(c.x, c.y + area.height() * 0.394), Align2::CENTER_CENTER, hint, theme::font(13.5 * s), faded(Color32::from_gray(0xc8), 0.75 * a));
 
     // Lightning as Mythic comes and as a Mythic or a jackpot lands.
     if wheel {
