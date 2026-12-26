@@ -529,10 +529,14 @@ impl<'a> Keeper<'a> {
                     let building = e.is::<build::Machines>();
                     if building || e.is::<review::Dropped>() {
                         let l = self.later.entry(id).or_default();
+                        // (A trouble of another kind starts from the beginning.)
+                        if l.building != building {
+                            *l = Later { building, ..Default::default() };
+                        }
                         l.times += 1;
-                        (l.wait, l.building) = ((1 << (l.times - 1).min(6)).min(60), building);
                         // (Three hours of it: something between here and Claude cuts it off each time. It was asked about every hour for good, and maybe paid for.)
                         l.given_up = !building && l.times >= CUT_OFF;
+                        l.wait = if l.given_up { 1 } else { (1 << (l.times - 1).min(6)).min(60) };
                     } else {
                         self.later.remove(&id);
                         // (Claude had said yes to it, and it couldn't be put up.)

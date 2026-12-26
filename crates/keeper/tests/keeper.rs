@@ -879,12 +879,21 @@ fn whats_the_machines_trouble_isnt_the_authors() {
 /// one that isn't built in all the time there is is a person's to look at, after a few times.
 #[test]
 fn nothing_costs_more_than_it_has_to() {
-    use pyr_keeper::{build::TooMuch, review::Dropped};
+    use pyr_keeper::build::{Machines, TooMuch};
+    use pyr_keeper::review::Dropped;
     struct Counts(std::cell::Cell<u32>, bool);
     impl Builder for Counts {
         fn build_addon(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
             self.0.set(self.0.get() + 1);
             if self.1 { Err(TooMuch("it took longer than 600 seconds".into()).into()) } else { FakeBuild.build_addon(files) }
+        }
+    }
+    /// No room to build it in, seven times over; then there is.
+    struct NoRoom(std::cell::Cell<u32>);
+    impl Builder for NoRoom {
+        fn build_addon(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+            self.0.set(self.0.get() + 1);
+            if self.0.get() <= 7 { Err(Machines("no room".into()).into()) } else { FakeBuild.build_addon(files) }
         }
     }
     struct Cut(std::cell::Cell<u32>);
@@ -919,9 +928,15 @@ fn nothing_costs_more_than_it_has_to() {
     // And a line that goes down every time isn't asked about for good.
     let last = submit(&db, &mara, "Dice", "addon", "1.2.0", first, of("1.2.0", b"// v1\n// faster still\n"));
     let cut = Cut(Default::default());
-    passes(&cut, false, 400);
+    passes(&cut, false, 126);
     let (s, note) = status(&db, last);
     assert!(cut.0.get() == 8 && s == SubmissionStatus::New && note.contains("the line to Claude went down each time"), "{} {s:?} {note}", cut.0.get());
+    // (Eight times the line: what else was in the way before doesn't count towards it.)
+    let after = submit(&db, &mara, "Dice", "addon", "1.3.0", first, of("1.3.0", b"// v1\n// and faster\n"));
+    let (cut, room) = (Cut(Default::default()), NoRoom(Default::default()));
+    let mut k = Keeper::new(cfg.clone(), &cut, &room).unwrap();
+    (0..260).for_each(|_| _ = k.pass().unwrap());
+    assert!((room.0.get(), cut.0.get()) == (8, 8) && status(&db, after).1.contains("the line to Claude went down each time"), "{} {} {:?}", room.0.get(), cut.0.get(), status(&db, after));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
