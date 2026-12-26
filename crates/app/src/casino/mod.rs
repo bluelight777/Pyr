@@ -396,6 +396,11 @@ impl CasinoUi {
         }
     }
 
+    /// The house said no: a table I asked for isn't coming, and I'm at whichever there is. (Blackjack's page and dominó's stood there empty for five seconds, seating me at it.)
+    pub fn no_new_table(&mut self) {
+        (self.bjt.follow_new, self.domt.follow_new) = (None, None);
+    }
+
     pub fn busy(&self) -> bool {
         self.pending.is_some_and(|t| t.elapsed() < Duration::from_secs(10))
     }
@@ -909,7 +914,7 @@ impl PyrApp {
         // (A slot at rest has its own lights and embers to show: it's drawn twice as often as a table.)
         let still = if matches!(game, Game::Slots | Game::Reels | Game::Dragon) { Duration::from_millis(33) } else { pace::PACE };
         let going = self.poker.casino.busy() || !self.poker.casino.sounds.is_empty();
-        ui.ctx().request_repaint_after(if going { pace::QUICK } else { self.ui.stirred.next(Instant::now(), pace::QUICK, still) });
+        pace::ask(ui.ctx(), if going { pace::QUICK } else { self.ui.stirred.next(Instant::now(), pace::QUICK, still) });
     }
 
     /// Hands a finished round to its game's table to animate. The balance shows the bet taken

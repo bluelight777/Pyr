@@ -594,7 +594,7 @@ impl PyrApp {
         });
         // (The fires burn, the sparks go up.)
         if self.ui.anim_on {
-            ui.ctx().request_repaint_after(super::pace::PACE);
+            super::pace::ask(ui.ctx(), super::pace::PACE);
         }
     }
 
@@ -1128,7 +1128,7 @@ impl PyrApp {
             }
             // (Only while there's something that moves: a fire, a light, a ring that isn't still.)
             if anim {
-                ui.ctx().request_repaint_after(super::pace::PACE);
+                super::pace::ask(ui.ctx(), super::pace::PACE);
             }
         });
         if !open && !self.poker.casino.store.just_up(Instant::now()) {

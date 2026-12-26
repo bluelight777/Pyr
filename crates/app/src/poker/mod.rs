@@ -421,6 +421,7 @@ impl PyrApp {
                 self.engine.clear_poker_error(&s.key);
                 // (What was asked for isn't coming.)
                 (self.poker.opening, self.poker.awaiting_new, self.poker.sit_soon) = (None, None, false);
+                self.poker.casino.no_new_table();
                 // (Whichever page asked for it.)
                 self.nothing_new_is_coming();
             }
@@ -667,7 +668,7 @@ impl PyrApp {
         }
         // (Its light's seen moving, see `poker_page`.)
         if self.ui.anim_on {
-            ctx.request_repaint_after(crate::casino::pace::PACE);
+            crate::casino::pace::ask(&ctx, crate::casino::pace::PACE);
         }
         let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(page));
         let mut scroll = egui::ScrollArea::vertical().id_salt(("casino-page", self.poker.tab as u8)).auto_shrink([false, false]);

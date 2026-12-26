@@ -293,7 +293,7 @@ impl PyrApp {
                 self.ui.glide.here(ui, "album");
             });
             if self.ui.anim_on {
-                ctx.request_repaint_after(super::pace::PACE);
+                super::pace::ask(ctx, super::pace::PACE);
             }
         });
         if !shut {

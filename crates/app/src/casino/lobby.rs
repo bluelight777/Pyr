@@ -532,7 +532,7 @@ impl PyrApp {
             }
             // (The light behind the medal, and the spark at the end of the bar.)
             if self.ui.anim_on {
-                ctx.request_repaint_after(PACE);
+                super::pace::ask(&ctx, PACE);
             }
         });
     }

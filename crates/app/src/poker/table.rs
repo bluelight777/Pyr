@@ -745,7 +745,7 @@ impl PyrApp {
         // (Chips on their way, cards being dealt and a win ask for their own frames; somebody all in has a fire going.)
         let burning = v.seats.iter().flatten().any(|s| s.all_in && !s.folded);
         let quick = Duration::from_millis(33);
-        ui.ctx().request_repaint_after(self.ui.stirred.next(Instant::now(), quick, if burning { quick } else { crate::casino::pace::PACE }));
+        crate::casino::pace::ask(ui.ctx(), self.ui.stirred.next(Instant::now(), quick, if burning { quick } else { crate::casino::pace::PACE }));
         let full = ui.max_rect();
         let p = ui.painter().clone();
         // The bar along the top: the table, what it plays, the checks, and leaving.
@@ -1681,6 +1681,11 @@ impl PyrApp {
         // Right-click anyone (a bot too): hands played, won, and their last hands.
         if hit.secondary_clicked() {
             self.engine.poker(&s.key, ToServer::Player { table: v.id, seat: i });
+            // (It says what they've won, and how: with everybody all in it comes once the board's down, and opened by itself then, out of nowhere.)
+            if s.poker.held.get(&v.id).is_some_and(|q| !q.is_empty()) {
+                let news = crate::casino::news::News::new(crate::casino::news::Kind::Said, "Everyone's all in", "Their hands and history come once the board is down");
+                self.poker.news.tell(news, Duration::ZERO);
+            }
         }
     }
 
@@ -2350,7 +2355,7 @@ impl PyrApp {
 
     /// Emotes, big over the face of whoever sent them (a sticker, or an older Pyr's emoji).
     fn emotes(&self, p: &egui::Painter, ctx: &egui::Context, lay: &Layout, t: &TableLive) {
-        for (seat, e, at) in t.emotes.iter().filter(|w| w.0 < lay.n) {
+        for (seat, e, at) in crate::casino::emotes::newest(&t.emotes, |w| w.0).filter(|w| w.0 < lay.n) {
             let came = crate::casino::emotes::came(*seat, *at);
             crate::casino::emotes::pop(p, ctx, e, came, lay.seat(*seat) + vec2(0.0, -34.0 * lay.k), ago(*at), 120.0 * lay.k);
         }

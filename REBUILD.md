@@ -682,8 +682,17 @@ only the first time, and adds to the Keeper's list after.
   - H.264 has no way to be seen through, so a picture of a reel has how much of each dot there is under its colours. OpenH264 makes one in under a millisecond, on a
     thread of the reel's own, a frame ahead of its being drawn. One reel has them all small (the menu), one has the bar's, and each that's sent has its own, big, from
     its beginning. Two and a half seconds off the screen, a reel's gone.
-  - A screen's frames aren't quite even, and a picture is only two of them long at a hundred and twenty a second: `Beat` goes on by how long frames have been taking and
-    leans to the clock, so each is up for as long as the next.
+  - A screen's frames aren't quite even, and a picture is only two of them long at a hundred and twenty a second: `Beat` goes on by how long frames have been taking,
+    leans to the clock, and is put off by some thousandths of a second where frames come just as a picture changes, so each is up for as long as the next (tried at 60,
+    59.94, 100, 119.88, 120, 144, 165 and 240 a second, wherever in a picture the frames fall).
+  - What an outside reader found in them (Dec 26, before they'd gone out). All the films went by one clock: the menu's was a hundred pictures in as it was opened, all
+    of them to be made before there was anything in it, and it stood there with thirty-two empty boxes. One that goes round has a time of its own (`Round`): opened it
+    begins with its first picture, shut it's where it was, and one that isn't made in time goes a little slower, where it had fallen further behind with each. A crowd:
+    nine people who all had something to say were near thirty films at once, each with a texture made anew for every picture; only the last of each person's is up now
+    (`newest`), and a film's gone half a second after it. And a table at rest was laid out sixty times a second for the bar's little faces: those are moved on where the
+    window's painted again as it was (`emotes::play_on`, `eframe::again`), and the page is laid out thirty times a second as before, on the same beat (`pace::ask`).
+    So is every page at rest: four of them side by side, each at its own time, had the window laid out seventy times a second where thirty would do; and a staff title's
+    light, which asked for a frame as soon as the screen could have one, kept its table from ever coming to rest.
   - `dev_film.rs` (development builds) films the window at its own speed: from outside it came to twenty pictures a second.
 - **The casino's store** (`pyr_poker::store`, the server's `poker::store`, `casino::store`). Blue, Dec 24: "Pyr Casino needs a store to sell chips, cards packs,
   and whatever we can reasonably monetize on within the casino look at this with your game dev skills and use your marketing skills too"; "Add a new currency,
@@ -758,6 +767,9 @@ only the first time, and adds to the Keeper's list after.
   - What an all-in comes to is told when its board has been shown (`keep_quiet`): "10,250 at tables" was in the lobby beside it, and the hand under "Last hands
     here", with the flop still to come. A Bomb Pot's pick is told once the wheel's stopped (`bomb::picked`), which goes by the house's clock (`house_ms`); its bang's for
     whoever saw it burn; and whoever won, their name fits the page.
+- **And in what was mended last** (Dec 26): the bang could be missed by whoever sat there watching, since it went by a clock and the news of it waits for an all-in's board:
+  it's for whoever drew the fuse a moment before (`BombFx::bangs`). A new blackjack or dominó table the house said no to was waited for all the same, for five seconds
+  (`no_new_table`). Somebody's hands and history, asked for with everybody all in, come once the board's down, and it says so.
 - **And a fourth** (Dec 25, 11:38 PM), who stopped the release: chips put down, a click on a text channel (that leaves the table), and back at it, and an honest
   round somebody else had played on was called wrong. The view that says my seat's gone was dropped with the rest of what's said of a table I've left; it's taken
   in now (`PokerState::away`). And older things the same reader found: at craps my chips ride from roll to roll and my seed didn't, so the house alone had

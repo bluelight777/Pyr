@@ -38,8 +38,8 @@ struct Desk {
 struct On {
     /// The picture that's wanted, counting on from round to round.
     want: Option<u64>,
-    /// One that's made and hasn't been taken: four bytes a dot (red, green and blue, dimmed by how much is there, and that).
-    ready: Option<Vec<u8>>,
+    /// One that's made and hasn't been taken, and which: four bytes a dot (red, green and blue, dimmed by how much is there, and that).
+    ready: Option<(u64, Vec<u8>)>,
     /// Room for the next.
     spare: Option<Vec<u8>>,
     over: bool,
@@ -77,24 +77,27 @@ impl Reel {
         (at.max(0.0) / self.long * self.pictures as f64) as u64
     }
 
-    /// Picture `n` is wanted. If one's been made since this was last asked, `show` is given it (most often the one that was wanted then). Whether anything's to be
-    /// had of this film at all.
-    pub fn want(&self, n: u64, show: impl FnOnce(&[u8])) -> bool {
+    /// Picture `n` is wanted: it's there to be taken in a moment.
+    pub fn want(&self, n: u64) {
         let mut on = self.desk.on.lock();
-        if on.failed {
-            return false;
-        }
         if on.want != Some(n) {
             on.want = Some(n);
             self.desk.bell.notify_one();
         }
-        let made = on.ready.take();
-        drop(on);
-        if let Some(made) = made {
-            show(&made);
-            self.desk.on.lock().spare = Some(made);
-        }
-        true
+    }
+
+    /// If one's been made since this was last asked, `show` is given it. Which it is.
+    pub fn take(&self, show: impl FnOnce(&[u8])) -> Option<u64> {
+        let made = self.desk.on.lock().ready.take();
+        let (n, made) = made?;
+        show(&made);
+        self.desk.on.lock().spare = Some(made);
+        Some(n)
+    }
+
+    /// Nothing's to be had of this film (any more).
+    pub fn failed(&self) -> bool {
+        self.desk.on.lock().failed
     }
 }
 
@@ -161,7 +164,7 @@ fn run(film: &'static [u8], track: &Track, desk: &Desk) {
             dec.reuse(p.i420);
             let mut on = desk.on.lock();
             // (One nobody's taken gives its room back.)
-            if let Some(old) = on.ready.replace(rgba) {
+            if let Some((_, old)) = on.ready.replace((want, rgba)) {
                 on.spare = Some(old);
             }
         }
@@ -207,14 +210,14 @@ mod tests {
     /// Picture `n` as it's drawn.
     fn picture(reel: &Reel, n: u64) -> Vec<u8> {
         let t0 = Instant::now();
-        // (What was made before this was asked for is somebody else's.)
-        reel.want(n, |_| ());
+        reel.want(n);
         loop {
+            // (What was made before this was asked for is somebody else's.)
             let mut got = None;
-            assert!(reel.want(n, |p| got = Some(p.to_vec())), "it can't be played");
-            if let Some(p) = got {
-                return p;
+            if reel.take(|p| got = Some(p.to_vec())) == Some(n) {
+                return got.unwrap();
             }
+            assert!(!reel.failed(), "it can't be played");
             assert!(t0.elapsed() < Duration::from_secs(20), "no picture {n}");
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -258,5 +261,9 @@ mod tests {
     #[test]
     fn a_film_thats_no_reel() {
         assert!(Reel::open(b"nothing of the kind").is_err());
+        // (And of one that's cut off there's as much as there is, and then it's said that there's no more.)
+        let whole = Reel::open(TWO).unwrap();
+        assert!(!whole.failed());
+        assert_eq!(whole.take(|_| panic!("nothing was asked for")), None);
     }
 }

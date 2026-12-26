@@ -71,7 +71,7 @@ pub struct DomTableUi {
     asked: Option<Instant>,
     watch_asked: Option<Instant>,
     /// A table I opened: the newest table (above this id) is the one to go to, once it's here. (Asked for when.)
-    follow_new: Option<(u64, Instant)>,
+    pub(super) follow_new: Option<(u64, Instant)>,
     /// The one I went to so, and when: the list of them hasn't got it for a moment yet.
     opened: Option<(u64, Instant)>,
     /// "+ New table"'s menu, open.

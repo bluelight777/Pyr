@@ -1670,6 +1670,10 @@ impl PyrApp {
         if let Some(left) = self.images.play_on(pass) {
             eframe::again::at(crate::images::next_beat(left));
         }
+        // (The casino's emotes have another on every beat.)
+        if crate::casino::emotes::shown(pass) {
+            eframe::again::at(crate::images::next_beat(Duration::from_millis(1)));
+        }
     }
 }
 
@@ -1694,7 +1698,9 @@ impl eframe::App for PyrApp {
         }
         self.move_meters();
         self.move_noise();
-        self.play_pictures(ctx.cumulative_pass_nr().wrapping_sub(1));
+        let laid_out = ctx.cumulative_pass_nr().wrapping_sub(1);
+        crate::casino::emotes::play_on(laid_out);
+        self.play_pictures(laid_out);
         true
     }
 
@@ -2192,10 +2198,10 @@ impl eframe::App for PyrApp {
             if self.poker.open.is_none() && self.poker.rested.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
                 self.poker.rested = Some(Instant::now());
                 crate::casino::pics::rest();
-                crate::casino::emotes::rest();
                 crate::casino::sharp::rest();
                 crate::poker::cast::rest();
             }
+            crate::casino::emotes::rest();
             crate::casino::keys::sync(&st.settings.casino_keys);
             self.frame_ui(ctx, &st, &mut acts);
             // The title (on the taskbar button and in Alt+Tab) says when something's unread.

@@ -14,6 +14,29 @@ pub const QUICK: Duration = Duration::from_millis(17);
 /// What's still that long is at rest.
 const SETTLES: Duration = Duration::from_secs(3);
 
+/// Has the page drawn again in `wait` (as egui counts one). At rest it's laid out on the beat the pictures on it are moved on by (`images::next_beat`, sixty a second), and at thirty
+/// a second on every other one, the same for every page there is: a film on it has the window painted then anyway, and four pages side by side, each at its own time, had the window
+/// laid out seventy times a second where thirty would do.
+pub fn ask(ctx: &eframe::egui::Context, wait: Duration) {
+    let frame = Duration::try_from_secs_f32(ctx.input(|i| i.predicted_dt)).unwrap_or_default();
+    ctx.request_repaint_after(on_the_beat(crate::images::clock(), wait, frame));
+}
+
+/// `wait`, from `clock` on, to the beat it's nearest to. (`frame`: what's taken off a wait.)
+fn on_the_beat(clock: f64, wait: Duration, frame: Duration) -> Duration {
+    let left = wait.saturating_sub(frame);
+    // (As often as the screen can.)
+    if left < Duration::from_millis(14) {
+        return wait;
+    }
+    // (It's asked for some way into a frame that began on a beat, or a little after.)
+    // (One that's laid out between two of those it's to be on, because somebody touched something, is on the very next.)
+    if left < Duration::from_millis(25) {
+        return frame + crate::images::beat_in(clock, left - Duration::from_millis(13), 1);
+    }
+    frame + crate::images::beat_in(clock, left.saturating_sub(Duration::from_millis(29)), 2)
+}
+
 /// When something last went on in the window.
 #[derive(Default)]
 pub struct Stirred {
@@ -47,6 +70,21 @@ impl Stirred {
 mod tests {
     use super::*;
     use eframe::egui::{self, Event, pos2};
+
+    /// A page at rest is laid out on every other beat (a slot, with its own lights, on each), however far into a frame it asks for it; one that moves, as often as the screen can.
+    #[test]
+    fn a_page_at_rest_is_laid_out_on_the_beat() {
+        let frame = Duration::from_secs_f32(egui::RawInput::default().predicted_dt);
+        // (From one that's between the two, it's back with the others.)
+        for (wait, from, beats) in [(PACE, 7_000.0, 2.0), (PACE, 7_001.0, 1.0), (Duration::from_millis(33), 7_000.0, 1.0), (Duration::from_millis(33), 7_001.0, 1.0)] {
+            for into in [0.1, 1.0, 4.0, 9.0, 12.0] {
+                let clock = from / 60.0 + into / 1000.0;
+                let at = clock + (on_the_beat(clock, wait, frame) - frame).as_secs_f64();
+                assert!((at * 60.0 - (from + beats)).abs() < 0.01, "{wait:?}, asked for {into} ms into frame {from}: {} beats on", at * 60.0 - from);
+            }
+        }
+        assert_eq!(on_the_beat(12.345, QUICK, frame), QUICK);
+    }
 
     /// A page at rest is drawn thirty times a second, one where something's going on as often as it can be. What only waits its turn isn't anything
     /// going on (the page's own wait least of all), nor is a frame somebody asked for once.

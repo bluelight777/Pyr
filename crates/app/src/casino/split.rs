@@ -395,6 +395,7 @@ impl PyrApp {
     pub(crate) fn nothing_new_is_coming(&mut self) {
         for page in self.split.kept.iter_mut().flatten() {
             (page.awaiting_new, page.sit_soon) = (None, false);
+            page.casino.no_new_table();
         }
     }
 

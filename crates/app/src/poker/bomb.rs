@@ -47,8 +47,8 @@ pub struct BombFx {
     clicked: Option<Instant>,
     landed: bool,
     counted: bool,
-    /// Its fuse has been seen burning (or its wheel turning): the bang's for whoever was there.
-    lit: bool,
+    /// When its fuse was last seen burning here (or its wheel turning): the bang's for whoever was there.
+    burnt: Option<Instant>,
     fuse: bool,
     tick: u64,
     boom: Option<Instant>,
@@ -57,6 +57,15 @@ pub struct BombFx {
     finale_done: bool,
     finale_sounded: bool,
     finale_counted: bool,
+}
+
+impl BombFx {
+    /// It's gone off: whether that's seen and heard here. It is by whoever was watching it burn till then, and by nobody who opens its table minutes later, on another page or with
+    /// Pyr started again, or who saw it lit, went to the lobby and is back. (Not by any clock: the news of it waits for the board of a hand everybody's all in on, eight seconds
+    /// nearly, and a PC's own clock may be some seconds off.)
+    fn bangs(&self, now: Instant) -> bool {
+        self.boom.is_some() || self.burnt.is_some_and(|t| now.duration_since(t) < Duration::from_secs(2))
+    }
 }
 
 pub type BombSounds = HashMap<TourneyId, BombFx>;
@@ -671,7 +680,7 @@ impl PyrApp {
         let mut cues: Vec<Cue> = Vec::new();
         // The wheel: from the spin until the first hand's dealt.
         if self.bomb_wheel(ui, v, now, &mut fx, t, &mut cues) {
-            fx.lit = true;
+            fx.burnt = Some(Instant::now());
             self.poker.bomb_fx.insert(tid, fx);
             self.play_bomb(cues);
             return;
@@ -679,10 +688,7 @@ impl PyrApp {
         // The fuse (or, gone off, the warning), over the felt's top edge.
         let at = felt_c - vec2(0.0, felt_b * 0.62 + 6.0);
         if b.exploded {
-            // (Seen and heard by whoever saw it burn: opened minutes later, on another page or with Pyr started again, its table went off as if just then.)
-            // (Nor the one who saw it lit, went to the lobby, and is back when it's long gone off.)
-            let just = b.goes_off_ms.is_none_or(|off| now < off + 8_000);
-            if fx.lit && (just || fx.boom.is_some()) {
+            if fx.bangs(Instant::now()) {
                 let first = *fx.boom.get_or_insert_with(|| {
                     cues.push(Cue::Boom);
                     Instant::now()
@@ -702,7 +708,7 @@ impl PyrApp {
             p.text(plate.center() + vec2(12.0, 1.0), Align2::CENTER_CENTER, "ALL IN EVERY HAND", theme::display_font("anton", 20.0), Color32::from_rgb(0xff, 0xf2, 0xde));
             p.text(at + vec2(0.0, 32.0), Align2::CENTER_CENTER, format!("Winner takes {}", chips_text(v.prize_pool)), theme::bold_font(13.0), col::GOLD2);
         } else if let Some(off) = b.goes_off_ms {
-            fx.lit = true;
+            fx.burnt = Some(Instant::now());
             let left_ms = off.saturating_sub(now);
             let secs = left_ms.div_ceil(1000);
             let frac = left_ms as f32 / b.fuse_ms.max(1) as f32;
@@ -1111,8 +1117,31 @@ mod tests {
         for (after, told) in [(0.0, None), (stops - 0.1, None), (stops + 0.1, Some(40)), (60.0, Some(40))] {
             assert_eq!(picked(&v, spun + (after * 1000.0) as u64), told, "{after} s after");
         }
+        // (Once a hand's been dealt it has, whatever this PC's clock says: one that's a minute behind.)
+        let early = spun - 60_000;
+        assert_eq!(picked(&v, early), None);
+        assert_eq!(picked(&of(BombView { exploded: true, ..bomb }), early), Some(40));
+        assert_eq!(picked(&TourneyView { phase: TourneyPhase::Finished, ..v.clone() }, early), Some(40));
+        let entrant = |chips| pyr_poker::net::EntrantView { uid: String::new(), name: String::new(), bot: None, chips, place: None, prize: 0, table: None, bounty: 0, bounties_won: 0 };
+        assert_eq!(picked(&TourneyView { entrants: vec![entrant(500), entrant(500)], ..v.clone() }, early), None);
+        assert_eq!(picked(&TourneyView { entrants: vec![entrant(480), entrant(520)], ..v.clone() }, early), Some(40));
         assert_eq!(picked(&of(BombView { multiplier: None, spun_ms: None, ..bomb }), spun), None, "not spun yet");
         assert_eq!(picked(&of(BombView { spun_ms: None, ..bomb }), spun), Some(40), "a server that doesn't say when");
+    }
+
+    /// The bang's for whoever's watching the fuse as it goes off, however long the news of it is held back by an all-in's board and whatever any clock says; and for nobody who
+    /// comes later.
+    #[test]
+    fn the_bang_is_for_whoever_watched_it_burn() {
+        let t = Instant::now();
+        let s = Duration::from_secs_f32;
+        assert!(!BombFx::default().bangs(t), "its table's opened long after");
+        // (The fuse is at nothing for as long as that takes, and drawn all the while.)
+        let mut fx = BombFx { burnt: Some(t + s(7.7)), ..Default::default() };
+        assert!(fx.bangs(t + s(7.75)));
+        assert!(!fx.bangs(t + s(40.0)), "seen lit, and away in the lobby since");
+        fx.boom = Some(t + s(7.75));
+        assert!(fx.bangs(t + s(10.0)), "it's going off");
     }
 
     /// Whoever wins, and on whatever page, all of what's said of it is there.

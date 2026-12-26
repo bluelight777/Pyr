@@ -317,6 +317,9 @@ pub fn page_at(ui: &mut egui::Ui, place: Place, mut memory: Option<&mut egui::ut
         // (Of several, about sixty times a second at the most: four of them take four times as long to lay out, and a wheel that turns on one is as good at sixty.
         // At a hundred and twenty they had a processor to themselves. What's moved with the mouse is drawn as it moves.)
         let wait = v.repaint_delay.max(place.beside.map_or(std::time::Duration::ZERO, |began| BEAT.saturating_sub(began.elapsed())));
+        // (It was asked for a while ago, as the page began: the beat it was for is a little nearer now. See `pace::ask`.)
+        let half = std::time::Duration::from_millis(8);
+        let wait = if wait < BEAT { wait } else { crate::images::beat_in(crate::images::clock(), wait.saturating_sub(half), 1) };
         ctx.request_repaint_after(wait + std::time::Duration::try_from_secs_f32(raw.predicted_dt).unwrap_or_default());
     }
 }
@@ -871,7 +874,7 @@ mod tests {
         }
     }
 
-    /// A page that wants a frame in so long gets it then, whatever its size.
+    /// A page that wants a frame in so long gets it then, whatever its size (on the beat that's nearest, if that isn't at once).
     #[test]
     fn its_next_frame_comes_when_it_asked() {
         let ms = std::time::Duration::from_millis;
@@ -882,7 +885,8 @@ mod tests {
                 r.wait = Some(ms(wait));
                 r.frame(vec![]).viewport_output[&ViewportId::ROOT].repaint_delay
             });
-            assert!(straight <= ms(wait) && straight.abs_diff(bigger) < ms(1), "asked for {wait} ms: {straight:?} straight on the window, {bigger:?} at another size");
+            let near = if straight < BEAT { ms(1) } else { ms(9) };
+            assert!(straight <= ms(wait) && straight.abs_diff(bigger) < near, "asked for {wait} ms: {straight:?} straight on the window, {bigger:?} at another size");
         }
     }
 

@@ -437,7 +437,7 @@ impl PyrApp {
             if st.things.is_some() && st.t < st.plan.over + DEAF + 0.3 || st.up.elapsed() < Duration::from_millis(400) {
                 ctx.request_repaint();
             } else if self.ui.anim_on {
-                ctx.request_repaint_after(super::pace::PACE);
+                super::pace::ask(ctx, super::pace::PACE);
             } else if st.things.is_none() {
                 ctx.request_repaint_after(Duration::from_millis(400));
             }
