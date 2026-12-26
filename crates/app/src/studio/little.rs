@@ -316,7 +316,8 @@ pub fn draw(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String,
     if let Some(was) = ui.data(|d| d.get_temp::<String>(entered)).filter(|was| boxes().all(|b| b != was)) {
         ui.data_mut(|d| d.remove_temp::<String>(entered));
         if let Some(to) = boxes().find(|b| same_box(&was, b)) {
-            ui.data_mut(|d| d.insert_temp(ui.id().with(NEXT), (to.clone(), u64::MAX)));
+            let next = ui.id().with(NEXT);
+            ui.data_mut(|d| d.insert_temp(next, (to.clone(), u64::MAX)));
         }
     }
     draw_in(ui, widgets, values, events, None);
@@ -414,7 +415,8 @@ fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, 
                     e.request_focus();
                 }
                 if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                    ui.data_mut(|d| d.insert_temp(ui.id().with(ENTERED), id.clone()));
+                    let entered = ui.id().with(ENTERED);
+                    ui.data_mut(|d| d.insert_temp(entered, id.clone()));
                     events.push((id.clone(), json!(text)));
                     // (On to the box under it: a form's filled in without the mouse. In the frame after: in this one it would take the same Enter for its own.)
                     if let Some(Widget::Input { id: to, .. }) = widgets.get(i + 1) {

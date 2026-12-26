@@ -926,12 +926,12 @@ mod tests {
         }
         let (ctx, m) = (egui::Context::default(), serde_json::from_str::<Manifest>(r#"{"name":"Stuck","version":"1"}"#).unwrap());
         let of = |page: &str| vec![("index.html".to_string(), page.as_bytes().to_vec())];
-        let mut r = Running::start(&ctx, &of("<!doctype html><script>pyr.toast('begun'); setTimeout(() => { while (true) {} }, 300)</script><p>hello"), m.clone(), around(), None, Disk::new(), egui::vec2(300.0, 200.0));
-        till(&mut r, "it's there", &|r| r.ready);
-        std::thread::sleep(Duration::from_millis(1200));
+        let mut r = Running::start(&ctx, &of("<!doctype html><script>setTimeout(() => { console.log('in a moment'); setTimeout(() => { while (true) {} }, 200) }, 100)</script><p>hello"), m.clone(), around(), None, Disk::new(), egui::vec2(300.0, 200.0));
+        till(&mut r, "it's about to be", &|r| r.ready && r.log.iter().any(|l| l == "in a moment"));
+        std::thread::sleep(Duration::from_millis(1500));
         r.anew(&ctx, &of("<!doctype html><script>console.log('mended')</script>"), m);
-        till(&mut r, "it runs again", &|r| r.log.iter().any(|l| l == "mended"));
-        assert!(r.ready && r.errors.iter().any(|e| e.contains("It was stuck")), "{:?}", r.ran());
+        till(&mut r, "it runs again", &|r| r.ready && r.log.iter().any(|l| l == "mended"));
+        assert!(r.errors.iter().any(|e| e.contains("It was stuck")), "{:?}", r.ran());
     }
 
     /// Where something's wrong is told by the row it's on in the file, not by the browser's count, which has Pyr's own script in it; and where that's in there, by who asked.
