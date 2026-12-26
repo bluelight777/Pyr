@@ -209,6 +209,8 @@ pub struct Plugins {
     pub picked: Option<String>,
     /// Where what's said of the picked one begins, from the left, and when that was laid out: nothing opens over it.
     pub beside: Option<(u64, f32)>,
+    /// Which plugins were on as the Library's page of them came up, and when it was last shown.
+    pub on_then: shelf::OnThen,
     /// The submission form: the folder's gathered source and what's typed in.
     pub form: Option<ui::SubmitForm>,
     /// Asked to remove this plugin (waiting for a yes).
@@ -329,6 +331,7 @@ impl Plugins {
             detail: None,
             picked: None,
             beside: None,
+            on_then: Default::default(),
             form: None,
             confirm_remove: None,
             sent_look: None,

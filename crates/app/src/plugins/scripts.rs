@@ -313,6 +313,8 @@ pub struct Opened {
     /// Where it opens from, and whether that's by its bottom right corner (the message box's) or its top left (a menu's).
     pub at: Pos2,
     pub up: bool,
+    /// It's been shown, with the cursor in the first of its boxes.
+    pub begun: bool,
 }
 
 /// A panel, as it was last drawn.
@@ -539,7 +541,7 @@ impl Scripts {
         }
         match &a.from {
             From::Button(at) | From::Menu(at) => {
-                self.open = drawn.map(|widgets| Opened { id: id.clone(), name, widgets, values: BTreeMap::new(), at: *at, up: matches!(a.from, From::Button(_)) });
+                self.open = drawn.map(|widgets| Opened { id: id.clone(), name, widgets, values: BTreeMap::new(), at: *at, up: matches!(a.from, From::Button(_)), begun: false });
             }
             From::Box => {
                 if r.close {
@@ -865,6 +867,39 @@ mod tests {
             std::thread::sleep(Duration::from_millis(150));
             assert_eq!(heard.0.lock().len(), sounds, "from {from} to {to}, at {hour}");
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Polls, as it's sent in: opened from its button and filled in with Enter alone, it's posted with a number to press for each answer, and its box is closed.
+    #[test]
+    fn a_poll_is_posted_with_a_number_for_each_answer() {
+        let dir = super::super::library::temp_dir("scripts-polls");
+        let mut s = Scripts::default();
+        s.turn_on(ours(&dir, "polls"));
+        let (place, here) = (Place { me: "Rae".into(), server: "Camp".into(), channel: "general".into() }, Some(("camp".to_string(), 4)));
+        s.ask("polls", Request::Button { id: "poll".into() }, From::Button(Pos2::ZERO), place.clone(), here.clone());
+        wait("its box", || {
+            s.step();
+            s.open.as_ref().map(|_| ())
+        });
+        let mut enter = |s: &mut Scripts, id: &str, values: Value| {
+            s.ask("polls", Request::Did { id: id.into(), value: values[id].clone(), values }, From::Box, place.clone(), here.clone());
+            let mut out = Vec::new();
+            wait("an answer", || {
+                out.extend(s.step());
+                (!s.busy("polls")).then_some(())
+            });
+            out
+        };
+        // At the first answer it's on to the next; with one answer, what's missing is said; with two, it's posted.
+        assert!(enter(&mut s, "answer-0", json!({ "question": "Game night?", "answer-0": "Friday", "answer-1": "" })).is_empty());
+        assert!(enter(&mut s, "answer-1", json!({ "question": "Game night?", "answer-0": "", "answer-1": "Saturday" })).is_empty());
+        let says = |s: &Scripts| format!("{:?}", s.open.as_ref().map(|o| &o.widgets));
+        assert!(says(&s).contains("It needs two answers"), "{}", says(&s));
+        let out = enter(&mut s, "answer-1", json!({ "question": "Game night?", "answer-0": "Friday", "answer-1": "Saturday" }));
+        let text = "📊 **Game night?**\n1️⃣ Friday\n2️⃣ Saturday";
+        assert!(matches!(&out[..], [Outcome::Send { text: t, channel: 4, reply_to: None, .. }, Outcome::React { emoji, .. }] if t == text && emoji[..] == ["1️⃣", "2️⃣"]), "{}", out.len());
+        assert!(s.open.is_none(), "and its box is closed");
         let _ = std::fs::remove_dir_all(dir);
     }
 

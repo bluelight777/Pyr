@@ -284,6 +284,16 @@ pub fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
 /// Draws what a plugin asked for. `values`: what's in its boxes and switches; `events`: what was pressed or changed.
 pub fn draw(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, Value>, events: &mut Vec<(String, Value)>) {
     draw_in(ui, widgets, values, events, None);
+    ui.data_mut(|d| d.remove_temp::<bool>(first()));
+}
+
+fn first() -> egui::Id {
+    egui::Id::new("a-panels-first-box")
+}
+
+/// The cursor's put in the first box of what's drawn next.
+pub fn type_in_the_first(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(first(), true));
 }
 
 /// Words a plugin says, its emoji in their colors as everywhere in Pyr. (`beside`: with others in a row.)
@@ -321,7 +331,7 @@ fn share(ui: &egui::Ui, widgets: &[Widget], room: f32) -> f32 {
 
 /// `each`: how wide a box or a choice is, in a row with others.
 fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, Value>, events: &mut Vec<(String, Value)>, each: Option<f32>) {
-    for w in widgets {
+    for (i, w) in widgets.iter().enumerate() {
         match w {
             Widget::Heading { text } => words(ui, text, theme::bold_font(16.0), theme::TEXT(), each.is_some()),
             Widget::Text { text, dim } => words(ui, text, egui::TextStyle::Body.resolve(ui.style()), if *dim { theme::MUTED() } else { theme::BODY() }, each.is_some()),
@@ -347,8 +357,24 @@ fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, 
                 if e.changed() {
                     *v = json!(text);
                 }
+                let (next, pass) = (ui.id().with("a-panels-next-box"), ui.ctx().cumulative_pass_nr());
+                let its_turn = ui.data_mut(|d| {
+                    let turn = d.get_temp::<(String, u64)>(next).is_some_and(|(to, at)| to == *id && at != pass);
+                    if turn {
+                        d.remove_temp::<(String, u64)>(next);
+                    }
+                    turn || d.remove_temp::<bool>(first()).is_some()
+                });
+                if its_turn {
+                    e.request_focus();
+                }
                 if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                     events.push((id.clone(), json!(text)));
+                    // (On to the box under it: a form's filled in without the mouse. In the frame after: in this one it would take the same Enter for its own.)
+                    if let Some(Widget::Input { id: to, .. }) = widgets.get(i + 1) {
+                        ui.data_mut(|d| d.insert_temp(next, (to.clone(), pass)));
+                        ui.ctx().request_repaint();
+                    }
                 }
             }
             Widget::Row { widgets } => {
@@ -435,5 +461,37 @@ mod tests {
                 assert!(used.width() <= wide + 1.0 && used.height() < 50.0 * lines, "{} by {} in {wide}: {row:?}", used.width(), used.height());
             }
         }
+    }
+
+    /// Opened from its button it's typed in at once, Enter goes on to the next box, and at the last one the plugin's told of it.
+    #[test]
+    fn a_form_is_filled_in_without_the_mouse() {
+        let input = |id: &str| Widget::Input { id: id.into(), hint: id.into(), value: None };
+        let form = vec![Widget::Heading { text: "New poll".into() }, input("question"), input("answer-0"), input("answer-1"), Widget::Button { id: "post".into(), label: "Post it".into() }];
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let (mut values, mut events) = (BTreeMap::new(), Vec::new());
+        let mut shown = |events_in: Vec<egui::Event>, first: bool| {
+            let _ = ctx.run(egui::RawInput { events: events_in, ..Default::default() }, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if first {
+                        type_in_the_first(ctx);
+                    }
+                    draw(ui, &form, &mut values, &mut events);
+                });
+            });
+            (values.clone(), std::mem::take(&mut events))
+        };
+        let key = |key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() };
+        shown(vec![], true);
+        for (typed, id) in [("Game night?", "question"), ("Friday", "answer-0"), ("Saturday", "answer-1")] {
+            shown(vec![egui::Event::Text(typed.into())], false);
+            let (_, did) = shown(vec![key(Key::Enter)], false);
+            assert_eq!(did, vec![(id.to_string(), json!(typed))]);
+            shown(vec![], false);
+        }
+        let (values, did) = shown(vec![egui::Event::Text("lost".into())], false);
+        assert!(did.is_empty());
+        assert_eq!(values.values().map(|v| v.as_str().unwrap()).collect::<Vec<_>>(), ["Friday", "Saturday", "Game night?"]);
     }
 }

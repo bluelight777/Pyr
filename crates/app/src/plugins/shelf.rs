@@ -95,6 +95,24 @@ impl App {
     }
 }
 
+/// "On first" is what was on as the page came up. (By what's on now, one that was switched on went to the top from under the mouse, and a second click was
+/// whichever's had come in its place.)
+#[derive(Default)]
+pub struct OnThen {
+    seen: Option<u64>,
+    on: std::collections::HashSet<String>,
+}
+
+impl OnThen {
+    /// The page is laid out in this pass: come up just now, or there still.
+    fn shown(&mut self, pass: u64, on: impl FnOnce() -> std::collections::HashSet<String>) {
+        if self.seen.is_none_or(|t| pass.saturating_sub(t) > 5) {
+            self.on = on();
+        }
+        self.seen = Some(pass);
+    }
+}
+
 const SURE: &str = "Remove it, and what it saved, from this PC?";
 
 /// A row of the Installed page: a picture, a name and what it is, a line about it, and what can be done with it at its right end (the last of that first).
@@ -690,12 +708,15 @@ impl PyrApp {
             its && named && self.plugins.author.as_ref().is_none_or(|w| p.m.author.trim().eq_ignore_ascii_case(w))
         });
         let by_name = |a: &Plug, b: &Plug| a.m.name.to_lowercase().cmp(&b.m.name.to_lowercase());
+        let mut then = std::mem::take(&mut self.plugins.on_then);
+        then.shown(ui.ctx().cumulative_pass_nr(), || all.iter().filter(|p| self.plug_is(p).0).map(Plug::key).collect());
         match st.settings.library_sort.as_str() {
             "name" => all.sort_by(by_name),
             "author" => all.sort_by(|a, b| a.m.author.to_lowercase().cmp(&b.m.author.to_lowercase()).then(by_name(a, b))),
             "newest" => all.sort_by(|a, b| b.updated.cmp(&a.updated).then(by_name(a, b))),
-            _ => all.sort_by(|a, b| (!self.plug_is(a).0).cmp(&!self.plug_is(b).0).then(by_name(a, b))),
+            _ => all.sort_by(|a, b| (!then.on.contains(&a.key())).cmp(&!then.on.contains(&b.key())).then(by_name(a, b))),
         }
+        self.plugins.on_then = then;
         if all.is_empty() {
             let none = if q.is_empty() && self.plugins.show == Show::All { "There are none yet. Make the first, in the Studio." } else { "Nothing here matches that." };
             ui.label(RichText::new(none).color(theme::MUTED()));
@@ -1050,5 +1071,25 @@ impl PyrApp {
                 self.plugins.set_made_enabled(&m.id, !m.enabled);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Switched on, a plugin stays under the mouse; it's among the first the next time the page comes up.
+    #[test]
+    fn whats_switched_on_stays_where_it_is_while_the_page_is_up() {
+        let of = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<std::collections::HashSet<_>>();
+        let mut then = OnThen::default();
+        then.shown(100, || of(&["dice"]));
+        for pass in 101..140 {
+            then.shown(pass, || of(&["dice", "polls"]));
+        }
+        assert_eq!(then.on, of(&["dice"]));
+        // (Another page was up for a while.)
+        then.shown(170, || of(&["dice", "polls"]));
+        assert_eq!(then.on, of(&["dice", "polls"]));
     }
 }

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, UserData, ViewportCommand};
 
-/// A picture on its way to being small: when it was drawn, how big it is, and its dots.
-type Raw = (f64, [usize; 2], Vec<u8>);
+/// A picture on its way to being small: when it was drawn, which part of it's wanted, and all of it.
+type Raw = (f64, [usize; 4], Arc<egui::ColorImage>);
 
 struct Film {
     since: Instant,
@@ -52,6 +52,7 @@ pub fn step(ctx: &egui::Context) {
         kept.film = Some(Film { since: Instant::now(), long: Duration::from_secs_f64(secs), part: [x, y, w, h].map(|v| v as usize), due: 0, to: small(dir.clone()) });
     }
     let Some(film) = &mut kept.film else { return };
+    mouse(ctx);
     let came: Vec<(f64, Arc<egui::ColorImage>)> = ctx.input(|i| {
         let shot = |e: &Event| match e {
             Event::Screenshot { user_data, image, .. } => user_data.data.as_ref().and_then(|d| d.downcast_ref::<f64>()).map(|t| (*t, image.clone())),
@@ -61,13 +62,7 @@ pub fn step(ctx: &egui::Context) {
     });
     for (t, image) in came {
         film.due = film.due.saturating_sub(1);
-        let [x, y, w, h] = film.part;
-        let (w, h) = (w.min(image.size[0].saturating_sub(x)), h.min(image.size[1].saturating_sub(y)));
-        let mut dots = Vec::with_capacity(w * h * 3);
-        for row in 0..h {
-            dots.extend(image.pixels[(y + row) * image.size[0] + x..][..w].iter().flat_map(|c| [c.r(), c.g(), c.b()]));
-        }
-        let _ = film.to.send((t, [w, h], dots));
+        let _ = film.to.send((t, film.part, image));
     }
     if film.since.elapsed() < film.long {
         let t = film.since.elapsed().as_secs_f64() * 1000.0;
@@ -82,6 +77,17 @@ pub fn step(ctx: &egui::Context) {
     }
 }
 
+/// The mouse, drawn where it is while a film's being made: a picture of the window hasn't got one in it.
+fn mouse(ctx: &egui::Context) {
+    use eframe::egui::{Color32, Shape, Stroke, vec2};
+    let Some(at) = ctx.pointer_latest_pos() else { return };
+    let to = |v: &[(f32, f32)]| v.iter().map(|(x, y)| at + vec2(*x, *y) * 1.25).collect::<Vec<_>>();
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Debug, egui::Id::new("film-mouse")));
+    p.add(Shape::closed_line(to(&[(0.0, 0.0), (0.0, 16.5), (3.8, 13.0), (6.4, 19.0), (9.2, 17.8), (6.6, 12.0), (11.8, 12.0)]), Stroke::new(2.6f32, Color32::from_rgb(20, 16, 14))));
+    p.add(Shape::convex_polygon(to(&[(3.0, 11.0), (6.4, 19.0), (9.2, 17.8), (5.8, 10.0)]), Color32::WHITE, Stroke::NONE));
+    p.add(Shape::convex_polygon(to(&[(0.0, 0.0), (0.0, 16.5), (4.4, 12.4), (11.8, 12.0)]), Color32::WHITE, Stroke::NONE));
+}
+
 /// Makes pictures small as they come, several at a time, and writes them all once there are no more.
 fn small(dir: PathBuf) -> mpsc::Sender<Raw> {
     let (to, from) = mpsc::channel::<Raw>();
@@ -91,7 +97,12 @@ fn small(dir: PathBuf) -> mpsc::Sender<Raw> {
         std::thread::spawn(move || {
             loop {
                 let got = from.lock().ok().and_then(|f| f.recv().ok());
-                let Some((t, [w, h], dots)) = got else { break };
+                let Some((t, [x, y, w, h], image)) = got else { break };
+                let (w, h) = (w.min(image.size[0].saturating_sub(x)), h.min(image.size[1].saturating_sub(y)));
+                let mut dots = Vec::with_capacity(w * h * 3);
+                for row in 0..h {
+                    dots.extend(image.pixels[(y + row) * image.size[0] + x..][..w].iter().flat_map(|c| [c.r(), c.g(), c.b()]));
+                }
                 let mut jpeg = Vec::new();
                 if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 94).encode(&dots, w as u32, h as u32, image::ExtendedColorType::Rgb8).is_ok()
                     && let Ok(mut d) = done.lock()

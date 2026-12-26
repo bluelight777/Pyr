@@ -718,6 +718,10 @@ only the first time, and adds to the Keeper's list after.
   nobody in it for somebody who's never added a friend (it's whoever's in the call first now, with their faces: `who_to`).
 - The whole road was walked with two Pyrs, a server and a Keeper on one PC: made, handed over, tried, played together, the one who began it leaving and coming back, sent
   in, sent back with a note (it's over the project now), sent again, approved, listed.
+- **Who hosts a game goes by how long they've been in it** (`Word::Here` says so, by a clock nobody sets). Giving way to those who were there first, by their clocks, made
+  the second one in the host whenever they came within five seconds of the first; `crates/engine/tests/play.rs` said so, once it was run again. Run it after any change there.
+- **What we made ourselves is listed with a release** (`scripts/make-made.sh`, after `make-keeper.sh`): `apps/made`, what's said of each on its page in `listing.json`. Its files
+  are in library.tar beside the rest. The same version again changes nothing at the Keeper, and the script won't have a changed one under the version that's up.
 
 0.16.32 (the casino's store; begun Dec 24, and it was to be 0.16.31's, till two outside readers had found what's under "What two outside readers found" here):
 - **Every emote moves** (`casino/emotes.rs`, `clip::Reel`). Blue, Dec 25, of the eighteen that stood still and the fourteen that changed their picture a few times a

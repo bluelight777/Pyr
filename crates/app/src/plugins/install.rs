@@ -122,11 +122,12 @@ pub(crate) fn agent() -> ureq::Agent {
 pub(crate) const MISMATCH: &str = "a file doesn't match the library's list (damaged or tampered with), so nothing was installed";
 
 /// How long after a download broke off it's asked for again, and how many times (0.16.29: it gave up the first time, and an
-/// app of a hundred files was as good as its one worst moment).
+/// app of a hundred files was as good as its one worst moment). The first time at once: mostly it's a line kept from the file
+/// before that the other end had closed by then, and from a server that closes each after its file, every file took a second.
 #[cfg(not(test))]
-const AGAIN: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(8)];
+const AGAIN: [Duration; 4] = [Duration::from_millis(30), Duration::from_secs(1), Duration::from_secs(3), Duration::from_secs(8)];
 #[cfg(test)]
-const AGAIN: [Duration; 3] = [Duration::from_millis(5), Duration::from_millis(10), Duration::from_millis(20)];
+const AGAIN: [Duration; 4] = [Duration::from_millis(1), Duration::from_millis(5), Duration::from_millis(10), Duration::from_millis(20)];
 
 /// Downloads one file, checking its size and SHA-256: again by itself if the connection broke off (`AGAIN`), and once more if
 /// what came wasn't it. `progress`: the bytes as they come, each counted once however often it's asked for.
@@ -681,7 +682,7 @@ pub(crate) mod tests {
         // (It never comes whole: said so, and what was installed is as it was.)
         let e = install(&dir, &url, &program(vec![file("tool.exe", &exe), file("gone.dll", &art)]), |_, _| {}).unwrap_err();
         assert!(e.contains("broke off") && !e.contains(MISMATCH), "{e}");
-        assert_eq!(times("gone.dll"), 4);
+        assert_eq!(times("gone.dll"), 5);
         assert!(verify(&dir, &p).is_ok());
         let e = install(&dir, &url, &program(vec![file("tool.exe", &exe), file("nowhere.dll", &art)]), |_, _| {}).unwrap_err();
         assert!(e.contains("404"), "{e}");

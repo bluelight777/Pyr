@@ -841,38 +841,45 @@ dialog[open] { animation: pop .35s var(--ease); }
   <span id="plugins"></span>
   <div class="wrap">
     <div class="head" data-reveal>
-      <span class="eyebrow">New: Apps and skins</span>
+      <span class="eyebrow">New: the Library and the Studio</span>
       <h2 id="apps-title">Make Pyr do <span class="serif fire-text">more.</span></h2>
-      <p>Install programs, add-ons and skins from the Pyr Library, right inside Pyr. Every app is built from its Rust source code, and only after someone has read it.</p>
+      <p>Apps you open, plugins that change how Pyr works, and skins that change how it looks, all from the Pyr Library, right inside Pyr. Nothing's listed before Firelit Games has read it. Something missing? Make it.</p>
     </div>
     <div class="plug-grid">
       <article class="card plug-hero" data-reveal>
-        <div class="top-row">
-          <img src="assets/img/chimbrowser-icon.png" width="64" height="64" alt="">
-          <div><span class="kind">Program · Windows</span><h3>Chimbrowser</h3></div>
-        </div>
-        <p>A lean, private browser: it blocks ads and trackers, makes YouTube play smoothly, and has an AI sidebar for Claude, ChatGPT, Gemini and others. Install it, and it opens right inside Pyr.</p>
-        <div class="tags"><span class="tag">Blocks ads and trackers</span><span class="tag">Smooth YouTube</span><span class="tag">AI sidebar</span></div>
-        <div class="shot"><img src="assets/img/chimbrowser.webp" width="1280" height="820" alt="Chimbrowser's new tab page: search privately, with shortcuts to YouTube, Claude, Gemini and ChatGPT." loading="lazy"></div>
+        <span class="kind">Library → Studio</span>
+        <h3>The Studio: your idea, running in Pyr</h3>
+        <p>Tell your own AI what you want and watch it take shape beside the code, or write it yourself. There's nothing to download and nothing to build. Hand it to whoever's in your call to try, then publish it for everyone.</p>
+        <div class="tags"><span class="tag">Apps, plugins and skins</span><span class="tag">Claude, or any AI that speaks MCP</span><span class="tag">Try it with friends</span></div>
+        <div class="shot"><img src="assets/img/studio.webp" width="1280" height="820" alt="Pyr's Studio with a game being made: its files and code on the left, and the game itself running beside them." loading="lazy"></div>
       </article>
       <div class="plug-side">
         <article class="card" data-reveal>
           <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v10l8 4 8-4V7z"/><path d="m4 7 8 4 8-4M12 11v10"/></svg></div>
-          <h3>Add-ons, sealed off from your PC</h3>
-          <p>Add-ons run inside Pyr in a sandbox. They can't touch your files or the internet, and they only do what you allow. The first one, Dice, rolls in chat: <code>/roll 2d6+1</code>.</p>
+          <h3>Games for the call you're in</h3>
+          <p>Open Trivia Night in a call, and everyone who opens it is in the same game: the same question, the same clock, and the quicker you're right, the more it counts.</p>
         </article>
         <article class="card" data-reveal>
           <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></div>
-          <h3>Make your own with Claude</h3>
-          <p>Add Pyr's Claude connector in Settings → Claude, and Claude can build a skin or an app with you, show the skin on your Pyr while you talk it over, and send it to the Pyr Library, where it's reviewed before anyone else sees it. The <a href="https://github.com/bluelight777/pyr/tree/main/apps" rel="noopener">app kit</a> has everything Claude needs.</p>
+          <h3>Plugins, each with a switch</h3>
+          <p>Polls puts a vote behind a button in the chat, Remind me brings a message back when you say, and Quiet hours keeps messages silent while you sleep. Beside each switch is exactly what it can do, and what it can't. <a href="https://github.com/bluelight777/pyr/blob/main/apps/STUDIO.md" rel="noopener">How to make one</a>.</p>
         </article>
         <article class="card" data-reveal>
           <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4.5 6v6c0 4.4 3.2 8.1 7.5 9 4.3-.9 7.5-4.6 7.5-9V6z"/><path d="m8.6 12.2 2.4 2.4 4.4-4.8"/></svg></div>
-          <h3>Checked every time</h3>
-          <p>Pyr checks every file against the library's signed list before it installs an app or a skin, and again each time a program opens.</p>
+          <h3>Sealed off, and checked every time</h3>
+          <p>What's made in the Studio can't touch your files, and uses the internet or your messages only if it says so first. Pyr checks every file against the library's signed list before it installs anything, and again each time a program opens.</p>
         </article>
       </div>
     </div>
+    <article class="card skin-row" data-reveal>
+      <div class="skin-text">
+        <span class="kind">Program · Windows</span>
+        <h3>Chimbrowser</h3>
+        <p>A lean, private browser: it blocks ads and trackers, makes YouTube play smoothly, and has an AI sidebar for Claude, ChatGPT, Gemini and others. Install it, and it opens right inside Pyr.</p>
+        <div class="tags"><span class="tag">Blocks ads and trackers</span><span class="tag">Smooth YouTube</span><span class="tag">AI sidebar</span></div>
+      </div>
+      <div class="shot"><img src="assets/img/chimbrowser.webp" width="1280" height="820" alt="Chimbrowser's new tab page: search privately, with shortcuts to YouTube, Claude, Gemini and ChatGPT." loading="lazy"></div>
+    </article>
     <article class="card skin-row" data-reveal>
       <div class="skin-text">
         <span class="kind">Skin · in the Library</span>

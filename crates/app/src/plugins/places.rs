@@ -164,7 +164,14 @@ impl PyrApp {
             let shadow = egui::epaint::Shadow { offset: [0, 8], blur: 28, spread: 0, color: egui::Color32::from_black_alpha(110) };
             egui::Frame::new().fill(theme::SIDE()).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(theme::r(12)).inner_margin(16.0).shadow(shadow).show(ui, |ui| {
                 ui.set_width(286.0);
-                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.6).max(200.0)).show(ui, |ui| little::draw(ui, &widgets, &mut o.values, &mut events));
+                egui::ScrollArea::vertical().max_height((ctx.content_rect().height() * 0.6).max(200.0)).show(ui, |ui| {
+                    // (Pressed to be filled in: what's typed goes in its first box, not in the message.)
+                    if !o.begun && !ui.is_sizing_pass() {
+                        o.begun = true;
+                        little::type_in_the_first(ui.ctx());
+                    }
+                    little::draw(ui, &widgets, &mut o.values, &mut events);
+                });
                 ui.add_space(2.0);
                 ui.label(RichText::new(name).font(theme::font(11.5)).color(theme::DIM()));
             });

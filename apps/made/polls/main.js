@@ -25,14 +25,17 @@ pyr.on('more', () => {
   answers = Math.min(MOST, answers + 1)
   return form()
 })
-pyr.on('post', (_, all) => {
+const send = (_, all) => {
   const question = (all.question || '').trim()
   const given = Array.from({ length: answers }, (_, i) => (all[`answer-${i}`] || '').trim()).filter(Boolean)
   if (!question) return form('It needs a question.')
   if (given.length < 2) return form('It needs two answers to choose from.')
   post(question, given)
   pyr.close()
-})
+}
+pyr.on('post', send)
+// Enter at the last answer is as good as the button.
+NUMBERS.forEach((_, i) => pyr.on(`answer-${i}`, (typed, all) => { if (i === answers - 1) return send(typed, all) }))
 
 pyr.command('poll', 'Ask everyone: /poll Game night? | Friday | Saturday', typed => {
   const [question, ...given] = typed.split('|').map(s => s.trim()).filter(Boolean)

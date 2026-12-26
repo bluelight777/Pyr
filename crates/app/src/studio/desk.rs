@@ -212,6 +212,7 @@ impl PyrApp {
         guests.sort_by_key(|g| (g.works, g.since));
         let listens = guests.iter().any(|g| g.listens);
         self.desk_light(ui, guests.last());
+        let idle = guests.last().filter(|g| !g.works).map(|g| g.who.clone());
         guests.retain(|g| g.works);
         ui.add_space(8.0);
         let (talk, asks, can_go_back, can_go_on, sort) = {
@@ -230,11 +231,17 @@ impl PyrApp {
                 };
                 ui.label(RichText::new(such).color(theme::MUTED()));
                 ui.add_space(8.0);
-                ui.label(RichText::new(if guests.is_empty() { "Connect an AI of your own first, or write it yourself under Code." } else { "It'll be running right there as it goes." }).color(theme::DIM()));
+                let then = match &idle {
+                    Some(who) => format!("Press Start to put {who} to work, or write it yourself under Code."),
+                    None if guests.is_empty() => "Connect an AI of your own first, or write it yourself under Code.".into(),
+                    None => "It'll be running right there as it goes.".into(),
+                };
+                ui.label(RichText::new(then).color(theme::DIM()));
             }
             talked(ui, &talk);
             if stage.waits() {
-                ui.label(RichText::new(if guests.is_empty() { "It'll hear that as soon as it's connected." } else { "It'll hear that once it's done with what it's at." }).font(theme::font(13.0)).color(theme::DIM()));
+                let when = if idle.is_some() { "It'll hear that once you've pressed Start." } else if guests.is_empty() { "It'll hear that as soon as it's connected." } else { "It'll hear that once it's done with what it's at." };
+                ui.label(RichText::new(when).font(theme::font(13.0)).color(theme::DIM()));
             } else if !guests.is_empty() && !listens && !asks && talk.last().is_some_and(|l| l.who != Who::Ai) {
                 dots(ui);
             }
