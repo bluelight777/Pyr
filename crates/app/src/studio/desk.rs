@@ -4,14 +4,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, Key, Layout, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, Key, LayerId, Layout, Order, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use pyr_engine::state::AppState;
 use pyr_engine::studio::{Sort, Who};
 use pyr_proto::made::{self, CANS, What};
 
 use super::pages::{Stands, pill, sort_icon, stands, told};
 use super::running::Asked;
-use super::stage::Stage;
+use super::stage::{Photo, Stage};
 use super::{Side, code};
 use crate::app::{Act, PyrApp};
 use crate::settings::paint_switch;
@@ -259,7 +259,9 @@ impl PyrApp {
             } else if !guests.is_empty() && !listens && !asks && talk.last().is_some_and(|l| l.who != Who::Ai) {
                 dots(ui);
             }
-            if (can_go_back || can_go_on) && (listens || guests.is_empty()) {
+            // (Not while an AI's writing in it. One that said it was done, or has been still for a minute, isn't.)
+            let writes = guests.iter().any(|g| !g.listens && (g.busy || g.last.elapsed() < Duration::from_secs(60)));
+            if (can_go_back || can_go_on) && !writes {
                 ui.horizontal(|ui| {
                     let link = |ui: &mut egui::Ui, words: &str| ui.add(egui::Button::new(RichText::new(words).font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked();
                     if can_go_back && link(ui, if talk.is_empty() { "Undo" } else { "Undo what it did" }) {
@@ -419,27 +421,48 @@ impl PyrApp {
     // ----- the middle: it, running -----------------------------------------------------------------------------------------
 
     fn desk_middle(&mut self, ui: &mut egui::Ui, st: &AppState, stage: &Arc<Stage>) {
-        let (sort, running, errors, over, starting, apart) = {
+        let (sort, running, errors, over, starting, apart, id) = {
             let n = stage.now();
             let (running, errors, over) = match (&n.running, &n.trying) {
                 (Some(r), _) => (r.ready && r.over.is_none(), r.errors.clone(), r.over.clone()),
                 (_, Some(t)) => (t.addon.is_some(), t.errors.clone(), None),
-                _ => (false, Vec::new(), None),
+                _ => (n.skin.is_some(), Vec::new(), None),
             };
-            (n.project.sort, running, errors, over, Stage::starting(&n), n.apart)
+            (n.project.sort, running, errors, over, Stage::starting(&n), n.apart, n.project.id.clone())
         };
         ui.horizontal(|ui| {
             ui.set_height(24.0);
             let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             let c = if !errors.is_empty() { Color32::from_rgb(0xe2, 0xa0, 0x3c) } else if running { theme::ONLINE() } else { theme::DIM() };
             ui.painter().circle_filled(r.center(), 5.0, c);
-            let words = if over.is_some() { "It stopped" } else if running && apart { "Being tried out, with nothing saved" } else if running { "Running in your Pyr" } else if starting { "Starting…" } else { "Not running" };
+            let words = if over.is_some() { "It stopped" } else if running && apart { "Being tried out: what's saved in it now isn't kept" } else if running && sort == Sort::Plugin { "Try it here" } else if sort == Sort::Skin && running { "All of Pyr's in it, while you make it" } else if running { "Running in your Pyr" } else if starting { "Starting…" } else { "Not running" };
             ui.label(RichText::new(words).font(theme::font(14.5)).color(theme::BODY()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if sort == Sort::Skin {
+                    let on = self.studio.wear;
+                    let (sw, a) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
+                    paint_switch(ui, sw, on, a.hovered(), a.id.with("switch"));
+                    let b = ui.add(egui::Label::new(RichText::new("Wear it").font(theme::font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).selectable(false).sense(Sense::click()));
+                    if (a | b).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if on { "Back to your own skin for now" } else { "Pyr's in it for as long as it's open here" }).clicked() {
+                        self.studio.wear = !on;
+                    }
+                    return;
+                }
                 let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                 icons::refresh(ui.painter(), r.shrink(5.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() }, 0.0);
                 if resp.on_hover_text("Start it again").on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     stage.run_again();
+                }
+                // (Whoever makes one wants it in their own Pyr, and not in a little one beside it: without sending it in, and waiting for it to be read.)
+                if sort == Sort::Plugin {
+                    let on = self.plugins.own_on(&id);
+                    ui.add_space(8.0);
+                    let (sw, a) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
+                    paint_switch(ui, sw, on, a.hovered(), a.id.with("switch"));
+                    let b = ui.add(egui::Label::new(RichText::new("On in your Pyr").font(theme::font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).selectable(false).sense(Sense::click()));
+                    if (a | b).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if on { "Turn it off in your own Pyr" } else { "Use it for real, in your own Pyr, as it is now and after each change" }).clicked() {
+                        self.plugins.set_own(&id, !on);
+                    }
                 }
             });
         });
@@ -451,6 +474,7 @@ impl PyrApp {
         // (Something of Pyr's over it has the pointer.)
         let taken = self.studio.connect_open || self.studio.publish || self.studio.share.is_some() || self.studio.naming.is_some() || self.studio.link.is_some() || self.ui.dialog.is_some() || stage.now().ask.is_some();
         stage.sized(main.size());
+        let first = first_shape(ui);
         match sort {
             Sort::App => {
                 if let Some(r) = &mut stage.now().running {
@@ -468,8 +492,12 @@ impl PyrApp {
                 self.little_pyr(&mut c, st, stage, main);
             }
             Sort::Skin => {
-                ui.painter().text(main.center(), Align2::CENTER_CENTER, "Its colors are in skin.json, under Code.", theme::font(14.5), theme::MUTED());
+                let mut c = ui.new_child(UiBuilder::new().id_salt("little-skin-at").max_rect(main).layout(Layout::top_down(Align::Min)));
+                self.little_skin(&mut c, main);
             }
+        }
+        if sort != Sort::App {
+            self.stage_photo(ui, stage, main, first);
         }
         if !shown.is_empty() {
             let r = Rect::from_min_max(pos2(room.left(), main.bottom() + 8.0), room.max);
@@ -492,6 +520,41 @@ impl PyrApp {
                 }
             }
         }
+    }
+
+    /// An AI wants to see what's here (`Photo::Wanted`): this place of the window as it's drawn, and nothing that's over it. A message that comes up in the corner is
+    /// none of its business, so for the picture or two it takes, what's drawn here is put over everything else that's in this place. (`first`: the first of what's drawn here.)
+    fn stage_photo(&mut self, ui: &egui::Ui, stage: &Arc<Stage>, r: Rect, first: usize) {
+        if !matches!(stage.now().photo, Photo::Wanted) {
+            self.studio.photo = None;
+            return;
+        }
+        let ctx = ui.ctx();
+        let taken = ctx.input(|i| i.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { user_data, image, .. } if user_data.data.as_ref().is_some_and(|d| d.is::<ForAnAi>()) => Some(image.clone()),
+            _ => None,
+        }));
+        if let Some(whole) = taken.filter(|_| self.studio.photo.is_some()) {
+            self.studio.photo = None;
+            stage.now().photo = match cut_out(&whole, r, ctx.pixels_per_point()) {
+                Some((size, pixels)) => Photo::Taken(size, pixels),
+                None => Photo::None,
+            };
+            return;
+        }
+        let layer = ui.layer_id();
+        let its = |l: LayerId, from: usize| ctx.graphics(|g| g.get(l).map_or(Vec::new(), |l| l.all_entries().skip(from).cloned().collect::<Vec<_>>()));
+        let shapes: Vec<_> = its(layer, first).into_iter().chain(self.studio.tried.over().into_iter().flat_map(|l| its(l, 0))).collect();
+        let p = ctx.layer_painter(LayerId::new(Order::Debug, egui::Id::new("studio-photo")));
+        p.rect_filled(r, 0.0, theme::SIDE());
+        for s in shapes {
+            p.with_clip_rect(s.clip_rect.intersect(r)).add(s.shape);
+        }
+        if self.studio.photo.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(ForAnAi)));
+            self.studio.photo = Some(std::time::Instant::now());
+        }
+        ctx.request_repaint();
     }
 
     /// What an app that runs asked of the window. `name`: its own. `plays`: what it goes by between those who have it open.
@@ -535,7 +598,9 @@ impl PyrApp {
         };
         let what = if sort == Sort::Plugin { What::Plugin } else { What::App };
         scrolls(ui, egui::ScrollArea::vertical().id_salt("desk-right").auto_shrink([false, false]), |ui| {
-            if sort != Sort::Skin {
+            if sort == Sort::Skin {
+                self.skin_side(ui, stage);
+            } else {
                 ui.label(small("What it uses"));
                 ui.add_space(6.0);
                 for c in CANS.iter().filter(|c| c.is_for(what)) {
@@ -594,7 +659,7 @@ impl PyrApp {
                     ui.horizontal_top(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                         icons::tick(ui.painter(), r, c);
-                        ui.add(egui::Label::new(RichText::new("Checked just now: it's all there, and it does nothing it doesn't say.").color(theme::BODY())).wrap());
+                        ui.add(egui::Label::new(RichText::new(if sort == Sort::Skin { "Checked just now: it's all there." } else { "Checked just now: it's all there, and it does nothing it doesn't say." }).color(theme::BODY())).wrap());
                     });
                 }
                 for p in &looked.problems {
@@ -606,6 +671,30 @@ impl PyrApp {
             });
         });
     }
+}
+
+/// Which picture of the window is the one that was asked for here.
+struct ForAnAi;
+
+/// Where what's drawn next begins, among what's been drawn on this layer.
+fn first_shape(ui: &egui::Ui) -> usize {
+    ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.next_idx().0))
+}
+
+/// A place in a picture of the window, as its pixels: as big as it is, or, if that's very big, as much smaller as an AI takes one.
+fn cut_out(whole: &egui::ColorImage, r: Rect, per_point: f32) -> Option<([u32; 2], Vec<u8>)> {
+    let [w, h] = whole.size;
+    let at = |v: f32, most: usize| ((v * per_point).round().max(0.0) as usize).min(most);
+    let (x0, x1, y0, y1) = (at(r.left(), w), at(r.right(), w), at(r.top(), h), at(r.bottom(), h));
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    let pixels: Vec<u8> = (y0..y1).flat_map(|y| whole.pixels[y * w + x0..y * w + x1].iter().flat_map(|c| [c.r(), c.g(), c.b(), 255])).collect();
+    let img = image::RgbaImage::from_raw((x1 - x0) as u32, (y1 - y0) as u32, pixels)?;
+    let (w, h) = img.dimensions();
+    let f = 1600.0 / w.max(h) as f32;
+    let img = if f < 1.0 { image::imageops::resize(&img, (w as f32 * f).round().max(1.0) as u32, (h as f32 * f).round().max(1.0) as u32, image::imageops::FilterType::CatmullRom) } else { img };
+    Some((img.dimensions().into(), img.into_raw()))
 }
 
 /// What scrolls, with its bar in the card's margin beside it: over it, it lay on the switches.
@@ -657,7 +746,7 @@ fn talked(ui: &mut egui::Ui, talk: &[pyr_engine::studio::Line]) {
 
 /// A file's name as one in a project may be: Latin letters, digits, dashes. One that's of others altogether (фото.png, 写真.png) gets a name of its own, and the
 /// same each time it's added.
-fn its_name(name: &str) -> String {
+pub(crate) fn its_name(name: &str) -> String {
     let name = name.chars().fold(String::new(), |mut s, c| {
         match without_marks(c) {
             "" => s.push(c),
@@ -722,11 +811,23 @@ fn without_marks(c: char) -> &'static str {
 /// Copies a file from the PC into the project, under its own name, or one like it.
 pub fn add_file(stage: &Arc<Stage>, from: std::path::PathBuf) {
     let own = from.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+    if behind_the_chat(stage, &own) {
+        return super::skins::add_picture(stage, its_name(&own), move || Ok(std::fs::read(&from)?), true);
+    }
     stage.put_in(&own, its_name(&own), move || Ok(std::fs::read(&from)?));
 }
 
 pub fn add_bytes(stage: &Arc<Stage>, name: &str, bytes: Vec<u8>) {
+    if behind_the_chat(stage, name) {
+        return super::skins::add_picture(stage, its_name(name), move || Ok(bytes), true);
+    }
     stage.put_in(name, its_name(name), move || Ok(bytes));
+}
+
+/// A picture that's dropped on a skin is most likely the one to go behind its chat (its preview, which has a name of its own, isn't).
+fn behind_the_chat(stage: &Arc<Stage>, name: &str) -> bool {
+    let name = name.to_lowercase();
+    stage.now().project.sort == Sort::Skin && [".png", ".jpg", ".jpeg", ".webp"].iter().any(|e| name.ends_with(e)) && !name.starts_with("preview")
 }
 
 /// It's thinking.
@@ -743,6 +844,21 @@ fn dots(ui: &mut egui::Ui) {
 #[cfg(test)]
 mod tests {
     use super::its_name;
+
+    /// What an AI's shown is the project's place in the window and nothing beside it, to the pixel; and no bigger than it takes one.
+    #[test]
+    fn whats_cut_out_is_that_place_alone() {
+        use eframe::egui::{Color32, ColorImage, Rect, pos2};
+        let window = ColorImage::new([300, 200], (0..200).flat_map(|y| (0..300).map(move |x| if (30..180).contains(&x) && (45..150).contains(&y) { Color32::RED } else { Color32::GREEN })).collect());
+        let r = Rect::from_min_max(pos2(20.0, 30.0), pos2(120.0, 100.0));
+        let (size, pixels) = super::cut_out(&window, r, 1.5).unwrap();
+        assert_eq!(size, [150, 105]);
+        assert!(pixels.chunks(4).all(|c| c == [255, 0, 0, 255]));
+        assert_eq!(super::cut_out(&window, Rect::from_min_max(pos2(100.0, 100.0), pos2(900.0, 900.0)), 1.5).unwrap().0, [150, 50], "what's of it in the window");
+        assert!(super::cut_out(&window, Rect::from_min_max(pos2(500.0, 0.0), pos2(600.0, 50.0)), 1.5).is_none());
+        let big = ColorImage::filled([3200, 1000], Color32::BLUE);
+        assert_eq!(super::cut_out(&big, Rect::from_min_max(pos2(0.0, 0.0), pos2(3200.0, 1000.0)), 1.0).unwrap().0, [1600, 500]);
+    }
 
     /// A file from the PC can be put in, whatever its name is written in. ("фото.png" was "png", and was turned down for having no ending.)
     #[test]

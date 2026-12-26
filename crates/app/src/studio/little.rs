@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, Key, Layout, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2};
 use pyr_engine::state::AppState;
@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::stage::Stage;
 use crate::app::PyrApp;
-use crate::plugins::addon::{Place, Request, Response, Widget};
+use crate::plugins::addon::{Place, Request, Response, Timer, UNASKED, Widget};
 use crate::plugins::scripts::carry;
 use crate::{icons, theme};
 
@@ -33,10 +33,12 @@ impl Drawn {
 }
 
 /// What it was asked for from: what it draws in answer goes there, as in the real Pyr.
-#[derive(Clone, Copy, PartialEq)]
-enum From {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum From {
     /// Its panel's only to be drawn: nobody pressed anything.
     Draw,
+    /// It was woken: a timer rang, or somebody was pinged.
+    Woken,
     /// Something in its panel.
     Panel,
     /// Its button, or its line in a menu: a box opens. And something in that box.
@@ -54,16 +56,56 @@ pub struct Tried {
     open: Option<Drawn>,
     panel: Drawn,
     asked: Option<(mpsc::Receiver<Result<Response, String>>, From)>,
-    /// The turn its panel was last asked for at.
+    /// The turn its panel was last asked for at, and when that was.
     turn: u64,
+    since: Option<Instant>,
+    /// Which start of it this is, and what it's to be woken for. (It rings here too: the first AI to make a countdown had it strike midnight before the person's eyes, and
+    /// nothing happened.)
+    start: u64,
+    timers: Vec<Timer>,
+    /// Where what's open is drawn.
+    over: Option<egui::LayerId>,
 }
+
+impl Tried {
+    /// What's open over the little Pyr, by where it's drawn.
+    pub fn over(&self) -> Option<egui::LayerId> {
+        self.over.filter(|_| self.open.is_some())
+    }
+}
+
+/// As many as one may have, as in the real one, and the soonest one rings.
+const TIMERS: usize = 20;
+const SOONEST: i64 = 1000;
+
+/// What it asks to be woken for, and what not to any more.
+fn wakes(timers: &mut Vec<Timer>, r: &Response) {
+    timers.retain(|t| !r.cancel.contains(&t.id));
+    let soonest = pyr_proto::now_ms() + SOONEST;
+    timers.extend(r.timers.iter().take(TIMERS.saturating_sub(timers.len())).map(|t| Timer { at: t.at.max(soonest), ..t.clone() }));
+}
+
+/// The first of them, if it's time for it; or how long there is till it is.
+fn rings(timers: &mut Vec<Timer>, now: i64) -> Result<Timer, Option<Duration>> {
+    let first = timers.iter().enumerate().min_by_key(|(_, t)| t.at).map(|(i, t)| (i, t.at));
+    match first {
+        Some((i, at)) if at <= now => Ok(timers.remove(i)),
+        Some((_, at)) => Err(Some(Duration::from_millis((at - now) as u64))),
+        None => Err(None),
+    }
+}
+
+/// How wide the channels are in Pyr's own window.
+const CHANNELS: f32 = 240.0;
 
 impl PyrApp {
     pub(crate) fn little_pyr(&mut self, ui: &mut egui::Ui, st: &AppState, stage: &Arc<Stage>, r: Rect) {
-        let (addon, info, panel_at, turn) = {
-            let n = stage.now();
-            let Some(t) = &n.trying else { return };
-            (t.addon.clone(), t.info.clone(), n.manifest.panel.clone(), n.turn)
+        let (addon, info, panel_at, turn, start, first, tries) = {
+            let mut n = stage.now();
+            let n = &mut *n;
+            let tries = std::mem::take(&mut n.tries);
+            let Some(t) = &mut n.trying else { return };
+            (t.addon.clone(), t.info.clone(), n.manifest.panel.clone(), n.turn, t.start, t.first.take(), tries)
         };
         let place = Place { me: st.my_name.clone(), server: "Campfire".into(), channel: "general".into() };
         let Some(addon) = addon else {
@@ -71,13 +113,28 @@ impl PyrApp {
             ui.painter().text(r.center(), Align2::CENTER_CENTER, "It'll be here once it starts.", theme::font(14.5), theme::MUTED());
             return;
         };
+        // As it started; and what an AI has had it do since, which is seen here too.
+        if self.studio.tried.start != start {
+            (self.studio.tried.start, self.studio.tried.timers) = (start, Vec::new());
+        }
+        if let Some(r) = first {
+            self.little_answer(st, r, From::Woken);
+        }
+        for (from, r) in tries {
+            let from = if from == From::Box && self.studio.tried.open.is_none() { From::Panel } else { from };
+            self.little_answer(st, r, from);
+        }
         // What it answered.
         if let Some((rx, from)) = &self.studio.tried.asked {
             let from = *from;
             match rx.try_recv() {
                 Ok(a) => {
                     self.studio.tried.asked = None;
-                    self.little_answer(st, stage, a, from);
+                    // (What it wrote in its console, and what went wrong, an AI's told of with whatever it asks for next.)
+                    stage.noted(&a, true);
+                    if let Ok(r) = a {
+                        self.little_answer(st, r, from);
+                    }
                 }
                 Err(mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(40)),
                 Err(_) => self.studio.tried.asked = None,
@@ -91,9 +148,24 @@ impl PyrApp {
             if self.studio.tried.turn != 0 {
                 (self.studio.tried.open, self.studio.tried.panel) = (None, Drawn::default());
             }
-            self.studio.tried.turn = turn;
+            (self.studio.tried.turn, self.studio.tried.since) = (turn, Some(Instant::now()));
             if let Some(at) = &its_panel {
                 self.studio.tried.asked = Some((addon.ask(Request::PanelAt { at: at.clone() }, place.clone()), From::Draw));
+            }
+        }
+        // It's drawn again every so often, if it says so, and rings when it's time: as in the real one.
+        if let Some(every) = its_panel.as_ref().and_then(|at| info.every.get(at)).map(|s| Duration::from_secs(u64::from((*s).clamp(10, 86_400)))) {
+            let since = self.studio.tried.since.map_or(every, |t| t.elapsed());
+            if since >= every {
+                self.studio.tried.turn = 0;
+            }
+            ui.ctx().request_repaint_after(every.saturating_sub(since).max(Duration::from_millis(50)));
+        }
+        if self.studio.tried.asked.is_none() {
+            match rings(&mut self.studio.tried.timers, pyr_proto::now_ms()) {
+                Ok(t) => self.studio.tried.asked = Some((addon.ask(Request::Timer { id: t.id, carry: t.carry }, Place::default()), From::Woken)),
+                Err(Some(more)) => ui.ctx().request_repaint_after(more.min(Duration::from_secs(600))),
+                Err(None) => {}
             }
         }
         let at_channels = its_panel.as_deref() == Some("channels");
@@ -103,7 +175,8 @@ impl PyrApp {
         let mut open = std::mem::take(&mut self.studio.tried.open);
         let p = ui.painter().clone();
         p.rect_filled(r, theme::r(10), theme::MAIN());
-        let list = Rect::from_min_size(r.min, vec2((r.width() * 0.26).min(190.0), r.height()));
+        // (With its panel over the channels they're as wide as in Pyr itself, if there's room: what's too long for a line here is too long there.)
+        let list = Rect::from_min_size(r.min, vec2(if at_channels { (r.width() * 0.42).min(CHANNELS) } else { (r.width() * 0.26).min(190.0) }, r.height()));
         let side_w = if its_panel.is_some() && !at_channels { (r.width() * 0.34).min(240.0) } else { 0.0 };
         let side = Rect::from_min_max(pos2(r.right() - side_w, r.top()), r.max);
 
@@ -114,7 +187,11 @@ impl PyrApp {
         c.label(RichText::new("Campfire").font(theme::bold_font(15.0)).color(theme::TEXT()));
         c.add_space(8.0);
         if at_channels && !panel.widgets.is_empty() {
-            egui::Frame::new().fill(theme::ELEV()).corner_radius(theme::r(8)).inner_margin(10.0).show(&mut c, |ui| draw(ui, &panel.widgets, &mut panel.values, &mut events));
+            // (Its card's edges are where they are there, `plugin_cards`: 8 from the column's.)
+            egui::Frame::new().fill(theme::ELEV()).corner_radius(theme::r(9)).inner_margin(11.0).outer_margin(egui::Margin::symmetric(-4, 0)).show(&mut c, |ui| {
+                ui.set_width(ui.available_width());
+                draw(ui, &panel.widgets, &mut panel.values, &mut events)
+            });
             c.add_space(8.0);
         }
         for (name, on) in [("general", true), ("clips", false), ("game-night", false)] {
@@ -215,6 +292,7 @@ impl PyrApp {
                     egui::ScrollArea::vertical().max_height((r.height() * 0.7).max(160.0)).show(ui, |ui| draw(ui, &o.widgets, &mut o.values, &mut events));
                 });
             });
+            self.studio.tried.over = Some(shown.response.layer_id);
             if let Some(q) = did(events, o) {
                 ask = Some((q, From::Box));
             }
@@ -232,34 +310,35 @@ impl PyrApp {
     }
 
     /// What came of something tried there: as `Scripts::answered` has it in the real one.
-    fn little_answer(&mut self, st: &AppState, stage: &Arc<Stage>, a: Result<Response, String>, from: From) {
-        let wrong = match a {
-            Ok(r) => {
-                let t = &mut self.studio.tried;
-                if let Some(s) = r.say.filter(|_| from != From::Draw) {
-                    t.chat.push((st.my_name.clone(), s, r.react));
-                }
-                self.studio.toasts.extend(r.pings.into_iter().map(|p| p.text).chain(r.toasts).map(|w| (w, false)));
-                let drawn = r.panel.map(|p| p.widgets);
-                match (from, drawn) {
-                    (From::Draw | From::Panel, Some(w)) => t.panel.anew(w),
-                    (From::Opens, w) => t.open = w.map(|widgets| Drawn { widgets, values: BTreeMap::new() }),
-                    (From::Box, Some(w)) if !r.close => t.open.iter_mut().for_each(|o| o.anew(w.clone())),
-                    _ => {}
-                }
-                if from == From::Box && r.close {
-                    t.open = None;
-                }
-                if from != From::Draw {
-                    // (Something was done: its panel may say something else now.)
-                    t.turn = 0;
-                }
-                r.error
-            }
-            Err(e) => Some(e),
-        };
-        if let (Some(e), Some(t)) = (wrong, &mut stage.now().trying) {
-            t.errors.push(e);
+    fn little_answer(&mut self, st: &AppState, r: Response, from: From) {
+        let own = self.studio.stage.as_ref().is_some_and(|s| self.plugins.own_on(&s.now().project.id));
+        let t = &mut self.studio.tried;
+        wakes(&mut t.timers, &r);
+        if let Some(s) = r.say.filter(|s| !s.trim().is_empty()) {
+            t.chat.push((st.my_name.clone(), s, r.react));
+        }
+        // (In the real one that's nowhere to be seen: here it's said why.)
+        if r.log.iter().any(|l| l.text == UNASKED) {
+            self.studio.toasts.push(("It wanted to write in the chat, and it only can right after you've pressed something in it.".into(), false));
+        }
+        // (With it on in this very Pyr too, that one's said what it's to say as it was woken.)
+        if !(own && from == From::Woken) {
+            self.studio.toasts.extend(r.pings.into_iter().map(|p| p.text).chain(r.toasts).map(|w| (w, false)));
+        }
+        let drawn = r.panel.map(|p| p.widgets);
+        let answered = from == From::Panel && drawn.is_some();
+        match (from, drawn) {
+            (From::Draw | From::Panel, Some(w)) => t.panel.anew(w),
+            (From::Opens, w) => t.open = w.map(|widgets| Drawn { widgets, values: BTreeMap::new() }),
+            (From::Box, Some(w)) if !r.close => t.open.iter_mut().for_each(|o| o.anew(w.clone())),
+            _ => {}
+        }
+        if from == From::Box && r.close {
+            t.open = None;
+        }
+        // (Something was done: its panel may say something else now. But not if that's where it's just answered.)
+        if from != From::Draw && !answered {
+            t.turn = 0;
         }
     }
 }
@@ -481,6 +560,23 @@ fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a plugin's to be woken for rings here as in the real one: the first of them first, none before its time nor sooner than a second from now, and twenty of them at the most.
+    #[test]
+    fn it_rings_here_too() {
+        let t = |at: i64, id: &str| Timer { at, id: id.into(), carry: Value::Null };
+        let (now, mut all) = (pyr_proto::now_ms(), Vec::new());
+        wakes(&mut all, &Response { timers: vec![t(now + 90_000, "late"), t(0, "at-once"), t(now + 5_000, "soon")], ..Default::default() });
+        assert!(rings(&mut all, now).unwrap_err().is_some_and(|d| (900..=1_100).contains(&d.as_millis())), "{all:?}");
+        assert_eq!(rings(&mut all, now + 60_000).unwrap().id, "at-once");
+        wakes(&mut all, &Response { cancel: vec!["soon".into()], ..Default::default() });
+        assert_eq!(rings(&mut all, now + 100_000).unwrap().id, "late");
+        assert_eq!(rings(&mut all, now + 100_000), Err(None));
+        for _ in 0..3 {
+            wakes(&mut all, &Response { timers: vec![t(now, "x"); 15], ..Default::default() });
+        }
+        assert_eq!(all.len(), TIMERS);
+    }
 
     /// Boxes, choices, words and buttons in a row are beside each other in the panel they're in, however narrow that is: Quiet hours' two times of day, and Remind me's minutes.
     #[test]

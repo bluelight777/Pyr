@@ -1174,8 +1174,9 @@ pub enum PickFor {
     AddonFile,
     /// Pictures to add as a server's own GIFs (its key).
     ServerGif(String),
-    /// Files for the project that's open in the Studio.
+    /// Files for the project that's open in the Studio; and the picture behind the chat of a skin that is.
     StudioFile,
+    StudioPicture,
 }
 
 type Picked = (PickFor, Vec<(String, Vec<u8>)>);

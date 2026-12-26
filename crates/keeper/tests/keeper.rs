@@ -680,13 +680,18 @@ fn the_list_stays_as_short_as_pyr_reads_it() {
     assert_eq!(status(&db, first).0, SubmissionStatus::Listed);
     // As many more as make it too long, each of a few files: by what's in them they're well under it.
     let one = k.state.library.find_made("polls").unwrap().clone();
-    for n in 0..2000 {
-        let files = (0..8).map(|i| file(&format!("files/other-{n}/1.0/part-{i}.js"), format!("{n} {i}").as_bytes())).collect();
-        k.state.library.made.push(library::MadeEntry { id: format!("other-{n}"), files, ..one.clone() });
+    let long = || std::fs::metadata(web.join("index3.json")).unwrap().len();
+    let mut n = 0;
+    while long() <= 4_000_000 {
+        for _ in 0..if long() < 3_800_000 { 100 } else { 10 } {
+            let files = (0..8).map(|i| file(&format!("files/other-{n}/1.0/part-{i}.js"), format!("{n} {i}").as_bytes())).collect();
+            k.state.library.made.push(library::MadeEntry { id: format!("other-{n}"), files, ..one.clone() });
+            n += 1;
+        }
+        k.publish().unwrap();
     }
-    k.publish().unwrap();
-    let (up, inside) = (std::fs::metadata(web.join("index3.json")).unwrap().len(), serde_json::to_string(&k.state.library).unwrap().len());
-    assert!(up > 4 << 20 && inside < 3_500_000, "{up} {inside}");
+    let (up, inside) = (long(), serde_json::to_string(&k.state.library).unwrap().len());
+    assert!(up < 4 << 20 && inside < 3_000_000, "{up} {inside}");
     let next = submit(&db, &mara, "Polls", "plugin", "1.1", first, polls("1.1", r#""commands""#, "// more"));
     let another = submit(&db, &mara, "Coin", "plugin", "1.0", 0, src(&[("plugin.json", br#"{"name":"Coin","version":"1.0","uses":["commands"]}"#), ("main.js", b"pyr.command('coin', 'Flips one', () => 'Heads')")]));
     db.set_submission_status(another, SubmissionStatus::Approved, "").unwrap();
@@ -695,6 +700,125 @@ fn the_list_stays_as_short_as_pyr_reads_it() {
         assert!(status(&db, id).1.contains("as long as it can be"), "{:?}", status(&db, id));
     }
     assert!(claude.seen.borrow().is_empty(), "nothing's asked, or paid for");
+    // And whatever else made it longer than that, it doesn't go up.
+    for _ in 0..2000 {
+        k.state.library.made.push(one.clone());
+    }
+    assert!(k.publish().unwrap_err().to_string().contains("longer than Pyr reads") && long() == up);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// One that's left for a person is left for them, and paid for once, also while that can't be written down (a folder that's not to be written in, a disk with no room). And the
+/// owner hears of it.
+#[test]
+fn whats_held_is_paid_for_once() {
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-held-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let mara = Identity::generate().user_id();
+    let first = submit(&db, &mara, "Polls", "plugin", "1.0", 0, polls("1.0", r#""commands""#, ""));
+    db.set_submission_status(first, SubmissionStatus::Approved, "").unwrap();
+    let claude = FakeClaude { answer: RefCell::new(vec!["hold", "approve"]), seen: RefCell::new(vec![]) };
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    k.pass().unwrap();
+    let next = submit(&db, &mara, "Polls", "plugin", "1.1", first, polls("1.1", r#""commands""#, "// more"));
+    let coin = |v: &str| src(&[("plugin.json", format!(r#"{{"name":"Coin","version":"{v}","uses":["commands"]}}"#).as_bytes()), ("main.js", b"pyr.command('coin', 'Flips one', () => 'Heads')")]);
+    // Where its state is written there's something in the way.
+    std::fs::create_dir(cfg.state_dir.join("state.tmp")).unwrap();
+    for _ in 0..12 {
+        k.pass().unwrap();
+    }
+    assert_eq!((claude.seen.borrow().len(), db.new_bug_count()), (1, 1));
+    assert!(status(&db, next).1.contains("Waiting for Firelit Games"));
+    std::fs::remove_dir(cfg.state_dir.join("state.tmp")).unwrap();
+    for _ in 0..3 {
+        k.pass().unwrap();
+    }
+    assert_eq!((claude.seen.borrow().len(), k.state.held.contains_key(&next)), (1, true));
+    // It's over, so the next time it's told again.
+    std::fs::create_dir(cfg.state_dir.join("state.tmp")).unwrap();
+    let another = submit(&db, &mara, "Coin", "plugin", "1.0", 0, coin("1.0"));
+    db.set_submission_status(another, SubmissionStatus::Approved, "").unwrap();
+    for _ in 0..12 {
+        k.pass().unwrap();
+    }
+    assert_eq!(db.new_bug_count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What the owner takes off the list, from outside, while Claude's reading a new version of it stays off.
+#[test]
+fn whats_taken_off_while_its_read_stays_off() {
+    struct Slow(Config);
+    impl Reviewer for Slow {
+        fn review(&self, _: &Request) -> Result<Verdict> {
+            struct Nobody;
+            impl Reviewer for Nobody {
+                fn review(&self, _: &Request) -> Result<Verdict> {
+                    anyhow::bail!("nobody's asked")
+                }
+            }
+            Keeper::new(self.0.clone(), &Nobody, &FakeBuild).unwrap().unlist("Polls").unwrap();
+            Ok(Verdict { decision: "approve".into(), reasons: vec![], note_to_author: "Fine.".into(), whats_new: "More".into() })
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-off-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let web = cfg.web_library.clone();
+    let up = || library::open(&std::fs::read_to_string(web.join("index3.json")).unwrap(), &release.user_id()).unwrap().find_made("polls").is_some();
+    let mara = Identity::generate().user_id();
+    let first = submit(&db, &mara, "Polls", "plugin", "1.0", 0, polls("1.0", r#""commands""#, ""));
+    db.set_submission_status(first, SubmissionStatus::Approved, "").unwrap();
+    let slow = Slow(cfg.clone());
+    let mut k = Keeper::new(cfg.clone(), &slow, &FakeBuild).unwrap();
+    k.pass().unwrap();
+    assert!(up());
+    let next = submit(&db, &mara, "Polls", "plugin", "1.1", first, polls("1.1", r#""commands""#, "// more"));
+    for _ in 0..2 {
+        k.pass().unwrap();
+        assert!(!up());
+    }
+    assert!(status(&db, next).1.contains("its listing is gone"), "{:?}", status(&db, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The list is signed again a week before it runs out, for as long as that makes it last longer: with the certificate near its own end it was written every minute. And its owner
+/// hears of that end while there's time.
+#[test]
+fn the_list_is_signed_again_while_that_helps() {
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-renews-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let keeper = Keeper::load_key(&cfg.key_file).unwrap().user_id();
+    let index = cfg.web_library.join("index3.json");
+    let claude = FakeClaude { answer: RefCell::new(vec![]), seen: RefCell::new(vec![]) };
+    let ends = |k: &Keeper| (k.state.library.expires - now) / 86_400;
+    // Three days to go, and a certificate that's good for years.
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    k.publish().unwrap();
+    k.state.library.expires = now + 3 * 86_400;
+    std::fs::write(cfg.state_dir.join("state.json"), serde_json::to_string(&k.state).unwrap()).unwrap();
+    k.pass().unwrap();
+    assert!((29..=30).contains(&ends(&k)) && db.new_bug_count() == 0, "{}", ends(&k));
+    // A certificate with five days left: it's signed to the end of that, once, and the owner's told, once.
+    std::fs::write(&cfg.cert_file, serde_json::to_string(&library::certify(&release, &keeper, now + 5 * 86_400)).unwrap()).unwrap();
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    k.state.library.expires = now + 2 * 86_400;
+    std::fs::write(cfg.state_dir.join("state.json"), serde_json::to_string(&k.state).unwrap()).unwrap();
+    k.pass().unwrap();
+    assert!((4..=5).contains(&ends(&k)), "{}", ends(&k));
+    let was = std::fs::metadata(&index).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    k.pass().unwrap();
+    assert_eq!((std::fs::metadata(&index).unwrap().modified().unwrap(), db.new_bug_count()), (was, 1));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

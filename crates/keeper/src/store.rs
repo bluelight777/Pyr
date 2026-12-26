@@ -138,6 +138,19 @@ impl Store {
         Ok(())
     }
 
+    /// (Tests: a server's database with nothing in it but where its reports go, and how many there are.)
+    #[cfg(test)]
+    pub fn for_tests(at: &Path) -> Store {
+        let conn = Connection::open(at).unwrap();
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS bug_reports(created_at, title, body, app_version, os)").unwrap();
+        Store { conn }
+    }
+
+    #[cfg(test)]
+    pub fn reports(&self) -> i64 {
+        self.conn.query_row("SELECT COUNT(*) FROM bug_reports", [], |r| r.get(0)).unwrap()
+    }
+
     /// A note for the sender, its status left as it is (waiting for a person).
     pub fn set_note(&self, id: i64, note: &str) -> Result<()> {
         self.conn.execute("UPDATE plugin_submissions SET note = ?2 WHERE id = ?1", params![id, note])?;

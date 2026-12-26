@@ -130,6 +130,14 @@ pub fn set_palette(p: Option<[[u8; 3]; 25]>) {
     SKINNED.store(p.is_some(), Ordering::Relaxed);
 }
 
+/// The colors of the skin that's worn, if one is.
+pub fn worn_palette() -> Option<[[u8; 3]; 25]> {
+    SKINNED.load(Ordering::Relaxed).then(|| std::array::from_fn(|i| {
+        let v = PALETTE[i].load(Ordering::Relaxed);
+        [(v >> 16) as u8, (v >> 8) as u8, v as u8]
+    }))
+}
+
 /// A skin's picture showing through the panels: how much (0: none), and through the side
 /// panels too or just the chat.
 pub fn set_picture(show: f32, whole_window: bool) {

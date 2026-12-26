@@ -43,7 +43,8 @@
   if (uses.has('saves')) setTimeout(again, 500)
   // (Which of the app's pages this is, one after another: what's told to it is told once it's there.)
   const here = Math.random().toString(36).slice(2)
-  addEventListener('pagehide', () => { look(); send('gone', { page: here }) })
+  // (And what it has by now is in the tab, changed or not: an app that had emptied that began again with what it had an hour before.)
+  addEventListener('pagehide', () => { look(); if (uses.has('saves')) try { sessionStorage.setItem(IN_TAB, since + was) } catch {} send('gone', { page: here }) })
   // (Gone back to, as it was left: it would know nothing of what's been since, and Pyr nothing of it.)
   addEventListener('pageshow', e => { if (e.persisted) location.reload() })
 

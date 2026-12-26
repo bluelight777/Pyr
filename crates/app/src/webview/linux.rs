@@ -261,6 +261,8 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
     let mut bin = [0u8; 256];
     let (mut unseen, mut watched) = (0, true);
     let (mut came_in, mut silent): (bool, Option<Instant>) = (false, None);
+    // (And when it was last asked to begin again: one that's at something as it begins isn't there yet, and hasn't gone anywhere.)
+    let mut again: Option<Instant> = None;
     loop {
         let (seen, woke) = screen.step(woken.as_raw_fd(), if unseen > UNSEEN { LOOK } else { Duration::from_secs(2) })?;
         if unseen > UNSEEN && !shared.texture.waits() {
@@ -298,7 +300,7 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
             let hears = door.hears();
             came_in |= hears;
             silent = if hears || !came_in { None } else { silent.or_else(|| Some(Instant::now())) };
-            if silent.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
+            if silent.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) && again.is_none_or(|t| t.elapsed() > LONGEST) {
                 return Err(std::io::Error::other("its page left for another, and an app has only its own"));
             }
         }
@@ -341,7 +343,10 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
                     }
                 }
                 Msg::Do(Do::Type(text)) => door.tell(&format!("document.execCommand('insertText', false, {})", serde_json::Value::from(text))),
-                Msg::Do(Do::Again) if app => door.begin(),
+                Msg::Do(Do::Again) if app => {
+                    door.begin();
+                    (again, silent) = (Some(Instant::now()), None);
+                }
                 Msg::Do(Do::Again) => door.tell("location.reload()"),
                 Msg::Do(Do::Run(line)) => door.tell(&line),
                 // (It is here.)
@@ -438,8 +443,7 @@ mod tests {
         (folders, browsers)
     }
 
-    /// The tests that open one, one at a time: each looks at what it left behind.
-    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use super::super::ONE;
 
     /// Closed while it's still opening, it leaves nothing behind either.
     #[test]

@@ -446,7 +446,7 @@ impl PyrApp {
             let made = |w: What| l.made.iter().filter(|m| m.what == w).count();
             (n(Kind::Program) + 1 + made(What::App), n(Kind::Addon) + made(What::Plugin))
         });
-        let installed = self.plugins.installed.plugins.len() + self.plugins.made.made.len() + st.settings.poker_installed as usize;
+        let installed = self.plugins.installed.plugins.len() + self.plugins.made.made.len() + self.plugins.own.len() + st.settings.poker_installed as usize;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 34.0;
             for (tab, label, n) in [(Tab::Library, "Apps", apps), (Tab::Plugins, "Plugins", addons), (Tab::Installed, "Installed", installed), (Tab::Studio, "Studio", 0)] {

@@ -362,7 +362,7 @@ impl pyr_engine::studio::door::Studio for Fake {
     fn run(&self, _: bool) -> pyr_engine::studio::door::Ran {
         Default::default()
     }
-    fn look(&self, _: Option<(u32, u32)>) -> anyhow::Result<pyr_engine::studio::door::Picture> {
+    fn look(&self, _: Option<(u32, u32)>, _: u32, _: Duration) -> anyhow::Result<Vec<pyr_engine::studio::door::Picture>> {
         anyhow::bail!("nothing to see")
     }
     fn press(&self, _: i32, _: i32, _: Duration) -> anyhow::Result<()> {

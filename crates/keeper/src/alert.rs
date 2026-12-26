@@ -15,6 +15,8 @@ pub enum Trouble {
     Key,
     /// What's been said yes to can't be put up: the disk's full, say, or the certificate the Keeper signs with has run out.
     PutUp,
+    /// The certificate the Keeper signs with runs out in a few weeks, and the list with it: there'd be no Library for anybody.
+    Certificate,
 }
 
 impl Trouble {
@@ -23,6 +25,7 @@ impl Trouble {
             Trouble::Credits => "credits",
             Trouble::Key => "key",
             Trouble::PutUp => "put-up",
+            Trouble::Certificate => "certificate",
         }
     }
 
@@ -44,9 +47,15 @@ impl Trouble {
             ),
             Trouble::PutUp => (
                 "Library Keeper: nothing can be put up",
-                "Something in the Library has been approved, and for ten minutes the Library Keeper hasn't been able to put it \
-                 up. What's up already stays up, and it's tried again every minute.\n\nWhy is in its log, on the VPS:\n\
+                "For ten minutes the Library Keeper hasn't been able to put up what's been approved, or to sign the Library's list \
+                 again. What's up already stays up, and it's tried again every minute.\n\nWhy is in its log, on the VPS:\n\
                  journalctl -u pyr-keeper -n 20\n\nThe likeliest: the disk is full (df -h /).",
+            ),
+            Trouble::Certificate => (
+                "Library Keeper: its certificate runs out in a few weeks",
+                "The Library Keeper signs the Library's list with a certificate from the release key, and that runs out in a few \
+                 weeks. After that Pyr won't believe the list, and there's no Library.\n\nPublishing any new release of Pyr \
+                 brings it a new one.",
             ),
         }
     }
@@ -70,25 +79,40 @@ fn marker(state_dir: &Path) -> std::path::PathBuf {
     state_dir.join("alerted")
 }
 
-/// Says so in the bug reports, once for each new trouble.
-pub fn raise(store: &Store, state_dir: &Path, t: Trouble) {
-    let path = marker(state_dir);
-    if std::fs::read_to_string(&path).is_ok_and(|s| s.trim() == t.tag()) {
-        return;
+/// Those that have been told of, and aren't over.
+fn told(state_dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(marker(state_dir)).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect()
+}
+
+/// Says so in the bug reports, once for each new trouble. Whether it's been said (now, or before).
+pub fn raise(store: &Store, state_dir: &Path, t: Trouble) -> bool {
+    let mut all = told(state_dir);
+    if all.iter().any(|a| a == t.tag()) {
+        return true;
     }
     let (title, body) = t.report();
     match store.add_report(title, body) {
         Ok(()) => {
             tracing::warn!("{title}: said so in the bug reports");
-            let _ = std::fs::write(&path, t.tag());
+            all.push(t.tag().to_string());
+            let _ = std::fs::write(marker(state_dir), all.join("\n"));
+            true
         }
-        Err(e) => tracing::warn!("{title}, and it couldn't be said in the bug reports: {e:#}"),
+        Err(e) => {
+            tracing::warn!("{title}, and it couldn't be said in the bug reports: {e:#}");
+            false
+        }
     }
 }
 
-/// Working again: the next trouble is said again.
-pub fn clear(state_dir: &Path) {
-    let _ = std::fs::remove_file(marker(state_dir));
+/// These are over: the next time there's one of them it's said again.
+pub fn clear(state_dir: &Path, over: &[Trouble]) {
+    let was = told(state_dir);
+    let left: Vec<&String> = was.iter().filter(|a| !over.iter().any(|t| t.tag() == a.as_str())).collect();
+    if left.len() == was.len() {
+        return;
+    }
+    let _ = if left.is_empty() { std::fs::remove_file(marker(state_dir)) } else { std::fs::write(marker(state_dir), left.into_iter().cloned().collect::<Vec<_>>().join("\n")) };
 }
 
 #[cfg(test)]
@@ -107,5 +131,27 @@ mod tests {
         assert_eq!(trouble(&e("connection refused")), None);
         assert_eq!(trouble(&e("the Claude API said 400: You have reached your specified API usage limits.")), Some(Trouble::Credits));
         assert_eq!(trouble(&e("the Claude API said 400: image exceeds 5 MB maximum: 5402340 bytes > 5242880 bytes")), None, "a size isn't a code");
+    }
+
+    /// Two troubles at once are told of once each, and one that's over is told of again the next time it comes.
+    #[test]
+    fn each_trouble_is_told_of_once() {
+        let d = std::env::temp_dir().join(format!("pyr-keeper-told-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let store = Store::for_tests(&d.join("guild.db"));
+        let n = || store.reports();
+        for _ in 0..3 {
+            assert!(raise(&store, &d, Trouble::Credits) && raise(&store, &d, Trouble::PutUp));
+        }
+        assert_eq!(n(), 2);
+        clear(&d, &[Trouble::Credits, Trouble::Key]);
+        assert!(raise(&store, &d, Trouble::PutUp));
+        assert_eq!(n(), 2);
+        assert!(raise(&store, &d, Trouble::Credits));
+        assert_eq!(n(), 3);
+        clear(&d, &[Trouble::PutUp]);
+        clear(&d, &[Trouble::Credits]);
+        assert!(told(&d).is_empty() && !marker(&d).exists());
+        let _ = std::fs::remove_dir_all(d);
     }
 }

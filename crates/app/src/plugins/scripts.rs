@@ -78,6 +78,24 @@ impl On {
     }
 }
 
+/// Where in Pyr what one adds is, for whoever's just switched it on ("over your channels and by the message box"). Nothing, for one that only listens.
+pub fn whereabouts(i: &super::addon::AddonInfo) -> String {
+    let mut v: Vec<String> = i.panels.iter().map(|at| match at.as_str() {
+        "channels" => "over your channels".into(),
+        "window" => "in a window of its own".into(),
+        _ => "beside the chat".into(),
+    }).collect();
+    if !i.buttons.is_empty() {
+        v.push("by the message box".into());
+    }
+    if !i.menus.is_empty() {
+        v.push("in a message's menu".into());
+    }
+    v.extend(i.commands.first().map(|c| format!("as /{}", c.name)));
+    let last = v.pop().unwrap_or_default();
+    if v.is_empty() { last } else { format!("{} and {last}", v.join(", ")) }
+}
+
 /// What Pyr does for a plugin with no window to do it.
 pub trait Hands: Send + Sync {
     /// The sound of a message.
@@ -451,6 +469,13 @@ impl Scripts {
         self.get(id)?.addon.info.every.get(at).map(|s| Duration::from_secs(u64::from((*s).clamp(10, 86_400))))
     }
 
+    /// And how long there is till then. (Counted from each frame anew, a clock was up to twice as late.)
+    pub fn next(&self, id: &str, at: &str) -> Option<Duration> {
+        let every = self.every(id, at)?;
+        let since = self.shown.get(&(id.to_string(), at.to_string())).and_then(|s| s.since).map_or(Duration::ZERO, |t| t.elapsed());
+        Some(every.saturating_sub(since).max(Duration::from_millis(50)))
+    }
+
     /// A panel to draw, as it was last: it's asked for again when there's reason to (it's never been, something was done in it,
     /// another channel's open, or it's to be drawn every so often).
     pub fn panel(&mut self, id: &str, at: &str, place: &Place) -> Option<&mut Shown> {
@@ -531,7 +556,9 @@ impl Scripts {
             if let Some(s) = self.shown.get_mut(&(id.clone(), at.clone())) {
                 s.wrong = r.error.clone();
                 if let Some(w) = drawn {
+                    let picked = still_there(&s.widgets, &w, &s.values);
                     carry(&s.widgets, &w, &mut s.values);
+                    s.values.extend(picked);
                     s.widgets = w;
                 }
             }
@@ -557,6 +584,7 @@ impl Scripts {
                 None => out.push(Outcome::Toast("Open a channel first: that goes to the channel you have open.".into(), false)),
             }
         }
+        let mut own = None;
         match &a.from {
             From::Button(at) | From::Menu(at) => {
                 self.open = drawn.map(|widgets| Opened { id: id.clone(), name, widgets, values: BTreeMap::new(), at: *at, up: matches!(a.from, From::Button(_)), begun: false });
@@ -576,6 +604,7 @@ impl Scripts {
                 if let (Some(w), Some(s)) = (drawn, self.shown.get_mut(&(id.clone(), at.clone()))) {
                     carry(&s.widgets, &w, &mut s.values);
                     s.widgets = w;
+                    own = Some(at.clone());
                 }
             }
             From::Draw(_) | From::Command(_) => {}
@@ -583,13 +612,33 @@ impl Scripts {
         if r.open.is_some() && a.on.panel_at("window") && !self.windows.contains(&id) {
             self.windows.push(id.clone());
         }
-        // (Something was done: its panels may say something else now.)
-        self.again.lock().insert(id.clone());
+        // (Something was done: its panels may say something else now. But not the one it's just answered in: "Give it a name." was gone from it again before anybody had read it.)
+        for (_, s) in self.shown.iter_mut().filter(|((i, at), _)| *i == id && own.as_ref() != Some(at)) {
+            s.asked = false;
+        }
         if !r.timers.is_empty() || !r.cancel.is_empty() || !r.pings.is_empty() {
             self.tell(Word::Answered(id, Box::new(r)));
         }
         let _ = a.place;
     }
+}
+
+/// What the person has picked of a few, where those have moved on by themselves since and it's still one of them. (Event board's days are others after midnight, and so is the one
+/// it starts with: that had taken the place of the day that was picked.)
+fn still_there(was: &[Widget], now: &[Widget], values: &BTreeMap<String, Value>) -> Vec<(String, Value)> {
+    fn each<'a>(ws: &'a [Widget], out: &mut BTreeMap<&'a str, &'a [String]>) {
+        for w in ws {
+            match w {
+                Widget::Choice { id, among, .. } => _ = out.insert(id, among),
+                Widget::Row { widgets } => each(widgets, out),
+                _ => {}
+            }
+        }
+    }
+    let (mut a, mut b) = (BTreeMap::new(), BTreeMap::new());
+    each(was, &mut a);
+    each(now, &mut b);
+    values.iter().filter(|(id, v)| b.get(id.as_str()).is_some_and(|b| a.get(id.as_str()).is_some_and(|a| a != b) && v.as_str().is_some_and(|v| b.iter().any(|x| x == v)))).map(|(id, v)| (id.clone(), v.clone())).collect()
 }
 
 /// What's in its boxes and switches as it's drawn again: what the person put there stays, unless the plugin says something else
@@ -955,6 +1004,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[test]
+    fn it_says_where_to_look() {
+        use super::super::addon::{AddonInfo, CommandInfo, Handle};
+        let i = |panels: &[&str], buttons: usize, menus: usize, command: Option<&str>| AddonInfo {
+            panels: panels.iter().map(|p| p.to_string()).collect(),
+            buttons: vec![Handle::default(); buttons],
+            menus: vec![Handle::default(); menus],
+            commands: command.map(|c| CommandInfo { name: c.into(), help: String::new() }).into_iter().collect(),
+            ..Default::default()
+        };
+        assert_eq!(whereabouts(&i(&[], 0, 0, None)), "");
+        assert_eq!(whereabouts(&i(&["side"], 0, 0, None)), "beside the chat");
+        assert_eq!(whereabouts(&i(&["window", "channels"], 2, 1, Some("due"))), "in a window of its own, over your channels, by the message box, in a message's menu and as /due");
+    }
+
+    /// A day that's picked stays picked when the days move on at midnight, for as long as it's still one of them. What the plugin says is in a box of its own, or in a switch, it
+    /// has the last word on.
+    #[test]
+    fn what_was_picked_stays_as_the_days_move_on() {
+        let choice = |days: &[&str], v: &str| Widget::Choice { id: "day".into(), among: days.iter().map(|d| d.to_string()).collect(), value: v.into() };
+        let at = |days: &[&str], v: &str, on: bool| vec![Widget::Row { widgets: vec![choice(days, v)] }, Widget::Toggle { id: "loud".into(), label: "Loud".into(), on }];
+        let picked = |v: &str| BTreeMap::from([("day".to_string(), json!(v)), ("loud".to_string(), json!(true))]);
+        let after = |was: &[Widget], now: &[Widget], v: &str| {
+            let mut values = picked(v);
+            let still = still_there(was, now, &values);
+            carry(was, now, &mut values);
+            values.extend(still);
+            values
+        };
+        let was = at(&["Today, Dec 26", "Sun, Dec 27", "Mon, Dec 28"], "Today, Dec 26", false);
+        let now = at(&["Today, Dec 27", "Mon, Dec 28", "Tue, Dec 29"], "Today, Dec 27", false);
+        assert_eq!(after(&was, &now, "Mon, Dec 28"), picked("Mon, Dec 28"));
+        assert_eq!(after(&was, &now, "Sun, Dec 27"), BTreeMap::from([("loud".to_string(), json!(true))]), "that one's called something else now: it's the plugin's word");
+        assert_eq!(after(&was, &at(&["Today, Dec 26", "Sun, Dec 27", "Mon, Dec 28"], "Sun, Dec 27", true), "Mon, Dec 28"), BTreeMap::new(), "of the same few it says another is picked, and that it's loud");
+        assert_eq!(after(&was, &was, "Mon, Dec 28"), picked("Mon, Dec 28"));
+    }
+
     /// Scoreboard, as it's sent in: names go in one after another, each into a box of its own, the points count up and down with everyone in their place, the first three
     /// have a medal (the same one for as many points), and it's posted with whoever has most at the top.
     #[test]
@@ -971,15 +1057,23 @@ mod tests {
                 out.extend(s.step());
                 (!s.busy("scoreboard")).then_some(())
             });
+            // (As it is a while later: what's gone in a frame or two nobody reads.)
+            for _ in 0..12 {
+                s.panel("scoreboard", "side", &place);
+                std::thread::sleep(Duration::from_millis(4));
+                out.extend(s.step());
+            }
             let shown = s.panel("scoreboard", "side", &place).unwrap();
             assert!(shown.wrong.is_none(), "{:?}", shown.wrong);
             let bars: Vec<String> = shown.widgets.iter().filter_map(|w| if let Widget::Bar { label, value, .. } = w { Some(format!("{label} {value}")) } else { None }).collect();
             let box_now = shown.widgets.iter().find_map(|w| if let Widget::Input { id, .. } = w { Some(id.clone()) } else { None });
-            (bars.join(", "), box_now.unwrap_or_default(), out)
+            let words: Vec<&str> = shown.widgets.iter().filter_map(|w| if let Widget::Text { text, .. } = w { Some(text.as_str()) } else { None }).collect();
+            (bars.join(", "), box_now.unwrap_or_default(), out, words.join(" "))
         };
         assert_eq!(did("name-0", json!("Mara")).1, "name-1");
         assert_eq!(did("name-1", json!(" Theo ")).0, "Mara 0, Theo 0");
-        assert_eq!(did("name-2", json!("theo")).0, "Mara 0, Theo 0", "he's playing already");
+        let twice = did("name-2", json!("theo"));
+        assert!(twice.0 == "Mara 0, Theo 0" && twice.3.contains("theo is playing already"), "{} {}", twice.0, twice.3);
         assert_eq!(did("name-2", json!("Wren")).1, "name-3");
         // (A long one is cut short, and not in the middle of an emoji.)
         let long = format!("{}🔥🔥", "a".repeat(29));
@@ -1031,12 +1125,21 @@ mod tests {
         // (Each day by its date.)
         let tomorrow = (chrono::Local::now().date_naive() + chrono::Days::new(1)).and_hms_opt(21, 30, 0).unwrap().and_local_timezone(chrono::Local).unwrap();
         let on = |days: i64, word: &str| format!("{word}, {}", (tomorrow + chrono::TimeDelta::days(days - 1)).format("%b %-d"));
+        // (What it says to that is there to be read, for longer than a frame or two.)
+        let still = |s: &mut Scripts, words: &str| {
+            for _ in 0..30 {
+                s.step();
+                let now = format!("{:?}", s.panel("event-board", "window", &place).unwrap().widgets);
+                assert!(now.contains(words), "{words}: {now}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
         answer(&mut mine, did("put", json!({ "what-0": " ", "day": on(1, "Tomorrow"), "hour": "9:30 PM" })), window());
-        assert!(format!("{:?}", mine.panel("event-board", "window", &place).unwrap().widgets).contains("Give it a name"));
+        still(&mut mine, "Give it a name");
         assert!(drawn(&mut mine, "event-board", "window", &place).contains(&on(1, "Tomorrow")));
         // (On a board that's been open since the day before yesterday, that day's "Tomorrow" was yesterday.)
         answer(&mut mine, did("put", json!({ "what-0": "Too late", "day": on(-1, "Tomorrow"), "hour": "9:30 PM" })), window());
-        assert!(format!("{:?}", mine.panel("event-board", "window", &place).unwrap().widgets).contains("been already"));
+        still(&mut mine, "been already");
         answer(&mut mine, did("put", json!({ "what-0": "Game night", "day": on(1, "Sun"), "hour": "9:30 PM" })), window());
         let event = up(&my_dir)[0].clone();
         assert_eq!((event["name"].as_str(), event["at"].as_i64()), (Some("Game night"), Some(tomorrow.timestamp_millis())));

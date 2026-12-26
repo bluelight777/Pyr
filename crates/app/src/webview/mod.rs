@@ -428,6 +428,10 @@ pub struct Web {
     rows: std::sync::OnceLock<u32>,
 }
 
+/// The tests that have one open for long, one at a time: some look at what's left behind once they're all gone.
+#[cfg(test)]
+pub(crate) static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Whether this PC can (asked once; it takes a millisecond).
 pub fn can() -> bool {
     static CAN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

@@ -2121,6 +2121,11 @@ impl eframe::App for PyrApp {
                         acts.push(Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&name), bytes });
                     }
                 }
+                PickFor::StudioPicture => {
+                    if let (Some(s), Some((name, bytes))) = (&self.studio.stage, files.into_iter().next()) {
+                        crate::studio::skins::add_picture(s, crate::studio::desk::its_name(&name), move || Ok(bytes), false);
+                    }
+                }
                 PickFor::StudioFile => {
                     if let Some(s) = &self.studio.stage {
                         for (name, bytes) in files {
@@ -4773,6 +4778,9 @@ impl PyrApp {
             crate::looks::Trial::Claude { .. } => "from Claude",
             crate::looks::Trial::SentIn { .. } => "sent in",
             crate::looks::Trial::Folder { .. } => "from its folder",
+            // (There, its own switch is right over it.)
+            crate::looks::Trial::Studio { .. } if self.studio_seen() => return,
+            crate::looks::Trial::Studio { .. } => "you're making it in the Studio",
         };
         egui::TopBottomPanel::top("trying-skin")
             .exact_height(34.0)

@@ -235,6 +235,8 @@ type Reply = mpsc::Receiver<Result<Response, String>>;
 struct Job {
     request: Request,
     place: Place,
+    /// As if it were then (an AI that's making one sees what it does at midnight).
+    then: Option<i64>,
     reply: mpsc::Sender<Result<Response, String>>,
 }
 
@@ -280,7 +282,7 @@ fn begin(code: &Code, data_path: Option<PathBuf>) -> Result<Running, String> {
     let mut r = instance(engine, module, data_path)?;
     r.script = Some(uses.clone());
     let first = json!({ "op": "start", "name": name, "file": file, "source": source, "uses": uses });
-    let a = r.asked(first, &Place::default())?;
+    let a = r.asked(first, &Place::default(), None)?;
     match a.error {
         Some(e) => Err(match a.at.as_deref().and_then(|w| w.lines().find_map(|l| place_in(l, file))) {
             Some(at) if !e.contains(&at) => format!("{e} ({at})"),
@@ -501,6 +503,9 @@ fn tidy_info(i: &mut AddonInfo) -> Result<(), String> {
     Ok(())
 }
 
+/// What's in its console when it wants to write with nobody having pressed anything. (It was left out without a word, and whoever made it looked for the fault in it.)
+pub const UNASKED: &str = "pyr.say wasn't sent: a plugin writes only right after you've pressed something in it, or typed a command of its.";
+
 /// Leaves out what a script gives back that it doesn't say it uses, whatever it's asked for. (`op`: what it was asked. It may
 /// write only as something's pressed or typed for it.)
 fn keep_to(r: &mut Response, uses: &[String], op: &str) {
@@ -518,7 +523,10 @@ fn keep_to(r: &mut Response, uses: &[String], op: &str) {
     }
     let pressed = matches!(op, "command" | "button" | "menu" | "event");
     if !(pressed && has("chat") || op == "command" && has("commands")) {
-        (r.say, r.react) = (None, Vec::new());
+        if r.say.take().is_some_and(|s| !s.trim().is_empty()) && !pressed {
+            r.log.push(LogLine { kind: "warn".into(), text: UNASKED.into() });
+        }
+        r.react = Vec::new();
     }
     if !has("pings") {
         (r.pings, r.hold) = (Vec::new(), false);
@@ -551,16 +559,16 @@ fn tidy_asks(r: &mut Response) {
 impl Running {
     /// One call: the request (with where it's used, its data and fresh random bits) in, the
     /// answer out.
-    fn call(&mut self, request: &Request, place: &Place) -> Result<Response, String> {
-        self.asked(request.json(), place)
+    fn call(&mut self, request: &Request, place: &Place, then: Option<i64>) -> Result<Response, String> {
+        self.asked(request.json(), place, then)
     }
 
-    fn asked(&mut self, mut msg: Value, place: &Place) -> Result<Response, String> {
+    fn asked(&mut self, mut msg: Value, place: &Place, then: Option<i64>) -> Result<Response, String> {
         let seed = u64::from_le_bytes(pyr_proto::crypto::random_bytes::<8>());
         msg["ctx"] = json!({
             "store": self.data,
             "seed": seed,
-            "now_ms": pyr_proto::now_ms(),
+            "now_ms": then.unwrap_or_else(pyr_proto::now_ms),
             "zones": if self.script.is_some() { self.zones.clone().unwrap_or_else(zones) } else { Value::Null },
             "me": place.me,
             "server": place.server,
@@ -679,7 +687,7 @@ impl AddOn {
                         let _ = job.reply.send(Err(why));
                         continue;
                     }
-                    let r = running.call(&job.request, &job.place);
+                    let r = running.call(&job.request, &job.place, job.then);
                     if let Err(e) = &r {
                         // Whatever it was in the middle of may be broken now: stop it. (A script starts again from what it
                         // was and what it had saved, unless it keeps falling over.)
@@ -712,8 +720,13 @@ impl AddOn {
 
     /// Asks it something; the answer comes on the returned channel (and the window repaints).
     pub fn ask(&self, request: Request, place: Place) -> Reply {
+        self.ask_then(request, place, None)
+    }
+
+    /// The same, as if it were then (ms since 1970).
+    pub fn ask_then(&self, request: Request, place: Place, then: Option<i64>) -> Reply {
         let (reply, rx) = mpsc::channel();
-        if self.jobs.send(Job { request, place, reply: reply.clone() }).is_err() {
+        if self.jobs.send(Job { request, place, then, reply: reply.clone() }).is_err() {
             let _ = reply.send(Err("the add-on isn't running".into()));
         }
         rx
@@ -932,13 +945,13 @@ mod tests {
         let mut r = begin(&code, None).unwrap();
         r.zones = Some(v);
         for (t, want) in [(spring - 60, "14. 1:59 300"), (spring, "14. 3:0 240"), (autumn - 60, "7. 1:59 240"), (autumn, "7. 1:0 300")] {
-            let a = r.call(&Request::Command { name: "t".into(), args: t.to_string() }, &Place::default()).unwrap();
+            let a = r.call(&Request::Command { name: "t".into(), args: t.to_string() }, &Place::default(), None).unwrap();
             assert_eq!(a.say.as_deref(), Some(want), "{:?}", a.error);
         }
         // And this PC's own, as the rest of Pyr has it.
         r.zones = None;
         for t in [1_798_100_000i64, 1_811_000_000] {
-            let a = r.call(&Request::Command { name: "t".into(), args: t.to_string() }, &Place::default()).unwrap().say.unwrap();
+            let a = r.call(&Request::Command { name: "t".into(), args: t.to_string() }, &Place::default(), None).unwrap().say.unwrap();
             let here = chrono::TimeZone::timestamp_opt(&chrono::Local, t, 0).unwrap();
             assert!(a.contains(&chrono::DateTime::format(&here, "%-H:").to_string()), "{a} isn't {here}");
         }

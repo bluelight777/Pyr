@@ -170,6 +170,8 @@ fn couldnt(what: &str, e: &str) -> Outcome {
 
 /// What a plugin somebody's handed me goes by while I try it.
 pub const TRYING: &str = "~trying";
+/// And one I'm making in the Studio that's on in this very Pyr: this, and its project.
+pub const OWN: &str = "~own:";
 
 /// What's known of one that was sent in, made out of its files once. (Its cover, of five megabytes maybe, was decoded for every frame it was on the screen; and two of them took
 /// turns.)
@@ -291,6 +293,9 @@ pub struct Plugins {
     pub scripts: scripts::Scripts,
     /// Those switched on by hand just now, till they've started.
     just_on: std::collections::HashSet<String>,
+    /// The projects in the Studio that are on in this very Pyr, as they are: nobody has to send in what they made to use it.
+    pub own: Vec<String>,
+    config: PathBuf,
     /// (Their list's written off the window's own thread.)
     disk: crate::studio::disk::Disk,
 }
@@ -396,6 +401,8 @@ impl Plugins {
             made_dir,
             scripts: Default::default(),
             just_on: Default::default(),
+            own: pyr_engine::studio::on_here(config_dir),
+            config: config_dir.to_path_buf(),
             disk: crate::studio::disk::Disk::new(),
             dir,
         };
@@ -419,6 +426,67 @@ impl Plugins {
         for m in self.made.made.iter().filter(|m| m.what == What::Plugin && m.enabled && self.made_listed(&m.id) != Some(false)) {
             self.start_made(m.clone());
         }
+        for p in &self.own {
+            self.start_own(p);
+        }
+    }
+
+    pub fn own_on(&self, project: &str) -> bool {
+        self.own.iter().any(|p| p == project)
+    }
+
+    /// Switches one that's being made on or off in this very Pyr. On, it's there as one from the Library would be, and as it is after each change that's made to it.
+    pub fn set_own(&mut self, project: &str, on: bool) {
+        self.own.retain(|p| p != project);
+        let id = format!("{OWN}{project}");
+        self.broken.remove(&id);
+        if on {
+            self.own.push(project.to_string());
+            self.just_on.insert(id);
+            self.start_own(project);
+        } else {
+            self.just_on.remove(&id);
+            self.scripts.turn_off(&id);
+        }
+        let (config, own) = (self.config.clone(), self.own.clone());
+        self.disk.does(move || {
+            if let Err(e) = pyr_engine::studio::keep_on_here(&config, &own) {
+                tracing::warn!("which of those being made are on here couldn't be kept: {e:#}");
+            }
+        });
+    }
+
+    /// Starts one that's being made, as its files are now, in the background.
+    pub fn start_own(&self, project: &str) {
+        let (config, work, repaint, project) = (self.config.clone(), self.work.clone(), self.repaint.clone(), project.to_string());
+        let _ = std::thread::Builder::new().name("pyr-plugin-own".into()).spawn(move || {
+            let id = format!("{OWN}{project}");
+            let r = pyr_engine::studio::open(&config, &project).map_err(|e| format!("{e:#}")).and_then(|p| {
+                let read = |f: &str| p.read(f).map_err(|e| format!("{e:#}"));
+                let manifest: pyr_proto::made::Manifest = serde_json::from_slice(&read("plugin.json")?).map_err(|e| format!("plugin.json can't be read: {e}"))?;
+                let source = String::from_utf8_lossy(&read("main.js")?).into_owned();
+                let (saves, timers) = p.own();
+                let code = addon::Code::Script { name: p.name.clone(), file: "main.js".into(), source, uses: manifest.uses.clone() };
+                let addon = AddOn::run(&id, code, Some(saves), repaint.clone())?;
+                Ok(scripts::On { id: id.clone(), manifest, addon, timers })
+            });
+            work.lock().started_made.push((id, r));
+            repaint();
+        });
+    }
+
+    /// Of two by one name, the one I'm making and the one from the Library, it's the one that's been switched on last that's on: with both, there was each of its panels twice.
+    /// Whether another was switched off for it.
+    fn only_one(&mut self, name: &str, id: &str) -> bool {
+        let same = |n: &str| n.trim().to_lowercase() == name.trim().to_lowercase();
+        let others: Vec<String> = self.scripts.on.iter().filter(|o| o.id != id && o.id != TRYING && same(o.name())).map(|o| o.id.clone()).collect();
+        for other in &others {
+            match other.strip_prefix(OWN) {
+                Some(p) => self.set_own(p, false),
+                None => self.set_made_enabled(other, false),
+            }
+        }
+        !others.is_empty()
     }
 
     /// Starts a plugin made in the Studio, after checking its files, in the background.
@@ -951,11 +1019,40 @@ impl Plugins {
         }
         for (id, r) in started_made {
             match r {
+                Ok(on) if id.starts_with(OWN) => {
+                    // (Switched off again, or taken away, while it started.)
+                    if !self.own_on(&id[OWN.len()..]) {
+                        continue;
+                    }
+                    self.broken.remove(&id);
+                    let new = self.just_on.remove(&id);
+                    if new {
+                        let wher = scripts::whereabouts(&on.addon.info);
+                        let other = if self.only_one(on.name(), &id) { " The one by that name from the Library is off now." } else { "" };
+                        out.push(Outcome::Toast(format!("{} is on in your Pyr{}{wher}.{other}", on.name(), if wher.is_empty() { "" } else { ", " }), false));
+                    }
+                    let show = on.panel_at("window") && (new || self.scripts.windows.contains(&id));
+                    self.scripts.turn_on(on);
+                    if show {
+                        self.scripts.windows.push(id);
+                    }
+                }
+                // (What ran of it before goes on. The Studio says what's wrong with it.)
+                Err(e) if id.starts_with(OWN) => {
+                    if self.just_on.remove(&id) {
+                        out.push(Outcome::Refused(format!("It'll be on in your Pyr once it starts: {e}")));
+                    }
+                    self.broken.insert(id, e);
+                }
                 // (Switched off again, or taken away, while it started.)
                 Ok(on) if self.made.get(&id).is_some_and(|m| m.enabled) => {
                     self.broken.remove(&format!("{MADE}{id}"));
                     // (Just switched on by hand, one with a window of its own shows it.)
-                    let show = self.just_on.remove(&id) && on.panel_at("window");
+                    let new = self.just_on.remove(&id);
+                    if new {
+                        self.only_one(on.name(), &id);
+                    }
+                    let show = new && on.panel_at("window");
                     self.scripts.turn_on(on);
                     if show {
                         self.scripts.windows.push(id);
@@ -1031,7 +1128,7 @@ impl Plugins {
                             }
                         }
                     }
-                    let gone: Vec<(String, String)> = self.scripts.on.iter().filter(|o| o.id != TRYING && self.made_listed(&o.id) == Some(false)).map(|o| (o.id.clone(), o.name().to_string())).collect();
+                    let gone: Vec<(String, String)> = self.scripts.on.iter().filter(|o| o.id != TRYING && !o.id.starts_with(OWN) && self.made_listed(&o.id) == Some(false)).map(|o| (o.id.clone(), o.name().to_string())).collect();
                     for (id, name) in gone {
                         self.scripts.turn_off(&id);
                         out.push(Outcome::Refused(format!("{name} was taken out of the Pyr Library, so it was turned off.")));
@@ -1289,6 +1386,7 @@ mod tests {
                             || t == "bad plugin id {:?}"
                             // (What an AI's told of the Studio as it connects, where the three it makes are named.)
                             || t.contains("apps (a web page), plugins (a script) and skins")
+                            || t.starts_with("pyr.say wasn't sent: a plugin writes only")
                             // (0.17.0: where the two are beside each other, each by its own name.)
                             || [
                                 "Show your plugins' panels",
@@ -1310,6 +1408,79 @@ mod tests {
         }
         assert!(looked > 5_000, "only {looked} looked at");
         assert!(said.is_empty(), "still says plugin:\n{}", said.join("\n"));
+    }
+
+    /// What I'm making is on in my own Pyr with nobody having read it: it's there after each change that lets it start, the next time Pyr's opened too, and till I turn it off. With one
+    /// by its name from the Library, it's whichever I switched on last.
+    #[test]
+    fn one_im_making_is_on_in_my_own_pyr() {
+        let c = library::temp_dir("own");
+        let p = pyr_engine::studio::start(&c, pyr_engine::studio::Sort::Plugin, "Countdown", "Rae").unwrap();
+        p.write("plugin.json", br#"{"name":"Countdown","version":"1","author":"Rae","uses":["panel","saves","commands"],"panel":"channels"}"#).unwrap();
+        let script = |say: &str| format!("pyr.saved.n = (pyr.saved.n || 0) + 1\npyr.panel('channels', () => [pyr.text('{say}')])\npyr.command('due', 'When', () => '{say} ' + pyr.saved.n)");
+        let write = |say: &str| p.write("main.js", script(say).as_bytes()).unwrap();
+        fn till(s: &mut Plugins, what: &str, f: impl Fn(&Plugins) -> bool) -> Vec<String> {
+            let (t, mut out) = (Instant::now(), Vec::new());
+            while !f(s) {
+                assert!(t.elapsed() < Duration::from_secs(20), "{what}: {out:?}");
+                std::thread::sleep(Duration::from_millis(10));
+                out.extend(s.step().into_iter().filter_map(|o| match o {
+                    Outcome::Toast(t, _) | Outcome::Refused(t) => Some(t),
+                    _ => None,
+                }));
+            }
+            out
+        }
+        let id = format!("{OWN}countdown");
+        let says = |s: &Plugins| -> Option<String> { s.scripts.get(&id)?.addon.ask(Request::Command { name: "due".into(), args: String::new() }, Place::default()).recv_timeout(Duration::from_secs(5)).ok()?.ok()?.say };
+        write("one");
+        let mut s = Plugins::new(&c, Arc::new(|| {}));
+        assert!(!s.own_on("countdown") && s.scripts.on.is_empty());
+        s.set_own("countdown", true);
+        assert_eq!(till(&mut s, "it's on", |s| s.scripts.get(&id).is_some()), ["Countdown is on in your Pyr, over your channels and as /due."]);
+        assert_eq!(says(&s).as_deref(), Some("one 1"));
+        assert!(!p.saves().exists() && p.own().0.exists(), "what it saves there is apart from what it saves as it's tried");
+        // A change that can't start leaves what's there; and one that can takes its place, with what it had saved.
+        p.write("main.js", b"pyr.panel(").unwrap();
+        s.start_own("countdown");
+        till(&mut s, "it's known to be broken", |s| s.broken.contains_key(&id));
+        assert_eq!(says(&s).as_deref(), Some("one 1"));
+        write("two");
+        s.start_own("countdown");
+        assert!(till(&mut s, "it's the new one", |s| says(s).as_deref() == Some("two 2")).is_empty() && !s.broken.contains_key(&id));
+        // The Library's list, that knows nothing of it, takes nothing away; and one by that name from there, switched on after it, is the one that's on.
+        s.work.lock().fetched = Some(Ok(Library::default()));
+        till(&mut s, "the list's here", |s| s.library.is_some());
+        assert!(s.scripts.get(&id).is_some());
+        let theirs = |n: &str| Made { id: n.into(), what: What::Plugin, manifest: pyr_proto::made::Manifest { name: "countdown ".into(), version: "1".into(), ..Default::default() }, files: Vec::new(), installed_at: 0, enabled: true };
+        let run = |n: &str| scripts::On { id: n.into(), manifest: theirs(n).manifest, timers: c.join("t.json"), addon: AddOn::run(n, addon::Code::Script { name: "Countdown".into(), file: "main.js".into(), source: "pyr.command('due', 'x', () => 'theirs')".into(), uses: vec!["commands".into()] }, None, Arc::new(|| {})).unwrap() };
+        s.made.put(theirs("countdown"));
+        s.just_on.insert("countdown".into());
+        s.work.lock().started_made.push(("countdown".into(), Ok(run("countdown"))));
+        till(&mut s, "theirs is on", |s| s.scripts.get("countdown").is_some());
+        assert!(s.scripts.get(&id).is_none() && !s.own_on("countdown"));
+        s.set_own("countdown", true);
+        let said = till(&mut s, "mine is on", |s| s.scripts.get(&id).is_some());
+        assert!(said[0].ends_with("The one by that name from the Library is off now."), "{said:?}");
+        assert!(s.scripts.get("countdown").is_none() && !s.made.get("countdown").unwrap().enabled);
+        // Pyr's opened again: it's on, and nothing's said.
+        let t = Instant::now();
+        while pyr_engine::studio::on_here(&c) != ["countdown"] {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(s);
+        let mut s = Plugins::new(&c, Arc::new(|| {}));
+        assert!(till(&mut s, "it's on the next time", |s| s.scripts.get(&id).is_some()).is_empty());
+        s.set_own("countdown", false);
+        assert!(s.scripts.get(&id).is_none() && says(&s).is_none());
+        let t = Instant::now();
+        while !pyr_engine::studio::on_here(&c).is_empty() {
+            assert!(t.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        drop(s);
+        let _ = std::fs::remove_dir_all(c);
     }
 
     /// (0.16.29) Chimbrowser said it was gone, and to look for it in Windows Security, which had never seen it. An app whose files are

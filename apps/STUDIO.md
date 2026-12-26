@@ -93,20 +93,32 @@ pyr.on('post', (_, { question, answers }) => {
 })
 ```
 
+One that says how long there is to go, and does something then:
+
+```js
+const due = new Date(2027, 0, 1).getTime() // midnight by this PC's own clock
+pyr.panel('channels', () => {
+  const left = Math.max(0, due - pyr.now) / 60000
+  return [pyr.dim('New Year in'), pyr.heading(`${Math.floor(left / 1440)}d ${Math.floor(left / 60) % 24}h ${Math.floor(left % 60)}m`)]
+}, { every: 60 })
+if (due > pyr.now) pyr.at(due, 'strikes')
+pyr.on('strikes', () => pyr.toast('Happy New Year!'))
+```
+
 | `uses` | What it gets |
 |---|---|
-| (nothing) | `pyr.me` `{ name }`, `pyr.server` and `pyr.channel` (their names), `pyr.now`, `pyr.toast("…")` |
+| (nothing) | `pyr.me` `{ name }`, `pyr.server` and `pyr.channel` (the names of what's open; empty as the script starts, at a timer, and with nothing open), `pyr.now` (ms since 1970), `pyr.toast("…")` |
 | `commands` | `pyr.command(name, help, args => …)`: what it returns is sent as your message |
 | `button` | `pyr.button(name, { icon, tip }, () => widgets)`: a button by the message box, and what opens from it. (`icon`: one of the names above) |
 | `menu` | `pyr.menu(name, words, message => widgets)`: in a message's menu. It sees that message: `{ id, from, text, at }`. With `{ starts: '📅' }` after that, only in the menu of messages that begin so |
-| `panel` | `pyr.panel("side", () => widgets)`: drawn again whenever something in it is pressed, or a timer rings. With `{ every: 60 }` after that, also by itself every so many seconds (10 at least) while it can be seen, for one that says how long there is to go |
-| `chat` | `pyr.say("text")`: writes as you, right after you've pressed something in it. `pyr.say("text", { react: ["1️⃣", "2️⃣"] })` puts those emoji under it, for everyone to press |
+| `panel` | `pyr.panel("side", () => widgets)`, in one of three places: `"channels"` is a card over the list of channels (200 points across: about 30 letters of `pyr.text`, 22 of `pyr.heading`), `"side"` a column beside the chat (220), `"window"` a window of its own (270, and it can be made wider). It's drawn again whenever something in it is pressed, or a timer rings. With `{ every: 60 }` after that, also by itself every so many seconds (10 at least) while it can be seen, for one that says how long there is to go |
+| `chat` | `pyr.say("text")`: writes as you in the channel you have open, right after you've pressed something in it. (At a timer or a ping nothing's sent, and its console says so: show a button to press then.) `pyr.say("text", { react: ["1️⃣", "2️⃣"] })` puts those emoji under it, for everyone to press |
 | `pings` | `pyr.on("ping", p => …)`: `p` is `{ from, server, channel, mention }`; `pyr.hold()` keeps that one quiet. `pyr.ping("text")` makes one |
 | `messages` | `pyr.on("message", m => …)`: each message in the channel you have open, as it comes |
 | `saves` | `pyr.saved`, kept on this PC (64 KB) |
 
-`pyr.at(time, "name", carry)` and `pyr.after(seconds, "name", carry)` ring later, also if Pyr was closed in between:
-`pyr.on("name", carry => …)` hears it. `pyr.cancel("name")` takes it back. There can be 20 at a time, several of one name too;
+`pyr.at(time, "name", carry)` (a `Date`, or ms since 1970) and `pyr.after(seconds, "name", carry)` (one at the least) ring later, also if Pyr was
+closed in between: `pyr.on("name", carry => …)` hears it, and its panel's drawn again. `pyr.cancel("name")` takes it back. There can be 20 at a time, several of one name too;
 one that's set as the script starts takes the place of any it had under that name, so a clock that's started there runs once.
 `new Date(pyr.now)` is this PC's own time of day.
 
@@ -122,6 +134,16 @@ what's in it has been taken in is empty, and ready for the next.
 `pyr.on(name, (value, all) => …)` hears each one (a box, at Enter), with what's in every box and switch in `all`, and what it returns is drawn in
 place of what was there. `pyr.on("*", (value, all, name) => …)` hears those that nothing else does: names made up as it draws.
 A name is letters, digits and dashes.
+
+Beside its code there's a little Pyr to try it in. Its buttons, its panel, its commands and its line in a message's menu are there, its timers ring there, and
+what it writes goes in the little chat there and nowhere else. **On in your Pyr**, over that, has it at work in your own Pyr, without sending it in: as it is
+now and after each change, with the Studio closed too, and the next time Pyr's opened, till you turn it off (there, or on the Library's Installed page). What it
+saves there is apart from what it saves as it's tried.
+
+## A skin
+
+`skin.json` says what it is and has its colors; a picture, fonts, sounds and pointers go beside it. All of Pyr wears it while it's open in the Studio, and its
+colors and its picture can be picked there: what's picked is what's in `skin.json` a moment later. (A picture that's too big is made to fit.)
 
 ## What makes a good one
 

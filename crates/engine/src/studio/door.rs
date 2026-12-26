@@ -73,7 +73,24 @@ pub struct Picture {
     pub png: Vec<u8>,
     pub w: u32,
     pub h: u32,
+    /// How long after the first of them (ms).
+    pub at: u64,
 }
+
+/// As many of them at once.
+pub const PICTURES: u32 = 6;
+
+/// It's another project that was meant.
+#[derive(Debug)]
+struct Another(String);
+
+impl std::fmt::Display for Another {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Another {}
 
 /// What came of asking the person whether it may use something.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,10 +109,17 @@ pub trait Studio: Send + Sync {
     fn before(&self) {}
     /// A file of it changed: run it again.
     fn changed(&self, did: &str);
-    /// Runs it again, and says how that went after a moment. (`apart`: with nothing saved, and nothing it saves is kept, till it's run again or the person's listened to.)
-    fn run(&self, apart: bool) -> Ran;
-    /// (`size`: as it is in so many pixels, and not in as many as the person has it in.)
-    fn look(&self, size: Option<(u32, u32)>) -> Result<Picture>;
+    /// Runs it again, and says how that went after a moment. An AI's tries are apart from what the person has: it starts with nothing saved (`saved`: with a copy of what they
+    /// have saved), and nothing it saves is kept. It's the person's again once they're listened to, or the AI's done, or gone.
+    fn run(&self, saved: bool) -> Ran;
+    /// Sees to it that what's tried now is tried apart. True: it had to be started for that, just now.
+    fn tries(&self) -> bool {
+        false
+    }
+    /// Whoever was at work on it is done with it, or gone: it's the person's again.
+    fn theirs(&self) {}
+    /// So many pictures of it, one after another. (`size`: as it is that wide and high, and not as the person has it.)
+    fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>>;
     /// (`after`: how long it's given to do something with it.)
     fn press(&self, x: i32, y: i32, after: Duration) -> Result<()>;
     fn keys(&self, what: &str, after: Duration) -> Result<()>;
@@ -127,7 +151,13 @@ pub struct Guest {
     pub works: bool,
     /// Since when it's been at what it heard last (none: it's listening).
     pub at_it: Option<Instant>,
+    /// Something it's asked for is being done; and when it last asked for anything.
+    pub busy: bool,
+    pub last: Instant,
 }
+
+/// One that's asked for nothing this long is at work no more: its program's there still, and that's all. (It said goodbye, and was "working" for three hours.)
+const AT_REST: Duration = Duration::from_secs(600);
 
 pub struct Door {
     inside: Arc<Inside>,
@@ -194,7 +224,11 @@ impl Door {
     }
 
     pub fn guests(&self) -> Vec<Guest> {
-        self.inside.guests.lock().clone()
+        let mut g = self.inside.guests.lock().clone();
+        for g in g.iter_mut().filter(|g| !g.busy && g.last.elapsed() > AT_REST) {
+            (g.works, g.at_it) = (false, None);
+        }
+        g
     }
 }
 
@@ -257,7 +291,7 @@ impl Inside {
         from.get_ref().set_read_timeout(None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.lines.lock().push((id, s));
-        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false, at_it: None });
+        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false, at_it: None, busy: false, last: Instant::now() });
         (self.changed)();
         let gone = Gone { inside: self, id };
         writeln!(out, "{}", json!({ "ok": self.describe().unwrap_or(Value::Null) }))?;
@@ -277,24 +311,24 @@ impl Inside {
                     continue;
                 }
             };
-            let listens = q.get("op").and_then(Value::as_str) == Some("listen");
+            let op = q.get("op").and_then(Value::as_str).unwrap_or_default();
+            let (listens, bye) = (op == "listen", op == "say" && q.get("done").and_then(Value::as_bool) == Some(true));
             self.does(id, listens);
             let t = Instant::now();
             let r = self.answer(&who, &q, &|| on_the_line(&out));
             if t.elapsed() > LISTEN + Duration::from_secs(5) {
-                let op = q.get("op").and_then(Value::as_str).unwrap_or_default();
                 tracing::warn!("the Studio took {:.0} seconds over what an AI asked for ({op})", t.elapsed().as_secs_f32());
             }
-            if listens {
-                self.does(id, false);
-            }
+            self.did(id, listens, bye && r.is_ok());
+            let r_is_anothers = r.as_ref().err().is_some_and(|e| e.is::<Another>());
             let mut a = match r {
                 Ok(v) => json!({ "ok": v }),
                 Err(e) => json!({ "err": format!("{e:#}") }),
             };
             a["id"] = q.get("id").cloned().unwrap_or(Value::Null);
             // (An AI's first game worked for twelve minutes without anybody telling it that what it had written had gone wrong since, or that the person had said something.)
-            let news = if listens { News::default() } else { self.studio.news() };
+            // (Of this project, and for whoever's at it: not with a no to one that was at another.)
+            let news = if listens || r_is_anothers { News::default() } else { self.studio.news() };
             if news != News::default() {
                 a["news"] = json!(news);
             }
@@ -307,10 +341,32 @@ impl Inside {
     /// What a guest is at: listening, or at work.
     fn does(&self, id: u64, listens: bool) {
         if let Some(g) = self.guests.lock().iter_mut().find(|g| g.id == id) {
-            (g.listens, g.works) = (listens, true);
+            (g.listens, g.works, g.busy, g.last) = (listens, true, true, Instant::now());
             g.at_it = if listens { None } else { g.at_it.or_else(|| Some(Instant::now())) };
         }
         (self.changed)();
+    }
+
+    /// It's been answered. (`listened`: it's at what it heard from now on; `bye`: it said goodbye, and it's only there again.)
+    fn did(&self, id: u64, listened: bool, bye: bool) {
+        if let Some(g) = self.guests.lock().iter_mut().find(|g| g.id == id) {
+            (g.listens, g.busy, g.last) = (false, false, Instant::now());
+            if listened {
+                g.at_it = Some(Instant::now());
+            }
+            if bye {
+                (g.works, g.at_it) = (false, None);
+            }
+        }
+        self.nobodys(bye);
+        (self.changed)();
+    }
+
+    /// With nobody at work on it any more, it's the person's again.
+    fn nobodys(&self, gone: bool) {
+        if gone && !self.guests.lock().iter().any(|g| g.works) && !self.shut.load(Ordering::Acquire) {
+            self.studio.theirs();
+        }
     }
 
     fn project(&self) -> Result<Project> {
@@ -324,7 +380,8 @@ impl Inside {
         let p = self.project()?;
         let l = p.look();
         let files: Vec<Value> = p.files()?.into_iter().map(|(path, size)| json!({ "path": path, "bytes": size })).collect();
-        Ok(json!({ "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes }))
+        let uses = if p.sort == Sort::Skin { None } else { p.read(p.sort.manifest()).ok().and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()).map(|m| m.uses) };
+        Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes }))
     }
 
     /// Writes a file, and says so in the Studio. What it may use isn't changed by that.
@@ -356,7 +413,7 @@ impl Inside {
         let op = need("op")?;
         if let Some(other) = word("project").filter(|its| op != "open" && *its != p.id) {
             tracing::debug!("the Studio has {} open, and an AI asked for {op} in {other}", p.id);
-            bail!("The person has opened {:?} in the Studio since, and what you were working on is closed: nothing was done. Call studio_open to see what's there now and go on with that; or say, in this conversation, that you need the other one open.", p.name);
+            return Err(Another(format!("The person has opened {:?} in the Studio since, and what you were working on is closed: nothing was done. Call studio_open to see what's there now and go on with that; or say, in this conversation, that you need the other one open.", p.name)).into());
         }
         match op {
             "open" => self.describe(),
@@ -402,19 +459,34 @@ impl Inside {
                 self.studio.changed(&format!("Named {} {}", need("path")?, need("to")?));
                 Ok(Value::Null)
             }
-            "run" => Ok(serde_json::to_value(self.studio.run(q.get("apart").and_then(Value::as_bool).unwrap_or(false)))?),
+            "run" => Ok(serde_json::to_value(self.studio.run(q.get("saved").and_then(Value::as_bool).unwrap_or(false)))?),
             "look" => {
                 let side = |k: &str, least: u32, most: u32| q.get(k).and_then(Value::as_f64).map(|n| (n as u32).clamp(least, most));
-                let s = self.studio.look(side("w", 200, 3840).zip(side("h", 150, 2160)))?;
-                Ok(json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h }))
+                let many = q.get("pictures").and_then(Value::as_f64).map_or(1, |n| (n as u32).clamp(1, PICTURES));
+                let every = Duration::from_millis(q.get("every").and_then(Value::as_f64).map_or(200, |n| (n as u64).clamp(50, 2000)));
+                let s = self.studio.look(side("w", 200, 3840).zip(side("h", 150, 2160)), many, every)?;
+                Ok(json!({ "pictures": s.iter().map(|s| json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h, "at": s.at })).collect::<Vec<_>>() }))
             }
             "press" => {
                 let at = |k: &str| q.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("Give `{k}`, in the picture's pixels."));
-                self.studio.press(at("x")? as i32, at("y")? as i32, after())?;
-                Ok(Value::Null)
+                let (x, y) = (at("x")? as i32, at("y")? as i32);
+                // (Where it's pressed was picked on what the person has: in one that's just begun something else may be there.)
+                if self.studio.tries() {
+                    return Ok(json!({ "begun": true }));
+                }
+                self.studio.press(x, y, after()).map(|()| json!({}))
             }
-            "keys" => self.studio.keys(need("keys")?, after()).map(|()| Value::Null),
-            "ask" => self.studio.ask_plugin(q.get("what").unwrap_or(&Value::Null)),
+            "keys" => {
+                let keys = need("keys")?;
+                if self.studio.tries() {
+                    return Ok(json!({ "begun": true }));
+                }
+                self.studio.keys(keys, after()).map(|()| json!({}))
+            }
+            "ask" => {
+                self.studio.tries();
+                self.studio.ask_plugin(q.get("what").unwrap_or(&Value::Null))
+            }
             "say" => {
                 self.studio.say(need("text")?);
                 Ok(Value::Null)
@@ -470,6 +542,7 @@ impl Drop for Gone<'_> {
     fn drop(&mut self) {
         self.inside.guests.lock().retain(|g| g.id != self.id);
         self.inside.lines.lock().retain(|l| l.0 != self.id);
+        self.inside.nobodys(true);
         (self.inside.changed)();
     }
 }
@@ -571,6 +644,8 @@ mod tests {
         did: Mutex<Vec<String>>,
         words: Mutex<mpsc::Receiver<String>>,
         yes: Said,
+        /// It's the person's just now: a try begins one apart.
+        theirs: AtomicBool,
     }
 
     impl Studio for Fake {
@@ -583,9 +658,16 @@ mod tests {
         fn run(&self, _: bool) -> Ran {
             Ran { running: true, errors: vec!["a is not defined".into()], ..Default::default() }
         }
-        fn look(&self, size: Option<(u32, u32)>) -> Result<Picture> {
+        fn tries(&self) -> bool {
+            self.theirs.swap(false, Ordering::AcqRel)
+        }
+        fn theirs(&self) {
+            self.theirs.store(true, Ordering::Release);
+            self.did.lock().push("theirs again".into());
+        }
+        fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>> {
             let (w, h) = size.unwrap_or((3, 1));
-            Ok(Picture { png: vec![1, 2, 3], w, h })
+            Ok((0..many as u64).map(|i| Picture { png: vec![1, 2, 3], w, h, at: i * every.as_millis() as u64 }).collect())
         }
         fn press(&self, x: i32, y: i32, after: Duration) -> Result<()> {
             self.did.lock().push(format!("pressed {x} {y}, {after:?}"));
@@ -621,7 +703,7 @@ mod tests {
         let p = crate::studio::start(&c, Sort::App, "Trivia Night", "Blue").unwrap();
         crate::studio::start(&c, Sort::App, "Another", "Blue").unwrap();
         let (tx, rx) = mpsc::channel();
-        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No }), tx)
+        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No, theirs: AtomicBool::new(false) }), tx)
     }
 
     fn soon(what: &str, mut f: impl FnMut() -> bool) {
@@ -648,9 +730,13 @@ mod tests {
         l.ask(json!({ "op": "write", "path": "art/dot.gif", "data": b64::encode(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b") })).unwrap();
         assert_eq!(l.ask(json!({ "op": "read", "path": "art/dot.gif" })).unwrap()["mime"], "image/gif");
         assert_eq!(l.ask(json!({ "op": "run" })).unwrap()["errors"][0], "a is not defined");
-        assert_eq!(l.ask(json!({ "op": "look" })).unwrap()["w"], 3);
-        assert_eq!(l.ask(json!({ "op": "look", "w": 640, "h": 40 })).unwrap()["h"], 150, "(no smaller than anything is)");
-        l.ask(json!({ "op": "press", "x": 10, "y": 20.6 })).unwrap();
+        assert_eq!(l.ask(json!({ "op": "look" })).unwrap()["pictures"][0]["w"], 3);
+        let row = l.ask(json!({ "op": "look", "w": 640, "h": 40, "pictures": 99, "every": 80 })).unwrap();
+        assert_eq!((row["pictures"].as_array().unwrap().len(), &row["pictures"][5]["h"], &row["pictures"][5]["at"]), (6, &json!(150), &json!(400)), "(no smaller than anything is, nor more of them)");
+        // What it presses is pressed in one that's apart from the person's. It's begun for that first, and then nothing's pressed yet.
+        f.theirs.store(true, Ordering::Release);
+        assert_eq!(l.ask(json!({ "op": "press", "x": 1, "y": 2 })).unwrap()["begun"], true);
+        assert_eq!(l.ask(json!({ "op": "press", "x": 10, "y": 20.6 })).unwrap(), json!({}));
         l.ask(json!({ "op": "say", "text": "Made it." })).unwrap();
         // What the person types comes to it while it listens; and nothing's lost that was typed a moment before.
         say.send("make the timer glow".into()).unwrap();
@@ -680,6 +766,9 @@ mod tests {
             q["project"] = json!(first);
             let e = l.ask(q.clone()).unwrap_err().to_string();
             assert!(e.contains("has opened \"Another\"") && e.contains("studio_open"), "{q}: {e}");
+            // (What's new in the other isn't told with that: it's for whoever's at that one.)
+            *f.news.lock() = News { errors: vec!["the other's".into()], ..Default::default() };
+            assert!(l.ask(q).is_err() && l.news == News::default() && !f.news.lock().errors.is_empty());
         }
         assert_eq!((other.read("index.html").unwrap(), f.did.lock().len()), (was, did), "and nothing was said there, or changed");
         let now = l.ask(json!({ "op": "open", "project": first })).unwrap();
@@ -696,7 +785,7 @@ mod tests {
     #[test]
     fn one_that_thinks_for_a_while_is_still_at_work() {
         let (c, f, _say) = there("thinks");
-        let door = Door::open(&c, f, || {}).unwrap();
+        let door = Door::open(&c, f.clone(), || {}).unwrap();
         let mut l = Line::to(&c, "Claude").unwrap();
         l.ask(json!({ "op": "open" })).unwrap();
         let its = door.guests()[0].id;
@@ -709,7 +798,18 @@ mod tests {
         l.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap();
         assert!(door.guests()[0].at_it.is_some_and(|t| t.elapsed() < Duration::from_secs(1)), "it began again with what it heard");
         l.ask(json!({ "op": "say", "text": "There it is." })).unwrap();
-        drop((l, door));
+        assert!(door.guests()[0].works && f.did.lock().iter().all(|d| d != "theirs again"), "it's only said something");
+        // Its goodbye: it's there, and at nothing any more, and what it tried is over. One that asks again is at work again; and gone, it's over too.
+        l.ask(json!({ "op": "say", "text": "Have fun!", "done": true })).unwrap();
+        let g = door.guests();
+        assert!(!g[0].works && g[0].at_it.is_none() && !g[0].busy, "{g:?}");
+        assert_eq!(f.did.lock().iter().filter(|d| *d == "theirs again").count(), 1);
+        l.ask(json!({ "op": "run" })).unwrap();
+        assert!(door.guests()[0].works);
+        let other = Line::to(&c, "Another AI").unwrap();
+        drop(l);
+        soon("it's the person's once whoever worked on it has gone", || f.did.lock().iter().filter(|d| *d == "theirs again").count() == 2);
+        drop((other, door));
         let _ = std::fs::remove_dir_all(c);
     }
 

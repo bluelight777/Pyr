@@ -201,8 +201,8 @@ impl PyrApp {
         let widgets = p.widgets.clone();
         little::draw(ui, &widgets, &mut p.values, &mut events);
         let values = Value::Object(p.values.clone().into_iter().collect());
-        if let Some(every) = self.plugins.scripts.every(id, at) {
-            ui.ctx().request_repaint_after(every);
+        if let Some(next) = self.plugins.scripts.next(id, at) {
+            ui.ctx().request_repaint_after(next);
         }
         if let Some((what, value)) = events.into_iter().next().filter(|_| !self.plugins.scripts.busy(id)) {
             self.plugins.scripts.ask(id, Request::Did { id: what, value, values }, From::Panel(at.to_string()), place.clone(), here);
@@ -264,11 +264,9 @@ impl PyrApp {
     }
 
     pub(crate) fn show_plugin_column(&mut self, ctx: &egui::Context) {
-        if column_fits(ctx) {
-            self.plugin_column_off = false;
-        } else {
-            self.plugins.scripts.sides_up = true;
-        }
+        // (Not hidden any more, either way: up in windows for want of room, they were nowhere once there was some.)
+        self.plugin_column_off = false;
+        self.plugins.scripts.sides_up = !column_fits(ctx);
     }
 
     /// Where a plugin's window opens the first time: at the top right, over the members, each a step off the one before it. On the Library's page of them it's low

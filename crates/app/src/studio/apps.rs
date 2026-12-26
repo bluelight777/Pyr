@@ -12,7 +12,7 @@ use pyr_proto::made::Manifest;
 use serde_json::Value;
 
 use super::disk::Disk;
-use super::running::{self, Running};
+use super::running::{self, Running, Saves};
 use crate::app::{Act, PyrApp};
 use crate::plugins::{MADE, made};
 use crate::{icons, theme};
@@ -32,7 +32,7 @@ pub struct OpenApp {
     wrong: Option<String>,
 }
 
-type Read = Result<(Vec<(String, Vec<u8>)>, Option<(PathBuf, Value)>), String>;
+type Read = Result<(Vec<(String, Vec<u8>)>, Saves), String>;
 
 pub struct Apps {
     pub open: Vec<OpenApp>,
@@ -105,9 +105,7 @@ impl PyrApp {
             let dir = self.plugins.made_dir.clone();
             let (manifest, called) = (m.manifest.clone(), m.plays());
             self.begin_app(ctx, st, id.to_string(), manifest, called, move || {
-                let saves = made::saves(&dir, &m.id);
-                let saved = running::saved(&saves);
-                Ok((made::files(&dir, &m)?, Some((saves, saved))))
+                Ok((made::files(&dir, &m)?, Saves::read(&made::saves(&dir, &m.id))))
             });
         }
         self.show_made(id);
@@ -121,7 +119,7 @@ impl PyrApp {
             if let Some((_, b)) = files.iter().find(|(p, _)| !p.is_empty() && *p == manifest.icon) {
                 self.plugins.icons.insert(format!("{MADE}{id}"), crate::plugins::pictures::Here::by_itself(b.clone()));
             }
-            self.begin_app(ctx, st, id.clone(), manifest, id.clone(), move || Ok((files, None)));
+            self.begin_app(ctx, st, id.clone(), manifest, id.clone(), move || Ok((files, Saves::nowhere(serde_json::json!({})))));
         }
         self.show_made(&id);
     }

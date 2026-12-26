@@ -19,6 +19,7 @@ pub mod little;
 pub mod pages;
 pub mod running;
 pub mod share;
+pub mod skins;
 pub mod stage;
 
 use std::collections::HashMap;
@@ -116,6 +117,14 @@ pub struct Studio {
     pub typed: String,
     /// What a plugin that's tried has said there, and what's open from it.
     pub tried: little::Tried,
+    /// Since when a picture of the project's place in the window is on its way, for an AI.
+    pub photo: Option<Instant>,
+    /// All of Pyr's to wear the skin that's being made; which one it wears, as of which start of it; and what's been picked for it and isn't written yet.
+    pub wear: bool,
+    wore: skins::Wore,
+    picks: skins::Picks,
+    /// Which project was open the last time, and at which start of it.
+    own_at: Option<(String, u64)>,
     /// The AIs on this PC, once they've been looked for, and the one that's being set up.
     pub ais: Option<Vec<ais::Ai>>,
     pub connecting: Option<&'static str>,
@@ -169,6 +178,11 @@ impl Studio {
             talks: HashMap::new(),
             typed: String::new(),
             tried: little::Tried::default(),
+            photo: None,
+            wear: true,
+            wore: None,
+            picks: Default::default(),
+            own_at: None,
             ais: None,
             connecting: None,
             connect_open: false,
@@ -203,12 +217,20 @@ impl Studio {
         });
     }
 
-    /// Starts a new one, and opens it.
+    /// Starts a new one, and opens it. (A skin begins with the colors that are worn: with Pyr's own, all of Pyr was another as soon as it was named, before anybody had picked
+    /// anything.)
     pub fn make(&mut self, ctx: &egui::Context, sort: Sort, name: String, author: String) {
         self.opening = true;
         let (config, back, ctx) = (self.config.clone(), self.back.clone(), ctx.clone());
+        let worn = crate::theme::worn_palette().filter(|_| sort == Sort::Skin);
         self.disk.does(move || {
-            let r = pyr_engine::studio::start(&config, sort, &name, &author).map(|p| (p.clone(), p.about())).map_err(|e| format!("{e:#}"));
+            let r = pyr_engine::studio::start(&config, sort, &name, &author).and_then(|p| {
+                if let Some(colors) = worn {
+                    skins::begins_with(&p, &colors)?;
+                }
+                Ok(p)
+            });
+            let r = r.map(|p| (p.clone(), p.about())).map_err(|e| format!("{e:#}"));
             back.lock().opened = Some(r);
             ctx.request_repaint();
         });
@@ -454,7 +476,8 @@ impl Studio {
                 self.close();
                 self.opening = false;
                 if let Some((a, place)) = around.clone() {
-                    self.side = if p.sort == Sort::Skin { Side::Files } else { Side::Say };
+                    self.side = Side::Say;
+                    (self.wear, self.picks) = (true, Default::default());
                     self.talk = self.talks.remove(&p.id).unwrap_or_default();
                     let s = Stage::open(ctx, p, about, a, place);
                     // (An AI may come in as soon as one's open: that's the switch's to say, and it's on till it's turned off.)
@@ -594,15 +617,40 @@ pub fn says(engine: &Engine, name: &str, data: &str, to: Option<&str>) {
 }
 
 impl PyrApp {
+    /// A plugin that's on in this very Pyr is there as it is here, after each change that lets it start.
+    fn studio_owns(&mut self) {
+        let now = self.studio.stage.as_ref().and_then(|s| {
+            let n = s.now();
+            let starts = n.trying.as_ref().is_some_and(|t| t.addon.is_some());
+            (n.project.sort == Sort::Plugin && starts && !n.apart && !Stage::starting(&n)).then(|| (n.project.id.clone(), n.has_started()))
+        });
+        if let Some((id, start)) = &now
+            && self.studio.own_at.as_ref().is_some_and(|(was, at)| was == id && at != start)
+            && self.plugins.own_on(id)
+        {
+            self.plugins.start_own(id);
+        }
+        if now.is_some() || self.studio.stage.is_none() {
+            self.studio.own_at = now;
+        }
+    }
+
+    /// The Studio's own page is before the person.
+    pub(crate) fn studio_seen(&self) -> bool {
+        use crate::plugins::{Page, Tab};
+        self.ui.plugins_open && self.plugins.program_page.is_none() && self.plugins.page == Page::Plugins && self.plugins.tab == Tab::Studio
+    }
+
     /// Each frame: the project that's open in the Studio goes on, whether its page is on the screen or not, and what it asked
     /// of Pyr is done.
     pub(crate) fn studio_step(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
-        use crate::plugins::{Page, Tab};
         let engine = self.engine.clone();
         let st = engine.state();
-        let seen = self.ui.plugins_open && self.plugins.program_page.is_none() && self.plugins.page == Page::Plugins && self.plugins.tab == Tab::Studio && window_up(ctx);
+        let seen = self.studio_seen() && window_up(ctx);
         let around = (seen || self.studio.stage.is_some()).then(|| (around(&st), Place { me: st.my_name.clone(), server: "Campfire".into(), channel: "general".into() }));
         self.studio.step(ctx, around, seen);
+        self.studio_wears();
+        self.studio_owns();
         self.studio.sent(&st, acts);
         self.studio.how_it_stands(seen, acts);
         self.studio_sends(&st, acts);
@@ -738,7 +786,7 @@ mod tests {
         s.write_open();
         soon("it's written", || q.read("index.html").is_ok_and(|b| b == mine.as_bytes()));
         till(&mut s, "it's said", &|s| s.toasts.iter().any(|t| t.0.contains("changed while you typed")));
-        assert!(q.back().unwrap());
+        assert!(q.back(false).unwrap());
         assert_eq!(q.read("index.html").unwrap(), b"<p>an AI's");
         let _ = std::fs::remove_dir_all(d);
     }

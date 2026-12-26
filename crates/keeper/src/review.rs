@@ -131,7 +131,9 @@ fn verdict_in(status: u16, v: &Value) -> Result<Verdict> {
 /// Claude, through the Claude API.
 pub struct Claude {
     pub api_key: String,
+    /// (None said: the newest there is, once it's wanted.)
     pub model: String,
+    newest: std::sync::OnceLock<String>,
 }
 
 const API: &str = "https://api.anthropic.com/v1";
@@ -152,6 +154,23 @@ fn waited(e: ureq::Error) -> anyhow::Error {
 }
 
 impl Claude {
+    pub fn new(api_key: String, model: String) -> Claude {
+        Claude { api_key, model, newest: Default::default() }
+    }
+
+    /// (It was asked for before anything else was done: with the key turned down nothing went up that needs no review, and nobody signed the list again.)
+    fn model(&self) -> Result<String> {
+        if !self.model.is_empty() {
+            return Ok(self.model.clone());
+        }
+        if self.newest.get().is_none() {
+            let m = Claude::newest_model(&self.api_key)?;
+            tracing::info!("reviewing with {m}");
+            let _ = self.newest.set(m);
+        }
+        Ok(self.newest.get().cloned().unwrap_or_default())
+    }
+
     /// The newest Opus model the key can use (or the newest model at all).
     pub fn newest_model(api_key: &str) -> Result<String> {
         let mut r = agent().get(&format!("{API}/models?limit=100")).header("x-api-key", api_key).header("anthropic-version", "2023-06-01").call()?;
@@ -168,7 +187,7 @@ impl Claude {
 impl Reviewer for Claude {
     fn review(&self, req: &Request) -> Result<Verdict> {
         let body = json!({
-            "model": self.model,
+            "model": self.model()?,
             // (What it thinks before it answers is in this too, and it always does: a long change left no room for the verdict.)
             "max_tokens": 16_000,
             "system": SYSTEM,

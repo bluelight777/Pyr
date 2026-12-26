@@ -10,6 +10,8 @@ use pyr_proto::made::{self, What};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
+use crate::alert::Trouble;
+
 use crate::build::{self, Builder};
 use crate::diff;
 use crate::review::{self, Reviewer, Verdict};
@@ -214,6 +216,10 @@ const CLAUDES_BYTES: usize = 3_900_000;
 const LONGEST_LIST: usize = 4_000_000;
 /// After how many passes running in which something couldn't be put up the owner's told.
 const FAILING: u32 = 10;
+/// How much of a list a Pyr reads (`library::MAX_LIST`), with a little to spare.
+const PYR_READS: usize = 4_190_000;
+/// How long before the certificate runs out its owner's told.
+const CERT_SOON: i64 = 21 * 86_400;
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -233,8 +239,9 @@ pub struct Keeper<'a> {
     said: HashMap<i64, (String, Verdict)>,
     /// `State::tries`, also where nothing can be written down.
     tried: HashMap<i64, u32>,
-    /// How many passes running something couldn't be put up.
+    /// How many passes running something couldn't be put up, or written down; and whether the owner's been told.
     failing: u32,
+    said_so: bool,
 }
 
 /// What it said about a submission, for the log.
@@ -286,7 +293,7 @@ impl<'a> Keeper<'a> {
             }
             st
         };
-        let mut k = Keeper { cfg, store, reviewer, builder, key, cert, cert2, state, said: HashMap::new(), tried: HashMap::new(), failing: 0 };
+        let mut k = Keeper { cfg, store, reviewer, builder, key, cert, cert2, state, said: HashMap::new(), tried: HashMap::new(), failing: 0, said_so: false };
         k.start_list2();
         Ok(k)
     }
@@ -343,18 +350,80 @@ impl<'a> Keeper<'a> {
     /// One pass: everything waiting. How many it decided.
     pub fn pass(&mut self) -> Result<usize> {
         self.reload();
-        let (mut done, mut failed) = self.put_up_approved()?;
+        let mut failed = false;
+        let mut r = self.go_through(&mut failed);
+        // Signed again well before it runs out.
+        if self.to_renew()
+            && let Err(e) = self.publish()
+        {
+            self.reload();
+            r = r.and(Err(e.context("the list couldn't be signed again")));
+        }
+        // (A full disk, a certificate that's run out: that's not gone by itself, and nobody knew of it. It's told once, also if the disk hasn't room to write down that it was; and
+        // again and again tried to be, if it can't be told.)
+        if failed || r.is_err() {
+            self.failing = self.failing.saturating_add(1);
+        } else {
+            (self.failing, self.said_so) = (0, false);
+            crate::alert::clear(&self.cfg.state_dir, &[Trouble::PutUp]);
+        }
+        if self.failing >= FAILING && !self.said_so {
+            self.said_so = crate::alert::raise(&self.store, &self.cfg.state_dir, Trouble::PutUp);
+        }
+        let last = self.cert2.as_ref().map_or(self.cert.not_after, |c| c.not_after.max(self.cert.not_after));
+        if last - now() < CERT_SOON {
+            crate::alert::raise(&self.store, &self.cfg.state_dir, Trouble::Certificate);
+        } else {
+            crate::alert::clear(&self.cfg.state_dir, &[Trouble::Certificate]);
+        }
+        r
+    }
+
+    /// Whether a list is to be signed again: it runs out within a week, and signed again it'd last longer. (With the certificate near its own end it doesn't, and it was written every
+    /// minute for good.)
+    fn to_renew(&self) -> bool {
+        let t = now();
+        let soon = |l: &Library, c: &KeeperCert| {
+            let any = !(l.plugins.is_empty() && l.skins.is_empty() && l.made.is_empty());
+            any && l.expires > 0 && l.expires - t < 7 * 86_400 && (t + self.cfg.valid_days * 86_400).min(c.not_after) > l.expires + 3_600
+        };
+        soon(&self.state.library, &self.cert) || self.state.library2.as_ref().zip(self.cert2.as_ref()).is_some_and(|(l, c)| soon(l, c))
+    }
+
+    /// Everything that's waiting, one after another. (`failed`: something couldn't be put up, or written down. That one's for the next pass; what's behind it is looked at.)
+    fn go_through(&mut self, failed: &mut bool) -> Result<usize> {
+        let (mut done, not) = self.put_up_approved()?;
+        *failed |= not;
         for id in self.store.pending()? {
             if self.state.held.contains_key(&id) {
                 continue;
             }
-            let Some(sub) = self.store.get(id)? else { continue };
+            match self.see_to(id, failed) {
+                Ok(n) => done += n,
+                Err(e) => {
+                    warn!(id, "what became of it couldn't be written down: {e:#}");
+                    *failed = true;
+                    self.reload();
+                }
+            }
+        }
+        Ok(done)
+    }
+
+    /// One that's waiting. How many that decided.
+    fn see_to(&mut self, id: i64, failed: &mut bool) -> Result<usize> {
+        {
+            let Some(sub) = self.store.get(id)? else { return Ok(0) };
             // (What's wrong with the thing itself is as wrong the next time: it's said to who sent it. And with no verdict to be had on it a few times over, it's a person's.
             // It isn't asked for again then, also if that can't be written down.)
             let nothing = |why: &str| -> Result<Decision> { Ok(Decision::Hold(format!("no verdict on it could be had{why}"))) };
             let decided = if self.tried.get(&id).is_some_and(|n| *n >= TRIES) { nothing("") } else { self.decide(&sub) };
             let decided = match decided {
-                Err(e) if e.is::<Itself>() => Ok(Decision::Reject(format!("{e:#}"))),
+                // (From what's really up: it may be in the list already, that it can't be put up in.)
+                Err(e) if e.is::<Itself>() => {
+                    self.reload();
+                    Ok(Decision::Reject(format!("{e:#}")))
+                }
                 Err(e) if e.is::<review::NoVerdict>() => {
                     self.reload();
                     let n = self.state.tries.get(&id).max(self.tried.get(&id)).copied().unwrap_or(0) + 1;
@@ -375,7 +444,7 @@ impl<'a> Keeper<'a> {
                 Ok(Decision::Decided) => {
                     info!(id, name = %sub.name, "decided by hand meanwhile: left as that is");
                     self.said.remove(&id);
-                    continue;
+                    return Ok(0);
                 }
                 Ok(Decision::Approve(note)) => {
                     self.store.set_status(id, "listed", &note)?;
@@ -385,7 +454,7 @@ impl<'a> Keeper<'a> {
                 Ok(Decision::Reject(why)) => {
                     // (Unless it's been said yes to by hand meanwhile.)
                     if !self.store.turn_down(id, &why)? {
-                        continue;
+                        return Ok(0);
                     }
                     self.log(&sub, "rejected", &why);
                     info!(id, name = %sub.name, "rejected: {why}");
@@ -403,30 +472,21 @@ impl<'a> Keeper<'a> {
                     if let Some(t) = crate::alert::trouble(&e) {
                         crate::alert::raise(&self.store, &self.cfg.state_dir, t);
                     }
-                    // (Claude had said yes to it, and it couldn't be put up.)
-                    failed |= self.said.contains_key(&id);
+                    // (Claude had said yes to it, and it couldn't be put up; or it couldn't be built, for no fault of its own.)
+                    *failed |= self.said.contains_key(&id) || no_room(&e);
                     // (From what's really up: with one that didn't go up in the list all the same, it went up with the next, and was turned down as no newer than itself.)
                     self.reload();
-                    continue;
+                    return Ok(0);
                 }
             }
-            crate::alert::clear(&self.cfg.state_dir);
+            crate::alert::clear(&self.cfg.state_dir, &[Trouble::Credits, Trouble::Key]);
             self.state.tries.remove(&id);
+            // (Only once it's written down is it forgotten what Claude said, and how often it was asked: with a hold that couldn't be, it was asked again every minute, and paid for.)
+            self.save()?;
             self.tried.remove(&id);
             self.said.remove(&id);
-            done += 1;
-            self.save()?;
         }
-        // (A full disk, a certificate that's run out: that's not gone by itself, and nobody knew of it.)
-        self.failing = if failed { self.failing.saturating_add(1) } else { 0 };
-        if self.failing == FAILING {
-            crate::alert::raise(&self.store, &self.cfg.state_dir, crate::alert::Trouble::PutUp);
-        }
-        // Signed again well before it runs out.
-        if self.state.library.expires > 0 && self.state.library.expires - now() < 7 * 86_400 && !self.state.library.plugins.is_empty() {
-            self.publish()?;
-        }
-        Ok(done)
+        Ok(1)
     }
 
     /// Puts up what Firelit Games said yes to of what's made in the Studio. How many it was, and whether there was one that couldn't be.
@@ -451,6 +511,7 @@ impl<'a> Keeper<'a> {
                 }
                 Err(why) => {
                     let why = format!("{why:#}");
+                    self.reload();
                     warn!(id, name = %sub.name, "approved, but it can't be listed: {why}");
                     self.store.set_note(id, &format!("{APPROVED_BUT}{why}"))?;
                     self.log(&sub, "held", &why);
@@ -609,6 +670,8 @@ impl<'a> Keeper<'a> {
             _ => {
                 let v = self.reviewer.review(req)?;
                 self.said.insert(sub.id, (asked, v.clone()));
+                // (That may have been minutes, and what's been taken off the list meanwhile, from outside, stays off it.)
+                self.reload();
                 v
             }
         };
@@ -681,6 +744,9 @@ impl<'a> Keeper<'a> {
             images,
         };
         let Some(v) = self.verdict(sub, &req)? else { return Ok(Decision::Decided) };
+        if self.made_list().find_made(&id).is_none() {
+            return Ok(Decision::Hold("its listing is gone".into()));
+        }
         let decision = self.decision(&v);
         if let Decision::Approve(_) = decision {
             self.put_up_made(sub, id, &r, files, whats_new(&v))?;
@@ -721,6 +787,9 @@ impl<'a> Keeper<'a> {
             images,
         };
         let Some(v) = self.verdict(sub, &req)? else { return Ok(Decision::Decided) };
+        if self.state.library.find_skin(&id).is_none() {
+            return Ok(Decision::Hold("its listing is gone".into()));
+        }
         let decision = self.decision(&v);
         if let Decision::Approve(_) = decision {
             let dir = format!("{id}/{}", m.version.trim());
@@ -781,6 +850,8 @@ impl<'a> Keeper<'a> {
         }
         let wasm = match self.builder.build_addon(files) {
             Ok(w) => w,
+            // (With no room on the disk to build it, it's no fault of its own.)
+            Err(e) if no_room(&e) => return Err(e),
             Err(e) => return Ok(Decision::Reject(format!("it didn't build in the Library's sandbox: {e:#}"))),
         };
         let changed: Vec<(String, String)> = files
@@ -800,6 +871,9 @@ impl<'a> Keeper<'a> {
             images: vec![],
         };
         let Some(v) = self.verdict(sub, &req)? else { return Ok(Decision::Decided) };
+        if self.state.library.find(&id).is_none() {
+            return Ok(Decision::Hold("its listing is gone".into()));
+        }
         let decision = self.decision(&v);
         if let Decision::Approve(_) = decision {
             let file = self.put_file(&format!("{id}/{version}"), &format!("{}.wasm", m.package.replace('-', "_")), &wasm)?;
@@ -958,12 +1032,22 @@ impl<'a> Keeper<'a> {
 fn put_up(path: &Path, key: &Identity, cert: &KeeperCert, lib: &Library, release_key: &str) -> Result<()> {
     let signed = library::sign_as_keeper(key, cert, lib);
     let text = serde_json::to_string_pretty(&signed)?;
+    // (Whatever it was that made it that long: with a longer one up, there'd be no Library for anybody.)
+    if text.len() > PYR_READS {
+        return Err(Itself("with it the Library's list would be longer than Pyr reads".into()).into());
+    }
     let check = library::open(&text, release_key).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(check.plugins.len() == lib.plugins.len(), "a plugin in the list wouldn't be believed (a program without an endorsement?)");
     let tmp = path.with_extension("keeper-tmp");
     std::fs::write(&tmp, text)?;
     std::fs::rename(tmp, path)?;
     Ok(())
+}
+
+/// It's this machine's trouble, and not the thing's.
+fn no_room(e: &anyhow::Error) -> bool {
+    let m = format!("{e:#}").to_lowercase();
+    ["no space left", "os error 28", "read-only file system", "disk quota", "starting the sandbox"].iter().any(|w| m.contains(w))
 }
 
 fn whats_new(v: &Verdict) -> String {

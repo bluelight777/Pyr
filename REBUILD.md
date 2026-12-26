@@ -758,12 +758,31 @@ only the first time, and adds to the Keeper's list after.
   sounds." in 12:27, and two Pyrs in a call played it the first time they tried. What it was missing, and has now:
   - It was let go of whenever it thought for more than five seconds, on Windows: there each copy of a socket has time limits of its own (`door::serve`, `from.get_ref()`).
   - What's new comes at the end of every answer (`News`): what went wrong since, what the page wrote, that the person has said something, that they're playing just now.
-  - `studio_run` with `apart` starts it with nothing saved, and what's saved then isn't kept: the best score it tried with was the person's. Listening ends that.
+  - What it tries is apart from what the person has: it begins with nothing saved, and nothing it saves is kept (`Stage::apart`). The best score it tried with was the person's.
   - Several pictures in a row (`pictures`, `every`), waits between keys ("Enter wait:500 ArrowUp"), another size than the person's (`width`, `height`).
   - Eight files were eight starts before the person's eyes: it starts once an AI has written nothing for 1.2 seconds (`stage::AN_AIS`), and says "working" with how long.
   - Told "thank you, that's all", it was told to go on with the tools: it says goodbye now. And what `apps/STUDIO.md` left open is in there: who `host` and `from` are, what's sent
     and lost, versions beside each other, the theme's colors by name.
   - Not there yet: pretend people to try a game for a call with (it wrote its own, four boards on one page), and any way to hear what it made.
+- **A second AI that had never seen it made a plugin** (Dec 26, 7:05 AM): "Count down to New Year over my channels" was there in two minutes; "at midnight I want it to celebrate" it
+  rehearsed, and nothing happened: neither timers nor `every` ran in the little Pyr a plugin's tried in. They do now (`little::rings`), and:
+  - An AI sees a plugin or a skin as an app: a picture of the project's place in the window and of nothing over it (`desk::stage_photo`), with what it's had the plugin do in it (`Now::tries`).
+  - `studio_try` takes a `now` ("2026-12-31 23:59:50": half of what it wrote was clocks of its own to see midnight with), and says what's drawn in the names `pyr` has for it.
+  - `pyr.say` with nobody having pressed anything says in the console that it wasn't sent (`addon::UNASKED`). What the window has a plugin do comes to the AI as well (`Trying::fresh`).
+- **Whoever makes one uses it** (Dec 26, seen as a maker of each of the three would): "On in your Pyr", over a plugin that's being made, has it at work in the maker's own Pyr as one from
+  the Library would be, after each change, with the Studio closed, and the next time (`plugins::OWN`, `studio/_on.json`; what it saves there is its own). A skin that's being made is
+  worn by all of Pyr meanwhile (`Trial::Studio`), its picture and its 25 colors are picked beside a little Pyr with a bit of everything in it (`studio::skins`), and a big picture is made
+  to fit. Its page had said "Its colors are in skin.json, under Code", and that was all there was of it.
+- What a sixth outside reader found (Dec 26), each followed through the code first:
+  - An AI's tries could still reach what the person had saved: `apart` ended under it, did nothing for a plugin, and lasted for good once the AI had gone. All an AI writes and tries is
+    apart now, always, till it listens, says it's done (`done` with `studio_say`), goes, or has asked for nothing for four minutes; and what was saved goes back with Undo, if the
+    new version's only just become the person's (`Project::back(saves)`).
+  - Its goodbye left it "working" for hours, without Undo (`Guest::busy`, `last`, `AT_REST`).
+  - What a plugin answers in its own panel was gone again in a frame or two ("Give it a name."): that panel isn't asked for anew right after (`Scripts::answered`).
+  - The Keeper: what's held is forgotten to have been asked about only once it's written down; it tells its owner of two troubles at once, once each, also when the disk's too full to
+    note that it did, and when its certificate is near its end; what's taken off the list while Claude reads stays off; a list longer than Pyr reads never goes up.
+  - An app that empties its tab's store went back to what it had saved an hour before; one whose saves couldn't be read for a moment began with nothing, and saved that over them
+    (`running::Saves`); one that loads itself again was said to be in a loop; its console was full after 200 lines, for good.
 - **In a window as small as it gets, and in a very wide one** (Dec 26; `960 x 600` in the Terminal skin, whose letters are the widest, and `2533 x 1400`): what's said of a thing
   stays in its card (`shelf::byline`, `few_lines`), an AI's line gives its name where there's no room for more, a scroll bar has a strip of its own (`desk::scrolls`), and the
   featured game's picture is drawn no bigger than it is (`FEATURED_WIDE`): two and a half times over, it was a blur with the top of a house in it.

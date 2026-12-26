@@ -15,8 +15,9 @@ use pyr_proto::made::{Manifest, can_of};
 use serde_json::{Value, json};
 
 use super::disk::Disk;
-use super::running::{self, Around, Asked, Running};
-use crate::plugins::addon::{AddOn, AddonInfo, Code, Place, Request, Response};
+use super::little::From;
+use super::running::{self, Around, Asked, Running, Saves};
+use crate::plugins::addon::{AddOn, AddonInfo, Code, Place, Request, Response, Widget};
 
 /// A file that's just changed may be the first of a few: it runs again once nothing has changed for this long.
 const SETTLED: Duration = Duration::from_millis(350);
@@ -48,6 +49,20 @@ pub struct Trying {
     pub info: AddonInfo,
     pub errors: Vec<String>,
     pub log: Vec<String>,
+    /// Which start of it this is; and what it asked for as it started, till the window's seen to that.
+    pub start: u64,
+    pub first: Option<Response>,
+    /// What's gone wrong and what it's written that an AI hasn't been told yet.
+    pub fresh: (Vec<String>, Vec<String>),
+}
+
+/// A picture of what the window has in the project's place (`desk`): somebody wants one, or there it is (how big, and its pixels).
+#[derive(Default)]
+pub enum Photo {
+    #[default]
+    None,
+    Wanted,
+    Taken([u32; 2], Vec<u8>),
 }
 
 pub struct Now {
@@ -63,6 +78,12 @@ pub struct Now {
     /// same ones speak to each other.
     pub plays: Option<String>,
     pub trying: Option<Trying>,
+    /// What an AI has had it do, and what it answered: the window shows that too. (It said it had pressed a button, and nothing had opened.)
+    pub tries: Vec<(From, Response)>,
+    pub photo: Photo,
+    /// A skin's files, as they're to be worn while it's made (none: it isn't right yet), and what its skin.json says (none: it can't be read).
+    pub skin: Option<Arc<Vec<(String, Vec<u8>)>>>,
+    pub skin_is: Option<pyr_proto::skin::Manifest>,
     /// What an app asked of the window, for the window to do.
     pub asked: Vec<Asked>,
     pub ask: Option<Ask>,
@@ -73,8 +94,12 @@ pub struct Now {
     /// A file changed, and it hasn't run since; and for how long nothing's to have changed before it does.
     changed: Option<Instant>,
     settles: Duration,
-    /// It's run with nothing saved, for an AI that's trying things out: nothing the person has saved is touched.
+    /// An AI's at it: what it writes and tries runs apart from what the person has, and nothing it saves is kept. (`with`: it begins with a copy of what they have saved.)
     pub apart: bool,
+    with: bool,
+    /// When an AI last asked for anything of it; and when it last was the person's again.
+    asked_at: Option<Instant>,
+    handed: Option<Instant>,
     /// Which start this is, and which it last came to: while they differ, it's on its way.
     starts: u64,
     started: u64,
@@ -90,6 +115,13 @@ pub struct Now {
     size: Vec2,
     /// Counted up with everything the window should look at anew (the code it shows, say).
     pub turn: u64,
+}
+
+impl Now {
+    /// Which start of it is the one that's there.
+    pub fn has_started(&self) -> u64 {
+        self.started
+    }
 }
 
 pub struct Stage {
@@ -137,6 +169,10 @@ fn hear(words: &Mutex<VecDeque<String>>, said: &Condvar, till: Instant, here: &d
 
 /// What an AI does so long after what it did last is something else: as it is by then can be come back to.
 const ANOTHER: Duration = Duration::from_secs(300);
+/// An AI that's asked for nothing this long is done with it, or stopped: it's the person's again. (It may think for minutes over a long file.)
+const APART: Duration = Duration::from_secs(240);
+/// So long after it's become the person's again, what it had saved before goes back with it.
+const NEW: Duration = Duration::from_secs(600);
 
 impl Stage {
     /// (`about`: what's known of it, read before by whoever may wait for the disk.)
@@ -157,6 +193,10 @@ impl Stage {
                 running: None,
                 plays: None,
                 trying: None,
+                tries: Vec::new(),
+                photo: Photo::None,
+                skin: None,
+                skin_is: None,
                 asked: Vec::new(),
                 ask: None,
                 ask_shown: None,
@@ -164,6 +204,9 @@ impl Stage {
                 changed: None,
                 settles: SETTLED,
                 apart: false,
+                with: false,
+                asked_at: None,
+                handed: None,
                 starts: 0,
                 started: 0,
                 can_go_back: false,
@@ -213,6 +256,34 @@ impl Stage {
         self.disk.does(move || drop(door));
     }
 
+    /// It's the person's again, if it was apart for an AI: from the start, with what they have saved.
+    fn theirs(self: &Arc<Self>) {
+        {
+            let mut n = self.now.lock();
+            if !std::mem::take(&mut n.apart) {
+                return;
+            }
+            (n.with, n.handed) = (false, Some(Instant::now()));
+        }
+        self.start();
+    }
+
+    /// Apart from what the person has, for an AI. True: it wasn't yet, and it's been started for that.
+    fn put_apart(self: &Arc<Self>) -> bool {
+        let is = {
+            let mut n = self.now.lock();
+            if n.project.sort == Sort::Skin {
+                return false;
+            }
+            std::mem::replace(&mut n.apart, true)
+        };
+        if !is {
+            self.start();
+            self.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.running.as_ref().is_none_or(Running::settled)).then_some(()));
+        }
+        !is
+    }
+
     /// Runs it from the start, as its files are now: they're read and looked over, and a script begun, on the thread for
     /// that, and the window has it once it's there.
     fn start(self: &Arc<Self>) {
@@ -236,31 +307,44 @@ impl Stage {
                 let ctx = s.ctx.clone();
                 let m: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
                 let code = Code::Script { name: project.name.clone(), file: "main.js".into(), source, uses: m.uses.clone() };
-                match AddOn::run(&project.id, code, Some(s.saves.clone()), Arc::new(move || ctx.request_repaint())) {
+                // (Tried apart, it keeps nothing: what an app does. What it begins with is a copy then.)
+                let (apart, with) = { let n = s.now.lock(); (n.apart, n.with) };
+                let copy = s.saves.with_extension("try");
+                let _ = std::fs::remove_file(&copy);
+                let copied = apart && with && std::fs::copy(&s.saves, &copy).is_ok();
+                let saves = if !apart { Some(s.saves.clone()) } else { copied.then_some(copy) };
+                let mut t = match AddOn::run(&project.id, code, saves, Arc::new(move || ctx.request_repaint())) {
                     Ok(a) => {
-                        let log = a.first().unwrap_or_default().log.into_iter().map(|l| l.text).collect();
-                        Trying { errors: elsewhere(&m, &a.info.panels).into_iter().collect(), info: a.info.clone(), addon: Some(Arc::new(a)), log }
+                        let first = a.first().unwrap_or_default();
+                        let log = first.log.iter().map(|l| l.text.clone()).collect();
+                        Trying { errors: elsewhere(&m, &a.info.panels).into_iter().collect(), info: a.info.clone(), addon: Some(Arc::new(a)), log, start: turn, first: Some(first), fresh: Default::default() }
                     }
-                    Err(e) => Trying { addon: None, info: AddonInfo::default(), errors: vec![e], log: Vec::new() },
-                }
+                    Err(e) => Trying { addon: None, info: AddonInfo::default(), errors: vec![e], log: Vec::new(), start: turn, first: None, fresh: Default::default() },
+                };
+                t.fresh = (t.errors.clone(), t.log.clone());
+                t
             });
-            let saved = running::saved(&s.saves);
+            let saves = Saves::read(&s.saves);
             let manifest: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
             let plays = (project.sort == Sort::App).then(|| running::goes_by(&manifest.name, &files));
+            let skin = (project.sort == Sort::Skin && looked.problems.is_empty()).then(|| Arc::new(files.clone()));
+            let skin_is = (project.sort == Sort::Skin).then(|| files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok())).flatten();
             let mut n = s.now.lock();
+            (n.skin, n.skin_is, n.tries) = (skin, skin_is, Vec::new());
             n.manifest = manifest.clone();
             n.icon = files.iter().find(|(p, _)| !p.is_empty() && *p == manifest.icon).map(|(_, b)| (pyr_proto::release::sha256_hex(b)[..16].to_string(), Arc::new(b.clone())));
             if project.sort == Sort::App {
                 let n = &mut *n;
                 match &mut n.running {
+                    Some(r) if r.keeps() && !n.apart => r.anew(&s.ctx, &files, manifest, None),
                     // (Tried apart, it begins with nothing each time: not with what it saved as it was tried before.)
-                    Some(r) if r.keeps() && !n.apart => r.anew(&s.ctx, &files, manifest),
+                    Some(r) if !r.keeps() && n.apart => r.anew(&s.ctx, &files, manifest, Some(if n.with { saves.had } else { json!({}) })),
                     its => {
                         // (What the person's own has yet to save is saved, and it's there once it's theirs again.)
                         if let Some(r) = its.take() {
                             r.close();
                         }
-                        let saves = (!n.apart).then(|| (s.saves.clone(), saved));
+                        let saves = if !n.apart { saves } else { Saves::nowhere(if n.with { saves.had } else { json!({}) }) };
                         *its = Some(Running::start(&s.ctx, &files, manifest, n.around.clone(), saves, s.disk.clone(), n.size));
                     }
                 }
@@ -286,6 +370,12 @@ impl Stage {
         if let Some(r) = &mut n.running {
             let asked = r.step();
             n.asked.extend(asked);
+        }
+        // (An AI that was told what to do in a window of its own never listens here, and one that was stopped in the middle can't: it's still on the line. It was theirs no more,
+        // with what they had in it gone at its next start.)
+        if n.apart && n.asked_at.is_some_and(|t| t.elapsed() > APART) {
+            drop(n);
+            return self.theirs();
         }
         match n.changed {
             Some(t) if t.elapsed() >= n.settles => {
@@ -365,14 +455,13 @@ impl Stage {
     /// Something changed in it, by the person's hand: it runs again in a moment.
     pub fn touch(&self) {
         let mut n = self.now.lock();
-        (n.changed, n.settles, n.apart) = (Some(Instant::now()), SETTLED, false);
+        (n.changed, n.settles) = (Some(Instant::now()), SETTLED);
         n.turn += 1;
         self.ctx.request_repaint_after(SETTLED);
     }
 
     pub fn run_again(self: &Arc<Self>) {
-        self.now.lock().apart = false;
-        self.start();
+        if self.now.lock().apart { self.theirs() } else { self.start() }
         self.ctx.request_repaint();
     }
 
@@ -457,20 +546,34 @@ impl Stage {
         });
     }
 
-    /// Goes back to how it was before the last thing an AI was asked for.
+    /// Goes back to how it was before the last thing an AI was asked for. (With what was saved then, if the new one's only just become the person's: it may have begun by
+    /// writing over all of that. What they've done with it in an hour since is theirs.)
     pub fn back(self: &Arc<Self>) {
         let me = self.clone();
+        let saves = self.let_go();
         self.change(move |p| {
-            if p.back()? {
+            if p.back(saves)? {
                 me.line(&mut me.now.lock(), Who::Did, "Went back a step".into());
             }
             Ok(())
         });
     }
 
+    /// What it saves is saved no more till it's started again: what's on the disk is to be what it begins with then. True: that's to be as it was, too.
+    fn let_go(&self) -> bool {
+        let mut n = self.now.lock();
+        let saves = n.apart || n.handed.is_some_and(|t| t.elapsed() < NEW);
+        if saves && !n.apart {
+            n.running.iter_mut().for_each(Running::hold);
+        }
+        n.apart = false;
+        saves
+    }
+
     /// As it was before that, again.
     pub fn on(self: &Arc<Self>) {
         let me = self.clone();
+        self.now.lock().running.iter_mut().for_each(Running::hold);
         self.change(move |p| {
             if p.on()? {
                 me.line(&mut me.now.lock(), Who::Did, "Put it back".into());
@@ -479,31 +582,67 @@ impl Stage {
         });
     }
 
-    /// Has a plugin do something, on whichever thread asks, and waits for its answer.
-    fn ask_script(&self, request: Request) -> Result<Response> {
+    /// What went wrong in a plugin's answer, and what it wrote in its console, with the rest of that. (`fresh`: an AI's still to be told.)
+    pub fn noted(&self, r: &std::result::Result<Response, String>, fresh: bool) {
+        let mut n = self.now.lock();
+        let Some(t) = &mut n.trying else { return };
+        let (wrong, log): (Option<String>, Vec<String>) = match r {
+            Ok(r) => {
+                let at = || r.at.as_deref().and_then(|w| w.lines().find_map(|l| crate::plugins::addon::place_in(l, "main.js")));
+                (r.error.as_ref().map(|e| at().map_or(e.clone(), |at| format!("{e} ({at})"))), r.log.iter().map(|l| l.text.clone()).collect())
+            }
+            Err(e) => (Some(e.clone()), Vec::new()),
+        };
+        let kept = |v: &mut Vec<String>, more: Vec<String>, most: usize| {
+            v.extend(more);
+            let over = v.len().saturating_sub(most);
+            v.drain(..over);
+        };
+        let wrong: Vec<String> = wrong.into_iter().collect();
+        if fresh {
+            kept(&mut t.fresh.0, wrong.clone(), 20);
+            kept(&mut t.fresh.1, log.clone(), 20);
+        }
+        kept(&mut t.errors, wrong, 100);
+        kept(&mut t.log, log, 200);
+    }
+
+    /// Has a plugin do something, on whichever thread asks, and waits for its answer. (`from`: what the window's to make of that; `then`: as if it were then.)
+    fn ask_script(&self, request: Request, from: From, then: Option<i64>) -> Result<Response> {
         let (addon, place) = {
             let n = self.now.lock();
             let t = n.trying.as_ref().ok_or_else(|| anyhow!("It isn't a plugin."))?;
             (t.addon.clone().ok_or_else(|| anyhow!("It didn't start: {}", t.errors.join(" ")))?, n.place.clone())
         };
-        let r = addon.ask(request, place).recv_timeout(Duration::from_secs(8)).map_err(|_| anyhow!("It didn't answer."))?.map_err(|e| anyhow!("{e}"));
-        let mut n = self.now.lock();
-        if let Some(t) = &mut n.trying {
-            match &r {
-                Ok(r) => {
-                    t.log.extend(r.log.iter().map(|l| l.text.clone()));
-                    if let Some(e) = &r.error {
-                        let at = r.at.as_deref().and_then(|w| w.lines().find_map(|l| crate::plugins::addon::place_in(l, "main.js")));
-                        t.errors.push(at.map_or(e.clone(), |at| format!("{e} ({at})")));
-                    }
-                }
-                Err(e) => t.errors.push(e.to_string()),
-            }
-            let (e, l) = (t.errors.len().saturating_sub(100), t.log.len().saturating_sub(200));
-            t.errors.drain(..e);
-            t.log.drain(..l);
+        let r = addon.ask_then(request, place, then).recv_timeout(Duration::from_secs(8)).map_err(|_| anyhow!("It didn't answer."))?;
+        self.noted(&r, false);
+        if let Ok(r) = &r {
+            let mut n = self.now.lock();
+            let over = (n.tries.len() + 1).saturating_sub(20);
+            n.tries.drain(..over);
+            // (What it's to be woken for at another time than this isn't rung for in this one.)
+            let r = if then.is_some() { Response { timers: Vec::new(), cancel: Vec::new(), ..r.clone() } } else { r.clone() };
+            n.tries.push((from, r));
+            self.ctx.request_repaint();
         }
-        r
+        r.map_err(|e| anyhow!("{e}"))
+    }
+
+    /// What the window has of a plugin or a skin that's being made, as a picture. The window draws it, so the project has to be before the person.
+    fn photo(self: &Arc<Self>) -> Result<Picture> {
+        self.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(()));
+        self.now.lock().photo = Photo::Wanted;
+        self.ctx.request_repaint();
+        let taken = self.until(Duration::from_secs(3), |n| match std::mem::take(&mut n.photo) {
+            Photo::Taken(size, pixels) => Some((size, pixels)),
+            p => {
+                n.photo = p;
+                None
+            }
+        });
+        self.now.lock().photo = Photo::None;
+        let (size, pixels) = taken.ok_or_else(|| anyhow!("There's no picture of it just now: the person has another page of Pyr open, or its window's away. (It can be tried all the same.)"))?;
+        running::png(size, &pixels).ok_or_else(|| anyhow!("No picture could be made of it."))
     }
 
     /// Waits till `f` says it's come to something (the app is stepped meanwhile), `most` at the longest.
@@ -531,11 +670,44 @@ impl Through {
     }
 }
 
+/// What a plugin drew, in the names `pyr` has for them.
+fn drawn(w: &Widget) -> Value {
+    match w {
+        Widget::Heading { text } => json!({ "heading": text }),
+        Widget::Text { text, dim: true } => json!({ "dim": text }),
+        Widget::Text { text, .. } => json!({ "text": text }),
+        Widget::Button { id, label } => json!({ "action": id, "label": label }),
+        Widget::Input { id, hint, value } => json!({ "input": id, "hint": hint, "value": value }),
+        Widget::Row { widgets } => json!({ "row": widgets.iter().map(drawn).collect::<Vec<_>>() }),
+        Widget::Divider => json!("divider"),
+        Widget::Choice { id, among, value } => json!({ "choice": id, "among": among, "value": value }),
+        Widget::Toggle { id, label, on } => json!({ "toggle": id, "label": label, "on": on }),
+        Widget::Bar { label, value, most } => json!({ "bar": label, "value": value, "most": most }),
+        Widget::Unknown => json!("something Pyr doesn't draw"),
+    }
+}
+
+/// When an AI says it's to be: "2026-12-31 23:59:50" by this PC's own clock, or with where that is after it; or in ms since 1970.
+fn moment(v: &Value) -> Result<i64> {
+    use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone};
+    if let Some(n) = v.as_f64() {
+        return Ok(n as i64);
+    }
+    let s = v.as_str().unwrap_or_default().trim();
+    if let Ok(t) = DateTime::parse_from_rfc3339(s) {
+        return Ok(t.timestamp_millis());
+    }
+    let s = s.replacen('T', " ", 1);
+    let day = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().and_then(|d| d.and_hms_opt(0, 0, 0));
+    let t = ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M"].iter().find_map(|f| NaiveDateTime::parse_from_str(&s, f).ok()).or_else(|| day(&s));
+    t.and_then(|t| Local.from_local_datetime(&t).earliest()).map(|t| t.timestamp_millis()).ok_or_else(|| anyhow!("`now` is a time like \"2026-12-31 23:59:50\"."))
+}
+
 /// What a plugin answered, as an AI's told of it.
 fn told(r: &Response) -> Value {
     json!({
         "says": r.say, "error": r.error, "where": r.at, "log": r.log, "toasts": r.toasts, "pings": r.pings.iter().map(|p| &p.text).collect::<Vec<_>>(),
-        "timers": r.timers, "holds_the_ping": r.hold, "closes": r.close, "opens": r.open, "draws": r.panel.as_ref().map(|p| format!("{:?}", p.widgets)),
+        "timers": r.timers, "holds_the_ping": r.hold, "closes": r.close, "opens": r.open, "draws": r.panel.as_ref().map(|p| p.widgets.iter().map(drawn).collect::<Vec<_>>()),
     })
 }
 
@@ -564,6 +736,10 @@ impl door::Studio for Through {
         let Ok(s) = self.stage() else { return };
         let mut n = s.now.lock();
         (n.changed, n.did, n.settles) = (Some(Instant::now()), Some(Instant::now()), AN_AIS);
+        // (What it writes begins on nothing of the person's: a version that starts with an empty list had written over theirs in a second.)
+        if n.project.sort != Sort::Skin {
+            (n.apart, n.with, n.asked_at) = (true, false, n.did);
+        }
         s.line(&mut n, Who::Did, did.to_string());
         n.turn += 1;
         s.ctx.request_repaint_after(AN_AIS);
@@ -574,13 +750,39 @@ impl door::Studio for Through {
         // (What its page has said by now.)
         s.step(None);
         let said = !s.words.lock().is_empty();
-        let (errors, log, in_use) = s.now.lock().running.as_mut().map(Running::news).unwrap_or_default();
+        let mut n = s.now.lock();
+        let n = &mut *n;
+        n.asked_at = Some(Instant::now());
+        let (errors, log, in_use) = match (&mut n.running, &mut n.trying) {
+            (Some(r), _) => r.news(),
+            (_, Some(t)) => {
+                let (errors, log) = std::mem::take(&mut t.fresh);
+                (errors, log, false)
+            }
+            _ => Default::default(),
+        };
         News { errors, log, said, in_use }
     }
 
-    fn run(&self, apart: bool) -> Ran {
+    fn theirs(&self) {
+        if let Ok(s) = self.stage() {
+            s.theirs();
+        }
+    }
+
+    fn tries(&self) -> bool {
+        self.stage().is_ok_and(|s| {
+            s.now.lock().asked_at = Some(Instant::now());
+            s.put_apart()
+        })
+    }
+
+    fn run(&self, saved: bool) -> Ran {
         let Ok(s) = self.stage() else { return Ran::default() };
-        s.now.lock().apart = apart;
+        {
+            let mut n = s.now.lock();
+            (n.apart, n.with, n.asked_at) = (n.project.sort != Sort::Skin, saved, Some(Instant::now()));
+        }
         s.start();
         let ran = s.until(Duration::from_secs(14), |n| match (&n.running, &n.trying) {
             _ if Stage::starting(n) => None,
@@ -593,14 +795,22 @@ impl door::Studio for Through {
             s.now.lock().running.as_ref().map(Running::ran).unwrap_or_default()
         });
         // (That's all of it told.)
-        _ = s.now.lock().running.as_mut().map(Running::news);
+        let mut n = s.now.lock();
+        _ = n.running.as_mut().map(Running::news);
+        _ = n.trying.as_mut().map(|t| std::mem::take(&mut t.fresh));
+        drop(n);
         ran
     }
 
-    fn look(&self, size: Option<(u32, u32)>) -> Result<Picture> {
+    fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>> {
         let s = self.stage()?;
         if s.now.lock().project.sort != Sort::App {
-            bail!("Only an app has a picture: try a plugin with studio_try.");
+            let t = Instant::now();
+            return (0..many).map(|i| {
+                s.until((every * i).saturating_sub(t.elapsed()), |_| None::<()>);
+                let at = t.elapsed().as_millis() as u64;
+                Ok(Picture { at, ..s.photo()? })
+            }).collect();
         }
         // (What was written a moment ago is to be in it.)
         let there = s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(Running::settled)).then_some(()));
@@ -613,26 +823,38 @@ impl door::Studio for Through {
         let before = {
             let mut n = s.now.lock();
             let r = n.running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?;
+            if size.is_some() && r.in_use() {
+                bail!("The person's using it just now, and in another size it would jump under their hands: look at it as it is, or in another size a little later.");
+            }
             r.as_big(size);
             r.looked_at(true)
         };
-        if let Some((w, h)) = size {
+        if size.is_some() {
             // (In another size it has itself to lay out first, and that may take it a few pictures.)
-            s.until(Duration::from_secs(3), |n| n.running.as_ref().is_none_or(|r| r.pixels().is_some_and(|(z, _)| z == [w, h])).then_some(()));
+            s.until(Duration::from_secs(3), |n| n.running.as_ref().is_none_or(Running::is_as_big).then_some(()));
             s.until(Duration::from_millis(300), |_| None::<()>);
         } else {
             s.until(Duration::from_millis(700), |n| n.running.as_ref().is_none_or(|r| r.pictures() > before).then_some(()));
         }
-        let (picture, wrong) = {
+        // (All of them in the one size: made bigger and smaller again for each, it began anew each time, and the person's clicks went nowhere.)
+        let (t, mut these) = (Instant::now(), Vec::new());
+        for i in 0..many {
+            s.until((every * i).saturating_sub(t.elapsed()), |n| n.running.is_none().then_some(()));
+            these.extend(s.now.lock().running.as_ref().and_then(Running::pixels).map(|p| (t.elapsed().as_millis() as u64, p)));
+        }
+        let wrong = {
             let mut n = s.now.lock();
             let r = n.running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?;
             r.looked_at(false);
-            let its = r.pixels();
             r.as_big(None);
-            (its, r.ran().errors)
+            r.ran().errors
         };
-        // (Made into a file once the window can have what it waits for again.)
-        picture.and_then(|(size, pixels)| running::png(size, &pixels)).ok_or_else(|| anyhow!("There's no picture of it yet: {}", wrong.join(" ")))
+        // (Made into files once the window can have what it waits for again.)
+        let all: Vec<Picture> = these.into_iter().filter_map(|(at, (size, pixels))| Some(Picture { at, ..running::png(size, &pixels)? })).collect();
+        if all.is_empty() {
+            bail!("There's no picture of it yet: {}", wrong.join(" "));
+        }
+        Ok(all)
     }
 
     fn press(&self, x: i32, y: i32, after: Duration) -> Result<()> {
@@ -653,17 +875,18 @@ impl door::Studio for Through {
         let s = self.stage()?;
         s.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(()));
         let word = |k: &str| what.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
-        let r = match word("do").as_str() {
-            "command" => Request::Command { name: word("name").trim_start_matches('/').to_lowercase(), args: word("args") },
-            "button" => Request::Button { id: word("name") },
-            "menu" => Request::Menu { id: word("name"), message: what.get("message").cloned().unwrap_or_else(|| json!({ "id": 1, "from": "Mara", "text": "Game night on Friday?", "at": pyr_proto::now_ms() })) },
-            "panel" => Request::PanelAt { at: Some(word("name")).filter(|w| !w.is_empty()).unwrap_or_else(|| "side".into()) },
-            "event" => Request::Did { id: word("name"), value: what.get("value").cloned().unwrap_or(Value::Null), values: what.get("values").cloned().unwrap_or_else(|| json!({})) },
-            "timer" => Request::Timer { id: word("name"), carry: what.get("carry").cloned().unwrap_or(Value::Null) },
-            "ping" => Request::Ping { ping: what.get("ping").cloned().unwrap_or_else(|| json!({ "from": "Mara", "server": "Campfire", "channel": "general", "mention": false })) },
+        let (r, from) = match word("do").as_str() {
+            "command" => (Request::Command { name: word("name").trim_start_matches('/').to_lowercase(), args: word("args") }, From::Command),
+            "button" => (Request::Button { id: word("name") }, From::Opens),
+            "menu" => (Request::Menu { id: word("name"), message: what.get("message").cloned().unwrap_or_else(|| json!({ "id": 1, "from": "Mara", "text": "Game night on Friday?", "at": pyr_proto::now_ms() })) }, From::Opens),
+            "panel" => (Request::PanelAt { at: Some(word("name")).filter(|w| !w.is_empty()).unwrap_or_else(|| "side".into()) }, From::Draw),
+            "event" => (Request::Did { id: word("name"), value: what.get("value").cloned().unwrap_or(Value::Null), values: what.get("values").cloned().unwrap_or_else(|| json!({})) }, From::Box),
+            "timer" => (Request::Timer { id: word("name"), carry: what.get("carry").cloned().unwrap_or(Value::Null) }, From::Woken),
+            "ping" => (Request::Ping { ping: what.get("ping").cloned().unwrap_or_else(|| json!({ "from": "Mara", "server": "Campfire", "channel": "general", "mention": false })) }, From::Woken),
             other => bail!("`do` is command, button, menu, panel, event, timer or ping, not {other:?}."),
         };
-        Ok(told(&s.ask_script(r)?))
+        let then = what.get("now").filter(|v| !v.is_null()).map(moment).transpose()?;
+        Ok(told(&s.ask_script(r, from, then)?))
     }
 
     fn say(&self, text: &str) {
@@ -679,14 +902,8 @@ impl door::Studio for Through {
         let till = Instant::now() + most;
         // (What it was at is done, and the app's the person's again.)
         if let Ok(s) = self.stage() {
-            let apart = {
-                let mut n = s.now.lock();
-                n.kept = false;
-                std::mem::take(&mut n.apart)
-            };
-            if apart {
-                s.start();
-            }
+            s.now.lock().kept = false;
+            s.theirs();
         }
         loop {
             let s = self.stage().ok()?;
@@ -806,7 +1023,7 @@ mod tests {
         writes("{ \"a\": 1 }");
         writes("{ \"a\": 2 }");
         assert_eq!(p.ways_back().len(), 1, "one step for all it did");
-        assert!(p.back().unwrap());
+        assert!(p.back(false).unwrap());
         assert_eq!(p.read("skin.json").unwrap(), was);
         // Told something here, there's a way back to how it was then; and what it does after that, once it's listened again, has another.
         s.tell("make it blue");
@@ -816,14 +1033,24 @@ mod tests {
         assert_eq!(p.ways_back().len(), n);
         assert_eq!(door::Studio::listen(&its, Duration::from_millis(20), &|| true), None);
         writes("{ \"a\": 4 }");
-        assert!(p.back().unwrap());
+        assert!(p.back(false).unwrap());
         assert_eq!(p.read("skin.json").unwrap(), b"{ \"a\": 3 }");
         drop(s);
         let _ = std::fs::remove_dir_all(d);
     }
 
-    /// An AI tries what it's made: in another size than the person has it in, with nothing the person has saved touched, and told what goes wrong in it and what it writes
-    /// after it's begun, once. Listened to again, the person has it as they had it.
+    fn at(what: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("pyr-stage-{what}-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn rae() -> Around {
+        Around { me: running::Person { id: "a".into(), name: "Rae".into(), talking: false, host: true }, call: Vec::new(), theme: Vec::new() }
+    }
+
+    /// An AI tries what it's made: apart from what the person has, with nothing of theirs touched, in another size too, and it's told what goes wrong in it and what it
+    /// writes after it's begun, once. Listened to again, or with the AI gone, the person has it as they had it.
     #[test]
     fn an_ai_tries_what_it_made() {
         use door::Studio as _;
@@ -831,49 +1058,129 @@ mod tests {
             println!("no web view here: not tried");
             return;
         }
-        let d = std::env::temp_dir().join(format!("pyr-stage-tries-{}-{}", std::process::id(), pyr_proto::now_ms()));
-        std::fs::create_dir_all(&d).unwrap();
+        let _one = crate::webview::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let d = at("tries");
         let p = pyr_engine::studio::start(&d, Sort::App, "Tries", "Rae").unwrap();
-        p.write("index.html", br#"<!doctype html><body style="margin:0;background:#123"><script>
+        let page = |more: &str| format!(r#"<!doctype html><body style="margin:0;background:#123"><script>
             pyr.saved.n = (pyr.saved.n || 0) + 1
-            console.log(`time ${pyr.saved.n}`)
-            addEventListener('resize', () => console.log(`${innerWidth} x ${innerHeight}`))
-            addEventListener('keydown', e => { if (e.key === 'b') throw new Error('b went wrong'); console.log('key ' + e.key) })
-        </script>"#).unwrap();
-        let around = Around { me: running::Person { id: "a".into(), name: "Rae".into(), talking: false, host: true }, call: Vec::new(), theme: Vec::new() };
-        let s = Stage::open(&egui::Context::default(), p.clone(), p.about(), around, Place::default());
+            console.log(`time ${{pyr.saved.n}}`)
+            addEventListener('resize', () => console.log(`${{innerWidth}} x ${{innerHeight}}`))
+            addEventListener('keydown', e => {{ if (e.key === 'b') throw new Error('b went wrong'); if (e.key === 'r') location.reload(); console.log('key ' + e.key) }})
+            {more}
+        </script>"#);
+        p.write("index.html", page("").as_bytes()).unwrap();
+        let s = Stage::open(&egui::Context::default(), p.clone(), p.about(), rae(), Place::default());
         s.sized(vec2(300.0, 200.0));
         let its = Through(Arc::downgrade(&s));
-        let ran = its.run(false);
-        assert!(ran.running && !ran.busy && ran.log == ["time 1"], "{ran:?}");
+        let (now, once) = (Duration::ZERO, 1);
+        let has = |n: &str| std::fs::read_to_string(&s.saves).is_ok_and(|t| t.contains(&format!("\"n\":{n}")));
+        s.until(Duration::from_secs(10), |_| has("1").then_some(())).expect("the person's own is saved");
+        // What it presses is pressed in one of its own, that's begun for that; and then in that one.
+        assert!(its.tries() && s.now.lock().apart && !its.tries());
+        assert_eq!(its.news().log, ["time 1"], "with nothing saved");
         assert_eq!(its.news(), News::default(), "it's been told all of that");
-        s.until(Duration::from_secs(5), |_| std::fs::read_to_string(&s.saves).is_ok_and(|t| t.contains("\"n\":1")).then_some(())).expect("it's saved");
-        let big = its.look(Some((640, 400))).unwrap();
-        assert_eq!((big.w, big.h), (640, 400));
-        assert!(its.news().log.contains(&"640 x 400".to_string()));
+        let big = its.look(Some((640, 400)), 3, Duration::from_millis(60)).unwrap();
+        assert!(big.len() == 3 && big.iter().all(|p| (p.w, p.h) == (640, 400)) && big[2].at >= 110, "{:?}", big.iter().map(|p| p.at).collect::<Vec<_>>());
+        assert_eq!(its.news().log.iter().filter(|l| *l == "640 x 400").count(), 1, "it's been made that big once");
         let as_it_was = |n: &mut Now| n.running.as_ref().and_then(|r| r.pixels()).filter(|(z, _)| z[0] < 640).map(|_| ());
         s.until(Duration::from_secs(5), as_it_was).expect("it's as big again as the person has it");
         its.keys("a b", Duration::from_millis(350)).unwrap();
         let n = its.news();
         assert!(n.errors.len() == 1 && n.errors[0].contains("b went wrong") && n.log.contains(&"key a".to_string()) && !n.in_use, "{n:?}");
         assert_eq!(its.news(), News::default());
-        // Apart: nothing's saved as it begins, each time, and nothing it saves is kept.
+        // One that begins itself again is on its way, and no loop, however long ago the app was begun.
+        s.now.lock().running.as_mut().unwrap().long_ago();
+        its.keys("r", now).unwrap();
+        its.look(None, once, now).unwrap();
+        // Nothing's saved as it begins, each time; or what's there is a copy of the person's.
         for _ in 0..2 {
-            assert_eq!(its.run(true).log, ["time 1"]);
+            let ran = its.run(false);
+            assert!(ran.running && !ran.busy && ran.log == ["time 1"], "{ran:?}");
         }
-        assert!(s.now.lock().apart);
+        assert_eq!(its.run(true).log, ["time 2"]);
+        std::thread::sleep(Duration::from_millis(900));
+        assert!(has("1"), "the person's own was written over");
         // One that never comes to its end is still at it, and what's known of why is said.
         p.write("index.html", b"<!doctype html><script>console.log('so far'); while (true) {}</script>").unwrap();
-        let ran = its.run(true);
+        let ran = its.run(false);
         assert!(!ran.running && ran.busy && ran.errors.iter().any(|e| e.contains("a loop")), "{ran:?}");
-        assert!(its.look(None).err().is_some_and(|e| e.to_string().contains("hasn't come to its end")));
-        // The person's again.
-        p.write("index.html", b"<!doctype html><script>pyr.saved.n = (pyr.saved.n || 0) + 1; console.log(`time ${pyr.saved.n}`)</script>").unwrap();
+        assert!(its.look(None, once, now).err().is_some_and(|e| e.to_string().contains("hasn't come to its end")));
+        // The person's again, as they had it, once they're listened to.
+        p.write("index.html", page("").as_bytes()).unwrap();
         s.tell("nice");
-        assert_eq!(door::Studio::listen(&its, Duration::from_secs(5), &|| true).as_deref(), Some("nice"));
-        s.until(Duration::from_secs(14), |n| n.running.as_ref().filter(|r| r.ran().log == ["time 2"]).map(|_| ())).expect("it has what was theirs");
+        assert_eq!(its.listen(Duration::from_secs(5), &|| true).as_deref(), Some("nice"));
+        s.until(Duration::from_secs(14), |n| n.running.as_ref().filter(|r| r.ran().log.first().is_some_and(|l| l == "time 2")).map(|_| ())).expect("it has what was theirs");
+        // What it writes begins apart too, till it's gone. A yes to what it asks for, or a switch the person flips meanwhile, doesn't end that under it.
+        its.changed("Changed index.html");
+        s.may(true);
+        s.change(|_| Ok(()));
+        s.until(Duration::from_secs(10), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(|r| r.settled())).then_some(())).unwrap();
+        assert!(s.now.lock().apart && !its.tries());
+        its.theirs();
+        s.until(Duration::from_secs(10), |_| has("3").then_some(())).expect("and it's theirs again");
+        // One that was stopped in the middle, and is on the line still.
+        assert!(its.tries());
+        s.now.lock().asked_at = Instant::now().checked_sub(APART + Duration::from_secs(1));
+        s.step(None);
+        assert!(!s.now.lock().apart);
         drop(s);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Of a plugin too: its tries keep nothing, what it draws comes in the names `pyr` has for it, it's as if it were another time if that's asked for, and what it writes in
+    /// its console when the window has it do something isn't lost.
+    #[test]
+    fn an_ai_tries_a_plugin() {
+        use door::Studio as _;
+        let d = at("tries-plugin");
+        let p = pyr_engine::studio::start(&d, Sort::Plugin, "Tries", "Rae").unwrap();
+        p.write("plugin.json", br#"{ "name": "Tries", "version": "1.0", "author": "Rae", "uses": ["panel", "saves", "chat"], "panel": "channels" }"#).unwrap();
+        p.write("main.js", br#"
+            console.log('begun')
+            pyr.panel('channels', () => { console.log('drawn'); const d = new Date(pyr.now); return [pyr.dim('It is'), pyr.heading(`${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${d.getMinutes()}`), pyr.row(pyr.action('wish', 'Say it'), pyr.toggle('loud', 'Loud', true))] }, { every: 60 })
+            pyr.on('wish', () => { pyr.saved.n = (pyr.saved.n || 0) + 1; pyr.say(`wish ${pyr.saved.n}`) })
+            pyr.on('midnight', () => { pyr.say('to everyone'); pyr.after(5, 'later') })
+        "#).unwrap();
+        std::fs::write(p.saves(), "{\"n\":7}").unwrap();
+        let s = Stage::open(&egui::Context::default(), p.clone(), p.about(), rae(), Place::default());
+        let its = Through(Arc::downgrade(&s));
+        let ran = its.run(false);
+        assert!(ran.running && ran.log == ["begun"] && ran.errors.is_empty(), "{ran:?}");
+        let what = |v: Value| its.ask_plugin(&v).unwrap();
+        let r = what(json!({ "do": "panel", "name": "channels", "now": "2026-12-31 23:59" }));
+        assert_eq!(r["draws"], json!([{ "dim": "It is" }, { "heading": "12/31 23:59" }, { "row": [{ "action": "wish", "label": "Say it" }, { "toggle": "loud", "label": "Loud", "on": true }] }]));
+        assert_eq!(r["log"][0]["text"], "drawn");
+        assert!(its.ask_plugin(&json!({ "do": "panel", "name": "channels", "now": "midnight" })).is_err());
+        assert_eq!(what(json!({ "do": "event", "name": "wish" }))["says"], "wish 1", "it begins with nothing of the person's");
+        assert_eq!(what(json!({ "do": "event", "name": "wish" }))["says"], "wish 2");
+        let r = what(json!({ "do": "timer", "name": "midnight" }));
+        assert!(r["says"].is_null() && r["log"][0]["text"].as_str().unwrap().contains("wasn't sent"), "{r}");
+        assert_eq!(std::fs::read_to_string(p.saves()).unwrap(), "{\"n\":7}");
+        assert_eq!(its.run(true).log, ["begun"]);
+        assert_eq!(what(json!({ "do": "event", "name": "wish" }))["says"], "wish 8", "a copy of what they have");
+        assert_eq!((std::fs::read_to_string(p.saves()).unwrap(), its.news()), ("{\"n\":7}".to_string(), News::default()));
+        // What the window's had it do is told as well; and what an AI's had it do is there for the window to show.
+        s.noted(&Ok(Response { log: vec![crate::plugins::addon::LogLine { kind: "log".into(), text: "from the window".into() }], error: Some("and wrong".into()), ..Default::default() }), true);
+        assert_eq!((its.news(), its.news()), (News { errors: vec!["and wrong".into()], log: vec!["from the window".into()], ..Default::default() }, News::default()));
+        assert_eq!(s.now.lock().tries.iter().map(|t| t.0).collect::<Vec<_>>(), [From::Box]);
+        // Theirs again: with what they had.
+        its.theirs();
+        s.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(())).unwrap();
+        let addon = s.now.lock().trying.as_ref().unwrap().addon.clone().unwrap();
+        let r = addon.ask(Request::Did { id: "wish".into(), value: Value::Null, values: json!({}) }, Place::default()).recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(r.say.as_deref(), Some("wish 8"));
+        drop((addon, s));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_moment_is_read_however_its_written() {
+        let ms = |s: &str| moment(&json!(s)).ok();
+        assert_eq!(ms("2026-12-31T23:59:50Z"), Some(1_798_761_590_000));
+        assert_eq!(moment(&json!(1_798_761_590_000i64)).ok(), Some(1_798_761_590_000));
+        assert!(ms("2026-12-31 23:59:50").is_some() && ms("2026-12-31 23:59:50") == ms("2026-12-31T23:59:50") && ms("2026-12-31 23:59").unwrap() + 50_000 == ms("2026-12-31 23:59:50").unwrap());
+        assert_eq!(ms("2027-01-01").unwrap(), ms("2026-12-31 23:59:50").unwrap() + 10_000);
+        assert!(ms("midnight").is_none() && ms("").is_none());
     }
 
     #[test]

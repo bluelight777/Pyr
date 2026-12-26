@@ -448,7 +448,12 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
     if !matches!(m.panel.as_str(), "" | "side" | "channels" | "window") {
         r.problems.push(format!("panel is \"side\", \"channels\" or \"window\", not {:?}.", m.panel));
     }
-    for u in &m.uses {
+    // (All of it goes in the Library's list, which has room for only so much: said a thousand times over, it was a thousand times as long.)
+    let twice = m.uses.iter().enumerate().take(CANS.len() + 1).find(|(i, u)| m.uses[..*i].contains(u));
+    if let Some((_, u)) = twice {
+        r.problems.push(format!("uses: {u:?} is in there more than once."));
+    }
+    for u in m.uses.iter().take(CANS.len()) {
         match can_of(u) {
             None => r.problems.push(format!("uses: there's no {u:?} (there's {}).", CANS.iter().filter(|c| c.is_for(what)).map(|c| c.key).collect::<Vec<_>>().join(", "))),
             Some(c) if !c.is_for(what) => r.problems.push(format!("uses: {u:?} isn't something {} can use.", what.a())),

@@ -1047,6 +1047,30 @@ impl PyrApp {
                 acts.push(Act::Toast(format!("{name} has stopped."), false));
             }
         }
+        for project in self.plugins.own.clone() {
+            let id = format!("{}{project}", super::OWN);
+            let (name, icon) = self.plugins.scripts.get(&id).map_or((project.clone(), String::new()), |o| (o.name().to_string(), o.manifest.icon.clone()));
+            let broken = self.plugins.broken.get(&id).cloned();
+            let (words, c) = match &broken {
+                Some(e) => (format!("As it is now it doesn't start: {e}"), theme::LIVE()),
+                None => ("You're making it in the Studio. It's on in this Pyr alone.".to_string(), theme::MUTED()),
+            };
+            let mut row = Row::new(ui, &id, false, &name, "Plugin · yours", (&words, c), 160.0);
+            ui.painter().rect_filled(row.icon, theme::r(9), theme::ELEV2());
+            crate::studio::little::its_icon(ui.painter(), row.icon.shrink(10.0), What::Plugin, &icon, theme::EMBER2());
+            if row.end.add(egui::Button::new("Open").min_size(vec2(72.0, 30.0))).on_hover_text("In the Studio").clicked() {
+                self.plugins.tab = Tab::Studio;
+                if self.studio.stage.as_ref().is_none_or(|s| s.now().project.id != project) {
+                    let ctx = ui.ctx().clone();
+                    self.studio.open(&ctx, &project);
+                }
+            }
+            let (sw, resp) = row.end.allocate_exact_size(vec2(44.0, 25.0), Sense::click());
+            paint_switch(&row.end, sw, true, resp.hovered(), resp.id.with("switch"));
+            if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Turn it off. It stays in the Studio").clicked() {
+                self.plugins.set_own(&project, false);
+            }
+        }
         if st.settings.poker_installed {
             let mut row = Row::new(ui, "casino", false, "Pyr Casino", "Game · part of Pyr", ("In the channel list of each of your servers that has it.", theme::MUTED()), 110.0);
             ui.painter().rect_filled(row.icon, theme::r(9), theme::ELEV2());
@@ -1095,7 +1119,7 @@ impl PyrApp {
                 }
             }
         }
-        if !st.settings.poker_installed && self.plugins.made.made.is_empty() && self.plugins.installed.plugins.is_empty() && self.plugins.scripts.get(super::TRYING).is_none() {
+        if !st.settings.poker_installed && self.plugins.made.made.is_empty() && self.plugins.installed.plugins.is_empty() && self.plugins.own.is_empty() && self.plugins.scripts.get(super::TRYING).is_none() {
             ui.label(RichText::new("No apps installed yet. Have a look in the Library.").color(theme::MUTED()));
         }
     }

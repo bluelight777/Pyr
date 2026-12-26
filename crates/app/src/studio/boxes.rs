@@ -106,6 +106,7 @@ impl PyrApp {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 if ui.add(theme::danger_button("Delete it").min_size(vec2(104.0, 36.0))).clicked() {
+                    self.plugins.set_own(&id, false);
                     self.studio.delete(ctx, &id);
                     close = true;
                 }

@@ -31,6 +31,7 @@ impl PyrApp {
                 Trial::Claude { .. } => "from Claude",
                 Trial::SentIn { .. } => "sent in for the Pyr Library",
                 Trial::Folder { .. } => "from a folder",
+                Trial::Studio { .. } => "you're making it in the Studio",
             };
             let by = if author.is_empty() { String::new() } else { format!(" by {author}") };
             let text = format!("Trying {name}{by} ({from}). Your own skin comes back when you stop.");

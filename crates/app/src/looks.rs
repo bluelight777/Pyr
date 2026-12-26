@@ -30,6 +30,8 @@ pub enum Trial {
     SentIn { key: String, id: i64 },
     /// A folder on this PC (a skin someone's making by hand).
     Folder { path: PathBuf },
+    /// One that's open in the Studio, which says when it's changed.
+    Studio { path: PathBuf },
 }
 
 pub struct Trying {
@@ -54,6 +56,21 @@ impl Trying {
         let author = author_of(&files);
         Trying { what, name, author, files, rev: 0, seen, checked: Some(Instant::now()) }
     }
+}
+
+/// What a skin's skin.json says now, if that's in its colors, or in how much of its picture shows, and in nothing else: every other file of it is what it was.
+fn only_colors(was: &[(String, Vec<u8>)], now: &[(String, Vec<u8>)]) -> Option<Manifest> {
+    let of = |f: &[(String, Vec<u8>)]| f.iter().find(|(p, _)| p == skin::MANIFEST).and_then(|(_, b)| serde_json::from_slice::<Manifest>(b).ok());
+    let rest = |f: &[(String, Vec<u8>)]| f.iter().filter(|(p, _)| p != skin::MANIFEST).cloned().collect::<Vec<_>>();
+    let bare = |mut m: Manifest| {
+        m.colors.clear();
+        if let Some(b) = &mut m.background {
+            (b.show, b.under) = (0.3, String::new());
+        }
+        m
+    };
+    let (a, b) = (of(was)?, of(now)?);
+    (bare(a) == bare(b.clone()) && rest(was) == rest(now)).then_some(b)
 }
 
 /// The author a skin's files name (in its skin.json), or "".
@@ -376,6 +393,8 @@ pub struct Looks {
     config_dir: PathBuf,
     pub trying: Option<Trying>,
     worn: Option<Worn>,
+    /// What the skin that's being made says now, with only its colors changed.
+    recolored: Option<Manifest>,
     /// Why the skin wanted couldn't be put on (it's Campfire meanwhile).
     pub problem: Option<String>,
     /// How big I have a skin's pointers, in percent (`Settings::cursor_size`), and as it's being
@@ -399,7 +418,7 @@ impl Looks {
         let stamp = config_dir.join(PREVIEW_STAMP);
         let recent = std::fs::metadata(&stamp).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(600));
         let preview_stamp = if recent { None } else { std::fs::read_to_string(&stamp).ok().map(|s| s.trim().to_string()) };
-        Looks { config_dir, trying: None, worn: None, problem: None, pointer_size: 100, sizing: None, try_pointer: None, tried: None, sets_picture: None, preview_checked: None, preview_stamp }
+        Looks { config_dir, trying: None, worn: None, recolored: None, problem: None, pointer_size: 100, sizing: None, try_pointer: None, tried: None, sets_picture: None, preview_checked: None, preview_stamp }
     }
 
     /// The graphics card was opened again, with nothing on it: the skin (its picture, its fonts) is put on
@@ -411,6 +430,31 @@ impl Looks {
     /// Try `files` (a skin sent in) instead of the one in use, until `stop_trying`.
     pub fn try_on(&mut self, what: Trial, name: String, files: Vec<(String, Vec<u8>)>) {
         self.trying = Some(Trying::new(what, name, files));
+    }
+
+    /// The skin that's being made in the Studio, as it is now. (With nothing but its colors changed, nothing else of it is made anew: a big picture took a moment each time.)
+    pub fn wear_made(&mut self, path: PathBuf, name: String, files: Vec<(String, Vec<u8>)>) {
+        let what = Trial::Studio { path };
+        let was = self.trying.as_mut().filter(|t| t.what == what);
+        let rev = match was {
+            Some(t) => match only_colors(&t.files, &files) {
+                Some(m) => {
+                    (t.files, t.name) = (files, name);
+                    self.recolored = Some(m);
+                    return;
+                }
+                None => t.rev + 1,
+            },
+            None => 0,
+        };
+        let mut t = Trying::new(what, name, files);
+        t.rev = rev;
+        self.trying = Some(t);
+    }
+
+    /// Its colors, and how much of its picture shows, as they're being picked: from the next frame on.
+    pub fn recolor(&mut self, m: &Manifest) {
+        self.recolored = Some(m.clone());
     }
 
     /// Back to the skin in use. (A Claude preview stays stopped until Claude sends another.)
@@ -534,6 +578,14 @@ impl Looks {
             if let Some(w) = &mut self.worn {
                 w.what = want;
             }
+        }
+        if let Some(m) = self.recolored.take().filter(|_| matches!(self.trying.as_ref().map(|t| &t.what), Some(Trial::Studio { .. }))) {
+            theme::set_palette(Some(m.palette()));
+            let picture = self.picture().is_some();
+            if let Some(b) = m.background.as_ref().filter(|_| picture) {
+                theme::set_picture(b.show, b.whole_window());
+            }
+            theme::apply_style(ctx);
         }
         self.try_on_pointer(ctx);
         self.size_pointers(ctx);
@@ -689,6 +741,19 @@ mod tests {
         let mut out = std::io::Cursor::new(Vec::new());
         img.write_to(&mut out, image::ImageFormat::Png).unwrap();
         out.into_inner()
+    }
+
+    /// With its colors alone changed, or how much of its picture shows, nothing else of a skin is made anew. Anything else, and it is.
+    #[test]
+    fn a_skin_thats_only_recolored_is_known() {
+        let f = |json: &str, more: &[u8]| vec![("skin.json".to_string(), json.as_bytes().to_vec()), ("b.png".to_string(), more.to_vec())];
+        let was = f(r##"{ "name": "A", "colors": { "ember": "#ff0000" }, "background": { "file": "b.png", "show": 0.3 } }"##, b"x");
+        let now = f(r##"{ "name": "A", "colors": { "ember": "#00ff00", "main": "#101010" }, "background": { "file": "b.png", "show": 0.5, "under": "window" } }"##, b"x");
+        let m = only_colors(&was, &now).unwrap();
+        assert_eq!((m.palette()[13], m.background.map(|b| (b.show, b.whole_window()))), ([0, 255, 0], Some((0.5, true))));
+        assert!(only_colors(&was, &f(std::str::from_utf8(&now[0].1).unwrap(), b"another picture")).is_none());
+        assert!(only_colors(&was, &f(r##"{ "name": "A", "colors": { "ember": "#ff0000" }, "background": { "file": "b.png" }, "look": { "corners": 0 } }"##, b"x")).is_none());
+        assert!(only_colors(&was, &f("{", b"x")).is_none());
     }
 
     #[test]

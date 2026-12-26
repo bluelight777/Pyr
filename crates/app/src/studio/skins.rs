@@ -1,0 +1,756 @@
+//! A skin that's being made: all of Pyr wears it meanwhile. Its picture and its colors are picked on the right, and in the middle there's a little Pyr with a bit
+//! of everything in it, to see them all at once. (Its page said that its colors were in skin.json, and that was all there was of it.)
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use pyr_engine::studio::{Project, Sort};
+use pyr_proto::skin::{self, Background, Manifest, color_hex};
+
+use super::desk::small;
+use super::stage::Stage;
+use crate::app::PyrApp;
+use crate::looks::Trial;
+use crate::settings::paint_switch;
+use crate::{icons, theme};
+
+/// Its colors, those that make the most of it first, and what each is called here.
+const NAMED: [(&str, &str); 25] = [
+    ("ember", "Buttons and what's picked"),
+    ("ember2", "The same, lighter"),
+    ("main", "The chat"),
+    ("side", "Channels and members"),
+    ("rail", "Server icons"),
+    ("side_dark", "Under the channels"),
+    ("elev", "Cards and boxes"),
+    ("elev2", "Under the pointer"),
+    ("hover", "A row under the pointer"),
+    ("text", "Names and headings"),
+    ("body", "Messages"),
+    ("muted", "Smaller text"),
+    ("dim", "The faintest text"),
+    ("link", "Links"),
+    ("glow", "Who's speaking"),
+    ("online", "Online"),
+    ("live", "LIVE and unread"),
+    ("owner", "The owner's crown"),
+    ("admin", "Admins"),
+    ("line", "Lines"),
+    ("shadow_line", "Lines under headers"),
+    ("selection", "Selected text"),
+    ("code_bg", "Code"),
+    ("stage", "Behind a shared screen"),
+    ("tile", "Faces in a call"),
+];
+
+/// What's picked for it and isn't in its file yet: all of Pyr has it already.
+#[derive(Default)]
+pub struct Picks {
+    color: Option<(String, [u8; 3])>,
+    behind: Option<Background>,
+    /// When it last changed under the hand; and at which start of it, it was written.
+    at: Option<Instant>,
+    written: Option<u64>,
+}
+
+/// How long the hand's to be still before it's written.
+const STILL: Duration = Duration::from_millis(250);
+
+/// A color as its hue, how strong it is and how light (0 to 1 each), and back: as they're drawn, and not as light adds up.
+fn hsv([r, g, b]: [u8; 3]) -> [f32; 3] {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let d = most - least;
+    let h = if d <= 0.0 {
+        0.0
+    } else if most == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if most == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    [h / 6.0, if most > 0.0 { d / most } else { 0.0 }, most]
+}
+
+fn rgb([h, s, v]: [f32; 3]) -> [u8; 3] {
+    let f = |n: f32| {
+        let k = (n + h.rem_euclid(1.0) * 6.0).rem_euclid(6.0);
+        ((v - v * s * k.min(4.0 - k).clamp(0.0, 1.0)) * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    [f(5.0), f(3.0), f(1.0)]
+}
+
+/// Every other color in keeping with the one the buttons have: each as far from it in hue as Pyr's own are from Pyr's, and as strong and as light as those. What says
+/// something by its color (online, LIVE, the owner's crown) says it still.
+pub fn matched(ember: [u8; 3]) -> [[u8; 3]; 25] {
+    let at = |k: &str| skin::COLORS.iter().position(|(n, _)| *n == k).unwrap_or(0);
+    let (own, now) = (hsv(skin::CAMPFIRE[at("ember")]), hsv(ember));
+    // (One that's nearly grey has hardly a hue to go by: the rest is as grey.)
+    let strong = (now[1] / own[1]).min(1.0);
+    std::array::from_fn(|i| {
+        let was = skin::CAMPFIRE[i];
+        match skin::COLORS[i].0 {
+            "ember" => ember,
+            "online" | "live" | "owner" => was,
+            _ => {
+                let [h, s, v] = hsv(was);
+                rgb([now[0] + h - own[0], s * strong, v])
+            }
+        }
+    })
+}
+
+/// A color to pick: how strong and how light it is on a square, every hue there is on a strip under it, and how it's written. Whether it's another now.
+fn pick(ui: &mut egui::Ui, c: &mut [u8; 3]) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+    ui.painter().rect_filled(r, theme::r(6), ink(*c));
+    ui.painter().rect_stroke(r, theme::r(6), Stroke::new(1.0f32, theme::mix(theme::SIDE(), theme::TEXT(), if resp.hovered() { 0.9 } else { 0.32 })), StrokeKind::Inside);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ColorButton, true, color_hex(*c)));
+    let was = *c;
+    egui::Popup::from_toggle_button_response(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+        const W: f32 = 228.0;
+        ui.set_width(W);
+        let at = |r: Rect, p: egui::Pos2| (((p.x - r.left()) / r.width()).clamp(0.0, 1.0), ((p.y - r.top()) / r.height()).clamp(0.0, 1.0));
+        // (Its hue is kept while it's grey or black: there's none in it then, and the square would go red under the hand.)
+        let id = ui.id().with("hsv");
+        let mut k: [f32; 3] = ui.data(|d| d.get_temp(id)).filter(|k| rgb(*k) == *c).unwrap_or_else(|| hsv(*c));
+        let (sq, s) = ui.allocate_exact_size(vec2(W, 140.0), Sense::click_and_drag());
+        if let Some(p) = s.interact_pointer_pos() {
+            let (x, y) = at(sq, p);
+            (k[1], k[2]) = (x, 1.0 - y);
+            *c = rgb(k);
+        }
+        let shade = |a: Color32, b: Color32, across: bool| {
+            let mut m = egui::Mesh::default();
+            for (p, far) in [(sq.left_top(), false), (sq.right_top(), across), (sq.right_bottom(), true), (sq.left_bottom(), !across)] {
+                m.colored_vertex(p, if far { b } else { a });
+            }
+            m.add_triangle(0, 1, 2);
+            m.add_triangle(0, 2, 3);
+            m
+        };
+        let p = ui.painter().clone();
+        p.rect_filled(sq, 0.0, ink(rgb([k[0], 1.0, 1.0])));
+        p.add(shade(Color32::WHITE, Color32::TRANSPARENT, true));
+        p.add(shade(Color32::TRANSPARENT, Color32::BLACK, false));
+        let dot = pos2(sq.left() + k[1] * sq.width(), sq.top() + (1.0 - k[2]) * sq.height());
+        p.circle(dot, 7.0, ink(*c), Stroke::new(2.0f32, Color32::WHITE));
+        p.circle_stroke(dot, 8.5, Stroke::new(1.0f32, Color32::from_black_alpha(120)));
+        ui.add_space(8.0);
+        let (st, s) = ui.allocate_exact_size(vec2(W, 16.0), Sense::click_and_drag());
+        if let Some(p) = s.interact_pointer_pos() {
+            // (Just short of the end, which is the beginning again.)
+            k[0] = at(st, p).0.min(0.9999);
+            *c = rgb(k);
+        }
+        let mut m = egui::Mesh::default();
+        const PARTS: u32 = 36;
+        for i in 0..=PARTS {
+            let t = i as f32 / PARTS as f32;
+            for y in [st.top(), st.bottom()] {
+                m.colored_vertex(pos2(st.left() + t * st.width(), y), ink(rgb([t, 1.0, 1.0])));
+            }
+            if i > 0 {
+                let n = i * 2;
+                m.add_triangle(n - 2, n - 1, n);
+                m.add_triangle(n - 1, n + 1, n);
+            }
+        }
+        p.add(m);
+        let x = st.left() + k[0] * st.width();
+        p.rect(Rect::from_center_size(pos2(x, st.center().y), vec2(7.0, st.height() + 6.0)), 3.0, ink(rgb([k[0], 1.0, 1.0])), Stroke::new(2.0f32, Color32::WHITE), StrokeKind::Inside);
+        ui.add_space(8.0);
+        // How it's written: typed or pasted, it's that.
+        let typed = ui.id().with("typed");
+        let mut t: String = ui.data(|d| d.get_temp(typed)).unwrap_or_else(|| color_hex(*c));
+        let e = ui.add(egui::TextEdit::singleline(&mut t).font(theme::mono(13.5)).desired_width(W).char_limit(9));
+        if e.changed()
+            && let Some(n) = skin::parse_color(&if t.trim().starts_with('#') { t.clone() } else { format!("#{}", t.trim()) })
+        {
+            (*c, k) = (n, hsv(n));
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(id, k);
+            if e.has_focus() {
+                d.insert_temp(typed, t);
+            } else {
+                d.remove_temp::<String>(typed);
+            }
+        });
+    });
+    *c != was
+}
+
+fn ink([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+/// skin.json with one color changed, and nothing else in it: whoever wrote it finds it as it was.
+pub fn with_color(text: &str, key: &str, c: [u8; 3]) -> Result<String> {
+    let (named, hex) = (format!("\"{key}\""), color_hex(c));
+    let put = || -> Option<String> {
+        let open = text.find("\"colors\"").and_then(|at| Some(at + text[at..].find('{')?))?;
+        let close = open + text[open..].find('}')?;
+        Some(match text[open..close].find(&named) {
+            Some(i) => {
+                let after = open + i + named.len();
+                let from = after + text[after..close].find('"')?;
+                let to = from + 1 + text[from + 1..close].find('"')?;
+                format!("{}\"{hex}\"{}", &text[..from], &text[to + 1..])
+            }
+            None => {
+                let more = if text[open + 1..].trim_start().starts_with('}') { "\n  " } else { "," };
+                format!("{}\n    {named}: \"{hex}\"{more}{}", &text[..=open], &text[open + 1..])
+            }
+        })
+    };
+    let is = |t: &String| serde_json::from_str::<Manifest>(t).is_ok_and(|m| m.colors.get(key) == Some(&hex));
+    put().filter(is).map_or_else(|| set(text, |v| v["colors"][key] = hex.clone().into()), Ok)
+}
+
+/// One that's just been started has these colors to begin with.
+pub fn begins_with(p: &Project, colors: &[[u8; 3]; 25]) -> Result<()> {
+    let mut text = String::from_utf8(p.read(skin::MANIFEST)?).context("skin.json isn't text")?;
+    for ((key, _), c) in skin::COLORS.iter().zip(colors) {
+        text = with_color(&text, key, *c)?;
+    }
+    p.write(skin::MANIFEST, text.as_bytes())
+}
+
+/// skin.json with another picture behind the chat (or none), and nothing else changed.
+pub fn with_background(text: &str, b: Option<&Background>) -> Result<String> {
+    let words = b.map(|b| format!("{{ \"file\": {}, \"show\": {:.2}, \"under\": {} }}", serde_json::json!(b.file), b.show, serde_json::json!(b.under)));
+    let put = || -> Option<String> {
+        let named = "\"background\"";
+        match (text.find(named), &words) {
+            (Some(at), Some(w)) => {
+                let open = at + text[at..].find('{')?;
+                let close = open + text[open..].find('}')?;
+                Some(format!("{}{w}{}", &text[..open], &text[close + 1..]))
+            }
+            (None, Some(w)) => {
+                let end = text.rfind('}')?;
+                let before = text[..end].trim_end();
+                let comma = if before.ends_with('{') { "" } else { "," };
+                Some(format!("{before}{comma}\n  {named}: {w}\n{}", &text[end..]))
+            }
+            (Some(at), None) => {
+                let close = at + text[at..].find('}')?;
+                let (before, after) = (text[..at].trim_end(), &text[close + 1..]);
+                // (With the comma that parted it from what's before it, or after it.)
+                Some(match before.strip_suffix(',') {
+                    Some(b) => format!("{b}{after}"),
+                    None => format!("{before}{}", after.trim_start().strip_prefix(',').unwrap_or(after)),
+                })
+            }
+            (None, None) => Some(text.to_string()),
+        }
+    };
+    let is = |t: &String| serde_json::from_str::<Manifest>(t).is_ok_and(|m| m.background.as_ref().map(|m| &m.file) == b.map(|b| &b.file));
+    put().filter(is).map_or_else(|| set(text, |v| v["background"] = b.map_or(serde_json::Value::Null, |b| serde_json::json!(b))), Ok)
+}
+
+/// The same for one that's written in a way of its own: by what's in it, whatever order that then comes in.
+fn set(text: &str, what: impl FnOnce(&mut serde_json::Value)) -> Result<String> {
+    let mut v: serde_json::Value = serde_json::from_str(text).map_err(|e| anyhow!("skin.json can't be read: {e}"))?;
+    if !v.is_object() {
+        bail!("skin.json isn't what it should be.");
+    }
+    what(&mut v);
+    Ok(serde_json::to_string_pretty(&v)? + "\n")
+}
+
+/// A picture as a skin can have one: no bigger than the Library takes, whatever came off the camera. (What it's called then ends in, if it's another kind now.)
+pub fn fitted(bytes: Vec<u8>) -> Result<(Vec<u8>, Option<&'static str>)> {
+    let fits = |b: &[u8]| b.len() <= skin::MAX_FILE && pyr_proto::control::image_size(b).is_some_and(|(w, h)| w.max(h) <= skin::MAX_PICTURE_SIDE);
+    if fits(&bytes) {
+        return Ok((bytes, None));
+    }
+    let img = image::load_from_memory(&bytes).context("That picture can't be read")?;
+    for (side, good) in [(2560, 86), (2560, 76), (1920, 80), (1920, 70), (1600, 70), (1280, 65)] {
+        let small = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::CatmullRom) } else { img.clone() };
+        let mut out = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, good).encode_image(&small.to_rgb8()).context("That picture couldn't be made smaller")?;
+        if fits(&out) {
+            return Ok((out, Some("jpg")));
+        }
+    }
+    bail!("That picture is too big, however small it's made.")
+}
+
+/// Puts a picture behind its chat, made to fit. (What it was called on the PC, as it can be called here.)
+fn behind(p: &Project, name: &str, bytes: Vec<u8>) -> Result<()> {
+    let (bytes, ends) = fitted(bytes)?;
+    let name = match ends {
+        Some(e) => format!("{}.{e}", name.rsplit_once('.').map_or(name, |n| n.0)),
+        None => name.to_string(),
+    };
+    p.keep()?;
+    p.write(&name, &bytes)?;
+    let text = String::from_utf8(p.read(skin::MANIFEST)?).context("skin.json isn't text")?;
+    let was = serde_json::from_str::<Manifest>(&text).ok().and_then(|m| m.background).unwrap_or_default();
+    p.write(skin::MANIFEST, with_background(&text, Some(&Background { file: name, ..was }))?.as_bytes())
+}
+
+/// A picture from the PC, for a skin's project. (`first`: it's put behind the chat only if there's none there yet.)
+pub fn add_picture(stage: &Arc<Stage>, name: String, bytes: impl FnOnce() -> Result<Vec<u8>> + Send + 'static, first: bool) {
+    stage.change(move |p| {
+        let has = || p.read(skin::MANIFEST).ok().and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()).is_some_and(|m| m.background.is_some());
+        let bytes = bytes()?;
+        if first && has() {
+            let (bytes, ends) = fitted(bytes)?;
+            return p.write(&ends.map_or(name.clone(), |e| format!("{}.{e}", name.rsplit_once('.').map_or(name.as_str(), |n| n.0))), &bytes);
+        }
+        behind(p, &name, bytes)
+    });
+}
+
+impl PyrApp {
+    /// All of Pyr wears the skin that's open in the Studio, as it is now, for as long as it's open there and its switch is on.
+    pub(super) fn studio_wears(&mut self) {
+        let want = self.studio.stage.as_ref().filter(|_| self.studio.wear).and_then(|s| {
+            let n = s.now();
+            (n.project.sort == Sort::Skin).then(|| (n.project.dir.clone(), n.project.name.clone(), n.skin.clone(), n.has_started()))
+        });
+        let on = matches!(self.looks.trying_name(), Some((.., Trial::Studio { .. })));
+        if self.studio.wore.is_some() && !on {
+            // (Taken off by its banner, or another's being tried.)
+            (self.studio.wore, self.studio.wear) = (None, false);
+            return;
+        }
+        match want {
+            Some((dir, name, Some(files), start)) if self.studio.wore != Some((dir.clone(), start)) => {
+                self.looks.wear_made(dir.clone(), name, files.to_vec());
+                self.studio.wore = Some((dir, start));
+            }
+            // (While it isn't right what was worn of it stays on.)
+            Some(_) => {}
+            None => {
+                if self.studio.wore.take().is_some() {
+                    self.looks.stop_trying();
+                }
+            }
+        }
+    }
+
+    /// What's been picked is written once the hand's still, and let go of once it's been read again.
+    fn skin_picks(&mut self, ui: &egui::Ui, stage: &Arc<Stage>, now: bool) {
+        let start = {
+            let n = stage.now();
+            if Stage::starting(&n) { None } else { Some(n.has_started()) }
+        };
+        let p = &mut self.studio.picks;
+        if let Some(w) = p.written {
+            if start.is_some_and(|s| s > w) && p.at.is_none() {
+                *p = Picks::default();
+            }
+        }
+        let Some(at) = p.at else { return };
+        let held = ui.input(|i| i.pointer.any_down());
+        if !now && (held || at.elapsed() < STILL) {
+            ui.ctx().request_repaint_after(STILL);
+            return;
+        }
+        (p.at, p.written) = (None, Some(stage.now().has_started()));
+        let (color, behind) = (p.color.clone(), p.behind.clone());
+        stage.change(move |p| {
+            let mut text = String::from_utf8(p.read(skin::MANIFEST)?).context("skin.json isn't text")?;
+            if let Some((k, c)) = &color {
+                text = with_color(&text, k, *c)?;
+            }
+            if let Some(b) = &behind {
+                text = with_background(&text, Some(b))?;
+            }
+            p.write(skin::MANIFEST, text.as_bytes())
+        });
+    }
+
+    /// Its picture and its colors, to be picked: Pyr has them as they're picked.
+    pub(super) fn skin_side(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+        let (m, files, problems) = {
+            let n = stage.now();
+            (n.skin_is.clone(), n.skin.clone(), n.looked.problems.clone())
+        };
+        self.skin_picks(ui, stage, false);
+        // (Under all its colors nobody would see them.)
+        if !problems.is_empty() {
+            egui::Frame::new().fill(theme::mix(theme::SIDE(), theme::LIVE(), 0.16)).corner_radius(theme::r(10)).inner_margin(12.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                problems.iter().take(4).for_each(|p| _ = ui.add(egui::Label::new(RichText::new(p).color(theme::BODY())).wrap()));
+            });
+            ui.add_space(14.0);
+        }
+        let Some(mut m) = m else {
+            ui.add(egui::Label::new(RichText::new("skin.json can't be read as it is now. Its colors are here once it can.").color(theme::MUTED())).wrap());
+            ui.add_space(18.0);
+            return;
+        };
+        if let Some((k, c)) = &self.studio.picks.color {
+            m.colors.insert(k.clone(), color_hex(*c));
+        }
+        if let Some(b) = &self.studio.picks.behind {
+            m.background = Some(b.clone());
+        }
+        let mut changed = false;
+        ui.label(small("Its picture"));
+        ui.add_space(6.0);
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(vec2(w, (w * 0.42).min(110.0)), Sense::hover());
+        let its = m.background.as_ref().and_then(|b| files.as_ref()?.iter().find(|(p, _)| *p == b.file)).map(|(p, b)| (format!("studio-behind:{p}:{}", &pyr_proto::release::sha256_hex(b)[..12]), b));
+        let ctx = ui.ctx().clone();
+        match its.and_then(|(k, b)| self.images.get(&ctx, &k, Some(Arc::new(b.clone())), 512).frame(0.0)) {
+            Some((tex, size)) => _ = ui.painter().add(egui::epaint::RectShape::filled(r, theme::r(9), Color32::WHITE).with_texture(tex, crate::plugins::ui::cover_uv(size, r.size()))),
+            None => {
+                ui.painter().rect_filled(r, theme::r(9), theme::ELEV());
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, if m.background.is_some() { "On its way" } else { "None behind the chat" }, theme::font(13.5), theme::DIM());
+            }
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(if m.background.is_some() { "Another…" } else { "Choose a picture…" }).on_hover_text("From your PC. A big one is made to fit").clicked() {
+                crate::images::pick_async(crate::images::PickFor::StudioPicture, false, ui.ctx());
+            }
+            if m.background.is_some() && ui.button("Take it out").clicked() {
+                self.studio.picks = Picks::default();
+                stage.change(|p| {
+                    let text = String::from_utf8(p.read(skin::MANIFEST)?).context("skin.json isn't text")?;
+                    p.keep()?;
+                    p.write(skin::MANIFEST, with_background(&text, None)?.as_bytes())
+                });
+            }
+        });
+        if let Some(b) = &mut m.background {
+            let was = b.clone();
+            ui.add_space(6.0);
+            ui.label(RichText::new("How much of it shows").font(theme::font(13.5)).color(theme::BODY()));
+            ui.spacing_mut().slider_width = (w - 8.0).max(60.0);
+            ui.add(egui::Slider::new(&mut b.show, Background::SHOW).show_value(false));
+            let (row, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
+            let whole = b.whole_window();
+            ui.painter().text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, "Behind the lists too", theme::font(14.0), theme::BODY());
+            paint_switch(ui, Rect::from_min_size(pos2(row.right() - 42.0, row.center().y - 12.0), vec2(42.0, 24.0)), whole, resp.hovered(), resp.id.with("switch"));
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                b.under = if whole { "chat".into() } else { "window".into() };
+            }
+            if *b != was {
+                self.studio.picks.behind = Some(b.clone());
+                changed = true;
+            }
+        }
+        ui.add_space(16.0);
+        ui.label(small("Its colors"));
+        ui.add_space(6.0);
+        let palette = m.palette();
+        let mut picked = None;
+        for (key, label) in NAMED {
+            let i = skin::COLORS.iter().position(|(k, _)| *k == key).unwrap_or(0);
+            let mut c = palette[i];
+            ui.horizontal(|ui| {
+                ui.set_height(30.0);
+                let is = ui.push_id(key, |ui| pick(ui, &mut c)).inner;
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(label).font(theme::font(14.0)).color(theme::BODY())).truncate().selectable(false));
+                if is {
+                    picked = Some((key.to_string(), c));
+                }
+            });
+            if key == "ember" && palette != matched(palette[i]) {
+                let b = egui::Button::new(RichText::new("Match the rest to it").font(theme::font(13.5)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(7)).min_size(vec2(w, 28.0));
+                if ui.add(b).on_hover_text("Every other color, in keeping with this one").clicked() {
+                    self.studio.picks = Picks::default();
+                    let all = matched(palette[i]);
+                    skin::COLORS.iter().zip(all).for_each(|((k, _), c)| _ = m.colors.insert(k.to_string(), color_hex(c)));
+                    if self.studio.wore.is_some() {
+                        self.looks.recolor(&m);
+                    }
+                    // (Undo has it as it was: it may have been an hour's work.)
+                    stage.change(move |p| {
+                        p.keep()?;
+                        begins_with(p, &all)
+                    });
+                }
+                ui.add_space(6.0);
+            }
+        }
+        if let Some((key, c)) = picked {
+            // (One that's waiting yet is written first.)
+            if self.studio.picks.color.as_ref().is_some_and(|(k, _)| *k != key) {
+                self.skin_picks(ui, stage, true);
+            }
+            m.colors.insert(key.clone(), color_hex(c));
+            self.studio.picks.color = Some((key, c));
+            changed = true;
+        }
+        if changed {
+            self.studio.picks.at = Some(Instant::now());
+            if self.studio.wore.is_some() {
+                self.looks.recolor(&m);
+            }
+            ui.ctx().request_repaint();
+        }
+        ui.add_space(18.0);
+    }
+
+    /// A little Pyr, with a bit of everything that has a color of its own.
+    pub(super) fn little_skin(&mut self, ui: &mut egui::Ui, r: Rect) {
+        if self.studio.wore.is_none() {
+            ui.painter().rect_filled(r, theme::r(10), theme::SIDE());
+            let words = if self.studio.wear { "It'll be on once skin.json is right." } else { "Pyr's in your own skin just now." };
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, words, theme::font(14.5), theme::MUTED());
+            return;
+        }
+        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+        // (Its corners are the card's.)
+        let (left, right) = (CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, CornerRadius { nw: 0, sw: 0, ne: 10, se: 10 });
+        p.rect_filled(r, theme::r(10), theme::MAIN());
+        // (Its picture goes behind all of it, as in the real one, and the panels let it through as they do there.)
+        let picture = self.looks.picture().map(|t| (t.id(), t.size_vec2()));
+        if let Some((tex, size)) = picture {
+            p.add(egui::epaint::RectShape::filled(r, theme::r(10), Color32::WHITE).with_texture(tex, crate::plugins::ui::cover_uv(size, r.size())));
+        }
+        let slim = r.width() < 560.0;
+        let (rail_w, list_w, people_w) = (54.0, if slim { 140.0 } else { 178.0 }, if slim { 0.0 } else { 150.0 });
+        let rail = Rect::from_min_size(r.min, vec2(rail_w, r.height()));
+        let list = Rect::from_min_size(pos2(rail.right(), r.top()), vec2(list_w, r.height()));
+        let people = Rect::from_min_max(pos2(r.right() - people_w, r.top()), r.max);
+        let chat = Rect::from_min_max(pos2(list.right(), r.top()), pos2(people.left(), r.bottom()));
+        p.rect_filled(rail, left, theme::panel(theme::RAIL(), false));
+        p.rect_filled(list, 0.0, theme::panel(theme::SIDE(), false));
+        p.rect_filled(people, right, theme::panel(theme::SIDE(), false));
+        p.rect_filled(chat, if slim { right } else { CornerRadius::ZERO }, if picture.is_some() { theme::panel(theme::MAIN(), true) } else { theme::MAIN() });
+        let round = CornerRadius::same(255);
+        // The servers.
+        for (i, (word, on)) in [("C", true), ("P", false), ("G", false)].into_iter().enumerate() {
+            let c = pos2(rail.center().x, r.top() + 34.0 + i as f32 * 48.0);
+            let b = Rect::from_center_size(c, vec2(38.0, 38.0));
+            p.rect_filled(b, if on { CornerRadius::same(12) } else { round }, if on { theme::EMBER() } else { theme::ELEV() });
+            p.text(c, Align2::CENTER_CENTER, word, theme::bold_font(15.0), if on { theme::readable(theme::MAIN(), theme::EMBER(), 4.5) } else { theme::TEXT() });
+            if on {
+                p.rect_filled(Rect::from_center_size(pos2(rail.left() + 2.0, c.y), vec2(4.0, 24.0)), 2.0, theme::TEXT());
+            } else if i == 1 {
+                p.circle_filled(b.right_bottom() - vec2(5.0, 5.0), 8.0, theme::LIVE());
+                p.text(b.right_bottom() - vec2(5.0, 5.0), Align2::CENTER_CENTER, "2", theme::bold_font(11.0), Color32::WHITE);
+            }
+        }
+        // The channels, with somebody speaking in one.
+        let (x, mut y) = (list.left() + 14.0, r.top() + 24.0);
+        p.text(pos2(x, y), Align2::LEFT_CENTER, "Campfire", theme::bold_font(15.0), theme::TEXT());
+        p.hline(list.x_range(), y + 18.0, Stroke::new(1.0f32, theme::SHADOW_LINE()));
+        y += 38.0;
+        for (name, is) in [("general", 0), ("clips", 1), ("game-night", 2)] {
+            let row = Rect::from_min_size(pos2(list.left() + 8.0, y - 14.0), vec2(list.width() - 16.0, 28.0));
+            match is {
+                0 => theme::selected(&p, row, 7, theme::ELEV()),
+                2 => _ = p.rect_filled(row, theme::r(7), theme::HOVER()),
+                _ => {}
+            }
+            p.text(pos2(x, y), Align2::LEFT_CENTER, format!("# {name}"), if is == 0 { theme::bold_font(14.0) } else { theme::font(14.0) }, if is == 0 { theme::TEXT() } else { theme::MUTED() });
+            y += 30.0;
+        }
+        y += 8.0;
+        icons::speaker(&p, Rect::from_center_size(pos2(x + 7.0, y), vec2(14.0, 14.0)), theme::MUTED());
+        p.text(pos2(x + 20.0, y), Align2::LEFT_CENTER, "Lounge", theme::font(14.0), theme::MUTED());
+        y += 26.0;
+        for (name, speaks) in [("Mara", true), ("Theo", false)] {
+            face(&p, pos2(x + 18.0, y), 9.0, name, speaks.then(theme::GLOW));
+            p.text(pos2(x + 34.0, y), Align2::LEFT_CENTER, name, theme::font(13.5), if speaks { theme::TEXT() } else { theme::MUTED() });
+            y += 26.0;
+        }
+        let live = Rect::from_min_size(pos2(x + 74.0, y - 34.0), vec2(34.0, 16.0));
+        p.rect_filled(live, theme::r(5), theme::LIVE());
+        p.text(live.center(), Align2::CENTER_CENTER, "LIVE", theme::bold_font(10.0), Color32::WHITE);
+        // Who I am, at the foot of them.
+        let me = Rect::from_min_max(pos2(list.left(), list.bottom() - 52.0), list.max);
+        p.rect_filled(me, 0.0, theme::panel(theme::SIDE_DARK(), false));
+        face(&p, pos2(x + 12.0, me.center().y), 13.0, "Blue", None);
+        p.circle_filled(pos2(x + 22.0, me.center().y + 9.0), 4.5, theme::ONLINE());
+        p.text(pos2(x + 34.0, me.center().y - 7.0), Align2::LEFT_CENTER, "You", theme::bold_font(13.5), theme::TEXT());
+        p.text(pos2(x + 34.0, me.center().y + 9.0), Align2::LEFT_CENTER, "Online", theme::font(12.0), theme::DIM());
+        // The chat.
+        let mut c = ui.new_child(UiBuilder::new().id_salt("little-skin").max_rect(chat.shrink2(vec2(18.0, 14.0))).layout(Layout::top_down(Align::Min)));
+        c.set_clip_rect(chat.intersect(ui.clip_rect()));
+        c.label(RichText::new("# general").font(theme::bold_font(15.0)).color(theme::TEXT()));
+        p.hline(chat.x_range(), c.cursor().top() + 4.0, Stroke::new(1.0f32, theme::SHADOW_LINE()));
+        c.add_space(16.0);
+        let word = |ui: &mut egui::Ui, who: &str, ink: Color32, text: &str| {
+            let row = ui.horizontal_top(|ui| {
+                let (f, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
+                face(ui.painter(), f.center(), 16.0, who, None);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(who).font(theme::bold_font(14.5)).color(ink));
+                        ui.label(RichText::new("9:41 PM").font(theme::font(11.5)).color(theme::DIM()));
+                    });
+                    crate::markdown::show(ui, text, theme::BODY(), &[], &mut |_| None);
+                });
+            });
+            ui.add_space(8.0);
+            row.response.rect
+        };
+        word(&mut c, "Mara", theme::OWNER(), "Game night on Friday? The list's here: https://pyr.gg");
+        word(&mut c, "Theo", theme::ADMIN(), "I'm in. `/roll 2d6` says so too.");
+        let at = word(&mut c, "Juno", theme::TEXT(), "**@You** bring the snacks!");
+        // (Somebody means me: that row's lit.)
+        p.rect_filled(Rect::from_x_y_ranges(chat.left() + 4.0..=chat.left() + 7.0, at.y_range()), 2.0, theme::EMBER2());
+        c.horizontal(|ui| {
+            ui.add_space(42.0);
+            for (e, n, mine) in [("🍕", "3", true), ("🔥", "1", false)] {
+                egui::Frame::new().fill(if mine { theme::mix(theme::ELEV(), theme::EMBER(), 0.3) } else { theme::ELEV() }).corner_radius(theme::r(8)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                    crate::emoji::label(ui, &format!("{e} {n}"), theme::font(13.0), theme::BODY(), None, &mut |_| None);
+                });
+            }
+        });
+        c.add_space(14.0);
+        c.horizontal_wrapped(|ui| {
+            ui.add_space(42.0);
+            _ = ui.add(theme::primary_button("Join the call"));
+            _ = ui.button("Later");
+            _ = ui.add(egui::Button::new(RichText::new("Leave").color(theme::LIVE())));
+        });
+        c.add_space(6.0);
+        c.horizontal(|ui| {
+            ui.add_space(42.0);
+            let (s, resp) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::hover());
+            paint_switch(ui, s, true, false, resp.id);
+            ui.label(RichText::new("Tell me when it starts").font(theme::font(14.0)).color(theme::MUTED()));
+        });
+        let b = Rect::from_min_max(pos2(chat.left() + 14.0, chat.bottom() - 56.0), chat.max - vec2(14.0, 14.0));
+        p.rect_filled(b, theme::r(10), theme::ELEV());
+        p.rect_stroke(b, theme::r(10), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
+        icons::plus(&p, Rect::from_center_size(pos2(b.left() + 20.0, b.center().y), vec2(14.0, 14.0)), theme::MUTED(), 2.0);
+        p.text(pos2(b.left() + 40.0, b.center().y), Align2::LEFT_CENTER, "Message #general", theme::font(14.0), theme::DIM());
+        // Who's here.
+        if people_w > 0.0 {
+            let (x, mut y) = (people.left() + 14.0, r.top() + 26.0);
+            for (head, them) in [("OWNER — 1", vec![("Mara", theme::OWNER(), true)]), ("ONLINE — 2", vec![("Theo", theme::ADMIN(), true), ("Juno", theme::TEXT(), true)]), ("OFFLINE — 1", vec![("Wren", theme::DIM(), false)])] {
+                p.text(pos2(x, y), Align2::LEFT_CENTER, head, theme::bold_font(11.0), theme::MUTED());
+                y += 24.0;
+                for (name, ink, here) in them {
+                    face(&p, pos2(x + 12.0, y), 12.0, name, None);
+                    if here {
+                        p.circle_filled(pos2(x + 21.0, y + 8.0), 4.0, theme::ONLINE());
+                    }
+                    p.text(pos2(x + 32.0, y), Align2::LEFT_CENTER, name, theme::font(14.0), ink);
+                    y += 32.0;
+                }
+                y += 8.0;
+            }
+        }
+        ui.painter().rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
+    }
+}
+
+/// Somebody's picture, in the shape the skin has for those.
+fn face(p: &egui::Painter, c: egui::Pos2, half: f32, name: &str, speaks: Option<Color32>) {
+    let r = Rect::from_center_size(c, vec2(half * 2.0, half * 2.0));
+    let round = theme::face_round(half);
+    let hue = theme::mix(theme::ELEV2(), theme::EMBER(), 0.25 + 0.15 * (name.len() % 4) as f32);
+    if let Some(g) = speaks {
+        p.rect_filled(r.expand(2.5), theme::face_round(half + 2.5), g);
+    }
+    p.rect_filled(r, round, hue);
+    p.text(c, Align2::CENTER_CENTER, &name[..1], theme::bold_font(half * 1.05), theme::readable(theme::TEXT(), hue, 4.5));
+}
+
+/// Where the skin that's worn is from, and at which start of it.
+pub type Wore = Option<(PathBuf, u64)>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A color's changed, or a picture's put behind the chat, with nothing else in skin.json touched: not its order, nor how it's written.
+    #[test]
+    fn whats_picked_changes_that_alone() {
+        let was = "{\n  \"summary\": \"by hand\", \"name\": \"Night\",\n  \"colors\": { \"ember\": \"#FF0000\", \"ember2\": \"#00ff00\" },\n  \"zzz\": 1\n}\n";
+        assert_eq!(with_color(was, "ember", [1, 2, 255]).unwrap(), was.replace("#FF0000", "#0102ff"));
+        assert_eq!(with_color(was, "ember2", [0, 0, 0]).unwrap(), was.replace("#00ff00", "#000000"));
+        let new = with_color(was, "main", [16, 16, 16]).unwrap();
+        assert!(new.contains("\"main\": \"#101010\"") && new.contains("\"ember\": \"#FF0000\"") && new.ends_with("\"zzz\": 1\n}\n"), "{new}");
+        // One with no colors yet, or an empty lot of them.
+        for bare in ["{ \"name\": \"A\", \"version\": \"1\" }", "{ \"name\": \"A\", \"colors\": {} }", "{\"name\":\"A\",\"colors\":{\n}}"] {
+            let m: Manifest = serde_json::from_str(&with_color(bare, "side", [9, 8, 7]).unwrap()).unwrap();
+            assert_eq!((m.name.as_str(), m.colors["side"].as_str()), ("A", "#090807"), "{bare}");
+        }
+        let b = Background { file: "back.jpg".into(), show: 0.4, under: "window".into() };
+        let with = with_background(was, Some(&b)).unwrap();
+        assert!(with.starts_with(was.trim_end().trim_end_matches('}').trim_end()) && serde_json::from_str::<Manifest>(&with).unwrap().background == Some(b.clone()), "{with}");
+        let other = Background { file: "b.png".into(), ..b };
+        let with = with_background(&with, Some(&other)).unwrap();
+        assert_eq!(serde_json::from_str::<Manifest>(&with).unwrap().background, Some(other.clone()));
+        assert_eq!(with_background(&with, None).unwrap().split_whitespace().collect::<String>(), was.split_whitespace().collect::<String>(), "and out again");
+        let first = "{ \"background\": { \"file\": \"a.png\" }, \"name\": \"A\" }";
+        let m: Manifest = serde_json::from_str(&with_background(first, None).unwrap()).unwrap();
+        assert!(m.background.is_none() && m.name == "A");
+        assert!(with_color("{ \"name\": ", "main", [0; 3]).is_err());
+    }
+
+    /// A color goes into its hue, its strength and its lightness and comes out of them as it was; and every other color in keeping with one is as light as Pyr's own is, so what
+    /// could be read can be.
+    #[test]
+    fn the_rest_goes_with_the_one_thats_picked() {
+        for c in [[0, 0, 0], [255, 255, 255], [255, 122, 61], [12, 200, 199], [90, 90, 91], [1, 0, 255], [138, 64, 28]] {
+            assert_eq!(rgb(hsv(c)), c);
+        }
+        assert_eq!((rgb([0.0, 1.0, 1.0]), rgb([1.0 / 3.0, 1.0, 1.0]), rgb([2.0 / 3.0, 1.0, 0.5])), ([255, 0, 0], [0, 255, 0], [0, 0, 128]));
+        let at = |p: &[[u8; 3]; 25], k: &str| p[skin::COLORS.iter().position(|(n, _)| *n == k).unwrap()];
+        let own = matched(at(&skin::CAMPFIRE, "ember"));
+        assert!(own.iter().zip(skin::CAMPFIRE).all(|(a, b)| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1)), "Pyr's own is in keeping with itself");
+        let blue = matched([61, 196, 255]);
+        assert_eq!((at(&blue, "ember"), at(&blue, "live"), at(&blue, "online"), at(&blue, "owner")), ([61, 196, 255], at(&skin::CAMPFIRE, "live"), at(&skin::CAMPFIRE, "online"), at(&skin::CAMPFIRE, "owner")));
+        for (k, _) in skin::COLORS {
+            let (a, b) = (at(&blue, k), at(&skin::CAMPFIRE, k));
+            assert!(*k == "ember" || a.iter().max().unwrap().abs_diff(*b.iter().max().unwrap()) <= 1, "{k}: {a:?} {b:?}");
+        }
+        let [r, _, b] = at(&blue, "main");
+        assert!(b > r, "its chat is a blue dark");
+        assert!(matched([128, 128, 128]).iter().zip(skin::COLORS).all(|(c, (k, _))| ["online", "live", "owner"].contains(k) || c.iter().max().unwrap() - c.iter().min().unwrap() <= 1), "grey goes with grey");
+    }
+
+    /// A new one begins with the colors that are worn, each where it was.
+    #[test]
+    fn a_new_one_begins_as_it_is() {
+        let d = std::env::temp_dir().join(format!("pyr-skin-begins-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = pyr_engine::studio::start(&d, Sort::Skin, "Night", "Rae").unwrap();
+        let mine: [[u8; 3]; 25] = std::array::from_fn(|i| [i as u8 * 9, 255 - i as u8, 40]);
+        begins_with(&p, &mine).unwrap();
+        let text = String::from_utf8(p.read(skin::MANIFEST).unwrap()).unwrap();
+        let m: Manifest = serde_json::from_str(&text).unwrap();
+        assert_eq!((m.palette(), m.name.as_str(), m.author.as_str()), (mine, "Night", "Rae"));
+        assert_eq!(text.lines().count(), skin::starter("Night", "Rae").lines().count());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// What came off a camera is made to fit; what fits is left as it is.
+    #[test]
+    fn a_big_picture_is_made_to_fit() {
+        let noise = |w: u32, h: u32| image::RgbImage::from_fn(w, h, |x, y| image::Rgb([(x * 7 + y * 13) as u8 ^ (x / 3) as u8, (x * y / 7) as u8, (y * 5) as u8 ^ x as u8]));
+        let png = |i: &image::RgbImage| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            i.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let small = png(&noise(64, 40));
+        assert_eq!(fitted(small.clone()).unwrap(), (small, None));
+        let (made, ends) = fitted(png(&noise(3000, 1700))).unwrap();
+        assert!(made.len() <= skin::MAX_FILE && ends == Some("jpg"), "{} {ends:?}", made.len());
+        let long = pyr_proto::control::image_size(&made).unwrap();
+        assert!(long.0 <= 2560 && long.0 > long.1);
+        assert!(fitted(vec![7; skin::MAX_FILE + 1]).is_err());
+    }
+
+    #[test]
+    fn every_color_there_is_can_be_picked_once() {
+        let mut a: Vec<&str> = NAMED.iter().map(|n| n.0).collect();
+        let mut b: Vec<&str> = skin::COLORS.iter().map(|n| n.0).collect();
+        (a.sort(), b.sort());
+        assert_eq!(a, b);
+    }
+}
