@@ -353,6 +353,9 @@ fn compile(bytes: &[u8]) -> Result<(Engine, Module), String> {
     }
     let mut config = Config::default();
     config.consume_fuel(true);
+    // (As deep as there's stack for, which is what's counted: at a thousand calls, a script a few hundred deep was stopped as crashed, where the engine it runs
+    // in says "stack overflow" itself, and the script goes on.)
+    config.set_max_recursion_depth(20_000);
     let engine = Engine::new(&config);
     let module = Module::new(&engine, bytes).map_err(|e| format!("not a valid add-on: {e}"))?;
     if let Some(i) = module.imports().next() {

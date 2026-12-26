@@ -146,6 +146,7 @@ struct Pending {
 }
 
 /// What the window should do with an answer.
+#[derive(Debug)]
 pub enum Outcome {
     Send { key: String, channel: ChannelId, text: String, reply_to: Option<MessageId> },
     /// These emoji under what was just sent, once it's there.
@@ -1164,6 +1165,11 @@ mod tests {
                 } else if p.extension().is_some_and(|x| x == "rs") && !p.ends_with("tests.rs") {
                     let src = std::fs::read_to_string(&p).unwrap().replace("\r\n", "\n");
                     let src = src.split("#[cfg(test)]\nmod tests").next().unwrap();
+                    // (What's about plugins themselves: 0.17.0's scripts that change how Pyr works, the shelf they're on and the Studio they're made in.)
+                    let about = p.components().any(|c| c.as_os_str() == "studio") || ["scripts.rs", "shelf.rs", "studio.rs"].iter().any(|f| p.ends_with(f));
+                    if about {
+                        continue;
+                    }
                     for (line, t) in texts(src) {
                         looked += 1;
                         // (Words with a letter, a slash, a dash, a dot or an underscore against them
@@ -1180,7 +1186,19 @@ mod tests {
                             || t.starts_with("claude connector mcp")
                             || t == "This server doesn't collect plugins or skins."
                             || t == "doesn't collect plugins"
-                            || t == "bad plugin id {:?}";
+                            || t == "bad plugin id {:?}"
+                            // (0.17.0: where the two are beside each other, each by its own name.)
+                            || [
+                                "Show your plugins' column",
+                                "plugin {id} didn't start: {e}",
+                                "PLUGIN",
+                                "Apps you open. Plugins that change how Pyr works.",
+                                "Search plugins",
+                                "Plugins",
+                                "Apps and plugins",
+                                "Apps and plugins sent in",
+                            ]
+                            .contains(&t.as_str());
                         if word && !a_name {
                             said.push(format!("{}:{line}: {t}", p.display()));
                         }

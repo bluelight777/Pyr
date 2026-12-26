@@ -65,7 +65,7 @@ fn both_kinds_of_mcp_are_spoken() {
     assert_eq!(r["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"], "pyr");
     let r = ask(&c, modern("tools/list", 6, json!({})));
     assert_eq!((r["result"]["resultType"].as_str(), r["result"]["cacheScope"].as_str()), (Some("complete"), Some("public")));
-    assert!(r["result"]["ttlMs"].as_u64().unwrap() > 0 && r["result"]["tools"].as_array().unwrap().len() == 20);
+    assert!(r["result"]["ttlMs"].as_u64().unwrap() > 0 && r["result"]["tools"].as_array().unwrap().len() == names.len());
     let r = ask(&c, modern("tools/call", 7, json!({ "name": "skin_guide", "arguments": {} })));
     assert_eq!(r["result"]["resultType"], "complete");
     assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("skin.json"));

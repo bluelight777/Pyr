@@ -77,7 +77,7 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_read", "title": "Read a file",
-            "description": "Reads a file of the open project.",
+            "description": "Reads a file of the open project, as it is now: the person may have changed it since you last did.",
             "inputSchema": { "type": "object", "properties": { "path": path }, "required": ["path"] }, "annotations": looks,
         },
         {
@@ -94,7 +94,7 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_remove", "title": "Take a file out",
-            "description": "Takes a file out of the open project.",
+            "description": "Takes a file out of the open project. Tell the person which one, and why, when you say what you've done.",
             "inputSchema": { "type": "object", "properties": { "path": path }, "required": ["path"] },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
         },

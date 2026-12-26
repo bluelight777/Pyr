@@ -475,7 +475,9 @@ mod tests {
             s.say(Said::Words("hello".into()));
         }
         s.say(Said::Over("it ended".into()));
-        assert_eq!((s.now.lock().said.len(), s.now.lock().said.last().cloned()), (UNHEARD.0 + 1, Some(Said::Over("it ended".into()))));
+        // (One hold of it for both: asked for twice in one line, the second waited for the first for good.)
+        let said = std::mem::take(&mut s.now.lock().said);
+        assert_eq!((said.len(), said.last().cloned()), (UNHEARD.0 + 1, Some(Said::Over("it ended".into()))));
         let s = Shared { texture: Default::default(), ctx: egui::Context::default(), now: Mutex::default() };
         for _ in 0..40 {
             s.say(Said::Words("a".repeat(1_000_000)));

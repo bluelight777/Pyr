@@ -635,7 +635,11 @@ mod tests {
         let mut s = Scripts::default();
         s.hands(heard.clone());
         s.turn_on(on(&dir, "loud", "Loud", &["commands", "pings"], "pyr.command('go', '', () => { for (let i = 0; i < 40; i++) pyr.ping('hey ' + i); pyr.after(0, 'again') }); pyr.on('again', () => { pyr.after(0, 'again') })"));
-        s.ask("loud", Request::Command { name: "go".into(), args: String::new() }, From::Command(None), Place::default(), None);
+        let asked = pyr_proto::now_ms();
+        // (Three of an answer's are let through, whatever it asks for: `addon`. Six of those are more than its ten.)
+        for _ in 0..6 {
+            s.ask("loud", Request::Command { name: "go".into(), args: String::new() }, From::Command(None), Place::default(), None);
+        }
         wait("ten pings", || {
             s.step();
             (heard.0.lock().len() >= PINGS as usize).then_some(())
@@ -643,7 +647,8 @@ mod tests {
         let file = dir.join("loud.timers.json");
         let next = || serde_json::from_slice::<Vec<Timer>>(&std::fs::read(&file).ok()?).ok()?.first().map(|t| t.at);
         let first = wait("its next waking", next);
-        assert!(first - pyr_proto::now_ms() > SOONEST - 500, "it wakes no sooner than that");
+        // (From when it was asked, not from now: on a busy PC "now" was a good while after.)
+        assert!(first - asked >= SOONEST, "it wakes no sooner than that");
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!((heard.0.lock().len(), next()), (PINGS as usize, Some(first)));
         let _ = std::fs::remove_dir_all(dir);
