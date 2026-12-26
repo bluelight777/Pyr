@@ -82,6 +82,27 @@ pub fn count(what: &str) {
     }
 }
 
+/// How far after a beat something's done (thousandths of a second, on the average, and how much that varies): said every two seconds.
+pub fn beat(what: &'static str) {
+    static KEPT: Mutex<BTreeMap<&'static str, (u32, f64, f64)>> = Mutex::new(BTreeMap::new());
+    static SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+    if !on() {
+        return;
+    }
+    let at = crate::images::clock() * 60.0;
+    let ms = (at - at.round()) * 1000.0 / 60.0;
+    let mut k = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    let e = k.entry(what).or_default();
+    *e = (e.0 + 1, e.1 + ms, e.2 + ms * ms);
+    let mut since = SINCE.lock().unwrap_or_else(|e| e.into_inner());
+    if since.get_or_insert_with(Instant::now).elapsed().as_secs_f64() > 2.0 {
+        let said: Vec<String> = k.iter().map(|(w, (n, s, q))| format!("{w} ×{n} {:+.2} ± {:.2} ms", s / f64::from(*n), (q / f64::from(*n) - (s / f64::from(*n)).powi(2)).max(0.0).sqrt())).collect();
+        tracing::info!("times: from the beat: {}", said.join(", "));
+        k.clear();
+        *since = None;
+    }
+}
+
 /// Something that took a while off the screen's thread, since `t`: a line of its own.
 #[allow(dead_code)]
 pub fn took(what: impl std::fmt::Display, t: Instant) {

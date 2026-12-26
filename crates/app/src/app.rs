@@ -1720,8 +1720,8 @@ impl PyrApp {
         if let Some(left) = self.images.play_on(pass) {
             eframe::again::at(crate::images::next_beat(left));
         }
-        // (The casino's emotes have another on every beat.)
-        if crate::casino::emotes::shown(pass) {
+        // (The casino's emotes have another on every beat. With another window in front they go by the page's own thirty a second: a game that's played has better use for the rest.)
+        if self.ui.anim_on && crate::casino::emotes::shown(pass) {
             eframe::again::at(crate::images::next_beat(Duration::from_millis(1)));
         }
     }
@@ -1734,6 +1734,8 @@ impl eframe::App for PyrApp {
     fn paint_again(&mut self, ctx: &egui::Context) -> bool {
         #[cfg(debug_assertions)]
         crate::dev_times::count("painted again");
+        #[cfg(debug_assertions)]
+        crate::dev_times::beat("painted again");
         if self.updating.is_some() {
             return false;
         }
@@ -1823,6 +1825,7 @@ impl eframe::App for PyrApp {
 
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let began = Instant::now();
         // (Development builds: `PYR_DEV_TIMES=1`, how long each takes.)
         #[cfg(debug_assertions)]
         let _timed = crate::dev_times::frame(ctx, frame.info().cpu_usage);
@@ -2357,6 +2360,9 @@ impl eframe::App for PyrApp {
         self.ui.zooms.retain(|k, _| self.textures.contains_key(k));
         self.ui.gif_sizes.save(false);
         self.play_pictures(ctx.cumulative_pass_nr());
+        crate::images::laid_out_in(began.elapsed());
+        #[cfg(debug_assertions)]
+        crate::dev_times::beat("laid out");
         // Keep animating while toasts/typing indicators/speaking rings are visible.
         ctx.request_repaint_after(Duration::from_millis(250));
         // eframe paints the frame after this returns, then waits for the next one.

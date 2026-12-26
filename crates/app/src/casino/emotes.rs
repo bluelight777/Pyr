@@ -196,14 +196,15 @@ struct Round {
     /// When it was last looked at, by the clock, and how much of the clock's gone by without it (so many whole pictures: it stays on the beat the window's painted on).
     seen: f64,
     without: f64,
-    /// The picture it's at, and whether that's come.
+    /// The picture it's at, whether that's come, and how often it's been looked for since it was due to go.
     at: u64,
     came: bool,
+    looked: u32,
 }
 
 impl Round {
     fn new(clock: f64) -> Round {
-        Round { seen: clock, without: (clock / EACH).floor() * EACH, at: 0, came: false }
+        Round { seen: clock, without: (clock / EACH).floor() * EACH, at: 0, came: false, looked: 0 }
     }
 
     /// The picture that's up, `clock` seconds by the clock. `came`: the one it was at has.
@@ -216,8 +217,10 @@ impl Round {
             self.without += (gone / EACH).floor() * EACH;
         }
         let n = beat.on(clock - self.without);
-        if n > self.at && self.came {
-            (self.at, self.came) = (n, false);
+        self.looked += u32::from(n > self.at && !self.came);
+        // (One that never comes isn't waited for for ever.)
+        if n > self.at && (self.came || self.looked > 90) {
+            (self.at, self.came, self.looked) = (n, false, 0);
         } else if n > self.at {
             // (It isn't there yet, on a PC with much to do: it goes a little slower then. Going by the clock, it'd have more and more to make up for, and stand still.)
             self.without += (n - self.at) as f64 * EACH;
@@ -292,7 +295,7 @@ fn picture(ctx: &egui::Context, film: Film, at: f64) -> Option<TextureId> {
 
 /// Whether there's one on the window that goes round (`pass`: when it was last laid out). It's to be painted again on the next beat then: `play_on`.
 pub fn shown(pass: u64) -> bool {
-    LIVE.with_borrow(|live| live.iter().any(|(f, l)| f.goes_round() && l.pass == Some(pass)))
+    LIVE.with_borrow(|live| live.iter().any(|(f, l)| f.goes_round() && l.pass == Some(pass) && l.reel.as_ref().is_some_and(|r| !r.failed())))
 }
 
 /// The window's painted again as it was laid out in `pass`: those that go round on it are moved on, and that's all it takes. (They're always there, on the bar, and so is the
@@ -737,6 +740,26 @@ mod tests {
             round.on(&mut beat, clock, true);
         }
         assert!(round.at - now <= 41, "{}", round.at - now);
+    }
+
+    /// A table at rest is laid out on every other beat and painted again on those between, and what's laid out may ask a good while later than what isn't: it's a picture further on
+    /// with every one of them all the same. And one that never comes isn't waited for for ever.
+    #[test]
+    fn by_turns_laid_out_and_painted_again() {
+        for late in [0.0, 0.004, 0.008, 0.012] {
+            let (mut round, mut beat) = (Round::new(77.7), Beat::new());
+            let mut was = 0;
+            for b in 0..600u32 {
+                let clock = 78.0 + f64::from(b) * EACH + if b % 2 == 0 { late } else { 0.0004 };
+                let n = round.on(&mut beat, clock, true);
+                assert!(b < 12 || n == was + 1, "{late} s late, {b} beats in: {was}, and then {n}");
+                was = n;
+            }
+        }
+        let (mut round, mut beat) = (Round::new(5.0), Beat::new());
+        let ups: Vec<u64> = (1..=300).map(|b| round.on(&mut beat, 5.0 + f64::from(b) * EACH, false)).collect();
+        assert_eq!(ups[60], 0, "it's waited for");
+        assert!(ups[299] >= 2, "but not for good: {}", ups[299]);
     }
 
     /// Only the last of each person's is shown.

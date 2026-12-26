@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 
 /// Thirty frames a second, as a wait to ask egui for (it takes a frame's time off one, 16.7 ms).
 pub const PACE: Duration = Duration::from_millis(50);
+/// And sixty.
+pub const SIXTY: Duration = Duration::from_millis(33);
 /// As often as the screen can, as a wait. (Not nothing: that'd be something moving, see [`Stirred::look`].)
 pub const QUICK: Duration = Duration::from_millis(17);
 /// What's still that long is at rest.
@@ -17,12 +19,15 @@ const SETTLES: Duration = Duration::from_secs(3);
 /// Has the page drawn again in `wait` (as egui counts one). At rest it's laid out on the beat the pictures on it are moved on by (`images::next_beat`, sixty a second), and at thirty
 /// a second on every other one, the same for every page there is: a film on it has the window painted then anyway, and four pages side by side, each at its own time, had the window
 /// laid out seventy times a second where thirty would do.
+///
+/// It's begun as much before the beat as it takes ([`crate::images::took`]), so it's done on it. Begun on it, every other picture of a film was a layout's time late, and those between,
+/// painted with nothing laid out, weren't: on a screen that has two frames to a picture they were up for one of them and three, by turns. (An outside reader, Dec 26.)
 pub fn ask(ctx: &eframe::egui::Context, wait: Duration) {
     let frame = Duration::try_from_secs_f32(ctx.input(|i| i.predicted_dt)).unwrap_or_default();
-    ctx.request_repaint_after(on_the_beat(crate::images::clock(), wait, frame));
+    ctx.request_repaint_after(on_the_beat(crate::images::clock() + crate::images::took(), wait, frame));
 }
 
-/// `wait`, from `clock` on, to the beat it's nearest to. (`frame`: what's taken off a wait.)
+/// `wait`, from `clock` on, to the beat it's nearest to. (`clock`: as late as it'll be when what's asked for now would be done. `frame`: what's taken off a wait.)
 fn on_the_beat(clock: f64, wait: Duration, frame: Duration) -> Duration {
     let left = wait.saturating_sub(frame);
     // (As often as the screen can.)
@@ -84,6 +89,16 @@ mod tests {
             }
         }
         assert_eq!(on_the_beat(12.345, QUICK, frame), QUICK);
+        // It's done on the beat, however long it takes: it's begun that much before.
+        for took in [0.0, 0.003, 0.0085, 0.0135] {
+            for (wait, beats) in [(PACE, 2.0), (SIXTY, 1.0)] {
+                // (One's done on beat 7,000 and is laid out again: it asks two thousandths into that.)
+                let begun = 7_000.0 / 60.0 - took + 0.0005;
+                let asks = begun + 0.002;
+                let done = asks + (on_the_beat(asks + took, wait, frame) - frame).as_secs_f64() + took;
+                assert!((done * 60.0 - (7_000.0 + beats)).abs() < 0.01, "{wait:?}, taking {took} s: done {} beats on", done * 60.0 - 7_000.0);
+            }
+        }
     }
 
     /// A page at rest is drawn thirty times a second, one where something's going on as often as it can be. What only waits its turn isn't anything

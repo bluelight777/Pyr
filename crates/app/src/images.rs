@@ -90,6 +90,22 @@ pub fn next_beat(left: Duration) -> std::time::Instant {
     std::time::Instant::now() + beat_in(clock(), left, 1)
 }
 
+/// How long the window has been taking to lay out (seconds).
+static TOOK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// It was laid out in so long. (A frame that was held up says little of the next.)
+pub fn laid_out_in(took: Duration) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let (was, now) = (f32::from_bits(TOOK.load(Relaxed)), took.as_secs_f32().min(0.012));
+    TOOK.store((was + (now - was) * 0.15).to_bits(), Relaxed);
+}
+
+/// How much longer it takes when it's laid out than when it's only painted again, as it's been lately (seconds, twelve thousandths or so at the most). (What's laid out is made
+/// into triangles too: an eighth more.)
+pub fn took() -> f64 {
+    f64::from(f32::from_bits(TOOK.load(std::sync::atomic::Ordering::Relaxed))) * 1.125
+}
+
 /// How long it is, from `clock` on, to the first beat that's no sooner than in `left`: one of every `of` of them.
 pub fn beat_in(clock: f64, left: Duration, of: u32) -> Duration {
     let (at, each) = (clock + left.as_secs_f64(), f64::from(of) / 60.0);

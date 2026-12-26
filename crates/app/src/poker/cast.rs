@@ -749,7 +749,7 @@ impl PyrApp {
                             }
                             small(p, who, cr.center_top() + vec2(0.0, 80.0), 47.0, if me { col::GOLD } else { Color32::from_rgb(0x4a, 0x3d, 0x3a) }, near);
                             if plated(who) {
-                                ctx.request_repaint_after(Duration::from_millis(33));
+                                crate::casino::pace::ask(ctx, crate::casino::pace::SIXTY);
                             }
                             let name = fitted(p, who.name, theme::bold_font(14.5), if me { col::GOLD2 } else { col::TEXT }, cw - 4.0, 1);
                             p.galley(pos2(cr.center().x - name.size().x / 2.0, cr.bottom() - 27.0 - name.size().y / 2.0), name, col::TEXT);
@@ -848,7 +848,7 @@ impl PyrApp {
             if moving || since < 0.4 {
                 ctx.request_repaint();
             } else {
-                ctx.request_repaint_after(Duration::from_millis(33));
+                crate::casino::pace::ask(ctx, crate::casino::pace::SIXTY);
             }
             // From hat to shoes.
             let rail = Rect::from_min_max(pos2(stage.left() + 34.0, view.top() + view.height() * 0.16), pos2(stage.left() + 38.0, view.bottom() - view.height() * 0.16));
