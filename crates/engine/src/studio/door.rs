@@ -279,7 +279,12 @@ impl Inside {
             };
             let listens = q.get("op").and_then(Value::as_str) == Some("listen");
             self.does(id, listens);
+            let t = Instant::now();
             let r = self.answer(&who, &q, &|| on_the_line(&out));
+            if t.elapsed() > LISTEN + Duration::from_secs(5) {
+                let op = q.get("op").and_then(Value::as_str).unwrap_or_default();
+                tracing::warn!("the Studio took {:.0} seconds over what an AI asked for ({op})", t.elapsed().as_secs_f32());
+            }
             if listens {
                 self.does(id, false);
             }
@@ -487,11 +492,13 @@ impl Line {
         let w: Where = serde_json::from_slice(&std::fs::read(file(config)).ok()?).ok()?;
         let s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, w.port)), Duration::from_secs(2)).ok()?;
         s.set_nodelay(true).ok()?;
-        s.set_read_timeout(Some(LISTEN + Duration::from_secs(30))).ok()?;
+        // (Who's there says so at once. They aren't waited for as the person is: all else that's asked for waits for this.)
+        s.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
         s.set_write_timeout(Some(Duration::from_secs(20))).ok()?;
         let mut l = Line { out: s.try_clone().ok()?, from: BufReader::new(s), next: 1, news: News::default(), open: Value::Null, broken: false };
         writeln!(l.out, "{}", json!({ "word": w.word, "who": who })).ok()?;
         l.open = l.hear().ok()?.get("ok")?.clone();
+        l.from.get_ref().set_read_timeout(Some(LISTEN + Duration::from_secs(30))).ok()?;
         Some(l)
     }
 

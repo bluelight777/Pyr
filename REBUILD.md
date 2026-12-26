@@ -742,6 +742,28 @@ only the first time, and adds to the Keeper's list after.
     (`review::NoVerdict`, `Keeper::tries`), a version or a file's name with ".." in it is sent back at once, and what the owner has decided meanwhile isn't written over.
   - An app in a loop that never ends couldn't be mended, since beginning again was asked of the page that was stuck (`running::STUCK`: a new browser after 8 seconds). An error in
     a page was told a hundred lines too far down. `{word}` in an app's own page became the line's secret, on Linux. What's said to an AI whose request was called off went to it.
+- What a fifth outside reader found (Dec 26, of all the mends together), each followed through the code first:
+  - One message from an app somebody sent could stop the window: an error's `where` with a million lines, each looked up in the page's text (`running::first_place`, 50 lines).
+  - An update the Keeper couldn't put up for a reason of its own (a full disk, a key's certificate that's run out) was read by Claude, and paid for, again every minute. A verdict
+    is kept and asked for once (`Keeper::said`), and after ten passes that failed its owner's told (`FAILING`, `Trouble::PutUp`). The list's length is measured on the text that goes up:
+    Pyr reads 4 MB at most, and it was half as long again as what was measured. "The credits ran out" goes by the answer's code, and no longer by "402" anywhere in it.
+  - Half an emoji (`name.slice(0, 12)`) made all that an app saved from then on be thrown away without a word, and stopped our own Event board and Scoreboard: it's a U+FFFD now
+    (`whole`, in both preludes), and what can't be saved is said, with why.
+  - A panel is drawn again as time goes by if it says so (`pyr.panel(where, draws, { every })`): Event board's times to go were those of when it was last drawn, and an event picked
+    after midnight went to today. Panels at the side are windows of their own where Pyr's too narrow for the column (`plugin_column_hidden`).
+  - An app that hangs as it starts is said to, with what's known of why; two conversations on one connector each say which project they're at (`project`, with every tool).
+  - A message with a server's GIF and a number after it was half a poll. A cover stayed the old one after an update. "Start it again" lost the last half second of what was saved.
+- **An AI that had never seen the Studio made a game in it** (Dec 26, 6:09 AM, through the connector for Windows, told only what Pyr tells it): "Make me a snake game. I steer with
+  the arrow keys. Keep my best score." was done in 5:54; "Now make it for everyone in my call: each of us steers our own snake on the same board, and the last one alive wins. With
+  sounds." in 12:27, and two Pyrs in a call played it the first time they tried. What it was missing, and has now:
+  - It was let go of whenever it thought for more than five seconds, on Windows: there each copy of a socket has time limits of its own (`door::serve`, `from.get_ref()`).
+  - What's new comes at the end of every answer (`News`): what went wrong since, what the page wrote, that the person has said something, that they're playing just now.
+  - `studio_run` with `apart` starts it with nothing saved, and what's saved then isn't kept: the best score it tried with was the person's. Listening ends that.
+  - Several pictures in a row (`pictures`, `every`), waits between keys ("Enter wait:500 ArrowUp"), another size than the person's (`width`, `height`).
+  - Eight files were eight starts before the person's eyes: it starts once an AI has written nothing for 1.2 seconds (`stage::AN_AIS`), and says "working" with how long.
+  - Told "thank you, that's all", it was told to go on with the tools: it says goodbye now. And what `apps/STUDIO.md` left open is in there: who `host` and `from` are, what's sent
+    and lost, versions beside each other, the theme's colors by name.
+  - Not there yet: pretend people to try a game for a call with (it wrote its own, four boards on one page), and any way to hear what it made.
 - **In a window as small as it gets, and in a very wide one** (Dec 26; `960 x 600` in the Terminal skin, whose letters are the widest, and `2533 x 1400`): what's said of a thing
   stays in its card (`shelf::byline`, `few_lines`), an AI's line gives its name where there's no room for more, a scroll bar has a strip of its own (`desk::scrolls`), and the
   featured game's picture is drawn no bigger than it is (`FEATURED_WIDE`): two and a half times over, it was a blur with the top of a house in it.
