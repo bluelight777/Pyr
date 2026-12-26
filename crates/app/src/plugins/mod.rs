@@ -1287,9 +1287,11 @@ mod tests {
                             || t == "This server doesn't collect plugins or skins."
                             || t == "doesn't collect plugins"
                             || t == "bad plugin id {:?}"
+                            // (What an AI's told of the Studio as it connects, where the three it makes are named.)
+                            || t.contains("apps (a web page), plugins (a script) and skins")
                             // (0.17.0: where the two are beside each other, each by its own name.)
                             || [
-                                "Show your plugins' column",
+                                "Show your plugins' panels",
                                 "plugin {id} didn't start: {e}",
                                 "PLUGIN",
                                 "Apps you open. Plugins that change how Pyr works.",

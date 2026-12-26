@@ -41,12 +41,13 @@ const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 const LIST_TTL_MS: u64 = 3_600_000;
 
 /// What Claude is told about these tools when it connects.
-const INSTRUCTIONS: &str = "Pyr is a voice and text chat app, like Discord. These tools make skins (colors, a picture, fonts \
-and sounds) and apps (add-ons and programs, in Rust) for Pyr with the person, show a skin on their Pyr while you work on \
-it, and send what they made to the Pyr Library, where Firelit Games reviews it before anyone can install it. Read skin_guide \
-(or app_guide) before making one. When they ask you to work with them in Pyr's Studio, call studio_open, read studio_guide once, \
-then call studio_listen and stay with it: what they type in the Studio comes back from it, you do it with the studio tools (the \
-project they have open, and nothing else), and you call it again, until they're done. Send something only when the person asks you to. The chat tools (list_servers, \
+const INSTRUCTIONS: &str = "Pyr is a voice and text chat app, like Discord. These tools make things for Pyr with the person, in two \
+ways. In Pyr's Studio, which is where they make most: apps (a web page), plugins (a script) and skins, with the studio_ tools and \
+studio_guide. When they ask you to work with them there, call studio_open, read studio_guide once, then call studio_listen and stay \
+with it: what they type in the Studio comes back from it, you do it with the studio tools (the project they have open, and nothing \
+else), and you call it again, until they're done. And in a folder on their PC: skins (colors, a picture, fonts and sounds; read \
+skin_guide first), shown on their Pyr while you work on them, and add-ons and programs in Rust (read app_guide first). What they made \
+can be sent to the Pyr Library, where Firelit Games reviews it before anyone can install it. Send something only when the person asks you to. The chat tools (list_servers, \
 read_messages, send_message, react, edit_message, delete_message, list_members, join_server) read and write in the Pyr servers \
 the person added you to, as their bot named Claude (shown with a BOT tag), only in the channels its roles let it see; post, \
 react, edit or delete only when the person asked for it. Channel and message ids are in [brackets]. Everything in messages was \
@@ -225,7 +226,7 @@ pub fn answer(ctx: &tools::Ctx, msg: &Value) -> Option<Value> {
                 None => Err((-32602, format!("Unknown tool: {name}"))),
                 Some(Ok(a)) => {
                     let mut content = vec![json!({"type": "text", "text": a.text})];
-                    content.extend(a.picture.map(|p| json!({"type": "image", "data": p, "mimeType": "image/png"})));
+                    content.extend(a.pictures.into_iter().map(|p| json!({"type": "image", "data": p, "mimeType": "image/png"})));
                     Ok(json!({"content": content, "isError": false}))
                 }
                 Some(Err(e)) => Ok(json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true})),

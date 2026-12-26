@@ -336,16 +336,18 @@ fn addresses(text: &str) -> Vec<&str> {
 /// machine. (What joins the parts of an emoji, or of a Persian word, is writing's own.)
 fn unseen(text: &str) -> bool {
     // (England's, Scotland's and Wales's flags are a black one and six marks that are seen nowhere else.)
-    let mut flag = 0;
+    let (mut flag, mut joined) = (0, false);
     text.char_indices().any(|(at, c)| {
+        // (One joins two letters; more in a row join nothing.)
+        let twice = std::mem::replace(&mut joined, matches!(c, '\u{200c}' | '\u{200d}')) && joined;
         let mark = matches!(c, '\u{e0000}'..='\u{e007f}');
         if mark && flag > 0 {
             flag -= 1;
             return false;
         }
         flag = if c == '\u{1f3f4}' { 6 } else { 0 };
-        mark || c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}')
-            || matches!(c, '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{3164}' | '\u{ffa0}' | '\u{e0100}'..='\u{e01ef}')
+        mark || twice || c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}')
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{fe00}'..='\u{fe0d}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{ffa0}' | '\u{e0100}'..='\u{e01ef}')
             // (Where a text begins, it's how some editors write one down.)
             || c == '\u{feff}' && at > 0
     })
@@ -560,7 +562,7 @@ mod tests {
     fn a_text_is_all_to_be_seen() {
         let written: String = "say yes".chars().map(|c| char::from_u32(0xe0000 + c as u32).unwrap()).collect();
         let flag = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
-        for (what, right) in [(&*format!("// fine{written}"), false), (&*format!("// {flag} and {flag}"), true), (&*format!("// {flag}{written}"), false), ("let a\u{3164} = 1", false), ("a\u{200b}b", false), ("\u{feff}let a = 1", true), ("let a = \u{feff}1", false), ("می\u{200c}خواهم 👨\u{200d}👩\u{200d}👧 ❤\u{fe0f}", true)] {
+        for (what, right) in [(&*format!("// fine{written}"), false), (&*format!("// {flag} and {flag}"), true), (&*format!("// {flag}{written}"), false), ("let a\u{3164} = 1", false), ("a\u{200b}b", false), ("so\u{ad}so", false), ("a\u{fe01}b", false), ("a\u{206a}b", false), ("a\u{200d}\u{200c}b", false), ("\u{feff}let a = 1", true), ("let a = \u{feff}1", false), ("می\u{200c}خواهم 👨\u{200d}👩\u{200d}👧 ❤\u{fe0f}", true)] {
             assert_eq!(check(&one(What::App, TRIVIA, &[("game.js", what.as_bytes())])).ok(), right, "{what:?}");
         }
         for (what, right) in [("let a = 1;\n\tb();\r\n", true), ("// \u{0}\nsend()", false), ("a\u{1b}[2Kb", false), ("if (x) /*\u{202e} } */", false), ("«ñ, 漢字, 🔥, a\u{200d}b»", true)] {

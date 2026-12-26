@@ -33,9 +33,12 @@ fn numbered(s: &str) -> Option<(usize, &str)> {
     Some((n as usize - 1, rest.trim_start_matches('\u{fe0f}').trim()))
 }
 
-/// The poll a message is, if it's one and nothing besides.
+/// The poll a message is, if it's one and nothing besides. (One of a server's GIFs in it is shown under what's written: that's a message as any other, with its numbers under it.)
 pub fn of(text: &str) -> Option<Poll<'_>> {
     let mut lines = text.trim().strip_prefix('📊')?.lines().map(str::trim);
+    if !pyr_proto::control::server_gif_tokens(text).is_empty() {
+        return None;
+    }
     let question = lines.next()?.trim_start_matches('\u{fe0f}').trim();
     let question = question.strip_prefix("**").and_then(|q| q.strip_suffix("**")).unwrap_or(question).trim();
     let mut answers = Vec::new();
@@ -225,7 +228,7 @@ impl PyrApp {
                     avatar(&p, c, 9.0, u, &s.member_name(u), false, theme::ELEV(), face);
                 }
                 if let Some(m) = m.filter(|_| live && resp.secondary_clicked()) {
-                    self.ui.sel.open_menu(&ctx, None, m.id);
+                    self.ui.sel.open_menu(&ctx, crate::links::links_in(answer).into_iter().next(), m.id);
                 }
                 if live {
                     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -293,6 +296,9 @@ mod tests {
         let nine: String = NUMBERS.iter().map(|n| format!("\n{n} one of them")).collect();
         assert_eq!(of(&format!("📊 **Pick**{nine}")).unwrap().answers.len(), 9);
         assert_eq!(of(&format!("📊 **Pick**{nine}\n🔟 the tenth")), None);
+        // With one of a server's GIFs in it, it's a message as any other: the numbers to press are under it.
+        let gif = pyr_proto::control::server_gif_token("wave", &"a1".repeat(32));
+        assert!(!pyr_proto::control::server_gif_tokens(&gif).is_empty() && of(&format!("📊 **Pick**\n1️⃣ this\n2️⃣ {gif}")).is_none());
     }
 
     /// Whoever asked has pressed all the numbers, for the others to find: that's nobody's vote. Theirs is when it's one alone, and not while

@@ -180,9 +180,11 @@ impl PyrApp {
     fn desk_light(&mut self, ui: &mut egui::Ui, guest: Option<&pyr_engine::studio::door::Guest>) {
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
         let (who, listens, works) = guest.map_or((None, false, false), |g| (Some(g.who.as_str()), g.listens, g.works));
+        // (How long it's been at it, once that's a while: a whole game takes it minutes, and it says nothing in the middle of one.)
+        let been = guest.and_then(|g| g.at_it).map(|t| t.elapsed().as_secs()).filter(|s| works && *s >= 10).map(|s| format!(" · {}:{:02}", s / 60, s % 60)).unwrap_or_default();
         let words = match who {
             Some(w) if listens => format!("{w} is connected"),
-            Some(w) if works => format!("{w} is working"),
+            Some(w) if works => format!("{w} is working{been}"),
             Some(w) => format!("{w} is here"),
             None => "No AI connected".to_string(),
         };
@@ -190,8 +192,8 @@ impl PyrApp {
         // (With no room for all of it, its name: the light says the rest, and so does resting on it.)
         let long = |t: &str, f: egui::FontId| crate::plugins::shelf::few_lines(ui, t, f, theme::TEXT(), f32::INFINITY, 1).size().x;
         let room = r.width() - 28.0 - long(to_do, theme::bold_font(13.5)) - 24.0;
-        let short = who.filter(|_| long(&words, theme::bold_font(14.0)) > room);
-        let line = crate::plugins::shelf::few_lines(ui, short.unwrap_or(&words), theme::bold_font(14.0), theme::TEXT(), room, 1);
+        let short = who.filter(|_| long(&words, theme::bold_font(14.0)) > room).map(|w| format!("{w}{been}"));
+        let line = crate::plugins::shelf::few_lines(ui, short.as_deref().unwrap_or(&words), theme::bold_font(14.0), theme::TEXT(), room, 1);
         let resp = if short.is_some() { resp.on_hover_text(&words) } else { resp };
         let p = ui.painter().clone();
         if resp.hovered() {
@@ -417,21 +419,21 @@ impl PyrApp {
     // ----- the middle: it, running -----------------------------------------------------------------------------------------
 
     fn desk_middle(&mut self, ui: &mut egui::Ui, st: &AppState, stage: &Arc<Stage>) {
-        let (sort, running, errors, over, starting) = {
+        let (sort, running, errors, over, starting, apart) = {
             let n = stage.now();
             let (running, errors, over) = match (&n.running, &n.trying) {
                 (Some(r), _) => (r.ready && r.over.is_none(), r.errors.clone(), r.over.clone()),
                 (_, Some(t)) => (t.addon.is_some(), t.errors.clone(), None),
                 _ => (false, Vec::new(), None),
             };
-            (n.project.sort, running, errors, over, Stage::starting(&n))
+            (n.project.sort, running, errors, over, Stage::starting(&n), n.apart)
         };
         ui.horizontal(|ui| {
             ui.set_height(24.0);
             let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
             let c = if !errors.is_empty() { Color32::from_rgb(0xe2, 0xa0, 0x3c) } else if running { theme::ONLINE() } else { theme::DIM() };
             ui.painter().circle_filled(r.center(), 5.0, c);
-            let words = if over.is_some() { "It stopped" } else if running { "Running in your Pyr" } else if starting { "Starting…" } else { "Not running" };
+            let words = if over.is_some() { "It stopped" } else if running && apart { "Being tried out, with nothing saved" } else if running { "Running in your Pyr" } else if starting { "Starting…" } else { "Not running" };
             ui.label(RichText::new(words).font(theme::font(14.5)).color(theme::BODY()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());

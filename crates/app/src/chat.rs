@@ -336,8 +336,9 @@ impl PyrApp {
                                 if icon_button(ui, 30.0, if open { "Hide member list" } else { "Show member list" }, open, |p, r, c| icons::people(p, r, c)).clicked() {
                                     self.ui.members_open = !open;
                                 }
-                                if self.plugin_column_hidden() && icon_button(ui, 30.0, "Show your plugins' column", false, |p, r, c| icons::puzzle(p, r, c)).clicked() {
-                                    self.plugin_column_off = false;
+                                if self.plugin_column_hidden(ui.ctx()) && icon_button(ui, 30.0, "Show your plugins' panels", false, |p, r, c| icons::puzzle(p, r, c)).clicked() {
+                                    let ctx = ui.ctx().clone();
+                                    self.show_plugin_column(&ctx);
                                 }
                             } else {
                                 // A group's people (beside its chat), and adding people: to the group,
@@ -1248,7 +1249,7 @@ impl PyrApp {
                 };
                 let gifs = crate::giphy::gif_links(&content);
                 let only_gif = self.only_gif(&content, &gifs);
-                if let Some(poll) = crate::polls::of(&content) {
+                if let Some(poll) = crate::polls::of(&m.content) {
                     self.poll_card(ui, st, s, Some(m), &poll, true, acts);
                 } else if !shown_text.is_empty() && !only_gif {
                     let ctx = ui.ctx().clone();

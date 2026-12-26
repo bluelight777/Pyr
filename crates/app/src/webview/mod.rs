@@ -424,6 +424,8 @@ pub struct Web {
     shared: Arc<Shared>,
     own: own::Own,
     app: Option<Arc<Mutex<App>>>,
+    /// See `rows_before`: counted once. (What's put before a page changes as it's begun again, and never how many rows that is.)
+    rows: std::sync::OnceLock<u32>,
 }
 
 /// Whether this PC can (asked once; it takes a millisecond).
@@ -453,7 +455,7 @@ impl Web {
         let app = if let Page::App(a) = &page { Some(a.clone()) } else { None };
         shared.begin();
         let own = own::Own::open(page, size, shared.clone());
-        Self { shared, own, app }
+        Self { shared, own, app, rows: Default::default() }
     }
 
     /// The same app from the start, with other files. False when it has to be opened anew for that: what it may reach
@@ -496,7 +498,7 @@ impl Web {
 
     /// How many rows of an app's page as the browser counts them are Pyr's own.
     pub fn rows_before(&self) -> u32 {
-        self.app.as_ref().map_or(0, |a| a.lock().rows_before())
+        *self.rows.get_or_init(|| self.app.as_ref().map_or(0, |a| a.lock().rows_before()))
     }
 
     /// What it's said since this was last asked.

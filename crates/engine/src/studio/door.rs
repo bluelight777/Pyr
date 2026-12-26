@@ -51,6 +51,21 @@ pub struct Ran {
     pub running: bool,
     pub errors: Vec<String>,
     pub log: Vec<String>,
+    /// Its page hadn't come to its end in all the time there was: it's at something yet, or stuck in it.
+    pub busy: bool,
+}
+
+/// What there is to tell an AI that it hasn't been told: it's at its files for minutes, with the person at the app meanwhile.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct News {
+    /// What's gone wrong in the app since, and what it's written in its console.
+    pub errors: Vec<String>,
+    pub log: Vec<String>,
+    /// The person has said something that nobody's heard yet.
+    pub said: bool,
+    /// They did something in the app a moment ago: whatever's written now begins it again under their hands.
+    pub in_use: bool,
 }
 
 /// A picture of the app as it is now (PNG).
@@ -77,11 +92,17 @@ pub trait Studio: Send + Sync {
     fn before(&self) {}
     /// A file of it changed: run it again.
     fn changed(&self, did: &str);
-    /// Runs it again, and says how that went after a moment.
-    fn run(&self) -> Ran;
-    fn look(&self) -> Result<Picture>;
-    fn press(&self, x: i32, y: i32) -> Result<()>;
-    fn keys(&self, what: &str) -> Result<()>;
+    /// Runs it again, and says how that went after a moment. (`apart`: with nothing saved, and nothing it saves is kept, till it's run again or the person's listened to.)
+    fn run(&self, apart: bool) -> Ran;
+    /// (`size`: as it is in so many pixels, and not in as many as the person has it in.)
+    fn look(&self, size: Option<(u32, u32)>) -> Result<Picture>;
+    /// (`after`: how long it's given to do something with it.)
+    fn press(&self, x: i32, y: i32, after: Duration) -> Result<()>;
+    fn keys(&self, what: &str, after: Duration) -> Result<()>;
+    /// What there is that hasn't been told yet. It's told once.
+    fn news(&self) -> News {
+        News::default()
+    }
     /// Has a plugin do something, as Pyr would: its answer, and nothing sent anywhere.
     fn ask_plugin(&self, what: &Value) -> Result<Value>;
     /// A line of the AI's own in the Studio's chat.
@@ -104,6 +125,8 @@ pub struct Guest {
     pub listens: bool,
     /// It has asked for something: before that it's only there, and hasn't been told to work here.
     pub works: bool,
+    /// Since when it's been at what it heard last (none: it's listening).
+    pub at_it: Option<Instant>,
 }
 
 pub struct Door {
@@ -234,7 +257,7 @@ impl Inside {
         from.get_ref().set_read_timeout(None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.lines.lock().push((id, s));
-        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false });
+        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false, at_it: None });
         (self.changed)();
         let gone = Gone { inside: self, id };
         writeln!(out, "{}", json!({ "ok": self.describe().unwrap_or(Value::Null) }))?;
@@ -265,6 +288,11 @@ impl Inside {
                 Err(e) => json!({ "err": format!("{e:#}") }),
             };
             a["id"] = q.get("id").cloned().unwrap_or(Value::Null);
+            // (An AI's first game worked for twelve minutes without anybody telling it that what it had written had gone wrong since, or that the person had said something.)
+            let news = if listens { News::default() } else { self.studio.news() };
+            if news != News::default() {
+                a["news"] = json!(news);
+            }
             writeln!(out, "{a}")?;
         }
         drop(gone);
@@ -275,6 +303,7 @@ impl Inside {
     fn does(&self, id: u64, listens: bool) {
         if let Some(g) = self.guests.lock().iter_mut().find(|g| g.id == id) {
             (g.listens, g.works) = (listens, true);
+            g.at_it = if listens { None } else { g.at_it.or_else(|| Some(Instant::now())) };
         }
         (self.changed)();
     }
@@ -308,12 +337,14 @@ impl Inside {
         p.write(path, bytes)?;
         self.studio.changed(&format!("{} {path}", if there { "Changed" } else { "Made" }));
         let l = p.look();
-        Ok(json!({ "problems": l.problems, "notes": l.notes }))
+        Ok(json!({ "name": p.name, "problems": l.problems, "notes": l.notes }))
     }
 
     fn answer(&self, who: &str, q: &Value, here: &dyn Fn() -> bool) -> Result<Value> {
         let word = |k: &str| q.get(k).and_then(Value::as_str);
         let need = |k: &str| word(k).ok_or_else(|| anyhow!("Give `{k}`."));
+        // (How long it's given for something that's pressed.)
+        let after = || Duration::from_millis(q.get("after").and_then(Value::as_u64).unwrap_or(350).min(2000));
         let p = self.project()?;
         // (It's said which project it's for, by who knows: the person may have opened another meanwhile. Every app has an `index.html`: an AI that was at one wrote it over
         // the other's, and told the person in the other's chat. An outside reader, Dec 26.)
@@ -358,7 +389,7 @@ impl Inside {
                 }
                 p.remove(path)?;
                 self.studio.changed(&format!("Took out {}", need("path")?));
-                Ok(Value::Null)
+                Ok(json!({ "name": p.name }))
             }
             "rename" => {
                 self.studio.before();
@@ -366,17 +397,18 @@ impl Inside {
                 self.studio.changed(&format!("Named {} {}", need("path")?, need("to")?));
                 Ok(Value::Null)
             }
-            "run" => Ok(serde_json::to_value(self.studio.run())?),
+            "run" => Ok(serde_json::to_value(self.studio.run(q.get("apart").and_then(Value::as_bool).unwrap_or(false)))?),
             "look" => {
-                let s = self.studio.look()?;
+                let side = |k: &str, least: u32, most: u32| q.get(k).and_then(Value::as_f64).map(|n| (n as u32).clamp(least, most));
+                let s = self.studio.look(side("w", 200, 3840).zip(side("h", 150, 2160)))?;
                 Ok(json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h }))
             }
             "press" => {
                 let at = |k: &str| q.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("Give `{k}`, in the picture's pixels."));
-                self.studio.press(at("x")? as i32, at("y")? as i32)?;
+                self.studio.press(at("x")? as i32, at("y")? as i32, after())?;
                 Ok(Value::Null)
             }
-            "keys" => self.studio.keys(need("keys")?).map(|()| Value::Null),
+            "keys" => self.studio.keys(need("keys")?, after()).map(|()| Value::Null),
             "ask" => self.studio.ask_plugin(q.get("what").unwrap_or(&Value::Null)),
             "say" => {
                 self.studio.say(need("text")?);
@@ -442,6 +474,8 @@ pub struct Line {
     out: TcpStream,
     from: BufReader<TcpStream>,
     next: u64,
+    /// What's come with the answers that whoever asks hasn't been told yet.
+    pub news: News,
     /// The project as it was when it came in.
     pub open: Value,
     broken: bool,
@@ -455,7 +489,7 @@ impl Line {
         s.set_nodelay(true).ok()?;
         s.set_read_timeout(Some(LISTEN + Duration::from_secs(30))).ok()?;
         s.set_write_timeout(Some(Duration::from_secs(20))).ok()?;
-        let mut l = Line { out: s.try_clone().ok()?, from: BufReader::new(s), next: 1, open: Value::Null, broken: false };
+        let mut l = Line { out: s.try_clone().ok()?, from: BufReader::new(s), next: 1, news: News::default(), open: Value::Null, broken: false };
         writeln!(l.out, "{}", json!({ "word": w.word, "who": who })).ok()?;
         l.open = l.hear().ok()?.get("ok")?.clone();
         Some(l)
@@ -506,6 +540,11 @@ impl Line {
             if a.get("id") != Some(&json!(id)) {
                 continue;
             }
+            if let Some(n) = a.get("news").and_then(|n| serde_json::from_value::<News>(n.clone()).ok()) {
+                self.news.errors.extend(n.errors);
+                self.news.log.extend(n.log);
+                (self.news.said, self.news.in_use) = (n.said, n.in_use);
+            }
             return match a.get("err").and_then(Value::as_str) {
                 Some(e) => Err(anyhow!("{e}")),
                 None => Ok(a.get("ok").cloned().unwrap_or(Value::Null)),
@@ -520,6 +559,7 @@ mod tests {
     use std::sync::mpsc;
 
     struct Fake {
+        news: Mutex<News>,
         p: Mutex<Option<Project>>,
         did: Mutex<Vec<String>>,
         words: Mutex<mpsc::Receiver<String>>,
@@ -533,19 +573,23 @@ mod tests {
         fn changed(&self, did: &str) {
             self.did.lock().push(did.into());
         }
-        fn run(&self) -> Ran {
-            Ran { running: true, errors: vec!["a is not defined".into()], log: Vec::new() }
+        fn run(&self, _: bool) -> Ran {
+            Ran { running: true, errors: vec!["a is not defined".into()], ..Default::default() }
         }
-        fn look(&self) -> Result<Picture> {
-            Ok(Picture { png: vec![1, 2, 3], w: 3, h: 1 })
+        fn look(&self, size: Option<(u32, u32)>) -> Result<Picture> {
+            let (w, h) = size.unwrap_or((3, 1));
+            Ok(Picture { png: vec![1, 2, 3], w, h })
         }
-        fn press(&self, x: i32, y: i32) -> Result<()> {
-            self.did.lock().push(format!("pressed {x} {y}"));
+        fn press(&self, x: i32, y: i32, after: Duration) -> Result<()> {
+            self.did.lock().push(format!("pressed {x} {y}, {after:?}"));
             Ok(())
         }
-        fn keys(&self, what: &str) -> Result<()> {
+        fn keys(&self, what: &str, _: Duration) -> Result<()> {
             self.did.lock().push(format!("typed {what}"));
             Ok(())
+        }
+        fn news(&self) -> News {
+            std::mem::take(&mut self.news.lock())
         }
         fn ask_plugin(&self, _: &Value) -> Result<Value> {
             bail!("it's an app")
@@ -570,7 +614,7 @@ mod tests {
         let p = crate::studio::start(&c, Sort::App, "Trivia Night", "Blue").unwrap();
         crate::studio::start(&c, Sort::App, "Another", "Blue").unwrap();
         let (tx, rx) = mpsc::channel();
-        (c, Arc::new(Fake { p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No }), tx)
+        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No }), tx)
     }
 
     fn soon(what: &str, mut f: impl FnMut() -> bool) {
@@ -598,13 +642,22 @@ mod tests {
         assert_eq!(l.ask(json!({ "op": "read", "path": "art/dot.gif" })).unwrap()["mime"], "image/gif");
         assert_eq!(l.ask(json!({ "op": "run" })).unwrap()["errors"][0], "a is not defined");
         assert_eq!(l.ask(json!({ "op": "look" })).unwrap()["w"], 3);
+        assert_eq!(l.ask(json!({ "op": "look", "w": 640, "h": 40 })).unwrap()["h"], 150, "(no smaller than anything is)");
         l.ask(json!({ "op": "press", "x": 10, "y": 20.6 })).unwrap();
         l.ask(json!({ "op": "say", "text": "Made it." })).unwrap();
         // What the person types comes to it while it listens; and nothing's lost that was typed a moment before.
         say.send("make the timer glow".into()).unwrap();
         assert_eq!(l.ask(json!({ "op": "listen", "seconds": 5 })).unwrap()["said"], "make the timer glow");
         assert_eq!(l.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap()["said"], Value::Null);
-        assert_eq!(*f.did.lock(), ["Made game.js", "Changed game.js", "Made art/dot.gif", "pressed 10 20", "said Made it."]);
+        assert_eq!(*f.did.lock(), ["Made game.js", "Changed game.js", "Made art/dot.gif", "pressed 10 20, 350ms", "said Made it."]);
+        // What it hasn't been told comes with whatever's answered next (and with what couldn't be done too), and stays till it has been: once.
+        *f.news.lock() = News { errors: vec!["b is not defined".into()], said: true, ..Default::default() };
+        assert!(l.ask(json!({ "op": "read", "path": "nothing.js" })).is_err());
+        *f.news.lock() = News { errors: vec!["nor is c".into()], ..Default::default() };
+        l.ask(json!({ "op": "read", "path": "game.js" })).unwrap();
+        assert_eq!(std::mem::take(&mut l.news), News { errors: vec!["b is not defined".into(), "nor is c".into()], ..Default::default() });
+        l.ask(json!({ "op": "read", "path": "game.js" })).unwrap();
+        assert_eq!(l.news, News::default());
         drop(l);
         soon("it's off the list", || door.guests().is_empty());
         // Nothing open: nothing to work on. And the door shut: nobody's on the line, and its file is gone.
@@ -644,6 +697,10 @@ mod tests {
         assert!(!l.gone(), "it was let go of");
         let g = door.guests();
         assert!(g.len() == 1 && g[0].id == its && g[0].works && !g[0].listens, "{g:?}");
+        // (And for how long it's been at it.)
+        assert!(g[0].at_it.is_some_and(|t| t.elapsed() > Duration::from_secs(5)), "{g:?}");
+        l.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap();
+        assert!(door.guests()[0].at_it.is_some_and(|t| t.elapsed() < Duration::from_secs(1)), "it began again with what it heard");
         l.ask(json!({ "op": "say", "text": "There it is." })).unwrap();
         drop((l, door));
         let _ = std::fs::remove_dir_all(c);

@@ -5,6 +5,8 @@ const MOST = 9 // (Two rings each, and Pyr wakes one plugin for twenty things.)
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
+// (By letters, and not in the middle of an emoji.)
+const short = name => [...name.trim()].slice(0, 60).join('')
 const clock = d => `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`
 const midnight = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d }
 const daysTo = t => Math.round((midnight(t) - midnight(pyr.now)) / DAY)
@@ -27,7 +29,7 @@ const put = (name, at) => {
   const on = all()
   if (on.some(e => e.name === name && e.at === at)) return 'It’s on your board already.'
   if (on.length >= MOST) return `There’s room for ${MOST}: take one down first.`
-  if (at <= pyr.now) return 'That’s been already.'
+  if (!(at > pyr.now)) return 'That’s been already.'
   const id = Math.random().toString(36).slice(2, 10)
   pyr.saved.events = [...on, { id, name, at }]
   if (at - 15 * MINUTE > pyr.now) pyr.at(at - 15 * MINUTE, `soon-${id}`, id)
@@ -35,12 +37,16 @@ const put = (name, at) => {
   return ''
 }
 
-// The days there are to choose from, and the hours, half by half.
+// The days there are to choose from, and the hours, half by half. (Each day with its date, and it's the date that counts: on a board that had been open since Friday,
+// Saturday's "Sunday" was in nobody's list, and what was put up for it went on today.)
 const ahead = n => { const d = midnight(pyr.now); d.setDate(d.getDate() + n); return d }
-const days = () => Array.from({ length: 28 }, (_, n) => day(ahead(n).getTime()))
+const date = d => `${MONTHS[d.getMonth()].slice(0, 3)} ${d.getDate()}`
+const days = () => Array.from({ length: 28 }, (_, n) => { const d = ahead(n); return `${['Today', 'Tomorrow'][n] || DAYS[d.getDay()].slice(0, 3)}, ${date(d)}` })
 const HOURS = Array.from({ length: 48 }, (_, n) => `${(n >> 1) % 12 || 12}:${n % 2 ? '30' : '00'} ${n < 24 ? 'AM' : 'PM'}`)
 const at = (which, hour) => {
-  const d = ahead(Math.max(0, days().indexOf(which))), h = Math.max(0, HOURS.indexOf(hour))
+  const back = Array.from({ length: 35 }, (_, n) => n - 7).find(n => which.endsWith(`, ${date(ahead(n))}`)), h = Math.max(0, HOURS.indexOf(hour))
+  if (back === undefined) return NaN
+  const d = ahead(back)
   d.setHours(h >> 1, h % 2 * 30)
   return d.getTime()
 }
@@ -64,11 +70,12 @@ const board = said => [
   ...all().flatMap(e => [pyr.divider(), pyr.text(e.name), pyr.dim(when(e.at)), pyr.row(pyr.action(`tell-${e.id}`, 'Tell the channel'), pyr.action(`down-${e.id}`, 'Take it down'))]),
 ]
 
-pyr.panel('channels', card)
-pyr.panel('window', () => board())
+// (Drawn again as the minutes go by: it says how long there is to go.)
+pyr.panel('channels', card, { every: 60 })
+pyr.panel('window', () => board(), { every: 60 })
 pyr.on('board', () => { pyr.open('window'); return card() })
 const up = values => {
-  const name = (values[box()] || '').trim().slice(0, 60)
+  const name = short(values[box()] || '')
   if (!name) return board('What is it? Give it a name.')
   const wrong = put(name, at(values.day || days()[0], values.hour || '8:00 PM'))
   // (Put up, the box is a new one: empty, for the next.)
@@ -84,7 +91,7 @@ const heard = text => {
   const m = /^📅 \*\*(.+)\*\*\n\w+, (\w+) (\d+), (\d+), (\d+):(\d\d) (AM|PM) \(UTC([+-])(\d+)(?::(\d\d))?\)\s*$/.exec(text)
   if (!m || !MONTHS.includes(m[2])) return null
   const off = (m[8] === '-' ? -1 : 1) * (Number(m[9]) * 60 + Number(m[10] || 0))
-  return { name: m[1].slice(0, 60), at: Date.UTC(Number(m[4]), MONTHS.indexOf(m[2]), Number(m[3]), Number(m[5]) % 12 + (m[7] === 'PM' ? 12 : 0), Number(m[6])) - off * MINUTE }
+  return { name: short(m[1]), at: Date.UTC(Number(m[4]), MONTHS.indexOf(m[2]), Number(m[3]), Number(m[5]) % 12 + (m[7] === 'PM' ? 12 : 0), Number(m[6])) - off * MINUTE }
 }
 pyr.menu('board', 'Put it on my board', m => {
   const e = heard(m.text)

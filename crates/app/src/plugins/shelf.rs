@@ -272,8 +272,10 @@ impl PyrApp {
     fn cover(&mut self, p: &egui::Painter, ctx: &egui::Context, r: Rect, round: CornerRadius, a: &App, whole: bool) {
         let ours = OURS.iter().find(|o| o.0 == a.id() && !matches!(a, App::Made(_)));
         let side = super::ui::picture_side(ctx, r.size());
-        let its = if let App::Made(m) = a { self.plugins.icons.get(&format!("cover:{}", m.id)).map(|h| h.for_side(side)) } else { None };
-        let key = format!("app-cover:{}:{side}", a.key());
+        let its = if let App::Made(m) = a { self.plugins.icons.get(&format!("cover:{}", m.id)).map(|h| (h.sha256.clone(), h.for_side(side))) } else { None };
+        // (By what it is: a new version's was seen once Pyr had been started again.)
+        let (sha, its) = its.unzip();
+        let key = format!("app-cover:{}:{}:{side}", a.key(), sha.unwrap_or_default());
         let bytes = ours.map(|o| pyr_engine::files::Kept::from(std::sync::Arc::new(o.2.to_vec()))).or(its);
         if let Some((tex, size)) = bytes.and_then(|b| self.images.get(ctx, &key, Some(b), side).frame(0.0)) {
             let mut uv = cover_uv(size, r.size());
@@ -857,8 +859,10 @@ impl PyrApp {
     fn plug_cover(&mut self, painter: &egui::Painter, p: &Plug, r: Rect) -> bool {
         let (ctx, side) = (painter.ctx().clone(), super::ui::picture_side(painter.ctx(), r.size()));
         let ours = PLUGINS.iter().find(|o| o.0 == p.id && p.addon.is_some()).map(|o| pyr_engine::files::Kept::from(std::sync::Arc::new(o.1.to_vec())));
-        let its = ours.or_else(|| self.plugins.icons.get(&format!("cover:{}", p.id)).filter(|_| p.made.is_some()).map(|h| h.for_side(side)));
-        let Some((tex, size)) = its.and_then(|b| self.images.get(&ctx, &format!("plug-cover:{}:{side}", p.key()), Some(b), side).frame(0.0)) else { return false };
+        let its = self.plugins.icons.get(&format!("cover:{}", p.id)).filter(|_| p.made.is_some()).map(|h| (h.sha256.clone(), h.for_side(side)));
+        let (sha, its) = its.unzip();
+        let key = format!("plug-cover:{}:{}:{side}", p.key(), sha.unwrap_or_default());
+        let Some((tex, size)) = ours.or(its).and_then(|b| self.images.get(&ctx, &key, Some(b), side).frame(0.0)) else { return false };
         painter.add(egui::epaint::RectShape::filled(r, theme::r(10), Color32::WHITE).with_texture(tex, cover_uv(size, r.size())));
         true
     }

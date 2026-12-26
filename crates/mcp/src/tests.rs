@@ -56,6 +56,10 @@ fn both_kinds_of_mcp_are_spoken() {
     );
     for t in r["result"]["tools"].as_array().unwrap() {
         assert_eq!(t["inputSchema"]["type"], "object", "{}", t["name"]);
+        // (Whatever's done in the Studio says which project it's for.)
+        let name = t["name"].as_str().unwrap();
+        let which = name.starts_with("studio_") && !["studio_open", "studio_guide"].contains(&name);
+        assert_eq!(t["inputSchema"]["required"].as_array().is_some_and(|a| a.contains(&json!("project"))), which && t["inputSchema"]["properties"]["project"]["type"] == "string", "{name}");
         assert!(t["description"].as_str().unwrap().len() > 40, "{}", t["name"]);
     }
     assert!(r["result"].get("resultType").is_none() && r["result"].get("ttlMs").is_none(), "nothing the older kind doesn't know");
@@ -355,16 +359,16 @@ impl pyr_engine::studio::door::Studio for Fake {
         Some(self.open.lock().unwrap().clone())
     }
     fn changed(&self, _: &str) {}
-    fn run(&self) -> pyr_engine::studio::door::Ran {
+    fn run(&self, _: bool) -> pyr_engine::studio::door::Ran {
         Default::default()
     }
-    fn look(&self) -> anyhow::Result<pyr_engine::studio::door::Picture> {
+    fn look(&self, _: Option<(u32, u32)>) -> anyhow::Result<pyr_engine::studio::door::Picture> {
         anyhow::bail!("nothing to see")
     }
-    fn press(&self, _: i32, _: i32) -> anyhow::Result<()> {
+    fn press(&self, _: i32, _: i32, _: Duration) -> anyhow::Result<()> {
         Ok(())
     }
-    fn keys(&self, _: &str) -> anyhow::Result<()> {
+    fn keys(&self, _: &str, _: Duration) -> anyhow::Result<()> {
         Ok(())
     }
     fn ask_plugin(&self, _: &Value) -> anyhow::Result<Value> {
@@ -417,6 +421,15 @@ fn an_ais_work_stays_with_the_project_it_was_told_of() {
     assert!(call(&c, "studio_open", json!({})).unwrap().starts_with("Loot table is open"));
     call(&c, "studio_write", page("<p>two")).unwrap();
     assert_eq!((other.read("index.html").unwrap(), first.read("index.html").unwrap()), (b"<p>two".to_vec(), b"<p>one".to_vec()));
+    // Two conversations on one connector, as some programs have it: it was the second that was just told of this one, and what the first one asks for is still for its own.
+    let mut mine = page("<p>three");
+    mine["project"] = json!(first.id);
+    assert!(call(&c, "studio_write", mine).unwrap_err().contains("has opened \"Loot table\""));
+    let mut theirs = page("<p>four");
+    theirs["project"] = json!(other.id);
+    assert!(call(&c, "studio_write", theirs).unwrap().starts_with("index.html of Loot table is written"));
+    assert_eq!((other.read("index.html").unwrap(), first.read("index.html").unwrap()), (b"<p>four".to_vec(), b"<p>one".to_vec()));
+    assert!(call(&c, "studio_open", json!({})).unwrap().contains(&format!("Its id: {}.", other.id)));
     let _ = std::fs::remove_dir_all(dir);
 }
 

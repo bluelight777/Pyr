@@ -24,7 +24,7 @@ const show = said => {
 }
 
 const add = typed => {
-  const name = typed.trim().slice(0, 30)
+  const name = [...typed.trim()].slice(0, 30).join('')
   if (!name) return show()
   if (people().some(p => p.name.toLowerCase() === name.toLowerCase())) return show(`${name} is playing already.`)
   pyr.saved.added = (pyr.saved.added || 0) + 1

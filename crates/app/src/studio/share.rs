@@ -309,7 +309,9 @@ impl PyrApp {
             ui.set_width(440.0);
             title(ui, &format!("Try {}?", m.name.trim()), &format!("{who} It runs sealed off from your PC, and it's gone when you close it."));
             ui.add_space(12.0);
-            let (can, cant) = m.says(report.what);
+            let (mut can, cant) = m.says(report.what);
+            // (Not that it keeps its own saves on this PC, right under where it says that it's gone when it's closed: nothing of it stays.)
+            can.retain(|c| pyr_proto::made::can_of("saves").is_none_or(|s| s.can != c));
             let line = |ui: &mut egui::Ui, words: &str, on: bool| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());

@@ -6,6 +6,8 @@
   let here = {}, saved = {}, seed = 1, out = null, dirty = false, uses = new Set(), was = '';
   // (What's changed deep in what's saved is kept too, as an app's is: `pyr.saved.list.push(x)` worked all evening, and was gone the next day.)
   const kept = () => { try { return JSON.stringify(saved) || ''; } catch { return was; } };
+  // (Half a letter, as `name.slice(0, 30)` leaves of an emoji, goes as the mark for one nobody can read: Pyr couldn't read an answer with one in it, nor any of the rest.)
+  const whole = s => /\\ud[89a-f]/i.test(s) ? s.replace(/\\\\|\\ud[89a-f][0-9a-f]{2}/gi, m => m === '\\\\' ? m : '\ufffd') : s;
 
   // The random numbers are Pyr's: new with every call (splitmix, 53 bits of it).
   Math.random = () => {
@@ -34,7 +36,8 @@
     command(name, help, does) { may('commands', 'pyr.command'); need(typeof does === 'function', 'pyr.command(name, help, what it does)'); own.commands.set(id(name.toLowerCase()), { help: text(help), does }); },
     button(name, opts, does) { may('button', 'pyr.button'); need(typeof does === 'function', 'pyr.button(name, { icon, tip }, what it does)'); own.buttons.set(id(name), { ...opts, does }); },
     menu(name, words, does, opts) { may('menu', 'pyr.menu'); need(typeof does === 'function', 'pyr.menu(name, words, what it does)'); own.menus.set(id(name), { words: text(words), starts: text(opts && opts.starts), does }); },
-    panel(where, draws) { may('panel', 'pyr.panel'); need(['side', 'channels', 'window'].includes(where), 'pyr.panel is on the "side", over the "channels", or a "window"'); own.panels.set(where, draws); },
+    // (`every`: drawn again after so many seconds, for one that says how long there is to go.)
+    panel(where, draws, opts) { may('panel', 'pyr.panel'); need(['side', 'channels', 'window'].includes(where), 'pyr.panel is on the "side", over the "channels", or a "window"'); own.panels.set(where, { draws, every: Math.round(Math.min(86400, Math.max(0, Number(opts && opts.every) || 0))) }); },
     on(what, does) { need(typeof does === 'function', 'pyr.on(what, what it does)'); if (what === 'ping') may('pings', 'pyr.on("ping")'); if (what === 'message') may('messages', 'pyr.on("message")'); own.on.set(text(what), does); },
 
     // Its own things, kept on this PC.
@@ -81,7 +84,7 @@
     commands: [...own.commands].map(([name, c]) => ({ name, help: c.help })),
     buttons: [...own.buttons].map(([name, b]) => ({ id: name, icon: text(b.icon), tip: text(b.tip) })),
     menus: [...own.menus].map(([name, m]) => ({ id: name, words: m.words, starts: m.starts })),
-    panels: [...own.panels.keys()], on: [...own.on.keys()],
+    panels: [...own.panels.keys()], every: Object.fromEntries([...own.panels].filter(([, p]) => p.every > 0).map(([where, p]) => [where, p.every])), on: [...own.on.keys()],
   });
   const drawn = async v => { v = await v; return v === undefined || v === null ? undefined : { widgets: [Array.isArray(v) ? v : v.widgets || v].flat(Infinity).filter(Boolean) }; };
 
@@ -91,7 +94,7 @@
     command: async q => { const c = own.commands.get(q.name); need(c, `there's no /${q.name}`); const r = await c.does(text(q.args)); if (typeof r === 'string') out.say = r; },
     button: async q => { const b = own.buttons.get(q.id); need(b, 'that button is gone'); out.panel = await drawn(b.does()); },
     menu: async q => { const m = own.menus.get(q.id); need(m, 'that is gone'); out.panel = await drawn(m.does(q.message)); },
-    panel: async q => { const p = own.panels.get(q.where || 'window'); if (p) out.panel = await drawn(typeof p === 'function' ? p() : p); },
+    panel: async q => { const p = own.panels.get(q.where || 'window'); if (p) out.panel = await drawn(typeof p.draws === 'function' ? p.draws() : p.draws); },
     event: async q => { const e = own.on.get(q.id) || own.on.get('*'); if (e) { const r = await e(q.value, q.values || {}, q.id); if (r !== undefined) out.panel = await drawn(r); } },
     timer: async q => { const t = own.on.get(q.id); if (t) return void await t(q.carry); const any = own.on.get('*'); if (any) await any(q.carry, {}, q.id); },
     ping: async q => { const p = own.on.get('ping'); if (p) await p(q.ping); },
@@ -112,7 +115,7 @@
       if (wrong) { out = { error: text(wrong && wrong.message || wrong), where: text(wrong && wrong.stack || '') }; }
       if (dirty || uses.has('saves') && kept() !== was) out.store = saved;
       if (said.length) out.log = said.slice();
-      return JSON.stringify(out);
+      return whole(JSON.stringify(out));
     };
   };
 }

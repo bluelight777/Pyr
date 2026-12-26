@@ -1,5 +1,5 @@
 //! Telling Firelit Games when the Keeper can't do its job by itself: its Claude API credits
-//! ran out, or its API key stopped working. It says so once (until it works again) as a
+//! ran out, its API key stopped working, or nothing can be put up. It says so once (until it works again) as a
 //! report in the server's bug reports, where the owner's Pyr shows a red badge.
 
 use std::path::Path;
@@ -13,6 +13,8 @@ pub enum Trouble {
     Credits,
     /// The Claude API turned the key down (expired, deleted, or not allowed).
     Key,
+    /// What's been said yes to can't be put up: the disk's full, say, or the certificate the Keeper signs with has run out.
+    PutUp,
 }
 
 impl Trouble {
@@ -20,6 +22,7 @@ impl Trouble {
         match self {
             Trouble::Credits => "credits",
             Trouble::Key => "key",
+            Trouble::PutUp => "put-up",
         }
     }
 
@@ -39,6 +42,12 @@ impl Trouble {
                  rm -f /etc/pyr-keeper/api-key && bash /root/pyr-keeper-setup/setup-keeper.sh\n\
                  and paste the new key when it asks.",
             ),
+            Trouble::PutUp => (
+                "Library Keeper: nothing can be put up",
+                "Something in the Library has been approved, and for ten minutes the Library Keeper hasn't been able to put it \
+                 up. What's up already stays up, and it's tried again every minute.\n\nWhy is in its log, on the VPS:\n\
+                 journalctl -u pyr-keeper -n 20\n\nThe likeliest: the disk is full (df -h /).",
+            ),
         }
     }
 }
@@ -47,15 +56,13 @@ impl Trouble {
 /// wording: "Your credit balance is too low…", 401 for a bad key, 403 for one not allowed).
 pub fn trouble(e: &anyhow::Error) -> Option<Trouble> {
     let m = format!("{e:#}").to_lowercase();
-    if !m.contains("the claude api said") {
-        return None;
-    }
-    if m.contains("credit balance") || m.contains("usage limit") || m.contains("spend limit") || m.contains("402") {
-        Some(Trouble::Credits)
-    } else if m.contains("401") || m.contains("403") || m.contains("authentication") || m.contains("api key") {
-        Some(Trouble::Key)
-    } else {
-        None
+    let (_, said) = m.split_once("the claude api said ")?;
+    // (By its code, which comes first. Looked for anywhere, the size of a picture had the owner told that the credits were gone: "5402340 bytes".)
+    match said.chars().take_while(char::is_ascii_digit).collect::<String>().as_str() {
+        "402" => Some(Trouble::Credits),
+        "401" | "403" => Some(Trouble::Key),
+        "400" if ["credit balance", "usage limit", "spend limit"].iter().any(|w| said.contains(w)) => Some(Trouble::Credits),
+        _ => None,
     }
 }
 
@@ -98,5 +105,7 @@ mod tests {
         assert_eq!(trouble(&e("the Claude API said 401 Unauthorized: invalid x-api-key")), Some(Trouble::Key));
         assert_eq!(trouble(&e("the Claude API said 529: Overloaded")), None, "busy: tried again, not an alert");
         assert_eq!(trouble(&e("connection refused")), None);
+        assert_eq!(trouble(&e("the Claude API said 400: You have reached your specified API usage limits.")), Some(Trouble::Credits));
+        assert_eq!(trouble(&e("the Claude API said 400: image exceeds 5 MB maximum: 5402340 bytes > 5242880 bytes")), None, "a size isn't a code");
     }
 }

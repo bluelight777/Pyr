@@ -273,8 +273,8 @@ pub fn list() -> Value {
         },
         {
             "name": "app_guide",
-            "title": "How Pyr apps are made",
-            "description": "How Pyr apps are made: add-ons (Rust built to WebAssembly, run in Pyr's sandbox, with /commands and a panel) and programs, the app kit, building and trying one, and sending it in. Read it before making or changing an app.",
+            "title": "How apps in Rust are made",
+            "description": "How apps in Rust are made (not those of Pyr's Studio: an app there is a web page, and studio_guide says how): add-ons (Rust built to WebAssembly, run in Pyr's sandbox, with /commands and a panel) and programs, the app kit, building and trying one, and sending it in. Read it before making or changing an app.",
             "inputSchema": none,
             "annotations": read_only,
         },

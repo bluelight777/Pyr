@@ -137,7 +137,18 @@ pub struct Claude {
 const API: &str = "https://api.anthropic.com/v1";
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(std::time::Duration::from_secs(300))).http_status_as_error(false).build().into()
+    let s = |n: u64| Some(std::time::Duration::from_secs(n));
+    ureq::Agent::config_builder().timeout_connect(s(30)).timeout_global(s(300)).http_status_as_error(false).build().into()
+}
+
+/// What came of asking, when nothing did. It was heard, and in five minutes there was no answer: that's as long the next time, and paid for each time. (With the line
+/// down there's nobody to hear it, and that's known sooner.)
+fn waited(e: ureq::Error) -> anyhow::Error {
+    use ureq::Timeout as T;
+    match e {
+        ureq::Error::Timeout(T::Global | T::PerCall | T::RecvResponse | T::RecvBody) => NoVerdict("Claude took longer over it than the Keeper waits".into()).into(),
+        e => e.into(),
+    }
 }
 
 impl Claude {
@@ -168,9 +179,10 @@ impl Reviewer for Claude {
             .header("x-api-key", &self.api_key)
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
-            .send_json(&body)?;
+            .send_json(&body)
+            .map_err(waited)?;
         let status = r.status().as_u16();
-        verdict_in(status, &r.body_mut().read_json()?)
+        verdict_in(status, &r.body_mut().read_json().map_err(waited)?)
     }
 }
 
@@ -202,6 +214,9 @@ mod tests {
         for (status, v) in [(400, wrong("Your credit balance is too low to access the Claude API")), (400, wrong("You have reached your specified API usage limits")), (401, wrong("invalid x-api-key")), (429, wrong("rate limit")), (529, wrong("Overloaded")), (500, wrong("Internal server error"))] {
             assert_eq!(is(status, v.clone()), "later", "{status} {v}");
         }
+        // Heard, and no answer in all the time there is; or nobody there to hear it.
+        assert!(waited(ureq::Error::Timeout(ureq::Timeout::Global)).is::<NoVerdict>());
+        assert!(!waited(ureq::Error::Timeout(ureq::Timeout::Connect)).is::<NoVerdict>() && !waited(ureq::Error::HostNotFound).is::<NoVerdict>());
     }
 
     #[test]

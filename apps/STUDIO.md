@@ -19,6 +19,8 @@ A folder with these, and whatever else it needs (scripts, styles, pictures, soun
   "kind": "game", "uses": ["call", "together", "saves", "sound"], "icon": "icon.png", "cover": "cover.webp" }
 ```
 
+`kind` is `game` or `tool`. What's in `uses` is the person's to say: an AI asks them for it (`studio_ask_to_use`), and an `app.json` it writes
+with more in it than they've said yes to is refused.
 `icon` is a square picture of its own, or the name of one of Pyr's, which is drawn in the colors of whatever skin's worn: `bell`,
 `book`, `calendar`, `chat`, `clock`, `dice`, `gear`, `globe`, `image`, `moon`, `music`, `pencil`, `people`, `play`, `poll`, `puzzle`,
 `smile`, `star` or `trophy`.
@@ -32,14 +34,15 @@ It runs in a page of its own inside Pyr. It can't see your files, your messages 
 | (nothing) | `pyr.me` `{ id, name }`, `pyr.theme` (the colors of the skin you wear, below), `pyr.toast("Saved")` |
 | `call` | `pyr.call`: who's in the call with you, `[{ id, name, talking }]`; `pyr.on("call", people => …)` when that changes |
 | `together` | the same app open on the others' Pyrs, below |
-| `saves` | `pyr.saved`: an object of its own that's kept on this PC. Change it and it's saved (1 MB) |
+| `saves` | `pyr.saved`: an object of its own that's kept on this PC (`{}` at first). Change it and it's saved (1 MB) |
 | `chat` | `pyr.say("text")`: writes in the channel you have open, as you, right after you've pressed something |
 | `sound` | it may play sounds |
 | `internet` | the sites it names in `sites`, `["api.example.com"]`, and no others |
 
 The skin's colors are there for its styles too, and change with it: `var(--main)` (behind everything), `--side`, `--card`,
 `--card-over`, `--line`, `--text`, `--body`, `--muted`, `--ember` (what's to be pressed), `--on-ember` (what's written on that),
-`--good` and `--bad`.
+`--good` and `--bad`. For what's drawn by a script they're in `pyr.theme`, by the same names with `_` for the dash inside
+(`pyr.theme.card_over`, `pyr.theme.on_ember`), and `pyr.on("theme", theme => …)` says when another skin's been put on.
 
 A link (`<a href="https://…">`, or `window.open`) opens in the person's own browser, right after they've pressed it, once Pyr has
 said where it leads and they've said yes. The app stays where it is.
@@ -51,13 +54,19 @@ What's to be there the next time goes in `pyr.saved`. Whatever's kept in `localS
 Everyone in the call who has the app open is in it together:
 
 ```js
-pyr.together.people                       // [{ id, name }], you first
+pyr.together.people                       // [{ id, name, host }], you first (your own id is pyr.me.id)
 pyr.on('people', people => …)             // someone opened it, or left
-pyr.together.send({ answer: 2 })          // to the others (up to 4 KB, 20 a second)
+pyr.together.send({ answer: 2 })          // to the others, not to yourself (up to 4 KB, 20 a second)
 pyr.together.send({ card: 7 }, person.id) // to one of them
-pyr.on('heard', (data, from) => …)
-pyr.together.host                         // the one who's had it open longest: let them deal, count and decide
+pyr.on('heard', (data, from) => …)        // from: { id, name, host }
+pyr.together.host                         // { id, name, host }: the one who's had it open longest. Let them deal, count and decide
 ```
+
+What's sent arrives, whole and in the order it was sent in; from one to another that takes a tenth of a second or so. (Only what's sent
+while somebody's own line is down is lost to them: they're gone from `people` then, and come back as if they'd just opened it.) More
+than 4 KB at once is an error, and what's over 20 a second isn't sent: that's said in the console. `people` and `host` are new each time
+somebody comes or goes, so ask for them when you need them. Only the very same files play together: with something changed in one, the
+others are told that it's another version, and it has to be handed to them again.
 
 There's no server of its own behind it: one of you decides (the `host`), and tells the rest. When the host leaves, the next
 one is it: send everything they'd need to go on, now and then.
@@ -90,7 +99,7 @@ pyr.on('post', (_, { question, answers }) => {
 | `commands` | `pyr.command(name, help, args => …)`: what it returns is sent as your message |
 | `button` | `pyr.button(name, { icon, tip }, () => widgets)`: a button by the message box, and what opens from it. (`icon`: one of the names above) |
 | `menu` | `pyr.menu(name, words, message => widgets)`: in a message's menu. It sees that message: `{ id, from, text, at }`. With `{ starts: '📅' }` after that, only in the menu of messages that begin so |
-| `panel` | `pyr.panel("side", () => widgets)`: drawn again whenever something in it is pressed, or a timer rings |
+| `panel` | `pyr.panel("side", () => widgets)`: drawn again whenever something in it is pressed, or a timer rings. With `{ every: 60 }` after that, also by itself every so many seconds (10 at least) while it can be seen, for one that says how long there is to go |
 | `chat` | `pyr.say("text")`: writes as you, right after you've pressed something in it. `pyr.say("text", { react: ["1️⃣", "2️⃣"] })` puts those emoji under it, for everyone to press |
 | `pings` | `pyr.on("ping", p => …)`: `p` is `{ from, server, channel, mention }`; `pyr.hold()` keeps that one quiet. `pyr.ping("text")` makes one |
 | `messages` | `pyr.on("message", m => …)`: each message in the channel you have open, as it comes |
@@ -124,5 +133,5 @@ A name is letters, digits and dashes.
 
 ## Trying it, and sending it in
 
-It runs beside the code as you go. **Try it with friends** hands it to people you pick, to run on their Pyr once they've said
-yes. **Publish** sends it to Firelit Games, who read it before it's in the Library; a new version later goes the same way.
+It runs beside the code as you go. **Try it with friends** hands it to people you pick, as it is then, to run on their Pyr once they've said
+yes. What an AI has done can be undone with **Undo what it did**, all of it since it was last told something. **Publish** sends it to Firelit Games, who read it before it's in the Library; a new version later goes the same way.

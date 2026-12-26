@@ -11,6 +11,7 @@
 //! answers the same questions, and a few more: buttons, menus, pings, timers. One that crashes or takes too long starts
 //! again from its script by itself; what it had saved, it still has.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, OnceLock};
@@ -89,6 +90,9 @@ pub struct AddonInfo {
     pub menus: Vec<Handle>,
     #[serde(default)]
     pub panels: Vec<String>,
+    /// Which of those are drawn again by themselves, after how many seconds.
+    #[serde(default)]
+    pub every: BTreeMap<String, u32>,
     /// What it listens for ("ping", "message", and what it named itself).
     #[serde(default)]
     pub on: Vec<String>,
@@ -842,7 +846,7 @@ mod tests {
         }
         // (By way of what it's given back: only what it says, and it writes only as something's pressed.)
         let all = || Response {
-            info: Some(AddonInfo { name: "P".into(), commands: vec![CommandInfo::default()], buttons: vec![Handle::default()], menus: vec![Handle::default()], panels: vec!["side".into()], on: vec!["ping".into(), "message".into(), "post".into()] }),
+            info: Some(AddonInfo { name: "P".into(), commands: vec![CommandInfo::default()], buttons: vec![Handle::default()], menus: vec![Handle::default()], panels: vec!["side".into()], on: vec!["ping".into(), "message".into(), "post".into()], ..Default::default() }),
             say: Some("hi".into()),
             store: Some(json!({})),
             pings: vec![PingOut::default()],

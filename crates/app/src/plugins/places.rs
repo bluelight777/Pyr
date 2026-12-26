@@ -201,6 +201,9 @@ impl PyrApp {
         let widgets = p.widgets.clone();
         little::draw(ui, &widgets, &mut p.values, &mut events);
         let values = Value::Object(p.values.clone().into_iter().collect());
+        if let Some(every) = self.plugins.scripts.every(id, at) {
+            ui.ctx().request_repaint_after(every);
+        }
         if let Some((what, value)) = events.into_iter().next().filter(|_| !self.plugins.scripts.busy(id)) {
             self.plugins.scripts.ask(id, Request::Did { id: what, value, values }, From::Panel(at.to_string()), place.clone(), here);
         }
@@ -229,7 +232,7 @@ impl PyrApp {
     /// Their column beside the chat, if any of them has one and there's room for it.
     pub(crate) fn plugin_column(&mut self, ctx: &egui::Context, st: &AppState) {
         let all = self.with_panel("side");
-        if all.is_empty() || self.plugin_column_off || ctx.content_rect().width() < 980.0 {
+        if all.is_empty() || self.plugin_column_off || !column_fits(ctx) {
             return;
         }
         let (place, here) = self.addon_place(st);
@@ -254,9 +257,18 @@ impl PyrApp {
         });
     }
 
-    /// Whether there's a column of theirs that's been hidden: a button by the members' brings it back.
-    pub(crate) fn plugin_column_hidden(&self) -> bool {
-        self.plugin_column_off && self.plugins.scripts.on.iter().any(|o| o.panel_at("side"))
+    /// Whether there's a column of theirs that can't be seen: it's been hidden, or there's no room for it. A button by the members' brings it back, or up in
+    /// windows. (Half of a screen that's 1920 across has no room for it: Scoreboard was switched on, and nowhere.)
+    pub(crate) fn plugin_column_hidden(&self, ctx: &egui::Context) -> bool {
+        (self.plugin_column_off || !column_fits(ctx)) && !self.plugins.scripts.sides_up && self.plugins.scripts.on.iter().any(|o| o.panel_at("side"))
+    }
+
+    pub(crate) fn show_plugin_column(&mut self, ctx: &egui::Context) {
+        if column_fits(ctx) {
+            self.plugin_column_off = false;
+        } else {
+            self.plugins.scripts.sides_up = true;
+        }
     }
 
     /// Where a plugin's window opens the first time: at the top right, over the members, each a step off the one before it. On the Library's page of them it's low
@@ -266,11 +278,15 @@ impl PyrApp {
     }
 
     fn plugin_windows(&mut self, ctx: &egui::Context, place: &Place, here: Option<(String, ChannelId)>) {
-        for (nth, id) in self.plugins.scripts.windows.clone().into_iter().enumerate() {
+        // (Those that go beside the chat too, where there's no room there. Once there is, that's where they are.)
+        self.plugins.scripts.sides_up &= !column_fits(ctx);
+        let sides: Vec<String> = if self.plugins.scripts.sides_up { self.with_panel("side").into_iter().map(|(id, _)| id).collect() } else { Vec::new() };
+        let all = self.plugins.scripts.windows.iter().map(|id| (id.clone(), "window")).chain(sides.into_iter().map(|id| (id, "side"))).collect::<Vec<_>>();
+        for (nth, (id, at)) in all.into_iter().enumerate() {
             let Some(name) = self.plugins.scripts.get(&id).map(|o| o.name().to_string()) else { continue };
             let mut open = true;
             egui::Window::new(RichText::new(name).font(theme::bold_font(15.0)))
-                .id(egui::Id::new(("plugin-window", &id)))
+                .id(egui::Id::new(("plugin-window", &id, at)))
                 .open(&mut open)
                 .resizable([true, false])
                 .default_width(300.0)
@@ -281,14 +297,21 @@ impl PyrApp {
                     // (As tall as what's in it, up to what Pyr's window has room for: a long one's end couldn't be reached.)
                     egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 170.0).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        self.plugin_panel(ui, &id, "window", place, here.clone());
+                        self.plugin_panel(ui, &id, at, place, here.clone());
                     });
                 });
-            if !open {
+            if !open && at == "side" {
+                self.plugins.scripts.sides_up = false;
+            } else if !open {
                 self.plugins.scripts.windows.retain(|w| *w != id);
             }
         }
     }
+}
+
+/// Whether there's room for a column of theirs beside the chat.
+fn column_fits(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() >= 980.0
 }
 
 fn first_at(all: Rect, beside: Option<f32>, nth: usize) -> egui::Pos2 {

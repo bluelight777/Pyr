@@ -640,16 +640,61 @@ fn one_that_couldnt_be_put_up_yet_is_tried_again() {
     assert_eq!(status(&db, polls), (SubmissionStatus::Listed, "It's in the Pyr Library.".to_string()));
     assert_eq!(list().made.len(), 2);
     // An update it says yes to itself, and can't put up: it isn't in the list with whatever goes up after it in the same pass, and goes up once it can.
-    claude.answer.borrow_mut().extend(["approve"; 3]);
+    // (Claude's asked about it once, however often it's tried: it was read again every minute, and paid for each time.)
+    claude.answer.borrow_mut().extend(["approve"; 2]);
     let next = submit(&db, &mara, "Polls", "plugin", "1.1", polls, self::polls("1.1", r#""commands""#, "// more"));
     let after = submit(&db, &mara, "Coin", "plugin", "1.1", coin, dice("1.1"));
     std::fs::write(web.join("files/polls/1.1"), b"in the way").unwrap();
     k.pass().unwrap();
     let up = |id: &str| list().find_made(id).unwrap().version().to_string();
     assert_eq!((up("polls"), up("coin"), status(&db, next).0, status(&db, after).0), ("1.0".into(), "1.1".into(), SubmissionStatus::New, SubmissionStatus::Listed));
+    // It isn't gone in ten minutes: the owner hears of it, once.
+    let told = || db.new_bug_count();
+    assert_eq!(told(), 0);
+    for _ in 0..12 {
+        k.pass().unwrap();
+    }
+    assert_eq!((status(&db, next).0, claude.seen.borrow().len(), told()), (SubmissionStatus::New, 2, 1));
     std::fs::remove_file(web.join("files/polls/1.1")).unwrap();
     k.pass().unwrap();
     assert_eq!((up("polls"), status(&db, next).0), ("1.1".into(), SubmissionStatus::Listed), "{:?}", status(&db, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The list is no longer than a Pyr reads (4 MB): what would make it so waits for a person, and nothing's asked about it. How long it is goes by the text that goes up, which
+/// is half as much again as what's in it: measured by that, everybody's Library would have been empty a good while before the Keeper thought the list was full.
+#[test]
+fn the_list_stays_as_short_as_pyr_reads_it() {
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-long-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let web = cfg.web_library.clone();
+    let mara = Identity::generate().user_id();
+    let claude = FakeClaude { answer: RefCell::new(vec![]), seen: RefCell::new(vec![]) };
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    let first = submit(&db, &mara, "Polls", "plugin", "1.0", 0, polls("1.0", r#""commands""#, ""));
+    db.set_submission_status(first, SubmissionStatus::Approved, "").unwrap();
+    k.pass().unwrap();
+    assert_eq!(status(&db, first).0, SubmissionStatus::Listed);
+    // As many more as make it too long, each of a few files: by what's in them they're well under it.
+    let one = k.state.library.find_made("polls").unwrap().clone();
+    for n in 0..2000 {
+        let files = (0..8).map(|i| file(&format!("files/other-{n}/1.0/part-{i}.js"), format!("{n} {i}").as_bytes())).collect();
+        k.state.library.made.push(library::MadeEntry { id: format!("other-{n}"), files, ..one.clone() });
+    }
+    k.publish().unwrap();
+    let (up, inside) = (std::fs::metadata(web.join("index3.json")).unwrap().len(), serde_json::to_string(&k.state.library).unwrap().len());
+    assert!(up > 4 << 20 && inside < 3_500_000, "{up} {inside}");
+    let next = submit(&db, &mara, "Polls", "plugin", "1.1", first, polls("1.1", r#""commands""#, "// more"));
+    let another = submit(&db, &mara, "Coin", "plugin", "1.0", 0, src(&[("plugin.json", br#"{"name":"Coin","version":"1.0","uses":["commands"]}"#), ("main.js", b"pyr.command('coin', 'Flips one', () => 'Heads')")]));
+    db.set_submission_status(another, SubmissionStatus::Approved, "").unwrap();
+    k.pass().unwrap();
+    for id in [next, another] {
+        assert!(status(&db, id).1.contains("as long as it can be"), "{:?}", status(&db, id));
+    }
+    assert!(claude.seen.borrow().is_empty(), "nothing's asked, or paid for");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

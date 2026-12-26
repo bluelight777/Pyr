@@ -5,21 +5,23 @@
 //! The person needn't leave the Studio: what they type there comes back from `studio_listen`, and what's said with
 //! `studio_say` shows up there.
 
+use std::time::{Duration, Instant};
+
 use anyhow::{Result, anyhow, bail};
-use pyr_engine::studio::{GUIDE, door::Line};
+use pyr_engine::studio::{GUIDE, door::{Line, News}};
 use serde_json::{Value, json};
 
 use crate::tools::Ctx;
 
-/// What a tool gives back: words, and maybe a picture (PNG, base64).
+/// What a tool gives back: words, and maybe pictures (PNG, base64).
 pub struct Answer {
     pub text: String,
-    pub picture: Option<String>,
+    pub pictures: Vec<String>,
 }
 
 impl From<String> for Answer {
     fn from(text: String) -> Answer {
-        Answer { text, picture: None }
+        Answer { text, pictures: Vec::new() }
     }
 }
 
@@ -52,7 +54,9 @@ pub fn list() -> Value {
     let does = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false });
     let path = json!({ "type": "string", "description": "A file of the project by its name, like index.html or art/logo.svg." });
     let text = |what: &str| json!({ "type": "string", "description": what });
-    json!([
+    let row = json!({ "type": "integer", "description": "How many pictures, one after another (1 to 6): for what moves." });
+    let every = json!({ "type": "integer", "description": "How long from one picture to the next, in thousandths of a second (200 when it isn't said)." });
+    let mut all = json!([
         {
             "name": "studio_open", "title": "What's open in the Studio",
             "description": "What the person has open in Pyr's Studio: an app, a plugin or a skin, its files, and whether anything's wrong with it. Call this first when they ask you to work with them in Pyr's Studio, read studio_guide once, then call studio_listen.",
@@ -65,13 +69,13 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_listen", "title": "Hear what the person says in the Studio",
-            "description": "Waits (45 seconds at most) for what the person types in the Studio, and gives it to you. This is how you talk with them there: do what they ask with the other studio tools, tell them what you did with `say`, and call it again. Keep calling it, also when nothing's come, until they say they're done.",
+            "description": "Waits (45 seconds) for what the person types in the Studio, and gives it to you. This is how you talk with them there: do what they ask with the other studio tools, tell them what you did with `say`, and call it again. Keep calling it, also when nothing's come, until they say they're done: then say goodbye with studio_say, and stop.",
             "inputSchema": { "type": "object", "properties": { "say": text("What to tell them first: what you've just done, or a question. A sentence or two in plain words, no code.") } },
             "annotations": does,
         },
         {
             "name": "studio_say", "title": "Say something in the Studio",
-            "description": "Shows the person a line in the Studio while you're still working (\"Making the board first\"). To answer them when you're done, use studio_listen's `say`.",
+            "description": "Shows the person a line in the Studio while you're still working (\"Making the board first\"), or as a goodbye. To answer them when you're done with something, use studio_listen's `say`.",
             "inputSchema": { "type": "object", "properties": { "text": text("A sentence in plain words.") }, "required": ["text"] },
             "annotations": does,
         },
@@ -82,7 +86,7 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_write", "title": "Write a file",
-            "description": "Writes a file of the open project, whole (a new one, or over the one there). It runs again by itself a moment later: write a page last, after the scripts, styles and pictures it uses, or the person watches it look for them. Text goes in `text`; a picture, sound or font in `data`.",
+            "description": "Writes a file of the open project, whole (a new one, or over the one there). It runs again by itself once you've written nothing for a second, so write what belongs together one after another. Write a page last, after the scripts, styles and pictures it uses, or the person watches it look for them. Text goes in `text`; a picture, sound or font in `data`.",
             "inputSchema": { "type": "object", "properties": { "path": path, "text": text("All that's in it."), "data": text("Its bytes, base64 (for what isn't text).") }, "required": ["path"] },
             "annotations": does,
         },
@@ -94,30 +98,32 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_remove", "title": "Take a file out",
-            "description": "Takes a file out of the open project. Tell the person which one, and why, when you say what you've done.",
+            "description": "Takes a file out of the open project. Tell the person which one, and why, when you say what you've done. (They can undo what you did. You can't read what was in it any more: read it first if you may want it.)",
             "inputSchema": { "type": "object", "properties": { "path": path }, "required": ["path"] },
             "annotations": { "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false },
         },
         {
             "name": "studio_run", "title": "Run it, and hear what's wrong",
-            "description": "Starts the open project again and says how that went: what went wrong in it (with the file and line), and what it wrote with console.log. Do this after changing it, before you say it's done.",
-            "inputSchema": none, "annotations": does,
+            "description": "Starts the open project again and says how that went: what went wrong in it (with the file and line), and what it wrote with console.log. Do this after changing it, before you say it's done. (What goes wrong or is written after that comes with your next call's answer, whichever it is.)",
+            "inputSchema": { "type": "object", "properties": { "apart": { "type": "boolean", "description": "To try things out in it: it starts with nothing saved, and nothing it saves is kept, so the person's own best score or list isn't touched. That ends with the next studio_run without it, or when you listen." } } },
+            "annotations": does,
         },
         {
             "name": "studio_look", "title": "See it",
-            "description": "A picture of the app as it is on the person's screen now. Look at it before you say it's done: at how it looks, and whether everything's there and can be read.",
-            "inputSchema": none, "annotations": looks,
+            "description": "A picture of the app as it is on the person's screen now, or several in a row. Look at it before you say it's done: at how it looks, and whether everything's there and can be read.",
+            "inputSchema": { "type": "object", "properties": { "pictures": row, "every": every, "width": { "type": "integer", "description": "To see it in another size than the person has it in, 640 x 400 say: how wide, in pixels." }, "height": { "type": "integer", "description": "And how high." } } },
+            "annotations": looks,
         },
         {
             "name": "studio_press", "title": "Press something in it",
             "description": "Presses a place in the app, by the pixels of studio_look's picture, and gives you a picture of what came of it.",
-            "inputSchema": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"] },
+            "inputSchema": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "pictures": row, "every": every }, "required": ["x", "y"] },
             "annotations": does,
         },
         {
             "name": "studio_keys", "title": "Type in it",
-            "description": "Presses keys in the app: names with spaces between them (\"ArrowLeft Enter a\"), or words to type (\"Hello there\"). Gives you a picture of what came of it.",
-            "inputSchema": { "type": "object", "properties": { "keys": text("The keys.") }, "required": ["keys"] },
+            "description": "Presses keys in the app: names with spaces between them (\"ArrowLeft Enter a\"), or words to type (\"Hello there\"). For what moves, wait between them: \"Enter wait:500 ArrowUp wait:300 ArrowRight\" (thousandths of a second, 10 seconds in all). Gives you a picture of what came of it, or several in a row.",
+            "inputSchema": { "type": "object", "properties": { "keys": text("The keys."), "pictures": row, "every": every }, "required": ["keys"] },
             "annotations": does,
         },
         {
@@ -145,19 +151,32 @@ pub fn list() -> Value {
             }, "required": ["why"] },
             "annotations": does,
         },
-    ])
+    ]);
+    // (Each says which project it's for. Some programs have one connector for all their conversations: what another of those was told last isn't what this one is at.)
+    for t in all.as_array_mut().into_iter().flatten().filter(|t| t["name"] != "studio_open" && t["name"] != "studio_guide") {
+        let s = &mut t["inputSchema"];
+        if s.get("properties").is_none() {
+            *s = json!({ "type": "object", "properties": {} });
+        }
+        s["properties"]["project"] = text("Which project it's for: the id studio_open gave you.");
+        let mut must = vec![json!("project")];
+        must.extend(s.get("required").and_then(Value::as_array).cloned().unwrap_or_default());
+        s["required"] = Value::Array(must);
+    }
+    all
 }
 
 const OFF: &str = "It was called off.";
 
-/// Asks the Studio something, on the line there is or a new one: for the project the AI was last told of, and no other.
-fn asked(ctx: &Ctx, mut q: Value) -> Result<Value> {
+/// Asks the Studio something, on the line there is or a new one: for the project it says it's for (`its`), or, when it doesn't say, the one an AI was last told of; and no
+/// other.
+fn asked(ctx: &Ctx, mut q: Value, its: Option<&str>) -> Result<Value> {
     let mut line = ctx.studio.lock().map_err(|_| anyhow!("The line to the Studio broke."))?;
     let op = q.get("op").and_then(Value::as_str).unwrap_or_default();
     let (opens, waits) = (op == "open", matches!(op, "listen" | "may_use"));
     let told = |to: Option<String>| ctx.told.lock().map(|mut t| std::mem::replace(&mut *t, to)).ok().flatten();
     if !opens {
-        let Some(its) = ctx.told.lock().ok().and_then(|t| t.clone()) else { bail!("Call studio_open first: it says which project the person has open there.") };
+        let Some(its) = its.map(str::to_string).or_else(|| ctx.told.lock().ok().and_then(|t| t.clone())) else { bail!("Call studio_open first: it says which project the person has open there.") };
         q["project"] = json!(its);
     }
     for again in [false, true] {
@@ -208,19 +227,83 @@ fn lines(v: &Value, key: &str, what: &str) -> String {
     if l.is_empty() { String::new() } else { format!("\n{what}\n- {}", l.join("\n- ")) }
 }
 
-fn looked(ctx: &Ctx, first: &str) -> Result<Answer> {
-    let v = asked(ctx, json!({ "op": "look" }))?;
-    let size = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-    Ok(Answer { text: format!("{first}The app as it is now, {} × {} pixels.", size("w"), size("h")), picture: v.get("png").and_then(Value::as_str).map(standard) })
+/// Pictures of it: one, or as many as are asked for (`args`), so long after one another.
+fn looked(ctx: &Ctx, first: &str, its: Option<&str>, args: &Value) -> Result<Answer> {
+    let n = |k: &str| args.get(k).and_then(Value::as_f64).map(|n| n as u64);
+    let (many, every) = (n("pictures").unwrap_or(1).clamp(1, 6), Duration::from_millis(n("every").unwrap_or(200).clamp(50, 2000)));
+    let mut q = json!({ "op": "look" });
+    if let Some((w, h)) = n("width").zip(n("height")) {
+        (q["w"], q["h"]) = (json!(w), json!(h));
+    }
+    let (began, mut pictures, mut at, mut size) = (Instant::now(), Vec::new(), Vec::new(), String::new());
+    for i in 0..many as u32 {
+        std::thread::sleep((every * i).saturating_sub(began.elapsed()));
+        at.push(began.elapsed().as_millis().to_string());
+        let v = asked(ctx, q.clone(), its)?;
+        let side = |k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
+        size = format!("{} × {} pixels", side("w"), side("h"));
+        pictures.extend(v.get("png").and_then(Value::as_str).map(standard));
+    }
+    let text = if many == 1 { format!("{first}The app as it is now, {size}.") } else { format!("{first}{many} pictures of the app, {size}, begun {} ms from the first.", at.join(", ")) };
+    Ok(Answer { text, pictures })
+}
+
+/// Keys, with the waits between them ("Enter wait:500 ArrowUp"): what's pressed, and how long after that the next is.
+fn in_time(keys: &str) -> Result<Vec<(String, Duration)>> {
+    let mut all: Vec<(Vec<&str>, Duration)> = vec![(Vec::new(), Duration::ZERO)];
+    for k in keys.split(' ') {
+        let last = all.last_mut().ok_or_else(|| anyhow!("Give `keys`."))?;
+        match k.strip_prefix("wait:").map(|ms| ms.parse::<u64>()) {
+            Some(Ok(ms)) => {
+                last.1 += Duration::from_millis(ms);
+                all.push((Vec::new(), Duration::ZERO));
+            }
+            _ => last.0.push(k),
+        }
+    }
+    let whole: Duration = all.iter().map(|a| a.1).sum();
+    if whole > Duration::from_secs(10) {
+        bail!("That waits for {} seconds: 10 at most, in one go.", whole.as_secs());
+    }
+    Ok(all.into_iter().map(|(k, after)| (k.join(" "), after)).collect())
+}
+
+/// What's happened that it hasn't been told yet, for the end of whatever it's told now.
+fn news(n: News) -> String {
+    let list = |what: &str, l: &[String]| if l.is_empty() { String::new() } else { format!("\n\n{what}\n- {}", l.join("\n- ")) };
+    let line = |on: bool, words: &str| if on { format!("\n\n{words}") } else { String::new() };
+    [
+        list("What's gone wrong in it since you last heard:", &n.errors),
+        list("What it's written in its console since:", &n.log),
+        line(n.in_use, "(The person's using it just now: what you write starts it again under their hands.)"),
+        line(n.said, "(The person has said something meanwhile: studio_listen gives it to you.)"),
+    ]
+    .concat()
+}
+
+/// (What it's of is said each time: that's where a mistake about it would show.)
+fn of(v: &Value) -> String {
+    v.get("name").and_then(Value::as_str).map(|n| format!(" of {n}")).unwrap_or_default()
 }
 
 fn wrote(v: &Value, path: &str) -> String {
-    format!("{path} is written, and it runs again.{}{}", lines(v, "problems", "To put right before it can go to the Library:"), lines(v, "notes", "Worth a look:"))
+    format!("{path}{} is written, and it runs again.{}{}", of(v), lines(v, "problems", "To put right before it can go to the Library:"), lines(v, "notes", "Worth a look:"))
 }
 
-/// Runs one (none: it isn't one of these).
+/// Runs one (none: it isn't one of these), and says what else there is to say.
 pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
+    let r = does(ctx, name, args)?;
+    let new = news(ctx.studio.lock().ok().and_then(|mut l| l.as_mut().map(|l| std::mem::take(&mut l.news))).unwrap_or_default());
+    Some(match r {
+        Ok(a) => Ok(Answer { text: a.text + &new, ..a }),
+        Err(e) if new.is_empty() => Err(e),
+        Err(e) => Err(anyhow!("{e:#}{new}")),
+    })
+}
+
+fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
     let word = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+    let its = args.get("project").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty());
     let with = |op: &str, keys: &[&str]| {
         let mut q = json!({ "op": op });
         keys.iter().filter_map(|k| args.get(*k).map(|v| (k, v))).for_each(|(k, v)| q[*k] = v.clone());
@@ -228,16 +311,17 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
     };
     Some(match name {
         "studio_guide" => Ok(GUIDE.to_string().into()),
-        "studio_open" => asked(ctx, json!({ "op": "open" })).map(|v| {
+        "studio_open" => asked(ctx, json!({ "op": "open" }), None).map(|v| {
             let w = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default();
             let files: Vec<String> = v.get("files").and_then(Value::as_array).map(|a| a.iter().map(|f| format!("{} ({} bytes)", f["path"].as_str().unwrap_or_default(), f["bytes"])).collect()).unwrap_or_default();
             format!(
-                "{} is open in the Studio: {} {}, version {}.{}\nFiles:\n- {}{}{}\nThis project is all these tools can touch. Next: studio_guide (once), then studio_listen to hear what the person wants.",
+                "{} is open in the Studio: {} {}, version {}.{}\nIts id: {}. Give that as `project` with each of the other studio tools.\nFiles:\n- {}{}{}\nThis project is all these tools can touch. Next: studio_guide (once), then studio_listen to hear what the person wants.",
                 w("name"),
                 if w("kind") == "app" { "an" } else { "a" },
                 w("kind"),
                 w("version"),
                 if w("summary").is_empty() { String::new() } else { format!(" \"{}\"", w("summary")) },
+                w("id"),
                 files.join("\n- "),
                 lines(&v, "problems", "To put right before it can go to the Library:"),
                 lines(&v, "notes", "Worth a look:"),
@@ -247,14 +331,14 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
         "studio_listen" => {
             let mut q = json!({ "op": "listen" });
             q["text"] = json!(word("say"));
-            asked(ctx, q).map(|v| match v.get("said").and_then(Value::as_str) {
+            asked(ctx, q, its).map(|v| match v.get("said").and_then(Value::as_str) {
                 // (Their words, as they are: it's them this conversation is with.)
-                Some(t) => format!("The person says, in the Studio:\n\n{t}\n\nDo that now with the studio tools. Run it and look at it before you say it's done, then call studio_listen again with `say`."),
+                Some(t) => format!("The person says, in the Studio:\n\n{t}\n\nIf there's something to do in that, do it now with the studio tools: run it and look at it before you say it's done, then call studio_listen again with `say`. If they're done for now, say goodbye with studio_say, and don't listen any more."),
                 None => "Nothing yet. Call studio_listen again to go on listening.".to_string(),
             }.into())
         }
-        "studio_say" => asked(ctx, with("say", &["text"])).map(|_| "Shown.".to_string().into()),
-        "studio_read" => asked(ctx, with("read", &["path"])).map(|v| match v.get("text").and_then(Value::as_str) {
+        "studio_say" => asked(ctx, with("say", &["text"]), its).map(|_| "Shown.".to_string().into()),
+        "studio_read" => asked(ctx, with("read", &["path"]), its).map(|v| match v.get("text").and_then(Value::as_str) {
             Some(t) => t.to_string().into(),
             None => format!("{} isn't text ({}).", word("path"), v.get("mime").and_then(Value::as_str).unwrap_or("bytes")).into(),
         }),
@@ -264,22 +348,29 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
                 q["data"] = json!(pyrs(d));
             }
             q
-        }).map(|v| wrote(&v, &word("path")).into()),
-        "studio_edit" => asked(ctx, with("edit", &["path", "old", "new", "all"])).map(|v| wrote(&v, &word("path")).into()),
-        "studio_remove" => asked(ctx, with("remove", &["path"])).map(|_| format!("{} is out of it.", word("path")).into()),
-        "studio_run" => asked(ctx, json!({ "op": "run" })).map(|v| {
-            let ok = v.get("running").and_then(Value::as_bool).unwrap_or(false);
+        }, its).map(|v| wrote(&v, &word("path")).into()),
+        "studio_edit" => asked(ctx, with("edit", &["path", "old", "new", "all"]), its).map(|v| wrote(&v, &word("path")).into()),
+        "studio_remove" => asked(ctx, with("remove", &["path"]), its).map(|v| format!("{} is out{}.", word("path"), of(&v)).into()),
+        "studio_run" => asked(ctx, with("run", &["apart"]), its).map(|v| {
+            let is = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
             let wrong = lines(&v, "errors", "What went wrong:");
-            format!("{}{wrong}{}", if ok && wrong.is_empty() { "It runs, and nothing went wrong." } else if ok { "It runs, but not right." } else { "It isn't running." }, lines(&v, "log", "What it wrote in its console:")).into()
+            let how = match (is("running"), is("busy")) {
+                (true, _) if wrong.is_empty() => "It runs, and nothing went wrong.",
+                (true, _) => "It runs, but not right.",
+                (_, true) => "After 14 seconds its page still hasn't come to its end: its scripts are busy with something, or stuck in a loop.",
+                _ => "It isn't running.",
+            };
+            format!("{how}{wrong}{}", lines(&v, "log", "What it wrote in its console:")).into()
         }),
-        "studio_look" => looked(ctx, ""),
-        "studio_press" => asked(ctx, with("press", &["x", "y"])).and_then(|_| looked(ctx, "Pressed. ")),
-        "studio_keys" => asked(ctx, with("keys", &["keys"])).and_then(|_| looked(ctx, "Typed. ")),
-        "studio_try" => asked(ctx, json!({ "op": "ask", "what": args })).map(|v| {
+        "studio_look" => looked(ctx, "", its, args),
+        // (With several pictures to come, it isn't given a moment first: that's what they're of.)
+        "studio_press" => asked(ctx, { let mut q = with("press", &["x", "y"]); soon(&mut q, args); q }, its).and_then(|_| looked(ctx, "Pressed. ", its, args)),
+        "studio_keys" => typed(ctx, &word("keys"), its, args).and_then(|()| looked(ctx, "Typed. ", its, args)),
+        "studio_try" => asked(ctx, json!({ "op": "ask", "what": args }), its).map(|v| {
             let v: serde_json::Map<String, Value> = v.as_object().cloned().unwrap_or_default().into_iter().filter(|(_, v)| !(v.is_null() || v == &json!([]) || v == &json!(false))).collect();
             serde_json::to_string_pretty(&v).unwrap_or_default().into()
         }),
-        "studio_ask_to_use" => asked(ctx, with("may_use", &["uses", "sites", "why"])).map(|v| {
+        "studio_ask_to_use" => asked(ctx, with("may_use", &["uses", "sites", "why"]), its).map(|v| {
             match v.as_str() {
                 Some("yes") => "They said yes: it may use that now.",
                 Some("no") => "They said no. Do it another way, or ask them what they'd rather have (studio_listen).",
@@ -292,8 +383,57 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
     })
 }
 
+/// It's gone on from at once, where pictures in a row are asked for.
+fn soon(q: &mut Value, args: &Value) {
+    if args.get("pictures").and_then(Value::as_f64).is_some_and(|n| n > 1.0) {
+        q["after"] = json!(0);
+    }
+}
+
+fn typed(ctx: &Ctx, keys: &str, its: Option<&str>, args: &Value) -> Result<()> {
+    let all = in_time(keys)?;
+    let last = all.len() - 1;
+    for (i, (keys, after)) in all.into_iter().enumerate() {
+        let t = Instant::now();
+        if !keys.trim().is_empty() || last == 0 {
+            let mut q = json!({ "op": "keys", "keys": keys });
+            soon(&mut q, args);
+            if i < last {
+                q["after"] = json!(0);
+            }
+            asked(ctx, q, its)?;
+        }
+        std::thread::sleep(after.saturating_sub(t.elapsed()));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Keys with waits between them; and words with nothing of the kind in them are typed as they are.
+    #[test]
+    fn keys_are_pressed_in_time() {
+        let ms = Duration::from_millis;
+        assert_eq!(in_time("Enter wait:500 ArrowUp ArrowLeft wait:80 wait:20 a").unwrap(), [("Enter".to_string(), ms(500)), ("ArrowUp ArrowLeft".into(), ms(80)), (String::new(), ms(20)), ("a".into(), ms(0))]);
+        assert_eq!(in_time("Please wait: 5  minutes").unwrap(), [("Please wait: 5  minutes".to_string(), ms(0))]);
+        assert!(in_time("a wait:9000 b wait:2000").is_err());
+    }
+
+    /// What's happened that it hasn't been told of is at the end of whatever it's told next. With nothing of the kind, nothing's added.
+    #[test]
+    fn whats_new_is_told_with_the_next_answer() {
+        assert_eq!(news(News::default()), "");
+        let n = news(News { errors: vec!["x isn't defined (game.js, line 3)".into()], log: vec!["score 4".into(), "score 5".into()], said: true, in_use: false });
+        assert_eq!(
+            n,
+            "\n\nWhat's gone wrong in it since you last heard:\n- x isn't defined (game.js, line 3)\n\nWhat it's written in its console since:\n- score 4\n- score 5\n\n\
+             (The person has said something meanwhile: studio_listen gives it to you.)"
+        );
+        assert!(news(News { in_use: true, ..News::default() }).contains("starts it again under their hands"));
+    }
+
     /// Pictures go to an AI as MCP writes them, and come from one however it does.
     #[test]
     fn pictures_go_both_ways() {

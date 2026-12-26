@@ -1,6 +1,6 @@
 //! Going through what's waiting, one submission at a time, and publishing what passes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -208,8 +208,12 @@ pub enum Decision {
 const TRIES: u32 = 3;
 /// A side of a picture that it takes no bigger one of (pixels).
 const CLAUDES_SIDE: u32 = 8000;
-/// How long the list may be: a Pyr reads 4 MB of it at the most.
-const LONGEST_LIST: usize = 3_500_000;
+/// How big a picture is that it's shown: it takes 5 MB as it's sent, which is a third more than the file has.
+const CLAUDES_BYTES: usize = 3_900_000;
+/// How long the list may be as it goes up (signed, and written as text within text, which is half as much again): a Pyr reads 4 MB of it at the most.
+const LONGEST_LIST: usize = 4_000_000;
+/// After how many passes running in which something couldn't be put up the owner's told.
+const FAILING: u32 = 10;
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -225,6 +229,12 @@ pub struct Keeper<'a> {
     /// The new release key's certificate for the same key (see `Config::release_key2`).
     pub cert2: Option<KeeperCert>,
     pub state: State,
+    /// What Claude said of those that aren't settled yet, with what it had been asked: one that couldn't be put up is tried again every minute, and it's paid for once.
+    said: HashMap<i64, (String, Verdict)>,
+    /// `State::tries`, also where nothing can be written down.
+    tried: HashMap<i64, u32>,
+    /// How many passes running something couldn't be put up.
+    failing: u32,
 }
 
 /// What it said about a submission, for the log.
@@ -276,7 +286,7 @@ impl<'a> Keeper<'a> {
             }
             st
         };
-        let mut k = Keeper { cfg, store, reviewer, builder, key, cert, cert2, state };
+        let mut k = Keeper { cfg, store, reviewer, builder, key, cert, cert2, state, said: HashMap::new(), tried: HashMap::new(), failing: 0 };
         k.start_list2();
         Ok(k)
     }
@@ -333,26 +343,38 @@ impl<'a> Keeper<'a> {
     /// One pass: everything waiting. How many it decided.
     pub fn pass(&mut self) -> Result<usize> {
         self.reload();
-        let mut done = self.put_up_approved()?;
+        let (mut done, mut failed) = self.put_up_approved()?;
         for id in self.store.pending()? {
             if self.state.held.contains_key(&id) {
                 continue;
             }
             let Some(sub) = self.store.get(id)? else { continue };
-            // (What's wrong with the thing itself is as wrong the next time: it's said to who sent it. And with no verdict to be had on it a few times over, it's a person's.)
-            let decided = match self.decide(&sub) {
+            // (What's wrong with the thing itself is as wrong the next time: it's said to who sent it. And with no verdict to be had on it a few times over, it's a person's.
+            // It isn't asked for again then, also if that can't be written down.)
+            let nothing = |why: &str| -> Result<Decision> { Ok(Decision::Hold(format!("no verdict on it could be had{why}"))) };
+            let decided = if self.tried.get(&id).is_some_and(|n| *n >= TRIES) { nothing("") } else { self.decide(&sub) };
+            let decided = match decided {
                 Err(e) if e.is::<Itself>() => Ok(Decision::Reject(format!("{e:#}"))),
                 Err(e) if e.is::<review::NoVerdict>() => {
                     self.reload();
-                    let n = self.state.tries.entry(id).or_default();
-                    *n += 1;
-                    if *n >= TRIES { Ok(Decision::Hold(format!("no verdict on it could be had ({e:#})"))) } else { self.save().and(Err(e)) }
+                    let n = self.state.tries.get(&id).max(self.tried.get(&id)).copied().unwrap_or(0) + 1;
+                    self.state.tries.insert(id, n);
+                    self.tried.insert(id, n);
+                    if n >= TRIES {
+                        nothing(&format!(" ({e:#})"))
+                    } else {
+                        if let Err(e) = self.save() {
+                            warn!(id, "couldn't write down that it's been asked about: {e:#}");
+                        }
+                        Err(e)
+                    }
                 }
                 d => d,
             };
             match decided {
                 Ok(Decision::Decided) => {
                     info!(id, name = %sub.name, "decided by hand meanwhile: left as that is");
+                    self.said.remove(&id);
                     continue;
                 }
                 Ok(Decision::Approve(note)) => {
@@ -381,6 +403,8 @@ impl<'a> Keeper<'a> {
                     if let Some(t) = crate::alert::trouble(&e) {
                         crate::alert::raise(&self.store, &self.cfg.state_dir, t);
                     }
+                    // (Claude had said yes to it, and it couldn't be put up.)
+                    failed |= self.said.contains_key(&id);
                     // (From what's really up: with one that didn't go up in the list all the same, it went up with the next, and was turned down as no newer than itself.)
                     self.reload();
                     continue;
@@ -388,8 +412,15 @@ impl<'a> Keeper<'a> {
             }
             crate::alert::clear(&self.cfg.state_dir);
             self.state.tries.remove(&id);
+            self.tried.remove(&id);
+            self.said.remove(&id);
             done += 1;
             self.save()?;
+        }
+        // (A full disk, a certificate that's run out: that's not gone by itself, and nobody knew of it.)
+        self.failing = if failed { self.failing.saturating_add(1) } else { 0 };
+        if self.failing == FAILING {
+            crate::alert::raise(&self.store, &self.cfg.state_dir, crate::alert::Trouble::PutUp);
         }
         // Signed again well before it runs out.
         if self.state.library.expires > 0 && self.state.library.expires - now() < 7 * 86_400 && !self.state.library.plugins.is_empty() {
@@ -398,9 +429,9 @@ impl<'a> Keeper<'a> {
         Ok(done)
     }
 
-    /// Puts up what Firelit Games said yes to of what's made in the Studio. How many it was.
-    fn put_up_approved(&mut self) -> Result<usize> {
-        let mut done = 0;
+    /// Puts up what Firelit Games said yes to of what's made in the Studio. How many it was, and whether there was one that couldn't be.
+    fn put_up_approved(&mut self) -> Result<(usize, bool)> {
+        let (mut done, mut failed) = (0, false);
         for id in self.store.approved_made(APPROVED_BUT)? {
             let Some(sub) = self.store.get(id)? else { continue };
             match self.approved(&sub) {
@@ -415,6 +446,7 @@ impl<'a> Keeper<'a> {
                     // (A full disk, the list not going up: it's tried again at the next pass, from what's really up.)
                     warn!(id, name = %sub.name, "approved, and it couldn't be put up yet: {e:#}");
                     self.reload();
+                    failed = true;
                     continue;
                 }
                 Err(why) => {
@@ -427,12 +459,13 @@ impl<'a> Keeper<'a> {
             done += 1;
             self.save()?;
         }
-        Ok(done)
+        Ok((done, failed))
     }
 
+    /// (By the very text that goes up: `put_up`.)
     fn list_is_full(&self) -> bool {
-        let l = self.state.library2.as_ref().unwrap_or(&self.state.library);
-        serde_json::to_string(l).map_or(true, |t| t.len() > LONGEST_LIST)
+        let (l, cert) = self.state.library2.as_ref().zip(self.cert2.as_ref()).unwrap_or((&self.state.library, &self.cert));
+        serde_json::to_string_pretty(&library::sign_as_keeper(&self.key, cert, l)).map_or(true, |t| t.len() > LONGEST_LIST)
     }
 
     /// The list what's made in the Studio goes in: the one Pyrs read that know of it.
@@ -568,8 +601,17 @@ impl<'a> Keeper<'a> {
     }
 
     /// What Claude says of it (none: a person's decided it by hand while it was read, which can be minutes, and theirs is the one that counts).
-    fn verdict(&self, sub: &Sub, req: &review::Request) -> Result<Option<Verdict>> {
-        let v = self.reviewer.review(req)?;
+    /// What it said is kept till the thing's settled, for as long as the Keeper runs.
+    fn verdict(&mut self, sub: &Sub, req: &review::Request) -> Result<Option<Verdict>> {
+        let asked = pyr_proto::release::sha256_hex(format!("{}\n{}\n{}", req.old_version, req.new_version, req.diff).as_bytes());
+        let v = match self.said.get(&sub.id) {
+            Some((of, v)) if *of == asked => v.clone(),
+            _ => {
+                let v = self.reviewer.review(req)?;
+                self.said.insert(sub.id, (asked, v.clone()));
+                v
+            }
+        };
         Ok(self.store.get(sub.id)?.is_some_and(|s| s.status == "new").then_some(v))
     }
 
@@ -590,7 +632,7 @@ impl<'a> Keeper<'a> {
                 continue;
             }
             let side = pyr_proto::control::image_size(bytes).map_or(0, |(w, h)| w.max(h));
-            if bytes.len() > 4_500_000 || side > CLAUDES_SIDE {
+            if bytes.len() > CLAUDES_BYTES || side > CLAUDES_SIDE {
                 return Err(format!("{path} is too big for an automatic look"));
             }
             images.push((path.clone(), media.to_string(), bytes.clone()));
@@ -653,6 +695,10 @@ impl<'a> Keeper<'a> {
         }
         let Some(current) = self.state.library.find_skin(&id).cloned() else { return Ok(Decision::Hold("its listing is gone".into())) };
         let m = &report.manifest;
+        // (It went up, and the Keeper stopped before it could say so.)
+        if self.state.links.get(&sub.id) == Some(&format!("skin:{id}")) && self.state.library.skins.iter().any(|s| s.id == id && s.version == m.version.trim()) {
+            return Ok(Decision::Approve("It's in the Pyr Library.".into()));
+        }
         if m.name.trim() != current.name.trim() || m.author.trim() != current.author.trim() {
             return Ok(Decision::Hold("its name or author changed".into()));
         }
@@ -697,8 +743,9 @@ impl<'a> Keeper<'a> {
                 list_skin(&mut l2.skins, entry.clone());
             }
             list_skin(&mut self.state.library.skins, entry);
-            self.publish()?;
+            // (Written down as it's put up.)
             self.state.links.insert(sub.id, format!("skin:{id}"));
+            self.publish()?;
             let _ = listed;
         }
         Ok(decision)
@@ -714,6 +761,10 @@ impl<'a> Keeper<'a> {
             Err(why) => return Ok(Decision::Hold(why)),
         };
         let version = if m.version.is_empty() { sub.version.clone() } else { m.version.clone() };
+        // (It went up, and the Keeper stopped before it could say so.)
+        if self.state.links.get(&sub.id) == Some(&id) && current.version == version {
+            return Ok(Decision::Approve("It's in the Pyr Library.".into()));
+        }
         if !pyr_proto::release::newer(&version, &current.version) {
             return Ok(Decision::Reject(format!("its version ({version}) isn't newer than the listed one ({})", current.version)));
         }
@@ -762,8 +813,9 @@ impl<'a> Keeper<'a> {
             if let Some(e) = self.state.library.plugins.iter_mut().find(|e| e.id == id) {
                 *e = entry;
             }
-            self.publish()?;
+            // (Written down as it's put up.)
             self.state.links.insert(sub.id, id);
+            self.publish()?;
         }
         Ok(decision)
     }

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow, bail};
 use eframe::egui::{self, Vec2, vec2};
 use parking_lot::{Condvar, Mutex, MutexGuard};
-use pyr_engine::studio::door::{self, Picture, Ran, Said};
+use pyr_engine::studio::door::{self, News, Picture, Ran, Said};
 use pyr_engine::studio::{About, Line, Looked, Project, Sort, Who};
 use pyr_proto::made::{Manifest, can_of};
 use serde_json::{Value, json};
@@ -20,6 +20,8 @@ use crate::plugins::addon::{AddOn, AddonInfo, Code, Place, Request, Response};
 
 /// A file that's just changed may be the first of a few: it runs again once nothing has changed for this long.
 const SETTLED: Duration = Duration::from_millis(350);
+/// And with an AI at it, that writes one after another: eight files were eight beginnings, before the person's eyes.
+const AN_AIS: Duration = Duration::from_millis(1200);
 /// How big an app is while nobody has it on their screen.
 const UNSEEN: Vec2 = vec2(960.0, 600.0);
 
@@ -68,8 +70,11 @@ pub struct Now {
     pub ask_shown: Option<Instant>,
     /// What they said, and to what, and when.
     answer: Option<(Ask, bool, Instant)>,
-    /// A file changed, and it hasn't run since.
+    /// A file changed, and it hasn't run since; and for how long nothing's to have changed before it does.
     changed: Option<Instant>,
+    settles: Duration,
+    /// It's run with nothing saved, for an AI that's trying things out: nothing the person has saved is touched.
+    pub apart: bool,
     /// Which start this is, and which it last came to: while they differ, it's on its way.
     starts: u64,
     started: u64,
@@ -157,6 +162,8 @@ impl Stage {
                 ask_shown: None,
                 answer: None,
                 changed: None,
+                settles: SETTLED,
+                apart: false,
                 starts: 0,
                 started: 0,
                 can_go_back: false,
@@ -246,8 +253,16 @@ impl Stage {
             if project.sort == Sort::App {
                 let n = &mut *n;
                 match &mut n.running {
-                    Some(r) => r.anew(&s.ctx, &files, manifest),
-                    None => n.running = Some(Running::start(&s.ctx, &files, manifest, n.around.clone(), Some((s.saves.clone(), saved)), s.disk.clone(), n.size)),
+                    // (Tried apart, it begins with nothing each time: not with what it saved as it was tried before.)
+                    Some(r) if r.keeps() && !n.apart => r.anew(&s.ctx, &files, manifest),
+                    its => {
+                        // (What the person's own has yet to save is saved, and it's there once it's theirs again.)
+                        if let Some(r) = its.take() {
+                            r.close();
+                        }
+                        let saves = (!n.apart).then(|| (s.saves.clone(), saved));
+                        *its = Some(Running::start(&s.ctx, &files, manifest, n.around.clone(), saves, s.disk.clone(), n.size));
+                    }
                 }
             }
             (n.project, n.looked, n.files, n.trying, n.can_go_back, n.can_go_on, n.plays) = (project, looked, its, trying, can_go_back, can_go_on, plays);
@@ -273,11 +288,11 @@ impl Stage {
             n.asked.extend(asked);
         }
         match n.changed {
-            Some(t) if t.elapsed() >= SETTLED => {
+            Some(t) if t.elapsed() >= n.settles => {
                 drop(n);
                 self.start();
             }
-            Some(t) => self.ctx.request_repaint_after(SETTLED - t.elapsed().min(SETTLED)),
+            Some(t) => self.ctx.request_repaint_after(n.settles - t.elapsed().min(n.settles)),
             None => {}
         }
     }
@@ -350,12 +365,13 @@ impl Stage {
     /// Something changed in it, by the person's hand: it runs again in a moment.
     pub fn touch(&self) {
         let mut n = self.now.lock();
-        n.changed = Some(Instant::now());
+        (n.changed, n.settles, n.apart) = (Some(Instant::now()), SETTLED, false);
         n.turn += 1;
         self.ctx.request_repaint_after(SETTLED);
     }
 
     pub fn run_again(self: &Arc<Self>) {
+        self.now.lock().apart = false;
         self.start();
         self.ctx.request_repaint();
     }
@@ -547,56 +563,89 @@ impl door::Studio for Through {
     fn changed(&self, did: &str) {
         let Ok(s) = self.stage() else { return };
         let mut n = s.now.lock();
-        (n.changed, n.did) = (Some(Instant::now()), Some(Instant::now()));
+        (n.changed, n.did, n.settles) = (Some(Instant::now()), Some(Instant::now()), AN_AIS);
         s.line(&mut n, Who::Did, did.to_string());
         n.turn += 1;
-        s.ctx.request_repaint_after(SETTLED);
+        s.ctx.request_repaint_after(AN_AIS);
     }
 
-    fn run(&self) -> Ran {
+    fn news(&self) -> News {
+        let Ok(s) = self.stage() else { return News::default() };
+        // (What its page has said by now.)
+        s.step(None);
+        let said = !s.words.lock().is_empty();
+        let (errors, log, in_use) = s.now.lock().running.as_mut().map(Running::news).unwrap_or_default();
+        News { errors, log, said, in_use }
+    }
+
+    fn run(&self, apart: bool) -> Ran {
         let Ok(s) = self.stage() else { return Ran::default() };
+        s.now.lock().apart = apart;
         s.start();
-        s.until(Duration::from_secs(14), |n| match (&n.running, &n.trying) {
+        let ran = s.until(Duration::from_secs(14), |n| match (&n.running, &n.trying) {
             _ if Stage::starting(n) => None,
             (Some(r), _) => r.settled().then(|| r.ran()),
-            (_, Some(t)) => Some(Ran { running: t.addon.is_some(), errors: t.errors.clone(), log: t.log.clone() }),
+            (_, Some(t)) => Some(Ran { running: t.addon.is_some(), errors: t.errors.clone(), log: t.log.clone(), busy: false }),
             _ => Some(Ran::default()),
         })
-        .unwrap_or_else(|| Ran { errors: vec!["It didn't open in time.".into()], ..Default::default() })
+        .unwrap_or_else(|| {
+            // (With what's known of why: a loop that never ends is found out on the way, and was told to nobody.)
+            s.now.lock().running.as_ref().map(Running::ran).unwrap_or_default()
+        });
+        // (That's all of it told.)
+        _ = s.now.lock().running.as_mut().map(Running::news);
+        ran
     }
 
-    fn look(&self) -> Result<Picture> {
+    fn look(&self, size: Option<(u32, u32)>) -> Result<Picture> {
         let s = self.stage()?;
         if s.now.lock().project.sort != Sort::App {
             bail!("Only an app has a picture: try a plugin with studio_try.");
         }
         // (What was written a moment ago is to be in it.)
-        s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(Running::settled)).then_some(()));
+        let there = s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(Running::settled)).then_some(()));
+        let ran = s.now.lock().running.as_ref().map(Running::ran).unwrap_or_default();
+        if there.is_none() || !ran.running {
+            bail!("Its page hasn't come to its end, so there's nothing of it to see: {}", if ran.errors.is_empty() { "it's still loading".to_string() } else { ran.errors.join(" ") });
+        }
         // (With its page off the window nothing's drawn of it, and the last there is may be from long ago. It's drawn for this: one that comes now, or, if nothing's
         // moved in it for a moment, the last.)
-        let before = s.now.lock().running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?.looked_at(true);
-        s.until(Duration::from_millis(700), |n| n.running.as_ref().is_none_or(|r| r.pictures() > before).then_some(()));
+        let before = {
+            let mut n = s.now.lock();
+            let r = n.running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?;
+            r.as_big(size);
+            r.looked_at(true)
+        };
+        if let Some((w, h)) = size {
+            // (In another size it has itself to lay out first, and that may take it a few pictures.)
+            s.until(Duration::from_secs(3), |n| n.running.as_ref().is_none_or(|r| r.pixels().is_some_and(|(z, _)| z == [w, h])).then_some(()));
+            s.until(Duration::from_millis(300), |_| None::<()>);
+        } else {
+            s.until(Duration::from_millis(700), |n| n.running.as_ref().is_none_or(|r| r.pictures() > before).then_some(()));
+        }
         let (picture, wrong) = {
             let mut n = s.now.lock();
             let r = n.running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?;
             r.looked_at(false);
-            (r.pixels(), r.ran().errors)
+            let its = r.pixels();
+            r.as_big(None);
+            (its, r.ran().errors)
         };
         // (Made into a file once the window can have what it waits for again.)
         picture.and_then(|(size, pixels)| running::png(size, &pixels)).ok_or_else(|| anyhow!("There's no picture of it yet: {}", wrong.join(" ")))
     }
 
-    fn press(&self, x: i32, y: i32) -> Result<()> {
+    fn press(&self, x: i32, y: i32, after: Duration) -> Result<()> {
         let s = self.stage()?;
         s.now.lock().running.as_mut().ok_or_else(|| anyhow!("It isn't an app that's running."))?.press(x, y);
-        s.until(Duration::from_millis(350), |_| None::<()>);
+        s.until(after, |_| None::<()>);
         Ok(())
     }
 
-    fn keys(&self, what: &str) -> Result<()> {
+    fn keys(&self, what: &str, after: Duration) -> Result<()> {
         let s = self.stage()?;
         s.now.lock().running.as_mut().ok_or_else(|| anyhow!("It isn't an app that's running."))?.type_keys(what);
-        s.until(Duration::from_millis(350), |_| None::<()>);
+        s.until(after, |_| None::<()>);
         Ok(())
     }
 
@@ -628,9 +677,16 @@ impl door::Studio for Through {
 
     fn listen(&self, most: Duration, here: &dyn Fn() -> bool) -> Option<String> {
         let till = Instant::now() + most;
-        // (What it was at is done.)
+        // (What it was at is done, and the app's the person's again.)
         if let Ok(s) = self.stage() {
-            s.now.lock().kept = false;
+            let apart = {
+                let mut n = s.now.lock();
+                n.kept = false;
+                std::mem::take(&mut n.apart)
+            };
+            if apart {
+                s.start();
+            }
         }
         loop {
             let s = self.stage().ok()?;
@@ -762,6 +818,60 @@ mod tests {
         writes("{ \"a\": 4 }");
         assert!(p.back().unwrap());
         assert_eq!(p.read("skin.json").unwrap(), b"{ \"a\": 3 }");
+        drop(s);
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// An AI tries what it's made: in another size than the person has it in, with nothing the person has saved touched, and told what goes wrong in it and what it writes
+    /// after it's begun, once. Listened to again, the person has it as they had it.
+    #[test]
+    fn an_ai_tries_what_it_made() {
+        use door::Studio as _;
+        if !crate::webview::can() {
+            println!("no web view here: not tried");
+            return;
+        }
+        let d = std::env::temp_dir().join(format!("pyr-stage-tries-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = pyr_engine::studio::start(&d, Sort::App, "Tries", "Rae").unwrap();
+        p.write("index.html", br#"<!doctype html><body style="margin:0;background:#123"><script>
+            pyr.saved.n = (pyr.saved.n || 0) + 1
+            console.log(`time ${pyr.saved.n}`)
+            addEventListener('resize', () => console.log(`${innerWidth} x ${innerHeight}`))
+            addEventListener('keydown', e => { if (e.key === 'b') throw new Error('b went wrong'); console.log('key ' + e.key) })
+        </script>"#).unwrap();
+        let around = Around { me: running::Person { id: "a".into(), name: "Rae".into(), talking: false, host: true }, call: Vec::new(), theme: Vec::new() };
+        let s = Stage::open(&egui::Context::default(), p.clone(), p.about(), around, Place::default());
+        s.sized(vec2(300.0, 200.0));
+        let its = Through(Arc::downgrade(&s));
+        let ran = its.run(false);
+        assert!(ran.running && !ran.busy && ran.log == ["time 1"], "{ran:?}");
+        assert_eq!(its.news(), News::default(), "it's been told all of that");
+        s.until(Duration::from_secs(5), |_| std::fs::read_to_string(&s.saves).is_ok_and(|t| t.contains("\"n\":1")).then_some(())).expect("it's saved");
+        let big = its.look(Some((640, 400))).unwrap();
+        assert_eq!((big.w, big.h), (640, 400));
+        assert!(its.news().log.contains(&"640 x 400".to_string()));
+        let as_it_was = |n: &mut Now| n.running.as_ref().and_then(|r| r.pixels()).filter(|(z, _)| z[0] < 640).map(|_| ());
+        s.until(Duration::from_secs(5), as_it_was).expect("it's as big again as the person has it");
+        its.keys("a b", Duration::from_millis(350)).unwrap();
+        let n = its.news();
+        assert!(n.errors.len() == 1 && n.errors[0].contains("b went wrong") && n.log.contains(&"key a".to_string()) && !n.in_use, "{n:?}");
+        assert_eq!(its.news(), News::default());
+        // Apart: nothing's saved as it begins, each time, and nothing it saves is kept.
+        for _ in 0..2 {
+            assert_eq!(its.run(true).log, ["time 1"]);
+        }
+        assert!(s.now.lock().apart);
+        // One that never comes to its end is still at it, and what's known of why is said.
+        p.write("index.html", b"<!doctype html><script>console.log('so far'); while (true) {}</script>").unwrap();
+        let ran = its.run(true);
+        assert!(!ran.running && ran.busy && ran.errors.iter().any(|e| e.contains("a loop")), "{ran:?}");
+        assert!(its.look(None).err().is_some_and(|e| e.to_string().contains("hasn't come to its end")));
+        // The person's again.
+        p.write("index.html", b"<!doctype html><script>pyr.saved.n = (pyr.saved.n || 0) + 1; console.log(`time ${pyr.saved.n}`)</script>").unwrap();
+        s.tell("nice");
+        assert_eq!(door::Studio::listen(&its, Duration::from_secs(5), &|| true).as_deref(), Some("nice"));
+        s.until(Duration::from_secs(14), |n| n.running.as_ref().filter(|r| r.ran().log == ["time 2"]).map(|_| ())).expect("it has what was theirs");
         drop(s);
         let _ = std::fs::remove_dir_all(d);
     }

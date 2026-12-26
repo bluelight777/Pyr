@@ -333,6 +333,8 @@ pub struct Shown {
     pub wrong: Option<String>,
     place: Place,
     asked: bool,
+    /// Since when it's been as it is.
+    since: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -346,6 +348,8 @@ pub struct Scripts {
     shown: HashMap<(String, String), Shown>,
     /// Those whose panel is in a window that's open.
     pub windows: Vec<String>,
+    /// Those that go beside the chat are up in windows, as there's no room there.
+    pub sides_up: bool,
     /// The newest message in the open channel that they've been told of.
     heard: Option<(String, ChannelId, MessageId)>,
     /// (Tests: another patience than [`PATIENCE`].)
@@ -442,17 +446,23 @@ impl Scripts {
         self.asked.iter().any(|a| a.on.id == id && !matches!(a.from, From::Draw(_)))
     }
 
+    /// After how long a panel that can be seen is to be drawn again by itself (none: it isn't).
+    pub fn every(&self, id: &str, at: &str) -> Option<Duration> {
+        self.get(id)?.addon.info.every.get(at).map(|s| Duration::from_secs(u64::from((*s).clamp(10, 86_400))))
+    }
+
     /// A panel to draw, as it was last: it's asked for again when there's reason to (it's never been, something was done in it,
-    /// or another channel's open).
+    /// another channel's open, or it's to be drawn every so often).
     pub fn panel(&mut self, id: &str, at: &str, place: &Place) -> Option<&mut Shown> {
         let on = self.get(id).filter(|o| o.panel_at(at)).cloned()?;
         let again = self.again.lock().remove(id);
         if again {
             self.shown.iter_mut().filter(|(k, _)| k.0 == id).for_each(|(_, s)| s.asked = false);
         }
+        let every = self.every(id, at);
         let s = self.shown.entry((id.to_string(), at.to_string())).or_default();
-        if !s.asked || s.place != *place {
-            (s.asked, s.place) = (true, place.clone());
+        if !s.asked || s.place != *place || every.zip(s.since).is_some_and(|(every, t)| t.elapsed() >= every) {
+            (s.asked, s.place, s.since) = (true, place.clone(), Some(Instant::now()));
             let rx = on.addon.ask(Request::PanelAt { at: at.to_string() }, place.clone());
             self.asked.push(Asked { on, rx, from: From::Draw(at.to_string()), here: None, place: place.clone() });
         }
@@ -919,6 +929,32 @@ mod tests {
         })
     }
 
+    /// One that says how long there is to go is drawn again by itself, as often as it asks to be; one that doesn't ask stays as it is. And half a letter in an answer is no
+    /// reason not to read the rest.
+    #[test]
+    fn a_panel_is_drawn_again_as_time_goes_by() {
+        let dir = super::super::library::temp_dir("scripts-every");
+        let mut s = Scripts::default();
+        s.turn_on(on(&dir, "clock", "Clock", &["panel"], "let n = 0, m = 0; pyr.panel('side', () => [pyr.text(`${++n} times`)], { every: 60 }); pyr.panel('channels', () => [pyr.text(`${++m} times`)])"));
+        s.turn_on(on(&dir, "half", "Half", &["panel"], "pyr.panel('side', () => [pyr.text('🔥🔥'.slice(0, 3)), pyr.text('a \\\\ud83d b')])"));
+        let place = Place { me: "Rae".into(), ..Default::default() };
+        assert_eq!((s.every("clock", "side"), s.every("clock", "channels")), (Some(Duration::from_secs(60)), None));
+        for (at, after) in [("side", "2 times"), ("channels", "1 times")] {
+            assert!(drawn(&mut s, "clock", at, &place).contains("1 times"));
+            // (A minute later.)
+            s.shown.get_mut(&("clock".to_string(), at.to_string())).unwrap().since = Instant::now().checked_sub(Duration::from_secs(61));
+            s.panel("clock", at, &place);
+            let t = Instant::now();
+            while !drawn(&mut s, "clock", at, &place).contains(after) || t.elapsed() < Duration::from_millis(300) {
+                assert!(t.elapsed() < Duration::from_secs(10), "{at}: {}", drawn(&mut s, "clock", at, &place));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        let half = drawn(&mut s, "half", "side", &place);
+        assert!(half.contains("🔥\u{fffd}") && half.contains("ud83d b"), "{half}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Scoreboard, as it's sent in: names go in one after another, each into a box of its own, the points count up and down with everyone in their place, the first three
     /// have a medal (the same one for as many points), and it's posted with whoever has most at the top.
     #[test]
@@ -945,6 +981,10 @@ mod tests {
         assert_eq!(did("name-1", json!(" Theo ")).0, "Mara 0, Theo 0");
         assert_eq!(did("name-2", json!("theo")).0, "Mara 0, Theo 0", "he's playing already");
         assert_eq!(did("name-2", json!("Wren")).1, "name-3");
+        // (A long one is cut short, and not in the middle of an emoji.)
+        let long = format!("{}🔥🔥", "a".repeat(29));
+        assert_eq!(did("name-3", json!(long)).0, format!("Mara 0, Theo 0, Wren 0, {}🔥 0", "a".repeat(29)));
+        assert_eq!(did("gone-4", Value::Null).1, "name-4");
         let all = [("more-2", "Mara 0, 🥇 Theo 1, Wren 0"), ("more-2", "Mara 0, 🥇 Theo 2, Wren 0"), ("more-3", "Mara 0, 🥇 Theo 2, 🥈 Wren 1"), ("more-1", "🥈 Mara 1, 🥇 Theo 2, 🥈 Wren 1"), ("less-2", "🥇 Mara 1, 🥇 Theo 1, 🥇 Wren 1"), ("more-2", "🥈 Mara 1, 🥇 Theo 2, 🥈 Wren 1")];
         for (id, now) in all {
             assert_eq!(did(id, Value::Null).0, now, "{id}");
@@ -988,11 +1028,17 @@ mod tests {
         drawn(&mut mine, "event-board", "window", &place);
         assert!(drawn(&mut mine, "event-board", "channels", &place).contains("Nothing yet."));
         // Without a name it says so. Then: tomorrow, at half past nine in the evening, by this PC's clock.
-        answer(&mut mine, did("put", json!({ "what-0": " ", "day": "Tomorrow", "hour": "9:30 PM" })), window());
-        assert!(format!("{:?}", mine.panel("event-board", "window", &place).unwrap().widgets).contains("Give it a name"));
-        answer(&mut mine, did("put", json!({ "what-0": "Game night", "day": "Tomorrow", "hour": "9:30 PM" })), window());
-        let event = up(&my_dir)[0].clone();
+        // (Each day by its date.)
         let tomorrow = (chrono::Local::now().date_naive() + chrono::Days::new(1)).and_hms_opt(21, 30, 0).unwrap().and_local_timezone(chrono::Local).unwrap();
+        let on = |days: i64, word: &str| format!("{word}, {}", (tomorrow + chrono::TimeDelta::days(days - 1)).format("%b %-d"));
+        answer(&mut mine, did("put", json!({ "what-0": " ", "day": on(1, "Tomorrow"), "hour": "9:30 PM" })), window());
+        assert!(format!("{:?}", mine.panel("event-board", "window", &place).unwrap().widgets).contains("Give it a name"));
+        assert!(drawn(&mut mine, "event-board", "window", &place).contains(&on(1, "Tomorrow")));
+        // (On a board that's been open since the day before yesterday, that day's "Tomorrow" was yesterday.)
+        answer(&mut mine, did("put", json!({ "what-0": "Too late", "day": on(-1, "Tomorrow"), "hour": "9:30 PM" })), window());
+        assert!(format!("{:?}", mine.panel("event-board", "window", &place).unwrap().widgets).contains("been already"));
+        answer(&mut mine, did("put", json!({ "what-0": "Game night", "day": on(1, "Sun"), "hour": "9:30 PM" })), window());
+        let event = up(&my_dir)[0].clone();
         assert_eq!((event["name"].as_str(), event["at"].as_i64()), (Some("Game night"), Some(tomorrow.timestamp_millis())));
         wait("it's over the channels", || drawn(&mut mine, "event-board", "channels", &place).contains("Tomorrow, 9:30 PM").then_some(()));
         wait("both its rings", || (timers(&my_dir).len() == 2).then_some(()));
