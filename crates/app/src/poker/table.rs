@@ -2241,7 +2241,6 @@ impl PyrApp {
     }
 
     fn hand_log(&self, ui: &mut egui::Ui, t: &TableLive, r: Rect) {
-        let v = &t.view;
         let streamer = self.streamer_mode();
         let p = ui.painter();
         p.rect_filled(r, 0, Color32::from_rgb(0x14, 0x11, 0x10));
