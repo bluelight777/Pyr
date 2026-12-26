@@ -201,6 +201,10 @@ pub mod cursors;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[cfg(any(feature = "glow", feature = "wgpu"))]
+pub mod focus;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(feature = "glow", feature = "wgpu"))]
 pub mod inner;
 
 #[cfg(not(target_arch = "wasm32"))]

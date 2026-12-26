@@ -49,6 +49,7 @@ pub mod errors {
     }
 }
 pub mod net;
+pub mod notes;
 pub mod play;
 pub mod plugin_source;
 pub mod plugins;
@@ -187,6 +188,8 @@ pub struct Shared {
     /// One of Pyr's own boxes to type in has the keys (a key on its own that's a shortcut then
     /// just types; see `hotkey::going_off`). Set from the app's frames.
     pub typing: AtomicBool,
+    /// The conversation that's open is scrolled up to what's older (0.17.1): what comes in below isn't seen. Set from the app's frames.
+    pub(crate) reading_older: AtomicBool,
     /// Asks the system directly whether the window is in front (`None`: it can't tell). The app
     /// only runs frames while its window is showing, so after it's hidden to the tray or
     /// minimized `window_focused` still says what the last frame saw.
@@ -220,7 +223,9 @@ pub struct Shared {
     /// Who has a say in whether a message's ping is heard (0.17.0: the plugins that are on, by way of the app). Told of one
     /// it sees to the sound itself; false when it can't.
     #[allow(clippy::type_complexity)]
-    pub ping_to: Mutex<Option<Box<dyn Fn(serde_json::Value) -> bool + Send + Sync>>>,
+    pub ping_to: Mutex<Option<Box<dyn Fn(serde_json::Value, notes::Note) -> bool + Send + Sync>>>,
+    /// Shows something on the desktop (0.17.1; see [`rings`](Shared::rings)): the app's.
+    note_to: Mutex<Option<Box<dyn Fn(notes::Note) + Send + Sync>>>,
     /// The apps I have open that are played together, and who else has them open (see `play`).
     pub(crate) play: play::Play,
     pub(crate) next_line: std::sync::atomic::AtomicU32,
@@ -505,7 +510,12 @@ impl Shared {
     /// Whether you're looking at this conversation right now (open, with the window in front).
     pub fn looking_at(&self, key: &str, channel_id: ChannelId) -> bool {
         let open = self.active_view.lock().as_ref().map(|(k, c)| k == key && *c == channel_id).unwrap_or(false);
-        open && self.window_in_front()
+        open && self.reads(self.state.read_recursive().at_the_pc())
+    }
+
+    /// Whether what comes in to the conversation that's open is seen as it comes: the window's in front, I'm there (`at_the_pc`), and it's at its newest.
+    pub(crate) fn reads(&self, at_the_pc: bool) -> bool {
+        at_the_pc && !self.reading_older.load(Ordering::Relaxed) && self.window_in_front()
     }
 
     /// Remember that you've read `channel_id` up to `id` (what comes after is unread after a
@@ -689,10 +699,27 @@ impl Shared {
         }
     }
 
-    /// A message pings me: its sound, now or once those who have a say in it have had it.
-    pub(crate) fn pinged(&self, p: serde_json::Value) {
-        if !self.ping_to.lock().as_ref().is_some_and(|to| to(p)) {
-            self.play(sfx::Sound::Message);
+    /// A message pings me: heard and shown, now or once those who have a say in it have had it.
+    pub(crate) fn pinged(&self, p: serde_json::Value, note: notes::Note) {
+        if !self.ping_to.lock().as_ref().is_some_and(|to| to(p, note.clone())) {
+            self.rings(note);
+        }
+    }
+
+    /// Something's there for me: its sound, and with Pyr's window behind another, minimized or by the clock a notice on the desktop. (That's neither in Do Not Disturb nor
+    /// in streamer mode; and while I share my screen it says who and where alone, as others are looking.)
+    pub fn rings(&self, note: notes::Note) {
+        self.play(sfx::Sound::Message);
+        let (shows, says) = {
+            let st = self.state.read_recursive();
+            let s = &st.settings;
+            (s.notices && !s.dnd && !s.streamer_mode, s.notices_say && !st.call.as_ref().is_some_and(|c| c.screen_on))
+        };
+        if !shows || self.window_in_front() {
+            return;
+        }
+        if let Some(to) = self.note_to.lock().as_ref() {
+            to(if says { note } else { note.without_words() });
         }
     }
 
@@ -1085,6 +1112,7 @@ impl Engine {
             sfx,
             songs: Default::default(),
             window_focused: AtomicBool::new(true),
+            reading_older: AtomicBool::new(false),
             newer_pyr: Mutex::new((None, None)),
             typing: AtomicBool::new(false),
             focus_probe: Mutex::new(None),
@@ -1095,6 +1123,7 @@ impl Engine {
             ear: Mutex::default(),
             ink: Arc::default(),
             ping_to: Default::default(),
+            note_to: Default::default(),
             play: Default::default(),
             pen: Mutex::default(),
             next_line: Default::default(),
@@ -2975,6 +3004,16 @@ impl Engine {
         self.shared.window_focused.store(focused, Ordering::Relaxed);
     }
 
+    /// The conversation that's open is scrolled up, away from its newest messages (see `Shared::reading_older`).
+    pub fn set_reading_older(&self, older: bool) {
+        self.shared.reading_older.store(older, Ordering::Relaxed);
+    }
+
+    /// (0.17.1) How something's shown on the desktop (see `Shared::rings`): asked from the engine's own threads, so it shouldn't dawdle.
+    pub fn on_note(&self, to: impl Fn(notes::Note) + Send + Sync + 'static) {
+        *self.shared.note_to.lock() = Some(Box::new(to));
+    }
+
     /// How to ask the system whether the window is in front, for when the app isn't running
     /// frames (see `Shared::focus_probe`).
     pub fn set_focus_probe(&self, probe: impl Fn() -> Option<bool> + Send + Sync + 'static) {
@@ -3148,14 +3187,16 @@ impl Engine {
     }
 
     /// Tell the engine what the user is looking at. Its unread markers clear once the window is
-    /// in front: what comes in while you're in another window stays unread until you're back.
+    /// in front: what comes in while you're in another window stays unread until you're back
+    /// (and what comes while you're away from the PC, or have scrolled up, until you're there).
     pub fn set_active_channel(&self, key: &str, channel_id: ChannelId) {
         let here = (key.to_string(), channel_id);
         let left = self.shared.active_view.lock().replace(here.clone());
         if let Some((k, c)) = left.filter(|l| *l != here) {
             self.left_view(&k, c);
         }
-        if !self.shared.window_in_front() {
+        let there = self.shared.state.read_recursive().at_the_pc();
+        if !self.shared.reads(there) {
             return;
         }
         let newest = {

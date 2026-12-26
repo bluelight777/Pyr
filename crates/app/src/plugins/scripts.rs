@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::Pos2;
 use parking_lot::Mutex;
+use pyr_engine::notes::Note;
 use pyr_proto::control::{ChannelId, MessageId};
 use pyr_proto::made::Manifest;
 use serde_json::Value;
@@ -99,7 +100,8 @@ pub fn whereabouts(i: &super::addon::AddonInfo) -> String {
 /// What Pyr does for a plugin with no window to do it.
 pub trait Hands: Send + Sync {
     /// The sound of a message.
-    fn sound(&self);
+    /// A message that pings me: heard, and seen where Pyr isn't.
+    fn rings(&self, note: Note);
     /// A ping of a plugin's own: heard, and seen.
     fn ping(&self, name: &str, text: &str);
     fn toast(&self, text: &str);
@@ -110,7 +112,8 @@ pub trait Hands: Send + Sync {
 enum Word {
     /// These are on now.
     On(Vec<Arc<On>>),
-    Ping(Value),
+    /// A message pings me: what they're told of it, and what's said of it if none of them holds it.
+    Ping(Value, Note),
     Message(Place, Value),
     /// What came of something pressed in the window: what to wake it for, what not to any more, and pings of its own.
     Answered(String, Box<Response>),
@@ -138,7 +141,7 @@ fn watch(from: mpsc::Receiver<Word>, mut w: Watch) {
         let most = w.next().map_or(600_000, |at| at.clamp(0, 30_000)).min(if w.late.is_empty() { i64::MAX } else { 50 });
         match from.recv_timeout(Duration::from_millis(most as u64)) {
             Ok(Word::On(on)) => w.these(on),
-            Ok(Word::Ping(p)) => w.ping(&p),
+            Ok(Word::Ping(p, note)) => w.ping(&p, note),
             Ok(Word::Message(place, m)) => w.message(&place, &m),
             Ok(Word::Answered(id, r)) => {
                 if let Some(o) = w.on.iter().find(|o| o.id == id).cloned() {
@@ -299,13 +302,13 @@ impl Watch {
     }
 
     /// Someone pings me: its sound, unless one that's on keeps it quiet.
-    fn ping(&mut self, p: &Value) {
+    fn ping(&mut self, p: &Value, note: Note) {
         let mut quiet = false;
         for o in self.on.clone().iter().filter(|o| o.hears("ping")) {
             quiet |= self.ask(o, Request::Ping { ping: p.clone() }, Place::default()).is_some_and(|r| r.hold);
         }
         if !quiet {
-            self.hands.sound();
+            self.hands.rings(note);
         }
     }
 }
@@ -457,9 +460,9 @@ impl Scripts {
     }
 
     /// How a ping gets to them, whoever has it (the engine's own thread): the sound is theirs to make then.
-    pub fn pinged(&self) -> Option<impl Fn(Value) -> bool + Send + Sync + 'static> {
+    pub fn pinged(&self) -> Option<impl Fn(Value, Note) -> bool + Send + Sync + 'static> {
         let to = Mutex::new(self.to.clone()?);
-        Some(move |p| to.lock().send(Word::Ping(p)).is_ok())
+        Some(move |p, note| to.lock().send(Word::Ping(p, note)).is_ok())
     }
 
     /// Their buttons by the message box: whose, and what it is.
@@ -705,7 +708,8 @@ mod tests {
     struct Heard(Mutex<Vec<String>>);
 
     impl Hands for Heard {
-        fn sound(&self) {
+        fn rings(&self, note: Note) {
+            assert_eq!(note.title, "Mara");
             self.0.lock().push("sound".into());
         }
         fn ping(&self, name: &str, text: &str) {
@@ -715,6 +719,10 @@ mod tests {
             self.0.lock().push(format!("({text})"));
         }
         fn repaint(&self) {}
+    }
+
+    fn note() -> Note {
+        Note { server: "camp".into(), channel: Some(1), title: "Mara".into(), text: "hi".into(), bare: "New message.".into(), to_me: false }
     }
 
     fn on(dir: &Path, id: &str, name: &str, uses: &[&str], source: &str) -> On {
@@ -767,7 +775,7 @@ mod tests {
         let sounds = || heard.0.lock().iter().filter(|h| *h == "sound").count();
         for n in 1..=4 {
             let t = Instant::now();
-            assert!(to(json!({ "text": "hey" })));
+            assert!(to(json!({ "text": "hey" }), note()));
             wait("the ping", || (sounds() >= n).then_some(()));
             assert!(t.elapsed() < Duration::from_millis(1_500), "{n}: {:?}", t.elapsed());
             std::thread::sleep(Duration::from_millis(300));
@@ -834,14 +842,14 @@ mod tests {
         s.turn_on(on(&dir, "quiet", "Quiet hours", &["pings"], "pyr.on('ping', p => { if (!p.mention) pyr.hold() })"));
         assert!(s.hears_pings());
         let ping = s.pinged().unwrap();
-        assert!(ping(json!({ "from": "Gonz", "mention": false })) && ping(json!({ "from": "Gonz", "mention": true })));
+        assert!(ping(json!({ "from": "Gonz", "mention": false }), note()) && ping(json!({ "from": "Gonz", "mention": true }), note()));
         wait("one sound", || (heard.0.lock().len() == 1).then_some(()));
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(*heard.0.lock(), ["sound"], "the one that names me, and no other");
         s.turn_on(on(&dir, "stuck", "Stuck", &["pings"], "pyr.on('ping', () => { for (;;) {} })"));
         s.turn_off("quiet");
         let t = Instant::now();
-        s.pinged().unwrap()(json!({ "mention": false }));
+        s.pinged().unwrap()(json!({ "mention": false }), note());
         wait("its sound all the same", || (heard.0.lock().len() == 2).then_some(()));
         assert!(t.elapsed() < PATIENCE + Duration::from_millis(700), "{:?}", t.elapsed());
         // A command's answer is sent where it was typed, as a reply if it was one.
@@ -963,7 +971,7 @@ mod tests {
             s.hands(heard.clone());
             s.turn_on(ours(&dir, "quiet-hours"));
             let ping = s.pinged().unwrap();
-            assert!(ping(json!({ "from": "Gonz", "mention": false })) && ping(json!({ "from": "Gonz", "mention": true })));
+            assert!(ping(json!({ "from": "Gonz", "mention": false }), note()) && ping(json!({ "from": "Gonz", "mention": true }), note()));
             wait("the last of them", || (heard.0.lock().len() == sounds).then_some(()));
             std::thread::sleep(Duration::from_millis(150));
             assert_eq!(heard.0.lock().len(), sounds, "from {from} to {to}, at {hour}");
@@ -1296,7 +1304,7 @@ mod tests {
         s.reads_from("camp", 1, 0);
         s.reads("camp", 1, (1..=40).map(|i| (i, json!({ "id": i, "text": i.to_string() }))), &place);
         let t = Instant::now();
-        assert!(s.pinged().unwrap()(json!({ "from": "Gonz", "mention": true })));
+        assert!(s.pinged().unwrap()(json!({ "from": "Gonz", "mention": true }), note()));
         wait("its sound", || (!heard.0.lock().is_empty()).then_some(()));
         assert!(t.elapsed() < PATIENCE, "{:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(dir);

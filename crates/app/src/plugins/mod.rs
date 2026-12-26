@@ -29,7 +29,7 @@ pub mod ui;
 pub mod veil;
 pub mod wine;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -255,6 +255,8 @@ pub struct Plugins {
     soft: Option<opening::Soft>,
     /// Programs whose files are being looked at before they open: since when, and what they're to be told.
     beginning: HashMap<String, (Instant, install::Launch)>,
+    /// Closed before it had begun: it ends as soon as it's handed over.
+    unwanted: HashSet<String>,
     /// It was looked for again with nobody asking, as every minute while its page is up: with a list there already, one that doesn't come isn't worth a word.
     again: bool,
     looking: bool,
@@ -424,6 +426,7 @@ impl Plugins {
             covers: HashMap::new(),
             soft: None,
             beginning: HashMap::new(),
+            unwanted: HashSet::new(),
             again: false,
             looking: false,
             card_side: None,
@@ -1016,6 +1019,14 @@ impl Plugins {
         }
     }
 
+    /// Closes a program, whatever it's at: also while its files are looked at, before there's any of it.
+    pub fn close_program(&mut self, id: &str) {
+        if self.beginning.remove(id).is_some() {
+            self.unwanted.insert(id.to_string());
+        }
+        self.programs.close(id);
+    }
+
     /// Whether it's being opened: its files are being looked at.
     pub fn is_beginning(&self, id: &str) -> bool {
         self.beginning.contains_key(id)
@@ -1323,7 +1334,13 @@ impl Plugins {
         for e in rechecked {
             out.push(Outcome::Refused(e));
         }
-        for b in begun {
+        for mut b in begun {
+            if self.unwanted.remove(&b.p.id) {
+                if let Ok((child, _)) = &mut b.child {
+                    let _ = child.kill().and_then(|()| child.wait());
+                }
+                continue;
+            }
             let room = self.beginning.remove(&b.p.id).and_then(|(_, l)| l.join).filter(|r| b.launch.join.as_ref() != Some(r));
             match b.child {
                 Ok((child, begun)) => {
@@ -1336,7 +1353,9 @@ impl Plugins {
                 }
                 Err(e) if b.mended => out.push(Outcome::Refused(format!("{} lost its files again, right after Pyr got them again. {e}", b.p.name))),
                 Err(e) if b.wrong => {
-                    if let Err(e) = self.mend(&b.p, &b.launch, e) {
+                    // (With the room they asked for meanwhile.)
+                    let launch = install::Launch { join: room.or(b.launch.join), ..b.launch };
+                    if let Err(e) = self.mend(&b.p, &launch, e) {
                         out.push(Outcome::Refused(e));
                     }
                 }
@@ -1378,7 +1397,7 @@ impl Plugins {
                         out.push(Outcome::Refused(format!("{name} was taken out of the Pyr Library, so it was turned off.")));
                     }
                     // (Those waiting for the list to be got again.)
-                    let waiting: Vec<(String, Option<Entry>)> = self.mending.keys().map(|id| (id.clone(), self.library.as_ref().and_then(|l| l.find(id)).cloned())).collect();
+                    let waiting: Vec<(String, Option<Entry>)> = self.mending.keys().filter(|id| self.progress(id).is_none()).map(|id| (id.clone(), self.library.as_ref().and_then(|l| l.find(id)).cloned())).collect();
                     for (id, e) in waiting {
                         match e {
                             Some(e) => self.install(&e),
@@ -1396,7 +1415,10 @@ impl Plugins {
                 }
                 Err(e) => {
                     tracing::info!("app list: {e}");
-                    for (id, _) in std::mem::take(&mut self.mending) {
+                    // (Those whose files are on their way need no list for it: they were said to have failed, and weren't opened once they were there.)
+                    let waiting: Vec<String> = self.mending.keys().filter(|id| self.progress(id).is_none()).cloned().collect();
+                    for id in waiting {
+                        self.mending.remove(&id);
                         out.push(Outcome::Refused(format!("{} is missing some of its files, and the Pyr Library can't be reached to get them again: {e}", self.installed.get(&id).map_or(id.as_str(), |p| &p.name))));
                     }
                     // (Nobody asked: nothing's said, and it's asked for again as soon as somebody does.)
@@ -1937,6 +1959,24 @@ mod tests {
         until(&mut p, "open again", &mut |o| matches!(o, Outcome::Opened(id) if id == "tool"));
         assert_eq!(std::fs::read(home.join("tool")).unwrap(), run);
         p.programs.kill("tool");
+        // Its files on their way already, and a look at the list that comes to nothing meanwhile: that's nothing to do with them. And the room they asked for as it was looked at goes along.
+        p.mended.clear();
+        while p.programs.get("tool").is_some() {
+            p.programs.step(&eframe::egui::Context::default(), None, None, &Default::default());
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::fs::remove_file(home.join("art.pak")).unwrap();
+        p.open_program("tool", &launch).unwrap();
+        p.open_program("tool", &install::Launch { join: Some("room 9".into()), ..launch.clone() }).unwrap();
+        sees_whats_wrong(&mut p);
+        assert_eq!(p.mending.get("tool").and_then(|l| l.join.clone()).as_deref(), Some("room 9"));
+        p.work.lock().installing.insert("tool".into(), (1, 2));
+        p.work.lock().fetched = Some(Err("no connection".into()));
+        for o in p.step() {
+            assert!(!matches!(&o, Outcome::Refused(_)), "{o:?}");
+        }
+        until(&mut p, "open with its room", &mut |o| matches!(o, Outcome::Opened(id) if id == "tool"));
+        p.programs.kill("tool");
         // And with no Library to be had: said, not sent in.
         p.mended.clear();
         while p.programs.get("tool").is_some() {
@@ -1950,6 +1990,45 @@ mod tests {
         p.work.lock().fetched = Some(Err("no connection".into()));
         let said = until(&mut p, "said so", &mut |o| matches!(o, Outcome::Refused(t) if t.contains("the Pyr Library can't be reached to get them again: no connection")));
         assert!(said.iter().all(|s| !s.1) && p.mending.is_empty(), "{said:?}");
+        let _ = std::fs::remove_dir_all(config);
+    }
+
+    /// Closed while its files are looked at, it's never there: what had been started by then is ended, and the next time it opens as ever. (Close did nothing, and it opened all the same.)
+    #[cfg(unix)]
+    #[test]
+    fn closed_before_it_had_begun() {
+        use std::os::unix::fs::PermissionsExt;
+        let config = library::temp_dir("closed-early");
+        let mut p = Plugins::new(&config, Arc::new(|| {}));
+        let home = p.dir.join("tool");
+        std::fs::create_dir_all(&home).unwrap();
+        let pid = config.join("pid");
+        let run = format!("#!/bin/sh\necho $$ > '{}'\nexec sleep 60\n", pid.display());
+        std::fs::write(home.join("tool"), &run).unwrap();
+        std::fs::set_permissions(home.join("tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let file = pyr_proto::library::File { path: "tool".into(), url: String::new(), sha256: pyr_proto::release::sha256_hex(run.as_bytes()), size: run.len() as u64 };
+        p.installed.plugins.push(serde_json::from_value(serde_json::json!({ "id": "tool", "name": "Tool", "kind": "program", "version": "1", "run": "tool", "files": [file], "permissions": [], "installed_at": 1, "enabled": true })).unwrap());
+        let launch = install::Launch { name: "Blue".into(), join: None };
+        let goes = |p: &mut Plugins, till: &dyn Fn(&Plugins) -> bool| {
+            let from = Instant::now();
+            while !till(p) {
+                assert!(from.elapsed() < Duration::from_secs(20), "it never came to that");
+                assert!(p.step().iter().all(|o| !matches!(o, Outcome::Refused(_))));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        p.open_program("tool", &launch).unwrap();
+        assert!(p.is_beginning("tool"));
+        p.close_program("tool");
+        assert!(!p.is_beginning("tool"));
+        goes(&mut p, &|p| p.unwanted.is_empty());
+        assert!(p.programs.get("tool").is_none());
+        if let Ok(n) = std::fs::read_to_string(&pid) {
+            assert!(!std::path::Path::new(&format!("/proc/{}", n.trim())).exists(), "it's left running");
+        }
+        p.open_program("tool", &launch).unwrap();
+        goes(&mut p, &|p| p.programs.get("tool").is_some());
+        p.programs.kill("tool");
         let _ = std::fs::remove_dir_all(config);
     }
 

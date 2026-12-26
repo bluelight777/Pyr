@@ -690,6 +690,9 @@ pub struct UiState {
 
     /// The (server, channel) last reported to the engine as being looked at.
     pub active_view: Option<(String, ChannelId)>,
+    /// A conversation's been drawn on this pass, to be read (0.17.1), and whether it's scrolled up to what's older. None: nothing of the kind's on
+    /// the page, so what comes in is unread, wherever it is.
+    pub reads: Option<bool>,
     /// Highlighted row in the @mention list.
     pub mention_sel: usize,
     /// A new profile picture being framed (zoom and drag) before it's saved.
@@ -2232,6 +2235,10 @@ impl eframe::App for PyrApp {
             }
             self.show_dm(key, id);
         }
+        // (0.17.1) The desktop's notice of a message was clicked: that's where they'd like to be.
+        if let Some((key, channel)) = crate::tray::clicked_note() {
+            self.note_clicked(&key, channel);
+        }
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         // The skin: what Pyr looks like (its picture goes under everything, so first).
         {
@@ -2473,6 +2480,28 @@ impl PyrApp {
         self.ui.dm = Some((key, channel));
         self.ui.call_view = false;
         self.compact.show_dm();
+    }
+
+    /// To the conversation a notice on the desktop was about, if it's still there.
+    fn note_clicked(&mut self, key: &str, channel: ChannelId) {
+        let private = {
+            let st = self.engine.state();
+            let Some(s) = st.server(key) else { return };
+            let private = s.is_private(channel);
+            if !private && s.channel(channel).is_none() {
+                return;
+            }
+            private
+        };
+        // (Not behind the settings, nor under a film that fills the screen.)
+        if matches!(self.ui.dialog, Some(Dialog::Settings { .. })) {
+            self.ui.dialog = None;
+        }
+        self.films.leave();
+        if let Some(t) = &mut self.tube {
+            t.leave();
+        }
+        self.go_to_message(key, channel, None, private);
     }
 
     /// Whether something of Pyr's has the whole window (and screen): a share, a film, a video, the casino.
@@ -2952,7 +2981,16 @@ impl PyrApp {
         }
         let began = std::time::Instant::now();
         self.noise_shows = false;
+        self.ui.reads = None;
         self.pages(ctx, st, acts);
+        // (Whichever page it was. Each was to say for itself that there's no conversation on it, and the Library, the Studio, every game that's played in Pyr and all that
+        // fills the screen never did: what came to the one that had been open before went as read, without a sound or a mark. Blue, Dec 26: "when someone gets a message it
+        // doesn't always give a notification in Pyr".)
+        match self.ui.reads {
+            Some(older) => self.engine.set_reading_older(older),
+            None if self.ui.active_view.is_some() => acts.push(Act::ClearActive),
+            None => {}
+        }
         self.compact_light(ctx);
         self.move_noise();
         // (Whichever page it was: a film that isn't on it waits. Till 0.16.26 went out, one played on unseen

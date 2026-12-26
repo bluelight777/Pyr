@@ -12,6 +12,11 @@ don't trail a frame behind as one drawn in the window would. Both integrations c
 after egui-winit's `handle_platform_output`. Until the app has set any, nothing's different.
 `crates/app/examples/cursor.rs` asks Windows what its pointer is then, without the mouse.
 
+## Whether it has the keyboard (0.17.1)
+
+`src/focus.rs`: both integrations note what the system says of the app's own window as it's said, for any thread to ask (`focus::is`): an app hears of it
+with its next frame, and one that's on another workspace may have none.
+
 ## The window opens where it was left (0.16.29)
 
 `src/place.rs`: the app says where its window goes in the screens' own pixels, and whether it's maximized (`place::open`), and both

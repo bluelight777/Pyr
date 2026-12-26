@@ -903,6 +903,10 @@ impl GlowWinitRunning<'_> {
                     *focused
                 };
 
+                // (Pyr: see `focus`.)
+                if viewport_id == Some(egui::ViewportId::ROOT) {
+                    crate::focus::said(focused);
+                }
                 glutin.focused_viewport = focused.then_some(viewport_id).flatten();
             }
 

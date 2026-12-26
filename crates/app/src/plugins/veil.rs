@@ -53,6 +53,8 @@ const WAITS: Duration = Duration::from_millis(100);
 const DRAWN: Duration = Duration::from_millis(250);
 /// However it stands, it's seen by then: nothing's kept from anybody for good.
 const AT_LAST: Duration = Duration::from_secs(15);
+/// One that began with a hidden window may show its game in another for so long (Torch & Conquer does).
+pub const STARTING: Duration = Duration::from_secs(15);
 
 impl Opens {
     pub fn new(now: Instant) -> Opens {
@@ -146,7 +148,7 @@ mod win {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetTopWindow, GW_OWNER, GetWindow, GetWindowLongPtrW, GetWindowRect,
         GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_HIDE, SW_SHOWNA,
         SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetWindowPos, ShowWindow, ShowWindowAsync, ULW_ALPHA, UpdateLayeredWindow, WM_NULL,
         WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -154,8 +156,8 @@ mod win {
     use windows::core::{BOOL, w};
 
     use super::super::programs::Insets;
-    use super::super::programs::win::{class_name, describe, find_window, framed, helper, insets, strip, take, window_rect};
-    use super::{Look, Opens, Picture, left};
+    use super::super::programs::win::{class_name, describe, find_window, framed, give_back, helper, insets, own_again, strip, take, window_rect};
+    use super::{AT_LAST, Look, Opens, Picture, STARTING, left};
 
     /// Where something is: its left and top on the screen, and how wide and high.
     pub type At = (i32, i32, i32, i32);
@@ -172,6 +174,9 @@ mod win {
         pub styles: (isize, isize),
         pub placed: Option<At>,
         pub inset: Insets,
+        /// It was hidden then, and when that was: another it shows by itself in its first moments is its real one, whether or not Pyr showed this one meanwhile.
+        pub hidden: bool,
+        pub at: Instant,
     }
 
     struct Shared {
@@ -193,6 +198,8 @@ mod win {
         taken: Option<Taken>,
         /// It's to come up now, out of this picture if there is one.
         up: Option<Option<Picture>>,
+        /// It's to be a window of its own (popped out).
+        free: bool,
     }
 
     /// A program that's opening, out of sight.
@@ -216,14 +223,14 @@ mod win {
     impl Opening {
         /// From now on nothing's seen of any window this program makes, till it's told to come up. `main`: Pyr's own.
         pub fn begins(pid: u32, main: isize, repaint: Arc<dyn Fn() + Send + Sync>) -> Opening {
-            let state = State { opens: Opens::new(Instant::now()), ready: false, place: None, taken: None, up: None };
+            let state = State { opens: Opens::new(Instant::now()), ready: false, place: None, taken: None, up: None, free: false };
             let o = Arc::new(Shared { pid, main, repaint, s: Mutex::new(state), over: AtomicBool::new(false), out_of_sight: AtomicBool::new(false) });
             let its = o.clone();
             if let Err(e) = std::thread::Builder::new().name("pyr-in-front".into()).spawn(move || stays_in_front(&its)) {
                 tracing::warn!("Pyr doesn't stay in front of a program's window: {e}");
             }
             let its = o.clone();
-            if let Err(e) = std::thread::Builder::new().name("pyr-veil".into()).spawn(move || Veil { o: its, veiled: Vec::new(), nudged: 0 }.sees_to_it()) {
+            if let Err(e) = std::thread::Builder::new().name("pyr-veil".into()).spawn(move || Veil { o: its, veiled: Vec::new(), nudged: 0, from: Instant::now() }.sees_to_it()) {
                 tracing::warn!("a program's window opens as it does by itself: {e}");
                 o.over.store(true, Ordering::Release);
             }
@@ -255,9 +262,10 @@ mod win {
             s.taken
         }
 
-        /// It's to be seen as it is, whatever it's at (popped out).
-        pub fn let_be(self) -> Option<Taken> {
-            self.0.now().taken
+        /// It's to be a window of its own, whatever it's at (popped out). Its thread sees to that, last of all it does: the program may be at its files yet and take nothing, and what had been
+        /// asked of its window by then came after it had been given back.
+        pub fn let_be(self) {
+            self.0.now().free = true;
         }
     }
 
@@ -267,13 +275,18 @@ mod win {
         veiled: Vec<isize>,
         /// How often its size was changed and changed back (see `Embedded::step`).
         nudged: u32,
+        from: Instant,
     }
 
     impl Veil {
         fn sees_to_it(mut self) {
-            let from = Instant::now();
-            while !self.o.over.load(Ordering::Acquire) && from.elapsed() < Duration::from_secs(180) {
+            // (For as long as it isn't open: they may have gone to a chat as it loaded, and be back in an hour. It ended after three minutes, and the game never came up.)
+            while !self.o.over.load(Ordering::Acquire) {
                 self.covers_new_ones();
+                // (That may have waited for it for a long while: it's been popped out since, or closed.)
+                if self.o.over.load(Ordering::Acquire) {
+                    break;
+                }
                 self.takes_it_in();
                 let up = self.o.now().up.take();
                 if let Some(picture) = up {
@@ -285,11 +298,22 @@ mod win {
                     }
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(if from.elapsed() < Duration::from_secs(20) { 3 } else { 20 }));
+                std::thread::sleep(Duration::from_millis(match self.from.elapsed().as_secs() {
+                    0..20 => 3,
+                    20..60 => 20,
+                    _ => 60,
+                }));
             }
             // Whatever else it has is seen as it is.
             for h in std::mem::take(&mut self.veiled) {
                 uncover(h, None);
+            }
+            let free = {
+                let s = self.o.now();
+                s.taken.filter(|_| s.free)
+            };
+            if let Some(t) = free {
+                unsafe { give_back(hwnd(t.window), Some(t.styles)) };
             }
         }
 
@@ -336,20 +360,30 @@ mod win {
                 (s.taken, s.place)
             };
             let had = had.filter(|t| unsafe { IsWindow(Some(hwnd(t.window))).as_bool() });
-            let found = find_window(self.o.pid);
+            // (A message box isn't its window, unless there's nothing else of it for a good while.)
+            let found = find_window(self.o.pid).filter(|(h, _)| of_its_own(*h) || had.is_none() && self.from.elapsed() > AT_LAST);
+            let shows = |h: isize| unsafe { IsWindowVisible(hwnd(h)).as_bool() };
             let new = match (had, found) {
                 (None, Some((h, _))) => Some(h),
-                // (It shows another than the one it began with.)
-                (Some(t), Some((h, true))) if h != t.window && unsafe { !IsWindowVisible(hwnd(t.window)).as_bool() } => Some(h),
+                // (It shows another than the one it began with. That one may be showing too: Pyr shows one that's hidden and does nothing but answer.)
+                (Some(t), Some((h, true))) if h != t.window && (t.hidden && t.at.elapsed() < STARTING || !shows(t.window)) => Some(h),
                 _ => None,
             };
             if let Some(h) = new {
                 tracing::info!(pid = self.o.pid, window = %describe(hwnd(h)), "taking a program's window in, out of sight");
+                // (The one before is nobody's again, and still nothing's seen of it. It was Pyr's for good, and where the program went back to it, it was never found.)
+                if let Some(t) = had {
+                    unsafe {
+                        let _ = ShowWindowAsync(hwnd(t.window), SW_HIDE);
+                        own_again(hwnd(t.window), t.styles);
+                    }
+                }
+                let hidden = !shows(h);
                 let styles = take(hwnd(h), hwnd(self.o.main));
                 self.nudged = 0;
                 let mut s = self.o.now();
                 s.opens.another(Instant::now());
-                (s.taken, s.ready) = (Some(Taken { window: h, styles, placed: None, inset: Insets::default() }), false);
+                (s.taken, s.ready) = (Some(Taken { window: h, styles, placed: None, inset: Insets::default(), hidden, at: Instant::now() }), false);
                 self.o.out_of_sight.store(true, Ordering::Release);
             }
             let Some(mut t) = (if new.is_some() { self.o.now().taken } else { had }) else { return };
@@ -408,17 +442,49 @@ mod win {
         unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
     }
 
+    /// The programs Pyr's staying in front of just now, by their numbers.
+    static BEHIND: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
     /// Pyr stays in front of whatever the program shows, till nothing's seen of that. Only where Pyr's what they're at, and no longer than that; and it goes under what's kept on top of
     /// everything (the taskbar, a film in a corner).
     fn stays_in_front(o: &Shared) {
-        const FOR: Duration = Duration::from_secs(20);
+        const FOR: Duration = Duration::from_secs(60);
         let (main, only) = (hwnd(o.main), SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let goes = |after: HWND| unsafe { SetWindowPos(main, Some(after), 0, 0, 0, 0, only).is_ok() };
-        let at = unsafe { GetForegroundWindow() };
-        // (Windows may name none, for a moment: while one gives way to another.)
-        if !at.is_invalid() && at != main || on_top(main) {
+        let behind = || BEHIND.lock().unwrap_or_else(|e| e.into_inner());
+        // (Windows may name none, for a moment: while one gives way to another. And a program's window that's in Pyr is Pyr.)
+        let pyrs = |w: HWND| w.is_invalid() || w == main || unsafe { GetWindow(w, GW_OWNER) }.is_ok_and(|by| by == main);
+        let mut all = behind();
+        // (Two opened one right after the other: it's in front already, and stays so till neither needs it.)
+        let alone = all.is_empty();
+        if alone && (!pyrs(unsafe { GetForegroundWindow() }) || on_top(main)) {
             return;
         }
+        all.push(o.pid);
+        drop(all);
+        if alone {
+            to_the_front(main, goes);
+        }
+        let from = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(if from.elapsed() < Duration::from_secs(20) { 3 } else { 12 }));
+            let front = unsafe { GetForegroundWindow() };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+            // (They've gone to something else: that's in front, and Pyr's right after it.)
+            let elsewhere = !pyrs(front) && pid != std::process::id() && !behind().contains(&pid);
+            if elsewhere || o.out_of_sight.load(Ordering::Acquire) || o.over.load(Ordering::Acquire) || from.elapsed() > FOR {
+                let mut all = behind();
+                all.retain(|p| *p != o.pid);
+                if (elsewhere || all.is_empty()) && on_top(main) && !(elsewhere && !on_top(front) && goes(front) && !on_top(main)) {
+                    goes(HWND_NOTOPMOST);
+                }
+                return;
+            }
+        }
+    }
+
+    fn to_the_front(main: HWND, goes: impl Fn(HWND) -> bool) {
         let mut last = None;
         let mut w = unsafe { GetTopWindow(None) };
         while let Ok(h) = w
@@ -432,21 +498,6 @@ mod win {
         // (After the last of those that's seen, it's on top too if there's one more after that, and mostly there is: things others have out of sight.)
         if !last.is_some_and(|h| goes(h) && on_top(main)) {
             goes(HWND_TOPMOST);
-        }
-        let from = Instant::now();
-        loop {
-            std::thread::sleep(Duration::from_millis(3));
-            let front = unsafe { GetForegroundWindow() };
-            let mut pid = 0u32;
-            unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
-            // (They've gone to something else: that's in front, and Pyr's right after it.)
-            let elsewhere = pid != 0 && pid != o.pid && pid != std::process::id();
-            if elsewhere || o.out_of_sight.load(Ordering::Acquire) || o.over.load(Ordering::Acquire) || from.elapsed() > FOR {
-                if !(elsewhere && !on_top(front) && goes(front) && !on_top(main)) {
-                    goes(HWND_NOTOPMOST);
-                }
-                return;
-            }
         }
     }
 

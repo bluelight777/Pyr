@@ -37,12 +37,12 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::Win32::UI::Shell::{
-    ITaskbarList3, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
-    NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW, TaskbarList,
+    ITaskbarList3, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIIF_INFO, NIIF_NOSOUND, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
+    NIN_BALLOONUSERCLICK, NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, NOTIFY_ICON_INFOTIP_FLAGS, Shell_NotifyIconW, TaskbarList,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, AppendMenuW, CheckMenuRadioItem, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
-    DestroyWindow, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO, FindWindowW, FlashWindowEx, GetCursorPos, GetForegroundWindow, GetIconInfo, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO,
+    DestroyWindow, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GetCursorPos, GetForegroundWindow, GetIconInfo, GetSystemMetrics, GetWindowThreadProcessId, HICON, ICONINFO,
     IMAGE_ICON, IsIconic, IsWindowVisible, LR_DEFAULTCOLOR,
     LoadImageW, MENU_ITEM_FLAGS, MF_BYCOMMAND, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW, RegisterClassW,
     RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON, SM_MENUDROPALIGNMENT, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
@@ -69,6 +69,8 @@ const WM_PYR_UPDATE: u32 = WM_APP + 6;
 /// Someone's calling (or a call was missed) while Pyr isn't in front: say so (see
 /// `watch_unread`).
 const WM_PYR_CALL: u32 = WM_APP + 7;
+/// Somebody's written while Pyr isn't in front (see `tell_note`).
+const WM_PYR_NOTE: u32 = WM_APP + 8;
 /// Enter or Space on the icon (NIN_SELECT | NINF_KEY).
 const NIN_KEYSELECT: u32 = NIN_SELECT | 1;
 const ICON_ID: u32 = 1;
@@ -123,6 +125,12 @@ static CALL_NOTE: std::sync::Mutex<Option<(String, String, bool)>> = std::sync::
 /// A new Pyr to tell of with a Windows notice (0.16.25).
 static UPDATE_NOTE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
+/// Somebody's written: what to say of it with a Windows notice (0.17.1; see the engine's `notes`).
+static NOTE: std::sync::Mutex<Option<pyr_engine::notes::Note>> = std::sync::Mutex::new(None);
+/// The conversation the notice that's up is about; and once that's been clicked, the one to go to, till the window's there to.
+static ABOUT: std::sync::Mutex<Option<(String, pyr_proto::control::ChannelId)>> = std::sync::Mutex::new(None);
+static CLICKED: std::sync::Mutex<Option<(String, pyr_proto::control::ChannelId)>> = std::sync::Mutex::new(None);
+
 /// The icon is showing, so hiding the window is safe: there's a way back.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 
@@ -150,6 +158,9 @@ pub fn window_in_front() -> Option<bool> {
     unsafe {
         let front = GetForegroundWindow();
         let ours = front == main || crate::plugins::programs::is_embedded(front.0 as isize);
+        // (Development builds: `PYR_DEV_IN_FRONT`, for a trial on a desktop nobody's at, where nothing's ever in front.)
+        #[cfg(debug_assertions)]
+        let ours = ours || pyr_proto::env_set("DEV_IN_FRONT");
         Some(ours && IsWindowVisible(main).as_bool() && !IsIconic(main).as_bool())
     }
 }
@@ -614,9 +625,15 @@ pub fn ensure_icon() -> bool {
 
 /// A little notice from the icon (Windows shows it as a toast).
 pub fn notify(title: &str, text: &str) {
+    notice(title, text, NIIF_INFO, None);
+}
+
+/// (`about`: the conversation a click on it goes to; else it's only Pyr's window that comes up.)
+fn notice(title: &str, text: &str, how: NOTIFY_ICON_INFOTIP_FLAGS, about: Option<(String, pyr_proto::control::ChannelId)>) {
+    *ABOUT.lock().unwrap_or_else(|e| e.into_inner()) = about;
     let Some(mut nid) = with_state(icon_data) else { return };
     nid.uFlags = NIF_INFO;
-    nid.dwInfoFlags = NIIF_INFO;
+    nid.dwInfoFlags = how;
     for (dst, src) in nid.szInfoTitle.iter_mut().zip(title.encode_utf16().take(63)) {
         *dst = src;
     }
@@ -852,6 +869,40 @@ pub fn tell_update(version: &str) {
     }
 }
 
+/// (0.17.1) Somebody's written, and Pyr's window isn't in front: a Windows notice says who, where and what. (From the engine's threads: the window procedure shows it.
+/// Several at once are one notice, the last one's.)
+pub fn tell_note(note: pyr_engine::notes::Note) {
+    *NOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
+    let tray = TRAY.load(Ordering::Relaxed);
+    if tray != 0 {
+        unsafe {
+            let _ = PostMessageW(Some(HWND(tray as *mut core::ffi::c_void)), WM_PYR_NOTE, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// The conversation of a notice that's been clicked, once.
+pub fn clicked_note() -> Option<(String, pyr_proto::control::ChannelId)> {
+    CLICKED.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
+fn show_note() {
+    let Some(n) = NOTE.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
+    // (They may be back by now.)
+    if window_in_front() == Some(true) {
+        return;
+    }
+    // (With no sound of Windows' own: Pyr's has been heard, or they'd have none.)
+    notice(&n.title, &n.text, NIIF_INFO | NIIF_NOSOUND, n.channel.map(|c| (n.server.clone(), c)));
+    // To me: the taskbar button flashes too, three times, and stays lit.
+    if let (true, Some(main)) = (n.to_me, main_window()) {
+        let info = FLASHWINFO { cbSize: std::mem::size_of::<FLASHWINFO>() as u32, hwnd: main, dwFlags: FLASHW_TRAY, uCount: 3, dwTimeout: 0 };
+        unsafe {
+            let _ = FlashWindowEx(&info);
+        }
+    }
+}
+
 /// Says what a check for updates asked for from the menu found, with a Windows notice (the
 /// window may well be hidden); and a release that's out by itself.
 fn tell_update_answers() {
@@ -883,7 +934,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_TRAY => {
             match (lparam.0 as u32) & 0xffff {
                 // The icon, or one of its notices (someone calling, say), clicked.
-                NIN_SELECT | NIN_KEYSELECT | NIN_BALLOONUSERCLICK => show_main(),
+                NIN_SELECT | NIN_KEYSELECT => show_main(),
+                NIN_BALLOONUSERCLICK => {
+                    if let Some(about) = ABOUT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                        *CLICKED.lock().unwrap_or_else(|e| e.into_inner()) = Some(about);
+                    }
+                    show_main();
+                }
                 WM_CONTEXTMENU => {
                     let x = (wparam.0 & 0xffff) as u16 as i16 as i32;
                     let y = ((wparam.0 >> 16) & 0xffff) as u16 as i16 as i32;
@@ -911,6 +968,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_PYR_CALL => {
             tell_call();
+            LRESULT(0)
+        }
+        WM_PYR_NOTE => {
+            show_note();
             LRESULT(0)
         }
         WM_PYR_QUIT => quit_now("asked to by another launch, like the installer"),

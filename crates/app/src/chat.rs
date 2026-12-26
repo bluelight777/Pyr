@@ -266,14 +266,13 @@ impl PyrApp {
         // here counts as read while the window is in front, and anywhere else as unread. Said
         // again while it has unread messages, which clears them once the window is in front.
         let here = (key.clone(), channel);
-        if self.compact.aside() {
-            // (Compact mode's window, opened out for Settings, say: it's only behind them, and nobody asked for it.)
-            if self.ui.active_view.is_some() {
-                acts.push(Act::ClearActive);
+        // (Compact mode's window, opened out for Settings, say: it's only behind them, and nobody asked for it. Nor is it read with the settings over it.)
+        if !self.compact.aside() && !matches!(self.ui.dialog, Some(crate::app::Dialog::Settings { .. })) {
+            self.ui.reads = Some(self.ui.chat_scroll.get(&here).is_some_and(|m| m.shown && !m.stuck));
+            if s.unread.contains(&channel) || s.mentions.contains_key(&channel) || self.ui.active_view.as_ref() != Some(&here) {
+                acts.push(Act::SetActive { key: key.clone(), channel });
+                self.ui.active_view = Some(here);
             }
-        } else if s.unread.contains(&channel) || s.mentions.contains_key(&channel) || self.ui.active_view.as_ref() != Some(&here) {
-            acts.push(Act::SetActive { key: key.clone(), channel });
-            self.ui.active_view = Some(here);
         }
         if !in_call_panel && dm_with.is_none() && group.is_none() {
             self.ui.channel.insert(key.clone(), channel);
@@ -621,7 +620,13 @@ impl PyrApp {
             let max = (room_next + body - view).max(0.0);
             let shift = room_next - room;
             let anchor = at_the_top(&placed, shift, offset);
-            self.ui.chat_scroll.insert(memo_key, ChatScroll { id: out.id, stuck: offset >= max - 1.0, anchor, shown, since, h: body, room: room_next });
+            // (0.17.1) Scrolled up, and something's come in below: a button says so, and goes there.
+            let mut stuck = offset >= max - 1.0;
+            if shown && !stuck && new_below(ui, panel, came_since(s, log, &st.my_uid, &st.blocked)) {
+                stuck = true;
+                ui.ctx().request_repaint();
+            }
+            self.ui.chat_scroll.insert(memo_key, ChatScroll { id: out.id, stuck, anchor, shown, since, h: body, room: room_next });
             if offset < 40.0 && !log.complete && log.loaded && !log.loading && body > view {
                 acts.push(Act::LoadHistory { key: key.clone(), channel, older: true });
             }
@@ -2751,6 +2756,48 @@ fn kept_inside(ctx: &egui::Context, id: egui::Id, pivot: egui::Align2, at: egui:
 }
 
 /// Discord's red "NEW" line: where the messages you hadn't seen start.
+/// How many have come to a conversation that weren't seen: those from its "NEW" line on, but mine and those of people I've blocked. (None once they've been read, though the line's
+/// still there.)
+fn came_since(s: &ServerView, log: &ChannelLog, me: &str, blocked: &std::collections::HashSet<String>) -> usize {
+    let channel = log.messages.last().map_or(0, |m| m.channel_id);
+    if !s.unread.contains(&channel) {
+        return 0;
+    }
+    let Some(since) = s.new_since.get(&channel) else { return 0 };
+    log.messages.iter().rev().take_while(|m| m.id >= *since).filter(|m| m.author != me && !blocked.contains(&m.author)).count()
+}
+
+/// "2 new messages", at the bottom of the conversation's part of the window. Whether it's been clicked.
+fn new_below(ui: &egui::Ui, panel: Rect, n: usize) -> bool {
+    let id = ui.id().with("new below");
+    let up = ui.ctx().animate_bool_with_time(id, n > 0, 0.18);
+    if n == 0 {
+        return false;
+    }
+    let words = match n {
+        1 => "1 new message".to_string(),
+        2..=99 => format!("{n} new messages"),
+        _ => "99+ new messages".to_string(),
+    };
+    let ink = theme::on_ember();
+    let words = ui.painter().layout_no_wrap(words, theme::bold_font(13.0), ink);
+    let size = vec2(words.size().x + 46.0, 30.0);
+    let r = Rect::from_center_size(pos2(panel.center().x, panel.bottom() - 27.0 + 10.0 * (1.0 - up)), size);
+    let resp = ui.interact(r, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let p = ui.painter().clone().with_clip_rect(panel);
+    let round = egui::CornerRadius::same(15);
+    p.add(egui::Shadow { offset: [0, 3], blur: 14, spread: 0, color: Color32::from_black_alpha((110.0 * up) as u8) }.as_shape(r, round));
+    let fill = if resp.is_pointer_button_down_on() { theme::EMBER().lerp_to_gamma(Color32::BLACK, 0.12) } else if resp.hovered() { theme::EMBER().lerp_to_gamma(Color32::WHITE, 0.12) } else { theme::EMBER() };
+    p.rect_filled(r, round, fill.gamma_multiply(up));
+    p.galley_with_override_text_color(pos2(r.left() + 15.0, r.center().y - words.size().y / 2.0), words, ink.gamma_multiply(up));
+    // An arrow down.
+    let (c, line) = (pos2(r.right() - 19.0, r.center().y), Stroke::new(2.0f32, ink.gamma_multiply(up)));
+    p.line_segment([c - vec2(0.0, 5.0), c + vec2(0.0, 5.0)], line);
+    p.line_segment([c + vec2(-4.0, 1.0), c + vec2(0.0, 5.0)], line);
+    p.line_segment([c + vec2(4.0, 1.0), c + vec2(0.0, 5.0)], line);
+    resp.clicked()
+}
+
 fn new_divider(ui: &mut egui::Ui) {
     ui.add_space(8.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.0), Sense::hover());

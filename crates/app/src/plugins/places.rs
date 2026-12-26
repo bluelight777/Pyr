@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Key, Rect, RichText, Stroke, pos2, vec2};
 use pyr_engine::Engine;
+use pyr_engine::notes::Note;
 use pyr_engine::state::{AppState, ServerView};
 use pyr_proto::control::{Channel, ChannelId, Message};
 use serde_json::{Value, json};
@@ -23,20 +24,13 @@ struct ForThem {
 }
 
 impl Hands for ForThem {
-    fn sound(&self) {
-        self.engine.shared.play(pyr_engine::sfx::Sound::Message);
+    fn rings(&self, note: Note) {
+        self.engine.shared.rings(note);
     }
 
     fn ping(&self, name: &str, text: &str) {
-        self.sound();
-        let dnd = {
-            let mut st = self.engine.shared.state.write();
-            st.toast(format!("{name}: {text}"), false);
-            st.settings.dnd
-        };
-        if !dnd && !self.engine.shared.window_in_front() {
-            crate::tray::notify(name, text);
-        }
+        self.engine.shared.state.write().toast(format!("{name}: {text}"), false);
+        self.rings(Note { server: String::new(), channel: None, title: name.into(), text: text.into(), bare: text.into(), to_me: true });
         self.repaint();
     }
 
@@ -99,7 +93,7 @@ impl PyrApp {
         if hears != self.pings_heard {
             self.pings_heard = hears;
             let to = self.plugins.scripts.pinged().filter(|_| hears);
-            *self.engine.shared.ping_to.lock() = to.map(|f| Box::new(f) as Box<dyn Fn(Value) -> bool + Send + Sync>);
+            *self.engine.shared.ping_to.lock() = to.map(|f| Box::new(f) as Box<dyn Fn(Value, Note) -> bool + Send + Sync>);
         }
     }
 

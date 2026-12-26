@@ -244,6 +244,9 @@ pub struct Settings {
     pub close_to_tray: bool,
     /// The one-time notice that Pyr is still running by the clock has been shown.
     pub tray_note_seen: bool,
+    /// A message that pings me shows on my desktop too while Pyr's window isn't in front (0.17.1; see `notes`), and whether what it says does.
+    pub notices: bool,
+    pub notices_say: bool,
     /// Notification sounds (messages, people joining voice, streams).
     pub sounds: bool,
     pub sound_volume: f32,
@@ -513,6 +516,8 @@ impl Default for Settings {
             start_hidden: true,
             close_to_tray: true,
             tray_note_seen: false,
+            notices: true,
+            notices_say: true,
             sounds: true,
             sound_volume: 0.7,
             games_volume: 1.0,

@@ -102,6 +102,9 @@ mod tray {
         false
     }
     pub fn notify(_title: &str, _text: &str) {}
+    pub fn clicked_note() -> Option<(String, pyr_proto::control::ChannelId)> {
+        None
+    }
     pub fn hide_main() {}
     pub fn prepare_exit() {}
 }
@@ -344,6 +347,9 @@ fn main() -> eframe::Result<()> {
                                 // (0.16.25) A server here that runs a newer Pyr: a release is out.
                                 let u = updater.clone();
                                 engine.on_newer_pyr(move |version| u.heard_of(version));
+                                // (0.17.1) Somebody's written, and Pyr's window isn't in front.
+                                let by = Arc::downgrade(&engine);
+                                engine.on_note(move |note| show_note(&by, note));
                                 *slot = Some((engine.clone(), updater.clone()));
                                 (engine, updater)
                             }
@@ -355,6 +361,9 @@ fn main() -> eframe::Result<()> {
                         // while it's hidden in the tray or minimized (see Engine::set_focus_probe).
                         #[cfg(windows)]
                         engine.set_focus_probe(tray::window_in_front);
+                        // (And on Linux what it last said to the window itself: on another workspace that's drawn no frame to hear of it in.)
+                        #[cfg(target_os = "linux")]
+                        engine.set_focus_probe(eframe::focus::is);
                         // Writes what Pyr was doing to the log if its window ever stops
                         // responding.
                         watchdog::start(engine.clone());
@@ -498,6 +507,23 @@ fn ping_update(engine: &Engine, version: &str) {
     engine.desktop_note(&format!("Pyr {version} is out"), "Click Update at the top of Pyr's window. Pyr restarts and puts you back where you were.");
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = version;
+}
+
+/// (0.17.1) What the engine has to say on the desktop (see its `notes`), by the system's own notices.
+fn show_note(engine: &std::sync::Weak<Engine>, note: pyr_engine::notes::Note) {
+    #[cfg(debug_assertions)]
+    tracing::info!("on the desktop: {} | {}", note.title, note.text);
+    #[cfg(windows)]
+    {
+        let _ = engine;
+        tray::tell_note(note);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(e) = engine.upgrade() {
+        e.desktop_note(&note.title, &note.text);
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = (engine, note);
 }
 
 #[cfg(not(debug_assertions))]

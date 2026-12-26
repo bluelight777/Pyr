@@ -15,6 +15,7 @@ use crate::Shared;
 use crate::call::CallEvent;
 use crate::config::ServerEntry;
 use crate::net::{self, Fatal};
+use crate::notes::Note;
 use crate::state::{AppState, ConnStatus, IncomingCall, RingState, ServerView};
 
 /// How long a request asked while reconnecting waits for the connection to come back.
@@ -388,6 +389,10 @@ fn apply_ready(shared: &Shared, key: &str, ready: Event, invisible: bool) {
     let server_muted = st.muted_servers.contains(key);
     let muted_channels: std::collections::HashSet<ChannelId> = st.muted_channels.iter().filter(|(k, _)| k == key).map(|(_, c)| *c).collect();
     let blocked = st.blocked.clone();
+    let (pings, several) = (st.shown(key).pings, st.servers.len() > 1);
+    let (reads, active) = (shared.reads(st.at_the_pc()), shared.active_view.lock().clone());
+    // (Whether there's been a connection here since Pyr began: `s.info` is what the first one brings.)
+    let first = st.server(key).is_none_or(|s| s.me.is_none());
     let s = match st.server_mut(key) {
         Some(s) => s,
         None => {
@@ -488,15 +493,52 @@ fn apply_ready(shared: &Shared, key: &str, ready: Event, invisible: bool) {
     s.mentions.retain(|id, _| known.contains(id));
     s.new_since.retain(|id, _| known.contains(id));
     s.logs.retain(|id, _| known.contains(id));
+    s.heard.retain(|id, _| known.contains(id));
     // History may have changed while we were away; reload lazily.
     for log in s.logs.values_mut() {
         log.loaded = false;
     }
+    // (0.17.1) What came while the connection was down: a server that started again for its update, a laptop that slept, a line that dropped for a moment. Nobody's told
+    // of those one by one, so they showed as unread and that was all: they ping together now.
+    let open = active.filter(|(k, _)| k == key && reads).map(|(_, c)| c);
+    let news: Vec<(ChannelId, UserId)> = s
+        .caught_up(first)
+        .into_iter()
+        .filter(|(c, from)| *from != my_uid && !blocked.contains(from) && !muted_channels.contains(c) && open != Some(*c) && s.unread.contains(c))
+        // (Whether one of them mentions me isn't known here: it's as with a message that doesn't.)
+        .filter(|(c, _)| s.is_private(*c) || !server_muted && pings.for_message(false))
+        .collect();
+    let missed = news.first().map(|(_, from)| {
+        let private: Vec<&(ChannelId, UserId)> = news.iter().filter(|(c, _)| s.is_private(*c)).collect();
+        let people: Vec<String> = private.iter().map(|(c, from)| called(s, *c, &my_uid, several).unwrap_or_else(|| s.member_name(from))).collect();
+        let places: Vec<String> = news.iter().filter(|(c, _)| !s.is_private(*c)).filter_map(|(c, _)| called(s, *c, &my_uid, several)).collect();
+        let to = private.first().map_or(news[0].0, |(c, _)| *c);
+        let channel = if private.is_empty() { s.channel(to).map(|c| c.name.clone()).unwrap_or_default() } else { String::new() };
+        let told = serde_json::json!({ "from": s.member_name(private.first().map_or(from, |(_, from)| from)), "server": s.info.name, "channel": channel, "mention": !private.is_empty(), "dm": !private.is_empty() });
+        (told, Note::missed(key, to, &people, &places))
+    });
     drop(st);
     for (c, id) in marks {
         shared.mark_read(key, c, id, false);
     }
+    if let Some((told, note)) = missed {
+        shared.pinged(told, note);
+    }
     (shared.repaint)();
+}
+
+/// What a conversation's called where somebody's message in it is told of (none: a direct message, which goes by who wrote). `several`: I'm on more servers
+/// than this.
+fn called(s: &ServerView, cid: ChannelId, my_uid: &str, several: bool) -> Option<String> {
+    if s.dm(cid).is_some() {
+        return None;
+    }
+    if let Some(g) = s.group(cid) {
+        return Some(s.group_name(g, my_uid));
+    }
+    let c = s.channel(cid);
+    let name = c.map_or_else(|| s.name.clone(), |c| if c.kind == ChannelKind::Voice { c.name.clone() } else { format!("#{}", c.name) });
+    Some(if several && c.is_some() { format!("{name} ({})", s.name) } else { name })
 }
 
 /// What Pyr says when the server moved me to its AFK channel, `place`, after `mins` minutes away.
@@ -543,8 +585,10 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
     let mut friend_note: Option<(String, UserId)> = None;
     let mut friend_done: Option<UserId> = None;
     let mut ding = false;
-    // A message that pings me: whose it is and where (a plugin may keep it quiet: `Shared::pinged`).
-    let mut pinged: Option<serde_json::Value> = None;
+    // A message that pings me: whose it is and where (a plugin may keep it quiet: `Shared::pinged`), and what the desktop says of it.
+    let mut pinged: Option<(serde_json::Value, Note)> = None;
+    // Something else that does: somebody would like to be friends, or have me with them in a voice channel.
+    let mut asks: Option<Note> = None;
     // Read up to here (channel, message, save now): what came while you were looking at it.
     let mut read_upto: Option<(ChannelId, MessageId, bool)> = None;
     // A channel's first unread message (see `mark_read_before`).
@@ -578,6 +622,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
             st.muted_channels.iter().filter(|(k, _)| k == key).map(|(_, c)| *c).collect();
         let blocked = st.blocked.clone();
         let pings = st.shown(key).pings;
+        let (at_the_pc, several) = (st.at_the_pc(), st.servers.len() > 1);
         let Some(s) = st.server_mut(key) else { return };
         match ev {
             // Invited to a table (not by someone I've blocked): again from them to the same
@@ -602,7 +647,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 // stays, with Accept and Ignore, until it's answered.)
                 if kind == Some(RelationKind::Incoming) && before != Some(RelationKind::Incoming) && !blocked.contains(&user_id) {
                     friend_note = Some((format!("{who} sent you a friend request."), user_id.clone()));
-                    ding = true;
+                    asks = Some(Note::asks(key, who.clone(), "Sent you a friend request.".into()));
                 }
                 if before == Some(RelationKind::Incoming) && kind != Some(RelationKind::Incoming) {
                     friend_done = Some(user_id.clone());
@@ -615,6 +660,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 // From someone I blocked: kept (shown folded away), but no ping or unread.
                 let cid = message.channel_id;
                 let _ = nonce;
+                s.hears(cid, message.id);
                 if let Some(log) = s.logs.get_mut(&cid) {
                     if log.loaded {
                         log.upsert(message);
@@ -631,15 +677,18 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 let mine = message.author == my_uid;
                 let mid = message.id;
                 let author = message.author.clone();
+                let told = (!mine).then(|| message.clone());
                 log.upsert(message);
+                s.hears(cid, mid);
                 // (They've written it: "Ann is typing…" stayed under her message for eight seconds.)
                 if let Some(t) = s.typing.get_mut(&cid) {
                     t.remove(&author);
                 }
                 let viewing = active.as_ref().map(|(k, c)| k == key && *c == cid).unwrap_or(false);
                 // Open in front of you. Open in a window that's behind another one, minimized or
-                // hidden to the tray doesn't count: that's unread until you come back.
-                let looking = viewing && shared.window_in_front();
+                // hidden to the tray doesn't count: that's unread until you come back. Nor does it
+                // with you away from the PC, or scrolled up to what's older (0.17.1).
+                let looking = viewing && shared.reads(at_the_pc);
                 // A direct message, or a group: like a direct message.
                 let in_dm = s.is_private(cid);
                 if s.dm(cid).is_some() {
@@ -663,7 +712,11 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 // (0.16.25: and what this server pings me for; it's marked unread all the same.)
                 if !mine && !looking && !muted && (in_dm || pings.for_message(mention)) {
                     let channel = if in_dm { String::new() } else { s.channel(cid).map(|c| c.name.clone()).unwrap_or_default() };
-                    pinged = Some(serde_json::json!({ "from": s.member_name(&author), "server": s.info.name, "channel": channel, "mention": mention || in_dm, "dm": in_dm }));
+                    let who = s.member_name(&author);
+                    if let Some(m) = &told {
+                        let note = Note::of(key, m, &who, called(s, cid, &my_uid, several).as_deref(), in_dm, mention);
+                        pinged = Some((serde_json::json!({ "from": who, "server": s.info.name, "channel": channel, "mention": mention || in_dm, "dm": in_dm }), note));
+                    }
                 }
                 if !mine && !looking {
                     if !muted || mention {
@@ -735,6 +788,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 }
             }
             Event::ChannelUpserted { channel } => {
+                s.hears(channel.id, channel.last_message.unwrap_or(0));
                 match s.channels.iter_mut().find(|c| c.id == channel.id) {
                     Some(c) => *c = channel,
                     None => s.channels.push(channel),
@@ -833,8 +887,9 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
             Event::VoiceInvite { channel_id, from } => {
                 if !blocked.contains(&from) && from != my_uid {
                     s.voice_invites.retain(|i| !(i.0 == channel_id && i.1 == from));
+                    let place = s.channel(channel_id).map(|c| c.name.clone()).unwrap_or_default();
+                    asks = Some(Note::asks(key, s.member_name(&from), format!("Invites you to {place}.")));
                     s.voice_invites.push((channel_id, from, Instant::now()));
-                    ding = true;
                 }
             }
             Event::MoveTo { channel_id, by } => moved = Some((channel_id, by)),
@@ -1010,10 +1065,12 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
     if let Some((session, channel_id, s, name, emoji, volume)) = sound {
         shared.sound_played(key, session, channel_id, s, name, emoji, volume);
     }
-    if ding {
+    if let Some(note) = asks {
+        shared.rings(note);
+    } else if ding {
         shared.play(crate::sfx::Sound::Message);
-    } else if let Some(p) = pinged {
-        shared.pinged(p);
+    } else if let Some((p, note)) = pinged {
+        shared.pinged(p, note);
     }
     if afk_elsewhere {
         crate::afk::watch(shared);

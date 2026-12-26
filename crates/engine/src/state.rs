@@ -150,6 +150,9 @@ pub struct ServerView {
     /// Kept after you've read them, until you leave the conversation (or write in it), so you
     /// can see who wrote what you missed.
     pub new_since: HashMap<ChannelId, MessageId>,
+    /// The newest message this Pyr knows of in each conversation here (0.17.1): with the connection back, what's newer came while it was down
+    /// ([`caught_up`](ServerView::caught_up)).
+    pub heard: HashMap<ChannelId, MessageId>,
     /// The invite the Invite dialog shows (None while it's being made; see
     /// `Engine::create_invite`).
     pub invite: Option<MadeInvite>,
@@ -314,6 +317,7 @@ impl ServerView {
             unread: HashSet::new(),
             mentions: HashMap::new(),
             new_since: HashMap::new(),
+            heard: HashMap::new(),
             invite: None,
             invite_error: None,
             invites: None,
@@ -345,6 +349,34 @@ impl ServerView {
 
     pub fn has(&self, feature: &str) -> bool {
         self.features.iter().any(|f| f == feature)
+    }
+
+    /// A message came, or one's known to be there.
+    pub fn hears(&mut self, channel: ChannelId, message: MessageId) {
+        let newest = self.heard.entry(channel).or_default();
+        *newest = (*newest).max(message);
+    }
+
+    /// The connection's made, and what's newest in each conversation is known: where something's come that this Pyr was never told of, with who wrote the
+    /// last of it, the newest first. `first`: there's been no connection since Pyr began, so there's nothing to tell it by.
+    pub(crate) fn caught_up(&mut self, first: bool) -> Vec<(ChannelId, UserId)> {
+        let channels = self.channels.iter().map(|c| (c.id, c.last_message, c.last_from.clone(), false));
+        let dms = self.dms.iter().map(|d| (d.id, d.last_message, d.last_from.clone(), true));
+        let groups = self.groups.iter().map(|g| (g.id, g.last_message, g.last_from.clone(), true));
+        let mut news = Vec::new();
+        for (id, last, from, private) in channels.chain(dms).chain(groups).collect::<Vec<_>>() {
+            let before = self.heard.get(&id).copied();
+            self.hears(id, last.unwrap_or(0));
+            // (A conversation that wasn't there before is news itself. A channel I hadn't seen may be an old one that's been opened to me.)
+            let since = before.or(private.then_some(0));
+            if let (false, Some(last), Some(from), Some(since)) = (first, last, from, since)
+                && last > since
+            {
+                news.push((last, id, from));
+            }
+        }
+        news.sort_unstable_by_key(|n| std::cmp::Reverse(n.0));
+        news.into_iter().map(|(_, id, from)| (id, from)).collect()
     }
 
     /// Whether I may read this server's audit log (it keeps one, and I'm its owner, an admin, or
@@ -828,6 +860,12 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// I'm at my PC as far as Pyr can tell: neither away, nor AFK by my key. (What comes in while I'm not is unread, whatever's open: it was read by nobody, with not
+    /// a sound, and gone from the taskbar by the time they were back.)
+    pub fn at_the_pc(&self) -> bool {
+        !self.my_away && !self.my_afk
+    }
+
     /// I'm AFK, by my AFK key (0.16.22): here, or as a server says from another PC of mine.
     pub fn i_am_afk(&self) -> bool {
         self.my_afk || self.servers.iter().any(|s| s.status.is_connected() && s.me.as_ref().is_some_and(|m| m.afk && m.online))

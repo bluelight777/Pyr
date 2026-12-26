@@ -253,7 +253,7 @@ impl PyrApp {
                     ui.close();
                 }
                 if crate::menu::danger_item(ui, crate::icons::close, format!("Close {name}")).clicked() {
-                    self.plugins.programs.close(&id);
+                    self.plugins.close_program(&id);
                     ui.close();
                 }
             });
@@ -295,7 +295,7 @@ impl PyrApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let close = if hung { format!("End {name}: it isn't responding") } else { format!("Close {name}") };
                             if ui.button("Close").on_hover_text(close).clicked() {
-                                self.plugins.programs.close(id);
+                                self.plugins.close_program(id);
                             }
                             if cfg!(windows) {
                                 if popped {

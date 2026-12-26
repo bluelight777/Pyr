@@ -1071,7 +1071,7 @@ impl PyrApp {
     /// the pointer nor the keyboard (a message being written stays in its box, sent by nobody), and nobody's reading it.
     fn compact_leaving(&mut self, ui: &mut egui::Ui, area: Rect, dx: f32, page: Page, st: &AppState, acts: &mut Vec<Act>) {
         let now = self.compact_put(self.compact.left.clone());
-        let active = self.ui.active_view.clone();
+        let (active, reads) = (self.ui.active_view.clone(), self.ui.reads);
         let heard = ui.input_mut(|i| std::mem::take(&mut i.events));
         let typing = ui.memory(|m| m.focused());
         let mut asks = Vec::new();
@@ -1081,7 +1081,7 @@ impl PyrApp {
         if typing.is_none() {
             ui.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
         }
-        self.ui.active_view = active;
+        (self.ui.active_view, self.ui.reads) = (active, reads);
         self.compact_put(now);
         // (What it's noted as asked for is asked: what was said before, say.)
         acts.extend(asks.into_iter().filter(|a| !matches!(a, Act::SetActive { .. } | Act::ClearActive)));

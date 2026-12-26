@@ -37,6 +37,14 @@ const CARD_H: f32 = 372.0;
 const COVER_H: f32 = 124.0;
 const GAP: f32 = 18.0;
 
+/// How the line across the top may go: how big its letters are, and in how many lines.
+fn lines_of(small: bool) -> &'static [(f32, usize)] {
+    if small { &[(16.0, 1), (14.5, 1), (13.5, 2)] } else { &[(16.0, 1), (14.5, 1)] }
+}
+
+/// What's said of ours that were made in the Studio, till they've a new version of their own to say it in. (Two versions of one don't play together, so it isn't given one for its words alone.)
+const SAID: &[(&str, &str)] = &[("trivia-night", "Ten questions, the whole call, one winner. Be right, be quick, and gloat. Or warm up on your own.")];
+
 /// A cover of ours, by whose it is.
 pub(super) fn cover_of(id: &str) -> Option<&'static [u8]> {
     OURS.iter().find(|o| o.0 == id).map(|o| o.2 as &[u8])
@@ -79,7 +87,7 @@ impl App {
         match self {
             App::Casino => CASINO_SUMMARY,
             App::Program(e) => &e.summary,
-            App::Made(m) => &m.manifest.summary,
+            App::Made(m) => SAID.iter().find(|s| s.0 == m.id && m.manifest.version == "1.0").map_or(&m.manifest.summary, |s| s.1),
         }
     }
 
@@ -587,7 +595,8 @@ impl PyrApp {
         }
         p.add(m);
         p.rect_stroke(r, theme::r(16), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
-        let small = h < 224.0;
+        // (Smaller, and its line in two if it has to be, till there's the room for all of it one under the other.)
+        let small = h < 240.0;
         let x = r.left() + 28.0;
         let g = p.layout_no_wrap("Featured".into(), theme::bold_font(13.0), theme::on_ember());
         let b = Rect::from_min_size(pos2(x, r.top() + if small { 18.0 } else { 26.0 }), g.size() + vec2(18.0, 8.0));
@@ -599,8 +608,8 @@ impl PyrApp {
         p.text(pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.34), Align2::LEFT_CENTER, a.name(), theme::bold_font(if small { 25.0 } else { 31.0 }), Color32::WHITE);
         byline(ui, pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.82), &format!("{} · {}", if a.game() { "Game" } else { "Tool" }, a.author()), 14.5, Color32::from_gray(205), is_ours(a.author()), w * 0.56 - 80.0);
         // (Whole, where a letter's wide or the window's narrow: smaller, rather than cut short.)
-        let line = |size: f32| few_lines(ui, LINE, theme::font(size), light, (w * 0.56).min(660.0), 1);
-        let about = [16.0, 14.5].into_iter().map(line).find(|g| !g.elided).unwrap_or_else(|| line(13.0));
+        let line = |(size, rows): (f32, usize)| few_lines(ui, LINE, theme::font(size), light, (w * 0.56).min(760.0), rows);
+        let about = lines_of(small).iter().copied().map(line).find(|g| !g.elided).unwrap_or_else(|| line((12.5, 2)));
         p.galley(pos2(x, icon.bottom() + if small { 10.0 } else { 16.0 }), about, light);
         let (here, newer) = self.plugins.installed.get(a.id()).map_or((false, false), |p| (true, self.plugins.update_for(p).is_some()));
         let ui = &mut on(ui, r, "featured");
@@ -1267,6 +1276,30 @@ mod tests {
         });
         assert!(seen >= 40, "{seen}");
     }
+
+    /// The line across the top is whole from a window of 900 on, in letters no smaller than the cards', and what's under it is under it: its buttons were over it in some windows, and in others it was cut.
+    #[test]
+    fn the_line_across_the_top_is_whole() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                for w in (760..2_600).step_by(20).map(|w| w as f32) {
+                    let h = (w * 0.19).clamp(206.0, 270.0);
+                    let small = h < 240.0;
+                    let g = lines_of(small).iter().map(|(size, rows)| few_lines(ui, LINE, theme::font(*size), Color32::WHITE, (w * 0.56).min(760.0), *rows)).find(|g| !g.elided).unwrap_or_else(|| panic!("{w}: it's cut"));
+                    // (Where it begins, as it's drawn: under the picture, that's under what's said over it.)
+                    let badge = 8.0 + 16.0;
+                    let from = if small { 18.0 + badge + 10.0 + 52.0 + 10.0 } else { 26.0 + badge + 16.0 + 66.0 + 16.0 };
+                    let buttons = h - if small { 52.0 } else { 70.0 };
+                    assert!(from + g.size().y <= buttons + 1.0, "{w}: it ends at {}, and the buttons begin at {buttons}", from + g.size().y);
+                }
+            });
+        });
+        assert!(SAID.iter().all(|(id, words)| OURS_MADE.contains(id) && words.chars().count() <= 110));
+    }
+
+    const OURS_MADE: &[&str] = &["trivia-night"];
 
     /// The one across the top is drawn as big as its picture is, so it's as big as it's said to be; and the cards' are bigger than a card shows them.
     #[test]
