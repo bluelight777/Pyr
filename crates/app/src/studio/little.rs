@@ -126,11 +126,20 @@ impl PyrApp {
         let mut c = ui.new_child(UiBuilder::new().id_salt("little-chat").max_rect(Rect::from_min_max(chat.min, pos2(chat.right(), chat.bottom() - box_h - 10.0))).layout(Layout::top_down(Align::Min)));
         egui::ScrollArea::vertical().id_salt("little-chat-scroll").auto_shrink([false, false]).stick_to_bottom(true).show(&mut c, |ui| {
             let first = [("Mara", "Game night on Friday?"), ("Theo", "I'm in")].map(|(a, b)| (a.to_string(), b.to_string(), Vec::new()));
-            for (i, (who, text, under)) in first.into_iter().chain(self.studio.tried.chat.iter().cloned()).enumerate() {
+            let since = self.studio.tried.chat.clone();
+            for (i, (who, text, under)) in first.into_iter().chain(since).enumerate() {
                 let row = ui.scope(|ui| {
                     ui.label(RichText::new(&who).font(theme::bold_font(14.0)).color(if who == st.my_name { theme::EMBER2() } else { theme::TEXT() }));
-                    crate::markdown::show(ui, &text, theme::BODY(), &[], &mut |_| None);
-                    if !under.is_empty() {
+                    let poll = crate::polls::of(&text);
+                    if let Some(poll) = &poll {
+                        let me = [st.my_uid.as_str()];
+                        let under: Vec<(&str, &[&str])> = under.iter().map(|e| (e.as_str(), &me[..])).collect();
+                        let m = crate::polls::message(&st.my_uid, &text, &under);
+                        self.poll_card(ui, st, crate::chat::s_of(st, ""), Some(&m), poll, false, &mut Vec::new());
+                    } else {
+                        crate::markdown::show(ui, &text, theme::BODY(), &[], &mut |_| None);
+                    }
+                    if !under.is_empty() && poll.is_none() {
                         ui.horizontal_wrapped(|ui| {
                             for e in &under {
                                 egui::Frame::new().fill(theme::ELEV()).corner_radius(theme::r(7)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {

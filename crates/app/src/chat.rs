@@ -49,7 +49,8 @@ fn day_label(ms: i64) -> String {
 }
 
 fn snippet(s: &str, n: usize) -> String {
-    let one_line: String = s.replace('\n', " ");
+    // (A poll, by what it asks.)
+    let one_line: String = crate::polls::of(s).map_or_else(|| s.replace('\n', " "), |p| format!("📊 {}", p.question));
     if one_line.chars().count() > n { format!("{}…", one_line.chars().take(n).collect::<String>()) } else { one_line }
 }
 
@@ -1049,10 +1050,13 @@ impl PyrApp {
                     Some(f) => self.forwarded(ui, s, f, |app, ui| app.message_body(ui, st, s, m, names, None, acts)),
                     None => self.message_body(ui, st, s, m, names, editing, acts),
                 }
-                if !m.reactions.is_empty() {
+                // (A poll's votes are in the poll.)
+                let poll = crate::polls::of(&m.content).filter(|_| self.ui.editing.as_ref().is_none_or(|(id, _)| *id != m.id));
+                let under: Vec<_> = m.reactions.iter().filter(|r| !poll.as_ref().is_some_and(|p| crate::polls::is_vote(&r.emoji, p))).collect();
+                if !under.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        for r in &m.reactions {
+                        for r in under {
                             let me_in = r.users.iter().any(|u| u == &st.my_uid);
                             let ctx = ui.ctx().clone();
                             let pill = crate::emoji_picker::reaction_pill(ui, &r.emoji, r.users.len(), me_in, &mut |id| {
@@ -1244,7 +1248,9 @@ impl PyrApp {
                 };
                 let gifs = crate::giphy::gif_links(&content);
                 let only_gif = self.only_gif(&content, &gifs);
-                if !shown_text.is_empty() && !only_gif {
+                if let Some(poll) = crate::polls::of(&content) {
+                    self.poll_card(ui, st, s, Some(m), &poll, true, acts);
+                } else if !shown_text.is_empty() && !only_gif {
                     let ctx = ui.ctx().clone();
                     // (Out of `self` while drawn: the emoji lookup borrows it too.)
                     let mut sel = std::mem::take(&mut self.ui.sel);
@@ -1316,7 +1322,9 @@ impl PyrApp {
                 if p.forward.is_some() {
                     crate::forward::forwarded_label(ui);
                 }
-                if !p.content.is_empty() {
+                if let (Some(poll), Some(s)) = (crate::polls::of(&p.content), st.server(key)) {
+                    self.poll_card(ui, st, s, None, &poll, false, acts);
+                } else if !p.content.is_empty() {
                     let ctx = ui.ctx().clone();
                     let k = key.to_string();
                     markdown::show(ui, &p.content, col, &mention_names(s_of(st, key)), &mut |id| self.custom_emoji_tex(&ctx, &k, id));
@@ -2356,7 +2364,10 @@ impl PyrApp {
                 }
                 let gifs = crate::giphy::gif_links(&m.content);
                 let only_gif = self.only_gif(&m.content, &gifs);
-                if !m.content.is_empty() && !only_gif {
+                let poll = crate::polls::of(&m.content);
+                if let Some(poll) = &poll {
+                    self.poll_card(ui, st, s, Some(m), poll, false, &mut Vec::new());
+                } else if !m.content.is_empty() && !only_gif {
                     let ctx = ui.ctx().clone();
                     let names = mention_names(s);
                     markdown::show(ui, &m.content, theme::BODY(), &names, &mut |id| self.custom_emoji_tex(&ctx, &key, id));
@@ -2381,10 +2392,11 @@ impl PyrApp {
                     });
                 }
                 lost_note(ui, m);
-                if !m.reactions.is_empty() {
+                let under: Vec<_> = m.reactions.iter().filter(|r| !poll.as_ref().is_some_and(|p| crate::polls::is_vote(&r.emoji, p))).collect();
+                if !under.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        for r in &m.reactions {
+                        for r in under {
                             let me_in = r.users.iter().any(|u| u == &st.my_uid);
                             let ctx = ui.ctx().clone();
                             let _ = crate::emoji_picker::reaction_pill(ui, &r.emoji, r.users.len(), me_in, &mut |id| {
@@ -2774,7 +2786,7 @@ pub fn mention_names(s: &ServerView) -> Vec<String> {
     v
 }
 
-fn s_of<'a>(st: &'a AppState, key: &str) -> &'a ServerView {
+pub(crate) fn s_of<'a>(st: &'a AppState, key: &str) -> &'a ServerView {
     static EMPTY: std::sync::OnceLock<ServerView> = std::sync::OnceLock::new();
     st.server(key).unwrap_or_else(|| EMPTY.get_or_init(|| ServerView::new(String::new(), String::new(), String::new())))
 }

@@ -532,13 +532,23 @@ impl Laid {
         self.galley.elided
     }
 
+    /// How tall its first line is.
+    pub fn first_line(&self) -> f32 {
+        self.galley.rows.first().map_or(0.0, |r| r.row.size.y)
+    }
+
     /// Drawn with its top left corner at `at`.
     pub fn paint(&self, p: &egui::Painter, at: Pos2) {
+        self.paint_with(p, at, &mut |_| None);
+    }
+
+    /// The same, with a server's own emoji (`custom`: a texture by its file's id).
+    pub fn paint_with(&self, p: &egui::Painter, at: Pos2, custom: &mut dyn FnMut(&str) -> Option<egui::TextureId>) {
         let starts: Vec<usize> = self.found.iter().map(|f| f.0).collect();
         p.galley(at, self.galley.clone(), Color32::WHITE);
         for (r, f) in placed(&self.galley, &starts).into_iter().zip(&self.found) {
             if r.is_positive() {
-                paint(p, r.translate(at.to_vec2()), &f.2, &mut |_| None);
+                paint(p, r.translate(at.to_vec2()), &f.2, custom);
             }
         }
     }

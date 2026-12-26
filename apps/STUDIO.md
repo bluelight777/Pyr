@@ -71,7 +71,7 @@ pyr.button('poll', { icon: 'poll', tip: 'Start a poll' }, () => [
   pyr.action('post', 'Post it'),
 ])
 pyr.on('post', (_, { question, answers }) => {
-  pyr.say(`**${question}**\n` + answers.split(',').map((a, i) => `${i + 1}️⃣ ${a.trim()}`).join('\n'))
+  pyr.say(`📊 **${question}**\n` + answers.split(',').map((a, i) => `${i + 1}️⃣ ${a.trim()}`).join('\n'))
   pyr.close()
 })
 ```
@@ -94,6 +94,9 @@ one that's set as the script starts takes the place of any it had under that nam
 `new Date(pyr.now)` is this PC's own time of day.
 
 `pyr.open("window")` opens its window, if its panel is one. `pyr.close()` closes what's open of it.
+
+A message that goes `📊 **question**`, then a line for each answer after its number (`1️⃣ Friday`, up to nine), is shown as a
+poll, voted on with a press, whoever writes it. Put the numbers under it too (`react`) for those on an older Pyr.
 
 What it can draw: `pyr.heading`, `pyr.text`, `pyr.dim`, `pyr.row(…)`, `pyr.divider()`, `pyr.action(name, label)`,
 `pyr.input(name, hint)`, `pyr.choice(name, ["A", "B"], value)`, `pyr.toggle(name, label, on)`, `pyr.bar(label, value, most)`.

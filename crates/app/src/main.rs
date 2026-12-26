@@ -66,6 +66,7 @@ mod pieces;
 mod place;
 mod play_invites;
 mod plugins;
+mod polls;
 mod props;
 mod quick_voice;
 mod poker;
