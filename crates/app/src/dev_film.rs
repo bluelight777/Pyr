@@ -11,15 +11,16 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Event, UserData, ViewportCommand};
 
-/// A picture on its way to being small: when it was drawn, which part of it's wanted, and all of it.
-type Raw = (f64, [usize; 4], Arc<egui::ColorImage>);
+/// A picture on its way to being small: when it was drawn, which part of it's wanted, all of it, and how many there are of these.
+type Raw = (f64, [usize; 4], Arc<egui::ColorImage>, Arc<AtomicUsize>);
 
 struct Film {
     since: Instant,
     long: Duration,
     part: [usize; 4],
-    /// Asked for and not come yet.
+    /// Asked for and not come yet; and come, and not small yet: each is fourteen megabytes till then.
     due: usize,
+    big: Arc<AtomicUsize>,
     to: mpsc::Sender<Raw>,
 }
 
@@ -49,7 +50,7 @@ pub fn step(ctx: &egui::Context) {
         let _ = std::fs::remove_file(dir.join("go"));
         let n: Vec<f64> = go.split_whitespace().filter_map(|w| w.parse().ok()).collect();
         let [secs, x, y, w, h] = n[..] else { return };
-        kept.film = Some(Film { since: Instant::now(), long: Duration::from_secs_f64(secs), part: [x, y, w, h].map(|v| v as usize), due: 0, to: small(dir.clone()) });
+        kept.film = Some(Film { since: Instant::now(), long: Duration::from_secs_f64(secs), part: [x, y, w, h].map(|v| v as usize), due: 0, big: Arc::default(), to: small(dir.clone()) });
     }
     let Some(film) = &mut kept.film else { return };
     mouse(ctx);
@@ -62,12 +63,16 @@ pub fn step(ctx: &egui::Context) {
     });
     for (t, image) in came {
         film.due = film.due.saturating_sub(1);
-        let _ = film.to.send((t, film.part, image));
+        film.big.fetch_add(1, Ordering::AcqRel);
+        let _ = film.to.send((t, film.part, image, film.big.clone()));
     }
     if film.since.elapsed() < film.long {
         let t = film.since.elapsed().as_secs_f64() * 1000.0;
-        film.due += 1;
-        ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(t)));
+        // (With more of them than can be kept up with, some are left out rather than all the PC's memory taken.)
+        if film.due + film.big.load(Ordering::Acquire) < 48 {
+            film.due += 1;
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(UserData::new(t)));
+        }
         ctx.request_repaint();
     } else if film.due == 0 || film.since.elapsed() > film.long + Duration::from_secs(3) {
         // (Its sender goes with it, and that's the end of the pictures for whoever makes them small.)
@@ -97,12 +102,14 @@ fn small(dir: PathBuf) -> mpsc::Sender<Raw> {
         std::thread::spawn(move || {
             loop {
                 let got = from.lock().ok().and_then(|f| f.recv().ok());
-                let Some((t, [x, y, w, h], image)) = got else { break };
+                let Some((t, [x, y, w, h], image, big)) = got else { break };
                 let (w, h) = (w.min(image.size[0].saturating_sub(x)), h.min(image.size[1].saturating_sub(y)));
                 let mut dots = Vec::with_capacity(w * h * 3);
                 for row in 0..h {
                     dots.extend(image.pixels[(y + row) * image.size[0] + x..][..w].iter().flat_map(|c| [c.r(), c.g(), c.b()]));
                 }
+                drop(image);
+                big.fetch_sub(1, Ordering::AcqRel);
                 let mut jpeg = Vec::new();
                 if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 94).encode(&dots, w as u32, h as u32, image::ExtendedColorType::Rgb8).is_ok()
                     && let Ok(mut d) = done.lock()

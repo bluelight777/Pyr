@@ -36,6 +36,9 @@ The skin's colors are there for its styles too, and change with it: `var(--main)
 `--card-over`, `--line`, `--text`, `--body`, `--muted`, `--ember` (what's to be pressed), `--on-ember` (what's written on that),
 `--good` and `--bad`.
 
+A link (`<a href="https://…">`, or `window.open`) opens in the person's own browser, right after they've pressed it, once Pyr has
+said where it leads and they've said yes. The app stays where it is.
+
 ### Playing together
 
 Everyone in the call who has the app open is in it together:
@@ -94,7 +97,8 @@ one that's set as the script starts takes the place of any it had under that nam
 
 What it can draw: `pyr.heading`, `pyr.text`, `pyr.dim`, `pyr.row(…)`, `pyr.divider()`, `pyr.action(name, label)`,
 `pyr.input(name, hint)`, `pyr.choice(name, ["A", "B"], value)`, `pyr.toggle(name, label, on)`, `pyr.bar(label, value, most)`.
-`pyr.on(name, (value, all) => …)` hears each one, with what's in every box and switch in `all`, and what it returns is drawn in
+What a button opens can be typed in at once, and Enter goes on to the next box.
+`pyr.on(name, (value, all) => …)` hears each one (a box, at Enter), with what's in every box and switch in `all`, and what it returns is drawn in
 place of what was there. `pyr.on("*", (value, all, name) => …)` hears those that nothing else does: names made up as it draws.
 A name is letters, digits and dashes.
 
