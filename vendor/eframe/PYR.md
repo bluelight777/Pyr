@@ -86,6 +86,9 @@ show it, all the time. Now:
 - **The mouse's own motion isn't listened to** (`DeviceEvents::Never`): a gaming mouse reports it a
   thousand times a second and more, to whatever program has the focus, and each had the window laid out
   again, wherever the pointer was. The pointer over the window is heard of as ever.
+- **A window being moved isn't laid out for each step** (`Redraws::moved`, 0.17.1): it looks the same
+  wherever it is, and Windows waits for each step to be seen to, so the window trailed behind the mouse.
+  The app's run once, 60 ms after the last step.
 
 `redraws.rs` is apart from winit, with tests of its own: Pyr's app has them among its own tests
 (`eframes_redraws` in crates/app/src/main.rs), since Cargo won't run a vendored crate's.
