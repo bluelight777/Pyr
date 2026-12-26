@@ -20,6 +20,8 @@ use super::addon::{AddOn, Handle, Place, Request, Response, Timer, Widget};
 
 /// How long the thread waits for a plugin's answer: a ping's sound waits that long at most.
 const PATIENCE: Duration = Duration::from_millis(1200);
+/// How many messages one may have read to it before it's done with the first of them.
+const BEHIND: usize = 6;
 /// The most timers one may have, and the soonest one rings (ms): a plugin that wakes itself again and again leaves the PC be.
 const TIMERS: usize = 20;
 const SOONEST: i64 = 1000;
@@ -119,11 +121,7 @@ fn watch(from: mpsc::Receiver<Word>, mut w: Watch) {
         match from.recv_timeout(Duration::from_millis(most as u64)) {
             Ok(Word::On(on)) => w.these(on),
             Ok(Word::Ping(p)) => w.ping(&p),
-            Ok(Word::Message(place, m)) => {
-                for o in w.on.clone().iter().filter(|o| o.hears("message")) {
-                    w.ask(o, Request::Message { message: m.clone() }, place.clone());
-                }
-            }
+            Ok(Word::Message(place, m)) => w.message(&place, &m),
             Ok(Word::Answered(id, r)) => {
                 if let Some(o) = w.on.iter().find(|o| o.id == id).cloned() {
                     w.took(&o, &r, false);
@@ -170,6 +168,16 @@ impl Watch {
                 None
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => None,
+        }
+    }
+
+    /// A message, for those that read them. It isn't waited for what they make of it: a ping that comes behind it is to sound at once. (With one that's slow over each,
+    /// in a busy channel, pings came half a minute late.) One that's at a few of them yet misses what's said meanwhile.
+    fn message(&mut self, place: &Place, m: &Value) {
+        for o in self.on.clone().iter().filter(|o| o.hears("message")) {
+            if self.late.iter().filter(|(l, ..)| l.id == o.id).count() < BEHIND {
+                self.late.push((o.clone(), o.addon.ask(Request::Message { message: m.clone() }, place.clone()), false));
+            }
         }
     }
 
@@ -964,6 +972,26 @@ mod tests {
         s.reads("camp", 2, log(5), &place);
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(heard.0.lock().len(), 2, "another channel's opened: what's there isn't news");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Behind a busy channel read by one that's slow over each message, a ping sounds at once; and that one isn't given more than it can get through. (Each was waited for,
+    /// and pings came half a minute late.)
+    #[test]
+    fn a_ping_doesnt_wait_for_whats_read() {
+        let dir = super::super::library::temp_dir("scripts-behind");
+        let heard = Arc::new(Heard::default());
+        let mut s = Scripts::default();
+        s.hands(heard.clone());
+        s.turn_on(on(&dir, "slow", "Slow", &["messages"], "let x = 0; pyr.on('message', m => { for (let i = 0; i < 300_000; i++) x += i % 7; pyr.toast(m.text) })"));
+        s.turn_on(on(&dir, "quiet", "Quiet", &["pings"], "pyr.on('ping', () => {})"));
+        let place = Place { channel: "general".into(), ..Default::default() };
+        s.reads_from("camp", 1, 0);
+        s.reads("camp", 1, (1..=40).map(|i| (i, json!({ "id": i, "text": i.to_string() }))), &place);
+        let t = Instant::now();
+        assert!(s.pinged().unwrap()(json!({ "from": "Gonz", "mention": true })));
+        wait("its sound", || (!heard.0.lock().is_empty()).then_some(()));
+        assert!(t.elapsed() < PATIENCE, "{:?}", t.elapsed());
         let _ = std::fs::remove_dir_all(dir);
     }
 

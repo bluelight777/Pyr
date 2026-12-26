@@ -3,6 +3,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, pos2, vec2};
 use parking_lot::Mutex;
@@ -26,6 +27,8 @@ pub struct OpenApp {
     plays: Option<String>,
     /// (None: its files are being read.)
     running: Option<Running>,
+    /// Since when it's been asked for what it has yet to save: its new version's here.
+    leaving: Option<Instant>,
     wrong: Option<String>,
 }
 
@@ -131,7 +134,7 @@ impl PyrApp {
             came.lock().push((its, r));
             ctx.request_repaint();
         });
-        self.apps.open.push(OpenApp { id, manifest, called, plays: None, running: None, wrong: None });
+        self.apps.open.push(OpenApp { id, manifest, called, plays: None, running: None, leaving: None, wrong: None });
     }
 
     pub(crate) fn show_made(&mut self, id: &str) {
@@ -156,7 +159,15 @@ impl PyrApp {
 
     /// Its new version's here: if the one before is open, that's closed and this one's opened, and Pyr goes on showing what it shows.
     fn open_anew(&mut self, ctx: &egui::Context, st: &AppState, id: &str) {
-        if self.apps.get(id).is_none() {
+        let Some(a) = self.apps.open.iter_mut().find(|a| a.id == id) else { return };
+        // (It's asked first for what it has yet to save, and stays till it has said it: opened over it at once, the new one began with what had been saved before.)
+        if let (Some(r), None) = (&mut a.running, a.leaving) {
+            r.leave();
+            a.leaving = Some(Instant::now());
+        }
+        if a.running.as_ref().is_some_and(|r| !r.has_left()) && a.leaving.is_some_and(|t| t.elapsed() < Duration::from_millis(600)) {
+            self.apps.installed.push(id.to_string());
+            ctx.request_repaint_after(Duration::from_millis(15));
             return;
         }
         let shows = (self.ui.plugins_open, self.ui.home, self.plugins.program_page.clone());
@@ -310,11 +321,22 @@ impl PyrApp {
                 let area = ui.max_rect();
                 let Some(a) = self.apps.open.iter_mut().find(|a| a.id == id) else { return };
                 let over = a.wrong.clone().or(a.running.as_ref().and_then(|r| r.over.clone()));
+                // (Its files aren't as they came, and the Library has them: got again, with what it saved as it was.)
+                let mend = a.running.is_none() && !trying && self.plugins.library.as_ref().is_some_and(|l| l.find_made(id).is_some());
                 match (&mut a.running, over) {
                     (_, Some(why)) => {
-                        ui.painter().text(area.center() - vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, format!("{name} stopped: {why}"), theme::font(15.0), theme::MUTED());
+                        let words = if mend { format!("{name} can't be opened: {why}") } else { format!("{name} stopped: {why}") };
+                        ui.painter().text(area.center() - vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, words, theme::font(15.0), theme::MUTED());
                         let b = Rect::from_center_size(area.center() + vec2(0.0, 14.0), vec2(128.0, 34.0));
-                        again |= ui.put(b, theme::primary_button("Start it again")).clicked();
+                        if self.plugins.progress(&format!("{MADE}{id}")).is_some() {
+                            crate::films::spinner(ui, b.center(), 14.0);
+                        } else if mend {
+                            if ui.put(b, theme::primary_button("Get it again")).clicked() {
+                                self.plugins.again_made(id);
+                            }
+                        } else {
+                            again |= ui.put(b, theme::primary_button("Start it again")).clicked();
+                        }
                     }
                     (Some(r), None) => {
                         r.on_its_own_page(ui.ctx());

@@ -784,6 +784,8 @@ pub struct AppState {
     /// What I sent in to the Pyr Library and where each stands (`Engine::my_submissions`):
     /// none until asked, then the list or why it couldn't be had.
     pub my_submissions: Option<Result<Vec<pyr_proto::control::SubmissionEntry>, String>>,
+    /// The last list of them that came: asking again may fail, and what was known is known all the same.
+    pub my_last_submissions: Option<Vec<pyr_proto::control::SubmissionEntry>>,
     /// Plugins sent in to servers I own (fetched when looked at), by server key; and the files
     /// of the ones opened, by (server key, id).
     pub submissions: HashMap<String, Vec<pyr_proto::control::SubmissionEntry>>,

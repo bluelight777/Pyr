@@ -186,13 +186,31 @@ pub async fn pre_login(
         }
         let mut exporter = [0u8; 32];
         conn.export_keying_material(&mut exporter, crypto::SUBMISSION_EXPORTER_LABEL, b"").map_err(|_| anyhow!("TLS exporter unavailable"))?;
-        for (i, req) in requests(&nonce, &exporter).into_iter().enumerate() {
-            send.write_all(&framing::encode(&ClientFrame { id: i as u64 + 1, req })).await?;
-        }
-        let reply: ServerFrame = tokio::time::timeout(Duration::from_secs(120), crate::net::read_frame(&mut recv))
-            .await
-            .map_err(|_| anyhow!("{who} didn't answer"))??
-            .ok_or_else(|| anyhow!("{who} closed the connection"))?;
+        let frames = requests(&nonce, &exporter);
+        let gone = async {
+            for (i, req) in frames.into_iter().enumerate() {
+                send.write_all(&framing::encode(&ClientFrame { id: i as u64 + 1, req })).await?;
+            }
+            Ok::<(), anyhow::Error>(())
+        };
+        // (The answer's listened for from the start: something big may be turned down before all of it's gone, and why was lost with the line it was said on.)
+        let mut answer = std::pin::pin!(crate::net::read_frame::<ServerFrame>(&mut recv));
+        let early = tokio::select! {
+            biased;
+            r = &mut answer => Some(r),
+            g = gone => match g {
+                Ok(()) => None,
+                Err(e) => match tokio::time::timeout(Duration::from_secs(3), &mut answer).await {
+                    Ok(Ok(Some(r))) => Some(Ok(Some(r))),
+                    _ => return Err(e),
+                },
+            },
+        };
+        let reply = match early {
+            Some(r) => r?,
+            None => tokio::time::timeout(Duration::from_secs(120), &mut answer).await.map_err(|_| anyhow!("{who} didn't answer"))??,
+        };
+        let reply: ServerFrame = reply.ok_or_else(|| anyhow!("{who} closed the connection"))?;
         match reply.ev {
             Event::Error { message, .. } => bail!("{message}"),
             ev => Ok(ev),

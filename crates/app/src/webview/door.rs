@@ -128,6 +128,20 @@ impl Door {
         self.port
     }
 
+    /// Whether its page is there to hear anything: a line that's been closed says so.
+    pub fn hears(&self) -> bool {
+        let mut ears = self.inside.ears.lock();
+        let there = ears.0.as_ref().is_some_and(|s| {
+            let more = s.set_nonblocking(true).and_then(|()| s.peek(&mut [0]));
+            let _ = s.set_nonblocking(false);
+            matches!(more, Ok(1..)) || matches!(more, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        });
+        if !there {
+            ears.0 = None;
+        }
+        there
+    }
+
     /// Has a line of the page's own language run in it (once it's there, if it isn't yet).
     pub fn tell(&self, line: &str) {
         let line = format!("data: {}\n\n", serde_json::Value::from(line));

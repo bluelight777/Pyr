@@ -66,8 +66,8 @@ pub struct Now {
     pub ask: Option<Ask>,
     /// Since when they've had it before them.
     pub ask_shown: Option<Instant>,
-    /// What they said, and to what.
-    answer: Option<(Ask, bool)>,
+    /// What they said, and to what, and when.
+    answer: Option<(Ask, bool, Instant)>,
     /// A file changed, and it hasn't run since.
     changed: Option<Instant>,
     /// Which start this is, and which it last came to: while they differ, it's on its way.
@@ -97,10 +97,37 @@ pub struct Stage {
     pub door: Mutex<Option<door::Door>>,
 }
 
+/// What listening for a moment came to.
+#[derive(Debug, PartialEq)]
+enum Heard {
+    Words(String),
+    Nothing,
+    /// Whoever listened isn't there any more.
+    Gone,
+}
+
+/// What's been said next, if that's before `till`. (`here`: whether whoever listens still is. It's asked with nothing held: the window looks at the words too, in
+/// the middle of a frame.)
+fn hear(words: &Mutex<VecDeque<String>>, said: &Condvar, till: Instant, here: &dyn Fn() -> bool) -> Heard {
+    let any = {
+        let mut w = words.lock();
+        if w.is_empty() {
+            said.wait_until(&mut w, till);
+        }
+        !w.is_empty()
+    };
+    // (An AI that's gone meanwhile leaves them to whoever comes next.)
+    if !here() {
+        return Heard::Gone;
+    }
+    words.lock().pop_front().filter(|_| any).map_or(Heard::Nothing, Heard::Words)
+}
+
 impl Stage {
     /// (`about`: what's known of it, read before by whoever may wait for the disk.)
     pub fn open(ctx: &egui::Context, project: Project, about: About, around: Around, place: Place) -> Arc<Stage> {
         let saves = project.dir.with_extension("saves.json");
+        let unheard = about.unheard.iter().cloned().collect();
         let s = Arc::new(Stage {
             ctx: ctx.clone(),
             saves,
@@ -129,7 +156,7 @@ impl Stage {
                 size: UNSEEN,
                 turn: 1,
             }),
-            words: Mutex::default(),
+            words: Mutex::new(unheard),
             said: Condvar::new(),
             answered: Condvar::new(),
             door: Mutex::new(None),
@@ -183,7 +210,7 @@ impl Stage {
             project.again();
             let looked = project.look();
             let its = project.files().unwrap_or_default();
-            let files = project.all().unwrap_or_default();
+            let files = project.most_of_it();
             let (can_go_back, can_go_on) = (!project.ways_back().is_empty(), project.can_go_on());
             let trying = (project.sort == Sort::Plugin).then(|| {
                 let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
@@ -261,18 +288,41 @@ impl Stage {
         });
     }
 
-    /// Takes a file out of it. (As it was is kept first: Undo has it back.)
+    /// Takes a file out of it. (As it was is kept first: Undo has it back. What there's no keeping, a film say, goes all the same.)
     pub fn take_out(self: &Arc<Self>, path: String) {
+        let me = self.clone();
         self.change(move |p| {
-            p.keep()?;
-            p.remove(&path)
+            let kept = p.keep();
+            p.remove(&path)?;
+            let undo = match kept {
+                Ok(()) => " Undo, under Say it, has it back.",
+                Err(e) => {
+                    tracing::info!("the Studio couldn't keep a way back: {e:#}");
+                    ""
+                }
+            };
+            me.now.lock().asked.push(Asked::Done(format!("{path} is out.{undo}")));
+            Ok(())
         });
     }
 
-    /// Puts a file in it. (Over another of its name, that's kept first.)
-    pub fn put_in(self: &Arc<Self>, name: String, bytes: impl FnOnce() -> Result<Vec<u8>> + Send + 'static) {
+    /// Puts a file in it, in place of the one of its name (that's kept first). `own`: what it's called on the PC; `its`: what it can be called here. Where that's
+    /// another name, the same file again goes where it went before, and a different one that comes to the same name gets one of its own.
+    pub fn put_in(self: &Arc<Self>, own: &str, its: String, bytes: impl FnOnce() -> Result<Vec<u8>> + Send + 'static) {
+        let (me, own) = (self.clone(), own.to_string());
         self.change(move |p| {
             let bytes = bytes()?;
+            let name = if own == its {
+                its
+            } else {
+                let before = me.now.lock().about.names.get(&own).cloned();
+                let name = before.unwrap_or_else(|| free_name(&its, |n| p.read(n).is_ok()));
+                let mut n = me.now.lock();
+                if n.about.names.insert(own, name.clone()).is_none() {
+                    me.keep_about(&n);
+                }
+                name
+            };
             if p.read(&name).is_ok_and(|was| was != bytes) {
                 p.keep()?;
             }
@@ -328,7 +378,12 @@ impl Stage {
         if text.is_empty() {
             return;
         }
-        self.line(&mut self.now.lock(), Who::Me, text.to_string());
+        {
+            let mut n = self.now.lock();
+            // (Till one has heard it: the project may be left before there is one.)
+            n.about.unheard.push(text.to_string());
+            self.line(&mut n, Who::Me, text.to_string());
+        }
         self.words.lock().push_back(text.to_string());
         self.said.notify_all();
     }
@@ -360,7 +415,7 @@ impl Stage {
         let what: Vec<&str> = ask.uses.iter().map(|u| can_of(u).map_or(u.as_str(), |c| c.label)).collect();
         let what = if what.is_empty() { ask.sites.join(", ") } else { what.join(", ") };
         self.line(&mut n, Who::Me, format!("{}: {what}", if yes { "Yes" } else { "No" }));
-        n.answer = Some((ask, yes));
+        n.answer = Some((ask, yes, Instant::now()));
         self.answered.notify_all();
     }
 
@@ -547,41 +602,44 @@ impl door::Studio for Through {
         let till = Instant::now() + most;
         loop {
             let s = self.stage().ok()?;
-            let mut w = s.words.lock();
-            // (An AI that's gone meanwhile leaves them to whoever comes next.)
-            if !here() {
-                return None;
-            }
-            if let Some(t) = w.pop_front() {
-                drop(w);
-                // (As it is now, to come back to.)
-                let p = s.now.lock().project.clone();
-                if let Err(e) = p.keep() {
-                    tracing::warn!("the Studio couldn't keep a way back: {e:#}");
-                }
-                return Some(t);
-            }
             // (A little at a time: the window may let go of the project meanwhile.)
-            s.said.wait_until(&mut w, till.min(Instant::now() + Duration::from_millis(500)));
-            if Instant::now() >= till && w.is_empty() {
-                return None;
+            match hear(&s.words, &s.said, till.min(Instant::now() + Duration::from_millis(500)), here) {
+                Heard::Gone => return None,
+                Heard::Words(t) => {
+                    let p = {
+                        let mut n = s.now.lock();
+                        if let Some(i) = n.about.unheard.iter().position(|u| *u == t) {
+                            n.about.unheard.remove(i);
+                            s.keep_about(&n);
+                        }
+                        n.project.clone()
+                    };
+                    // (As it is now, to come back to.)
+                    if let Err(e) = p.keep() {
+                        tracing::warn!("the Studio couldn't keep a way back: {e:#}");
+                    }
+                    return Some(t);
+                }
+                Heard::Nothing if Instant::now() >= till => return None,
+                Heard::Nothing => {}
             }
         }
     }
 
-    fn may_use(&self, uses: &[String], sites: &[String], why: &str, most: Duration) -> Said {
+    fn may_use(&self, who: &str, uses: &[String], sites: &[String], why: &str, most: Duration) -> Said {
         let Ok(s) = self.stage() else { return Said::No };
-        let who = s.door.lock().as_ref().and_then(|d| d.guests().last().map(|g| g.who.clone())).unwrap_or_else(|| "The AI".into());
         let mut n = s.now.lock();
-        let ask = Ask { who, uses: uses.to_vec(), sites: sites.to_vec(), why: why.trim().chars().take(300).collect() };
+        let ask = Ask { who: who.to_string(), uses: uses.to_vec(), sites: sites.to_vec(), why: why.trim().chars().take(300).collect() };
         let till = Instant::now() + most;
         // What's been put to them stays as it is till they've said yes or no to it: nothing takes its place under their finger.
         // (The same question asked again goes on waiting for its answer.)
         loop {
-            if let Some((_, yes)) = n.answer.take_if(|(a, _)| *a == ask) {
+            if let Some((_, yes, _)) = n.answer.take_if(|(a, ..)| *a == ask) {
                 return if yes { Said::Yes } else { Said::No };
             }
-            if n.ask.is_none() {
+            // (An answer to another's question is there for them a moment yet: they've to wake up first.)
+            let anothers = n.answer.as_ref().is_some_and(|(.., at)| at.elapsed() < Duration::from_secs(2));
+            if n.ask.is_none() && !anothers {
                 (n.answer, n.ask_shown) = (None, None);
                 n.ask = Some(ask.clone());
                 s.ctx.request_repaint();
@@ -589,7 +647,54 @@ impl door::Studio for Through {
             if Instant::now() >= till {
                 return Said::Waiting;
             }
-            s.answered.wait_until(&mut n, till);
+            s.answered.wait_until(&mut n, if anothers { till.min(Instant::now() + Duration::from_millis(100)) } else { till });
         }
+    }
+}
+
+/// A name like this one that nothing else in it has: cover.png, cover-2.png...
+fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let (stem, end) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
+    (1..100).map(|n| if n == 1 { name.to_string() } else { format!("{stem}-{n}{end}") }).find(|n| !taken(n)).unwrap_or_else(|| name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// While an AI listens, whether it's still there is asked with nothing held that the window waits for: it looks at the same words in every frame, and with that
+    /// held it stood still for half of each second. What's said is heard at once; one that's gone leaves it to the next.
+    #[test]
+    fn listening_holds_nothing_the_window_waits_for() {
+        let (words, said) = (Arc::new(Mutex::new(VecDeque::new())), Arc::new(Condvar::new()));
+        let in_a_moment = || Instant::now() + Duration::from_millis(40);
+        let looks = |there: bool| {
+            let words = words.clone();
+            move || {
+                assert!(words.try_lock().is_some(), "the window would wait for this");
+                there
+            }
+        };
+        assert_eq!(hear(&words, &said, in_a_moment(), &looks(true)), Heard::Nothing);
+        words.lock().push_back("make it blue".to_string());
+        assert_eq!(hear(&words, &said, in_a_moment(), &looks(false)), Heard::Gone);
+        assert_eq!(hear(&words, &said, in_a_moment(), &looks(true)), Heard::Words("make it blue".into()));
+        let (w, s) = (words.clone(), said.clone());
+        let says = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            w.lock().push_back("and big".into());
+            s.notify_all();
+        });
+        let t = Instant::now();
+        assert_eq!(hear(&words, &said, t + Duration::from_secs(5), &looks(true)), Heard::Words("and big".into()));
+        assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
+        says.join().unwrap();
+    }
+
+    #[test]
+    fn a_made_up_name_takes_nobodys_place() {
+        let there = ["Muller.png", "Muller-2.png", "README"];
+        let free = |n: &str| free_name(n, |n| there.contains(&n));
+        assert_eq!((free("Muller.png"), free("cover.png"), free("README")), ("Muller-3.png".into(), "cover.png".into(), "README-2".into()));
     }
 }

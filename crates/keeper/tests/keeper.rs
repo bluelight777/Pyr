@@ -490,6 +490,10 @@ fn whats_made_in_the_studio_goes_up_once_its_approved() {
     assert_eq!(status(&db, bad).0, SubmissionStatus::Rejected);
     let (s, note) = status(&db, more);
     assert!(s == SubmissionStatus::New && note.contains("wants to use more") && note.contains("Read the messages"), "{note}");
+    // It went up, and the Keeper stopped before it had said so: it's said the next time, and nobody's asked about it again. (Its maker read "sent back" of what was live.)
+    db.set_submission_status(next, SubmissionStatus::New, "").unwrap();
+    k.pass().unwrap();
+    assert_eq!((status(&db, next), claude.seen.borrow().len()), ((SubmissionStatus::Listed, "It's in the Pyr Library.".to_string()), 2));
     // A person says yes to that one: it goes up, whatever it uses.
     db.set_submission_status(more, SubmissionStatus::Approved, "").unwrap();
     k.pass().unwrap();
@@ -556,6 +560,17 @@ fn one_that_couldnt_be_put_up_yet_is_tried_again() {
     k.pass().unwrap();
     assert_eq!(status(&db, polls), (SubmissionStatus::Listed, "It's in the Pyr Library.".to_string()));
     assert_eq!(list().made.len(), 2);
+    // An update it says yes to itself, and can't put up: it isn't in the list with whatever goes up after it in the same pass, and goes up once it can.
+    claude.answer.borrow_mut().extend(["approve"; 3]);
+    let next = submit(&db, &mara, "Polls", "plugin", "1.1", polls, self::polls("1.1", r#""commands""#, "// more"));
+    let after = submit(&db, &mara, "Coin", "plugin", "1.1", coin, dice("1.1"));
+    std::fs::write(web.join("files/polls/1.1"), b"in the way").unwrap();
+    k.pass().unwrap();
+    let up = |id: &str| list().find_made(id).unwrap().version().to_string();
+    assert_eq!((up("polls"), up("coin"), status(&db, next).0, status(&db, after).0), ("1.0".into(), "1.1".into(), SubmissionStatus::New, SubmissionStatus::Listed));
+    std::fs::remove_file(web.join("files/polls/1.1")).unwrap();
+    k.pass().unwrap();
+    assert_eq!((up("polls"), status(&db, next).0), ("1.1".into(), SubmissionStatus::Listed), "{:?}", status(&db, next));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

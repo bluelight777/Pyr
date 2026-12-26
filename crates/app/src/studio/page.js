@@ -91,6 +91,15 @@
   window.alert = t => pyr.toast(t)
   window.confirm = () => false
   window.prompt = () => null
+  // (A link that leads elsewhere is Pyr's to open, once the person has said so. On Linux the browser doesn't say where one leads, and one that wasn't for a window of
+  // its own took the app's place.)
+  const leads = to => { try { const u = new URL(to, location.href); return /^https?:$/.test(u.protocol) && u.origin !== location.origin ? u.href : null } catch { return null } }
+  addEventListener('click', e => {
+    const a = !e.defaultPrevented && e.composedPath().find(n => n instanceof Element && (n.localName === 'a' || n.localName === 'area') && (n.hasAttribute('href') || n.hasAttribute('xlink:href')))
+    const to = a && leads(typeof a.href === 'string' ? a.href : a.href?.baseVal)
+    if (to) { e.preventDefault(); send('link', { to: to.slice(0, 4000) }) }
+  })
+  window.open = to => { const u = to && leads(String(to)); if (u) send('link', { to: u.slice(0, 4000) }); return null }
   for (const gone of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) try { delete window[gone] } catch {}
   addEventListener('DOMContentLoaded', () => send('ready', { title: document.title }))
 })()

@@ -31,6 +31,8 @@ const PRESSED: Duration = Duration::from_secs(5);
 const EACH_SAY: Duration = Duration::from_secs(2);
 /// What it saves goes to the disk so often at most: a busy disk is heard in a call.
 const EACH_SAVE: Duration = Duration::from_millis(1500);
+/// The longest link that's opened, in letters.
+const A_LINK: usize = 2_000;
 /// It has something said in Pyr's corner, or a link opened, so often at most.
 const EACH_NOTE: Duration = Duration::from_secs(1);
 /// What was asked of it to copy is copied if it comes this soon.
@@ -68,6 +70,8 @@ pub enum Asked {
     Toast(String),
     /// Something Pyr has to say itself (what went wrong with a file, in the Studio).
     Pyrs(String),
+    /// The same, of something that went well.
+    Done(String),
     /// To the others who have it open (or to one of them).
     Together { data: String, to: Option<String> },
     Copy(String),
@@ -105,6 +109,7 @@ pub struct Running {
     pays: Option<Instant>,
     said: Option<Instant>,
     noted: Option<Instant>,
+    linked: Option<Instant>,
     sent: VecDeque<Instant>,
     /// They pressed Ctrl+C (or X) in it, and what's to be copied hasn't come yet.
     copies: Option<Instant>,
@@ -246,6 +251,7 @@ impl Running {
             pays: None,
             said: None,
             noted: None,
+            linked: None,
             sent: VecDeque::new(),
             copies: None,
             ready: false,
@@ -326,13 +332,27 @@ impl Running {
         }
     }
 
-    /// Whether it may have something said in Pyr's corner now, or a link opened: not one after another.
+    /// Whether it may have something said in Pyr's corner now: not one after another.
     fn may_note(&mut self) -> bool {
         let may = self.noted.is_none_or(|t| t.elapsed() > EACH_NOTE);
         if may {
             self.noted = Some(Instant::now());
         }
         may
+    }
+
+    /// A link of its, that leads elsewhere. (Only one they've pressed: a page that wants to be somewhere else by itself stays where it is. Not one after another, whatever
+    /// it says in the corner. And none as long as a book: the box that asks has all of it in it.)
+    fn link(&mut self, to: String) -> Option<Asked> {
+        if to.len() > A_LINK {
+            self.keep_error(format!("a link of {} letters isn't opened: {A_LINK} at most", to.len()));
+            return None;
+        }
+        let may = self.did.is_some_and(|t| t.elapsed() < PRESSED) && self.linked.is_none_or(|t| t.elapsed() > EACH_NOTE);
+        may.then(|| {
+            self.linked = Some(Instant::now());
+            Asked::Link(to)
+        })
     }
 
     /// What it's said since: its saves are kept, what goes wrong is noted, and the rest is handed on. (Its page can say
@@ -355,6 +375,8 @@ impl Running {
                         }
                         "log" if self.log.len() < LINES => self.log.push(word("text").chars().take(A_LINE).collect()),
                         "save" if self.manifest.uses("saves") => self.save(&word("data")),
+                        // (Its page says where one leads: on Linux the browser doesn't.)
+                        "link" => out.extend(self.link(word("to"))),
                         "toast" if self.may_note() => out.push(Asked::Toast(word("text").chars().take(200).collect())),
                         "say" if self.manifest.uses("chat") => {
                             // (Only just after they've pressed something in it, once for that, and not one after another.)
@@ -391,12 +413,7 @@ impl Running {
                         _ => {}
                     }
                 }
-                // (Only one they've pressed: a page that wants to be somewhere else by itself stays where it is.)
-                Said::Link(to) => {
-                    if self.did.is_some_and(|t| t.elapsed() < PRESSED) && self.may_note() {
-                        out.push(Asked::Link(to));
-                    }
-                }
+                Said::Link(to) => out.extend(self.link(to)),
                 Said::Full(_) => {}
                 Said::Over(why) => self.over = Some(why),
             }
@@ -441,13 +458,28 @@ impl Running {
         self.disk.does(move || put(&at, &data));
     }
 
+    /// It's to be closed in a moment: it's asked for what it has yet to save.
+    pub fn leave(&mut self) {
+        self.kept = false;
+        if self.manifest.uses("saves") && self.ready && self.over.is_none() {
+            self.tell("keep", &Value::Null);
+        } else {
+            self.kept = true;
+        }
+    }
+
+    /// It has said all it had to, once it's been asked to.
+    pub fn has_left(&self) -> bool {
+        self.kept || self.over.is_some()
+    }
+
     /// It's closing: what it has yet to save is saved first (a moment is waited for that, not by the window).
     pub fn close(mut self) {
         self.write(true);
-        if !self.manifest.uses("saves") || !self.ready || self.over.is_some() {
+        // (Asked and answered already: `leave`.)
+        if self.kept || !self.manifest.uses("saves") || !self.ready || self.over.is_some() {
             return;
         }
-        self.kept = false;
         self.tell("keep", &Value::Null);
         let busy = super::disk::at_work();
         let _ = std::thread::Builder::new().name("pyr-app-closing".into()).spawn(move || {
@@ -556,8 +588,10 @@ impl Running {
                 ctx.request_repaint_after(SETTLED - since.elapsed().min(SETTLED));
             }
         }
+        // (And whatever of Pyr's is open over everything: a menu, or a box that's to be answered first.)
+        let taken = taken || ctx.memory(|m| m.top_modal_layer().is_some()) || egui::Popup::is_any_open(&ctx);
         self.mouse(ui, r, taken);
-        self.keyboard(&ctx);
+        self.keyboard(&ctx, taken);
     }
 
     fn mouse(&mut self, ui: &mut egui::Ui, r: Rect, taken: bool) {
@@ -626,9 +660,10 @@ impl Running {
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, self.manifest.name.clone()));
     }
 
-    fn keyboard(&mut self, ctx: &egui::Context) {
+    /// (Under a box of Pyr's it hasn't got them: Enter pressed there was one in the game behind it, which let that write in the chat.)
+    fn keyboard(&mut self, ctx: &egui::Context, taken: bool) {
         // (A box of Pyr's that's being written in has it.)
-        let its = self.typing && ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.focused);
+        let its = !taken && self.typing && ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.focused);
         if !its {
             for d in self.keys.let_go() {
                 self.web.does(d);
@@ -679,6 +714,54 @@ mod tests {
         assert!(a.sites.is_empty() && !a.sound, "it names a site and doesn't say it uses the internet");
         let page = a.file("/", "").unwrap();
         assert!(page.0.starts_with("text/html") && page.1.starts_with(b"<script>") && page.1.ends_with(b"</script><p>"));
+    }
+
+    /// A link in it that leads elsewhere is asked about, with where it leads, whether it's for a window of its own or not (its page says so itself: on Linux the browser
+    /// says nothing of one, and the other took the app's place); and the app stays where it is.
+    #[test]
+    fn a_link_in_it_is_asked_about_and_it_stays() {
+        if !crate::webview::can() {
+            println!("no web view here: not tried");
+            return;
+        }
+        let place = |x: i32| format!("position:absolute;left:{x}px;top:0;width:200px;height:300px");
+        let long = "x".repeat(A_LINK);
+        let page = format!(
+            r#"<!doctype html><body style="margin:0;background:#234"><a href="https://example.com/one" style="{}"></a><a href="https://example.com/two" target="_blank" style="{}"></a><a href="https://example.com/{long}" style="{}"></a>"#,
+            place(0),
+            place(200),
+            place(400)
+        );
+        let m: Manifest = serde_json::from_str(r#"{"name":"Links","version":"1"}"#).unwrap();
+        let mut r = Running::start(&egui::Context::default(), &[("index.html".into(), page.into_bytes())], m, around(), None, Disk::new(), egui::vec2(600.0, 300.0));
+        // (Pressed again now and then: on a PC with much to do, with other browsers beside it, the first may come before there's anything to press.)
+        let wait = |r: &mut Running, what: &str, at: Option<i32>, f: &dyn Fn(&Running, &[Asked]) -> bool| {
+            let (t, mut all, mut pressed) = (Instant::now(), Vec::new(), None::<Instant>);
+            loop {
+                if let Some(x) = at.filter(|_| pressed.is_none_or(|p| p.elapsed() > Duration::from_secs(3))) {
+                    pressed = Some(Instant::now());
+                    r.press(x, 150);
+                }
+                all.extend(r.step());
+                if f(r, &all) {
+                    return;
+                }
+                assert!(t.elapsed() < Duration::from_secs(40), "{what}: {:?}", r.ran().errors);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        wait(&mut r, "it's there", None, &|r, _| r.ready && r.pictures() > 0);
+        for (x, to) in [(100, "https://example.com/one"), (300, "https://example.com/two")] {
+            wait(&mut r, to, Some(x), &|_, all| all.iter().any(|a| matches!(a, Asked::Link(l) if l == to)));
+            std::thread::sleep(EACH_NOTE + Duration::from_millis(100));
+        }
+        wait(&mut r, "one as long as a book", Some(500), &|r, all| {
+            assert!(!all.iter().any(|a| matches!(a, Asked::Link(l) if l.len() > 100)));
+            r.ran().errors.iter().any(|e| e.contains("isn't opened"))
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        r.step();
+        assert!(r.ran().running, "it's where it was: {:?}", r.over);
     }
 
     /// Whoever's called one of the words the script's put together with is only somebody with a funny name.

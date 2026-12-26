@@ -260,6 +260,7 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
     let mut pressed: Option<Instant> = None;
     let mut bin = [0u8; 256];
     let (mut unseen, mut watched) = (0, true);
+    let (mut came_in, mut silent): (bool, Option<Instant>) = (false, None);
     loop {
         let (seen, woke) = screen.step(woken.as_raw_fd(), if unseen > UNSEEN { LOOK } else { Duration::from_secs(2) })?;
         if unseen > UNSEEN && !shared.texture.waits() {
@@ -291,6 +292,15 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
         }
         if !asked.load(Ordering::Acquire) && began.elapsed() > LONGEST {
             return Err(std::io::Error::other("its browser didn't open the page"));
+        }
+        // (Its page went somewhere else by itself, and there's nothing there: what it's told from here on is told to nobody. It's opened anew by whoever asks for that.)
+        if app {
+            let hears = door.hears();
+            came_in |= hears;
+            silent = if hears || !came_in { None } else { silent.or_else(|| Some(Instant::now())) };
+            if silent.is_some_and(|t| t.elapsed() > Duration::from_secs(4)) {
+                return Err(std::io::Error::other("its page left for another, and an app has only its own"));
+            }
         }
         while let Ok(m) = from.try_recv() {
             match m {
@@ -335,7 +345,12 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
                 Msg::Do(Do::Run(line)) => door.tell(&line),
                 Msg::Do(Do::Watched(on)) => {
                     watched = on;
-                    screen.watched(on && unseen <= UNSEEN);
+                    // (Somebody wants to see it: as many pictures as ever, whether the window paints them or not. An AI that looked while the window was away had
+                    // the app from before each time.)
+                    if on {
+                        unseen = 0;
+                    }
+                    screen.watched(on);
                 }
                 #[cfg(test)]
                 Msg::Do(Do::Stuck(so_long)) => std::thread::sleep(so_long),

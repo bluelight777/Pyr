@@ -80,7 +80,7 @@ impl Mine {
         }
         self.heard.push(from);
         if long > mine && since >= self.since {
-            (self.since, self.told, self.all) = (since + 1, Vec::new(), None);
+            (self.since, self.told, self.all) = (since.saturating_add(1), Vec::new(), None);
         }
     }
 

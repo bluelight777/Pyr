@@ -21,6 +21,8 @@ pub fn pill(ui: &mut egui::Ui, text: &str, fill: Color32, ink: Color32) -> egui:
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stands {
     Draft,
+    /// It isn't known yet how it stands.
+    Sent,
     InReview,
     Live,
     /// Sent back.
@@ -31,6 +33,7 @@ impl Stands {
     pub fn pill(self, ui: &mut egui::Ui) {
         let (word, c) = match self {
             Stands::Draft => ("Draft", theme::MUTED()),
+            Stands::Sent => ("Sent in", theme::MUTED()),
             Stands::InReview => ("In review", Color32::from_rgb(0xe2, 0xa0, 0x3c)),
             Stands::Live => ("Live", theme::ONLINE()),
             Stands::SentBack => ("Sent back", theme::LIVE()),
@@ -43,17 +46,18 @@ impl Stands {
 /// How the last version of it that was sent in stands.
 pub fn stands(st: &AppState, sent: Option<i64>) -> Stands {
     let Some(n) = sent else { return Stands::Draft };
-    let all = st.my_submissions.as_ref().and_then(|r| r.as_ref().ok());
-    match all.and_then(|l| l.iter().find(|e| e.id == n)).map(|e| e.status) {
+    match st.my_last_submissions.iter().flatten().find(|e| e.id == n).map(|e| e.status) {
         Some(SubmissionStatus::Listed) => Stands::Live,
         Some(SubmissionStatus::Rejected) => Stands::SentBack,
-        _ => Stands::InReview,
+        Some(SubmissionStatus::New | SubmissionStatus::Approved) => Stands::InReview,
+        // (Nobody's said yet, or it's from so long ago that it isn't told of.)
+        None => Stands::Sent,
     }
 }
 
 /// What Firelit Games wrote about it to me: why it was sent back, or what it's waiting for.
 pub fn told(st: &AppState, sent: Option<i64>) -> Option<&str> {
-    let e = st.my_submissions.as_ref()?.as_ref().ok()?.iter().find(|e| Some(e.id) == sent)?;
+    let e = st.my_last_submissions.as_ref()?.iter().find(|e| Some(e.id) == sent)?;
     (e.status != SubmissionStatus::Listed).then_some(e.note.trim()).filter(|n| !n.is_empty())
 }
 

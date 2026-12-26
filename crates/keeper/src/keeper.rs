@@ -351,6 +351,8 @@ impl<'a> Keeper<'a> {
                     if let Some(t) = crate::alert::trouble(&e) {
                         crate::alert::raise(&self.store, &self.cfg.state_dir, t);
                     }
+                    // (From what's really up: with one that didn't go up in the list all the same, it went up with the next, and was turned down as no newer than itself.)
+                    self.reload();
                     continue;
                 }
             }
@@ -556,8 +558,13 @@ impl<'a> Keeper<'a> {
         if !r.ok() {
             return Ok(Decision::Reject(format!("it isn't right: {}", r.problems.join(" "))));
         }
-        let Some(current) = self.made_list().find_made(&id).cloned() else { return Ok(Decision::Hold("its listing is gone".into())) };
         let m = &r.manifest;
+        // (It went up, and the Keeper stopped before it could say so.)
+        let its = format!("made:{id}");
+        if self.state.links.get(&sub.id) == Some(&its) && self.made_list().made.iter().any(|e| e.id == id && e.version() == m.version.trim()) {
+            return Ok(Decision::Approve("It's in the Pyr Library.".into()));
+        }
+        let Some(current) = self.made_list().find_made(&id).cloned() else { return Ok(Decision::Hold("its listing is gone".into())) };
         if m.name.trim() != current.name() || m.author.trim() != current.manifest.author.trim() || r.what != current.what {
             return Ok(Decision::Hold("its name or author changed".into()));
         }

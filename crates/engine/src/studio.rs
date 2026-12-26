@@ -9,6 +9,7 @@
 
 pub mod door;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -129,6 +130,10 @@ pub struct About {
     pub sent: Vec<Sent>,
     /// What was said about it in the Studio, to an AI and by it.
     pub talk: Vec<Line>,
+    /// What of that no AI has heard yet: the project may be left, and Pyr closed, before there's one.
+    pub unheard: Vec<String>,
+    /// What files that were put in are called here, by their names on the PC, where that isn't the same.
+    pub names: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -329,6 +334,11 @@ impl Project {
         if made::windows_takes(path) {
             bail!("{path}: Windows keeps that name for something else, so give it another.");
         }
+        self.under(path)
+    }
+
+    /// The same, for a file that's in it already or was: whatever it's called. (People put files in by hand.)
+    fn under(&self, path: &str) -> Result<PathBuf> {
         let mut at = self.dir.clone();
         for part in path.split('/') {
             at.push(part);
@@ -339,8 +349,19 @@ impl Project {
         Ok(at)
     }
 
+    /// A file that's in it, by its name just as the folder has it. ("app.json." and "APP.JSON" are app.json too on Windows, and aren't in the list.)
+    fn there(&self, path: &str) -> Result<PathBuf> {
+        if !self.walk()?.iter().any(|f| f.0 == path) {
+            bail!("There's no {path} in it.");
+        }
+        self.under(path)
+    }
+
     pub fn read(&self, path: &str) -> Result<Vec<u8>> {
-        let at = self.at(path)?;
+        self.read_at(self.there(path)?, path)
+    }
+
+    fn read_at(&self, at: PathBuf, path: &str) -> Result<Vec<u8>> {
         match std::fs::symlink_metadata(&at) {
             Ok(m) if m.is_file() && m.len() as usize <= self.sort.most().0 => std::fs::read(&at).with_context(|| format!("couldn't read {path}")),
             Ok(m) if m.is_file() => bail!("{path} is far too big to be read here."),
@@ -371,6 +392,11 @@ impl Project {
         if was == 0 && !there.iter().any(|(p, ..)| p == path) && there.len() >= count {
             bail!("It has {count} files, and that's the most.");
         }
+        self.put(at, path, bytes)
+    }
+
+    /// Puts a file there, whole or not at all.
+    fn put(&self, at: PathBuf, path: &str, bytes: &[u8]) -> Result<()> {
         if let Some(under) = at.parent() {
             std::fs::create_dir_all(under).with_context(|| format!("couldn't make {}", under.display()))?;
         }
@@ -387,10 +413,7 @@ impl Project {
         if path == self.sort.manifest() {
             bail!("{path} says what it is: it has to stay.");
         }
-        let at = self.at(path)?;
-        if !std::fs::symlink_metadata(&at).is_ok_and(|m| m.is_file()) {
-            bail!("There's no {path} in it.");
-        }
+        let at = self.there(path)?;
         std::fs::remove_file(&at).with_context(|| format!("couldn't take {path} out"))?;
         let mut under = at.parent();
         while let Some(d) = under.filter(|d| *d != self.dir.as_path()) {
@@ -414,15 +437,37 @@ impl Project {
         // (By way of the disk: the same name in other letters is the same file on Windows.)
         self.remove(from)?;
         if let Err(e) = self.write(to, &bytes) {
-            let _ = self.write(from, &bytes);
+            let _ = self.under(from).and_then(|at| self.put(at, from, &bytes));
             return Err(e);
         }
         Ok(())
     }
 
-    /// Everything in it.
+    /// How much there may be in the folder for it to be read at all: more than a project may have, for what somebody's put in by hand and will take out again.
+    fn readable(&self) -> u64 {
+        self.sort.most().0 as u64 * 4
+    }
+
+    /// Everything in it, whatever it's called and whatever it is.
     pub fn all(&self) -> Result<Vec<(String, Vec<u8>)>> {
-        self.walk()?.into_iter().map(|(p, ..)| Ok((p.clone(), self.read(&p)?))).collect()
+        let there = self.walk()?;
+        let size = there.iter().map(|f| f.1).sum::<u64>();
+        if size > self.readable() {
+            bail!("There's {} MB in its folder, and that's far too much: {} MB at most.", size / 1_000_000, self.sort.most().0 / 1_000_000);
+        }
+        there.into_iter().map(|(p, ..)| Ok((p.clone(), self.read_at(self.under(&p)?, &p)?))).collect()
+    }
+
+    /// As much of it as can be read: what it's run with. (One film put in its folder, and the page was blank.)
+    pub fn most_of_it(&self) -> Vec<(String, Vec<u8>)> {
+        let mut size = 0;
+        let there = self.files().unwrap_or_default().into_iter();
+        let these = there.filter(|(_, n)| {
+            let fits = size + n <= self.readable();
+            size += if fits { *n } else { 0 };
+            fits
+        });
+        these.filter_map(|(p, _)| Some((p.clone(), self.read_at(self.under(&p).ok()?, &p).ok()?))).collect()
     }
 
     /// Looks it over by the rules the Library has.
@@ -477,11 +522,9 @@ impl Project {
         }
         let to = Project { dir: backs.join(at.to_string()), ..self.clone() };
         std::fs::create_dir_all(&to.dir).with_context(|| format!("couldn't make {}", to.dir.display()))?;
-        for (path, bytes) in &files {
-            if let Err(e) = to.write(path, bytes) {
-                let _ = std::fs::remove_dir_all(&to.dir);
-                return Err(e);
-            }
+        if let Err(e) = to.just(&files) {
+            let _ = std::fs::remove_dir_all(&to.dir);
+            return Err(e);
         }
         let all = self.ways_back();
         for old in all.iter().take(all.len().saturating_sub(BACKS)) {
@@ -512,21 +555,28 @@ impl Project {
         self.aside().dir.is_dir()
     }
 
-    /// Makes it just these files, and keeps what it was aside (`on`).
+    /// These files put in it, just as they are: they've been in it before.
+    fn just(&self, files: &[(String, Vec<u8>)]) -> Result<()> {
+        files.iter().try_for_each(|(path, bytes)| self.put(self.under(path)?, path, bytes))
+    }
+
+    /// Makes it just these files, and keeps what it was aside (`on`). (What was aside before is there till all of this is: with a file in it that couldn't be
+    /// kept, half of it was all there was to go on to.)
     fn becomes(&self, now: &[(String, Vec<u8>)], was: &[(String, Vec<u8>)]) -> Result<()> {
-        let aside = self.aside();
-        let _ = std::fs::remove_dir_all(&aside.dir);
-        std::fs::create_dir_all(&aside.dir).with_context(|| format!("couldn't make {}", aside.dir.display()))?;
-        for (path, bytes) in now {
-            aside.write(path, bytes)?;
+        let (aside, next) = (self.aside(), Project { dir: self.dir.with_extension("aside-new"), ..self.clone() });
+        let _ = std::fs::remove_dir_all(&next.dir);
+        std::fs::create_dir_all(&next.dir).with_context(|| format!("couldn't make {}", next.dir.display()))?;
+        if let Err(e) = next.just(now) {
+            let _ = std::fs::remove_dir_all(&next.dir);
+            return Err(e);
         }
+        let _ = std::fs::remove_dir_all(&aside.dir);
+        std::fs::rename(&next.dir, &aside.dir).with_context(|| format!("couldn't make {}", aside.dir.display()))?;
         for (path, _) in now.iter().filter(|(p, _)| !was.iter().any(|(w, _)| w == p) && p != self.sort.manifest()) {
             self.remove(path)?;
         }
-        for (path, bytes) in was {
-            self.write(path, bytes)?;
-        }
-        Ok(())
+        let changed: Vec<(String, Vec<u8>)> = was.iter().filter(|f| !now.contains(f)).cloned().collect();
+        self.just(&changed)
     }
 
     /// Puts it as it was before it was last put back. (What it is now's kept in its place: from one to the other and back, as often as anybody likes.)
@@ -557,7 +607,7 @@ impl Project {
     /// Takes it off the PC, everything that was kept of it too.
     pub fn delete(self) -> Result<()> {
         std::fs::remove_dir_all(&self.dir).with_context(|| format!("couldn't take {} away", self.dir.display()))?;
-        for more in ["back", "aside", "send"] {
+        for more in ["back", "aside", "aside-new", "send"] {
             let _ = std::fs::remove_dir_all(self.dir.with_extension(more));
         }
         let _ = std::fs::remove_file(self.dir.with_extension("saves.json"));
@@ -565,8 +615,9 @@ impl Project {
         Ok(())
     }
 
-    /// It as it's sent in for the Library: a new version of what was sent before, if it was.
-    pub fn submission(&self, author: &str, contact: &str) -> Result<PluginSubmission> {
+    /// It as it's sent in for the Library: a new version of what was sent before, if it was. (`me`: my name in Pyr, for one that doesn't say who made it. It was sent
+    /// under that always: whoever goes by a name somebody else has sent something in under was refused, and told to use another, which they had.)
+    pub fn submission(&self, me: &str, contact: &str) -> Result<PluginSubmission> {
         let looked = self.look();
         if !looked.problems.is_empty() {
             bail!("It isn't ready yet: {}", looked.problems.join(" "));
@@ -578,12 +629,14 @@ impl Project {
             Sort::Plugin => What::Plugin.sent_as(),
             Sort::Skin => return crate::skins::submission(&files, &crate::skins::check(&files), contact, update_of),
         };
+        let its = files.iter().find(|(p, _)| p == self.sort.manifest()).and_then(|(_, b)| serde_json::from_slice::<made::Manifest>(b).ok()).map(|m| m.author.trim().to_string());
+        let author = its.filter(|a| !a.is_empty()).unwrap_or_else(|| me.trim().to_string());
         Ok(PluginSubmission {
             name: looked.name,
             kind: kind.into(),
             version: looked.version,
             summary: looked.summary,
-            author: author.trim().to_string(),
+            author,
             contact: contact.trim().to_string(),
             app_version: env!("CARGO_PKG_VERSION").into(),
             files: files.iter().map(|(p, b)| SourceFile { path: p.clone(), data: pyr_proto::b64::encode(b) }).collect(),
@@ -623,6 +676,62 @@ mod tests {
         says(&pack(&lots).unwrap(), "too big");
         let many: Vec<(String, Vec<u8>)> = (0..201).map(|i| (format!("{i}.js"), Vec::new())).collect();
         says(&pack(&many).unwrap(), "too many");
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// What somebody's put in its folder by hand is there: it's seen, said to be wrong, kept, put back and taken out like the rest, whatever it's called and whatever
+    /// it is. (A picture with a space in its name stopped the project, and only the folder was any help.)
+    #[test]
+    fn whats_put_in_by_hand_can_be_taken_out_again() {
+        let c = config("by-hand");
+        let p = start(&c, Sort::App, "Trivia Night", "Blue").unwrap();
+        let mut odd = vec!["My cover (2).png", "index.html~", "cover.psd", "desktop.ini", "art/Größe.jpg", "Read me.txt"];
+        std::fs::create_dir_all(p.dir.join("art")).unwrap();
+        for name in &odd {
+            std::fs::write(p.dir.join(name), name.as_bytes()).unwrap();
+        }
+        let whole = p.all().unwrap();
+        assert_eq!(whole.len(), odd.len() + 2);
+        assert_eq!(p.most_of_it().len(), whole.len());
+        assert!(!p.look().problems.is_empty() && p.write("My cover (3).png", b"x").is_err() && p.write("b.psd", b"x").is_err(), "it's wrong all the same");
+        p.keep().unwrap();
+        let first = odd.pop().unwrap();
+        p.remove(first).unwrap();
+        p.rename("My cover (2).png", "cover.png").unwrap();
+        assert!(p.read("cover.png").is_ok() && p.read("My cover (2).png").is_err());
+        // Undo has it all back as it was, and "Put it back" as it was then, again and again.
+        let now = p.all().unwrap();
+        for _ in 0..2 {
+            p.keep().unwrap();
+            p.write("index.html", b"<p>else</p>").unwrap();
+            assert!(p.back().unwrap() && p.all().unwrap() == now);
+            assert!(p.on().unwrap() && p.read("index.html").unwrap() == b"<p>else</p>");
+            assert!(p.on().unwrap() && p.all().unwrap() == now);
+        }
+        // A film that was put in: the rest of it runs, and it can be taken out though there's no keeping it.
+        std::fs::File::create(p.dir.join("a film.mkv")).unwrap().set_len(3_000_000_000).unwrap();
+        assert!(p.all().unwrap_err().to_string().contains("far too much") && p.keep().is_err());
+        assert_eq!(p.most_of_it().len(), now.len());
+        p.remove("a film.mkv").unwrap();
+        for name in ["index.html~", "cover.psd", "desktop.ini", "art/Größe.jpg", "cover.png"] {
+            p.remove(name).unwrap();
+        }
+        assert!(p.look().problems.is_empty(), "{:?}", p.look().problems);
+        for no in ["app.json", "APP.JSON", "app.json.", "../trivia-night.json", ".hidden", "art", ""] {
+            assert!(p.remove(no).is_err() && (no == "app.json" || p.read(no).is_err()), "{no:?}");
+        }
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// It's sent in under the name it says it's by, and under mine in Pyr when it says none.
+    #[test]
+    fn its_sent_under_the_name_its_by() {
+        let c = config("by");
+        let p = start(&c, Sort::App, "Trivia Night", "Theo of the Hill").unwrap();
+        assert_eq!(p.submission("Theo", "").unwrap().author, "Theo of the Hill");
+        let m = String::from_utf8(p.read("app.json").unwrap()).unwrap().replace("Theo of the Hill", " ");
+        p.write("app.json", m.as_bytes()).unwrap();
+        assert_eq!(p.submission(" Theo ", "").unwrap().author, "Theo");
         let _ = std::fs::remove_dir_all(c);
     }
 

@@ -274,7 +274,7 @@ impl PyrApp {
         if let Some(sub) = ready {
             // (The library server, when it's mine: collecting's switched on there first.)
             let mine = pyr_engine::plugins::server_key().filter(|k| st.server(k).is_some_and(|s| s.me.as_ref().is_some_and(|m| m.role == pyr_proto::control::Role::Owner)));
-            self.studio.sends_before = Some(st.plugin_sends_done);
+            self.studio.handed_over(st.plugin_sends_done);
             acts.push(Act::SubmitPlugin { submission: *sub, turn_on: mine });
         }
         self.hands_over(st);
@@ -284,12 +284,13 @@ impl PyrApp {
         if !self.studio.publish {
             return;
         }
-        let (sort, looked, again, m) = {
+        let (sort, looked, again, m, id) = {
             let n = stage.now();
-            (n.project.sort, n.looked.clone(), !n.about.sent.is_empty(), n.manifest.clone())
+            (n.project.sort, n.looked.clone(), !n.about.sent.is_empty(), n.manifest.clone(), n.project.id.clone())
         };
-        let done = self.studio.sends_before.is_some_and(|b| st.plugin_sends_done > b);
-        let sent = done && st.plugin_send == BugSend::Sent;
+        // (Of this one, and not of whichever was sent last.)
+        let came = self.studio.came.clone().filter(|(of, _)| *of == id).map(|c| c.1);
+        let sent = came == Some(Ok(()));
         let mut close = false;
         let resp = egui::Modal::new(egui::Id::new("studio-publish")).frame(frame()).show(ctx, |ui| {
             ui.set_width(460.0);
@@ -318,11 +319,11 @@ impl PyrApp {
                 tick_row(ui, &mut self.studio.agree, "I made it, or may share what's in it");
                 ui.add_space(14.0);
             }
-            let sending = st.plugin_send == BugSend::Sending;
+            let sending = self.studio.sends() || st.plugin_send == BugSend::Sending;
             if sent {
                 ui.label(RichText::new("Sent. The Studio shows how it stands.").color(theme::ONLINE()));
                 ui.add_space(8.0);
-            } else if let (true, BugSend::Failed { message, .. }) = (done, &st.plugin_send) {
+            } else if let Some(Err(message)) = &came {
                 ui.add(egui::Label::new(RichText::new(format!("Not sent: {message}")).color(theme::LIVE())).wrap());
                 ui.add_space(8.0);
             }

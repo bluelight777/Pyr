@@ -87,8 +87,8 @@ pub trait Studio: Send + Sync {
     /// What the person says next, if it comes in that time.
     /// (`here`: whether whoever listens is still on the line. Nothing's taken for them if they aren't.)
     fn listen(&self, most: Duration, here: &dyn Fn() -> bool) -> Option<String>;
-    /// Asks the person whether it may use these.
-    fn may_use(&self, uses: &[String], sites: &[String], why: &str, most: Duration) -> Said;
+    /// `who` (the AI that asks) asks the person whether it may use these.
+    fn may_use(&self, who: &str, uses: &[String], sites: &[String], why: &str, most: Duration) -> Said;
 }
 
 /// Who's on the line.
@@ -200,12 +200,15 @@ fn private(at: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::rename(&tmp, at).with_context(|| format!("couldn't write {}", at.display()))
 }
 
-/// Whether whoever's at the other end is still there: a line that's been closed has nothing more to come, and says so at once.
+/// Whether whoever's at the other end is still there: a line that's been closed has nothing more to come, and says so at once. (It isn't waited for: a wait of a
+/// millisecond is half a second on Windows. An outside reader, Dec 26.)
 fn on_the_line(s: &TcpStream) -> bool {
-    let _ = s.set_read_timeout(Some(Duration::from_millis(1)));
-    let there = !matches!(s.peek(&mut [0]), Ok(0)) && !matches!(s.take_error(), Ok(Some(_)));
-    let _ = s.set_read_timeout(None);
-    there
+    let more = s.set_nonblocking(true).and_then(|()| s.peek(&mut [0]));
+    let _ = s.set_nonblocking(false);
+    match more {
+        Ok(n) => n > 0,
+        Err(e) => e.kind() == std::io::ErrorKind::WouldBlock,
+    }
 }
 
 impl Inside {
@@ -228,7 +231,7 @@ impl Inside {
         s.set_read_timeout(None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.lines.lock().push((id, s));
-        self.guests.lock().push(Guest { id, who, since: Instant::now(), listens: false, works: false });
+        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false });
         (self.changed)();
         let gone = Gone { inside: self, id };
         writeln!(out, "{}", json!({ "ok": self.describe().unwrap_or(Value::Null) }))?;
@@ -250,7 +253,7 @@ impl Inside {
             };
             let listens = q.get("op").and_then(Value::as_str) == Some("listen");
             self.does(id, listens);
-            let r = self.answer(&q, &|| on_the_line(&out));
+            let r = self.answer(&who, &q, &|| on_the_line(&out));
             if listens {
                 self.does(id, false);
             }
@@ -304,7 +307,7 @@ impl Inside {
         Ok(json!({ "problems": l.problems, "notes": l.notes }))
     }
 
-    fn answer(&self, q: &Value, here: &dyn Fn() -> bool) -> Result<Value> {
+    fn answer(&self, who: &str, q: &Value, here: &dyn Fn() -> bool) -> Result<Value> {
         let word = |k: &str| q.get(k).and_then(Value::as_str);
         let need = |k: &str| word(k).ok_or_else(|| anyhow!("Give `{k}`."));
         let p = self.project()?;
@@ -387,7 +390,13 @@ impl Inside {
                 if uses.is_empty() && sites.is_empty() {
                     bail!("Say what: `uses`, and `sites` for the internet.");
                 }
-                Ok(json!(match self.studio.may_use(&uses, &sites, word("why").unwrap_or_default(), LISTEN) {
+                // (More than it may have at all isn't put to anybody: with a yes to that it couldn't be sent in.)
+                let has = p.read(p.sort.manifest()).ok().and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()).unwrap_or_default().sites;
+                let all: std::collections::BTreeSet<&String> = has.iter().chain(&sites).collect();
+                if all.len() > made::MAX_SITES {
+                    bail!("It may name {} sites at the most, and with these it'd be {}.", made::MAX_SITES, all.len());
+                }
+                Ok(json!(match self.studio.may_use(who, &uses, &sites, word("why").unwrap_or_default(), LISTEN) {
                     Said::Yes => "yes",
                     Said::No => "no",
                     Said::Waiting => "no answer yet",
@@ -528,8 +537,8 @@ mod tests {
             std::thread::sleep(most.min(Duration::from_millis(120)));
             here().then(|| self.words.lock().recv_timeout(most).ok()).flatten()
         }
-        fn may_use(&self, uses: &[String], sites: &[String], why: &str, _: Duration) -> Said {
-            self.did.lock().push(format!("asked for {uses:?} {sites:?}: {why}"));
+        fn may_use(&self, who: &str, uses: &[String], sites: &[String], why: &str, _: Duration) -> Said {
+            self.did.lock().push(format!("{who} asked for {uses:?} {sites:?}: {why}"));
             self.yes
         }
     }
@@ -586,6 +595,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(c);
     }
 
+    /// Whether somebody's still on the line is known at once (it's asked twice a second while they listen), what they've said meanwhile is still to be read, and
+    /// it's waited for as before.
+    #[test]
+    fn whos_still_on_the_line_is_known_at_once() {
+        let door = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut there = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+        let (here, _) = door.accept().unwrap();
+        let t = Instant::now();
+        assert!((0..20).all(|_| on_the_line(&here)));
+        assert!(t.elapsed() < Duration::from_millis(250), "{:?}", t.elapsed());
+        let says = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            writeln!(there, "a line").unwrap();
+            there
+        });
+        let mut line = String::new();
+        BufReader::new(here.try_clone().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "a line\n");
+        drop(says.join().unwrap());
+        soon("they've gone", || !on_the_line(&here));
+    }
+
     /// It can't get at another project or anything else on the PC, nor give the app something it may use.
     #[test]
     fn it_gets_at_nothing_else() {
@@ -615,7 +646,9 @@ mod tests {
         assert_eq!(l.ask(json!({ "op": "may_use", "uses": ["internet"], "sites": ["api.rain.org"], "why": "for the weather" })).unwrap(), "no");
         assert!(l.ask(json!({ "op": "may_use", "uses": ["pings"] })).unwrap_err().to_string().contains("isn't something an app can use"));
         assert!(l.ask(json!({ "op": "may_use", "sites": ["127.0.0.1"] })).is_err());
-        assert!(f.did.lock().contains(&r#"asked for ["internet"] ["api.rain.org"]: for the weather"#.to_string()));
+        assert!(f.did.lock().contains(&r#"Claude asked for ["internet"] ["api.rain.org"]: for the weather"#.to_string()));
+        let six: Vec<String> = (0..6).map(|i| format!("a{i}.org")).collect();
+        assert!(l.ask(json!({ "op": "may_use", "uses": ["internet"], "sites": six })).unwrap_err().to_string().contains("5 sites at the most"));
         let _ = std::fs::remove_dir_all(c);
     }
 

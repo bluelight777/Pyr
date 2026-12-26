@@ -116,8 +116,10 @@ impl PyrApp {
                 let b = ui.add_enabled(ok, theme::primary_button("Publish").min_size(vec2(98.0, 38.0)));
                 if b.on_hover_text("Send it to Firelit Games, for the Pyr Library").on_disabled_hover_text("There's something to put right first").clicked() {
                     self.studio.publish = true;
-                    // (Said of each that's sent, and not of whatever's sent after it.)
-                    (self.studio.sends_before, self.studio.agree) = (None, false);
+                    // (Said of each that's sent, and not of whatever's sent after it. One that's on its way yet is seen to go.)
+                    if !self.studio.sends() {
+                        (self.studio.came, self.studio.agree) = (None, false);
+                    }
                     acts.push(Act::MySubmissions);
                 }
                 if super::Studio::can_share(sort) {
@@ -245,10 +247,10 @@ impl PyrApp {
             } else if !guests.is_empty() && !listens && !asks && talk.last().is_some_and(|l| l.who != Who::Ai) {
                 dots(ui);
             }
-            if (can_go_back || can_go_on) && !talk.is_empty() && (listens || guests.is_empty()) {
+            if (can_go_back || can_go_on) && (listens || guests.is_empty()) {
                 ui.horizontal(|ui| {
                     let link = |ui: &mut egui::Ui, words: &str| ui.add(egui::Button::new(RichText::new(words).font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked();
-                    if can_go_back && link(ui, "Undo what it did") {
+                    if can_go_back && link(ui, if talk.is_empty() { "Undo" } else { "Undo what it did" }) {
                         stage.back();
                     }
                     if can_go_on && link(ui, "Put it back") {
@@ -334,7 +336,7 @@ impl PyrApp {
                 if e.changed() {
                     o.typed = Some(Instant::now());
                     let (p, path, text) = (stage.now().project.clone(), o.path.clone(), o.text.clone());
-                    super::last::keep(super::TYPED, move || {
+                    o.hand = super::last::keep(super::TYPED, move || {
                         if let Err(e) = p.write(&path, text.as_bytes()) {
                             tracing::warn!("what was typed in the Studio couldn't be written: {e:#}");
                         }
@@ -387,8 +389,8 @@ impl PyrApp {
                         icons::trash(ui.painter(), bin.shrink(5.0), if t.hovered() { theme::LIVE() } else { theme::MUTED() });
                     }
                     if t.on_hover_text("Take it out").clicked() {
+                        // (Said once it's done, and whether there's a way back.)
                         stage.take_out(path.clone());
-                        self.studio.toasts.push((format!("{path} is out. \u{201c}Undo what it did\u{201d}, under Say it, has it back."), false));
                         continue;
                     }
                 }
@@ -435,7 +437,7 @@ impl PyrApp {
         let room = ui.available_rect_before_wrap();
         let main = Rect::from_min_max(room.min, pos2(room.right(), room.bottom() - wrong_h));
         // (Something of Pyr's over it has the pointer.)
-        let taken = self.studio.connect_open || self.studio.publish || self.studio.share.is_some() || self.studio.naming.is_some() || self.ui.dialog.is_some() || stage.now().ask.is_some();
+        let taken = self.studio.connect_open || self.studio.publish || self.studio.share.is_some() || self.studio.naming.is_some() || self.studio.link.is_some() || self.ui.dialog.is_some() || stage.now().ask.is_some();
         stage.sized(main.size());
         match sort {
             Sort::App => {
@@ -487,6 +489,7 @@ impl PyrApp {
             // (Its words, and not Pyr's.)
             Asked::Toast(t) => acts.push(Act::Toast(format!("{}: {t}", name.trim()), false)),
             Asked::Pyrs(t) => acts.push(Act::Refused(t)),
+            Asked::Done(t) => acts.push(Act::Toast(t, false)),
             Asked::Copy(t) => acts.push(Act::Copy(t)),
             Asked::Say(text) if made => acts.push(Act::Toast(format!("In the chat, {} would write: {text}", name.trim()), false)),
             Asked::Say(text) => match self.ui.server.clone().and_then(|k| self.ui.channel.get(&k).map(|c| (k.clone(), *c))) {
@@ -626,21 +629,75 @@ fn talked(ui: &mut egui::Ui, talk: &[pyr_engine::studio::Line]) {
 /// A file's name as one in a project may be: Latin letters, digits, dashes. One that's of others altogether (фото.png, 写真.png) gets a name of its own, and the
 /// same each time it's added.
 fn its_name(name: &str) -> String {
+    let name = name.chars().fold(String::new(), |mut s, c| {
+        match without_marks(c) {
+            "" => s.push(c),
+            latin => s.push_str(latin),
+        }
+        s
+    });
     let plain = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect::<String>();
-    let (stem, end) = name.rsplit_once('.').unwrap_or((name, ""));
+    let (stem, end) = name.rsplit_once('.').unwrap_or((&name, ""));
     let (its, lost) = (plain(stem).trim_matches(['.', '-']).to_string(), stem.chars().filter(|c| c.is_alphanumeric() && !c.is_ascii()).count());
     let its = if its.is_empty() || lost > its.len() { format!("file-{}", &pyr_proto::release::sha256_hex(stem.as_bytes())[..6]) } else { its };
     if end.is_empty() { its } else { format!("{its}.{}", plain(end)) }
 }
 
-/// Copies a file from the PC into the project, under its own name.
+/// A letter of the Latin alphabet without what's on it, or as two, as it's written where there's no such key. (Nothing: it's one that's plain already, or of
+/// another alphabet.)
+fn without_marks(c: char) -> &'static str {
+    match c {
+        'à' | 'á' | 'â' | 'ã' | 'å' | 'ā' | 'ă' | 'ą' => "a",
+        'À' | 'Á' | 'Â' | 'Ã' | 'Å' | 'Ā' | 'Ă' | 'Ą' => "A",
+        'ä' | 'æ' => "ae",
+        'Ä' | 'Æ' => "Ae",
+        'ç' | 'ć' | 'č' => "c",
+        'Ç' | 'Ć' | 'Č' => "C",
+        'ď' | 'đ' | 'ð' => "d",
+        'Ď' | 'Đ' | 'Ð' => "D",
+        'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ę' | 'ě' => "e",
+        'È' | 'É' | 'Ê' | 'Ë' | 'Ē' | 'Ę' | 'Ě' => "E",
+        'ğ' => "g",
+        'Ğ' => "G",
+        'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ı' => "i",
+        'Ì' | 'Í' | 'Î' | 'Ï' | 'Ī' | 'İ' => "I",
+        'ł' => "l",
+        'Ł' => "L",
+        'ñ' | 'ń' | 'ň' => "n",
+        'Ñ' | 'Ń' | 'Ň' => "N",
+        'ò' | 'ó' | 'ô' | 'õ' | 'ō' | 'ő' => "o",
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ō' | 'Ő' => "O",
+        'ö' | 'ø' | 'œ' => "oe",
+        'Ö' | 'Ø' | 'Œ' => "Oe",
+        'ř' => "r",
+        'Ř' => "R",
+        'ś' | 'š' | 'ş' | 'ș' => "s",
+        'Ś' | 'Š' | 'Ş' | 'Ș' => "S",
+        'ß' => "ss",
+        'ť' | 'ţ' | 'ț' => "t",
+        'Ť' | 'Ţ' | 'Ț' => "T",
+        'ù' | 'ú' | 'û' | 'ū' | 'ů' | 'ű' => "u",
+        'Ù' | 'Ú' | 'Û' | 'Ū' | 'Ů' | 'Ű' => "U",
+        'ü' => "ue",
+        'Ü' => "Ue",
+        'ý' | 'ÿ' => "y",
+        'Ý' | 'Ÿ' => "Y",
+        'ź' | 'ż' | 'ž' => "z",
+        'Ź' | 'Ż' | 'Ž' => "Z",
+        'þ' => "th",
+        'Þ' => "Th",
+        _ => "",
+    }
+}
+
+/// Copies a file from the PC into the project, under its own name, or one like it.
 pub fn add_file(stage: &Arc<Stage>, from: std::path::PathBuf) {
-    let name = its_name(from.file_name().and_then(|n| n.to_str()).unwrap_or("file"));
-    stage.put_in(name, move || Ok(std::fs::read(&from)?));
+    let own = from.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_string();
+    stage.put_in(&own, its_name(&own), move || Ok(std::fs::read(&from)?));
 }
 
 pub fn add_bytes(stage: &Arc<Stage>, name: &str, bytes: Vec<u8>) {
-    stage.put_in(its_name(name), move || Ok(bytes));
+    stage.put_in(name, its_name(name), move || Ok(bytes));
 }
 
 /// It's thinking.
@@ -661,7 +718,7 @@ mod tests {
     /// A file from the PC can be put in, whatever its name is written in. ("фото.png" was "png", and was turned down for having no ending.)
     #[test]
     fn a_file_has_a_name_it_can_be_put_in_under() {
-        for (from, to) in [("cover.png", "cover.png"), ("My cover (2).PNG", "My-cover--2.PNG"), ("Müller.png", "M-ller.png"), (".hidden.js", "hidden.js"), ("README", "README"), ("a.tar.gz", "a.tar.gz")] {
+        for (from, to) in [("cover.png", "cover.png"), ("My cover (2).PNG", "My-cover--2.PNG"), ("Müller.png", "Mueller.png"), ("Größe.JPG", "Groesse.JPG"), ("señor café.png", "senor-cafe.png"), ("Łódź.webp", "Lodz.webp"), (".hidden.js", "hidden.js"), ("README", "README"), ("a.tar.gz", "a.tar.gz")] {
             assert_eq!(its_name(from), to);
         }
         let (a, b) = (its_name("фото.png"), its_name("写真.png"));

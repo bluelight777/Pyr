@@ -1730,7 +1730,10 @@ impl PyrApp {
                     }
                     SubmissionStatus::Approved => {
                         if made.is_some() {
-                            ui.label(RichText::new("On its way into the Library").color(theme::DIM()));
+                            // (The Keeper's own words on one it can't put up: it isn't on its way anywhere.)
+                            let stuck = e.note.starts_with("Approved, but it can't be put up");
+                            let (words, c) = if stuck { ("It can't go up as it is", theme::LIVE()) } else { ("On its way into the Library", theme::DIM()) };
+                            ui.label(RichText::new(words).color(c));
                         } else if ui.button("Mark listed").clicked() {
                             set(SubmissionStatus::Listed);
                         }

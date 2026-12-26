@@ -1019,6 +1019,7 @@ impl Engine {
             submissions: HashMap::new(),
             submission_files: HashMap::new(),
             my_submissions: None,
+            my_last_submissions: None,
             devices: DeviceLists::default(),
             settings: cfg.settings.clone(),
             user_volumes: cfg.user_volumes.clone(),
@@ -4205,7 +4206,13 @@ impl Engine {
                 None => Err("This copy of Pyr has nowhere to send apps.".to_string()),
                 Some(server) => plugins::mine(&shared.endpoints, server, &shared.identity).await.map_err(|e| format!("{e:#}")),
             };
-            shared.state.write().my_submissions = Some(r);
+            {
+                let mut st = shared.state.write();
+                if let Ok(l) = &r {
+                    st.my_last_submissions = Some(l.clone());
+                }
+                st.my_submissions = Some(r);
+            }
             (shared.repaint)();
         });
     }

@@ -286,7 +286,9 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   the Studio (and Make your own, on the Skins page) shows whether yours were approved, with the
   reviewer's note. How to make a skin: [`skins/`](skins).
 
-![The Pyr Library: Chimbrowser, Dice, Hearthbound, Pyr Casino, Prop Bets, Pyropoly and Torch & Conquer, each with a button to install it](docs/screenshots/apps.jpg)
+![The Pyr Library's apps: Hearthbound across the top, and Chimbrowser, Pyr Casino, Prop Bets, Pyropoly, Torch & Conquer and Trivia Night on cards under it](docs/screenshots/apps.jpg)
+
+![Pyr's Studio: a dart counter being made by an AI that's told what to do on the left, and running on the right, with confetti for a leg that's won](docs/screenshots/studio.jpg)
 
 **Pyr Casino** (0.10; Stake-style slots in 0.13; all but the slots made over in 0.16.29)
 

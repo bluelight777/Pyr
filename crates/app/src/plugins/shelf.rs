@@ -95,6 +95,12 @@ impl App {
     }
 }
 
+/// Two buttons where there's one: the first gets the room, the other as much as its word takes.
+fn beside(r: Rect) -> (Rect, Rect) {
+    let w = (r.width() * 0.42).clamp(58.0, 84.0);
+    (Rect::from_min_max(r.min, pos2(r.right() - w - 6.0, r.bottom())), Rect::from_min_max(pos2(r.right() - w, r.top()), r.max))
+}
+
 /// "On first" is what was on as the page came up. (By what's on now, one that was switched on went to the top from under the mouse, and a second click was
 /// whichever's had come in its place.)
 #[derive(Default)]
@@ -309,13 +315,14 @@ impl PyrApp {
             return;
         }
         // (Its words, whether it's the thing to do here, whether it does anything, and more on it.)
-        let put = |ui: &mut egui::Ui, words: &str, main: bool, on: bool, tip: &str| {
+        let put_in = |ui: &mut egui::Ui, r: Rect, words: &str, main: bool, on: bool, tip: &str| {
             let plain = || egui::Button::new(RichText::new(words).font(theme::bold_font(15.0)).color(if on { theme::TEXT() } else { theme::DIM() })).fill(theme::ELEV2());
             let b = if main { theme::primary_button(words) } else { plain() };
             let resp = ui.add_enabled_ui(on, |ui| ui.put(r, b.corner_radius(theme::r(9)).truncate())).inner;
             let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip).on_disabled_hover_text(tip) };
             resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
         };
+        let put = |ui: &mut egui::Ui, words: &str, main: bool, on: bool, tip: &str| put_in(ui, r, words, main, on, tip);
         match a {
             App::Casino if st.settings.poker_installed => {
                 put(ui, "In your channel lists", false, false, "Pyr Casino is under the channels of each of your servers that has it");
@@ -332,8 +339,13 @@ impl PyrApp {
                     }
                 }
                 Some(i) if self.plugins.made_update_for(&i).is_some() => {
-                    if put(ui, &format!("Update to {}", m.version()), true, true, "") {
+                    // (The one that's here opens all the same: after "Not now" to what the new one may do, there was no way into it.)
+                    let (new, open) = beside(r);
+                    if put_in(ui, new, "Update", true, true, &format!("Version {} is out", m.version())) {
                         self.update_made(&i, m);
+                    }
+                    if put_in(ui, open, "Open", false, true, &format!("The one you have, {}", i.version())) {
+                        acts.push(Act::OpenMade(m.id.clone()));
                     }
                 }
                 Some(_) => {
@@ -1043,7 +1055,8 @@ impl PyrApp {
             _ => (m.manifest.summary.clone(), theme::MUTED()),
         };
         let what = format!("{} · {}", if m.what == What::App { "App" } else { "Plugin" }, m.version());
-        let mut row = Row::new(ui, &key, false, m.name(), &what, (&words, c), 230.0);
+        let broken = self.plugins.broken.contains_key(&key) && self.plugins.library.as_ref().is_some_and(|l| l.find_made(&m.id).is_some());
+        let mut row = Row::new(ui, &key, false, m.name(), &what, (&words, c), if newer.is_some() || broken { 320.0 } else { 230.0 });
         self.made_icon(&ui.painter().clone(), &ui.ctx().clone(), row.icon, &m.id);
         let end = &mut row.end;
         if going {
@@ -1060,7 +1073,11 @@ impl PyrApp {
             if end.add(theme::primary_button("Update").min_size(vec2(78.0, 30.0))).clicked() {
                 self.update_made(m, &e);
             }
-        } else if m.what == What::App {
+        } else if broken && end.button("Get it again").on_hover_text("What it saved stays").clicked() {
+            self.plugins.again_made(&m.id);
+        }
+        // (The one that's here goes on as it is, whatever there is beside it.)
+        if m.what == What::App {
             if end.add(egui::Button::new("Open").min_size(vec2(72.0, 30.0))).clicked() {
                 acts.push(Act::OpenMade(m.id.clone()));
             }
@@ -1077,6 +1094,17 @@ impl PyrApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Update and Open beside each other: both inside the one place there was, on a card and on a page, and neither over the other.
+    #[test]
+    fn whats_here_opens_with_a_newer_one_out() {
+        for w in [120.0, 168.0, 206.0, 320.0] {
+            let r = Rect::from_min_size(pos2(10.0, 20.0), vec2(w, 40.0));
+            let (new, open) = beside(r);
+            assert!(r.contains_rect(new) && r.contains_rect(open) && new.right() < open.left(), "{w}: {new:?} {open:?}");
+            assert!(new.width() > 55.0 && open.width() > 50.0, "{w}: {new:?} {open:?}");
+        }
+    }
 
     /// Switched on, a plugin stays under the mouse; it's among the first the next time the page comes up.
     #[test]

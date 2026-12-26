@@ -59,6 +59,15 @@ pub struct Open {
     pub typed: Option<Instant>,
     /// What's in it couldn't be written: it's here and nowhere else.
     pub kept: bool,
+    /// Which of those left for when Pyr goes at once (`last`) has what's typed in it.
+    pub hand: u64,
+}
+
+/// One that's on its way to the Library, till it's known what became of it.
+struct Sending {
+    project: Project,
+    /// How many had been sent by then, of whatever, as this was handed over (none: it's still being read off the disk).
+    before: Option<u64>,
 }
 
 /// What's typed in the editor and not written yet, by the name it's left under for when Pyr goes at once (`last`).
@@ -72,8 +81,10 @@ struct Back {
     opened: Option<Result<(Project, About), String>>,
     /// Of which project, which file, as of when, and what's in it.
     text: Option<(String, String, u64, Result<String, String>)>,
-    /// The file that couldn't be written.
-    unwritten: Option<String>,
+    /// The file that couldn't be written, and what was to be in it.
+    unwritten: Option<(String, String)>,
+    /// What was to be sent in couldn't be got ready, and why.
+    unsent: Option<String>,
     ais: Option<Vec<ais::Ai>>,
     connected: Vec<(&'static str, Result<(), String>)>,
     toasts: Vec<(String, bool)>,
@@ -97,8 +108,9 @@ pub struct Studio {
     pub side: Side,
     pub open: Option<Open>,
     asked_for: Option<(String, u64)>,
-    /// What's being typed for the AI; for a plugin that's being tried, too.
+    /// What's being typed for the AI; for a plugin that's being tried, too. (And what was, in projects that were left with it: it's theirs.)
     pub talk: String,
+    talks: HashMap<String, String>,
     pub typed: String,
     /// What a plugin that's tried has said there, and what's open from it.
     pub tried: little::Tried,
@@ -110,9 +122,9 @@ pub struct Studio {
     pub publish: bool,
     pub contact: String,
     pub agree: bool,
-    pub sends_before: Option<u64>,
-    /// The project that's on its way there, till it's known what became of it.
-    sending: Option<Project>,
+    sending: Option<Sending>,
+    /// What became of the last that was: which project it was, and why it didn't go, if it didn't.
+    pub came: Option<(String, Result<(), String>)>,
     /// When it was last asked how what I've sent in stands, and whether the Studio was before me the last time.
     stands_asked: Option<Instant>,
     was_seen: bool,
@@ -151,6 +163,7 @@ impl Studio {
             open: None,
             asked_for: None,
             talk: String::new(),
+            talks: HashMap::new(),
             typed: String::new(),
             tried: little::Tried::default(),
             ais: None,
@@ -160,8 +173,8 @@ impl Studio {
             publish: false,
             contact: String::new(),
             agree: false,
-            sends_before: None,
             sending: None,
+            came: None,
             stands_asked: None,
             was_seen: false,
             outgoing: Arc::default(),
@@ -225,6 +238,10 @@ impl Studio {
     pub fn close(&mut self) {
         self.write_open();
         if let Some(s) = self.stage.take() {
+            let talk = std::mem::take(&mut self.talk);
+            if !talk.trim().is_empty() {
+                self.talks.insert(s.now().project.id.clone(), talk);
+            }
             s.shut();
             let running = s.now().running.take();
             if let Some(r) = running {
@@ -241,29 +258,47 @@ impl Studio {
         self.look_for_ais(ctx);
     }
 
-    /// Gets it ready to go to the Library (`outgoing`).
-    pub fn send(&mut self, ctx: &egui::Context, stage: &Arc<Stage>, author: String) {
+    /// Gets it ready to go to the Library (`outgoing`). One at a time.
+    pub fn send(&mut self, ctx: &egui::Context, stage: &Arc<Stage>, me: String) {
+        if self.sending.is_some() {
+            return;
+        }
         self.write_open();
         let (out, back, ctx, contact, p) = (self.outgoing.clone(), self.back.clone(), ctx.clone(), self.contact.clone(), stage.now().project.clone());
-        self.sending = Some(p.clone());
+        (self.sending, self.came) = (Some(Sending { project: p.clone(), before: None }), None);
         // (On the thread that writes it: after what was typed a moment ago, never before.)
         stage.on_disk(move || {
-            match p.submission(&author, &contact) {
+            match p.submission(&me, &contact) {
                 Ok(s) => *out.lock() = Some(Box::new(s)),
-                Err(e) => back.lock().toasts.push((format!("{e:#}"), true)),
+                Err(e) => back.lock().unsent = Some(format!("{e:#}")),
             }
             ctx.request_repaint();
         });
     }
 
-    /// What was sent in is noted with the project, by the number it was given, whether it's still open or not: a new version goes by that number.
+    /// One's on its way there.
+    pub fn sends(&self) -> bool {
+        self.sending.is_some()
+    }
+
+    /// It's been handed over, `done` having gone before it.
+    pub fn handed_over(&mut self, done: u64) {
+        if let Some(s) = &mut self.sending {
+            s.before = Some(done);
+        }
+    }
+
+    /// What was sent in is noted with the project, by the number it was given, whether it's still open or not: a new version goes by that number. (That's of this
+    /// one, however many tries it took: after one that failed, the next was never noted, and nothing of it could be sent again.)
     pub fn sent(&mut self, st: &AppState, acts: &mut Vec<Act>) {
-        let Some(before) = self.sends_before else { return };
-        if self.sending.is_none() || st.plugin_sends_done <= before {
+        use pyr_engine::state::BugSend;
+        if self.sending.as_ref().and_then(|s| s.before).is_none_or(|before| st.plugin_sends_done <= before) {
             return;
         }
-        let Some(p) = self.sending.take() else { return };
-        let Some(number) = st.plugin_sent.filter(|_| st.plugin_send == pyr_engine::state::BugSend::Sent) else { return };
+        let Some(p) = self.sending.take().map(|s| s.project) else { return };
+        let why = if let BugSend::Failed { message, .. } = &st.plugin_send { Err(message.clone()) } else { Ok(()) };
+        self.came = Some((p.id.clone(), why));
+        let Some(number) = st.plugin_sent.filter(|_| st.plugin_send == BugSend::Sent) else { return };
         let s = Sent { number, version: p.version.clone(), at: pyr_proto::now_ms() };
         self.sent.insert(p.id.clone(), number);
         match self.stage.as_ref().filter(|s| s.now().project.id == p.id) {
@@ -285,12 +320,13 @@ impl Studio {
 
     /// How what I've sent in stands is asked for as I come to the Studio, and now and then while I'm there.
     fn how_it_stands(&mut self, seen: bool, acts: &mut Vec<Act>) {
-        let came = seen && !std::mem::replace(&mut self.was_seen, seen);
+        let came = !std::mem::replace(&mut self.was_seen, seen) && seen;
         if !seen {
             return;
         }
         let any = !self.sent.is_empty() || self.stage.as_ref().is_some_and(|s| !s.now().about.sent.is_empty());
-        if any && self.stands_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(if came { 10 } else { 120 })) {
+        // (Thirty an hour is all the Library's server answers one place, whoever asks there.)
+        if any && self.stands_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(if came { 20 } else { 300 })) {
             self.stands_asked = Some(Instant::now());
             acts.push(Act::MySubmissions);
         }
@@ -319,18 +355,25 @@ impl Studio {
     /// Writes what's been typed in the open file, if anything has.
     pub fn write_open(&mut self) {
         let (Some(s), Some(o)) = (&self.stage, &mut self.open) else { return };
-        if (o.typed.take().is_some() || std::mem::take(&mut o.kept)) && o.text != o.was {
-            o.was = o.text.clone();
-            last::done(TYPED);
-            let (path, text, back) = (o.path.clone(), o.text.clone(), self.back.clone());
-            s.change(move |p| {
-                let r = p.write(&path, text.as_bytes());
-                if r.is_err() {
-                    back.lock().unwritten = Some(path);
-                }
-                r
-            });
+        if !(o.typed.take().is_some() | std::mem::take(&mut o.kept)) {
+            return;
         }
+        if o.text == o.was {
+            // (Taken out again as it was typed. What was left to be written is nothing any more: it went over what an AI had done since, as Pyr closed.)
+            last::done(TYPED);
+            return;
+        }
+        o.was = o.text.clone();
+        let (path, text, back, hand) = (o.path.clone(), o.text.clone(), self.back.clone(), o.hand);
+        s.change(move |p| {
+            let r = p.write(&path, text.as_bytes());
+            match r {
+                // (Now it's there, and not when it was given to the thread for it, which may be at something long. What couldn't be is tried once more as Pyr goes.)
+                Ok(()) => last::written(TYPED, hand),
+                Err(_) => back.lock().unwritten = Some((path, text)),
+            }
+            r
+        });
     }
 
     /// Looks for the AIs that are here.
@@ -391,6 +434,7 @@ impl Studio {
                 self.opening = false;
                 if let Some((a, place)) = around.clone() {
                     self.side = if p.sort == Sort::Skin { Side::Files } else { Side::Say };
+                    self.talk = self.talks.remove(&p.id).unwrap_or_default();
                     let s = Stage::open(ctx, p, about, a, place);
                     // (An AI may come in as soon as one's open: that's the switch's to say, and it's on till it's turned off.)
                     s.let_in(&self.config);
@@ -403,11 +447,23 @@ impl Studio {
             }
             None => {}
         }
-        if let Some(path) = b.unwritten
-            && let Some(o) = self.open.as_mut().filter(|o| o.path == path)
+        if let Some(why) = b.unsent
+            && let Some(s) = self.sending.take()
         {
-            // (It's in the window alone: it's written with whatever's typed next, or as the project's closed.)
-            (o.was, o.kept) = (String::new(), true);
+            self.came = Some((s.project.id, Err(why)));
+        }
+        if let Some((path, text)) = b.unwritten {
+            let idle = self.open.as_ref().is_none_or(|o| o.typed.is_none() && !o.kept);
+            match self.open.as_mut().filter(|o| o.path == path) {
+                // (It's in the window alone: it's written with whatever's typed next, or as the project's closed.)
+                Some(o) => (o.was, o.kept) = (String::new(), true),
+                // (Another file's open by now, with nothing typed in it: this one's shown again, or what was typed in it is gone.)
+                None if self.stage.is_some() && idle => {
+                    self.side = Side::Code;
+                    self.open = Some(Open { path, text, was: String::new(), turn: 0, typed: None, kept: true, hand: 0 });
+                }
+                None => {}
+            }
         }
         // (It may have been asked for by the one that was open before.)
         let its = self.stage.as_ref().map(|s| s.now().project.id.clone());
@@ -417,7 +473,7 @@ impl Studio {
                     // (What's been typed meanwhile isn't written over by what was there before, and nor is what couldn't be written.)
                     let typing = self.open.as_ref().is_some_and(|o| o.path == path && (o.typed.is_some() || o.kept));
                     if !typing {
-                        self.open = Some(Open { path, was: text.clone(), text, turn, typed: None, kept: false });
+                        self.open = Some(Open { path, was: text.clone(), text, turn, typed: None, kept: false, hand: 0 });
                     }
                 }
                 Err(e) => {
@@ -540,6 +596,89 @@ impl PyrApp {
         for a in asked {
             self.app_asked(a, &name, plays.as_deref(), true, acts);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pyr_engine::state::BugSend;
+
+    fn studio(what: &str) -> (Studio, PathBuf) {
+        let d = std::env::temp_dir().join(format!("pyr-studio-window-{what}-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        (Studio::new(&d), d)
+    }
+
+    fn soon(what: &str, mut f: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// What's sent in is noted with its project by the number it's given, also after a try that failed, and one that couldn't even be got ready. Sent and never noted,
+    /// it stayed a draft, and its next version was refused as somebody else's.
+    #[test]
+    fn whats_sent_is_noted_however_many_tries_it_took() {
+        let (mut s, d) = studio("sent");
+        let p = pyr_engine::studio::start(&d, Sort::Skin, "Night", "Rae").unwrap();
+        let (mut st, mut acts) = (AppState::default(), Vec::new());
+        let sends = |s: &mut Studio, st: &AppState| {
+            assert!(!s.sends());
+            (s.sending, s.came) = (Some(Sending { project: p.clone(), before: None }), None);
+            s.sent(st, &mut Vec::new());
+            assert!(s.sends(), "it's not on its way yet, whatever was sent before it");
+            s.handed_over(st.plugin_sends_done);
+            s.sent(st, &mut Vec::new());
+            assert!(s.sends() && s.came.is_none());
+        };
+        sends(&mut s, &st);
+        (st.plugin_send, st.plugin_sends_done) = (BugSend::Failed { not_collecting: false, message: "no line".into() }, 1);
+        s.sent(&st, &mut acts);
+        assert_eq!(s.came, Some((p.id.clone(), Err("no line".into()))));
+        assert!(p.about().sent.is_empty() && acts.is_empty());
+        // Again, while the first try's end is all there is to see: this one's its own.
+        sends(&mut s, &st);
+        (st.plugin_send, st.plugin_sends_done, st.plugin_sent) = (BugSend::Sent, 2, Some(41));
+        s.sent(&st, &mut acts);
+        assert_eq!((s.came.clone(), s.sent.get(&p.id)), (Some((p.id.clone(), Ok(()))), Some(&41)));
+        soon("it's noted", || p.about().sent.last().is_some_and(|n| n.number == 41));
+        assert_eq!(acts.len(), 1, "and how it stands is asked for");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Typed and taken out again: what was left to be written, should Pyr close at once, is nothing any more. (It was written over what an AI had made of the file since.)
+    #[test]
+    fn whats_typed_and_taken_out_again_is_never_written() {
+        let (mut s, d) = studio("typed");
+        let p = pyr_engine::studio::start(&d, Sort::Skin, "Night", "Rae").unwrap();
+        let ctx = egui::Context::default();
+        let around = Around { me: Person { id: "a".into(), name: "Rae".into(), talking: false, host: true }, call: Vec::new(), theme: Vec::new() };
+        s.stage = Some(Stage::open(&ctx, p.clone(), p.about(), around, Place::default()));
+        let was = String::from_utf8(p.read("skin.json").unwrap()).unwrap();
+        let (q, text) = (p.clone(), format!("{was} x"));
+        let hand = last::keep(TYPED, move || q.write("skin.json", text.as_bytes()).unwrap());
+        s.open = Some(Open { path: "skin.json".into(), text: was.clone(), was: was.clone(), turn: 1, typed: Some(Instant::now()), kept: false, hand });
+        s.write_open();
+        p.write("skin.json", format!("{was}\n").as_bytes()).unwrap();
+        last::write_all();
+        assert_eq!(String::from_utf8(p.read("skin.json").unwrap()).unwrap(), format!("{was}\n"));
+        // What's still there as it's written is on the disk, and off that list only then.
+        let q = p.clone();
+        let hand = last::keep(TYPED, move || q.write("skin.json", b"{}").unwrap());
+        let o = s.open.as_mut().unwrap();
+        (o.text, o.typed, o.hand) = (format!("{was}\n\n"), Some(Instant::now()), hand);
+        s.write_open();
+        soon("it's written", || p.read("skin.json").is_ok_and(|b| b == format!("{was}\n\n").as_bytes()));
+        // What was being typed to an AI is this project's, and there when it's come back to.
+        s.talk = "make it blue".into();
+        s.close();
+        assert!(s.talk.is_empty() && s.talks.get(&p.id).is_some_and(|t| t == "make it blue"));
+        last::write_all();
+        assert_eq!(p.read("skin.json").unwrap(), format!("{was}\n\n").as_bytes());
+        let _ = std::fs::remove_dir_all(d);
     }
 }
 

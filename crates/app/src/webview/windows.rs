@@ -793,9 +793,18 @@ struct Hand {
     copy: Option<([u32; 2], ID3D11Texture2D)>,
     /// It hasn't been read: nobody was looking.
     unread: bool,
+    /// The last that came while nobody looked, as it came: it's copied once somebody does. (Each was, some eight megabytes, sixty times a second beside a game.)
+    held: Option<Direct3D11CaptureFrame>,
 }
 
 impl Hand {
+    /// Lets go of what's held, so there's room for the next.
+    fn drop_held(&mut self) {
+        if let Some(f) = self.held.take() {
+            let _ = f.Close();
+        }
+    }
+
     /// Copies a frame, on the graphics card yet.
     fn take(&mut self, frame: &Direct3D11CaptureFrame) -> Result<()> {
         // SAFETY: the frame's own texture, copied to one of ours.
@@ -847,16 +856,19 @@ impl Pictures {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: size.w as i32, Height: size.h as i32 })?;
         let session = pool.CreateCaptureSession(&item)?;
         let wanted = Arc::new(AtomicBool::new(true));
-        let hand = Arc::new(Mutex::new(Hand { device: d, does: c, copy: None, unread: false }));
+        let hand = Arc::new(Mutex::new(Hand { device: d, does: c, copy: None, unread: false, held: None }));
         let (s, on, its) = (shared.clone(), wanted.clone(), hand.clone());
         pool.FrameArrived(&TypedEventHandler::new(move |p: Ref<Direct3D11CaptureFramePool>, _| {
             let Some(p) = p.as_ref() else { return Ok(()) };
             let frame = p.TryGetNextFrame()?;
             let mut hand = its.lock();
-            // (Nobody's looking: the last there is is kept where it was made, for when somebody does.)
-            hand.take(&frame)?;
+            hand.drop_held();
             if on.load(Ordering::Acquire) {
+                hand.take(&frame)?;
                 hand.read(&s)?;
+            } else {
+                // (Nobody's looking: the last there is is kept as it is, for when somebody does.)
+                hand.held = Some(frame);
             }
             Ok(())
         }))?;
@@ -866,15 +878,23 @@ impl Pictures {
 
     /// The last that came while nobody looked.
     fn last(&self) -> Result<()> {
-        self.hand.lock().read(&self.shared)
+        let mut hand = self.hand.lock();
+        if let Some(f) = hand.held.take() {
+            let took = hand.take(&f);
+            let _ = f.Close();
+            took?;
+        }
+        hand.read(&self.shared)
     }
 
     fn size(&self, s: Size) -> Result<()> {
+        self.hand.lock().drop_held();
         self.pool.Recreate(&self.device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: s.w as i32, Height: s.h as i32 })
     }
 
     fn close(&self) {
         let _ = self.session.Close();
+        self.hand.lock().drop_held();
         let _ = self.pool.Close();
     }
 }

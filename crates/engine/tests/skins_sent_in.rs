@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use pyr_engine::state::{BugSend, ConnStatus};
 use pyr_engine::{Engine, EngineOptions};
-use pyr_proto::control::{PluginSubmission, SubmissionStatus};
+use pyr_proto::control::{PluginSubmission, SourceFile, SubmissionStatus};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("pyr-skins-sent-{}-{}", name, pyr_proto::now_ms()));
@@ -93,6 +93,11 @@ async fn skins_and_new_versions_come_signed_and_senders_see_where_theirs_stand()
     let (owner, mara, someone) = (engine("Owner2"), engine("Mara"), engine("Someone"));
     owner.add_server(&server.owner_link().unwrap()).unwrap();
     wait_for("owner", 10, || owner.state().servers.first().map(|s| s.status == ConnStatus::Connected).unwrap_or(false)).await;
+    // Something big that's turned down says why. (It's said while most of it is still to come: that was lost with the line, which was closed on the rest.)
+    let files = (0..7).map(|i| SourceFile { path: format!("a{i}.png"), data: pyr_proto::b64::encode(&png(10, 10, 2_000_000)) }).collect();
+    let big = PluginSubmission { name: "Big".into(), kind: "app".into(), version: "1.0".into(), summary: "Big.".into(), author: "Mara".into(), files, ..Default::default() };
+    let r = send(&mara, big, None).await;
+    assert!(matches!(&r, BugSend::Failed { not_collecting: true, .. }), "{r:?}");
     owner.set_plugin_submissions(&key, true);
     wait_for("collecting", 10, || owner.state().servers[0].info.plugin_submissions).await;
 

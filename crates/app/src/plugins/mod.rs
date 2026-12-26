@@ -99,7 +99,8 @@ struct Work {
     installing: HashMap<String, (u64, u64)>,
     installed: Vec<(String, Result<InstalledPlugin, String>)>,
     installed_skins: Vec<Result<skins::InstalledSkin, String>>,
-    installed_made: Vec<Result<Made, String>>,
+    /// (By its id: whether it came or not.)
+    installed_made: Vec<(String, Result<Made, String>)>,
     /// Plugins made in the Studio, started in the background.
     started_made: Vec<(String, Result<scripts::On, String>)>,
     /// Add-ons started in the background: (id, what came of it, tried rather than installed).
@@ -211,6 +212,10 @@ pub struct Plugins {
     pub beside: Option<(u64, f32)>,
     /// Which plugins were on as the Library's page of them came up, and when it was last shown.
     pub on_then: shelf::OnThen,
+    /// Those that were removed while a new version of theirs was on its way.
+    taken_away: std::collections::HashSet<String>,
+    /// Those removed a moment ago, and when what they saved is looked for once more.
+    swept: Vec<(Instant, String)>,
     /// The submission form: the folder's gathered source and what's typed in.
     pub form: Option<ui::SubmitForm>,
     /// Asked to remove this plugin (waiting for a yes).
@@ -332,6 +337,8 @@ impl Plugins {
             picked: None,
             beside: None,
             on_then: Default::default(),
+            taken_away: Default::default(),
+            swept: Vec::new(),
             form: None,
             confirm_remove: None,
             sent_look: None,
@@ -434,6 +441,7 @@ impl Plugins {
     pub fn install_made(&mut self, entry: &MadeEntry) {
         let key = format!("{MADE}{}", entry.id);
         let (dir, url, work, repaint, entry) = (self.made_dir.clone(), self.index_url.clone(), self.work.clone(), self.repaint.clone(), entry.clone());
+        self.taken_away.remove(&entry.id);
         if work.lock().installing.insert(key.clone(), (0, entry.size())).is_some() {
             return;
         }
@@ -445,15 +453,27 @@ impl Plugins {
             });
             let mut w = work.lock();
             w.installing.remove(&key);
-            w.installed_made.push(r);
+            w.installed_made.push((entry.id.clone(), r));
             drop(w);
             repaint();
         });
     }
 
+    /// Gets one's files again, in place of those there are: they aren't as they came. What it has saved stays. (Removed and got again, that was gone.)
+    pub fn again_made(&mut self, id: &str) {
+        if let Some(e) = self.library.as_ref().and_then(|l| l.find_made(id)).cloned() {
+            self.install_made(&e);
+        }
+    }
+
     /// Takes one off this PC (it's closed first: the caller's to see to).
     pub fn uninstall_made(&mut self, id: &str) {
         self.scripts.turn_off(id);
+        // (A new version that's on its way isn't put back in its place; and what the one that's closing yet may write is looked for once more, in a moment.)
+        if self.progress(&format!("{MADE}{id}")).is_some() {
+            self.taken_away.insert(id.to_string());
+        }
+        self.swept.push((Instant::now() + Duration::from_secs(2), id.to_string()));
         self.broken.remove(&format!("{MADE}{id}"));
         self.made.made.retain(|m| m.id != id);
         self.save_made();
@@ -753,13 +773,19 @@ impl Plugins {
 
     /// Runs a plugin somebody's handed me, till Pyr's closed: nothing of it is kept.
     pub fn try_script(&mut self, files: Vec<(String, Vec<u8>)>, manifest: pyr_proto::made::Manifest) {
+        static NTH: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let id = TRYING.to_string();
         self.scripts.turn_off(&id);
+        // (Its own, and not what the one tried before it was to be woken for.)
+        let timers = |n: u32| std::env::temp_dir().join(format!("pyr-trying-{}-{n}.json", std::process::id()));
+        let nth = NTH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let _ = std::fs::remove_file(timers(nth.wrapping_sub(1)));
+        let timers = timers(nth);
         let (work, repaint) = (self.work.clone(), self.repaint.clone());
         let _ = std::thread::Builder::new().name("pyr-plugin-try".into()).spawn(move || {
             let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
             let code = addon::Code::Script { name: manifest.name.trim().to_string(), file: "main.js".into(), source, uses: manifest.uses.clone() };
-            let r = AddOn::run(&id, code, None, repaint.clone()).map(|addon| scripts::On { id: id.clone(), manifest, addon, timers: std::env::temp_dir().join(format!("pyr-trying-{}.json", std::process::id())) });
+            let r = AddOn::run(&id, code, None, repaint.clone()).map(|addon| scripts::On { id: id.clone(), manifest, addon, timers });
             work.lock().started_made.push((id, r));
             repaint();
         });
@@ -854,7 +880,22 @@ impl Plugins {
                 std::mem::take(&mut w.started_made),
             )
         };
-        for r in installed_made {
+        let (due, later) = std::mem::take(&mut self.swept).into_iter().partition(|(at, _)| *at <= Instant::now());
+        self.swept = later;
+        for (_, id) in due {
+            if self.made.get(&id).is_none() {
+                let dir = self.made_dir.clone();
+                self.disk.does(move || made::nothing_saved(&dir, &id));
+            }
+        }
+        for (id, r) in installed_made {
+            if self.taken_away.remove(&id) {
+                if r.is_ok() {
+                    let dir = self.made_dir.clone();
+                    self.disk.does(move || drop(made::uninstall(&dir, &id)));
+                }
+                continue;
+            }
             match r {
                 Ok(mut m) => {
                     // (One that was off is off still.)
@@ -888,7 +929,7 @@ impl Plugins {
                         self.scripts.windows.push(id);
                     }
                 }
-                Ok(on) if id == "~trying" => {
+                Ok(on) if id == TRYING => {
                     out.push(Outcome::Toast(format!("{} is on till Pyr's closed.", on.name()), false));
                     let show = on.panel_at("window");
                     self.scripts.turn_on(on);
@@ -897,6 +938,8 @@ impl Plugins {
                     }
                 }
                 Ok(_) => {}
+                // (There's nowhere else it'd be said.)
+                Err(e) if id == TRYING => out.push(Outcome::Refused(format!("It didn't start: {e}"))),
                 Err(e) => {
                     self.just_on.remove(&id);
                     tracing::warn!("plugin {id} didn't start: {e}");

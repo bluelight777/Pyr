@@ -718,6 +718,18 @@ only the first time, and adds to the Keeper's list after.
   nobody in it for somebody who's never added a friend (it's whoever's in the call first now, with their faces: `who_to`).
 - The whole road was walked with two Pyrs, a server and a Keeper on one PC: made, handed over, tried, played together, the one who began it leaving and coming back, sent
   in, sent back with a note (it's over the project now), sent again, approved, listed.
+- What a third outside reader found (Dec 26, of the mends themselves), each followed through the code first, with a test where it could have one:
+  - The window stood still for up to half of every second while an AI listened, on Windows: whether it's still on the line was asked with the words held that the window looks
+    at in every frame, by a wait of a millisecond, which is half a second there. Nothing's held for that now, and nothing's waited for (`stage::hear`, `door::on_the_line`).
+  - Something sent in after a try that failed was never noted: it stayed a draft, and its next version was refused as somebody else's. It goes by the project that was sent
+    (`Sending`, `Studio::came`), one at a time.
+  - A file put in the folder by hand with a name or of a kind it can't have stopped the project, and couldn't be taken out: what's in the folder is read, kept, put back and
+    taken out as it is; the rules are for what's written in, and for what's looked over (`Project::there`, `under`, `just`).
+  - Typed and taken out again, the text that was left "for when Pyr goes" was written over what an AI had made of the file since (`last::written`).
+  - "Not now" to a new version left no way into the one that's there. "Sent back" and the reason for it turned to "In review" whenever asking again failed. What was said to an AI
+    before there was one was lost with the project's page. A name somebody else has sent something in under couldn't publish: it's sent under the name in `app.json`.
+  - A link in an app on Linux did nothing, or took the app's place: its page says where it leads itself (`page.js`). Keys went to the game under a box of Pyr's.
+  - The Keeper could send back an update that was up. Pings waited for a plugin that was slow over messages.
 - **Who hosts a game goes by how long they've been in it** (`Word::Here` says so, by a clock nobody sets). Giving way to those who were there first, by their clocks, made
   the second one in the host whenever they came within five seconds of the first; `crates/engine/tests/play.rs` said so, once it was run again. Run it after any change there.
 - **What we made ourselves is listed with a release** (`scripts/make-made.sh`, after `make-keeper.sh`): `apps/made`, what's said of each on its page in `listing.json`. Its files

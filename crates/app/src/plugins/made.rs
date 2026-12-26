@@ -135,9 +135,9 @@ pub fn files(dir: &Path, m: &Made) -> Result<Vec<(String, Vec<u8>)>, String> {
         if !pyr_proto::library::valid_path(&f.path) {
             return Err(format!("{} has a file in an odd place", m.name()));
         }
-        let bytes = std::fs::read(dir.join(&m.id).join(&f.path)).map_err(|e| format!("{}'s {} can't be read ({e}): remove it and get it again", m.name(), f.path))?;
+        let bytes = std::fs::read(dir.join(&m.id).join(&f.path)).map_err(|e| format!("{}'s {} can't be read ({e}): get it again", m.name(), f.path))?;
         if sha256_hex(&bytes) != f.sha256 {
-            return Err(format!("{}'s files changed since it was installed: remove it and get it again", m.name()));
+            return Err(format!("{}'s files changed since it was installed: get it again", m.name()));
         }
         out.push((f.path.clone(), bytes));
     }
@@ -153,10 +153,15 @@ pub fn uninstall(dir: &Path, id: &str) -> Result<(), String> {
     if home.exists() {
         std::fs::remove_dir_all(&home).map_err(|e| format!("couldn't take its files away: {e}"))?;
     }
+    nothing_saved(dir, id);
+    Ok(())
+}
+
+/// What it kept on this PC is off it.
+pub fn nothing_saved(dir: &Path, id: &str) {
     for f in [saves(dir, id), timers(dir, id)] {
         let _ = std::fs::remove_file(f);
     }
-    Ok(())
 }
 
 #[cfg(test)]
