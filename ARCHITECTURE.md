@@ -958,6 +958,10 @@ client's, `crates/app/src/poker` and `casino` the screens).
   it again to check. What's sold only changes how things look; the numbers on a chest are worked out from the ones
   it's opened with. A kind of thing, finish, price or rarity that's added to it later goes behind a feature of its own:
   a Pyr that doesn't know one can't read the message it comes in.
+- **The big moments** (0.16.32, `casino/rise.rs`, `casino/bigwin.rs`, `poker/bomb.rs`) are made of the same few things: beams, a ring of light and embers
+  (`rise`), letters in metal (`look::lettering`; what's won, `glow_text`), the casino's coin (`look::coin`). The Bomb Pot's wheel, its bang and the coin are pictures,
+  made by the scripts in `rebuild/tools/release-0.16.32`. To see one held still, with debug assertions: `PYR_DEV_GALLERY=wheel@4.2,40` (how far in, how many times),
+  `boom@0.4`, `win@6,300`, `letters`, `level@2.1`.
 - **The front seat** (0.16.31, `CmsReq::Face`, `ToApp::Lobby::face`, `avatars::front_seat`): who's in the middle of
   the lobby's Poker Room for whoever plays as nobody yet is the control room's to pick, for everybody at once.
 - **The decks** (`poker::cards::Faces`): Sharp (`sharp_deck`, everybody's from 0.16.31), Classic (`cards::classic`)

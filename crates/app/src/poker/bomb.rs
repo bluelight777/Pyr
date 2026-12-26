@@ -459,19 +459,14 @@ fn burst(p: &egui::Painter, c: Pos2, size: f32, k: f32, colors: &[Color32], n: u
     }
 }
 
-/// Which of the wheel's segments the spin lands on (one showing the multiplier). Where it can,
-/// one just past a bigger prize: the wheel creeps by the big one on its way to a stop. (Picked
-/// by when it was spun, so it isn't always the same one.)
+/// Which of the wheel's segments the spin lands on: one of those that show the multiplier, each as likely as the next (by when it was spun). (Till 0.16.32 it was
+/// one just past a bigger prize wherever there was one, so that every small prize was a near miss. How close it was is as true as what it gave now.)
 fn landing(multiplier: u32, spun_ms: u64) -> usize {
-    let n = WHEEL.len();
     let spots: Vec<usize> = WHEEL.iter().enumerate().filter(|(_, m)| **m == multiplier).map(|(i, _)| i).collect();
     if spots.is_empty() {
         return 0;
     }
-    // (The segment that passes the pointer just before segment i is i + 1.)
-    let teasing: Vec<usize> = spots.iter().copied().filter(|i| WHEEL[(i + 1) % n] > multiplier).collect();
-    let pick = if teasing.is_empty() { &spots } else { &teasing };
-    pick[(spun_ms / 7 % pick.len() as u64) as usize]
+    spots[(h01(spun_ms as u32, (spun_ms >> 32) as u32 ^ 0x5bd1) * spots.len() as f32) as usize % spots.len()]
 }
 
 /// The wheel's angle `s` seconds into a spin of `spin` seconds, landing on segment `i`: eight
@@ -649,7 +644,8 @@ impl PyrApp {
             if k < BOOM_S {
                 boom(&p, ui.max_rect(), felt_c, felt_a, k);
             }
-            let plate = Rect::from_center_size(at, vec2(300.0, 40.0));
+            // (No wider than it has to be: the bets of whoever's at the top come up against its ends.)
+            let plate = Rect::from_center_size(at, vec2(232.0, 40.0));
             let pulse = 0.8 + 0.2 * (t * 5.0).sin().abs();
             look::shadow(&p, plate, 20.0, 0.8);
             look::fill(&p, plate, 20.0, 1, |_, y| crate::casino::mix(Color32::from_rgb(0xc8, 0x22, 0x1e), Color32::from_rgb(0x5a, 0x08, 0x0c), y));
@@ -1093,13 +1089,19 @@ mod tests {
         for (m, _) in pyr_poker::tourney::MULTIPLIERS {
             assert!(WHEEL.contains(&m), "{m}");
         }
-        // A small prize lands just past a bigger one (the wheel creeps by it), whenever the
-        // wheel has one there; and the pointer's segment is the one landed on.
-        for spun in 0..40u64 {
-            let i = landing(3, spun);
-            assert!(WHEEL[(i + 1) % WHEEL.len()] > 3, "3× after something bigger: {i}");
-            let a = wheel_angle(i, SPIN_S + 1.0, SPIN_S);
-            assert_eq!(under_pointer(a).0, i);
+        // Each of the segments that show it is as likely as the next: nothing's arranged to look like a near miss. And the pointer's segment is the one landed on.
+        let mut on = [0; WHEEL.len()];
+        for k in 0..16_000u64 {
+            let i = landing(3, 1_798_000_000_000 + k * 37);
+            on[i] += 1;
+            if k < 40 {
+                assert_eq!(under_pointer(wheel_angle(i, SPIN_S + 1.0, SPIN_S)).0, i);
+            }
+        }
+        let spots = WHEEL.iter().filter(|m| **m == 3).count();
+        for (i, m) in WHEEL.iter().enumerate() {
+            let share = on[i] as f32 / 16_000.0 * spots as f32;
+            assert!(if *m == 3 { (0.85..1.15).contains(&share) } else { on[i] == 0 }, "{i}: {share}");
         }
     }
 }

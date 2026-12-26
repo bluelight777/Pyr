@@ -720,6 +720,8 @@ only the first time, and adds to the Keeper's list after.
     Turning fast it's drawn all the way along since the frame before, as a camera has it. Its numbers are upright as they come to the pointer.
   - Beside it, where there's room, every prize, what it comes to and **how often it comes** (`how_often`, from the server's own weights): its slices are all the
     same size, and they aren't as likely as each other.
+  - It lands on any of the slices that show what it gave, each as likely (`landing`): since 0.13.4 it was one just past a bigger prize wherever there was one, so every
+    small prize was a near miss. "Make it more addictive too without rigging it", Blue, Dec 24.
   - The bang's a film of 36 pictures (`bang.py`: fire and smoke worked out by Mantaflow, seen from above), with a mark burnt into the cloth from then on (`scorch.py`).
   - What pours down as somebody wins is the casino's own coin turning over (`coin.py`, `look::coin`), there and at a big win.
 - **What's won is in metal** (`glow_text`, `look::cast_in`): wins were flat letters with eight copies of themselves round them, on sixty places, on pages where every

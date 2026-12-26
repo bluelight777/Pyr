@@ -926,8 +926,11 @@ impl PokerState {
                 }
             }
             ToApp::Closed { table } => {
-                // (Said to whoever had it open, as 0.13.28 says it.)
-                if let Some(t) = self.tables.remove(&table) {
+                // (Said to whoever had it open, as 0.13.28 says it. Not of a tournament's: they all close as it goes on and at its end, nobody's chips at them are
+                // anybody's to have back, and it lay over the winner's moment. 0.16.32.)
+                if let Some(t) = self.tables.remove(&table)
+                    && t.view.tourney.is_none()
+                {
                     self.notices.tell(Notice::Closed { table: t.view.name });
                 }
                 if let Some(l) = &mut self.lobby {
