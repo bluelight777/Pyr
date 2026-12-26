@@ -1684,6 +1684,8 @@ impl eframe::App for PyrApp {
     fn paint_again(&mut self, ctx: &egui::Context) -> bool {
         #[cfg(debug_assertions)]
         crate::dev_times::count("painted again");
+        #[cfg(debug_assertions)]
+        crate::dev_times::beat("painted again");
         if self.updating.is_some() {
             return false;
         }
@@ -2293,6 +2295,8 @@ impl eframe::App for PyrApp {
         self.ui.gif_sizes.save(false);
         self.play_pictures(ctx.cumulative_pass_nr());
         crate::images::laid_out_in(began.elapsed());
+        #[cfg(debug_assertions)]
+        crate::dev_times::beat("laid out");
         // Keep animating while toasts/typing indicators/speaking rings are visible.
         ctx.request_repaint_after(Duration::from_millis(250));
         // eframe paints the frame after this returns, then waits for the next one.
