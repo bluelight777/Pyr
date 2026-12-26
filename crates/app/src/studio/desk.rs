@@ -18,6 +18,8 @@ use crate::settings::paint_switch;
 use crate::{icons, theme};
 
 const GAP: f32 = 14.0;
+/// And the margin in each (a scroll bar has its place there: `scrolls`).
+const EDGE: f32 = 14.0;
 
 pub fn card(p: &egui::Painter, r: Rect) {
     p.rect_filled(r, theme::r(12), theme::mix(theme::ELEV(), theme::MAIN(), 0.35));
@@ -60,14 +62,15 @@ impl PyrApp {
             self.desk_head(ui, st, &stage, acts);
             ui.add_space(12.0);
             let all = ui.available_rect_before_wrap();
-            let right = 288.0f32.min(all.width() * 0.26);
+            // (Not so narrow that the longest of what it may use, "Writing in the chat", runs into its switch.)
+            let right = (all.width() * 0.26).clamp(240.0, 288.0);
             let left = (all.width() * 0.29).clamp(280.0, 440.0);
             let l = Rect::from_min_size(all.min, vec2(left, all.height()));
             let r = Rect::from_min_max(pos2(all.right() - right, all.top()), all.max);
             let m = Rect::from_min_max(pos2(l.right() + GAP, all.top()), pos2(r.left() - GAP, all.bottom()));
             let inside = |ui: &mut egui::Ui, r: Rect, id: &str| {
                 card(ui.painter(), r);
-                let mut c = ui.new_child(UiBuilder::new().id_salt(id).max_rect(r.shrink(14.0)).layout(Layout::top_down(Align::Min)));
+                let mut c = ui.new_child(UiBuilder::new().id_salt(id).max_rect(r.shrink(EDGE)).layout(Layout::top_down(Align::Min)));
                 c.set_clip_rect(r.intersect(ui.clip_rect()));
                 c
             };
@@ -183,6 +186,13 @@ impl PyrApp {
             Some(w) => format!("{w} is here"),
             None => "No AI connected".to_string(),
         };
+        let to_do = if works { "Change" } else if who.is_some() { "Start" } else { "Connect" };
+        // (With no room for all of it, its name: the light says the rest, and so does resting on it.)
+        let long = |t: &str, f: egui::FontId| crate::plugins::shelf::few_lines(ui, t, f, theme::TEXT(), f32::INFINITY, 1).size().x;
+        let room = r.width() - 28.0 - long(to_do, theme::bold_font(13.5)) - 24.0;
+        let short = who.filter(|_| long(&words, theme::bold_font(14.0)) > room);
+        let line = crate::plugins::shelf::few_lines(ui, short.unwrap_or(&words), theme::bold_font(14.0), theme::TEXT(), room, 1);
+        let resp = if short.is_some() { resp.on_hover_text(&words) } else { resp };
         let p = ui.painter().clone();
         if resp.hovered() {
             p.rect_filled(r, theme::r(8), theme::ELEV());
@@ -201,8 +211,8 @@ impl PyrApp {
         } else {
             p.circle_filled(c, 5.0, light);
         }
-        p.text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, words, theme::bold_font(14.0), theme::TEXT());
-        p.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, if works { "Change" } else if who.is_some() { "Start" } else { "Connect" }, theme::bold_font(13.5), theme::LINK());
+        p.galley(pos2(r.left() + 28.0, r.center().y - line.size().y / 2.0), line, theme::TEXT());
+        p.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, to_do, theme::bold_font(13.5), theme::LINK());
         if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.studio.show_connect(ui.ctx());
         }
@@ -223,7 +233,7 @@ impl PyrApp {
         };
         let box_h = 76.0;
         let room = ui.available_height() - box_h - 8.0;
-        egui::ScrollArea::vertical().id_salt("studio-talk").max_height(room).min_scrolled_height(room).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+        scrolls(ui, egui::ScrollArea::vertical().id_salt("studio-talk").max_height(room).min_scrolled_height(room).auto_shrink([false, false]).stick_to_bottom(true), |ui| {
             if talk.is_empty() {
                 ui.add_space(6.0);
                 let such = match sort {
@@ -366,7 +376,7 @@ impl PyrApp {
             }
         });
         ui.add_space(10.0);
-        egui::ScrollArea::vertical().id_salt("studio-files").auto_shrink([false, false]).show(ui, |ui| {
+        scrolls(ui, egui::ScrollArea::vertical().id_salt("studio-files").auto_shrink([false, false]), |ui| {
             for (path, size) in &files {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
                 if resp.hovered() {
@@ -522,7 +532,7 @@ impl PyrApp {
             (n.project.sort, n.looked.clone(), n.manifest.clone(), n.icon.clone())
         };
         let what = if sort == Sort::Plugin { What::Plugin } else { What::App };
-        egui::ScrollArea::vertical().id_salt("desk-right").auto_shrink([false, false]).show(ui, |ui| {
+        scrolls(ui, egui::ScrollArea::vertical().id_salt("desk-right").auto_shrink([false, false]), |ui| {
             if sort != Sort::Skin {
                 ui.label(small("What it uses"));
                 ui.add_space(6.0);
@@ -530,8 +540,8 @@ impl PyrApp {
                     let on = m.uses(c.key);
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
                     use_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(16.0, 16.0)), c.key);
-                    let words = Rect::from_min_max(r.min, pos2(r.right() - 50.0, r.bottom())).intersect(ui.clip_rect());
-                    ui.painter().with_clip_rect(words).text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, c.label, theme::font(14.5), theme::BODY());
+                    let words = crate::plugins::shelf::few_lines(ui, c.label, theme::font(14.5), theme::BODY(), r.width() - 28.0 - 48.0, 1);
+                    ui.painter().galley(pos2(r.left() + 28.0, r.center().y - words.size().y / 2.0), words, theme::BODY());
                     paint_switch(ui, Rect::from_min_size(pos2(r.right() - 42.0, r.center().y - 12.0), vec2(42.0, 24.0)), on, resp.hovered(), resp.id.with("switch"));
                     if resp.on_hover_text(c.can).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         let key = c.key;
@@ -594,6 +604,19 @@ impl PyrApp {
             });
         });
     }
+}
+
+/// What scrolls, with its bar in the card's margin beside it: over it, it lay on the switches.
+fn scrolls(ui: &mut egui::Ui, area: egui::ScrollArea, show: impl FnOnce(&mut egui::Ui)) {
+    const BAR: f32 = 10.0;
+    let all = ui.available_rect_before_wrap();
+    let mut c = ui.new_child(UiBuilder::new().max_rect(all.with_max_x(all.right() + BAR)));
+    area.show(&mut c, |ui| {
+        ui.set_max_width(ui.available_width() - BAR);
+        show(ui);
+    });
+    // (As wide as it was: a wider one would widen what comes after it.)
+    ui.advance_cursor_after_rect(all.with_max_y(c.min_rect().bottom()));
 }
 
 /// What was said: the person's on the right, the AI's on the left, and what it did in between.

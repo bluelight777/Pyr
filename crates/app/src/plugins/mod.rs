@@ -1187,7 +1187,8 @@ impl Plugins {
             let one = |what: &str, path: &str| m.picture(path).map(|f| (format!("{what}{}", m.id), f.clone()));
             [one(MADE, &m.manifest.icon), one("cover:", &m.manifest.cover)].into_iter().flatten()
         });
-        icons.chain(lib.skins.iter().filter_map(of)).chain(made).collect()
+        // (Theirs before the skins': they're few and small, and it's the page the Library opens at.)
+        icons.chain(made).chain(lib.skins.iter().filter_map(of)).collect()
     }
 
     /// Gets those that aren't here yet, or on their way (see `pictures`).

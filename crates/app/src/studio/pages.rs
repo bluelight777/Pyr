@@ -145,6 +145,8 @@ impl PyrApp {
         let ctx = ui.ctx().clone();
         self.studio.refresh(&ctx, false);
         ctx.request_repaint_after(std::time::Duration::from_secs(5));
+        // (No wider than its three cards get: in a very wide window what's beside them went off to the far side.)
+        ui.set_max_width(ui.available_width().min(3.0 * 560.0 + 32.0));
         ui.label(RichText::new("What do you want to make?").font(theme::bold_font(22.0)).color(theme::TEXT()));
         ui.label(RichText::new("All of it happens here. Nothing to download, no other program to open.").font(theme::font(14.5)).color(theme::MUTED()));
         ui.add_space(14.0);
@@ -152,13 +154,25 @@ impl PyrApp {
         let across = if ui.available_width() > 720.0 { 3 } else { 1 };
         let w = ((ui.available_width() - gap * (across as f32 - 1.0)) / across as f32).min(560.0);
         let mut start = None;
-        let card = |ui: &mut egui::Ui, sort: Sort, start: &mut Option<Sort>| {
-            let (what, is, such, button) = match sort {
-                Sort::App => ("An app", "Something you open.", "A game, a tool, a board for your server", "Make an app"),
-                Sort::Plugin => ("A plugin", "Something that changes how Pyr works.", "A button, a command, a panel", "Make a plugin"),
-                Sort::Skin => ("A skin", "Something that changes how Pyr looks.", "Colors, a picture, fonts and sounds", "Make a skin"),
+        let said = |ui: &egui::Ui, sort: Sort| {
+            let (is, such) = match sort {
+                Sort::App => ("Something you open.", "A game, a tool, a board for your server"),
+                Sort::Plugin => ("Something that changes how Pyr works.", "A button, a command, a panel"),
+                Sort::Skin => ("Something that changes how Pyr looks.", "Colors, a picture, fonts and sounds"),
             };
-            let (r, _) = ui.allocate_exact_size(vec2(w, 330.0), Sense::hover());
+            let of = |text, size, c| crate::plugins::shelf::few_lines(ui, text, theme::font(size), c, w - 40.0, 3);
+            (of(is, 15.0, theme::BODY()), of(such, 13.5, theme::MUTED()))
+        };
+        // (In a narrow window what's said of one takes two lines, and each card is as much taller as the one with the most to say.)
+        let more = Sort::ALL.iter().map(|s| said(ui, *s)).map(|(is, such)| (is.rows.len().max(1) - 1) as f32 * 19.0 + (such.rows.len().max(1) - 1) as f32 * 17.0).fold(0.0, f32::max);
+        let card = |ui: &mut egui::Ui, sort: Sort, start: &mut Option<Sort>| {
+            let (what, button) = match sort {
+                Sort::App => ("An app", "Make an app"),
+                Sort::Plugin => ("A plugin", "Make a plugin"),
+                Sort::Skin => ("A skin", "Make a skin"),
+            };
+            let (is, such) = said(ui, sort);
+            let (r, _) = ui.allocate_exact_size(vec2(w, 330.0 + more), Sense::hover());
             let p = ui.painter().clone();
             p.rect_filled(r, theme::r(14), theme::mix(theme::ELEV(), theme::MAIN(), 0.35));
             p.rect_stroke(r, theme::r(14), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
@@ -169,8 +183,10 @@ impl PyrApp {
             let x = r.left() + 20.0;
             sort_icon(&p, Rect::from_min_size(pos2(x, pic.bottom() + 19.0), vec2(20.0, 20.0)), sort);
             p.text(pos2(x + 30.0, pic.bottom() + 29.0), Align2::LEFT_CENTER, what, theme::bold_font(20.0), theme::TEXT());
-            p.text(pos2(x, pic.bottom() + 60.0), Align2::LEFT_CENTER, is, theme::font(15.0), theme::BODY());
-            p.text(pos2(x, pic.bottom() + 83.0), Align2::LEFT_CENTER, such, theme::font(13.5), theme::MUTED());
+            let y = pic.bottom() + 51.0;
+            let below = y + is.size().y + 5.0;
+            p.galley(pos2(x, y), is, theme::BODY());
+            p.galley(pos2(x, below), such, theme::MUTED());
             let b = Rect::from_min_size(pos2(x, r.bottom() - 54.0), vec2(136.0, 36.0));
             let mut over = ui.new_child(egui::UiBuilder::new().id_salt(("make", what)).max_rect(r));
             if over.put(b, egui::Button::new(RichText::new(button).font(theme::bold_font(14.5)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(8))).on_hover_cursor(CursorIcon::PointingHand).clicked() {

@@ -28,6 +28,8 @@ const OURS: &[(&str, bool, &[u8])] = &[
 const PLUGINS: &[(&str, &[u8])] = &[("dice", include_bytes!("../../assets/covers/dice.webp"))];
 /// The one across the top.
 const FEATURED: &str = "hearthbound";
+/// How wide its cover is (pixels): it's drawn no wider.
+const FEATURED_WIDE: f32 = 1875.0;
 /// So long after a version's been put up it says so.
 const NEW_FOR: i64 = 7 * 86_400;
 
@@ -197,11 +199,13 @@ fn sure(p: &egui::Painter, left: egui::Pos2) {
     icons::tick(p, Rect::from_center_size(c, vec2(9.0, 9.0)), Color32::WHITE);
 }
 
-/// "Game · Firelit Games ✓"
-fn byline(ui: &egui::Ui, at: egui::Pos2, words: &str, size: f32, c: Color32, ours: bool) {
-    let r = ui.painter().text(at, Align2::LEFT_CENTER, words, theme::font(size), c);
+/// "Game · Firelit Games ✓", in as much room as there is for it.
+fn byline(ui: &egui::Ui, at: egui::Pos2, words: &str, size: f32, c: Color32, ours: bool, room: f32) {
+    let g = few_lines(ui, words, theme::font(size), c, room - if ours { 22.0 } else { 0.0 }, 1);
+    let wide = g.size().x;
+    ui.painter().galley(at - vec2(0.0, g.size().y / 2.0), g, c);
     if ours {
-        sure(ui.painter(), pos2(r.right() + 5.0, at.y));
+        sure(ui.painter(), pos2(at.x + wide + 5.0, at.y));
     }
 }
 
@@ -275,6 +279,11 @@ impl PyrApp {
                 uv = Rect::from_min_max(pos2(0.92 - w, uv.top()), pos2(0.92, uv.bottom()));
             }
             p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex, uv));
+            return;
+        }
+        // (On its way: nothing yet, not something that'll be gone the moment it's here.)
+        if self.plugins.coming(&format!("cover:{}", a.id())) {
+            p.rect_filled(r, round, theme::ELEV2());
             return;
         }
         // One with no cover: two colors of its own, by its name.
@@ -477,7 +486,7 @@ impl PyrApp {
         let name = few_lines(ui, a.name(), theme::bold_font(18.0), theme::TEXT(), room, 1);
         p.galley(pos2(x, y + 48.0 - name.size().y / 2.0), name, theme::TEXT());
         let kind = if a.game() { "Game" } else { "Tool" };
-        byline(ui, pos2(x, y + 74.0), &if a.author().is_empty() { kind.to_string() } else { format!("{kind} · {}", a.author()) }, 13.5, theme::MUTED(), is_ours(a.author()));
+        byline(ui, pos2(x, y + 74.0), &if a.author().is_empty() { kind.to_string() } else { format!("{kind} · {}", a.author()) }, 13.5, theme::MUTED(), is_ours(a.author()), room);
         let about = few_lines(ui, a.summary(), theme::font(14.5), theme::BODY(), room, 3);
         p.galley(pos2(x, y + 94.0), about, theme::BODY());
         let b = Rect::from_min_max(pos2(x, r.bottom() - 54.0), pos2(r.right() - 58.0, r.bottom() - 14.0));
@@ -492,15 +501,22 @@ impl PyrApp {
     /// One across the top, on its own cover.
     fn featured(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, a: &App) {
         let w = ui.available_width();
-        let h = (w * 0.19).clamp(188.0, 270.0);
+        let h = (w * 0.19).clamp(206.0, 270.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
         let (p, ctx) = (ui.painter().clone(), ui.ctx().clone());
-        self.cover(&p, &ctx, r, theme::r(16), a, true);
-        // (Dark at the left, where the words are.)
+        // (At the right, no bigger than it is: across a very wide window it was drawn two and a half times over, a blur with the top of a house in it.)
         let dark = theme::mix(theme::SIDE(), Color32::BLACK, 0.45);
+        let pic = Rect::from_min_max(pos2(r.right() - w.min(FEATURED_WIDE / ctx.pixels_per_point()), r.top()), r.max);
+        let (round, across) = (theme::r(16), pic.left() <= r.left() + 1.0);
+        if !across {
+            p.rect_filled(r, round, dark);
+        }
+        self.cover(&p, &ctx, pic, if across { round } else { CornerRadius { nw: 0, sw: 0, ..round } }, a, true);
+        // (Dark at the left, where the words are.)
         let mut m = egui::Mesh::default();
-        for (i, (x, k)) in [(0.0, 0.95), (0.36, 0.76), (0.7, 0.0)].into_iter().enumerate() {
-            let x = r.left() + 16.0 + x * (w - 16.0);
+        let (from, fades) = if across { (r.left() + 16.0, [(0.0, 0.95), (0.36, 0.76), (0.7, 0.0)]) } else { (pic.left(), [(0.0, 1.0), (0.2, 0.8), (0.55, 0.0)]) };
+        for (i, (x, k)) in fades.into_iter().enumerate() {
+            let x = from + x * (r.right() - from);
             m.colored_vertex(pos2(x, r.top()), dark.gamma_multiply(k));
             m.colored_vertex(pos2(x, r.bottom()), dark.gamma_multiply(k));
             if i > 0 {
@@ -509,10 +525,12 @@ impl PyrApp {
                 m.add_triangle(n - 1, n, n + 1);
             }
         }
-        p.rect_filled(Rect::from_min_size(r.min, vec2(16.0, h)), CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, dark.gamma_multiply(0.95));
+        if across {
+            p.rect_filled(Rect::from_min_size(r.min, vec2(16.0, h)), CornerRadius { ne: 0, se: 0, ..round }, dark.gamma_multiply(0.95));
+        }
         p.add(m);
         p.rect_stroke(r, theme::r(16), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
-        let small = h < 220.0;
+        let small = h < 224.0;
         let x = r.left() + 28.0;
         let g = p.layout_no_wrap("Featured".into(), theme::bold_font(13.0), theme::on_ember());
         let b = Rect::from_min_size(pos2(x, r.top() + if small { 18.0 } else { 26.0 }), g.size() + vec2(18.0, 8.0));
@@ -522,8 +540,10 @@ impl PyrApp {
         self.shelf_icon(ui, icon, a);
         let light = Color32::from_gray(232);
         p.text(pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.34), Align2::LEFT_CENTER, a.name(), theme::bold_font(if small { 25.0 } else { 31.0 }), Color32::WHITE);
-        byline(ui, pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.82), &format!("{} · {}", if a.game() { "Game" } else { "Tool" }, a.author()), 14.5, Color32::from_gray(205), is_ours(a.author()));
-        let about = few_lines(ui, LINE, theme::font(16.0), light, (w * 0.5).min(660.0), 1);
+        byline(ui, pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.82), &format!("{} · {}", if a.game() { "Game" } else { "Tool" }, a.author()), 14.5, Color32::from_gray(205), is_ours(a.author()), w * 0.56 - 80.0);
+        // (Whole, where a letter's wide or the window's narrow: smaller, rather than cut short.)
+        let line = |size: f32| few_lines(ui, LINE, theme::font(size), light, (w * 0.56).min(660.0), 1);
+        let about = [16.0, 14.5].into_iter().map(line).find(|g| !g.elided).unwrap_or_else(|| line(13.0));
         p.galley(pos2(x, icon.bottom() + if small { 10.0 } else { 16.0 }), about, light);
         let (here, newer) = self.plugins.installed.get(a.id()).map_or((false, false), |p| (true, self.plugins.update_for(p).is_some()));
         let ui = &mut on(ui, r, "featured");
@@ -675,14 +695,21 @@ impl PyrApp {
         painter.galley(pos2(x + 28.0, i.center().y - name.size().y / 2.0), name, theme::TEXT());
         let about = few_lines(ui, &p.m.summary, theme::font(14.5), theme::BODY(), r.right() - 20.0 - x, 2);
         painter.galley(pos2(x, r.top() + 49.0), about, theme::BODY());
-        let y = r.bottom() - 26.0;
-        let g = painter.text(pos2(x, y), Align2::LEFT_CENTER, p.parts(), theme::font(13.5), theme::EMBER2());
-        let who = if p.m.author.trim().is_empty() { "someone" } else { p.m.author.trim() };
-        byline(ui, pos2(g.right(), y), &format!(" · {who}"), 13.5, theme::MUTED(), is_ours(who));
-        self.plug_switch(ui, p, Rect::from_min_size(pos2(r.right() - 66.0, r.top() + 17.0), vec2(48.0, 27.0)), "plug-card");
+        let (y, mut end) = (r.bottom() - 26.0, r.right() - 16.0);
         if self.plug_newer(p) {
-            painter.text(pos2(r.right() - 20.0, y), Align2::RIGHT_CENTER, "New version", theme::bold_font(12.5), theme::ONLINE());
+            end = painter.text(pos2(r.right() - 20.0, y), Align2::RIGHT_CENTER, "New version", theme::bold_font(12.5), theme::ONLINE()).left() - 10.0;
         }
+        let g = few_lines(ui, &p.parts(), theme::font(13.5), theme::EMBER2(), end - x, 1);
+        let after = x + g.size().x;
+        painter.galley(pos2(x, y - g.size().y / 2.0), g, theme::EMBER2());
+        let who = if p.m.author.trim().is_empty() { "someone" } else { p.m.author.trim() };
+        // (Whole, or enough of it to know them by: not "· …".)
+        let by = format!(" · {who}");
+        let whole = few_lines(ui, &by, theme::font(13.5), theme::MUTED(), f32::INFINITY, 1).size().x + if is_ours(who) { 22.0 } else { 0.0 };
+        if end - after >= whole.min(120.0) {
+            byline(ui, pos2(after, y), &by, 13.5, theme::MUTED(), is_ours(who), end - after);
+        }
+        self.plug_switch(ui, p, Rect::from_min_size(pos2(r.right() - 66.0, r.top() + 17.0), vec2(48.0, 27.0)), "plug-card");
         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }
 
@@ -788,8 +815,8 @@ impl PyrApp {
             self.plug_switch(ui, p, Rect::from_min_size(pos2(r.right() - 50.0, r.center().y - 14.0), vec2(50.0, 28.0)), "plug-detail");
             let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
             let who = if p.m.author.trim().is_empty() { "Someone" } else { p.m.author.trim() };
-            byline(ui, r.left_center(), who, 14.0, theme::MUTED(), is_ours(who));
-            painter.text(r.right_center(), Align2::RIGHT_CENTER, format!("Version {}", p.m.version), theme::font(13.5), theme::DIM());
+            let version = painter.text(r.right_center(), Align2::RIGHT_CENTER, format!("Version {}", p.m.version), theme::font(13.5), theme::DIM());
+            byline(ui, r.left_center(), who, 14.0, theme::MUTED(), is_ours(who), version.left() - 12.0 - r.left());
             ui.add_space(4.0);
             // (Twice as wide as it's high, and no bigger than it needs to be under a plugin in a narrow window.)
             let wide = w.min(460.0);
@@ -904,9 +931,11 @@ impl PyrApp {
         ui.add_space(14.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
         self.shelf_icon(ui, Rect::from_min_size(r.min, Vec2::splat(60.0)), &a);
-        p.text(pos2(r.left() + 76.0, r.top() + 18.0), Align2::LEFT_CENTER, m.name(), theme::bold_font(25.0), theme::TEXT());
+        let room = w - 76.0 - 170.0 - 16.0;
+        let name = few_lines(ui, m.name(), theme::bold_font(25.0), theme::TEXT(), room, 1);
+        p.galley(pos2(r.left() + 76.0, r.top() + 18.0 - name.size().y / 2.0), name, theme::TEXT());
         let who = if a.author().is_empty() { "someone" } else { a.author() };
-        byline(ui, pos2(r.left() + 76.0, r.top() + 46.0), &format!("{} · version {} · {who}", if a.game() { "Game" } else { "Tool" }, m.version()), 14.0, theme::MUTED(), is_ours(who));
+        byline(ui, pos2(r.left() + 76.0, r.top() + 46.0), &format!("{} · version {} · {who}", if a.game() { "Game" } else { "Tool" }, m.version()), 14.0, theme::MUTED(), is_ours(who), room);
         self.shelf_button(&mut on(ui, r, "made-button"), st, acts, &a, Rect::from_min_size(pos2(r.right() - 170.0, r.center().y - 21.0), vec2(170.0, 42.0)));
         ui.add_space(16.0);
         ui.add(egui::Label::new(RichText::new(&m.manifest.summary).font(theme::bold_font(16.0)).color(theme::TEXT())).wrap());
@@ -1123,6 +1152,19 @@ mod tests {
             let (new, open) = beside(r);
             assert!(r.contains_rect(new) && r.contains_rect(open) && new.right() < open.left(), "{w}: {new:?} {open:?}");
             assert!(new.width() > 55.0 && open.width() > 50.0, "{w}: {new:?} {open:?}");
+        }
+    }
+
+    /// The one across the top is drawn as big as its picture is, so it's as big as it's said to be; and the cards' are bigger than a card shows them.
+    #[test]
+    fn covers_are_as_big_as_they_re_drawn() {
+        for (id, _, bytes) in OURS {
+            let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().unwrap().into_dimensions().unwrap();
+            if *id == FEATURED {
+                assert!(w as f32 >= FEATURED_WIDE && h >= 405, "{id}: {w} x {h}");
+            } else {
+                assert!(w >= 640 && h >= 320, "{id}: {w} x {h}");
+            }
         }
     }
 

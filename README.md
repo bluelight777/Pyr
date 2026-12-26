@@ -289,6 +289,8 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 
 ![The Pyr Library's apps: Hearthbound across the top, and Chimbrowser, Pyr Casino, Prop Bets, Pyropoly, Torch & Conquer and Trivia Night on cards under it](docs/screenshots/apps.jpg)
 
+![The Library's plugins, each with a switch: Polls is on, and beside it is what it adds to Pyr, lit up, and what it can and can't do](docs/screenshots/plugins.jpg)
+
 ![Pyr's Studio: a dart counter being made by an AI that's told what to do on the left, and running on the right, with confetti for a leg that's won](docs/screenshots/studio.jpg)
 
 **Pyr Casino** (0.10; Stake-style slots in 0.13; all but the slots made over in 0.16.29)

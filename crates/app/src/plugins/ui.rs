@@ -377,10 +377,16 @@ impl PyrApp {
             return self.studio_desk(ctx, st, acts);
         }
         self.box_more(ctx);
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(28, 20))).show(ctx, |ui| {
-            self.library_head(ui, st);
+        // (What scrolls has its bar in a strip of its own: over the cards, it lay on the right ones' edges.)
+        const BAR: f32 = 14.0;
+        let margin = egui::Margin { left: 28, right: 28 - BAR as i8, top: 20, bottom: 20 };
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true)).inner_margin(margin)).show(ctx, |ui| {
+            let mut head = ui.available_rect_before_wrap();
+            head.max.x -= BAR;
+            ui.scope_builder(egui::UiBuilder::new().max_rect(head), |ui| self.library_head(ui, st));
             let tab = self.plugins.tab as u8;
             self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt(("library", tab)).auto_shrink([false, false])).show(ui, |ui| {
+                ui.set_max_width(ui.available_width() - BAR);
                 match self.plugins.tab {
                     Tab::Library => match self.plugins.detail.clone() {
                         Some(id) => match id.strip_prefix(super::MADE) {

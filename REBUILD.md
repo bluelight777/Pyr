@@ -733,6 +733,18 @@ only the first time, and adds to the Keeper's list after.
     before there was one was lost with the project's page. A name somebody else has sent something in under couldn't publish: it's sent under the name in `app.json`.
   - A link in an app on Linux did nothing, or took the app's place: its page says where it leads itself (`page.js`). Keys went to the game under a box of Pyr's.
   - The Keeper could send back an update that was up. Pings waited for a plugin that was slow over messages.
+- What a fourth outside reader found (Dec 26), each followed through the code first:
+  - An AI's work on one project could be written over another that had been opened meanwhile: every request says which project it's for, by the one the AI was last told of
+    (`door::describe`'s `id`), and anything else is refused with words that say so. Its first change is kept a way back from, also when nobody asked for it in the Studio.
+  - An app that loads itself again ("Play again") began from the saves it had when it was opened, and wrote them over what had been saved since: `page.js` keeps them in the
+    page's session as they change, and Pyr tells each new page who's there as it is now.
+  - The Keeper had an update read again at every pass for as long as there was anything left to pay for it: when Claude has no verdict on one three times over it's a person's
+    (`review::NoVerdict`, `Keeper::tries`), a version or a file's name with ".." in it is sent back at once, and what the owner has decided meanwhile isn't written over.
+  - An app in a loop that never ends couldn't be mended, since beginning again was asked of the page that was stuck (`running::STUCK`: a new browser after 8 seconds). An error in
+    a page was told a hundred lines too far down. `{word}` in an app's own page became the line's secret, on Linux. What's said to an AI whose request was called off went to it.
+- **In a window as small as it gets, and in a very wide one** (Dec 26; `960 x 600` in the Terminal skin, whose letters are the widest, and `2533 x 1400`): what's said of a thing
+  stays in its card (`shelf::byline`, `few_lines`), an AI's line gives its name where there's no room for more, a scroll bar has a strip of its own (`desk::scrolls`), and the
+  featured game's picture is drawn no bigger than it is (`FEATURED_WIDE`): two and a half times over, it was a blur with the top of a house in it.
 - **Who hosts a game goes by how long they've been in it** (`Word::Here` says so, by a clock nobody sets). Giving way to those who were there first, by their clocks, made
   the second one in the host whenever they came within five seconds of the first; `crates/engine/tests/play.rs` said so, once it was run again. Run it after any change there.
 - **What we made ourselves is listed with a release** (`scripts/make-made.sh`, after `make-keeper.sh`): `apps/made`, what's said of each on its page in `listing.json`. Its files
