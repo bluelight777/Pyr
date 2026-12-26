@@ -55,6 +55,7 @@ pub mod pace;
 pub mod reel_themes;
 pub mod reels;
 pub mod rmshow;
+pub mod show;
 pub mod roulette;
 pub mod scene;
 pub mod size;
@@ -258,6 +259,12 @@ pub struct CasinoUi {
     /// Play Feature.
     pub reels: reels::ReelsUi,
     pub row: row::RowUi,
+    /// The slots made anew (0.18): the one that's open.
+    pub show: show::ShowUi,
+    /// Those play no music here; that's just been changed, to be kept after the frame; and somebody's talking to me just now.
+    pub no_music: bool,
+    pub no_music_set: Option<bool>,
+    pub voices: bool,
     /// Ember Dragon.
     pub dragon: dragon::DragonUi,
     /// A slot's Info panel, open on this tab; Game Statistics' own tab; and the statistics last
@@ -340,6 +347,10 @@ impl Default for CasinoUi {
             plinko: Default::default(),
             reels: Default::default(),
             row: Default::default(),
+            show: Default::default(),
+            no_music: false,
+            no_music_set: None,
+            voices: false,
             dragon: Default::default(),
             info: None,
             info_stats: Default::default(),
@@ -898,6 +909,7 @@ impl PyrApp {
             Game::Craps => self.craps_page(&mut child, s, area),
             Game::Dice => self.dice_page(&mut child, s, area),
             Game::Keno => self.keno_page(&mut child, s, area),
+            Game::Reels if pyr_poker::casino::show::machine(self.poker.casino.reels.machine).is_some() => self.show_page(&mut child, s, area),
             Game::Reels if s.has(pyr_proto::control::CASINO_013_FEATURE) => self.row_page(&mut child, s, area),
             Game::Reels => self.reels_page(&mut child, s, area),
             Game::Dragon => self.dragon_page(&mut child, s, area),
@@ -933,6 +945,7 @@ impl PyrApp {
             Game::Craps => self.craps_round(r),
             Game::Dice => self.dice_round(r),
             Game::Keno => self.keno_round(r),
+            Game::Reels if matches!(r.outcome, pyr_poker::casino::Outcome::Show(_)) => self.show_round(r),
             Game::Reels if matches!(r.outcome, pyr_poker::casino::Outcome::Row(_) | pyr_poker::casino::Outcome::Remaster(_)) => self.row_round(r),
             Game::Reels => self.reels_round(r),
             Game::Dragon => self.dragon_round(r),
@@ -972,6 +985,7 @@ impl PyrApp {
         let steady = ['0', '4'].map(|d| p.layout_no_wrap(checked.text().chars().map(|c| if c.is_ascii_digit() { d } else { c }).collect(), theme::bold_font(14.5), col::WIN).size().x).into_iter().fold(checked.size().x, f32::max);
         // (A Reel Row machine is its own name and line.)
         let (name, pitch) = match game {
+            Game::Reels if let Some(m) = pyr_poker::casino::show::machine(self.poker.casino.reels.machine) => (m.name.to_string(), format!("{} Up to {}× your bet.", m.pitch, chips_text(m.most))),
             Game::Reels if s.has(pyr_proto::control::CASINO_013_FEATURE) => {
                 let m = self.poker.casino.reels.machine;
                 let th = reel_themes::theme(m);

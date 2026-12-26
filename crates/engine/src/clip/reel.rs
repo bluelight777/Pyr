@@ -67,6 +67,11 @@ impl Reel {
         self.size
     }
 
+    /// How many pictures there are in it.
+    pub fn pictures(&self) -> u64 {
+        self.pictures
+    }
+
     /// How long once round is, in seconds.
     pub fn long(&self) -> f64 {
         self.long

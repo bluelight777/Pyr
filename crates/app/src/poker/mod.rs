@@ -295,6 +295,9 @@ impl PyrApp {
         let whole = ui.max_rect();
         crate::casino::look::set_page(ui.ctx(), whole);
         self.poker.casino.games_volume = st.settings.games_volume;
+        self.poker.casino.no_music = st.settings.casino_no_music;
+        // (Somebody else is talking, in the call I'm in: a slot's music goes under them.)
+        self.poker.casino.voices = st.call.as_ref().is_some_and(|c| !c.deafened && c.speaking.iter().any(|who| *who != c.session));
         self.poker.casino.store.at(&s.key, Self::in_the_store(s));
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
         cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.faces.here(s.poker.me.as_ref()));

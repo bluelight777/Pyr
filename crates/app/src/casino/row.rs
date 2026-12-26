@@ -275,6 +275,9 @@ fn layout(area: Rect, st: &Style, funny: bool) -> Layout {
 impl PyrApp {
     /// Opens a machine.
     pub fn row_open(&mut self, machine: u8) {
+        if machine >= pyr_poker::casino::show::FIRST {
+            return self.show_open(machine);
+        }
         let ui = &mut self.poker.casino.row;
         if ui.machine != machine {
             ui.machine = machine;

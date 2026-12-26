@@ -61,6 +61,7 @@ pub mod server;
 pub mod sfx;
 pub mod skins;
 pub mod soundboard;
+pub mod stage_sound;
 pub mod state;
 pub mod studio;
 pub mod verify;
@@ -1384,6 +1385,11 @@ impl Engine {
         let seed = pyr_poker::casino::client_seed(&self.casino_seed(key, slot), slot, nonce);
         self.poker_later(key, |p| p.casino.busy = true);
         self.poker(key, ToServer::Casino { req: CasinoReq::Play { commit, seed, bet } });
+    }
+
+    /// The speakers of one of the new slots, for as long as it's kept.
+    pub fn stage_sound(&self) -> stage_sound::StageSound {
+        stage_sound::StageSound::new(self.shared.clone())
     }
 
     /// Which way my round on one of the new slots goes on.

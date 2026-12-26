@@ -368,6 +368,8 @@ pub struct Settings {
     /// as a share of `sound_volume` (tried on 0.13.28: Pyr's sounds at half and the games' at
     /// half, a game's sound plays at a quarter).
     pub games_volume: f32,
+    /// (0.18) The new slots play no music here.
+    pub casino_no_music: bool,
     /// The casino's games I was last at, by their statistics keys, the last one first (0.16.29: the lobby's Carry on).
     pub casino_recent: Vec<String>,
     /// How big the casino's drawn, in hundredths of its own size (0.16.29).
@@ -516,6 +518,7 @@ impl Default for Settings {
             sounds: true,
             sound_volume: 0.7,
             games_volume: 1.0,
+            casino_no_music: false,
             sound_profile: String::new(),
             ring: true,
             recent_emoji: Vec::new(),

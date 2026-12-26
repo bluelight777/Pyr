@@ -34,7 +34,7 @@ struct Pics {
 }
 
 /// A symbol's place in its sheet of sixteen.
-fn sym_uv(i: usize) -> Rect {
+pub(super) fn sym_uv(i: usize) -> Rect {
     Rect::from_min_size(pos2((i % 4) as f32 / 4.0, (i / 4) as f32 / 4.0), Vec2::splat(0.25)).shrink(1.0 / 2048.0)
 }
 

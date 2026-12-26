@@ -4,6 +4,8 @@
 //! time, and says when it has something to ask or is done. It knows nothing of the app round it ([`House`] is all it has of that), so a game can be drawn by itself, at
 //! any moment of any round (examples/lab.rs).
 
+use pyr_poker::casino::show::Beats;
+
 pub mod art;
 pub mod brush;
 pub mod fx;
@@ -52,4 +54,101 @@ pub enum Is {
     Going,
     /// Something's to be said before it goes on.
     Asks,
+}
+
+/// A machine on its stage, as the page it's on has it.
+pub trait Game {
+    fn is(&self) -> Is;
+    /// A spin's been asked for (what's on the reels goes at once); or a way in that has no spin before it.
+    fn spins(&mut self, house: &mut dyn House);
+    fn buys(&mut self, house: &mut dyn House);
+    /// The house said no: things are as they were.
+    fn refused(&mut self);
+    /// What came of it, or of what I said.
+    fn comes(&mut self, beats: Beats);
+    /// Which way I've just said it goes on, once.
+    fn said(&mut self) -> Option<u8>;
+    /// All of it goes faster till this beat's over; a celebration is over.
+    fn hurries(&mut self);
+    /// Chips a spin; what the machine has kept for me at that; and whether every spin's a quick one.
+    fn sets(&mut self, bet: u64, kept: u32, quick: bool);
+    /// What this round's paid of what's been shown, in hundredths of the bet.
+    fn paid(&self) -> u64;
+    /// The bonus is on.
+    fn seated(&self) -> bool;
+    /// Draws it, and hears what's clicked in it. Whether there's something to see yet (its pictures take a moment, the first time).
+    fn show(&mut self, ui: &mut egui::Ui, area: egui::Rect, now: f64, house: &mut dyn House) -> bool;
+    /// The name of its music as things are.
+    fn music(&self) -> &'static str;
+    /// The colour that goes with it.
+    fn accent(&self) -> egui::Color32;
+    /// One of its symbols by itself, so many dots a side: whose texture, and where in that.
+    fn symbol(&mut self, ctx: &egui::Context, cell: usize, dots: u32) -> Option<(egui::TextureId, egui::Rect)>;
+    /// The picture that goes with one of its ways to play, the same.
+    fn badge(&mut self, ctx: &egui::Context, way: u8, dots: u32) -> Option<(egui::TextureId, egui::Rect)>;
+    /// What there is to say with nothing going on.
+    fn quip(&self, now: f64) -> &'static str;
+}
+
+/// Machine `n` (as the rules number them), on its stage.
+pub fn open(n: u8) -> Option<Box<dyn Game>> {
+    match n {
+        ZEUS => Some(Box::new(zeus::Zeus::new())),
+        _ => None,
+    }
+}
+
+/// Its film of that name, as a file.
+pub fn film(n: u8, name: &str) -> Option<&'static [u8]> {
+    match n {
+        ZEUS => zeus::film(name),
+        _ => None,
+    }
+}
+
+/// Its sound of that name, as a file: the one that's nearest in pitch, and how much higher it still has to be (hundredths of a halftone).
+pub fn heard(n: u8, name: &str, cents: i32) -> Option<(&'static [u8], i32)> {
+    let all = match n {
+        ZEUS => zeus::SOUNDS,
+        _ => return None,
+    };
+    all.iter().filter(|s| s.0 == name).min_by_key(|s| (s.1 - cents).abs()).map(|s| (s.2, cents - s.1))
+}
+
+const ZEUS: u8 = pyr_poker::casino::show::FIRST;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every machine there is has a stage, and whatever it plays is there.
+    #[test]
+    fn every_machine_has_its_stage() {
+        for (i, m) in pyr_poker::casino::show::MACHINES.iter().enumerate() {
+            let n = pyr_poker::casino::show::FIRST + i as u8;
+            let g = open(n).unwrap_or_else(|| panic!("{} has no stage", m.name));
+            assert_eq!(g.is(), Is::Still);
+            assert!(heard(n, &format!("music-{}", g.music()), 0).is_some(), "{}", m.name);
+        }
+        assert!(open(200).is_none() && film(200, "idle1").is_none() && heard(200, "win", 0).is_none());
+    }
+
+    /// Each sound that's asked for in a machine's code is one it has; and one that climbs is at most a tone and a half off what's kept.
+    #[test]
+    fn what_a_machine_plays_is_there() {
+        for (n, code) in [(ZEUS, include_str!("zeus.rs"))] {
+            let mut seen = 0;
+            for name in code.split("Sound { name: \"").skip(1).map(|r| r.split('"').next().unwrap()) {
+                assert!(heard(n, name, 0).is_some(), "{name}");
+                seen += 1;
+            }
+            assert!(seen > 15, "{seen}");
+        }
+        for name in ["win", "gather", "throne"] {
+            for c in [0, 200, 400, 700, 900, 1_200, 1_400, 1_600, 1_900, 2_100] {
+                let (_, off) = heard(ZEUS, name, c).unwrap();
+                assert!(off == 0 || name == "throne" && c > 1_200, "{name} {c}: {off}");
+            }
+        }
+    }
 }

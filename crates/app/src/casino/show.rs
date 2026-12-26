@@ -1,0 +1,976 @@
+//! (0.18) The slots made anew, in the casino (Blue, Dec 26: "remake all Pyr Casino's slots so they are massively improved", "make it super fun and addictive"): a machine on
+//! its stage (`pyr-stage`), its speakers, and the bar under it.
+//!
+//! What a round comes to is the house's, and my Pyr plays it again to be sure. Here it's asked for, told to the stage as it comes, and put on my chips once it's been seen. A round
+//! that waits for me to say how it goes on is kept by the house: it's taken up where it was left, today or next week.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::clip::reel::Reel;
+use pyr_engine::stage_sound::StageSound;
+use pyr_engine::state::ServerView;
+use pyr_poker::casino::show::{self as rules, Open};
+use pyr_poker::casino::{self, Bet, Outcome};
+use pyr_poker::net::RoundView;
+use pyr_stage::{self as stage, Film, House, Is, Sound};
+
+use super::auto::Auto;
+use super::split::Soon;
+use super::stake::{SlotKind, StakeUi};
+use super::{col, look, mix, radial, vgrad};
+use crate::app::PyrApp;
+use crate::poker::cards::chips_text;
+use crate::theme;
+
+/// How loud the music is as it's made, under a machine's own sounds.
+const MUSIC: f32 = 0.55;
+/// And how much of that's left while somebody's talking.
+const UNDER_VOICES: f32 = 0.30;
+/// The house is given this long to say no before what's on the reels comes back.
+const REFUSED: Duration = Duration::from_millis(300);
+/// The bar's as high as this at its full size (points), and all on it goes by that.
+const BAR: f32 = 92.0;
+
+/// A machine's speakers and films, as its stage asks for them.
+#[derive(Default)]
+struct Here {
+    machine: u8,
+    out: Option<StageSound>,
+    music: Option<&'static str>,
+}
+
+struct Moves(Reel);
+
+impl Film for Moves {
+    fn size(&self) -> [usize; 2] {
+        self.0.size()
+    }
+    fn pictures(&self) -> u64 {
+        self.0.pictures()
+    }
+    fn rate(&self) -> f64 {
+        self.0.pictures() as f64 / self.0.long().max(0.001)
+    }
+    fn want(&mut self, n: u64) {
+        self.0.want(n);
+    }
+    fn take(&mut self, show: &mut dyn FnMut(&[u8])) -> Option<u64> {
+        self.0.take(|b| show(b))
+    }
+}
+
+/// (Debug builds only, `PYR_DEV_FILM`: what's heard while Pyr's own pictures are kept for a film goes on a list, to be mixed for it.)
+fn heard_in_a_film(what: impl FnOnce() -> String) {
+    #[cfg(debug_assertions)]
+    if let Ok(dir) = std::env::var("PYR_DEV_FILM") {
+        use std::io::Write as _;
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(std::path::Path::new(&dir).join("heard.txt")) {
+            let _ = writeln!(f, "{ms} {}", what());
+        }
+        return;
+    }
+    let _ = what;
+}
+
+impl Here {
+    fn plays_music(&self) {
+        if let Some(o) = &self.out {
+            o.music(self.music.and_then(|n| stage::heard(self.machine, &format!("music-{n}"), 0)).map(|(f, _)| (f, MUSIC)));
+        }
+    }
+}
+
+impl House for Here {
+    fn film(&mut self, name: &'static str) -> Option<Box<dyn Film>> {
+        match Reel::open(stage::film(self.machine, name)?) {
+            Ok(r) => Some(Box::new(Moves(r))),
+            Err(e) => {
+                tracing::warn!("{name} can't be shown: {}", e.words());
+                None
+            }
+        }
+    }
+
+    fn sound(&mut self, s: Sound) {
+        heard_in_a_film(|| format!("{} {} {} {}", s.name, s.loud, s.pan, s.cents));
+        if let Some(o) = &self.out
+            && let Some((file, cents)) = stage::heard(self.machine, s.name, s.cents)
+        {
+            o.sound(file, s.loud, s.pan, cents);
+        }
+    }
+
+    fn music(&mut self, name: Option<&'static str>) {
+        self.music = name;
+        heard_in_a_film(|| format!("music:{} {MUSIC} 0 0", name.unwrap_or("none")));
+        self.plays_music();
+    }
+
+    fn font(&self, size: f32, bold: bool) -> FontId {
+        if bold { theme::bold_font(size) } else { theme::font(size) }
+    }
+}
+
+/// What the page has.
+pub struct ShowUi {
+    /// Which one's open (as the rules number them; 0: none has been).
+    machine: u8,
+    on: Option<Box<dyn stage::Game>>,
+    here: Here,
+    pub bet: u64,
+    /// The way every spin's played (0: a plain one), till another's picked.
+    play: u8,
+    pub quick: bool,
+    pub auto: Auto,
+    next_at: Option<Instant>,
+    /// The house was asked, then.
+    waiting: Option<Instant>,
+    /// Which round's on the stage, and how many of its parts have been told to that.
+    told: Option<(u64, usize)>,
+    /// All of the round's here: once the stage is still, it's on my chips.
+    ends: bool,
+    /// What the last round paid, in chips.
+    paid: u64,
+    pub stake: StakeUi,
+    /// The panel with what's bought is up, since then; and the one that's been pressed once.
+    buys: Option<f64>,
+    sure: Option<(u8, Instant)>,
+    /// There aren't the chips for it: said, since then.
+    short: Option<Instant>,
+    /// How far round the button's arrows are, how fast they go, and when that was last looked at.
+    turn: (f32, f32, f64),
+}
+
+impl Default for ShowUi {
+    fn default() -> Self {
+        ShowUi {
+            machine: 0,
+            on: None,
+            here: Here::default(),
+            bet: 100,
+            play: 0,
+            quick: false,
+            auto: Auto::default(),
+            next_at: None,
+            waiting: None,
+            told: None,
+            ends: false,
+            paid: 0,
+            stake: StakeUi::default(),
+            buys: None,
+            sure: None,
+            short: None,
+            turn: (0.0, 0.0, 0.0),
+        }
+    }
+}
+
+impl ShowUi {
+    /// Machine `n`'s on, with nothing begun; the bet and how fast it goes stay as they were.
+    fn sets_up(&mut self, n: u8) {
+        *self = ShowUi { machine: n, on: stage::open(n), here: Here { machine: n, ..Here::default() }, bet: self.bet, quick: self.quick, turn: self.turn, ..ShowUi::default() };
+        self.here.music = self.on.as_ref().map(|g| g.music());
+    }
+
+    /// One of the machine's symbols by itself.
+    pub fn symbol(&mut self, ctx: &egui::Context, cell: usize, dots: u32) -> Option<(egui::TextureId, Rect)> {
+        self.on.as_mut()?.symbol(ctx, cell, dots)
+    }
+
+    pub fn is(&self) -> Is {
+        if self.waiting.is_some() { Is::Going } else { self.on.as_ref().map_or(Is::Still, |g| g.is()) }
+    }
+
+    /// What's come of a round, as far as it's gone: whatever of it the stage hasn't been told, it's told now.
+    fn tells(&mut self, open: &Open) {
+        let Some((parts, _)) = open.told() else { return };
+        let Some(on) = self.on.as_mut() else { return };
+        let had = self.told.filter(|t| t.0 == open.nonce).map_or(0, |t| t.1);
+        if had == 0 && self.waiting.is_none() {
+            // (One from before: it's taken up where it was left.)
+            self.bet = open.bet.bet;
+            on.sets(self.bet, open.bet.kept, self.quick);
+            on.buys(&mut self.here);
+        }
+        self.told = Some((open.nonce, parts.len()));
+        parts.into_iter().skip(had).for_each(|p| on.comes(p));
+        self.waiting = None;
+    }
+}
+
+/// The ones the server plays.
+pub(super) fn here(s: &ServerView) -> impl Iterator<Item = (u8, &'static rules::Machine)> {
+    let n = if s.has(pyr_proto::control::SHOW_FEATURE) { rules::MACHINES.len() } else { 0 };
+    rules::MACHINES[..n].iter().enumerate().map(|(i, m)| (rules::FIRST + i as u8, m))
+}
+
+/// How far a round can go, for a badge.
+pub(super) fn reach(m: &rules::Machine) -> &'static str {
+    match m.most {
+        5_000 => "5,000×",
+        10_000 => "10,000×",
+        15_000 => "15,000×",
+        20_000 => "20,000×",
+        25_000 => "25,000×",
+        50_000 => "50,000×",
+        _ => "HUGE WINS",
+    }
+}
+
+/// A round that's over, as one that's still going would have been told.
+fn whole(r: &RoundView, o: &rules::Outcome) -> Open {
+    let all = casino::round_seed(&r.server_seed, &r.client_seed, casino::Game::Reels, r.nonce);
+    let seeds = (0..=o.said.len() as u32).map(|n| rules::to_hex(&rules::part_seed(&all, n))).collect();
+    Open { bet: o.bet, nonce: r.nonce, commit: r.commit, client_seed: r.client_seed, seeds, said: o.said.clone() }
+}
+
+impl PyrApp {
+    /// Opens one of them.
+    pub fn show_open(&mut self, machine: u8) {
+        let c = &mut self.poker.casino;
+        if c.show.machine != machine {
+            c.show.sets_up(machine);
+        }
+        c.reels.machine = machine;
+        c.game = Some(casino::Game::Reels);
+    }
+
+    /// A round came back: what there is of it goes to the stage.
+    pub(super) fn show_round(&mut self, r: &RoundView) {
+        let Outcome::Show(o) = &r.outcome else { return };
+        let c = &mut self.poker.casino;
+        if c.show.machine != o.bet.machine {
+            return;
+        }
+        c.show.tells(&whole(r, o));
+        (c.show.ends, c.show.paid) = (true, o.paid);
+        // (The balance waits as long as the bonus goes on: that can be minutes.)
+        c.settle_at(Instant::now() + Duration::from_secs(1_200));
+    }
+
+    /// Plays one: `play` is which of the machine's ways.
+    pub(super) fn show_play(&mut self, s: &ServerView, play: u8) {
+        let n = self.poker.casino.show.machine;
+        let Some(m) = rules::machine(n) else { return };
+        let Some(way) = m.plays.get(play as usize) else { return };
+        let u = &self.poker.casino.show;
+        let bet = rules::Bet { machine: n, bet: u.bet, play, kept: s.poker.casino.kept.get(&(n, u.bet)).copied().unwrap_or(0) };
+        if bet.total() > super::chips_now(s) {
+            let u = &mut self.poker.casino.show;
+            u.auto.stop();
+            u.short = Some(Instant::now());
+            return;
+        }
+        if self.poker.casino.busy() || u.is() != Is::Still {
+            return;
+        }
+        if self.next_round(s).is_none() {
+            return self.play_soon(Soon::Show(play));
+        }
+        let c = &mut self.poker.casino;
+        let u = &mut c.show;
+        let Some(on) = u.on.as_mut() else { return };
+        on.sets(u.bet, bet.kept, u.quick);
+        if way.spins { on.spins(&mut u.here) } else { on.buys(&mut u.here) }
+        (u.waiting, u.ends, u.paid, u.next_at, u.buys, u.sure) = (Some(Instant::now()), false, 0, None, None, None);
+        u.turn.1 = 13.0;
+        c.end_celebration();
+        c.pending = Some(Instant::now());
+        self.play_seeded(s, SlotKind::Show(n), Bet::Show(bet));
+    }
+
+    /// Its page: the stage, and the bar under that.
+    pub(super) fn show_page(&mut self, ui: &mut egui::Ui, s: &ServerView, area: Rect) {
+        let n = self.poker.casino.reels.machine;
+        let Some(m) = rules::machine(n) else { return };
+        let (now, ctx) = (Instant::now(), ui.ctx().clone());
+        let time = ctx.input(|i| i.time);
+        if self.poker.casino.show.machine != n || self.poker.casino.show.on.is_none() {
+            self.poker.casino.show.sets_up(n);
+        }
+        self.show_heard(s, now);
+        self.show_speakers();
+
+        let high = (area.height() * 0.115).clamp(66.0, 108.0).min(area.width() * 0.115).max(52.0);
+        let (page, bar) = area.split_top_bottom_at_y(area.bottom() - high);
+        let u = &mut self.poker.casino.show;
+        let kept = s.poker.casino.kept.get(&(n, u.bet)).copied().unwrap_or(0);
+        let mut said = None;
+        if let Some(on) = u.on.as_mut() {
+            on.sets(u.bet, kept, u.quick);
+            if on.show(ui, page, time, &mut u.here) {
+                said = on.said();
+            } else {
+                comes(ui.painter(), page, m.name, time);
+            }
+        }
+        if let Some(way) = said {
+            u.waiting = Some(now);
+            self.poker.casino.pending = Some(now);
+            self.engine.casino_say(&s.key, n, way);
+        }
+        // It's been seen: it's on my chips, and the next one goes, if they go by themselves.
+        let u = &mut self.poker.casino.show;
+        if u.ends && u.is() == Is::Still {
+            u.ends = false;
+            let (paid, big) = (u.paid, u.paid >= u.bet * 15);
+            if u.auto.spun(big) {
+                u.next_at = Some(now + Duration::from_millis(match (paid > 0, u.quick) {
+                    (false, _) => 60,
+                    (true, false) => 420,
+                    (true, true) => 180,
+                }));
+            }
+            self.poker.casino.settle_balance();
+        }
+        let buys = self.show_buys(ui, s, m, page, time);
+        self.show_bar(ui, s, m, bar, page, now, time);
+        if let Some(play) = buys {
+            self.show_play(s, play);
+        }
+        self.fairness_panel(&ctx, s, SlotKind::Show(n));
+        let u = &self.poker.casino.show;
+        if u.auto.on() && u.next_at.is_some_and(|t| now >= t) && !self.poker.casino.busy() {
+            let play = self.poker.casino.show.play;
+            self.poker.casino.show.next_at = None;
+            self.show_play(s, play);
+        }
+        ctx.request_repaint();
+    }
+
+    /// What the house has said since: a round that waits for me, or a no.
+    fn show_heard(&mut self, s: &ServerView, now: Instant) {
+        let pending = self.poker.casino.pending.is_some();
+        let u = &mut self.poker.casino.show;
+        if let Some(open) = s.poker.casino.shows.get(&u.machine)
+            && u.told != Some((open.nonce, open.seeds.len()))
+        {
+            u.tells(open);
+        }
+        if !pending && u.waiting.is_some_and(|t| now.duration_since(t) > REFUSED) {
+            u.waiting = None;
+            u.auto.stop();
+            if let Some(on) = u.on.as_mut() {
+                on.refused();
+            }
+        }
+    }
+
+    /// Its speakers, for as long as it's looked at.
+    fn show_speakers(&mut self) {
+        let c = &self.poker.casino;
+        if c.mute {
+            self.poker.casino.show.here.out = None;
+            return;
+        }
+        let (volume, music) = (c.games_volume, if self.poker.casino.no_music { 0.0 } else if self.poker.casino.voices { UNDER_VOICES } else { 1.0 });
+        if c.show.here.out.is_none() {
+            self.poker.casino.show.here.out = Some(self.engine.stage_sound());
+            self.poker.casino.show.here.plays_music();
+        }
+        if let Some(o) = &self.poker.casino.show.here.out {
+            o.here(volume, music);
+        }
+    }
+
+    /// The button, or its key: a spin; faster, while one's going; or no more by themselves.
+    fn show_pressed(&mut self, s: &ServerView) {
+        let u = &mut self.poker.casino.show;
+        if u.auto.on() {
+            u.auto.stop();
+            u.next_at = None;
+            return;
+        }
+        match u.is() {
+            Is::Still => {
+                let play = u.play;
+                self.show_play(s, play);
+            }
+            Is::Going => {
+                if let Some(on) = u.on.as_mut() {
+                    on.hurries();
+                }
+            }
+            Is::Asks => {}
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn show_bar(&mut self, ui: &mut egui::Ui, s: &ServerView, m: &rules::Machine, bar: Rect, page: Rect, now: Instant, time: f64) {
+        let p = ui.painter().clone();
+        let accent = self.poker.casino.show.on.as_ref().map_or(col::GOLD, |g| g.accent());
+        vgrad(&p, bar, mix(accent, Color32::from_rgb(12, 10, 22), 0.90), Color32::from_rgb(8, 7, 15));
+        // (Its line along the top, lit from the middle.)
+        let line = Rect::from_min_size(bar.min, vec2(bar.width(), 1.5));
+        look::fill(&p, line, 0.0, 24, |x, _| mix(col::GOLD_DARK, col::GOLD2, 1.0 - (x - 0.5).abs() * 2.0));
+
+        let fit = Fit::of(bar.size(), m.plays.len() > 1, m.plays.iter().any(|w| !w.spins));
+        let k = fit.k;
+        let cy = bar.center().y;
+        let is = self.poker.casino.show.is();
+        let free = is == Is::Still && !self.poker.casino.show.auto.on();
+        let chips = super::chips_now(s);
+        let mut x = bar.left() + 14.0 * k;
+        let mut next = |w: f32, gap: f32| {
+            let r = Rect::from_min_size(pos2(x, cy - 28.0 * k), vec2(w * k, 56.0 * k));
+            x += (w + gap) * k;
+            r
+        };
+
+        // What there is to know, in a square of four (or in one, where there's little room).
+        let kind = SlotKind::Show(self.poker.casino.show.machine);
+        let small = |r: Rect, i: usize| Rect::from_min_size(r.min + vec2((i % 2) as f32, (i / 2) as f32) * 29.0 * k, Vec2::splat(27.0 * k));
+        let four = next(56.0, 14.0);
+        let (resp, ink) = look::icon_button(ui, small(four, 0), "show-info", self.poker.casino.info.is_some(), "What it pays, how it goes, and its statistics");
+        crate::icons::info(&p, small(four, 0).shrink(6.0 * k), ink);
+        if resp.clicked() {
+            self.info_toggle();
+        }
+        let fair = self.stake_ui(kind).fairness.is_some();
+        let (resp, ink) = look::icon_button(ui, small(four, 1), "show-fair", fair, "Fairness: your seed, the house's, and every round played again");
+        crate::icons::shield(&p, small(four, 1).shrink(6.0 * k), ink, Color32::BLACK, false, false);
+        if resp.clicked() {
+            let st = self.stake_ui_mut(kind);
+            st.fairness = if st.fairness.is_some() { None } else { Some(Default::default()) };
+            st.editing = false;
+        }
+        let no_music = self.poker.casino.no_music;
+        let (resp, ink) = look::icon_button(ui, small(four, 2), "show-music", false, if no_music { "Music: off" } else { "Music: on" });
+        note(&p, small(four, 2).shrink(6.0 * k), ink, no_music);
+        if resp.clicked() {
+            self.poker.casino.no_music = !no_music;
+            self.poker.casino.no_music_set = Some(!no_music);
+        }
+        let quick = self.poker.casino.show.quick;
+        let (resp, ink) = look::icon_button(ui, small(four, 3), "show-quick", quick, if quick { "Turbo: on" } else { "Turbo: quicker spins, every one of them" });
+        lightning(&p, small(four, 3).shrink(5.0 * k), ink);
+        if resp.clicked() {
+            self.poker.casino.show.quick = !quick;
+        }
+
+        self.show_bet(ui, s, next(176.0, 12.0), k, free);
+
+        // The way every spin's played.
+        for (i, way) in m.plays.iter().enumerate().skip(1).filter(|(_, w)| w.spins) {
+            let r = next(fit.way, 12.0);
+            let on = self.poker.casino.show.play == i as u8;
+            let tip = format!("{} {}, every spin.", way.says, more_of(way.price));
+            if self.show_way(ui, r, k, i as u8, way.name, &more_of(way.price), on, free || on, fit.badges, &tip) && (free || self.poker.casino.show.auto.on()) {
+                self.poker.casino.show.play = if on { 0 } else { i as u8 };
+            }
+        }
+        // What's bought.
+        if let Some(way) = m.plays.iter().find(|w| !w.spins) {
+            let i = m.plays.iter().position(|w| !w.spins).unwrap_or(0) as u8;
+            let r = next(fit.buy, 14.0);
+            let cost = casino::feature::cost(self.poker.casino.show.bet, way.price);
+            let up = self.poker.casino.show.buys.is_some();
+            if self.show_way(ui, r, k, i, way.name, &chips_text(cost), up, free, fit.badges, "The bonus, without waiting for it") && free {
+                let u = &mut self.poker.casino.show;
+                u.buys = if up { None } else { Some(time) };
+                u.sure = None;
+            }
+        }
+
+        // From the other side: the button, and spins that go by themselves.
+        let rad = 58.0 * k;
+        let c = pos2(bar.right() - rad - 16.0 * k, cy - 15.0 * k);
+        let auto = Rect::from_center_size(pos2(c.x - rad - 40.0 * k, cy), Vec2::splat(46.0 * k));
+        self.show_auto(ui, auto, k, is);
+        let middle = Rect::from_min_max(pos2(x, bar.top()), pos2(auto.left() - 14.0 * k, bar.bottom()));
+        self.show_won(&p, middle, k, chips, now, time);
+        self.show_button(ui, s, c, rad, is, time, page);
+    }
+
+    /// The bet: less, more, or any of them.
+    fn show_bet(&mut self, ui: &mut egui::Ui, s: &ServerView, r: Rect, k: f32, free: bool) {
+        let p = ui.painter().clone();
+        let round = CornerRadius::same((14.0 * k) as u8);
+        p.rect_filled(r, round, Color32::from_black_alpha(110));
+        p.rect_stroke(r, round, Stroke::new(1.0f32, col::GOLD_DARK.gamma_multiply(0.8)), StrokeKind::Inside);
+        let side = 40.0 * k;
+        let less = Rect::from_center_size(pos2(r.left() + side / 2.0 + 8.0 * k, r.center().y), Vec2::splat(side));
+        let more = Rect::from_center_size(pos2(r.right() - side / 2.0 - 8.0 * k, r.center().y), Vec2::splat(side));
+        let keyed = if self.poker.casino.info.is_none() && self.poker.casino.show.buys.is_none() { super::keys::bet_step(ui.ctx()) } else { 0 };
+        let bets = super::slot_bets(s);
+        for (b, step, tip) in [(less, -1i32, "Bet less"), (more, 1, "Bet more")] {
+            let resp = ui.interact(b, ui.id().with(("show-bet", step)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+            look::dark_face(&p, &resp, b, 11.0 * k);
+            let ink = Stroke::new(2.6 * k, if free { col::GOLD2 } else { col::MUTED.gamma_multiply(0.6) });
+            let d = 7.5 * k;
+            p.line_segment([b.center() - vec2(d, 0.0), b.center() + vec2(d, 0.0)], ink);
+            if step > 0 {
+                p.line_segment([b.center() - vec2(0.0, d), b.center() + vec2(0.0, d)], ink);
+            }
+            if (resp.clicked() || keyed == step) && free {
+                let at = bets.iter().position(|b| *b == self.poker.casino.show.bet).unwrap_or(2) as i32;
+                self.poker.casino.show.bet = bets[(at + step).clamp(0, bets.len() as i32 - 1) as usize];
+            }
+        }
+        let mid = Rect::from_min_max(pos2(less.right(), r.top()), pos2(more.left(), r.bottom()));
+        let resp = ui.interact(mid, ui.id().with("show-bet-pick"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Choose the bet");
+        let bet = self.poker.casino.show.bet;
+        p.text(pos2(mid.center().x, r.top() + 14.0 * k), Align2::CENTER_CENTER, "BET", theme::bold_font(11.5 * k), col::MUTED);
+        words(&p, pos2(mid.center().x, r.top() + 35.0 * k), &chips_text(bet), 22.0 * k, mid.width() - 6.0 * k, col::GOLD2);
+        if free {
+            super::menus::under(&resp, egui::RectAlign::TOP_START, |ui| {
+                super::menus::title(ui, "Your bet");
+                for &b in bets {
+                    if super::menus::bet(ui, b == bet, b, &format!("{} chips", chips_text(b))).clicked() {
+                        self.poker.casino.show.bet = b;
+                        ui.close();
+                    }
+                }
+            });
+        }
+    }
+
+    /// One of the machine's other ways to play, with its picture: whether it's been pressed.
+    #[allow(clippy::too_many_arguments)]
+    fn show_way(&mut self, ui: &mut egui::Ui, r: Rect, k: f32, way: u8, name: &str, much: &str, on: bool, can: bool, badges: bool, tip: &str) -> bool {
+        let p = ui.painter().clone();
+        let ctx = ui.ctx().clone();
+        let u = &mut self.poker.casino.show;
+        let Some(game) = u.on.as_mut() else { return false };
+        let accent = game.accent();
+        let resp = ui.interact(r, ui.id().with(("show-way", way)), if can { Sense::click() } else { Sense::hover() });
+        let round = r.height() * 0.32;
+        if on {
+            p.add(egui::epaint::RectShape::filled(r.expand(1.0), CornerRadius::same(round as u8), accent.gamma_multiply(0.55)).with_blur_width(16.0 * k));
+        }
+        look::dark_face(&p, &resp, r, round);
+        if on {
+            look::fill(&p, r, round, 1, |_, y| mix(mix(accent, Color32::BLACK, 0.45), mix(accent, Color32::BLACK, 0.72), y));
+            look::rim(&p, r, round, 1.75, |_, _, _| mix(accent, Color32::WHITE, 0.35));
+        }
+        let hot = ctx.animate_bool_with_time(resp.id.with("up"), resp.hovered() && can, 0.12);
+        let side = r.height() * (1.14 + 0.08 * hot);
+        let at = pos2(if badges { r.center().x } else { r.left() + r.height() * 0.50 }, r.center().y - 3.0 * k);
+        if let Some((tex, uv)) = game.badge(&ctx, way, (side * ctx.pixels_per_point() * 1.2) as u32) {
+            p.add(egui::epaint::RectShape::filled(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO, Color32::from_white_alpha(if can { 255 } else { 120 })).with_texture(tex, uv));
+        }
+        let ink = if can { Color32::WHITE } else { col::MUTED };
+        if badges {
+            let tag = Rect::from_center_size(pos2(r.center().x, r.bottom() - 7.0 * k), vec2(r.width() - 4.0 * k, 17.0 * k));
+            p.rect_filled(tag, CornerRadius::same((8.0 * k) as u8), Color32::from_black_alpha(190));
+            words(&p, tag.center(), much, 12.0 * k, tag.width() - 6.0 * k, col::GOLD2);
+        } else {
+            let (from, to) = (r.left() + r.height() * 1.02, r.right() - 12.0 * k);
+            let mid = (from + to) / 2.0;
+            words(&p, pos2(mid, r.center().y - 10.0 * k), &name.to_uppercase(), 14.5 * k, to - from, ink);
+            words(&p, pos2(mid, r.center().y + 11.0 * k), much, 15.0 * k, to - from, col::GOLD2);
+        }
+        let label = name.to_string();
+        resp.widget_info(move || egui::WidgetInfo::selected(egui::WidgetType::Button, can, on, &label));
+        let resp = resp.on_hover_text(tip);
+        can && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+    }
+
+    /// What's been won, or what there is to do.
+    fn show_won(&mut self, p: &Painter, r: Rect, k: f32, chips: u64, now: Instant, time: f64) {
+        if r.width() < 120.0 * k {
+            return;
+        }
+        let u = &self.poker.casino.show;
+        let won = u.on.as_ref().map_or(0, |g| rules::chips(u.bet, g.paid()));
+        let c = r.center();
+        if u.short.is_some_and(|t| now.duration_since(t) < Duration::from_secs(4)) {
+            words(p, c - vec2(0.0, 10.0 * k), "Not enough chips for that", 18.0 * k, r.width(), col::LOSE);
+            words(p, c + vec2(0.0, 13.0 * k), &format!("You have {}. Bet less, or take your daily chips in the lobby.", chips_text(chips)), 13.5 * k, r.width(), col::MUTED);
+            return;
+        }
+        if won > 0 {
+            p.text(pos2(c.x, r.top() + 19.0 * k), Align2::CENTER_CENTER, if u.is() == Is::Still { "YOU WON" } else { "WIN" }, theme::bold_font(12.5 * k), col::MUTED);
+            let text = chips_text(won);
+            let wide = p.layout_no_wrap(text.clone(), theme::bold_font(34.0 * k), col::GOLD2).size().x;
+            let size = 34.0 * k * ((r.width() - 8.0 * k) / wide).min(1.0);
+            look::metal(p, pos2(c.x, c.y + 9.0 * k), Align2::CENTER_CENTER, &text, theme::bold_font(size), &look::GOLD, 0.6, look::gleam(time, 3.6, 0.0));
+            return;
+        }
+        let quip = u.on.as_ref().map_or("", |g| g.quip(time));
+        words(p, c, quip, 17.0 * k, r.width(), mix(col::MUTED, Color32::WHITE, 0.25));
+    }
+
+    /// Spins that go by themselves: how many are left, or how many there are to be.
+    fn show_auto(&mut self, ui: &mut egui::Ui, r: Rect, k: f32, is: Is) {
+        let p = ui.painter().clone();
+        let auto = self.poker.casino.show.auto;
+        let (resp, ink) = look::icon_button(ui, r, "show-auto", auto.on(), "");
+        if auto.on() {
+            words(&p, r.center(), &auto.left_text(), 17.0 * k, r.width() - 8.0 * k, ink);
+            if resp.on_hover_text("Stop").clicked() {
+                self.poker.casino.show.auto.stop();
+                self.poker.casino.show.next_at = None;
+            }
+            return;
+        }
+        arrows(&p, r.center(), r.width() * 0.27, 0.6, 2.2 * k, ink);
+        p.text(r.center(), Align2::CENTER_CENTER, "A", theme::bold_font(13.0 * k), ink);
+        let resp = resp.on_hover_text("Spins that go by themselves");
+        if let Some(n) = super::auto::menu(&resp, &mut self.poker.casino.show.auto) {
+            let u = &mut self.poker.casino.show;
+            u.auto.left = n;
+            u.ends |= is == Is::Still;
+            if is == Is::Still {
+                u.ends = false;
+                u.next_at = Some(Instant::now());
+            }
+        }
+    }
+
+    /// The one there is to press.
+    #[allow(clippy::too_many_arguments)]
+    fn show_button(&mut self, ui: &mut egui::Ui, s: &ServerView, c: Pos2, rad: f32, is: Is, time: f64, page: Rect) {
+        let p = ui.painter().with_clip_rect(ui.clip_rect());
+        let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(rad * 2.0)), ui.id().with("show-spin"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let busy = self.poker.casino.info.is_some() || self.poker.casino.show.buys.is_some();
+        let keyed = !busy && super::keys::pressed(ui.ctx(), super::keys::Move::SlotsSpin);
+        let u = &mut self.poker.casino.show;
+        let accent = u.on.as_ref().map_or(col::GOLD, |g| g.accent());
+        // The arrows go round fast as it's asked for, slower while it goes, and hardly at rest.
+        let dt = (time - u.turn.2).clamp(0.0, 0.1) as f32;
+        let calm = match is {
+            Is::Going => 3.4,
+            _ => 0.0,
+        };
+        u.turn.1 += (calm - u.turn.1) * (1.0 - (-3.0 * dt).exp());
+        u.turn = ((u.turn.0 + u.turn.1 * dt) % std::f32::consts::TAU, u.turn.1, time);
+        let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+        let down = resp.is_pointer_button_down_on() || keyed;
+        let r = rad * (1.0 + 0.03 * hot - if down { 0.05 } else { 0.0 });
+        let auto = u.auto;
+        let can = is != Is::Asks;
+        // (It calls a little, when there's nothing on.)
+        let rest = is == Is::Still && !auto.on() && u.buys.is_none();
+        if rest {
+            let t = ((time * 0.45) % 1.0) as f32;
+            let a = (1.0 - t).powi(2) * (t / 0.12).min(1.0);
+            p.circle_stroke(c, r * (1.0 + 0.36 * t), Stroke::new(3.0 * (1.0 - t) + 0.5, accent.gamma_multiply(0.75 * a)));
+        }
+        p.add(egui::epaint::RectShape::filled(Rect::from_center_size(c + vec2(0.0, r * 0.10), Vec2::splat(r * 2.04)), CornerRadius::same(r.min(250.0) as u8), Color32::from_black_alpha(190)).with_blur_width(r * 0.34));
+        radial(&p, c, r * 1.55, accent.gamma_multiply(0.34 + 0.20 * hot), Color32::TRANSPARENT);
+        button_face(&p, c, r, accent, if can { 1.0 } else { 0.45 }, hot);
+        let ink = Color32::WHITE.gamma_multiply(if can { 1.0 } else { 0.45 });
+        if auto.on() {
+            let q = r * 0.30;
+            p.rect_filled(Rect::from_center_size(c - vec2(0.0, r * 0.08), Vec2::splat(q * 2.0)), CornerRadius::same((q * 0.3) as u8), ink);
+            words(&p, c + vec2(0.0, r * 0.46), &format!("{} left", auto.left_text()), r * 0.21, r * 1.2, ink);
+        } else if is == Is::Going {
+            // (What it does then: on, faster.)
+            for d in [-0.24f32, 0.16] {
+                let at = c + vec2(r * d, 0.0);
+                p.add(Shape::convex_polygon(vec![at + vec2(-r * 0.17, -r * 0.26), at + vec2(r * 0.25, 0.0), at + vec2(-r * 0.17, r * 0.26)], ink, Stroke::NONE));
+            }
+            arrows(&p, c, r * 0.66, u.turn.0, r * 0.075, ink.gamma_multiply(0.55));
+        } else {
+            arrows(&p, c, r * 0.46, u.turn.0, r * 0.115, ink);
+        }
+        let tip = match (auto.on(), is) {
+            (true, _) => "Stop",
+            (_, Is::Going) => "Faster",
+            (_, Is::Asks) => "How it goes on is up to you",
+            _ => "Spin",
+        };
+        resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, can, tip));
+        let clicked = resp.on_hover_text(super::keys::with_key(tip, super::keys::Move::SlotsSpin)).clicked();
+        let _ = page;
+        if clicked || keyed {
+            self.show_pressed(s);
+        }
+    }
+
+    /// What can be bought, over the stage: which was, if one was.
+    fn show_buys(&mut self, ui: &mut egui::Ui, s: &ServerView, m: &rules::Machine, page: Rect, time: f64) -> Option<u8> {
+        let since = self.poker.casino.show.buys?;
+        if self.poker.casino.show.is() != Is::Still {
+            self.poker.casino.show.buys = None;
+            return None;
+        }
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(page);
+        let t = (time - since) as f32;
+        let over = |from: f32, to: f32| ((t - from) / (to - from)).clamp(0.0, 1.0);
+        p.rect_filled(page, 0.0, Color32::from_rgb(6, 5, 16).gamma_multiply(0.86 * over(0.0, 0.16)));
+        let aside = ui.interact(page, ui.id().with("show-buys-aside"), Sense::click());
+        let k = (page.width() / 1500.0).min(page.height() / 820.0).max(0.42);
+        let c = page.center();
+        look::metal(&p, pos2(c.x, page.top() + page.height() * 0.115), Align2::CENTER_CENTER, "WHY WAIT?", theme::bold_font(54.0 * k), &look::GOLD, 0.7, look::gleam(time, 4.0, 0.0));
+        words(&p, pos2(c.x, page.top() + page.height() * 0.19), "Each pays back what a spin does: about 99 of every 100, over time.", 20.0 * k, page.width() * 0.9, col::TEXT);
+        let all: Vec<(u8, &rules::Play)> = m.plays.iter().enumerate().filter(|(_, w)| !w.spins).map(|(i, w)| (i as u8, w)).collect();
+        let (card, gap) = (vec2(360.0, 480.0) * k, 44.0 * k);
+        let left = c.x - (card.x * all.len() as f32 + gap * (all.len() as f32 - 1.0)) / 2.0;
+        let (bet, chips) = (self.poker.casino.show.bet, super::chips_now(s));
+        let mut out = None;
+        let mut on_card = false;
+        for (i, (way, play)) in all.iter().enumerate() {
+            let up = super::ease_back(over(0.05 + 0.08 * i as f32, 0.36 + 0.08 * i as f32));
+            let r = Rect::from_min_size(pos2(left + i as f32 * (card.x + gap), page.top() + page.height() * 0.255 + (1.0 - up) * 90.0 * k), card);
+            let resp = ui.interact(r, ui.id().with(("show-buy", *way)), Sense::click());
+            on_card |= resp.hovered();
+            let hot = ctx.animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+            let u = &mut self.poker.casino.show;
+            let Some(game) = u.on.as_mut() else { return None };
+            let accent = game.accent();
+            let round = 26.0 * k;
+            radial(&p, r.center(), card.y * 0.78, accent.gamma_multiply((0.20 + 0.25 * hot) * up), Color32::TRANSPARENT);
+            look::fill(&p, r, round, 1, |_, y| mix(Color32::from_rgb(40, 34, 84), Color32::from_rgb(16, 13, 36), y));
+            look::gold_rim(&p, r, round, 2.0 + hot, 0.4 + 0.6 * hot);
+            let side = card.x * (0.66 + 0.03 * hot);
+            let at = pos2(r.center().x, r.top() + card.y * 0.29 + (time as f32 * 1.7 + i as f32).sin() * 3.0 * k);
+            if let Some((tex, uv)) = game.badge(&ctx, *way, (side * ctx.pixels_per_point()) as u32) {
+                p.add(egui::epaint::RectShape::filled(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO, Color32::WHITE).with_texture(tex, uv));
+            }
+            words(&p, pos2(r.center().x, r.top() + card.y * 0.600), play.name, 27.0 * k, card.x - 28.0 * k, Color32::WHITE);
+            let g = p.layout(play.says.to_string(), theme::font(17.0 * k), col::TEXT, card.x - 44.0 * k);
+            p.galley(pos2(r.center().x - g.size().x / 2.0, r.top() + card.y * 0.655), g, col::TEXT);
+            let cost = casino::feature::cost(bet, play.price);
+            let can = cost <= chips;
+            let sure = u.sure.is_some_and(|(w, at)| w == *way && at.elapsed() < Duration::from_secs(3));
+            let b = Rect::from_center_size(pos2(r.center().x, r.bottom() - 48.0 * k), vec2(card.x - 44.0 * k, 60.0 * k));
+            let pressed = ui.interact(b, ui.id().with(("show-buy-go", *way)), if can { Sense::click() } else { Sense::hover() }).on_hover_cursor(egui::CursorIcon::PointingHand);
+            on_card |= pressed.hovered();
+            if can {
+                look::gold_face(&p, &pressed, b, 14.0 * k);
+                let text = if sure { format!("Sure? {}", chips_text(cost)) } else { chips_text(cost) };
+                words(&p, b.center() + vec2(0.0, f32::from(u8::from(pressed.is_pointer_button_down_on()))), &text, 26.0 * k, b.width() - 16.0 * k, Color32::from_rgb(0x3a, 0x1c, 0x04));
+            } else {
+                look::quiet_button(&p, b, &format!("{} · you have {}", chips_text(cost), chips_text(chips)), 15.0 * k);
+            }
+            let name = format!("{}: {} chips", play.name, chips_text(cost));
+            pressed.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, can, &name));
+            if can && pressed.clicked() {
+                if sure {
+                    out = Some(*way);
+                } else {
+                    u.sure = Some((*way, Instant::now()));
+                }
+            }
+        }
+        let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if esc || aside.clicked() && !on_card && t > 0.2 {
+            self.poker.casino.show.buys = None;
+        }
+        out
+    }
+}
+
+/// How much more than a spin it is: "+25%".
+fn more_of(price: u64) -> String {
+    format!("+{}%", price.saturating_sub(100))
+}
+
+/// How the bar's things go in its width.
+#[derive(Clone, Copy, Debug)]
+struct Fit {
+    /// How big it all is, of its full size.
+    k: f32,
+    /// Its other ways to play are their pictures alone.
+    badges: bool,
+    /// How wide those are, and what's bought (of the full size).
+    way: f32,
+    buy: f32,
+}
+
+impl Fit {
+    fn of(bar: Vec2, ways: bool, buys: bool) -> Fit {
+        // (What's always there: the four, the bet, spins by themselves, the button.)
+        let always = 14.0 + 70.0 + 188.0 + 14.0 + 46.0 + 14.0 + 116.0 + 16.0;
+        let with = |way: f32, buy: f32| always + if ways { way + 12.0 } else { 0.0 } + if buys { buy + 14.0 } else { 0.0 };
+        let k = bar.y / BAR;
+        // (What's won is read best with some room round it.)
+        if bar.x >= (with(190.0, 226.0) + 170.0) * k {
+            return Fit { k, badges: false, way: 190.0, buy: 226.0 };
+        }
+        if bar.x >= (with(166.0, 196.0) + 20.0) * k {
+            return Fit { k, badges: false, way: 166.0, buy: 196.0 };
+        }
+        Fit { k: k.min(bar.x / with(66.0, 66.0)), badges: true, way: 66.0, buy: 66.0 }
+    }
+}
+
+/// Words in the middle of `at`, as big as they fit.
+fn words(p: &Painter, at: Pos2, text: &str, size: f32, room: f32, ink: Color32) {
+    let wide = p.layout_no_wrap(text.to_string(), theme::bold_font(size), ink).size().x;
+    p.text(at, Align2::CENTER_CENTER, text, theme::bold_font(size * (room / wide.max(1.0)).min(1.0)), ink);
+}
+
+/// Two arrows after each other round a circle.
+fn arrows(p: &Painter, c: Pos2, r: f32, turn: f32, wide: f32, ink: Color32) {
+    for half in 0..2 {
+        let from = turn + half as f32 * std::f32::consts::PI;
+        let long = 2.20;
+        let on = |a: f32, r: f32| c + vec2(a.cos(), a.sin()) * r;
+        let arc: Vec<Pos2> = (0..=18).map(|i| on(from + long * i as f32 / 18.0, r)).collect();
+        p.add(Shape::line(arc, Stroke::new(wide, ink)));
+        let end = from + long;
+        let (tip, out, inside) = (on(end + 0.62, r), on(end - 0.06, r + wide * 1.7), on(end - 0.06, r - wide * 1.7));
+        p.add(Shape::convex_polygon(vec![tip, out, inside], ink, Stroke::NONE));
+    }
+}
+
+/// The button: a gold ring round a dome of the machine's colour.
+fn button_face(p: &Painter, c: Pos2, r: f32, accent: Color32, lit: f32, hot: f32) {
+    let ring = |a: f32| {
+        // (Lit from over the left shoulder, with a second light from below.)
+        let up = (a + 2.2).cos();
+        let low = (a - 1.1).cos().max(0.0).powi(6);
+        let base = mix(Color32::from_rgb(112, 70, 18), Color32::from_rgb(255, 226, 146), 0.5 + 0.5 * up);
+        mix(base, Color32::from_rgb(255, 250, 226), 0.55 * low + 0.12 * hot)
+    };
+    let (deep, bright) = (mix(accent, Color32::from_rgb(8, 6, 30), 0.72), mix(accent, Color32::from_rgb(20, 40, 160), 0.30));
+    let face = |k: f32, a: f32| {
+        let top = 0.5 - 0.5 * a.sin();
+        mix(mix(bright, deep, k * k), Color32::WHITE, 0.10 * top * k)
+    };
+    let dim = |x: Color32| mix(Color32::from_rgb(30, 28, 44), x, lit);
+    const N: u32 = 72;
+    let stops: [(f32, bool); 6] = [(1.0, true), (0.90, true), (0.885, false), (0.70, false), (0.40, false), (0.0, false)];
+    let mut m = egui::Mesh::default();
+    for (at, gold) in stops {
+        for i in 0..=N {
+            let a = i as f32 / N as f32 * std::f32::consts::TAU;
+            let x = if gold { mix(ring(a), Color32::BLACK, if at < 0.95 { 0.30 } else { 0.0 }) } else { face(at / 0.885, a) };
+            m.colored_vertex(c + vec2(a.cos(), a.sin()) * r * at, dim(x));
+        }
+    }
+    let row = N + 1;
+    for s in 0..stops.len() as u32 - 1 {
+        for i in 0..N {
+            let (a, b) = (s * row + i, (s + 1) * row + i);
+            m.add_triangle(a, a + 1, b);
+            m.add_triangle(b, a + 1, b + 1);
+        }
+    }
+    p.add(m);
+    // (Soft at its edges, as anything drawn in lines is.)
+    p.circle_stroke(c, r, Stroke::new(1.2f32, dim(Color32::from_rgb(120, 78, 22))));
+    p.circle_stroke(c, r * 0.89, Stroke::new(1.6f32, dim(Color32::from_rgb(70, 42, 12))));
+    // The light on the dome.
+    let shine: Vec<Pos2> = (0..=28).map(|i| std::f32::consts::PI * (1.0 + i as f32 / 28.0)).map(|a| c + vec2(a.cos() * r * 0.70, a.sin() * r * 0.74 - r * 0.02)).collect();
+    let low = (1..28).map(|i| std::f32::consts::PI * (2.0 - i as f32 / 28.0)).map(|a| c + vec2(a.cos() * r * 0.70, a.sin() * r * 0.36 - r * 0.02));
+    let mut g = egui::Mesh::default();
+    let low: Vec<Pos2> = std::iter::once(shine[28]).chain(low).chain(std::iter::once(shine[0])).rev().collect();
+    for (a, b) in shine.iter().zip(&low) {
+        g.colored_vertex(*a, Color32::from_white_alpha((70.0 * lit) as u8));
+        g.colored_vertex(*b, Color32::from_white_alpha(0));
+    }
+    for i in 0..28u32 {
+        g.add_triangle(2 * i, 2 * i + 1, 2 * i + 2);
+        g.add_triangle(2 * i + 1, 2 * i + 3, 2 * i + 2);
+    }
+    p.add(g);
+}
+
+/// A note of music, crossed out where there's to be none.
+fn note(p: &Painter, r: Rect, ink: Color32, off: bool) {
+    let (w, h) = (r.width(), r.height());
+    let s = Stroke::new((w * 0.11).max(1.2), ink);
+    let (a, b) = (r.min + vec2(w * 0.32, h * 0.82), r.min + vec2(w * 0.84, h * 0.70));
+    for x in [a, b] {
+        p.circle_filled(x - vec2(w * 0.12, 0.0), w * 0.15, ink);
+        p.line_segment([x, pos2(x.x, x.y - h * 0.62)], s);
+    }
+    p.line_segment([pos2(a.x, a.y - h * 0.62), pos2(b.x, b.y - h * 0.62)], Stroke::new((w * 0.2).max(2.0), ink));
+    if off {
+        p.line_segment([r.left_top(), r.right_bottom()], Stroke::new((w * 0.13).max(1.4), col::LOSE));
+    }
+}
+
+fn lightning(p: &Painter, r: Rect, ink: Color32) {
+    let at = |x: f32, y: f32| r.min + vec2(r.width() * x, r.height() * y);
+    p.add(Shape::convex_polygon(vec![at(0.60, 0.02), at(0.20, 0.58), at(0.52, 0.56)], ink, Stroke::NONE));
+    p.add(Shape::convex_polygon(vec![at(0.40, 0.98), at(0.80, 0.42), at(0.48, 0.44)], ink, Stroke::NONE));
+}
+
+/// It's on its way: its name, and a light going along under that.
+fn comes(p: &Painter, r: Rect, name: &str, time: f64) {
+    p.rect_filled(r, 0.0, Color32::from_rgb(10, 9, 22));
+    let k = (r.width() / 1500.0).clamp(0.4, 1.4);
+    look::metal(p, r.center() - vec2(0.0, 20.0 * k), Align2::CENTER_CENTER, &name.to_uppercase(), theme::bold_font(46.0 * k), &look::GOLD, 0.6, look::gleam(time, 1.4, 0.0));
+    let line = Rect::from_center_size(r.center() + vec2(0.0, 34.0 * k), vec2(260.0 * k, 4.0 * k));
+    let at = (time * 0.9 % 1.0) as f32;
+    look::fill(p, line, 2.0 * k, 40, |x, _| mix(Color32::from_rgb(40, 34, 60), col::GOLD2, (1.0 - (x - at).abs() * 5.0).max(0.0)));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (Dec 26) Every machine has a tile, a poster, its name in letters, and says how far it goes; and it's found again by its key.
+    #[test]
+    fn every_machine_is_in_the_lobby() {
+        for (i, m) in rules::MACHINES.iter().enumerate() {
+            let art = format!("tile-{}", m.id);
+            let poster = super::super::floor::poster(&art);
+            assert!(poster != art && super::super::pics::there(&art) && super::super::pics::there(poster), "{}", m.name);
+            assert!(!super::super::floor::lettering(&art).0.is_empty(), "{}", m.name);
+            assert!(reach(m).starts_with(&chips_text(m.most)), "{}: {}", m.name, reach(m));
+            assert!(casino::slot_rtp_bp(&casino::reels_key(rules::FIRST + i as u8)).is_some());
+        }
+    }
+
+    /// (Dec 26) At every size a page of it can be, all that's on the bar is on it, and nothing's over anything else.
+    #[test]
+    fn the_bar_holds_what_is_on_it() {
+        for (w, h) in [(2_560.0, 108.0), (1_900.0, 108.0), (1_400.0, 100.0), (1_100.0, 92.0), (900.0, 88.0), (700.0, 80.0), (560.0, 64.0), (430.0, 52.0)] {
+            let f = Fit::of(vec2(w, h), true, true);
+            let left = 14.0 + 70.0 + 188.0 + f.way + 12.0 + f.buy + 14.0;
+            let right = 116.0 + 16.0 + 14.0 + 46.0;
+            assert!((left + right) * f.k <= w + 1.0, "{w}: {f:?} takes {}", (left + right) * f.k);
+            assert!(f.k > 0.5 && f.k <= 1.2, "{w}: {f:?}");
+        }
+        // (On his screen the names are there, with room for what's won.)
+        assert!(!Fit::of(vec2(2_300.0, 108.0), true, true).badges && Fit::of(vec2(620.0, 80.0), true, true).badges);
+    }
+
+    fn bet() -> rules::Bet {
+        rules::Bet { machine: rules::FIRST, bet: 100, play: 0, kept: 0 }
+    }
+
+    /// A round as the house sends it once it's over: what the stage is told is all of what happened, once, whether it had been told a part of it or not.
+    #[test]
+    fn a_round_is_told_once() {
+        use pyr_poker::fair::seed_from;
+        let (mut asked, mut plain) = (0, 0);
+        for n in 0..900u64 {
+            let (house, mine) = (seed_from(n), seed_from(n + 5_000));
+            let all = casino::round_seed(&house, &mine, casino::Game::Reels, n);
+            let mut said = vec![];
+            let o = loop {
+                match rules::Outcome::of(&bet(), &all, &said).unwrap() {
+                    Ok(o) => break o,
+                    Err(_) => said.push((n % 3) as u8),
+                }
+            };
+            let r = RoundView { nonce: n, commit: casino::commit(&house), server_seed: house, client_seed: mine, chips: 10_000, outcome: Outcome::Show(o.clone()), ..some_round() };
+            let open = whole(&r, &o);
+            let (parts, stand) = open.told().expect("it's told");
+            assert_eq!((parts.len(), rules::chips(100, stand.paid)), (o.said.len() + 1, o.paid), "{n}");
+            if said.is_empty() {
+                plain += 1;
+                continue;
+            }
+            asked += 1;
+            let mut u = ShowUi::default();
+            u.sets_up(rules::FIRST);
+            u.waiting = Some(Instant::now());
+            let first = Open { seeds: open.seeds[..1].to_vec(), said: vec![], ..open.clone() };
+            u.tells(&first);
+            assert_eq!((u.told, u.waiting.is_none(), u.is()), (Some((n, 1)), true, Is::Going));
+            u.tells(&first);
+            u.tells(&open);
+            assert_eq!(u.told, Some((n, 2)));
+        }
+        assert!(asked >= 2 && plain > 800, "{asked} {plain}");
+    }
+
+    fn some_round() -> RoundView {
+        serde_json::from_value(serde_json::json!({
+            "nonce": 0, "commit": "00".repeat(32), "server_seed": "00".repeat(32), "client_seed": "00".repeat(32), "chips": 0, "jackpot": 0,
+            "outcome": Outcome::Show(rules::Outcome { bet: bet(), said: vec![], paid: 0, keeps: 0 }), "next_commit": "00".repeat(32), "next_nonce": 1
+        }))
+        .expect("a round")
+    }
+}

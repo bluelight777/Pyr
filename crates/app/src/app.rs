@@ -2349,6 +2349,10 @@ impl eframe::App for PyrApp {
         if let Some((v, keep)) = self.poker.casino.games_volume_set.take() {
             self.engine.set_games_volume(v, keep);
         }
+        if let Some(casino_no_music) = self.poker.casino.no_music_set.take() {
+            let settings = self.engine.state().settings.clone();
+            self.engine.update_settings(pyr_engine::config::Settings { casino_no_music, ..settings });
+        }
         if let Some(casino_recent) = self.poker.casino.recent_set.take() {
             let settings = self.engine.state().settings.clone();
             self.engine.update_settings(pyr_engine::config::Settings { casino_recent, ..settings });

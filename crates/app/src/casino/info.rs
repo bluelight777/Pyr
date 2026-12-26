@@ -57,10 +57,14 @@ struct About {
     /// The paytable: what it's in (a heading), its rows, and the specials (picture, words).
     pays_head: String,
     pays: Vec<PayRow>,
+    /// How many of one that's for: the most first.
+    counts: [&'static str; 3],
     specials: Vec<(PayRow, String)>,
     challenges: Vec<&'static str>,
     accent: Color32,
 }
+
+const FIVES: [&str; 3] = ["5×", "4×", "3×"];
 
 /// "99.00%" from hundredths of a percent.
 pub fn percent_bp(bp: u32) -> String {
@@ -97,8 +101,48 @@ fn focus(id: &str) -> f32 {
     }
 }
 
+/// One of the slots made anew (0.18).
+fn anew(machine: u8, m: &'static pyr_poker::casino::show::Machine) -> About {
+    use pyr_poker::casino::show::zeus as z;
+    let key = pyr_poker::casino::reels_key(machine);
+    let of = |x100: u32| super::times(x100 as u64);
+    let row = |cell: usize, name: &str| PayRow { sheet: STAGE.into(), cell: Some(cell), drawn: None, name: name.into(), pays: Default::default() };
+    const NAMES: [&str; z::KINDS] = ["His crown", "His helmet", "Medusa's shield", "The lyre", "The golden apple", "The wine", "The grapes", "The wreath", "The evil eye"];
+    let [polite, feet, crown] = z::RULES.seats;
+    let seat = |s: (u32, u32, u32, u32), how: &str| format!("{how}: {} spins{}", s.0, if s.2 > 0 { format!(", {}× on the pile already", s.2) } else { ", the pile empty".into() });
+    About {
+        name: m.name,
+        cover: super::floor::poster(&format!("tile-{}", m.id)).into(),
+        focus: 0.5,
+        by: "Pyr Originals",
+        tags: vec![rtp_tag(&key).unwrap_or_default(), "Slots".into(), "Pays anywhere".into(), "Tumbles".into(), format!("Up to {}×", chips_text(m.most)), "Bonus buy".into(), "Provably fair".into(), "Only on Pyr".into()],
+        key,
+        paragraphs: vec![
+            "Six columns of five. Eight or more of a kind pay, wherever they lie. They burst, what's over them falls, more comes in, and it goes on for as long as that wins again.".into(),
+            format!("Every burst makes Zeus angrier. The angrier he is, the more lightning he throws, and whatever it hits becomes a multiplier, from {}× to {}×. When the spin's over, all of them together multiply everything it won. At his angriest he loses it: he blasts the whole board, and all of it falls anew.", z::VALUES[0], chips_text(z::VALUES[z::VALUES.len() - 1] as u64)),
+            format!("Four of his thrones and you're in his seat. How your goat sits there is up to you. {}. {}. {}. Every multiplier goes on the pile, the pile multiplies every win, and it never goes back down. Each way is worth the same.", seat(polite, "Politely"), seat(feet, "Feet up"), seat(crown, "Wearing his crown")),
+            format!("Thrones that weren't enough aren't lost: he remembers every one, and once there are {}, the seat's yours. Each bet has a count of its own.", z::RULES.grudge),
+            format!("Other ways to play: {}. Each pays back what a spin does.", m.plays.iter().skip(1).map(|w| format!("{} ({})", w.name, super::times(w.price))).collect::<Vec<_>>().join(", ")),
+            "It pays back 99% of what's bet over a long run, however it's played: worked out by playing it billions of times. What comes of a round is decided by the house's secret seed and yours before anything moves; nothing's steered as it goes.".into(),
+        ],
+        pays_head: "So many of a kind, anywhere, pay times the bet".into(),
+        pays: (0..z::KINDS).map(|i| PayRow { pays: [0, 1, 2].map(|k| of(z::PAYS[i][k])), ..row(i, NAMES[i]) }).collect(),
+        counts: ["12+", "10", "8"],
+        specials: vec![
+            (row(z::THRONE as usize, "His throne"), format!("Four, five or six anywhere put you in his seat, and pay {}, {} or {} times the bet.", of(z::THRONES_PAY[0]), of(z::THRONES_PAY[1]), of(z::THRONES_PAY[2]))),
+            (row(10, "His lightning"), "What a bolt hits becomes a multiplier: blue, purple, red and gold, from small to huge.".into()),
+        ],
+        challenges: vec!["casino_first", "big_win", "whale"],
+        accent: col::GOLD,
+    }
+}
+
+/// The sheet of a row whose picture is the machine's own, on its stage.
+const STAGE: &str = "stage";
+
 fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> {
     match game {
+        Game::Reels if let Some(m) = pyr_poker::casino::show::machine(machine) => Some(anew(machine, m)),
         Game::Slots => {
             let key = Game::Slots.id().to_string();
             // (Pyr Sevens' sheet: cherry, lemon, plum, grapes, bell, diamond, seven, flame, star;
@@ -149,6 +193,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                     PayRow { sheet: "sevens-symbols".into(), cell: Some(8), drawn: None, name: "Star".into(), pays: Default::default() },
                     format!("Scatter: three or more anywhere start free spins and pay {}, {} or {} times the bet.", sv::STAR_PAYS[0], sv::STAR_PAYS[1], sv::STAR_PAYS[2]),
                 )],
+                counts: FIVES,
                 challenges: vec!["casino_first", "free_spins", "jackpot", "big_win", "whale"],
                 accent: col::EMBER,
             })
@@ -220,6 +265,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 pays_head: "A way pays, times the bet (each way it's made pays)".into(),
                 pays: (0..rr::PAY_SYMBOLS as usize).rev().map(row).collect(),
                 specials,
+                counts: FIVES,
                 challenges: vec!["casino_first", "clean_sweep", "big_win", "whale"],
                 accent: th.accent,
             })
@@ -303,6 +349,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                 pays_head: "A way pays, times the bet (each way it's made pays)".into(),
                 pays: (0..rr::PAY_SYMBOLS as usize).rev().map(row).collect(),
                 specials,
+                counts: FIVES,
                 challenges: vec!["casino_first", if wheel { "upgrade" } else { "clean_sweep" }, "big_win", "whale"],
                 accent: th.accent,
             })
@@ -345,6 +392,7 @@ fn about(game: Game, machine: u8, v13: bool, remastered: bool) -> Option<About> 
                     (blank(dg::FIRE as usize), "Fireball: six or more anywhere start Ember Respins. Each holds a prize or a jackpot.".to_string()),
                     (blank(dg::EGG as usize), "Egg: feeds your dragon, which grows to multiply reel wins up to 5 times.".to_string()),
                 ],
+                counts: FIVES,
                 challenges: vec!["casino_first", "elder", "full_board", "dragon_jackpot", "big_win"],
                 accent: col::EMBER,
             })
@@ -412,7 +460,7 @@ impl PyrApp {
             return;
         };
         // A Reel Row machine's top prize (its progressive jackpot's pool as it stands).
-        if v13 && game == Game::Reels {
+        if v13 && game == Game::Reels && pyr_poker::casino::show::machine(self.poker.casino.reels.machine).is_none() {
             ab.paragraphs.insert(1.min(ab.paragraphs.len()), super::floor::top_words(s, self.poker.casino.reels.machine));
         }
         // The game's statistics: asked for as it opens, and every 15 seconds while they show.
@@ -487,6 +535,15 @@ impl PyrApp {
                 ui.add_space(8.0);
             });
         });
+    }
+
+    /// A picture of the machine's own, off its stage. Whether that's what it is.
+    fn stage_symbol(&mut self, p: &egui::Painter, ctx: &egui::Context, pr: &PayRow, r: Rect) -> bool {
+        let (true, Some(cell)) = (pr.sheet == STAGE, pr.cell) else { return false };
+        if let Some((tex, uv)) = self.poker.casino.show.symbol(ctx, cell, (r.width() * ctx.pixels_per_point() * 1.15) as u32) {
+            p.add(egui::epaint::RectShape::filled(r.expand(r.width() * 0.07), egui::CornerRadius::ZERO, Color32::WHITE).with_texture(tex, uv));
+        }
+        true
     }
 
     fn info_description(&mut self, ui: &mut egui::Ui, ab: &About) {
@@ -573,13 +630,15 @@ impl PyrApp {
                 p.rect_filled(c, theme::r(14), Color32::from_white_alpha(9));
                 p.rect_stroke(c, theme::r(14), Stroke::new(1.0f32, Color32::from_white_alpha(18)), StrokeKind::Inside);
                 let pic = Rect::from_min_size(c.left_top() + vec2(8.0, 8.0), vec2(60.0, 60.0));
-                symbol(&p, &ctx, pr, pic);
+                if !self.stage_symbol(&p, &ctx, pr, pic) {
+                    symbol(&p, &ctx, pr, pic);
+                }
                 let tx = pic.right() + 10.0;
                 p.text(pos2(tx, c.top() + 18.0), Align2::LEFT_CENTER, &pr.name, theme::bold_font(13.5), col::TEXT);
                 let colw = ((c.right() - tx - 8.0) / 3.0).max(40.0);
-                for (k, n) in ["5", "4", "3"].iter().enumerate() {
+                for (k, n) in ab.counts.iter().enumerate() {
                     let cx = tx + k as f32 * colw;
-                    p.text(pos2(cx, c.top() + 42.0), Align2::LEFT_CENTER, format!("{n}×"), theme::font(11.0), col::MUTED);
+                    p.text(pos2(cx, c.top() + 42.0), Align2::LEFT_CENTER, *n, theme::font(11.0), col::MUTED);
                     p.text(pos2(cx, c.top() + 58.0), Align2::LEFT_CENTER, &pr.pays[2 - k], theme::bold_font(13.5), if k == 0 { col::GOLD2 } else { col::TEXT });
                 }
             }
@@ -591,7 +650,9 @@ impl PyrApp {
             let c = Rect::from_min_size(r.min, vec2(w, hgt));
             p.rect_filled(c, theme::r(14), Color32::from_white_alpha(6));
             let pic = Rect::from_min_size(c.left_top() + vec2(10.0, (hgt - 52.0) / 2.0), vec2(52.0, 52.0));
-            symbol(&p, &ctx, pr, pic);
+            if !self.stage_symbol(&p, &ctx, pr, pic) {
+                symbol(&p, &ctx, pr, pic);
+            }
             p.text(pos2(pic.right() + 14.0, c.top() + 18.0), Align2::LEFT_CENTER, &pr.name, theme::bold_font(13.5), col::GOLD2);
             p.galley(pos2(pic.right() + 14.0, c.top() + 30.0), g, col::TEXT);
         }

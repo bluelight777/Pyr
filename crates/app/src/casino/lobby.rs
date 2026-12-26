@@ -253,6 +253,9 @@ pub(super) struct Quick {
 fn place(key: &str) -> Option<(String, &'static str, Color32, Opens)> {
     if let Some(m) = key.strip_prefix(Game::Reels.id()).and_then(|k| k.strip_prefix(':')) {
         let m: u8 = m.parse().ok()?;
+        if let Some(th) = pyr_poker::casino::show::machine(m) {
+            return Some((th.name.to_string(), super::floor::poster(&format!("tile-{}", th.id)), Chapter::Slots.color(), Opens::Machine(m)));
+        }
         let th = THEMES.get(m as usize)?;
         return Some((th.name.to_string(), super::floor::poster(&format!("reels-{}-tile", th.id)), Chapter::Slots.color(), Opens::Machine(m)));
     }

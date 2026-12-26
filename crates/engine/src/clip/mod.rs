@@ -19,7 +19,7 @@ pub mod mp4;
 mod media;
 mod parts;
 mod player;
-mod reel;
+pub mod reel;
 mod scene;
 mod sent;
 pub(crate) mod sound;

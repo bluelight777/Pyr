@@ -7,6 +7,7 @@ mod draw;
 use std::collections::VecDeque;
 
 use egui::{Color32, Pos2, Rect, TextureHandle, Vec2, pos2, vec2};
+use pyr_poker::casino::show::Beats;
 use pyr_poker::casino::show::zeus::{Beat, CELLS, COLS, Grid, ORB, Places, ROWS, THRONE};
 
 use crate::art::Art;
@@ -33,6 +34,76 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
         _ => return None,
     })
 }
+
+/// Its films.
+pub fn film(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "idle1" => include_bytes!("../assets/zeus/films/idle1.mp4"),
+        "idle2" => include_bytes!("../assets/zeus/films/idle2.mp4"),
+        "idle3" => include_bytes!("../assets/zeus/films/idle3.mp4"),
+        "throw1" => include_bytes!("../assets/zeus/films/throw1.mp4"),
+        "throw2" => include_bytes!("../assets/zeus/films/throw2.mp4"),
+        "throw3" => include_bytes!("../assets/zeus/films/throw3.mp4"),
+        _ => return None,
+    })
+}
+
+/// Its sounds and its music: by name, and by how much higher each is than the first of that name (hundredths of a halftone).
+#[rustfmt::skip]
+pub const SOUNDS: &[(&str, i32, &[u8])] = &[
+    ("big1", 0, include_bytes!("../assets/zeus/sound/big1.opus")),
+    ("big2", 0, include_bytes!("../assets/zeus/sound/big2.opus")),
+    ("big3", 0, include_bytes!("../assets/zeus/sound/big3.opus")),
+    ("big4", 0, include_bytes!("../assets/zeus/sound/big4.opus")),
+    ("big5", 0, include_bytes!("../assets/zeus/sound/big5.opus")),
+    ("burst", 0, include_bytes!("../assets/zeus/sound/burst.opus")),
+    ("gather", 0, include_bytes!("../assets/zeus/sound/gather.0.opus")),
+    ("gather", 1200, include_bytes!("../assets/zeus/sound/gather.1200.opus")),
+    ("gather", 1400, include_bytes!("../assets/zeus/sound/gather.1400.opus")),
+    ("gather", 1600, include_bytes!("../assets/zeus/sound/gather.1600.opus")),
+    ("gather", 1900, include_bytes!("../assets/zeus/sound/gather.1900.opus")),
+    ("gather", 200, include_bytes!("../assets/zeus/sound/gather.200.opus")),
+    ("gather", 2100, include_bytes!("../assets/zeus/sound/gather.2100.opus")),
+    ("gather", 400, include_bytes!("../assets/zeus/sound/gather.400.opus")),
+    ("gather", 700, include_bytes!("../assets/zeus/sound/gather.700.opus")),
+    ("gather", 900, include_bytes!("../assets/zeus/sound/gather.900.opus")),
+    ("goat", 0, include_bytes!("../assets/zeus/sound/goat.opus")),
+    ("land", 0, include_bytes!("../assets/zeus/sound/land.opus")),
+    ("last", 0, include_bytes!("../assets/zeus/sound/last.opus")),
+    ("more", 0, include_bytes!("../assets/zeus/sound/more.opus")),
+    ("music-calm", 0, include_bytes!("../assets/zeus/sound/music-calm.opus")),
+    ("music-storm", 0, include_bytes!("../assets/zeus/sound/music-storm.opus")),
+    ("orb0", 0, include_bytes!("../assets/zeus/sound/orb0.opus")),
+    ("orb1", 0, include_bytes!("../assets/zeus/sound/orb1.opus")),
+    ("orb2", 0, include_bytes!("../assets/zeus/sound/orb2.opus")),
+    ("orb3", 0, include_bytes!("../assets/zeus/sound/orb3.opus")),
+    ("pick", 0, include_bytes!("../assets/zeus/sound/pick.opus")),
+    ("roar", 0, include_bytes!("../assets/zeus/sound/roar.opus")),
+    ("seat", 0, include_bytes!("../assets/zeus/sound/seat.opus")),
+    ("slam", 0, include_bytes!("../assets/zeus/sound/slam.opus")),
+    ("spin", 0, include_bytes!("../assets/zeus/sound/spin.opus")),
+    ("storm", 0, include_bytes!("../assets/zeus/sound/storm.opus")),
+    ("tease", 0, include_bytes!("../assets/zeus/sound/tease.opus")),
+    ("throne", 0, include_bytes!("../assets/zeus/sound/throne.0.opus")),
+    ("throne", 1200, include_bytes!("../assets/zeus/sound/throne.1200.opus")),
+    ("throne", 200, include_bytes!("../assets/zeus/sound/throne.200.opus")),
+    ("throne", 400, include_bytes!("../assets/zeus/sound/throne.400.opus")),
+    ("throne", 700, include_bytes!("../assets/zeus/sound/throne.700.opus")),
+    ("throne", 900, include_bytes!("../assets/zeus/sound/throne.900.opus")),
+    ("thunder", 0, include_bytes!("../assets/zeus/sound/thunder.opus")),
+    ("tick", 0, include_bytes!("../assets/zeus/sound/tick.opus")),
+    ("win", 0, include_bytes!("../assets/zeus/sound/win.0.opus")),
+    ("win", 1200, include_bytes!("../assets/zeus/sound/win.1200.opus")),
+    ("win", 1400, include_bytes!("../assets/zeus/sound/win.1400.opus")),
+    ("win", 1600, include_bytes!("../assets/zeus/sound/win.1600.opus")),
+    ("win", 1900, include_bytes!("../assets/zeus/sound/win.1900.opus")),
+    ("win", 200, include_bytes!("../assets/zeus/sound/win.200.opus")),
+    ("win", 2100, include_bytes!("../assets/zeus/sound/win.2100.opus")),
+    ("win", 400, include_bytes!("../assets/zeus/sound/win.400.opus")),
+    ("win", 700, include_bytes!("../assets/zeus/sound/win.700.opus")),
+    ("win", 900, include_bytes!("../assets/zeus/sound/win.900.opus")),
+    ("zap", 0, include_bytes!("../assets/zeus/sound/zap.opus")),
+];
 
 /// The frame's picture: how big it is, and the window in it.
 const FRAME: Vec2 = Vec2 { x: 2600.0, y: 1929.0 };
@@ -368,6 +439,8 @@ pub struct Zeus {
     /// The three ways to sit are up, since then; and the one that was picked, then.
     choice: Option<f64>,
     picked: Option<(usize, f64)>,
+    /// What was picked, till the page has heard of it.
+    told: Option<u8>,
     /// Thrones he remembers, and when the last came.
     pub grudge: u32,
     grudge_at: f64,
@@ -439,6 +512,7 @@ impl Zeus {
             seat: None,
             choice: None,
             picked: None,
+            told: None,
             grudge: 0,
             grudge_at: -10.0,
             party: None,
@@ -492,7 +566,7 @@ impl Zeus {
         self.asked = true;
         self.fresh();
         (self.paid, self.count, self.party, self.partied) = (0, (0, 0, self.clock, 0.01), None, true);
-        (self.choice, self.picked) = (None, None);
+        (self.choice, self.picked, self.told) = (None, None, None);
     }
 
     /// The house said no: things are as they were.
@@ -516,6 +590,7 @@ impl Zeus {
     pub fn sits(&mut self, way: usize, house: &mut dyn House) {
         if self.is() == Is::Asks {
             self.picked = Some((way, self.clock));
+            self.told = Some(way as u8);
             self.asked = true;
             house.sound(Sound { name: "pick", loud: 1.0, pan: 0.0, cents: way as i32 * 200 });
         }
@@ -1066,6 +1141,89 @@ impl Zeus {
             if cols & (1 << c) != 0 {
                 house.sound(Sound { name: "land", loud: 0.75, pan: c as f32 / 5.0 * 0.8 - 0.4, cents: c as i32 * 40 });
             }
+        }
+    }
+}
+
+impl crate::Game for Zeus {
+    fn is(&self) -> Is {
+        Zeus::is(self)
+    }
+    fn spins(&mut self, house: &mut dyn House) {
+        Zeus::spins(self, house);
+    }
+    fn buys(&mut self, house: &mut dyn House) {
+        Zeus::buys(self, house);
+    }
+    fn refused(&mut self) {
+        // (What I said hasn't been heard: it's asked again.)
+        if self.picked.take().is_some() {
+            self.told = None;
+        }
+        Zeus::refused(self);
+    }
+    fn comes(&mut self, beats: Beats) {
+        let Beats::Zeus(b) = beats;
+        Zeus::comes(self, b);
+    }
+    fn said(&mut self) -> Option<u8> {
+        self.told.take()
+    }
+    fn hurries(&mut self) {
+        Zeus::hurries(self);
+    }
+    fn sets(&mut self, bet: u64, kept: u32, quick: bool) {
+        (self.bet, self.quick) = (bet, quick);
+        if Zeus::is(self) == Is::Still {
+            self.grudge = kept;
+        }
+    }
+    fn paid(&self) -> u64 {
+        self.paid + self.won
+    }
+    fn seated(&self) -> bool {
+        Zeus::seated(self)
+    }
+    fn show(&mut self, ui: &mut egui::Ui, area: Rect, now: f64, house: &mut dyn House) -> bool {
+        Zeus::show(self, ui, area, now, house)
+    }
+    fn music(&self) -> &'static str {
+        if self.seat.is_some() { "storm" } else { "calm" }
+    }
+    fn accent(&self) -> Color32 {
+        SKY
+    }
+    fn badge(&mut self, ctx: &egui::Context, way: u8, dots: u32) -> Option<(egui::TextureId, Rect)> {
+        // (His lightning, his throne, and the brightest of what he throws.)
+        let cell = match way {
+            1 => 14,
+            3 => 13,
+            _ => THRONE as usize,
+        };
+        crate::Game::symbol(self, ctx, cell, dots)
+    }
+    fn symbol(&mut self, ctx: &egui::Context, cell: usize, dots: u32) -> Option<(egui::TextureId, Rect)> {
+        // (As the reels have it: asked for in another size, it'd be made over and over.)
+        let t = match self.art.here("symbols", crate::art::How::AsItIs) {
+            Some(t) => t,
+            None if self.lay.is_none() => self.art.pic(ctx, "symbols", crate::art::How::AsItIs, (dots * 4).clamp(256, 2048))?,
+            None => return None,
+        };
+        Some((t.id(), draw::sym_uv(cell)))
+    }
+    fn quip(&self, now: f64) -> &'static str {
+        const CALM: [&str; 7] = [
+            "He's calm. Enjoy it.",
+            "Eight of a kind, anywhere.",
+            "Every win makes him angrier.",
+            "The angrier he is, the more he throws.",
+            "Four thrones, and you're in his seat.",
+            "The goat has opinions.",
+            "He remembers every throne.",
+        ];
+        match self.grudge {
+            250.. => "He's counting. It won't be long.",
+            _ => CALM[(now / 6.0) as usize % CALM.len()],
         }
     }
 }

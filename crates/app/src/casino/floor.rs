@@ -76,6 +76,7 @@ pub(super) fn lettering(art: &str) -> (&'static [&'static str], &'static str, &'
     match art {
         "tile-sevens" => (&["PYR", "SEVENS"], "barlow-black", PYR),
         "tile-dragon" => (&["EMBER", "DRAGON"], "anton", PYR),
+        "tile-zeus" => (&["DON'T ANGER", "ZEUS"], "anton", PYR),
         "reels-scoville-tile" => (&["SCOVILLE", "SLOTS"], "anton", CHIMBITA),
         "reels-deepsea-tile" => (&["DEEP SEA", "TREASURE"], "bebas", CHIMBITA),
         "reels-cosmic-tile" => (&["COSMIC", "JACKPOT"], "barlow-black", CHIMBITA),
@@ -126,7 +127,20 @@ impl PyrApp {
         let reel_row = s.has(pyr_proto::control::CASINO_012_FEATURE);
         let v13 = s.has(pyr_proto::control::CASINO_013_FEATURE);
         let remastered = s.has(pyr_proto::control::REMASTER_FEATURE);
-        let mut slots = vec![game_card(Game::Slots, "tile-sevens", vec![("JACKPOT", col::EMBER)])];
+        // (The ones made anew first, where the server plays them.)
+        let mut slots: Vec<Card> = Vec::new();
+        for (m, th) in super::show::here(s) {
+            let key = pyr_poker::casino::reels_key(m);
+            slots.push(Card {
+                opens: Opens::Machine(m),
+                art: format!("tile-{}", th.id),
+                badges: vec![("NEW", NEW), (super::show::reach(th), col::EMBER)],
+                rtp: rtp_line(&key, Game::Reels),
+                key,
+                pitch: format!("{} Up to {}× your bet.", th.pitch, chips_text(th.most)),
+            });
+        }
+        slots.push(game_card(Game::Slots, "tile-sevens", vec![("JACKPOT", col::EMBER)]));
         if reel_row {
             slots.push(game_card(Game::Dragon, "tile-dragon", if v13 { vec![("JACKPOTS", col::EMBER), ("BONUS BUY", NEW)] } else { vec![("JACKPOTS", col::EMBER), ("NEW", NEW)] }));
             for (m, th) in THEMES.iter().enumerate() {
@@ -389,6 +403,7 @@ pub(super) fn poster(art: &str) -> &'static str {
     match art {
         "tile-sevens" => "poster-sevens",
         "tile-dragon" => "poster-dragon",
+        "tile-zeus" => "poster-zeus",
         "reels-scoville-tile" => "poster-scoville",
         "reels-deepsea-tile" => "poster-deepsea",
         "reels-cosmic-tile" => "poster-cosmic",

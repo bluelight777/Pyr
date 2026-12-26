@@ -21,6 +21,7 @@ shots = []
 
 [dependencies]
 pyr-proto = { path = "../proto" }
+pyr-stage = { path = "../stage" }
 pyr-poker = { path = "../poker" }
 pyr-engine = { path = "../engine" }
 pyr-host = { path = "../host" }

@@ -14,6 +14,12 @@ macro_rules! pics {
     };
 }
 
+/// Whether there's a picture of that name.
+#[cfg(test)]
+pub fn there(name: &str) -> bool {
+    PICS.iter().any(|p| p.0 == name)
+}
+
 /// Every picture, by name.
 const PICS: &[(&str, &[u8])] = pics![
     "floor",
@@ -28,6 +34,8 @@ const PICS: &[(&str, &[u8])] = pics![
     "room-back",
     "room-table",
     "tile-sevens",
+    "tile-zeus",
+    "poster-zeus",
     "tile-blackjack",
     "tile-dragon",
     "tile-roulette",

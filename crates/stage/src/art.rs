@@ -68,6 +68,11 @@ impl Art {
         None
     }
 
+    /// The same picture as big as it happens to be here, if it is.
+    pub fn here(&self, name: &'static str, how: How) -> Option<TextureHandle> {
+        self.pics.get(&(name, how)).and_then(|(_, p)| if let Pic::Here(t) = p { Some(t.clone()) } else { None })
+    }
+
     /// Whether all that were asked for are here.
     pub fn ready(&self) -> bool {
         self.pics.values().all(|(_, p)| !matches!(p, Pic::Reading(_)))

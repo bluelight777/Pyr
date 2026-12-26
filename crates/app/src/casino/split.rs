@@ -71,6 +71,7 @@ pub enum Soon {
     Slots(Feature),
     Dragon(Feature),
     Row(Feature),
+    Show(u8),
     Reels(bool),
     Dice,
     Keno,
@@ -83,7 +84,7 @@ impl Soon {
         match self {
             Soon::Slots(_) => Game::Slots,
             Soon::Dragon(_) => Game::Dragon,
-            Soon::Row(_) | Soon::Reels(_) => Game::Reels,
+            Soon::Row(_) | Soon::Show(_) | Soon::Reels(_) => Game::Reels,
             Soon::Dice => Game::Dice,
             Soon::Keno => Game::Keno,
             Soon::Plinko => Game::Plinko,
@@ -96,6 +97,7 @@ impl Soon {
             Soon::Slots(_) => c.slots.auto.on(),
             Soon::Dragon(_) => c.dragon.auto.on(),
             Soon::Row(_) => c.row.auto.on(),
+            Soon::Show(_) => c.show.auto.on(),
             Soon::Reels(_) => c.reels.auto.on(),
             Soon::Dice => c.dice.auto.on(),
             Soon::Keno => c.keno.auto.on(),
@@ -459,6 +461,7 @@ impl PyrApp {
             Soon::Slots(f) => self.slots_spin_with(s, f),
             Soon::Dragon(f) => self.dragon_spin_with(s, f),
             Soon::Row(f) => self.row_play(s, f),
+            Soon::Show(way) => self.show_play(s, way),
             Soon::Reels(buy) => self.reels_spin(s, buy),
             Soon::Dice => self.dice_roll(s),
             Soon::Keno => self.keno_play(s),
@@ -718,7 +721,7 @@ fn name_of(page: &PokerUi, s: &ServerView) -> String {
         return s.poker.table(id).map_or("Poker".to_string(), |t| t.view.name.clone());
     }
     match page.casino.game {
-        Some(Game::Reels) => super::reel_themes::theme(page.casino.reels.machine).name.to_string(),
+        Some(Game::Reels) => pyr_poker::casino::show::machine(page.casino.reels.machine).map_or_else(|| super::reel_themes::theme(page.casino.reels.machine).name, |m| m.name).to_string(),
         Some(g) => g.name().to_string(),
         None if page.tourney.is_some() => "A tournament".to_string(),
         None => "Lobby".to_string(),

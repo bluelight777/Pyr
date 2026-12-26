@@ -26,6 +26,8 @@ pub enum SlotKind {
     Row(u8),
     /// One of Reel Row's machines, remastered (on a server that has it: 0.13.2's).
     Rm(u8),
+    /// One of the slots made anew (0.18). Its ways to play are its own page's.
+    Show(u8),
     Sevens,
     Dragon,
 }
@@ -34,7 +36,7 @@ impl SlotKind {
     /// Its statistics key (and the seeds' key).
     pub fn key(self) -> String {
         match self {
-            SlotKind::Row(m) | SlotKind::Rm(m) => casino::reels_key(m),
+            SlotKind::Row(m) | SlotKind::Rm(m) | SlotKind::Show(m) => casino::reels_key(m),
             SlotKind::Sevens => Game::Slots.id().to_string(),
             SlotKind::Dragon => Game::Dragon.id().to_string(),
         }
@@ -46,6 +48,7 @@ impl SlotKind {
             // (The round that builds: Remastered's tumbling and Hold & Win machines alone.)
             SlotKind::Row(_) | SlotKind::Sevens if f == Feature::Builds => None,
             SlotKind::Rm(m) if f == Feature::Builds => Some(remaster::MACHINES[(m as usize).min(11)].builds_price).filter(|&p| p > 0),
+            SlotKind::Show(_) => None,
             SlotKind::Row(_) => Some(reelrow::price(f)),
             SlotKind::Rm(m) => Some(remaster::price(m, f, false)),
             SlotKind::Sevens => Some(slots::price(f)),
@@ -58,6 +61,7 @@ impl SlotKind {
     pub fn badges(self) -> String {
         match self {
             SlotKind::Row(m) | SlotKind::Rm(m) => format!("rr-{}-features", super::reel_themes::theme(m).id),
+            SlotKind::Show(_) => String::new(),
             SlotKind::Sevens => "sevens-features".into(),
             SlotKind::Dragon => "dragon-features".into(),
         }
@@ -70,6 +74,7 @@ impl SlotKind {
                 let g = reelrow::GAMES[(m as usize).min(11)].0;
                 (g.to_string(), format!("Super {g}"))
             }
+            SlotKind::Show(_) => ("bonus".into(), "bonus".into()),
             SlotKind::Sevens => ("Free Spins".into(), "Super Free Spins".into()),
             SlotKind::Dragon => ("Ember Respins".into(), "Super Ember Respins".into()),
         }
@@ -99,6 +104,7 @@ impl SlotKind {
             (_, Feature::Builds) => ("Super Hold & Win".into(), "Payers add to every coin; Hoarders gather it all again every respin.".into()),
             (SlotKind::Row(_), Feature::Chance) => ("Bonus Chance".into(), format!("Every spin four times as likely to start the {bonus}.")),
             (SlotKind::Sevens, Feature::Chance) => ("Bonus Chance".into(), "Every spin five times as likely to land the stars for Free Spins.".into()),
+            (SlotKind::Show(_), Feature::Chance | Feature::Super) => (sup, String::new()),
             (SlotKind::Dragon, Feature::Chance) => ("Bonus Chance".into(), "Every spin four times as likely to light six fireballs.".into()),
             (SlotKind::Row(_), Feature::Wild) => ("Wild Spin".into(), "The middle reel lands all wild, every spin.".into()),
             (_, Feature::Wild) => ("Wild Spin".into(), "The middle reel lands all wild flames, every spin.".into()),
@@ -126,7 +132,7 @@ impl SlotKind {
     /// What it pays back, said (the slot's way).
     pub fn rtp(self) -> &'static str {
         match self {
-            SlotKind::Row(_) | SlotKind::Rm(_) => "RTP 99%",
+            SlotKind::Row(_) | SlotKind::Rm(_) | SlotKind::Show(_) => "RTP 99%",
             SlotKind::Sevens => "RTP 98% + jackpot",
             SlotKind::Dragon => "RTP 98.5% + pools",
         }
@@ -541,6 +547,7 @@ impl PyrApp {
     pub(super) fn stake_ui(&self, kind: SlotKind) -> &StakeUi {
         match kind {
             SlotKind::Row(_) | SlotKind::Rm(_) => &self.poker.casino.row.stake,
+            SlotKind::Show(_) => &self.poker.casino.show.stake,
             SlotKind::Sevens => &self.poker.casino.slots.stake,
             SlotKind::Dragon => &self.poker.casino.dragon.stake,
         }
@@ -549,6 +556,7 @@ impl PyrApp {
     pub(super) fn stake_ui_mut(&mut self, kind: SlotKind) -> &mut StakeUi {
         match kind {
             SlotKind::Row(_) | SlotKind::Rm(_) => &mut self.poker.casino.row.stake,
+            SlotKind::Show(_) => &mut self.poker.casino.show.stake,
             SlotKind::Sevens => &mut self.poker.casino.slots.stake,
             SlotKind::Dragon => &mut self.poker.casino.dragon.stake,
         }
@@ -569,6 +577,11 @@ fn replay(v: &VerifyForm, key: &str) -> Result<String, String> {
         Outcome::Slots(o) => Outcome::Slots(slots::play_feature(o.line_bet, o.feature, &mut st, o.jackpot_pool)),
         Outcome::Dragon(o) => Outcome::Dragon(dragon::play_feature(o.bet, o.growth, o.pools, o.feature, &mut st)),
         Outcome::Reels(o) => Outcome::Reels(casino::reels::play(o.machine, o.bet, o.bought, &mut st)),
+        // (With what I said in it, each time I was asked.)
+        Outcome::Show(o) => match casino::show::Outcome::of(&o.bet, &casino::round_seed(&server, &client, Game::Reels, nonce), &o.said)? {
+            Ok(o) => Outcome::Show(o),
+            Err(_) => return Err("✗ From these seeds the round isn't over where it was: that isn't how it went.".into()),
+        },
         _ => return Err("not a slot round".into()),
     };
     let fp = casino::commit(&server);
