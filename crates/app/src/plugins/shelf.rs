@@ -182,6 +182,10 @@ impl Plug {
         if self.made.is_some() { format!("{MADE}{}", self.id) } else { self.id.clone() }
     }
 
+    fn who(&self) -> &str {
+        if self.m.author.trim().is_empty() { "someone" } else { self.m.author.trim() }
+    }
+
     /// What it changes, in words ("Message box, Chat").
     fn parts(&self) -> String {
         let parts = self.m.parts();
@@ -675,7 +679,8 @@ impl PyrApp {
             || self.plugins.installed.get(&p.id).filter(|_| p.addon.is_some()).is_some_and(|i| self.plugins.update_for(i).is_some())
     }
 
-    fn plug_card(&mut self, ui: &mut egui::Ui, p: &Plug, w: f32, picked: bool) -> bool {
+    /// `under`: who it's by is under what it changes, instead of beside it.
+    fn plug_card(&mut self, ui: &mut egui::Ui, p: &Plug, w: f32, picked: bool, under: bool) -> bool {
         let (r, resp) = ui.allocate_exact_size(vec2(w, 142.0), Sense::click());
         let hot = resp.hovered();
         let painter = ui.painter().clone();
@@ -695,20 +700,16 @@ impl PyrApp {
         painter.galley(pos2(x + 28.0, i.center().y - name.size().y / 2.0), name, theme::TEXT());
         let about = few_lines(ui, &p.m.summary, theme::font(14.5), theme::BODY(), r.right() - 20.0 - x, 2);
         painter.galley(pos2(x, r.top() + 49.0), about, theme::BODY());
-        let (y, mut end) = (r.bottom() - 26.0, r.right() - 16.0);
+        let (y, mut end) = (r.bottom() - if under { 20.0 } else { 26.0 }, r.right() - 16.0);
         if self.plug_newer(p) {
             end = painter.text(pos2(r.right() - 20.0, y), Align2::RIGHT_CENTER, "New version", theme::bold_font(12.5), theme::ONLINE()).left() - 10.0;
         }
-        let g = few_lines(ui, &p.parts(), theme::font(13.5), theme::EMBER2(), end - x, 1);
+        let above = if under { y - 20.0 } else { y };
+        let g = few_lines(ui, &p.parts(), theme::font(13.5), theme::EMBER2(), if under { r.right() - 16.0 } else { end } - x, 1);
         let after = x + g.size().x;
-        painter.galley(pos2(x, y - g.size().y / 2.0), g, theme::EMBER2());
-        let who = if p.m.author.trim().is_empty() { "someone" } else { p.m.author.trim() };
-        // (Whole, or enough of it to know them by: not "· …".)
-        let by = format!(" · {who}");
-        let whole = few_lines(ui, &by, theme::font(13.5), theme::MUTED(), f32::INFINITY, 1).size().x + if is_ours(who) { 22.0 } else { 0.0 };
-        if end - after >= whole.min(120.0) {
-            byline(ui, pos2(after, y), &by, 13.5, theme::MUTED(), is_ours(who), end - after);
-        }
+        painter.galley(pos2(x, above - g.size().y / 2.0), g, theme::EMBER2());
+        let (at, by) = if under { (x, p.who().to_string()) } else { (after, format!(" · {}", p.who())) };
+        byline(ui, pos2(at, y), &by, 13.5, theme::MUTED(), is_ours(p.who()), end - at);
         self.plug_switch(ui, p, Rect::from_min_size(pos2(r.right() - 66.0, r.top() + 17.0), vec2(48.0, 27.0)), "plug-card");
         resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
     }
@@ -774,13 +775,16 @@ impl PyrApp {
         let w = (left - GAP * (cols as f32 - 1.0)) / cols as f32;
         let picked = self.plugins.picked.clone().filter(|k| all.iter().any(|p| p.key() == *k)).or_else(|| (side > 0.0).then(|| all[0].key()));
         let is = |p: &Plug| picked.as_deref() == Some(p.key().as_str());
+        // (Who each is by goes beside what it changes. Where one's got no room for both, it's under it, on every card: some had it and some hadn't.)
+        let line = |p: &Plug| few_lines(ui, &format!("{} · {}", p.parts(), p.who()), theme::font(13.5), theme::MUTED(), f32::INFINITY, 1).size().x + if is_ours(p.who()) { 22.0 } else { 0.0 };
+        let under = all.iter().any(|p| line(p) > w - 140.0 - if self.plug_newer(p) { 96.0 } else { 0.0 });
         let tall = whole.height().max(100.0);
         let mut list = ui.new_child(UiBuilder::new().id_salt("plug-list").max_rect(Rect::from_min_size(whole.min, vec2(left, tall))).layout(Layout::top_down(Align::Min)));
         list.spacing_mut().item_spacing = Vec2::splat(GAP);
         for row in all.chunks(cols) {
             list.horizontal(|ui| {
                 for p in row {
-                    if self.plug_card(ui, p, w, is(p)) {
+                    if self.plug_card(ui, p, w, is(p), under) {
                         self.plugins.picked = Some(p.key());
                     }
                 }

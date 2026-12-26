@@ -193,7 +193,7 @@ impl PyrApp {
         if !self.studio.connect_open {
             return;
         }
-        let mut close = false;
+        let (mut close, mut copy) = (false, false);
         let guests = self.studio.stage.as_ref().and_then(|s| s.door.lock().as_ref().map(|d| d.guests())).unwrap_or_default();
         let resp = egui::Modal::new(egui::Id::new("studio-connect")).frame(frame()).show(ctx, |ui| {
             ui.set_width(500.0);
@@ -207,8 +207,10 @@ impl PyrApp {
                     ui.add_space(8.0);
                 }
                 Some(v) if v.is_empty() => {
-                    ui.label(RichText::new("Pyr doesn't know of an AI on this PC. Any that takes MCP servers works: copy the settings below into it.").color(theme::BODY()));
+                    ui.label(RichText::new("Pyr doesn't know of an AI on this PC. Any that takes MCP servers works: paste these settings in it, where its MCP servers are.").color(theme::BODY()));
                     ui.add_space(8.0);
+                    copy = ui.add(theme::primary_button("Copy the settings").min_size(vec2(0.0, 36.0))).clicked();
+                    ui.add_space(12.0);
                 }
                 Some(v) => {
                     for ai in v {
@@ -254,15 +256,18 @@ impl PyrApp {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 close = ui.add(plain("Done", 84.0)).clicked();
-                let Some(exe) = connector::connector() else { return };
+                if connector::connector().is_none() || ais.as_ref().is_none_or(|v| v.is_empty()) {
+                    return;
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("Another one: copy its settings").color(theme::LINK())).frame(false)).clicked() {
-                        ui.ctx().copy_text(connector::snippet(&exe, &connector::args(&self.studio.config)));
-                        self.studio.toasts.push(("Copied. Paste it in that AI's settings, where its MCP servers are.".into(), false));
-                    }
+                    copy |= ui.add(egui::Button::new(RichText::new("Another one: copy its settings").color(theme::LINK())).frame(false)).clicked();
                 });
             });
         });
+        if copy && let Some(exe) = connector::connector() {
+            ctx.copy_text(connector::snippet(&exe, &connector::args(&self.studio.config)));
+            self.studio.toasts.push(("Copied. Paste it in that AI's settings, where its MCP servers are.".into(), false));
+        }
         if close || resp.should_close() {
             (self.studio.connect_open, self.studio.just_connected) = (false, None);
         }
