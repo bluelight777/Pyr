@@ -32,7 +32,7 @@ pub fn frame_color(id: &str) -> Option<Color32> {
         // (0.16.29) The two that only come out of a prize box: they'd had no colour, so whoever won one had nothing to show for it.
         "frame_ember" => Some(Color32::from_rgb(0xff, 0x7a, 0x2a)),
         "frame_diamond" => Some(Color32::from_rgb(0xb6, 0xe6, 0xff)),
-        // The store's (0.16.31), where they're still: `looks::ring` has them move.
+        // The store's (0.16.32), where they're still: `looks::ring` has them move.
         "frame_comet" => Some(Color32::from_rgb(0x8f, 0xb8, 0xff)),
         "frame_prism" => Some(Color32::from_rgb(0xd6, 0xc6, 0xff)),
         "frame_phoenix" => Some(Color32::from_rgb(0xff, 0xa8, 0x3c)),
@@ -1438,7 +1438,7 @@ impl PyrApp {
         };
         p.circle_filled(at, r0 + 1.0 * k, Color32::from_rgb(0x12, 0x0d, 0x0e));
         let now = ui.input(|i| i.time) as f32 + i as f32 * 1.9;
-        // (0.16.31) As themselves, with a fire or a light they've picked: it's theirs all the same.
+        // (0.16.32) As themselves, with a fire or a light they've picked: it's theirs all the same.
         if who.is_none() && !out {
             if mood.all_in > 0.0 && !seat.fire.is_empty() {
                 super::looks::flames(&p, at, r0, now, i as u32, mood.all_in, mood.fire);

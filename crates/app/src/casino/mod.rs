@@ -282,7 +282,7 @@ pub struct CasinoUi {
     pub vip_pick: Option<usize>,
     /// The lobby's pictures that move (0.16.29).
     pub scenes: scene::Scenes,
-    /// The store (0.16.31).
+    /// The store (0.16.32).
     pub store: store::StoreUi,
 }
 

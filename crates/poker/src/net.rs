@@ -801,7 +801,7 @@ pub const CASINO_PROPS: u8 = 100;
 pub const CASINO_PROPS2: u8 = 110;
 /// An app that also knows parlays (`PARLAYS_CAP`, 0.16).
 pub const CASINO_PARLAYS: u8 = 120;
-/// An app that also knows the store (`STORE_CAP`, 0.16.31).
+/// An app that also knows the store (`STORE_CAP`, 0.16.32).
 pub const CASINO_STORE: u8 = 130;
 
 impl ToApp {
@@ -938,7 +938,7 @@ pub struct SeatView {
     /// `avatars::of_bot`.)
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub avatar: String,
-    /// Their fire when they're all in, and the light on them as they win (0.16.31, from the store); none, everybody's.
+    /// Their fire when they're all in, and the light on them as they win (0.16.32, from the store); none, everybody's.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fire: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1390,7 +1390,7 @@ pub struct RecordView {
     /// Who I play poker as (0.16.29: `avatars::find`, or nobody but myself). `None`: the server's from before there was anyone to be.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub avatar: Option<String>,
-    /// My fire and my light (0.16.31): see [`SeatView`].
+    /// My fire and my light (0.16.32): see [`SeatView`].
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub fire: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]

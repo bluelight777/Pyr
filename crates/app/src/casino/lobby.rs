@@ -454,7 +454,7 @@ impl PyrApp {
                 look::quiet_button(&p, b, &label, if narrow { 12.0 } else { 14.0 });
                 ui.interact(b, ui.id().with("daily-taken"), Sense::hover()).on_hover_text(about);
             }
-            // (0.16.31) What I have of the store's money, under them: the way to the store.
+            // (0.16.32) What I have of the store's money, under them: the way to the store.
             if Self::in_the_store(s) {
                 self.store_kept(s);
                 let lux = s.poker.store.clone().map_or(0, |v| self.lux_shown(&ctx, &v));

@@ -146,7 +146,7 @@ pub enum Cue {
     DomSlam,
     /// The tiles shuffled face down for a hand (a second and a half).
     DomShuffle,
-    // The store (0.16.31).
+    // The store (0.16.32).
     /// A chest: its lock shaking, something under the lid getting louder, for two seconds; and its lid flying open, what was in it raining down. (Two of them: a
     /// click goes on to the lid at once, and the sound of that has to come with it.)
     StoreChest,
@@ -777,7 +777,7 @@ mod tests {
         }
     }
 
-    /// (0.16.31) What's opened in the store bursts when it should be heard to (its film's lid flies open two seconds in, a pack's torn at 1.8), nothing of it's cut
+    /// (0.16.32) What's opened in the store bursts when it should be heard to (its film's lid flies open two seconds in, a pack's torn at 1.8), nothing of it's cut
     /// off, it's no louder than a big win; and the rarer what's turned over is, the more there is of it.
     #[test]
     fn a_chest_bursts_when_its_lid_does() {

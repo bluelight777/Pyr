@@ -49,7 +49,7 @@ pub enum Tab {
     Cms,
     /// Only the games, to pick one: what a page beside others begins with (0.16.31, `casino::pick`).
     Games,
-    /// The store (0.16.31, `casino::store`): the server's owner's, while it's a test.
+    /// The store (0.16.32, `casino::store`): the server's owner's, while it's a test.
     Store,
 }
 

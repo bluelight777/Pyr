@@ -176,7 +176,7 @@ pub struct Look {
     pub hide_title: bool,
     /// Who they're playing as (`avatars`), if anyone but themselves.
     pub avatar: String,
-    /// Their fire and their light (0.16.31), if they've picked any.
+    /// Their fire and their light (0.16.32), if they've picked any.
     pub fire: String,
     pub light: String,
 }

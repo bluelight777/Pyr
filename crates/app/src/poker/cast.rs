@@ -288,7 +288,7 @@ pub struct Mood {
     pub came: f32,
     /// Their clock, while it's their turn: how much of it's left (1 to 0), and in what colour.
     pub clock: Option<(f32, Color32)>,
-    /// What they burn in, and the light that's on them as they win (0.16.31).
+    /// What they burn in, and the light that's on them as they win (0.16.32).
     pub fire: looks::Fire,
     pub light: looks::Light,
 }

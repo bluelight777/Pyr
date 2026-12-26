@@ -847,7 +847,7 @@ and can't reach the person's servers or messages. Settings → Claude adds it to
 app's `claude_desktop_config.json` (keeping everything else there, with a copy of the file
 as it was) or gives the `claude mcp add` line for Claude Code.
 
-## Pyr Casino (0.9 to 0.16.31)
+## Pyr Casino (0.9 to 0.16.32)
 
 Poker and the casino games run on the server, for play chips kept in each member's record in
 the server's database (`crates/poker` has the rules, `crates/server/src/poker.rs` and

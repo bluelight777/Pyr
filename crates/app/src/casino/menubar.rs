@@ -420,7 +420,7 @@ fn icon(p: &egui::Painter, item: Item, c: Pos2, ink: Color32) {
                 p.line_segment([g + d * 7.0, g + d * 9.3], Stroke::new(3.0f32, ink));
             }
         }
-        // (0.16.31: Lux's star, in its own colours whatever the others are.)
+        // (0.16.32: Lux's star, in its own colours whatever the others are.)
         Item::Store => super::store::star(p, at(-2.5, 0.0), if ink == LIT { 12.0 } else { 11.0 }),
         // (0.16.29: a small A and a big one)
         Item::Split => super::split::panes(p, Rect::from_center_size(at(-1.0, 0.0), vec2(20.0, 16.0)), 4, false, ink),

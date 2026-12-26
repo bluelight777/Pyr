@@ -1,4 +1,4 @@
-"""The store's two sets of chips (0.16.31), Onyx and Stained Glass: the model, the light and the view of the casino's others (rebuild/tools/release-0.16.29/chips.py),
+"""The store's two sets of chips (0.16.32), Onyx and Stained Glass: the model, the light and the view of the casino's others (rebuild/tools/release-0.16.29/chips.py),
 only what they're made of is new.
 blender --background --factory-startup -t 6 --python chips.py -- <out folder> <all|one|big> (one: five of them, to look at; big: 25K and up of the second and third sets). Then the twelve values,
 twice round, side by side (224 across each) are assets/casino/chips-<set>.webp, and the button dealer-button.webp."""

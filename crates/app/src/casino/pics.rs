@@ -204,7 +204,7 @@ const PICS: &[(&str, &[u8])] = pics![
     "poster-plinko",
     "poster-dice",
     "poster-keno",
-    // The store (0.16.31).
+    // The store (0.16.32).
     "store-hall",
     "store-hero",
     "store-star",
