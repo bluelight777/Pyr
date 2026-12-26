@@ -1122,7 +1122,13 @@ mod tests {
         assert_eq!(its.news(), News::default(), "it's been told all of that");
         let big = its.look(Some((640, 400)), 3, Duration::from_millis(60)).unwrap();
         assert!(big.len() == 3 && big.iter().all(|p| (p.w, p.h) == (640, 400)) && big[2].at >= 110, "{:?}", big.iter().map(|p| p.at).collect::<Vec<_>>());
-        assert_eq!(its.news().log.iter().filter(|l| *l == "640 x 400").count(), 1, "it's been made that big once");
+        // (What it wrote as it was made that big may come a moment after the pictures of it do.)
+        let (mut log, t) = (its.news().log, Instant::now());
+        while !log.iter().any(|l| l == "640 x 400") && t.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(20));
+            log.extend(its.news().log);
+        }
+        assert_eq!(log.iter().filter(|l| *l == "640 x 400").count(), 1, "it's been made that big once");
         let as_it_was = |n: &mut Now| n.running.as_ref().and_then(|r| r.pixels()).filter(|(z, _)| z[0] < 640).map(|_| ());
         s.until(Duration::from_secs(5), as_it_was).expect("it's as big again as the person has it");
         its.keys("a b", Duration::from_millis(350)).unwrap();

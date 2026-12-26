@@ -81,7 +81,8 @@ struct Back {
     list: Option<Vec<(Project, Option<i64>)>>,
     opened: Option<Result<(Project, About), String>>,
     /// Of which project, which file, as of when, and what's in it.
-    text: Option<(String, String, u64, Result<String, String>)>,
+    /// A file that was read: its project, its name, the turn it was read at and how much of what's typed had been handed over to be written by then.
+    text: Option<(String, String, u64, u64, Result<String, String>)>,
     /// The files that couldn't be written: of which project, and what was to be in them.
     unwritten: Vec<(String, String, String)>,
     /// What was to be sent in couldn't be got ready, and why.
@@ -111,6 +112,8 @@ pub struct Studio {
     /// What was typed in a file that couldn't be written, and isn't the one that's open: by its project and its name, for when it's opened again.
     left: HashMap<(String, String), String>,
     asked_for: Option<(String, u64)>,
+    /// How many times what's been typed was handed over to be written.
+    writes: u64,
     /// What's being typed for the AI; for a plugin that's being tried, too. (And what was, in projects that were left with it: it's theirs.)
     pub talk: String,
     talks: HashMap<String, String>,
@@ -176,6 +179,7 @@ impl Studio {
             open: None,
             left: HashMap::new(),
             asked_for: None,
+            writes: 0,
             talk: String::new(),
             talks: HashMap::new(),
             typed: String::new(),
@@ -371,11 +375,11 @@ impl Studio {
             return;
         }
         self.asked_for = Some((path.to_string(), turn));
-        let (back, ctx, path) = (self.back.clone(), ctx.clone(), path.to_string());
+        let (back, ctx, path, writes) = (self.back.clone(), ctx.clone(), path.to_string(), self.writes);
         // (On the thread that writes it: what was typed last is in it.)
         s.on_disk(move || {
             let r = p.read(&path).map_err(|e| format!("{e:#}")).and_then(|b| String::from_utf8(b).map_err(|_| "It isn't text.".to_string()));
-            back.lock().text = Some((p.id.clone(), path, turn, r));
+            back.lock().text = Some((p.id.clone(), path, turn, writes, r));
             ctx.request_repaint();
         });
     }
@@ -391,6 +395,7 @@ impl Studio {
             last::done(TYPED);
             return;
         }
+        self.writes += 1;
         let before = std::mem::replace(&mut o.was, o.text.clone());
         let (path, text, back, hand) = (o.path.clone(), o.text.clone(), self.back.clone(), o.hand);
         s.change(move |p| {
@@ -510,8 +515,12 @@ impl Studio {
         }
         // (It may have been asked for by the one that was open before.)
         let its = self.stage.as_ref().map(|s| s.now().project.id.clone());
-        if let Some((id, path, turn, r)) = b.text.filter(|t| its.as_ref() == Some(&t.0)) {
+        if let Some((id, path, turn, writes, r)) = b.text.filter(|t| its.as_ref() == Some(&t.0)) {
+            // (Read before what's typed there was handed over to be written, and here only now: what's before them is newer. It took the place of that, and where it couldn't be
+            // written, or they typed on, what they'd typed was gone.)
+            let older = writes != self.writes && self.open.as_ref().is_some_and(|o| o.path == path);
             match r {
+                _ if older => {}
                 Ok(text) => {
                     // (What's been typed meanwhile isn't written over by what was there before, and nor is what couldn't be written.)
                     let typing = self.open.as_ref().is_some_and(|o| o.path == path && (o.typed.is_some() || o.kept));
@@ -749,10 +758,16 @@ mod tests {
             s.stage = Some(Stage::open(&ctx, p.clone(), p.about(), around.clone(), Place::default()));
         };
         let till = |s: &mut Studio, what: &str, f: &dyn Fn(&Studio) -> bool| {
-            soon(what, || {
+            let is = |s: &Studio| (s.open.as_ref().map(|o| (o.path.clone(), o.turn, o.kept)), s.left.clone(), s.asked_for.clone(), s.stage.as_ref().map(|s| s.now().turn), s.toasts.clone());
+            let t = Instant::now();
+            loop {
                 s.step(&ctx, None, false);
-                f(s)
-            })
+                if f(s) {
+                    break;
+                }
+                assert!(t.elapsed() < Duration::from_secs(10), "{what}: {:?}", is(s));
+                std::thread::sleep(Duration::from_millis(5));
+            }
         };
         let types = |s: &mut Studio, text: &str| {
             let o = s.open.as_mut().unwrap();
@@ -763,8 +778,12 @@ mod tests {
         s.read(&ctx, "my game.js");
         till(&mut s, "it's open", &|s| at(s, "my game.js"));
         types(&mut s, "let a = 1 // all evening");
-        // On to another file, as the window does it.
+        let older = (p.id.clone(), "my game.js".to_string(), 0, s.writes, Ok("let a = 1".to_string()));
+        // On to another file, as the window does it. (With this one read again just before: what was read then doesn't take the place of what's typed.)
         s.write_open();
+        s.back.lock().text = Some(older);
+        s.step(&ctx, None, false);
+        assert!(s.open.as_ref().is_some_and(|o| o.text.ends_with("all evening")));
         s.read(&ctx, "index.html");
         till(&mut s, "the other's open, and it's said", &|s| at(s, "index.html") && !s.left.is_empty());
         assert!(s.toasts.iter().any(|t| t.1 && t.0.contains("What you typed in my game.js couldn't be written")), "{:?}", s.toasts);

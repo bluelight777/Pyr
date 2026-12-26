@@ -678,11 +678,16 @@ impl PyrApp {
             }
         });
         c.add_space(14.0);
-        c.horizontal_wrapped(|ui| {
+        c.horizontal(|ui| {
             ui.add_space(42.0);
-            _ = ui.add(theme::primary_button("Join the call"));
-            _ = ui.button("Later");
-            _ = ui.add(egui::Button::new(RichText::new("Leave").color(theme::LIVE())));
+            // (One that goes on to the next line is under the first, and not out at the edge.)
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    _ = ui.add(theme::primary_button("Join the call"));
+                    _ = ui.button("Later");
+                    _ = ui.add(egui::Button::new(RichText::new("Leave").color(theme::LIVE())));
+                })
+            });
         });
         c.add_space(6.0);
         c.horizontal(|ui| {
