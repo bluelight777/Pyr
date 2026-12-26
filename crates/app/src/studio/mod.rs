@@ -15,6 +15,7 @@ pub mod code;
 pub mod desk;
 pub mod disk;
 mod draw;
+pub mod friends;
 pub mod last;
 pub mod little;
 pub mod pages;
@@ -112,6 +113,8 @@ pub struct Studio {
     /// What's to be made, and what it's to be called.
     pub naming: Option<(Sort, String)>,
     pub side: Side,
+    /// An app that's being made has the whole desk, with nothing beside it.
+    pub big: bool,
     pub open: Option<Open>,
     /// What was typed in a file that couldn't be written, and isn't the one that's open: by its project and its name, for when it's opened again.
     left: HashMap<(String, String), String>,
@@ -186,6 +189,7 @@ impl Studio {
             opening: false,
             naming: None,
             side: Side::default(),
+            big: false,
             open: None,
             left: HashMap::new(),
             asked_for: None,
@@ -302,10 +306,14 @@ impl Studio {
                 self.talks.insert(s.now().project.id.clone(), talk);
             }
             s.shut();
-            let running = s.now().running.take();
+            let (running, friends) = {
+                let mut n = s.now();
+                (n.running.take(), std::mem::take(&mut n.friends))
+            };
             if let Some(r) = running {
                 r.close();
             }
+            drop(friends);
         }
         (self.open, self.asked_for, self.publish, self.connect_open, self.asked) = (None, None, false, false, None);
         self.tried = little::Tried::default();
@@ -495,7 +503,8 @@ impl Studio {
     /// The graphics card was opened anew: what runs is drawn on it again.
     pub fn again(&self) {
         if let Some(s) = &self.stage {
-            s.now().running.iter().for_each(Running::again);
+            let n = s.now();
+            n.running.iter().chain(n.friends.all().iter().filter_map(|f| f.run.as_ref())).for_each(Running::again);
         }
     }
 
@@ -523,7 +532,7 @@ impl Studio {
                 self.close();
                 self.opening = false;
                 if let Some((a, place)) = around.clone() {
-                    self.side = Side::Say;
+                    (self.side, self.big) = (Side::Say, false);
                     (self.wear, self.picks, self.kept) = (true, Default::default(), None);
                     self.talk = self.talks.remove(&p.id).unwrap_or_default();
                     let s = Stage::open(ctx, p, about, a, place);
@@ -588,9 +597,8 @@ impl Studio {
         {
             let mut n = s.now();
             n.seen = seen;
-            if let Some(r) = &mut n.running {
-                r.watched(seen);
-            }
+            let n = &mut *n;
+            n.running.iter_mut().chain(n.friends.all_mut().iter_mut().filter_map(|f| f.run.as_mut())).for_each(|r| r.watched(seen));
         }
         // What's typed is written once the typing stops, and what an AI wrote meanwhile is read again.
         if let Some(o) = &self.open {
@@ -728,7 +736,8 @@ impl PyrApp {
                 let mut n = s.now();
                 let n = &mut *n;
                 name = n.project.name.clone();
-                let its = n.plays.as_deref().zip(n.running.as_mut());
+                // (With pretend friends it's played with them, and nobody in the call is in it.)
+                let its = n.plays.as_deref().zip(n.running.as_mut()).filter(|_| !n.friends.any());
                 together(&engine, &st, &mut self.studio.plays, its);
                 asked = std::mem::take(&mut n.asked);
             }

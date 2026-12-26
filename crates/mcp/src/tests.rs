@@ -50,7 +50,7 @@ fn both_kinds_of_mcp_are_spoken() {
         names,
         [
             "skin_guide", "new_skin", "check_skin", "preview_skin", "stop_preview", "make_sound", "send_skin", "app_guide", "new_addon", "check_app", "send_app", "my_submissions",
-            "studio_open", "studio_guide", "studio_listen", "studio_say", "studio_read", "studio_write", "studio_edit", "studio_remove", "studio_run", "studio_look", "studio_press", "studio_keys", "studio_try", "studio_ask_to_use",
+            "studio_open", "studio_guide", "studio_listen", "studio_say", "studio_read", "studio_write", "studio_edit", "studio_remove", "studio_run", "studio_look", "studio_press", "studio_keys", "studio_friends", "studio_try", "studio_ask_to_use",
             "list_servers", "read_messages", "send_message", "react", "edit_message", "delete_message", "list_members", "join_server"
         ]
     );
@@ -354,6 +354,9 @@ struct Fake {
     listens: std::sync::atomic::AtomicBool,
     /// What it was to draw.
     drew: std::sync::Mutex<Vec<String>>,
+    /// Which pretend friends there are, and what's been pressed as whom.
+    friends: std::sync::Mutex<Vec<&'static str>>,
+    pressed: std::sync::Mutex<Vec<String>>,
 }
 
 /// (Two pixels.)
@@ -371,14 +374,27 @@ impl pyr_engine::studio::door::Studio for Fake {
     fn run(&self, _: bool) -> pyr_engine::studio::door::Ran {
         Default::default()
     }
-    fn look(&self, _: Option<(u32, u32)>, _: u32, _: Duration) -> anyhow::Result<Vec<pyr_engine::studio::door::Picture>> {
-        anyhow::bail!("nothing to see")
+    fn look(&self, _: Option<(u32, u32)>, many: u32, _: Duration, whose: Option<&str>) -> anyhow::Result<Vec<pyr_engine::studio::door::Picture>> {
+        let friends = self.friends.lock().unwrap().clone();
+        let of: Vec<&str> = if whose == Some("all") { std::iter::once("").chain(friends).collect() } else { vec![whose.unwrap_or_default()] };
+        Ok((0..many).flat_map(|i| of.iter().map(move |of| pyr_engine::studio::door::Picture { png: DOT.to_vec(), w: if *of == "Juno" { 150 } else { 300 }, h: 200, at: i as u64 * 100, scale: 1.0, of: of.to_string() })).collect())
     }
-    fn press(&self, _: i32, _: i32, _: Duration) -> anyhow::Result<()> {
+    fn press(&self, at: &[(i32, i32)], _: Duration, whose: Option<&str>) -> anyhow::Result<()> {
+        self.pressed.lock().unwrap().push(format!("{} {whose:?}", at.iter().map(|(x, y)| format!("{x} {y}")).collect::<Vec<_>>().join(" > ")));
         Ok(())
     }
-    fn keys(&self, _: &str, _: Duration) -> anyhow::Result<()> {
+    fn keys(&self, what: &str, _: Duration, whose: Option<&str>) -> anyhow::Result<()> {
+        self.pressed.lock().unwrap().push(format!("{what} {whose:?}"));
         Ok(())
+    }
+    fn pretend(&self) -> Vec<String> {
+        self.friends.lock().unwrap().iter().map(|f| f.to_string()).collect()
+    }
+    fn friends(&self, many: Option<u32>, back: Option<&str>) -> anyhow::Result<Vec<pyr_engine::studio::door::Friend>> {
+        if let Some(m) = many {
+            *self.friends.lock().unwrap() = ["Mara", "Theo", "Juno"][..m as usize].to_vec();
+        }
+        Ok(std::iter::once("Blue").chain(self.friends.lock().unwrap().iter().copied()).enumerate().map(|(i, name)| pyr_engine::studio::door::Friend { name: name.into(), host: i == usize::from(back.is_some()), in_call: false }).collect())
     }
     fn ask_plugin(&self, _: &Value) -> anyhow::Result<Value> {
         Ok(Value::Null)
@@ -404,7 +420,7 @@ fn a_studio(dir: &std::path::Path) -> (Arc<Fake>, pyr_engine::studio::Project, p
     use pyr_engine::studio::{Sort, start};
     let first = start(dir, Sort::App, "Trivia Night", "Blue").unwrap();
     let other = start(dir, Sort::App, "Loot table", "Blue").unwrap();
-    let fake = Arc::new(Fake { open: std::sync::Mutex::new(first), words: Default::default(), listens: Default::default(), drew: Default::default() });
+    let fake = Arc::new(Fake { open: std::sync::Mutex::new(first), words: Default::default(), listens: Default::default(), drew: Default::default(), friends: Default::default(), pressed: Default::default() });
     let door = pyr_engine::studio::door::Door::open(dir, fake.clone(), || {}).unwrap();
     (fake, other, door)
 }
@@ -439,6 +455,36 @@ fn an_ais_work_stays_with_the_project_it_was_told_of() {
     assert!(call(&c, "studio_write", theirs).unwrap().starts_with("index.html of Loot table is written"));
     assert_eq!((other.read("index.html").unwrap(), first.read("index.html").unwrap()), (b"<p>four".to_vec(), b"<p>one".to_vec()));
     assert!(call(&c, "studio_open", json!({})).unwrap().contains(&format!("Its id: {}.", other.id)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A game for several is tried with pretend friends: who's there and who's asked is said, whose screen a picture is of, and what's pressed is pressed in whose it's to be.
+#[test]
+fn a_game_for_several_is_tried_alone() {
+    let dir = temp_dir("studio-friends");
+    let c = ctx(dir.clone());
+    let (studio, _, _door) = a_studio(&dir);
+    assert!(!call(&c, "studio_open", json!({})).unwrap().contains("pretend friends"));
+    let said = call(&c, "studio_friends", json!({ "friends": 2 })).unwrap();
+    assert!(said.starts_with("They have it open now: Blue (the person's own), Mara, Theo. Blue has had it open longest"), "{said}");
+    assert!(call(&c, "studio_friends", json!({ "back": "me" })).unwrap().contains("Mara has had it open longest"));
+    assert!(call(&c, "studio_open", json!({})).unwrap().contains("The person's trying it with pretend friends: Mara, Theo (studio_friends)."));
+    let sees = |args: Value| {
+        let a = tools::call(&c, "studio_look", &args).unwrap().unwrap();
+        (a.pictures.len(), a.text)
+    };
+    assert_eq!(sees(json!({})), (1, "As it is now, 300 × 200 pixels.".into()));
+    assert_eq!(sees(json!({ "as": "Mara" })), (1, "As it is now as Mara has it, 300 × 200 pixels.".into()));
+    assert_eq!(sees(json!({ "as": "all" })), (3, "Everybody's at the same moment, 300 × 200 pixels each: the person's own, Mara's, Theo's.".into()));
+    assert_eq!(sees(json!({ "as": "all", "pictures": 2 })), (6, "Everybody's, 300 × 200 pixels each: the person's own, Mara's, Theo's; and all of them again, 100 ms after that.".into()));
+    call(&c, "studio_friends", json!({ "friends": 3 })).unwrap();
+    assert_eq!(sees(json!({ "as": "all" })).1, "Everybody's at the same moment, in pixels: the person's own (300 × 200), Mara's (300 × 200), Theo's (300 × 200), Juno's (150 × 200).");
+    assert_eq!(sees(json!({ "pictures": 2 })), (2, "2 pictures of it, 300 × 200 pixels, 0, 100 ms from the first.".into()));
+    assert!(call(&c, "studio_press", json!({ "x": 4, "y": 5, "as": "Mara" })).unwrap().starts_with("Pressed. As it is now as Mara has it"));
+    call(&c, "studio_keys", json!({ "keys": "a wait:50 b", "as": "Theo" })).unwrap();
+    call(&c, "studio_press", json!({ "x": 6, "y": 7, "path": [[8, 9]] })).unwrap();
+    assert_eq!(studio.pressed.lock().unwrap()[..], ["4 5 Some(\"Mara\")", "a Some(\"Theo\")", "b Some(\"Theo\")", "6 7 > 8 9 None"]);
+    assert_eq!(call(&c, "studio_friends", json!({ "friends": 0 })).unwrap(), "Nobody else has it open now.");
     let _ = std::fs::remove_dir_all(dir);
 }
 

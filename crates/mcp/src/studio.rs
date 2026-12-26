@@ -59,6 +59,7 @@ pub fn list() -> Value {
     let text = |what: &str| json!({ "type": "string", "description": what });
     let row = json!({ "type": "integer", "description": "How many pictures, one after another (1 to 6): for what moves." });
     let every = json!({ "type": "integer", "description": "How long from one picture to the next, in thousandths of a second (200 when it isn't said)." });
+    let whose = text("Whose, with pretend friends there (studio_friends): one of theirs, by their name. The person's own when it isn't said.");
     let mut all = json!([
         {
             "name": "studio_open", "title": "What's open in the Studio",
@@ -89,7 +90,7 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_write", "title": "Write a file",
-            "description": "Writes a file of the open project, whole (a new one, or over the one there). It runs again by itself once you've written nothing for a second (a skin's worn as it's written), so write what belongs together one after another. Write a page last, after the scripts, styles and pictures it uses, or the person watches it look for them. Text goes in `text`. A picture: draw it as `svg`, which needs no program (a browser draws it, so all that SVG has works: gradients, blurs, turbulence, masks, blend modes, <use>, and <text> in sans-serif, serif or monospace). What it's drawn from is kept: give its parts an id or a comment, and change them later with studio_edit, by the picture's name. Or have a program of yours on this PC save a picture in the folder studio_open names, and give its name as `file`; so with a sound or a font. (With no program to make one, ask the person for a file: they can drop it on the Studio.)",
+            "description": "Writes a file of the open project, whole (a new one, or over the one there). It runs again by itself once you've written nothing for a second (a skin's worn as it's written), so write what belongs together one after another: a small thing that runs first, then more of it. Of what goes together write the page last, after the scripts, styles and pictures it uses, or the person watches it look for them. Text goes in `text`. A picture: draw it as `svg`, which needs no program (a browser draws it, so all that SVG has works: gradients, blurs, turbulence, masks, blend modes, <use>, and <text> in sans-serif, serif or monospace). What it's drawn from is kept: give its parts an id or a comment, and change them later with studio_edit, by the picture's name. Or have a program of yours on this PC save a picture in the folder studio_open names, and give its name as `file`; so with a sound or a font. (With no program to make one, ask the person for a file: they can drop it on the Studio.)",
             "inputSchema": { "type": "object", "properties": { "path": path, "text": text("All that's in it."),
                 "svg": text("A drawing, as an <svg> with a viewBox: Pyr makes it into the picture `path` names (.webp, .jpg or .png). 1600 by 1000 is a good shape for what goes behind a skin's chat."),
                 "size": { "type": "integer", "description": "With `svg`: how many pixels the picture's longer side has (2560, the most, when it isn't said; 512 is plenty for an icon)." },
@@ -122,19 +123,30 @@ pub fn list() -> Value {
             "name": "studio_look", "title": "See it",
             "description": "A picture of the app as it is on the person's screen now, or several in a row. Of a plugin, it's the little Pyr it's tried in: its panel, what its button has opened, what it wrote. Of a skin, it's Pyr wearing it, with a bit of everything in it, as wide and high as the person's own window is now (or as you say, to see it at another shape). Look at it before you say it's done: at how it looks, and whether everything's there and can be read.",
             "inputSchema": { "type": "object", "properties": { "pictures": row, "every": every, "width": { "type": "integer", "description": "To see an app or a skin in another size than the person has it in, 640 x 400 say: how wide." }, "height": { "type": "integer", "description": "And how high." },
-                "near": { "type": "object", "description": "Of a skin: only this part of the picture you were given, by its own pixels, up to six times as big. (If that was in a size you asked for, give the same `width` and `height` with this.)", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } }, "required": ["x", "y", "width", "height"] } } },
+                "near": { "type": "object", "description": "Of a skin: only this part of the picture you were given, by its own pixels, up to six times as big. (If that was in a size you asked for, give the same `width` and `height` with this.)", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } }, "required": ["x", "y", "width", "height"] },
+                "as": text("Whose, with pretend friends there (studio_friends): one of theirs, by their name, or `all` for everybody's at the same moment. The person's own when it isn't said.") } },
             "annotations": looks,
         },
         {
-            "name": "studio_press", "title": "Press something in it",
-            "description": "Presses a place in the app, by the pixels of a picture of it as it is (not of one you asked for in another size: that was only to look at), and gives you a picture of what came of it.",
-            "inputSchema": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "pictures": row, "every": every }, "required": ["x", "y"] },
+            "name": "studio_press", "title": "Press something in it, or drag",
+            "description": "Presses a place in the app, by the pixels of a picture of it as it is (not of one you asked for in another size: that was only to look at), and gives you a picture of what came of it. With `path` it's held down there and taken through those places, and let go at the last: that's how something's drawn, or moved.",
+            "inputSchema": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" },
+                "path": { "type": "array", "description": "To draw or drag: the places it goes on to from there, held down, one after another (200 at the most), each [x, y].", "items": { "type": "array", "items": { "type": "number" } } }, "as": whose, "pictures": row, "every": every }, "required": ["x", "y"] },
             "annotations": does,
         },
         {
             "name": "studio_keys", "title": "Type in it",
             "description": "Presses keys in the app: names with spaces between them (\"ArrowLeft Enter a\"), or words to type (\"Hello there\"). For what moves, wait between them: \"Enter wait:500 ArrowUp wait:300 ArrowRight\" (thousandths of a second, 10 seconds in all). Gives you a picture of what came of it, or several in a row.",
-            "inputSchema": { "type": "object", "properties": { "keys": text("The keys."), "pictures": row, "every": every }, "required": ["keys"] },
+            "inputSchema": { "type": "object", "properties": { "keys": text("The keys."), "as": whose, "pictures": row, "every": every }, "required": ["keys"] },
+            "annotations": does,
+        },
+        {
+            "name": "studio_friends", "title": "Try it with pretend friends",
+            "description": "For an app that's played together, or that looks at who's in the call: has one to three pretend friends open it too, each on a page of their own beside the person's, all on this PC. What one sends the others hear, as over a call. You're all of them: say `as` whom you look, press and type (studio_look has `all`, too). Try what goes wrong most: somebody who joins in the middle of it, somebody who leaves, and the host closing it and opening it again (`back`). They're gone once you listen or are done.",
+            "inputSchema": { "type": "object", "properties": {
+                "friends": { "type": "integer", "description": "How many there are to be from now on, 0 to 3. Those who are there already go on as they are." },
+                "back": text("Who closes it and opens it again: one of them by their name, or `me` for the person's own. The others see them leave, and come back a second later; whoever's had it open longest by then is the host."),
+            } },
             "annotations": does,
         },
         {
@@ -248,11 +260,19 @@ fn looked(ctx: &Ctx, first: &str, its: Option<&str>, args: &Value) -> Result<Ans
             q[k] = n.clone();
         }
     }
+    let whose = whom(args);
+    if let Some(w) = &whose {
+        q["as"] = json!(w);
+    }
     if let Some(n) = args.get("near").filter(|n| ["width", "height"].iter().all(|k| n.get(k).and_then(Value::as_f64).is_some_and(|n| n > 0.0))) {
         q["part"] = json!(["x", "y", "width", "height"].map(|k| n.get(k).cloned().unwrap_or(Value::Null)));
     }
     let v = asked(ctx, q, its)?;
     let these = v.get("pictures").and_then(Value::as_array).cloned().unwrap_or_default();
+    let of: Vec<&str> = these.iter().filter_map(|p| p.get("of").and_then(Value::as_str)).collect();
+    if whose.is_some() && of.len() != these.len() {
+        bail!(BEFORE_FRIENDS);
+    }
     let side = |k: &str| these.first().and_then(|p| p.get(k)).and_then(Value::as_u64).unwrap_or(0);
     // (A screen at 150% has one and a half of its own for each of the page's: 640 across is 960 in the picture. It was told that it hadn't been shown what it had, and laid things
     // out by the wrong ones.)
@@ -260,7 +280,24 @@ fn looked(ctx: &Ctx, first: &str, its: Option<&str>, args: &Value) -> Result<Ans
     let own = |k: &str| (side(k) as f64 / scale).round() as u64;
     let size = format!("{} × {} pixels{}", side("w"), side("h"), if (scale - 1.0).abs() > 0.01 { format!(" ({} × {} by its own CSS)", own("w"), own("h")) } else { String::new() });
     let at: Vec<String> = these.iter().map(|p| p["at"].to_string()).collect();
-    let text = if these.len() == 1 { format!("{first}As it is now, {size}.") } else { format!("{first}{} pictures of it, {size}, {} ms from the first.", these.len(), at.join(", ")) };
+    // (Whose each is, and how big, where they aren't all alike: off the person's screen they needn't be.)
+    let alike = these.iter().all(|p| p["w"] == these[0]["w"] && p["h"] == these[0]["h"]);
+    let mut all: Vec<String> = Vec::new();
+    for (o, p) in of.iter().zip(&these) {
+        let o = if o.is_empty() { "the person's own".to_string() } else { format!("{o}'s") };
+        let o = if alike { o } else { format!("{o} ({} × {})", p["w"], p["h"]) };
+        if !all.contains(&o) {
+            all.push(o);
+        }
+    }
+    let each = if alike { format!("{size} each: {}", all.join(", ")) } else { format!("in pixels: {}", all.join(", ")) };
+    let text = match (all.len(), these.len()) {
+        // (Everybody's, at one moment or a few.)
+        (many @ 2.., n) if n == many => format!("{first}Everybody's at the same moment, {each}."),
+        (many @ 2.., n) => format!("{first}Everybody's, {each}; and all of them again, {} ms after that.", at.iter().take(n).skip(many).step_by(many).cloned().collect::<Vec<_>>().join(", ")),
+        (_, 1) => format!("{first}As it is now{}, {size}.", as_whom(&of)),
+        (_, n) => format!("{first}{n} pictures of it{}, {size}, {} ms from the first.", as_whom(&of), at.join(", ")),
+    };
     // (It was given in the size it had, with nothing said, and told the person where in the window something was by that.)
     let asked = |k: &str| args.get(k).and_then(Value::as_u64);
     let other = asked("width").zip(asked("height")).is_some_and(|(w, h)| w.abs_diff(own("w")) > 2 || h.abs_diff(own("h")) > 2);
@@ -274,13 +311,39 @@ fn looked(ctx: &Ctx, first: &str, its: Option<&str>, args: &Value) -> Result<Ans
     Ok(Answer { text, pictures: these.iter().filter_map(|p| p.get("png").and_then(Value::as_str)).map(|p| ("image/png".to_string(), standard(p))).collect() })
 }
 
-/// What it pressed or typed (`did`), or why that wasn't done.
-fn pressed(v: &Value, did: &'static str) -> &'static str {
+/// A Pyr that knows nothing of pretend friends passes over whose it's asked for: what it does then is done in the person's own.
+const BEFORE_FRIENDS: &str = "This Pyr is from before there were pretend friends (0.17.1 has them), so that was the person's own.";
+
+/// Whose it's to be: a pretend friend's by their name, or everybody's.
+fn whom(args: &Value) -> Option<String> {
+    args.get("as").and_then(Value::as_str).map(|w| w.trim().to_string()).filter(|w| !w.is_empty())
+}
+
+fn as_whom(of: &[&str]) -> String {
+    of.first().filter(|o| !o.is_empty()).map_or(String::new(), |o| format!(" as {o} has it"))
+}
+
+/// What it pressed or typed (`did`; `whose`: in whose), or why that wasn't done.
+fn pressed(v: &Value, did: &'static str, whose: Option<&str>) -> Result<&'static str> {
     if v.get("begun").and_then(Value::as_bool) == Some(true) {
-        "Nothing was pressed yet: it has only just begun, from the start and with nothing saved in it (what you try is apart from what the person has). So look where you are, and press again. "
-    } else {
-        did
+        return Ok("Nothing was pressed yet: it has only just begun, from the start and with nothing saved in it (what you try is apart from what the person has). So look where you are, and press again. ");
     }
+    if whose.is_some() && v.get("as").and_then(Value::as_str).is_none() {
+        bail!(BEFORE_FRIENDS);
+    }
+    Ok(did)
+}
+
+/// Who has it open now, and who's asked: what came of having friends join.
+fn joined(v: &Value) -> String {
+    let all: Vec<(&str, bool, bool)> = v.get("friends").and_then(Value::as_array).map(|a| a.iter().filter_map(|f| Some((f["name"].as_str()?, f["host"].as_bool()?, f["in_call"].as_bool()?))).collect()).unwrap_or_default();
+    let Some(((me, ..), others)) = all.split_first().filter(|(_, o)| !o.is_empty()) else { return "Nobody else has it open now.".into() };
+    let names = others.iter().map(|o| o.0).collect::<Vec<_>>().join(", ");
+    if others[0].2 {
+        return format!("In the call now, by `pyr.call`: {me} (the person), {names}. They have no page of their own: that comes with `together`.");
+    }
+    let host = all.iter().find(|a| a.1).map_or(*me, |a| a.0);
+    format!("They have it open now: {me} (the person's own), {names}. {host} has had it open longest, so that's the host. `as` says whose you look at, press or type in.")
 }
 
 /// Keys, with the waits between them ("Enter wait:500 ArrowUp"): what's pressed, and how long after that the next is.
@@ -388,7 +451,7 @@ fn heard(v: &Value, h: &mut (bool, Option<Instant>), began: Instant) -> String {
         let then = if std::mem::replace(&mut h.0, true) {
             "(Those were all their words.) If there's something to do in that, do it, look at what came of it, and listen again with `say`. If they're done, say goodbye with studio_say and `done`."
         } else {
-            "(Those were all their words.) What there is to do in that, do now with the studio tools, and look at what came of it before you say it's done. Then call studio_listen again with `say`: they may well want more. Only when they say that they're done, say goodbye with studio_say and `done`, and don't listen any more."
+            "(Those were all their words.) What there is to do in that, do now with the studio tools, and look at what came of it before you say it's done. They're watching: have something small of it that runs before them within a minute or two, and build on that a piece at a time, rather than all of it at the end. Then call studio_listen again with `say`: they may well want more. Only when they say that they're done, say goodbye with studio_say and `done`, and don't listen any more."
         };
         return format!("The person says, in the Studio:\n\n> {}\n\n{then}", t.trim().replace('\n', "\n> "));
     }
@@ -437,13 +500,15 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
                 None => String::new(),
             };
             // (Where what's behind it is to go: it was known only once there was something.)
+            let friends: Vec<&str> = v.get("friends").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+            let friends = if friends.is_empty() { String::new() } else { format!("\nThe person's trying it with pretend friends: {} (studio_friends).", friends.join(", ")) };
             let shape = window(&v).filter(|_| w("kind") == "skin").map(|s| format!("\nTheir window is {s} points just now (studio_look shows it at that shape). From the left: 72 of server icons, 240 of channels, the chat, and at the right 240 of who's there.")).unwrap_or_default();
             let guide = if w("kind") == "skin" { "skin_guide (once: what goes in skin.json, and what's different in the Studio)" } else { "studio_guide (once)" };
             let step = if w("step").is_empty() { String::new() } else { format!("\nA picture, sound or font that a program of yours makes on this PC: save it in {} and give studio_write its name as `file`.", w("step")) };
             let drawn = |f: &Value| if f["drawn"].as_bool() == Some(true) { ", drawn here from SVG: studio_read gives you that with `svg`, and studio_edit changes it" } else { "" };
             let files: Vec<String> = v.get("files").and_then(Value::as_array).map(|a| a.iter().map(|f| format!("{} ({}{})", f["path"].as_str().unwrap_or_default(), size(f["bytes"].as_u64().unwrap_or(0)), drawn(f))).collect()).unwrap_or_default();
             format!(
-                "{} is open in the Studio: {} {}, version {}.{}\nIts id: {}. Give that as `project` with each of the other studio tools.{uses}{shape}\nFiles:\n- {}{}{}{step}{}\nThis project is all these tools can touch. Next: {guide}, then studio_listen to hear what the person wants.",
+                "{} is open in the Studio: {} {}, version {}.{}\nIts id: {}. Give that as `project` with each of the other studio tools.{uses}{friends}{shape}\nFiles:\n- {}{}{}{step}{}\nThis project is all these tools can touch. Next: {guide}, then studio_listen to hear what the person wants.",
                 w("name"),
                 if w("kind") == "app" { "an" } else { "a" },
                 w("kind"),
@@ -500,8 +565,17 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
         }),
         "studio_look" => looked(ctx, "", its, args),
         // (With several pictures to come, it isn't given a moment first: that's what they're of.)
-        "studio_press" => asked(ctx, { let mut q = with("press", &["x", "y"]); soon(&mut q, args); q }, its).and_then(|v| looked(ctx, pressed(&v, "Pressed. "), its, args)),
+        "studio_press" => asked(ctx, { let mut q = with("press", &["x", "y", "path", "as"]); soon(&mut q, args); q }, its).and_then(|v| looked(ctx, pressed(&v, "Pressed. ", whom(args).as_deref())?, its, args)),
         "studio_keys" => typed(ctx, &word("keys"), its, args).and_then(|did| looked(ctx, did, its, args)),
+        "studio_friends" => asked(ctx, {
+            let mut q = with("friends", &["back"]);
+            if let Some(n) = args.get("friends").filter(|n| n.is_number()) {
+                q["many"] = n.clone();
+            }
+            q
+        }, its)
+        .map(|v| joined(&v).into())
+        .map_err(|e| if e.to_string().contains("doesn't know \"friends\"") { anyhow!("This Pyr is from before there were pretend friends: 0.17.1 has them.") } else { e }),
         "studio_try" => asked(ctx, json!({ "op": "ask", "what": args }), its).map(|v| {
             let v: serde_json::Map<String, Value> = v.as_object().cloned().unwrap_or_default().into_iter().filter(|(_, v)| !(v.is_null() || v == &json!([]) || v == &json!(false))).collect();
             serde_json::to_string_pretty(&v).unwrap_or_default().into()
@@ -532,12 +606,12 @@ fn typed(ctx: &Ctx, keys: &str, its: Option<&str>, args: &Value) -> Result<&'sta
     for (i, (keys, after)) in all.into_iter().enumerate() {
         let t = Instant::now();
         if !keys.trim().is_empty() || last == 0 {
-            let mut q = json!({ "op": "keys", "keys": keys });
+            let mut q = json!({ "op": "keys", "keys": keys, "as": whom(args) });
             soon(&mut q, args);
             if i < last {
                 q["after"] = json!(0);
             }
-            let did = pressed(&asked(ctx, q, its)?, "Typed. ");
+            let did = pressed(&asked(ctx, q, its)?, "Typed. ", whom(args).as_deref())?;
             // (Those that come after it aren't either: they were for where it was.)
             if did != "Typed. " {
                 return Ok(did);
@@ -559,6 +633,21 @@ mod tests {
         assert_eq!(in_time("Enter wait:500 ArrowUp ArrowLeft wait:80 wait:20 a").unwrap(), [("Enter".to_string(), ms(500)), ("ArrowUp ArrowLeft".into(), ms(80)), (String::new(), ms(20)), ("a".into(), ms(0))]);
         assert_eq!(in_time("Please wait: 5  minutes").unwrap(), [("Please wait: 5  minutes".to_string(), ms(0))]);
         assert!(in_time("a wait:9000 b wait:2000").is_err());
+    }
+
+    /// Who has it open too is said in names, and who the host is; or that they're only in the call.
+    #[test]
+    fn whoever_joined_is_named() {
+        let f = |name: &str, host: bool, in_call: bool| json!({ "name": name, "host": host, "in_call": in_call });
+        let of = |f: Vec<Value>| joined(&json!({ "friends": f }));
+        assert_eq!(of(vec![f("Rae", true, false)]), "Nobody else has it open now.");
+        assert_eq!(of(vec![f("Rae", false, false), f("Mara", true, false), f("Theo", false, false)]), "They have it open now: Rae (the person's own), Mara, Theo. Mara has had it open longest, so that's the host. `as` says whose you look at, press or type in.");
+        assert!(of(vec![f("Rae", false, true), f("Mara", false, true)]).starts_with("In the call now, by `pyr.call`: Rae (the person), Mara. They have no page"));
+        // What's pressed as somebody is said to have been by a Pyr that knows of them, and by no other.
+        assert_eq!(pressed(&json!({ "as": "Mara" }), "Pressed. ", Some("Mara")).unwrap(), "Pressed. ");
+        assert_eq!(pressed(&json!({}), "Pressed. ", None).unwrap(), "Pressed. ");
+        assert!(pressed(&json!({}), "Pressed. ", Some("Mara")).unwrap_err().to_string().contains("from before there were pretend friends"));
+        assert!(pressed(&json!({ "begun": true }), "Pressed. ", Some("Mara")).unwrap().starts_with("Nothing was pressed yet"));
     }
 
     /// What's happened that it hasn't been told of is at the end of whatever it's told next. With nothing of the kind, nothing's added.

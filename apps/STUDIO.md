@@ -73,6 +73,10 @@ others are told that it's another version, and it has to be handed to them again
 There's no server of its own behind it: one of you decides (the `host`), and tells the rest. When the host leaves, the next
 one is it: send everything they'd need to go on, now and then.
 
+To try it alone, press **Pretend friend** over it in the Studio (an AI: `studio_friends`). Up to three of them have it open too,
+each on a page of their own beside yours, and hear one another as over a call. Nobody's at theirs but you: play for them. Try
+somebody who joins in the middle of a game, somebody who leaves, and the host closing it and opening it again (the arrow over each).
+
 ## A plugin
 
 - `plugin.json`: what it is, as an app's. (Where its panel is, `"panel"`, the Studio writes there itself, as `main.js` has it.) Its `cover`

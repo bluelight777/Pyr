@@ -673,6 +673,24 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
+0.17.1 (begun Dec 26, 2026, while 0.17.0 was in its last tests):
+- **Pretend friends in the Studio** (`studio::friends`, `door`'s `friends`, `pyr-mcp`'s `studio_friends`): a game for a call tried by one person. The first real AI in the Studio
+  put four of them into the game it was making, to see that everybody saw the same, and wrote down what it missed most: "no way to try `together` alone" (`ai-try-170.md`).
+  - Up to three have the app open too, each on a page of their own (`Running::quiet`: without a sound, and nothing it saves is kept) beside the person's, all with the same files.
+    What one says the others hear 80 ms later, in order; nothing of it leaves this PC, and nobody who's really in the call is in it meanwhile.
+  - Whoever's had it open longest is the host, as over a call. One that closes it and opens it again (the arrow over each) is away for a second, and last then: that's how a host is lost.
+  - An app that only looks at who's in the call has them in the call, and no pages.
+  - Those the person had join stay till they leave; an AI's are gone once it's done, as what it tried is. It looks, presses and types `as` one of them; `all` is a picture of each, of
+    the same moment. What goes wrong in one is told as theirs ("As Mara: ...").
+  - A page is laid out in 640 x 400 at the least, however small it's shown: that's what the guide asks an app to work in.
+  - A connector that knows of them at a Pyr that doesn't says so, and never that what it did in the person's own was somebody else's.
+- **A sixth real AI**, the first with pretend friends (Dec 26, 12:09 PM, `ai-real/brief6.txt`): "A drawing game for my call. One of us draws a word, the others guess it in the chat of the
+  game. Whoever guesses first gets points, then it is the next one who draws." It ran after 13:30, and was played by three of them half a minute later: one drew, one guessed "house" and was
+  told that's close, one got it.
+  - It had nothing to draw with: `studio_press` goes through a `path` now, held down, in steps as a hand's (`running::between`).
+  - For thirteen minutes the person saw file names and "Hello, Blue": an AI's told to have something small running within a minute or two, and to build on that.
+- An app that's being made can have the Studio's whole page (`Studio::big`, the corners over it): played by three, side by side, there was little left of it.
+
 0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28; published Dec 26, 2026, 3:13 PM, built from c00414e, and all pyr.gg serves of it checked):
 - **The Studio** (`app::studio`, `engine::studio`, `proto::made`): apps, plugins and skins made inside Pyr. Blue: "We want people to be able to make an app within
   Pyr, we also want plugins that change the way Pyr functions. please show me a comp of what it could look like"; "make it make sense"; of the pictures,
