@@ -170,8 +170,11 @@ impl Project {
         }
         let dir = self.dir.with_extension("aside");
         let _ = std::fs::create_dir_all(&dir);
+        // (By when it was kept; and after whatever's there by that, which may have been put there in this very moment.)
+        let there = self.aside();
+        let by = if there.contains(&at) && dir.join(format!("{at}.{}", self.saved(which)[0].1)).exists() { there.last().map_or(at, |last| last + 1) } else { at };
         for (_, what) in self.saved(which) {
-            let (from, to) = (self.beside(way, at, what), dir.join(format!("{at}.{what}")));
+            let (from, to) = (self.beside(way, at, what), dir.join(format!("{by}.{what}")));
             let _ = held(|| std::fs::rename(&from, &to));
         }
         let mut all: Vec<PathBuf> = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
@@ -179,6 +182,48 @@ impl Project {
         for old in all.iter().take(all.len().saturating_sub(ASIDE)) {
             let _ = std::fs::remove_file(old);
         }
+    }
+
+    /// What's been put aside, by when that was kept, the oldest first ([`saved_then`](Project::saved_then)).
+    pub fn aside(&self) -> Vec<i64> {
+        let there = std::fs::read_dir(self.dir.with_extension("aside")).into_iter().flatten().flatten();
+        let mut v: Vec<i64> = there.filter_map(|e| e.file_name().to_str()?.split_once('.')?.0.parse().ok()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    }
+
+    /// What was put aside then is what's saved again, and what's saved now is put aside in its place: that's theirs to say, where a step has left what's saved as it is. (`hold`: as with
+    /// a step.) What's there now is kept before anything of it's written over.
+    pub fn saved_then(&self, at: i64, hold: impl FnOnce()) -> Result<()> {
+        let dir = self.dir.with_extension("aside");
+        let of = |at: i64, what: &str| dir.join(format!("{at}.{what}"));
+        let with: Vec<Saved> = Saved::BOTH.into_iter().filter(|w| self.saved(*w).iter().any(|(_, what)| of(at, what).exists())).collect();
+        if with.is_empty() {
+            bail!("What it had saved then isn't there any more.");
+        }
+        hold();
+        let now = self.aside().last().map_or(0, |last| last + 1).max(pyr_proto::now_ms());
+        let all: Vec<(PathBuf, &str)> = with.into_iter().flat_map(|w| self.saved(w)).collect();
+        for (is, what) in all.iter().filter(|(is, _)| is.exists()) {
+            held(|| std::fs::copy(is, of(now, what))).with_context(|| format!("couldn't keep {}", is.display()))?;
+        }
+        let tmp = self.dir.with_extension("undo.new");
+        for (is, what) in &all {
+            let was = of(at, what);
+            let r = if was.exists() {
+                std::fs::copy(&was, &tmp).and_then(|_| held(|| std::fs::rename(&tmp, is)))
+            } else if is.exists() {
+                held(|| std::fs::remove_file(is))
+            } else {
+                Ok(())
+            };
+            r.with_context(|| format!("couldn't write {}", is.display()))?;
+        }
+        for (_, what) in &all {
+            let _ = std::fs::remove_file(of(at, what));
+        }
+        Ok(())
     }
 
     /// What had been saved doesn't go with that way any more. (What says it's there first.)
@@ -619,6 +664,15 @@ mod tests {
             v
         };
         assert_eq!(aside(), ["own", "timers", "version"].map(|w| (w.to_string(), "a long list".to_string())));
+        // They want that back too: it is, and what was there now is put aside for it. That goes on as often as they like.
+        let at = p.aside();
+        assert_eq!(at.len(), 1);
+        assert!(p.saved_then(17, || panic!("nothing's held for nothing")).is_err());
+        p.saved_then(at[0], || ()).unwrap();
+        assert_eq!((has.is(), aside()), (now("a long list", "a long list"), ["own", "timers", "version"].map(|w| (w.to_string(), "milk".to_string())).to_vec()));
+        p.saved_then(p.aside()[0], || ()).unwrap();
+        assert_eq!(has.is(), now("a long list", "milk"));
+        std::thread::sleep(std::time::Duration::from_millis(5));
         for n in 0..ASIDE {
             writes(&p, &format!("// {n}"));
             has.run(&format!("{n}"));

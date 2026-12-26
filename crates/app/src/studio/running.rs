@@ -93,6 +93,10 @@ pub struct Running {
     by_hand: Option<Instant>,
     /// They've done something in it since it began.
     used: bool,
+    /// What its page has been asked for an AI (how many times by now), and what it's said to that: what's under a place, and what it reads with how many sounds it's begun.
+    questions: u64,
+    under: Option<(u64, String, Option<(f64, f64)>)>,
+    read: Option<(u64, String, u32)>,
     really: Option<Size>,
     /// What's to be said about how it began.
     words: Option<Asked>,
@@ -383,6 +387,9 @@ impl Running {
             told: (0, 0),
             by_hand: None,
             used: false,
+            questions: 0,
+            under: None,
+            read: None,
             really: None,
             words: why.map(|why| Asked::Pyrs(format!("What {name} had saved {why}. It isn't touched, and what's done now isn't kept: close it, and open it again in a moment."))),
             manifest,
@@ -600,6 +607,15 @@ impl Running {
                             // (Where it went wrong, in the app's own files. In the first lines of it: a page may say this itself, and a million of them held the window up.)
                             let wher = first_place(&wher, self.web.rows_before()).unwrap_or_default();
                             self.keep_error(if wher.is_empty() { text } else { format!("{text} ({wher})") });
+                        }
+                        // (For whoever asked it that, and no other: a page may say anything here.)
+                        "at" if v.get("n").and_then(Value::as_u64) == Some(self.questions) => {
+                            let at = |k: &str| v.get(k).and_then(Value::as_f64).filter(|n| n.is_finite());
+                            self.under = Some((self.questions, word("text").chars().take(1000).collect(), at("x").zip(at("y"))));
+                        }
+                        "reads" if v.get("n").and_then(Value::as_u64) == Some(self.questions) => {
+                            let sounds = v.get("sounds").and_then(Value::as_u64).unwrap_or(0).min(9_999) as u32;
+                            self.read = Some((self.questions, word("text").chars().take(1500).collect(), sounds));
                         }
                         "log" => kept(&mut self.log, word("text").chars().take(A_LINE).collect(), &mut self.told.1),
                         "save" if self.manifest.uses("saves") => self.save(&word("data")),
@@ -855,11 +871,57 @@ impl Running {
         self.web.does(Do::Mouse(what, x, y, what != Mouse::Up));
     }
 
-    pub fn type_keys(&mut self, what: &str) {
+    /// (True: that's no names of keys, so it's typed as the words it is.)
+    pub fn type_keys(&mut self, what: &str) -> bool {
         self.did = Some(Instant::now());
-        for d in named(what) {
+        let all = named(what);
+        let words = matches!(all[..], [Do::Type(_)]);
+        for d in all {
             self.web.does(d);
         }
+        words
+    }
+
+    pub fn types(&mut self, text: &str) {
+        self.did = Some(Instant::now());
+        self.web.does(Do::Type(text.to_string()));
+    }
+
+    /// Asks its page what's under a place of its picture: which question that is ([`under`](Running::under)).
+    pub fn asks_whats_at(&mut self, (x, y): (i32, i32)) -> u64 {
+        self.questions += 1;
+        let k = f64::from(self.size.scale.max(0.01));
+        self.tell("at", &json!({ "n": self.questions, "x": f64::from(x) / k, "y": f64::from(y) / k }));
+        self.questions
+    }
+
+    pub fn under(&self, question: u64) -> Option<String> {
+        self.under.as_ref().filter(|u| u.0 == question).map(|u| u.1.clone())
+    }
+
+    /// Asks it where something is by what's written on it.
+    pub fn asks_where(&mut self, words: &str) -> u64 {
+        self.questions += 1;
+        self.tell("find", &json!({ "n": self.questions, "words": words }));
+        self.questions
+    }
+
+    /// Where that is, in its picture's pixels, and what it is (`Err`: it isn't there, and that's what is).
+    pub fn found(&self, question: u64) -> Option<Result<((i32, i32), String), String>> {
+        let (_, text, at) = self.under.as_ref().filter(|u| u.0 == question)?;
+        let k = f64::from(self.size.scale);
+        Some(at.map(|(x, y)| (((x * k).round() as i32, (y * k).round() as i32), text.clone())).ok_or_else(|| text.clone()))
+    }
+
+    /// Asks it what it reads now, and how many sounds it's begun since it was asked that last.
+    pub fn asks_what_it_reads(&mut self) -> u64 {
+        self.questions += 1;
+        self.tell("reads", &json!({ "n": self.questions }));
+        self.questions
+    }
+
+    pub fn reads(&self, question: u64) -> Option<(String, u32)> {
+        self.read.as_ref().filter(|r| r.0 == question).map(|r| (r.1.clone(), r.2))
     }
 
     pub fn again(&self) {

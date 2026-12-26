@@ -253,9 +253,9 @@ impl PyrApp {
         let idle = guests.last().filter(|g| !g.works).map(|g| g.who.clone());
         guests.retain(|g| g.works);
         ui.add_space(8.0);
-        let (talk, asks, can_go_back, can_go_on, sort) = {
+        let (talk, asks, can_go_back, can_go_on, sort, then) = {
             let n = stage.now();
-            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.can_go_on, n.project.sort)
+            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.can_go_on, n.project.sort, n.then.is_some())
         };
         let box_h = 76.0;
         let room = ui.available_height() - box_h - 8.0;
@@ -298,6 +298,15 @@ impl PyrApp {
                         stage.on();
                     }
                 });
+            }
+            // (Which of the two they want nobody else can know.)
+            if then && !writes {
+                ui.add_space(6.0);
+                ui.label(RichText::new("You'd used it since, so what's saved in it stays as it is now.").font(theme::font(13.0)).color(theme::MUTED()));
+                if ui.add(egui::Button::new(RichText::new("Bring back what was saved then").font(theme::font(13.0)).color(theme::LINK())).frame(false)).on_hover_text("What's saved now is kept: you can have that back again").clicked() {
+                    self.own_rests(stage);
+                    stage.saved_then();
+                }
             }
         });
         // What to say.

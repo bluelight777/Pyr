@@ -357,6 +357,8 @@ struct Fake {
     /// Which pretend friends there are, and what's been pressed as whom.
     friends: std::sync::Mutex<Vec<&'static str>>,
     pressed: std::sync::Mutex<Vec<String>>,
+    /// What they've typed there that nobody's heard.
+    unheard: std::sync::Mutex<Vec<String>>,
 }
 
 /// (Two pixels.)
@@ -383,14 +385,29 @@ impl pyr_engine::studio::door::Studio for Fake {
         self.pressed.lock().unwrap().push(format!("{} {whose:?}", at.iter().map(|(x, y)| format!("{x} {y}")).collect::<Vec<_>>().join(" > ")));
         Ok(())
     }
-    fn keys(&self, what: &str, _: Duration, whose: Option<&str>) -> anyhow::Result<()> {
+    fn keys(&self, what: &str, _: Duration, whose: Option<&str>) -> anyhow::Result<bool> {
         self.pressed.lock().unwrap().push(format!("{what} {whose:?}"));
+        Ok(what.starts_with("house"))
+    }
+    fn types(&self, text: &str, _: Duration, whose: Option<&str>) -> anyhow::Result<()> {
+        self.pressed.lock().unwrap().push(format!("typed {text} {whose:?}"));
         Ok(())
+    }
+    fn whats_at(&self, at: (i32, i32), _: Option<&str>) -> Option<String> {
+        (at.0 == 4).then(|| "button \"Start\"".into())
+    }
+    fn reads(&self, whose: Option<&str>) -> Vec<pyr_engine::studio::door::Reads> {
+        let r = |of: &str| pyr_engine::studio::door::Reads { of: of.into(), text: "Round 1 of 2".into(), sounds: 0 };
+        if whose == Some("all") { vec![r(""), r("Mara")] } else { vec![r(whose.unwrap_or_default())] }
+    }
+    fn unheard(&self) -> Vec<String> {
+        self.unheard.lock().unwrap().clone()
     }
     fn pretend(&self) -> Vec<String> {
         self.friends.lock().unwrap().iter().map(|f| f.to_string()).collect()
     }
-    fn friends(&self, many: Option<u32>, back: Option<&str>) -> anyhow::Result<Vec<pyr_engine::studio::door::Friend>> {
+    fn friends(&self, many: Option<u32>, leaves: Option<&str>, back: Option<&str>) -> anyhow::Result<Vec<pyr_engine::studio::door::Friend>> {
+        self.friends.lock().unwrap().retain(|f| Some(*f) != leaves);
         if let Some(m) = many {
             *self.friends.lock().unwrap() = ["Mara", "Theo", "Juno"][..m as usize].to_vec();
         }
@@ -420,7 +437,7 @@ fn a_studio(dir: &std::path::Path) -> (Arc<Fake>, pyr_engine::studio::Project, p
     use pyr_engine::studio::{Sort, start};
     let first = start(dir, Sort::App, "Trivia Night", "Blue").unwrap();
     let other = start(dir, Sort::App, "Loot table", "Blue").unwrap();
-    let fake = Arc::new(Fake { open: std::sync::Mutex::new(first), words: Default::default(), listens: Default::default(), drew: Default::default(), friends: Default::default(), pressed: Default::default() });
+    let fake = Arc::new(Fake { open: std::sync::Mutex::new(first), words: Default::default(), listens: Default::default(), drew: Default::default(), friends: Default::default(), pressed: Default::default(), unheard: Default::default() });
     let door = pyr_engine::studio::door::Door::open(dir, fake.clone(), || {}).unwrap();
     (fake, other, door)
 }
@@ -473,18 +490,33 @@ fn a_game_for_several_is_tried_alone() {
         let a = tools::call(&c, "studio_look", &args).unwrap().unwrap();
         (a.pictures.len(), a.text)
     };
-    assert_eq!(sees(json!({})), (1, "As it is now, 300 × 200 pixels.".into()));
-    assert_eq!(sees(json!({ "as": "Mara" })), (1, "As it is now as Mara has it, 300 × 200 pixels.".into()));
-    assert_eq!(sees(json!({ "as": "all" })), (3, "Everybody's at the same moment, 300 × 200 pixels each: the person's own, Mara's, Theo's.".into()));
-    assert_eq!(sees(json!({ "as": "all", "pictures": 2 })), (6, "Everybody's, 300 × 200 pixels each: the person's own, Mara's, Theo's; and all of them again, 100 ms after that.".into()));
+    let (one, all) = ("\nIt reads: Round 1 of 2", "\nThe person's own reads: Round 1 of 2\nMara's reads: Round 1 of 2");
+    assert_eq!(sees(json!({})), (1, format!("As it is now, 300 × 200 pixels.{one}")));
+    assert_eq!(sees(json!({ "as": "Mara" })), (1, "As it is now as Mara has it, 300 × 200 pixels.\nMara's reads: Round 1 of 2".into()));
+    assert_eq!(sees(json!({ "as": "all" })), (3, format!("Everybody's at the same moment, 300 × 200 pixels each: the person's own, Mara's, Theo's.{all}")));
+    assert_eq!(sees(json!({ "as": "all", "pictures": 2 })), (6, format!("Everybody's, 300 × 200 pixels each: the person's own, Mara's, Theo's; and all of them again, 100 ms after that.{all}")));
+    // Only what it reads, for a word that's wanted.
+    assert_eq!(sees(json!({ "no_picture": true })), (0, "It reads: Round 1 of 2".into()));
     call(&c, "studio_friends", json!({ "friends": 3 })).unwrap();
-    assert_eq!(sees(json!({ "as": "all" })).1, "Everybody's at the same moment, in pixels: the person's own (300 × 200), Mara's (300 × 200), Theo's (300 × 200), Juno's (150 × 200).");
-    assert_eq!(sees(json!({ "pictures": 2 })), (2, "2 pictures of it, 300 × 200 pixels, 0, 100 ms from the first.".into()));
-    assert!(call(&c, "studio_press", json!({ "x": 4, "y": 5, "as": "Mara" })).unwrap().starts_with("Pressed. As it is now as Mara has it"));
-    call(&c, "studio_keys", json!({ "keys": "a wait:50 b", "as": "Theo" })).unwrap();
-    call(&c, "studio_press", json!({ "x": 6, "y": 7, "path": [[8, 9]] })).unwrap();
-    assert_eq!(studio.pressed.lock().unwrap()[..], ["4 5 Some(\"Mara\")", "a Some(\"Theo\")", "b Some(\"Theo\")", "6 7 > 8 9 None"]);
+    assert!(sees(json!({ "as": "all" })).1.starts_with("Everybody's at the same moment, in pixels: the person's own (300 × 200), Mara's (300 × 200), Theo's (300 × 200), Juno's (150 × 200)."));
+    assert!(sees(json!({ "pictures": 2 })).1.starts_with("2 pictures of it, 300 × 200 pixels, 0, 100 ms from the first."));
+    // What's pressed is said, and by whom; everybody's is shown after it, if that's asked for.
+    assert!(call(&c, "studio_press", json!({ "x": 4, "y": 5, "as": "Mara" })).unwrap().starts_with("Pressed button \"Start\", as Mara. As it is now as Mara has it"));
+    assert!(call(&c, "studio_press", json!({ "x": 6, "y": 7, "path": [[8, 9]], "see": "all" })).unwrap().starts_with("Held down, taken through 1 more places and let go. Everybody's at the same moment"));
+    // Words are words, keys are keys, and words with a key's name after them are said to have been typed as that.
+    assert!(call(&c, "studio_keys", json!({ "text": "a cat!", "keys": "Enter wait:50 b", "as": "Theo" })).unwrap().starts_with("Typed \"a cat!\". Pressed Enter b. (As Theo.) As it is now"));
+    assert!(call(&c, "studio_keys", json!({ "keys": "house Enter", "no_picture": true })).unwrap().starts_with("Typed \"house Enter\" as the words it is"));
+    assert!(call(&c, "studio_keys", json!({ "text": "" })).unwrap_err().contains("Give `text`, `keys`, or both."));
+    assert_eq!(studio.pressed.lock().unwrap()[..], ["4 5 Some(\"Mara\")", "6 7 > 8 9 None", "typed a cat! Some(\"Theo\")", "Enter Some(\"Theo\")", "b Some(\"Theo\")", "house Enter None"]);
+    // One goes, by name.
+    assert!(call(&c, "studio_friends", json!({ "leaves": "Theo" })).unwrap().starts_with("They have it open now: Blue (the person's own), Mara, Juno."));
     assert_eq!(call(&c, "studio_friends", json!({ "friends": 0 })).unwrap(), "Nobody else has it open now.");
+    // What's been typed before anybody was there to hear it is known as it begins.
+    studio.unheard.lock().unwrap().push("A drawing game\nfor my call".into());
+    assert!(call(&c, "studio_open", json!({})).unwrap().contains("They've said something already, and wait for you to listen:\n\n> A drawing game\n> for my call\n\n"));
+    // A file of several that need each other isn't run by itself.
+    let said = call(&c, "studio_write", json!({ "path": "a.js", "text": "1", "more": true })).unwrap();
+    assert!(said.contains("It isn't run yet"), "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -508,7 +540,7 @@ fn a_picture_goes_in_without_its_bytes_being_typed() {
     assert_eq!(studio.open.lock().unwrap().read("dot.png").unwrap(), DOT);
     // A part of that's changed by a few words, and it's drawn again as big as it was. (All of a street was written out anew for a stall in it.)
     let said = call(&c, "studio_edit", json!({ "path": "dot.png", "old": "id='a'", "new": "id='b'" })).unwrap();
-    assert!(said.starts_with("dot.png of Trivia Night is drawn") && !said.contains("SVG is kept") && !said.contains("Worth a look") && said.contains("What was worth a look before still is."), "{said}");
+    assert!(said.starts_with("dot.png of Trivia Night is drawn") && !said.contains("SVG is kept") && !said.contains("Worth a look") && !said.contains("worth a look before"), "{said}");
     assert_eq!(studio.drew.lock().unwrap()[..], ["<svg viewBox='0 0 2 1'><g id='a'/></svg> dot.png Some(640)", "<svg viewBox='0 0 2 1'><g id='b'/></svg> dot.png Some(2)"]);
     assert_eq!(call(&c, "studio_read", json!({ "path": "dot.png", "svg": true })).unwrap(), "<svg viewBox='0 0 2 1'><g id='b'/></svg>");
     // It's looked at, whole, as it is.

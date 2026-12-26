@@ -28,6 +28,9 @@ pub struct Ctx {
     pub heard: std::sync::Mutex<(bool, Option<std::time::Instant>)>,
     /// What it was last told was worth a look in what it writes: that isn't said again each time.
     pub noted: std::sync::Mutex<Vec<String>>,
+    /// What sort of thing the open project is ("app"): the guide's cut to that. And since when the person there has heard nothing (none: they've asked for nothing yet).
+    pub kind: std::sync::Mutex<Option<String>>,
+    pub silent: std::sync::Mutex<Option<std::time::Instant>>,
     pub calls: Calls,
     who: std::sync::Mutex<String>,
 }
@@ -141,7 +144,7 @@ impl Ctx {
 
     pub fn with_server(config_dir: PathBuf, server: Option<(String, u16, [u8; 32])>) -> Result<Ctx> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("pyr-mcp-net").enable_all().build()?;
-        Ok(Ctx { config_dir, rt, endpoints: Default::default(), server, bot: Default::default(), studio: Default::default(), told: Default::default(), heard: Default::default(), noted: Default::default(), calls: Default::default(), who: Default::default() })
+        Ok(Ctx { config_dir, rt, endpoints: Default::default(), server, bot: Default::default(), studio: Default::default(), told: Default::default(), kind: Default::default(), silent: Default::default(), heard: Default::default(), noted: Default::default(), calls: Default::default(), who: Default::default() })
     }
 
     /// Where Claude keeps its own identity and settings as a bot ([`pyr_engine::claude_dir`]).

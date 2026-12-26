@@ -23,10 +23,11 @@ A folder with these, and whatever else it needs (scripts, styles, pictures, soun
 
 `kind` is `game` or `tool`. What's in `uses` is the person's to say: an AI asks them for it (`studio_ask_to_use`), and an `app.json` it writes
 with more in it than they've said yes to is refused.
-`icon` is a square picture of its own, or the name of one of Pyr's, which is drawn in the colors of whatever skin's worn: `bell`,
+`icon` is a square picture of its own (shown 40 to 66 across, its corners rounded by Pyr: fill it to the edges), or the name of one of Pyr's, which is drawn in the colors of whatever skin's worn: `bell`,
 `book`, `calendar`, `chat`, `clock`, `dice`, `gear`, `globe`, `image`, `moon`, `music`, `pencil`, `people`, `play`, `poll`, `puzzle`,
 `smile`, `star` or `trophy`.
-`cover` is a picture about twice as wide as it's high, for its card in the Library.
+`cover` is a picture about twice as wide as it's high, for its card in the Library: it's cut to fit there (a strip as wide as the card, 124 high), so keep
+what matters in the middle, and its lower left corner is under the icon.
 
 It runs in a page of its own inside Pyr. It can't see your files, your messages or the internet; what it can use, it says in
 `uses`, and gets as `pyr`:
@@ -51,6 +52,9 @@ said where it leads and they've said yes. The app stays where it is.
 
 What's to be there the next time goes in `pyr.saved`. Whatever's kept in `localStorage` is gone as the app is closed.
 
+It's an up-to-date Chromium that it runs in (Edge's on Windows). Sounds need no press first, once it uses `sound`. While its page isn't on the screen it may not
+be drawn at all: let `requestAnimationFrame` only draw, and go by the clock for what's happening. Timers and what's sent go on.
+
 ### Playing together
 
 Everyone in the call who has the app open is in it together:
@@ -64,11 +68,15 @@ pyr.on('heard', (data, from) => …)        // from: { id, name, host }
 pyr.together.host                         // { id, name, host }: the one who's had it open longest. Let them deal, count and decide
 ```
 
-What's sent arrives, whole and in the order it was sent in; from one to another that takes a tenth of a second or so. (Only what's sent
-while somebody's own line is down is lost to them: they're gone from `people` then, and come back as if they'd just opened it.) More
-than 4 KB at once is an error, and what's over 20 a second isn't sent: that's said in the console. `people` and `host` are new each time
-somebody comes or goes, so ask for them when you need them. Only the very same files play together: with something changed in one, the
-others are told that it's another version, and it has to be handed to them again.
+What's sent arrives, whole and in the order it was sent in; from one to another that takes a tenth of a second or so. Whoever has only just opened it hears
+what's sent to them from the moment they're in `people`: it waits for their page. (Only what's sent while somebody's own line is down is lost to them: they're
+gone from `people` then, and come back as if they'd just opened it.) More than 4 KB at once is an error, and what's over 20 a second isn't sent (one to
+everybody counts once): that's said in the console. Only the very same files play together: with something changed in one, the others are told that it's
+another version, and it has to be handed to them again.
+
+As the script starts, `people` is you alone, and you're the `host`: who else is there is known a moment later, and `people` says so. With nobody else there it
+says nothing, so show what there is at once, and again each time. Both are new each time somebody comes or goes: ask for them when you need them. An `id` is a
+short text, the same for one person every time.
 
 There's no server of its own behind it: one of you decides (the `host`), and tells the rest. When the host leaves, the next
 one is it: send everything they'd need to go on, now and then.
@@ -163,4 +171,5 @@ skins** puts it among the skins of whoever's making it, to wear for good, withou
 ## Trying it, and sending it in
 
 It runs beside the code as you go. **Try it with friends** hands it to people you pick, as it is then, to run on their Pyr once they've said
-yes. What an AI has done can be undone with **Undo what it did**, all of it since it was last told something. **Publish** sends it to Firelit Games, who read it before it's in the Library; a new version later goes the same way.
+yes. What an AI has done can be undone with **Undo what it did**, all of it since it was last told something. What you had saved in it comes back with that; once you've
+used the new one for ten minutes it stays as it is, and there's a press to have back what was saved then. **Publish** sends it to Firelit Games, who read it before it's in the Library; a new version later goes the same way.

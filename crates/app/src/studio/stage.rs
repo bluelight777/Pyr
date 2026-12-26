@@ -29,6 +29,10 @@ const AN_AIS: Duration = Duration::from_millis(1200);
 /// How long an AI's hand takes from one step to the next, and how long it's at each place it was to go through.
 const A_MOVE: Duration = Duration::from_millis(5);
 const A_CORNER: Duration = Duration::from_millis(20);
+/// And with an AI that's said there's more to come: it's given this long for that, if it doesn't try it before.
+const MORE: Duration = Duration::from_secs(90);
+/// How long a page is given to say what it reads. (One that's busy says it later, to nobody.)
+const SAYS: Duration = Duration::from_millis(500);
 /// How big an app is while nobody has it on their screen.
 const UNSEEN: Vec2 = vec2(960.0, 600.0);
 
@@ -139,6 +143,8 @@ pub struct Now {
     /// There's a way back from what an AI last did; and one on again, once that's been gone.
     pub can_go_back: bool,
     pub can_go_on: bool,
+    /// The last step left what's saved as it is (they'd used it for a while since), and what was saved back then is there yet: put aside, as this ([`Project::saved_then`]).
+    pub then: Option<i64>,
     /// As it was before what an AI's at now has been kept (that's what goes back with what they had saved); whether the person's changed something by hand since, which is to have a way
     /// back of its own; and when an AI last changed something.
     kept: bool,
@@ -361,6 +367,7 @@ impl Stage {
                 used: 0,
                 can_go_back: false,
                 can_go_on: false,
+                then: None,
                 kept: false,
                 by_hand: false,
                 did: None,
@@ -851,27 +858,35 @@ impl Stage {
 
     /// Goes back to how it was before the last thing an AI was asked for. (With what was saved then, if what's undone has only just begun on that: `Project::back`.)
     pub fn back(self: &Arc<Self>) {
-        self.goes("Went back a step", |n| n.can_go_back, |p, hold| p.back(hold));
+        self.goes("Went back a step", true, |n| n.can_go_back, |p, hold| p.back(hold));
     }
 
     /// As it was before that, again.
     pub fn on(self: &Arc<Self>) {
-        self.goes("Put it back", |n| n.can_go_on, |p, hold| p.on(hold));
+        self.goes("Put it back", true, |n| n.can_go_on, |p, hold| p.on(hold));
     }
 
-    fn goes(self: &Arc<Self>, said: &'static str, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<bool> + Send + 'static) {
+    /// What was saved back then comes back too, once a step has left that as it is: only they know which of the two they want.
+    pub fn saved_then(self: &Arc<Self>) {
+        let Some(at) = self.now.lock().then else { return };
+        self.goes("Brought back what was saved then", false, |n| n.then.is_some(), move |p, hold| p.saved_then(at, hold).map(|()| true));
+    }
+
+    /// (`step`: its files are others after it.)
+    fn goes(self: &Arc<Self>, said: &'static str, step: bool, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<bool> + Send + 'static) {
         {
             let mut n = self.now.lock();
             // (Pressed twice it went two steps, before the first had even been seen.)
             if n.going || !can(&n) {
                 return;
             }
-            (n.can_go_back, n.can_go_on, n.going, n.rested) = (false, false, true, true);
+            (n.can_go_back, n.can_go_on, n.going, n.rested, n.then) = (false, false, true, true, None);
             // (What an AI writes after this has a way back of its own.)
             (n.apart, n.kept, n.by_hand, n.did) = (false, false, false, None);
         }
         let me = self.clone();
         self.change(move |p| {
+            let before = p.aside();
             let r = what(p, &|| {
                 let left = me.now.lock().hold();
                 if let Some(left) = left {
@@ -880,8 +895,10 @@ impl Stage {
             });
             // (Else it's as it was. If that's an AI's, half done, it's theirs now.)
             if let Ok(true) = &r {
+                let then = p.aside().into_iter().rev().find(|at| !before.contains(at));
                 let mut n = me.now.lock();
-                n.undone += 1;
+                n.undone += u64::from(step);
+                n.then = then;
                 me.line(&mut n, Who::Did, said.into());
             }
             // (Also where it couldn't be done. What's running of it may save nothing any more: begun again it does. It went on as if all were well, and what was done in it after
@@ -1006,6 +1023,11 @@ impl Stage {
     /// Waits till `f` says it's come to something (the app is stepped meanwhile), `most` at the longest.
     fn until<T>(self: &Arc<Self>, most: Duration, mut f: impl FnMut(&mut Now) -> Option<T>) -> Option<T> {
         let t = Instant::now();
+        // (Whoever waits for something of it wants it as it's written by now, though more was to come.)
+        {
+            let mut n = self.now.lock();
+            n.settles = n.settles.min(AN_AIS);
+        }
         loop {
             self.step(None);
             if let Some(v) = f(&mut self.now.lock()) {
@@ -1114,9 +1136,20 @@ impl door::Studio for Through {
         if n.project.sort != Sort::Skin {
             (n.apart, n.with, n.asked_at) = (true, false, n.did);
         }
+        n.then = None;
         s.line(&mut n, Who::Did, did.to_string());
         n.turn += 1;
         s.ctx.request_repaint_after(AN_AIS);
+    }
+
+    fn more_comes(&self) {
+        if let Ok(s) = self.stage() {
+            s.now.lock().settles = MORE;
+        }
+    }
+
+    fn unheard(&self) -> Vec<String> {
+        self.stage().map(|s| s.words.lock().iter().cloned().collect()).unwrap_or_default()
     }
 
     fn news(&self) -> News {
@@ -1310,15 +1343,60 @@ impl door::Studio for Through {
         self.does(after, whose, |r| r.drags(Mouse::Up, *last))
     }
 
-    fn keys(&self, what: &str, after: Duration, whose: Option<&str>) -> Result<()> {
-        self.does(after, whose, |r| r.type_keys(what))
+    fn keys(&self, what: &str, after: Duration, whose: Option<&str>) -> Result<bool> {
+        let mut words = false;
+        self.does(after, whose, |r| words = r.type_keys(what))?;
+        Ok(words)
+    }
+
+    fn types(&self, text: &str, after: Duration, whose: Option<&str>) -> Result<()> {
+        self.does(after, whose, |r| r.types(text))
+    }
+
+    fn whats_at(&self, at: (i32, i32), whose: Option<&str>) -> Option<String> {
+        let s = self.stage().ok()?;
+        let (whose, question) = {
+            let mut n = s.now.lock();
+            let whose = n.whose(whose).ok()?;
+            let r = n.page(&whose).filter(|r| !r.keeps())?;
+            (whose, r.asks_whats_at(at))
+        };
+        s.until(SAYS, |n| n.page(&whose).and_then(|r| r.under(question)))
+    }
+
+    fn finds(&self, words: &str, whose: Option<&str>) -> Result<((i32, i32), String)> {
+        let s = self.stage()?;
+        let (whose, question) = {
+            let mut n = s.now.lock();
+            let whose = n.whose(whose)?;
+            let r = n.page(&whose).ok_or_else(|| anyhow!("It isn't an app that's running."))?;
+            if r.keeps() {
+                bail!("It's still starting: try again in a moment.");
+            }
+            (whose, r.asks_where(words))
+        };
+        let there = s.until(SAYS * 2, |n| n.page(&whose).and_then(|r| r.found(question))).ok_or_else(|| anyhow!("Its page doesn't answer: it's busy with something."))?;
+        there.map_err(|all| anyhow!("There's nothing on its screen now that reads {words:?}.{}", if all.is_empty() { " Nor is there anything to press by a name: give `x` and `y`, by a picture.".to_string() } else { format!(" What there is to press: {all}.") }))
+    }
+
+    fn reads(&self, whose: Option<&str>) -> Vec<door::Reads> {
+        let Ok(s) = self.stage() else { return Vec::new() };
+        let asked: Vec<(String, u64)> = {
+            let mut n = s.now.lock();
+            let one = if whose.is_some_and(|w| w.eq_ignore_ascii_case("all")) { None } else { n.whose(whose).ok() };
+            n.pages().into_iter().filter(|(name, _)| one.as_ref().is_none_or(|o| o == name)).map(|(name, r)| (name, r.asks_what_it_reads())).collect()
+        };
+        let says = |n: &mut Now| -> Vec<door::Reads> {
+            asked.iter().filter_map(|(of, q)| n.page(of)?.reads(*q).map(|(text, sounds)| door::Reads { of: of.clone(), text, sounds })).collect()
+        };
+        s.until(SAYS, |n| Some(says(n)).filter(|r| r.len() == asked.len())).unwrap_or_else(|| says(&mut s.now.lock()))
     }
 
     fn pretend(&self) -> Vec<String> {
         self.stage().map(|s| s.now.lock().friends.all().iter().map(|f| f.name.clone()).collect()).unwrap_or_default()
     }
 
-    fn friends(&self, many: Option<u32>, back: Option<&str>) -> Result<Vec<door::Friend>> {
+    fn friends(&self, many: Option<u32>, leaves: Option<&str>, back: Option<&str>) -> Result<Vec<door::Friend>> {
         let s = self.stage()?;
         {
             let mut n = s.now.lock();
@@ -1339,6 +1417,14 @@ impl door::Studio for Through {
         if let Some(m) = many {
             s.friends(m as usize, true);
         }
+        // (By name: told how many there were to be, the last to have come went, and which that was it was told by nobody.)
+        if let Some(l) = leaves {
+            let l = s.now.lock().whose(Some(l))?;
+            if l.is_empty() {
+                bail!("That's the person themselves: `back` has them close it and open it again.");
+            }
+            s.friend_leaves(&l);
+        }
         if let Some(b) = back {
             let mut n = s.now.lock();
             let b = n.whose(Some(b))?;
@@ -1351,7 +1437,9 @@ impl door::Studio for Through {
         s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.all_settled()).then_some(()));
         let n = s.now.lock();
         let together = n.manifest.uses("together");
-        let there = if n.friends.any() { n.friends.people("", &n.around.me) } else { vec![running::Person { host: true, ..n.around.me.clone() }] };
+        let mut there = if n.friends.any() { n.friends.people("", &n.around.me) } else { vec![running::Person { host: true, ..n.around.me.clone() }] };
+        // (In the order they're shown in, on the screen and in pictures of all of them.)
+        there.sort_by_key(|p| n.friends.all().iter().position(|f| f.name == p.name).map_or(0, |i| i + 1));
         // (In no call, and with no name: it's still somebody.)
         Ok(there.into_iter().map(|p| door::Friend { host: p.host && together, in_call: !together, name: p.name }).collect())
     }
@@ -1650,13 +1738,16 @@ mod tests {
         let d = at("friends");
         let p = pyr_engine::studio::start(&d, Sort::App, "Together", "Rae").unwrap();
         p.write("app.json", br#"{ "name": "Together", "version": "1.0", "uses": ["call"] }"#).unwrap();
-        p.write("index.html", br#"<!doctype html><body style="margin:0;background:#123"><script>
+        p.write("index.html", br#"<!doctype html><style>button, input { position: absolute; left: 200px; width: 80px; height: 30px }</style><body style="margin:0;background:#123">
+            <p style="margin:0">Round <b>1</b></p><button style="top:150px">Go</button><input aria-label="Your guess" style="top:100px"><script>
+            document.querySelector('button').onclick = () => { document.querySelector('b').textContent = '2'; const a = new AudioContext(), o = a.createOscillator(); o.connect(a.destination); o.start(); o.stop(a.currentTime + .01) }
+            document.querySelector('input').oninput = e => console.log(`guess ${e.target.value}`)
             const both = pyr.together, heard = []
             const who = () => { try { return pyr.together.people.map(p => p.name + (p.host ? '*' : '')).join(' ') } catch { return 'alone' } }
             const say = () => console.log(`${who()} / ${pyr.call.map(p => p.name).join(' ')} / ${heard.join(' ')}`)
             pyr.on('call', say)
             try { pyr.on('people', say); pyr.on('heard', (d, from) => { heard.push(`${from.name}:${d.key}`); say() }) } catch {}
-            addEventListener('keydown', e => e.key === 'x' ? nobody() : pyr.together.send({ key: e.key }))
+            addEventListener('keydown', e => e.key === 'x' ? nobody() : e.target.localName !== 'input' && pyr.together.send({ key: e.key }))
             for (const [on, says] of [['pointerdown', 'down'], ['pointermove', 'held'], ['pointerup', 'up']]) addEventListener(on, e => { if (on !== 'pointermove' || e.buttons) console.log(`${says} ${Math.round(e.clientX)} ${Math.round(e.clientY)}`) })
             console.log('begun')
         </script>"#).unwrap();
@@ -1676,12 +1767,12 @@ mod tests {
         };
         let there = |f: &[door::Friend]| f.iter().map(|f| format!("{}{}{}", f.name, if f.host { "*" } else { "" }, if f.in_call { " (in the call)" } else { "" })).collect::<Vec<_>>();
         // Only in the call, till it's played together.
-        assert_eq!(there(&its.friends(Some(1), None).unwrap()), ["Rae (in the call)", "Mara (in the call)"]);
+        assert_eq!(there(&its.friends(Some(1), None, None).unwrap()), ["Rae (in the call)", "Mara (in the call)"]);
         hears(&["alone / Rae Mara / "]);
         assert!(its.keys("a", Duration::ZERO, Some("Mara")).is_err_and(|e| e.to_string().contains("only in the call")));
         p.write("app.json", br#"{ "name": "Together", "version": "1.0", "uses": ["call", "together"] }"#).unwrap();
         assert!(its.run(false).running);
-        assert_eq!(there(&its.friends(Some(2), None).unwrap()), ["Rae*", "Mara", "Theo"]);
+        assert_eq!(there(&its.friends(Some(2), None, None).unwrap()), ["Rae*", "Mara", "Theo"]);
         hears(&["Rae* Mara Theo / Rae Mara Theo / ", "As Mara: Mara Rae* Theo / Mara Rae Theo / "]);
         // What one says the others hear, and not themselves.
         its.keys("a", Duration::from_millis(200), Some("mara")).unwrap();
@@ -1689,7 +1780,7 @@ mod tests {
         let log = hears(&["Rae* Mara Theo / Rae Mara Theo / Mara:a", "As Theo: Theo Rae* Mara / Theo Rae Mara / Mara:a Rae:b", "As Mara: Mara Rae* Theo / Mara Rae Theo / Rae:b"]);
         assert!(!log.iter().any(|l| l == "begun"), "nobody began again: {log:?}");
         // Whoever leaves and comes back is no longer the one who's had it open longest.
-        assert_eq!(there(&its.friends(None, Some("me")).unwrap()), ["Rae", "Mara*", "Theo"]);
+        assert_eq!(there(&its.friends(None, None, Some("me")).unwrap()), ["Rae", "Mara*", "Theo"]);
         let log = hears(&["begun", "As Mara: Mara* Theo / Mara Rae Theo / Rae:b", "As Mara: Mara* Theo Rae / Mara Rae Theo / Rae:b"]);
         assert!(!log.iter().any(|l| l.starts_with("As Mara: begun")), "{log:?}");
         // Each of them is looked at, at the same moment, as wide as it's laid out for them; and what goes wrong in one is theirs.
@@ -1711,7 +1802,27 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(its.news().errors.iter().any(|e| e.starts_with("As Theo: ") && e.contains("nobody is not defined")));
-        assert!(its.friends(Some(4), None).is_err() && its.pretend() == ["Mara", "Theo"]);
+        // What's under a press is told by what it is, and what each of them reads by itself, with what it's sounded; and words are typed as words.
+        assert_eq!((its.whats_at((230, 165), Some("Mara")).as_deref(), its.whats_at((230, 115), Some("Mara")).as_deref()), (Some("button \"Go\""), Some("box \"Your guess\"")));
+        assert!(its.whats_at((5, 380), Some("Mara")).unwrap().starts_with("the page itself"));
+        let all: Vec<(String, String)> = its.reads(Some("all")).into_iter().map(|r| (r.of, r.text)).collect();
+        assert_eq!(all, ["", "Mara", "Theo"].map(|w| (w.to_string(), "Round 1\nGo".to_string())));
+        // (By what's written on it, too: that's where it's pressed.)
+        assert_eq!(its.finds("go", Some("Mara")).unwrap(), ((240, 165), "button \"Go\"".to_string()));
+        assert_eq!(its.finds("your guess", Some("Mara")).unwrap().1, "box \"Your guess\"");
+        assert!(its.finds("Round", Some("Mara")).is_ok_and(|(_, what)| what.starts_with("p \"Round 1\"")));
+        let none = its.finds("Stop", Some("Mara")).unwrap_err().to_string();
+        assert!(none.contains("nothing on its screen now that reads \"Stop\"") && none.contains("button \"Go\", box \"Your guess\""), "{none}");
+        its.press(&[(230, 165)], Duration::from_millis(300), Some("Mara")).unwrap();
+        let r = |w: &str| { let r = its.reads(Some(w)).remove(0); (r.of, r.text, r.sounds) };
+        assert_eq!((r("Mara"), r("Mara").2, r("Theo")), (("Mara".into(), "Round 2\nGo".into(), 1), 0, ("Theo".into(), "Round 1\nGo".into(), 0)));
+        its.press(&[(230, 115)], Duration::from_millis(200), Some("Mara")).unwrap();
+        its.types("a cat Enter", Duration::from_millis(200), Some("Mara")).unwrap();
+        hears(&["As Mara: guess a cat Enter"]);
+        assert!(its.keys("ArrowLeft", Duration::ZERO, Some("Mara")).is_ok_and(|words| !words) && its.keys("so it is", Duration::ZERO, Some("Mara")).is_ok_and(|words| words));
+        // One goes, by name. The person can't be sent away.
+        assert!(its.friends(Some(4), None, None).is_err() && its.friends(None, Some("me"), None).is_err() && its.pretend() == ["Mara", "Theo"]);
+        assert_eq!(there(&its.friends(None, Some("mara"), None).unwrap()), ["Rae", "Theo*"]);
         // Theirs again: the AI's friends are gone with it, and the one the person has join stays, and doesn't begin it again.
         its.theirs();
         s.until(Duration::from_secs(40), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(|r| r.settled() && r.keeps())).then_some(())).expect("it's theirs");
@@ -1724,7 +1835,7 @@ mod tests {
         let log = hears(&["Rae* Mara / Rae Mara / ", "As Mara: Mara Rae* / Mara Rae / "]);
         assert!(!log.iter().any(|l| l == "begun") && s.now().running.as_ref().unwrap().keeps(), "{log:?}");
         assert!(its.tries());
-        its.friends(Some(2), None).unwrap();
+        its.friends(Some(2), None, None).unwrap();
         its.theirs();
         assert_eq!(its.pretend(), ["Mara"]);
         joins(&s);
@@ -1918,6 +2029,31 @@ mod tests {
         assert_eq!(its.listen(Duration::from_secs(5), &here), None);
         assert_eq!((s.now().about.unheard.clone(), s.waits()), (vec!["and purple".to_string()], true));
         assert_eq!(listens(&its, Duration::from_secs(5)).as_deref(), Some("and purple"));
+        // They've used what it made for a while, and go back a step: what's saved stays as it is, and what was saved back then is theirs to have back too. (Its ten minutes, over at once.)
+        writes(&s, &p, &script("twelve", FORGETS));
+        its.theirs();
+        assert_eq!((add(&s), add(&s)), ("twelve 1".into(), "twelve 2".into()));
+        let one = std::fs::read_to_string(p.dir.with_extension("back").join(format!("{}.saves", p.ways_back().last().unwrap()))).unwrap();
+        let since = p.dir.with_extension("back").join(format!("{}.run.json", p.ways_back().last().unwrap()));
+        std::fs::write(&since, "{\"at\":1,\"used\":1}").unwrap();
+        goes(&s, Stage::back);
+        assert_eq!((add(&s), s.now().then.is_some()), ("one 3".into(), true));
+        goes(&s, Stage::saved_then);
+        assert!(std::fs::read_to_string(p.saves()).unwrap() == one && !one.contains('3'), "{one}");
+        assert!(s.now().then.is_some(), "and that's to be had back again");
+        goes(&s, Stage::saved_then);
+        assert_eq!(add(&s), "one 4");
+        // With more to come that goes with it, it isn't begun: not till that's there, or somebody wants something of it.
+        writes(&s, &p, &script("half of twelve", ""));
+        its.more_comes();
+        let was = s.now().has_started();
+        std::thread::sleep(AN_AIS + Duration::from_millis(200));
+        s.step(None);
+        {
+            let n = s.now();
+            assert!(n.has_started() == was && Stage::starting(&n));
+        }
+        assert_eq!(add(&s), "half of twelve 1");
         // One that's thinking over what it heard here is waited for longer than one that was told in a window of its own.
         writes(&s, &p, &script("eleven", ""));
         for (heard, there) in [(true, true), (false, false)] {

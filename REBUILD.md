@@ -689,6 +689,14 @@ only the first time, and adds to the Keeper's list after.
   told that's close, one got it.
   - It had nothing to draw with: `studio_press` goes through a `path` now, held down, in steps as a hand's (`running::between`).
   - For thirteen minutes the person saw file names and "Hello, Blue": an AI's told to have something small running within a minute or two, and to build on that.
+  - Most of its 42 pictures were looked at for a word or a score. A press says what was pressed ("button "Start""), and with each picture goes what the page reads and how
+    many sounds it's begun: it can't hear (`page.js`'s `called`, `reads`, `hears_sounds`, there only once they're asked for). `no_picture` leaves the picture out; `see` shows whose is
+    wanted after a press in somebody else's; and `on` presses what has those words on it, with no picture measured first.
+  - "house Enter" was typed as that, and "Typed." was all it was told of it: words go in `text`, keys in `keys`, and what was done is said. A wait may be 40 seconds, and not ten.
+  - Somebody goes by name (`leaves`). Several files that need each other are written with `more`, and begin it once (`Stage::more_comes`).
+  - It's told when the person has heard nothing from it for four minutes (`mcp::studio::waited`), what they'd typed before it came, and only the guide of what's open.
+- **Undo asks** which saves they want, where they'd used what's undone for a while: what's saved stays as it is, and what was saved back then can be had back with a press, as often as
+  they like (`Now::then`, `Project::saved_then`). Only they know which.
 - An app that's being made can have the Studio's whole page (`Studio::big`, the corners over it): played by three, side by side, there was little left of it.
 
 0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28; published Dec 26, 2026, 3:13 PM, built from c00414e, and all pyr.gg serves of it checked):
