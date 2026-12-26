@@ -1146,6 +1146,16 @@ impl Room {
             };
             Some((v.0, v.category(), v.describe()))
         };
+        // (The suit it's a flush of: all five cards are, of the five that count.)
+        let flush = |seat: usize, r: &progress::HandResult| {
+            r.shown.as_ref().filter(|s| matches!(s.1, eval::Category::Flush | eval::Category::StraightFlush))?;
+            let h = holes.get(&seat)?;
+            let five = match rules.variant {
+                Variant::Holdem => eval::best_five(&[h.as_slice(), &board_final].concat()).1,
+                Variant::Omaha => eval::best_omaha(h, &board_final).1,
+            };
+            five.first().map(|c| c.suit())
+        };
         let shark_in_showdown = shown.iter().any(|s| self.meta.get(s).is_some_and(|m| matches!(m.bot, Some(Level::Shark | Level::Genius))));
         // MMR: a cash hand, chips won against chips lost (tournaments are rated by place).
         if self.tourney.is_none() {
@@ -1174,7 +1184,8 @@ impl Room {
         }
         for (seat, s) in p.seats_at_start.iter().enumerate() {
             let Some((uid, _)) = s else { continue };
-            let result = progress::read_hand(&events, seat, &values);
+            let mut result = progress::read_hand(&events, seat, &values);
+            result.flush = flush(seat, &result);
             if result.played {
                 self.note_hand(uid, seat, &result, &events, holes.get(&seat), shown.contains(&seat), &board_final, p.hand, now);
             }

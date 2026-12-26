@@ -43,6 +43,7 @@ fn kind_name(k: Kind) -> &'static str {
         Kind::Frame => "Picture frame",
         Kind::Fire => "Fire",
         Kind::Light => "Winner's light",
+        Kind::Deck => "Deck",
     }
 }
 

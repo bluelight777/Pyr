@@ -673,14 +673,15 @@ scripts that put it up the repository's). On Blue's PC in
 (publish-library.cmd). A release doesn't undo it: setup-keeper.sh takes a release's own list in
 only the first time, and adds to the Keeper's list after.
 
-0.16.31 (begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
+0.16.32 (the casino's store; begun Dec 24, and it was to be 0.16.31's, till two outside readers had found what's under "What two outside readers found" here):
 - **The casino's store** (`pyr_poker::store`, the server's `poker::store`, `casino::store`). Blue, Dec 24: "Pyr Casino needs a store to sell chips, cards packs,
   and whatever we can reasonably monetize on within the casino look at this with your game dev skills and use your marketing skills too"; "Add a new currency,
   don't call it gems"; "add the payment system later, we won't worry about that right now, this is just to test it". The money's **Lux**, his pick.
-  - It's a test: said to the server's owner alone (`STORE_FEATURE`), who alone is served; a bundle of Lux says what it would cost and costs nothing. All that's
+  - It's a test: said to the casino's owner alone, at home (`STORE_FEATURE`), who alone is served; a bundle of Lux says what it would cost and costs nothing. All that's
     been given (`Purse::lux`, and what it bought) is to be wiped before there's ever a way to pay.
-  - Nothing sold helps anybody win: looks, cards of people, and play chips (his "Keep chips in the test"). What's unlocked by playing is never sold.
-  - Three chests, three packs, twenty looks one by one, three heaps of chips. What may be in a chest and how often is on it, worked out (`odds`) from the numbers
+  - No look and no card in it helps anybody win; there are play chips too (his "Keep chips in the test"). What's unlocked by playing is never sold.
+  - Three chests, three packs, twenty-one looks one by one, three heaps of chips. The Four Houses are one of them (0.16.31's deck to be won: "I want them as
+    a deck I can earn/buy", Blue, Dec 25). What may be in a chest and how often is on it, worked out (`odds`) from the numbers
     it's opened with (`open`; tested over 100,000 of each). No countdowns, no was-prices. Anybody's first Ember Chest is on the house and
     has a look in it for sure: another chest, with chances of its own, and those are what's on it till it's been opened (`FIRST`, `Good::is_first`).
   - What's in one comes of two seeds, as a round's cards do: the house's, whose fingerprint my Pyr had before I bought it, and my Pyr's own. It opens it again
@@ -693,9 +694,25 @@ only the first time, and adds to the Keeper's list after.
   - The album (`casino::album`): all 65 of Emberwick's people, a company to a row, those not met yet in the dark.
 - **Looks that move** (`poker::looks`): five fires to burn in all in, five lights to win in (the Northern Lights, a phoenix's wings), three rings that aren't still;
   three card backs, two sets of chips and four cloths with them. An older Pyr sees everybody's own in their place.
+- **What two outside readers found** in it (Dec 25), each followed through the code first, each with a test:
+  - It's sold as it was shown or not at all (`Asked`, `StoreView::stale`): the buy carries the fingerprint, the price and the edition of the store that were on
+    the screen. A server that had been started again was called crooked by an honest chest; "Free" pressed on two PCs cost 100 Lux; and a house could have
+    tried others till it liked what came out, with "Fair" said under it.
+  - What's paid for is shown (`Purse::last`, `Engine::store_buy`): an answer that went with the connection was "The house says no", with the Lux gone, and
+    pressed again it was paid for again. The same click's asked for again till it's known what came of it, and it's never sold twice.
+  - One click too many bought another chest ("Another" was under the pointer the moment the last card had turned), and a double click two heaps of chips.
+  - Game Masters and Ambassadors could give the store's looks away; every server's owner was let in (it's the casino's own, at home, while it's a test).
+  - A stage left up went along to another server, and lay over a poker table that opened by itself. It's over the casino's own pages alone.
+  - The chest's sound was ahead of its lid; the words at the top of the vault ran over the Lux on a narrow page; "10% more" was 9.89%.
+- **At the tables**: a pot won with a flush in a suit that's new to me is said, with what's left to win for the Four Houses (`news::of_flushes`). A table's cloth is
+  made beside the drawing (`felt::Cloth`: its weave held a frame up, and the store's two, velvet and the night sky, several times as long). "Who are you
+  tonight?" gives way to a table that opens by itself, as a tournament starts. Omaha's cards on a small page never lose their corner under the next one
+  (`cards::face_seen`); Ember Dragon's Fairness is clear of its reels on a quarter of the page.
+
+0.16.31 (begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
 - **The front seat's the control room's to give** (`CmsReq::Face`, `ToApp::Lobby::face`, `FRONT_SEAT_FEATURE`, `cms_face`). The Salamander was made the casino's face
   by a release (0.16.30), and Blue: "You're telling me it takes you about 1 hour to move one character around?" Whoever's picked there is in the middle of the
-  Poker Room for everybody on the server who hasn't picked a character of their own, within seconds; and it's them the store shows its looks on. Nobody picked, or
+  Poker Room for everybody on the server who hasn't picked a character of their own, within seconds. Nobody picked, or
   somebody this Pyr doesn't know: the casino's own (`avatars::FACE`).
 - **Several games at once** (`casino::split`). Blue, Dec 24, of a sheet of four I'd laid beside each other: "I like this, will I be able to open 4 games at
   once?"; and in one click, "Yes, next Pyr". The Split button, beside Size on the lobby's bar, on a game's and on a poker table's, makes two of the casino's
@@ -752,6 +769,23 @@ only the first time, and adds to the Keeper's list after.
     the same kind on two pages have a light each (`look::own`); a second table of somebody with a long name can be made (`a_table_of`); another server's casino is
     left before one's opened.
   - Down for a bot's seat and gone before it's up is not sitting down (`ToServer::Unwatch`), and a bot that's sent away meanwhile goes whoever was coming.
+- **Sharp, the deck everybody plays with** (`poker::sharp_deck`). Blue, an evening's poker after the Four Houses came out, with a picture of his hand (a mint jack
+  on black beside a dark six on ivory, both of clubs): "These look really really good and I want them as a deck I can earn/buy. But it's hard to know what I have
+  cause the cards are so non traditional. I want good looking cards, but easy to read as well as a poker player." Of two looks drawn on that very picture he took
+  what's between them ("go with this", "beautiful"): A's fat corner, a rank a quarter of the card high with its suit as wide under it, and B's pips and
+  double-ended royals. One white, one gold, and **one colour a suit on every card it's on** (`a_suit_is_one_colour_on_every_card`). Small cards, in a seat or
+  a hand's story, are their corner alone, half as big again. In a deck of four colours the royals of diamonds are dressed in blue.
+  - **The Four Houses are won**: a pot with a flush in every one of the four suits (`Record::flushes`, `Achievement` "four_houses", `COSMETICS` "deck_houses",
+    the first of a new `Kind::Deck`). Game Masters can give them. Whoever had them on sees Sharp till they're theirs; Classic is everybody's as it was
+    (`cards::Faces`, kept in the settings: which deck I see cards in is my own Pyr's business). The Looks page has the three of them, with the four suits lit
+    as they're won.
+  - Its pictures: `rebuild/tools/cards/sharp` (from the Four Houses' own paintings; nothing new was generated).
+- **Gary the Shark**, from the land Down Under (`avatars`, key "shark" as ever). Blue: "name him Gary the Shark, make him come from the land Down Under".
+- **A fair round was called wrong** (`poker::MySeeds`): "⚠ 1 round didn't check out", "Roulette table: spin 2: my Pyr's seed wasn't used", after five chips put
+  down in a second. Every bet goes with a seed of my Pyr's own and the round's to have the last one the house took; but the answers to bets are taken in by
+  tasks of their own, so they could be noted in another order than they were sent, and after the round had been shown. They're numbered as they're sent now, and
+  a round without the seed I have for it has three seconds for the rest to be noted before it's called wrong. Roulette, craps, baccarat and dominó; and
+  blackjack, which noted a bet's seed before the house had said yes to it: a second click on Bet, refused, did it every time. Older than this version.
 - Pyr Sevens' Play Feature and Fairness have a place of their own on a narrow page (`slots::beside_it`): Fairness lay over "Line bet" on half of one. The words
   under a Sit & Go that's filling are on the dark, not on the picture's cards.
 

@@ -48,7 +48,9 @@ impl Poker {
             }
             ToServer::StoreBuy { what, once, seed: mine, commit: shown, price, .. } => {
                 let good = Good::from_id(&what).ok_or("the store doesn't have that")?;
-                if matches!(good, Good::Look(w) if rec.gifts.contains(w.id)) {
+                // (Won or bought, it's theirs.)
+                let theirs: Vec<&str> = rec.unlocked().iter().map(|c| c.id).collect();
+                if matches!(good, Good::Look(w) if theirs.contains(&w.id)) {
                     return Err("you have that already".into());
                 }
                 let price_now = good.price_for(&rec.store);
@@ -79,7 +81,7 @@ impl Poker {
                         rec.store.opened += 1;
                         rec.store.first |= first;
                         let gifts = &mut rec.gifts;
-                        let (chips, things) = store::give(&mut rec.store, &mut |id| !gifts.insert(id.to_string()), things);
+                        let (chips, things) = store::give(&mut rec.store, &mut |id| !gifts.insert(id.to_string()) || theirs.contains(&id), things);
                         rec.chips = rec.chips.saturating_add(chips);
                         rec.store.chips = rec.store.chips.saturating_add(chips);
                         // (It's been shown: the next one has another.)

@@ -1,11 +1,11 @@
-//! A chest or a pack out of the store being opened (0.16.31): the house's lights go down, the chest shakes, bursts, and what was in it flies out and lies face
+//! A chest or a pack out of the store being opened (0.16.32): the house's lights go down, the chest shakes, bursts, and what was in it flies out and lies face
 //! down; then it's turned over one by one, the rarest last, each taking its time as it's rarer. A click goes on to the next moment, so nobody has to wait for any
 //! of it. Lux that's come has a smaller moment of its own.
 //!
 //! What was in it is known before the lid moves (it came with the server's answer, and this Pyr has opened it again itself to check): the show's how it's told.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Mesh, Painter, Pos2, Rect, Sense, Shape, pos2, vec2};
 use pyr_engine::clip::Scene;
@@ -93,8 +93,8 @@ impl Plan {
     fn sounds(&self, g: Good, things: &[Rarity]) -> Vec<(f32, Cue)> {
         let mut all = match g {
             Good::Lux(_) => vec![(0.0, Cue::StoreLux)],
-            Good::Pack(_) => vec![(0.0, Cue::StorePack)],
-            _ => vec![(0.0, Cue::StoreChest)],
+            Good::Pack(_) => vec![(0.0, Cue::StorePack), (self.burst, Cue::StoreTorn)],
+            _ => vec![(0.0, Cue::StoreChest), (self.burst, Cue::StoreLid)],
         };
         all.extend(self.down.iter().map(|t| (*t, Cue::Card)));
         for (t, r) in self.turned.iter().zip(things) {
@@ -154,6 +154,10 @@ impl Stage {
         all.sort_by_key(|(t, new)| (t.rarity(), matches!(t, Thing::Look { .. }), *new));
         let rare: Vec<Rarity> = all.iter().map(|t| t.0.rarity()).collect();
         self.plan = Plan::new(self.good, &rare);
+        // (Its long sounds made beforehand, not in the frame they're for.)
+        let mut long: Vec<Cue> = self.plan.sounds(self.good, &rare).into_iter().map(|(_, c)| c).filter(|c| !matches!(c, Cue::Card)).collect();
+        long.dedup();
+        pyr_engine::poker_sfx::soon(long);
         (self.things, self.fair) = (Some(all), fair);
     }
 
@@ -652,7 +656,7 @@ mod tests {
                 }
                 assert!(clicks <= things.len() + 3, "{clicks} clicks for {}", things.len());
                 // Heard: the opening, each of them coming down, each of them turned over.
-                assert_eq!(plan.sounds(g, &rare).len(), 1 + 2 * things.len());
+                assert_eq!(plan.sounds(g, &rare).len(), if matches!(g, Good::Lux(_)) { 1 } else { 2 } + 2 * things.len());
             }
         }
     }

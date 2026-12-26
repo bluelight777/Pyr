@@ -1,4 +1,4 @@
-//! The looks there are to be seen in at a table that move (0.16.31; which there are, and what each takes: `pyr_poker::progress` and `store`): the fire somebody
+//! The looks there are to be seen in at a table that move (0.16.32; which there are, and what each takes: `pyr_poker::progress` and `store`): the fire somebody
 //! burns in when they're all in, the light that's on them as they win, and the rings that aren't of one metal. Everybody at the table sees them.
 
 use std::f32::consts::{PI, TAU};

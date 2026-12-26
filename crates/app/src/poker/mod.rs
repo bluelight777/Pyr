@@ -15,6 +15,7 @@ pub mod looks;
 pub mod mark;
 pub mod newtable;
 pub mod rank;
+pub mod sharp_deck;
 pub mod staff;
 pub mod table;
 pub mod tourney_page;
@@ -121,8 +122,8 @@ pub struct PokerUi {
     /// folds; the turn passing forgets it.
     pub fold_armed: Option<(u64, usize)>,
     pub four_color: bool,
-    /// The classic faces on every card I see, not the Four Houses' (`deck`).
-    pub classic_cards: bool,
+    /// The deck I've picked to see every card in (and which I do, here: `Faces::here`).
+    pub faces: cards::Faces,
     /// Bots' table talk hidden.
     pub bots_quiet: bool,
     /// The leaderboard by chips (not MMR); and when the MMR ladder was last asked for.
@@ -160,7 +161,7 @@ pub struct PokerUi {
     /// Everybody there is to play as, and one of them being looked at (0.16.29).
     pub cast: cast::Cast,
     /// The cloth's picture, for the felt it's made for.
-    pub cloth: Option<(String, egui::TextureHandle)>,
+    pub cloth: Option<felt::Cloth>,
     /// How many of a table's events have been heard: (table, hand, count).
     pub heard: Option<(TableId, Option<u64>, usize)>,
     /// The hand and turn the hurry-up chime played for.
@@ -194,6 +195,8 @@ pub struct PokerUi {
     pub muck_sent: std::collections::HashMap<TableId, bool>,
     /// How many of each server's celebrations, and of its news, have been shown; and whether its error has been.
     pub told: std::collections::HashMap<String, (u64, u64)>,
+    /// The suits I'd won with a flush in, on each server, as last looked at (a new one's told of; 0.16.32).
+    pub flushes: std::collections::HashMap<String, u8>,
     pub error_shown: bool,
     /// A tournament's lobby open; setting one up; when the list was last asked for; and the
     /// table each tournament had me at (to follow me when I'm moved).
@@ -289,13 +292,15 @@ impl PyrApp {
         self.poker.casino.games_volume = st.settings.games_volume;
         self.poker.casino.store.at(&s.key, Self::in_the_store(s));
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
-        cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.classic_cards);
+        cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.faces.here(s.poker.me.as_ref()));
         // (0.16.29: the chips I've unlocked and picked are the ones I see on every table. Till now they were only on my own page.)
         crate::casino::chips::set_mine(s.poker.me.as_ref().map(|m| m.chip_set.as_str()).unwrap_or(""));
         self.cast_escape(ui.ctx());
         // (A menu that's open is what Esc shuts, and egui's own menus shut without saying they've had it.)
         let menu = egui::Popup::is_any_open(ui.ctx());
+        let table = self.poker.table;
         self.poker_page_inner(ui, st, s, acts);
+        self.poker.cast.give_way(table, self.poker.table);
         if menu {
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
@@ -328,17 +333,26 @@ impl PyrApp {
         // an achievement for a tie mustn't give away the coup before its cards are turned.)
         let casino_playing = self.poker.casino.game.is_some() && (self.poker.casino.hold.is_some() || s.poker.casino.round_seq != self.poker.casino.seen_round) || self.held_elsewhere(0).is_some();
         let new = if casino_playing { &[][..] } else { s.poker.gains.new_since(&mut gains) };
+        // (At a poker table, once it's been seen who won the hand and with what; in a game, once it's been seen how the round came out.)
+        let after = if self.poker.table.is_some() {
+            crate::casino::rise::AFTER_A_HAND
+        } else if self.poker.casino.game.is_some() {
+            self.poker.casino.after_a_round()
+        } else {
+            std::time::Duration::ZERO
+        };
+        // A flush in a suit that's new to me: one of the four that the Four Houses take.
+        if !casino_playing
+            && let Some(got) = s.poker.me.as_ref().and_then(|m| m.flushes)
+            && self.poker.flushes.get(&s.key) != Some(&got)
+            && let Some(had) = self.poker.flushes.insert(s.key.clone(), got)
+            && let Some(n) = crate::casino::news::of_flushes(had, got)
+        {
+            self.poker.news.tell(n, after);
+        }
         if !new.is_empty() {
             self.engine.take_poker_gains(&s.key, gains);
             let missions: Vec<(String, u64)> = s.poker.me.iter().flat_map(|m| &m.missions).map(|m| (m.text.clone(), m.chips)).collect();
-            // (At a poker table, once it's been seen who won the hand and with what; in a game, once it's been seen how the round came out.)
-            let after = if self.poker.table.is_some() {
-                crate::casino::rise::AFTER_A_HAND
-            } else if self.poker.casino.game.is_some() {
-                self.poker.casino.after_a_round()
-            } else {
-                std::time::Duration::ZERO
-            };
             let mut owed: u64 = new.iter().map(|g| g.chips).sum();
             let now = Instant::now();
             for g in new {

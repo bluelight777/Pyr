@@ -142,6 +142,41 @@ impl DragonUi {
     }
 }
 
+/// Where everything is on its page: a symbol's size and how far they're apart, the reels, the dragon's den, the jackpots over them, the controls under them, and
+/// Play Feature and Fairness between those.
+struct Places {
+    cell: f32,
+    gap: f32,
+    reels: Rect,
+    den: Rect,
+    jack: Rect,
+    bar: Rect,
+    feature: Rect,
+    fair: Rect,
+}
+
+fn places(area: Rect, v13: bool) -> Places {
+    let controls_h = 104.0;
+    let jack_h = (area.height() * 0.13).clamp(70.0, 104.0);
+    // (The reels leave room for those two under them: on any but a tall page they lay on the reels' frame and the foot of the den. 0.16.32.)
+    let foot = if v13 { 40.0 } else { 0.0 };
+    let room = Rect::from_min_max(pos2(area.left() + 16.0, area.top() + 12.0 + jack_h + 10.0), pos2(area.right() - 16.0, area.bottom() - controls_h - 10.0));
+    let dragon_w = (room.width() * 0.26).clamp(170.0, 330.0);
+    let cell = ((room.height() - foot - 30.0) / 3.0).min((room.width() - dragon_w - 60.0) / 5.0).clamp(56.0, 160.0);
+    let gap = (cell * 0.06).max(4.0);
+    let reels_w = cell * 5.0 + gap * 4.0;
+    let block_w = dragon_w + 24.0 + reels_w;
+    let left = room.center().x - block_w / 2.0;
+    let middle = room.center().y.min(room.bottom() - foot - 15.0 - cell * 1.5);
+    let reels = Rect::from_min_size(pos2(left + dragon_w + 24.0, middle - cell * 1.5), vec2(reels_w, cell * 3.0));
+    let den = Rect::from_min_size(pos2(left, reels.top() - 12.0), vec2(dragon_w, reels.height() + 24.0));
+    let jack = Rect::from_min_size(pos2(area.center().x - (block_w.max(560.0)) / 2.0, area.top() + 12.0), vec2(block_w.max(560.0), jack_h));
+    let bar = Rect::from_min_size(pos2(area.center().x - block_w.max(620.0) / 2.0, area.bottom() - controls_h + 4.0), vec2(block_w.max(620.0), controls_h - 18.0));
+    let feature = Rect::from_min_size(pos2(den.left(), (den.bottom() + 8.0).min(bar.top() - 52.0)), vec2(den.width().min(220.0), 44.0));
+    let fair = Rect::from_min_size(pos2(bar.right() - 112.0, bar.top() - 40.0), vec2(108.0, 30.0));
+    Places { cell, gap, reels, den, jack, bar, feature, fair }
+}
+
 impl PyrApp {
     /// My dragon's growth at a bet, as the house last said.
     fn dragon_growth(s: &ServerView, bet: u64) -> u32 {
@@ -275,18 +310,8 @@ impl PyrApp {
         }
 
         // Layout: the jackpots on top, the dragon on the left, the reels, the controls.
-        let controls_h = 104.0;
-        let jack_h = (area.height() * 0.13).clamp(70.0, 104.0);
-        let room = Rect::from_min_max(pos2(area.left() + 16.0, area.top() + 12.0 + jack_h + 10.0), pos2(area.right() - 16.0, area.bottom() - controls_h - 10.0));
-        let dragon_w = (room.width() * 0.26).clamp(170.0, 330.0);
-        let cell = ((room.height() - 30.0) / 3.0).min((room.width() - dragon_w - 60.0) / 5.0).clamp(56.0, 160.0);
-        let gap = (cell * 0.06).max(4.0);
-        let reels_w = cell * 5.0 + gap * 4.0;
-        let block_w = dragon_w + 24.0 + reels_w;
-        let left = room.center().x - block_w / 2.0;
-        let reels = Rect::from_min_size(pos2(left + dragon_w + 24.0, room.center().y - cell * 1.5), vec2(reels_w, cell * 3.0));
-        let den = Rect::from_min_size(pos2(left, reels.top() - 12.0), vec2(dragon_w, reels.height() + 24.0));
-        let jack = Rect::from_min_size(pos2(area.center().x - (block_w.max(560.0)) / 2.0, area.top() + 12.0), vec2(block_w.max(560.0), jack_h));
+        let v13 = s.has(pyr_proto::control::CASINO_013_FEATURE);
+        let Places { cell, gap, reels, den, jack, bar, feature: pf, fair: fr } = places(area, v13);
         self.dragon_jackpots(&p, s, jack, time);
         self.dragon_den(&p, &ctx, s, den, now, time);
         let reel_rects: Vec<Rect> = (0..REELS).map(|i| Rect::from_min_size(pos2(reels.left() + i as f32 * (cell + gap), reels.top()), vec2(cell, cell * 3.0))).collect();
@@ -315,15 +340,12 @@ impl PyrApp {
             }
         }
         // The controls.
-        let bar = Rect::from_min_size(pos2(area.center().x - block_w.max(620.0) / 2.0, area.bottom() - controls_h + 4.0), vec2(block_w.max(620.0), controls_h - 18.0));
         self.dragon_controls(ui, s, bar, now);
         // Play Feature and Fairness (0.13.0 servers), over the dragon's den.
-        if s.has(pyr_proto::control::CASINO_013_FEATURE) {
+        if v13 {
             let kind = SlotKind::Dragon;
-            let pf = Rect::from_min_size(pos2(den.left(), (den.bottom() + 8.0).min(bar.top() - 52.0)), vec2(den.width().min(220.0), 44.0));
             let busy = self.poker.casino.busy() || self.poker.casino.dragon.running(now);
             self.play_feature_button(ui, kind, pf, EMBER, !busy && !self.poker.casino.dragon.auto.on());
-            let fr = Rect::from_min_size(pos2(bar.right() - 112.0, bar.top() - 40.0), vec2(108.0, 30.0));
             self.fairness_button(ui, kind, fr);
             let bet = self.poker.casino.dragon.bet;
             if let Some(pick) = self.play_feature_menu(ui, kind, area, bet, bet, EMBER, super::chips_now(s)) {
@@ -883,6 +905,35 @@ impl PyrApp {
         }
         if super::chips_now(s) < bet {
             p.text(pos2(bar.center().x, bar.bottom() - 8.0), Align2::CENTER_CENTER, "Not enough chips for this bet: lower it, or take the daily chips in the lobby.", theme::font(11.0), col::LOSE);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// On every page it's on, a quarter of a window to a whole big screen, Play Feature and Fairness are clear of the reels, the den, the controls and each other.
+    /// (Beside three other games Fairness lay on the reels' frame.)
+    #[test]
+    fn its_two_buttons_are_clear_of_the_reels() {
+        for w in (600..2_200).step_by(40) {
+            for h in (400..1_300).step_by(20) {
+                let area = Rect::from_min_size(pos2(10.0, 50.0), vec2(w as f32, h as f32));
+                let at = places(area, true);
+                let frame = at.reels.expand(6.0);
+                let all = [("the reels", frame), ("the den", at.den), ("the controls", at.bar), ("Fairness", at.fair), ("Play Feature", at.feature)];
+                // (Under 460 or so there's no room for all of it, whatever's done: a symbol's never smaller than it can be made out.)
+                if at.cell <= 56.0 {
+                    continue;
+                }
+                for (i, (a, r)) in all.iter().enumerate() {
+                    for (b, q) in &all[i + 1..] {
+                        let over = r.intersect(*q);
+                        assert!(!over.is_positive() || over.width().min(over.height()) < 0.5, "{w} by {h}: {a} and {b}, {over:?}");
+                    }
+                }
+            }
         }
     }
 }

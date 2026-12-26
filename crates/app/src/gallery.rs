@@ -43,7 +43,7 @@ impl eframe::App for Gallery {
             ctx.request_repaint();
             return;
         }
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(0x14, 0x5c, 0x3a)).inner_margin(16)).show(ctx, |ui| cards_page(ui, self.which == "classic"));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(0x14, 0x5c, 0x3a)).inner_margin(16)).show(ctx, |ui| cards_page(ui, cards::Faces::from_kept(&self.which)));
         // (Pictures arrive a moment after they're asked for; and the light moves.)
         ctx.request_repaint_after(std::time::Duration::from_millis(33));
     }
@@ -53,9 +53,9 @@ fn label(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).strong().size(14.0).color(Color32::WHITE));
 }
 
-fn cards_page(ui: &mut egui::Ui, classic: bool) {
+fn cards_page(ui: &mut egui::Ui, faces: cards::Faces) {
     // My back is Jade here: the empty backs below must come out green.
-    cards::set_mine("back_jade", false, classic);
+    cards::set_mine("back_jade", false, faces);
     let p = ui.painter().clone();
     let row = |ui: &mut egui::Ui, w: f32, cards: &[(u8, u8)], four: bool| {
         let h = w * 1.4;

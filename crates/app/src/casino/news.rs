@@ -54,6 +54,8 @@ pub enum Kind {
     /// Something said to the whole casino; a table closed.
     Said,
     Closed,
+    /// A pot won with a flush in a suit that's new to me, on the way to the Four Houses (0.16.32). And which suit.
+    Flush(u8),
     /// What the house won't do (not enough chips, more than the table takes).
     No,
 }
@@ -68,6 +70,7 @@ impl Kind {
             Kind::Gift | Kind::Cheer => Color32::from_rgb(255, 138, 160),
             Kind::Drink => Color32::from_rgb(110, 206, 226),
             Kind::Said | Kind::Closed => Color32::from_rgb(226, 188, 128),
+            Kind::Flush(suit) => super::pages::LIT[suit as usize & 3],
             Kind::No => Color32::from_rgb(255, 104, 96),
         }
     }
@@ -88,6 +91,7 @@ impl Kind {
             Kind::Drink => icons::glass(p, r, c),
             Kind::Said => icons::speaker(p, r, c),
             Kind::Closed => icons::info(p, r, c),
+            Kind::Flush(suit) => crate::poker::cards::suit(p, r, suit & 3, c),
             Kind::No => icons::block(p, r, c),
         }
     }
@@ -144,6 +148,17 @@ pub fn of_gains(g: &GainsView, missions: &[(String, u64)]) -> Vec<News> {
         all.push(News::new(Kind::Back, "Claimed", "Ember Back").paid(g.chips, "chips"));
     }
     all
+}
+
+/// A pot won with a flush in a suit I hadn't won with one in: which of the four the Four Houses take I `had` till now, and what I've `got`.
+/// (The last of them brings the achievement and the deck itself: that says it.)
+pub fn of_flushes(had: u8, got: u8) -> Option<News> {
+    let new = got & !had & progress::EVERY_SUIT;
+    if new == 0 || got & progress::EVERY_SUIT == progress::EVERY_SUIT {
+        return None;
+    }
+    let suit = new.trailing_zeros() as u8;
+    Some(News::new(Kind::Flush(suit), "For the Four Houses", format!("A flush in {}", super::pages::SUITS[suit as usize])).about(super::pages::still_to_win(got)))
 }
 
 /// Something the casino has told me.
@@ -411,6 +426,7 @@ fn one_of_each() -> Vec<News> {
         .map(of_notice),
     );
     all.push(News::new(Kind::Drink, "For your big win", "Mag bought you a drink").paid(5_000, "chips"));
+    all.extend(of_flushes(0b1000, 0b1100));
     all.push(News::new(Kind::No, "The house says no", "That's more chips than you have."));
     all
 }
@@ -501,6 +517,19 @@ mod tests {
         assert!(of_gains(&GainsView { level_up: Some(3), chips: 800, ..Default::default() }, &[]).is_empty(), "a level has its own moment");
     }
 
+    /// A flush in a suit that's new is said, with what's left to win; one in a suit I've had isn't, nor the last of them (that's the achievement's).
+    #[test]
+    fn a_flush_in_a_new_suit_is_said() {
+        let said = |had, got| of_flushes(had, got).map(|n| (n.kind, n.name, n.about));
+        let news = |suit, name: &str, about: &str| Some((Kind::Flush(suit), name.to_string(), about.to_string()));
+        assert_eq!(said(0, 0b0100), news(2, "A flush in hearts", "Still to win: spades, diamonds and clubs."));
+        assert_eq!(said(0b0100, 0b1100), news(3, "A flush in spades", "Still to win: diamonds and clubs."));
+        assert_eq!(said(0b1100, 0b1101), news(0, "A flush in clubs", "Only diamonds to go."));
+        for (had, got) in [(0, 0), (0b0100, 0b0100), (0b1111, 0b1111), (0b1101, 0b1111), (0b1100, 0b0100)] {
+            assert_eq!(said(had, got), None, "{had:04b} to {got:04b}");
+        }
+    }
+
     /// Every one's words are inside it, clear of its seal and of what it paid, and it's clear of the page's bar and its foot (where a poker
     /// table's bets are), however long they are and on the smallest page there is.
     #[test]
@@ -513,6 +542,7 @@ mod tests {
         all.push(of_notice(&Notice::Box { name: long.into(), what: "25,000 chips".into() }));
         all.push(of_notice(&Notice::Closed { table: long.into() }));
         all.push(News::new(Kind::Star, "Past the last level", "Ember Star 1,204").paid(levels::STAR_PAYS, "chips"));
+        all.extend((0..4).filter_map(|suit| of_flushes(0, 1 << suit)));
         let ctx = egui::Context::default();
         theme::install(&ctx);
         let page = Rect::from_min_size(pos2(40.0, 30.0), vec2(640.0, 500.0));

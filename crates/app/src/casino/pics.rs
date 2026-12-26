@@ -301,7 +301,7 @@ const CARD_PICS: &[(&str, &[u8])] = &[
 ];
 
 pub(crate) fn bytes(name: &str) -> Option<(&'static str, &'static [u8])> {
-    PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).chain(crate::poker::deck::PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
+    PICS.iter().chain(PROP_PICS.iter()).chain(CARD_PICS.iter()).chain(crate::poker::deck::PICS.iter()).chain(crate::poker::sharp_deck::PICS.iter()).find(|(n, _)| *n == name).map(|(n, b)| (*n, *b))
 }
 
 /// A picture as a frame goes round something: its corners as they are, its sides stretched along their length alone, its middle both ways. `outer`: all of
@@ -589,7 +589,7 @@ mod tests {
 
     #[test]
     fn every_picture_reads() {
-        for (name, data) in PICS.iter().chain(PROP_PICS).chain(CARD_PICS).chain(crate::poker::deck::PICS) {
+        for (name, data) in PICS.iter().chain(PROP_PICS).chain(CARD_PICS).chain(crate::poker::deck::PICS).chain(crate::poker::sharp_deck::PICS) {
             let im = image::load_from_memory_with_format(data, image::ImageFormat::WebP).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(im.width() >= 64 && im.height() >= 64, "{name}");
         }

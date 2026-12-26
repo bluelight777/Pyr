@@ -582,8 +582,9 @@ impl PyrApp {
             // Them, from the waist up, out of the card's foot.
             let side = (r.width() * 0.34).min(270.0);
             let inside = p.with_clip_rect(r.shrink(2.0).intersect(p.clip_rect()));
-            super::cast::standing(&inside, now, pos2(r.left() + side * 0.5, r.bottom()), r.height() * 0.90, 0.0, 7);
-            let (x, w) = (r.left() + side + 10.0, r.width() - side - 36.0);
+            // (Clear of its edge, whoever they are: the Salamander's elbow was over the corner.)
+            super::cast::standing(&inside, now, pos2(r.left() + 16.0 + side * 0.5, r.bottom()), r.height() * 0.90, 0.0, 7);
+            let (x, w) = (r.left() + side + 22.0, r.width() - side - 48.0);
             text(&p, x, r.top() + 34.0, Align2::LEFT_CENTER, "IN THE FRONT SEAT", theme::display_font("bebas", 18.0), crate::casino::mix(ORANGE, Color32::WHITE, 0.25));
             let mut size = 40.0;
             let name = now.name.to_uppercase();

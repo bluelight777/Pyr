@@ -16,7 +16,7 @@ use super::lobby::{self, GAP, SIDE, fitted, part_head};
 use super::look::{self, ROUND};
 use super::{chips, chips_text, col, mix, sharp};
 use crate::app::PyrApp;
-use crate::poker::cards::count;
+use crate::poker::cards::{Faces, count};
 use crate::poker::{cards, cast, felt, rank, table};
 use crate::theme;
 
@@ -566,17 +566,22 @@ impl PyrApp {
             ui.add_space(10.0);
         }
         ui.add_space(16.0);
-        part_head(ui, "Looks", if self.poker.casino.store.here { "Unlocked by playing. The store has some of its own" } else { "Unlocked by playing, never bought" }, None);
+        part_head(ui, "Looks", if self.poker.casino.store.here { "Unlocked by playing. The store has some of its own" } else { "Unlocked by playing" }, None);
         room(ui, 30.0, |ui, r| {
             ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Card faces", theme::bold_font(16.5), col::TEXT);
         });
-        room(ui, 180.0, |ui, r| {
-            let size = vec2(((r.width() - GAP) / 2.0).min(480.0), r.height());
-            for (k, classic) in [false, true].into_iter().enumerate() {
-                self.card_faces(ui, classic, Rect::from_min_size(r.min + vec2(k as f32 * (size.x + GAP), 0.0), size));
-            }
-        });
-        ui.add_space(GAP + 8.0);
+        // (Three across where each has the room for what it says; two and one under them where there isn't.)
+        let across = if w >= 3.0 * 300.0 + 2.0 * GAP { 3 } else { 2 };
+        for row in Faces::ALL.chunks(across) {
+            room(ui, 180.0, |ui, r| {
+                let size = vec2(((r.width() - (across - 1) as f32 * GAP) / across as f32).min(480.0), r.height());
+                for (k, faces) in row.iter().enumerate() {
+                    self.card_faces(ui, &me, *faces, Rect::from_min_size(r.min + vec2(k as f32 * (size.x + GAP), 0.0), size));
+                }
+            });
+            ui.add_space(GAP);
+        }
+        ui.add_space(8.0);
         for (kind, title) in [(Kind::Felt, "Table felt"), (Kind::CardBack, "Card back"), (Kind::Chips, "Chips"), (Kind::Frame, "Picture frame"), (Kind::Fire, "Your fire, all in"), (Kind::Light, "Your light, when you win")] {
             // (What's only in the store is here where there's a store, or once it's mine; and a kind there's only one of to pick isn't one to pick.)
             let store = Self::in_the_store(s);
@@ -623,7 +628,7 @@ impl PyrApp {
             ui.add_space(10.0);
         }
         if four != self.poker.four_color {
-            self.poker.casino.deck_set = Some((four, self.poker.classic_cards));
+            self.poker.casino.deck_set = Some((four, self.poker.faces));
         }
         (self.poker.four_color, self.poker.hide_odds, self.poker.bots_quiet) = (four, !odds, !talk);
         if muck != was {
@@ -631,12 +636,12 @@ impl PyrApp {
         }
     }
 
-    /// One of the two decks there are to see cards in, a few of its cards fanned out: everybody's from the start. (It's what I see; the rest see
+    /// One of the decks there are to see cards in, a few of its cards fanned out: on, mine to pick, or what it takes. (It's what I see; the rest see
     /// their own.)
-    fn card_faces(&mut self, ui: &mut egui::Ui, classic: bool, r: Rect) {
-        let on = self.poker.classic_cards == classic;
-        let resp = ui.interact(r, ui.id().with(("card-faces", classic)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+    fn card_faces(&mut self, ui: &mut egui::Ui, me: &RecordView, faces: Faces, r: Rect) {
+        let (mine, on) = (faces.mine(Some(me)), self.poker.faces.here(Some(me)) == faces);
+        let resp = ui.interact(r, ui.id().with(("card-faces", faces.kept())), Sense::click());
+        let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered() && mine, 0.12);
         let p = &ui.painter().clone();
         look::panel(p, r, 14.0, col::GOLD, if on { 1.0 } else { 0.5 * hot });
         super::radial(p, pos2(r.center().x, r.top() + 74.0), 150.0, col::GOLD.gamma_multiply(if on { 0.16 } else { 0.07 + 0.08 * hot }), Color32::TRANSPARENT);
@@ -646,18 +651,47 @@ impl PyrApp {
         let from = r.center().x - (card.x + 4.0 * step) / 2.0;
         for (i, (rank, suit)) in [(11, 2), (10, 3), (12, 1), (9, 0), (7, 2)].into_iter().enumerate() {
             let c = Rect::from_min_size(pos2(from + i as f32 * step, r.top() + 18.0), card);
-            let card = pyr_poker::cards::Card::new(rank, suit);
-            if classic { cards::classic(p, c, card, self.poker.four_color, false) } else { crate::poker::deck::face(p, c, card, self.poker.four_color, false) }
+            cards::of(faces, p, c, pyr_poker::cards::Card::new(rank, suit), self.poker.four_color, false);
         }
-        let (name, about) = if classic { ("Classic", "Like a printed deck") } else { ("The Four Houses", "Night, fire, gold and forest") };
-        p.text(pos2(r.left() + 18.0, r.bottom() - 34.0), Align2::LEFT_CENTER, name, theme::bold_font(16.5), if on { col::GOLD2 } else { col::TEXT });
-        p.text(pos2(r.left() + 18.0, r.bottom() - 15.0), Align2::LEFT_CENTER, about, theme::font(14.0), col::MUTED);
-        p.text(pos2(r.right() - 18.0, r.bottom() - 25.0), Align2::RIGHT_CENTER, if on { "On" } else { "Use these" }, theme::bold_font(14.5), if on { col::WIN } else { super::mix(col::MUTED, Color32::WHITE, hot) });
-        if resp.clicked() && !on {
-            self.poker.classic_cards = classic;
-            self.poker.casino.deck_set = Some((self.poker.four_color, classic));
+        let (name, about) = match faces {
+            Faces::Sharp => ("Sharp", "Big and clear, made to be read"),
+            Faces::Classic => ("Classic", "Like a printed deck"),
+            Faces::Houses if mine => ("The Four Houses", "Night, fire, gold and forest"),
+            // (Where they aren't counted yet, there's no winning it.)
+            Faces::Houses if me.flushes.is_none() => ("The Four Houses", "When this server's updated"),
+            Faces::Houses => ("The Four Houses", "Win a flush in every suit"),
+        };
+        if !mine {
+            // (Still to be seen: it's what there is to play for.)
+            look::fill(p, r.shrink(1.5), 12.5, 1, |_, y| Color32::from_black_alpha((96.0 - 40.0 * y) as u8));
+            let l = Rect::from_center_size(r.right_top() + vec2(-20.0, 20.0), vec2(26.0, 26.0));
+            p.circle_filled(l.center(), 13.0, Color32::from_black_alpha(190));
+            crate::icons::lock(p, l.shrink(6.0), col::GOLD2);
         }
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
+        let right = if let (false, Some(got)) = (mine, me.flushes) {
+            four_suits(p, pos2(r.right() - 18.0, r.bottom() - 25.0), got)
+        } else {
+            let words = if on { "On" } else if mine { "Use these" } else { "" };
+            p.text(pos2(r.right() - 18.0, r.bottom() - 25.0), Align2::RIGHT_CENTER, words, theme::bold_font(14.5), if on { col::WIN } else { super::mix(col::MUTED, Color32::WHITE, hot) }).left()
+        };
+        let room = right - 14.0 - (r.left() + 18.0);
+        for (y, words, font, ink) in [(34.0, name, theme::bold_font(16.5), if on { col::GOLD2 } else { col::TEXT }), (15.0, about, theme::font(14.0), col::MUTED)] {
+            let g = fitted(p, words, font, ink, room, 1);
+            p.galley(pos2(r.left() + 18.0, r.bottom() - y - g.size().y / 2.0), g, ink);
+        }
+        let resp = if mine {
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+        } else {
+            resp.on_hover_text(match me.flushes {
+                None => "Won with a flush in every suit, once this server's Pyr is a newer one".to_string(),
+                Some(got) => format!("Win a pot with a flush in every one of the four suits, and these are yours. {}", still_to_win(got)),
+            })
+        };
+        if resp.clicked() && mine && !on {
+            self.poker.faces = faces;
+            self.poker.casino.deck_set = Some((self.poker.four_color, faces));
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, mine, on, name));
     }
 
     /// A felt, a back, chips or a frame: on, mine to put on, or what it takes.
@@ -696,6 +730,8 @@ impl PyrApp {
                 let at = Rect::from_center_size(mid, vec2(r.width() - 12.0, 104.0));
                 super::store::look_shown(&p.with_clip_rect(r.shrink(2.0).intersect(p.clip_rect())), at, c.id, who, hot, ui.input(|i| i.time) as f32);
             }
+            // (Those are above, with a few of their cards: `card_faces`.)
+            Kind::Deck => {}
         }
         if !have {
             // (Still to be seen: it's what there is to play for.)
@@ -745,8 +781,42 @@ pub(super) fn wearing(me: &RecordView, kind: Kind) -> &str {
         Kind::Frame => (&me.frame, "frame_none"),
         Kind::Fire => (&me.fire, "fire_ember"),
         Kind::Light => (&me.light, "light_gold"),
+        // (My own Pyr's to know: `Faces::here`.)
+        Kind::Deck => return "",
     };
     if mine.is_empty() { first } else { mine }
+}
+
+/// The four suits by their number, and what each is lit in where one's been won with a flush.
+pub(super) const SUITS: [&str; 4] = ["clubs", "diamonds", "hearts", "spades"];
+pub(super) const LIT: [Color32; 4] = [Color32::from_rgb(0x4c, 0xd0, 0x7d), Color32::from_rgb(0xff, 0xb5, 0x4a), Color32::from_rgb(0xff, 0x5a, 0x5f), Color32::from_rgb(0xe8, 0xec, 0xf6)];
+
+/// The four suits side by side, their right edge's middle at `to`: the ones I've won with a flush in lit, the rest still to win. Where they begin.
+fn four_suits(p: &egui::Painter, to: Pos2, got: u8) -> f32 {
+    const EACH: f32 = 25.0;
+    for (i, suit) in [0u8, 1, 2, 3].into_iter().enumerate() {
+        let c = pos2(to.x - EACH / 2.0 - i as f32 * EACH, to.y);
+        let at = Rect::from_center_size(c, vec2(18.0, 18.0));
+        if got & 1 << suit != 0 {
+            let ink = LIT[suit as usize];
+            super::radial(p, c, 17.0, ink.gamma_multiply(0.42), Color32::TRANSPARENT);
+            cards::suit(p, at, suit, ink);
+        } else {
+            cards::suit(p, at, suit, Color32::from_white_alpha(84));
+        }
+    }
+    to.x - 4.0 * EACH
+}
+
+/// Which suits I've still to win with a flush in.
+pub(super) fn still_to_win(got: u8) -> String {
+    let left: Vec<&str> = (0..4usize).rev().filter(|s| got & 1 << s == 0).map(|s| SUITS[s]).collect();
+    match left.as_slice() {
+        [] => "You've won all four.".into(),
+        [one] => format!("Only {one} to go."),
+        [all @ .., last] if left.len() < 4 => format!("Still to win: {} and {last}.", all.join(", ")),
+        _ => "None of them yet.".into(),
+    }
 }
 
 /// What a look takes, in a few words.
@@ -888,6 +958,27 @@ mod tests {
         }
         assert!((up_the_ranks(1_000.0) - 1.5 / 6.0).abs() < 1e-4);
         assert!((0..2_500).all(|m| up_the_ranks(m as f64) <= up_the_ranks(m as f64 + 1.0)));
+    }
+
+    /// The Four Houses are to be won, a flush in every suit: till then whoever had them on (as everybody had for two versions) sees Sharp, the lock says how
+    /// far they've got, and once they're won they're there to pick, on the servers they're won on.
+    #[test]
+    fn the_four_houses_are_won() {
+        let me: RecordView = serde_json::from_str(
+            r#"{"uid":"a","name":"A","chips":0,"at_tables":0,"xp":0,"level":1,"level_from":0,"level_to":100,"hands":0,"hands_won":0,"showdowns":0,"showdowns_won":0,"vpip":0,"pfr":0,
+               "biggest_pot":0,"best_hand":"","achievements":[],"daily_ready":true,"daily_streak":0,"card_back":"","felt":"","chip_set":"","frame":"","unlocked":[]}"#,
+        )
+        .unwrap();
+        assert_eq!((me.flushes, Faces::from_kept("")), (None, Faces::Sharp));
+        let has = RecordView { unlocked: vec![cards::HOUSES.into()], ..me.clone() };
+        assert!(COSMETICS.iter().any(|c| c.id == cards::HOUSES && c.kind == Kind::Deck));
+        for f in Faces::ALL {
+            assert_eq!(Faces::from_kept(f.kept()), f);
+            assert_eq!(f.here(Some(&has)), f);
+            assert_eq!(f.mine(Some(&me)), f != Faces::Houses);
+        }
+        assert_eq!((Faces::Houses.here(Some(&me)), Faces::Houses.here(None), Faces::Classic.here(None)), (Faces::Sharp, Faces::Sharp, Faces::Classic));
+        assert_eq!([0u8, 0b0001, 0b1010, 0b1101, 0b1111].map(still_to_win), ["None of them yet.", "Still to win: spades, hearts and diamonds.", "Still to win: hearts and clubs.", "Only diamonds to go.", "You've won all four."]);
     }
 
     /// Everybody has one of each kind on from the start, and what's locked says what it takes in a few words.

@@ -1,4 +1,4 @@
-//! The casino's store (0.16.31; what's in it and for how much: `pyr_poker::store`). Blue, Dec 24, 2026: "Pyr Casino needs a store to sell chips, cards packs, and
+//! The casino's store (0.16.32; what's in it and for how much: `pyr_poker::store`). Blue, Dec 24, 2026: "Pyr Casino needs a store to sell chips, cards packs, and
 //! whatever we can reasonably monetize on within the casino … make it amazing". The money's name is Lux, his pick. A test: it's there for the server's owner alone,
 //! and nothing's charged for anything.
 //!
@@ -429,6 +429,14 @@ pub(super) fn look_shown(p: &Painter, r: Rect, id: &str, who: &'static Avatar, h
             // (As it is once they've won, for good.)
             cast::person(p, who, at, 28.0 * k, &cast::Mood { came: 1.0, won: Some(3.0), light: looks::Light::of(id), ..Default::default() }, 4);
         }
+        Kind::Deck => {
+            // (Three of it, fanned out: a king, an ace and a queen. A card isn't drawn leaning, so they're a step apart.)
+            let card = vec2(56.0, 78.4) * k;
+            for (i, (rank, suit)) in [(11, 2), (12, 3), (10, 0)].into_iter().enumerate() {
+                let at = mid + vec2((i as f32 - 1.0) * 34.0, [5.0, -4.0, 5.0][i]) * k;
+                cards::of(cards::Faces::Houses, p, Rect::from_center_size(at, card), pyr_poker::cards::Card::new(rank, suit), false, false);
+            }
+        }
     }
 }
 
@@ -441,6 +449,7 @@ fn kind_name(k: Kind) -> &'static str {
         Kind::CardBack => "Card back",
         Kind::Chips => "Chips",
         Kind::Felt => "Table",
+        Kind::Deck => "Deck",
     }
 }
 
@@ -453,6 +462,7 @@ fn kind_does(k: Kind) -> &'static str {
         Kind::CardBack => "On the back of your cards, for everybody to see",
         Kind::Chips => "Every chip in the casino, as you see it",
         Kind::Felt => "Every poker table you sit at, as you see it",
+        Kind::Deck => "Every card in the casino, as you see it",
     }
 }
 
@@ -466,10 +476,11 @@ fn shelf_name(k: Option<Kind>) -> &'static str {
         Some(Kind::CardBack) => "Card backs",
         Some(Kind::Chips) => "Chips",
         Some(Kind::Felt) => "Tables",
+        Some(Kind::Deck) => "Decks",
     }
 }
 
-const SHELVES: [Option<Kind>; 7] = [None, Some(Kind::Fire), Some(Kind::Light), Some(Kind::Frame), Some(Kind::CardBack), Some(Kind::Chips), Some(Kind::Felt)];
+const SHELVES: [Option<Kind>; 8] = [None, Some(Kind::Fire), Some(Kind::Light), Some(Kind::Frame), Some(Kind::Deck), Some(Kind::CardBack), Some(Kind::Chips), Some(Kind::Felt)];
 
 /// The looks on a shelf, the rarest first.
 fn on_the_shelf(k: Option<Kind>) -> Vec<&'static Ware> {
@@ -944,7 +955,7 @@ impl PyrApp {
             return;
         }
         let Some(coming) = st.coming.take() else { return };
-        let mut there = |things: Vec<store::Thing>, fair: Result<(), String>| st.stage.get_or_insert_with(|| super::opening::Stage::new(g, coming.before)).has_come(things, fair);
+        let there = |things: Vec<store::Thing>, fair: Result<(), String>| st.stage.get_or_insert_with(|| super::opening::Stage::new(g, coming.before)).has_come(things, fair);
         match g {
             Good::Chest(_) | Good::Pack(_) => {
                 if let Some(o) = opened {
@@ -1037,7 +1048,9 @@ impl PyrApp {
         let Some(c) = progress::cosmetic(ware.id) else { return };
         let me = s.poker.me.clone();
         let have = me.as_ref().is_some_and(|m| m.unlocked.iter().any(|u| u == ware.id));
-        let on = me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == ware.id);
+        // (Which deck I see cards in is my own Pyr's to know.)
+        let deck = c.kind == Kind::Deck;
+        let on = if deck { self.poker.faces.here(me.as_ref()) == cards::Faces::Houses } else { me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == ware.id) };
         let who = self.worn_by(s);
         let (mut buy, mut wear, anim) = (false, false, self.ui.anim_on);
         let open = look::window(ctx, whole, "store-look", vec2(600.0, 560.0), &c.name.to_uppercase(), &format!("{} {}", ware.rarity.name(), kind_name(c.kind).to_lowercase()), |ui, r| {
@@ -1068,7 +1081,11 @@ impl PyrApp {
         if !open {
             self.poker.casino.store.look = None;
         }
-        if wear {
+        if wear && deck {
+            self.poker.faces = cards::Faces::Houses;
+            self.poker.casino.deck_set = Some((self.poker.four_color, self.poker.faces));
+            self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
+        } else if wear {
             self.engine.poker(&s.key, ToServer::Equip { id: ware.id.into() });
             self.poker.casino.sound_in(0.0, Cue::WinSmall, 0.0, 0.5);
         }

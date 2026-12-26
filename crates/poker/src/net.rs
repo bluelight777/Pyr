@@ -1395,6 +1395,9 @@ pub struct RecordView {
     pub fire: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub light: String,
+    /// The suits I've won with a flush in (0.16.31: `progress::Record::flushes`). `None`: the server's from before they were counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flushes: Option<u8>,
     pub unlocked: Vec<String>,
     /// Game Master or Ambassador.
     #[serde(default)]

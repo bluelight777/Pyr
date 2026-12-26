@@ -806,7 +806,7 @@ pub const PROPS2_CAP: &str = "prop_bets_2";
 /// win. Apps say [`PARLAYS_CAP`] to be told about theirs.
 pub const PARLAYS_FEATURE: &str = "prop_parlays";
 pub const PARLAYS_CAP: &str = "prop_parlays";
-/// The casino's store (0.16.31; `pyr_poker::store`): a test, so it's said to the server's owner alone, and nobody else is served in it. Apps say
+/// The casino's store (0.16.32; `pyr_poker::store`): a test, so it's said to the server's owner alone, and nobody else is served in it. Apps say
 /// [`STORE_CAP`] to be sent what's in it.
 pub const STORE_FEATURE: &str = "casino_store";
 /// Who has the front seat in the casino's lobby is the control room's to pick (0.16.31).

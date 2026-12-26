@@ -1,4 +1,4 @@
-//! Cards of people (0.16.31): one of each of the 65 there are to play as, out of the store's packs and chests, in a plain finish, foil or gold; and the album
+//! Cards of people (0.16.32): one of each of the 65 there are to play as, out of the store's packs and chests, in a plain finish, foil or gold; and the album
 //! they're kept in, a company to a row. Four of a kind make one of the next finish. (It's a poker room.) Clicked, whoever it is is there whole, with their story
 //! (`poker::cast`).
 

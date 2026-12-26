@@ -68,8 +68,10 @@ const fn ware(id: &'static str, rarity: Rarity) -> Ware {
     Ware { id, rarity }
 }
 
-/// All of them. (What's unlocked by playing isn't among them: that's never bought.)
-pub const WARES: [Ware; 20] = [
+/// All of them. (What's unlocked by playing isn't among them: that's never bought. All but the Four Houses, which can be had both ways, won with a flush in
+/// every suit or bought. Blue, of that deck: "I want them as a deck I can earn/buy".)
+pub const WARES: [Ware; 21] = [
+    ware("deck_houses", Rarity::Legendary),
     ware("fire_azure", Rarity::Rare),
     ware("fire_witch", Rarity::Rare),
     ware("fire_violet", Rarity::Epic),
@@ -773,7 +775,7 @@ mod tests {
         let all = format!("{CHESTS:?}{FIRST:?}{PACKS:?}{WARES:?}{LUX:?}{CHIPS:?}{:?}", avatars::ALL.iter().map(|a| a.key).collect::<Vec<_>>());
         let sum = Sha256::digest(all.as_bytes());
         let sum: String = sum[..6].iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!((EDITION, sum.as_str()), (1, "@SUM@"));
+        assert_eq!((EDITION, sum.as_str()), (1, "fcc97c59c80c"));
     }
 
     /// Both seeds count, and so does which it is.

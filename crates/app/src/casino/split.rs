@@ -205,7 +205,7 @@ fn less_the_bet(held: u64, was: u64, now: u64, bet_left: Option<u64>) -> u64 {
 /// cards and its sounds, and when the house was last asked what everybody asks it.
 fn share(from: &PokerUi, to: &mut PokerUi) {
     to.open.clone_from(&from.open);
-    (to.four_color, to.classic_cards, to.bots_quiet, to.hide_odds) = (from.four_color, from.classic_cards, from.bots_quiet, from.hide_odds);
+    (to.four_color, to.faces, to.bots_quiet, to.hide_odds) = (from.four_color, from.faces, from.bots_quiet, from.hide_odds);
     (to.lobby_asked, to.tourneys_asked) = (from.lobby_asked, from.tourneys_asked);
     let (a, b) = (&from.casino, &mut to.casino);
     b.opened.clone_from(&a.opened);
@@ -219,6 +219,7 @@ fn share(from: &PokerUi, to: &mut PokerUi) {
 fn carry(from: &mut PokerUi, to: &mut PokerUi) {
     share(from, to);
     std::mem::swap(&mut from.told, &mut to.told);
+    std::mem::swap(&mut from.flushes, &mut to.flushes);
     std::mem::swap(&mut from.news, &mut to.news);
     std::mem::swap(&mut from.burst, &mut to.burst);
     std::mem::swap(&mut from.staff_asked, &mut to.staff_asked);

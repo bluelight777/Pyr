@@ -1,6 +1,8 @@
 //! The table itself, drawn properly: the room's light, a padded leather rail lit from above, a
 //! brass trim, and cloth with a weave (a texture made once per look, stretched over the oval).
 
+use std::sync::mpsc;
+
 use eframe::egui::{self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions, pos2, vec2};
 use egui::epaint::Vertex;
 
@@ -20,7 +22,7 @@ pub fn cloth(id: &str) -> (Color32, Color32) {
         // The two that only come out of a prize box (0.16.29: they'd been left out of here, and were Classic Green).
         "felt_amethyst" => (Color32::from_rgb(0x86, 0x44, 0xd6), Color32::from_rgb(0x26, 0x0a, 0x4e)),
         "felt_blackgold" => (Color32::from_rgb(0x3a, 0x32, 0x24), Color32::from_rgb(0x0a, 0x08, 0x06)),
-        // The store's (0.16.31). The last two aren't plain cloth: see `woven`.
+        // The store's (0.16.32). The last two aren't plain cloth: see `woven`.
         "felt_lagoon" => (Color32::from_rgb(0x1c, 0xa4, 0xb0), Color32::from_rgb(0x04, 0x2c, 0x40)),
         "felt_wine" => (Color32::from_rgb(0x7a, 0x1c, 0x4a), Color32::from_rgb(0x22, 0x05, 0x18)),
         "felt_velvet" => (Color32::from_rgb(0x32, 0x30, 0x8c), Color32::from_rgb(0x09, 0x07, 0x2a)),
@@ -94,7 +96,15 @@ fn stars() -> impl Iterator<Item = (f32, f32, f32, f32)> {
 /// The cloth as a picture: lit in the middle, darker toward the rail, with a fine weave and
 /// the room's mark printed on it.
 pub fn cloth_image(id: &str) -> ColorImage {
-    let (w, h) = (768usize, 400usize);
+    cloth_so_big(id, WHOLE)
+}
+
+/// How many points a cloth's picture is, and one that's to be had at once: what's in it can be told, without its weave or its stars.
+const WHOLE: (usize, usize) = (768, 400);
+const QUICK: (usize, usize) = (96, 50);
+
+fn cloth_so_big(id: &str, (w, h): (usize, usize)) -> ColorImage {
+    let fine = (w, h) == WHOLE;
     let (lit, dark) = cloth(id);
     let mut px = Vec::with_capacity(w * h);
     for y in 0..h {
@@ -104,6 +114,10 @@ pub fn cloth_image(id: &str) -> ColorImage {
             // The lamp is a little above the middle.
             let d = (u * u * 0.9 + (v + 0.18) * (v + 0.18) * 1.1).sqrt();
             let mut c = woven(id, mix(lit, dark, smooth(d * 0.95)), u, v, smooth(d * 0.95));
+            if !fine {
+                px.push(c);
+                continue;
+            }
             // Weave: fine diagonal threads, and grain.
             let thread = (((x + y) % 3) as f32 - 1.0) * 0.012 + (((x + 2 * h - y) % 4) as f32 - 1.5) * 0.008;
             let grain = (hash(x as u32, y as u32) - 0.5) * 0.07;
@@ -112,7 +126,7 @@ pub fn cloth_image(id: &str) -> ColorImage {
             px.push(c);
         }
     }
-    if id == "felt_galaxy" {
+    if fine && id == "felt_galaxy" {
         for (x, y, r, a) in stars() {
             let (cx, cy) = (x * w as f32, y * h as f32);
             for j in (cy - 3.0).max(0.0) as usize..((cy + 4.0) as usize).min(h) {
@@ -126,8 +140,35 @@ pub fn cloth_image(id: &str) -> ColorImage {
     ColorImage::new([w, h], px)
 }
 
-pub fn cloth_texture(ctx: &egui::Context, id: &str) -> TextureHandle {
-    ctx.load_texture(format!("poker-cloth-{id}"), cloth_image(id), TextureOptions::LINEAR)
+/// A table's cloth, as it's drawn with. Its weave takes a while to make, and the store's two take several times that: it's made beside the drawing, and
+/// what's drawn till it's there is the same cloth without its weave.
+pub struct Cloth {
+    pub id: String,
+    pub tex: TextureHandle,
+    coming: Option<mpsc::Receiver<ColorImage>>,
+}
+
+impl Cloth {
+    pub fn new(ctx: &egui::Context, id: &str) -> Cloth {
+        let (done, coming) = mpsc::channel();
+        let (it, again) = (id.to_string(), ctx.clone());
+        let making = std::thread::Builder::new().name("pyr-cloth".into()).spawn(move || {
+            if done.send(cloth_image(&it)).is_ok() {
+                again.request_repaint();
+            }
+        });
+        // (No thread to be had: here, then.)
+        let now = if making.is_ok() { cloth_so_big(id, QUICK) } else { cloth_image(id) };
+        Cloth { id: id.into(), tex: ctx.load_texture(format!("poker-cloth-{id}"), now, TextureOptions::LINEAR), coming: making.is_ok().then_some(coming) }
+    }
+
+    /// The whole of it, once it's been made.
+    pub fn come(&mut self) {
+        if let Some(Ok(whole)) = self.coming.as_ref().map(|c| c.try_recv()) {
+            self.tex.set(whole, TextureOptions::LINEAR);
+            self.coming = None;
+        }
+    }
 }
 
 /// A point on a rounded oval (a superellipse) at angle `t`.
@@ -469,6 +510,47 @@ mod tests {
             let rail = (0..768).step_by(8).map(|x| lum(img.pixels[2 * 768 + x])).sum::<f32>() / 96.0;
             assert!(rail < 0.75 * mean, "{id}: {rail} at the rail, {mean} in the middle");
         }
+    }
+
+    /// What's drawn at once is the cloth that's coming: as light and of the same colour, all over it. And it's little work: not a tenth of the whole.
+    #[test]
+    fn the_quick_cloth_is_the_whole_one() {
+        for id in ["", "felt_blackgold", "felt_velvet", "felt_galaxy"] {
+            let (quick, whole) = (cloth_so_big(id, QUICK), cloth_image(id));
+            assert!(quick.pixels.len() * 10 < whole.pixels.len());
+            let mean = |img: &ColorImage, x0: f32, y0: f32| {
+                let [w, h] = img.size;
+                let at = |k: f32, n: usize| (k * n as f32) as usize;
+                let mut sum = [0.0f32; 3];
+                let mut n = 0.0;
+                for y in at(y0, h)..at(y0 + 0.25, h) {
+                    for x in at(x0, w)..at(x0 + 0.25, w) {
+                        let c = img.pixels[y * w + x];
+                        sum = [sum[0] + c.r() as f32, sum[1] + c.g() as f32, sum[2] + c.b() as f32];
+                        n += 1.0;
+                    }
+                }
+                sum.map(|s| s / n)
+            };
+            for (x, y) in (0..4).flat_map(|y| (0..4).map(move |x| (x as f32 / 4.0, y as f32 / 4.0))) {
+                let (a, b) = (mean(&quick, x, y), mean(&whole, x, y));
+                assert!((0..3).all(|k| (a[k] - b[k]).abs() < 6.0), "{id} at {x}, {y}: {a:?}, and then {b:?}");
+            }
+        }
+    }
+
+    /// It's there at once, and whole a moment later.
+    #[test]
+    fn a_cloth_comes_whole() {
+        let ctx = egui::Context::default();
+        let mut c = Cloth::new(&ctx, "felt_velvet");
+        assert_eq!(c.tex.size(), [QUICK.0, QUICK.1]);
+        let since = std::time::Instant::now();
+        while c.coming.is_some() && since.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            c.come();
+        }
+        assert_eq!(c.tex.size(), [WHOLE.0, WHOLE.1]);
     }
 
     #[test]

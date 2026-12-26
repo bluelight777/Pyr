@@ -147,10 +147,13 @@ pub enum Cue {
     /// The tiles shuffled face down for a hand (a second and a half).
     DomShuffle,
     // The store (0.16.31).
-    /// A chest: its lock shaking, something under the lid getting louder, and two seconds in the lid flying open and what was in it raining down.
+    /// A chest: its lock shaking, something under the lid getting louder, for two seconds; and its lid flying open, what was in it raining down. (Two of them: a
+    /// click goes on to the lid at once, and the sound of that has to come with it.)
     StoreChest,
-    /// A pack: its foil crackling, and torn open 1.8 seconds in.
+    StoreLid,
+    /// A pack: its foil crackling, for 1.8 seconds; and torn open.
     StorePack,
+    StoreTorn,
     /// Lux coming: glass, struck.
     StoreLux,
     /// One of what was in it turned face up, by how seldom it is (`pyr_poker::store::Rarity`, 0 to 3).
@@ -404,8 +407,10 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
         Cue::LevelUp => ms(2100.0),
         Cue::TierUp => ms(4400.0),
         Cue::Earned => ms(1100.0),
-        Cue::StoreChest => ms(4300.0),
-        Cue::StorePack => ms(3100.0),
+        Cue::StoreChest => ms(2100.0),
+        Cue::StoreLid => ms(2300.0),
+        Cue::StorePack => ms(1900.0),
+        Cue::StoreTorn => ms(1300.0),
         Cue::StoreLux => ms(2300.0),
         Cue::StoreShown(rare) => ms([420.0, 900.0, 1500.0, 3000.0][rare.min(3) as usize]),
         _ => 0,
@@ -503,19 +508,20 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
             }
             climb(&mut o, ms(500.0), ms(1500.0), 0.17);
             rush(&mut o, ms(1250.0), ms(750.0), 0.42);
-            // The lid.
-            thud(&mut o, ms(2000.0), 0.64);
-            swish(&mut o, ms(2000.0), ms(900.0), 0.55, 0.50, 631);
+        }
+        Cue::StoreLid => {
+            thud(&mut o, 0, 0.64);
+            swish(&mut o, 0, ms(900.0), 0.55, 0.50, 631);
             for (f, amp) in [(261.63, 0.10), (392.0, 0.09), (523.25, 0.11), (783.99, 0.09)] {
-                bell(&mut o, ms(2020.0), f, 1700.0, amp);
+                bell(&mut o, ms(20.0), f, 1700.0, amp);
             }
             // And the rain of it: thick at first, the last few by themselves.
             for k in 0..34u32 {
                 let u = k as f32 / 34.0;
-                click(&mut o, ms(2160.0 + 1500.0 * u.powf(1.5)), 0.17 * (1.0 - 0.75 * u), 2000.0 + (467.0 * k as f32) % 2100.0, 641 + k);
+                click(&mut o, ms(160.0 + 1500.0 * u.powf(1.5)), 0.17 * (1.0 - 0.75 * u), 2000.0 + (467.0 * k as f32) % 2100.0, 641 + k);
             }
             for (i, f) in [2093.0, 2637.0, 3136.0, 4186.0, 3136.0].into_iter().enumerate() {
-                bell(&mut o, ms(2350.0 + 130.0 * i as f32), f, 620.0, 0.030);
+                bell(&mut o, ms(350.0 + 130.0 * i as f32), f, 620.0, 0.030);
             }
         }
         Cue::StorePack => {
@@ -528,12 +534,14 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
                 k += 1;
             }
             rush(&mut o, ms(1_050.0), ms(750.0), 0.45);
+        }
+        Cue::StoreTorn => {
             // Torn across, and what's in it let out.
-            swish(&mut o, ms(1_770.0), ms(460.0), 0.95, 0.90, 757);
-            swish(&mut o, ms(1_830.0), ms(700.0), 0.45, 0.35, 761);
-            thud(&mut o, ms(1_800.0), 0.50);
+            swish(&mut o, 0, ms(460.0), 0.95, 0.90, 757);
+            swish(&mut o, ms(40.0), ms(700.0), 0.45, 0.35, 761);
+            thud(&mut o, ms(10.0), 0.50);
             for (i, f) in [1046.50f32, 1567.98, 2093.0, 2637.0, 3136.0].into_iter().enumerate() {
-                bell(&mut o, ms(1_840.0 + 62.0 * i as f32), f, 900.0, 0.055);
+                bell(&mut o, ms(50.0 + 62.0 * i as f32), f, 900.0, 0.055);
             }
         }
         Cue::StoreLux => {
@@ -591,8 +599,38 @@ pub fn render_mono(c: Cue) -> Vec<f32> {
     o
 }
 
+/// Sounds made ready to be played from the middle ([`soon`]).
+static READY: std::sync::Mutex<Vec<(Cue, Vec<f32>)>> = std::sync::Mutex::new(Vec::new());
+/// As many of them as are kept, the oldest gone first.
+const KEPT_READY: usize = 8;
+
+/// Has these made on a thread of their own, to be there when they're played: the long ones take a while to make (a Legendary turned over has three seconds of bells
+/// in it), and that was in the very frame it was turned over in. (Only what's the same each time it's played.)
+pub fn soon(cues: Vec<Cue>) {
+    let _ = std::thread::Builder::new().name("pyr-cues".into()).spawn(move || {
+        for c in cues {
+            if READY.lock().is_ok_and(|r| r.iter().any(|(have, _)| *have == c)) {
+                continue;
+            }
+            let made = render(c, 0.0);
+            if let Ok(mut r) = READY.lock() {
+                r.push((c, made));
+                let more = r.len().saturating_sub(KEPT_READY);
+                r.drain(..more);
+            }
+        }
+    });
+}
+
 /// The sound, 48 kHz stereo (interleaved), placed `pan` (-1 left to 1 right).
 pub fn render(c: Cue, pan: f32) -> Vec<f32> {
+    // (Made already: never waited for.)
+    if pan == 0.0
+        && let Ok(r) = READY.try_lock()
+        && let Some((_, made)) = r.iter().find(|(have, _)| *have == c)
+    {
+        return made.clone();
+    }
     if let Some(i) = casino_file(c).and_then(crate::bands::id) {
         let mut o = crate::bands::render(i, pan);
         if let Some(n) = file_cut(c) {
@@ -683,7 +721,7 @@ mod tests {
 
     #[test]
     fn every_sound_is_there_and_never_clips() {
-        for c in [Cue::Deal, Cue::Card, Cue::Flip, Cue::Chips, Cue::Check, Cue::Fold, Cue::AllIn, Cue::Pot, Cue::Turn, Cue::Win, Cue::Hurry, Cue::Tick, Cue::TickUp, Cue::TimeBank, Cue::TimeOut, Cue::ReelSpin, Cue::ReelStop, Cue::WinSmall, Cue::WinBig, Cue::Jackpot, Cue::BallRoll, Cue::BallDrop, Cue::DiceRoll, Cue::KenoBall, Cue::Coin, Cue::Wheel, Cue::Fuse, Cue::Boom, Cue::Peg(0), Cue::Peg(15), Cue::Bucket(0), Cue::Bucket(8), Cue::DomTile, Cue::DomOpen, Cue::DomSlam, Cue::DomShuffle, Cue::LevelUp, Cue::TierUp, Cue::Earned, Cue::StoreChest, Cue::StorePack, Cue::StoreLux, Cue::StoreShown(0), Cue::StoreShown(1), Cue::StoreShown(2), Cue::StoreShown(3)] {
+        for c in [Cue::Deal, Cue::Card, Cue::Flip, Cue::Chips, Cue::Check, Cue::Fold, Cue::AllIn, Cue::Pot, Cue::Turn, Cue::Win, Cue::Hurry, Cue::Tick, Cue::TickUp, Cue::TimeBank, Cue::TimeOut, Cue::ReelSpin, Cue::ReelStop, Cue::WinSmall, Cue::WinBig, Cue::Jackpot, Cue::BallRoll, Cue::BallDrop, Cue::DiceRoll, Cue::KenoBall, Cue::Coin, Cue::Wheel, Cue::Fuse, Cue::Boom, Cue::Peg(0), Cue::Peg(15), Cue::Bucket(0), Cue::Bucket(8), Cue::DomTile, Cue::DomOpen, Cue::DomSlam, Cue::DomShuffle, Cue::LevelUp, Cue::TierUp, Cue::Earned, Cue::StoreChest, Cue::StoreLid, Cue::StorePack, Cue::StoreTorn, Cue::StoreLux, Cue::StoreShown(0), Cue::StoreShown(1), Cue::StoreShown(2), Cue::StoreShown(3)] {
             let s = render(c, 0.3);
             assert!(s.len() > 2000, "{c:?}");
             let peak = s.iter().fold(0.0f32, |m, x| m.max(x.abs()));
@@ -720,7 +758,7 @@ mod tests {
         let small = render_mono(Cue::Earned);
         assert!(most(&small) < 0.75 * most(&win) && loud(&small[small.len() - 2_400..]) < 0.02 * most(&small), "{} beside {}", most(&small), most(&win));
         if let Ok(dir) = std::env::var("PYR_SFX_OUT") {
-            for (c, name) in [(Cue::Earned, "earned"), (Cue::LevelUp, "level"), (Cue::TierUp, "tier"), (Cue::WinBig, "win-big"), (Cue::Win, "win"), (Cue::Jackpot, "jackpot"), (Cue::StoreChest, "store-chest"), (Cue::StorePack, "store-pack"), (Cue::StoreLux, "store-lux"), (Cue::StoreShown(0), "store-0"), (Cue::StoreShown(1), "store-1"), (Cue::StoreShown(2), "store-2"), (Cue::StoreShown(3), "store-3")] {
+            for (c, name) in [(Cue::Earned, "earned"), (Cue::LevelUp, "level"), (Cue::TierUp, "tier"), (Cue::WinBig, "win-big"), (Cue::Win, "win"), (Cue::Jackpot, "jackpot"), (Cue::StoreChest, "store-chest"), (Cue::StoreLid, "store-lid"), (Cue::StorePack, "store-pack"), (Cue::StoreTorn, "store-torn"), (Cue::StoreLux, "store-lux"), (Cue::StoreShown(0), "store-0"), (Cue::StoreShown(1), "store-1"), (Cue::StoreShown(2), "store-2"), (Cue::StoreShown(3), "store-3")] {
                 let s = render_mono(c);
                 let mut w = Vec::with_capacity(44 + s.len() * 2);
                 w.extend(b"RIFF");
@@ -746,19 +784,41 @@ mod tests {
         let loud = |s: &[f32]| (s.iter().map(|x| x * x).sum::<f32>() / s.len().max(1) as f32).sqrt();
         let most = |s: &[f32]| s.chunks(4_800).map(loud).fold(0.0f32, f32::max);
         let win = most(&render_mono(Cue::WinBig));
-        for (c, burst) in [(Cue::StoreChest, 2.0f32), (Cue::StorePack, 1.8)] {
-            let s = render_mono(c);
-            // (The loudest tenth of a second of it, and where that begins.)
-            let at = s.chunks(2_400).map(loud).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0 as f32 * 0.05;
-            assert!((at - burst).abs() <= 0.11, "{c:?}: loudest at {at}");
+        for (before, c, burst) in [(Cue::StoreChest, Cue::StoreLid, 2.0f32), (Cue::StorePack, Cue::StoreTorn, 1.8)] {
+            let (rising, s) = (render_mono(before), render_mono(c));
+            // (The loudest tenth of a second of it, and where that begins: at once. What comes before it's over by then, the loudest as it gets there, and never as
+            // loud.)
+            let at = |s: &[f32]| s.chunks(2_400).map(loud).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0 as f32 * 0.05;
+            assert!(at(&s) <= 0.11, "{c:?}: loudest at {}", at(&s));
+            assert!(at(&rising) > burst - 0.5 && loud(&rising[(burst * 48_000.0) as usize..]) < 0.2 * most(&rising) && most(&rising) < most(&s), "{before:?}: loudest at {}", at(&rising));
             assert!(most(&s) < 1.8 * win, "{c:?}: {} beside a big win's {win}", most(&s));
         }
-        for c in [Cue::StoreChest, Cue::StorePack, Cue::StoreLux, Cue::StoreShown(0), Cue::StoreShown(1), Cue::StoreShown(2), Cue::StoreShown(3)] {
+        for c in [Cue::StoreChest, Cue::StoreLid, Cue::StorePack, Cue::StoreTorn, Cue::StoreLux, Cue::StoreShown(0), Cue::StoreShown(1), Cue::StoreShown(2), Cue::StoreShown(3)] {
             let s = render_mono(c);
             assert!(loud(&s[s.len() - 1_200..]) < 0.05 * most(&s) + 1e-4, "{c:?}: cut off at its end");
         }
         let all: Vec<f32> = (0..4).map(|r| { let s = render_mono(Cue::StoreShown(r)); loud(&s) * (s.len() as f32).sqrt() }).collect();
         assert!(all.windows(2).all(|w| w[1] > 1.15 * w[0]), "{all:?}");
+    }
+
+    /// A sound made ready is the very one it'd be made as when it's played, and only so many are kept.
+    #[test]
+    fn a_sound_made_ready_is_the_same_sound() {
+        let c = Cue::StoreShown(3);
+        let plain = render(c, 0.0);
+        soon(vec![c]);
+        let t = std::time::Instant::now();
+        while !READY.lock().unwrap().iter().any(|r| r.0 == c) {
+            assert!(t.elapsed().as_secs() < 20, "it was never made");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(render(c, 0.0), plain);
+        soon((0..=255).filter(|n| n % 8 == 0).map(Cue::Peg).collect());
+        let t = std::time::Instant::now();
+        while READY.lock().unwrap().iter().any(|r| r.0 == c) && t.elapsed().as_secs() < 20 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(READY.lock().unwrap().len() <= KEPT_READY);
     }
 
     #[test]

@@ -136,6 +136,9 @@ impl CallCounters {
     }
 }
 
+/// What's said when a casino table's gone (closed while I was away, say).
+const TABLE_CLOSED: &str = "That table has closed: nobody had played at it or watched it for half an hour. Pick another, or make one.";
+
 pub struct Shared {
     /// This copy of the engine is a bot's ([`EngineOptions::bot`]).
     pub bot: bool,
@@ -1430,16 +1433,7 @@ impl Engine {
     /// its own (fresh from the system) to the round's shuffle, and remembers it to check the
     /// round when it's over.
     pub fn bj_bet(&self, key: &str, table: u64, chips: u64) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.poker_later(key, move |p| {
-            if let Some(b) = p.bj.as_mut().filter(|b| b.view.id == table) {
-                let round = b.view.round_no;
-                b.my_seeds.retain(|(r, _)| *r != round);
-                b.my_seeds.push((round, seed));
-            }
-        });
-        self.poker(key, pyr_poker::net::ToServer::BjBet { table, chips, seed });
+        self.table_bets(key, poker::SeedAt::Blackjack, table, None, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
     }
 
     /// Leaves the blackjack table I'm watching (standing up first if I'm sitting).
@@ -1450,44 +1444,34 @@ impl Engine {
     /// My bets at a craps table for roll `roll`, with this Pyr's own seed (fresh from the system)
     /// for the dice; the seed's remembered, to check the roll by, once the server's taken them.
     pub fn craps_bets(&self, key: &str, table: u64, roll: u64, bets: pyr_poker::casino::craps::Bets, ready: bool) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.table_bets(key, pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready }, move |p| {
-            if let Some(c) = p.craps.as_mut().filter(|c| c.view.id == table) {
-                c.my_seeds.retain(|(r, _)| *r != roll);
-                c.my_seeds.push((roll, seed));
-            }
-        });
+        self.table_bets(key, poker::SeedAt::Craps, table, Some(roll), |seed| pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready });
     }
 
     /// My bets at a baccarat table for coup `coup` (as `craps_bets`).
     pub fn bac_bets(&self, key: &str, table: u64, coup: u64, bets: pyr_poker::casino::baccarat::Bets, ready: bool) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.table_bets(key, pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready }, move |p| {
-            if let Some(b) = p.bac.as_mut().filter(|b| b.view.id == table) {
-                b.my_seeds.retain(|(r, _)| *r != coup);
-                b.my_seeds.push((coup, seed));
-            }
-        });
+        self.table_bets(key, poker::SeedAt::Baccarat, table, Some(coup), |seed| pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready });
     }
 
     /// My chips at a roulette table for spin `spin` (as `craps_bets`).
     pub fn rl_bets(&self, key: &str, table: u64, spin: u64, chips: Vec<pyr_poker::casino::roulette::Chip>, ready: bool) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.table_bets(key, pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready }, move |p| {
-            if let Some(b) = p.rl.as_mut().filter(|b| b.view.id == table) {
-                b.my_seeds.retain(|(r, _)| *r != spin);
-                b.my_seeds.push((spin, seed));
-            }
-        });
+        self.table_bets(key, poker::SeedAt::Roulette, table, Some(spin), |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
     }
 
-    /// Sends bets to a table; once they're taken, `taken` notes the seed sent with them.
-    fn table_bets(&self, key: &str, msg: pyr_poker::net::ToServer, taken: impl FnOnce(&mut poker::PokerState) + Send + 'static) {
+    /// Sends bets to a table, for `round` there (or the coming one), with a fresh seed of this Pyr's own; once they're
+    /// taken, the seed's noted with which bet it was of all sent (the answers may be noted in another order: see
+    /// [`poker::MySeeds`]).
+    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: Option<u64>, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
+        static SENT: AtomicU64 = AtomicU64::new(1);
+        if self.handle(key).is_none() {
+            // (Not inline: the app calls this while drawing, holding the state. As `poker`.)
+            self.poker_later(key, |p| p.error = Some("Not connected to that server right now.".into()));
+            return;
+        }
+        let mut seed = [0u8; 32];
+        let _ = getrandom::getrandom(&mut seed);
+        let nth = SENT.fetch_add(1, Ordering::Relaxed);
         let k = key.to_string();
-        self.request_then_or(key, Request::Poker { msg }, move |shared, r| {
+        self.request_then_or(key, Request::Poker { msg: bets(seed) }, move |shared, r| {
             {
                 let mut st = shared.state.write();
                 if let Some(s) = st.server_mut(&k) {
@@ -1497,8 +1481,9 @@ impl Engine {
                             if let Event::Poker { msg } = ev {
                                 let _ = s.poker.apply(msg, std::time::Instant::now());
                             }
-                            taken(&mut s.poker);
+                            s.poker.bet_taken(at, table, round, nth, seed);
                         }
+                        Err(e) if e.contains("that table has closed") => s.poker.error = Some(TABLE_CLOSED.into()),
                         Err(e) => s.poker.error = Some(e),
                     }
                 }
@@ -1511,15 +1496,7 @@ impl Engine {
     /// this Pyr adds a seed of its own (fresh from the system) to the hand's shuffle, and
     /// remembers it to check the hand when it's over.
     pub fn dom_ready(&self, key: &str, table: u64, chips: u64) {
-        let mut seed = [0u8; 32];
-        let _ = getrandom::getrandom(&mut seed);
-        self.table_bets(key, pyr_poker::net::ToServer::DomReady { table, chips, seed }, move |p| {
-            if let Some(d) = p.dom.as_mut().filter(|d| d.view.id == table) {
-                let round = d.view.round_no;
-                d.my_seeds.retain(|(r, _)| *r != round);
-                d.my_seeds.push((round, seed));
-            }
-        });
+        self.table_bets(key, poker::SeedAt::Domino, table, None, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
     }
 
     /// Leaves the dominó table I'm watching.
@@ -1588,7 +1565,7 @@ impl Engine {
                             if let Some(t) = about {
                                 s.poker.forget_table(t);
                             }
-                            s.poker.error = Some("That table has closed: nobody had played at it or watched it for half an hour. Pick another, or make one.".into());
+                            s.poker.error = Some(TABLE_CLOSED.into());
                         }
                         Err(e) => {
                             s.poker.casino.busy = false;

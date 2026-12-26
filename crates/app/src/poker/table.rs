@@ -751,12 +751,13 @@ impl PyrApp {
             super::felt::dusk(&p, full, lay.c);
         }
         self.table_top_bar(ui, s, t, top);
-        if self.poker.cloth.as_ref().is_none_or(|(id, _)| *id != felt_id) {
-            self.poker.cloth = Some((felt_id.clone(), super::felt::cloth_texture(ui.ctx(), &felt_id)));
+        if self.poker.cloth.as_ref().is_none_or(|c| c.id != felt_id) {
+            self.poker.cloth = Some(super::felt::Cloth::new(ui.ctx(), &felt_id));
         }
         self.dealer(ui, &lay, t);
-        if let Some((_, tex)) = &self.poker.cloth {
-            super::felt::table(&p, lay.c, lay.a, lay.b, tex);
+        if let Some(cloth) = &mut self.poker.cloth {
+            cloth.come();
+            super::felt::table(&p, lay.c, lay.a, lay.b, &cloth.tex);
             if let Some((y, high)) = print_at(&lay) {
                 super::felt::print(&p, pos2(lay.c.x, y), high, "PYR CASINO", &format!("{} · {}", s.name, v.rules.name()));
             }
@@ -1274,7 +1275,7 @@ impl PyrApp {
             if let Some(s) = since {
                 cards::lands(p, r, *c, s - 0.14);
             }
-            flip(p, r, *c, k, four, !best.is_empty() && !best.contains(c), "");
+            flip(p, r, *c, k, four, !best.is_empty() && !best.contains(c), "", 1.0);
         }
         // A prize box, for this hand's winner.
         if let Some(prize) = &v.prize {
@@ -1528,7 +1529,7 @@ impl PyrApp {
                 }
                 let r = target.translate((lay.deck() - target.center()) * (1.0 - ease(prog)));
                 match seat.cards.get(c) {
-                    Some(card) => flip(p, r, *card, shown_progress(t, i), self.poker.four_color, false, &seat.card_back),
+                    Some(card) => flip(p, r, *card, shown_progress(t, i), self.poker.four_color, false, &seat.card_back, spread / cw),
                     None => cards::back(p, r, &seat.card_back),
                 }
             }
@@ -1792,7 +1793,7 @@ impl PyrApp {
             // Turned over as it lands. (In the back I picked, now: the seat's own could be the
             // one I sat down with.)
             if peek {
-                flip(p, r, *card, ((prog - 0.6) / 0.4).clamp(0.0, 1.0), self.poker.four_color, seat.folded, "");
+                flip(p, r, *card, ((prog - 0.6) / 0.4).clamp(0.0, 1.0), self.poker.four_color, seat.folded, "", apart);
             } else {
                 cards::back(p, r, "");
             }
@@ -2668,20 +2669,22 @@ fn rabbit_card(p: &egui::Painter, r: Rect, card: Card, k: f32, four: bool) {
     p.rect_stroke(rr, round, Stroke::new(2.0f32, Color32::from_rgb(0x8c, 0xcc, 0xff)), StrokeKind::Inside);
 }
 
-fn flip(p: &egui::Painter, r: Rect, card: Card, k: f32, four: bool, dim: bool, back: &str) {
+/// A card turning over, `k` of the way. `seen`: how much of it there is to see before the next of its hand (all: 1).
+#[allow(clippy::too_many_arguments)]
+fn flip(p: &egui::Painter, r: Rect, card: Card, k: f32, four: bool, dim: bool, back: &str, seen: f32) {
     let k = k.clamp(0.0, 1.0);
     if k >= 1.0 {
-        cards::face(p, r, card, four, dim);
+        cards::face_seen(p, r, card, four, dim, seen);
         return;
     }
     // Squeezed to nothing at the halfway point.
     let w = (1.0 - 2.0 * k).abs();
     let rr = Rect::from_center_size(r.center(), vec2(r.width() * w.max(0.04), r.height()));
     if k < 0.5 {
-        cards::soon(p, r, card, four);
+        cards::soon_seen(p, r, card, four, seen);
         cards::back(p, rr, back);
     } else {
-        cards::face(p, rr, card, four, dim);
+        cards::face_seen(p, rr, card, four, dim, seen);
     }
 }
 

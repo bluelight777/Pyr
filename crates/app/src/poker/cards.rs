@@ -9,23 +9,65 @@ use pyr_poker::cards::Card;
 
 use crate::casino::chips;
 
-/// My deck: the back I picked, the four-color deck, and whether its faces are the classic ones (set as the casino's drawn, from
+/// The decks there are to see cards in. (It's what I see; the rest see their own.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Faces {
+    /// Made to be read (`sharp_deck`, 0.16.31): what everybody has till they pick another.
+    #[default]
+    Sharp,
+    /// As a printed deck has them (0.13.22's).
+    Classic,
+    /// The Four Houses (`deck`, 0.16.29's), for whoever's won them: [`HOUSES`].
+    Houses,
+}
+
+/// The look that's the Four Houses, among those there are to unlock (`pyr_poker::progress::COSMETICS`).
+pub const HOUSES: &str = "deck_houses";
+
+impl Faces {
+    pub const ALL: [Faces; 3] = [Faces::Sharp, Faces::Classic, Faces::Houses];
+
+    /// How it's kept in the settings. (Nothing written there was the Four Houses till 0.16.31, when it was everybody's: it's Sharp now.)
+    pub fn kept(self) -> &'static str {
+        match self {
+            Faces::Sharp => "",
+            Faces::Classic => "classic",
+            Faces::Houses => "houses",
+        }
+    }
+
+    pub fn from_kept(s: &str) -> Faces {
+        Faces::ALL.into_iter().find(|f| f.kept() == s).unwrap_or_default()
+    }
+
+    /// Whether it's mine to see cards in, by what I've unlocked where I'm playing.
+    pub fn mine(self, me: Option<&pyr_poker::net::RecordView>) -> bool {
+        self != Faces::Houses || me.is_some_and(|m| m.unlocked.iter().any(|u| u == HOUSES))
+    }
+
+    /// What I see cards in there: the one I picked, or Sharp till that's mine.
+    pub fn here(self, me: Option<&pyr_poker::net::RecordView>) -> Faces {
+        if self.mine(me) { self } else { Faces::Sharp }
+    }
+}
+
+/// My deck: the back I picked, the four-color deck, and its faces (set as the casino's drawn, from
 /// my record and settings). Cards that are nobody else's come in it: blackjack's and baccarat's,
 /// the shoes, and mine at a poker table; and I see every face in the one I picked.
-static MINE: Mutex<(String, bool, bool)> = Mutex::new((String::new(), false, false));
+static MINE: Mutex<(String, bool, Faces)> = Mutex::new((String::new(), false, Faces::Sharp));
 
-pub fn set_mine(back: &str, four: bool, classic: bool) {
+pub fn set_mine(back: &str, four: bool, faces: Faces) {
     if let Ok(mut m) = MINE.lock() {
         if m.0 != back {
             m.0 = back.to_string();
         }
-        (m.1, m.2) = (four, classic);
+        (m.1, m.2) = (four, faces);
     }
 }
 
-/// Whether I see the classic faces (0.13.22's), not the Four Houses' (`deck`).
-fn classic_faces() -> bool {
-    MINE.lock().map(|m| m.2).unwrap_or(false)
+/// The deck I see cards in.
+fn faces() -> Faces {
+    MINE.lock().map(|m| m.2).unwrap_or_default()
 }
 
 /// The back I picked (empty: Ember, everyone's first).
@@ -258,19 +300,42 @@ fn pip_spots(rank: u8) -> &'static [(f32, f32)] {
 
 /// A card face up in `r` (about 5:7), of the deck I see. `dim`: not part of the winning hand, or folded.
 pub fn face(p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
-    if classic_faces() { classic(p, r, card, four, dim) } else { super::deck::face(p, r, card, four, dim) }
+    of(faces(), p, r, card, four, dim)
+}
+
+/// A card face up in `r`, of one of the decks.
+pub fn of(faces: Faces, p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
+    match faces {
+        Faces::Sharp => super::sharp_deck::face(p, r, card, four, dim),
+        Faces::Classic => classic(p, r, card, four, dim),
+        Faces::Houses => super::deck::face(p, r, card, four, dim),
+    }
+}
+
+/// The same, of one of a hand's that lie on each other: `seen` of it (its share across, from its left) is what there is to see before the next.
+pub fn face_seen(p: &Painter, r: Rect, card: Card, four: bool, dim: bool, seen: f32) {
+    match faces() {
+        Faces::Sharp => super::sharp_deck::face_seen(p, r, card, four, dim, seen),
+        other => of(other, p, r, card, four, dim),
+    }
 }
 
 /// It'll be face up in `r` in a moment (it's on its way, or turning over): its pictures are made ready.
 pub fn soon(p: &Painter, r: Rect, card: Card, four: bool) {
-    if !classic_faces() {
-        super::deck::soon(p, r, card, four);
+    soon_seen(p, r, card, four, 1.0);
+}
+
+pub fn soon_seen(p: &Painter, r: Rect, card: Card, four: bool, seen: f32) {
+    match faces() {
+        Faces::Sharp => super::sharp_deck::soon(p, r, card, four, seen),
+        Faces::Classic => {}
+        Faces::Houses => super::deck::soon(p, r, card, four),
     }
 }
 
 /// It came up on the board in `r`, `t` seconds ago: what's behind it for a moment, if it's a royal or an ace.
 pub fn lands(p: &Painter, r: Rect, card: Card, t: f32) {
-    if !classic_faces() {
+    if faces() != Faces::Classic {
         super::deck::lands(p, r, card, t);
     }
 }
@@ -632,7 +697,7 @@ mod tests {
         }
         assert_eq!(back_art("back_ember"), "card-back-ember");
         assert_eq!(back_art("back_jade"), "card-back-jade");
-        set_mine("back_midnight", true, false);
+        set_mine("back_midnight", true, Faces::Sharp);
         assert_eq!((my_back(), four()), ("back_midnight".to_string(), true));
         // Every court card has its figure.
         for rank in 9..=11u8 {

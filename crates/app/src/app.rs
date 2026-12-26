@@ -1844,7 +1844,7 @@ impl eframe::App for PyrApp {
             }
             if self.poker.casino.deck_set.is_none() {
                 let settings = &engine.state().settings;
-                (self.poker.four_color, self.poker.classic_cards) = (settings.four_color, settings.card_faces == "classic");
+                (self.poker.four_color, self.poker.faces) = (settings.four_color, crate::poker::cards::Faces::from_kept(&settings.card_faces));
             }
             self.ui.youtube_previews = engine.state().settings.youtube_previews;
             self.ui.link_previews = engine.state().settings.link_previews;
@@ -2265,9 +2265,9 @@ impl eframe::App for PyrApp {
             let settings = self.engine.state().settings.clone();
             self.engine.update_settings(pyr_engine::config::Settings { casino_size, ..settings });
         }
-        if let Some((four_color, classic)) = self.poker.casino.deck_set.take() {
+        if let Some((four_color, faces)) = self.poker.casino.deck_set.take() {
             let settings = self.engine.state().settings.clone();
-            self.engine.update_settings(pyr_engine::config::Settings { four_color, card_faces: if classic { "classic".into() } else { String::new() }, ..settings });
+            self.engine.update_settings(pyr_engine::config::Settings { four_color, card_faces: faces.kept().into(), ..settings });
         }
         crate::watchdog::step("in a file dialog");
         crate::images::run_wanted_dialog();

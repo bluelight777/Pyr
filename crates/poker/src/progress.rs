@@ -80,13 +80,16 @@ pub struct Record {
     /// it was. An older Pyr's server keeps it in `extra`.)
     #[serde(skip_serializing_if = "String::is_empty")]
     pub avatar: String,
-    /// Their fire and their light (0.16.31), if they've picked any; and what they have of the store's.
+    /// Their fire and their light (0.16.32), if they've picked any; and what they have of the store's.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub fire: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub light: String,
     #[serde(skip_serializing_if = "crate::store::Purse::is_empty")]
     pub store: crate::store::Purse,
+    /// The suits they've won a hand with a flush in (0.16.31; a bit each: clubs, diamonds, hearts, spades). All four, and the Four Houses' deck is theirs.
+    #[serde(skip_serializing_if = "none")]
+    pub flushes: u8,
     /// What a record holds that this Pyr doesn't know (a newer server's): kept as it is and
     /// written back with the rest, so a server moved onto this Pyr loses none of it.
     #[serde(flatten, skip_serializing_if = "serde_json::Map::is_empty")]
@@ -351,6 +354,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
     Achievement { id: "quads", name: "Four of a Kind", about: "Win with four of a kind.", xp: 300 },
     Achievement { id: "straight_flush", name: "Straight Flush", about: "Win with a straight flush.", xp: 600 },
     Achievement { id: "royal", name: "Royalty", about: "Win with a royal flush.", xp: 1500 },
+    Achievement { id: "four_houses", name: "The Four Houses", about: "Win with a flush in every suit.", xp: 1_000 },
     Achievement { id: "big_pot", name: "High Roller", about: "Win a pot of 100 big blinds or more.", xp: 250 },
     Achievement { id: "bluff", name: "Poker Face", about: "Bet the river and win without showing.", xp: 200 },
     Achievement { id: "all_in_win", name: "All In", about: "Go all-in and win.", xp: 150 },
@@ -429,10 +433,12 @@ pub enum Kind {
     Felt,
     Chips,
     Frame,
-    /// The fire when they're all in (0.16.31).
+    /// The fire when they're all in (0.16.32).
     Fire,
     /// The light on them as they win.
     Light,
+    /// The faces on the cards (0.16.31). It's what whoever has it sees them in, so it's their own Pyr that's told which (its settings).
+    Deck,
 }
 
 pub struct Cosmetic {
@@ -473,6 +479,8 @@ pub const COSMETICS: &[Cosmetic] = &[
     Cosmetic { id: "felt_blaze", kind: Kind::Felt, name: "Blaze", unlock: Unlock::Level(30) },
     Cosmetic { id: "felt_wildfire", kind: Kind::Felt, name: "Wildfire", unlock: Unlock::Level(50) },
     Cosmetic { id: "felt_starfire", kind: Kind::Felt, name: "Starfire", unlock: Unlock::Level(80) },
+    // (Blue, Dec 25, of the faces everybody had had for a day: "I want them as a deck I can earn/buy".)
+    Cosmetic { id: "deck_houses", kind: Kind::Deck, name: "The Four Houses", unlock: Unlock::Achievement("four_houses") },
     // Prize boxes' and Game Masters' own.
     Cosmetic { id: "back_inferno", kind: Kind::CardBack, name: "Inferno", unlock: Unlock::Prize },
     Cosmetic { id: "back_aurora", kind: Kind::CardBack, name: "Aurora", unlock: Unlock::Prize },
@@ -480,7 +488,7 @@ pub const COSMETICS: &[Cosmetic] = &[
     Cosmetic { id: "felt_blackgold", kind: Kind::Felt, name: "Black & Gold", unlock: Unlock::Prize },
     Cosmetic { id: "frame_ember", kind: Kind::Frame, name: "Ember Crown", unlock: Unlock::Prize },
     Cosmetic { id: "frame_diamond", kind: Kind::Frame, name: "Diamond", unlock: Unlock::Prize },
-    // The fires and the lights everybody has (0.16.31); and what the store has of each kind (how seldom each is: `store::WARES`).
+    // The fires and the lights everybody has (0.16.32); and what the store has of each kind (how seldom each is: `store::WARES`).
     Cosmetic { id: "fire_ember", kind: Kind::Fire, name: "Ember", unlock: Unlock::Always },
     Cosmetic { id: "fire_azure", kind: Kind::Fire, name: "Azure", unlock: Unlock::Store },
     Cosmetic { id: "fire_witch", kind: Kind::Fire, name: "Witchfire", unlock: Unlock::Store },
@@ -521,6 +529,8 @@ pub struct HandResult {
     pub showdown: bool,
     /// Their hand at the showdown (eval number and category), if shown.
     pub shown: Option<(u32, Category, String)>,
+    /// The suit it's a flush of (a straight or a royal one too), if it's one.
+    pub flush: Option<u8>,
     pub went_all_in: bool,
     /// They bet or raised the river and won with nobody calling.
     pub river_bluff: bool,
@@ -881,6 +891,12 @@ pub fn apply(rec: &mut Record, h: &HandResult, big_blind: u64, beat_shark: bool,
         if let Some(id) = id {
             earn(id, rec, &mut g);
         }
+        if let Some(suit) = h.flush.filter(|s| *s < 4) {
+            rec.flushes |= 1 << suit;
+            if rec.flushes == EVERY_SUIT {
+                earn("four_houses", rec, &mut g);
+            }
+        }
     }
     if net_won && h.won >= 100 * big_blind {
         earn("big_pot", rec, &mut g);
@@ -918,6 +934,13 @@ pub fn apply(rec: &mut Record, h: &HandResult, big_blind: u64, beat_shark: bool,
     );
     rec.gain(played + achieved + missions, &mut g);
     g
+}
+
+/// Every suit there is ([`Record::flushes`]).
+pub const EVERY_SUIT: u8 = 0b1111;
+
+fn none(n: &u8) -> bool {
+    *n == 0
 }
 
 /// The daily streak achievement (checked when the gift is taken).
@@ -1042,6 +1065,31 @@ mod tests {
         let g = apply_casino(&mut rec, &ball(8), 20_768);
         assert!(g.new_achievements.contains(&"edge_of_the_board"));
         assert_eq!(rec.casino.get("plinko").map(|c| c.rounds), Some(2));
+    }
+
+    /// The Four Houses' deck: won with a flush in every suit, each once, in any order; a flush that loses is none, nor is another in a suit that's been
+    /// had. (And a record with none is written as it was before there was any such thing.)
+    #[test]
+    fn a_flush_in_every_suit_wins_the_four_houses() {
+        let won = |suit: u8, cat: Category, chips: u64| HandResult { played: true, showdown: true, won: chips, put_in: 100, shown: Some((5 << 20, cat, "a flush".into())), flush: Some(suit), ..Default::default() };
+        let mut rec = Record::default();
+        let has = |rec: &Record| rec.unlocked().iter().any(|c| c.id == "deck_houses");
+        assert!(!serde_json::to_string(&rec).unwrap().contains("flushes"));
+        for (suit, cat, chips, had) in [(3, Category::Flush, 0, 0b0000), (3, Category::Flush, 300, 0b1000), (3, Category::Flush, 300, 0b1000), (0, Category::StraightFlush, 300, 0b1001), (2, Category::Flush, 300, 0b1101)] {
+            let g = apply(&mut rec, &won(suit, cat, chips), 20, false, 1);
+            assert_eq!(rec.flushes, had);
+            assert!(!has(&rec) && !g.new_achievements.contains(&"four_houses"));
+        }
+        // (Any other hand's nothing to it.)
+        apply(&mut rec, &HandResult { flush: None, ..won(1, Category::FullHouse, 300) }, 20, false, 1);
+        assert_eq!(rec.flushes, 0b1101);
+        let g = apply(&mut rec, &won(1, Category::Flush, 300), 20, false, 1);
+        assert!(has(&rec) && g.new_achievements.contains(&"four_houses"), "{g:?}");
+        let again: Record = serde_json::from_str(&serde_json::to_string(&rec).unwrap()).unwrap();
+        assert_eq!(again.flushes, EVERY_SUIT);
+        // A Game Master can give them too.
+        let given = Record { gifts: ["deck_houses".to_string()].into(), ..Record::default() };
+        assert!(has(&given));
     }
 
     /// The weekly VIP bonus: 20% of last week's Ember Back once the week turns, from Ember tier

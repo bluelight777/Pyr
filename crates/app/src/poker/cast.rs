@@ -17,7 +17,7 @@ use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::avatars::{self, Avatar, SETS, WORLD};
 use pyr_poker::bots::Level;
-use pyr_poker::net::{SeatView, ToServer};
+use pyr_poker::net::{SeatView, TableId, ToServer};
 
 use crate::app::PyrApp;
 use super::looks::{self, flames, hash, sm};
@@ -532,6 +532,15 @@ pub struct Cast {
     pub one: Option<One>,
     /// Which were asked to be played as, until the server's said so.
     asked: Option<(String, Instant)>,
+}
+
+impl Cast {
+    /// A table that's come by itself under either window (a tournament starts, or moves me) isn't left waiting behind it: my clock's running there.
+    pub fn give_way(&mut self, was: Option<TableId>, is: Option<TableId>) {
+        if is.is_some() && is != was {
+            (self.one, self.all) = (None, false);
+        }
+    }
 }
 
 /// One of them, being looked at.
@@ -1049,6 +1058,17 @@ mod tests {
         assert!(not_yet("The Tavern", "", true).starts_with("The Tavern is still on an older Pyr."));
         // (Nothing's said of its Pyr before it's told me of myself.)
         assert_eq!(not_yet("The Tavern", "0.16.29", false), "Asking the server…");
+    }
+
+    /// "Who are you tonight?" (and somebody being looked at) gives way to a table that's come by itself; at the table I'm at, or with none, it stays.
+    #[test]
+    fn a_table_that_comes_by_itself_is_seen() {
+        let open = || Cast { all: true, one: Some(One::new(&avatars::ALL[0], None)), asked: None };
+        for (was, is, stays) in [(None, None, true), (Some(4), Some(4), true), (Some(4), None, true), (None, Some(4), false), (Some(4), Some(7), false)] {
+            let mut c = open();
+            c.give_way(was, is);
+            assert_eq!((c.all, c.one.is_some()), (stays, stays), "{was:?} to {is:?}");
+        }
     }
 
     /// Everybody's picture is there, whole, and what a seat and the dealer's place make of it holds a face: something solid at the ring's

@@ -269,8 +269,8 @@ pub struct CasinoUi {
     pub recent_set: Option<Vec<String>>,
     /// The size picked for it, to be kept once the frame's over; and whether the way to pick one is open.
     pub size_set: Option<u16>,
-    /// The deck I see, picked just now (the four-color one, the classic faces): kept in the settings once the frame's over.
-    pub deck_set: Option<(bool, bool)>,
+    /// The deck I see, picked just now (the four-color one, its faces): kept in the settings once the frame's over.
+    pub deck_set: Option<(bool, crate::poker::cards::Faces)>,
     pub size_menu: bool,
     /// The way to pick how many games there are at once is open; how many were picked, till the frame's over; the house's word for the round this page last
     /// asked for; and one it's to ask for as soon as there's a word for it (`split`).

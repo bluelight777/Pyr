@@ -810,3 +810,71 @@ fn tables_beside_each_other_have_people_of_their_own() {
     }
     assert!(r.table.seats.iter().flatten().all(|s| s.name != "Bot"));
 }
+
+/// Whoever has a flush at the end has the suit it's of beside it, whatever the rest of their cards are, and nobody else has any (the Four Houses' deck is won
+/// with one in every suit): at Hold'em the best five of seven, at Omaha two of their own and three of the board's.
+#[test]
+fn a_flush_says_which_suit_it_is() {
+    for rules in [Rules::holdem(5, 10, 6), Rules { variant: Variant::Omaha, ..Rules::holdem(5, 10, 6) }] {
+        let omaha = matches!(rules.variant, Variant::Omaha);
+        let mut r = Room::new(1, "Test", "alice", rules, BuyIn::default()).unwrap();
+        let mut rng = Stream::new(seed_from(31));
+        r.sit("alice", "Alice", 0, 2_000, Look::default(), 0).unwrap();
+        r.sit("bob", "Bob", 2, 2_000, Look::default(), 0).unwrap();
+        let (mut now, mut board, mut shown) = (0u64, Vec::new(), HashMap::new());
+        let (mut suits, mut flushes, mut others) = (BTreeSet::new(), 0, 0);
+        while suits.len() < 4 || flushes < 12 || others < 60 {
+            assert!(now < 40_000_000, "{flushes} flushes in {suits:?}, {others} others");
+            let mut outs = vec![r.tick(now, &mut rng)];
+            // (Everybody stays to the end.)
+            if let Some(seat) = r.table.hand.as_ref().and_then(|h| h.to_act)
+                && let Some(uid) = r.uid_at(seat).map(|s| s.to_string())
+                && let Some(l) = r.table.legal(seat)
+            {
+                let hand = r.table.hand.as_ref().unwrap().number;
+                outs.push(r.act(&uid, hand, if l.can_check { Action::Check } else { Action::Call }, now).unwrap());
+            }
+            for out in outs {
+                for (_, m) in &out.msgs {
+                    match m {
+                        ToApp::Event { event: Event::HandStarted { .. }, .. } => (board, shown) = (Vec::new(), HashMap::new()),
+                        ToApp::Event { event: Event::Street { board: b, .. }, .. } => board = b.clone(),
+                        ToApp::Event { event: Event::Shown { seat, cards, .. }, .. } => {
+                            shown.insert(*seat, cards.clone());
+                        }
+                        _ => {}
+                    }
+                }
+                for e in &out.effects {
+                    let Effect::Hand { uid, result, .. } = e else { continue };
+                    let Some((_, cat, _)) = &result.shown else { continue };
+                    let hole = &shown[&if uid == "alice" { 0 } else { 2 }];
+                    let of = |cards: &[Card], s: u8| cards.iter().filter(|c| c.suit() == s).count();
+                    match result.flush {
+                        Some(s) => {
+                            assert!(matches!(cat, eval::Category::Flush | eval::Category::StraightFlush), "{cat:?}");
+                            let there = if omaha { of(hole, s) >= 2 && of(&board, s) >= 3 } else { of(hole, s) + of(&board, s) >= 5 };
+                            assert!(there, "{s}: {hole:?} on {board:?}");
+                            suits.insert(s);
+                            flushes += 1;
+                        }
+                        None => {
+                            assert!(!matches!(cat, eval::Category::Flush | eval::Category::StraightFlush));
+                            others += 1;
+                        }
+                    }
+                }
+            }
+            // (Chips to go on with, whoever's had the luck.)
+            for seat in [0, 2] {
+                if let Some(Some(s)) = r.table.seats.get_mut(seat)
+                    && r.table.hand.is_none()
+                    && s.stack < 500
+                {
+                    s.stack = 2_000;
+                }
+            }
+            now += 250;
+        }
+    }
+}
