@@ -1146,9 +1146,13 @@ impl Room {
             };
             Some((v.0, v.category(), v.describe()))
         };
-        // (The suit it's a flush of: all five cards are, of the five that count.)
+        // (The suit it's a flush of: all five cards are, of the five that count. A pot that's won with one is, too, when everybody folds to it before
+        // the river.)
         let flush = |seat: usize, r: &progress::HandResult| {
-            r.shown.as_ref().filter(|s| matches!(s.1, eval::Category::Flush | eval::Category::StraightFlush))?;
+            let made = r.shown.clone().or_else(|| if r.won > 0 && board_final.len() >= 3 { values(seat) } else { None })?;
+            if !matches!(made.1, eval::Category::Flush | eval::Category::StraightFlush) {
+                return None;
+            }
             let h = holes.get(&seat)?;
             let five = match rules.variant {
                 Variant::Holdem => eval::best_five(&[h.as_slice(), &board_final].concat()).1,

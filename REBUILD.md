@@ -780,12 +780,23 @@ only the first time, and adds to the Keeper's list after.
     (`cards::Faces`, kept in the settings: which deck I see cards in is my own Pyr's business). The Looks page has the three of them, with the four suits lit
     as they're won.
   - Its pictures: `rebuild/tools/cards/sharp` (from the Four Houses' own paintings; nothing new was generated).
+  - What an outside reader found in it: every jack, queen and king had the white that's round its letter all on one side (a sheet of thirteen ranks isn't a whole
+    number of points to a rank, and it was cut as if it were: `sharp::part`; the Four Houses' sheets too, by less); a royal was a white card till its
+    pictures were made; in Omaha, on a small page, a tenth to a third of a rank was under the next card (`cards::face_seen`). And a pot won with a flush that
+    everybody folded to before the river didn't count for the Four Houses, whose words are "Win a pot with a flush": it does.
 - **Gary the Shark**, from the land Down Under (`avatars`, key "shark" as ever). Blue: "name him Gary the Shark, make him come from the land Down Under".
 - **A fair round was called wrong** (`poker::MySeeds`): "⚠ 1 round didn't check out", "Roulette table: spin 2: my Pyr's seed wasn't used", after five chips put
   down in a second. Every bet goes with a seed of my Pyr's own and the round's to have the last one the house took; but the answers to bets are taken in by
-  tasks of their own, so they could be noted in another order than they were sent, and after the round had been shown. They're numbered as they're sent now, and
-  a round without the seed I have for it has three seconds for the rest to be noted before it's called wrong. Roulette, craps, baccarat and dominó; and
-  blackjack, which noted a bet's seed before the house had said yes to it: a second click on Bet, refused, did it every time. Older than this version.
+  tasks of their own, so they could be noted in another order than they were sent, and after the round had been shown. Each bet's noted as it's sent now, with
+  what the house says of it when it does, and a round that's shown without my last one's seed has three seconds for the answers to come in. Roulette, craps,
+  baccarat and dominó; and blackjack, which noted a bet's seed whatever the house said of it: a second click on Bet, refused, did it every time. Older
+  than this version.
+  - (The first try at it, never out, noted a seed with the house's answer. An outside reader: so the house said when I had one. It could spin with an older
+    seed of mine and say it had taken my last bet after the spin was shown, or never, and be called fair: `a_house_that_picks_its_seed_is_found_out` is every
+    order of that. The seeds are kept by table now, not with its page: a round still waiting for its answers was let off when I left its table, or
+    when the house dropped the connection.)
+- Dominó, each for themselves: "Deal me in" pressed just as the others were dealt put my chips up for a hand I wasn't in, and they were gone when it was
+  over (`DomRoom::ready`; as old as the table). It's refused then, before anything's taken. And my seed is looked for in a hand I stood up from.
 - Pyr Sevens' Play Feature and Fairness have a place of their own on a narrow page (`slots::beside_it`): Fairness lay over "Line bet" on half of one. The words
   under a Sit & Go that's filling are on the dark, not on the picture's cards.
 

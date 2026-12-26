@@ -45,8 +45,8 @@ const IN_CELL: f32 = 0.268 / CELL;
 fn corner(px: f32, seen: f32) -> f32 {
     egui::remap_clamp(px, 56.0..=96.0, 1.5..=1.0).min((seen - 0.02 - FROM.x) / (WIDEST - FROM.x)).max(0.8)
 }
-/// Where the widest rank there is (the queen's) ends on a card, its corner its own size.
-const WIDEST: f32 = 0.397;
+/// Where the widest rank there is ends on a card, its corner its own size.
+const WIDEST: f32 = 0.382;
 const ALONE: f32 = 1.06;
 
 /// What a card's made of. (Suits are clubs, diamonds, hearts, spades; ranks from the 2. `four`: clubs are green and diamonds blue.)
@@ -111,12 +111,13 @@ fn pip(on: Rect, (x, y): (f32, f32), size: f32) -> Rect {
 }
 
 /// Beside a corner that's `grown`, on a card with no room for pips: its suit once more at the foot, as big as there's room for there. (The other of the two
-/// looks he had to pick from: "A is easy to read, I like that".)
-fn beside(on: Rect, grown: f32) -> Rect {
-    const RIGHT: f32 = 0.935;
-    let size = RIGHT - (FROM.x + (WIDEST - FROM.x) * grown + 0.02);
-    let c = pos2(RIGHT - size / 2.0, 1.4 - (1.0 - RIGHT) - size / 2.0);
-    Rect::from_center_size(on.min + c.to_vec2() * on.width(), Vec2::splat(size / IN_CELL * on.width()))
+/// looks he had to pick from: "A is easy to read, I like that".) All of it's in the `seen` of the card there is to see; where that's too little for it, there's none.
+fn beside(on: Rect, grown: f32, seen: f32) -> Option<Rect> {
+    const EDGE: f32 = 0.065;
+    let right = (1.0 - EDGE).min(seen - 0.04);
+    let size = right - (FROM.x + (WIDEST - FROM.x) * grown + 0.02);
+    let c = pos2(right - size / 2.0, 1.4 - EDGE - size / 2.0);
+    (size >= 0.19).then(|| Rect::from_center_size(on.min + c.to_vec2() * on.width(), Vec2::splat(size / IN_CELL * on.width())))
 }
 
 /// A place on a card (in shares of its width) that's `grown` times its size, on one that's in `on`.
@@ -132,10 +133,10 @@ fn round_the_other_way(on: Rect, q: Rect) -> Rect {
 }
 
 /// Has a card's pictures made that'll be shown in `r` soon (it's still turning over, or on its way): there at once when it's seen.
-pub fn soon(p: &Painter, r: Rect, card: Card, four: bool, seen: f32) {
+pub fn soon(p: &Painter, r: Rect, card: Card, four: bool, seen: (f32, f32)) {
     let (on, _) = whole(r);
     let it = pieces(card, four);
-    let grown = corner(on.width() * p.ctx().pixels_per_point(), seen);
+    let grown = corner(on.width() * p.ctx().pixels_per_point(), seen.0);
     let middle = (0.5, 0.5);
     let _ = sharp::tex(p, if grown > ALONE && !it.royal { "sharp-blank" } else { it.ground }, (0, 1), on, middle);
     let _ = sharp::tex(p, it.ranks, (card.rank() as u32, 13), at(on, RANK, grown), middle);
@@ -144,7 +145,7 @@ pub fn soon(p: &Painter, r: Rect, card: Card, four: bool, seen: f32) {
         let _ = sharp::tex(p, "sharp-ranks-edge", (card.rank() as u32 - 9, 3), at(on, RANK, grown), middle);
         let _ = sharp::tex(p, "sharp-suits-edge", (SHAPES[card.suit() as usize & 3], 4), at(on, SUIT, grown), middle);
     } else if grown > ALONE {
-        let _ = sharp::tex(p, "sharp-suits", (it.suit, 6), beside(on, grown), middle);
+        let _ = beside(on, grown, seen.1).and_then(|there| sharp::tex(p, "sharp-suits", (it.suit, 6), there, middle));
     } else if card.rank() < 9 {
         let _ = sharp::tex(p, "sharp-suits", (it.suit, 6), pip(on, (0.5, 0.5), pips(card.rank()).1), middle);
     }
@@ -165,11 +166,11 @@ enum Way {
 
 /// A card face up in `r`. `dim`: not part of the winning hand, or folded.
 pub fn face(p: &Painter, r: Rect, card: Card, four: bool, dim: bool) {
-    face_seen(p, r, card, four, dim, 1.0);
+    face_seen(p, r, card, four, dim, (1.0, 1.0));
 }
 
 /// The same, one of a hand's that lie on each other (`cards::face_seen`).
-pub fn face_seen(p: &Painter, r: Rect, card: Card, four: bool, dim: bool, seen: f32) {
+pub fn face_seen(p: &Painter, r: Rect, card: Card, four: bool, dim: bool, seen: (f32, f32)) {
     let (on, turning) = whole(r);
     let w = on.width();
     let round = CornerRadius::same((r.width().min(w) * ROUND).round() as u8);
@@ -194,7 +195,7 @@ pub fn face_seen(p: &Painter, r: Rect, card: Card, four: bool, dim: bool, seen: 
         true
     };
     let ink = cards::suit_color(card.suit(), four);
-    let grown = corner(w * p.ctx().pixels_per_point(), seen);
+    let grown = corner(w * p.ctx().pixels_per_point(), seen.0);
     let alone = grown > ALONE;
     if !put(if alone && !it.royal { "sharp-blank" } else { it.ground }, (0, 1), if turning { on } else { r }, Way::Up) {
         // (Its picture's still being made: a plain card meanwhile.)
@@ -202,14 +203,25 @@ pub fn face_seen(p: &Painter, r: Rect, card: Card, four: bool, dim: bool, seen: 
         p.rect_stroke(r.shrink(GOLD_IN * w), round, egui::Stroke::new(GOLD_WIDE * w * k.max(0.4), GOLD), egui::StrokeKind::Inside);
     }
     let (rank, suit) = (at(on, RANK, grown), at(on, SUIT, grown));
+    // (What it is can be read from the first, its pictures made or not: a royal was a white card till they were.)
+    let put_suit = |there: Rect, way: Way| {
+        if !put("sharp-suits", (it.suit, 6), there, way) && !turning && way == Way::Up {
+            cards::suit(p, Rect::from_center_size(there.center(), there.size() * IN_CELL), card.suit(), ink);
+        }
+    };
+    let put_rank = |there: Rect, way: Way| {
+        if !put(it.ranks, (card.rank() as u32, 13), there, way) && !turning && way == Way::Up {
+            p.text(there.center(), Align2::CENTER_CENTER, cards::rank_text(card.rank()), crate::theme::display_font("archivo-black", 0.42 * w * grown), ink);
+        }
+    };
     if it.royal {
         // (White round both of them before either's drawn: they're over somebody.)
         let ways = [Some((rank, suit, Way::Up)), (!alone).then(|| (round_the_other_way(on, rank), round_the_other_way(on, suit), Way::Round))];
         for (rank, suit, way) in ways.into_iter().flatten() {
             put("sharp-ranks-edge", (card.rank() as u32 - 9, 3), rank, way);
             put("sharp-suits-edge", (SHAPES[card.suit() as usize & 3], 4), suit, way);
-            put("sharp-suits", (it.suit, 6), suit, way);
-            put(it.ranks, (card.rank() as u32, 13), rank, way);
+            put_suit(suit, way);
+            put_rank(rank, way);
         }
     } else if card.rank() < 9 && !alone {
         let (spots, size) = pips(card.rank());
@@ -221,15 +233,11 @@ pub fn face_seen(p: &Painter, r: Rect, card: Card, four: bool, dim: bool, seen: 
         }
     }
     if !it.royal {
-        if alone {
-            put("sharp-suits", (it.suit, 6), beside(on, grown), Way::Up);
+        if alone && let Some(there) = beside(on, grown, seen.1) {
+            put("sharp-suits", (it.suit, 6), there, Way::Up);
         }
-        if !put("sharp-suits", (it.suit, 6), suit, Way::Up) && !turning {
-            cards::suit(p, Rect::from_center_size(suit.center(), suit.size() * IN_CELL), card.suit(), ink);
-        }
-        if !put(it.ranks, (card.rank() as u32, 13), rank, Way::Up) && !turning {
-            p.text(rank.center(), Align2::CENTER_CENTER, cards::rank_text(card.rank()), crate::theme::display_font("archivo-black", 0.42 * w * grown), ink);
-        }
+        put_suit(suit, Way::Up);
+        put_rank(rank, Way::Up);
     }
     if dim {
         p.rect_filled(r, round, Color32::from_black_alpha(125));
@@ -270,11 +278,11 @@ mod tests {
 
     /// What's solid of the `which`th of `of` side by side in a picture: its ink, in the middle, and the box it fills (shares of its cell).
     fn ink_of(all: &image::RgbaImage, which: u32, of: u32) -> ([f32; 3], Rect) {
-        let wide = all.width() / of;
+        let (left, wide) = sharp::part(all.width(), (which, of));
         let (mut sum, mut n, mut min, mut max) = ([0f32; 3], 0f32, pos2(1.0, 1.0), pos2(0.0, 0.0));
         for y in 0..all.height() {
             for x in 0..wide {
-                let c = all.get_pixel(which * wide + x, y);
+                let c = all.get_pixel(left + x, y);
                 if c[3] > 200 {
                     let q = pos2(x as f32 / wide as f32, y as f32 / all.height() as f32);
                     (min, max) = (min.min(q), max.max(q));
@@ -316,12 +324,12 @@ mod tests {
                     continue;
                 }
             };
-            let wide = im.width() / of;
             for which in 0..of {
                 ink_of(&im, which, of);
+                let (left, wide) = sharp::part(im.width(), (which, of));
                 for y in 0..im.height() {
                     for x in [0, wide - 1] {
-                        assert!(im.get_pixel(which * wide + x, y)[3] < 90, "{name} {which} runs into its neighbour");
+                        assert!(im.get_pixel(left + x, y)[3] < 90, "{name} {which} runs into its neighbour");
                     }
                 }
             }
@@ -400,12 +408,33 @@ mod tests {
             assert!(grown > ALONE, "{px}");
             for suit in 0..4 {
                 let ink = ink_of(&suits, suit, 6).1;
-                let (foot, s) = (solid(beside(on, grown), ink), solid(at(on, SUIT, grown), ink));
+                let (foot, s) = (solid(beside(on, grown, 1.0).unwrap(), ink), solid(at(on, SUIT, grown), ink));
                 assert!(!foot.expand(0.01).intersects(s) && on.shrink(GOLD_IN + GOLD_WIDE + 0.012).contains_rect(foot), "{px} {suit}: {foot:?} {s:?}");
                 assert!(foot.height() > 0.30, "{px} {suit}: {foot:?}");
+                // (Under the next card of its hand by so much: it's in what there is to see, or it isn't there.)
+                for seen in [0.42, 0.55, 0.72, 0.8] {
+                    let there = beside(on, corner(px as f32, seen), seen).map(|r| solid(r, ink));
+                    assert!(there.is_none_or(|f| f.right() < seen - 0.02 && f.height() > 0.15 && !f.expand(0.01).intersects(solid(at(on, SUIT, corner(px as f32, seen)), ink))), "{px} {suit} {seen}: {there:?}");
+                    assert_eq!(there.is_none(), seen < 0.6, "{px} {seen}");
+                }
                 for rank in (0..9).chain([12]) {
                     assert!(!foot.expand(0.01).intersects(solid(at(on, RANK, grown), ink_of(&ranks, rank, 13).1)), "{px} {suit} {rank}");
                 }
+            }
+        }
+    }
+
+    /// A royal's letter and its suit are in the middle of their own white, over whoever's under them. (The sheets' cells aren't a whole number of points wide,
+    /// and cut as if they were, the K's white was all to its left.)
+    #[test]
+    fn a_royals_corner_is_on_its_own_white() {
+        for (inks, edges, of, pairs) in [("sharp-ranks-black", "sharp-ranks-edge", (13, 3), &[(9, 0), (10, 1), (11, 2)][..]), ("sharp-suits", "sharp-suits-edge", (6, 4), &[(0, 0), (1, 1), (2, 2), (3, 3), (4, 1), (5, 3)])] {
+            let (inks, edges) = (picture(inks), picture(edges));
+            for &(i, e) in pairs {
+                let (ink, white) = (ink_of(&inks, i, of.0).1, ink_of(&edges, e, of.1).1);
+                let (left, right) = (ink.left() - white.left(), white.right() - ink.right());
+                assert!(left > 0.012 && right > 0.012, "{i}: {left} of white to its left, {right} to its right");
+                assert!((left - right).abs() < 0.012, "{i}: {left} of white to its left, {right} to its right");
             }
         }
     }

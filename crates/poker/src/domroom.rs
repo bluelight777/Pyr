@@ -393,6 +393,10 @@ impl DomRoom {
         if self.in_hand(seat) {
             return Err("you're in the hand being played".into());
         }
+        // (Asked for just as the others were dealt: what I put up went with their hand when it was over, and I hadn't been in it. 0.16.31.)
+        if matches!(self.stage, Stage::Playing { .. }) {
+            return Err("the tiles were dealt just then: you can be dealt in when this hand's over".into());
+        }
         let (lo, hi) = self.cover_range();
         if chips < lo || chips > hi {
             return Err(format!("this table's ante is {}; put up {} to {}", self.ante, lo, hi));
@@ -811,6 +815,35 @@ mod tests {
         assert_eq!(pay.paid, res.paid);
         assert_eq!(rec.seeds.len(), 1);
         assert!(v.hand.as_ref().unwrap().over.is_some());
+    }
+
+    /// Asked to be dealt in just as a hand began without them: they're told to wait, and nothing's put up (it was gone with that hand, till 0.16.31).
+    /// Once the hand's over they're in the next, with their chips and their seed.
+    #[test]
+    fn nobodys_dealt_into_a_hand_that_has_begun() {
+        let mut rng = Rng(Stream::new(seed_from(8)));
+        let mut t = DomRoom::new(1, "Test", Kind::Solo, 10, 0, &mut rng);
+        t.sit("ann", "Ann", Look::default(), 0, 0).unwrap();
+        t.sit("bo", "Bo", Look::default(), 1, 0).unwrap();
+        t.ready("ann", 10, [1; 32], 0).unwrap();
+        let mut now = 0;
+        let mut on = |t: &mut DomRoom, to: DomStage| {
+            while t.view(None, now).stage != to {
+                now += 250;
+                t.tick(now, &mut rng);
+                assert!(now < 36_000_000);
+            }
+            now
+        };
+        let at = on(&mut t, DomStage::Playing);
+        assert!(t.ready("bo", 10, [2; 32], at).err().is_some_and(|e| e.contains("dealt just then")));
+        let at = on(&mut t, DomStage::Settled);
+        t.ready("bo", 10, [2; 32], at).unwrap();
+        t.ready("ann", 10, [3; 32], at).unwrap();
+        on(&mut t, DomStage::Playing);
+        on(&mut t, DomStage::Settled);
+        let last = t.view(None, 0).last.unwrap();
+        assert!(last.seats.contains(&1) && last.seeds.contains(&(1, hex(&[2; 32]))), "{:?}", last.seeds);
     }
 
     #[test]
