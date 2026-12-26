@@ -753,6 +753,8 @@ only the first time, and adds to the Keeper's list after.
   that it sees where they come from as any website does is behind the little i in its corner: true, and there to be asked for. A server nobody's told the name of is "a Pyr server", never a number.
 - **The window's dragged smoothly** (gorpnostic's pull request #11, `Redraws::moved` in vendor/eframe): a move alone draws nothing, and the app's run once it rests. A game that's open in it goes along by a hook of its own
   (`programs::moved`), and is no reason to draw anything either (`WENT_ALONG`): each step had been one.
+  Tried on two screens: from one to the other and back, over a chat, in a call (five hundred steps a second, half a millisecond each) and with Hearthbound open in it (a picture behind while it goes, and in
+  its place as it rests). Both screens had the same scale.
 - **What two outside readers found** of 0.17.1 (Dec 26, `reader-171a.md`, `reader-171b.md`), each followed through the code first, with a test where it could have one. Of how things open: several at
   once, closed, popped out, or Pyr quit while one opens (it's ended, whichever; `programs::own_again`), and one that takes longer than three minutes. Of the Studio:
   - Undo threw away the one copy of what they'd saved where the new version had put something else of the same kind in its place ("Write here" over their notes). What isn't the very same is put aside, it's
