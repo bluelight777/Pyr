@@ -143,7 +143,8 @@ saves there is apart from what it saves as it's tried.
 ## A skin
 
 `skin.json` says what it is and has its colors; a picture, fonts, sounds and pointers go beside it. All of Pyr wears it while it's open in the Studio, and its
-colors and its picture can be picked there: what's picked is what's in `skin.json` a moment later. (A picture that's too big is made to fit.)
+colors and its picture can be picked there: what's picked is what's in `skin.json` a moment later. (A picture that's too big is made to fit.) **Add to my
+skins** puts it among the skins of whoever's making it, to wear for good, without sending it in.
 
 ## What makes a good one
 
