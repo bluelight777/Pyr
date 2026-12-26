@@ -3,13 +3,14 @@
 //! while it was down. And not where I've asked for quiet.
 
 use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pyr_engine::config::Pings;
 use pyr_engine::notes::Note;
-use pyr_engine::state::ConnStatus;
+use pyr_engine::state::{CallView, ConnStatus};
 use pyr_engine::{Engine, EngineOptions};
 
 fn temp_dir(name: &str) -> std::path::PathBuf {
@@ -27,12 +28,32 @@ async fn camp() -> pyr_server::RunningServer {
 
 /// Someone on it, by `link`.
 async fn joins(name: &str, link: &str) -> Engine {
-    let dir = temp_dir(name);
-    pyr_engine::config::save_config(&dir, &pyr_engine::config::Config { display_name: name.into(), ..Default::default() }).unwrap();
-    let e = Engine::start(EngineOptions { config_dir: Some(dir), push_to_talk: false, ..Default::default() }).unwrap();
+    joins_at(&temp_dir(name), name, link).await
+}
+
+async fn joins_at(dir: &Path, name: &str, link: &str) -> Engine {
+    pyr_engine::config::save_config(dir, &pyr_engine::config::Config { display_name: name.into(), ..Default::default() }).unwrap();
+    let e = opens(dir);
     e.add_server(link).unwrap();
     wait_for("connected", 15, || up(&e)).await;
     e
+}
+
+/// Pyr's opened, with what it keeps there.
+fn opens(dir: &Path) -> Engine {
+    Engine::start(EngineOptions { config_dir: Some(dir.into()), push_to_talk: false, ..Default::default() }).unwrap()
+}
+
+/// It's closed, and opened again.
+async fn again(e: Engine, dir: &Path, meanwhile: impl AsyncFnOnce()) -> (Engine, Told) {
+    e.shutdown();
+    drop(e);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    meanwhile().await;
+    let e = opens(dir);
+    let told = Told::of(&e);
+    wait_for("connected again", 15, || up(&e)).await;
+    (e, told)
 }
 
 fn up(e: &Engine) -> bool {
@@ -84,6 +105,13 @@ fn channel(e: &Engine, name: &str) -> i64 {
     e.state().servers[0].channels.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no #{name}")).id
 }
 
+/// How it's marked there: unread, and by how many that are to me.
+fn marks(e: &Engine, c: i64) -> (bool, u32) {
+    let st = e.state();
+    let s = &st.servers[0];
+    (s.unread.contains(&c), s.mentions.get(&c).copied().unwrap_or(0))
+}
+
 fn has(e: &Engine, c: i64, text: &str) -> bool {
     e.state().servers[0].logs.get(&c).is_some_and(|l| l.messages.iter().any(|m| m.content == text))
 }
@@ -132,7 +160,7 @@ async fn a_message_is_told_of_on_the_desktop() {
     says(&b, &a, &key, dm, "are you there?").await;
     assert_eq!(told.take(), one("Bob", "are you there?"));
 
-    // With what they say left out, who and where alone; so with my screen shared (`Shared::rings`).
+    // With what they say left out, who and where alone.
     let set = |f: &dyn Fn(&mut pyr_engine::config::Settings)| {
         let mut s = a.state().settings.clone();
         f(&mut s);
@@ -141,8 +169,18 @@ async fn a_message_is_told_of_on_the_desktop() {
     set(&|s| s.notices_say = false);
     says(&b, &a, &key, dm, "a secret").await;
     assert_eq!(told.take(), one("Bob", "Sent you a message."));
+    // And so with my screen shared, whoever it's from: an app has its words from somebody too.
+    set(&|s| s.notices_say = true);
+    a.shared.state.write().call = Some(sharing(&key, general));
+    says(&b, &a, &key, dm, "another").await;
+    assert_eq!(told.take(), one("Bob", "Sent you a message."));
+    a.shared.rings(Note::of_an_app("Reminders", "Dentist at three"));
+    assert_eq!(told.take(), (0, vec![("Reminders".into(), "Has something to tell you.".into())]));
+    a.shared.state.write().call = None;
+    a.shared.rings(Note::of_an_app("Reminders", "Dentist at three"));
+    assert_eq!(told.take(), (0, vec![("Reminders".into(), "Dentist at three".into())]));
     // Off, in streamer mode, in Do Not Disturb: nothing on the desktop, and the ping's as it was.
-    set(&|s| (s.notices, s.notices_say) = (false, true));
+    set(&|s| s.notices = false);
     says(&b, &a, &key, dm, "off").await;
     assert_eq!(told.take(), (1, vec![]));
     set(&|s| (s.notices, s.streamer_mode) = (true, true));
@@ -164,6 +202,151 @@ async fn a_message_is_told_of_on_the_desktop() {
     assert_eq!(told.take(), NOTHING);
     assert!(!a.state().servers[0].unread.contains(&general));
 
+    server.shutdown().await;
+}
+
+/// A call of mine with my screen in it.
+fn sharing(key: &str, channel_id: i64) -> CallView {
+    CallView {
+        server_key: key.into(),
+        channel_id,
+        session: 1,
+        muted: false,
+        deafened: false,
+        camera_on: false,
+        screen_on: true,
+        stream_audio_on: false,
+        stream_muted: false,
+        transmitting: false,
+        speaking: Default::default(),
+        watching: Default::default(),
+        call_code: String::new(),
+        e2ee_ready: false,
+        stats: Default::default(),
+        audio_error: None,
+        video_error: None,
+        joined_at: Instant::now(),
+        sounds: Vec::new(),
+    }
+}
+
+/// The first thing a friend writes after Pyr's opened again comes sealed, with its key a moment after: what it does here goes by what's in it. (It was taken for one with nothing in it: with
+/// the server muted, or pinging for mentions alone, one with my name in it did nothing at all, and anywhere else it was "New message.")
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_friends_first_message_after_pyrs_opened_again() {
+    let server = camp().await;
+    let dir = temp_dir("Alice");
+    let a = joins_at(&dir, "Alice", &server.owner_link().unwrap()).await;
+    let b = joins("Bob", &server.invite_link()).await;
+    let key = a.state().servers[0].key.clone();
+    let (general, dm) = (channel(&a, "General"), dm(&a, &b, &key).await);
+    // (They have their keys from here on, and mine's to read them with.)
+    says(&b, &a, &key, general, "before").await;
+    says(&b, &a, &key, dm, "before that").await;
+    a.set_active_channel(&key, dm);
+    a.set_active_channel(&key, general);
+    a.clear_active_channel();
+    a.set_muted(&key, None, true);
+    let (a, told) = again(a, &dir, async || ()).await;
+    a.set_window_focused(false);
+    says(&b, &a, &key, general, "@Alice look").await;
+    assert_eq!(told.take(), one("Bob in #General", "@Alice look"));
+    assert_eq!(marks(&a, general), (true, 1));
+    says(&b, &a, &key, dm, "are you there?").await;
+    assert_eq!(told.take(), one("Bob", "are you there?"));
+    assert_eq!(marks(&a, dm), (true, 1));
+    let said: Vec<String> = a.state().toasts.iter().map(|t| t.text.clone()).collect();
+    assert_eq!(said, ["Bob mentioned you in #General: @Alice look", "Bob: are you there?"]);
+    // And three in a row, the first of them sealed: in the order they came, and one ping for those that waited.
+    let (a, told) = again(a, &dir, async || ()).await;
+    a.set_window_focused(false);
+    ["one", "two", "three"].iter().for_each(|t| b.send_message(&key, dm, t, None));
+    wait_for("all three", 8, || has(&a, dm, "one") && has(&a, dm, "two") && has(&a, dm, "three")).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let (pings, notes) = told.take();
+    assert!((1..=3).contains(&pings) && notes.last() == Some(&("Bob".into(), "three".into())), "{pings} {notes:?}");
+    // (One that's been unread since before, and these.)
+    assert_eq!(marks(&a, dm), (true, 4));
+    server.shutdown().await;
+}
+
+/// What came with Pyr closed shows as unread as it's opened, with a red mark for each that's to me (it had none for a mention, and in a muted server there was no mark at all); and nothing
+/// of it pings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_came_with_pyr_closed() {
+    let server = camp().await;
+    let dir = temp_dir("Alice");
+    let a = joins_at(&dir, "Alice", &server.owner_link().unwrap()).await;
+    let b = joins("Bob", &server.invite_link()).await;
+    let key = a.state().servers[0].key.clone();
+    let (general, clips, dm) = (channel(&a, "General"), channel(&a, "Links and clips"), dm(&a, &b, &key).await);
+    says(&b, &a, &key, dm, "before").await;
+    a.set_window_focused(true);
+    a.note_activity();
+    a.set_active_channel(&key, dm);
+    assert_eq!(marks(&a, dm), (false, 0));
+    a.clear_active_channel();
+    let writes = async |c: i64, text: &str| {
+        b.send_message(&key, c, text, None);
+        wait_for(text, 8, || has(&b, c, text)).await;
+    };
+    let (a, told) = again(a, &dir, async || {
+        for (c, t) in [(general, "hello all"), (general, "@Alice look"), (general, "bye"), (clips, "a clip"), (dm, "one"), (dm, "two")] {
+            writes(c, t).await;
+        }
+    })
+    .await;
+    wait_for("they've been gone through", 10, || a.state().servers[0].behind.is_empty()).await;
+    assert_eq!((marks(&a, general), marks(&a, clips), marks(&a, dm)), ((true, 1), (true, 0), (true, 2)));
+    assert_eq!(told.take(), NOTHING);
+    // Read, and the server muted: what's to me has its mark, and the rest none.
+    for c in [general, clips, dm] {
+        a.set_window_focused(true);
+        a.note_activity();
+        a.load_history(&key, c, false);
+        wait_for("its page", 8, || a.state().servers[0].logs.get(&c).is_some_and(|l| l.loaded)).await;
+        a.set_active_channel(&key, c);
+        assert_eq!(marks(&a, c), (false, 0));
+    }
+    a.clear_active_channel();
+    a.set_muted(&key, None, true);
+    let (a, told) = again(a, &dir, async || {
+        for (c, t) in [(clips, "@Alice one more"), (clips, "and that's it"), (general, "just talk")] {
+            writes(c, t).await;
+        }
+    })
+    .await;
+    wait_for("they've been gone through", 10, || a.state().servers[0].behind.is_empty()).await;
+    assert_eq!((marks(&a, general), marks(&a, clips)), ((false, 0), (true, 1)));
+    assert_eq!(told.take(), NOTHING);
+    server.shutdown().await;
+}
+
+/// Another PC of mine: what I've answered there I've read, here too. (Its red mark stayed here till it was opened.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_ive_answered_on_another_pc_of_mine() {
+    let server = camp().await;
+    let (here, there) = (temp_dir("Alice"), temp_dir("Alice-too"));
+    let a = joins_at(&here, "Alice", &server.owner_link().unwrap()).await;
+    let b = joins("Bob", &server.invite_link()).await;
+    let key = a.state().servers[0].key.clone();
+    let (general, dm) = (channel(&a, "General"), dm(&a, &b, &key).await);
+    a.settings_saved();
+    for f in std::fs::read_dir(&here).unwrap().flatten().filter(|f| f.path().is_file()) {
+        std::fs::copy(f.path(), there.join(f.file_name())).unwrap();
+    }
+    let too = opens(&there);
+    wait_for("on both", 15, || up(&too)).await;
+    assert_eq!(too.state().my_uid, a.state().my_uid);
+    let told = Told::of(&a);
+    a.set_window_focused(false);
+    says(&b, &a, &key, dm, "coming?").await;
+    says(&b, &a, &key, general, "@Alice coming?").await;
+    assert_eq!((marks(&a, dm), marks(&a, general), told.take().0), ((true, 1), (true, 1), 2));
+    says(&too, &a, &key, dm, "on my way").await;
+    says(&too, &a, &key, general, "yes").await;
+    assert_eq!((marks(&a, dm), marks(&a, general)), ((false, 0), (false, 0)));
+    assert_eq!(told.take(), NOTHING);
     server.shutdown().await;
 }
 
@@ -247,6 +430,42 @@ async fn whats_open_is_read_only_by_somebody_who_sees_it() {
     server.shutdown().await;
 }
 
+/// I'm let into a group with a lot in it already, and don't open it. That's no news as the line's back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_old_group_is_no_news() {
+    let server = camp().await;
+    let (port, whole) = line(server.local_addr).await;
+    let through = server.owner_link().unwrap().replace(&format!(":{}", server.local_addr.port()), &format!(":{port}"));
+    let a = joins("Alice", &through).await;
+    let b = joins("Bob", &server.invite_link()).await;
+    let c = joins("Carol", &server.invite_link()).await;
+    let key = a.state().servers[0].key.clone();
+    wait_for("they know of each other", 8, || b.state().servers[0].members.len() == 3 && a.state().servers[0].members.len() == 3).await;
+    let d = joins("Dan", &server.invite_link()).await;
+    b.create_group(&key, vec![c.state().my_uid.clone(), d.state().my_uid.clone()], None, None);
+    wait_for("the group", 8, || !b.state().servers[0].groups.is_empty() && !c.state().servers[0].groups.is_empty()).await;
+    let g = b.state().servers[0].groups[0].id;
+    says(&b, &c, &key, g, "an old one").await;
+    a.set_window_focused(false);
+    b.add_to_group(&key, g, vec![a.state().my_uid.clone()], false);
+    wait_for("I'm in", 8, || !a.state().servers[0].groups.is_empty()).await;
+    let g = a.state().servers[0].groups[0].id;
+    let told = Told::of(&a);
+    whole.store(false, Ordering::Relaxed);
+    let conn = a.shared.servers.lock().get(&key).and_then(|h| h.connection()).unwrap();
+    conn.close(0u32.into(), b"gone");
+    wait_for("it's noticed", 5, || !up(&a)).await;
+    whole.store(true, Ordering::Relaxed);
+    wait_for("the line's back", 30, || up(&a)).await;
+    wait_for("it's been gone through", 10, || a.state().servers[0].behind.is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(told.take(), NOTHING);
+    // And what's written there next is.
+    says(&b, &a, &key, g, "welcome").await;
+    assert_eq!(told.take().0, 1);
+    server.shutdown().await;
+}
+
 /// A line to the server that can be cut, and be there again.
 async fn line(to: SocketAddr) -> (u16, Arc<AtomicBool>) {
     let (near, far) = (tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap(), tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
@@ -277,6 +496,7 @@ async fn what_came_while_the_line_was_down() {
     let b = joins("Bob", &server.invite_link()).await;
     let through = server.owner_link().unwrap().replace(&format!(":{}", server.local_addr.port()), &format!(":{port}"));
     let a = joins("Alice", &through).await;
+    let c = joins("Carol", &server.invite_link()).await;
     let key = a.state().servers[0].key.clone();
     let (general, clips, dm) = (channel(&a, "General"), channel(&a, "Links and clips"), dm(&a, &b, &key).await);
     a.set_window_focused(false);
@@ -293,7 +513,8 @@ async fn what_came_while_the_line_was_down() {
         assert_eq!(told.pings(), 0);
         whole.store(true, Ordering::Relaxed);
         wait_for("the line's back", 30, || up(&a)).await;
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        wait_for("it's been gone through", 10, || a.state().servers[0].behind.is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
     };
     // Nothing came: nothing's said, though there's something unread from before.
     drops(&|| {}).await;
@@ -306,12 +527,59 @@ async fn what_came_while_the_line_was_down() {
     })
     .await;
     assert_eq!(told.take(), one("#General", "New messages came in while Pyr was reconnecting."));
-    // From a person: said as theirs.
-    drops(&|| b.send_message(&key, dm, "call me", None)).await;
+    // One by itself is told of as if it had just come; and that's what's told of, whatever else came.
+    drops(&|| {
+        b.send_message(&key, general, "anybody?", None);
+        b.send_message(&key, dm, "call me", None);
+    })
+    .await;
     let pings = told.pings.lock().unwrap().clone();
     assert!(pings[0]["dm"] == true && pings[0]["from"] == "Bob", "{pings:?}");
-    assert_eq!(told.take(), one("Bob", "Sent you a message while Pyr was reconnecting."));
-    // One I wrote elsewhere, one in a channel that's muted, and one that's open in front of me: no.
+    assert_eq!(told.take(), one("Bob", "call me"));
+    assert_eq!(marks(&a, dm), (true, 1));
+    // More of them from one person: how many.
+    drops(&|| ["one", "two", "three"].iter().for_each(|t| b.send_message(&key, dm, t, None))).await;
+    assert_eq!(told.take(), one("Bob", "Sent you 3 messages while Pyr was reconnecting."));
+    assert_eq!(marks(&a, dm), (true, 4));
+    // A mention pings in a server that's muted, and in one that pings for those alone; and the rest doesn't. (Only what was newest there was known, and not what it said.)
+    let read = |c: i64| {
+        a.set_window_focused(true);
+        a.note_activity();
+        a.set_active_channel(&key, c);
+        a.clear_active_channel();
+        a.set_window_focused(false);
+        assert_eq!(marks(&a, c), (false, 0));
+    };
+    read(general);
+    a.set_muted(&key, None, true);
+    drops(&|| {
+        b.send_message(&key, general, "@Alice we need you", None);
+        b.send_message(&key, general, "or not", None);
+    })
+    .await;
+    assert_eq!(told.take(), one("Bob in #General", "@Alice we need you"));
+    assert_eq!(marks(&a, general), (true, 1));
+    a.set_muted(&key, None, false);
+    read(general);
+    a.change_shown(&key, |s| s.pings = Pings::Mentions);
+    drops(&|| b.send_message(&key, general, "just talk", None)).await;
+    assert_eq!((told.take(), marks(&a, general)), (NOTHING, (true, 0)));
+    a.change_shown(&key, |s| s.pings = Pings::All);
+    read(general);
+    // Somebody I've blocked wrote the last of it: a friend's before that is told of.
+    a.block(&c.state().my_uid.clone());
+    drops(&|| {
+        b.send_message(&key, general, "it's Bob", None);
+        std::thread::sleep(Duration::from_millis(400));
+        c.send_message(&key, general, "it's Carol", None);
+    })
+    .await;
+    assert_eq!((told.take(), marks(&a, general)), (one("Bob in #General", "it's Bob"), (true, 0)));
+    // And with nothing but theirs there's nothing.
+    read(general);
+    drops(&|| c.send_message(&key, general, "still Carol", None)).await;
+    assert_eq!((told.take(), marks(&a, general)), (NOTHING, (false, 0)));
+    // One in a channel that's muted, and one that's open in front of me: no.
     a.set_muted(&key, Some(clips), true);
     a.set_window_focused(true);
     a.set_active_channel(&key, general);

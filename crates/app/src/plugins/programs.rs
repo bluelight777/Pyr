@@ -298,9 +298,12 @@ pub fn begin(dir: &std::path::Path, p: &InstalledPlugin, launch: &Launch, _repai
     #[cfg(windows)]
     {
         win::adopt(&child);
-        // (Pyr was quit while its files were looked at: it's not to be left behind, with nobody to show it.)
+        // (Pyr was quit while its files were looked at: it's not to be left behind, with nobody to show it. Nor if that's in the moment before it's taken on: it's among those that end
+        // with Pyr from here on.)
+        win::begun(child.id());
         if win::closed_already() {
             let _ = child.kill();
+            let_go_of(&child);
             return Err(format!("{} wasn't opened: Pyr is closing.", p.name));
         }
         let begun = crate::tray::main_window().map(|m| super::veil::Opening::begins(child.id(), m.0 as isize, _repaint));
@@ -308,6 +311,12 @@ pub fn begin(dir: &std::path::Path, p: &InstalledPlugin, launch: &Launch, _repai
     }
     #[cfg(not(windows))]
     Ok((child, ()))
+}
+
+/// It's ended, before it was ever taken on.
+pub(super) fn let_go_of(_child: &Child) {
+    #[cfg(windows)]
+    win::not_begun(_child.id());
 }
 
 /// Whether a program ended with this code was ended by Windows itself, as it shut down or its user signed out (0.16.29: Pyr said
@@ -424,7 +433,10 @@ impl Programs {
             Ok(None) => true,
             status => {
                 #[cfg(windows)]
-                p.win.forget();
+                {
+                    p.win.forget();
+                    win::not_begun(p.win.pid);
+                }
                 let exit = status.ok().flatten();
                 let ok = exit.is_some_and(|s| s.success());
                 let code = exit.and_then(|s| s.code());
@@ -462,7 +474,10 @@ impl Programs {
     pub fn pop_out(&mut self, id: &str) {
         if let Some(p) = self.open.iter_mut().find(|p| p.id == id) {
             #[cfg(windows)]
-            p.win.release();
+            {
+                p.win.release();
+                win::not_begun(p.win.pid);
+            }
             p.popped = true;
         }
     }
@@ -519,6 +534,9 @@ impl Programs {
         if win::closed_already() {
             return;
         }
+        // (And those that have been started this very moment.)
+        #[cfg(windows)]
+        win::ends_begun();
         #[cfg(windows)]
         for p in &mut self.open {
             // (One that's opening: nobody's seen it, and it'd go on with no window to be seen and no button for it.)
@@ -1270,6 +1288,16 @@ pub(super) mod win {
     /// The program windows taken in, their processes, and whether Pyr cut the window down (for
     /// hiding to the tray, counting as Pyr in front, and closing with Pyr).
     static EMBEDDED: Mutex<Vec<(isize, u32, bool)>> = Mutex::new(Vec::new());
+    /// Those that have been started and aren't among them yet. (Each is a program that somebody here has hold of, so its number's no other's meanwhile.)
+    static BEGUN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+    pub fn begun(pid: u32) {
+        BEGUN.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+    }
+
+    pub fn not_begun(pid: u32) {
+        BEGUN.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| *p != pid);
+    }
 
     fn follow(f: Option<(HWND, HWND, (i32, i32, i32, i32), Insets)>) {
         *FOLLOW.lock().unwrap_or_else(|e| e.into_inner()) = f.map(|(m, w, r, i)| Follow(m.0 as isize, w.0 as isize, r, i));
@@ -1311,6 +1339,7 @@ pub(super) mod win {
     }
 
     pub fn set_embedded(list: Vec<(isize, u32, bool)>) {
+        BEGUN.lock().unwrap_or_else(|e| e.into_inner()).retain(|p| !list.iter().any(|e| e.1 == *p));
         *EMBEDDED.lock().unwrap_or_else(|e| e.into_inner()) = list;
     }
 
@@ -1333,21 +1362,29 @@ pub(super) mod win {
         CLOSED_ALL.load(Ordering::Relaxed)
     }
 
+    fn ends(pid: u32) {
+        if let Ok(p) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
+            unsafe {
+                let _ = TerminateProcess(p, 0);
+                let _ = CloseHandle(p);
+            }
+        }
+    }
+
+    /// Pyr's closing: those that were started and aren't on any page yet end, and what's being started by now isn't.
+    pub fn ends_begun() {
+        CLOSED_ALL.store(true, Ordering::Relaxed);
+        std::mem::take(&mut *BEGUN.lock().unwrap_or_else(|e| e.into_inner())).into_iter().for_each(ends);
+    }
+
     /// Like `Programs::close_all`, from outside the window's frames.
     pub fn close_all_now() {
         CLOSED_ALL.store(true, Ordering::Relaxed);
         let list = std::mem::take(&mut *EMBEDDED.lock().unwrap_or_else(|e| e.into_inner()));
-        let ends = |pid: u32| {
-            if let Ok(p) = unsafe { OpenProcess(PROCESS_TERMINATE, false, pid) } {
-                unsafe {
-                    let _ = TerminateProcess(p, 0);
-                    let _ = CloseHandle(p);
-                }
-            }
-        };
-        // (Opening still: nobody's seen them. They went on with no window to be seen and no button for them.)
+        // (Opening still, or not even that: nobody's seen them. They went on with no window to be seen and no button for them.)
         let (opening, list): (Vec<_>, Vec<_>) = list.into_iter().partition(|e| e.0 == 0);
         opening.iter().for_each(|(_, pid, _)| ends(*pid));
+        ends_begun();
         for (h, _, _) in &list {
             unsafe {
                 let _ = PostMessageW(Some(hwnd(*h)), WM_CLOSE, WPARAM(0), LPARAM(0));

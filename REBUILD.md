@@ -736,7 +736,14 @@ only the first time, and adds to the Keeper's list after.
     with Settings over it it isn't.
   - Nor is it read with nobody there (five minutes without a key or the mouse, or the AFK key: `AppState::at_the_pc`), or scrolled up to what's older (`Shared::reading_older`): there's a button for
     what's come in below (`chat::new_below`).
-  - What came while the connection was down (a server that starts again for its update, a line that drops, a laptop that sleeps) pings once it's back, all of it together (`ServerView::caught_up`).
+  - What it does here goes by what's in it, and that's seen in one place (`engine::judge`). The keys are in memory alone, so the first thing a friend writes after each start of Pyr comes sealed, with its key a
+    moment after: it had been taken for one with nothing in it by then. In a server that's muted, or that pings for mentions alone, one with my name in it did nothing at all; anywhere else it was "New
+    message.", with no red mark. It waits for its key now, two seconds at most, and what comes after it in that conversation waits behind it (`ServerView::unjudged`).
+  - What came while the connection was down (a server that starts again for its update, a line that drops, a laptop that sleeps), or with no Pyr open, is gone through once it's there, each as if it had just
+    come (`ServerView::caught_up`, `behind`, `judge::catches_up`): the newest hundred in each of sixteen conversations, those to me first, no faster than the server lets one ask. What came while the line was
+    down pings once, all of it: one that's by itself in its own words, more by whose they are and where. What came with Pyr closed shows its red marks and that's all. (Only what was newest in each was
+    known, and who wrote that: a mention in a muted server left nothing, nor did a friend's message with one after it by somebody blocked.)
+  - What I've answered on another PC of mine is read on this one too.
   - With Pyr's window behind another, minimized or by the clock there was the sound and nothing to see. The desktop says who, where and what now: from the icon by the clock on Windows (a click goes
     there; the taskbar button flashes for a direct message or a mention), by the desktop's own notices on Linux. Settings → Notifications has the switches. Not in Do Not Disturb or streamer mode,
     and without the words while my screen's shared.
@@ -754,6 +761,14 @@ only the first time, and adds to the Keeper's list after.
   - An older Claude Code, which can't be kept to Pyr's tools, was opened with all its own: it's told to be updated. "It comes in by itself" is said for as long as that's likely, and that its
     window has closed when it has. Another Claude Code of theirs isn't taken for it. Two Claude apps on one PC both get the connector.
   - An AI could take out a file that no way back could hold, for good: it's put beside the project, and that's said to both.
+- **A third outside reader** (`reader-171c.md`) read what came after those two. Its first, third, fourth and thirteenth are `engine::judge`, above: six of the eight tests in `tests/notes.rs` fail on what was there
+  before. Besides:
+  - An app's ping had its words on the desktop while the screen's shared (`Note::of_an_app`), and a server's own emoji and GIFs were codes there (`notes::words`). A direct message's notice could be lost to a
+    channel's that came right after it. A Linux desktop that reads no markup had it to see. Being let into an old group was news.
+  - Undo offered an older copy of what's saved right after it had brought that back. (And a copy's offered for two weeks, not for ever.)
+  - A game that was opened and closed twice over while its files were looked at opened after all, and one that was started in the very moment Pyr quit was left running (`programs::win::begun`).
+  - One of an AI's own commands that never answers is ended with all it had started, npm's `claude.cmd` too (`ais::Together`). On Linux a terminal that hands its window over took longer than a second for that on a
+    slow start, and the window was said to have closed (`terminal::HANDED_OVER`).
 
 0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28; published Dec 26, 2026, 3:13 PM, built from c00414e, and all pyr.gg serves of it checked):
 - **The Studio** (`app::studio`, `engine::studio`, `proto::made`): apps, plugins and skins made inside Pyr. Blue: "We want people to be able to make an app within

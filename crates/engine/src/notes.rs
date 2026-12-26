@@ -2,10 +2,12 @@
 //! isn't in front: from the icon by the clock on Windows, by the desktop's own notices on Linux. (Blue, Dec 26: "when someone gets a message it doesn't
 //! always give a notification in Pyr". Behind another window there was its sound, and nothing to see but a dot on the taskbar.)
 
-use pyr_proto::control::{Attachment, ChannelId, Message};
+use pyr_proto::control::{Attachment, ChannelId, Message, server_gif_tokens};
 
 /// How much is said of what's written (a notice has room for a few lines).
 const MOST: usize = 180;
+/// And in Pyr's own window.
+const SHORT: usize = 80;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Note {
@@ -46,11 +48,16 @@ impl Note {
         Note { server: server.to_string(), channel: None, title: who, text: what.clone(), bare: what, to_me: true }
     }
 
-    /// Of what came while there was no connection: from these people in their own conversations with me (or groups), and in these channels. It's known by
-    /// what's newest in each, and not by its words.
-    pub(crate) fn missed(server: &str, channel: ChannelId, people: &[String], channels: &[String]) -> Note {
+    /// An app's: it says so itself. (What it says may be somebody's words that it was given, so they're as anybody's.)
+    pub fn of_an_app(name: &str, text: &str) -> Note {
+        Note { server: String::new(), channel: None, title: name.into(), text: text.into(), bare: "Has something to tell you.".into(), to_me: true }
+    }
+
+    /// Of what came while there was no connection, `n` of them: from these people in their own conversations with me (or groups), and in these channels.
+    pub(crate) fn missed(server: &str, channel: ChannelId, people: &[String], channels: &[String], n: usize) -> Note {
         const WHILE: &str = "while Pyr was reconnecting.";
         let (title, text) = match (people, channels) {
+            ([one], []) if n > 1 => (one.clone(), format!("Sent you {n} messages {WHILE}")),
             ([one], []) => (one.clone(), format!("Sent you a message {WHILE}")),
             ([], [one]) => (one.clone(), format!("New messages came in {WHILE}")),
             _ => {
@@ -78,12 +85,34 @@ fn and(names: &[&str]) -> String {
 
 /// What's in it, in a line (none: it can't be read here, or not yet).
 fn says(m: &Message) -> Option<String> {
-    let text = line(&m.content);
-    if gif(&text) {
-        return Some("Sent a GIF.".into());
+    words(m).or_else(|| sends(m))
+}
+
+/// And after who wrote it, in Pyr's own window: "Mara: are you coming?", "Mara: sent a picture".
+pub(crate) fn short(m: &Message) -> String {
+    if let Some(w) = words(m) {
+        return cut(w, SHORT);
     }
-    if !text.is_empty() {
-        return Some(text);
+    let said = sends(m).unwrap_or_else(|| "Sent you a message.".into());
+    let mut c = said.trim_end_matches('.').chars();
+    c.next().map_or(String::new(), |first| first.to_lowercase().chain(c).collect())
+}
+
+/// What's written in it, on a line (none: nothing but a GIF, or nothing at all). A server's own emoji go by their names, as they were typed: what they're sent as had their pictures' codes
+/// up on the desktop. (An outside reader, Dec 26.)
+fn words(m: &Message) -> Option<String> {
+    let mut text = m.content.clone();
+    for (name, id) in server_gif_tokens(&m.content) {
+        text = text.replace(&format!("<g:{name}:{id}>"), " ");
+    }
+    let text = line(&crate::forward::emoji_by_name(&text));
+    (!text.is_empty() && !gif(&text)).then_some(text)
+}
+
+/// What it sends, where nothing's written in it.
+fn sends(m: &Message) -> Option<String> {
+    if gif(&line(&m.content)) || !server_gif_tokens(&m.content).is_empty() {
+        return Some("Sent a GIF.".into());
     }
     let files: Vec<&Attachment> = m.attachments.iter().collect();
     let kind = |of: &str| !files.is_empty() && files.iter().all(|a| a.parts == 0 && a.mime.starts_with(of));
@@ -100,6 +129,10 @@ fn says(m: &Message) -> Option<String> {
         all if kind("image/") => format!("Sent {} pictures.", all.len()),
         all => format!("Sent {} files.", all.len()),
     })
+}
+
+fn cut(text: String, most: usize) -> String {
+    if text.chars().count() <= most { text } else { text.chars().take(most - 1).chain(['…']).collect() }
 }
 
 /// What's written, on one line and no longer than there's room for, and without the marks for bold and the like.
@@ -173,6 +206,29 @@ mod tests {
         assert_eq!(said(&msg("look https://i.example.com/a.gif", &[])), "look https://i.example.com/a.gif");
         // One that can't be opened here (yet): that there's one.
         assert_eq!(said(&msg("", &[])), "Sent you a message.");
+        // In Pyr's own window it's said after their name.
+        assert_eq!(short(&msg("", &[("a.png", "image/png", 0)])), "sent a picture");
+        assert_eq!(short(&msg("", &[("notes.zip", "application/zip", 2)])), "sent a file: notes.zip");
+        assert_eq!((short(&msg("", &[])), short(&msg("on **my** way", &[]))), ("sent you a message".into(), "on my way".into()));
+        assert_eq!(short(&msg(&"wood ".repeat(40), &[])).chars().count(), SHORT);
+    }
+
+    /// A server's own emoji and GIFs are pictures by a code: the desktop has none of them.
+    #[test]
+    fn a_servers_own_emoji_and_gifs_are_said_in_words() {
+        let said = |t: &str| Note::of("camp", &msg(t, &[]), "Mara", None, true, false).text;
+        assert_eq!(said("we won <:party_cat:abcdEFGH1234> <a:dance_2:xyz-12345678>"), "we won :party_cat: :dance_2:");
+        assert_eq!((said("<g:party cat:abcd1234>"), short(&msg("<g:party cat:abcd1234>", &[]))), ("Sent a GIF.".into(), "sent a GIF".into()));
+        assert_eq!(said("look <g:party cat:abcd1234>"), "look");
+        assert_eq!(said("1 <2 and <b>"), "1 <2 and <b>");
+    }
+
+    /// What an app says is somebody's words, as far as Pyr knows.
+    #[test]
+    fn an_apps_words_stay_in_too() {
+        let n = Note::of_an_app("Reminders", "Dentist at three");
+        assert_eq!((n.title.as_str(), n.text.as_str(), n.to_me, n.channel), ("Reminders", "Dentist at three", true, None));
+        assert_eq!(n.without_words().text, "Has something to tell you.");
     }
 
     #[test]
@@ -189,13 +245,14 @@ mod tests {
     #[test]
     fn what_came_while_it_was_reconnecting() {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        let n = Note::missed("camp", 3, &s(&["Mara"]), &[]);
+        let n = Note::missed("camp", 3, &s(&["Mara"]), &[], 1);
         assert_eq!((n.title.as_str(), n.text.as_str(), n.to_me), ("Mara", "Sent you a message while Pyr was reconnecting.", true));
-        let n = Note::missed("camp", 3, &[], &s(&["#general"]));
+        assert_eq!(Note::missed("camp", 3, &s(&["Mara"]), &[], 4).text, "Sent you 4 messages while Pyr was reconnecting.");
+        let n = Note::missed("camp", 3, &[], &s(&["#general"]), 2);
         assert_eq!((n.title.as_str(), n.text.as_str(), n.to_me), ("#general", "New messages came in while Pyr was reconnecting.", false));
-        let n = Note::missed("camp", 3, &s(&["Mara"]), &s(&["#general"]));
+        let n = Note::missed("camp", 3, &s(&["Mara"]), &s(&["#general"]), 2);
         assert_eq!((n.title.as_str(), n.text.as_str()), ("New messages", "They came in while Pyr was reconnecting. Mara and #general."));
-        let n = Note::missed("camp", 3, &s(&["Mara", "Kit"]), &s(&["#general", "#clips", "#news"]));
+        let n = Note::missed("camp", 3, &s(&["Mara", "Kit"]), &s(&["#general", "#clips", "#news"]), 9);
         assert_eq!(n.text, "They came in while Pyr was reconnecting. Mara, Kit, #general and 2 more.");
     }
 }

@@ -870,9 +870,16 @@ pub fn tell_update(version: &str) {
 }
 
 /// (0.17.1) Somebody's written, and Pyr's window isn't in front: a Windows notice says who, where and what. (From the engine's threads: the window procedure shows it.
-/// Several at once are one notice, the last one's.)
+/// Several at once are one notice, the last one's: of those that are to me, if there's one of them.)
 pub fn tell_note(note: pyr_engine::notes::Note) {
-    *NOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
+    {
+        let mut n = NOTE.lock().unwrap_or_else(|e| e.into_inner());
+        // (The window's been told of that one, and hasn't come to it yet.)
+        if n.as_ref().is_some_and(|waiting| waiting.to_me && !note.to_me) {
+            return;
+        }
+        *n = Some(note);
+    }
     let tray = TRAY.load(Ordering::Relaxed);
     if tray != 0 {
         unsafe {
@@ -1095,6 +1102,19 @@ fn wide(s: &str) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Several before Windows has been told of the first: it's one that's to me that's shown, if there is one, and the last of those. (A channel's right after it had a direct message's
+    /// place, and there was nothing to see of that.)
+    #[test]
+    fn one_to_me_isnt_lost_to_one_that_isnt() {
+        let note = |title: &str, to_me| pyr_engine::notes::Note { server: "camp".into(), channel: Some(1), title: title.into(), text: "hi".into(), bare: "New message.".into(), to_me };
+        let waits = || NOTE.lock().unwrap().as_ref().map(|n| n.title.clone());
+        for (title, to_me, then) in [("#clips", false, "#clips"), ("#general", false, "#general"), ("Mara", true, "Mara"), ("#clips", false, "Mara"), ("Theo", true, "Theo")] {
+            tell_note(note(title, to_me));
+            assert_eq!(waits().as_deref(), Some(then));
+        }
+        NOTE.lock().unwrap().take();
+    }
 
     #[test]
     fn window_name_is_stable_and_per_folder() {

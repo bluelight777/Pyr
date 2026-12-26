@@ -26,6 +26,7 @@ mod desktop_note;
 pub mod desk_window;
 pub mod idle;
 pub mod ink;
+pub mod judge;
 pub mod qos;
 pub mod rest;
 pub mod ring;
@@ -532,6 +533,11 @@ impl Shared {
                 self.read_unsaved.store(true, Ordering::Relaxed);
             }
         }
+    }
+
+    /// What I've read up to in a conversation, on this PC.
+    pub(crate) fn read_upto(&self, key: &str, channel_id: ChannelId) -> Option<MessageId> {
+        self.config.lock().last_read.get(key)?.get(&channel_id).copied()
     }
 
     /// A channel just got unread messages: if this PC has no read mark for it yet, everything
@@ -2808,7 +2814,7 @@ impl Engine {
         let shared = self.shared.clone();
         self.shared
             .rt
-            .block_on(async { tokio::time::timeout(wait, sealed::history(&shared, key, &h, channel_id, before, limit, wait / 2)).await })
+            .block_on(async { tokio::time::timeout(wait, sealed::history(&shared, key, &h, channel_id, (before, 0), limit, wait / 2)).await })
             .map_err(|_| anyhow!("The server didn't answer in time."))?
             .map_err(|e| anyhow!(e))
     }

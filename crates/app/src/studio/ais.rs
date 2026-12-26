@@ -134,6 +134,40 @@ pub fn came(config: &Path, name: &str) {
 /// How long one of its own commands may take.
 const TAKES: Duration = Duration::from_secs(30);
 
+/// One of its commands and whatever that starts, to be ended together: npm's `claude.cmd` is the old command line's, which starts the program it is. (The command line alone was ended, and
+/// the program went on. An outside reader, Dec 26.)
+#[cfg(windows)]
+struct Together(windows::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Together {
+    fn with(it: &std::process::Child) -> Option<Together> {
+        use std::os::windows::io::AsRawHandle;
+
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: the job's ours till this is dropped, and the child's its own as long as it's held.
+        unsafe {
+            let job = Together(CreateJobObjectW(None, windows::core::PCWSTR::null()).ok()?);
+            AssignProcessToJobObject(job.0, HANDLE(it.as_raw_handle())).ok()?;
+            Some(job)
+        }
+    }
+
+    fn ends(&self) {
+        // SAFETY: it's ours.
+        let _ = unsafe { windows::Win32::System::JobObjects::TerminateJobObject(self.0, 1) };
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Together {
+    fn drop(&mut self) {
+        // SAFETY: it's ours, and let go of once. (What's in it goes on.)
+        let _ = unsafe { windows::Win32::Foundation::CloseHandle(self.0) };
+    }
+}
+
 /// Runs one of its own commands, with no window for it. (One that never ends is ended: the row it was clicked in went round and round for good.)
 fn quietly(program: &Path, args: &[String], most: Duration) -> std::io::Result<std::process::Output> {
     // (Read as it comes, or one with much to say waits for that. Something it's left running may have hold of the other end yet: that isn't waited for long.)
@@ -150,13 +184,24 @@ fn quietly(program: &Path, args: &[String], most: Duration) -> std::io::Result<s
     c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000);
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut c, 0);
     let (mut it, began) = (c.spawn()?, Instant::now());
+    #[cfg(windows)]
+    let together = Together::with(&it);
     let (out, err) = (reads(it.stdout.take()), reads(it.stderr.take()));
     let status = loop {
         if let Some(s) = it.try_wait()? {
             break s;
         }
         if began.elapsed() > most {
+            #[cfg(windows)]
+            together.iter().for_each(Together::ends);
+            // SAFETY: the group's the one it was started as the first of, and it's not been let go of.
+            #[cfg(unix)]
+            unsafe {
+                libc::kill(-(it.id() as i32), libc::SIGKILL);
+            }
             let _ = it.kill();
             let _ = it.wait();
             return Err(std::io::Error::other(format!("it hadn't answered after {} seconds", most.as_secs())));
@@ -296,6 +341,34 @@ mod tests {
         assert_eq!(brings(vec![at.clone(), second.clone(), broken.clone()]), Ok(Brought::SetUp));
         assert_eq!(has(&second, "pyr").as_deref(), exe.to_str());
         assert!(brings(vec![broken.clone()]).is_err() && std::fs::read_to_string(broken).unwrap() == "{ this is");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    /// A command that never answers is ended with all it started.
+    #[test]
+    fn one_that_never_answers_is_ended_whole() {
+        let d = std::env::temp_dir().join(format!("pyr-ais-whole-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        let left = d.join("left");
+        #[cfg(windows)]
+        let at = {
+            let at = d.join("its.cmd");
+            std::fs::write(&at, format!("@echo off\r\ncmd /d /c \"ping -n 3 127.0.0.1 >nul & echo x>\"{}\"\"\r\n", left.display())).unwrap();
+            at
+        };
+        #[cfg(unix)]
+        let at = {
+            use std::os::unix::fs::PermissionsExt;
+            let at = d.join("its");
+            std::fs::write(&at, format!("#!/bin/sh\nsh -c 'sleep 1.5; echo x > \"{}\"'\necho done\n", left.display())).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            at
+        };
+        assert!(quietly(&at, &[], Duration::from_secs(20)).is_ok() && left.is_file(), "left to itself, it's done");
+        std::fs::remove_file(&left).unwrap();
+        assert!(quietly(&at, &[], Duration::from_millis(400)).is_err_and(|e| e.to_string().contains("hadn't answered")));
+        std::thread::sleep(Duration::from_millis(2_600));
+        assert!(!left.exists(), "what it had started went on");
         std::fs::remove_dir_all(d).unwrap();
     }
 

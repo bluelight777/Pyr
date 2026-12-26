@@ -21,6 +21,8 @@ pub(super) const WAYS: usize = 20;
 /// As many copies are put aside of what a project had saved, and so often at most where that's done for a version somebody types (ms): an evening of that pushed the good one out.
 const ASIDE: usize = 20;
 const EACH_ASIDE: i64 = 600_000;
+/// For so long what a step has put aside is offered back ([`Project::then`]).
+const OFFERED: std::time::Duration = std::time::Duration::from_secs(14 * 86_400);
 /// Till the person's used another version in so many minutes, what had been saved before that goes back with it.
 const NEW: u32 = 10;
 
@@ -274,7 +276,12 @@ impl Project {
     /// What had been saved as they last went a step, if that didn't come along and is anything else than what's saved now: by when it was kept, for [`saved_then`](Project::saved_then).
     pub fn then(&self) -> Option<i64> {
         let _one = ONE.lock();
-        let at: i64 = std::fs::read_to_string(self.dir.with_extension("then")).ok()?.trim().parse().ok()?;
+        let note = self.dir.with_extension("then");
+        // (Offered for a while, and not for good. The copy's there yet after that, as the others are.)
+        if std::fs::metadata(&note).and_then(|m| m.modified()).ok()?.elapsed().is_ok_and(|e| e > OFFERED) {
+            return None;
+        }
+        let at: i64 = std::fs::read_to_string(note).ok()?.trim().parse().ok()?;
         let its = |what: &str| self.put_aside(at, what);
         let of = |w: &Saved| self.saved(*w).iter().any(|(_, what)| its(what).exists());
         Saved::BOTH.into_iter().filter(of).any(|w| !self.is_what_it_was(w, its)).then_some(at)
@@ -607,7 +614,8 @@ impl Project {
     fn step(&self, way: Way, hold: impl FnOnce()) -> Result<Stepped> {
         let _one = ONE.lock();
         let now = self.all()?;
-        let (mut to, mut hold) = (None, Some(hold));
+        let (note, mut to, mut hold) = (self.dir.with_extension("then"), None, Some(hold));
+        let offered = std::fs::read(&note).ok();
         for at in self.along(way).into_iter().rev() {
             let was = self.kept(way, at).all()?;
             let new: Vec<Saved> = Saved::BOTH.into_iter().filter(|w| self.since(way, at, *w).is_some_and(|s| s.is_new())).collect();
@@ -655,6 +663,10 @@ impl Project {
         }
         self.used_up(way, at, Aside::AllElse);
         let saves = !with.is_empty();
+        // (What was offered back since a step before this one is older than what's come back with this one.)
+        if saves && offered.is_some() && std::fs::read(&note).ok() == offered {
+            let _ = held(|| std::fs::remove_file(&note));
+        }
         // (What's saved is another's again. Undone while it was off in their own Pyr, and written anew just as it was, the one that had emptied their list was taken for the one that had been
         // on it all along.)
         with.into_iter().for_each(|w| self.nobodys(w));
@@ -1116,8 +1128,10 @@ mod tests {
         writes(&p, "// three");
         both_begin(&p);
         has.run(r#"{"list":[]}"#);
-        assert!(back(&p, || ()));
+        assert!(p.then().is_some() && back(&p, || ()));
         assert_eq!((has.run_is(), own()), (r#"{"list":["milk","bread"]}"#.into(), r#"{"pings":4000}"#.into()));
+        // (And there's nothing more to have back: what the step before this one put by is older than that. It was offered beside "what's saved in it stays as you have it now".)
+        assert_eq!((p.then(), p.aside().len()), (None, 1));
         let _ = std::fs::remove_dir_all(c);
     }
 
@@ -1141,6 +1155,12 @@ mod tests {
             // (What's there to be had is what they have: there's nothing to offer.)
             has.run(its);
             assert_eq!(p.then(), None);
+            // It's offered for two weeks. (The copy's there yet after that.)
+            has.run("something else");
+            assert!(p.then().is_some());
+            let note = std::fs::File::options().write(true).open(p.dir.with_extension("then")).unwrap();
+            note.set_modified(std::time::SystemTime::now() - OFFERED - std::time::Duration::from_secs(60)).unwrap();
+            assert!(p.then().is_none() && !p.aside().is_empty());
             let _ = std::fs::remove_dir_all(c);
         }
     }

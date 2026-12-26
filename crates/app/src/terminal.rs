@@ -32,7 +32,7 @@ impl Drop for Window {
 
 #[cfg(not(windows))]
 impl Window {
-    /// It's closed, as far as that's known. (Some terminals hand their windows to a program of theirs that's there already, and nobody says when one of those closes.)
+    /// It's closed, as far as that's known. (Some terminals hand their windows to a program of theirs, there already or started for it, and nobody says when one of those closes.)
     pub fn is_over(&self) -> bool {
         self.over.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -105,14 +105,24 @@ fn quoted(word: &str) -> String {
 
 #[cfg(not(windows))]
 pub fn open(program: &Path, args: &[String], dir: &Path, _small: bool) -> Result<Window, String> {
+    let theirs = std::env::var("TERMINAL").ok().filter(|t| !t.trim().is_empty());
+    let all: Vec<&str> = theirs.iter().map(String::as_str).chain(KNOWN.iter().map(|k| k.0)).collect();
+    open_with(&all, program, args, dir)
+}
+
+/// In the first of these terminals that's here and can.
+#[cfg(not(windows))]
+fn open_with(terminals: &[&str], program: &Path, args: &[String], dir: &Path) -> Result<Window, String> {
     use std::process::{Command, Stdio};
     use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
     use std::time::{Duration, Instant};
     /// One that can't open anything here has said so by then, and is gone.
     const SOON: Duration = Duration::from_secs(1);
-    let theirs = std::env::var("TERMINAL").ok().filter(|t| !t.trim().is_empty());
+    /// And one that hands its window over has by then, on a PC that's slow to start the first. (It took more than a second, and its window was said to have closed as it opened. An
+    /// outside reader, Dec 26.)
+    const HANDED_OVER: Duration = Duration::from_secs(12);
     let mut why = "Pyr found no terminal on this PC to open it in.".to_string();
-    for t in theirs.iter().map(String::as_str).chain(KNOWN.iter().map(|k| k.0)) {
+    for t in terminals {
         let Some(at) = on_the_path(t) else { continue };
         let begun = Command::new(&at).args(takes(&at)).args(inside(program, args, dir)).current_dir(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         match begun {
@@ -134,8 +144,10 @@ pub fn open(program: &Path, args: &[String], dir: &Path, _small: bool) -> Result
                     // (Whoever starts one is to hear of its end, or it's kept for ever.)
                     let tell = over.clone();
                     let _ = std::thread::Builder::new().name("pyr-terminal".into()).spawn(move || {
-                        let _ = it.wait();
-                        tell.store(true, Ordering::Relaxed);
+                        let how = it.wait();
+                        if began.elapsed() > HANDED_OVER || !how.is_ok_and(|h| h.success()) {
+                            tell.store(true, Ordering::Relaxed);
+                        }
                     });
                 }
                 return Ok(Window { over });
@@ -229,6 +241,25 @@ mod tests {
         assert_eq!((t("/usr/bin/kitty"), t("/usr/bin/gnome-terminal"), t("/opt/other"), t("xdg-terminal-exec")), (String::new(), "--".into(), "-e".into(), String::new()));
         let v = inside(Path::new("/home/mara/.local/bin/claude"), &["Hello there".into(), String::new()], Path::new("/home/mara/a b"));
         assert_eq!(v[4..], ["/home/mara/a b", "/home/mara/.local/bin/claude", "Hello there", ""].map(String::from));
+    }
+
+    /// One that hands its window over and goes, a while after, is no window that closed; one that fails is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_that_hands_its_window_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = std::env::temp_dir().join(format!("pyr-terminal-over-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        for (ends, over) in [("exit 0", false), ("exit 3", true)] {
+            let at = d.join("terminal");
+            std::fs::write(&at, format!("#!/bin/sh\nsleep 1.3\n{ends}\n")).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let w = open_with(&[at.to_str().unwrap()], Path::new("/bin/true"), &[], &d).unwrap();
+            assert!(!w.is_over());
+            std::thread::sleep(std::time::Duration::from_millis(900));
+            assert_eq!(w.is_over(), over, "{ends}");
+        }
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     /// It opens, where it's to, with every word as it was.

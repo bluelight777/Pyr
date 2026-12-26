@@ -19,10 +19,24 @@ fn is_up(title: String, number: u32) {
     up.truncate(30);
 }
 
+/// Whether this desktop reads a little HTML in what a notice says (asked once).
+async fn reads_markup(bus: &zbus::Connection) -> bool {
+    static READS: tokio::sync::OnceCell<bool> = tokio::sync::OnceCell::const_new();
+    *READS
+        .get_or_init(|| async {
+            let at = "org.freedesktop.Notifications";
+            let r = bus.call_method(Some(at), "/org/freedesktop/Notifications", Some(at), "GetCapabilities", &()).await;
+            // (One that doesn't say is taken for one that does: then what somebody wrote is only words whatever it is.)
+            r.ok().and_then(|r| r.body().deserialize::<Vec<String>>().ok()).is_none_or(|c| c.iter().any(|c| c == "body-markup"))
+        })
+        .await
+}
+
 /// Shows it, or says in the log why it couldn't.
 pub async fn show(title: String, text: String) {
     let sent = async {
         let bus = zbus::Connection::session().await?;
+        let text = if reads_markup(&bus).await { plain(&text) } else { text };
         let hints: std::collections::HashMap<&str, zbus::zvariant::Value<'_>> = [("desktop-entry", zbus::zvariant::Value::from(pyr_proto::APP_ID))].into();
         let r = bus.call_method(
             Some("org.freedesktop.Notifications"),
@@ -31,7 +45,7 @@ pub async fn show(title: String, text: String) {
             "Notify",
             // (whose, in place of which, its icon, what it says, no buttons, whose it is again, the
             // desktop's own time)
-            &(pyr_proto::APP_NAME, instead_of(&title), pyr_proto::APP_ID, title.as_str(), plain(&text).as_str(), Vec::<&str>::new(), hints, -1i32),
+            &(pyr_proto::APP_NAME, instead_of(&title), pyr_proto::APP_ID, title.as_str(), text.as_str(), Vec::<&str>::new(), hints, -1i32),
         )
         .await?;
         if let Ok(number) = r.body().deserialize::<u32>() {
@@ -46,7 +60,7 @@ pub async fn show(title: String, text: String) {
     }
 }
 
-/// Desktops read a little HTML in what a notice says, and what somebody wrote is only words: a link of theirs that said something else than where it goes is none.
+/// Most desktops read a little HTML in what a notice says, and what somebody wrote is only words: a link of theirs that said something else than where it goes is none.
 fn plain(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }

@@ -30,7 +30,7 @@ impl Hands for ForThem {
 
     fn ping(&self, name: &str, text: &str) {
         self.engine.shared.state.write().toast(format!("{name}: {text}"), false);
-        self.rings(Note { server: String::new(), channel: None, title: name.into(), text: text.into(), bare: text.into(), to_me: true });
+        self.rings(Note::of_an_app(name, text));
         self.repaint();
     }
 

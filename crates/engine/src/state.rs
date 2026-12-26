@@ -153,6 +153,12 @@ pub struct ServerView {
     /// The newest message this Pyr knows of in each conversation here (0.17.1): with the connection back, what's newer came while it was down
     /// ([`caught_up`](ServerView::caught_up)).
     pub heard: HashMap<ChannelId, MessageId>,
+    /// What was newest in each as the connection was made: a message no newer was there by then, whenever its own word of it comes.
+    pub at_ready: HashMap<ChannelId, MessageId>,
+    /// Where something's come that this Pyr was never told of, and it's still to be gone through (`judge::catches_up`).
+    pub behind: HashMap<ChannelId, crate::judge::Behind>,
+    /// Those that came sealed, with their key on its way, in the order they came: what they do here is seen by what's in them (`judge::opened`).
+    pub unjudged: Vec<(ChannelId, MessageId)>,
     /// The invite the Invite dialog shows (None while it's being made; see
     /// `Engine::create_invite`).
     pub invite: Option<MadeInvite>,
@@ -318,6 +324,9 @@ impl ServerView {
             mentions: HashMap::new(),
             new_since: HashMap::new(),
             heard: HashMap::new(),
+            at_ready: HashMap::new(),
+            behind: HashMap::new(),
+            unjudged: Vec::new(),
             invite: None,
             invite_error: None,
             invites: None,
@@ -357,26 +366,42 @@ impl ServerView {
         *newest = (*newest).max(message);
     }
 
-    /// The connection's made, and what's newest in each conversation is known: where something's come that this Pyr was never told of, with who wrote the
-    /// last of it, the newest first. `first`: there's been no connection since Pyr began, so there's nothing to tell it by.
-    pub(crate) fn caught_up(&mut self, first: bool) -> Vec<(ChannelId, UserId)> {
+    /// The connection's made, and what's newest in each conversation is known: where something's come that this Pyr was never told of is to be gone through
+    /// ([`behind`](ServerView::behind)). `read`: what I've read up to in each, on this PC. `first`: there's been no connection since Pyr began, so it's what's come since I last read there.
+    /// `counted`: those that have a red mark for it already.
+    pub(crate) fn caught_up(&mut self, first: bool, me: &str, read: &HashMap<ChannelId, MessageId>, counted: &HashSet<ChannelId>) {
         let channels = self.channels.iter().map(|c| (c.id, c.last_message, c.last_from.clone(), false));
         let dms = self.dms.iter().map(|d| (d.id, d.last_message, d.last_from.clone(), true));
         let groups = self.groups.iter().map(|g| (g.id, g.last_message, g.last_from.clone(), true));
-        let mut news = Vec::new();
-        for (id, last, from, private) in channels.chain(dms).chain(groups).collect::<Vec<_>>() {
+        let all: Vec<_> = channels.chain(dms).chain(groups).collect();
+        self.at_ready.clear();
+        // (Gone while there was no connection.)
+        self.behind.retain(|id, _| all.iter().any(|a| a.0 == *id));
+        for (id, last, from, private) in all {
             let before = self.heard.get(&id).copied();
-            self.hears(id, last.unwrap_or(0));
-            // (A conversation that wasn't there before is news itself. A channel I hadn't seen may be an old one that's been opened to me.)
-            let since = before.or(private.then_some(0));
-            if let (false, Some(last), Some(from), Some(since)) = (first, last, from, since)
-                && last > since
-            {
-                news.push((last, id, from));
+            let Some(last) = last else { continue };
+            self.hears(id, last);
+            self.at_ready.insert(id, last);
+            // (I've written there since: what's before that I've read.)
+            let Some(from) = from.filter(|f| f != me) else {
+                self.behind.remove(&id);
+                continue;
+            };
+            let read = read.get(&id).copied();
+            let after = match first {
+                // (A channel I've never been in here starts out as read, and somebody's conversation with me with its newest.)
+                true => read.or(private.then_some(last - 1)),
+                // (A conversation that wasn't there before is news itself. A channel I hadn't seen may be an old one that's been opened to me.)
+                false => before.or(private.then_some(0)),
+            };
+            // (Still to be gone through from the last time: it's from there on.)
+            let still = self.behind.remove(&id);
+            let after = still.as_ref().map(|b| b.after).or(after);
+            if let Some(after) = after.filter(|a| *a < last && read.is_none_or(|r| r < last)) {
+                let (pings, counted) = (!first || still.as_ref().is_some_and(|b| b.pings), counted.contains(&id) || still.is_some_and(|b| b.counted));
+                self.behind.insert(id, crate::judge::Behind { after, upto: last, from, pings, counted });
             }
         }
-        news.sort_unstable_by_key(|n| std::cmp::Reverse(n.0));
-        news.into_iter().map(|(_, id, from)| (id, from)).collect()
     }
 
     /// Whether I may read this server's audit log (it keeps one, and I'm its owner, an admin, or

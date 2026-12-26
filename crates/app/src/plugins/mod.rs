@@ -256,7 +256,7 @@ pub struct Plugins {
     /// Programs whose files are being looked at before they open: since when, and what they're to be told.
     beginning: HashMap<String, (Instant, install::Launch)>,
     /// Closed before it had begun: it ends as soon as it's handed over.
-    unwanted: HashSet<String>,
+    unwanted: HashMap<String, u32>,
     /// It was looked for again with nobody asking, as every minute while its page is up: with a list there already, one that doesn't come isn't worth a word.
     again: bool,
     looking: bool,
@@ -426,7 +426,7 @@ impl Plugins {
             covers: HashMap::new(),
             soft: None,
             beginning: HashMap::new(),
-            unwanted: HashSet::new(),
+            unwanted: HashMap::new(),
             again: false,
             looking: false,
             card_side: None,
@@ -1022,7 +1022,8 @@ impl Plugins {
     /// Closes a program, whatever it's at: also while its files are looked at, before there's any of it.
     pub fn close_program(&mut self, id: &str) {
         if self.beginning.remove(id).is_some() {
-            self.unwanted.insert(id.to_string());
+            // (Each time: opened, closed, opened and closed again in the time it's looked at, the second came up after all.)
+            *self.unwanted.entry(id.to_string()).or_default() += 1;
         }
         self.programs.close(id);
     }
@@ -1335,9 +1336,14 @@ impl Plugins {
             out.push(Outcome::Refused(e));
         }
         for mut b in begun {
-            if self.unwanted.remove(&b.p.id) {
+            if let Some(n) = self.unwanted.get_mut(&b.p.id) {
+                *n -= 1;
+                if *n == 0 {
+                    self.unwanted.remove(&b.p.id);
+                }
                 if let Ok((child, _)) = &mut b.child {
                     let _ = child.kill().and_then(|()| child.wait());
+                    programs::let_go_of(child);
                 }
                 continue;
             }
@@ -2026,6 +2032,15 @@ mod tests {
         if let Ok(n) = std::fs::read_to_string(&pid) {
             assert!(!std::path::Path::new(&format!("/proc/{}", n.trim())).exists(), "it's left running");
         }
+        // Opened and closed twice over in the time it's looked at: neither of them's there.
+        for _ in 0..2 {
+            p.open_program("tool", &launch).unwrap();
+            p.close_program("tool");
+        }
+        assert_eq!(p.unwanted.get("tool"), Some(&2));
+        goes(&mut p, &|p| p.unwanted.is_empty());
+        (0..20).for_each(|_| _ = p.step());
+        assert!(p.programs.get("tool").is_none() && !p.is_beginning("tool"));
         p.open_program("tool", &launch).unwrap();
         goes(&mut p, &|p| p.programs.get("tool").is_some());
         p.programs.kill("tool");

@@ -25,6 +25,8 @@ const SEALED_MIME: &str = "application/octet-stream";
 /// Keys asked for and not given aren't asked for again for this long (someone who has them
 /// gives them when they can; the server keeps the asking).
 const ASK_AGAIN: Duration = Duration::from_secs(20);
+/// What's said where something wasn't answered because there's no line to the server.
+pub(crate) const DROPPED: &str = "The connection to the server dropped.";
 /// A key given to someone isn't given again for this long, however often they ask.
 const GIVE_AGAIN: Duration = Duration::from_secs(60);
 
@@ -301,6 +303,7 @@ pub(crate) fn reopen(shared: &Shared, server: &str, channel: ChannelId) {
             }
         }
     }
+    crate::judge::opened(shared, server, channel, None);
     (shared.repaint)();
 }
 
@@ -308,7 +311,7 @@ async fn ask(h: &ServerHandle, req: Request) -> Result<Event, String> {
     match h.request(req).await {
         Ok(Event::Error { message, .. }) => Err(message),
         Ok(ev) => Ok(ev),
-        Err(_) => Err("The connection to the server dropped.".into()),
+        Err(_) => Err(DROPPED.into()),
     }
 }
 
@@ -607,19 +610,20 @@ pub(crate) async fn edit(shared: &Arc<Shared>, server: &str, h: &ServerHandle, m
 }
 
 /// A page of history with everything opened that can be (waiting for keys first, for up to
-/// `wait`): for the Claude connector, which reads without a window.
+/// `wait`): for the Claude connector, which reads without a window, and for what came while there was no line to the server (what's `after` a message, that is).
 pub(crate) async fn history(
     shared: &Arc<Shared>,
     server: &str,
     h: &ServerHandle,
     channel: ChannelId,
-    before: Option<MessageId>,
+    (before, after): (Option<MessageId>, MessageId),
     limit: u32,
     wait: Duration,
 ) -> Result<(Vec<Message>, bool), String> {
     let Event::History { mut messages, complete, .. } = ask(h, Request::FetchHistory { channel_id: channel, before, limit }).await? else {
         return Err("The server answered something else.".into());
     };
+    messages.retain(|m| m.id > after);
     let missing: Vec<KeyRef> = messages.iter().filter(|m| m.lock == Lock::Waiting).filter_map(|m| m.sealed.as_ref().map(|s| s.key.clone())).collect();
     if !missing.is_empty() {
         // Asked for (unless that's under way already), then given as the Pyrs that have them
