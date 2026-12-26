@@ -352,9 +352,18 @@ struct Fake {
     open: std::sync::Mutex<pyr_engine::studio::Project>,
     words: std::sync::Mutex<Vec<String>>,
     listens: std::sync::atomic::AtomicBool,
+    /// What it was to draw.
+    drew: std::sync::Mutex<Vec<String>>,
 }
 
+/// (Two pixels.)
+const DOT: &[u8] = b"\x89PNG\x0d\x0a\x1a\x0a\x00\x00\x00\x0dIHDR\x00\x00\x00\x02\x00\x00\x00\x01\x08\x02\x00\x00\x00{@\xe8\xdd\x00\x00\x00\x0bIDATx\xdac`\x00\x03\x00\x00\x07\x00\x01!\x22\xdb\x13\x00\x00\x00\x00IEND\xaeB`\x82";
+
 impl pyr_engine::studio::door::Studio for Fake {
+    fn draws(&self, svg: &str, path: &str, long: Option<u32>) -> anyhow::Result<Vec<u8>> {
+        self.drew.lock().unwrap().push(format!("{svg} {path} {long:?}"));
+        Ok(DOT.to_vec())
+    }
     fn open(&self) -> Option<pyr_engine::studio::Project> {
         Some(self.open.lock().unwrap().clone())
     }
@@ -395,7 +404,7 @@ fn a_studio(dir: &std::path::Path) -> (Arc<Fake>, pyr_engine::studio::Project, p
     use pyr_engine::studio::{Sort, start};
     let first = start(dir, Sort::App, "Trivia Night", "Blue").unwrap();
     let other = start(dir, Sort::App, "Loot table", "Blue").unwrap();
-    let fake = Arc::new(Fake { open: std::sync::Mutex::new(first), words: Default::default(), listens: Default::default() });
+    let fake = Arc::new(Fake { open: std::sync::Mutex::new(first), words: Default::default(), listens: Default::default(), drew: Default::default() });
     let door = pyr_engine::studio::door::Door::open(dir, fake.clone(), || {}).unwrap();
     (fake, other, door)
 }
@@ -430,6 +439,27 @@ fn an_ais_work_stays_with_the_project_it_was_told_of() {
     assert!(call(&c, "studio_write", theirs).unwrap().starts_with("index.html of Loot table is written"));
     assert_eq!((other.read("index.html").unwrap(), first.read("index.html").unwrap()), (b"<p>four".to_vec(), b"<p>one".to_vec()));
     assert!(call(&c, "studio_open", json!({})).unwrap().contains(&format!("Its id: {}.", other.id)));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A picture goes in as a drawing in words, or as a file that's left on the step, with all that's said of it; and what an AI's told of each thing it writes says that it's been
+/// looked over. (What it drew never got to the Studio: the connector kept it to itself.)
+#[test]
+fn a_picture_goes_in_without_its_bytes_being_typed() {
+    let dir = temp_dir("studio-draws");
+    let c = ctx(dir.clone());
+    let (studio, _, _door) = a_studio(&dir);
+    let said = call(&c, "studio_open", json!({})).unwrap();
+    let step = studio.open.lock().unwrap().door_step();
+    assert!(said.contains(&format!("save it in {} and give studio_write its name as `file`", step.display())), "{said}");
+    let said = call(&c, "studio_write", json!({ "path": "dot.png", "svg": "<svg viewBox='0 0 2 1'/>", "size": 640 })).unwrap();
+    assert!(said.starts_with("dot.png of Trivia Night is written.") && said.contains("nothing to put right"), "{said}");
+    assert_eq!(studio.drew.lock().unwrap()[..], ["<svg viewBox='0 0 2 1'/> dot.png Some(640)"]);
+    assert_eq!(studio.open.lock().unwrap().read("dot.png").unwrap(), DOT);
+    std::fs::write(step.join("made.png"), DOT).unwrap();
+    call(&c, "studio_write", json!({ "path": "art/made.png", "file": "made.png" })).unwrap();
+    assert_eq!(studio.open.lock().unwrap().read("art/made.png").unwrap(), DOT);
+    assert!(call(&c, "studio_write", json!({ "path": "art/more.png", "file": "more.png" })).unwrap_err().contains("save it there first"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

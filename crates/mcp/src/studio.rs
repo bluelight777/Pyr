@@ -59,17 +59,17 @@ pub fn list() -> Value {
     let mut all = json!([
         {
             "name": "studio_open", "title": "What's open in the Studio",
-            "description": "What the person has open in Pyr's Studio: an app, a plugin or a skin, its files, and whether anything's wrong with it. Call this first when they ask you to work with them in Pyr's Studio, read studio_guide once, then call studio_listen.",
+            "description": "What the person has open in Pyr's Studio: an app, a plugin or a skin, its files, and whether anything's wrong with it. Call this first when they ask you to work with them in Pyr's Studio, read the guide it names once, then call studio_listen.",
             "inputSchema": none, "annotations": looks,
         },
         {
             "name": "studio_guide", "title": "How apps and plugins are made",
-            "description": "How a Pyr app (a page with `pyr` in its scripts) and a Pyr plugin (a script that says what it adds) are made, and all that `pyr` can do in each. Read it before writing either.",
+            "description": "How a Pyr app (a page with `pyr` in its scripts) and a Pyr plugin (a script that says what it adds) are made, and all that `pyr` can do in each. Read it before writing either. (For a skin it's skin_guide.)",
             "inputSchema": none, "annotations": looks,
         },
         {
             "name": "studio_listen", "title": "Hear what the person says in the Studio",
-            "description": "Waits (45 seconds) for what the person types in the Studio, and gives it to you. This is how you talk with them there: do what they ask with the other studio tools, tell them what you did with `say`, and call it again. Keep calling it, also when nothing's come, until they say they're done: then say goodbye with studio_say and `done`, and stop.",
+            "description": "Waits (45 seconds) for what the person types in the Studio, and gives it to you. This is how you talk with them there: do what they ask with the other studio tools, tell them what you did with `say`, and call it again. What they type while you're at something waits for you, and the next answer of any of these tools tells you that there's something. Keep calling it, also when nothing's come, until they say they're done, or till nothing has come for a quarter of an hour: then say goodbye with studio_say and `done`, and stop. (They can start you again from there.)",
             "inputSchema": { "type": "object", "properties": { "say": text("What to tell them first: what you've just done, or a question. A sentence or two in plain words, no code.") } },
             "annotations": does,
         },
@@ -86,8 +86,13 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_write", "title": "Write a file",
-            "description": "Writes a file of the open project, whole (a new one, or over the one there). It runs again by itself once you've written nothing for a second, so write what belongs together one after another. Write a page last, after the scripts, styles and pictures it uses, or the person watches it look for them. Text goes in `text`; a picture, sound or font in `data`.",
-            "inputSchema": { "type": "object", "properties": { "path": path, "text": text("All that's in it."), "data": text("Its bytes, base64 (for what isn't text).") }, "required": ["path"] },
+            "description": "Writes a file of the open project, whole (a new one, or over the one there). It runs again by itself once you've written nothing for a second (a skin's worn as it's written), so write what belongs together one after another. Write a page last, after the scripts, styles and pictures it uses, or the person watches it look for them. Text goes in `text`. A picture: draw it as `svg`, which needs no program (gradients, blurs, turbulence and masks all work), or have a program of yours on this PC save it in the folder studio_open names, and give its name as `file`; so with a sound or a font.",
+            "inputSchema": { "type": "object", "properties": { "path": path, "text": text("All that's in it."),
+                "svg": text("A drawing, as an <svg> with a viewBox: Pyr makes it into the picture `path` names (.webp, .jpg or .png). 1600 by 1000 is a good shape for what goes behind a skin's chat."),
+                "size": { "type": "integer", "description": "With `svg`: how many pixels the picture's longer side has (2560, the most, when it isn't said; 512 is plenty for an icon)." },
+                "file": text("What you've saved in the folder studio_open names, by its name there. It's taken out of there."),
+                "data": text("Its bytes, base64, for something small."),
+            }, "required": ["path"] },
             "annotations": does,
         },
         {
@@ -110,7 +115,7 @@ pub fn list() -> Value {
         },
         {
             "name": "studio_look", "title": "See it",
-            "description": "A picture of the app as it is on the person's screen now, or several in a row. Of a plugin, it's the little Pyr it's tried in: its panel, what its button has opened, what it wrote. Of a skin, it's a little Pyr in it with a bit of everything. Look at it before you say it's done: at how it looks, and whether everything's there and can be read.",
+            "description": "A picture of the app as it is on the person's screen now, or several in a row. Of a plugin, it's the little Pyr it's tried in: its panel, what its button has opened, what it wrote. Of a skin, it's a little Pyr in it with a bit of everything, whatever `width` and `height` say. (All of Pyr's own window wears the skin too, meanwhile. The picture behind it covers that whole window, and is cut as its shape asks: so it is in here.) Look at it before you say it's done: at how it looks, and whether everything's there and can be read.",
             "inputSchema": { "type": "object", "properties": { "pictures": row, "every": every, "width": { "type": "integer", "description": "To see it in another size than the person has it in, 640 x 400 say: how wide, in pixels." }, "height": { "type": "integer", "description": "And how high." } } },
             "annotations": looks,
         },
@@ -242,6 +247,10 @@ fn looked(ctx: &Ctx, first: &str, its: Option<&str>, args: &Value) -> Result<Ans
     let size = format!("{} × {} pixels", side("w"), side("h"));
     let at: Vec<String> = these.iter().map(|p| p["at"].to_string()).collect();
     let text = if these.len() == 1 { format!("{first}As it is now, {size}.") } else { format!("{first}{} pictures of it, {size}, {} ms from the first.", these.len(), at.join(", ")) };
+    // (It was given in the size it had, with nothing said, and told the person where in the window something was by that.)
+    let asked = |k: &str| args.get(k).and_then(Value::as_u64);
+    let other = asked("width").zip(asked("height")).is_some_and(|(w, h)| w.abs_diff(side("w")) > 2 || h.abs_diff(side("h")) > 2);
+    let text = if other && !these.is_empty() { format!("{text} (That's as the person has it: only an app can be seen in another size.)") } else { text };
     Ok(Answer { text, pictures: these.iter().filter_map(|p| p.get("png").and_then(Value::as_str)).map(standard).collect() })
 }
 
@@ -293,7 +302,16 @@ fn of(v: &Value) -> String {
 }
 
 fn wrote(v: &Value, path: &str) -> String {
-    format!("{path}{} is written, and it runs again.{}{}", of(v), lines(v, "problems", "To put right before it can go to the Library:"), lines(v, "notes", "Worth a look:"))
+    let skin = v.get("kind").and_then(Value::as_str) == Some("skin");
+    let (wrong, notes) = (lines(v, "problems", "To put right before it can go to the Library:"), lines(v, "notes", "Worth a look:"));
+    // (With nothing said nobody could tell whether it had been looked over at all.)
+    let fine = match (wrong.is_empty(), skin) {
+        (true, true) => " It's been looked over as the Library does: there's nothing to put right, and Pyr wears it.",
+        (true, false) => " It runs again, and there's nothing to put right in how it's put together. (What goes wrong as it runs, studio_run tells you.)",
+        (false, true) => " Pyr wears it once that's right:",
+        (false, false) => " It runs again.",
+    };
+    format!("{path}{} is written.{fine}{wrong}{notes}", of(v))
 }
 
 /// Runs one (none: it isn't one of these), and says what else there is to say.
@@ -324,10 +342,11 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
                 Some(u) => format!("\nIt may use: {}. (studio_ask_to_use asks the person for more.)", u.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
                 None => String::new(),
             };
-            let guide = if w("kind") == "skin" { "skin_guide (once, for what goes in skin.json; you write it with the studio tools, and Pyr wears it as you do)" } else { "studio_guide (once)" };
+            let guide = if w("kind") == "skin" { "skin_guide (once: what goes in skin.json, and what's different in the Studio)" } else { "studio_guide (once)" };
+            let step = if w("step").is_empty() { String::new() } else { format!("\nA picture, sound or font that a program of yours makes on this PC: save it in {} and give studio_write its name as `file`.", w("step")) };
             let files: Vec<String> = v.get("files").and_then(Value::as_array).map(|a| a.iter().map(|f| format!("{} ({} bytes)", f["path"].as_str().unwrap_or_default(), f["bytes"])).collect()).unwrap_or_default();
             format!(
-                "{} is open in the Studio: {} {}, version {}.{}\nIts id: {}. Give that as `project` with each of the other studio tools.{uses}\nFiles:\n- {}{}{}\nThis project is all these tools can touch. Next: {guide}, then studio_listen to hear what the person wants.",
+                "{} is open in the Studio: {} {}, version {}.{}\nIts id: {}. Give that as `project` with each of the other studio tools.{uses}\nFiles:\n- {}{}{}{step}{}\nThis project is all these tools can touch. Next: {guide}, then studio_listen to hear what the person wants.",
                 w("name"),
                 if w("kind") == "app" { "an" } else { "a" },
                 w("kind"),
@@ -337,6 +356,7 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
                 files.join("\n- "),
                 lines(&v, "problems", "To put right before it can go to the Library:"),
                 lines(&v, "notes", "Worth a look:"),
+                lines(&v, "talk", "What was said and done in it last, perhaps with another AI than you:"),
             )
             .into()
         }),
@@ -345,8 +365,9 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
             q["text"] = json!(word("say"));
             asked(ctx, q, its).map(|v| match v.get("said").and_then(Value::as_str) {
                 // (Their words, as they are: it's them this conversation is with.)
-                Some(t) => format!("The person says, in the Studio:\n\n{t}\n\nIf there's something to do in that, do it now with the studio tools: run it and look at it before you say it's done, then call studio_listen again with `say`. If that's all they want for now, do what's still to do, say goodbye with studio_say and `done`, and don't listen any more."),
-                None => "Nothing yet. Call studio_listen again to go on listening.".to_string(),
+                Some(t) => format!("The person says, in the Studio:\n\n> {}\n\nThat's all of it. What there is to do in that, do now with the studio tools, and look at what came of it before you say it's done. Then call studio_listen again with `say`: they may well want more. Only when they say that they're done, say goodbye with studio_say and `done`, and don't listen any more.", t.trim().replace('\n', "\n> ")),
+                None if v.get("seen").and_then(Value::as_bool) == Some(false) => "Nothing yet, and the Studio isn't on their screen just now: they're on another page of Pyr, or away from it. What you've said is there when they're back. Call studio_listen again to go on listening.".to_string(),
+                None => "Nothing yet. They have the Studio before them. Call studio_listen again to go on listening.".to_string(),
             }.into())
         }
         "studio_say" => asked(ctx, with("say", &["text", "done"]), its).map(|_| "Shown.".to_string().into()),
@@ -355,7 +376,7 @@ fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
             None => format!("{} isn't text ({}).", word("path"), v.get("mime").and_then(Value::as_str).unwrap_or("bytes")).into(),
         }),
         "studio_write" => asked(ctx, {
-            let mut q = with("write", &["path", "text", "data"]);
+            let mut q = with("write", &["path", "text", "svg", "size", "file", "data"]);
             if let Some(d) = args.get("data").and_then(Value::as_str) {
                 q["data"] = json!(pyrs(d));
             }

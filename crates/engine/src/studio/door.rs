@@ -21,7 +21,7 @@ use pyr_proto::made::{self, Manifest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Project, Sort};
+use super::{Looked, Project, Sort, Who};
 
 /// The longest line there is: a picture for the project, in letters.
 const LONGEST: u64 = 8 << 20;
@@ -118,6 +118,18 @@ pub trait Studio: Send + Sync {
     }
     /// Whoever was at work on it is done with it, or gone: it's the person's again.
     fn theirs(&self) {}
+    /// Whether what they say of it, as it is, is all right: what's to be put right, and what's worth a look.
+    fn looked(&self, p: &Project) -> Looked {
+        p.look()
+    }
+    /// A drawing written as SVG, made into the picture that `path` says it is. (`long`: how many pixels its longer side has.)
+    fn draws(&self, _svg: &str, _path: &str, _long: Option<u32>) -> Result<Vec<u8>> {
+        bail!("This Pyr can't draw.")
+    }
+    /// The project's before the person now, on their screen.
+    fn seen(&self) -> bool {
+        true
+    }
     /// So many pictures of it, one after another. (`size`: as it is that wide and high, and not as the person has it.)
     fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>>;
     /// (`after`: how long it's given to do something with it.)
@@ -378,10 +390,19 @@ impl Inside {
     /// The project that's open, as an AI's told of it.
     fn describe(&self) -> Result<Value> {
         let p = self.project()?;
-        let l = p.look();
+        let l = self.studio.looked(&p);
         let files: Vec<Value> = p.files()?.into_iter().map(|(path, size)| json!({ "path": path, "bytes": size })).collect();
         let uses = if p.sort == Sort::Skin { None } else { p.read(p.sort.manifest()).ok().and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()).map(|m| m.uses) };
-        Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes }))
+        // (Where a picture that a program of the AI's made can be left for it, and what was said last: whoever comes in may be another than the one before.)
+        let step = p.door_step();
+        let step = std::fs::create_dir_all(&step).is_ok().then(|| step.display().to_string());
+        let talk = p.about().talk;
+        let talk: Vec<String> = talk[talk.len().saturating_sub(8)..].iter().map(|l| match l.who {
+            Who::Me => format!("The person: {}", l.text),
+            Who::Ai => format!("An AI: {}", l.text),
+            Who::Did => format!("({})", l.text),
+        }).collect();
+        Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes, "step": step, "talk": talk }))
     }
 
     /// Writes a file, and says so in the Studio. What it may use isn't changed by that.
@@ -398,8 +419,8 @@ impl Inside {
         self.studio.before();
         p.write(path, bytes)?;
         self.studio.changed(&format!("{} {path}", if there { "Changed" } else { "Made" }));
-        let l = p.look();
-        Ok(json!({ "name": p.name, "problems": l.problems, "notes": l.notes }))
+        let l = self.studio.looked(p);
+        Ok(json!({ "name": p.name, "kind": p.sort.name().to_lowercase(), "problems": l.problems, "notes": l.notes }))
     }
 
     fn answer(&self, who: &str, q: &Value, here: &dyn Fn() -> bool) -> Result<Value> {
@@ -425,11 +446,28 @@ impl Inside {
                     Err(e) => json!({ "data": b64::encode(e.as_bytes()), "mime": made::sort_of(path).map_or("application/octet-stream", |s| s.1) }),
                 })
             }
-            "write" => match (word("text"), word("data")) {
-                (Some(t), _) => self.write(&p, need("path")?, t.as_bytes()),
-                (None, Some(d)) => self.write(&p, need("path")?, &b64::decode(d).map_err(|_| anyhow!("`data` isn't base64."))?),
-                _ => bail!("Give `text`, or `data` (base64)."),
-            },
+            "write" => {
+                let path = need("path")?;
+                if let Some(t) = word("text") {
+                    return self.write(&p, path, t.as_bytes());
+                }
+                if let Some(s) = word("svg") {
+                    let long = q.get("size").and_then(Value::as_f64).map(|n| n as u32);
+                    return self.write(&p, path, &self.studio.draws(s, path, long)?);
+                }
+                if let Some(f) = word("file") {
+                    let r = self.write(&p, path, &p.handed_in(f)?)?;
+                    // (It's in there now, and there's one of it.)
+                    if let Some(name) = std::path::Path::new(f.trim()).file_name() {
+                        let _ = std::fs::remove_file(p.door_step().join(name));
+                    }
+                    return Ok(r);
+                }
+                match word("data") {
+                    Some(d) => self.write(&p, path, &b64::decode(d).map_err(|_| anyhow!("`data` isn't base64."))?),
+                    None => bail!("Give `text`; or for a picture `svg`, `file` or `data`."),
+                }
+            }
             "edit" => {
                 let (path, old, new) = (need("path")?, need("old")?, need("new")?);
                 let text = String::from_utf8(p.read(path)?).map_err(|_| anyhow!("{path} isn't text."))?;
@@ -459,6 +497,7 @@ impl Inside {
                 self.studio.changed(&format!("Named {} {}", need("path")?, need("to")?));
                 Ok(Value::Null)
             }
+            "run" if p.sort == Sort::Skin => bail!("A skin has nothing to run: Pyr wears it as you write it. studio_look shows it."),
             "run" => Ok(serde_json::to_value(self.studio.run(q.get("saved").and_then(Value::as_bool).unwrap_or(false)))?),
             "look" => {
                 let side = |k: &str, least: u32, most: u32| q.get(k).and_then(Value::as_f64).map(|n| (n as u32).clamp(least, most));
@@ -496,7 +535,7 @@ impl Inside {
                     self.studio.say(t);
                 }
                 let most = q.get("seconds").and_then(Value::as_f64).map_or(LISTEN, |s| Duration::from_secs_f64(s.clamp(0.0, LISTEN.as_secs_f64())));
-                Ok(json!({ "said": self.studio.listen(most, here) }))
+                Ok(json!({ "said": self.studio.listen(most, here), "seen": self.studio.seen() }))
             }
             "may_use" => {
                 let list = |k: &str| q.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
@@ -778,6 +817,41 @@ mod tests {
         assert!(l.ask(json!({ "op": "open" })).unwrap_err().to_string().contains("No project is open"));
         drop(door);
         assert!(l.ask(json!({ "op": "open" })).is_err() && !file(&c).exists() && Line::to(&c, "Claude").is_none());
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// A picture it made with a program of its own it leaves in the folder it's told of, and that's all there is of the PC's to be had by that road. What it can only draw in words
+    /// this Studio can't, and says so. And whoever comes in later is told what was said last.
+    #[test]
+    fn whats_left_on_the_step_is_taken_in() {
+        let (c, f, _say) = there("step");
+        let _door = Door::open(&c, f.clone(), || {}).unwrap();
+        let mut l = Line::to(&c, "Claude").unwrap();
+        let step = PathBuf::from(l.open["step"].as_str().unwrap());
+        let dot = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+        for given in ["dot.gif".to_string(), step.join("dot.gif").display().to_string()] {
+            std::fs::write(step.join("dot.gif"), dot).unwrap();
+            l.ask(json!({ "op": "write", "path": "art/dot.gif", "file": given })).unwrap();
+            assert_eq!(l.ask(json!({ "op": "read", "path": "art/dot.gif" })).unwrap()["data"], b64::encode(dot));
+            assert!(!step.join("dot.gif").exists(), "there's one of it");
+        }
+        let elsewhere = c.join("secret.gif");
+        std::fs::write(&elsewhere, dot).unwrap();
+        for given in [elsewhere.display().to_string(), "../../secret.gif".into(), "..".into(), "".into(), "dot.gif".into()] {
+            let e = l.ask(json!({ "op": "write", "path": "art/other.gif", "file": given })).unwrap_err().to_string();
+            assert!(e.contains(&step.display().to_string()), "{given}: {e}");
+        }
+        assert!(elsewhere.exists() && l.ask(json!({ "op": "read", "path": "art/other.gif" })).is_err());
+        assert!(l.ask(json!({ "op": "write", "path": "a.webp", "svg": "<svg/>" })).unwrap_err().to_string().contains("can't draw"));
+        assert!(l.ask(json!({ "op": "write", "path": "a.webp" })).is_err());
+        let p = f.p.lock().clone().unwrap();
+        let mut a = p.about();
+        a.talk = (0..10).map(|n| crate::studio::Line { at: n, who: if n % 2 == 0 { Who::Me } else { Who::Did }, text: format!("line {n}") }).collect();
+        p.keep_about(&a).unwrap();
+        let talk = l.ask(json!({ "op": "open" })).unwrap()["talk"].clone();
+        assert_eq!((talk.as_array().unwrap().len(), talk[0].as_str(), talk[7].as_str()), (8, Some("The person: line 2"), Some("(line 9)")));
+        p.delete().unwrap();
+        assert!(!step.exists());
         let _ = std::fs::remove_dir_all(c);
     }
 

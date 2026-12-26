@@ -2862,7 +2862,7 @@ pub fn icon_button(
 ) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     let bg = if active {
-        Color32::from_rgb(0x3a, 0x2a, 0x20)
+        theme::lit()
     } else if resp.hovered() {
         theme::ELEV()
     } else {
@@ -4335,7 +4335,7 @@ impl PyrApp {
             let w = (ui.available_width() - 3.0 * ui.spacing().item_spacing.x) / 4.0;
             let btn = |ui: &mut egui::Ui, active: bool, tip: &str, draw: &dyn Fn(&egui::Painter, Rect, Color32)| {
                 let (rect, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
-                let bg = if active { Color32::from_rgb(0x3a, 0x2a, 0x20) } else if resp.hovered() { theme::ELEV2() } else { theme::ELEV() };
+                let bg = if active { theme::lit() } else if resp.hovered() { theme::ELEV2() } else { theme::ELEV() };
                 ui.painter().rect_filled(rect, crate::theme::r(6), bg);
                 draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), if active { theme::EMBER2() } else { theme::TEXT() });
                 resp.on_hover_text(tip)

@@ -42,10 +42,11 @@ const LIST_TTL_MS: u64 = 3_600_000;
 
 /// What Claude is told about these tools when it connects.
 const INSTRUCTIONS: &str = "Pyr is a voice and text chat app, like Discord. These tools make things for Pyr with the person, in two \
-ways. In Pyr's Studio, which is where they make most: apps (a web page), plugins (a script) and skins, with the studio_ tools and \
-studio_guide. When they ask you to work with them there, call studio_open, read studio_guide once, then call studio_listen and stay \
-with it: what they type in the Studio comes back from it, you do it with the studio tools (the project they have open, and nothing \
-else), and you call it again, until they're done. And in a folder on their PC: skins (colors, a picture, fonts and sounds; read \
+ways. In Pyr's Studio, which is where they make most: apps (a web page), plugins (a script) and skins, with the studio_ \
+tools. When they ask you to work with them there, call studio_open, read the guide it names once (studio_guide; for a skin skin_guide), \
+then call studio_listen and stay with it: what they type in the Studio comes back from it, you do it with the studio tools (the project \
+they have open, and nothing else), and you call it again, until they're done. What's made there they publish themselves, with its \
+Publish button. And in a folder on their PC: skins (colors, a picture, fonts and sounds; read \
 skin_guide first), shown on their Pyr while you work on them, and add-ons and programs in Rust (read app_guide first). What they made \
 can be sent to the Pyr Library, where Firelit Games reviews it before anyone can install it. Send something only when the person asks you to. The chat tools (list_servers, \
 read_messages, send_message, react, edit_message, delete_message, list_members, join_server) read and write in the Pyr servers \

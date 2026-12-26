@@ -436,7 +436,7 @@ impl PyrApp {
             }
         });
         if let Some(sound) = &sbui.recording {
-            egui::Frame::new().fill(Color32::from_rgb(0x3a, 0x2a, 0x20)).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+            egui::Frame::new().fill(theme::lit()).corner_radius(8).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
                 ui.set_width(sized.width - 16.0);
                 ui.label(RichText::new(format!("Press the keys that should play {}… (Esc cancels)", sound.name)).color(theme::EMBER2()));
                 match &sbui.key_hint {

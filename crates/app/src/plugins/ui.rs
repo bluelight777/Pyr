@@ -81,7 +81,7 @@ fn pill(ui: &mut egui::Ui, text: &str, fill: Color32, color: Color32) {
 fn kind_pill(ui: &mut egui::Ui, kind: Kind) {
     match kind {
         Kind::Program => pill(ui, "PROGRAM", Color32::from_rgb(0x2d, 0x33, 0x52), Color32::from_rgb(0xb9, 0xc2, 0xff)),
-        Kind::Addon => pill(ui, "ADD-ON", Color32::from_rgb(0x3a, 0x2a, 0x16), theme::EMBER2()),
+        Kind::Addon => pill(ui, "ADD-ON", theme::lit(), theme::EMBER2()),
     }
 }
 

@@ -796,7 +796,7 @@ fn working_page(c: &mut CreateState, ui: &mut egui::Ui, _st: &AppState, acts: &m
             if reachable == Some(false) {
                 ui.add_space(8.0);
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(0x3a, 0x2a, 0x16))
+                    .fill(theme::lit())
                     .stroke(Stroke::new(1.0f32, theme::EMBER2()))
                     .corner_radius(8)
                     .inner_margin(10)

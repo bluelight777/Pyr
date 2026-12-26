@@ -14,6 +14,7 @@ mod boxes;
 pub mod code;
 pub mod desk;
 pub mod disk;
+mod draw;
 pub mod last;
 pub mod little;
 pub mod pages;
@@ -564,6 +565,7 @@ impl Studio {
         s.step(around);
         {
             let mut n = s.now();
+            n.seen = seen;
             if let Some(r) = &mut n.running {
                 r.watched(seen);
             }

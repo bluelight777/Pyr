@@ -98,6 +98,8 @@ pub struct Now {
     /// What an AI has had it do, and what it answered: the window shows that too. (It said it had pressed a button, and nothing had opened.)
     pub tries: Vec<(From, Response)>,
     pub photo: Photo,
+    /// It's before the person now: the Studio's page is up, and Pyr's window is.
+    pub seen: bool,
     /// A skin's files, as they're to be worn while it's made (none: it isn't right yet), and what its skin.json says (none: it can't be read).
     pub skin: Option<Arc<Vec<(String, Vec<u8>)>>>,
     pub skin_is: Option<pyr_proto::skin::Manifest>,
@@ -160,6 +162,17 @@ impl Now {
             _ => Went::Well,
         }
     }
+}
+
+/// Whether it's all right as it is; and of a skin, whether its words can be read over its picture too.
+fn looked_over(p: &Project) -> Looked {
+    let mut l = p.look();
+    if p.sort == Sort::Skin
+        && let Ok(files) = p.all()
+    {
+        l.notes.extend(super::skins::over_its_picture(&files));
+    }
+    l
 }
 
 /// A change to what says what a project is.
@@ -252,6 +265,7 @@ impl Stage {
                 trying: None,
                 tries: Vec::new(),
                 photo: Photo::None,
+                seen: true,
                 skin: None,
                 skin_is: None,
                 asked: Vec::new(),
@@ -405,7 +419,7 @@ impl Stage {
                 t.fresh = (t.errors.clone(), t.log.clone());
                 t
             });
-            let (looked, its) = (project.look(), project.files().unwrap_or_default());
+            let (looked, its) = (looked_over(&project), project.files().unwrap_or_default());
             let saves = Saves::read(&s.saves);
             let manifest: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
             let plays = (project.sort == Sort::App).then(|| running::goes_by(&manifest.name, &files));
@@ -889,6 +903,20 @@ impl door::Studio for Through {
         if let Ok(s) = self.stage() {
             s.theirs();
         }
+    }
+
+    fn looked(&self, p: &Project) -> Looked {
+        looked_over(p)
+    }
+
+    fn draws(&self, svg: &str, path: &str, long: Option<u32>) -> Result<Vec<u8>> {
+        let s = self.stage()?;
+        let most = if s.now.lock().project.sort == Sort::Skin { pyr_proto::skin::MAX_FILE } else { pyr_proto::made::MAX_FILE };
+        super::draw::drawn(&s.ctx, svg, path, long.unwrap_or(super::draw::WIDE), most)
+    }
+
+    fn seen(&self) -> bool {
+        self.stage().is_ok_and(|s| s.now.lock().seen)
     }
 
     fn tries(&self) -> bool {

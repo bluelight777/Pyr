@@ -295,6 +295,39 @@ pub fn fitted(bytes: Vec<u8>) -> Result<(Vec<u8>, Option<&'static str>)> {
     bail!("That picture is too big, however small it's made.")
 }
 
+/// What can hardly be read where its picture is lightest, or darkest: its colors alone are judged against the chat's own, with nothing behind it. (Over an AI's northern lights
+/// the name of somebody offline all but went, and nothing said so.)
+pub fn over_its_picture(files: &[(String, Vec<u8>)]) -> Option<String> {
+    let of = |name: &str| files.iter().find(|(p, _)| p == name).map(|(_, b)| b);
+    let m: Manifest = serde_json::from_slice(of(skin::MANIFEST)?).ok()?;
+    let b = m.background.as_ref()?;
+    let small = image::imageops::thumbnail(&image::load_from_memory(of(&b.file)?).ok()?.to_rgb8(), 96, 60);
+    let palette = m.palette();
+    let at = |k: &str| skin::COLORS.iter().position(|(n, _)| *n == k).map_or([0; 3], |i| palette[i]);
+    let mut hard: Vec<(String, f32, f32)> = Vec::new();
+    for (under, wher, words) in [("main", "", &[("body", 4.5), ("text", 4.5), ("muted", 3.0), ("dim", 2.0)][..]), ("side", " in the lists", &[("text", 4.5), ("muted", 3.0), ("dim", 2.0)][..])] {
+        if under == "side" && !b.whole_window() {
+            continue;
+        }
+        // (As they're drawn: so much of the picture, and the panel's own color for the rest. Not a star or two, but what there's a patch of.)
+        let panel = at(under);
+        let mut seen: Vec<[u8; 3]> = small.pixels().map(|p| std::array::from_fn(|i| (p.0[i] as f32 * b.show + panel[i] as f32 * (1.0 - b.show)).round() as u8)).collect();
+        seen.sort_by(|a, b| skin::contrast(*a, [0; 3]).total_cmp(&skin::contrast(*b, [0; 3])));
+        let ends = [seen[seen.len() * 3 / 100], seen[seen.len() * 97 / 100]];
+        for (k, needs) in words {
+            let c = ends.iter().map(|e| skin::contrast(at(k), *e)).fold(f32::MAX, f32::min);
+            if c < *needs {
+                hard.push((format!("{k}{wher}"), c, *needs));
+            }
+        }
+    }
+    if hard.is_empty() {
+        return None;
+    }
+    let each: Vec<String> = hard.iter().map(|(k, c, needs)| format!("{k} {c:.1} ({needs} is wanted)")).collect();
+    Some(format!("Over the lightest or the darkest of its picture these are hard to read, by their contrast: {}. Less of it (background.show), a calmer picture, or those colors further from it.", each.join(", ")))
+}
+
 /// Puts a picture behind its chat, made to fit. (What it was called on the PC, as it can be called here.)
 fn behind(p: &Project, name: &str, bytes: Vec<u8>) -> Result<()> {
     let (bytes, ends) = fitted(bytes)?;
@@ -920,6 +953,24 @@ mod tests {
         assert!(p.back(|_| false).unwrap() && is().unwrap().file == "Our-lake.jpg");
         assert!(p.back(|_| false).unwrap() && p.all().unwrap() == first);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Its words are read over its picture, not over the chat's own color alone: what can't be is said, with how hard it is. Where nothing of that shows, or it's calm, there's nothing
+    /// to say; and the lists only count where it's behind them.
+    #[test]
+    fn whats_hard_to_read_over_a_picture_is_said() {
+        let files = |show: f32, under: &str, light: u8| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_fn(400, 250, |x, _| image::Rgb([if x > 300 { light } else { 10 }; 3])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            let text = with_background(&skin::starter("Night", "Rae"), Some(&Background { file: "a.png".into(), show, under: under.into() })).unwrap();
+            vec![(skin::MANIFEST.to_string(), text.into_bytes()), ("a.png".to_string(), out.into_inner())]
+        };
+        assert_eq!(over_its_picture(&files(0.6, "window", 40)), None);
+        assert_eq!(over_its_picture(&files(0.1, "window", 255)), None);
+        let said = over_its_picture(&files(0.6, "chat", 255)).unwrap();
+        assert!(said.contains("body ") && said.contains("dim ") && !said.contains("in the lists"), "{said}");
+        assert!(over_its_picture(&files(0.6, "window", 255)).unwrap().contains("muted in the lists"));
+        assert_eq!(over_its_picture(&files(0.6, "chat", 255)[..1]), None, "its picture isn't there");
     }
 
     /// What came off a camera is made to fit; what fits is left as it is.

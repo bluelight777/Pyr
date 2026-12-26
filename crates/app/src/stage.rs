@@ -999,8 +999,8 @@ impl PyrApp {
             draw(ui.painter(), Rect::from_center_size(r.center(), vec2(24.0, 24.0)));
             resp.on_hover_text(tip)
         };
-        let base = Color32::from_rgb(0x2a, 0x23, 0x1f);
-        let on = Color32::from_rgb(0x3a, 0x2a, 0x20);
+        let base = theme::HOVER();
+        let on = theme::lit();
         // (0.16.23: in the AFK channel nobody's heard, and there are no cameras, screens or sounds:
         // those buttons are faint there, and say so.)
         let quiet = st.in_afk_channel();

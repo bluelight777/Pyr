@@ -238,6 +238,12 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }
 
+/// Behind a button that's on (the members' list, a voice panel's): a breath of the accent on a card's color. (It was Campfire's brown, whatever skin was worn: a brown box in the
+/// corner of a blue night.)
+pub fn lit() -> Color32 {
+    mix(ELEV(), EMBER(), 0.06)
+}
+
 /// `fg`, or brighter if it's too faint on `bg` (0.13.14: "when a skin's secondary text is too
 /// faint on its background, Pyr brightens it just enough"): moved towards `TEXT` a tenth at a
 /// time until the two contrast at least `ratio` to 1 (WCAG's contrast), `TEXT` itself at most.
@@ -585,5 +591,7 @@ mod tests {
         assert_eq!(SELECTION(), Color32::from_rgb(0x8a, 0x40, 0x1c));
         assert_eq!(on_ember(), Color32::from_rgb(0x1b, 0x14, 0x11));
         assert_eq!(panel(MAIN(), true), MAIN(), "no picture: as it is");
+        let was = [0x3a, 0x2a, 0x20];
+        assert!(lit().to_array().iter().zip(was).all(|(a, b)| a.abs_diff(b) <= 4), "{:?}", lit());
     }
 }

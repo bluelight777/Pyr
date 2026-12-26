@@ -7,6 +7,21 @@ sent in for the Pyr Library. Once Firelit Games looks one over and approves it, 
 Library for everyone, in the Skins page's Gallery (the palette under Apps, at the bottom of
 the server list), shown under the name its maker gave it.
 
+## In Pyr's Studio
+
+Pyr 0.17.0 and newer: Library, Studio, **Make a skin**. What's in this guide goes for one that's made there too, but
+there's no folder to look after:
+
+- All of Pyr wears it while it's open there, and changes with it. Its colors and its picture can be picked by hand, beside
+  what an AI writes.
+- **Add to my skins** keeps it: it's among your skins then, to wear for good, without sending it in. **Publish** sends it
+  in for the Library.
+- An AI that's connected works on it with the studio_ tools alone: `studio_write` looks it over as `check_skin` does, each
+  time, and says so. `new_skin`, `check_skin`, `preview_skin` and `send_skin` are for a skin in a folder on the PC. A sound
+  made with `make_sound` goes in with `studio_write`'s `file`, saved in the folder `studio_open` names.
+
+## A skin's files
+
 A skin is a folder with a `skin.json` and the files it uses:
 
 ```
@@ -87,10 +102,16 @@ stage `#100d0b`, tile `#1d1815`, code_bg `#1a1512`, selection `#8a401c`.
 
 ### background
 
-A PNG, JPEG or WebP (4096 pixels a side at most), seen through Pyr's colors.
+A PNG, JPEG or WebP (4096 pixels a side at most), seen through Pyr's colors. 2560 × 1600 is as big as it's
+any use to be.
 
-- `show`: how much of it shows through, from 0.1 (a hint) to 0.6. The colors stay on top of
-  it, so pick a `main` that text reads well on.
+It's scaled to cover the whole window, and centered: what's left over is cut off, at both sides or at the top
+and the bottom. Windows are anything from square to twice as wide as they're high, so what has to be seen goes
+near the middle.
+
+- `show`: how much of it shows through, from 0.1 (a hint) to 0.6. The rest is the panel's own color: at 0.6
+  white comes to 0.6 of white, and a little more. So paint it lighter and stronger than it's to look, and keep
+  it calm where the words go: `text`, `body`, `muted` and `dim` are read over the lightest of it too.
 - `under`: `"chat"` (only behind the chat) or `"window"` (behind the channel and member lists
   too).
 
@@ -170,8 +191,8 @@ right) and `resizing_nesw`.
 - `size` (for all of them): how long the longer side shows, 16 to 64. 32 is about a normal pointer's.
   Whoever wears it can make it bigger or smaller.
 
-Give a pointer an outline: it goes over dark panels and bright pictures alike. `ember-cursors` and
-`pixel-cursors` here are two to look at.
+Give a pointer an outline: it goes over dark panels and bright pictures alike. Ember Cursors and Pixel
+Cursors, in the Library, are two to look at.
 
 A skin that sets `cursors` is listed in the Pyr Library for 0.16.27 and newer only (0.16.29 and newer with any
 of the last six).

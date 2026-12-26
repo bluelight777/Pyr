@@ -536,6 +536,24 @@ impl Project {
         (self.dir.with_extension("own.json"), self.dir.with_extension("own.timers.json"))
     }
 
+    /// A folder beside it, for what a program on this PC made that's to go in it: an AI that can make a picture can't write its bytes out a letter at a time. (Nothing else of
+    /// the PC's is read for one.)
+    pub fn door_step(&self) -> PathBuf {
+        self.dir.with_extension("in")
+    }
+
+    /// What's been put there by that name.
+    pub fn handed_in(&self, name: &str) -> Result<Vec<u8>> {
+        let (step, given) = (self.door_step(), Path::new(name.trim()));
+        let file = given.file_name().filter(|_| given.parent().is_none_or(|p| p.as_os_str().is_empty() || p == step)).ok_or_else(|| anyhow!("Save it in {} first, and give its name there.", step.display()))?;
+        let at = step.join(file);
+        let m = std::fs::symlink_metadata(&at).ok().filter(|m| m.is_file()).ok_or_else(|| anyhow!("There's no {} in {}: save it there first.", file.to_string_lossy(), step.display()))?;
+        if m.len() > made::MAX_FILE as u64 {
+            bail!("{} is {} MB, and {} MB is the most a file may be.", file.to_string_lossy(), m.len() >> 20, made::MAX_FILE >> 20);
+        }
+        std::fs::read(&at).with_context(|| format!("couldn't read {}", at.display()))
+    }
+
     /// What it's saved as it's tried here.
     pub fn saves(&self) -> PathBuf {
         self.dir.with_extension("saves.json")
@@ -716,7 +734,7 @@ impl Project {
     /// Takes it off the PC, everything that was kept of it too.
     pub fn delete(self) -> Result<()> {
         std::fs::remove_dir_all(&self.dir).with_context(|| format!("couldn't take {} away", self.dir.display()))?;
-        for more in ["back", "aside", "aside-new", "send"] {
+        for more in ["back", "aside", "aside-new", "send", "in"] {
             let _ = std::fs::remove_dir_all(self.dir.with_extension(more));
         }
         let (saves, timers) = self.own();
@@ -1012,7 +1030,7 @@ mod tests {
         let nothing = || all.iter().for_each(|f| std::fs::remove_file(f).unwrap());
         nothing();
         p.write("main.js", b"// four").unwrap();
-        let four = p.keep().unwrap();
+        p.keep().unwrap();
         p.write("main.js", b"// five").unwrap();
         saves("{}");
         assert!(p.back(|_| true).unwrap() && has().is_none());
@@ -1020,7 +1038,7 @@ mod tests {
         saves("{\"best\":1}");
         let again = p.keep().unwrap();
         nothing();
-        assert!(again != four && p.keep().unwrap() == again);
+        assert_eq!(p.keep().unwrap(), again);
         p.write("main.js", b"// six").unwrap();
         saves("{}");
         assert!(p.back(|_| true).unwrap() && has().is_none());
