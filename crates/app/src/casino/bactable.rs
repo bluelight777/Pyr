@@ -383,7 +383,7 @@ impl PyrApp {
                 let pop = ease_back(a);
                 let at = fit.at(CALL_AT);
                 let f = (30.0 * k).clamp(16.0, 34.0) * (0.6 + 0.4 * pop);
-                let g = p.layout_no_wrap(text.clone(), theme::bold_font(f), color);
+                let g = p.layout_no_wrap(text.clone(), super::said_font(&text, theme::bold_font(f)), color);
                 let plate = Rect::from_center_size(at, g.size() + vec2(40.0, 16.0) * k.max(0.7));
                 p.rect_filled(plate, theme::r(16), Color32::from_black_alpha((215.0 * a) as u8));
                 p.rect_stroke(plate, theme::r(16), Stroke::new(1.5f32, color.gamma_multiply(a)), StrokeKind::Inside);

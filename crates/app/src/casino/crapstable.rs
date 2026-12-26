@@ -437,7 +437,7 @@ impl PyrApp {
             if landed {
                 let a = ((k - ROLL_SECS) / 0.25).min(1.0);
                 let text = call(r);
-                let g = p.layout_no_wrap(text.clone(), theme::bold_font(34.0), col::GOLD2);
+                let g = p.layout_no_wrap(text.clone(), super::said_font(&text, theme::bold_font(34.0)), col::GOLD2);
                 let plate = Rect::from_center_size(pos2(land.x + 33.0, land.y - 70.0), g.size() + vec2(36.0, 14.0));
                 p.rect_filled(plate, theme::r(14), Color32::from_black_alpha((205.0 * a) as u8));
                 p.rect_stroke(plate, theme::r(14), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.6 * a)), StrokeKind::Inside);

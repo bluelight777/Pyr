@@ -27,6 +27,17 @@ struct Gallery {
 impl eframe::App for Gallery {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         crate::casino::look::move_light(ctx, ctx.content_rect());
+        // (`win`: a big win of 300 times, over and over; `win@6,1200` held there, of twelve hundred.)
+        if let Some(at) = self.which.strip_prefix("win") {
+            use crate::casino::{Celebration, bigwin};
+            let clock = ctx.input(|i| i.time) as f32;
+            let mut parts = at.trim_start_matches('@').split(',').map(|v| v.parse::<f32>().ok());
+            let (t, m) = (parts.next().flatten().unwrap_or(clock % 16.0), parts.next().flatten().unwrap_or(300.0) as u64);
+            let cel = Celebration { amount: 250 * m, since: std::time::Instant::now(), plan: bigwin::Plan::new(m * 100, false), skipped: None, slot: true, heard: 0.0, closing: None };
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(Color32::from_rgb(0x2a, 0x14, 0x30))).show(ctx, |ui| bigwin::draw(ui.painter(), ctx, ui.max_rect(), &cel, t, clock));
+            ctx.request_repaint();
+            return;
+        }
         // (`letters`: what's been won, as it's said at every table and every game.)
         if self.which == "letters" {
             use crate::casino::glow_text;

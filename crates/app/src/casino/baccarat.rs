@@ -127,7 +127,7 @@ impl PyrApp {
                 // (Big: the size a stream's viewers can read.)
                 let big = (area.width() / 40.0).clamp(26.0, 40.0);
                 let at = pos2(cx, py + ch * 0.95 + big * 0.2);
-                let plate = Rect::from_center_size(at + vec2(0.0, if o.paid > 0 { big * 0.55 } else { 0.0 }), vec2(line.chars().count() as f32 * big * 0.56 + 60.0, if o.paid > 0 { big * 2.4 } else { big * 1.5 }));
+                let plate = Rect::from_center_size(at + vec2(0.0, if o.paid > 0 { big * 0.55 } else { 0.0 }), vec2(p.layout_no_wrap(line.clone(), super::said_font(&line, theme::bold_font(big)), color).size().x + 60.0, if o.paid > 0 { big * 2.4 } else { big * 1.5 }));
                 p.rect_filled(plate, theme::r(18), Color32::from_black_alpha(150));
                 glow_text(&p, at, Align2::CENTER_CENTER, &line, theme::bold_font(big), color, Color32::from_black_alpha(160));
                 if o.paid > 0 {

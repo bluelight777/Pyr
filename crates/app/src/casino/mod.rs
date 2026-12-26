@@ -620,11 +620,15 @@ pub fn glow_text(p: &egui::Painter, at: Pos2, align: Align2, text: &str, font: e
     let (face, edge) = look::cast_in(whole(color));
     let shine = whole(glow);
     let strong = if glow.a() == 0 || shine.r().max(shine.g()).max(shine.b()) < 90 { 0.0 } else { 0.85 };
-    // (The casino's own letters for a word or a number; a sentence is as it was.)
-    let font = if font == theme::bold_font(font.size) && text.chars().count() <= 26 { theme::display_font("anton", font.size) } else { font };
+    let font = said_font(text, font);
     let mut p = p.clone();
     p.set_opacity(p.opacity() * color.a() as f32 / 255.0);
     look::lettering(&p, at, align, text, font, &face, edge, shine, strong, None);
+}
+
+/// The letters `glow_text` says it in, asked for in `font`: the casino's own, for a word or a number; a sentence is as it was.
+pub fn said_font(text: &str, font: egui::FontId) -> egui::FontId {
+    if font.size >= LETTERS && font == theme::bold_font(font.size) && text.chars().count() <= 26 { theme::display_font("anton", font.size) } else { font }
 }
 
 /// The smallest letters that are cast.

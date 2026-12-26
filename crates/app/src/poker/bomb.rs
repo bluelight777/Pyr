@@ -380,7 +380,9 @@ struct Moment {
 }
 
 /// How wide the list is, at its own size.
-const LIST_W: f32 = 292.0;
+const LIST_W: f32 = 266.0;
+/// The chat's button is at the page's right edge, and nothing of this is under it.
+const CHAT: f32 = 42.0;
 
 /// It, on `page` (what's under the table's bar).
 fn moment(page: Rect) -> Moment {
@@ -389,11 +391,11 @@ fn moment(page: Rect) -> Moment {
     let room = ((page.height() - over - under) / 2.04).min(page.width() * 0.5 / 1.05).clamp(40.0, 350.0);
     // The list beside it, if it needn't be much smaller for that.
     let (wide, high) = (LIST_W * k.max(0.84), 412.0 * k.max(0.84));
-    let beside = ((page.width() * 0.5 - wide - 34.0) / 1.03).min(room);
+    let beside = ((page.width() * 0.5 - wide - 32.0 - CHAT) / 1.03).min(room);
     let has = beside >= 0.80 * room && beside >= 150.0 && high <= page.height() - 24.0;
     let r = if has { beside } else { room };
     let c = pos2(page.center().x, page.top() + over + r * 1.02 + ((page.height() - over - under) / 2.0 - r * 1.02).max(0.0));
-    let list = has.then(|| Rect::from_center_size(pos2((c.x + r * 1.03 + page.right()) / 2.0, c.y), vec2(wide, high)));
+    let list = has.then(|| Rect::from_center_size(pos2((c.x + r * 1.03 + page.right() - CHAT) / 2.0, c.y), vec2(wide, high)));
     Moment { c, r, title: pos2(c.x, c.y - r * 1.02 - over * 0.56), foot: pos2(c.x, c.y + r * 1.02 + under * 0.46), k, list }
 }
 
@@ -419,8 +421,9 @@ fn prizes(p: &egui::Painter, r: Rect, buy_in: u64, lit: Option<(u32, f32)>) {
         p.rect_stroke(pill, theme::r((8.0 * z) as u8), Stroke::new(1.0f32, Color32::from_white_alpha((46.0 * quiet) as u8)), StrokeKind::Inside);
         p.text(pill.center(), Align2::CENTER_CENTER, format!("{m}×"), theme::display_font("anton", 17.0 * z), Color32::WHITE.gamma_multiply(quiet));
         let often = p.text(pos2(row.right() - 9.0 * z, row.center().y), Align2::RIGHT_CENTER, how_often(*weight), theme::font(14.0 * z), col::MUTED.gamma_multiply(quiet));
-        // (A thousand times a hundred thousand is as much as there's room for, in letters that are a little smaller.)
-        let much = crate::casino::lobby::fitted(p, &chips_text(buy_in * *m as u64), theme::bold_font(17.0 * z), col::GOLD2.gamma_multiply(quiet), often.left() - pill.right() - 22.0 * z, 1);
+        let chips = buy_in * *m as u64;
+        let words = if chips >= 10_000_000 { super::cards::chips_short(chips) } else { chips_text(chips) };
+        let much = crate::casino::lobby::fitted(p, &words, theme::bold_font(17.0 * z), col::GOLD2.gamma_multiply(quiet), often.left() - pill.right() - 20.0 * z, 1);
         p.galley(pos2(pill.right() + 12.0 * z, row.center().y - much.size().y / 2.0), much, col::GOLD2);
     }
 }
@@ -1031,7 +1034,7 @@ mod tests {
             let plate = Rect::from_center_size(foot, vec2(100.0, 36.0 * k * 1.56));
             assert!(plate.top() >= wheel.bottom() - 1.0 && plate.bottom() + 36.0 * k * 0.44 + 7.0 <= page.bottom() + 0.5, "{w} by {h}: what it came to is at {plate:?}");
             if let Some(list) = list {
-                assert!(page.contains_rect(list) && list.left() >= wheel.right(), "{w} by {h}: the list's at {list:?}, the wheel at {wheel:?}");
+                assert!(page.contains_rect(list) && list.left() >= wheel.right() && list.right() <= page.right() - CHAT, "{w} by {h}: the list's at {list:?}, the wheel at {wheel:?}");
             }
             assert_eq!(list.is_some(), w >= 1200.0, "{w} by {h}");
         }

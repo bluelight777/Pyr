@@ -20,7 +20,7 @@
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use pyr_engine::poker_sfx::Cue;
 
-use super::{Celebration, chips_text, radial, times};
+use super::{Celebration, chips_text, look, radial, rise, times};
 use crate::theme;
 
 /// A level: its name, from how many times the bet (hundredths), its plaque (cell of
@@ -329,16 +329,19 @@ pub fn draw(p: &egui::Painter, ctx: &egui::Context, area: Rect, cel: &Celebratio
     // The table darkened, a glow behind the plaque and the rays turning round it.
     p.rect_filled(area, 0.0, Color32::from_black_alpha((222.0 * a) as u8));
     radial(&p, c, w * 0.55, faded(glow, 0.55 * a), Color32::TRANSPARENT);
-    rays(&p, c, area, w, ray, a, time);
+    let reach = area.width().max(area.height()) * 0.78;
+    rise::beams(&p, c, reach, 18, 0.62, time * 0.12, ray, 0.62 * a);
+    rise::beams(&p, c, reach * 0.72, 11, 0.42, -time * 0.08, super::mix(ray, Color32::from_rgb(255, 226, 160), 0.5), 0.40 * a);
 
     // A ring going out round the plaque as it opens, at each level and at the landing.
     let hits = plan.hits(skipped);
     for h in std::iter::once(0.0).chain(hits.iter().copied()) {
         let d = t - h;
-        if (0.0..0.55).contains(&d) {
-            let r = w * (0.16 + 0.62 * d);
-            p.circle_stroke(c, r, Stroke::new(2.0 * s, faded(Color32::from_rgb(0xff, 0xe8, 0xb0), 0.8 * (1.0 - d / 0.55) * a)));
-        }
+        let mut q = p.clone();
+        q.set_opacity(q.opacity() * a);
+        rise::wave(&q, c, w * 0.20, w * 0.66, 24.0 * s, Color32::from_rgb(0xff, 0xe0, 0xa4), d / 0.75);
+        rise::wave(&q, c, w * 0.20, w * 0.48, 11.0 * s, Color32::from_rgb(0xff, 0xf4, 0xdc), (d - 0.07) / 0.6);
+        rise::embers(&q, c, w * 0.22, s * 1.1, 30, 7, super::mix(glow, Color32::from_rgb(0xff, 0xc4, 0x60), 0.6), d);
     }
 
     // Mythic and the crown: sparks flying out, fireworks bursting round the screen.
@@ -364,7 +367,7 @@ pub fn draw(p: &egui::Painter, ctx: &egui::Context, area: Rect, cel: &Celebratio
     let cell_rect = Rect::from_min_size(c - vec2(cell.x * lv.panel.0, cell.y * lv.panel.1), cell);
     let tint = Color32::from_white_alpha((255.0 * a) as u8);
     if plaque(&p, ctx, lv.plaque, cell_rect, area, tint) {
-        name(&p, c, lv.name, ink, edge, cell.x * lv.panel.2, s, a);
+        name(&p, c, lv.name, ink, edge, cell.x * lv.panel.2, time, a);
     }
 
     // Sparkles round it.
@@ -374,9 +377,12 @@ pub fn draw(p: &egui::Painter, ctx: &egui::Context, area: Rect, cel: &Celebratio
     let x100 = plan.shown_x100(t, skipped);
     let amount = if x100 >= plan.m_x100 { cel.amount } else { (cel.amount as u128 * x100 as u128 / plan.m_x100.max(1) as u128) as u64 };
     let ay = c.y + area.height() * 0.2735;
-    outlined(&p, pos2(c.x, ay), &chips_text(amount), theme::bold_font(66.0 * s), faded(Color32::WHITE, a), faded(Color32::from_rgb(0x1a, 0x10, 0x08), 0.85 * a), 2.2 * s);
-    let bet = format!("{} your bet", times(x100));
-    outlined(&p, pos2(c.x, c.y + area.height() * 0.342), &bet, theme::bold_font(20.5 * s), faded(line, a), faded(Color32::from_rgb(0x10, 0x08, 0x04), 0.7 * a), 1.2 * s);
+    // (In gold, as the casino's best are, with light going over it as it lands.)
+    let mut q = p.clone();
+    q.set_opacity(q.opacity() * a);
+    let gleam = (t - end - 0.1) / 0.9;
+    look::metal(&q, pos2(c.x, ay), Align2::CENTER_CENTER, &chips_text(amount), theme::display_font("anton", (76.0 * s).round()), &look::GOLD, 0.9, (0.0..1.0).contains(&gleam).then_some(gleam));
+    q.text(pos2(c.x, c.y + area.height() * 0.347), Align2::CENTER_CENTER, format!("{} your bet", times(x100)), theme::display_font("bebas", (28.0 * s).round()), super::mix(line, Color32::WHITE, 0.25));
     let hint = if t < end { "click to skip" } else { "click to carry on" };
     p.text(pos2(c.x, c.y + area.height() * 0.382), Align2::CENTER_CENTER, hint, theme::font(13.5 * s), faded(Color32::from_gray(0xc8), 0.75 * a));
 
@@ -418,47 +424,17 @@ pub fn warm(ctx: &egui::Context, area: Rect) {
     let _ = super::pics::tex(ctx, "rr-plaques", plaques_px(area));
 }
 
-/// The level's name across its plaque's panel, as wide as the panel lets it be, edged darkly
-/// (as thick on Mythic's small panel as on Big's).
-fn name(p: &egui::Painter, at: Pos2, text: &str, ink: Color32, edge: Color32, panel_w: f32, s: f32, a: f32) {
-    let probe = p.layout_no_wrap(text.to_string(), theme::bold_font(100.0), Color32::WHITE);
-    let size = (100.0 * panel_w * 0.88 / probe.size().x.max(1.0)).min(panel_w * 0.25);
-    let font = theme::bold_font(size);
-    // A shadow under it, then the dark edge, then the colour.
-    p.text(at + vec2(0.0, size * 0.07), Align2::CENTER_CENTER, text, font.clone(), Color32::from_black_alpha((150.0 * a) as u8));
-    outlined(p, at, text, font, faded(ink, a), faded(edge, a), (size * 0.055).max(2.4 * s));
-}
-
-/// Text with a dark edge round it.
-fn outlined(p: &egui::Painter, at: Pos2, text: &str, font: egui::FontId, color: Color32, edge: Color32, d: f32) {
-    for k in 0..8 {
-        let ang = k as f32 / 8.0 * std::f32::consts::TAU;
-        p.text(at + vec2(ang.cos(), ang.sin()) * d, Align2::CENTER_CENTER, text, font.clone(), edge);
-    }
-    p.text(at, Align2::CENTER_CENTER, text, font, color);
-}
-
-/// Rays turning slowly round the plaque, bright near it and fading out.
-fn rays(p: &egui::Painter, c: Pos2, area: Rect, w: f32, color: Color32, a: f32, time: f32) {
-    const N: usize = 18;
-    let reach = area.width().max(area.height()) * 1.2;
-    let turn = time * 0.12;
-    let mut m = egui::Mesh::default();
-    for i in 0..N {
-        let mid = turn + i as f32 / N as f32 * std::f32::consts::TAU;
-        let half = std::f32::consts::PI / N as f32 * 0.5;
-        let base = m.vertices.len() as u32;
-        m.colored_vertex(c, faded(color, 0.55 * a));
-        for (ang, r, al) in [(mid - half * 0.55, w * 0.3, 0.42), (mid + half * 0.55, w * 0.3, 0.42), (mid - half, w * 0.62, 0.0), (mid + half, w * 0.62, 0.0), (mid - half * 1.2, reach, 0.0), (mid + half * 1.2, reach, 0.0)] {
-            m.colored_vertex(c + vec2(ang.cos(), ang.sin()) * r, faded(color, al * a));
-        }
-        m.add_triangle(base, base + 1, base + 2);
-        m.add_triangle(base + 1, base + 2, base + 4);
-        m.add_triangle(base + 1, base + 3, base + 4);
-        m.add_triangle(base + 3, base + 4, base + 6);
-        m.add_triangle(base + 3, base + 5, base + 6);
-    }
-    p.add(Shape::mesh(m));
+/// The level's name across its plaque's panel, as wide as the panel lets it be, cast in a metal of its own colour.
+#[allow(clippy::too_many_arguments)]
+fn name(p: &egui::Painter, at: Pos2, text: &str, ink: Color32, edge: Color32, panel_w: f32, time: f32, a: f32) {
+    let font = |size: f32| theme::display_font("anton", size);
+    let probe = p.layout_no_wrap(text.to_string(), font(100.0), Color32::WHITE);
+    // (In steps, as the plaque pops in and breathes: every size it's drawn at is cut out of the font afresh.)
+    let size = ((100.0 * panel_w * 0.84 / probe.size().x.max(1.0)).min(panel_w * 0.27) / 4.0).round() * 4.0;
+    let mut p = p.clone();
+    p.set_opacity(p.opacity() * a);
+    let (face, _) = look::cast_in(ink);
+    look::lettering(&p, at, Align2::CENTER_CENTER, text, font(size.max(4.0)), &face, edge, ink, 0.55, look::gleam(time as f64, 3.2, 0.0));
 }
 
 /// A gold coin, turning (`spin`) as it flies: a bright rim, a ring inside it, a glint.
