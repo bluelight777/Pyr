@@ -693,6 +693,8 @@ only the first time, and adds to the Keeper's list after.
     window's painted again as it was (`emotes::play_on`, `eframe::again`), and the page is laid out thirty times a second as before, on the same beat (`pace::ask`).
     So is every page at rest: four of them side by side, each at its own time, had the window laid out seventy times a second where thirty would do; and a staff title's
     light, which asked for a frame as soon as the screen could have one, kept its table from ever coming to rest.
+    It's begun as much before the beat as it takes (`images::took`): begun on it, every other picture was a layout's time late, and up for one of the screen's frames
+    or for three by turns at a hundred and twenty a second.
   - `dev_film.rs` (development builds) films the window at its own speed: from outside it came to twenty pictures a second.
 - **The casino's store** (`pyr_poker::store`, the server's `poker::store`, `casino::store`). Blue, Dec 24: "Pyr Casino needs a store to sell chips, cards packs,
   and whatever we can reasonably monetize on within the casino look at this with your game dev skills and use your marketing skills too"; "Add a new currency,

@@ -27,7 +27,7 @@ pub fn paint(p: &egui::Painter, at: Pos2, k: f32, badge: Badge) {
     let t = p.ctx().input(|i| i.time) as f32;
     p.extend(shapes::emblem(kind, at, k, t));
     // (Sixty a second: as often as the screen could draw it, a table with one of them at it never came to rest, on a fast screen at twice that.)
-    crate::casino::pace::ask(p.ctx(), std::time::Duration::from_millis(33));
+    crate::casino::pace::ask(p.ctx(), crate::casino::pace::SIXTY);
 }
 
 /// The title's pill, its middle at `mid` (where a bot's level goes: the plate's top).

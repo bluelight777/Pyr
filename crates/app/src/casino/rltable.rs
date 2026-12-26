@@ -137,7 +137,7 @@ impl PyrApp {
         let Some(live) = live else {
             board.draw(&p, None, set);
             p.text(side.center(), Align2::CENTER_CENTER, if s.poker.rl_tables.is_none() { "Setting out the tables…" } else { "Sitting you at the table…" }, theme::bold_font(16.0), col::MUTED);
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            super::pace::ask(ui.ctx(), super::pace::SIXTY);
             return;
         };
         let v = &live.view;
@@ -170,7 +170,7 @@ impl PyrApp {
         if spin.is_some_and(|(t, _)| t < rt::RESULT_S + 0.5) {
             ui.ctx().request_repaint();
         } else {
-            ui.ctx().request_repaint_after(Duration::from_millis(33));
+            super::pace::ask(ui.ctx(), super::pace::SIXTY);
         }
         // The ball.
         if let (Some(r), Some((t, a0))) = (&shown, spin) {

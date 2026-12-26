@@ -1769,6 +1769,7 @@ impl eframe::App for PyrApp {
 
     #[cfg_attr(not(debug_assertions), allow(unused_variables))]
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        let began = Instant::now();
         // (Development builds: `PYR_DEV_TIMES=1`, how long each takes.)
         #[cfg(debug_assertions)]
         let _timed = crate::dev_times::frame(ctx, frame.info().cpu_usage);
@@ -2291,6 +2292,7 @@ impl eframe::App for PyrApp {
         self.ui.zooms.retain(|k, _| self.textures.contains_key(k));
         self.ui.gif_sizes.save(false);
         self.play_pictures(ctx.cumulative_pass_nr());
+        crate::images::laid_out_in(began.elapsed());
         // Keep animating while toasts/typing indicators/speaking rings are visible.
         ctx.request_repaint_after(Duration::from_millis(250));
         // eframe paints the frame after this returns, then waits for the next one.

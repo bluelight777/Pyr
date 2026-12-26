@@ -592,7 +592,7 @@ impl PyrApp {
                 p.rect_stroke(*r, CornerRadius::ZERO, Stroke::new(wide, ink), StrokeKind::Inside);
                 continue;
             }
-            ctx.request_repaint_after(Duration::from_millis(33));
+            super::pace::ask(&ctx, super::pace::SIXTY);
             let beat = 0.5 + 0.5 * (ctx.input(|i| i.time) as f32 * 4.6).sin();
             for (wide, k) in [(16.0f32, 0.10), (10.0, 0.16), (6.0, 0.28), (3.0, 1.0)] {
                 p.rect_stroke(*r, CornerRadius::ZERO, Stroke::new(wide, col::EMBER.gamma_multiply(k * (0.55 + 0.45 * beat))), StrokeKind::Inside);

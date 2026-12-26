@@ -317,9 +317,9 @@ pub fn page_at(ui: &mut egui::Ui, place: Place, mut memory: Option<&mut egui::ut
         // (Of several, about sixty times a second at the most: four of them take four times as long to lay out, and a wheel that turns on one is as good at sixty.
         // At a hundred and twenty they had a processor to themselves. What's moved with the mouse is drawn as it moves.)
         let wait = v.repaint_delay.max(place.beside.map_or(std::time::Duration::ZERO, |began| BEAT.saturating_sub(began.elapsed())));
-        // (It was asked for a while ago, as the page began: the beat it was for is a little nearer now. See `pace::ask`.)
-        let half = std::time::Duration::from_millis(8);
-        let wait = if wait < BEAT { wait } else { crate::images::beat_in(crate::images::clock(), wait.saturating_sub(half), 1) };
+        // (It was asked for a while ago, as the page began: the beat it was for is a little nearer now. See `pace::ask`. What a page by itself wants at once it has at once.)
+        let (half, soon) = (std::time::Duration::from_millis(8), std::time::Duration::from_millis(2));
+        let wait = if place.beside.is_none() && wait < soon { wait } else { crate::images::beat_in(crate::images::clock() + crate::images::took(), wait.saturating_sub(half), 1) };
         ctx.request_repaint_after(wait + std::time::Duration::try_from_secs_f32(raw.predicted_dt).unwrap_or_default());
     }
 }

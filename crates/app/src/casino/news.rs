@@ -194,12 +194,15 @@ pub struct Desk {
 impl Desk {
     /// Something to say, `after` so long.
     pub fn tell(&mut self, news: News, after: Duration) {
-        // (The same "no" again and again, as a button's pressed again and again: it's up already.)
-        if news.kind == Kind::No
-            && let Some(u) = self.up.iter_mut().find(|u| u.news == news)
-        {
-            u.age = u.age.min(COMES);
-            return;
+        // (The same "no", or the same word of how things are, again and again, as something's pressed again and again: it's up already, or about to be.)
+        if matches!(news.kind, Kind::No | Kind::Said) {
+            if let Some(u) = self.up.iter_mut().find(|u| u.news == news) {
+                u.age = u.age.min(COMES);
+                return;
+            }
+            if self.waiting.iter().any(|(w, _)| *w == news) {
+                return;
+            }
         }
         self.waiting.push_back((news, Instant::now() + after));
         while self.waiting.len() > WAITING {
@@ -494,6 +497,15 @@ mod tests {
             d.tell(no.clone(), Duration::ZERO);
         }
         assert_eq!((d.up.len(), d.waiting.len()), (1, 0));
+        // And a word of how things are, whether it's up yet or not.
+        let word = News::new(Kind::Said, "Everyone's all in", "Their hands and history come once the board is down");
+        for _ in 0..5 {
+            d.tell(word.clone(), Duration::ZERO);
+        }
+        assert_eq!((d.up.len(), d.waiting.len()), (1, 1));
+        run(&mut d, 1.5, false);
+        d.tell(word.clone(), Duration::ZERO);
+        assert_eq!((d.up.len(), d.waiting.len()), (2, 0));
     }
 
     /// Everything a round can bring is said once, with what it paid; the level's own moment isn't said twice; Ember Back only when it's alone.

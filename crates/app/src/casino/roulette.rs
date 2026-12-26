@@ -164,7 +164,7 @@ impl PyrApp {
         let wheel_a = push.1 + wheel_turn((now - push.0).as_secs_f32());
         draw_wheel(&p, wc, wheel_d / 2.0, wheel_a);
         if done {
-            ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
+            super::pace::ask(ui.ctx(), super::pace::SIXTY);
         } else {
             ui.ctx().request_repaint();
         }
