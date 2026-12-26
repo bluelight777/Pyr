@@ -319,6 +319,10 @@ impl Project {
     fn goes_with(&self, way: Way, at: i64, which: Saved, by: &str) -> Result<()> {
         let copied = self.saved(which).into_iter().try_for_each(|(now, what)| {
             let to = self.beside(way, at, what);
+            // (Which version was on is said as the step's taken; by the time another begins on what's saved, it's that one that's on.)
+            if what == "version" && to.exists() {
+                return Ok(());
+            }
             let r = held(|| match std::fs::copy(&now, &to) {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound && !now.exists() => if to.exists() { std::fs::remove_file(&to) } else { Ok(()) },
                 r => r.map(drop),
@@ -535,9 +539,12 @@ impl Project {
         }
         // What they've saved stays as it is where nothing of it's gone, and the version that's on that in their own Pyr is the one that was on it then: with the one that's just been undone
         // named there, that went on, in the project it wasn't in any more.
-        if !with.contains(&Saved::Own) && self.since(way, at, Saved::Own).is_some() {
-            let was = self.beside(way, at, "version");
-            if was.exists() && held(|| std::fs::copy(&was, self.own_version())).is_ok() {
+        let was = self.beside(way, at, "version");
+        if !with.contains(&Saved::Own) && was.exists() {
+            // (And the one that's on now goes with the way back to this.)
+            let is = self.own_version();
+            let _ = if is.exists() { held(|| std::fs::copy(&is, self.beside(other, by, "version"))) } else { Ok(0) };
+            if held(|| std::fs::copy(&was, &is)).is_ok() {
                 self.nobodys(Saved::Own);
             }
         }
@@ -606,8 +613,9 @@ mod tests {
             std::fs::read_to_string(self.0.saves()).unwrap_or_default()
         }
         fn is(&self) -> (String, String) {
-            let v: Vec<String> = self.0.saved(Saved::Own).iter().map(|(at, _)| std::fs::read_to_string(at).unwrap_or_default()).collect();
-            assert!(v.iter().all(|t| *t == v[0]), "{v:?}");
+            // (Which version's on it is another matter: that goes with a step also where what's saved stays as it is.)
+            let v: Vec<String> = self.0.saved(Saved::Own).iter().filter(|(_, what)| *what != "version").map(|(at, _)| std::fs::read_to_string(at).unwrap_or_default()).collect();
+            assert!(v.len() == 2 && v[0] == v[1], "{v:?}");
             (std::fs::read_to_string(self.0.saves()).unwrap_or_default(), v[0].clone())
         }
     }
@@ -734,6 +742,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(c);
     }
 
+    /// Nothing of what they've saved is gone, so it stays as it is; and the version that's on it in their own Pyr is the one that was on it then, there and back.
+    #[test]
+    fn the_version_that_was_on_it_goes_on() {
+        let (c, p) = project("version", Sort::Plugin);
+        let saves = |t: &str, v: &str| {
+            for (at, what) in p.saved(Saved::Own) {
+                std::fs::write(at, if what == "version" { v } else { t }).unwrap();
+            }
+        };
+        let on_it = || (std::fs::read_to_string(p.own().0).unwrap(), std::fs::read_to_string(p.own_version()).unwrap());
+        saves("{\"n\":1}", "one");
+        writes(&p, "// two");
+        begins(&p, Saved::Own);
+        saves("{\"n\":5}", "two");
+        assert!(back(&p, || panic!("nothing's to be held: what's saved stays")));
+        assert_eq!(on_it(), ("{\"n\":5}".into(), "one".into()));
+        assert!(on(&p, || panic!("nor now")));
+        assert_eq!(on_it(), ("{\"n\":5}".into(), "two".into()));
+        let _ = std::fs::remove_dir_all(c);
+    }
+
     /// They'd gone for lunch while an AI was at work: what they had is there with Undo however long after that is, and so it is when they'd used the new one for a while before they went.
     /// It's only once that's ten minutes in all that what they have is theirs. (Ten minutes after the AI was done, Undo had its files back, and took away the one copy there was of what had
     /// been saved.)
@@ -774,7 +803,7 @@ mod tests {
         let when = |t: &str| *p.aside().iter().find(|a| std::fs::read_to_string(p.put_aside(**a, "own")).is_ok_and(|x| x == t)).unwrap();
         assert!(p.saved_then(17, || panic!("nothing's held for nothing")).is_err());
         p.saved_then(when("a long list"), || ()).unwrap();
-        assert!(has.is() == now("a long list", "a long list") && all_of("milk"), "{:?} {:?}", has.is(), aside());
+        assert!(has.is() == now("a long list", "a long list") && ["own", "timers"].iter().all(|w| aside().contains(&(w.to_string(), "milk".into()))), "{:?} {:?}", has.is(), aside());
         p.saved_then(when("milk"), || ()).unwrap();
         assert_eq!(has.is(), now("a long list", "milk"));
         std::thread::sleep(std::time::Duration::from_millis(5));
