@@ -8,6 +8,9 @@
 //! So now a thread of its own sees to it from the moment the program's started. Each of its windows is cut down to nothing as soon as there is one (a window's region, with nothing in it:
 //! whatever it does then, nothing of it shows), and stays so while it's taken in and put in its place. When it's drawn and at rest, a picture of what Pyr has on the screen there goes over it,
 //! it's made whole under that, and the picture fades. From then on it's `programs`' to keep in its place.
+//!
+//! (A window's cut down by its own program, as all that's asked of a window is, and one that's loading gets to that only once it's shown itself: Hearthbound's was there for 52 ms, in the middle
+//! of the screen with its frame round it. So Pyr stays in front of it till then.)
 #![cfg_attr(not(windows), allow(dead_code))]
 
 use std::time::{Duration, Instant};
@@ -143,9 +146,10 @@ mod win {
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GWL_EXSTYLE, GWL_STYLE, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, IsWindow, IsWindowVisible, MSG,
-        PM_REMOVE, PeekMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_HIDE, SW_SHOWNA, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SendMessageTimeoutW, SetWindowPos,
-        ShowWindow, ShowWindowAsync, ULW_ALPHA, UpdateLayeredWindow, WM_NULL, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumWindows, GW_HWNDNEXT, GWL_EXSTYLE, GWL_STYLE, GetForegroundWindow, GetTopWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+        GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SMTO_BLOCK, SW_HIDE, SW_SHOWNA,
+        SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageTimeoutW, SetWindowPos, ShowWindow, ShowWindowAsync, ULW_ALPHA, UpdateLayeredWindow, WM_NULL,
+        WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
     use windows::core::{BOOL, w};
 
@@ -177,6 +181,8 @@ mod win {
         s: Mutex<State>,
         /// It's not to be seen to any longer: open, popped out, or gone.
         over: AtomicBool,
+        /// Nothing's seen of its window (or it has something to say in a box of its own): Pyr needn't stay in front of it.
+        out_of_sight: AtomicBool,
     }
 
     struct State {
@@ -211,7 +217,11 @@ mod win {
         /// From now on nothing's seen of any window this program makes, till it's told to come up. `main`: Pyr's own.
         pub fn begins(pid: u32, main: isize, repaint: Arc<dyn Fn() + Send + Sync>) -> Opening {
             let state = State { opens: Opens::new(Instant::now()), ready: false, place: None, taken: None, up: None };
-            let o = Arc::new(Shared { pid, main, repaint, s: Mutex::new(state), over: AtomicBool::new(false) });
+            let o = Arc::new(Shared { pid, main, repaint, s: Mutex::new(state), over: AtomicBool::new(false), out_of_sight: AtomicBool::new(false) });
+            let its = o.clone();
+            if let Err(e) = std::thread::Builder::new().name("pyr-in-front".into()).spawn(move || stays_in_front(&its)) {
+                tracing::warn!("Pyr doesn't stay in front of a program's window: {e}");
+            }
             let its = o.clone();
             if let Err(e) = std::thread::Builder::new().name("pyr-veil".into()).spawn(move || Veil { o: its, veiled: Vec::new(), nudged: 0 }.sees_to_it()) {
                 tracing::warn!("a program's window opens as it does by itself: {e}");
@@ -302,7 +312,13 @@ mod win {
                 let _ = EnumWindows(Some(each), LPARAM(&mut s as *mut Search as isize));
             }
             for h in s.found {
-                if self.veiled.contains(&h) || !of_its_own(h) {
+                if self.veiled.contains(&h) {
+                    continue;
+                }
+                if !of_its_own(h) {
+                    if class_name(hwnd(h)) == A_BOX && unsafe { IsWindowVisible(hwnd(h)).as_bool() } {
+                        self.o.out_of_sight.store(true, Ordering::Release);
+                    }
                     continue;
                 }
                 self.veiled.push(h);
@@ -334,6 +350,7 @@ mod win {
                 let mut s = self.o.now();
                 s.opens.another(Instant::now());
                 (s.taken, s.ready) = (Some(Taken { window: h, styles, placed: None, inset: Insets::default() }), false);
+                self.o.out_of_sight.store(true, Ordering::Release);
             }
             let Some(mut t) = (if new.is_some() { self.o.now().taken } else { had }) else { return };
             let w = hwnd(t.window);
@@ -386,16 +403,66 @@ mod win {
         }
     }
 
+    /// Whether it's kept on top of everything.
+    fn on_top(w: HWND) -> bool {
+        unsafe { GetWindowLongPtrW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0 }
+    }
+
+    /// Pyr stays in front of whatever the program shows, till nothing's seen of that. Only where Pyr's what they're at, and no longer than that; and it goes under what's kept on top of
+    /// everything (the taskbar, a film in a corner).
+    fn stays_in_front(o: &Shared) {
+        const FOR: Duration = Duration::from_secs(20);
+        let (main, only) = (hwnd(o.main), SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let goes = |after: HWND| unsafe { SetWindowPos(main, Some(after), 0, 0, 0, 0, only).is_ok() };
+        let at = unsafe { GetForegroundWindow() };
+        // (Windows may name none, for a moment: while one gives way to another.)
+        if !at.is_invalid() && at != main || on_top(main) {
+            return;
+        }
+        let mut last = None;
+        let mut w = unsafe { GetTopWindow(None) };
+        while let Ok(h) = w
+            && on_top(h)
+        {
+            if unsafe { IsWindowVisible(h).as_bool() } {
+                last = Some(h);
+            }
+            w = unsafe { GetWindow(h, GW_HWNDNEXT) };
+        }
+        // (After the last of those that's seen, it's on top too if there's one more after that, and mostly there is: things others have out of sight.)
+        if !last.is_some_and(|h| goes(h) && on_top(main)) {
+            goes(HWND_TOPMOST);
+        }
+        let from = Instant::now();
+        loop {
+            std::thread::sleep(Duration::from_millis(3));
+            let front = unsafe { GetForegroundWindow() };
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+            // (They've gone to something else: that's in front, and Pyr's right after it.)
+            let elsewhere = pid != 0 && pid != o.pid && pid != std::process::id();
+            if elsewhere || o.out_of_sight.load(Ordering::Acquire) || o.over.load(Ordering::Acquire) || from.elapsed() > FOR {
+                if !(elsewhere && !on_top(front) && goes(front) && !on_top(main)) {
+                    goes(HWND_NOTOPMOST);
+                }
+                return;
+            }
+        }
+    }
+
     /// Whether its program's at its window: one that's loading takes nothing that's sent to it.
     fn answers(w: HWND) -> bool {
         unsafe { SendMessageTimeoutW(w, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 12, None).0 != 0 }
     }
 
+    /// What Windows calls a message box.
+    const A_BOX: &str = "#32770";
+
     /// Whether it may be the program's window. A message box isn't: one that can't start says why in it. Nor what libraries make for themselves.
     fn of_its_own(h: isize) -> bool {
         let class = class_name(hwnd(h));
         let tool = unsafe { GetWindowLongPtrW(hwnd(h), GWL_EXSTYLE) } as u32 & WS_EX_NOACTIVATE.0 != 0;
-        class != "#32770" && !tool && !helper(&class)
+        class != A_BOX && !tool && !helper(&class)
     }
 
     /// Whole again, or cut down to this part of it (left, top, right, bottom).

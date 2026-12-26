@@ -698,6 +698,31 @@ only the first time, and adds to the Keeper's list after.
 - **Undo asks** which saves they want, where they'd used what's undone for a while: what's saved stays as it is, and what was saved back then can be had back with a press, as often as
   they like (`Now::then`, `Project::saved_then`). Only they know which.
 - An app that's being made can have the Studio's whole page (`Studio::big`, the corners over it): played by three, side by side, there was little left of it.
+- **One click brings an AI in** (`studio::ais`, `terminal`). Blue, Dec 26, with a picture of two rows that said "Ready" and did nothing: "I want to be able to click on either claude code to
+  connect via mcp in one click".
+  - Claude Code is opened in a window of its own, told "Work with me in Pyr's Studio." as it starts (`claude "..."`), with Pyr's connector for that once (`--mcp-config`, in `<settings>/studio/_ai`,
+    a folder with nothing else in it: never the project's, which somebody else may have begun) and none of its own tools. The connector has the Studio's tools alone (`--studio`), so it
+    needn't ask about any. Nothing's put in Claude Code's own settings. The first time it asks whether its folder's to be trusted, and that's the person's to say; after that its window opens small.
+  - The Claude app gets Pyr in its settings, as before, and is opened with the words typed in (`claude://claude.ai/new?q=`): no app sends what a link says.
+  - A hidden `claude -p` was left out on purpose: Anthropic doesn't let an app send requests on a person's own plan for them. This is their own Claude Code, in its own window.
+  - A real one, Dec 26, 3:52 PM: one click, and a reaction game made of one sentence three minutes later. The first tries found that it asks about its Chrome extension too (`--no-chrome`), and that
+    the choice it offers first is "No, exit".
+- **A server's joined by the end of its link** (`proto::directory::typed`, `invites`): "brethren", "/brethren" and "pyr.gg/brethren" do what "https://pyr.gg/brethren" does. What isn't an invite says so, and
+  can be changed.
+- **The slim window**: the soundboard fits it (`soundboard::Sized`), and every button's tip is a small card over it (`tips`), never off the window's edge.
+- **A game opens in one move** (`plugins::veil`, `plugins::opening`). Blue: "it pops out of pyr then snaps in, the whole transition is terrible and not seamless, fix it." Looked at a thousand times a second
+  (Dec 26), Pyr Prop Bets' window was shown empty, then with its title bar for a tenth of a second, then without and twice another size; and Pyr's own window stood still for 0.8 s, for Torch & Conquer
+  1.4 s: whatever's asked of a window waits for its program, and that was loading.
+  - Its window's veiled as soon as there is one (`SetWindowRgn`, a region with nothing in it), on a thread that does all that waits for it. It's taken in, framed, unframed and put in its place unseen.
+    `Opens` says when it's drawn: it showed itself, or put its frame back (what's made with eframe does that as it shows itself), or Pyr showed it and it's been at its window since.
+  - Its cover comes off its card to the middle of the page. Then that page is photographed, the picture's put over the program's window in a window of its own (`Curtain`), the program's is made whole
+    under it, and the picture fades. The program's own window is never touched for that: a look laid over it (`WS_EX_LAYERED`) is gone the moment a program sets its styles anew.
+  - Its files are looked at on a thread, four at a time (Hearthbound's half a gigabyte held the window for most of a second); while they are, `Plugins::is_beginning`.
+- **The Library looks by itself**: as it's opened, and every minute while it's up, asking only whether there's anything new (`If-None-Match`). It was ten minutes, and only as it was opened.
+- **What each game is, in one breath** (Blue: "these descriptions stink. Create better descriptions with your marketing genius skills in game dev"): 110 letters at most, which is what a card has room for
+  (`examples/library.rs`, `CARD`). `scripts/make-words.sh` changes what's said of a game that's listed already, and the Keeper takes the words when the files are the same (`same_files`).
+- The twelfth reader's (`reader-170l.md`): what's saved is kept aside where a version begins that nobody can go back from; ten minutes are counted by what they do and by no clock; Undo leaves what's saved
+  alone where nothing of it's gone (`ways::fits`: no list shorter, no number lower), and the version that was on it is the one that goes on in one's own Pyr.
 
 0.17.0 (the Library and the Studio; begun Dec 23, 2026, on a copy of its own beside everything since 0.16.28; published Dec 26, 2026, 3:13 PM, built from c00414e, and all pyr.gg serves of it checked):
 - **The Studio** (`app::studio`, `engine::studio`, `proto::made`): apps, plugins and skins made inside Pyr. Blue: "We want people to be able to make an app within
