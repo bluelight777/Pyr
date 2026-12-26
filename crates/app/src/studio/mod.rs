@@ -123,6 +123,8 @@ pub struct Studio {
     pub wear: bool,
     wore: skins::Wore,
     picks: skins::Picks,
+    /// Whether the one that's among my skins is this very one: as of which start of it, and of when that one was put there.
+    kept: Option<((u64, i64), bool)>,
     /// Which project was open the last time, and at which start of it.
     own_at: Option<(String, u64)>,
     /// The AIs on this PC, once they've been looked for, and the one that's being set up.
@@ -182,6 +184,7 @@ impl Studio {
             wear: true,
             wore: None,
             picks: Default::default(),
+            kept: None,
             own_at: None,
             ais: None,
             connecting: None,
@@ -477,7 +480,7 @@ impl Studio {
                 self.opening = false;
                 if let Some((a, place)) = around.clone() {
                     self.side = Side::Say;
-                    (self.wear, self.picks) = (true, Default::default());
+                    (self.wear, self.picks, self.kept) = (true, Default::default(), None);
                     self.talk = self.talks.remove(&p.id).unwrap_or_default();
                     let s = Stage::open(ctx, p, about, a, place);
                     // (An AI may come in as soon as one's open: that's the switch's to say, and it's on till it's turned off.)

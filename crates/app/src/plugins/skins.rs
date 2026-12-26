@@ -88,6 +88,36 @@ pub fn install(dir: &Path, index_url: &str, entry: &SkinEntry, mut progress: imp
     })
 }
 
+/// What one of my own goes by among the installed ones: this, and its project in the Studio. (None in the Library's called that: there's a dot in it.)
+pub const OWN: &str = "own.";
+
+/// Puts one that's made here among the installed ones, as it is now: whoever made it wears it without anybody having read it.
+pub fn keep_own(dir: &Path, project: &str, files: &[(String, Vec<u8>)]) -> Result<InstalledSkin, String> {
+    let report = pyr_engine::skins::check(files);
+    if !report.ok() {
+        return Err(report.problems.join(" "));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let (id, m) = (format!("{OWN}{project}"), report.manifest);
+    super::install::put_in_place(dir, &id, files)?;
+    Ok(InstalledSkin {
+        id,
+        name: m.name.trim().to_string(),
+        version: m.version.trim().to_string(),
+        author: m.author.trim().to_string(),
+        files: files.iter().map(|(p, b)| InstalledFile { path: p.clone(), sha256: sha256_hex(b) }).collect(),
+        // (Two of them in one second are two.)
+        installed_at: pyr_proto::now_ms(),
+    })
+}
+
+impl InstalledSkin {
+    /// Whether these are the very files it has.
+    pub fn is_of(&self, files: &[(String, Vec<u8>)]) -> bool {
+        self.files.len() == files.len() && files.iter().all(|(p, b)| self.files.iter().any(|f| f.path == *p && f.sha256 == sha256_hex(b)))
+    }
+}
+
 /// An installed skin's files, each still the one checked when it was installed.
 pub fn files(dir: &Path, s: &InstalledSkin) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut out = Vec::with_capacity(s.files.len());
@@ -117,6 +147,22 @@ pub fn uninstall(dir: &Path, id: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use pyr_proto::library::File;
+
+    /// One that's made here is worn like any other, as it was when it was put there, till it's put there again.
+    #[test]
+    fn my_own_is_one_of_mine() {
+        let dir = super::super::library::temp_dir("skins-own");
+        let f = |ember: &str| vec![("skin.json".to_string(), format!(r#"{{ "name": "Night", "version": "1.0", "author": "Rae", "colors": {{ "ember": "{ember}" }} }}"#).into_bytes())];
+        let s = keep_own(&dir, "night", &f("#112233")).unwrap();
+        assert_eq!((s.id.as_str(), s.name.as_str(), s.author.as_str()), ("own.night", "Night", "Rae"));
+        assert!(!pyr_proto::library::valid_id(&s.id), "one in the Library can't be called that");
+        assert!(s.is_of(&f("#112233")) && !s.is_of(&f("#112234")) && files(&dir, &s).unwrap() == f("#112233"));
+        let next = keep_own(&dir, "night", &f("#445566")).unwrap();
+        assert_eq!(files(&dir, &next).unwrap(), f("#445566"));
+        assert!(keep_own(&dir, "night", &f("blue")).is_err());
+        assert_eq!(files(&dir, &next).unwrap(), f("#445566"), "one that isn't right takes nothing's place");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn an_installed_skin_reads_back_only_as_it_was_installed() {

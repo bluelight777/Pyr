@@ -104,7 +104,7 @@ impl PyrApp {
                 return;
             }
             // (Cut short if it's long: "Publish" was pushed off a narrow window's edge by it.)
-            let others = 98.0 + if super::Studio::can_share(sort) { 166.0 } else { 0.0 } + 230.0;
+            let others = 98.0 + if super::Studio::can_share(sort) || sort == Sort::Skin { 166.0 } else { 0.0 } + 230.0;
             let g = crate::plugins::shelf::few_lines(ui, &name, theme::bold_font(23.0), theme::TEXT(), (ui.available_width() - others).max(60.0), 1);
             let (r, title) = ui.allocate_exact_size(vec2(g.size().x, 34.0), Sense::hover());
             if g.text().trim_end_matches('…') != name {
@@ -124,6 +124,9 @@ impl PyrApp {
                         (self.studio.came, self.studio.agree) = (None, false);
                     }
                     acts.push(Act::MySubmissions);
+                }
+                if sort == Sort::Skin {
+                    self.skin_kept(ui, stage);
                 }
                 if super::Studio::can_share(sort) {
                     let t = ui.add(egui::Button::new(RichText::new("Try it with friends").font(theme::bold_font(14.5)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(8)).min_size(vec2(158.0, 38.0)));
@@ -245,9 +248,10 @@ impl PyrApp {
                 };
                 ui.label(RichText::new(such).color(theme::MUTED()));
                 ui.add_space(8.0);
+                let by_hand = if sort == Sort::Skin { "pick its colors and its picture on the right" } else { "write it yourself under Code" };
                 let then = match &idle {
-                    Some(who) => format!("Press Start to put {who} to work, or write it yourself under Code."),
-                    None if guests.is_empty() => "Connect an AI of your own first, or write it yourself under Code.".into(),
+                    Some(who) => format!("Press Start to put {who} to work, or {by_hand}."),
+                    None if guests.is_empty() => format!("Connect an AI of your own first, or {by_hand}."),
                     None => "It'll be running right there as it goes.".into(),
                 };
                 ui.label(RichText::new(then).color(theme::DIM()));
@@ -438,20 +442,20 @@ impl PyrApp {
             let words = if over.is_some() { "It stopped" } else if running && apart { "Being tried out: what's saved in it now isn't kept" } else if running && sort == Sort::Plugin { "Try it here" } else if sort == Sort::Skin && running { "All of Pyr's in it, while you make it" } else if running { "Running in your Pyr" } else if starting { "Starting…" } else { "Not running" };
             ui.label(RichText::new(words).font(theme::font(14.5)).color(theme::BODY()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                icons::refresh(ui.painter(), r.shrink(5.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() }, 0.0);
+                if resp.on_hover_text(if sort == Sort::Skin { "Read its files again" } else { "Start it again" }).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    stage.run_again();
+                }
                 if sort == Sort::Skin {
                     let on = self.studio.wear;
+                    ui.add_space(8.0);
                     let (sw, a) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
                     paint_switch(ui, sw, on, a.hovered(), a.id.with("switch"));
                     let b = ui.add(egui::Label::new(RichText::new("Wear it").font(theme::font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).selectable(false).sense(Sense::click()));
                     if (a | b).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if on { "Back to your own skin for now" } else { "Pyr's in it for as long as it's open here" }).clicked() {
                         self.studio.wear = !on;
                     }
-                    return;
-                }
-                let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
-                icons::refresh(ui.painter(), r.shrink(5.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() }, 0.0);
-                if resp.on_hover_text("Start it again").on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    stage.run_again();
                 }
                 // (Whoever makes one wants it in their own Pyr, and not in a little one beside it: without sending it in, and waiting for it to be read.)
                 if sort == Sort::Plugin {
@@ -678,7 +682,8 @@ struct ForAnAi;
 
 /// Where what's drawn next begins, among what's been drawn on this layer.
 fn first_shape(ui: &egui::Ui) -> usize {
-    ui.ctx().graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.next_idx().0))
+    let layer = ui.layer_id();
+    ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0))
 }
 
 /// A place in a picture of the window, as its pixels: as big as it is, or, if that's very big, as much smaller as an AI takes one.

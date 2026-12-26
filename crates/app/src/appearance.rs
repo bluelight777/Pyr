@@ -117,8 +117,11 @@ impl PyrApp {
                 self.plugins.skin_detail = None;
                 *close = true;
             }
-            if ui.button("Make one with Claude…").clicked() {
-                self.ui.settings_tab_next = Some(6);
+            if ui.button("Make one…").on_hover_text("In the Studio: all of Pyr wears it as you make it").clicked() {
+                self.open_place(crate::plugins::Page::Plugins);
+                self.plugins.tab = crate::plugins::Tab::Studio;
+                self.studio.naming = Some((pyr_engine::studio::Sort::Skin, String::new()));
+                *close = true;
             }
             if ui.button("Try a skin folder…").on_hover_text("A skin you're making yourself: Pyr wears it until you stop").clicked() {
                 crate::images::pick_folder_async(crate::images::FolderFor::TrySkin, "Choose the skin's folder (with its skin.json)", ui.ctx());

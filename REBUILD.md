@@ -771,8 +771,9 @@ only the first time, and adds to the Keeper's list after.
   - `pyr.say` with nobody having pressed anything says in the console that it wasn't sent (`addon::UNASKED`). What the window has a plugin do comes to the AI as well (`Trying::fresh`).
 - **Whoever makes one uses it** (Dec 26, seen as a maker of each of the three would): "On in your Pyr", over a plugin that's being made, has it at work in the maker's own Pyr as one from
   the Library would be, after each change, with the Studio closed, and the next time (`plugins::OWN`, `studio/_on.json`; what it saves there is its own). A skin that's being made is
-  worn by all of Pyr meanwhile (`Trial::Studio`), its picture and its 25 colors are picked beside a little Pyr with a bit of everything in it (`studio::skins`), and a big picture is made
-  to fit. Its page had said "Its colors are in skin.json, under Code", and that was all there was of it.
+  worn by all of Pyr meanwhile (`Trial::Studio`), its picture and its 25 colors are picked beside a little Pyr with a bit of everything in it (`studio::skins`), the rest can be matched
+  to one color, and a big picture is made to fit. "Add to my skins" puts it among the installed ones (`plugins::skins::OWN`), to be worn for good. Its page had said "Its colors are in
+  skin.json, under Code", and that was all there was of it. A new one begins with the colors that are worn.
 - What a sixth outside reader found (Dec 26), each followed through the code first:
   - An AI's tries could still reach what the person had saved: `apart` ended under it, did nothing for a plugin, and lasted for good once the AI had gone. All an AI writes and tries is
     apart now, always, till it listens, says it's done (`done` with `studio_say`), goes, or has asked for nothing for four minutes; and what was saved goes back with Undo, if the

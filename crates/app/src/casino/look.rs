@@ -1355,10 +1355,10 @@ mod tests {
                         }
                     }
                     let inside = &rest[..end];
-                    // (By way of a `ui` or a painter it's asked as well.)
+                    // (By way of a `ui` or a painter it's asked as well, and by asking a box whether it's being written in.)
                     // (`self.ui` is Pyr's own: what's open, not one of egui's.)
                     let word = |w: &str| inside.match_indices(w).any(|(i, _)| !inside[..i].ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.') && !inside[i + w.len()..].starts_with(|c: char| c.is_alphanumeric() || c == '_'));
-                    let asks = word("ctx") || word("ui") || inside.contains(".ctx()") || inside.contains("painter()");
+                    let asks = word("ctx") || word("ui") || inside.contains(".ctx()") || inside.contains("painter()") || inside.contains("_focus()");
                     assert!(!asks, "{}: .{call}(|{}", path.display(), inside.chars().take(160).collect::<String>());
                 }
             }

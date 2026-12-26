@@ -159,6 +159,8 @@ pub enum Outcome {
     Installed(String),
     /// (0.16.29) A program whose files had to be got again is open.
     Opened(String),
+    /// One of my own skins is among mine now (its id there, and its name): it's to be worn.
+    Wear(String, String),
 }
 
 /// What couldn't be installed, and why: it's sent in as a bug only where a file isn't what the Library's list says it is (no
@@ -659,6 +661,16 @@ impl Plugins {
         });
     }
 
+    /// Puts a skin that's made here among mine, as it is now, and has it worn.
+    pub fn keep_skin(&self, project: &str, files: Arc<Vec<(String, Vec<u8>)>>) {
+        let (dir, work, repaint, project) = (self.skins_dir.clone(), self.work.clone(), self.repaint.clone(), project.to_string());
+        let _ = std::thread::Builder::new().name("pyr-skin-own".into()).spawn(move || {
+            let r = skins::keep_own(&dir, &project, &files);
+            work.lock().installed_skins.push(r);
+            repaint();
+        });
+    }
+
     /// Removes an installed skin (it's taken off first, if it's on: see the caller).
     pub fn uninstall_skin(&mut self, id: &str) -> Result<(), String> {
         skins::uninstall(&self.skins_dir, id)?;
@@ -1092,10 +1104,14 @@ impl Plugins {
         for r in installed_skins {
             match r {
                 Ok(s) => {
-                    let name = s.name.clone();
+                    let (id, name) = (s.id.clone(), s.name.clone());
                     self.skins.put(s);
                     if let Err(e) = self.skins.save(&self.skins_dir) {
                         out.push(Outcome::Toast(format!("Couldn't save the list of installed skins: {e}"), true));
+                    }
+                    if id.starts_with(skins::OWN) {
+                        out.push(Outcome::Wear(id, name));
+                        continue;
                     }
                     out.push(Outcome::Toast(format!("{name} is installed: Wear it from its card, or in Settings → Appearance."), false));
                 }

@@ -135,7 +135,8 @@ fn pick(ui: &mut egui::Ui, c: &mut [u8; 3]) -> bool {
             m
         };
         let p = ui.painter().clone();
-        p.rect_filled(sq, 0.0, ink(rgb([k[0], 1.0, 1.0])));
+        // (A little within what's over it: its edge was a bright line beside the black.)
+        p.rect_filled(sq.shrink(0.6), 0.0, ink(rgb([k[0], 1.0, 1.0])));
         p.add(shade(Color32::WHITE, Color32::TRANSPARENT, true));
         p.add(shade(Color32::TRANSPARENT, Color32::BLACK, false));
         let dot = pos2(sq.left() + k[1] * sq.width(), sq.top() + (1.0 - k[2]) * sq.height());
@@ -174,9 +175,10 @@ fn pick(ui: &mut egui::Ui, c: &mut [u8; 3]) -> bool {
         {
             (*c, k) = (n, hsv(n));
         }
+        let writes = e.has_focus();
         ui.data_mut(|d| {
             d.insert_temp(id, k);
-            if e.has_focus() {
+            if writes {
                 d.insert_temp(typed, t);
             } else {
                 d.remove_temp::<String>(typed);
@@ -294,7 +296,13 @@ fn behind(p: &Project, name: &str, bytes: Vec<u8>) -> Result<()> {
     p.write(&name, &bytes)?;
     let text = String::from_utf8(p.read(skin::MANIFEST)?).context("skin.json isn't text")?;
     let was = serde_json::from_str::<Manifest>(&text).ok().and_then(|m| m.background).unwrap_or_default();
-    p.write(skin::MANIFEST, with_background(&text, Some(&Background { file: name, ..was }))?.as_bytes())
+    let old = was.file.clone();
+    p.write(skin::MANIFEST, with_background(&text, Some(&Background { file: name.clone(), ..was }))?.as_bytes())?;
+    // (The one it takes the place of isn't used by anything any more, and the Library takes no skin with a file in it that isn't.)
+    if !old.is_empty() && old != name && p.look().problems.iter().any(|w| w.starts_with(&old)) {
+        p.remove(&old)?;
+    }
+    Ok(())
 }
 
 /// A picture from the PC, for a skin's project. (`first`: it's put behind the chat only if there's none there yet.)
@@ -335,6 +343,35 @@ impl PyrApp {
                     self.looks.stop_trying();
                 }
             }
+        }
+    }
+
+    /// It's mine to wear for good, with nobody having read it: a button that puts it among my skins, or puts it there anew once it's another than the one that's there.
+    pub(super) fn skin_kept(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+        let (id, files, start) = {
+            let n = stage.now();
+            (n.project.id.clone(), n.skin.clone(), n.has_started())
+        };
+        let there = self.plugins.skins.get(&format!("{}{id}", crate::plugins::skins::OWN));
+        let same = there.zip(files.as_ref()).is_some_and(|(s, f)| {
+            let of = (start, s.installed_at);
+            // (Its files are gone through once for each change, and not for each frame.)
+            match self.studio.kept.filter(|k| k.0 == of) {
+                Some((_, same)) => same,
+                None => {
+                    let same = s.is_of(f);
+                    self.studio.kept = Some((of, same));
+                    same
+                }
+            }
+        });
+        let words = if same { "In your skins" } else if there.is_some() { "Update my skins" } else { "Add to my skins" };
+        let b = egui::Button::new(RichText::new(words).font(theme::bold_font(14.5)).color(if same { theme::MUTED() } else { theme::TEXT() })).fill(theme::ELEV2()).corner_radius(theme::r(8)).min_size(vec2(158.0, 38.0));
+        let resp = ui.add_enabled(!same && files.is_some(), b).on_hover_text("Wear it for good, as it is now").on_disabled_hover_text(if same { "It's there as it is now: Skins, Yours" } else { "There's something to put right first" });
+        if resp.clicked()
+            && let Some(f) = files
+        {
+            self.plugins.keep_skin(&id, f);
         }
     }
 
@@ -412,15 +449,20 @@ impl PyrApp {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.button(if m.background.is_some() { "Another…" } else { "Choose a picture…" }).on_hover_text("From your PC. A big one is made to fit").clicked() {
+            let b = |words: &str| egui::Button::new(RichText::new(words).font(theme::font(13.5)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(7)).min_size(vec2(0.0, 30.0));
+            if ui.add(b(if m.background.is_some() { "Another…" } else { "Choose a picture…" })).on_hover_text("From your PC. A big one is made to fit").clicked() {
                 crate::images::pick_async(crate::images::PickFor::StudioPicture, false, ui.ctx());
             }
-            if m.background.is_some() && ui.button("Take it out").clicked() {
+            if m.background.is_some() && ui.add(b("Take it out")).clicked() {
                 self.studio.picks = Picks::default();
                 stage.change(|p| {
                     let text = String::from_utf8(p.read(skin::MANIFEST)?).context("skin.json isn't text")?;
                     p.keep()?;
-                    p.write(skin::MANIFEST, with_background(&text, None)?.as_bytes())
+                    p.write(skin::MANIFEST, with_background(&text, None)?.as_bytes())?;
+                    match serde_json::from_str::<Manifest>(&text).ok().and_then(|m| m.background) {
+                        Some(b) if p.look().problems.iter().any(|w| w.starts_with(&b.file)) => p.remove(&b.file),
+                        _ => Ok(()),
+                    }
                 });
             }
         });
@@ -428,8 +470,12 @@ impl PyrApp {
             let was = b.clone();
             ui.add_space(6.0);
             ui.label(RichText::new("How much of it shows").font(theme::font(13.5)).color(theme::BODY()));
-            ui.spacing_mut().slider_width = (w - 8.0).max(60.0);
-            ui.add(egui::Slider::new(&mut b.show, Background::SHOW).show_value(false));
+            ui.scope(|ui| {
+                ui.spacing_mut().slider_width = (w - 8.0).max(60.0);
+                ui.visuals_mut().widgets.inactive.bg_fill = theme::mix(theme::SIDE(), theme::TEXT(), 0.22);
+                ui.visuals_mut().selection.bg_fill = theme::EMBER();
+                ui.add(egui::Slider::new(&mut b.show, Background::SHOW).show_value(false).trailing_fill(true));
+            });
             let (row, resp) = ui.allocate_exact_size(vec2(w, 32.0), Sense::click());
             let whole = b.whole_window();
             ui.painter().text(pos2(row.left(), row.center().y), Align2::LEFT_CENTER, "Behind the lists too", theme::font(14.0), theme::BODY());
@@ -461,7 +507,7 @@ impl PyrApp {
             });
             if key == "ember" && palette != matched(palette[i]) {
                 let b = egui::Button::new(RichText::new("Match the rest to it").font(theme::font(13.5)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(7)).min_size(vec2(w, 28.0));
-                if ui.add(b).on_hover_text("Every other color, in keeping with this one").clicked() {
+                if ui.add_sized(vec2(w, 28.0), b).on_hover_text("Every other color, in keeping with this one").clicked() {
                     self.studio.picks = Picks::default();
                     let all = matched(palette[i]);
                     skin::COLORS.iter().zip(all).for_each(|((k, _), c)| _ = m.colors.insert(k.to_string(), color_hex(c)));
@@ -691,6 +737,46 @@ mod tests {
         assert!(with_color("{ \"name\": ", "main", [0; 3]).is_err());
     }
 
+    /// Opened, dragged about in and typed in. (Its box was asked whether it was being written in with egui's data in hand: all of Pyr stood still for good as the first one was
+    /// opened.)
+    #[test]
+    fn a_color_is_picked_by_hand() {
+        use egui::{Event, Modifiers, PointerButton, Pos2};
+        let (done, came) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let mut c = [255u8, 0, 0];
+            let mut frame = |events: Vec<Event>| {
+                let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 600.0))), events, ..Default::default() };
+                let _ = ctx.run(raw, |ctx| _ = egui::CentralPanel::default().show(ctx, |ui| pick(ui, &mut c)));
+                c
+            };
+            let press = |pos: Pos2, pressed: bool| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let mut click = |pos: Pos2, frame: &mut dyn FnMut(Vec<Event>) -> [u8; 3]| {
+                frame(vec![Event::PointerMoved(pos)]);
+                frame(vec![press(pos, true)]);
+                frame(vec![press(pos, false)]);
+                frame(vec![])
+            };
+            frame(vec![]);
+            assert_eq!(click(pos2(20.0, 18.0), &mut frame), [255, 0, 0], "it's only open");
+            // In the middle of the square: half as strong, and half as light.
+            let half = click(pos2(128.0, 112.0), &mut frame);
+            let near = |a: [u8; 3], b: [u8; 3]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 26);
+            assert!(near(half, [128, 64, 64]), "{half:?}");
+            // Along the strip: another hue, as strong and as light. (Wherever on it, it isn't red any more.)
+            let blue = click(pos2(170.0, 201.0), &mut frame);
+            assert!(near([*blue.iter().max().unwrap(), *blue.iter().min().unwrap(), 0], [half[0], half[1], 0]) && blue[2] > blue[0], "{blue:?} {half:?}");
+            // And written.
+            click(pos2(60.0, 228.0), &mut frame);
+            frame(vec![Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+            assert_eq!(frame(vec![Event::Text("#00ff88".into())]), [0, 255, 136]);
+            done.send(()).unwrap();
+        });
+        came.recv_timeout(Duration::from_secs(30)).expect("it stood still, or it wasn't right");
+    }
+
     /// A color goes into its hue, its strength and its lightness and comes out of them as it was; and every other color in keeping with one is as light as Pyr's own is, so what
     /// could be read can be.
     #[test]
@@ -725,6 +811,33 @@ mod tests {
         let m: Manifest = serde_json::from_str(&text).unwrap();
         assert_eq!((m.palette(), m.name.as_str(), m.author.as_str()), (mine, "Night", "Rae"));
         assert_eq!(text.lines().count(), skin::starter("Night", "Rae").lines().count());
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A picture that's dropped on a skin with none goes behind its chat, made to fit, in the settings the skin has for one; the next is only put in, and one that's chosen for it
+    /// takes its place. Undo has it as it was.
+    #[test]
+    fn a_picture_goes_behind_the_chat() {
+        let d = std::env::temp_dir().join(format!("pyr-skin-picture-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = pyr_engine::studio::start(&d, Sort::Skin, "Night", "Rae").unwrap();
+        let first = p.all().unwrap();
+        let big = {
+            let i = image::RgbImage::from_fn(2600, 1500, |x, y| image::Rgb([(x * 7 + y * 13) as u8 ^ (x / 3) as u8, (x * y / 7) as u8, (y * 5) as u8 ^ x as u8]));
+            let mut out = std::io::Cursor::new(Vec::new());
+            i.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let is = || serde_json::from_slice::<Manifest>(&p.read(skin::MANIFEST).unwrap()).unwrap().background;
+        behind(&p, "Our-lake.png", big.clone()).unwrap();
+        assert_eq!(is(), Some(Background { file: "Our-lake.jpg".into(), ..Default::default() }));
+        assert!(p.look().problems.is_empty(), "{:?}", p.look().problems);
+        let text = String::from_utf8(p.read(skin::MANIFEST).unwrap()).unwrap();
+        p.write(skin::MANIFEST, with_background(&text, Some(&Background { show: 0.5, under: "window".into(), ..is().unwrap() })).unwrap().as_bytes()).unwrap();
+        behind(&p, "another.png", big).unwrap();
+        assert_eq!(is(), Some(Background { file: "another.jpg".into(), show: 0.5, under: "window".into() }), "as much of it shows, and where it did");
+        assert!(p.back(false).unwrap() && is().unwrap().file == "Our-lake.jpg");
+        assert!(p.back(false).unwrap() && p.all().unwrap() == first);
         let _ = std::fs::remove_dir_all(d);
     }
 

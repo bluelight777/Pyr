@@ -2017,6 +2017,12 @@ impl eframe::App for PyrApp {
                     }
                 }
                 crate::plugins::Outcome::Installed(id) => self.plugin_installed(&id, &mut acts),
+                crate::plugins::Outcome::Wear(id, name) => {
+                    // (Worn already, as it was before this: it's put on again.)
+                    self.looks.wear_again();
+                    acts.push(Act::WearSkin(id));
+                    acts.push(Act::Toast(format!("{name} is in your skins, and you're wearing it."), false));
+                }
             }
         }
         self.react_to_sent(&mut acts);
@@ -2051,7 +2057,9 @@ impl eframe::App for PyrApp {
         // A skin taken out of the Pyr Library comes off (back to Campfire), like a plugin.
         {
             let worn = engine.state().settings.skin.clone();
-            let gone = !worn.is_empty() && self.plugins.library.as_ref().is_some_and(|l| l.find_skin(&worn).is_none()) && self.plugins.skins.get(&worn).is_some();
+            // (One of my own was never in it.)
+            let mine = |id: &str| id.starts_with(crate::plugins::skins::OWN);
+            let gone = !worn.is_empty() && !mine(&worn) && self.plugins.library.as_ref().is_some_and(|l| l.find_skin(&worn).is_none()) && self.plugins.skins.get(&worn).is_some();
             if gone {
                 let name = self.plugins.skins.get(&worn).map(|s| s.name.clone()).unwrap_or(worn);
                 acts.push(Act::WearSkin(String::new()));
@@ -2063,7 +2071,7 @@ impl eframe::App for PyrApp {
                 pyr_proto::skin::Piece::ALL.map(|p| (p, st.settings.piece(p).from))
             };
             for (piece, from) in borrowed {
-                let gone = !from.is_empty() && self.plugins.library.as_ref().is_some_and(|l| l.find_skin(&from).is_none());
+                let gone = !from.is_empty() && !mine(&from) && self.plugins.library.as_ref().is_some_and(|l| l.find_skin(&from).is_none());
                 if let Some(s) = self.plugins.skins.get(&from).filter(|_| gone) {
                     acts.push(Act::Refused(format!("{} was taken out of the Pyr Library, so its {} came off.", s.name, piece.name().to_lowercase())));
                     acts.push(Act::ChangePiece(piece, Default::default()));

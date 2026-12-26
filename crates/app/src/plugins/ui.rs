@@ -703,14 +703,13 @@ impl PyrApp {
     /// Making a skin: with Claude, or by hand (a folder tried as it's made), and what was sent in.
     fn make_skin(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
         ui.set_max_width(760.0);
-        ui.label(RichText::new("Make a skin with Claude").font(theme::bold_font(17.0)).color(theme::TEXT()));
+        ui.label(RichText::new("Make a skin").font(theme::bold_font(17.0)).color(theme::TEXT()));
         ui.add_space(2.0);
         ui.add(
             egui::Label::new(
                 RichText::new(
-                    "Skins change Pyr's colors, put a picture behind it, and bring fonts and sounds of their own. Set up the Claude connector, \
-                     then ask Claude to make you one: it shows it to you right here as it goes, and sends it in for the Pyr Library under your \
-                     name. Once it's approved, anyone can wear it.",
+                    "In the Studio all of Pyr wears it as you make it. Pick its colors and its picture, or tell your own AI how it should look. Keep it for \
+                     yourself, or send it in for the Pyr Library under your name: once it's approved, anyone can wear it.",
                 )
                 .color(theme::MUTED()),
             )
@@ -718,8 +717,10 @@ impl PyrApp {
         );
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui.add(theme::primary_button("Set up the Claude connector…")).clicked() {
-                self.ui.dialog = Some(Dialog::Settings { tab: 6 });
+            if ui.add(theme::primary_button("Make a skin")).clicked() {
+                self.open_place(Page::Plugins);
+                self.plugins.tab = Tab::Studio;
+                self.studio.naming = Some((pyr_engine::studio::Sort::Skin, String::new()));
             }
             if ui.button("Try a skin folder…").on_hover_text("A skin you're making yourself: Pyr wears it until you stop, and again whenever you save a change").clicked() {
                 crate::images::pick_folder_async(crate::images::FolderFor::TrySkin, "Choose the skin's folder (with its skin.json)", ui.ctx());
@@ -1208,6 +1209,7 @@ impl PyrApp {
         });
         let skins = self.plugins.skins.skins.clone();
         for s in skins {
+            let own = s.id.starts_with(super::skins::OWN);
             row(ui, &mut |ui| {
                 self.skin_picture(ui, &s.id, vec2(96.0, 54.0));
                 ui.add_space(4.0);
@@ -1219,7 +1221,9 @@ impl PyrApp {
                     });
                     self.author_link(ui, &s.author);
                     let listed = self.plugins.library.as_ref().map(|l| l.find_skin(&s.id).is_some());
-                    if listed == Some(false) {
+                    if own {
+                        ui.label(RichText::new("You made it in the Studio.").size(12.5).color(theme::MUTED()));
+                    } else if listed == Some(false) {
                         ui.label(RichText::new("No longer in the Pyr Library: remove it.").size(12.5).color(theme::LIVE()));
                     } else if let Some(e) = self.plugins.skin_update_for(&s) {
                         ui.label(RichText::new(format!("Version {} is out.", e.version)).size(12.5).color(theme::ONLINE()));
@@ -1240,6 +1244,11 @@ impl PyrApp {
                         None if worn == s.id => {
                             if ui.button("Take off").clicked() {
                                 acts.push(Act::WearSkin(String::new()));
+                            }
+                        }
+                        None if own => {
+                            if ui.add(egui::Button::new("Wear").min_size(vec2(72.0, 30.0))).clicked() {
+                                acts.push(Act::WearSkin(s.id.clone()));
                             }
                         }
                         None => {}
