@@ -370,6 +370,16 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = match event {
                 winit::event::WindowEvent::RedrawRequested => self.redraw(event_loop, window_id),
+                // (Pyr, 0.17.1) Only moved, it looks the same: not laid out till it rests (see
+                // `Redraws::moved`).
+                winit::event::WindowEvent::Moved(_) => {
+                    let event_result = self.winit_app.window_event(event_loop, window_id, event);
+                    self.redraws.moved(window_id, Instant::now());
+                    event_result.map(|r| match r {
+                        EventResult::RepaintNext(_) => EventResult::Wait,
+                        r => r,
+                    })
+                }
                 _ => self.winit_app.window_event(event_loop, window_id, event),
             };
 

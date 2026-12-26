@@ -13,7 +13,9 @@
 //!   message, someone joining the call), so its sounds, title and notices are as prompt as ever;
 //! - a redraw that never comes has the app run anyway (`MISSED`), as on Wayland since 0.16.21;
 //! - a window whose only news is new pictures on textures it's showing is painted again as it was,
-//!   without the app being run (see `again`).
+//!   without the app being run (see `again`);
+//! - a window being moved about isn't laid out for each step: it looks the same wherever it is. The app's
+//!   run once it rests (`moved`).
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -26,6 +28,8 @@ pub const MISSED: Duration = Duration::from_millis(250);
 const UNSEEN: Duration = Duration::from_millis(250);
 /// and when something has happened.
 const UNSEEN_SOON: Duration = Duration::from_millis(50);
+/// How long a window that's been moved is where it is before the app's run to know of it.
+const RESTED: Duration = Duration::from_millis(60);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sight {
@@ -56,6 +60,8 @@ struct One {
     run_at: Option<Instant>,
     /// and whether that's for something that happened.
     soon: bool,
+    /// When it's rested where it was moved to, if it isn't moved again by then.
+    rested_at: Option<Instant>,
     /// When it's to be painted again as it is.
     again_at: Option<Instant>,
     /// What the redraw that was asked of winit is for, till it comes.
@@ -105,6 +111,13 @@ impl<Id: Copy + Eq + Hash> Redraws<Id> {
         one.soon |= soon;
     }
 
+    /// This window was moved, and nothing else: the app's to be run once it stays where it is. (Windows waits
+    /// for each step of a drag to be seen to, so laying the window out for every one had it trail behind the
+    /// mouse.)
+    pub fn moved(&mut self, id: Id, now: Instant) {
+        self.windows.entry(id).or_default().rested_at = Some(now + RESTED);
+    }
+
     /// This window's to be painted again as it is at `when`.
     pub fn again_at(&mut self, id: Id, when: Instant) {
         sooner(&mut self.windows.entry(id).or_default().again_at, when);
@@ -149,6 +162,10 @@ impl<Id: Copy + Eq + Hash> Redraws<Id> {
         };
         let is_due = |t: Option<Instant>| t.is_some_and(|t| t <= now);
         self.windows.retain(|id, one| {
+            if is_due(one.rested_at) {
+                one.rested_at = None;
+                sooner(&mut one.run_at, now);
+            }
             if is_due(one.run_at) || is_due(one.again_at) || is_due(one.overdue_at) {
                 let sight = match sight(*id) {
                     Sight::Unseen if !one.painted => Sight::Seen,
@@ -196,7 +213,7 @@ impl<Id: Copy + Eq + Hash> Redraws<Id> {
         due.wake = self
             .windows
             .values()
-            .flat_map(|o| [o.run_at, o.again_at, o.overdue_at])
+            .flat_map(|o| [o.run_at, o.rested_at, o.again_at, o.overdue_at])
             .flatten()
             .min();
         due
@@ -254,6 +271,27 @@ mod tests {
         assert_eq!(r.due(t + ms(50), |_| Seen), Due { redraw: vec![], run: vec![], wake: None });
         // A redraw the system asks for by itself: the app's run, as ever.
         assert_eq!(r.came(W, Seen, t + ms(60)), Draw::Run);
+    }
+
+    /// Dragged across the screen: the app isn't run for each step, but once it's let go of. What it asks for
+    /// itself meanwhile, it gets.
+    #[test]
+    fn a_window_being_moved_isnt_laid_out_for_each_step() {
+        let t = Instant::now();
+        let mut r = painted(t);
+        // Two seconds of a gaming mouse.
+        for i in 0..1000 {
+            let now = t + ms(i * 2);
+            r.moved(W, now);
+            assert_eq!(r.due(now, |_| Seen), Due { redraw: vec![], run: vec![], wake: Some(now + RESTED) });
+        }
+        let last = t + ms(1998);
+        r.run_at(W, last + ms(10), false);
+        assert_eq!(r.due(last + ms(10), |_| Seen).redraw, [W], "an animation goes on");
+        assert_eq!(r.came(W, Seen, last + ms(11)), Draw::Run);
+        assert_eq!(r.due(last + RESTED, |_| Seen).redraw, [W], "it's told where it is now");
+        assert_eq!(r.came(W, Seen, last + RESTED), Draw::Run);
+        assert_eq!(r.due(last + ms(500), |_| Seen), Due { redraw: vec![], run: vec![], wake: None }, "once");
     }
 
     /// Minimized, or hidden in the tray: the app's run a few times a second, nothing's painted, and
