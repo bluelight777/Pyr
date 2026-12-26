@@ -204,7 +204,10 @@ impl PyrApp {
             Some(w) if listens => format!("{w} is connected"),
             Some(w) if works => format!("{w} is working{been}"),
             Some(w) => format!("{w} is here"),
-            None => "No AI connected".to_string(),
+            None => match self.studio.coming.filter(|c| c.on_its_way()) {
+                Some(c) => format!("{} is coming…", c.name),
+                None => "No AI connected".to_string(),
+            },
         };
         let to_do = if works { "Change" } else if who.is_some() { "Start" } else { "Connect" };
         // (With no room for all of it, its name: the light says the rest, and so does resting on it.)
@@ -239,9 +242,13 @@ impl PyrApp {
     }
 
     /// One that's on in their own Pyr lets go of what it has saved: that may be put back with the rest. It begins again as the project does.
-    fn own_rests(&mut self, stage: &Arc<Stage>) {
+    /// (`goes`: what's to be done meanwhile. Where that isn't, one's on its way already, say, it goes on as it was: it stayed off with its switch on.)
+    fn own_rests(&mut self, stage: &Arc<Stage>, goes: impl FnOnce(&Arc<Stage>) -> bool) {
         let id = stage.now().project.id.clone();
         self.plugins.own_rests(&id);
+        if !goes(stage) && self.plugins.own_on(&id) {
+            self.plugins.own_goes_on(&id);
+        }
     }
 
     fn desk_say(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
@@ -290,12 +297,10 @@ impl PyrApp {
                 ui.horizontal(|ui| {
                     let link = |ui: &mut egui::Ui, words: &str| ui.add(egui::Button::new(RichText::new(words).font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked();
                     if can_go_back && link(ui, if talk.is_empty() { "Undo" } else { "Undo what it did" }) {
-                        self.own_rests(stage);
-                        stage.back();
+                        self.own_rests(stage, Stage::back);
                     }
                     if can_go_on && link(ui, "Put it back") {
-                        self.own_rests(stage);
-                        stage.on();
+                        self.own_rests(stage, Stage::on);
                     }
                 });
             }
@@ -304,8 +309,7 @@ impl PyrApp {
                 ui.add_space(6.0);
                 ui.label(RichText::new("You'd used it since, so what's saved in it stays as it is now.").font(theme::font(13.0)).color(theme::MUTED()));
                 if ui.add(egui::Button::new(RichText::new("Bring back what was saved then").font(theme::font(13.0)).color(theme::LINK())).frame(false)).on_hover_text("What's saved now is kept: you can have that back again").clicked() {
-                    self.own_rests(stage);
-                    stage.saved_then();
+                    self.own_rests(stage, Stage::saved_then);
                 }
             }
         });
@@ -504,7 +508,7 @@ impl PyrApp {
                     let (sw, a) = ui.allocate_exact_size(vec2(42.0, 24.0), Sense::click());
                     paint_switch(ui, sw, on, a.hovered(), a.id.with("switch"));
                     let b = ui.add(egui::Label::new(RichText::new("On in your Pyr").font(theme::font(14.5)).color(if on { theme::TEXT() } else { theme::MUTED() })).selectable(false).sense(Sense::click()));
-                    if (a | b).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if on { "Turn it off in your own Pyr" } else { "Use it for real, in your own Pyr, as it is now and after each change" }).clicked() {
+                    if (a | b).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if on { "Turn it off in your own Pyr" } else if apart { "Use it for real, in your own Pyr: as it was till now, and as your AI has it once that's done" } else { "Use it for real, in your own Pyr, as it is now and after each change" }).clicked() {
                         self.plugins.set_own(&id, !on, apart);
                     }
                 }

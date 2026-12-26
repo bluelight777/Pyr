@@ -694,7 +694,11 @@ impl Inside {
             "remove" => {
                 let path = need("path")?;
                 if p.read(path).is_ok() {
-                    self.before(&p)?;
+                    // (With a film in its folder there's no keeping it as it is, and this is how it gets smaller: as it is for the person, who's told that Undo hasn't got it.)
+                    match self.before(p) {
+                        Err(_) if p.is_far_too_big() => drop(self.still(p)?),
+                        r => r?,
+                    }
                 }
                 p.remove(path)?;
                 self.studio.changed(&format!("Took out {}", need("path")?));

@@ -32,6 +32,23 @@ fn modern(method: &str, id: i64, mut params: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
 }
 
+/// One that Pyr opened for the Studio has the Studio's tools, and can't be had to do anything else: it may use them without asking.
+#[test]
+fn the_studios_tools_alone() {
+    let c = tools::Ctx { studio_only: true, ..ctx(temp_dir("studio-only")) };
+    let r = ask(&c, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }));
+    let told = r["result"]["instructions"].as_str().unwrap();
+    assert!(told.contains("studio_listen") && !told.contains("send_message") && !told.contains("Library"), "{told}");
+    let r = ask(&c, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }));
+    let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names[..4], ["skin_guide", "studio_open", "studio_guide", "studio_listen"]);
+    assert!(names[1..].iter().all(|n| n.starts_with("studio_")), "{names:?}");
+    for other in ["send_message", "new_skin", "send_app", "join_server"] {
+        assert_eq!(ask(&c, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": other, "arguments": {} } }))["error"]["code"], -32602, "{other}");
+    }
+    assert_eq!(ask(&c, json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "skin_guide" } }))["result"]["isError"], false);
+}
+
 #[test]
 fn both_kinds_of_mcp_are_spoken() {
     let c = ctx(temp_dir("protocol"));

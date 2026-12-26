@@ -1933,7 +1933,7 @@ pub(crate) fn open_submissions(app: &mut PyrApp, key: &str, acts: &mut Vec<Act>,
 /// Pyr Casino in the Library: its id (for favorites), who made it, and what it is.
 pub(super) const CASINO_ID: &str = "pyr-casino";
 pub(super) const CASINO_AUTHOR: &str = "Firelit Games";
-pub(super) const CASINO_SUMMARY: &str = "Poker with friends and bots, Bomb Pots and tournaments; slots, blackjack, baccarat, craps, roulette, dice and keno; and the Bonfire. Play chips only, every round checked by your own Pyr.";
+pub(super) const CASINO_SUMMARY: &str = "Say “all in” like you mean it. Poker with friends, slots, blackjack, craps. Play chips, real grudges.";
 /// Library entries no longer shown (Pyr does what they did now).
 pub(super) const RETIRED: [&str; 2] = ["firelit-poker", "poker"];
 

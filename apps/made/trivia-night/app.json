@@ -1,7 +1,7 @@
 {
   "name": "Trivia Night",
-  "version": "1.0",
-  "summary": "Ten quick questions for everyone in the call, all at once. Or play on your own and beat your best.",
+  "version": "1.0.1",
+  "summary": "Ten questions, the whole call, one winner. Be right, be quick, and gloat. Or warm up on your own.",
   "author": "Firelit Games",
   "kind": "game",
   "uses": ["call", "together", "saves", "sound"],

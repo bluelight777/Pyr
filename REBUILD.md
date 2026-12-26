@@ -877,8 +877,8 @@ only the first time, and adds to the Keeper's list after.
   - **What's saved goes with the ways back where another version begins on it** (`Project::begins_on`, asked right before each start: `Stage::start`, `Plugins::own_starts`), and no longer where an
     AI hands over what it's done. That had one more road past it each time somebody looked: where the last way led nowhere else, where a switch had been flipped by hand, where "On in your Pyr" went
     off and on with an AI at it, where a start was on its way. It goes with every way that has none of it yet, and where it can't be kept nothing begins on it.
-  - Its ten minutes are counted from when the person's first at the new version (`Project::used`), not from when that began. They'd gone for lunch while an AI was at work, and Undo had their files
-    back, and took the one copy of what they had saved away. What doesn't come back with a step is put aside (`<project>.aside`), and never thrown away with it.
+  - Its ten minutes are ten in which the person's used the new version (`Project::used`), and not the first ten since that began. They'd gone for lunch while an AI was at work, and Undo had their
+    files back, and took the one copy of what they had saved away. What doesn't come back with a step is put aside (`<project>.aside`), and never thrown away with it.
   - An AI's write is refused where what it changes can't be kept, or the project's been closed meanwhile (`Inside::before`); and its try of a plugin never lands in the person's own (`Trying::apart`).
   - A plugin that saves as it starts and falls over right after has saved nothing (`addon::Running::put`), and one whose saves can't be read just now isn't started (`running::saved_at`). What's known
     of a project isn't gone for a file that something else had open (`About::unread`).

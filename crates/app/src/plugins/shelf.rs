@@ -493,7 +493,8 @@ impl PyrApp {
         p.galley(pos2(x, y + 48.0 - name.size().y / 2.0), name, theme::TEXT());
         let kind = if a.game() { "Game" } else { "Tool" };
         byline(ui, pos2(x, y + 74.0), &if a.author().is_empty() { kind.to_string() } else { format!("{kind} · {}", a.author()) }, 13.5, theme::MUTED(), is_ours(a.author()), room);
-        let about = few_lines(ui, a.summary(), theme::font(14.5), theme::BODY(), room, 3);
+        // (Three lines in Pyr's own letters, and there's room for a fourth: a skin's may be wider.)
+        let about = few_lines(ui, a.summary(), theme::font(14.5), theme::BODY(), room, 4);
         p.galley(pos2(x, y + 94.0), about, theme::BODY());
         let b = Rect::from_min_max(pos2(x, r.bottom() - 54.0), pos2(r.right() - 58.0, r.bottom() - 14.0));
         let mut over = on(ui, r, ("shelf-card", a.key()));
@@ -1052,6 +1053,7 @@ impl PyrApp {
             let (name, icon) = self.plugins.scripts.get(&id).map_or((project.clone(), String::new()), |o| (o.name().to_string(), o.manifest.icon.clone()));
             let broken = self.plugins.broken.get(&id).cloned();
             let (words, c) = match &broken {
+                Some(e) if e.starts_with(super::NOT_STARTED) => (e.clone(), theme::LIVE()),
                 Some(e) => (format!("As it is now it doesn't start: {e}"), theme::LIVE()),
                 None => ("You're making it in the Studio. It's on in this Pyr alone.".to_string(), theme::MUTED()),
             };

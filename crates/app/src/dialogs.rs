@@ -389,9 +389,9 @@ impl PyrApp {
                 Dialog::AddServer { mut link, error } => {
                     crate::compact::dialog_width(ui, 460.0);
                     title(ui, "Join a server");
-                    ui.label(RichText::new("Paste an invite link someone shared with you.").color(theme::MUTED()));
-                    field_label(ui, "Invite link");
-                    let r = input(ui, &mut link, "https://pyr.gg/… or pyr://…");
+                    ui.label(RichText::new("Paste an invite link, or just type the end of it: for pyr.gg/campfire, that's campfire.").color(theme::MUTED()));
+                    field_label(ui, "Invite");
+                    let r = input(ui, &mut link, "campfire, or a link");
                     let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if !enter {
                         r.request_focus();
@@ -409,7 +409,7 @@ impl PyrApp {
                     let mut create = false;
                     ui.horizontal(|ui| {
                         if ui.add(theme::primary_button("Join").min_size(vec2(100.0, 34.0))).clicked() || enter {
-                            acts.push(Act::AddServer(link.trim().to_string()));
+                            acts.push(Act::AddServer(crate::invites::typed(&link)));
                         }
                         if ui.button("Cancel").clicked() {
                             close = true;
@@ -992,11 +992,16 @@ impl PyrApp {
                             }
                             crate::invites::Lookup::Missing => {
                                 title(ui, "This invite isn't valid");
-                                ui.label(RichText::new("It may have run out, or been taken back. Ask whoever sent it for a new one.").color(theme::MUTED()));
+                                ui.label(RichText::new(format!("Nothing opens at pyr.gg/{code}. Is it spelled right? If it is, it has run out, or been taken back: ask whoever sent it for a new one.")).color(theme::MUTED()));
                                 ui.add_space(14.0);
-                                if ui.add(theme::primary_button("OK").min_size(vec2(100.0, 34.0))).clicked() {
-                                    close = true;
-                                }
+                                ui.horizontal(|ui| {
+                                    if ui.add(theme::primary_button("Change it").min_size(vec2(100.0, 34.0))).clicked() {
+                                        self.ui.next_dialog = Some(Dialog::AddServer { link: code.clone(), error: None });
+                                    }
+                                    if ui.button("Cancel").clicked() {
+                                        close = true;
+                                    }
+                                });
                                 (None, None, None, None)
                             }
                             crate::invites::Lookup::Failed(why) => {

@@ -254,7 +254,7 @@ pub(crate) fn on_button(ui: &mut egui::Ui, resp: &egui::Response, st: &AppState,
 /// Those buttons' tip: what it opens, how loud it is, and how to turn it from there.
 pub(crate) fn button_tip(st: &AppState) -> String {
     let now = if st.settings.soundboard_off { "muted for you".to_string() } else { crate::mixer::percent(st.settings.soundboard_volume) };
-    format!("Soundboard ({now})\nThe mouse wheel turns it up or down. Right-click: volume and mute")
+    format!("Soundboard ({now})\nMouse wheel: louder or softer\nRight-click: volume and mute")
 }
 
 #[cfg(test)]

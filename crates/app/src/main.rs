@@ -47,6 +47,7 @@ mod soundboard;
 mod sounds;
 mod spell;
 mod images;
+mod tips;
 mod titlebar;
 mod instance;
 mod invites;
@@ -77,6 +78,7 @@ mod share_note;
 mod share_picker;
 mod stage;
 mod studio;
+mod terminal;
 mod textbox;
 mod theme;
 #[cfg(windows)]

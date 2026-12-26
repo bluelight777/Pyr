@@ -91,7 +91,7 @@ pub struct Running {
     /// another size.
     told: (usize, usize),
     by_hand: Option<Instant>,
-    /// They've done something in it since it began.
+    /// They've done something in it (since that was last asked: `been_used`).
     used: bool,
     /// What its page has been asked for an AI (how many times by now), and what it's said to that: what's under a place, and what it reads with how many sounds it's begun.
     questions: u64,
@@ -800,9 +800,9 @@ impl Running {
         self.by_hand.is_some_and(|t| t.elapsed() < Duration::from_secs(8))
     }
 
-    /// They've done something in it since it began.
-    pub fn been_used(&self) -> bool {
-        self.used
+    /// They've done something in it since that was last asked.
+    pub fn been_used(&mut self) -> bool {
+        std::mem::take(&mut self.used)
     }
 
     /// Whether what it saves is kept.
@@ -824,7 +824,8 @@ impl Running {
     /// (What it has said and isn't there yet is to go there first, by whoever asked: "Put it back" had all but the last second and a half.)
     pub fn hold(&mut self) -> Option<Left> {
         self.let_go.store(true, Ordering::Release);
-        let (at, data) = (self.saves.take()?, self.unwritten.take());
+        // (What's on its way to the disk goes nowhere now, either: it's all of what's saved, then, and not what's new of it alone.)
+        let (at, data) = (self.saves.take()?, self.unwritten.take().or_else(|| self.wrote.map(|_| self.saved.to_string())));
         if data.is_none() {
             last::done(&at.to_string_lossy());
         }

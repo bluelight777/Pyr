@@ -77,31 +77,47 @@ pub fn believe_with(text: &str, key: &str, dir: &Path, now: i64) -> Result<Libra
     Ok(lib)
 }
 
-/// Fetches the list (and keeps a copy). Run off the UI thread.
-pub fn fetch(dir: &Path) -> Result<Library, String> {
-    let url = index_url();
+/// What the list that was got last was called where it came from (its `ETag`), by its address: asked with that, the answer to "is there anything new?" is a no of a few letters
+/// and not a quarter of a megabyte. (Only since Pyr started, so each start gets it whole.)
+static LAST: parking_lot::Mutex<Option<(String, String)>> = parking_lot::Mutex::new(None);
+
+/// Fetches the list (and keeps a copy); none if it's the one that was fetched last. Run off the UI thread.
+pub fn fetch(dir: &Path) -> Result<Option<Library>, String> {
+    fetch_from(&index_url(), dir, |t| believe(t, dir, now_secs()))
+}
+
+fn fetch_from(url: &str, dir: &Path, believe: impl Fn(&str) -> Result<Library, String>) -> Result<Option<Library>, String> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(None)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_body(Some(Duration::from_secs(60)))
         .build()
         .into();
-    let get = |url: &str| agent.get(url).header("Cache-Control", "no-cache").call();
-    let mut resp = match get(&url) {
+    let had = LAST.lock().as_ref().filter(|l| l.0 == url).map(|l| l.1.clone());
+    let get = |url: &str| {
+        let ask = agent.get(url).header("Cache-Control", "no-cache");
+        if let Some(tag) = &had { ask.header("If-None-Match", tag) } else { ask }.call()
+    };
+    let mut resp = match get(url) {
         // No Keeper's list there yet: the one before it.
         Err(ureq::Error::StatusCode(404)) if url == DEFAULT_URL => get(BEFORE_KEEPER_URL),
         r => r,
     }
     .map_err(|e| format!("couldn't reach the Pyr Library: {e}"))?;
+    if resp.status() == 304 {
+        return Ok(None);
+    }
+    let tag = resp.headers().get("etag").and_then(|t| t.to_str().ok()).map(str::to_string);
     let text = resp
         .body_mut()
         .with_config()
         .limit(4 << 20)
         .read_to_string()
         .map_err(|e| format!("couldn't read the app list: {e}"))?;
-    let lib = believe(&text, dir, now_secs())?;
+    let lib = believe(&text)?;
     let _ = std::fs::write(dir.join(CACHE_FILE), &text);
-    Ok(lib)
+    *LAST.lock() = tag.map(|t| (url.to_string(), t));
+    Ok(Some(lib))
 }
 
 /// The last list believed, if it still is (for showing before, or without, a fetch).
@@ -130,6 +146,38 @@ mod tests {
         let idx = "https://pyr.gg/library/index.json";
         assert_eq!(file_url(idx, "files/dice/1.0.0/dice.wasm"), "https://pyr.gg/library/files/dice/1.0.0/dice.wasm");
         assert_eq!(file_url(idx, "https://example.com/x"), "https://example.com/x");
+    }
+
+    /// (0.17.1) It's had whole once, and then it's only asked whether there's another: every minute, that's a few letters. A new one comes the next time it's asked for.
+    #[test]
+    fn its_asked_only_whether_theres_another() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/library/index4.json", listener.local_addr().unwrap());
+        let sent = std::sync::Arc::new(parking_lot::Mutex::new((1, Vec::<usize>::new())));
+        let s2 = sent.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { continue };
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let has = String::from_utf8_lossy(&req[..n]).lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("if-none-match:").map(|t| t.trim().to_string()));
+                let mut g = s2.lock();
+                let tag = format!("\"v{}\"", g.0);
+                let body = if has.as_deref() == Some(tag.as_str()) { String::new() } else { format!("list {}", g.0) };
+                g.1.push(body.len());
+                let how = if body.is_empty() { "304 Not Modified".to_string() } else { format!("200 OK\r\nContent-Length: {}", body.len()) };
+                let _ = write!(s, "HTTP/1.1 {how}\r\nETag: {tag}\r\nConnection: close\r\n\r\n{body}");
+            }
+        });
+        let dir = temp_dir("asked");
+        let get = || fetch_from(&url, &dir, |t| t.strip_prefix("list ").and_then(|n| n.parse().ok()).map(|issued| Library { issued, ..Default::default() }).ok_or("not a list".to_string())).unwrap().map(|l| l.issued);
+        assert_eq!((get(), get(), get()), (Some(1), None, None));
+        sent.lock().0 = 2;
+        assert_eq!((get(), get()), (Some(2), None));
+        assert_eq!(sent.lock().1, [6, 0, 0, 6, 0]);
+        assert_eq!(std::fs::read_to_string(dir.join(CACHE_FILE)).unwrap(), "list 2");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

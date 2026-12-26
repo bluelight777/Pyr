@@ -32,6 +32,8 @@ pub struct Ctx {
     pub kind: std::sync::Mutex<Option<String>>,
     pub silent: std::sync::Mutex<Option<std::time::Instant>>,
     pub calls: Calls,
+    /// It's only the Studio's tools it gives.
+    pub studio_only: bool,
     who: std::sync::Mutex<String>,
 }
 
@@ -144,7 +146,7 @@ impl Ctx {
 
     pub fn with_server(config_dir: PathBuf, server: Option<(String, u16, [u8; 32])>) -> Result<Ctx> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("pyr-mcp-net").enable_all().build()?;
-        Ok(Ctx { config_dir, rt, endpoints: Default::default(), server, bot: Default::default(), studio: Default::default(), told: Default::default(), kind: Default::default(), silent: Default::default(), heard: Default::default(), noted: Default::default(), calls: Default::default(), who: Default::default() })
+        Ok(Ctx { config_dir, rt, endpoints: Default::default(), server, bot: Default::default(), studio: Default::default(), told: Default::default(), kind: Default::default(), silent: Default::default(), heard: Default::default(), noted: Default::default(), calls: Default::default(), studio_only: false, who: Default::default() })
     }
 
     /// Where Claude keeps its own identity and settings as a bot ([`pyr_engine::claude_dir`]).
@@ -210,8 +212,13 @@ impl Ctx {
     }
 }
 
-/// The tools, always in this order.
-pub fn list() -> Value {
+/// Whether a tool's one of the Studio's: a skin that's made there has the same guide as one made in a folder.
+fn is_studios(name: &str) -> bool {
+    name.starts_with("studio_") || name == "skin_guide"
+}
+
+/// The tools, always in this order. (`studio_only`: those for the Studio.)
+pub fn list(studio_only: bool) -> Value {
     let folder = |what: &str| json!({ "type": "string", "description": what });
     let read_only = json!({ "readOnlyHint": true, "openWorldHint": false });
     let makes = json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false });
@@ -328,12 +335,16 @@ pub fn list() -> Value {
     if let (Some(all), Some(chat), Some(studio)) = (tools.as_array_mut(), crate::chat::list().as_array(), crate::studio::list().as_array()) {
         all.extend(studio.iter().cloned());
         all.extend(chat.iter().cloned());
+        all.retain(|t| !studio_only || t["name"].as_str().is_some_and(is_studios));
     }
     tools
 }
 
 /// Runs a tool (`None`: there's no such tool).
 pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<crate::studio::Answer>> {
+    if ctx.studio_only && !is_studios(name) {
+        return None;
+    }
     crate::studio::call(ctx, name, args).or_else(|| words(ctx, name, args).map(|r| r.map(Into::into)))
 }
 

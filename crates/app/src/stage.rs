@@ -997,7 +997,7 @@ impl PyrApp {
             let f = if resp.hovered() { fill.gamma_multiply(1.25) } else { fill };
             ui.painter().rect_filled(r, crate::theme::r((size / 2.0) as u8), f);
             draw(ui.painter(), Rect::from_center_size(r.center(), vec2(24.0, 24.0)));
-            resp.on_hover_text(tip)
+            crate::tips::on(resp, tip)
         };
         let base = theme::HOVER();
         let on = theme::lit();

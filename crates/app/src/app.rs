@@ -1025,7 +1025,10 @@ impl PyrApp {
                     self.ui.server = Some(key);
                     self.ui.dialog = None;
                 }
-                Err(err) => self.ui.dialog = Some(Dialog::AddServer { link, error: Some(err.to_string()) }),
+                Err(err) => {
+                    let error = Some(crate::invites::not_an_invite(&link, err.to_string()));
+                    self.ui.dialog = Some(Dialog::AddServer { link, error });
+                }
             },
             Act::JoinOwned(link) => match e.add_server(&link) {
                 Ok(key) => {
@@ -2001,6 +2004,10 @@ impl eframe::App for PyrApp {
             return;
         }
         self.plugins.looked_at(self.ui.plugins_open);
+        if self.ui.plugins_open {
+            // (It looks for new versions every minute while it's up, also with nobody moving anything.)
+            ctx.request_repaint_after(crate::plugins::LOOK_WHILE);
+        }
         self.studio_step(ctx, &mut acts);
         self.apps_step(ctx, &mut acts);
         // What plugins handed back: add-ons' messages to send, notices.
@@ -2871,7 +2878,7 @@ pub fn icon_button(
     ui.painter().rect_filled(rect, crate::theme::r(6), bg);
     let color = if active { theme::EMBER2() } else if resp.hovered() { theme::TEXT() } else { theme::MUTED() };
     draw(ui.painter(), rect.shrink(size * 0.2), color);
-    resp.on_hover_text(tooltip)
+    crate::tips::on(resp, tooltip)
 }
 
 pub fn rgb(c: u32) -> Color32 {
@@ -4338,7 +4345,7 @@ impl PyrApp {
                 let bg = if active { theme::lit() } else if resp.hovered() { theme::ELEV2() } else { theme::ELEV() };
                 ui.painter().rect_filled(rect, crate::theme::r(6), bg);
                 draw(ui.painter(), Rect::from_center_size(rect.center(), vec2(18.0, 18.0)), if active { theme::EMBER2() } else { theme::TEXT() });
-                resp.on_hover_text(tip)
+                crate::tips::on(resp, tip)
             };
             // (0.16.23: no cameras, screens or sounds in the AFK channel. Their buttons are faint
             // there, and say so.)
@@ -4753,7 +4760,7 @@ impl PyrApp {
                 ui.add_space(4.0);
                 if ui
                     .add(egui::Button::new(RichText::new("Join a server").font(theme::bold_font(14.0)).color(theme::TEXT())).fill(theme::ELEV2()).min_size(vec2(220.0, 42.0)))
-                    .on_hover_text("Paste an invite link a friend sent you")
+                    .on_hover_text("With an invite link a friend sent you, or just the end of it")
                     .clicked()
                 {
                     if name_changed {

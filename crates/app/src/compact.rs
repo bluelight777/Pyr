@@ -34,6 +34,8 @@ pub const SLIM_LEAST: Vec2 = vec2(300.0, 380.0);
 /// How tall the bar at the top is, and the call's buttons along the bottom.
 const HEAD: f32 = 50.0;
 const DOCK: f32 = 68.0;
+/// Both that and the window's own strip over it: what's at the top of any of its pages.
+pub(crate) const TOP: f32 = crate::titlebar::HEIGHT + HEAD;
 /// And as much more while my visualizer shows over the call's buttons.
 const VOICE: f32 = 22.0;
 /// And the strip over those on any page but the call's own: who's in it.
@@ -580,7 +582,7 @@ fn round_button(ui: &mut egui::Ui, at: Pos2, size: f32, id: &str, look: Look, ti
     p.rect_filled(r.expand(hot), theme::r((size / 2.0 + hot) as u8), fill);
     icon(p, Rect::from_center_size(at, Vec2::splat((size * 0.46).round())), ink);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, tip.lines().next().unwrap_or_default()));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+    crate::tips::over(resp.on_hover_cursor(egui::CursorIcon::PointingHand), tip)
 }
 
 /// Pyr's window drawn small, on a `desk`: all of it, or the slim one beside a game.
@@ -639,6 +641,12 @@ impl PyrApp {
     /// Folds Pyr's window, or opens it out, as the settings and what's open have it; and keeps where the slim one's
     /// put. First thing each frame, before anything's drawn.
     pub(crate) fn compact_step(&mut self, ctx: &egui::Context) {
+        // (A tip's no wider than the window it's in: in the slim one they ran off its edge.)
+        let as_ever = egui::style::Spacing::default().tooltip_width;
+        let wide = if self.compact.on { as_ever.min((ctx.content_rect().width() - 28.0).max(120.0)) } else { as_ever };
+        if (ctx.style().spacing.tooltip_width - wide).abs() > 0.5 {
+            ctx.style_mut(|s| s.spacing.tooltip_width = wide);
+        }
         // Development builds only: `PYR_DEV_COMPACT_AFTER=<seconds>` goes from one to the other then, whatever's open, as the
         // tray's menu does.
         #[cfg(debug_assertions)]
@@ -2015,7 +2023,7 @@ impl PyrApp {
         ui.painter().rect_filled(r.expand(hot), theme::r((size / 2.0 + hot) as u8), theme::mix(theme::LIVE(), Color32::WHITE, 0.14 * hot));
         icons::hangup(ui.painter(), Rect::from_center_size(at, Vec2::splat((size * 0.52).round())), Color32::WHITE);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Disconnect"));
-        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Disconnect").clicked() {
+        if crate::tips::over(resp.on_hover_cursor(egui::CursorIcon::PointingHand), "Disconnect").clicked() {
             acts.push(Act::Leave);
         }
     }

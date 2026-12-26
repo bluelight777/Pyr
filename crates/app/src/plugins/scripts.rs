@@ -168,11 +168,24 @@ impl Watch {
 
     fn these(&mut self, on: Vec<Arc<On>>) {
         self.timers.retain(|id, _| on.iter().any(|o| o.id == *id));
-        for o in &on {
-            // (One that's been off, or in a Pyr that was closed: what it was to be woken for is still there.)
-            self.timers.entry(o.id.clone()).or_insert_with(|| std::fs::read(&o.timers).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
-        }
+        on.iter().for_each(|o| _ = self.knows_timers(o));
         self.on = on;
+    }
+
+    /// Whether it's known what it's to be woken for: one that's been off, or in a Pyr that was closed, has what it had. (Where that can't be read just now it isn't nothing: with one more
+    /// reminder that was written over the others.)
+    fn knows_timers(&mut self, o: &Arc<On>) -> bool {
+        if self.timers.contains_key(&o.id) {
+            return true;
+        }
+        match pyr_engine::studio::there(&o.timers) {
+            Ok(b) => _ = self.timers.insert(o.id.clone(), b.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+            Err(e) => {
+                tracing::warn!("a plugin's timers can't be read just now: {e}");
+                return false;
+            }
+        }
+        true
     }
 
     fn ask(&mut self, o: &Arc<On>, q: Request, place: Place) -> Option<Response> {
@@ -257,7 +270,7 @@ impl Watch {
                 self.hands.ping(o.name(), &p.text.chars().take(300).collect::<String>());
             }
         }
-        if woken || !r.timers.is_empty() || !r.cancel.is_empty() {
+        if (woken || !r.timers.is_empty() || !r.cancel.is_empty()) && self.knows_timers(o) {
             let its = self.timers.entry(o.id.clone()).or_default();
             its.retain(|t| !r.cancel.contains(&t.id));
             let soonest = pyr_proto::now_ms() + SOONEST;

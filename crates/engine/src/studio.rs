@@ -224,14 +224,14 @@ pub fn elsewhere(e: &std::io::Error) -> bool {
     cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
 }
 
-/// A file's bytes (none: it isn't there). An error is one that's there and can't be read just now, for half a second on end: that isn't nothing, and taken for it, it's written over.
+/// A file's bytes (none: it isn't there). An error is one that's there and can't be read just now, for two seconds on end: that isn't nothing, and taken for it, it's written over.
 pub fn there(at: &Path) -> std::io::Result<Option<Vec<u8>>> {
     let began = std::time::Instant::now();
     loop {
         match std::fs::read(at) {
             Ok(b) => return Ok(Some(b)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) if began.elapsed() > std::time::Duration::from_millis(500) => return Err(e),
+            Err(e) if began.elapsed() > std::time::Duration::from_secs(2) => return Err(e),
             Err(_) => std::thread::sleep(std::time::Duration::from_millis(40)),
         }
     }
@@ -242,7 +242,11 @@ const HERE: &str = "_on.json";
 
 /// The plugins that are on in this very Pyr as they're being made, by their projects.
 pub fn on_here(config: &Path) -> Vec<String> {
-    let v: Vec<String> = std::fs::read(dir(config).join(HERE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let b = there(&dir(config).join(HERE)).unwrap_or_else(|e| {
+        tracing::warn!("which of those being made are on here can't be read: {e}");
+        None
+    });
+    let v: Vec<String> = b.and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     v.into_iter().filter(|id| valid_id(id)).take(50).collect()
 }
 
@@ -502,6 +506,11 @@ impl Project {
     /// How much there may be in the folder for it to be read at all: more than a project may have, for what somebody's put in by hand and will take out again.
     fn readable(&self) -> u64 {
         self.sort.most().0 as u64 * 4
+    }
+
+    /// There's so much in it that it can't be kept as it is.
+    pub fn is_far_too_big(&self) -> bool {
+        self.walk().is_ok_and(|w| w.iter().map(|f| f.1).sum::<u64>() > self.readable())
     }
 
     /// Everything in it, whatever it's called and whatever it is.

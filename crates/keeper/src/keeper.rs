@@ -954,8 +954,10 @@ impl<'a> Keeper<'a> {
             images: vec![],
         };
         let Some(v) = self.verdict(sub, &req)? else { return Ok(Decision::Decided) };
-        if self.state.library.find(&id).is_none() {
-            return Ok(Decision::Hold("its listing is gone".into()));
+        // (As it's listed now: building it and having it read took minutes, and somebody may have changed what's said of it since, or put another version up.)
+        let Some(current) = self.state.library.find(&id).cloned() else { return Ok(Decision::Hold("its listing is gone".into())) };
+        if !pyr_proto::release::newer(&version, &current.version) {
+            return Ok(Decision::Hold(format!("{} was listed while it was looked at", current.version)));
         }
         let decision = self.decision(&v);
         if let Decision::Approve(_) = decision {

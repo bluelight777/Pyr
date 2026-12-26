@@ -138,8 +138,8 @@ pub struct Now {
     /// Which start this is, and which it last came to: while they differ, it's on its way.
     starts: u64,
     started: u64,
-    /// The last start that the person's been at, and that's noted.
-    used: u64,
+    /// When it was last noted that the person's doing something in it, and in which start of it.
+    used: Option<(u64, Instant)>,
     /// There's a way back from what an AI last did; and one on again, once that's been gone.
     pub can_go_back: bool,
     pub can_go_on: bool,
@@ -321,6 +321,8 @@ const APART: Duration = door::DONE;
 /// Both, for one that's at what it heard here: it says when it's done with that, so till then it's thinking. (Five minutes over a picture, and the half of its work was theirs, and what
 /// Undo went back to.)
 const HEARD: Duration = door::THINKS;
+/// How often it's noted that the person's doing something in it.
+pub const USE: Duration = Duration::from_secs(60);
 /// Why something isn't begun on what it had saved, where that can't be put by first: it might write over the only copy there is.
 const UNKEPT: &str = "couldn't be kept as it was, to come back to";
 /// How long an AI waits for the way back from what it's about to do.
@@ -364,7 +366,7 @@ impl Stage {
                 rested: false,
                 starts: 0,
                 started: 0,
-                used: 0,
+                used: None,
                 can_go_back: false,
                 can_go_on: false,
                 then: None,
@@ -424,12 +426,12 @@ impl Stage {
         self.notes_use(&mut self.now.lock());
     }
 
-    /// (Once for each start of it.)
+    /// (Once a minute.)
     fn notes_use(&self, n: &mut Now) {
-        if n.apart || n.used == n.started {
+        if n.apart || n.used.is_some_and(|(start, t)| start == n.started && t.elapsed() < USE) {
             return;
         }
-        n.used = n.started;
+        n.used = Some((n.started, Instant::now()));
         let p = n.project.clone();
         self.disk.does(move || p.used(Saved::Run));
     }
@@ -453,10 +455,11 @@ impl Stage {
             let me = Arc::downgrade(self);
             self.disk.does(move || {
                 p.is_done();
+                let (can_go_back, can_go_on) = (!p.ways_back().is_empty(), p.can_go_on());
                 if let Some(s) = me.upgrade() {
                     let mut n = s.now.lock();
                     if !n.going {
-                        (n.can_go_back, n.can_go_on) = (!p.ways_back().is_empty(), p.can_go_on());
+                        (n.can_go_back, n.can_go_on) = (can_go_back, can_go_on);
                     }
                 }
             });
@@ -606,7 +609,7 @@ impl Stage {
             Vec::new()
         };
         n.asked.extend(asked);
-        if n.running.as_ref().is_some_and(|r| r.keeps() && r.been_used()) {
+        if n.running.as_mut().is_some_and(|r| r.keeps() && r.been_used()) {
             self.notes_use(n);
         }
         // (An AI that was told what to do in a window of its own never listens here, and one that was stopped in the middle can't: it's still on the line. It was theirs no more,
@@ -857,28 +860,29 @@ impl Stage {
     }
 
     /// Goes back to how it was before the last thing an AI was asked for. (With what was saved then, if what's undone has only just begun on that: `Project::back`.)
-    pub fn back(self: &Arc<Self>) {
-        self.goes("Went back a step", true, |n| n.can_go_back, |p, hold| p.back(hold));
+    /// (False: one's on its way, or there's none.)
+    pub fn back(self: &Arc<Self>) -> bool {
+        self.goes("Went back a step", true, |n| n.can_go_back, |p, hold| p.back(hold))
     }
 
     /// As it was before that, again.
-    pub fn on(self: &Arc<Self>) {
-        self.goes("Put it back", true, |n| n.can_go_on, |p, hold| p.on(hold));
+    pub fn on(self: &Arc<Self>) -> bool {
+        self.goes("Put it back", true, |n| n.can_go_on, |p, hold| p.on(hold))
     }
 
     /// What was saved back then comes back too, once a step has left that as it is: only they know which of the two they want.
-    pub fn saved_then(self: &Arc<Self>) {
-        let Some(at) = self.now.lock().then else { return };
-        self.goes("Brought back what was saved then", false, |n| n.then.is_some(), move |p, hold| p.saved_then(at, hold).map(|()| true));
+    pub fn saved_then(self: &Arc<Self>) -> bool {
+        let Some(at) = self.now.lock().then else { return false };
+        self.goes("Brought back what was saved then", false, |n| n.then.is_some(), move |p, hold| p.saved_then(at, hold).map(|()| true))
     }
 
     /// (`step`: its files are others after it.)
-    fn goes(self: &Arc<Self>, said: &'static str, step: bool, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<bool> + Send + 'static) {
+    fn goes(self: &Arc<Self>, said: &'static str, step: bool, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<bool> + Send + 'static) -> bool {
         {
             let mut n = self.now.lock();
             // (Pressed twice it went two steps, before the first had even been seen.)
             if n.going || !can(&n) {
-                return;
+                return false;
             }
             (n.can_go_back, n.can_go_on, n.going, n.rested, n.then) = (false, false, true, true, None);
             // (What an AI writes after this has a way back of its own.)
@@ -886,8 +890,9 @@ impl Stage {
         }
         let me = self.clone();
         self.change(move |p| {
-            let before = p.aside();
+            let (before, saves) = (p.aside(), std::cell::Cell::new(false));
             let r = what(p, &|| {
+                saves.set(true);
                 let left = me.now.lock().hold();
                 if let Some(left) = left {
                     left.put();
@@ -899,7 +904,8 @@ impl Stage {
                 let mut n = me.now.lock();
                 n.undone += u64::from(step);
                 n.then = then;
-                me.line(&mut n, Who::Did, said.into());
+                // (What was saved comes back or stays, by what fits: that's said, or a list that's as it was an hour ago is a riddle.)
+                me.line(&mut n, Who::Did, if step && saves.get() { format!("{said}, with what was saved then") } else { said.into() });
             }
             // (Also where it couldn't be done. What's running of it may save nothing any more: begun again it does. It went on as if all were well, and what was done in it after
             // that was lost.)
@@ -908,6 +914,7 @@ impl Stage {
             drop(n);
             r.map(drop)
         });
+        true
     }
 
     /// As it is now, to come back to from what an AI does next, before any of that's written: it's waited for. (After whatever's on its way to the disk: with a start going on there, what
@@ -1888,21 +1895,18 @@ mod tests {
         // Then they want more, and it's at that yet. Undo takes that away alone; and the next one what it did before, with what they had by then.
         writes(&s, &p, &script("three", ""));
         assert_eq!(add(&s), "three 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "two 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 3");
-        goes(&s, Stage::on);
+        goes(&s, |s| assert!(s.on()));
         assert_eq!(add(&s), "two 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 4");
         // Pressed twice, it's one step.
-        goes(&s, |s| {
-            s.on();
-            s.on();
-        });
+        goes(&s, |s| assert!(s.on() && !s.on()));
         assert_eq!(add(&s), "two 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 5", "with what was done in it when it was gone back to");
         // What they change by hand between two things it writes has a way back.
         writes(&s, &p, &script("four", ""));
@@ -1914,10 +1918,10 @@ mod tests {
         s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
         writes(&s, &p, &script("five", ""));
         ready(&s);
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!((p.read("main.js").unwrap(), add(&s)), (mine.into_bytes(), "mine 6".into()));
         // (That had never run on what they have saved till now.)
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 6");
         // Where it can't be done, for something in its way: it's all as it was, and goes on saving.
         writes(&s, &p, &script("six", ""));
@@ -1925,11 +1929,11 @@ mod tests {
         assert_eq!(add(&s), "six 7");
         let in_the_way = p.dir.with_extension("undo.new");
         std::fs::create_dir(&in_the_way).unwrap();
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "six 8");
         assert!(std::fs::read_to_string(p.saves()).unwrap().contains('8') && !s.now().asked.is_empty(), "and it's said");
         std::fs::remove_dir(&in_the_way).unwrap();
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 7");
         // Left while it was at it (Pyr was closed, say): what it had written is theirs the next time, and what they had before comes back from it all the same: also when that's
         // been left once more since. (It had written the same file a moment before, so that was one line, "×2", and wasn't on the disk.)
@@ -1948,9 +1952,9 @@ mod tests {
         assert_eq!(add(&s), "eight 1");
         let its = Through(Arc::downgrade(&s));
         assert_eq!(its.undone(), 0);
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "seven 9");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 8");
         assert_eq!(its.undone(), 2);
         // They've typed the next wish while it was at this one, and the disk's busy with a start as it listens: each version has the way back from it, with what they had saved.
@@ -1962,9 +1966,9 @@ mod tests {
         writes(&s, &p, &script("ten", ""));
         its.theirs();
         assert_eq!(add(&s), "ten 2");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "nine 1", "(it forgets as it begins)");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 9");
         // They flip a switch while it's at it, and what it wrote begins by forgetting all they had: that comes back with Undo all the same. (It was gone for good.)
         writes(&s, &p, &script("ten and a half", FORGETS));
@@ -1972,7 +1976,7 @@ mod tests {
         s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
         its.theirs();
         assert_eq!(add(&s), "ten and a half 1");
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 10");
         // With the disk at something for longer than it's waited for, that's said, for nothing to be written; and nothing's kept late, with who knows whose half in it.
         let ways = p.ways_back().len();
@@ -1999,12 +2003,18 @@ mod tests {
         s.start();
         its.theirs();
         assert_eq!(add(&s), "on its way 1");
-        // (Pressed by the person, and that's noted, once.)
+        // (Pressed by the person, and that's noted, once a minute.)
         let noted = || std::fs::read_to_string(p.dir.with_extension("back").join(format!("{}.run.json", p.ways_back().last().unwrap()))).unwrap();
-        assert!(noted().contains("\"used\":null"), "{}", noted());
-        s.is_used();
-        s.until(LONG, |_| (!noted().contains("null")).then_some(())).expect("it's noted");
-        goes(&s, Stage::back);
+        assert!(noted().contains("\"used\":0"), "{}", noted());
+        for _ in 0..3 {
+            s.is_used();
+        }
+        s.until(LONG, |_| noted().contains("\"used\":1").then_some(())).expect("it's noted");
+        let (tell, done) = std::sync::mpsc::channel();
+        s.disk.does(move || _ = tell.send(()));
+        done.recv_timeout(LONG).unwrap();
+        assert!(noted().contains("\"used\":1"), "{}", noted());
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 13");
         // Where what they have saved can't be kept first, for something in its way, it's left alone, and that's said.
         writes(&s, &p, &script("kept out", FORGETS));
@@ -2017,7 +2027,7 @@ mod tests {
         std::fs::remove_dir_all(&in_the_way).unwrap();
         goes(&s, Stage::run_again);
         assert_eq!((add(&s), s.now().went()), ("kept out 1".into(), Went::Well));
-        goes(&s, Stage::back);
+        goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "one 14");
         // What they said is there for the next that listens, where whoever heard it has gone by the time it could be told.
         s.tell("and purple");
@@ -2035,13 +2045,13 @@ mod tests {
         assert_eq!((add(&s), add(&s)), ("twelve 1".into(), "twelve 2".into()));
         let one = std::fs::read_to_string(p.dir.with_extension("back").join(format!("{}.saves", p.ways_back().last().unwrap()))).unwrap();
         let since = p.dir.with_extension("back").join(format!("{}.run.json", p.ways_back().last().unwrap()));
-        std::fs::write(&since, "{\"at\":1,\"used\":1}").unwrap();
-        goes(&s, Stage::back);
+        std::fs::write(&since, "{\"at\":1,\"used\":10}").unwrap();
+        goes(&s, |s| assert!(s.back()));
         assert_eq!((add(&s), s.now().then.is_some()), ("one 3".into(), true));
-        goes(&s, Stage::saved_then);
+        goes(&s, |s| assert!(s.saved_then()));
         assert!(std::fs::read_to_string(p.saves()).unwrap() == one && !one.contains('3'), "{one}");
         assert!(s.now().then.is_some(), "and that's to be had back again");
-        goes(&s, Stage::saved_then);
+        goes(&s, |s| assert!(s.saved_then()));
         assert_eq!(add(&s), "one 4");
         // With more to come that goes with it, it isn't begun: not till that's there, or somebody wants something of it.
         writes(&s, &p, &script("half of twelve", ""));
