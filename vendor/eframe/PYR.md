@@ -76,6 +76,8 @@ show it, all the time. Now:
   times a second at most, and within 50 ms when something happened (another thread asked: a message,
   someone joining). It was laid out and painted as often as one in front of you, or, hidden, not run at
   all.
+- **A window that's to start hidden does** (`starts_hidden`, 0.17.0): eframe showed it after its first frame
+  whatever the app had asked for, so Pyr opened its window with Windows, with "Start in the tray" on.
 - **The mouse's own motion isn't listened to** (`DeviceEvents::Never`): a gaming mouse reports it a
   thousand times a second and more, to whatever program has the focus, and each had the window laid out
   again, wherever the pointer was. The pointer over the window is heard of as ever.

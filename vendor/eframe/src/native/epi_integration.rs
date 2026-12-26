@@ -155,6 +155,9 @@ pub struct EpiIntegration {
     last_auto_save: Instant,
     pub beginning: Instant,
     is_first_frame: bool,
+
+    /// (Pyr, 0.17.0) The app asked for a window that isn't shown (`NativeOptions::viewport`), and nobody has opened it yet.
+    starts_hidden: bool,
     pub egui_ctx: egui::Context,
     pending_full_output: egui::FullOutput,
 
@@ -221,6 +224,7 @@ impl EpiIntegration {
             app_icon_setter,
             beginning: Instant::now(),
             is_first_frame: true,
+            starts_hidden: native_options.viewport.visible == Some(false),
         }
     }
 
@@ -313,8 +317,14 @@ impl EpiIntegration {
 
     pub fn post_rendering(&mut self, window: &winit::window::Window) {
         profiling::function_scope!();
-        if std::mem::take(&mut self.is_first_frame) {
+        if std::mem::take(&mut self.is_first_frame) && !self.starts_hidden {
             // We keep hidden until we've painted something. See https://github.com/emilk/egui/pull/2279
+            window.set_visible(true);
+        }
+        // (Pyr, 0.17.0: one that's to start hidden stays so till it's opened, from the tray. It was shown after its first frame all the same. winit isn't told that it's been opened, and
+        // would hide it again as it's next made as big as the screen: so it is now.)
+        if self.starts_hidden && window.is_visible() == Some(true) {
+            self.starts_hidden = false;
             window.set_visible(true);
         }
     }
