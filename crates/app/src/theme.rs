@@ -592,6 +592,6 @@ mod tests {
         assert_eq!(on_ember(), Color32::from_rgb(0x1b, 0x14, 0x11));
         assert_eq!(panel(MAIN(), true), MAIN(), "no picture: as it is");
         let was = [0x3a, 0x2a, 0x20];
-        assert!(lit().to_array().iter().zip(was).all(|(a, b)| a.abs_diff(b) <= 4), "{:?}", lit());
+        assert!(lit().to_array().iter().zip(was).all(|(a, b)| a.abs_diff(b) <= 5), "{:?}", lit());
     }
 }

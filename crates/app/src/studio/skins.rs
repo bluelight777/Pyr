@@ -295,6 +295,9 @@ pub fn fitted(bytes: Vec<u8>) -> Result<(Vec<u8>, Option<&'static str>)> {
     bail!("That picture is too big, however small it's made.")
 }
 
+/// How that begins (`over_its_picture`).
+const HARD: &str = "Over the lightest or the darkest of its picture";
+
 /// What can hardly be read where its picture is lightest, or darkest: its colors alone are judged against the chat's own, with nothing behind it. (Over an AI's northern lights
 /// the name of somebody offline all but went, and nothing said so.)
 pub fn over_its_picture(files: &[(String, Vec<u8>)]) -> Option<String> {
@@ -325,7 +328,7 @@ pub fn over_its_picture(files: &[(String, Vec<u8>)]) -> Option<String> {
         return None;
     }
     let each: Vec<String> = hard.iter().map(|(k, c, needs)| format!("{k} {c:.1} ({needs} is wanted)")).collect();
-    Some(format!("Over the lightest or the darkest of its picture these are hard to read, by their contrast: {}. Less of it (background.show), a calmer picture, or those colors further from it.", each.join(", ")))
+    Some(format!("{HARD} these are hard to read, by their contrast: {}. Less of it (background.show), a calmer picture, or those colors further from it.", each.join(", ")))
 }
 
 /// Puts a picture behind its chat, made to fit. (What it was called on the PC, as it can be called here.)
@@ -498,9 +501,9 @@ impl PyrApp {
 
     /// Its picture and its colors, to be picked: Pyr has them as they're picked.
     pub(super) fn skin_side(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
-        let (m, files, problems, of) = {
+        let (m, files, problems, of, hard) = {
             let n = stage.now();
-            (n.skin_is.clone(), n.skin.clone(), n.looked.problems.clone(), (n.project.id.clone(), n.has_started()))
+            (n.skin_is.clone(), n.skin.clone(), n.looked.problems.clone(), (n.project.id.clone(), n.has_started()), n.looked.notes.iter().find(|w| w.starts_with(HARD)).cloned())
         };
         self.skin_picks(ui, stage, false);
         // (Under all its colors nobody would see them.)
@@ -575,6 +578,11 @@ impl PyrApp {
             if *b != was {
                 self.studio.picks.behind = Some(b.clone());
                 changed = true;
+            }
+            // (Said here too, where there's something to do about it: with the rest it's under all its colors.)
+            if let Some(why) = &hard {
+                let words = RichText::new("Some words are hard to read over it: show less of it, or make them lighter.").font(theme::font(13.0)).color(theme::readable(super::desk::AMBER, theme::SIDE(), 4.5));
+                ui.add(egui::Label::new(words).wrap()).on_hover_text(why);
             }
         }
         ui.add_space(16.0);
