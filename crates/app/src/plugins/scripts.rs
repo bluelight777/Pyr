@@ -411,6 +411,17 @@ impl Scripts {
         }
     }
 
+    /// Off for a moment, to begin again on something else that's saved: it saves nothing more meanwhile, and a window it has open is there again then.
+    pub fn rests(&mut self, id: &str) {
+        let Some(on) = self.get(id) else { return };
+        on.addon.hold();
+        let open = self.windows.iter().any(|w| w == id);
+        self.turn_off(id);
+        if open {
+            self.windows.push(id.to_string());
+        }
+    }
+
     fn forget(&mut self, id: &str) {
         self.asked.retain(|a| a.on.id != id);
         self.shown.retain(|k, _| k.0 != id);
@@ -443,9 +454,11 @@ impl Scripts {
         self.on.iter().flat_map(|o| o.addon.info.menus.iter().map(|m| (o.id.clone(), m.clone()))).collect()
     }
 
-    /// Whose command this is.
+    /// Whose command this is. (One that's being tried goes first: with another by its name on, that one answered.)
     pub fn command(&self, name: &str) -> Option<&Arc<On>> {
-        self.on.iter().find(|o| o.addon.has_command(name))
+        let mut its = self.on.iter().filter(|o| o.addon.has_command(name));
+        let first = its.next()?;
+        Some(its.chain([first]).find(|o| o.id == super::TRYING).unwrap_or(first))
     }
 
     pub fn commands(&self) -> impl Iterator<Item = (String, String)> {

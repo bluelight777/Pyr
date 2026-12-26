@@ -3,6 +3,8 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CornerRadius, PointerButton, Pos2, Rect, Sense, Vec2, pos2, vec2};
@@ -105,6 +107,8 @@ pub struct Running {
     /// What of it isn't on the disk yet, and when that last went there.
     unwritten: Option<String>,
     wrote: Option<Instant>,
+    /// Nothing more of it is to go there (`hold`).
+    let_go: Arc<AtomicBool>,
     disk: Disk,
     /// The mouse on it, in its own pixels, and what's held.
     at: Option<(i32, i32)>,
@@ -339,6 +343,7 @@ impl Running {
             saved,
             unwritten: None,
             wrote: None,
+            let_go: Arc::default(),
             disk,
             at: None,
             held: false,
@@ -624,7 +629,12 @@ impl Running {
         let Some((at, data)) = self.saves.clone().zip(self.unwritten.take()) else { return };
         self.wrote = Some(Instant::now());
         last::done(&at.to_string_lossy());
-        self.disk.does(move || put(&at, &data));
+        let gone = self.let_go.clone();
+        self.disk.does(move || {
+            if !gone.load(Ordering::Acquire) {
+                put(&at, &data);
+            }
+        });
     }
 
     /// It's to be closed in a moment: it's asked for what it has yet to save.
@@ -720,9 +730,13 @@ impl Running {
         self.saves.is_some()
     }
 
-    /// Nothing it saves is kept from now on: what's on the disk is to be what it's begun with next.
+    /// Nothing it saves is kept from now on, nor what's on its way to the disk: what's there is to be what it's begun with next.
     pub fn hold(&mut self) {
-        (self.saves, self.unwritten) = (None, None);
+        self.let_go.store(true, Ordering::Release);
+        self.unwritten = None;
+        if let Some(at) = self.saves.take() {
+            last::done(&at.to_string_lossy());
+        }
     }
 
     /// Whether what's drawn of it is as big as it is now.

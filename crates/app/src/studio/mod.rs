@@ -80,8 +80,7 @@ struct Back {
     /// The projects, and the number each was last sent in as.
     list: Option<Vec<(Project, Option<i64>)>>,
     opened: Option<Result<(Project, About), String>>,
-    /// Of which project, which file, as of when, and what's in it.
-    /// A file that was read: its project, its name, the turn it was read at and how much of what's typed had been handed over to be written by then.
+    /// A file that was read: its project, its name, the turn it was read at, how often what's typed had been handed over to be written by then, and what's in it.
     text: Option<(String, String, u64, u64, Result<String, String>)>,
     /// The files that couldn't be written: of which project, and what was to be in them.
     unwritten: Vec<(String, String, String)>,
@@ -90,6 +89,8 @@ struct Back {
     ais: Option<Vec<ais::Ai>>,
     connected: Vec<(&'static str, Result<(), String>)>,
     toasts: Vec<(String, bool)>,
+    /// Projects that were left with something changed a moment before, once that's on the disk.
+    left: Vec<String>,
 }
 
 pub struct Studio {
@@ -121,15 +122,17 @@ pub struct Studio {
     /// What a plugin that's tried has said there, and what's open from it.
     pub tried: little::Tried,
     /// Since when a picture of the project's place in the window is on its way, for an AI.
-    pub photo: Option<Instant>,
+    pub photo: Option<(Instant, egui::Rect, f32)>,
     /// All of Pyr's to wear the skin that's being made; which one it wears, as of which start of it; and what's been picked for it and isn't written yet.
     pub wear: bool,
     wore: skins::Wore,
     picks: skins::Picks,
+    behind: skins::Behind,
     /// Whether the one that's among my skins is this very one: as of which start of it, and of when that one was put there.
     kept: Option<((u64, i64), bool)>,
-    /// Which project was open the last time, and at which start of it.
+    /// Which project was open the last time, and at which start of it; and those that were left with something changed that hadn't begun yet.
     own_at: Option<(String, u64)>,
+    left_off: Vec<String>,
     /// The AIs on this PC, once they've been looked for, and the one that's being set up.
     pub ais: Option<Vec<ais::Ai>>,
     pub connecting: Option<&'static str>,
@@ -188,8 +191,10 @@ impl Studio {
             wear: true,
             wore: None,
             picks: Default::default(),
+            behind: None,
             kept: None,
             own_at: None,
+            left_off: Vec::new(),
             ais: None,
             connecting: None,
             connect_open: false,
@@ -266,10 +271,20 @@ impl Studio {
         });
     }
 
-    /// Closes the project that's open. What's been typed and not written yet is written first.
+    /// Closes the project that's open. What's been typed or picked and not written yet is written first.
     pub fn close(&mut self) {
+        let writes = self.writes;
         self.write_open();
         if let Some(s) = self.stage.take() {
+            self.write_picks(&s);
+            {
+                // (Changed a moment ago, it hasn't begun as it is now yet: one that's on in this very Pyr would've stayed as it was.)
+                let n = s.now();
+                if n.project.sort == Sort::Plugin && !n.apart && (writes != self.writes || Stage::starting(&n)) {
+                    let (back, id) = (self.back.clone(), n.project.id.clone());
+                    s.on_disk(move || back.lock().left.push(id));
+                }
+            }
             let talk = std::mem::take(&mut self.talk);
             if !talk.trim().is_empty() {
                 self.talks.insert(s.now().project.id.clone(), talk);
@@ -469,6 +484,7 @@ impl Studio {
             self.list = Some(l.into_iter().map(|p| p.0).collect());
         }
         self.toasts.extend(b.toasts);
+        self.left_off.extend(b.left);
         if let Some(v) = b.ais {
             self.ais = Some(v);
         }
@@ -628,6 +644,16 @@ pub fn says(engine: &Engine, name: &str, data: &str, to: Option<&str>) {
     }
 }
 
+/// Which project has begun as it is now: after each change, and the first time it's seen (it may have been mended since the one that's on in this very Pyr was started, or changed and
+/// left at once). `was`: what was seen last; `now`: what there is (none: there's nothing of it that's the person's, and runs); `open`: one's open all the same.
+fn begun(was: &mut Option<(String, u64)>, now: Option<(String, u64)>, open: bool) -> Option<String> {
+    let new = now.as_ref().filter(|n| was.as_ref() != Some(n)).map(|n| n.0.clone());
+    if now.is_some() || !open {
+        *was = now;
+    }
+    new
+}
+
 impl PyrApp {
     /// A plugin that's on in this very Pyr is there as it is here, after each change that lets it start.
     fn studio_owns(&mut self) {
@@ -636,14 +662,12 @@ impl PyrApp {
             let starts = n.trying.as_ref().is_some_and(|t| t.addon.is_some());
             (n.project.sort == Sort::Plugin && starts && !n.apart && !Stage::starting(&n)).then(|| (n.project.id.clone(), n.has_started()))
         });
-        if let Some((id, start)) = &now
-            && self.studio.own_at.as_ref().is_some_and(|(was, at)| was == id && at != start)
-            && self.plugins.own_on(id)
-        {
-            self.plugins.start_own(id);
-        }
-        if now.is_some() || self.studio.stage.is_none() {
-            self.studio.own_at = now;
+        let mut all = std::mem::take(&mut self.studio.left_off);
+        all.extend(begun(&mut self.studio.own_at, now, self.studio.stage.is_some()));
+        for id in all {
+            if self.plugins.own_on(&id) {
+                self.plugins.start_own(&id);
+            }
         }
     }
 
@@ -742,6 +766,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// One that's on in this very Pyr is started anew for each start of the project, the first after it's opened too, and never twice for one; and for what was changed a moment before
+    /// it was left, once that's on the disk.
+    #[test]
+    fn what_was_changed_is_what_begins() {
+        let (mut was, is) = (None, |id: &str, n: u64| Some((id.to_string(), n)));
+        assert_eq!(begun(&mut was, None, true), None, "it's on its way");
+        assert_eq!(begun(&mut was, is("a", 1), true).as_deref(), Some("a"), "mended, perhaps, since it was last open");
+        assert_eq!(begun(&mut was, is("a", 1), true), None);
+        assert_eq!(begun(&mut was, None, true), None, "an AI's at it");
+        assert_eq!(begun(&mut was, is("a", 1), true), None);
+        assert_eq!(begun(&mut was, is("a", 3), true).as_deref(), Some("a"));
+        assert_eq!(begun(&mut was, None, false), None, "closed");
+        assert_eq!(begun(&mut was, is("a", 3), true).as_deref(), Some("a"));
+        assert_eq!(begun(&mut was, is("b", 3), true).as_deref(), Some("b"));
+
+        let (mut s, d) = studio("left-off");
+        let p = pyr_engine::studio::start(&d, Sort::Plugin, "Night", "Rae").unwrap();
+        let ctx = egui::Context::default();
+        let around = Around { me: Person { id: "a".into(), name: "Rae".into(), talking: false, host: true }, call: Vec::new(), theme: Vec::new() };
+        let opens = |s: &mut Studio| {
+            s.stage = Some(Stage::open(&ctx, p.clone(), p.about(), around.clone(), Place::default()));
+            soon("it's begun", || s.stage.as_ref().is_some_and(|s| !Stage::starting(&s.now())));
+        };
+        opens(&mut s);
+        s.close();
+        std::thread::sleep(Duration::from_millis(60));
+        s.step(&ctx, None, false);
+        assert!(s.left_off.is_empty(), "nothing had been changed");
+        opens(&mut s);
+        s.open = Some(Open { path: "main.js".into(), was: String::new(), text: "// mine".into(), turn: 0, typed: Some(Instant::now()), kept: false, hand: 0 });
+        s.close();
+        soon("it's to be started", || {
+            s.step(&ctx, None, false);
+            !s.left_off.is_empty()
+        });
+        assert_eq!((s.left_off.clone(), p.read("main.js").unwrap()), (vec![p.id.clone()], b"// mine".to_vec()));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     /// What's typed in a file that can't be written isn't lost for whatever's opened next: another file, or another project. It's there as that file's opened again. And what's
     /// typed over what an AI has written meanwhile leaves a way back to that.
     #[test]
@@ -808,7 +871,7 @@ mod tests {
         s.write_open();
         soon("it's written", || q.read("index.html").is_ok_and(|b| b == mine.as_bytes()));
         till(&mut s, "it's said", &|s| s.toasts.iter().any(|t| t.0.contains("changed while you typed")));
-        assert!(q.back(false).unwrap());
+        assert!(q.back(|_| false).unwrap());
         assert_eq!(q.read("index.html").unwrap(), b"<p>an AI's");
         let _ = std::fs::remove_dir_all(d);
     }

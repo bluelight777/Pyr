@@ -18,6 +18,24 @@ pub trait Builder {
     fn build_addon(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>>;
 }
 
+/// It couldn't be built for something about this machine, and not about the thing: no room on its disk, say, or a sandbox that doesn't start.
+#[derive(Debug)]
+pub struct Machines(pub String);
+
+impl std::fmt::Display for Machines {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the Keeper's own machine: {}", self.0)
+    }
+}
+
+impl std::error::Error for Machines {}
+
+/// Whether what the sandbox said (and not the compiler in it) is about the machine.
+fn machines(said: &str) -> bool {
+    let low = said.to_lowercase();
+    ["no space left on device", "read-only file system", "disk quota exceeded"].iter().any(|w| low.contains(w)) || low.lines().any(|l| ["bwrap:", "prlimit:", "timeout:"].iter().any(|w| l.starts_with(w)))
+}
+
 /// What an add-on's Cargo.toml says, checked: its package name, and what it asks for.
 #[derive(Debug, PartialEq)]
 pub struct Manifest {
@@ -199,11 +217,17 @@ impl Builder for Sandbox {
             cmd.args(["--setenv", "RUSTUP_TOOLCHAIN", "stable", "--setenv", "CARGO_TARGET_DIR", "/tmp/target"]);
             // The module is copied out of /tmp (which goes with the sandbox) into /src.
             cmd.args(["sh", "-c", "cargo build --release --offline --target wasm32-unknown-unknown --lib 2>&1 | tail -n 40; cp /tmp/target/wasm32-unknown-unknown/release/*.wasm /src/out.wasm"]);
-            let out = cmd.output().context("starting the sandbox")?;
+            let out = cmd.output().map_err(|e| Machines(format!("the sandbox didn't start: {e}")))?;
             let wasm_path = src.join("out.wasm");
-            if !wasm_path.exists() {
-                // (The sandbox's own complaints, if it didn't start, are on stderr.)
-                let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+            // (The sandbox's own complaints, and those of what copies the module out of it, are on stderr. What the compiler says is in the other, and that may be anything: a
+            // `compile_error!("no space left")` was built again every minute.)
+            let said = String::from_utf8_lossy(&out.stderr);
+            if machines(&said) {
+                return Err(Machines(said.lines().take(4).collect::<Vec<_>>().join("\n")).into());
+            }
+            // (Half of one may be there all the same.)
+            if !out.status.success() || !wasm_path.exists() {
+                let log = format!("{}{said}", String::from_utf8_lossy(&out.stdout));
                 let tail: String = log.lines().rev().take(12).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n");
                 bail!("it didn't build ({}):\n{tail}", out.status);
             }
@@ -228,6 +252,16 @@ pub fn safe_rel(path: &str) -> Option<&Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_full_disk_isnt_the_things_fault() {
+        for said in ["cp: error writing '/src/out.wasm': No space left on device\n", "cp: cannot create regular file '/src/out.wasm': Read-only file system", "bwrap: Can't find source path /srv/vendor: No such file or directory"] {
+            assert!(machines(said), "{said}");
+        }
+        for said in ["", "cp: cannot stat '/tmp/target/wasm32-unknown-unknown/release/*.wasm': No such file or directory\n"] {
+            assert!(!machines(said), "{said}");
+        }
+    }
 
     #[test]
     fn cargo_settings_sent_in_are_not_built_with() {

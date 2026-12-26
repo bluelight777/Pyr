@@ -227,6 +227,12 @@ impl PyrApp {
         }
     }
 
+    /// One that's on in their own Pyr lets go of what it has saved: that may be put back with the rest. It begins again as the project does.
+    fn own_rests(&mut self, stage: &Arc<Stage>) {
+        let id = stage.now().project.id.clone();
+        self.plugins.own_rests(&id);
+    }
+
     fn desk_say(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
         // (Of two that are here, the one that works is the one that's shown.)
         let mut guests = stage.door.lock().as_ref().map(|d| d.guests()).unwrap_or_default();
@@ -273,9 +279,11 @@ impl PyrApp {
                 ui.horizontal(|ui| {
                     let link = |ui: &mut egui::Ui, words: &str| ui.add(egui::Button::new(RichText::new(words).font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked();
                     if can_go_back && link(ui, if talk.is_empty() { "Undo" } else { "Undo what it did" }) {
+                        self.own_rests(stage);
                         stage.back();
                     }
                     if can_go_on && link(ui, "Put it back") {
+                        self.own_rests(stage);
                         stage.on();
                     }
                 });
@@ -564,13 +572,18 @@ impl PyrApp {
             egui::Event::Screenshot { user_data, image, .. } if user_data.data.as_ref().is_some_and(|d| d.is::<ForAnAi>()) => Some(image.clone()),
             _ => None,
         }));
-        if let Some(whole) = taken.filter(|_| self.studio.photo.is_some()) {
-            self.studio.photo = None;
-            stage.now().photo = match cut_out(&whole, r, ctx.pixels_per_point()) {
-                Some((size, pixels)) => Photo::Taken(size, pixels),
-                None => Photo::None,
-            };
-            return;
+        let zoom = ctx.pixels_per_point();
+        if let Some(whole) = taken
+            && let Some((_, was, at)) = self.studio.photo.take()
+        {
+            // (Made another size since, or zoomed, there'd be something else at its edge: it's taken again.)
+            if (was, at) == (r, zoom) {
+                stage.now().photo = match cut_out(&whole, r, zoom) {
+                    Some((size, pixels)) => Photo::Taken(size, pixels),
+                    None => Photo::None,
+                };
+                return;
+            }
         }
         let layer = ui.layer_id();
         let its = |l: LayerId, from: usize| ctx.graphics(|g| g.get(l).map_or(Vec::new(), |l| l.all_entries().skip(from).cloned().collect::<Vec<_>>()));
@@ -582,7 +595,7 @@ impl PyrApp {
         }
         if self.studio.photo.is_none() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::new(ForAnAi)));
-            self.studio.photo = Some(std::time::Instant::now());
+            self.studio.photo = Some((std::time::Instant::now(), r, zoom));
         }
         ctx.request_repaint();
     }

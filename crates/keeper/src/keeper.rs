@@ -241,7 +241,8 @@ pub struct Keeper<'a> {
     tried: HashMap<i64, u32>,
     /// How many passes running something couldn't be put up, or written down; and whether the owner's been told.
     failing: u32,
-    said_so: bool,
+    /// What the owner's been told of, and isn't over: also where that can't be written down.
+    told: Vec<Trouble>,
 }
 
 /// What it said about a submission, for the log.
@@ -293,7 +294,7 @@ impl<'a> Keeper<'a> {
             }
             st
         };
-        let mut k = Keeper { cfg, store, reviewer, builder, key, cert, cert2, state, said: HashMap::new(), tried: HashMap::new(), failing: 0, said_so: false };
+        let mut k = Keeper { cfg, store, reviewer, builder, key, cert, cert2, state, said: HashMap::new(), tried: HashMap::new(), failing: 0, told: Vec::new() };
         k.start_list2();
         Ok(k)
     }
@@ -364,19 +365,32 @@ impl<'a> Keeper<'a> {
         if failed || r.is_err() {
             self.failing = self.failing.saturating_add(1);
         } else {
-            (self.failing, self.said_so) = (0, false);
-            crate::alert::clear(&self.cfg.state_dir, &[Trouble::PutUp]);
+            self.failing = 0;
+            self.over(&[Trouble::PutUp]);
         }
-        if self.failing >= FAILING && !self.said_so {
-            self.said_so = crate::alert::raise(&self.store, &self.cfg.state_dir, Trouble::PutUp);
+        if self.failing >= FAILING {
+            self.tells(Trouble::PutUp);
         }
         let last = self.cert2.as_ref().map_or(self.cert.not_after, |c| c.not_after.max(self.cert.not_after));
         if last - now() < CERT_SOON {
-            crate::alert::raise(&self.store, &self.cfg.state_dir, Trouble::Certificate);
+            self.tells(Trouble::Certificate);
         } else {
-            crate::alert::clear(&self.cfg.state_dir, &[Trouble::Certificate]);
+            self.over(&[Trouble::Certificate]);
         }
         r
+    }
+
+    /// Tells the owner of it, once. (If it can't be told now, it is the next time.)
+    fn tells(&mut self, t: Trouble) {
+        if !self.told.contains(&t) && crate::alert::raise(&self.store, &self.cfg.state_dir, t) {
+            self.told.push(t);
+        }
+    }
+
+    /// These are over: the next time there's one of them it's told again.
+    fn over(&mut self, these: &[Trouble]) {
+        self.told.retain(|t| !these.contains(t));
+        crate::alert::clear(&self.cfg.state_dir, these);
     }
 
     /// Whether a list is to be signed again: it runs out within a week, and signed again it'd last longer. (With the certificate near its own end it doesn't, and it was written every
@@ -470,16 +484,15 @@ impl<'a> Keeper<'a> {
                     // a key turned down: the owner hears of it, once.)
                     warn!(id, "couldn't decide yet: {e:#}");
                     if let Some(t) = crate::alert::trouble(&e) {
-                        crate::alert::raise(&self.store, &self.cfg.state_dir, t);
+                        self.tells(t);
                     }
                     // (Claude had said yes to it, and it couldn't be put up; or it couldn't be built, for no fault of its own.)
-                    *failed |= self.said.contains_key(&id) || no_room(&e);
+                    *failed |= self.said.contains_key(&id) || machines(&e);
                     // (From what's really up: with one that didn't go up in the list all the same, it went up with the next, and was turned down as no newer than itself.)
                     self.reload();
                     return Ok(0);
                 }
             }
-            crate::alert::clear(&self.cfg.state_dir, &[Trouble::Credits, Trouble::Key]);
             self.state.tries.remove(&id);
             // (Only once it's written down is it forgotten what Claude said, and how often it was asked: with a hold that couldn't be, it was asked again every minute, and paid for.)
             self.save()?;
@@ -669,6 +682,8 @@ impl<'a> Keeper<'a> {
             Some((of, v)) if *of == asked => v.clone(),
             _ => {
                 let v = self.reviewer.review(req)?;
+                // (Once Claude's answered again, and not with whatever's decided without it: it was told anew for each of those.)
+                self.over(&[Trouble::Credits, Trouble::Key]);
                 self.said.insert(sub.id, (asked, v.clone()));
                 // (That may have been minutes, and what's been taken off the list meanwhile, from outside, stays off it.)
                 self.reload();
@@ -851,7 +866,7 @@ impl<'a> Keeper<'a> {
         let wasm = match self.builder.build_addon(files) {
             Ok(w) => w,
             // (With no room on the disk to build it, it's no fault of its own.)
-            Err(e) if no_room(&e) => return Err(e),
+            Err(e) if machines(&e) => return Err(e),
             Err(e) => return Ok(Decision::Reject(format!("it didn't build in the Library's sandbox: {e:#}"))),
         };
         let changed: Vec<(String, String)> = files
@@ -1044,10 +1059,10 @@ fn put_up(path: &Path, key: &Identity, cert: &KeeperCert, lib: &Library, release
     Ok(())
 }
 
-/// It's this machine's trouble, and not the thing's.
-fn no_room(e: &anyhow::Error) -> bool {
-    let m = format!("{e:#}").to_lowercase();
-    ["no space left", "os error 28", "read-only file system", "disk quota", "starting the sandbox"].iter().any(|w| m.contains(w))
+/// It's this machine's trouble, and not the thing's. (By what kind of error it is: its words may be what somebody wrote in what they sent.)
+fn machines(e: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{QuotaExceeded, ReadOnlyFilesystem, StorageFull};
+    e.is::<build::Machines>() || e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| matches!(e.kind(), QuotaExceeded | ReadOnlyFilesystem | StorageFull))
 }
 
 fn whats_new(v: &Verdict) -> String {

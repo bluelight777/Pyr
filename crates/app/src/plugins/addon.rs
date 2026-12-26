@@ -246,6 +246,14 @@ pub struct AddOn {
     jobs: mpsc::Sender<Job>,
     /// See [`AddOn::first`].
     first: Arc<Mutex<Option<Response>>>,
+    held: Arc<Mutex<bool>>,
+}
+
+/// Where its data is kept, for as long as nobody's said that nothing more of it is to be (`AddOn::hold`).
+#[derive(Clone)]
+struct Keeps {
+    at: PathBuf,
+    held: Arc<Mutex<bool>>,
 }
 
 struct Running {
@@ -255,7 +263,7 @@ struct Running {
     free: TypedFunc<(i32, i32), ()>,
     call: TypedFunc<(i32, i32), i64>,
     data: Value,
-    data_path: Option<PathBuf>,
+    keeps: Option<Keeps>,
     /// (Tests: a time zone that isn't this PC's.)
     zones: Option<Value>,
     /// It's a script's engine: stopped by the clock, and it does only what it says it uses.
@@ -265,9 +273,9 @@ struct Running {
 }
 
 /// Starts what an add-on is made of: a module, or a script in the engine that's Pyr's own (made ready once, for all of them).
-fn begin(code: &Code, data_path: Option<PathBuf>) -> Result<Running, String> {
+fn begin(code: &Code, keeps: Option<Keeps>) -> Result<Running, String> {
     let (name, file, source, uses) = match code {
-        Code::Module(bytes) => return start(bytes, data_path),
+        Code::Module(bytes) => return start(bytes, keeps),
         Code::Script { name, file, source, uses } => (name, file, source, uses),
     };
     static ENGINE: OnceLock<Result<(Engine, Module), String>> = OnceLock::new();
@@ -279,7 +287,7 @@ fn begin(code: &Code, data_path: Option<PathBuf>) -> Result<Running, String> {
         })
         .as_ref()
         .map_err(|e| format!("Pyr's script engine didn't start: {e}"))?;
-    let mut r = instance(engine, module, data_path)?;
+    let mut r = instance(engine, module, keeps)?;
     r.script = Some(uses.clone());
     let first = json!({ "op": "start", "name": name, "file": file, "source": source, "uses": uses });
     let a = r.asked(first, &Place::default(), None)?;
@@ -363,9 +371,9 @@ pub fn place_in(line: &str, file: &str) -> Option<String> {
 }
 
 /// Compiles and starts a module: checked to import nothing and to export what the kit does.
-fn start(bytes: &[u8], data_path: Option<PathBuf>) -> Result<Running, String> {
+fn start(bytes: &[u8], keeps: Option<Keeps>) -> Result<Running, String> {
     let (engine, module) = compile(bytes)?;
-    instance(&engine, &module, data_path)
+    instance(&engine, &module, keeps)
 }
 
 fn compile(bytes: &[u8]) -> Result<(Engine, Module), String> {
@@ -389,7 +397,7 @@ fn compile(bytes: &[u8]) -> Result<(Engine, Module), String> {
     Ok((engine, module))
 }
 
-fn instance(engine: &Engine, module: &Module, data_path: Option<PathBuf>) -> Result<Running, String> {
+fn instance(engine: &Engine, module: &Module, keeps: Option<Keeps>) -> Result<Running, String> {
     let limits = StoreLimitsBuilder::new().memory_size(MEMORY_MAX).instances(1).memories(1).tables(2).table_elements(100_000).build();
     let mut store = Store::new(engine, limits);
     store.limiter(|l| l);
@@ -407,12 +415,12 @@ fn instance(engine: &Engine, module: &Module, data_path: Option<PathBuf>) -> Res
     let alloc = instance.get_typed_func::<i32, i32>(&store, &export("alloc")).map_err(need)?;
     let free = instance.get_typed_func::<(i32, i32), ()>(&store, &export("free")).map_err(need)?;
     let call = instance.get_typed_func::<(i32, i32), i64>(&store, &export("call")).map_err(need)?;
-    let data = data_path
+    let data = keeps
         .as_ref()
-        .and_then(|p| std::fs::read(p).ok())
+        .and_then(|k| std::fs::read(&k.at).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
-    Ok(Running { store, memory, alloc, free, call, data, data_path, zones: None, script: None, first: None })
+    Ok(Running { store, memory, alloc, free, call, data, keeps, zones: None, script: None, first: None })
 }
 
 fn clip(s: &mut String, max: usize) {
@@ -613,13 +621,17 @@ impl Running {
                 r.error.get_or_insert_with(|| format!("its data grew past {} KB, so it wasn't kept", STORE_MAX >> 10));
             } else {
                 self.data = new;
-                if let Some(path) = &self.data_path {
-                    if let Some(parent) = path.parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    let tmp = path.with_extension("json.tmp");
-                    if std::fs::write(&tmp, &bytes).is_ok() {
-                        let _ = std::fs::rename(&tmp, path);
+                if let Some(Keeps { at, held }) = &self.keeps {
+                    // (While it's being written nobody can say that it's not to be: once they have, nothing more comes.)
+                    let held = held.lock();
+                    if !*held {
+                        if let Some(parent) = at.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        let tmp = at.with_extension("json.tmp");
+                        if std::fs::write(&tmp, &bytes).is_ok() {
+                            let _ = std::fs::rename(&tmp, at);
+                        }
                     }
                 }
             }
@@ -663,12 +675,13 @@ impl AddOn {
         let stop: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let first: Arc<Mutex<Option<Response>>> = Arc::default();
         let its_first = first.clone();
+        let held: Arc<Mutex<bool>> = Arc::default();
+        let keeps = data_path.map(|at| Keeps { at, held: held.clone() });
         std::thread::Builder::new()
             .name(format!("pyr-addon-{id}"))
             .stack_size(8 << 20)
             .spawn(move || {
-                let kept = data_path.clone();
-                let mut running = match begin(&code, data_path) {
+                let mut running = match begin(&code, keeps.clone()) {
                     Ok(mut r) => {
                         *its_first.lock() = r.first.take();
                         let _ = ready_tx.send(Ok(()));
@@ -693,7 +706,7 @@ impl AddOn {
                         // was and what it had saved, unless it keeps falling over.)
                         fell.retain(|t| t.elapsed() < Duration::from_secs(60));
                         fell.push(Instant::now());
-                        let anew = code.as_ref().filter(|_| fell.len() <= AGAIN).and_then(|c| begin(c, kept.clone()).ok());
+                        let anew = code.as_ref().filter(|_| fell.len() <= AGAIN).and_then(|c| begin(c, keeps.clone()).ok());
                         tracing::warn!("add-on {}: {e}", if anew.is_some() { "started again" } else { "stopped" });
                         match anew {
                             Some(mut a) => {
@@ -709,7 +722,7 @@ impl AddOn {
             })
             .map_err(|e| e.to_string())?;
         ready_rx.recv_timeout(Duration::from_secs(20)).map_err(|_| "the add-on didn't start in time".to_string())??;
-        let mut addon = AddOn { info: AddonInfo::default(), jobs, first };
+        let mut addon = AddOn { info: AddonInfo::default(), jobs, first, held };
         let info = addon
             .ask(Request::Info, Place::default())
             .recv_timeout(Duration::from_secs(20))
@@ -736,6 +749,11 @@ impl AddOn {
     /// what it wrote in its console then were dropped.)
     pub fn first(&self) -> Option<Response> {
         self.first.lock().take()
+    }
+
+    /// Nothing it saves is kept from now on, whatever it's still at: what's on the disk is somebody else's to change.
+    pub fn hold(&self) {
+        *self.held.lock() = true;
     }
 
     pub fn has_command(&self, name: &str) -> bool {
@@ -955,6 +973,21 @@ mod tests {
             let here = chrono::TimeZone::timestamp_opt(&chrono::Local, t, 0).unwrap();
             assert!(a.contains(&chrono::DateTime::format(&here, "%-H:").to_string()), "{a} isn't {here}");
         }
+    }
+
+    /// All a plugin has saved can be put in at once, as an app's can; what isn't an object isn't taken; and once it's held nothing more goes to the disk.
+    #[test]
+    fn all_thats_saved_is_put_in_at_once() {
+        let dir = super::super::library::temp_dir("all-saved");
+        let at = dir.join("a.json");
+        let a = script("pyr.saved = { items: [pyr.saved.was || 'nothing'] }\npyr.command('more', '', () => { pyr.saved.items.push(2); pyr.saved = pyr.saved; return JSON.stringify(pyr.saved) })\npyr.command('list', '', () => { pyr.saved = [1] })\npyr.command('none', '', () => { pyr.saved = null; return JSON.stringify(pyr.saved) })", Some(at.clone())).unwrap();
+        let does = |name: &str| wait(a.ask(Request::Command { name: name.into(), args: String::new() }, Place::default())).unwrap();
+        let has = || std::fs::read_to_string(&at).unwrap();
+        assert_eq!((does("more").say.as_deref(), has().as_str()), (Some(r#"{"items":["nothing",2]}"#), r#"{"items":["nothing",2]}"#));
+        assert!(does("list").error.unwrap().contains("a list goes in it under a name"));
+        a.hold();
+        assert_eq!((does("none").say.as_deref(), has().as_str()), (Some("{}"), r#"{"items":["nothing",2]}"#));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// What's wrong with a script is said, with where in it; and one that crashes or never ends is stopped in good time and

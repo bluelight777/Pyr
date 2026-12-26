@@ -819,6 +819,54 @@ fn the_list_is_signed_again_while_that_helps() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     k.pass().unwrap();
     assert_eq!((std::fs::metadata(&index).unwrap().modified().unwrap(), db.new_bug_count()), (was, 1));
+    // Once also where it can't be written down that it was.
+    std::fs::remove_file(cfg.state_dir.join("alerted")).unwrap();
+    std::fs::create_dir(cfg.state_dir.join("alerted")).unwrap();
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    for _ in 0..3 {
+        k.pass().unwrap();
+    }
+    assert_eq!(db.new_bug_count(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With no room to build it in, a new version waits, is built once there is, and the owner hears of it once. What the compiler says is another matter, whatever it says.
+#[test]
+fn whats_the_machines_trouble_isnt_the_authors() {
+    struct Full(std::cell::Cell<u32>);
+    impl Builder for Full {
+        fn build_addon(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+            let lib = files.iter().find(|(p, _)| p == "src/lib.rs").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            anyhow::ensure!(!lib.contains("compile_error"), "it didn't build (exit status: 1):\nerror: no space left on device");
+            if self.0.get() > 0 {
+                self.0.set(self.0.get() - 1);
+                return Err(pyr_keeper::build::Machines("cp: error writing '/src/out.wasm': No space left on device".into()).into());
+            }
+            FakeBuild.build_addon(files)
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-full-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let mara = Identity::generate().user_id();
+    let of = |version: &str, lib: &[u8]| src(&[("Cargo.toml", CARGO_V1.replace("1.0.0", version).as_bytes()), ("src/lib.rs", lib)]);
+    let first = submit(&db, &mara, "Dice", "addon", "1.0.0", 0, of("1.0.0", b"// v1\n"));
+    db.set_submission_status(first, SubmissionStatus::Listed, "").unwrap();
+    let theirs = submit(&db, &mara, "Dice", "addon", "1.1.0", first, of("1.1.0", b"compile_error!(\"no space left on device\");\n"));
+    let next = submit(&db, &mara, "Dice", "addon", "1.2.0", first, of("1.2.0", b"// v1\n// faster\n"));
+    let claude = FakeClaude { answer: RefCell::new(vec!["approve"]), seen: RefCell::new(vec![]) };
+    let full = Full(std::cell::Cell::new(12));
+    let mut k = Keeper::new(cfg.clone(), &claude, &full).unwrap();
+    for _ in 0..12 {
+        k.pass().unwrap();
+    }
+    let (s, note) = status(&db, theirs);
+    assert!(s == SubmissionStatus::Rejected && note.contains("didn't build"), "{s:?} {note}");
+    assert_eq!((status(&db, next).0, db.new_bug_count(), claude.seen.borrow().len()), (SubmissionStatus::New, 1, 0));
+    k.pass().unwrap();
+    assert_eq!((status(&db, next).0, db.new_bug_count()), (SubmissionStatus::Listed, 1), "{}", status(&db, next).1);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

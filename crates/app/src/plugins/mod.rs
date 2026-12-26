@@ -30,6 +30,7 @@ pub mod wine;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
@@ -297,9 +298,18 @@ pub struct Plugins {
     just_on: std::collections::HashSet<String>,
     /// The projects in the Studio that are on in this very Pyr, as they are: nobody has to send in what they made to use it.
     pub own: Vec<String>,
+    /// How often each of those has been started.
+    own_turns: HashMap<String, Arc<AtomicU64>>,
     config: PathBuf,
     /// (Their list's written off the window's own thread.)
     disk: crate::studio::disk::Disk,
+}
+
+/// The version of one I'm making that's on in this very Pyr (`Project::own_version`).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Version {
+    manifest: pyr_proto::made::Manifest,
+    source: String,
 }
 
 /// What an installed skin has in it.
@@ -347,7 +357,7 @@ impl Plugins {
         let library = library::cached(&dir).map(without_pyrs_own);
         let made_dir = made::dir(&dir);
         let made = made::Installed::load(&made_dir);
-        let p = Plugins {
+        let mut p = Plugins {
             index_url: library::index_url(),
             library,
             library_error: None,
@@ -404,6 +414,7 @@ impl Plugins {
             scripts: Default::default(),
             just_on: Default::default(),
             own: pyr_engine::studio::on_here(config_dir),
+            own_turns: HashMap::new(),
             config: config_dir.to_path_buf(),
             disk: crate::studio::disk::Disk::new(),
             dir,
@@ -414,7 +425,7 @@ impl Plugins {
 
     /// Starts every installed add-on that's switched on (and still in the library, if the
     /// list is known), each after checking its files, in the background.
-    fn start_installed_addons(&self) {
+    fn start_installed_addons(&mut self) {
         let todo: Vec<InstalledPlugin> = self
             .installed
             .plugins
@@ -428,8 +439,8 @@ impl Plugins {
         for m in self.made.made.iter().filter(|m| m.what == What::Plugin && m.enabled && self.made_listed(&m.id) != Some(false)) {
             self.start_made(m.clone());
         }
-        for p in &self.own {
-            self.start_own(p);
+        for p in self.own.clone() {
+            self.own_starts(&p, true);
         }
     }
 
@@ -459,36 +470,74 @@ impl Plugins {
     }
 
     /// Starts one that's being made, as its files are now, in the background.
-    pub fn start_own(&self, project: &str) {
+    pub fn start_own(&mut self, project: &str) {
+        self.own_starts(project, false);
+    }
+
+    /// (`again`: Pyr's just been opened. The version that was on goes on then: what's in the project may be an AI's half of the next one, or one that doesn't start.)
+    fn own_starts(&mut self, project: &str, again: bool) {
         let (config, work, repaint, project) = (self.config.clone(), self.work.clone(), self.repaint.clone(), project.to_string());
+        // (One that's slow to start may be there after the next: the last one's the one.)
+        let turn = self.own_turns.entry(project.clone()).or_default().clone();
+        let n = turn.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = std::thread::Builder::new().name("pyr-plugin-own".into()).spawn(move || {
             let id = format!("{OWN}{project}");
             let r = pyr_engine::studio::open(&config, &project).map_err(|e| format!("{e:#}")).and_then(|p| {
-                let read = |f: &str| p.read(f).map_err(|e| format!("{e:#}"));
-                let manifest: pyr_proto::made::Manifest = serde_json::from_slice(&read("plugin.json")?).map_err(|e| format!("plugin.json can't be read: {e}"))?;
-                let source = String::from_utf8_lossy(&read("main.js")?).into_owned();
+                let was = || serde_json::from_slice::<Version>(&std::fs::read(p.own_version()).ok()?).ok();
+                let now = || {
+                    let read = |f: &str| p.read(f).map_err(|e| format!("{e:#}"));
+                    let manifest = serde_json::from_slice(&read("plugin.json")?).map_err(|e| format!("plugin.json can't be read: {e}"))?;
+                    Ok::<Version, String>(Version { manifest, source: String::from_utf8_lossy(&read("main.js")?).into_owned() })
+                };
+                let v = match was().filter(|_| again) {
+                    Some(v) => v,
+                    None => now()?,
+                };
                 let (saves, timers) = p.own();
-                let code = addon::Code::Script { name: p.name.clone(), file: "main.js".into(), source, uses: manifest.uses.clone() };
+                let code = addon::Code::Script { name: v.manifest.name.trim().to_string(), file: "main.js".into(), source: v.source.clone(), uses: v.manifest.uses.clone() };
                 let addon = AddOn::run(&id, code, Some(saves), repaint.clone())?;
-                Ok(scripts::On { id: id.clone(), manifest, addon, timers })
+                if turn.load(Ordering::Acquire) == n
+                    && let Err(e) = std::fs::write(p.own_version(), serde_json::to_vec(&v).unwrap_or_default())
+                {
+                    tracing::warn!("the version of {project} that's on couldn't be put by: {e}");
+                }
+                Ok(scripts::On { id: id.clone(), manifest: v.manifest, addon, timers })
             });
+            if turn.load(Ordering::Acquire) != n {
+                return;
+            }
             work.lock().started_made.push((id, r));
             repaint();
         });
     }
 
+    /// One that's on goes off for a moment, and saves nothing more: what it has saved is to be as it was before. (It's started again as the project is.)
+    pub fn own_rests(&mut self, project: &str) {
+        self.scripts.rests(&format!("{OWN}{project}"));
+    }
+
     /// Of two by one name, the one I'm making and the one from the Library, it's the one that's been switched on last that's on: with both, there was each of its panels twice.
-    /// Whether another was switched off for it.
-    fn only_one(&mut self, name: &str, id: &str) -> bool {
+    /// What's said of the other, if it was switched off for it.
+    fn only_one(&mut self, name: &str, id: &str) -> Option<&'static str> {
         let same = |n: &str| n.trim().to_lowercase() == name.trim().to_lowercase();
         let others: Vec<String> = self.scripts.on.iter().filter(|o| o.id != id && o.id != TRYING && same(o.name())).map(|o| o.id.clone()).collect();
+        let mut mine = false;
         for other in &others {
             match other.strip_prefix(OWN) {
-                Some(p) => self.set_own(p, false),
+                Some(p) => {
+                    self.set_own(p, false);
+                    mine = true;
+                }
                 None => self.set_made_enabled(other, false),
             }
         }
-        !others.is_empty()
+        if others.is_empty() {
+            None
+        } else if mine {
+            Some("The one you're making is off now.")
+        } else {
+            Some("The one by that name from the Library is off now.")
+        }
     }
 
     /// Starts a plugin made in the Studio, after checking its files, in the background.
@@ -664,7 +713,8 @@ impl Plugins {
     /// Puts a skin that's made here among mine, as it is now, and has it worn.
     pub fn keep_skin(&self, project: &str, files: Arc<Vec<(String, Vec<u8>)>>) {
         let (dir, work, repaint, project) = (self.skins_dir.clone(), self.work.clone(), self.repaint.clone(), project.to_string());
-        let _ = std::thread::Builder::new().name("pyr-skin-own".into()).spawn(move || {
+        // (One after another: pressed twice, two were at the same folders at once.)
+        self.disk.does(move || {
             let r = skins::keep_own(&dir, &project, &files);
             work.lock().installed_skins.push(r);
             repaint();
@@ -1038,10 +1088,11 @@ impl Plugins {
                     }
                     self.broken.remove(&id);
                     let new = self.just_on.remove(&id);
-                    if new {
+                    // (Also after a change: it may go by another's name now.)
+                    let other = self.only_one(on.name(), &id);
+                    if new || other.is_some() {
                         let wher = scripts::whereabouts(&on.addon.info);
-                        let other = if self.only_one(on.name(), &id) { " The one by that name from the Library is off now." } else { "" };
-                        out.push(Outcome::Toast(format!("{} is on in your Pyr{}{wher}.{other}", on.name(), if wher.is_empty() { "" } else { ", " }), false));
+                        out.push(Outcome::Toast(format!("{} is on in your Pyr{}{wher}.{}{}", on.name(), if wher.is_empty() { "" } else { ", " }, if other.is_some() { " " } else { "" }, other.unwrap_or_default()), false));
                     }
                     let show = on.panel_at("window") && (new || self.scripts.windows.contains(&id));
                     self.scripts.turn_on(on);
@@ -1050,8 +1101,9 @@ impl Plugins {
                     }
                 }
                 // (What ran of it before goes on. The Studio says what's wrong with it.)
+                // (Said once. It's still to be on, and that's said once it is: it was on then without a word, beside another of its name.)
                 Err(e) if id.starts_with(OWN) => {
-                    if self.just_on.remove(&id) {
+                    if self.just_on.contains(&id) && !self.broken.contains_key(&id) {
                         out.push(Outcome::Refused(format!("It'll be on in your Pyr once it starts: {e}")));
                     }
                     self.broken.insert(id, e);
@@ -1061,8 +1113,8 @@ impl Plugins {
                     self.broken.remove(&format!("{MADE}{id}"));
                     // (Just switched on by hand, one with a window of its own shows it.)
                     let new = self.just_on.remove(&id);
-                    if new {
-                        self.only_one(on.name(), &id);
+                    if new && let Some(other) = self.only_one(on.name(), &id) {
+                        out.push(Outcome::Toast(format!("{} from the Library is on. {other}", on.name()), false));
                     }
                     let show = new && on.panel_at("window");
                     self.scripts.turn_on(on);
@@ -1473,12 +1525,49 @@ mod tests {
         s.made.put(theirs("countdown"));
         s.just_on.insert("countdown".into());
         s.work.lock().started_made.push(("countdown".into(), Ok(run("countdown"))));
-        till(&mut s, "theirs is on", |s| s.scripts.get("countdown").is_some());
+        let said = till(&mut s, "theirs is on", |s| s.scripts.get("countdown").is_some());
+        assert_eq!(said, ["countdown from the Library is on. The one you're making is off now."]);
         assert!(s.scripts.get(&id).is_none() && !s.own_on("countdown"));
         s.set_own("countdown", true);
         let said = till(&mut s, "mine is on", |s| s.scripts.get(&id).is_some());
         assert!(said[0].ends_with("The one by that name from the Library is off now."), "{said:?}");
         assert!(s.scripts.get("countdown").is_none() && !s.made.get("countdown").unwrap().enabled);
+        // Switched on while it doesn't start, that's said once; and once it does it's on, and theirs is off.
+        s.set_own("countdown", false);
+        s.made.put(theirs("countdown"));
+        s.scripts.turn_on(run("countdown"));
+        p.write("main.js", b"pyr.panel(").unwrap();
+        s.set_own("countdown", true);
+        let said = till(&mut s, "it doesn't start", |s| s.broken.contains_key(&id));
+        assert!(said.len() == 1 && said[0].starts_with("It'll be on in your Pyr once it starts"), "{said:?}");
+        s.start_own("countdown");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(till(&mut s, "", |_| true).is_empty() && s.step().is_empty());
+        write("three");
+        s.start_own("countdown");
+        let said = till(&mut s, "it's mended", |s| s.scripts.get(&id).is_some());
+        assert!(said.len() == 1 && said[0].starts_with("Countdown is on in your Pyr") && said[0].ends_with("is off now."), "{said:?}");
+        assert!(s.scripts.get("countdown").is_none());
+        // Of two starts it's the last that counts, however long the first one takes.
+        p.write("main.js", format!("const t = Date.now(); while (Date.now() - t < 700);\n{}", script("slow")).as_bytes()).unwrap();
+        s.start_own("countdown");
+        std::thread::sleep(Duration::from_millis(150));
+        write("quick");
+        s.start_own("countdown");
+        let quick = |s: &Plugins| says(s).is_some_and(|t| t.starts_with("quick"));
+        till(&mut s, "the last one's on", quick);
+        std::thread::sleep(Duration::from_millis(1_200));
+        s.step();
+        assert!(quick(&s));
+        // While what it has saved is put back it's off, and saves nothing more; then it goes on from that.
+        let was = s.scripts.get(&id).unwrap().clone();
+        s.own_rests("countdown");
+        assert!(s.scripts.get(&id).is_none() && s.own_on("countdown"));
+        std::fs::write(p.own().0, "{\"n\":40}").unwrap();
+        was.addon.ask(Request::Command { name: "due".into(), args: String::new() }, Place::default()).recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":40}");
+        s.start_own("countdown");
+        till(&mut s, "it's on again", |s| says(s).as_deref() == Some("quick 41"));
         // Pyr's opened again: it's on, and nothing's said.
         let t = Instant::now();
         while pyr_engine::studio::on_here(&c) != ["countdown"] {
@@ -1486,8 +1575,11 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         drop(s);
+        // (With somebody's half of the next version there: the one that was on is on.)
+        p.write("main.js", b"pyr.saved = {}\npyr.panel(").unwrap();
         let mut s = Plugins::new(&c, Arc::new(|| {}));
         assert!(till(&mut s, "it's on the next time", |s| s.scripts.get(&id).is_some()).is_empty());
+        assert_eq!(says(&s).as_deref(), Some("quick 42"));
         s.set_own("countdown", false);
         assert!(s.scripts.get(&id).is_none() && says(&s).is_none());
         let t = Instant::now();

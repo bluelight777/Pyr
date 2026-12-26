@@ -26,6 +26,13 @@
   const may = (use, what) => { if (!uses.has(use)) throw new Error(`${what} needs "${use}" in plugin.json's uses`); };
   const id = v => { need(typeof v === 'string' && /^[a-z0-9][a-z0-9-]{0,31}$/i.test(v), `"${text(v)}" isn't a name Pyr can use here: letters, digits and dashes`); return v; };
 
+  const its = new Proxy({}, {
+    get: (_, k) => { may('saves', 'pyr.saved'); return saved[k]; }, has: (_, k) => k in saved, ownKeys: () => Reflect.ownKeys(saved),
+    getOwnPropertyDescriptor: (_, k) => k in saved ? { value: saved[k], enumerable: true, configurable: true, writable: true } : undefined,
+    set: (_, k, v) => { may('saves', 'pyr.saved'); saved[k] = v; dirty = true; return true; },
+    deleteProperty: (_, k) => { delete saved[k]; dirty = true; return true; },
+  });
+
   const pyr = {
     // Who's using it, and where they are.
     get me() { return { name: here.me || '' }; },
@@ -40,13 +47,13 @@
     panel(where, draws, opts) { may('panel', 'pyr.panel'); need(['side', 'channels', 'window'].includes(where), 'pyr.panel is on the "side", over the "channels", or a "window"'); own.panels.set(where, { draws, every: Math.round(Math.min(86400, Math.max(0, Number(opts && opts.every) || 0))) }); },
     on(what, does) { need(typeof does === 'function', 'pyr.on(what, what it does)'); if (what === 'ping') may('pings', 'pyr.on("ping")'); if (what === 'message') may('messages', 'pyr.on("message")'); own.on.set(text(what), does); },
 
-    // Its own things, kept on this PC.
-    saved: new Proxy({}, {
-      get: (_, k) => { may('saves', 'pyr.saved'); return saved[k]; }, has: (_, k) => k in saved, ownKeys: () => Reflect.ownKeys(saved),
-      getOwnPropertyDescriptor: (_, k) => k in saved ? { value: saved[k], enumerable: true, configurable: true, writable: true } : undefined,
-      set: (_, k, v) => { may('saves', 'pyr.saved'); saved[k] = v; dirty = true; return true; },
-      deleteProperty: (_, k) => { delete saved[k]; dirty = true; return true; },
-    }),
+    // Its own things, kept on this PC. (All of it at once too, as an app's: `pyr.saved = { items: [] }` stopped a plugin before it had begun.)
+    get saved() { return its; },
+    set saved(v) {
+      may('saves', 'pyr.saved');
+      need(v === null || v === undefined || typeof v === 'object' && !Array.isArray(v), 'pyr.saved is an object of what to keep, like { best: 12 }: a list goes in it under a name');
+      if (v !== its) { saved = v || {}; dirty = true; }
+    },
     save() { dirty = true; },
 
     // What it asks Pyr to do, once it has answered.

@@ -620,7 +620,7 @@ mod tests {
     fn a_card_ends_where_its_words_do() {
         let ctx = egui::Context::default();
         theme::install(&ctx);
-        let mut high = |widgets: &[Widget]| {
+        let high = |widgets: &[Widget]| {
             let mut h = 0.0;
             let _ = ctx.run(egui::RawInput::default(), |ctx| {
                 egui::CentralPanel::default().show(ctx, |ui| {

@@ -271,10 +271,19 @@ fn set(text: &str, what: impl FnOnce(&mut serde_json::Value)) -> Result<String> 
 /// A picture as a skin can have one: no bigger than the Library takes, whatever came off the camera. (What it's called then ends in, if it's another kind now.)
 pub fn fitted(bytes: Vec<u8>) -> Result<(Vec<u8>, Option<&'static str>)> {
     let fits = |b: &[u8]| b.len() <= skin::MAX_FILE && pyr_proto::control::image_size(b).is_some_and(|(w, h)| w.max(h) <= skin::MAX_PICTURE_SIDE);
-    if fits(&bytes) {
+    // (A photo says where it was taken, and which way up it is, beside its picture: it's made anew, with neither, however small it is. It went into the Library with both.)
+    let photo = image::guess_format(&bytes).is_ok_and(|f| f == image::ImageFormat::Jpeg) || bytes.windows(4).any(|w| w == b"EXIF" || w == b"eXIf" || w == b"Exif");
+    if fits(&bytes) && !photo {
         return Ok((bytes, None));
     }
-    let img = image::load_from_memory(&bytes).context("That picture can't be read")?;
+    let img = {
+        use image::ImageDecoder;
+        let mut d = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?.into_decoder().context("That picture can't be read")?;
+        let up = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+        let mut i = image::DynamicImage::from_decoder(d).context("That picture can't be read")?;
+        i.apply_orientation(up);
+        i
+    };
     for (side, good) in [(2560, 86), (2560, 76), (1920, 80), (1920, 70), (1600, 70), (1280, 65)] {
         let small = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::CatmullRom) } else { img.clone() };
         let mut out = Vec::new();
@@ -308,16 +317,56 @@ fn behind(p: &Project, name: &str, bytes: Vec<u8>) -> Result<()> {
 
 /// A picture from the PC, for a skin's project. (`first`: it's put behind the chat only if there's none there yet.)
 pub fn add_picture(stage: &Arc<Stage>, name: String, bytes: impl FnOnce() -> Result<Vec<u8>> + Send + 'static, first: bool) {
-    stage.change(move |p| {
-        let has = || p.read(skin::MANIFEST).ok().and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()).is_some_and(|m| m.background.is_some());
-        let bytes = bytes()?;
-        if first && has() {
-            let (bytes, ends) = fitted(bytes)?;
-            return p.write(&ends.map_or(name.clone(), |e| format!("{}.{e}", name.rsplit_once('.').map_or(name.as_str(), |n| n.0))), &bytes);
-        }
-        behind(p, &name, bytes)
-    });
+    stage.change(move |p| if first { put_in(p, &name, bytes()?) } else { behind(p, &name, bytes()?) });
 }
+
+/// One that was dropped on it: behind its chat if there's none there, or only among its files.
+fn put_in(p: &Project, name: &str, bytes: Vec<u8>) -> Result<()> {
+    if p.read(skin::MANIFEST).ok().and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()).is_none_or(|m| m.background.is_none()) {
+        return behind(p, name, bytes);
+    }
+    let (bytes, ends) = fitted(bytes)?;
+    let name = ends.map_or(name.to_string(), |e| format!("{}.{e}", name.rsplit_once('.').map_or(name, |n| n.0)));
+    // (Another of its name goes, and can be come back to.)
+    if p.read(&name).is_ok_and(|was| was != bytes) {
+        p.keep()?;
+    }
+    p.write(&name, &bytes)
+}
+
+impl super::Studio {
+    /// Writes what's been picked for a skin, if anything has and isn't written yet.
+    pub(super) fn write_picks(&mut self, stage: &Arc<Stage>) {
+        let p = &mut self.picks;
+        if p.at.take().is_none() {
+            return;
+        }
+        p.written = Some(stage.now().has_started());
+        let (color, behind) = (p.color.clone(), p.behind.clone());
+        stage.change(move |p| {
+            let mut text = String::from_utf8(p.read(skin::MANIFEST)?).context("skin.json isn't text")?;
+            if let Some((k, c)) = &color {
+                text = with_color(&text, k, *c)?;
+            }
+            if let Some(b) = &behind {
+                text = with_background(&text, Some(b))?;
+            }
+            p.write(skin::MANIFEST, text.as_bytes())
+        });
+    }
+
+    /// The picture that's behind it, and what it goes by: gone through once for each start of it (`of`), and not in every frame.
+    fn behind_is(&mut self, of: (String, u64), files: &[(String, Vec<u8>)], path: &str) -> Option<(String, Arc<Vec<u8>>)> {
+        if self.behind.as_ref().is_none_or(|(was, p, ..)| *was != of || p != path) {
+            let b = &files.iter().find(|(p, _)| p == path)?.1;
+            self.behind = Some((of, path.to_string(), format!("studio-behind:{path}:{}", &pyr_proto::release::sha256_hex(b)[..12]), Arc::new(b.clone())));
+        }
+        self.behind.as_ref().map(|(_, _, k, b)| (k.clone(), b.clone()))
+    }
+}
+
+/// See `behind_is`: which start of which project, its name there, what it goes by, and itself.
+pub type Behind = Option<((String, u64), String, String, Arc<Vec<u8>>)>;
 
 impl PyrApp {
     /// All of Pyr wears the skin that's open in the Studio, as it is now, for as long as it's open there and its switch is on.
@@ -411,25 +460,14 @@ impl PyrApp {
             ui.ctx().request_repaint_after(STILL);
             return;
         }
-        (p.at, p.written) = (None, Some(stage.now().has_started()));
-        let (color, behind) = (p.color.clone(), p.behind.clone());
-        stage.change(move |p| {
-            let mut text = String::from_utf8(p.read(skin::MANIFEST)?).context("skin.json isn't text")?;
-            if let Some((k, c)) = &color {
-                text = with_color(&text, k, *c)?;
-            }
-            if let Some(b) = &behind {
-                text = with_background(&text, Some(b))?;
-            }
-            p.write(skin::MANIFEST, text.as_bytes())
-        });
+        self.studio.write_picks(stage);
     }
 
     /// Its picture and its colors, to be picked: Pyr has them as they're picked.
     pub(super) fn skin_side(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
-        let (m, files, problems) = {
+        let (m, files, problems, of) = {
             let n = stage.now();
-            (n.skin_is.clone(), n.skin.clone(), n.looked.problems.clone())
+            (n.skin_is.clone(), n.skin.clone(), n.looked.problems.clone(), (n.project.id.clone(), n.has_started()))
         };
         self.skin_picks(ui, stage, false);
         // (Under all its colors nobody would see them.)
@@ -456,9 +494,9 @@ impl PyrApp {
         ui.add_space(6.0);
         let w = ui.available_width();
         let (r, _) = ui.allocate_exact_size(vec2(w, (w * 0.42).min(110.0)), Sense::hover());
-        let its = m.background.as_ref().and_then(|b| files.as_ref()?.iter().find(|(p, _)| *p == b.file)).map(|(p, b)| (format!("studio-behind:{p}:{}", &pyr_proto::release::sha256_hex(b)[..12]), b));
+        let its = m.background.as_ref().zip(files.as_ref()).and_then(|(b, f)| self.studio.behind_is(of, f, &b.file));
         let ctx = ui.ctx().clone();
-        match its.and_then(|(k, b)| self.images.get(&ctx, &k, Some(Arc::new(b.clone())), 512).frame(0.0)) {
+        match its.and_then(|(k, b)| self.images.get(&ctx, &k, Some(b), 512).frame(0.0)) {
             Some((tex, size)) => _ = ui.painter().add(egui::epaint::RectShape::filled(r, theme::r(9), Color32::WHITE).with_texture(tex, crate::plugins::ui::cover_uv(size, r.size()))),
             None => {
                 ui.painter().rect_filled(r, theme::r(9), theme::ELEV());
@@ -866,8 +904,21 @@ mod tests {
         p.write(skin::MANIFEST, with_background(&text, Some(&Background { show: 0.5, under: "window".into(), ..is().unwrap() })).unwrap().as_bytes()).unwrap();
         behind(&p, "another.png", big).unwrap();
         assert_eq!(is(), Some(Background { file: "another.jpg".into(), show: 0.5, under: "window".into() }), "as much of it shows, and where it did");
-        assert!(p.back(false).unwrap() && is().unwrap().file == "Our-lake.jpg");
-        assert!(p.back(false).unwrap() && p.all().unwrap() == first);
+        // Dropped on it with one there already, it's among its files; and another by the same name after it can be come back from.
+        let small = |v: u8| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(8, 8, image::Rgb([v; 3])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let n = p.ways_back().len();
+        put_in(&p, "icon.png", small(9)).unwrap();
+        put_in(&p, "icon.png", small(9)).unwrap();
+        assert!(is().unwrap().file == "another.jpg" && p.ways_back().len() == n);
+        put_in(&p, "icon.png", small(200)).unwrap();
+        assert_eq!((p.ways_back().len(), p.read("icon.png").unwrap()), (n + 1, small(200)));
+        assert!(p.back(|_| false).unwrap() && p.read("icon.png").unwrap() == small(9));
+        assert!(p.back(|_| false).unwrap() && is().unwrap().file == "Our-lake.jpg");
+        assert!(p.back(|_| false).unwrap() && p.all().unwrap() == first);
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -887,6 +938,38 @@ mod tests {
         let long = pyr_proto::control::image_size(&made).unwrap();
         assert!(long.0 <= 2560 && long.0 > long.1);
         assert!(fitted(vec![7; skin::MAX_FILE + 1]).is_err());
+        // One off a phone, held upright: it says so beside its picture, and where it was. It's upright, and says neither.
+        let mut jpg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new(&mut jpg).encode_image(&noise(40, 20)).unwrap();
+        let mut says = b"Exif\0\0MM\0\x2a\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0".to_vec();
+        says.extend_from_slice(b"59.9139 N 10.7522 E");
+        let mut photo = jpg[..2].to_vec();
+        photo.extend_from_slice(&[0xff, 0xe1]);
+        photo.extend_from_slice(&(says.len() as u16 + 2).to_be_bytes());
+        photo.extend_from_slice(&says);
+        photo.extend_from_slice(&jpg[2..]);
+        let (made, ends) = fitted(photo).unwrap();
+        assert_eq!((pyr_proto::control::image_size(&made), ends), (Some((20, 40)), Some("jpg")));
+        assert!(!made.windows(4).any(|w| w == b"Exif" || w == b"59.9"));
+    }
+
+    /// A color that's picked as the project's closed is written all the same.
+    #[test]
+    fn whats_picked_last_is_written() {
+        let d = std::env::temp_dir().join(format!("pyr-skin-picked-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = pyr_engine::studio::start(&d, Sort::Skin, "Night", "Rae").unwrap();
+        let mut s = super::super::Studio::new(&d);
+        let around = crate::studio::running::Around { me: crate::studio::running::Person { id: "a".into(), name: "Rae".into(), talking: false, host: true }, call: Vec::new(), theme: Vec::new() };
+        s.stage = Some(Stage::open(&egui::Context::default(), p.clone(), p.about(), around, Default::default()));
+        s.picks = Picks { color: Some(("ember".into(), [1, 2, 3])), at: Some(Instant::now()), ..Default::default() };
+        s.close();
+        let t = Instant::now();
+        while serde_json::from_slice::<Manifest>(&p.read(skin::MANIFEST).unwrap()).unwrap().colors.get("ember").map(String::as_str) != Some("#010203") {
+            assert!(t.elapsed() < Duration::from_secs(10), "it's lost");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]
