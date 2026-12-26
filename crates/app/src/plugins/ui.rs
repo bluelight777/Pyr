@@ -1890,19 +1890,26 @@ impl PyrApp {
 impl PyrApp {
     /// What one that was made in the Studio and sent in looks like, and what it can do (its files looked over).
     fn sent_made(&mut self, ui: &mut egui::Ui, key: &str, id: i64, what: What, files: &[pyr_proto::control::SourceFile]) {
-        let file = |p: &str| files.iter().find(|f| !p.is_empty() && f.path == p).and_then(|f| pyr_proto::b64::decode(&f.data).ok());
-        let Some(m) = file(what.manifest()).and_then(|b| serde_json::from_slice::<pyr_proto::made::Manifest>(&b).ok()) else {
+        // (Made out of its files once: a cover of five megabytes was decoded for every frame it was on the screen.)
+        let its = (key.to_string(), id, files.len());
+        if self.plugins.sent_look.as_ref().is_none_or(|l| l.0 != its) {
+            let file = |p: &str| files.iter().find(|f| !p.is_empty() && f.path == p).and_then(|f| pyr_proto::b64::decode(&f.data).ok());
+            let m = file(what.manifest()).and_then(|b| serde_json::from_slice::<pyr_proto::made::Manifest>(&b).ok());
+            let picture = m.as_ref().and_then(|m| [&m.cover, &m.icon].into_iter().find_map(|p| file(p).map(|b| (p.clone(), std::sync::Arc::new(b)))));
+            self.plugins.sent_look = Some((its, m, picture));
+        }
+        let (m, picture) = self.plugins.sent_look.as_ref().map(|l| (l.1.clone(), l.2.clone())).unwrap_or_default();
+        let Some(m) = m else {
             ui.label(RichText::new(format!("Its {} can't be read.", what.manifest())).color(theme::LIVE()));
             return;
         };
-        let picture = [&m.cover, &m.icon].into_iter().find_map(|p| file(p).map(|b| (p.clone(), b)));
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
             if let Some((path, bytes)) = picture {
                 let wide = path == m.cover;
                 let (r, _) = ui.allocate_exact_size(if wide { vec2(224.0, 126.0) } else { vec2(96.0, 96.0) }, Sense::hover());
                 let img_key = format!("sub-picture:{key}:{id}:{path}");
-                match self.images.get(ui.ctx(), &img_key, Some(std::sync::Arc::new(bytes)), 512).frame(0.0) {
+                match self.images.get(ui.ctx(), &img_key, Some(bytes), 512).frame(0.0) {
                     Some((tex, ts)) => {
                         let uv = cover_uv(ts, r.size());
                         ui.painter().add(egui::epaint::RectShape::filled(r, crate::theme::r(8), Color32::WHITE).with_texture(tex, uv));

@@ -1011,6 +1011,7 @@ impl Engine {
             bugs: HashMap::new(),
             plugin_send: Default::default(),
             plugin_sends_done: 0,
+            plugin_sent: None,
             submissions: HashMap::new(),
             submission_files: HashMap::new(),
             my_submissions: None,
@@ -4022,6 +4023,7 @@ impl Engine {
             match r {
                 Ok(id) => {
                     st.plugin_send = BugSend::Sent;
+                    st.plugin_sent = (id > 0).then_some(id);
                     let number = if id > 0 { format!(" as #{id}") } else { String::new() };
                     st.toast(format!("Sent{number}! Your {what} will be looked at before it's listed."), false);
                 }

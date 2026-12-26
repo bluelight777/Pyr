@@ -407,8 +407,14 @@ pub struct Library {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skins: Vec<SkinEntry>,
     /// Apps and plugins made in the Studio (Pyr 0.17.0 and later).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "those_it_reads", skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<MadeEntry>,
+}
+
+/// Each that this Pyr can make out. One of a kind that came after it, or with something in it it can't read, is left out, and
+/// the rest of the list is as good as ever.
+fn those_it_reads<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<MadeEntry>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(d)?.into_iter().filter_map(|m| serde_json::from_value(m).ok()).collect())
 }
 
 impl Library {
@@ -671,6 +677,16 @@ mod tests {
         let back = open(&signed, &key.user_id()).unwrap();
         assert_eq!(back.made, [made("trivia-night", "2.0")], "one newer Pyrs have, two versions, a name that's taken, and what isn't right");
         assert_eq!((back.plugins.len(), back.find_made("trivia-night").map(|m| m.version())), (1, Some("2.0")));
+        // One of a kind that came after this Pyr, or with something in it it can't read, is left out, and the rest is as it was.
+        let mut later = serde_json::to_value(&lib).unwrap();
+        let theme = serde_json::json!({"id": "night", "what": "theme", "manifest": {"name": "Night", "version": "1.0"}, "files": []});
+        let odd = serde_json::json!({"id": "far", "what": "app", "manifest": {"name": "Far", "version": 3}, "files": []});
+        let list = later["made"].as_array_mut().unwrap();
+        list.insert(0, theme);
+        list.insert(2, odd);
+        let index = later.to_string();
+        let signed = serde_json::to_string(&Signed { sig: b64::encode(&key.sign(&message(&index))), index, cert: None }).unwrap();
+        assert_eq!(open(&signed, &key.user_id()).unwrap(), back);
         // Whoever passes the list on keeps what's for others.
         let whole = open_whole(&signed, &key.user_id()).unwrap();
         assert!(whole.made.contains(&newer) && whole.made.contains(&made("trivia-night", "2.0")) && whole.made.contains(&made("trivia-night", "1.0")));

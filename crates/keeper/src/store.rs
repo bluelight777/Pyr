@@ -54,10 +54,13 @@ impl Store {
     }
 
     /// Apps and plugins made in Pyr's Studio that Firelit Games has said yes to (approved in Pyr) and that aren't up yet,
-    /// oldest first: there's nothing in one to build, so that's all there is to do.
-    pub fn approved_made(&self) -> Result<Vec<i64>> {
-        let mut q = self.conn.prepare("SELECT id FROM plugin_submissions WHERE status = 'approved' AND kind IN ('app', 'plugin') AND author_id != '' ORDER BY id")?;
-        let ids = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+    /// oldest first: there's nothing in one to build, so that's all there is to do. Not those whose note starts with `but`,
+    /// which the Keeper has written on them: said yes to again, they have another note, and are tried again.
+    pub fn approved_made(&self, but: &str) -> Result<Vec<i64>> {
+        let mut q = self
+            .conn
+            .prepare("SELECT id FROM plugin_submissions WHERE status = 'approved' AND kind IN ('app', 'plugin') AND author_id != '' AND substr(note, 1, length(?1)) != ?1 ORDER BY id")?;
+        let ids = q.query_map([but], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
         Ok(ids)
     }
 

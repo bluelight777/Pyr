@@ -358,7 +358,9 @@ impl State {
         let own = if with & 8 != 0 { at.shifted } else { at.plain };
         let odd = writes.filter(|c| down && *c != own && at.plain != '\0').map(|c| (at.linux, c));
         let (now, enters) = (self.now(), !std::mem::replace(&mut self.writes, true));
-        let anew = down && odd.is_some() && odd != self.odd;
+        // (And once it writes its own again, with Caps Lock off say, it's to be told that: it went on writing the capital.)
+        let back = down && odd.is_none() && self.odd.is_some_and(|o| o.0 == at.linux);
+        let anew = back || down && odd.is_some() && odd != self.odd;
         if anew {
             self.odd = odd;
         }

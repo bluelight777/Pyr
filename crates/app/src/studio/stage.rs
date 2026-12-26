@@ -73,8 +73,9 @@ pub struct Now {
     /// Which start this is, and which it last came to: while they differ, it's on its way.
     starts: u64,
     started: u64,
-    /// There's a way back from what an AI last did.
+    /// There's a way back from what an AI last did; and one on again, once that's been gone.
     pub can_go_back: bool,
+    pub can_go_on: bool,
     around: Around,
     place: Place,
     /// How big the window has it.
@@ -122,6 +123,7 @@ impl Stage {
                 starts: 0,
                 started: 0,
                 can_go_back: false,
+                can_go_on: false,
                 around,
                 place,
                 size: UNSEEN,
@@ -182,21 +184,24 @@ impl Stage {
             let looked = project.look();
             let its = project.files().unwrap_or_default();
             let files = project.all().unwrap_or_default();
-            let can_go_back = !project.ways_back().is_empty();
+            let (can_go_back, can_go_on) = (!project.ways_back().is_empty(), project.can_go_on());
             let trying = (project.sort == Sort::Plugin).then(|| {
                 let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
                 let ctx = s.ctx.clone();
                 let m: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
                 let code = Code::Script { name: project.name.clone(), file: "main.js".into(), source, uses: m.uses.clone() };
                 match AddOn::run(&project.id, code, Some(s.saves.clone()), Arc::new(move || ctx.request_repaint())) {
-                    Ok(a) => Trying { errors: elsewhere(&m, &a.info.panels).into_iter().collect(), info: a.info.clone(), addon: Some(Arc::new(a)), log: Vec::new() },
+                    Ok(a) => {
+                        let log = a.first().unwrap_or_default().log.into_iter().map(|l| l.text).collect();
+                        Trying { errors: elsewhere(&m, &a.info.panels).into_iter().collect(), info: a.info.clone(), addon: Some(Arc::new(a)), log }
+                    }
                     Err(e) => Trying { addon: None, info: AddonInfo::default(), errors: vec![e], log: Vec::new() },
                 }
             });
             let saved = running::saved(&s.saves);
-            let plays = (project.sort == Sort::App).then(|| format!("~{}", running::digest(&files)));
-            let mut n = s.now.lock();
             let manifest: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
+            let plays = (project.sort == Sort::App).then(|| running::goes_by(&manifest.name, &files));
+            let mut n = s.now.lock();
             n.manifest = manifest.clone();
             n.icon = files.iter().find(|(p, _)| !p.is_empty() && *p == manifest.icon).map(|(_, b)| (pyr_proto::release::sha256_hex(b)[..16].to_string(), Arc::new(b.clone())));
             if project.sort == Sort::App {
@@ -206,7 +211,7 @@ impl Stage {
                     None => n.running = Some(Running::start(&s.ctx, &files, manifest, n.around.clone(), Some((s.saves.clone(), saved)), s.disk.clone(), n.size)),
                 }
             }
-            (n.project, n.looked, n.files, n.trying, n.can_go_back, n.plays) = (project, looked, its, trying, can_go_back, plays);
+            (n.project, n.looked, n.files, n.trying, n.can_go_back, n.can_go_on, n.plays) = (project, looked, its, trying, can_go_back, can_go_on, plays);
             n.started = turn;
             n.turn += 1;
             drop(n);
@@ -238,14 +243,40 @@ impl Stage {
         }
     }
 
-    /// Does something with its files on the thread for the disk, and runs it again. What went wrong is said in the window.
+    /// Something for the thread its files are written on, after whatever's to be written already.
+    pub fn on_disk(&self, what: impl FnOnce() + Send + 'static) {
+        self.disk.does(what);
+    }
+
+    /// Does something with its files on the thread for the disk, and runs it again. What went wrong is said in the window (and then there's nothing to run again:
+    /// what's in the editor isn't read over by what's still on the disk).
     pub fn change(self: &Arc<Self>, what: impl FnOnce(&Project) -> Result<()> + Send + 'static) {
         let (p, me) = (self.now.lock().project.clone(), self.clone());
-        self.disk.does(move || {
-            if let Err(e) = what(&p) {
+        self.disk.does(move || match what(&p) {
+            Ok(()) => me.touch(),
+            Err(e) => {
                 me.now.lock().asked.push(Asked::Pyrs(format!("{e:#}")));
+                me.ctx.request_repaint();
             }
-            me.touch();
+        });
+    }
+
+    /// Takes a file out of it. (As it was is kept first: Undo has it back.)
+    pub fn take_out(self: &Arc<Self>, path: String) {
+        self.change(move |p| {
+            p.keep()?;
+            p.remove(&path)
+        });
+    }
+
+    /// Puts a file in it. (Over another of its name, that's kept first.)
+    pub fn put_in(self: &Arc<Self>, name: String, bytes: impl FnOnce() -> Result<Vec<u8>> + Send + 'static) {
+        self.change(move |p| {
+            let bytes = bytes()?;
+            if p.read(&name).is_ok_and(|was| was != bytes) {
+                p.keep()?;
+            }
+            p.write(&name, &bytes)
         });
     }
 
@@ -354,6 +385,17 @@ impl Stage {
         });
     }
 
+    /// As it was before that, again.
+    pub fn on(self: &Arc<Self>) {
+        let me = self.clone();
+        self.change(move |p| {
+            if p.on()? {
+                me.line(&mut me.now.lock(), Who::Did, "Put it back".into());
+            }
+            Ok(())
+        });
+    }
+
     /// Has a plugin do something, on whichever thread asks, and waits for its answer.
     fn ask_script(&self, request: Request) -> Result<Response> {
         let (addon, place) = {
@@ -447,9 +489,18 @@ impl door::Studio for Through {
         }
         // (What was written a moment ago is to be in it.)
         s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(Running::settled)).then_some(()));
-        let n = s.now.lock();
-        let r = n.running.as_ref().ok_or_else(|| anyhow!("It isn't running."))?;
-        r.picture().ok_or_else(|| anyhow!("There's no picture of it yet: {}", r.ran().errors.join(" ")))
+        // (With its page off the window nothing's drawn of it, and the last there is may be from long ago. It's drawn for this: one that comes now, or, if nothing's
+        // moved in it for a moment, the last.)
+        let before = s.now.lock().running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?.looked_at(true);
+        s.until(Duration::from_millis(700), |n| n.running.as_ref().is_none_or(|r| r.pictures() > before).then_some(()));
+        let (picture, wrong) = {
+            let mut n = s.now.lock();
+            let r = n.running.as_mut().ok_or_else(|| anyhow!("It isn't running."))?;
+            r.looked_at(false);
+            (r.pixels(), r.ran().errors)
+        };
+        // (Made into a file once the window can have what it waits for again.)
+        picture.and_then(|(size, pixels)| running::png(size, &pixels)).ok_or_else(|| anyhow!("There's no picture of it yet: {}", wrong.join(" ")))
     }
 
     fn press(&self, x: i32, y: i32) -> Result<()> {
@@ -492,11 +543,15 @@ impl door::Studio for Through {
         }
     }
 
-    fn listen(&self, most: Duration) -> Option<String> {
+    fn listen(&self, most: Duration, here: &dyn Fn() -> bool) -> Option<String> {
         let till = Instant::now() + most;
         loop {
             let s = self.stage().ok()?;
             let mut w = s.words.lock();
+            // (An AI that's gone meanwhile leaves them to whoever comes next.)
+            if !here() {
+                return None;
+            }
             if let Some(t) = w.pop_front() {
                 drop(w);
                 // (As it is now, to come back to.)

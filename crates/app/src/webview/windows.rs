@@ -536,7 +536,8 @@ impl View {
                 Do::Run(line) => self.view.ExecuteScript(&HSTRING::from(line), None),
                 Do::Watched(on) => {
                     self.pictures.wanted.store(on, Ordering::Release);
-                    Ok(())
+                    // (What it's come to since, while nobody looked: a page where nothing moves makes no other.)
+                    if on { self.pictures.last() } else { Ok(()) }
                 }
                 #[cfg(test)]
                 Do::Stuck(so_long) => {
@@ -779,10 +780,60 @@ struct Pictures {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     wanted: Arc<AtomicBool>,
+    /// (The device's one hand: only one thread at a time takes a picture.)
+    hand: Arc<Mutex<Hand>>,
+    shared: Arc<Shared>,
 }
 
-/// A copy of a picture that the processor can read, and its size.
-type Copied = Option<([u32; 2], ID3D11Texture2D)>;
+/// Takes a picture off the graphics card.
+struct Hand {
+    device: ID3D11Device,
+    does: ID3D11DeviceContext,
+    /// A copy of the last that the processor can read, and its size.
+    copy: Option<([u32; 2], ID3D11Texture2D)>,
+    /// It hasn't been read: nobody was looking.
+    unread: bool,
+}
+
+impl Hand {
+    /// Copies a frame, on the graphics card yet.
+    fn take(&mut self, frame: &Direct3D11CaptureFrame) -> Result<()> {
+        // SAFETY: the frame's own texture, copied to one of ours.
+        unsafe {
+            let from: ID3D11Texture2D = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+            let mut is = D3D11_TEXTURE2D_DESC::default();
+            from.GetDesc(&mut is);
+            let size = [is.Width, is.Height];
+            if self.copy.as_ref().is_none_or(|c| c.0 != size) {
+                let ours = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..is };
+                let mut made = None;
+                self.device.CreateTexture2D(&ours, None, Some(&mut made))?;
+                self.copy = made.map(|m| (size, m));
+            }
+            if let Some((_, copy)) = &self.copy {
+                self.does.CopyResource(copy, &from);
+                self.unread = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads it, if it hasn't been.
+    fn read(&mut self, shared: &Shared) -> Result<()> {
+        let Some((size, copy)) = self.copy.as_ref().filter(|_| self.unread) else { return Ok(()) };
+        self.unread = false;
+        // SAFETY: a texture of ours that can be read, read within its rows.
+        unsafe {
+            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+            self.does.Map(copy, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
+            let (w, h, pitch) = (size[0] as usize, size[1] as usize, m.RowPitch as usize);
+            let pixels = turned(std::slice::from_raw_parts(m.pData.cast::<u8>(), pitch * (h - 1) + w * 4), w, h, pitch);
+            self.does.Unmap(copy, 0);
+            shared.picture(size[0], size[1], pixels);
+        }
+        Ok(())
+    }
+}
 
 impl Pictures {
     fn of(what: &ContainerVisual, size: Size, shared: &Arc<Shared>) -> Result<Self> {
@@ -796,41 +847,26 @@ impl Pictures {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, DirectXPixelFormat::B8G8R8A8UIntNormalized, 2, SizeInt32 { Width: size.w as i32, Height: size.h as i32 })?;
         let session = pool.CreateCaptureSession(&item)?;
         let wanted = Arc::new(AtomicBool::new(true));
-        let (s, on) = (shared.clone(), wanted.clone());
-        // (The device's one hand: only one of Windows' threads at a time takes a picture.)
-        let hand: Mutex<(ID3D11DeviceContext, Copied)> = Mutex::new((c, None));
+        let hand = Arc::new(Mutex::new(Hand { device: d, does: c, copy: None, unread: false }));
+        let (s, on, its) = (shared.clone(), wanted.clone(), hand.clone());
         pool.FrameArrived(&TypedEventHandler::new(move |p: Ref<Direct3D11CaptureFramePool>, _| {
             let Some(p) = p.as_ref() else { return Ok(()) };
             let frame = p.TryGetNextFrame()?;
-            if !on.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            let mut hand = hand.lock();
-            // SAFETY: the frame's own texture, copied to one of ours, read within its rows.
-            unsafe {
-                let from: ID3D11Texture2D = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
-                let mut is = D3D11_TEXTURE2D_DESC::default();
-                from.GetDesc(&mut is);
-                let size = [is.Width, is.Height];
-                if hand.1.as_ref().is_none_or(|c| c.0 != size) {
-                    let ours = D3D11_TEXTURE2D_DESC { Usage: D3D11_USAGE_STAGING, BindFlags: 0, CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32, MiscFlags: 0, ..is };
-                    let mut made = None;
-                    d.CreateTexture2D(&ours, None, Some(&mut made))?;
-                    hand.1 = made.map(|m| (size, m));
-                }
-                let (c, Some((_, copy))) = (&hand.0, &hand.1) else { return Ok(()) };
-                c.CopyResource(copy, &from);
-                let mut m = D3D11_MAPPED_SUBRESOURCE::default();
-                c.Map(copy, 0, D3D11_MAP_READ, 0, Some(&mut m))?;
-                let (w, h, pitch) = (size[0] as usize, size[1] as usize, m.RowPitch as usize);
-                let pixels = turned(std::slice::from_raw_parts(m.pData.cast::<u8>(), pitch * (h - 1) + w * 4), w, h, pitch);
-                c.Unmap(copy, 0);
-                s.picture(size[0], size[1], pixels);
+            let mut hand = its.lock();
+            // (Nobody's looking: the last there is is kept where it was made, for when somebody does.)
+            hand.take(&frame)?;
+            if on.load(Ordering::Acquire) {
+                hand.read(&s)?;
             }
             Ok(())
         }))?;
         session.StartCapture()?;
-        Ok(Self { device, pool, session, wanted })
+        Ok(Self { device, pool, session, wanted, hand, shared: shared.clone() })
+    }
+
+    /// The last that came while nobody looked.
+    fn last(&self) -> Result<()> {
+        self.hand.lock().read(&self.shared)
     }
 
     fn size(&self, s: Size) -> Result<()> {

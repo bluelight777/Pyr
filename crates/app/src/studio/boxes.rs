@@ -40,8 +40,8 @@ pub(super) fn plain(words: &str, w: f32) -> egui::Button<'_> {
 impl PyrApp {
     /// All of those that may be open whatever's on the page.
     pub(crate) fn studio_boxes(&mut self, ctx: &egui::Context, st: &AppState) {
-        for (text, error) in std::mem::take(&mut self.studio.toasts) {
-            self.toast(text, error);
+        for (text, no) in std::mem::take(&mut self.studio.toasts) {
+            if no { self.no(text) } else { self.toast(text, false) }
         }
         self.box_name(ctx, st);
         self.box_delete(ctx);
@@ -185,6 +185,10 @@ impl PyrApp {
             let ais = self.studio.ais.clone();
             match &ais {
                 None => _ = ui.spinner(),
+                Some(_) if connector::connector().is_none() => {
+                    ui.label(RichText::new("pyr-mcp, the part of Pyr that AIs come in by, isn't on this PC: it's beside Pyr when Pyr is installed as usual.").color(theme::BODY()));
+                    ui.add_space(8.0);
+                }
                 Some(v) if v.is_empty() => {
                     ui.label(RichText::new("Pyr doesn't know of an AI on this PC. Any that takes MCP servers works: copy the settings below into it.").color(theme::BODY()));
                     ui.add_space(8.0);
@@ -213,7 +217,7 @@ impl PyrApp {
                 ui.label(RichText::new(format!("{} is set up. {}", ai.name, ai.then)).color(theme::BODY()));
                 ui.add_space(6.0);
             }
-            let any = !guests.is_empty() || ais.as_ref().is_some_and(|v| v.is_empty() || v.iter().any(|a| a.set_up));
+            let any = !guests.is_empty() || ais.as_ref().is_some_and(|v| v.is_empty() && connector::connector().is_some() || v.iter().any(|a| a.set_up));
             if any && !guests.iter().any(|g| g.listens) {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Then say this to it, once:").color(theme::MUTED()));
@@ -247,8 +251,8 @@ impl PyrApp {
         }
     }
 
-    pub(super) fn desk_publish(&mut self, ctx: &egui::Context, st: &AppState, stage: &Arc<Stage>, acts: &mut Vec<Act>) {
-        // (What's ready to go, from the thread that read it.)
+    /// What's ready to go goes, whatever's on the screen by then: to the Library, and to friends.
+    pub(super) fn studio_sends(&mut self, st: &AppState, acts: &mut Vec<Act>) {
         let ready = self.studio.outgoing.lock().take();
         if let Some(sub) = ready {
             // (The library server, when it's mine: collecting's switched on there first.)
@@ -256,6 +260,10 @@ impl PyrApp {
             self.studio.sends_before = Some(st.plugin_sends_done);
             acts.push(Act::SubmitPlugin { submission: *sub, turn_on: mine });
         }
+        self.hands_over(st);
+    }
+
+    pub(super) fn desk_publish(&mut self, ctx: &egui::Context, st: &AppState, stage: &Arc<Stage>) {
         if !self.studio.publish {
             return;
         }

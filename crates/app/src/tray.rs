@@ -700,6 +700,7 @@ fn quit_now(from: &str) -> ! {
         // Programs open inside Pyr close with it, and a video of YouTube's.
         crate::plugins::programs::close_all_now();
         crate::webview::close_open();
+        crate::studio::last::write_all();
         // Leave voice, save settings and read markers, close server connections.
         engine.shutdown();
         // A moment for those goodbyes to go out before the process ends.

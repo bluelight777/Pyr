@@ -14,6 +14,7 @@ mod boxes;
 pub mod code;
 pub mod desk;
 pub mod disk;
+pub mod last;
 pub mod little;
 pub mod pages;
 pub mod running;
@@ -56,7 +57,12 @@ pub struct Open {
     pub turn: u64,
     /// Written in since then.
     pub typed: Option<Instant>,
+    /// What's in it couldn't be written: it's here and nowhere else.
+    pub kept: bool,
 }
+
+/// What's typed in the editor and not written yet, by the name it's left under for when Pyr goes at once (`last`).
+const TYPED: &str = "typed in the Studio";
 
 /// What the thread for the disk hands back.
 #[derive(Default)]
@@ -64,7 +70,10 @@ struct Back {
     /// The projects, and the number each was last sent in as.
     list: Option<Vec<(Project, Option<i64>)>>,
     opened: Option<Result<(Project, About), String>>,
-    text: Option<(String, u64, Result<String, String>)>,
+    /// Of which project, which file, as of when, and what's in it.
+    text: Option<(String, String, u64, Result<String, String>)>,
+    /// The file that couldn't be written.
+    unwritten: Option<String>,
     ais: Option<Vec<ais::Ai>>,
     connected: Vec<(&'static str, Result<(), String>)>,
     toasts: Vec<(String, bool)>,
@@ -102,6 +111,10 @@ pub struct Studio {
     pub contact: String,
     pub agree: bool,
     pub sends_before: Option<u64>,
+    /// The project that's on its way there, till it's known what became of it.
+    sending: Option<Project>,
+    /// When it was last asked how what I've sent in stands.
+    stands_asked: Option<Instant>,
     /// What's to go to the Library, once it's been read off the disk.
     pub outgoing: Arc<Mutex<Option<Box<PluginSubmission>>>>,
     pub deleting: Option<String>,
@@ -147,6 +160,8 @@ impl Studio {
             contact: String::new(),
             agree: false,
             sends_before: None,
+            sending: None,
+            stands_asked: None,
             outgoing: Arc::default(),
             deleting: None,
             share: None,
@@ -228,7 +243,9 @@ impl Studio {
     pub fn send(&mut self, ctx: &egui::Context, stage: &Arc<Stage>, author: String) {
         self.write_open();
         let (out, back, ctx, contact, p) = (self.outgoing.clone(), self.back.clone(), ctx.clone(), self.contact.clone(), stage.now().project.clone());
-        self.disk.does(move || {
+        self.sending = Some(p.clone());
+        // (On the thread that writes it: after what was typed a moment ago, never before.)
+        stage.on_disk(move || {
             match p.submission(&author, &contact) {
                 Ok(s) => *out.lock() = Some(Box::new(s)),
                 Err(e) => back.lock().toasts.push((format!("{e:#}"), true)),
@@ -237,19 +254,39 @@ impl Studio {
         });
     }
 
-    /// What was sent in is noted with the project, by the number it was given.
-    pub fn sent(&mut self, st: &AppState) {
-        let (Some(stage), Some(before)) = (&self.stage, self.sends_before) else { return };
-        if st.plugin_sends_done <= before || st.plugin_send != pyr_engine::state::BugSend::Sent {
+    /// What was sent in is noted with the project, by the number it was given, whether it's still open or not: a new version goes by that number.
+    pub fn sent(&mut self, st: &AppState, acts: &mut Vec<Act>) {
+        let Some(before) = self.sends_before else { return };
+        if self.sending.is_none() || st.plugin_sends_done <= before {
             return;
         }
-        let mut n = stage.now();
-        let all = st.my_submissions.as_ref().and_then(|r| r.as_ref().ok());
-        let Some(e) = all.and_then(|l| l.iter().filter(|e| e.name == n.looked.name && e.version == n.looked.version).max_by_key(|e| e.id)) else { return };
-        if n.about.sent.last().is_none_or(|s| s.number != e.id) {
-            let s = Sent { number: e.id, version: e.version.clone(), at: pyr_proto::now_ms() };
-            n.about.sent.push(s);
-            stage.keep_about(&n);
+        let Some(p) = self.sending.take() else { return };
+        let Some(number) = st.plugin_sent.filter(|_| st.plugin_send == pyr_engine::state::BugSend::Sent) else { return };
+        let s = Sent { number, version: p.version.clone(), at: pyr_proto::now_ms() };
+        self.sent.insert(p.id.clone(), number);
+        match self.stage.as_ref().filter(|s| s.now().project.id == p.id) {
+            Some(stage) => {
+                let mut n = stage.now();
+                n.about.sent.push(s);
+                stage.keep_about(&n);
+            }
+            None => self.disk.does(move || {
+                let mut a = p.about();
+                a.sent.push(s);
+                if let Err(e) = p.keep_about(&a) {
+                    tracing::warn!("the Studio couldn't note what was sent in: {e:#}");
+                }
+            }),
+        }
+        acts.push(Act::MySubmissions);
+    }
+
+    /// How what I've sent in stands is asked for while the Studio's before me, now and then.
+    fn how_it_stands(&mut self, acts: &mut Vec<Act>) {
+        let any = !self.sent.is_empty() || self.stage.as_ref().is_some_and(|s| !s.now().about.sent.is_empty());
+        if any && self.stands_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+            self.stands_asked = Some(Instant::now());
+            acts.push(Act::MySubmissions);
         }
     }
 
@@ -265,9 +302,10 @@ impl Studio {
         }
         self.asked_for = Some((path.to_string(), turn));
         let (back, ctx, path) = (self.back.clone(), ctx.clone(), path.to_string());
-        self.disk.does(move || {
+        // (On the thread that writes it: what was typed last is in it.)
+        s.on_disk(move || {
             let r = p.read(&path).map_err(|e| format!("{e:#}")).and_then(|b| String::from_utf8(b).map_err(|_| "It isn't text.".to_string()));
-            back.lock().text = Some((path, turn, r));
+            back.lock().text = Some((p.id.clone(), path, turn, r));
             ctx.request_repaint();
         });
     }
@@ -275,10 +313,17 @@ impl Studio {
     /// Writes what's been typed in the open file, if anything has.
     pub fn write_open(&mut self) {
         let (Some(s), Some(o)) = (&self.stage, &mut self.open) else { return };
-        if o.typed.take().is_some() && o.text != o.was {
+        if (o.typed.take().is_some() || std::mem::take(&mut o.kept)) && o.text != o.was {
             o.was = o.text.clone();
-            let (path, text) = (o.path.clone(), o.text.clone());
-            s.change(move |p| p.write(&path, text.as_bytes()));
+            last::done(TYPED);
+            let (path, text, back) = (o.path.clone(), o.text.clone(), self.back.clone());
+            s.change(move |p| {
+                let r = p.write(&path, text.as_bytes());
+                if r.is_err() {
+                    back.lock().unwritten = Some(path);
+                }
+                r
+            });
         }
     }
 
@@ -352,13 +397,21 @@ impl Studio {
             }
             None => {}
         }
-        if let Some((path, turn, r)) = b.text {
+        if let Some(path) = b.unwritten
+            && let Some(o) = self.open.as_mut().filter(|o| o.path == path)
+        {
+            // (It's in the window alone: it's written with whatever's typed next, or as the project's closed.)
+            (o.was, o.kept) = (String::new(), true);
+        }
+        // (It may have been asked for by the one that was open before.)
+        let its = self.stage.as_ref().map(|s| s.now().project.id.clone());
+        if let Some((_, path, turn, r)) = b.text.filter(|t| its.as_ref() == Some(&t.0)) {
             match r {
                 Ok(text) => {
-                    // (What's been typed meanwhile isn't written over by what was there before.)
-                    let typing = self.open.as_ref().is_some_and(|o| o.path == path && o.typed.is_some());
+                    // (What's been typed meanwhile isn't written over by what was there before, and nor is what couldn't be written.)
+                    let typing = self.open.as_ref().is_some_and(|o| o.path == path && (o.typed.is_some() || o.kept));
                     if !typing {
-                        self.open = Some(Open { path, was: text.clone(), text, turn, typed: None });
+                        self.open = Some(Open { path, was: text.clone(), text, turn, typed: None, kept: false });
                     }
                 }
                 Err(e) => {
@@ -380,7 +433,7 @@ impl Studio {
             match o.typed {
                 Some(t) if t.elapsed() >= Duration::from_millis(500) => self.write_open(),
                 Some(t) => ctx.request_repaint_after(Duration::from_millis(500) - t.elapsed()),
-                None if o.turn != s.now().turn => {
+                None if !o.kept && o.turn != s.now().turn => {
                     let path = o.path.clone();
                     self.read(ctx, &path);
                 }
@@ -388,6 +441,14 @@ impl Studio {
             }
         }
     }
+}
+
+/// Pyr's window is there to be looked at: it isn't minimized, nor down by the clock.
+pub fn window_up(ctx: &egui::Context) -> bool {
+    let up = !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+    #[cfg(windows)]
+    let up = up && !crate::tray::window_hidden();
+    up
 }
 
 /// How things are around a project that runs: who I am, who's in the call with me, and the skin's colors.
@@ -449,10 +510,14 @@ impl PyrApp {
         use crate::plugins::{Page, Tab};
         let engine = self.engine.clone();
         let st = engine.state();
-        let seen = self.ui.plugins_open && self.plugins.program_page.is_none() && self.plugins.page == Page::Plugins && self.plugins.tab == Tab::Studio;
+        let seen = self.ui.plugins_open && self.plugins.program_page.is_none() && self.plugins.page == Page::Plugins && self.plugins.tab == Tab::Studio && window_up(ctx);
         let around = (seen || self.studio.stage.is_some()).then(|| (around(&st), Place { me: st.my_name.clone(), server: "Campfire".into(), channel: "general".into() }));
         self.studio.step(ctx, around, seen);
-        self.studio.sent(&st);
+        self.studio.sent(&st, acts);
+        if seen {
+            self.studio.how_it_stands(acts);
+        }
+        self.studio_sends(&st, acts);
         self.studio_boxes(ctx, &st);
         let stage = self.studio.stage.clone();
         let (mut asked, mut name) = (Vec::new(), String::new());

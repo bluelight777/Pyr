@@ -107,12 +107,15 @@ struct Watch {
     hands: Arc<dyn Hands>,
     /// Whose panels may say something else now.
     again: Arc<Mutex<HashSet<String>>>,
+    /// Asked, and not answered in time: whose answers are still to come, and whether it was woken for it.
+    late: Vec<(Arc<On>, mpsc::Receiver<Result<Response, String>>, bool)>,
+    patience: Duration,
 }
 
 fn watch(from: mpsc::Receiver<Word>, mut w: Watch) {
     loop {
         // (Looked at every half minute at least: the PC may have slept meanwhile, or its clock been set.)
-        let most = w.next().map_or(600_000, |at| at.clamp(0, 30_000));
+        let most = w.next().map_or(600_000, |at| at.clamp(0, 30_000)).min(if w.late.is_empty() { i64::MAX } else { 50 });
         match from.recv_timeout(Duration::from_millis(most as u64)) {
             Ok(Word::On(on)) => w.these(on),
             Ok(Word::Ping(p)) => w.ping(&p),
@@ -123,12 +126,14 @@ fn watch(from: mpsc::Receiver<Word>, mut w: Watch) {
             }
             Ok(Word::Answered(id, r)) => {
                 if let Some(o) = w.on.iter().find(|o| o.id == id).cloned() {
-                    w.took(&o, &r);
+                    w.took(&o, &r, false);
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
+        w.lates();
+        w.firsts();
         w.ring();
     }
 }
@@ -155,30 +160,78 @@ impl Watch {
     }
 
     fn ask(&mut self, o: &Arc<On>, q: Request, place: Place) -> Option<Response> {
-        match o.addon.ask(q, place).recv_timeout(PATIENCE) {
-            Ok(Ok(r)) => {
-                if let Some(e) = &r.error {
-                    tracing::warn!("plugin {}: {e}", o.id);
-                }
-                self.took(o, &r);
-                Some(r)
-            }
-            Ok(Err(e)) => {
-                tracing::warn!("plugin {}: {e}", o.id);
+        let woken = matches!(q, Request::Timer { .. });
+        let rx = o.addon.ask(q, place);
+        match rx.recv_timeout(self.patience) {
+            Ok(r) => self.answered(o, r, woken),
+            // (On a PC with much to do it's at it still. What it asks for then is done all the same: a reminder isn't lost for being late.)
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                self.late.push((o.clone(), rx, woken));
                 None
             }
-            Err(_) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => None,
         }
     }
 
-    /// What it asked for in an answer that needs no window.
-    fn took(&mut self, o: &Arc<On>, r: &Response) {
+    fn answered(&mut self, o: &Arc<On>, r: Result<Response, String>, woken: bool) -> Option<Response> {
+        let r = r.unwrap_or_else(|e| Response { error: Some(e), ..Default::default() });
+        if let Some(e) = &r.error {
+            tracing::warn!("plugin {}: {e}", o.id);
+        }
+        self.took(o, &r, woken);
+        if woken {
+            self.says(o, &r);
+        }
+        Some(r)
+    }
+
+    /// Those that have answered since.
+    fn lates(&mut self) {
+        for (o, rx, woken) in std::mem::take(&mut self.late) {
+            if !self.on.iter().any(|on| Arc::ptr_eq(on, &o)) {
+                continue;
+            }
+            match rx.try_recv() {
+                Ok(r) => {
+                    self.answered(&o, r, woken);
+                }
+                Err(mpsc::TryRecvError::Empty) => self.late.push((o, rx, woken)),
+                Err(mpsc::TryRecvError::Disconnected) => {}
+            }
+        }
+    }
+
+    /// What they asked for as they started, or were started again after falling over.
+    fn firsts(&mut self) {
+        for o in self.on.clone() {
+            let Some(r) = o.addon.first() else { continue };
+            // (It asks for that every time it starts: it takes the place of what it asked for the last time.)
+            if let Some(its) = self.timers.get_mut(&o.id) {
+                its.retain(|t| !r.timers.iter().any(|new| new.id == t.id));
+            }
+            self.took(&o, &r, false);
+            self.says(&o, &r);
+        }
+    }
+
+    /// What it says in Pyr's corner with nobody having pressed anything.
+    fn says(&mut self, o: &Arc<On>, r: &Response) {
+        for said in r.toasts.iter().take(3) {
+            if self.notes.entry(o.id.clone()).or_insert_with(|| Purse::of(NOTES)).spend(NOTES, EACH_NOTE) {
+                self.hands.toast(&format!("{}: {}", o.name(), said.chars().take(200).collect::<String>()));
+            }
+        }
+    }
+
+    /// What it asked for in an answer that needs no window. (`woken`: it had been woken for it, which is over with now: it's off the disk once it's done, and not
+    /// before, or a reminder would be lost with a Pyr that's closed that moment.)
+    fn took(&mut self, o: &Arc<On>, r: &Response, woken: bool) {
         for p in &r.pings {
             if self.pings.entry(o.id.clone()).or_insert_with(|| Purse::of(PINGS)).spend(PINGS, EACH_PING) {
                 self.hands.ping(o.name(), &p.text.chars().take(300).collect::<String>());
             }
         }
-        if !r.timers.is_empty() || !r.cancel.is_empty() {
+        if woken || !r.timers.is_empty() || !r.cancel.is_empty() {
             let its = self.timers.entry(o.id.clone()).or_default();
             its.retain(|t| !r.cancel.contains(&t.id));
             let soonest = pyr_proto::now_ms() + SOONEST;
@@ -197,14 +250,7 @@ impl Watch {
         let Some(its) = self.timers.get_mut(&o.id) else { return };
         let Some(i) = its.iter().enumerate().min_by_key(|(_, t)| t.at).map(|(i, _)| i) else { return };
         let it = its.remove(i);
-        keep(&o.timers, its);
-        if let Some(r) = self.ask(&o, Request::Timer { id: it.id, carry: it.carry }, Place::default()) {
-            for said in r.toasts.iter().take(3) {
-                if self.notes.entry(o.id.clone()).or_insert_with(|| Purse::of(NOTES)).spend(NOTES, EACH_NOTE) {
-                    self.hands.toast(&format!("{}: {}", o.name(), said.chars().take(200).collect::<String>()));
-                }
-            }
-        }
+        self.ask(&o, Request::Timer { id: it.id, carry: it.carry }, Place::default());
         self.rests.insert(o.id.clone(), Instant::now() + REST.max(t.elapsed() * 4));
         self.again.lock().insert(o.id.clone());
         self.hands.repaint();
@@ -292,6 +338,8 @@ pub struct Scripts {
     pub windows: Vec<String>,
     /// The newest message in the open channel that they've been told of.
     heard: Option<(String, ChannelId, MessageId)>,
+    /// (Tests: another patience than [`PATIENCE`].)
+    patience: Option<Duration>,
 }
 
 impl Scripts {
@@ -305,7 +353,7 @@ impl Scripts {
         if self.to.is_none() {
             let Some(hands) = self.hands.clone().filter(|_| !self.on.is_empty()) else { return };
             let (to, from) = mpsc::channel();
-            let w = Watch { on: Vec::new(), timers: HashMap::new(), pings: HashMap::new(), notes: HashMap::new(), rests: HashMap::new(), hands, again: self.again.clone() };
+            let w = Watch { on: Vec::new(), timers: HashMap::new(), pings: HashMap::new(), notes: HashMap::new(), rests: HashMap::new(), hands, again: self.again.clone(), late: Vec::new(), patience: self.patience.unwrap_or(PATIENCE) };
             if std::thread::Builder::new().name("pyr-plugins".into()).spawn(move || watch(from, w)).is_ok() {
                 self.to = Some(to);
             }
@@ -453,7 +501,7 @@ impl Scripts {
                         s.wrong = Some(e);
                     }
                 } else {
-                    out.push(Outcome::Toast(format!("{name}: {e}"), true));
+                    out.push(Outcome::Refused(format!("{name}: {e}")));
                 }
                 return;
             }
@@ -724,6 +772,140 @@ mod tests {
         assert!(first - asked >= SOONEST, "it wakes no sooner than that");
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!((heard.0.lock().len(), next()), (PINGS as usize, Some(first)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One of those that come with Pyr's Library, as it is there, and what it says it uses.
+    fn ours(dir: &Path, id: &str) -> On {
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/made").join(id);
+        let m: Manifest = serde_json::from_slice(&std::fs::read(from.join("plugin.json")).unwrap()).unwrap();
+        on(dir, id, &m.name, &m.uses.iter().map(String::as_str).collect::<Vec<_>>(), &std::fs::read_to_string(from.join("main.js")).unwrap())
+    }
+
+    /// Remind me, as it's sent in: what's set rings once, also when Pyr was closed for a good while as it was due (it was dropped then: only a minute late, or never),
+    /// and one that's forgotten doesn't.
+    #[test]
+    fn remind_me_rings_for_what_was_due_while_pyr_was_closed() {
+        let dir = super::super::library::temp_dir("scripts-remind-me");
+        let heard = Arc::new(Heard::default());
+        let begin = || {
+            let mut s = Scripts::default();
+            s.hands(heard.clone());
+            s.turn_on(ours(&dir, "remind-me"));
+            s
+        };
+        let mut s = begin();
+        let place = Place { me: "Rae".into(), server: "Camp".into(), channel: "general".into() };
+        for typed in ["30 take the pizza out", "90 feed the cat"] {
+            s.ask("remind-me", Request::Command { name: "remind".into(), args: typed.into() }, From::Command(None), place.clone(), None);
+            let out = wait("it's set", || Some(s.step()).filter(|o| !o.is_empty()));
+            assert!(matches!(&out[..], [Outcome::Toast(t, false)] if t.starts_with("Remind me: I'll remind you ")), "{typed}");
+        }
+        let (timers, saves) = (dir.join("remind-me.timers.json"), dir.join("remind-me.saves.json"));
+        let kept = || serde_json::from_slice::<Vec<Timer>>(&std::fs::read(&timers).unwrap_or_default()).unwrap_or_default();
+        wait("both kept", || (kept().len() == 2).then_some(()));
+        // From a message's menu, and forgotten there again.
+        let first = kept()[0].clone();
+        assert!((first.at - pyr_proto::now_ms() - 30 * 60_000).abs() < 10_000, "{first:?}");
+        s.ask("remind-me", Request::Menu { id: "remind".into(), message: json!({ "id": 5, "from": "Mara", "text": "Game night" }) }, From::Menu(Pos2::ZERO), place.clone(), None);
+        wait("its box", || {
+            s.step();
+            s.open.as_ref().map(|_| ())
+        });
+        let forget = format!("forget-{}", first.carry["id"].as_str().unwrap());
+        s.ask("remind-me", Request::Did { id: "in-20".into(), value: Value::Null, values: json!({}) }, From::Box, place.clone(), None);
+        wait("three", || {
+            s.step();
+            (kept().len() == 3).then_some(())
+        });
+        s.ask("remind-me", Request::Did { id: forget, value: Value::Null, values: json!({}) }, From::Box, place, None);
+        wait("the pizza's forgotten", || {
+            s.step();
+            (kept().len() == 2).then_some(())
+        });
+        // Pyr's closed for an hour: the one from the menu was due forty minutes ago, the cat's half an hour from now.
+        drop(s);
+        let earlier = |v: &mut Value| v["at"] = json!(v["at"].as_i64().unwrap() - 3_600_000);
+        let mut t = serde_json::to_value(kept()).unwrap();
+        t.as_array_mut().unwrap().iter_mut().for_each(earlier);
+        std::fs::write(&timers, t.to_string()).unwrap();
+        let mut k: Value = serde_json::from_slice(&std::fs::read(&saves).unwrap()).unwrap();
+        k["set"].as_array_mut().unwrap().iter_mut().for_each(earlier);
+        std::fs::write(&saves, k.to_string()).unwrap();
+        assert!(heard.0.lock().is_empty());
+        let s = begin();
+        wait("it to ring", || (!heard.0.lock().is_empty()).then_some(()));
+        std::thread::sleep(Duration::from_millis(300));
+        let said = heard.0.lock().clone();
+        assert!(matches!(&said[..], [one] if one.starts_with("Remind me: Mara in general: Game night (")), "{said:?}");
+        wait("off the disk", || (kept().len() == 1).then_some(()));
+        assert_eq!(kept()[0].carry["text"], "feed the cat");
+        // And it's over: the next Pyr has nothing to say of it.
+        drop(s);
+        let _s = begin();
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(heard.0.lock().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Quiet hours, as it's sent in: within them a message makes no sound, and one that names me does; outside them, every one.
+    #[test]
+    fn quiet_hours_keeps_messages_quiet_and_lets_mentions_through() {
+        let dir = super::super::library::temp_dir("scripts-quiet-hours");
+        let hour = chrono::Timelike::hour(&chrono::Local::now()) as i32;
+        for (from, to, sounds) in [((hour + 23) % 24, (hour + 2) % 24, 1), ((hour + 2) % 24, (hour + 4) % 24, 2)] {
+            std::fs::write(dir.join("quiet-hours.saves.json"), json!({ "hours": { "from": from, "to": to, "mentions": true, "on": true } }).to_string()).unwrap();
+            let heard = Arc::new(Heard::default());
+            let mut s = Scripts::default();
+            s.hands(heard.clone());
+            s.turn_on(ours(&dir, "quiet-hours"));
+            let ping = s.pinged().unwrap();
+            assert!(ping(json!({ "from": "Gonz", "mention": false })) && ping(json!({ "from": "Gonz", "mention": true })));
+            wait("the last of them", || (heard.0.lock().len() == sounds).then_some(()));
+            std::thread::sleep(Duration::from_millis(150));
+            assert_eq!(heard.0.lock().len(), sounds, "from {from} to {to}, at {hour}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// What a script asks for as it starts is done like anything else it asks for; and what it sets each time it starts, it has once.
+    #[test]
+    fn what_a_script_asks_for_as_it_starts_is_done() {
+        let dir = super::super::library::temp_dir("scripts-first");
+        let heard = Arc::new(Heard::default());
+        let file = dir.join("tick.timers.json");
+        for _ in 0..3 {
+            let mut s = Scripts::default();
+            s.hands(heard.clone());
+            s.turn_on(on(&dir, "tick", "Tick", &["pings"], "pyr.ping('up'); pyr.toast('hello'); pyr.after(3600, 'tick'); pyr.after(0, 'soon'); pyr.on('soon', () => pyr.ping('soon'))"));
+            wait("all of it", || (heard.0.lock().len() == 3).then_some(()));
+            assert_eq!(std::mem::take(&mut *heard.0.lock()), ["Tick: up", "(Tick: hello)", "Tick: soon"]);
+            let kept: Vec<Timer> = wait("only its next", || serde_json::from_slice::<Vec<Timer>>(&std::fs::read(&file).ok()?).ok().filter(|k| k.len() == 1));
+            assert_eq!(kept[0].id, "tick");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One that takes longer over its answer than anybody waits is heard all the same; and what it's woken for is on the disk till it has been.
+    #[test]
+    fn a_late_answer_isnt_lost_and_nothings_off_the_disk_before_it() {
+        let dir = super::super::library::temp_dir("scripts-late");
+        let heard = Arc::new(Heard::default());
+        let file = dir.join("slow.timers.json");
+        std::fs::write(&file, json!([{ "at": 5, "id": "due", "carry": "the cat" }]).to_string()).unwrap();
+        let mut s = Scripts { patience: Some(Duration::ZERO), ..Default::default() };
+        s.hands(heard.clone());
+        s.turn_on(on(&dir, "slow", "Slow", &["pings"], "let x = 0; pyr.on('due', what => { for (let i = 0; i < 300_000; i++) x += i % 7; pyr.ping(what) })"));
+        let mut before = 0;
+        wait("it", || {
+            // (Asked for in this order: heard first, or it could be off the disk by then.)
+            let not_yet = heard.0.lock().is_empty();
+            before += usize::from(not_yet && file.exists());
+            (!not_yet).then_some(())
+        });
+        assert_eq!(*heard.0.lock(), ["Slow: the cat"]);
+        assert!(before > 0);
+        wait("off the disk", || (!file.exists()).then_some(()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

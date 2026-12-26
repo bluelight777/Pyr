@@ -35,11 +35,13 @@ pub struct Apps {
     pub open: Vec<OpenApp>,
     came: Arc<Mutex<Vec<(String, Result<Running, String>)>>>,
     disk: Disk,
+    /// Those that have been installed since the last frame: one of them that's open is the version before.
+    pub installed: Vec<String>,
 }
 
 impl Default for Apps {
     fn default() -> Apps {
-        Apps { open: Vec::new(), came: Arc::default(), disk: Disk::new() }
+        Apps { open: Vec::new(), came: Arc::default(), disk: Disk::new(), installed: Vec::new() }
     }
 }
 
@@ -54,6 +56,39 @@ impl Apps {
     pub fn get(&self, id: &str) -> Option<&OpenApp> {
         self.open.iter().find(|a| a.id == id)
     }
+}
+
+/// The call I'm in, for [`in_it_with`]: whether its server passes on what apps say, and what each of the others has open.
+struct Call {
+    can: bool,
+    open: Vec<(String, String)>,
+}
+
+fn call_of(st: &AppState, playing: impl FnOnce() -> Vec<(pyr_proto::control::SessionId, String)>) -> Option<Call> {
+    let s = st.server(&st.call.as_ref()?.server_key)?;
+    let who = |session| s.voice.get(&session).map(|v| s.member_name(&v.user_id));
+    Some(Call { can: s.has(pyr_proto::control::PLAY_FEATURE), open: playing().into_iter().filter_map(|(session, app)| Some((who(session)?, app))).collect() })
+}
+
+/// Who's in an app with me, in words, or why nobody is; and more about that, for whoever points at it. `called`: what it goes by to the others.
+fn in_it_with(called: &str, call: Option<Call>, with: &[String]) -> (String, &'static str) {
+    if !with.is_empty() {
+        return (format!("With {}", with.join(", ")), "");
+    }
+    let Some(call) = call else { return ("Join a call to play it together".into(), "") };
+    if !call.can {
+        return ("This server's Pyr is too old to play it together on".into(), "Whoever runs the server can update it.");
+    }
+    let its = |app: &str| app.split_once('@').map(|(n, _)| n.to_string());
+    let mut other: Vec<&str> = call.open.iter().filter(|(_, app)| app != called && its(app).is_some() && its(app) == its(called)).map(|(who, _)| who.as_str()).collect();
+    other.dedup();
+    let have = match other[..] {
+        [] => return ("Nobody else in the call has it open yet".into(), ""),
+        [one] => format!("{one} has another version of it open"),
+        [one, two] => format!("{one} and {two} have another version of it open"),
+        [one, ..] => format!("{one} and {} others have another version of it open", other.len() - 1),
+    };
+    (have, "You can play together once you all have the same one.")
 }
 
 impl PyrApp {
@@ -78,7 +113,7 @@ impl PyrApp {
 
     /// Opens one somebody's handed me, that isn't in the Library: what it saves is gone with it.
     pub(crate) fn try_made(&mut self, ctx: &egui::Context, st: &AppState, files: Vec<(String, Vec<u8>)>, manifest: Manifest) {
-        let id = format!("~{}", running::digest(&files));
+        let id = running::goes_by(&manifest.name, &files);
         if self.apps.get(&id).is_none() {
             if let Some((_, b)) = files.iter().find(|(p, _)| !p.is_empty() && *p == manifest.icon) {
                 self.plugins.icons.insert(format!("{MADE}{id}"), crate::plugins::pictures::Here::by_itself(b.clone()));
@@ -119,14 +154,34 @@ impl PyrApp {
         }
     }
 
+    /// Its new version's here: if the one before is open, that's closed and this one's opened, and Pyr goes on showing what it shows.
+    fn open_anew(&mut self, ctx: &egui::Context, st: &AppState, id: &str) {
+        if self.apps.get(id).is_none() {
+            return;
+        }
+        let shows = (self.ui.plugins_open, self.ui.home, self.plugins.program_page.clone());
+        self.close_made(id);
+        if let Err(e) = self.open_made(ctx, st, id) {
+            return self.no(e);
+        }
+        (self.ui.plugins_open, self.ui.home, self.plugins.program_page) = shows;
+    }
+
+    /// Pyr's going: the project that's open is closed, and every app that was made in the Studio, and what they've to write is on the disk before it's gone.
+    pub(crate) fn close_what_was_made(&mut self) {
+        self.studio.close();
+        for id in self.apps.open.iter().map(|a| a.id.clone()).collect::<Vec<_>>() {
+            self.close_made(&id);
+        }
+        super::last::write_all();
+    }
+
     /// Each frame: those that are open go on, whether their page is on the screen or not.
     pub(crate) fn apps_step(&mut self, ctx: &egui::Context, acts: &mut Vec<Act>) {
         let engine = self.engine.clone();
         let st = engine.state();
-        self.tries_step(ctx, &st);
-        if self.apps.open.is_empty() {
-            return;
-        }
+        self.tries_step(ctx, &st, acts);
+        // (Looked at first: the last one closed before it had come up went on running, with nobody to see it.)
         for (id, r) in std::mem::take(&mut *self.apps.came.lock()) {
             match (self.apps.open.iter_mut().find(|a| a.id == id), r) {
                 (Some(a), Ok(r)) => a.running = Some(r),
@@ -136,11 +191,15 @@ impl PyrApp {
                 (None, Err(_)) => {}
             }
         }
+        for id in std::mem::take(&mut self.apps.installed) {
+            self.open_anew(ctx, &st, &id);
+        }
+        if self.apps.open.is_empty() {
+            return;
+        }
         let around = super::around(&st);
         let page = self.plugins.program_page.clone().filter(|_| self.ui.plugins_open);
-        let front = !ctx.input(|i| i.viewport().minimized.unwrap_or(false));
-        #[cfg(windows)]
-        let front = front && !crate::tray::window_hidden();
+        let front = super::window_up(ctx);
         let mut asked = Vec::new();
         for a in &mut self.apps.open {
             let seen = front && page.as_deref().and_then(|p| p.strip_prefix(MADE)) == Some(a.id.as_str());
@@ -213,7 +272,8 @@ impl PyrApp {
             return;
         };
         let (name, author, together, trying) = (a.manifest.name.clone(), a.manifest.author.clone(), a.manifest.uses("together"), id.starts_with('~'));
-        let with: Vec<(String, bool)> = a.running.as_ref().map(|r| r.others().iter().map(|p| (p.name.clone(), p.host)).collect()).unwrap_or_default();
+        let with: Vec<String> = a.running.as_ref().map(|r| r.others().iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
+        let (words, why) = if together { in_it_with(&a.called, call_of(st, || self.engine.playing()), &with) } else { Default::default() };
         let (mut close, mut again) = (false, false);
         let covered = self.covers_apps(ctx, st);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::STAGE())).show(ctx, |ui| {
@@ -234,12 +294,10 @@ impl PyrApp {
                         again = crate::app::icon_button(ui, 28.0, "Start it again", false, |p, r, c| icons::refresh(p, r, c, 0.0)).clicked();
                         if together {
                             ui.add_space(6.0);
-                            let words = match &with[..] {
-                                [] if st.call.is_none() => "Join a call to play it together".to_string(),
-                                [] => "Nobody else in the call has it open yet".to_string(),
-                                all => format!("With {}", all.iter().map(|p| p.0.as_str()).collect::<Vec<_>>().join(", ")),
-                            };
-                            ui.label(RichText::new(words).size(13.0).color(if with.is_empty() { theme::DIM() } else { theme::BODY() }));
+                            let said = ui.label(RichText::new(&words).size(13.0).color(if with.is_empty() { theme::DIM() } else { theme::BODY() }));
+                            if !why.is_empty() {
+                                said.on_hover_text(why);
+                            }
                             let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
                             icons::people(ui.painter(), r, if with.is_empty() { theme::DIM() } else { theme::ONLINE() });
                         }
@@ -272,7 +330,7 @@ impl PyrApp {
                 None if !trying => {
                     self.close_made(id);
                     if let Err(e) = self.open_made(ctx, st, id) {
-                        self.toast(e, true);
+                        self.no(e);
                     }
                 }
                 None => {}
@@ -283,5 +341,32 @@ impl PyrApp {
     /// Whether something of Pyr's is over an app's page, and has the pointer and the keys.
     fn covers_apps(&self, ctx: &egui::Context, _st: &AppState) -> bool {
         self.ui.dialog.is_some() || self.ui.viewer.is_some() || self.studio.link.is_some() || egui::Popup::is_any_open(ctx) || self.plugins.scripts.open.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Nobody in it with me: it says why. (Someone with another version of it open was "nobody", and an old server too.)
+    #[test]
+    fn it_says_why_nobodys_in_it_with_me() {
+        let call = |can: bool, open: &[(&str, &str)]| Some(Call { can, open: open.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() });
+        let said = |call, with: &[&str]| in_it_with("trivia@1.1", call, &with.iter().map(|w| w.to_string()).collect::<Vec<_>>()).0;
+        assert_eq!(said(None, &[]), "Join a call to play it together");
+        assert_eq!(said(call(true, &[]), &[]), "Nobody else in the call has it open yet");
+        assert_eq!(said(call(true, &[("Mara", "polls@1.1"), ("Mara", "trivia-2@1.0")]), &[]), "Nobody else in the call has it open yet", "that's not it at all");
+        assert_eq!(said(call(true, &[("Mara", "trivia@1.0")]), &[]), "Mara has another version of it open");
+        assert_eq!(said(call(true, &[("Mara", "trivia@1.0"), ("Otto", "trivia@0.9")]), &[]), "Mara and Otto have another version of it open");
+        assert_eq!(said(call(true, &[("Mara", "trivia@1.0"), ("Otto", "trivia@0.9"), ("Ida", "trivia@1.0")]), &[]), "Mara and 2 others have another version of it open");
+        assert_eq!(said(call(true, &[("Mara", "trivia@1.1")]), &["Mara"]), "With Mara");
+        assert!(said(call(false, &[]), &[]).contains("too old"));
+        // One that isn't in the Library: whatever has its name is told apart from what's another thing.
+        let files = |s: &str| vec![("index.html".to_string(), s.as_bytes().to_vec())];
+        let (a, b, c) = (running::goes_by("Trivia Night", &files("1")), running::goes_by("trivia night ", &files("2")), running::goes_by("Polls", &files("1")));
+        let now = |mine: &str, theirs: &str| in_it_with(mine, call(true, &[("Mara", theirs)]), &[]).0;
+        assert!(now(&a, &b).starts_with("Mara has another") && now(&a, &c).starts_with("Nobody"));
+        assert!(!a.contains("rivia") && a.len() <= pyr_proto::play::MAX_APP && a != b);
+        assert_eq!(a, running::goes_by("Trivia Night", &files("1")));
     }
 }

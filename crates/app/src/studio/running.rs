@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use super::disk::Disk;
+use super::last;
 use crate::theme;
 use crate::webview::keys::{Keys, named};
 use crate::webview::{App, Do, Mouse, Said, Size, Web};
@@ -113,6 +114,7 @@ pub struct Running {
     pub errors: Vec<String>,
     pub log: Vec<String>,
     watched: bool,
+    looked_at: bool,
     kept: bool,
 }
 
@@ -144,6 +146,23 @@ fn theme_of(t: &[(&'static str, String)]) -> Value {
     Value::Object(t.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())
 }
 
+/// A picture of a page as a file.
+pub fn png([w, h]: [u32; 2], pixels: &[u8]) -> Option<Picture> {
+    let img = image::RgbaImage::from_raw(w, h, pixels.to_vec())?;
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+    Some(Picture { png, w, h })
+}
+
+/// Writes what it's saved.
+fn put(at: &std::path::Path, data: &str) {
+    let tmp = at.with_extension("new");
+    let put = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&tmp, data)).and_then(|()| std::fs::rename(&tmp, at));
+    if let Err(e) = put {
+        tracing::warn!("an app's saves couldn't be written: {e}");
+    }
+}
+
 /// What it had saved. (Read by whoever may wait for the disk, before it's started.)
 pub fn saved(at: &std::path::Path) -> Value {
     std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
@@ -155,6 +174,13 @@ pub fn digest(files: &[(String, Vec<u8>)]) -> String {
     all.sort();
     let each: String = all.iter().map(|(p, b)| format!("{p} {}\n", pyr_proto::release::sha256_hex(b))).collect();
     pyr_proto::release::sha256_hex(each.as_bytes())[..32].to_string()
+}
+
+/// What one that isn't in the Library goes by to the others in a call ([`pyr_engine::Engine::play_open`]): the same for the same files alone, and starting
+/// alike for whatever has the same name, so that who has another version of it open can be told. (What it's called stays here.)
+pub fn goes_by(name: &str, files: &[(String, Vec<u8>)]) -> String {
+    let name = pyr_proto::release::sha256_hex(format!("an app called {}", name.trim().to_lowercase()).as_bytes());
+    format!("~{}@{}", &name[..12], digest(files))
 }
 
 /// The script before anything of its own, that knows how things are.
@@ -223,6 +249,7 @@ impl Running {
             errors: Vec::new(),
             log: Vec::new(),
             watched: true,
+            looked_at: false,
             kept: false,
         }
     }
@@ -390,6 +417,11 @@ impl Running {
         let Some(v) = serde_json::from_str::<Value>(data).ok().filter(Value::is_object) else { return };
         self.saved = v;
         self.unwritten = Some(data.to_string());
+        // (Pyr may be gone before it's time to.)
+        if let Some(at) = self.saves.clone() {
+            let (data, name) = (data.to_string(), at.to_string_lossy().into_owned());
+            last::keep(&name, move || put(&at, &data));
+        }
     }
 
     /// Puts what it's saved on the disk, if it's time to (`now`: it is, it's closing).
@@ -399,13 +431,8 @@ impl Running {
         }
         let Some((at, data)) = self.saves.clone().zip(self.unwritten.take()) else { return };
         self.wrote = Some(Instant::now());
-        self.disk.does(move || {
-            let tmp = at.with_extension("new");
-            let put = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&tmp, data)).and_then(|()| std::fs::rename(&tmp, &at));
-            if let Err(e) = put {
-                tracing::warn!("an app's saves couldn't be written: {e}");
-            }
-        });
+        last::done(&at.to_string_lossy());
+        self.disk.does(move || put(&at, &data));
     }
 
     /// It's closing: what it has yet to save is saved first (a moment is waited for that, not by the window).
@@ -416,7 +443,9 @@ impl Running {
         }
         self.kept = false;
         self.tell("keep", &Value::Null);
+        let busy = super::disk::at_work();
         let _ = std::thread::Builder::new().name("pyr-app-closing".into()).spawn(move || {
+            let _busy = busy;
             let t = Instant::now();
             while !self.kept && self.over.is_none() && t.elapsed() < Duration::from_millis(600) {
                 std::thread::sleep(Duration::from_millis(5));
@@ -440,12 +469,21 @@ impl Running {
         self.over.is_some() || (self.ready && self.began.elapsed() > Duration::from_millis(900)) || self.began.elapsed() > Duration::from_secs(12)
     }
 
-    pub fn picture(&self) -> Option<Picture> {
-        let ([w, h], pixels) = self.web.pixels()?;
-        let img = image::RgbaImage::from_raw(w, h, pixels.to_vec())?;
-        let mut png = Vec::new();
-        image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
-        Some(Picture { png, w, h })
+    /// Its last picture, as it is ([`png`] makes a file of it, which takes a while: not with anything held that the window waits for).
+    pub fn pixels(&self) -> Option<([u32; 2], std::sync::Arc<Vec<u8>>)> {
+        self.web.pixels()
+    }
+
+    /// Somebody who isn't at the window is to have a look at it (`on`), or has had it: it's drawn meanwhile, whoever else can see it. How many pictures of it
+    /// there have been.
+    pub fn looked_at(&mut self, on: bool) -> u64 {
+        self.looked_at = on;
+        self.web.does(Do::Watched(on || self.watched));
+        self.web.pictures()
+    }
+
+    pub fn pictures(&self) -> u64 {
+        self.web.pictures()
     }
 
     /// A press at a place in its picture, and keys by their names, as an AI tries it.
@@ -470,7 +508,7 @@ impl Running {
     /// Whether anyone can see it.
     pub fn watched(&mut self, on: bool) {
         if std::mem::replace(&mut self.watched, on) != on {
-            self.web.does(Do::Watched(on));
+            self.web.does(Do::Watched(on || self.looked_at));
         }
     }
 

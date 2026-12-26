@@ -494,18 +494,49 @@ impl Project {
         Project { dir: self.backs().join(at.to_string()), ..self.clone() }.all()
     }
 
-    /// Puts it back as it was kept last, and that way back is used up: the one before is next. False when there's none.
+    /// Where it's kept as it was before it was last put back.
+    fn aside(&self) -> Project {
+        Project { dir: self.dir.with_extension("aside"), ..self.clone() }
+    }
+
+    /// Whether it's been put back, and can be as it was before that again.
+    pub fn can_go_on(&self) -> bool {
+        self.aside().dir.is_dir()
+    }
+
+    /// Makes it just these files, and keeps what it was aside (`on`).
+    fn becomes(&self, now: &[(String, Vec<u8>)], was: &[(String, Vec<u8>)]) -> Result<()> {
+        let aside = self.aside();
+        let _ = std::fs::remove_dir_all(&aside.dir);
+        std::fs::create_dir_all(&aside.dir).with_context(|| format!("couldn't make {}", aside.dir.display()))?;
+        for (path, bytes) in now {
+            aside.write(path, bytes)?;
+        }
+        for (path, _) in now.iter().filter(|(p, _)| !was.iter().any(|(w, _)| w == p) && p != self.sort.manifest()) {
+            self.remove(path)?;
+        }
+        for (path, bytes) in was {
+            self.write(path, bytes)?;
+        }
+        Ok(())
+    }
+
+    /// Puts it as it was before it was last put back. (What it is now's kept in its place: from one to the other and back, as often as anybody likes.)
+    pub fn on(&self) -> Result<bool> {
+        if !self.can_go_on() {
+            return Ok(false);
+        }
+        self.becomes(&self.all()?, &self.aside().all()?)?;
+        Ok(true)
+    }
+
+    /// Puts it back as it was kept last, and that way back is used up: the one before is next. False when there's none. (What was there by then can be had again: `on`.)
     pub fn back(&self) -> Result<bool> {
         let now = self.all()?;
         while let Some(at) = self.ways_back().last().copied() {
             let was = self.kept(at)?;
             if was != now {
-                for (path, _) in now.iter().filter(|(p, _)| !was.iter().any(|(w, _)| w == p) && p != self.sort.manifest()) {
-                    self.remove(path)?;
-                }
-                for (path, bytes) in &was {
-                    self.write(path, bytes)?;
-                }
+                self.becomes(&now, &was)?;
             }
             let _ = std::fs::remove_dir_all(self.backs().join(at.to_string()));
             if was != now {
@@ -518,7 +549,10 @@ impl Project {
     /// Takes it off the PC, everything that was kept of it too.
     pub fn delete(self) -> Result<()> {
         std::fs::remove_dir_all(&self.dir).with_context(|| format!("couldn't take {} away", self.dir.display()))?;
-        let _ = std::fs::remove_dir_all(self.backs());
+        for more in ["back", "aside", "send"] {
+            let _ = std::fs::remove_dir_all(self.dir.with_extension(more));
+        }
+        let _ = std::fs::remove_file(self.dir.with_extension("saves.json"));
         let _ = std::fs::remove_file(self.about_at());
         Ok(())
     }

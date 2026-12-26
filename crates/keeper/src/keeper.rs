@@ -93,8 +93,21 @@ pub struct State {
 /// dealt in Pyr Casino: 0.13.25).
 pub const PYR_DOES_ITSELF: &[&str] = &["domino-cubano"];
 
-/// Why something a person said yes to is held all the same (`Keeper::put_up_approved`).
-const APPROVED_BUT: &str = "approved, but it can't be put up: ";
+/// How the note starts on one that was approved and can't be put up as it is (`Store::approved_made` leaves those out).
+const APPROVED_BUT: &str = "Approved, but it can't be put up: ";
+
+/// Why one that was approved can't be put up, where it's something about the thing itself: trying it again as it is won't help.
+/// (What else can stop one is gone by another time.)
+#[derive(Debug)]
+struct Itself(String);
+
+impl std::fmt::Display for Itself {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Itself {}
 
 /// Takes the programs Pyr does itself off a list; whether there were any.
 fn without_pyrs_own(lib: &mut Library) -> bool {
@@ -125,9 +138,15 @@ fn merge_into(into: &mut Library, unlisted: &[String], lib: Library) {
             None => into.plugins.push(e),
         }
     }
-    for e in lib.made {
-        if !unlisted.contains(&format!("made:{}", e.id)) {
-            list_made(&mut into.made, e);
+    let mut done: Vec<&str> = Vec::new();
+    for e in &lib.made {
+        if unlisted.contains(&format!("made:{}", e.id)) || done.contains(&e.id.as_str()) {
+            continue;
+        }
+        done.push(&e.id);
+        // (Its versions the oldest first, as they were put up, as with skins below.)
+        for e in lib.made.iter().rev().filter(|m| m.id == e.id) {
+            list_made(&mut into.made, e.clone());
         }
     }
     let mut done: Vec<&str> = Vec::new();
@@ -349,24 +368,26 @@ impl<'a> Keeper<'a> {
     /// Puts up what Firelit Games said yes to of what's made in the Studio. How many it was.
     fn put_up_approved(&mut self) -> Result<usize> {
         let mut done = 0;
-        for id in self.store.approved_made()? {
-            // (One that waited for a person has had one now. One that was approved and couldn't be put up stays as it is.)
-            if self.state.held.get(&id).is_some_and(|w| w.starts_with(APPROVED_BUT)) {
-                continue;
-            }
+        for id in self.store.approved_made(APPROVED_BUT)? {
             let Some(sub) = self.store.get(id)? else { continue };
             match self.approved(&sub) {
                 Ok(()) => {
+                    // (One that waited for a person has had one now.)
                     self.state.held.remove(&id);
                     self.store.set_status(id, "listed", "It's in the Pyr Library.")?;
                     self.log(&sub, "listed", "approved in Pyr");
                     info!(id, name = %sub.name, version = %sub.version, "listed, as approved");
                 }
+                Err(e) if e.downcast_ref::<Itself>().is_none() => {
+                    // (A full disk, the list not going up: it's tried again at the next pass, from what's really up.)
+                    warn!(id, name = %sub.name, "approved, and it couldn't be put up yet: {e:#}");
+                    self.reload();
+                    continue;
+                }
                 Err(why) => {
                     let why = format!("{why:#}");
                     warn!(id, name = %sub.name, "approved, but it can't be listed: {why}");
-                    self.store.set_note(id, &format!("Approved, but it can't be put up: {why}"))?;
-                    self.state.held.insert(id, format!("{APPROVED_BUT}{why}"));
+                    self.store.set_note(id, &format!("{APPROVED_BUT}{why}"))?;
                     self.log(&sub, "held", &why);
                 }
             }
@@ -386,9 +407,18 @@ impl<'a> Keeper<'a> {
 
     /// One that was approved: a new version of what's listed, or a first one under a name nobody has.
     fn approved(&mut self, sub: &Sub) -> Result<()> {
-        let files = sub.decoded().context("its files don't decode")?;
+        let files = sub.decoded().ok_or_else(|| Itself("its files don't decode".into()))?;
         let r = made::check(&files);
-        anyhow::ensure!(r.ok(), "it isn't right: {}", r.problems.join(" "));
+        if !r.ok() {
+            return Err(Itself(format!("it isn't right: {}", r.problems.join(" "))).into());
+        }
+        // (It went up, and the Keeper stopped before it could say so.)
+        let version = r.manifest.version.trim();
+        if let Some(id) = self.state.links.get(&sub.id).and_then(|l| l.strip_prefix("made:")).map(str::to_string)
+            && self.made_list().made.iter().any(|m| m.id == id && m.version() == version)
+        {
+            return Ok(());
+        }
         let before = match self.store.listed_ancestor(sub.id)? {
             Some(l) => self.entry_for(&l).and_then(|l| l.strip_prefix("made:").map(str::to_string)),
             None => None,
@@ -397,7 +427,9 @@ impl<'a> Keeper<'a> {
         let named = |l: &Library, but: Option<&str>| {
             l.made.iter().any(|m| m.name().to_lowercase() == name && Some(m.id.as_str()) != but) || l.plugins.iter().any(|p| p.name.trim().to_lowercase() == name)
         };
-        anyhow::ensure!(!named(&self.state.library, before.as_deref()) && !self.state.library2.as_ref().is_some_and(|l| named(l, before.as_deref())), "there's one called {} already", r.manifest.name.trim());
+        if named(&self.state.library, before.as_deref()) || self.state.library2.as_ref().is_some_and(|l| named(l, before.as_deref())) {
+            return Err(Itself(format!("there's one called {} already", r.manifest.name.trim())).into());
+        }
         let id = match before {
             Some(id) => id,
             None => self.free_id(&name, r.what)?,
@@ -414,23 +446,25 @@ impl<'a> Keeper<'a> {
             let has = |l: &Library| l.find(id).is_some() || l.made.iter().any(|m| m.id == id);
             has(&self.state.library) || self.state.library2.as_ref().is_some_and(has) || self.state.unlisted.iter().any(|u| u == id || u.strip_prefix("made:") == Some(id)) || PYR_DOES_ITSELF.contains(&id)
         };
-        (1..100).map(|n| if n == 1 { slug.clone() } else { format!("{slug}-{n}") }).find(|id| library::valid_id(id) && !taken(id)).context("there's no id for it")
+        (1..100).map(|n| if n == 1 { slug.clone() } else { format!("{slug}-{n}") }).find(|id| library::valid_id(id) && !taken(id)).ok_or_else(|| Itself("there's no id for it".into()).into())
     }
 
     fn put_up_made(&mut self, sub: &Sub, id: String, r: &made::Report, files: &[(String, Vec<u8>)], review: String) -> Result<()> {
         let version = r.manifest.version.trim().to_string();
-        if let Some(m) = self.made_list().made.iter().find(|m| m.id == id) {
-            anyhow::ensure!(pyr_proto::release::newer(&version, m.version()), "its version ({version}) isn't newer than the listed one ({})", m.version());
+        if let Some(m) = self.made_list().made.iter().find(|m| m.id == id)
+            && !pyr_proto::release::newer(&version, m.version())
+        {
+            return Err(Itself(format!("its version ({version}) isn't newer than the listed one ({})", m.version())).into());
         }
         let dir = format!("{id}/{version}");
         let list = files.iter().map(|(rel, b)| self.put_file(&dir, rel, b)).collect::<Result<Vec<File>>>()?;
         // (The first Pyr that runs them is the first that knows of them at all.)
         let e = MadeEntry { id: id.clone(), what: r.what, manifest: r.manifest.clone(), description: String::new(), files: list, review, updated: now(), needs: String::new() };
-        e.check().map_err(anyhow::Error::msg)?;
+        e.check().map_err(Itself)?;
         list_made(&mut self.made_list().made, e);
-        self.publish()?;
+        // (Written down as it's put up: see `approved`.)
         self.state.links.insert(sub.id, format!("made:{id}"));
-        Ok(())
+        self.publish()
     }
 
     /// The Library entry a listed submission is, by link or (the first time) by name and kind.

@@ -87,21 +87,26 @@ impl PyrApp {
         });
     }
 
-    /// Each frame: they have who makes their sounds, a say in pings while one of them wants it, and what's new in the open
-    /// channel; and what's open of theirs is drawn.
-    pub(crate) fn plugins_at_work(&mut self, ctx: &egui::Context, st: &AppState) {
-        if self.plugins.scripts.on.is_empty() && !self.pings_heard {
-            if !self.hands_given {
-                self.hands_given = true;
-                self.plugins.scripts.hands(Arc::new(ForThem { engine: self.engine.clone(), ctx: ctx.clone() }));
-            }
-            return;
+    /// Each frame, before anything's asked of them, and with the window away too: they have who makes their sounds and says what they've to say from before the first
+    /// of them starts, and a say in pings while one of them wants it. (It was only on Pyr's full pages, and only with none of them on yet: a Pyr that opened in
+    /// the tray or folded rang no reminder.)
+    pub(crate) fn plugins_hear(&mut self, ctx: &egui::Context) {
+        if !self.hands_given {
+            self.hands_given = true;
+            self.plugins.scripts.hands(Arc::new(ForThem { engine: self.engine.clone(), ctx: ctx.clone() }));
         }
         let hears = self.plugins.scripts.hears_pings();
         if hears != self.pings_heard {
             self.pings_heard = hears;
             let to = self.plugins.scripts.pinged().filter(|_| hears);
             *self.engine.shared.ping_to.lock() = to.map(|f| Box::new(f) as Box<dyn Fn(Value) -> bool + Send + Sync>);
+        }
+    }
+
+    /// Each of the window's frames, on any page and folded too: they're told what's new in the open channel, and what's open of theirs is drawn.
+    pub(crate) fn plugins_at_work(&mut self, ctx: &egui::Context, st: &AppState) {
+        if self.plugins.scripts.on.is_empty() {
+            return;
         }
         let (place, here) = self.addon_place(st);
         if let Some((key, channel)) = &here
@@ -252,13 +257,17 @@ impl PyrApp {
             egui::Window::new(RichText::new(name).font(theme::bold_font(15.0)))
                 .id(egui::Id::new(("plugin-window", &id)))
                 .open(&mut open)
-                .resizable(false)
-                .default_width(320.0)
+                .resizable([true, false])
+                .default_width(300.0)
+                .min_width(220.0)
                 .default_pos(pos2(ctx.content_rect().right() - 380.0, 90.0))
                 .frame(egui::Frame::window(&ctx.style()).fill(theme::SIDE()).inner_margin(14))
                 .show(ctx, |ui| {
-                    ui.set_width(300.0);
-                    self.plugin_panel(ui, &id, "window", place, here.clone());
+                    // (As tall as what's in it, up to what Pyr's window has room for: a long one's end couldn't be reached.)
+                    egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 170.0).max(120.0)).auto_shrink([false, true]).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        self.plugin_panel(ui, &id, "window", place, here.clone());
+                    });
                 });
             if !open {
                 self.plugins.scripts.windows.retain(|w| *w != id);

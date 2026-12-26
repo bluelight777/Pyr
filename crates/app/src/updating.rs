@@ -314,6 +314,7 @@ impl PyrApp {
     /// call (saved first), and the one-copy lock.
     pub(crate) fn leave_for_update(&mut self) {
         self.ui.gif_sizes.save(true);
+        self.close_what_was_made();
         self.keep_desk_place();
         crate::tray::prepare_exit();
         self.engine.shutdown();

@@ -624,6 +624,7 @@ pub struct UiState {
     pub toasts_dismissed: HashSet<u64>,
     /// Notices to show once the frame has let go of the state (see `PyrApp::toast`).
     pub toasts_waiting: Vec<(String, bool)>,
+    pub noes_waiting: Vec<String>,
     /// A bug report's text from when Send was clicked until it has gone (a report that
     /// doesn't go is never lost), and the last finished send acted on.
     pub bug_draft: Option<(String, String, bool)>,
@@ -1301,7 +1302,7 @@ impl PyrApp {
                 let engine = self.engine.clone();
                 let r = self.open_made(ctx, &engine.state(), &id);
                 if let Err(e) = r {
-                    self.toast(e, true);
+                    self.no(e);
                 }
             }
             Act::AddonCommand { addon, name, args, key, channel, reply_to } => {
@@ -1556,12 +1557,20 @@ impl PyrApp {
         self.ui.toasts_waiting.push((text.into(), error));
     }
 
+    /// Something asked for that can't be done, and why (`AppState::refused`): shown as an error is, and it's nobody's fault, so nobody's told of it.
+    pub(crate) fn no(&mut self, why: impl Into<String>) {
+        self.ui.noes_waiting.push(why.into());
+    }
+
     /// The notices waiting (see `toast`), shown now: never while the frame reads the state.
     fn show_waiting_toasts(&mut self) {
-        if self.ui.toasts_waiting.is_empty() {
+        if self.ui.toasts_waiting.is_empty() && self.ui.noes_waiting.is_empty() {
             return;
         }
         let mut st = self.engine.shared.state.write();
+        for why in self.ui.noes_waiting.drain(..) {
+            st.refused(why);
+        }
         for (text, error) in self.ui.toasts_waiting.drain(..) {
             st.toast(text, error);
         }
@@ -1983,6 +1992,7 @@ impl eframe::App for PyrApp {
         self.studio_step(ctx, &mut acts);
         self.apps_step(ctx, &mut acts);
         // What plugins handed back: add-ons' messages to send, notices.
+        self.plugins_hear(ctx);
         for o in self.plugins.step() {
             match o {
                 crate::plugins::Outcome::Send { key, channel, text, reply_to } => acts.push(Act::Send { key, channel, text, reply_to, files: Vec::new(), cards: None }),
@@ -2346,10 +2356,7 @@ impl eframe::App for PyrApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.ui.gif_sizes.save(true);
         self.tube = None;
-        self.studio.close();
-        for id in self.apps.open.iter().map(|a| a.id.clone()).collect::<Vec<_>>() {
-            self.close_made(&id);
-        }
+        self.close_what_was_made();
         self.plugins.programs.close_all();
         self.keep_desk_place();
         self.place.leave();

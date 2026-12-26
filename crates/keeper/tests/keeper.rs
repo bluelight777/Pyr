@@ -511,5 +511,96 @@ fn whats_made_in_the_studio_goes_up_once_its_approved() {
     assert_eq!(k.unlist("polls").unwrap(), "Polls");
     k.pass().unwrap();
     assert!(list().find_made("polls").is_none() && list().find_made("chimbrowser-2").is_some());
+    // The other one of its name had been said no to for that: it isn't tried over and over, and said yes to again, it goes up.
+    assert_eq!((k.pass().unwrap(), status(&db, same).0), (0, SubmissionStatus::Approved));
+    db.set_submission_status(same, SubmissionStatus::Approved, "The name's free now.").unwrap();
+    k.pass().unwrap();
+    assert_eq!((status(&db, same).0, list().find_made("polls-2").map(|m| m.version().to_string())), (SubmissionStatus::Listed, Some("9.0".into())), "{:?}", status(&db, same));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What stops one from going up that has nothing to do with it (a full disk, a folder that can't be written to) is gone by
+/// another time: it's tried again at every pass, its sender told nothing of it, and it's up once it can be.
+#[test]
+fn one_that_couldnt_be_put_up_yet_is_tried_again() {
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-again-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let web = cfg.web_library.clone();
+    let mara = Identity::generate().user_id();
+    let claude = FakeClaude { answer: RefCell::new(vec![]), seen: RefCell::new(vec![]) };
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    let dice = |v: &str| src(&[("plugin.json", format!(r#"{{"name":"Coin","version":"{v}","summary":"Heads or tails.","uses":["commands"]}}"#).as_bytes()), ("main.js", b"pyr.command('coin', 'Flips one', () => 'Heads')")]);
+    let polls = submit(&db, &mara, "Polls", "plugin", "1.0", 0, polls("1.0", r#""commands""#, ""));
+    let coin = submit(&db, &mara, "Coin", "plugin", "1.0", 0, dice("1.0"));
+    for id in [polls, coin] {
+        db.set_submission_status(id, SubmissionStatus::Approved, "Nice.").unwrap();
+    }
+    // Where its files go there's something in the way.
+    std::fs::create_dir_all(web.join("files")).unwrap();
+    std::fs::write(web.join("files/polls"), b"in the way").unwrap();
+    let list = || library::open(&std::fs::read_to_string(web.join("index3.json")).unwrap(), &release.user_id()).unwrap();
+    for _ in 0..2 {
+        k.pass().unwrap();
+        assert_eq!(status(&db, polls), (SubmissionStatus::Approved, "Nice.".to_string()), "nothing's said of what isn't its fault");
+        assert_eq!(status(&db, coin).0, SubmissionStatus::Listed, "the others aren't held up");
+        assert_eq!(list().made.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["coin"]);
+    }
+    std::fs::remove_file(web.join("files/polls")).unwrap();
+    assert_eq!(k.pass().unwrap(), 1);
+    assert_eq!((status(&db, polls).0, list().find_made("polls").is_some()), (SubmissionStatus::Listed, true));
+    // It's up, and the Keeper stopped before it had said so: it says so the next time.
+    db.set_submission_status(polls, SubmissionStatus::Approved, "Nice.").unwrap();
+    k.pass().unwrap();
+    assert_eq!(status(&db, polls), (SubmissionStatus::Listed, "It's in the Pyr Library.".to_string()));
+    assert_eq!(list().made.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A list Firelit Games signed is taken in with every version that's in it: the newest, and the one the Pyrs too old for that
+/// have beside it. What's made in the Studio is only in the list the new key's Pyrs read.
+#[test]
+fn a_list_taken_in_keeps_the_version_older_pyrs_have() {
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-older-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, mut cfg) = setup(&dir, &release);
+    let release2 = Identity::generate();
+    let keeper = Keeper::load_key(&cfg.key_file).unwrap().user_id();
+    std::fs::write(dir.join("cert2.json"), serde_json::to_string(&library::certify(&release2, &keeper, i64::MAX / 4)).unwrap()).unwrap();
+    cfg.release_key2 = release2.user_id();
+    cfg.cert2_file = Some(dir.join("cert2.json"));
+    let web = cfg.web_library.clone();
+    let claude = FakeClaude { answer: RefCell::new(vec![]), seen: RefCell::new(vec![]) };
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    let made = |version: &str, needs: &str| -> library::MadeEntry {
+        let file = |path: &str| serde_json::json!({"path": path, "url": format!("files/trivia/{version}/{path}"), "sha256": pyr_proto::release::sha256_hex(path.as_bytes()), "size": 3});
+        serde_json::from_value(serde_json::json!({
+            "id": "trivia", "what": "app", "manifest": {"name": "Trivia", "version": version}, "needs": needs,
+            "files": [file("app.json"), file("index.html")],
+        }))
+        .unwrap()
+    };
+    let lib = Library { issued: 300, expires: i64::MAX / 2, made: vec![made("2.0", "99.0.0"), made("1.0", "")], ..Default::default() };
+    let signed = serde_json::to_string(&library::sign(&release2, &lib)).unwrap();
+    for _ in 0..2 {
+        k.import(&signed).unwrap();
+        let text = std::fs::read_to_string(web.join("index4.json")).unwrap();
+        let whole = library::open_whole(&text, &release2.user_id()).unwrap();
+        assert_eq!(whole.made.iter().map(|m| (m.version(), m.needs.as_str())).collect::<Vec<_>>(), [("2.0", "99.0.0"), ("1.0", "")]);
+        assert_eq!(library::open(&text, &release2.user_id()).unwrap().find_made("trivia").map(|m| m.version()), Some("1.0"), "what this Pyr can run");
+    }
+    // One that's sent in goes up there too, and not in the list Pyrs from before the Studio read.
+    let mara = Identity::generate().user_id();
+    let id = submit(&db, &mara, "Polls", "plugin", "1.0", 0, polls("1.0", r#""commands""#, ""));
+    db.set_submission_status(id, SubmissionStatus::Approved, "").unwrap();
+    k.pass().unwrap();
+    assert_eq!(status(&db, id).0, SubmissionStatus::Listed, "{:?}", status(&db, id));
+    assert!(library::open(&std::fs::read_to_string(web.join("index4.json")).unwrap(), &release2.user_id()).unwrap().find_made("polls").is_some());
+    let three: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(web.join("index3.json")).unwrap()).unwrap();
+    assert!(!three["index"].as_str().unwrap().contains("polls"));
     let _ = std::fs::remove_dir_all(&dir);
 }

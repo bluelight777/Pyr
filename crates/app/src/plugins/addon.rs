@@ -230,6 +230,8 @@ struct Job {
 pub struct AddOn {
     pub info: AddonInfo,
     jobs: mpsc::Sender<Job>,
+    /// See [`AddOn::first`].
+    first: Arc<Mutex<Option<Response>>>,
 }
 
 struct Running {
@@ -244,6 +246,8 @@ struct Running {
     zones: Option<Value>,
     /// It's a script's engine: stopped by the clock, and it does only what it says it uses.
     script: Option<Vec<String>>,
+    /// What a script asked for as it started.
+    first: Option<Response>,
 }
 
 /// Starts what an add-on is made of: a module, or a script in the engine that's Pyr's own (made ready once, for all of them).
@@ -270,7 +274,10 @@ fn begin(code: &Code, data_path: Option<PathBuf>) -> Result<Running, String> {
             Some(at) if !e.contains(&at) => format!("{e} ({at})"),
             _ => e,
         }),
-        None => Ok(r),
+        None => {
+            r.first = Some(a);
+            Ok(r)
+        }
     }
 }
 
@@ -391,7 +398,7 @@ fn instance(engine: &Engine, module: &Module, data_path: Option<PathBuf>) -> Res
         .and_then(|p| std::fs::read(p).ok())
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or(Value::Null);
-    Ok(Running { store, memory, alloc, free, call, data, data_path, zones: None, script: None })
+    Ok(Running { store, memory, alloc, free, call, data, data_path, zones: None, script: None, first: None })
 }
 
 fn clip(s: &mut String, max: usize) {
@@ -633,13 +640,16 @@ impl AddOn {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         // Why it stopped, once it has (it answers nothing after that).
         let stop: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let first: Arc<Mutex<Option<Response>>> = Arc::default();
+        let its_first = first.clone();
         std::thread::Builder::new()
             .name(format!("pyr-addon-{id}"))
             .stack_size(8 << 20)
             .spawn(move || {
                 let kept = data_path.clone();
                 let mut running = match begin(&code, data_path) {
-                    Ok(r) => {
+                    Ok(mut r) => {
+                        *its_first.lock() = r.first.take();
                         let _ = ready_tx.send(Ok(()));
                         r
                     }
@@ -665,7 +675,10 @@ impl AddOn {
                         let anew = code.as_ref().filter(|_| fell.len() <= AGAIN).and_then(|c| begin(c, kept.clone()).ok());
                         tracing::warn!("add-on {}: {e}", if anew.is_some() { "started again" } else { "stopped" });
                         match anew {
-                            Some(a) => running = a,
+                            Some(mut a) => {
+                                *its_first.lock() = a.first.take();
+                                running = a;
+                            }
                             None => *stop.lock() = Some(e.clone()),
                         }
                     }
@@ -675,7 +688,7 @@ impl AddOn {
             })
             .map_err(|e| e.to_string())?;
         ready_rx.recv_timeout(Duration::from_secs(20)).map_err(|_| "the add-on didn't start in time".to_string())??;
-        let mut addon = AddOn { info: AddonInfo::default(), jobs };
+        let mut addon = AddOn { info: AddonInfo::default(), jobs, first };
         let info = addon
             .ask(Request::Info, Place::default())
             .recv_timeout(Duration::from_secs(20))
@@ -691,6 +704,12 @@ impl AddOn {
             let _ = reply.send(Err("the add-on isn't running".into()));
         }
         rx
+    }
+
+    /// What a script asked for as it started, to whoever asks for that first: nobody had asked it anything, so it's nobody's answer. (Its timers, its pings and
+    /// what it wrote in its console then were dropped.)
+    pub fn first(&self) -> Option<Response> {
+        self.first.lock().take()
     }
 
     pub fn has_command(&self, name: &str) -> bool {
@@ -837,6 +856,15 @@ mod tests {
         assert!(kept(&["commands"], "button").say.is_none());
     }
 
+    /// The engine there is has `prelude.js` in it as that is here: it's built apart (`script/build.sh`), and a change to the one without the other did nothing.
+    #[test]
+    fn the_engine_has_the_words_that_are_here() {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(RUNNER), &mut bytes).unwrap();
+        let ours = include_bytes!("script/prelude.js");
+        assert!(bytes.windows(ours.len()).any(|w| w == ours), "prelude.js has changed: run script/build.sh");
+    }
+
     /// A plugin's script says what it adds, answers what it's asked, and keeps what it saves.
     #[test]
     fn a_script_answers_as_an_add_on_does() {
@@ -850,8 +878,12 @@ mod tests {
             pyr.on('due', c => pyr.ping(`It's time: ${c.id}`));
             pyr.on('ping', p => { if (!p.mention) pyr.hold() });
             pyr.panel('side', async () => { await null; return [pyr.bar('Friday', 7, 10), pyr.dim(`${pyr.saved.rolls || 0} rolls`)] });
+            console.log('ready'); pyr.after(60, 'tick'); pyr.say('hello');
         "#;
         let a = script(source, Some(data.clone())).unwrap();
+        let first = a.first().unwrap();
+        assert_eq!((first.log[0].text.as_str(), first.timers[0].id.as_str(), first.say.is_none()), ("ready", "tick", true), "what it asked for as it started");
+        assert!(a.first().is_none(), "once");
         assert_eq!((a.info.name.as_str(), a.info.commands[0].name.as_str(), a.info.buttons[0].tip.as_str(), a.info.menus[0].words.as_str(), a.info.panels.as_slice()), ("Polls", "roll", "Start a poll", "Remind me later", &["side".to_string()][..]));
         let place = Place { me: "Rae".into(), server: "Camp".into(), channel: "General".into() };
         let r = wait(a.ask(Request::Command { name: "roll".into(), args: "2d6".into() }, place.clone())).unwrap();

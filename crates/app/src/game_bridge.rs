@@ -352,6 +352,7 @@ impl PyrApp {
 
     /// A plugin finished installing: a game someone invited me to opens in their room.
     pub(crate) fn plugin_installed(&mut self, id: &str, acts: &mut Vec<Act>) {
+        self.apps.installed.extend(id.strip_prefix(crate::plugins::MADE).map(String::from));
         if let Some((game, room)) = self.ui.pending_play.clone() {
             if game == id && !self.ui.program_updates.iter().any(|u| u.id == id) {
                 self.ui.pending_play = None;

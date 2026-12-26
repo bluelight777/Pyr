@@ -51,6 +51,12 @@ pub fn stands(st: &AppState, sent: Option<i64>) -> Stands {
     }
 }
 
+/// What Firelit Games wrote about it to me: why it was sent back, or what it's waiting for.
+pub fn told(st: &AppState, sent: Option<i64>) -> Option<&str> {
+    let e = st.my_submissions.as_ref()?.as_ref().ok()?.iter().find(|e| Some(e.id) == sent)?;
+    (e.status != SubmissionStatus::Listed).then_some(e.note.trim()).filter(|n| !n.is_empty())
+}
+
 pub fn sort_icon(p: &Painter, r: Rect, sort: Sort) {
     match sort {
         Sort::App => icons::window(p, r, theme::EMBER()),

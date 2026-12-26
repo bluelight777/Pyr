@@ -86,7 +86,9 @@ pyr.on('post', (_, { question, answers }) => {
 | `saves` | `pyr.saved`, kept on this PC (64 KB) |
 
 `pyr.at(time, "name", carry)` and `pyr.after(seconds, "name", carry)` ring later, also if Pyr was closed in between:
-`pyr.on("name", carry => …)` hears it. `pyr.cancel("name")` takes it back. `new Date(pyr.now)` is this PC's own time of day.
+`pyr.on("name", carry => …)` hears it. `pyr.cancel("name")` takes it back. There can be 20 at a time, several of one name too;
+one that's set as the script starts takes the place of any it had under that name, so a clock that's started there runs once.
+`new Date(pyr.now)` is this PC's own time of day.
 
 `pyr.open("window")` opens its window, if its panel is one. `pyr.close()` closes what's open of it.
 

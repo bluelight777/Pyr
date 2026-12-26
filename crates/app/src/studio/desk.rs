@@ -9,7 +9,7 @@ use pyr_engine::state::AppState;
 use pyr_engine::studio::{Sort, Who};
 use pyr_proto::made::{self, CANS, What};
 
-use super::pages::{pill, sort_icon, stands};
+use super::pages::{Stands, pill, sort_icon, stands, told};
 use super::running::Asked;
 use super::stage::Stage;
 use super::{Side, code};
@@ -80,7 +80,7 @@ impl PyrApp {
         });
         self.desk_asks(ctx, &stage);
         self.desk_share(ctx, st, &stage);
-        self.desk_publish(ctx, st, &stage, acts);
+        self.desk_publish(ctx, st, &stage);
         self.desk_connect(ctx);
     }
 
@@ -100,7 +100,14 @@ impl PyrApp {
                 self.studio.close();
                 return;
             }
-            ui.add(egui::Label::new(RichText::new(&name).font(theme::bold_font(23.0)).color(theme::TEXT())).truncate().selectable(false));
+            // (Cut short if it's long: "Publish" was pushed off a narrow window's edge by it.)
+            let others = 98.0 + if super::Studio::can_share(sort) { 166.0 } else { 0.0 } + 230.0;
+            let g = crate::plugins::shelf::few_lines(ui, &name, theme::bold_font(23.0), theme::TEXT(), (ui.available_width() - others).max(60.0), 1);
+            let (r, title) = ui.allocate_exact_size(vec2(g.size().x, 34.0), Sense::hover());
+            if g.text().trim_end_matches('…') != name {
+                title.on_hover_text(&name);
+            }
+            ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, theme::TEXT());
             pill(ui, sort.name(), theme::ELEV2(), theme::TEXT());
             stands(st, sent).pill(ui);
             let typing = self.studio.open.as_ref().is_some_and(|o| o.typed.is_some());
@@ -109,7 +116,8 @@ impl PyrApp {
                 let b = ui.add_enabled(ok, theme::primary_button("Publish").min_size(vec2(98.0, 38.0)));
                 if b.on_hover_text("Send it to Firelit Games, for the Pyr Library").on_disabled_hover_text("There's something to put right first").clicked() {
                     self.studio.publish = true;
-                    self.studio.sends_before = None;
+                    // (Said of each that's sent, and not of whatever's sent after it.)
+                    (self.studio.sends_before, self.studio.agree) = (None, false);
                     acts.push(Act::MySubmissions);
                 }
                 if super::Studio::can_share(sort) {
@@ -120,6 +128,20 @@ impl PyrApp {
                 }
             });
         });
+        // (What was wrong with it was only to be read on another page: here it's what's to be done next.)
+        if let Some(note) = told(st, sent) {
+            let back = stands(st, sent) == Stands::SentBack;
+            let c = if back { theme::LIVE() } else { theme::MUTED() };
+            let words = format!("{} {note}", if back { "Firelit Games sent it back:" } else { "Firelit Games:" });
+            let w = ui.available_width();
+            let g = crate::plugins::shelf::few_lines(ui, &words, theme::font(14.5), theme::TEXT(), w - 34.0, 3);
+            ui.add_space(4.0);
+            let (r, whole) = ui.allocate_exact_size(vec2(w, g.size().y + 16.0), Sense::hover());
+            ui.painter().rect_filled(r, theme::r(8), theme::mix(theme::ELEV(), c, 0.16));
+            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), theme::r(2), c);
+            ui.painter().galley(pos2(r.left() + 17.0, r.top() + 8.0), g, theme::TEXT());
+            whole.on_hover_text(&words);
+        }
     }
 
     // ----- the left: said to an AI, or written ---------------------------------------------------------------------------
@@ -192,9 +214,9 @@ impl PyrApp {
         self.desk_light(ui, guests.last());
         guests.retain(|g| g.works);
         ui.add_space(8.0);
-        let (talk, asks, can_go_back, sort) = {
+        let (talk, asks, can_go_back, can_go_on, sort) = {
             let n = stage.now();
-            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.project.sort)
+            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.can_go_on, n.project.sort)
         };
         let box_h = 76.0;
         let room = ui.available_height() - box_h - 8.0;
@@ -216,8 +238,16 @@ impl PyrApp {
             } else if !guests.is_empty() && !listens && !asks && talk.last().is_some_and(|l| l.who != Who::Ai) {
                 dots(ui);
             }
-            if can_go_back && !talk.is_empty() && (listens || guests.is_empty()) && ui.add(egui::Button::new(RichText::new("Undo what it did").font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked() {
-                stage.back();
+            if (can_go_back || can_go_on) && !talk.is_empty() && (listens || guests.is_empty()) {
+                ui.horizontal(|ui| {
+                    let link = |ui: &mut egui::Ui, words: &str| ui.add(egui::Button::new(RichText::new(words).font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked();
+                    if can_go_back && link(ui, "Undo what it did") {
+                        stage.back();
+                    }
+                    if can_go_on && link(ui, "Put it back") {
+                        stage.on();
+                    }
+                });
             }
         });
         // What to say.
@@ -296,6 +326,12 @@ impl PyrApp {
                 let e = ui.add(egui::TextEdit::multiline(&mut o.text).code_editor().frame(false).lock_focus(true).margin(vec2(4.0, 4.0)).desired_width(f32::INFINITY).desired_rows(30).layouter(&mut layout));
                 if e.changed() {
                     o.typed = Some(Instant::now());
+                    let (p, path, text) = (stage.now().project.clone(), o.path.clone(), o.text.clone());
+                    super::last::keep(super::TYPED, move || {
+                        if let Err(e) = p.write(&path, text.as_bytes()) {
+                            tracing::warn!("what was typed in the Studio couldn't be written: {e:#}");
+                        }
+                    });
                 }
             });
         });
@@ -344,8 +380,8 @@ impl PyrApp {
                         icons::trash(ui.painter(), bin.shrink(5.0), if t.hovered() { theme::LIVE() } else { theme::MUTED() });
                     }
                     if t.on_hover_text("Take it out").clicked() {
-                        let path = path.clone();
-                        stage.change(move |p| p.remove(&path));
+                        stage.take_out(path.clone());
+                        self.studio.toasts.push((format!("{path} is out. \u{201c}Undo what it did\u{201d}, under Say it, has it back."), false));
                         continue;
                     }
                 }
@@ -428,7 +464,11 @@ impl PyrApp {
             if whole.on_hover_text(errors.join("\n")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
                 // (To the AI, in the words it was said in: it's what'll put it right.)
                 self.studio.side = Side::Say;
-                self.studio.talk = format!("This went wrong in it: {}", errors.last().cloned().unwrap_or_default());
+                let went = format!("This went wrong in it: {}", errors.last().cloned().unwrap_or_default());
+                if !self.studio.talk.contains(&went) {
+                    let typed = self.studio.talk.trim_end();
+                    self.studio.talk = if typed.is_empty() { went } else { format!("{typed}\n{went}") };
+                }
             }
         }
     }
@@ -439,7 +479,7 @@ impl PyrApp {
         match a {
             // (Its words, and not Pyr's.)
             Asked::Toast(t) => acts.push(Act::Toast(format!("{}: {t}", name.trim()), false)),
-            Asked::Pyrs(t) => acts.push(Act::Toast(t, true)),
+            Asked::Pyrs(t) => acts.push(Act::Refused(t)),
             Asked::Copy(t) => acts.push(Act::Copy(t)),
             Asked::Say(text) if made => acts.push(Act::Toast(format!("In the chat, {} would write: {text}", name.trim()), false)),
             Asked::Say(text) => match self.ui.server.clone().and_then(|k| self.ui.channel.get(&k).map(|c| (k.clone(), *c))) {
@@ -450,7 +490,7 @@ impl PyrApp {
                     acts.push(Act::Toast(format!("{} wrote in #{wher} as you: {line}{}", name.trim(), if line.len() < text.len() { "…" } else { "" }), false));
                     acts.push(Act::Send { key, channel, text, reply_to: None, files: Vec::new(), cards: None });
                 }
-                None => acts.push(Act::Toast("Open a channel first: that's where it writes.".into(), true)),
+                None => acts.push(Act::Refused("Open a channel first: that's where it writes.".into())),
             },
             // (Where a link goes is said first, as with any in a message.)
             // (One at a time: another doesn't take its place while they're about to press Open it.)
@@ -576,20 +616,24 @@ fn talked(ui: &mut egui::Ui, talk: &[pyr_engine::studio::Line]) {
     ui.spacing_mut().item_spacing.y = between;
 }
 
-/// A file's name as one in a project may be.
+/// A file's name as one in a project may be: Latin letters, digits, dashes. One that's of others altogether (фото.png, 写真.png) gets a name of its own, and the
+/// same each time it's added.
 fn its_name(name: &str) -> String {
-    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect();
-    s.trim_start_matches(['.', '-']).to_string()
+    let plain = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect::<String>();
+    let (stem, end) = name.rsplit_once('.').unwrap_or((name, ""));
+    let (its, lost) = (plain(stem).trim_matches(['.', '-']).to_string(), stem.chars().filter(|c| c.is_alphanumeric() && !c.is_ascii()).count());
+    let its = if its.is_empty() || lost > its.len() { format!("file-{}", &pyr_proto::release::sha256_hex(stem.as_bytes())[..6]) } else { its };
+    if end.is_empty() { its } else { format!("{its}.{}", plain(end)) }
 }
 
 /// Copies a file from the PC into the project, under its own name.
 pub fn add_file(stage: &Arc<Stage>, from: std::path::PathBuf) {
-    stage.change(move |p| p.write(&its_name(from.file_name().and_then(|n| n.to_str()).unwrap_or("file")), &std::fs::read(&from)?));
+    let name = its_name(from.file_name().and_then(|n| n.to_str()).unwrap_or("file"));
+    stage.put_in(name, move || Ok(std::fs::read(&from)?));
 }
 
 pub fn add_bytes(stage: &Arc<Stage>, name: &str, bytes: Vec<u8>) {
-    let name = its_name(name);
-    stage.change(move |p| p.write(&name, &bytes));
+    stage.put_in(its_name(name), move || Ok(bytes));
 }
 
 /// It's thinking.
@@ -601,4 +645,23 @@ fn dots(ui: &mut egui::Ui) {
         ui.painter().circle_filled(pos2(r.left() + 8.0 + i as f32 * 11.0, r.center().y), 3.5, theme::mix(theme::ELEV2(), theme::EMBER(), 0.3 + 0.7 * k));
     }
     ui.ctx().request_repaint_after(Duration::from_millis(50));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::its_name;
+
+    /// A file from the PC can be put in, whatever its name is written in. ("фото.png" was "png", and was turned down for having no ending.)
+    #[test]
+    fn a_file_has_a_name_it_can_be_put_in_under() {
+        for (from, to) in [("cover.png", "cover.png"), ("My cover (2).PNG", "My-cover--2.PNG"), ("Müller.png", "M-ller.png"), (".hidden.js", "hidden.js"), ("README", "README"), ("a.tar.gz", "a.tar.gz")] {
+            assert_eq!(its_name(from), to);
+        }
+        let (a, b) = (its_name("фото.png"), its_name("写真.png"));
+        assert!(a.starts_with("file-") && a.ends_with(".png") && a != b && a == its_name("фото.png"), "{a} {b}");
+        assert_ne!(its_name("снимок1.png"), its_name("фото1.png"), "two of them aren't one");
+        for n in ["фото.png", "写真.jpg", "снимок1.png", "….png", "-.-.png"] {
+            assert!(pyr_proto::library::valid_path(&its_name(n)), "{n}: {}", its_name(n));
+        }
+    }
 }

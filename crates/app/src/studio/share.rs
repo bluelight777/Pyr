@@ -71,21 +71,25 @@ fn file_name(name: &str) -> String {
 }
 
 impl PyrApp {
-    /// The box to pick who to hand it to.
-    pub(super) fn desk_share(&mut self, ctx: &egui::Context, st: &AppState, stage: &Arc<Stage>) {
-        // (Packed, on the thread for the disk: off it goes.)
-        if let Some((path, name, to)) = self.studio.packed.lock().take() {
+    /// Packed, on the thread for the disk: off it goes.
+    pub(super) fn hands_over(&mut self, st: &AppState) {
+        let packed = self.studio.packed.lock().take();
+        if let Some((path, name, to)) = packed {
             for uid in to {
                 let (shared, who, name) = (self.engine.shared.clone(), st.name_of(&uid), name.clone());
                 self.engine.file_to_friend(&uid, path.clone(), move |r| {
                     let mut st = shared.state.write();
                     match r {
                         Ok(()) => st.toast(format!("{name} is on its way to {who}."), false),
-                        Err(e) => st.toast(format!("Couldn't send {name} to {who}: {e}"), true),
+                        Err(e) => st.refused(format!("Couldn't send {name} to {who}: {e}")),
                     }
                 });
             }
         }
+    }
+
+    /// The box to pick who to hand it to.
+    pub(super) fn desk_share(&mut self, ctx: &egui::Context, st: &AppState, stage: &Arc<Stage>) {
         let Some(mut share) = self.studio.share.take() else { return };
         let (name, ok) = {
             let n = stage.now();
@@ -201,20 +205,21 @@ impl PyrApp {
     }
 
     /// Each frame: what's on its way is taken in once it's here, looked over, and asked about.
-    pub(crate) fn tries_step(&mut self, ctx: &egui::Context, st: &AppState) {
+    /// (The state's held as this is drawn: what's to be let go of in it is asked for, not done here. Done here, Pyr stood still for good.)
+    pub(crate) fn tries_step(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
         let coming: Vec<String> = self.tries.all.lock().iter().filter(|(_, t)| matches!(t, Tried::Coming)).map(|(id, _)| id.clone()).collect();
         for id in coming {
             let Some(s) = st.servers.iter().find(|s| s.dm_saves.contains_key(&id)) else { continue };
             let d = &s.dm_saves[&id];
             if d.size > BIGGEST {
-                self.engine.dismiss_dm_save(&s.key, &id);
+                acts.push(Act::DismissDmSave { key: s.key.clone(), id: id.clone() });
                 self.tries.all.lock().insert(id, Tried::Wrong("It's far too big to be one.".into()));
             } else if let Some(e) = &d.failed {
                 self.tries.all.lock().insert(id, Tried::Wrong(format!("It didn't come through: {e}")));
             } else if d.finished {
                 let (all, at, ctx) = (self.tries.all.clone(), d.path.clone(), ctx.clone());
                 all.lock().insert(id.clone(), Tried::Reading);
-                self.engine.dismiss_dm_save(&s.key, &id);
+                acts.push(Act::DismissDmSave { key: s.key.clone(), id: id.clone() });
                 self.tries.asks = Some(id.clone());
                 std::thread::spawn(move || {
                     let big = std::fs::metadata(&at).is_ok_and(|m| m.len() > BIGGEST);
@@ -250,7 +255,7 @@ impl PyrApp {
             Err(why) => {
                 self.tries.asks = None;
                 if let Some(why) = why {
-                    self.toast(why, true);
+                    self.no(why);
                 }
                 return;
             }
@@ -307,7 +312,7 @@ impl super::Studio {
     fn hand_over(&mut self, ctx: &egui::Context, stage: &Arc<Stage>, to: Vec<String>) {
         self.write_open();
         let (packed, back, ctx, p) = (self.packed.clone(), self.back.clone(), ctx.clone(), stage.now().project.clone());
-        self.disk.does(move || {
+        stage.on_disk(move || {
             let made = || -> anyhow::Result<PathBuf> {
                 let dir = p.dir.with_extension("send");
                 let _ = std::fs::remove_dir_all(&dir);

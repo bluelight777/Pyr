@@ -1128,6 +1128,8 @@ impl PyrApp {
             self.compact_view(page, st);
         }
         self.compact.shows = shows;
+        // (What a plugin's button by the message box opens, or its line in a message's menu.)
+        self.plugins_at_work(ctx, st);
         // (No chat on screen: what comes in meanwhile is unread, wherever it is.)
         if page != Page::Chat && self.ui.active_view.is_some() {
             acts.push(Act::ClearActive);

@@ -21,7 +21,7 @@ pub(crate) mod places;
 pub mod pictures;
 pub mod programs;
 pub mod scripts;
-mod shelf;
+pub(crate) mod shelf;
 pub mod skins;
 pub mod source;
 pub mod ui;
@@ -211,6 +211,8 @@ pub struct Plugins {
     pub form: Option<ui::SubmitForm>,
     /// Asked to remove this plugin (waiting for a yes).
     pub confirm_remove: Option<String>,
+    /// The last that was sent in and looked at: whose server, its number and how many files it has; what it says of itself, and its picture.
+    pub sent_look: Option<((String, i64, usize), Option<pyr_proto::made::Manifest>, Option<(String, Arc<Vec<u8>>)>)>,
     /// Something made in the Studio whose newer version may do more than the one that's here: it's asked about first.
     pub wants_more: Option<String>,
     /// The name for a new add-on ("Start an add-on").
@@ -326,6 +328,7 @@ impl Plugins {
             picked: None,
             form: None,
             confirm_remove: None,
+            sent_look: None,
             wants_more: None,
             new_name: String::new(),
             programs: Default::default(),
@@ -855,6 +858,8 @@ impl Plugins {
                     }
                     self.made.put(m.clone());
                     self.save_made();
+                    // (What was wrong with the version before isn't with this one, as far as anyone knows.)
+                    self.broken.remove(&format!("{MADE}{}", m.id));
                     let on = m.what == What::Plugin && m.enabled;
                     out.push(Outcome::Toast(format!("{} is {}.", m.name(), if on { "on" } else { "installed" }), false));
                     out.push(Outcome::Installed(format!("{MADE}{}", m.id)));
@@ -862,13 +867,14 @@ impl Plugins {
                         self.start_made(m);
                     }
                 }
-                Err(e) => out.push(Outcome::Toast(format!("Couldn't install it: {e}"), true)),
+                Err(e) => out.push(couldnt("Couldn't install it", &e)),
             }
         }
         for (id, r) in started_made {
             match r {
                 // (Switched off again, or taken away, while it started.)
                 Ok(on) if self.made.get(&id).is_some_and(|m| m.enabled) => {
+                    self.broken.remove(&format!("{MADE}{id}"));
                     // (Just switched on by hand, one with a window of its own shows it.)
                     let show = self.just_on.remove(&id) && on.panel_at("window");
                     self.scripts.turn_on(on);
@@ -947,7 +953,7 @@ impl Plugins {
                     let gone: Vec<(String, String)> = self.scripts.on.iter().filter(|o| o.id != TRYING && self.made_listed(&o.id) == Some(false)).map(|o| (o.id.clone(), o.name().to_string())).collect();
                     for (id, name) in gone {
                         self.scripts.turn_off(&id);
-                        out.push(Outcome::Toast(format!("{name} was taken out of the Pyr Library, so it was turned off."), true));
+                        out.push(Outcome::Refused(format!("{name} was taken out of the Pyr Library, so it was turned off.")));
                     }
                 }
                 Err(e) => {
@@ -1008,7 +1014,7 @@ impl Plugins {
                 }
                 Err(e) => {
                     if tried {
-                        out.push(Outcome::Toast(format!("That add-on didn't start: {e}"), true));
+                        out.push(Outcome::Refused(format!("That add-on didn't start: {e}")));
                     } else {
                         tracing::warn!("add-on {id} didn't start: {e}");
                         self.broken.insert(id, e);
@@ -1064,7 +1070,7 @@ impl Plugins {
                     }
                 }
                 (waiting, Err(e)) => {
-                    out.push(Outcome::Toast(format!("{name} stopped: {e}. Turn it off and on again (Apps → Installed) to restart it."), true));
+                    out.push(Outcome::Refused(format!("{name} stopped: {e}. Turn it off and on again (Apps → Installed) to restart it.")));
                     if let Waiting::Panel { .. } = waiting {
                         if let Some(panel) = self.panels.iter_mut().find(|x| x.id == p.id) {
                             panel.error = Some(e.clone());

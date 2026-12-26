@@ -40,7 +40,8 @@ pub struct Where {
 }
 
 pub fn file(config: &Path) -> PathBuf {
-    super::dir(config).join("door.json")
+    // (No project's called that: their names begin with a letter or a number.)
+    super::dir(config).join("_door.json")
 }
 
 /// What the running app or plugin said lately.
@@ -84,7 +85,8 @@ pub trait Studio: Send + Sync {
     /// A line of the AI's own in the Studio's chat.
     fn say(&self, text: &str);
     /// What the person says next, if it comes in that time.
-    fn listen(&self, most: Duration) -> Option<String>;
+    /// (`here`: whether whoever listens is still on the line. Nothing's taken for them if they aren't.)
+    fn listen(&self, most: Duration, here: &dyn Fn() -> bool) -> Option<String>;
     /// Asks the person whether it may use these.
     fn may_use(&self, uses: &[String], sites: &[String], why: &str, most: Duration) -> Said;
 }
@@ -198,6 +200,14 @@ fn private(at: &Path, bytes: &[u8]) -> Result<()> {
     std::fs::rename(&tmp, at).with_context(|| format!("couldn't write {}", at.display()))
 }
 
+/// Whether whoever's at the other end is still there: a line that's been closed has nothing more to come, and says so at once.
+fn on_the_line(s: &TcpStream) -> bool {
+    let _ = s.set_read_timeout(Some(Duration::from_millis(1)));
+    let there = !matches!(s.peek(&mut [0]), Ok(0)) && !matches!(s.take_error(), Ok(Some(_)));
+    let _ = s.set_read_timeout(None);
+    there
+}
+
 impl Inside {
     /// Someone at the door: the word first, then whatever they ask, till they go.
     fn guest(&self, s: TcpStream) -> Result<()> {
@@ -240,7 +250,7 @@ impl Inside {
             };
             let listens = q.get("op").and_then(Value::as_str) == Some("listen");
             self.does(id, listens);
-            let r = self.answer(&q);
+            let r = self.answer(&q, &|| on_the_line(&out));
             if listens {
                 self.does(id, false);
             }
@@ -294,7 +304,7 @@ impl Inside {
         Ok(json!({ "problems": l.problems, "notes": l.notes }))
     }
 
-    fn answer(&self, q: &Value) -> Result<Value> {
+    fn answer(&self, q: &Value, here: &dyn Fn() -> bool) -> Result<Value> {
         let word = |k: &str| q.get(k).and_then(Value::as_str);
         let need = |k: &str| word(k).ok_or_else(|| anyhow!("Give `{k}`."));
         let p = self.project()?;
@@ -358,7 +368,7 @@ impl Inside {
                     self.studio.say(t);
                 }
                 let most = q.get("seconds").and_then(Value::as_f64).map_or(LISTEN, |s| Duration::from_secs_f64(s.clamp(0.0, LISTEN.as_secs_f64())));
-                Ok(json!({ "said": self.studio.listen(most) }))
+                Ok(json!({ "said": self.studio.listen(most, here) }))
             }
             "may_use" => {
                 let list = |k: &str| q.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
@@ -513,8 +523,10 @@ mod tests {
         fn say(&self, text: &str) {
             self.did.lock().push(format!("said {text}"));
         }
-        fn listen(&self, most: Duration) -> Option<String> {
-            self.words.lock().recv_timeout(most).ok()
+        fn listen(&self, most: Duration, here: &dyn Fn() -> bool) -> Option<String> {
+            // (A moment first: a line that's closed is known to be, a little after.)
+            std::thread::sleep(most.min(Duration::from_millis(120)));
+            here().then(|| self.words.lock().recv_timeout(most).ok()).flatten()
         }
         fn may_use(&self, uses: &[String], sites: &[String], why: &str, _: Duration) -> Said {
             self.did.lock().push(format!("asked for {uses:?} {sites:?}: {why}"));
@@ -581,7 +593,7 @@ mod tests {
         std::fs::write(c.join("identity.key"), "secret").unwrap();
         let _door = Door::open(&c, f.clone(), || {}).unwrap();
         let mut l = Line::to(&c, "Claude").unwrap();
-        for path in ["../another/index.html", "../../identity.key", "/etc/passwd", "C:\\Windows\\win.ini", "../trivia-night.json", "../door.json"] {
+        for path in ["../another/index.html", "../../identity.key", "/etc/passwd", "C:\\Windows\\win.ini", "../trivia-night.json", "../_door.json"] {
             for q in [json!({ "op": "read", "path": path }), json!({ "op": "write", "path": path, "text": "x" }), json!({ "op": "remove", "path": path }), json!({ "op": "rename", "path": "index.html", "to": path })] {
                 assert!(l.ask(q.clone()).is_err(), "{q}");
             }

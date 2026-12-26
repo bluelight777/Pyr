@@ -112,7 +112,7 @@ const fn can(key: &'static str, app: bool, plugin: bool, label: &'static str, ca
 
 /// All of them, in the order they're shown.
 pub const CANS: &[Can] = &[
-    can("commands", false, true, "Commands", "Add commands to the message box, like /roll", ""),
+    can("commands", false, true, "Commands", "Add commands to the message box, like /roll, and answer as you when you use one", ""),
     can("button", false, true, "A button by the message box", "Add a button by the message box", ""),
     can("menu", false, true, "A message's menu", "Add to a message's menu, and see the one message you use it on", ""),
     can("panel", false, true, "A panel", "Show a panel of its own", ""),
@@ -214,7 +214,8 @@ impl Manifest {
         let (mut can, mut cant) = (Vec::new(), Vec::new());
         for c in CANS.iter().filter(|c| c.is_for(what) || !c.cant.is_empty()) {
             if !self.uses(c.key) {
-                if !c.cant.is_empty() {
+                // (What a command answers is sent as whoever typed it: that it can't write as them wouldn't be true.)
+                if !c.cant.is_empty() && !(c.key == "chat" && self.uses("commands")) {
                     cant.push(c.cant);
                 }
             } else if c.key == "internet" && !self.sites.is_empty() {

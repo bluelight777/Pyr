@@ -779,6 +779,8 @@ pub struct AppState {
     /// The plugin being sent in for the library, or how the last one went (like `bug_send`).
     pub plugin_send: BugSend,
     pub plugin_sends_done: u64,
+    /// The number the last one that got there was given.
+    pub plugin_sent: Option<i64>,
     /// What I sent in to the Pyr Library and where each stands (`Engine::my_submissions`):
     /// none until asked, then the list or why it couldn't be had.
     pub my_submissions: Option<Result<Vec<pyr_proto::control::SubmissionEntry>, String>>,

@@ -2747,7 +2747,12 @@ impl Hub {
                 return Err(format!("#{} isn't {}: a new version of it is what it is.", sub.update_of, w.a()));
             }
             if (before.kind == SKIN_KIND) != skin || pyr_proto::made::What::of_sent(&before.kind).is_some() != made.is_some() {
-                return Err(format!("#{} is {}: a new version of it is one too.", sub.update_of, if skin { "an app" } else { "a skin" }));
+                let is = match pyr_proto::made::What::of_sent(&before.kind) {
+                    Some(w) => format!("{} made in the Studio", w.a()),
+                    None if before.kind == SKIN_KIND => "a skin".into(),
+                    None => "an app in Rust".into(),
+                };
+                return Err(format!("#{} is {is}: a new version of it is one too.", sub.update_of));
             }
             let before_files: Vec<SourceFile> = serde_json::from_str(&before_files).unwrap_or_default();
             changes = describe_changes(&manifest_of(&before_files), &manifest_of(&sub.files));

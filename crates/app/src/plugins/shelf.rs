@@ -181,7 +181,7 @@ fn chip(ui: &mut egui::Ui, on: bool, label: &str) -> bool {
 }
 
 /// Text in at most so many lines, cut short with dots.
-fn few_lines(ui: &egui::Ui, text: &str, font: egui::FontId, c: Color32, wide: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+pub(crate) fn few_lines(ui: &egui::Ui, text: &str, font: egui::FontId, c: Color32, wide: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
     let mut job = egui::text::LayoutJob::simple(text.to_string(), font, c, wide.max(20.0));
     job.wrap.max_rows = rows;
     ui.fonts_mut(|f| f.layout_job(job))
@@ -751,9 +751,17 @@ impl PyrApp {
 
     fn plug_buttons(&mut self, ui: &mut egui::Ui, p: &Plug, acts: &mut Vec<Act>) {
         let name = p.m.name.trim();
+        if self.plugins.confirm_remove.as_deref() == Some(p.key().as_str()) {
+            ui.label(RichText::new(format!("Remove {name} and what it saved from this PC?")).color(theme::TEXT()));
+            return self.sure_to_remove(ui, &p.key(), name, acts);
+        }
         if self.plug_newer(p) && self.plugins.progress(&p.key()).is_none() && ui.add(theme::primary_button(&format!("Update to {}", p.m.version)).min_size(vec2(120.0, 32.0))).clicked() {
             match (&p.made, &p.addon) {
-                (Some(m), _) => self.plugins.install_made(m),
+                // (Asked about first if it can do more than the one that's here.)
+                (Some(m), _) => match self.plugins.made.get(&m.id).cloned() {
+                    Some(was) => self.update_made(&was, m),
+                    None => self.plugins.install_made(m),
+                },
                 (_, Some(e)) => self.plugins.install(e),
                 _ => {}
             }
@@ -766,16 +774,30 @@ impl PyrApp {
             self.plugins.scripts.windows.push(p.id.clone());
         }
         if ui.button("Remove").on_hover_text("Takes it off this PC, and what it kept here").clicked() {
-            let r = if p.made.is_some() {
-                self.plugins.uninstall_made(&p.id);
-                Ok(())
-            } else {
-                self.plugins.uninstall(&p.id)
+            self.plugins.confirm_remove = Some(p.key());
+        }
+    }
+
+    /// The two answers to whether something's to be removed, with all it has saved: there's no way back from that, so it isn't done at the first press.
+    fn sure_to_remove(&mut self, ui: &mut egui::Ui, key: &str, name: &str, acts: &mut Vec<Act>) {
+        let yes = ui.add(theme::danger_button("Remove")).clicked();
+        let no = ui.button("Keep it").clicked();
+        if yes {
+            let r = match key.strip_prefix(MADE) {
+                Some(id) => {
+                    self.close_made(id);
+                    self.plugins.uninstall_made(id);
+                    Ok(())
+                }
+                None => self.plugins.uninstall(key),
             };
             acts.push(match r {
                 Ok(()) => Act::Toast(format!("{name} was removed."), false),
                 Err(e) => Act::Toast(format!("Couldn't remove {name}: {e}"), true),
             });
+        }
+        if yes || no {
+            self.plugins.confirm_remove = None;
         }
     }
 
@@ -836,22 +858,14 @@ impl PyrApp {
         }
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Remove {} and what it saved from this PC?", m.name())).color(theme::TEXT()));
-            if ui.add(theme::danger_button("Remove")).clicked() {
-                self.close_made(id);
-                self.plugins.uninstall_made(id);
-                self.plugins.confirm_remove = None;
-                acts.push(Act::Toast(format!("{} was removed.", m.name()), false));
-            }
-            if ui.button("Keep it").clicked() {
-                self.plugins.confirm_remove = None;
-            }
+            self.sure_to_remove(ui, &key, m.name(), acts);
         });
     }
 
-    /// Its newer version in its place: at once if it does what this one does, and asked about first if it can do more.
+    /// Its newer version in its place: at once if it does what this one does, and asked about first if it can do more. One that's open goes on till the new one's
+    /// here, and that's open then.
     fn update_made(&mut self, m: &super::made::Made, e: &MadeEntry) {
         if super::Plugins::more_in(m, e).is_empty() {
-            self.close_made(&m.id);
             self.plugins.install_made(e);
         } else {
             self.plugins.wants_more = Some(m.id.clone());
@@ -882,7 +896,6 @@ impl PyrApp {
             });
         });
         if go {
-            self.close_made(&id);
             self.plugins.install_made(&e);
         }
         if go || close || resp.should_close() {
@@ -923,7 +936,9 @@ impl PyrApp {
             p.galley(pos2(x, r.top() + 13.0), name, theme::TEXT());
             p.text(pos2(after, r.top() + 23.0), Align2::LEFT_CENTER, format!("{} · {}", if m.what == What::App { "App" } else { "Plugin" }, m.version()), theme::font(12.5), theme::DIM());
             let newer = self.plugins.made_update_for(&m).cloned();
+            let going = self.plugins.confirm_remove.as_deref() == Some(key.as_str());
             let (words, c) = match (self.plugins.made_listed(&m.id), self.plugins.broken.get(&key), &newer) {
+                _ if going => ("Remove it, and what it saved, from this PC?".to_string(), theme::TEXT()),
                 (Some(false), ..) => ("No longer in the Pyr Library: remove it.".to_string(), theme::LIVE()),
                 (_, Some(e), _) => (format!("It isn't running: {e}"), theme::LIVE()),
                 (.., Some(e)) => (format!("Version {} is out.", e.version()), theme::ONLINE()),
@@ -931,10 +946,13 @@ impl PyrApp {
             };
             p.galley(pos2(x, r.top() + 36.0), few_lines(ui, &words, theme::font(13.0), c, room, 1), c);
             let mut end = ui.new_child(UiBuilder::new().id_salt(("made-row", &m.id)).max_rect(r.shrink2(vec2(14.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+            if going {
+                self.sure_to_remove(&mut end, &key, m.name(), acts);
+                ui.add_space(8.0);
+                continue;
+            }
             if end.button("Remove").clicked() {
-                self.close_made(&m.id);
-                self.plugins.uninstall_made(&m.id);
-                acts.push(Act::Toast(format!("{} was removed.", m.name()), false));
+                self.plugins.confirm_remove = Some(key.clone());
             }
             if let Some(e) = newer.filter(|_| self.plugins.progress(&key).is_none()) {
                 if end.add(theme::primary_button("Update").min_size(vec2(78.0, 30.0))).clicked() {
