@@ -849,7 +849,7 @@ only the first time, and adds to the Keeper's list after.
 - **What we made ourselves is listed with a release** (`scripts/make-made.sh`, after `make-keeper.sh`): `apps/made`, what's said of each on its page in `listing.json`. Its files
   are in library.tar beside the rest. The same version again changes nothing at the Keeper, and the script won't have a changed one under the version that's up.
 
-0.16.32 (the casino's store; begun Dec 24, and it was to be 0.16.31's, till two outside readers had found what's under "What two outside readers found" here):
+0.16.32 (published Dec 26, 11:15 AM, built from 0cdf5f1; the casino's store and every emote moving; begun Dec 24, and it was to be 0.16.31's, till two outside readers had found what's under "What two outside readers found" here):
 - **Every emote moves** (`casino/emotes.rs`, `clip::Reel`). Blue, Dec 25, of the eighteen that stood still and the fourteen that changed their picture a few times a
   second: "remake all the emotes so they all move. and the ones that currently move look terrible. make them move smoothly this is ridiculous and don't make a
   category called moving, just make them all moving and make them amazing."
