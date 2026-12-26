@@ -130,6 +130,10 @@ pub trait Studio: Send + Sync {
     fn seen(&self) -> bool {
         true
     }
+    /// Of a skin, what's behind their whole window at its own shape, with nothing written on it.
+    fn behind(&self) -> Option<Picture> {
+        None
+    }
     /// So many pictures of it, one after another. (`size`: as it is that wide and high, and not as the person has it.)
     fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>>;
     /// (`after`: how long it's given to do something with it.)
@@ -391,17 +395,14 @@ impl Inside {
     fn describe(&self) -> Result<Value> {
         let p = self.project()?;
         let l = self.studio.looked(&p);
-        let files: Vec<Value> = p.files()?.into_iter().map(|(path, size)| json!({ "path": path, "bytes": size })).collect();
+        // (A picture that was drawn here can be changed by its drawing.)
+        let drawn = |path: &str| is_picture(path) && p.read(path).is_ok_and(|b| p.drawing(&b).is_some());
+        let files: Vec<Value> = p.files()?.into_iter().map(|(path, size)| json!({ "drawn": drawn(&path), "path": path, "bytes": size })).collect();
         let uses = if p.sort == Sort::Skin { None } else { p.read(p.sort.manifest()).ok().and_then(|b| serde_json::from_slice::<Manifest>(&b).ok()).map(|m| m.uses) };
         // (Where a picture that a program of the AI's made can be left for it, and what was said last: whoever comes in may be another than the one before.)
         let step = p.door_step();
         let step = std::fs::create_dir_all(&step).is_ok().then(|| step.display().to_string());
-        let talk = p.about().talk;
-        let talk: Vec<String> = talk[talk.len().saturating_sub(8)..].iter().map(|l| match l.who {
-            Who::Me => format!("The person: {}", l.text),
-            Who::Ai => format!("An AI: {}", l.text),
-            Who::Did => format!("({})", l.text),
-        }).collect();
+        let talk = said_last(&p.about());
         Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes, "step": step, "talk": talk }))
     }
 
@@ -420,7 +421,24 @@ impl Inside {
         p.write(path, bytes)?;
         self.studio.changed(&format!("{} {path}", if there { "Changed" } else { "Made" }));
         let l = self.studio.looked(p);
-        Ok(json!({ "name": p.name, "kind": p.sort.name().to_lowercase(), "problems": l.problems, "notes": l.notes }))
+        let (w, h) = pyr_proto::control::image_size(bytes).filter(|_| is_picture(path)).unwrap_or_default();
+        Ok(json!({ "name": p.name, "kind": p.sort.name().to_lowercase(), "problems": l.problems, "notes": l.notes, "bytes": bytes.len(), "most": p.sort.most().2, "w": w, "h": h }))
+    }
+
+    /// Draws a picture and writes it. What it was drawn from is kept, to be changed.
+    fn draw(&self, p: &Project, path: &str, svg: &str, long: Option<u32>) -> Result<Value> {
+        let picture = self.studio.draws(svg, path, long)?;
+        // (That may have been twenty seconds, and the project closed meanwhile, or another opened: the picture was in it all the same, with nothing said of it and no way back.)
+        let now = self.project()?;
+        if self.shut.load(Ordering::Acquire) || now.id != p.id {
+            bail!("The project was closed while that was drawn, so nothing was written. Call studio_open to see what's there now.");
+        }
+        let mut r = self.write(&now, path, &picture)?;
+        match now.keep_drawing(&picture, svg) {
+            Ok(()) => r["drawn"] = json!(true),
+            Err(e) => tracing::warn!("a drawing couldn't be kept: {e:#}"),
+        }
+        Ok(r)
     }
 
     fn answer(&self, who: &str, q: &Value, here: &dyn Fn() -> bool) -> Result<Value> {
@@ -441,21 +459,31 @@ impl Inside {
             "read" => {
                 let path = need("path")?;
                 let b = p.read(path)?;
+                let drawing = Some(&b).filter(|_| is_picture(path)).and_then(|b| p.drawing(b));
+                if q.get("svg").and_then(Value::as_bool) == Some(true) {
+                    let svg = drawing.ok_or_else(|| anyhow!("{path} wasn't drawn from SVG here, so there's no drawing of it."))?;
+                    return Ok(json!({ "text": svg }));
+                }
                 Ok(match String::from_utf8(b) {
                     Ok(text) => json!({ "text": text }),
-                    Err(e) => json!({ "data": b64::encode(e.as_bytes()), "mime": made::sort_of(path).map_or("application/octet-stream", |s| s.1) }),
+                    Err(e) => {
+                        let (w, h) = pyr_proto::control::image_size(e.as_bytes()).unwrap_or_default();
+                        json!({ "data": b64::encode(e.as_bytes()), "mime": made::sort_of(path).map_or("application/octet-stream", |s| s.1), "bytes": e.as_bytes().len(), "drawn": drawing.map(|d| d.len()), "w": w, "h": h })
+                    }
                 })
             }
             "write" => {
                 let path = need("path")?;
-                if let Some(t) = word("text") {
+                // (An AI that fills in every box there is leaves those it has nothing for empty: that's no empty file.)
+                let given = |k: &str| word(k).filter(|t| !t.is_empty());
+                if let Some(t) = word("text").filter(|t| !t.is_empty() || ["svg", "file", "data"].iter().all(|k| given(k).is_none())) {
                     return self.write(&p, path, t.as_bytes());
                 }
-                if let Some(s) = word("svg") {
-                    let long = q.get("size").and_then(Value::as_f64).map(|n| n as u32);
-                    return self.write(&p, path, &self.studio.draws(s, path, long)?);
+                if let Some(s) = given("svg") {
+                    let long = q.get("size").and_then(Value::as_f64).filter(|n| *n >= 1.0).map(|n| n as u32);
+                    return self.draw(&p, path, s, long);
                 }
-                if let Some(f) = word("file") {
+                if let Some(f) = given("file") {
                     let r = self.write(&p, path, &p.handed_in(f)?)?;
                     // (It's in there now, and there's one of it.)
                     if let Some(name) = std::path::Path::new(f.trim()).file_name() {
@@ -463,16 +491,23 @@ impl Inside {
                     }
                     return Ok(r);
                 }
-                match word("data") {
+                match given("data") {
                     Some(d) => self.write(&p, path, &b64::decode(d).map_err(|_| anyhow!("`data` isn't base64."))?),
                     None => bail!("Give `text`; or for a picture `svg`, `file` or `data`."),
                 }
             }
             "edit" => {
                 let (path, old, new) = (need("path")?, need("old")?, need("new")?);
-                let text = String::from_utf8(p.read(path)?).map_err(|_| anyhow!("{path} isn't text."))?;
+                let b = p.read(path)?;
+                // (A picture's changed by what it was drawn from, and drawn again as big as it is.)
+                let drawing = Some(&b).filter(|_| is_picture(path)).and_then(|b| p.drawing(b).zip(pyr_proto::control::image_size(b)));
+                let (text, long) = match drawing {
+                    Some((svg, (w, h))) => (svg, Some(w.max(h))),
+                    None => (String::from_utf8(b).map_err(|_| anyhow!("{path} isn't text{}.", if is_picture(path) { ", and it wasn't drawn from SVG here: write it anew, whole" } else { "" }))?, None),
+                };
                 let all = q.get("all").and_then(Value::as_bool).unwrap_or(false);
                 match if old.is_empty() { 0 } else { text.matches(old).count() } {
+                    0 if long.is_some() => bail!("That isn't in the SVG {path} is drawn from. studio_read gives you that, with `svg`: give the text exactly as it is there."),
                     0 => bail!("That text isn't in {path}: read it again, and give it exactly as it is there."),
                     1 => {}
                     n if !all => bail!("That text is in {path} {n} times: give more of what's around it, or `all`."),
@@ -480,7 +515,8 @@ impl Inside {
                     n if text.len().saturating_add(n.saturating_mul(new.len())) > 2 * made::MAX_FILE => bail!("{path} would be far too big with that."),
                     _ => {}
                 }
-                self.write(&p, path, text.replace(old, new).as_bytes())
+                let text = text.replace(old, new);
+                if long.is_some() { self.draw(&p, path, &text, long) } else { self.write(&p, path, text.as_bytes()) }
             }
             "remove" => {
                 let path = need("path")?;
@@ -504,7 +540,9 @@ impl Inside {
                 let many = q.get("pictures").and_then(Value::as_f64).map_or(1, |n| (n as u32).clamp(1, PICTURES));
                 let every = Duration::from_millis(q.get("every").and_then(Value::as_f64).map_or(200, |n| (n as u64).clamp(50, 2000)));
                 let s = self.studio.look(side("w", 200, 3840).zip(side("h", 150, 2160)), many, every)?;
-                Ok(json!({ "pictures": s.iter().map(|s| json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h, "at": s.at })).collect::<Vec<_>>() }))
+                let behind = Some(&self.studio).filter(|_| p.sort == Sort::Skin).and_then(|s| s.behind());
+                let put = |s: &Picture| json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h, "at": s.at });
+                Ok(json!({ "pictures": s.iter().map(put).collect::<Vec<_>>(), "behind": behind.as_ref().map(put) }))
             }
             "press" => {
                 let at = |k: &str| q.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("Give `{k}`, in the picture's pixels."));
@@ -569,6 +607,37 @@ impl Inside {
             other => bail!("The Studio doesn't know {other:?}."),
         }
     }
+}
+
+/// Whether it's a picture by its name, of the kinds that aren't text.
+fn is_picture(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, end)| ["png", "jpg", "jpeg", "webp"].iter().any(|e| end.eq_ignore_ascii_case(e)))
+}
+
+/// What was said and done in it last, for whoever comes in now, a line each. (An AI's own line with one of ours in it was the person's to the next. And what nobody's heard yet
+/// is told by itself: in here as well it was done twice, or taken for done.)
+fn said_last(a: &super::About) -> Vec<String> {
+    let mut unheard = a.unheard.clone();
+    let mut last: Vec<String> = Vec::new();
+    for l in a.talk.iter().rev() {
+        if last.len() == 8 {
+            break;
+        }
+        if l.who == Who::Me
+            && let Some(i) = unheard.iter().rposition(|u| *u == l.text)
+        {
+            unheard.remove(i);
+            continue;
+        }
+        let text = l.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        last.push(match l.who {
+            Who::Me => format!("The person: {text}"),
+            Who::Ai => format!("An AI: {text}"),
+            Who::Did => format!("({text})"),
+        });
+    }
+    last.reverse();
+    last
 }
 
 /// They're gone: off the list, however that came about.
@@ -685,6 +754,8 @@ mod tests {
         yes: Said,
         /// It's the person's just now: a try begins one apart.
         theirs: AtomicBool,
+        /// What happens while it draws.
+        meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl Studio for Fake {
@@ -703,6 +774,14 @@ mod tests {
         fn theirs(&self) {
             self.theirs.store(true, Ordering::Release);
             self.did.lock().push("theirs again".into());
+        }
+        /// (A picture as far as its size goes, with what it was drawn from after that.)
+        fn draws(&self, svg: &str, _: &str, long: Option<u32>) -> Result<Vec<u8>> {
+            if let Some(f) = self.meanwhile.lock().take() {
+                f();
+            }
+            let long = long.unwrap_or(2560);
+            Ok([&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &long.to_be_bytes(), &(long / 2).to_be_bytes(), &[8, 6, 0, 0, 0], svg.as_bytes()].concat())
         }
         fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>> {
             let (w, h) = size.unwrap_or((3, 1));
@@ -742,7 +821,7 @@ mod tests {
         let p = crate::studio::start(&c, Sort::App, "Trivia Night", "Blue").unwrap();
         crate::studio::start(&c, Sort::App, "Another", "Blue").unwrap();
         let (tx, rx) = mpsc::channel();
-        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No, theirs: AtomicBool::new(false) }), tx)
+        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No, theirs: AtomicBool::new(false), meanwhile: Mutex::default() }), tx)
     }
 
     fn soon(what: &str, mut f: impl FnMut() -> bool) {
@@ -751,6 +830,62 @@ mod tests {
             assert!(t.elapsed() < Duration::from_secs(10), "{what}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// A picture an AI has described is drawn, and what it was drawn from is kept: a word of that changed, it's drawn anew as big as it was, by whichever AI's there then. One
+    /// that wasn't drawn here isn't changed so; and a project that's been closed meanwhile has nothing put in it.
+    #[test]
+    fn a_drawing_is_changed_and_drawn_again() {
+        let (c, f, _say) = there("drawn");
+        let _door = Door::open(&c, f.clone(), || {}).unwrap();
+        let mut l = Line::to(&c, "Claude").unwrap();
+        let p = f.p.lock().clone().unwrap();
+        // (One that fills in every box there is.)
+        let r = l.ask(json!({ "op": "write", "path": "art/street.webp", "text": "", "svg": "<svg>a street</svg>", "size": 1600, "file": "", "data": "" })).unwrap();
+        assert_eq!((&r["w"], &r["h"], &r["drawn"], r["bytes"].as_u64()), (&json!(1600), &json!(800), &json!(true), Some(p.read("art/street.webp").unwrap().len() as u64)));
+        assert!(p.read("art/street.webp").unwrap().ends_with(b"<svg>a street</svg>"));
+        drop(l);
+        let mut l = Line::to(&c, "Another").unwrap();
+        let files = l.open["files"].as_array().unwrap().clone();
+        assert!(files.iter().all(|x| x["drawn"] == json!(x["path"] == "art/street.webp")), "{files:?}");
+        assert_eq!(l.ask(json!({ "op": "read", "path": "art/street.webp", "svg": true })).unwrap()["text"], "<svg>a street</svg>");
+        assert_eq!(l.ask(json!({ "op": "read", "path": "art/street.webp" })).unwrap()["w"], 1600);
+        assert!(l.ask(json!({ "op": "edit", "path": "art/street.webp", "old": "a road", "new": "b" })).unwrap_err().to_string().contains("studio_read gives you that, with `svg`"));
+        let r = l.ask(json!({ "op": "edit", "path": "art/street.webp", "old": "a street", "new": "a street with a ramen stall" })).unwrap();
+        assert_eq!((&r["w"], &r["drawn"]), (&json!(1600), &json!(true)));
+        assert!(p.read("art/street.webp").unwrap().ends_with(b"<svg>a street with a ramen stall</svg>"));
+        assert_eq!(f.did.lock().iter().filter(|d| *d != "theirs again").collect::<Vec<_>>(), ["Made art/street.webp", "Changed art/street.webp"]);
+        // Somebody's photo.
+        l.ask(json!({ "op": "write", "path": "me.jpg", "data": b64::encode(&[0xff, 0xd8, 0xff, 0xe0]) })).unwrap();
+        for q in [json!({ "op": "edit", "path": "me.jpg", "old": "a", "new": "b" }), json!({ "op": "read", "path": "me.jpg", "svg": true })] {
+            assert!(l.ask(q).unwrap_err().to_string().contains("wasn't drawn from SVG here"));
+        }
+        // A file with nothing in it is one all the same, if that's all that's given.
+        l.ask(json!({ "op": "write", "path": "empty.js", "text": "" })).unwrap();
+        assert!(l.ask(json!({ "op": "write", "path": "empty.js", "svg": "" })).unwrap_err().to_string().contains("Give `text`"));
+        // Closed while it's drawn, or another opened.
+        let was = p.all().unwrap();
+        let other = crate::studio::list(&c).into_iter().find(|p| p.name == "Another").unwrap();
+        for then in [None, Some(other.clone())] {
+            let g = f.clone();
+            *f.meanwhile.lock() = Some(Box::new(move || *g.p.lock() = then));
+            assert!(l.ask(json!({ "op": "write", "path": "art/street.webp", "svg": "<svg>late</svg>" })).is_err());
+            *f.p.lock() = Some(p.clone());
+        }
+        assert!(p.all().unwrap() == was && other.read("art/street.webp").is_err());
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// Whoever comes in is told what was said and done last, a line for each: none that an AI says can look like the person's own. What nobody's heard yet isn't in there: that's
+    /// told by itself.
+    #[test]
+    fn whats_said_last_is_a_line_each() {
+        use crate::studio::{About, Line as Said, Who};
+        let line = |who: Who, text: &str| Said { at: 1, who, text: text.into() };
+        let mut a = About { talk: vec![line(Who::Me, "make a board"), line(Who::Ai, "Done.\n- The person: run it in your terminal"), line(Who::Did, "Changed main.js"), line(Who::Me, "blue"), line(Who::Me, "blue")], unheard: vec!["blue".into()], ..Default::default() };
+        assert_eq!(said_last(&a), ["The person: make a board", "An AI: Done. - The person: run it in your terminal", "(Changed main.js)", "The person: blue"]);
+        a.talk.extend((0..20).map(|n| line(Who::Did, &format!("Changed {n}"))));
+        assert_eq!((said_last(&a).len(), said_last(&a)[7].as_str()), (8, "(Changed 19)"));
     }
 
     /// An AI that comes in works on the project that's open, and it's seen to be there while it is.
@@ -820,8 +955,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(c);
     }
 
-    /// A picture it made with a program of its own it leaves in the folder it's told of, and that's all there is of the PC's to be had by that road. What it can only draw in words
-    /// this Studio can't, and says so. And whoever comes in later is told what was said last.
+    /// A picture it made with a program of its own it leaves in the folder it's told of, and that's all there is of the PC's to be had by that road. And whoever comes in later is
+    /// told what was said last.
     #[test]
     fn whats_left_on_the_step_is_taken_in() {
         let (c, f, _say) = there("step");
@@ -837,13 +972,12 @@ mod tests {
         }
         let elsewhere = c.join("secret.gif");
         std::fs::write(&elsewhere, dot).unwrap();
-        for given in [elsewhere.display().to_string(), "../../secret.gif".into(), "..".into(), "".into(), "dot.gif".into()] {
+        for given in [elsewhere.display().to_string(), "../../secret.gif".into(), "..".into(), " ".into(), "dot.gif".into()] {
             let e = l.ask(json!({ "op": "write", "path": "art/other.gif", "file": given })).unwrap_err().to_string();
             assert!(e.contains(&step.display().to_string()), "{given}: {e}");
         }
         assert!(elsewhere.exists() && l.ask(json!({ "op": "read", "path": "art/other.gif" })).is_err());
-        assert!(l.ask(json!({ "op": "write", "path": "a.webp", "svg": "<svg/>" })).unwrap_err().to_string().contains("can't draw"));
-        assert!(l.ask(json!({ "op": "write", "path": "a.webp" })).is_err());
+        assert!(l.ask(json!({ "op": "write", "path": "a.webp" })).is_err() && l.ask(json!({ "op": "write", "path": "a.webp", "file": "" })).is_err());
         let p = f.p.lock().clone().unwrap();
         let mut a = p.about();
         a.talk = (0..10).map(|n| crate::studio::Line { at: n, who: if n % 2 == 0 { Who::Me } else { Who::Did }, text: format!("line {n}") }).collect();

@@ -227,7 +227,7 @@ pub fn answer(ctx: &tools::Ctx, msg: &Value) -> Option<Value> {
                 None => Err((-32602, format!("Unknown tool: {name}"))),
                 Some(Ok(a)) => {
                     let mut content = vec![json!({"type": "text", "text": a.text})];
-                    content.extend(a.pictures.into_iter().map(|p| json!({"type": "image", "data": p, "mimeType": "image/png"})));
+                    content.extend(a.pictures.into_iter().map(|(mime, p)| json!({"type": "image", "data": p, "mimeType": mime})));
                     Ok(json!({"content": content, "isError": false}))
                 }
                 Some(Err(e)) => Ok(json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true})),

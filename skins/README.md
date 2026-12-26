@@ -17,8 +17,14 @@ there's no folder to look after:
 - **Add to my skins** keeps it: it's among your skins then, to wear for good, without sending it in. **Publish** sends it
   in for the Library.
 - An AI that's connected works on it with the studio_ tools alone: `studio_write` looks it over as `check_skin` does, each
-  time, and says so. `new_skin`, `check_skin`, `preview_skin` and `send_skin` are for a skin in a folder on the PC. A sound
-  made with `make_sound` goes in with `studio_write`'s `file`, saved in the folder `studio_open` names.
+  time, and says so. `new_skin`, `check_skin`, `preview_skin` and `send_skin` are for a skin in a folder on the PC, and so
+  are *Trying one you're making* and *With Claude*, below.
+- A picture needn't be a file: an AI can describe it as SVG (`studio_write`'s `svg`), and Pyr draws it. What it's drawn from
+  is kept, so `studio_edit` changes a part of it. Write the picture first, and then the `skin.json` that names it.
+- A sound made with `make_sound` goes in with `studio_write`'s `file`, saved in the folder `studio_open` names. An AI that
+  can't run programs has no way to make a sound or a font: ask for a file, which can be dropped on the Studio.
+- `studio_look` shows it on a little Pyr with a bit of everything (voices too, but no film and no selected text), and
+  what's behind the whole window, at the shape that window has.
 
 ## A skin's files
 
@@ -102,8 +108,8 @@ stage `#100d0b`, tile `#1d1815`, code_bg `#1a1512`, selection `#8a401c`.
 
 ### background
 
-A PNG, JPEG or WebP (4096 pixels a side at most), seen through Pyr's colors. 2560 × 1600 is as big as it's
-any use to be.
+A PNG, JPEG or WebP (4096 pixels a side at most, 700 KB), seen through Pyr's colors. 2560 × 1600 is as big as
+it's any use to be.
 
 It's scaled to cover the whole window, and centered: what's left over is cut off, at both sides or at the top
 and the bottom. Windows are anything from square to twice as wide as they're high, so what has to be seen goes

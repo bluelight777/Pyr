@@ -801,6 +801,25 @@ only the first time, and adds to the Keeper's list after.
   - The guide to skins says what's different in the Studio, how a picture is fitted and mixed; each file that's written is said to have been looked over; an empty wait says whether the
     person has the Studio before them (`Now::seen`); and `studio_open` says what was said last.
   - Not there: a close-up, the visualizer in the little Pyr, a color for code.
+- What an eighth outside reader found (Dec 26, 10:00 AM, of the mends before it), each followed through the code first:
+  - **Undo is anew** (`crates/engine/src/studio/ways.rs`): it was a mend on a mend, and could still lose a version or what had been saved in six ways. Back and on are two piles of one kind now, and
+    what a step leaves goes on the other. What the person had saved goes with a way at the moment the next version begins on it (`begins`; `begins_here` for the one that's on in their own Pyr,
+    which may be later or never), and not when an AI began to write that. It comes back with the step for ten minutes, by a clock on the disk, so also once Pyr's been closed. A step that can't be
+    made leaves everything as it was, to be tried again.
+  - What's on in one's own Pyr rests while a step's made, also where it's only just being started (`AddOn::run_till_held`), and goes on as it was where what's gone back to doesn't start.
+  - A PNG of a few KB that says it's a million dots wide and high ended Pyr, in a call too (`skins::read_whole`). A mouse pointer whose file says more than its picture lost what's see-through in it.
+  - A drawing that came to more than a page can hand over was made, never heard of, and said to have been too slow (`draw::HANDED`); one that ended once the project was closed was put in it.
+  - An AI's own line could pass for the person's with the next AI (`door::said_last`); and what nobody had heard yet was told twice.
+  - The Keeper: one that can't be built for the machine's sake is told of as that (`Trouble::Build`), and not as "nothing can be put up"; it waits longer each time, and so does one whose line to
+    Claude goes down (`Later`); the sandbox looks for itself whether there's room (`build::SCRIPT`: Cargo says there's none among everything else it says); and what's built is built once,
+    however long Claude can't be asked.
+- **A fourth AI, with nothing but words, made a skin** (Dec 26, 9:46 AM; the likes of the Claude app, which can't run a program): "Make it feel like a rainy city at night, with neon." A street with
+  signs, a figure under an umbrella and its light in the wet road, six minutes later, and then a ramen stall. Nearly all of its time went into writing the whole street out four times. Now:
+  - **What a picture's drawn from is kept** (`Project::drawing`, by what's in the picture, so Undo and another name don't part them), and `studio_edit` changes a part of it, by the picture's name.
+  - Beside the little Pyr it's shown what's behind the whole window, at that window's own shape (`skins::whole_window`): it had never seen the shops at both ends of its street.
+  - Where in the picture words are hard to read, which colors would do, and how much of it may show (`skins::hard_to_read`). How big a picture came out. That one skin.json doesn't name yet
+    is no mistake. How long nobody's said anything. And the little Pyr has the skin's own way of showing a voice.
+  - "Connect your AI" lay over what was being made till "Done" was pressed. Publish waits while an AI's still writing.
 - What's on (the members' button, a voice panel's) was Campfire's brown in every skin (`theme::lit`).
 - **"Start in the tray" put Pyr's window up with Windows all the same** (0.16.32 and before): eframe shows a window after its first frame, whatever the program asked
   for meanwhile (`vendor/eframe`, `starts_hidden`, in its `PYR.md`). Tried on a desktop of its own: hidden and connected for as long as it was watched, up with a second start.

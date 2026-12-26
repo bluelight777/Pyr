@@ -452,14 +452,28 @@ fn a_picture_goes_in_without_its_bytes_being_typed() {
     let said = call(&c, "studio_open", json!({})).unwrap();
     let step = studio.open.lock().unwrap().door_step();
     assert!(said.contains(&format!("save it in {} and give studio_write its name as `file`", step.display())), "{said}");
-    let said = call(&c, "studio_write", json!({ "path": "dot.png", "svg": "<svg viewBox='0 0 2 1'/>", "size": 640 })).unwrap();
-    assert!(said.starts_with("dot.png of Trivia Night is written.") && said.contains("nothing to put right"), "{said}");
-    assert_eq!(studio.drew.lock().unwrap()[..], ["<svg viewBox='0 0 2 1'/> dot.png Some(640)"]);
+    let said = call(&c, "studio_write", json!({ "path": "dot.png", "svg": "<svg viewBox='0 0 2 1'><g id='a'/></svg>", "size": 640 })).unwrap();
+    assert!(said.starts_with(&format!("dot.png of Trivia Night is drawn: 2 × 1 pixels, {} bytes (5000 KB is the most). Its SVG is kept", DOT.len())) && said.contains("nothing to put right"), "{said}");
     assert_eq!(studio.open.lock().unwrap().read("dot.png").unwrap(), DOT);
+    // A part of that's changed by a few words, and it's drawn again as big as it was. (All of a street was written out anew for a stall in it.)
+    let said = call(&c, "studio_edit", json!({ "path": "dot.png", "old": "id='a'", "new": "id='b'" })).unwrap();
+    assert!(said.starts_with("dot.png of Trivia Night is drawn"), "{said}");
+    assert_eq!(studio.drew.lock().unwrap()[..], ["<svg viewBox='0 0 2 1'><g id='a'/></svg> dot.png Some(640)", "<svg viewBox='0 0 2 1'><g id='b'/></svg> dot.png Some(2)"]);
+    assert_eq!(call(&c, "studio_read", json!({ "path": "dot.png", "svg": true })).unwrap(), "<svg viewBox='0 0 2 1'><g id='b'/></svg>");
+    // It's looked at, whole, as it is.
+    let a = tools::call(&c, "studio_read", &json!({ "path": "dot.png" })).unwrap().unwrap();
+    assert!(a.text.starts_with("dot.png, whole: 2 × 1 pixels") && a.text.contains("It's drawn from SVG"), "{}", a.text);
+    assert_eq!((a.pictures.len(), a.pictures[0].0.as_str()), (1, "image/png"));
+    assert!(call(&c, "studio_open", json!({})).unwrap().contains(&format!("- dot.png ({} bytes, drawn here from SVG", DOT.len())));
     std::fs::write(step.join("made.png"), DOT).unwrap();
     call(&c, "studio_write", json!({ "path": "art/made.png", "file": "made.png" })).unwrap();
     assert_eq!(studio.open.lock().unwrap().read("art/made.png").unwrap(), DOT);
     assert!(call(&c, "studio_write", json!({ "path": "art/more.png", "file": "more.png" })).unwrap_err().contains("save it there first"));
+    // Of a skin, the picture's there before skin.json names it: that's the next thing to do, and nothing that's wrong.
+    *studio.open.lock().unwrap() = pyr_engine::studio::start(&dir, pyr_engine::studio::Sort::Skin, "Rain", "Blue").unwrap();
+    call(&c, "studio_open", json!({})).unwrap();
+    let said = call(&c, "studio_write", json!({ "path": "background.png", "svg": "<svg/>" })).unwrap();
+    assert!(said.contains("(700 KB is the most)") && said.contains("Nothing in skin.json names it yet") && !said.contains("To put right"), "{said}");
     let _ = std::fs::remove_dir_all(dir);
 }
 

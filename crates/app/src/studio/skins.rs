@@ -268,6 +268,26 @@ fn set(text: &str, what: impl FnOnce(&mut serde_json::Value)) -> Result<String> 
     Ok(serde_json::to_string_pretty(&v)? + "\n")
 }
 
+/// The most a picture may take in memory as it's read: a photo of 200 million dots does.
+const IN_MEMORY: u64 = 900_000_000;
+
+/// A picture, the right way up. (What it'd take is asked first: a file of a few KB may say it's a million dots wide and high, and there's no Pyr left after that's been asked of the
+/// PC.)
+fn read_whole(bytes: &[u8]) -> Result<image::DynamicImage> {
+    use image::ImageDecoder;
+    let no = "That picture can't be read";
+    let mut r = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(IN_MEMORY);
+    r.limits(limits.clone());
+    let mut d = r.into_decoder().context(no)?;
+    limits.reserve(d.total_bytes()).map_err(|_| anyhow!("That picture is far too big ({} × {} dots).", d.dimensions().0, d.dimensions().1))?;
+    let up = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut i = image::DynamicImage::from_decoder(d).context(no)?;
+    i.apply_orientation(up);
+    Ok(i)
+}
+
 /// A picture as a skin can have one: no bigger than the Library takes, whatever came off the camera. (What it's called then ends in, if it's another kind now.)
 pub fn fitted(bytes: Vec<u8>) -> Result<(Vec<u8>, Option<&'static str>)> {
     let fits = |b: &[u8]| b.len() <= skin::MAX_FILE && pyr_proto::control::image_size(b).is_some_and(|(w, h)| w.max(h) <= skin::MAX_PICTURE_SIDE);
@@ -276,14 +296,16 @@ pub fn fitted(bytes: Vec<u8>) -> Result<(Vec<u8>, Option<&'static str>)> {
     if fits(&bytes) && !photo {
         return Ok((bytes, None));
     }
-    let img = {
-        use image::ImageDecoder;
-        let mut d = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format()?.into_decoder().context("That picture can't be read")?;
-        let up = d.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-        let mut i = image::DynamicImage::from_decoder(d).context("That picture can't be read")?;
-        i.apply_orientation(up);
-        i
-    };
+    let img = read_whole(&bytes)?;
+    // (One that fits but for that is made anew as good as it was, with what's see-through in it: a mouse pointer had a black box around it.)
+    if photo && pyr_proto::control::image_size(&bytes).is_some_and(|(w, h)| w.max(h) <= skin::MAX_PICTURE_SIDE) && !matches!(image::guess_format(&bytes), Ok(image::ImageFormat::Jpeg)) {
+        for (kind, ends) in [(image::ImageFormat::Png, "png"), (image::ImageFormat::WebP, "webp")] {
+            let mut out = std::io::Cursor::new(Vec::new());
+            if img.to_rgba8().write_to(&mut out, kind).is_ok() && fits(out.get_ref()) {
+                return Ok((out.into_inner(), Some(ends)));
+            }
+        }
+    }
     for (side, good) in [(2560, 86), (2560, 76), (1920, 80), (1920, 70), (1600, 70), (1280, 65)] {
         let small = if img.width().max(img.height()) > side { img.resize(side, side, image::imageops::FilterType::CatmullRom) } else { img.clone() };
         let mut out = Vec::new();
@@ -298,37 +320,142 @@ pub fn fitted(bytes: Vec<u8>) -> Result<(Vec<u8>, Option<&'static str>)> {
 /// How that begins (`over_its_picture`).
 const HARD: &str = "Over the lightest or the darkest of its picture";
 
-/// What can hardly be read where its picture is lightest, or darkest: its colors alone are judged against the chat's own, with nothing behind it. (Over an AI's northern lights
-/// the name of somebody offline all but went, and nothing said so.)
-pub fn over_its_picture(files: &[(String, Vec<u8>)]) -> Option<String> {
+/// What it says of the picture behind its chat, and that. (Not one the Library wouldn't take either: it's as big in memory as it says it is.)
+fn its_picture(files: &[(String, Vec<u8>)]) -> Option<(Manifest, Background, image::RgbImage)> {
     let of = |name: &str| files.iter().find(|(p, _)| p == name).map(|(_, b)| b);
     let m: Manifest = serde_json::from_slice(of(skin::MANIFEST)?).ok()?;
-    let b = m.background.as_ref()?;
-    let small = image::imageops::thumbnail(&image::load_from_memory(of(&b.file)?).ok()?.to_rgb8(), 96, 60);
-    let palette = m.palette();
-    let at = |k: &str| skin::COLORS.iter().position(|(n, _)| *n == k).map_or([0; 3], |i| palette[i]);
-    let mut hard: Vec<(String, f32, f32)> = Vec::new();
-    for (under, wher, words) in [("main", "", &[("body", 4.5), ("text", 4.5), ("muted", 3.0), ("dim", 2.0)][..]), ("side", " in the lists", &[("text", 4.5), ("muted", 3.0), ("dim", 2.0)][..])] {
-        if under == "side" && !b.whole_window() {
-            continue;
-        }
-        // (As they're drawn: so much of the picture, and the panel's own color for the rest. Not a star or two, but what there's a patch of.)
-        let panel = at(under);
-        let mut seen: Vec<[u8; 3]> = small.pixels().map(|p| std::array::from_fn(|i| (p.0[i] as f32 * b.show + panel[i] as f32 * (1.0 - b.show)).round() as u8)).collect();
-        seen.sort_by(|a, b| skin::contrast(*a, [0; 3]).total_cmp(&skin::contrast(*b, [0; 3])));
-        let ends = [seen[seen.len() * 3 / 100], seen[seen.len() * 97 / 100]];
-        for (k, needs) in words {
-            let c = ends.iter().map(|e| skin::contrast(at(k), *e)).fold(f32::MAX, f32::min);
-            if c < *needs {
-                hard.push((format!("{k}{wher}"), c, *needs));
+    let b = m.background.clone()?;
+    let bytes = of(&b.file)?;
+    pyr_proto::control::image_size(bytes).filter(|(w, h)| *w.max(h) <= skin::MAX_PICTURE_SIDE)?;
+    let i = image::load_from_memory(bytes).ok()?.to_rgb8();
+    Some((m, b, i))
+}
+
+fn color(palette: &[[u8; 3]; 25], k: &str) -> [u8; 3] {
+    skin::COLORS.iter().position(|(n, _)| *n == k).map_or([0; 3], |i| palette[i])
+}
+
+/// So much of one, and the other for the rest.
+fn between(a: [u8; 3], b: [u8; 3], much: f32) -> [u8; 3] {
+    std::array::from_fn(|i| (a[i] as f32 * much + b[i] as f32 * (1.0 - much)).round() as u8)
+}
+
+/// What's behind all of Pyr's window, at that window's own shape: the servers, the channels, the chat and who's there, from left to right, each with as much of the picture as it lets
+/// through, and nothing written on them. (The little Pyr beside an AI's work is taller than it's wide: one that had drawn a street never saw the shops at both ends of it.)
+pub fn whole_window(files: &[(String, Vec<u8>)], window: egui::Vec2) -> Option<image::RgbaImage> {
+    let (m, b, i) = its_picture(files)?;
+    let wide = window.x.max(300.0);
+    let (w, h) = (1200u32, (1200.0 * window.y / wide).round().clamp(300.0, 2400.0) as u32);
+    let k = (w as f32 / i.width() as f32).max(h as f32 / i.height() as f32);
+    let (bw, bh) = (((i.width() as f32 * k).round() as u32).max(w), ((i.height() as f32 * k).round() as u32).max(h));
+    let i = image::imageops::resize(&i, bw, bh, image::imageops::FilterType::Triangle);
+    let (palette, lists) = (m.palette(), if b.whole_window() { b.show } else { 0.0 });
+    let at = |k: &str| color(&palette, k);
+    // (As wide as they are there.)
+    let zone = |x: u32| {
+        let x = x as f32 * wide / w as f32;
+        if x < 72.0 { (at("rail"), lists) } else if x < 312.0 || (x > wide - 240.0 && wide > 800.0) { (at("side"), lists) } else { (at("main"), b.show) }
+    };
+    Some(image::RgbaImage::from_fn(w, h, |x, y| {
+        let (panel, show) = zone(x);
+        let [r, g, b] = between(i.get_pixel(x + (bw - w) / 2, y + (bh - h) / 2).0, panel, show);
+        image::Rgba([r, g, b, 255])
+    }))
+}
+
+/// The middle of the biggest patch of these that are together, across and down (of 1).
+fn patch(is: &[bool], wide: usize) -> (f32, f32) {
+    let (mut seen, mut best) = (vec![false; is.len()], (0, (0.5, 0.5)));
+    for from in (0..is.len()).filter(|i| is[*i]) {
+        let (mut stack, mut n, mut x, mut y) = (vec![from], 0usize, 0usize, 0usize);
+        while let Some(i) = stack.pop() {
+            if !is[i] || std::mem::replace(&mut seen[i], true) {
+                continue;
             }
+            (n, x, y) = (n + 1, x + i % wide, y + i / wide);
+            stack.extend([(i % wide > 0).then(|| i - 1), (i % wide + 1 < wide).then_some(i + 1), i.checked_sub(wide), Some(i + wide).filter(|i| *i < is.len())].into_iter().flatten());
+        }
+        if n > best.0 {
+            let of = |sum: usize, all: usize| (sum as f32 / n as f32 + 0.5) / all as f32;
+            best = (n, (of(x, wide), of(y, is.len() / wide)));
         }
     }
-    if hard.is_empty() {
-        return None;
+    best.1
+}
+
+/// What of its words can hardly be read over its picture.
+#[derive(Debug)]
+struct Hard {
+    /// Which color, where ("" or " in the lists"), its contrast there and what's wanted, and what it could be instead.
+    words: Vec<(&'static str, &'static str, f32, f32, Option<[u8; 3]>)>,
+    /// It's the lightest of the picture that's to blame, or the darkest; and where in it that is (of 1).
+    lightest: bool,
+    at: (f32, f32),
+    /// With so much of it showing all of them can be read as they are.
+    less: Option<f32>,
+}
+
+fn hard_to_read(files: &[(String, Vec<u8>)]) -> Option<Hard> {
+    const WIDE: usize = 96;
+    const PLACES: [(&str, &str, &[(&str, f32)]); 2] = [("main", "", &[("body", 4.5), ("text", 4.5), ("muted", 3.0), ("dim", 2.0)]), ("side", " in the lists", &[("text", 4.5), ("muted", 3.0), ("dim", 2.0)])];
+    let (m, b, i) = its_picture(files)?;
+    let small: Vec<[u8; 3]> = image::imageops::thumbnail(&i, WIDE as u32, 60).pixels().map(|p| p.0).collect();
+    let palette = m.palette();
+    let light = |c: [u8; 3]| skin::contrast(c, [0; 3]);
+    // (As they're drawn: so much of the picture, and the panel's own color for the rest. Not a star or two, but what there's a patch of.)
+    let ends = |under: &str, show: f32| {
+        let mut seen: Vec<(f32, [u8; 3])> = small.iter().map(|p| between(*p, color(&palette, under), show)).map(|c| (light(c), c)).collect();
+        seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+        [seen[seen.len() * 3 / 100].1, seen[seen.len() * 97 / 100].1]
+    };
+    let least = |c: [u8; 3], ends: &[[u8; 3]; 2]| ends.iter().map(|e| skin::contrast(c, *e)).fold(f32::MAX, f32::min);
+    let places = || PLACES.into_iter().filter(|p| p.0 == "main" || b.whole_window());
+    let fine = |show: f32| places().all(|(under, _, words)| {
+        let e = ends(under, show);
+        words.iter().all(|(k, needs)| least(color(&palette, k), &e) >= *needs)
+    });
+    let now: Vec<_> = places().map(|p| (p, ends(p.0, b.show))).collect();
+    let (mut words, mut to_blame) = (Vec::new(), None);
+    for ((under, wher, its), e) in &now {
+        for (k, needs) in *its {
+            let (c, is) = (color(&palette, k), least(color(&palette, k), e));
+            if is >= *needs {
+                continue;
+            }
+            let over = if skin::contrast(c, e[0]) < skin::contrast(c, e[1]) { e[0] } else { e[1] };
+            // (As little lighter or darker as it takes, till it can be read in every place it's in.)
+            let can = |c: [u8; 3]| now.iter().all(|((_, _, its), e)| its.iter().filter(|w| w.0 == *k).all(|(_, needs)| least(c, e) >= *needs));
+            let better = (1..=20).flat_map(|n| [255, 0].map(|to| between([to; 3], c, n as f32 / 20.0))).find(|c| can(*c));
+            words.push((*k, *wher, is, *needs, better));
+            to_blame.get_or_insert((over == e[1], light(over), color(&palette, under)));
+        }
     }
-    let each: Vec<String> = hard.iter().map(|(k, c, needs)| format!("{k} {c:.1} ({needs} is wanted)")).collect();
-    Some(format!("{HARD} these are hard to read, by their contrast: {}. Less of it (background.show), a calmer picture, or those colors further from it.", each.join(", ")))
+    let (lightest, edge, panel) = to_blame?;
+    let there: Vec<bool> = small.iter().map(|p| light(between(*p, panel, b.show))).map(|l| if lightest { l >= edge } else { l <= edge }).collect();
+    // (The most of it that all of them can be read over.)
+    let (mut low, mut high) = (*Background::SHOW.start(), b.show);
+    let less = fine(low).then(|| {
+        while high - low > 0.005 {
+            let mid = (low + high) / 2.0;
+            if fine(mid) { low = mid } else { high = mid }
+        }
+        (low * 100.0).floor() / 100.0
+    });
+    Some(Hard { words, lightest, at: patch(&there, WIDE), less })
+}
+
+/// What can hardly be read where its picture is lightest, or darkest: its colors alone are judged against the chat's own, with nothing behind it. (Over an AI's northern lights
+/// the name of somebody offline all but went, and nothing said so.) And where that is, and what would do: told only how hard it was, another drew its street anew, calmer, and it was as
+/// hard as before.
+pub fn over_its_picture(files: &[(String, Vec<u8>)]) -> Option<String> {
+    let h = hard_to_read(files)?;
+    let each: Vec<String> = h.words.iter().map(|(k, wher, is, needs, better)| {
+        let better = better.map(|c| format!("; {} would do", color_hex(c))).unwrap_or_default();
+        format!("{k}{wher} {is:.1} ({needs} is wanted{better})")
+    }).collect();
+    let less = h.less.map(|l| format!(" With background.show at {l:.2} they can all be read as they are.")).unwrap_or_default();
+    let which = if h.lightest { "lightest" } else { "darkest" };
+    Some(format!("{HARD} these are hard to read, by their contrast: {}. It's {which} around {:.0}% across and {:.0}% down: calmer there, it'd do too.{less}", each.join(", "), h.at.0 * 100.0, h.at.1 * 100.0))
 }
 
 /// Puts a picture behind its chat, made to fit. (What it was called on the PC, as it can be called here.)
@@ -704,6 +831,12 @@ impl PyrApp {
             for (name, speaks) in [("Mara", true), ("Theo", false)] {
                 face(&p, pos2(x + 18.0, y), 9.0, name, speaks.then(theme::GLOW));
                 p.text(pos2(x + 34.0, y), Align2::LEFT_CENTER, name, theme::font(13.5), if speaks { theme::TEXT() } else { theme::MUTED() });
+                // (And what she says, as this skin has voices look, if it does.)
+                if let Some(style) = crate::meter::of_the_skin().filter(|s| speaks && *s != crate::meter::Style::Glow) {
+                    let t = self.meters.demo(ui.input(|i| i.time));
+                    crate::meter::paint(&p, Rect::from_min_max(pos2(x + 78.0, y - 7.0), pos2(list.right() - 12.0, y + 7.0)), style, &t, true);
+                    ui.ctx().request_repaint_after(Duration::from_millis(33));
+                }
                 y += 26.0;
             }
             let live = Rect::from_min_size(pos2(x + 74.0, y - 34.0), vec2(34.0, 16.0));
@@ -957,10 +1090,39 @@ mod tests {
         assert!(is().unwrap().file == "another.jpg" && p.ways_back().len() == n);
         put_in(&p, "icon.png", small(200)).unwrap();
         assert_eq!((p.ways_back().len(), p.read("icon.png").unwrap()), (n + 1, small(200)));
-        assert!(p.back(|_| false).unwrap() && p.read("icon.png").unwrap() == small(9));
-        assert!(p.back(|_| false).unwrap() && is().unwrap().file == "Our-lake.jpg");
-        assert!(p.back(|_| false).unwrap() && p.all().unwrap() == first);
+        assert!(p.back(|| ()).unwrap() && p.read("icon.png").unwrap() == small(9));
+        assert!(p.back(|| ()).unwrap() && is().unwrap().file == "Our-lake.jpg");
+        assert!(p.back(|| ()).unwrap() && p.all().unwrap() == first);
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A file of a few KB that says it's a picture a million dots wide and high isn't read, and nothing's asked of the PC for it: that ended Pyr, in the middle of a call. And a mouse
+    /// pointer that says more of itself than its picture (many a program's do) is as see-through as it was, and says nothing of that any more.
+    #[test]
+    fn a_picture_that_says_more_than_it_is() {
+        let crc = |b: &[u8]| !b.iter().fold(!0u32, |c, b| (0..8).fold(c ^ *b as u32, |c, _| if c & 1 == 1 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 }));
+        let chunk = |kind: &[u8], data: &[u8]| {
+            let its = [kind, data].concat();
+            [&(data.len() as u32).to_be_bytes()[..], &its, &crc(&its).to_be_bytes()].concat()
+        };
+        let mut own = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_fn(32, 32, |x, _| image::Rgba([255, 80, 160, if x < 16 { 0 } else { 255 }])).write_to(&mut own, image::ImageFormat::Png).unwrap();
+        let own = own.into_inner();
+        // (What's before its picture: the eight bytes every one begins with, and its size and kind.)
+        let (head, rest) = own.split_at(8 + 25);
+        let huge = |side: u32| [&own[..8], &chunk(b"IHDR", &[&side.to_be_bytes()[..], &side.to_be_bytes(), &[8, 6, 0, 0, 0]].concat()), rest].concat();
+        assert!(read_whole(&own).is_ok());
+        for side in [1_000_000, 60_000, 16_000] {
+            let e = fitted(huge(side)).unwrap_err().to_string();
+            assert!(e.contains("far too big") || e.contains("can't be read"), "{side}: {e}");
+        }
+        let says = [head, &chunk(b"eXIf", b"MM\0*\0\0\0\x08\0\0\0\0\0\0"), rest].concat();
+        let (now, ends) = fitted(says).unwrap();
+        assert_eq!(ends, Some("png"));
+        assert!(!now.windows(4).any(|w| w == b"eXIf"));
+        let i = image::load_from_memory(&now).unwrap().to_rgba8();
+        assert_eq!((i.get_pixel(2, 2).0[3], i.get_pixel(30, 2).0), (0, [255, 80, 160, 255]));
+        assert_eq!(fitted(own.clone()).unwrap(), (own, None), "one that says nothing is left as it is");
     }
 
     /// Its words are read over its picture, not over the chat's own color alone: what can't be is said, with how hard it is. Where nothing of that shows, or it's calm, there's nothing
@@ -979,6 +1141,46 @@ mod tests {
         assert!(said.contains("body ") && said.contains("dim ") && !said.contains("in the lists"), "{said}");
         assert!(over_its_picture(&files(0.6, "window", 255)).unwrap().contains("muted in the lists"));
         assert_eq!(over_its_picture(&files(0.6, "chat", 255)[..1]), None, "its picture isn't there");
+        // Where that is; and what's said would do does: so much of it and no more, or other colors.
+        let h = hard_to_read(&files(0.6, "chat", 255)).unwrap();
+        assert!(h.lightest && (h.at.0 - 0.875).abs() < 0.02 && (h.at.1 - 0.5).abs() < 0.02, "{h:?}");
+        let less = h.less.unwrap();
+        assert!((0.1..0.6).contains(&less) && said.contains(&format!("background.show at {less:.2}")) && said.contains("88% across and 50% down"), "{said}");
+        assert!(over_its_picture(&files(less, "chat", 255)).is_none() && over_its_picture(&files(less + 0.02, "chat", 255)).is_some());
+        // (With more of it than this nothing could be: neither white nor black.)
+        let mut other = files(0.3, "window", 255);
+        let mut text = String::from_utf8(other[0].1.clone()).unwrap();
+        for (k, .., better) in hard_to_read(&other).unwrap().words {
+            text = with_color(&text, k, better.unwrap()).unwrap();
+        }
+        other[0].1 = text.into_bytes();
+        assert_eq!(over_its_picture(&other), None);
+        // A picture too big for the Library isn't opened for that.
+        let mut huge = files(0.6, "chat", 255);
+        huge[1].1[16..20].copy_from_slice(&9_000u32.to_be_bytes());
+        assert_eq!(over_its_picture(&huge), None);
+    }
+
+    /// What's behind the window is as wide and high as that is, cut as it cuts it: each part of it with as much of the picture as it lets through.
+    #[test]
+    fn the_whole_window_is_seen_at_its_own_shape() {
+        let files = |under: &str| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            // (Red on the left, blue on the right, and green in between.)
+            image::RgbImage::from_fn(400, 250, |x, _| image::Rgb(if x < 100 { [255, 0, 0] } else if x >= 300 { [0, 0, 255] } else { [0, 255, 0] })).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            let text = with_background(&skin::starter("Night", "Rae"), Some(&Background { file: "a.png".into(), show: 0.5, under: under.into() })).unwrap();
+            vec![(skin::MANIFEST.to_string(), text.into_bytes()), ("a.png".to_string(), out.into_inner())]
+        };
+        let i = whole_window(&files("window"), vec2(1600.0, 1000.0)).unwrap();
+        assert_eq!(i.dimensions(), (1200, 750));
+        let most = |i: &image::RgbaImage, x: u32| { let p = i.get_pixel(x, 300).0; (0..3).max_by_key(|n| p[*n]).unwrap() };
+        assert_eq!((most(&i, 5), most(&i, 600), most(&i, 1190)), (0, 1, 2));
+        // (In a tall one its sides are cut off.)
+        let i = whole_window(&files("window"), vec2(600.0, 800.0)).unwrap();
+        assert_eq!((i.dimensions(), most(&i, 5), most(&i, 1190)), ((1200, 1600), 1, 1));
+        let i = whole_window(&files("chat"), vec2(1600.0, 1000.0)).unwrap();
+        let side = color(&serde_json::from_slice::<Manifest>(&files("chat")[0].1).unwrap().palette(), "side");
+        assert_eq!((&i.get_pixel(100, 300).0[..3], most(&i, 600)), (&side[..], 1));
     }
 
     /// What came off a camera is made to fit; what fits is left as it is.

@@ -118,9 +118,9 @@ pub struct Now {
     with: bool,
     /// When an AI last asked for anything of it.
     asked_at: Option<Instant>,
-    /// The way back from what an AI's at now; and those from what's become the person's since, with when that was: what they had saved may have been written over by it.
-    way: Option<i64>,
-    handed: Vec<(i64, Instant)>,
+    /// It's on its way a step back or on; and what's on of it in this very Pyr has rested for that, and goes on once this has begun.
+    going: bool,
+    pub rested: bool,
     /// Which start this is, and which it last came to: while they differ, it's on its way.
     starts: u64,
     started: u64,
@@ -132,8 +132,9 @@ pub struct Now {
     did: Option<Instant>,
     around: Around,
     place: Place,
-    /// How big the window has it.
+    /// How big the window has it; and how big that is.
     size: Vec2,
+    window: Vec2,
     /// Counted up with everything the window should look at anew (the code it shows, say).
     pub turn: u64,
 }
@@ -240,15 +241,13 @@ fn hear(words: &Mutex<VecDeque<String>>, said: &Condvar, till: Instant, here: &d
 const ANOTHER: Duration = Duration::from_secs(300);
 /// An AI that's asked for nothing this long is done with it, or stopped: it's the person's again. (It may think for minutes over a long file.)
 const APART: Duration = Duration::from_secs(240);
-/// So long after it's become the person's again, what it had saved before goes back with it.
-const NEW: Duration = Duration::from_secs(600);
 
 impl Stage {
     /// (`about`: what's known of it, read before by whoever may wait for the disk.)
     pub fn open(ctx: &egui::Context, project: Project, mut about: About, around: Around, place: Place) -> Arc<Stage> {
         let saves = project.dir.with_extension("saves.json");
         let unheard = about.unheard.iter().cloned().collect();
-        let left = about.way.take();
+        let left = std::mem::take(&mut about.ais);
         let s = Arc::new(Stage {
             ctx: ctx.clone(),
             saves,
@@ -277,9 +276,8 @@ impl Stage {
                 apart: false,
                 with: false,
                 asked_at: None,
-                way: None,
-                // (An AI was at it when it was left. What it had written by then runs on what they have saved from now on.)
-                handed: left.map(|w| (w, Instant::now())).into_iter().collect(),
+                going: false,
+                rested: false,
                 starts: 0,
                 started: 0,
                 can_go_back: false,
@@ -289,6 +287,7 @@ impl Stage {
                 around,
                 place,
                 size: UNSEEN,
+                window: vec2(1280.0, 800.0),
                 turn: 1,
             }),
             words: Mutex::new(unheard),
@@ -296,7 +295,9 @@ impl Stage {
             answered: Condvar::new(),
             door: Mutex::new(None),
         });
-        if left.is_some() {
+        // (An AI was at it when it was left. What it had written by then runs on what they have saved from now on.)
+        if left {
+            s.begins();
             s.keep_about(&s.now.lock());
         }
         s.start();
@@ -305,7 +306,7 @@ impl Stage {
 
     /// Whether it's on its way: its files are being read, or its script begun.
     pub fn starting(n: &Now) -> bool {
-        n.started != n.starts || n.changed.is_some()
+        n.started != n.starts || n.changed.is_some() || n.going
     }
 
     pub fn now(&self) -> MutexGuard<'_, Now> {
@@ -332,9 +333,15 @@ impl Stage {
         self.disk.does(move || drop(door));
     }
 
+    /// What an AI has written begins on what the person has saved, from the next start on: what that is now is kept, to come back with Undo.
+    fn begins(&self) {
+        let p = self.now.lock().project.clone();
+        self.disk.does(move || p.begins());
+    }
+
     /// It's the person's again, if it was apart for an AI: from the start, with what they have saved.
     fn theirs(self: &Arc<Self>) {
-        {
+        let wrote = {
             let mut n = self.now.lock();
             // (Whatever it does after this has a way back of its own. Told more in a window of its own, it was undone together with what they'd been happy with.)
             n.kept = false;
@@ -343,13 +350,13 @@ impl Stage {
                 return;
             }
             n.with = false;
-            // (What it wrote runs on what they have saved from now on.)
-            let way = n.way.take().filter(|_| wrote);
-            n.handed.retain(|(_, t)| t.elapsed() < NEW);
-            n.handed.extend(way.map(|w| (w, Instant::now())));
-            if n.about.way.take().is_some() {
+            if std::mem::take(&mut n.about.ais) {
                 self.keep_about(&n);
             }
+            wrote
+        };
+        if wrote {
+            self.begins();
         }
         self.start();
     }
@@ -408,6 +415,8 @@ impl Stage {
                         let its = files.iter_mut().find(|(p, _)| p == project.sort.manifest());
                         if let Some((path, bytes)) = its
                             && let Some(t) = std::str::from_utf8(bytes).ok().and_then(|t| panel_as_made(t, &m, &a.info.panels))
+                            // (An AI may have written it while the script began: what it put there was gone again, and it had been told it was written.)
+                            && project.read(path).is_ok_and(|now| now == *bytes)
                             && project.write(path, t.as_bytes()).is_ok()
                         {
                             *bytes = t.into_bytes();
@@ -557,11 +566,11 @@ impl Stage {
         self.now.lock().size = size;
     }
 
-    /// Something changed in it, by the person's hand: it runs again in a moment.
-    pub fn touch(&self) {
-        self.touched(true);
+    pub fn window_is(&self, size: Vec2) {
+        self.now.lock().window = size;
     }
 
+    /// Something changed in it: it runs again in a moment. (`by_hand`: by the person's.)
     fn touched(&self, by_hand: bool) {
         let mut n = self.now.lock();
         (n.changed, n.settles) = (Some(Instant::now()), SETTLED);
@@ -583,6 +592,7 @@ impl Stage {
             if what == text {
                 last.text = format!("{text} ×{}", times + 1);
                 last.at = pyr_proto::now_ms();
+                self.keep_about(n);
                 return;
             }
         }
@@ -652,51 +662,51 @@ impl Stage {
         self.change(in_manifest(what));
     }
 
-    /// Goes back to how it was before the last thing an AI was asked for. (With what was saved then, if it's only just become the person's: it may have begun by writing over
-    /// all of that. What they've done with it in an hour since is theirs, and so is what they had while an AI was still at it: that never ran on theirs.)
+    /// Goes back to how it was before the last thing an AI was asked for. (With what was saved then, if what's undone has only just begun on that: `Project::back`.)
     pub fn back(self: &Arc<Self>) {
-        let me = self.clone();
-        self.goes("Went back a step", move |p| {
-            p.back(|way| {
-                let mut n = me.now.lock();
-                let saves = n.handed.iter().any(|(w, t)| *w == way && t.elapsed() < NEW);
-                if saves {
-                    n.hold();
-                }
-                saves
-            })
-        });
+        self.goes("Went back a step", |n| n.can_go_back, |p, hold| p.back(hold));
     }
 
     /// As it was before that, again.
     pub fn on(self: &Arc<Self>) {
-        let me = self.clone();
-        self.goes("Put it back", move |p| p.on(|| me.now.lock().hold()));
+        self.goes("Put it back", |n| n.can_go_on, |p, hold| p.on(hold));
     }
 
-    fn goes(self: &Arc<Self>, said: &'static str, what: impl FnOnce(&Project) -> Result<bool> + Send + 'static) {
+    fn goes(self: &Arc<Self>, said: &'static str, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<bool> + Send + 'static) {
         {
             let mut n = self.now.lock();
-            (n.apart, n.way, n.about.way) = (false, None, None);
+            // (Pressed twice it went two steps, before the first had even been seen.)
+            if !can(&n) {
+                return;
+            }
+            (n.can_go_back, n.can_go_on, n.going, n.rested) = (false, false, true, true);
+            // (What an AI writes after this has a way back of its own.)
+            (n.apart, n.about.ais, n.kept, n.did) = (false, false, false, None);
         }
         let me = self.clone();
         self.change(move |p| {
-            let r = what(p);
+            let r = what(p, &|| me.now.lock().hold());
             match &r {
                 Ok(true) => me.line(&mut me.now.lock(), Who::Did, said.into()),
-                Ok(false) => {}
-                // (What's running of it may save nothing any more: begun again it does. It went on as if all were well, and what was done in it after that was lost.)
-                Err(_) => me.touch(),
+                // (It's as it was, and maybe an AI's, half done: that's theirs now.)
+                _ => {
+                    p.begins();
+                    me.keep_about(&me.now.lock());
+                }
             }
+            // (Also where it couldn't be done. What's running of it may save nothing any more: begun again it does. It went on as if all were well, and what was done in it after
+            // that was lost.)
+            let mut n = me.now.lock();
+            (n.going, n.changed) = (false, Some(Instant::now()));
+            drop(n);
             r.map(drop)
         });
     }
 
     /// As it is now, to come back to from what an AI does next. (On the thread the AI's asked on, before any of that's written.)
     fn keeps(&self, p: &Project) {
-        match p.keep() {
-            Ok(way) => self.now.lock().way = Some(way),
-            Err(e) => tracing::warn!("the Studio couldn't keep a way back: {e:#}"),
+        if let Err(e) = p.keep() {
+            tracing::warn!("the Studio couldn't keep a way back: {e:#}");
         }
     }
 
@@ -873,7 +883,7 @@ impl door::Studio for Through {
         if n.project.sort != Sort::Skin {
             (n.apart, n.with, n.asked_at) = (true, false, n.did);
             // (Left in the middle of it, it's the person's the next time it's opened.)
-            n.about.way = n.way;
+            n.about.ais = true;
         }
         s.line(&mut n, Who::Did, did.to_string());
         n.turn += 1;
@@ -917,6 +927,16 @@ impl door::Studio for Through {
 
     fn seen(&self) -> bool {
         self.stage().is_ok_and(|s| s.now.lock().seen)
+    }
+
+    fn behind(&self) -> Option<Picture> {
+        let (files, window) = {
+            let s = self.stage().ok()?;
+            let n = s.now.lock();
+            (n.skin.clone()?, n.window)
+        };
+        let i = super::skins::whole_window(&files, window)?;
+        running::png([i.width(), i.height()], i.as_raw())
     }
 
     fn tries(&self) -> bool {
@@ -1166,7 +1186,7 @@ mod tests {
         writes("{ \"a\": 1 }");
         writes("{ \"a\": 2 }");
         assert_eq!(p.ways_back().len(), 1, "one step for all it did");
-        assert!(p.back(|_| false).unwrap());
+        assert!(p.back(|| ()).unwrap());
         assert_eq!(p.read("skin.json").unwrap(), was);
         // Told something here, there's a way back to how it was then; and what it does after that, once it's listened again, has another.
         s.tell("make it blue");
@@ -1176,7 +1196,7 @@ mod tests {
         assert_eq!(p.ways_back().len(), n);
         assert_eq!(door::Studio::listen(&its, Duration::from_millis(20), &|| true), None);
         writes("{ \"a\": 4 }");
-        assert!(p.back(|_| false).unwrap());
+        assert!(p.back(|| ()).unwrap());
         assert_eq!(p.read("skin.json").unwrap(), b"{ \"a\": 3 }");
         drop(s);
         let _ = std::fs::remove_dir_all(d);
@@ -1217,11 +1237,14 @@ mod tests {
         let its = Through(Arc::downgrade(&s));
         let (now, once) = (Duration::ZERO, 1);
         let has = |n: &str| std::fs::read_to_string(&s.saves).is_ok_and(|t| t.contains(&format!("\"n\":{n}")));
+        // (One that's just begun may be told how big it is once more.)
+        let but_size = |log: Vec<String>| log.into_iter().filter(|l| l != "300 x 200").collect::<Vec<_>>();
         s.until(Duration::from_secs(40), |_| has("1").then_some(())).expect("the person's own is saved");
         // What it presses is pressed in one of its own, that's begun for that; and then in that one.
         assert!(its.tries() && s.now.lock().apart && !its.tries());
-        assert_eq!(its.news().log, ["time 1"], "with nothing saved");
-        assert_eq!(its.news(), News::default(), "it's been told all of that");
+        assert_eq!(but_size(its.news().log), ["time 1"], "with nothing saved");
+        let n = its.news();
+        assert_eq!(News { log: but_size(n.log), ..n }, News::default(), "it's been told all of that");
         let big = its.look(Some((640, 400)), 3, Duration::from_millis(60)).unwrap();
         assert!(big.len() == 3 && big.iter().all(|p| (p.w, p.h) == (640, 400)) && big[2].at >= 110, "{:?}", big.iter().map(|p| p.at).collect::<Vec<_>>());
         // (What it wrote as it was made that big may come a moment after the pictures of it do.)
@@ -1244,9 +1267,9 @@ mod tests {
         // Nothing's saved as it begins, each time; or what's there is a copy of the person's.
         for _ in 0..2 {
             let ran = its.run(false);
-            assert!(ran.running && !ran.busy && ran.log == ["time 1"], "{ran:?}");
+            assert!(ran.running && !ran.busy && but_size(ran.log.clone()) == ["time 1"], "{ran:?}");
         }
-        assert_eq!(its.run(true).log, ["time 2"]);
+        assert_eq!(but_size(its.run(true).log), ["time 2"]);
         std::thread::sleep(Duration::from_millis(900));
         assert!(has("1"), "the person's own was written over");
         // One that never comes to its end is still at it, and what's known of why is said.
@@ -1279,7 +1302,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
-    /// What an AI did is taken back as far as the person was last at it, and no further. What they had saved comes back with that where its version has run on it, and nowhere else.
+    /// What an AI did is taken back as far as the person was last at it, and no further. What they had saved comes back with that where its version has just begun on it, and nowhere
+    /// else: also once the project's been closed since.
     #[test]
     fn undo_takes_what_it_did_and_no_more() {
         use door::Studio as _;
@@ -1325,8 +1349,16 @@ mod tests {
         assert_eq!(add(&s), "one 3");
         goes(&s, Stage::on);
         assert_eq!(add(&s), "two 1");
-        goes(&s, Stage::on);
+        goes(&s, Stage::back);
         assert_eq!(add(&s), "one 4");
+        // Pressed twice, it's one step.
+        goes(&s, |s| {
+            s.on();
+            s.on();
+        });
+        assert_eq!(add(&s), "two 1");
+        goes(&s, Stage::back);
+        assert_eq!(add(&s), "one 5", "with what was done in it when it was gone back to");
         // What they change by hand between two things it writes has a way back.
         writes(&s, &p, &script("four", ""));
         let mine = script("mine", "");
@@ -1336,35 +1368,47 @@ mod tests {
         });
         s.until(LONG, |n| (!n.kept).then_some(())).unwrap();
         writes(&s, &p, &script("five", ""));
+        ready(&s);
         goes(&s, Stage::back);
-        assert_eq!((p.read("main.js").unwrap(), add(&s)), (mine.into_bytes(), "mine 5".into()));
-        // And with a way back from before what they've saved since, that stays.
+        assert_eq!((p.read("main.js").unwrap(), add(&s)), (mine.into_bytes(), "mine 6".into()));
+        // (That had never run on what they have saved till now.)
         goes(&s, Stage::back);
         assert_eq!(add(&s), "one 6");
         // Where it can't be done, for something in its way: it's all as it was, and goes on saving.
         writes(&s, &p, &script("six", ""));
         its.theirs();
         assert_eq!(add(&s), "six 7");
-        let in_the_way = p.dir.with_extension("aside-new");
-        std::fs::write(&in_the_way, b"").unwrap();
+        let in_the_way = p.dir.with_extension("undo.new");
+        std::fs::create_dir(&in_the_way).unwrap();
         goes(&s, Stage::back);
         assert_eq!(add(&s), "six 8");
         assert!(std::fs::read_to_string(p.saves()).unwrap().contains('8') && !s.now().asked.is_empty(), "and it's said");
-        std::fs::remove_file(&in_the_way).unwrap();
+        std::fs::remove_dir(&in_the_way).unwrap();
         goes(&s, Stage::back);
         assert_eq!(add(&s), "one 7");
-        // Left while it was at it (Pyr was closed, say): what it had written is theirs the next time, and what they had before comes back from it all the same.
-        writes(&s, &p, &script("seven", FORGETS));
-        assert_eq!(add(&s), "seven 1");
+        // Left while it was at it (Pyr was closed, say): what it had written is theirs the next time, and what they had before comes back from it all the same: also when that's
+        // been left once more since. (It had written the same file a moment before, so that was one line, "×2", and wasn't on the disk.)
+        writes(&s, &p, &script("seven", ""));
+        its.theirs();
+        assert_eq!(add(&s), "seven 8");
+        writes(&s, &p, &script("eight", FORGETS));
+        assert_eq!(add(&s), "eight 1");
+        assert!(s.now().about.talk.last().unwrap().text.ends_with("×2"));
         let t = Instant::now();
-        while p.about().way.is_none() {
+        while !p.about().ais {
             assert!(t.elapsed() < LONG);
             std::thread::sleep(Duration::from_millis(5));
         }
+        let again = || Stage::open(&egui::Context::default(), p.clone(), p.about(), rae(), Place::default());
         drop(s);
-        let s = Stage::open(&egui::Context::default(), p.clone(), p.about(), rae(), Place::default());
-        assert_eq!((add(&s), add(&s)), ("seven 1".into(), "seven 2".into()));
-        assert!(p.about().way.is_none());
+        let s = again();
+        assert_eq!((add(&s), add(&s)), ("eight 1".into(), "eight 2".into()));
+        assert!(!p.about().ais);
+        drop(s);
+        let s = again();
+        assert_eq!(add(&s), "eight 1");
+        goes(&s, Stage::back);
+        assert_eq!(add(&s), "seven 9");
         goes(&s, Stage::back);
         assert_eq!(add(&s), "one 8");
         drop(s);

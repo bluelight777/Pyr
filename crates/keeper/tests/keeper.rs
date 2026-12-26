@@ -830,7 +830,8 @@ fn the_list_is_signed_again_while_that_helps() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// With no room to build it in, a new version waits, is built once there is, and the owner hears of it once. What the compiler says is another matter, whatever it says.
+/// With no room to build it in, a new version waits, is tried again less and less often, and is built once there is. The owner hears of it once, and of nothing else: all that's not to
+/// be built goes up meanwhile. What the compiler says is another matter, whatever it says.
 #[test]
 fn whats_the_machines_trouble_isnt_the_authors() {
     struct Full(std::cell::Cell<u32>);
@@ -857,16 +858,64 @@ fn whats_the_machines_trouble_isnt_the_authors() {
     let theirs = submit(&db, &mara, "Dice", "addon", "1.1.0", first, of("1.1.0", b"compile_error!(\"no space left on device\");\n"));
     let next = submit(&db, &mara, "Dice", "addon", "1.2.0", first, of("1.2.0", b"// v1\n// faster\n"));
     let claude = FakeClaude { answer: RefCell::new(vec!["approve"]), seen: RefCell::new(vec![]) };
-    let full = Full(std::cell::Cell::new(12));
+    // (At the first pass, the second, the fourth and the eighth: at the sixteenth there's room.)
+    let full = Full(std::cell::Cell::new(4));
     let mut k = Keeper::new(cfg.clone(), &claude, &full).unwrap();
-    for _ in 0..12 {
+    for _ in 0..15 {
         k.pass().unwrap();
     }
     let (s, note) = status(&db, theirs);
     assert!(s == SubmissionStatus::Rejected && note.contains("didn't build"), "{s:?} {note}");
-    assert_eq!((status(&db, next).0, db.new_bug_count(), claude.seen.borrow().len()), (SubmissionStatus::New, 1, 0));
+    assert_eq!((status(&db, next).0, db.new_bug_count(), claude.seen.borrow().len(), full.0.get()), (SubmissionStatus::New, 1, 0, 0));
+    assert_eq!(std::fs::read_to_string(cfg.state_dir.join("alerted")).unwrap(), "build", "not that nothing goes up");
     k.pass().unwrap();
     assert_eq!((status(&db, next).0, db.new_bug_count()), (SubmissionStatus::Listed, 1), "{}", status(&db, next).1);
+    k.pass().unwrap();
+    assert!(!cfg.state_dir.join("alerted").exists(), "it's over");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What's been built is built once, however long Claude can't be asked. A line that goes down once Claude's been asked, which may be paid for, is tried less and less often. And
+/// one that isn't built in all the time there is is a person's to look at, after a few times.
+#[test]
+fn nothing_costs_more_than_it_has_to() {
+    use pyr_keeper::{build::Slow, review::Dropped};
+    struct Counts(std::cell::Cell<u32>, bool);
+    impl Builder for Counts {
+        fn build_addon(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
+            self.0.set(self.0.get() + 1);
+            if self.1 { Err(Slow(600).into()) } else { FakeBuild.build_addon(files) }
+        }
+    }
+    struct Cut(std::cell::Cell<u32>);
+    impl Reviewer for Cut {
+        fn review(&self, _: &Request) -> Result<Verdict> {
+            self.0.set(self.0.get() + 1);
+            Err(Dropped("connection reset".into()).into())
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-costs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let mara = Identity::generate().user_id();
+    let of = |version: &str, lib: &[u8]| src(&[("Cargo.toml", CARGO_V1.replace("1.0.0", version).as_bytes()), ("src/lib.rs", lib)]);
+    let first = submit(&db, &mara, "Dice", "addon", "1.0.0", 0, of("1.0.0", b"// v1\n"));
+    db.set_submission_status(first, SubmissionStatus::Listed, "").unwrap();
+    let next = submit(&db, &mara, "Dice", "addon", "1.1.0", first, of("1.1.0", b"// v1\n// faster\n"));
+    let passes = |claude: &dyn Reviewer, slow: bool, n: u32| {
+        let built = Counts(Default::default(), slow);
+        let mut k = Keeper::new(cfg.clone(), claude, &built).unwrap();
+        (0..n).for_each(|_| _ = k.pass().unwrap());
+        built.0.get()
+    };
+    assert_eq!(passes(&BrokeClaude, false, 20), 1);
+    let cut = Cut(Default::default());
+    assert_eq!((passes(&cut, false, 15), cut.0.get(), status(&db, next).0), (1, 4, SubmissionStatus::New));
+    assert_eq!(passes(&cut, true, 9), 3);
+    let (s, note) = status(&db, next);
+    assert!(s == SubmissionStatus::New && note.starts_with("Waiting for Firelit Games") && note.contains("longer than 600 seconds"), "{s:?} {note}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

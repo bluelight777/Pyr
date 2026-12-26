@@ -298,11 +298,19 @@ pub struct Plugins {
     just_on: std::collections::HashSet<String>,
     /// The projects in the Studio that are on in this very Pyr, as they are: nobody has to send in what they made to use it.
     pub own: Vec<String>,
-    /// How often each of those has been started.
-    own_turns: HashMap<String, Arc<AtomicU64>>,
+    /// The last start of each of those.
+    own_turns: HashMap<String, Turn>,
     config: PathBuf,
     /// (Their list's written off the window's own thread.)
     disk: crate::studio::disk::Disk,
+}
+
+/// Which start of one it is (the last one's the one), and whether what that saves is to go nowhere any more. And it's off for a moment, to go on as it was before.
+#[derive(Default)]
+struct Turn {
+    n: Arc<AtomicU64>,
+    held: Arc<Mutex<bool>>,
+    rests: bool,
 }
 
 /// The version of one I'm making that's on in this very Pyr (`Project::own_version`).
@@ -478,7 +486,9 @@ impl Plugins {
     fn own_starts(&mut self, project: &str, again: bool) {
         let (config, work, repaint, project) = (self.config.clone(), self.work.clone(), self.repaint.clone(), project.to_string());
         // (One that's slow to start may be there after the next: the last one's the one.)
-        let turn = self.own_turns.entry(project.clone()).or_default().clone();
+        let t = self.own_turns.entry(project.clone()).or_default();
+        t.held = Arc::default();
+        let (turn, held, rested) = (t.n.clone(), t.held.clone(), std::mem::take(&mut t.rests));
         let n = turn.fetch_add(1, Ordering::AcqRel) + 1;
         let _ = std::thread::Builder::new().name("pyr-plugin-own".into()).spawn(move || {
             let id = format!("{OWN}{project}");
@@ -489,19 +499,34 @@ impl Plugins {
                     let manifest = serde_json::from_slice(&read("plugin.json")?).map_err(|e| format!("plugin.json can't be read: {e}"))?;
                     Ok::<Version, String>(Version { manifest, source: String::from_utf8_lossy(&read("main.js")?).into_owned() })
                 };
-                let v = match was().filter(|_| again) {
-                    Some(v) => v,
-                    None => now()?,
+                let run = |v: Version| {
+                    let (saves, timers) = p.own();
+                    let code = addon::Code::Script { name: v.manifest.name.trim().to_string(), file: "main.js".into(), source: v.source.clone(), uses: v.manifest.uses.clone() };
+                    let addon = AddOn::run_till_held(&id, code, Some(saves), held.clone(), repaint.clone())?;
+                    // (Not once it's been told to rest: what's put by is what was on before, by then.)
+                    let held = held.lock();
+                    if turn.load(Ordering::Acquire) == n
+                        && !*held
+                        && let Err(e) = std::fs::write(p.own_version(), serde_json::to_vec(&v).unwrap_or_default())
+                    {
+                        tracing::warn!("the version of {project} that's on couldn't be put by: {e}");
+                    }
+                    Ok(scripts::On { id: id.clone(), manifest: v.manifest, addon, timers })
                 };
-                let (saves, timers) = p.own();
-                let code = addon::Code::Script { name: v.manifest.name.trim().to_string(), file: "main.js".into(), source: v.source.clone(), uses: v.manifest.uses.clone() };
-                let addon = AddOn::run(&id, code, Some(saves), repaint.clone())?;
-                if turn.load(Ordering::Acquire) == n
-                    && let Err(e) = std::fs::write(p.own_version(), serde_json::to_vec(&v).unwrap_or_default())
-                {
-                    tracing::warn!("the version of {project} that's on couldn't be put by: {e}");
+                match was().filter(|_| again) {
+                    Some(v) => run(v),
+                    None => {
+                        // (The one before has saved till this moment. With an AI's version about to begin on that, it's kept, to come back with Undo.)
+                        if turn.load(Ordering::Acquire) == n {
+                            p.begins_here();
+                        }
+                        match now().and_then(run) {
+                            // (It was off for a step back, to one that doesn't start: the one that was on is better than none.)
+                            Err(e) if rested => was().map_or(Err(e), run),
+                            r => r,
+                        }
+                    }
                 }
-                Ok(scripts::On { id: id.clone(), manifest: v.manifest, addon, timers })
             });
             if turn.load(Ordering::Acquire) != n {
                 return;
@@ -511,9 +536,22 @@ impl Plugins {
         });
     }
 
-    /// One that's on goes off for a moment, and saves nothing more: what it has saved is to be as it was before. (It's started again as the project is.)
+    /// One that's on goes off for a moment, and saves nothing more: what it has saved is to be as it was before. (It's started again as the project is, or goes on as it was:
+    /// `own_goes_on`.) So does one that's only just being started.
     pub fn own_rests(&mut self, project: &str) {
+        if !self.own_on(project) {
+            return;
+        }
+        let t = self.own_turns.entry(project.to_string()).or_default();
+        t.n.fetch_add(1, Ordering::AcqRel);
+        *t.held.lock() = true;
+        t.rests = true;
         self.scripts.rests(&format!("{OWN}{project}"));
+    }
+
+    /// The version that was on goes on, after a rest: what's in the project now doesn't start.
+    pub fn own_goes_on(&mut self, project: &str) {
+        self.own_starts(project, true);
     }
 
     /// Of two by one name, the one I'm making and the one from the Library, it's the one that's been switched on last that's on: with both, there was each of its panels twice.
@@ -1082,8 +1120,8 @@ impl Plugins {
         for (id, r) in started_made {
             match r {
                 Ok(on) if id.starts_with(OWN) => {
-                    // (Switched off again, or taken away, while it started.)
-                    if !self.own_on(&id[OWN.len()..]) {
+                    // (Switched off again, or taken away, while it started; or it's been told to rest since.)
+                    if !self.own_on(&id[OWN.len()..]) || on.addon.is_held() {
                         continue;
                     }
                     self.broken.remove(&id);
@@ -1568,6 +1606,35 @@ mod tests {
         assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":40}");
         s.start_own("countdown");
         till(&mut s, "it's on again", |s| says(s).as_deref() == Some("quick 41"));
+        // So does one that's only just being started: what it saves goes nowhere, it isn't put by as the one that's on, and it isn't on for a moment. The one before goes on.
+        p.write("main.js", format!("const t = Date.now(); while (Date.now() - t < 700);\n{}", script("slow")).as_bytes()).unwrap();
+        s.start_own("countdown");
+        std::thread::sleep(Duration::from_millis(150));
+        s.own_rests("countdown");
+        std::fs::write(p.own().0, "{\"n\":50}").unwrap();
+        std::thread::sleep(Duration::from_millis(1_200));
+        assert!(s.step().is_empty() && s.scripts.get(&id).is_none() && std::fs::read_to_string(p.own().0).unwrap() == "{\"n\":50}");
+        s.own_goes_on("countdown");
+        till(&mut s, "the one before goes on", |s| says(s).as_deref() == Some("quick 51"));
+        // And where what's gone back to doesn't start.
+        p.write("main.js", b"pyr.panel(").unwrap();
+        s.own_rests("countdown");
+        s.start_own("countdown");
+        till(&mut s, "it goes on all the same", |s| says(s).as_deref() == Some("quick 52"));
+        // An AI's version has just become mine, and begins here. What the one before had saved till that moment comes back with Undo, and so does that one.
+        write("quick");
+        p.keep().unwrap();
+        write("an AI");
+        p.begins();
+        s.scripts.get(&id).unwrap().addon.ask(Request::Command { name: "due".into(), args: String::new() }, Place::default()).recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+        std::fs::write(p.own().0, "{\"n\":60}").unwrap();
+        s.start_own("countdown");
+        till(&mut s, "it's on", |s| says(s).as_deref() == Some("an AI 61"));
+        s.own_rests("countdown");
+        assert!(p.back(|| ()).unwrap());
+        assert_eq!(std::fs::read_to_string(p.own().0).unwrap(), "{\"n\":60}");
+        s.own_goes_on("countdown");
+        till(&mut s, "the one before is on", |s| says(s).as_deref() == Some("quick 61"));
         // Pyr's opened again: it's on, and nothing's said.
         let t = Instant::now();
         while pyr_engine::studio::on_here(&c) != ["countdown"] {
@@ -1579,7 +1646,7 @@ mod tests {
         p.write("main.js", b"pyr.saved = {}\npyr.panel(").unwrap();
         let mut s = Plugins::new(&c, Arc::new(|| {}));
         assert!(till(&mut s, "it's on the next time", |s| s.scripts.get(&id).is_some()).is_empty());
-        assert_eq!(says(&s).as_deref(), Some("quick 42"));
+        assert_eq!(says(&s).as_deref(), Some("quick 62"));
         s.set_own("countdown", false);
         assert!(s.scripts.get(&id).is_none() && says(&s).is_none());
         let t = Instant::now();

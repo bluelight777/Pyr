@@ -285,7 +285,7 @@ impl Studio {
             {
                 // (Changed a moment ago, it hasn't begun as it is now yet: one that's on in this very Pyr would've stayed as it was.)
                 let n = s.now();
-                if n.project.sort == Sort::Plugin && !n.apart && (writes != self.writes || Stage::starting(&n)) {
+                if n.project.sort == Sort::Plugin && (!n.apart && (writes != self.writes || Stage::starting(&n)) || n.rested) {
                     let (back, id) = (self.back.clone(), n.project.id.clone());
                     s.on_disk(move || back.lock().left.push(id));
                 }
@@ -673,11 +673,19 @@ fn begun(was: &mut Option<(String, u64)>, now: Option<(String, u64)>, open: bool
 impl PyrApp {
     /// A plugin that's on in this very Pyr is there as it is here, after each change that lets it start.
     fn studio_owns(&mut self) {
-        let now = self.studio.stage.as_ref().and_then(|s| {
-            let n = s.now();
-            let starts = n.trying.as_ref().is_some_and(|t| t.addon.is_some());
-            (n.project.sort == Sort::Plugin && starts && !n.apart && !Stage::starting(&n)).then(|| (n.project.id.clone(), n.has_started()))
-        });
+        let (mut now, mut rests) = (None, None);
+        if let Some(s) = &self.studio.stage {
+            let mut n = s.now();
+            let (there, starts) = (!Stage::starting(&n), n.trying.as_ref().is_some_and(|t| t.addon.is_some()));
+            now = (n.project.sort == Sort::Plugin && starts && !n.apart && there).then(|| (n.project.id.clone(), n.has_started()));
+            // (Gone back to a version that doesn't start, or with an AI at it again already: the one that was on here stayed off, with its switch on, and nothing said so.)
+            if there && std::mem::take(&mut n.rested) && now.is_none() {
+                rests = Some(n.project.id.clone());
+            }
+        }
+        if let Some(id) = rests.filter(|id| self.plugins.own_on(id)) {
+            self.plugins.own_goes_on(&id);
+        }
         let mut all = std::mem::take(&mut self.studio.left_off);
         all.extend(begun(&mut self.studio.own_at, now, self.studio.stage.is_some()));
         for id in all {
@@ -900,7 +908,7 @@ mod tests {
         s.write_open();
         soon("it's written", || q.read("index.html").is_ok_and(|b| b == mine.as_bytes()));
         till(&mut s, "it's said", &|s| s.toasts.iter().any(|t| t.0.contains("changed while you typed")));
-        assert!(q.back(|_| false).unwrap());
+        assert!(q.back(|| ()).unwrap());
         assert_eq!(q.read("index.html").unwrap(), b"<p>an AI's");
         let _ = std::fs::remove_dir_all(d);
     }

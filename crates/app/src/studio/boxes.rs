@@ -325,6 +325,14 @@ impl PyrApp {
                 ui.add(egui::Label::new(RichText::new("Something went wrong in it as it ran here. It's better put right first: whoever reads it runs it too.").color(theme::readable(AMBER, theme::SIDE(), 4.5))).wrap());
                 ui.add_space(12.0);
             }
+            // (Half of what it's at went in, with nothing said.)
+            let writes = self.studio.guests().iter().any(super::desk::at_work);
+            if !sent && (writes || stage.now().apart) {
+                let words = if writes { "Your AI's still at it: it can be sent once that's done." } else { "Your AI hasn't said it's done yet. What's sent is what's there now." };
+                ui.add(egui::Label::new(RichText::new(words).color(theme::readable(AMBER, theme::SIDE(), 4.5))).wrap());
+                ui.add_space(12.0);
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
             if !sent {
                 ui.label(small("How to reach you about it (optional)"));
                 ui.add_space(4.0);
@@ -342,7 +350,7 @@ impl PyrApp {
                 ui.add_space(8.0);
             }
             ui.horizontal(|ui| {
-                let ready = self.studio.agree && !sending && looked.problems.is_empty();
+                let ready = self.studio.agree && !sending && !writes && looked.problems.is_empty();
                 if !sent && ui.add_enabled(ready, theme::primary_button(if again { "Send the new version" } else { "Send it" }).min_size(vec2(108.0, 36.0))).clicked() {
                     self.studio.send(ctx, stage, st.my_name.clone());
                 }

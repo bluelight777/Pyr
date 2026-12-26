@@ -13,6 +13,9 @@ use crate::webview::{self, App, Said, Size, TELL, Web};
 const LONGEST: Duration = Duration::from_secs(25);
 /// The longer side of what's behind a chat; and the most there is.
 pub const WIDE: u32 = 2560;
+/// The most a page can hand over in one go, whoever it's for: three million letters are heard of it, and these are four for three. (One that came to more was drawn, never heard,
+/// and said to have taken too long.)
+const HANDED: usize = 2_200_000;
 
 /// What it's to be, by the name it's to have.
 fn kind(path: &str) -> Option<&'static str> {
@@ -37,6 +40,9 @@ const PAGE: &str = r#"<!doctype html><script>
     if (bad) return say({ wrong: 'It can\'t be read as SVG: ' + bad.textContent.replace(/\s+/g, ' ').replace(/^.*following errors: ?/, '').replace(/ ?Below is a rendering.*$/, '').trim().slice(0, 300) })
     const s = d.documentElement
     if (s.localName !== 'svg') return say({ wrong: 'It has to be one <svg>, and begins with <' + s.localName + '>.' })
+    // (It isn't asked for, and there'd be a torn picture in its place.)
+    const far = [...d.querySelectorAll('image, feImage, use')].map(i => i.getAttribute('href') || i.getAttributeNS('http://www.w3.org/1999/xlink', 'href') || '').find(h => h && !/^(#|data:)/i.test(h.trim()))
+    if (far) return say({ wrong: 'There\'s something from elsewhere in it (' + far.slice(0, 80) + '). Only what\'s in the SVG itself is drawn.' })
     const box = (s.getAttribute('viewBox') || '').trim().split(/[\s,]+/).map(Number)
     const side = k => { const v = s.getAttribute(k) || ''; return /%\s*$/.test(v) ? 0 : parseFloat(v) || 0 }
     let [w, h] = box.length === 4 && box[2] > 0 && box[3] > 0 ? [box[2], box[3]] : [0, 0]
@@ -69,6 +75,7 @@ pub fn drawn(ctx: &egui::Context, svg: &str, path: &str, long: u32, most: usize)
     if !webview::can() {
         bail!("There's nothing on this PC that Pyr could draw it with (on Linux it takes Chromium, Chrome, Brave, Edge or Vivaldi).");
     }
+    let most = most.min(HANDED);
     let given = json!({ "text": svg, "long": long.clamp(16, WIDE), "kind": kind, "most": most }).to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
     let app = App {
         files: [("index.html".to_string(), ("text/html; charset=utf-8", PAGE.replacen("{given}", &given, 1).into_bytes()))].into_iter().collect(),
@@ -131,8 +138,20 @@ mod tests {
         assert!(no("<svg viewBox=\"0 0 9 9\"><rect></svg>", "a.webp", 700_000).contains("line 1"), "{}", no("<svg viewBox=\"0 0 9 9\"><rect></svg>", "a.webp", 700_000));
         assert!(no("<svg><rect/></svg>", "a.webp", 700_000).contains("viewBox"));
         assert!(no(svg, "a.svg", 700_000).contains(".webp") && no(svg, "a.png", 900).contains("KB is the most"));
-        // Nothing in it reaches out, nor runs.
-        let sly = r##"<svg viewBox="0 0 10 10" onload="tell('{}')"><script>tell('{}')</script><image href="https://example.com/a.png" width="10" height="10"/><rect width="10" height="10" fill="#0000ff"/></svg>"##;
-        assert_eq!(image::load_from_memory(&drawn(&ctx, sly, "a.png", 10, 700_000).unwrap()).unwrap().to_rgb8().get_pixel(5, 5).0, [0, 0, 255]);
+        // Nothing in it reaches out, nor runs. (What it'd have from outside would be here, on this very PC: it's never asked for.)
+        let outside = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        outside.set_nonblocking(true).unwrap();
+        let at = outside.local_addr().unwrap().to_string();
+        let sly = r##"<svg viewBox="0 0 10 10" onload="tell('{}')"><style>@import url("http://AT/a.css"); rect { mask: url("http://AT/a.svg#m"); mask: none }</style><script>tell('{}')</script><rect width="10" height="10" fill="#0000ff"/></svg>"##.replace("AT", &at);
+        assert_eq!(image::load_from_memory(&drawn(&ctx, &sly, "a.png", 10, 700_000).unwrap()).unwrap().to_rgb8().get_pixel(5, 5).0, [0, 0, 255]);
+        for tag in [r#"image href="http://AT/a.png""#, r#"image xlink:href="http://AT/a.png" xmlns:xlink="http://www.w3.org/1999/xlink""#, r#"use href="http://AT/a.svg#a""#] {
+            let e = no(&format!(r#"<svg viewBox="0 0 10 10"><{}/></svg>"#, tag.replace("AT", &at)), "a.png", 700_000);
+            assert!(e.contains("from elsewhere") && e.contains(&at), "{e}");
+        }
+        assert!(outside.accept().is_err(), "it was asked for");
+        // One that comes to more than a page can hand over is said to be too big, and at once: it was drawn, and nobody heard of it.
+        let grain = r##"<svg viewBox="0 0 1600 1000"><filter id="n"><feTurbulence baseFrequency="0.9" numOctaves="4"/></filter><rect width="1600" height="1000" filter="url(#n)"/></svg>"##;
+        let e = drawn(&ctx, grain, "a.png", 1600, pyr_proto::made::MAX_FILE).unwrap_err().to_string();
+        assert!(e.contains("2200 KB is the most"), "{e}");
     }
 }

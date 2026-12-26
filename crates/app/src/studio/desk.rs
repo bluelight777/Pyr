@@ -56,6 +56,11 @@ pub fn use_icon(p: &egui::Painter, r: Rect, key: &str) {
     }
 }
 
+/// Whether an AI's writing in it. (One that listens, that said it was done or that's been still for a minute, isn't.)
+pub(super) fn at_work(g: &pyr_engine::studio::door::Guest) -> bool {
+    g.works && !g.listens && (g.busy || g.last.elapsed() < Duration::from_secs(60))
+}
+
 impl PyrApp {
     /// The page of the project that's open.
     pub(crate) fn studio_desk(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
@@ -273,8 +278,8 @@ impl PyrApp {
             } else if !guests.is_empty() && !listens && !asks && talk.last().is_some_and(|l| l.who != Who::Ai) {
                 dots(ui);
             }
-            // (Not while an AI's writing in it. One that said it was done, or has been still for a minute, isn't.)
-            let writes = guests.iter().any(|g| !g.listens && (g.busy || g.last.elapsed() < Duration::from_secs(60)));
+            // (Not while an AI's writing in it.)
+            let writes = guests.iter().any(at_work);
             if (can_go_back || can_go_on) && !writes {
                 ui.horizontal(|ui| {
                     let link = |ui: &mut egui::Ui, words: &str| ui.add(egui::Button::new(RichText::new(words).font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked();
@@ -511,6 +516,7 @@ impl PyrApp {
         // (Something of Pyr's over it has the pointer.)
         let taken = self.studio.connect_open || self.studio.publish || self.studio.share.is_some() || self.studio.naming.is_some() || self.studio.link.is_some() || self.ui.dialog.is_some() || stage.now().ask.is_some();
         stage.sized(main.size());
+        stage.window_is(ui.ctx().content_rect().size());
         let first = first_shape(ui);
         match sort {
             Sort::App => {

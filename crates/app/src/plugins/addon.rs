@@ -669,13 +669,17 @@ impl AddOn {
 
     /// (`load`, for a script too.)
     pub fn run(id: &str, code: Code, data_path: Option<PathBuf>, repaint: Arc<dyn Fn() + Send + Sync>) -> Result<AddOn, String> {
+        AddOn::run_till_held(id, code, data_path, Arc::default(), repaint)
+    }
+
+    /// The same, where somebody has it in hand already that it's to keep nothing more (`hold`): also while it starts, which may take a while.
+    pub fn run_till_held(id: &str, code: Code, data_path: Option<PathBuf>, held: Arc<Mutex<bool>>, repaint: Arc<dyn Fn() + Send + Sync>) -> Result<AddOn, String> {
         let (jobs, rx) = mpsc::channel::<Job>();
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
         // Why it stopped, once it has (it answers nothing after that).
         let stop: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let first: Arc<Mutex<Option<Response>>> = Arc::default();
         let its_first = first.clone();
-        let held: Arc<Mutex<bool>> = Arc::default();
         let keeps = data_path.map(|at| Keeps { at, held: held.clone() });
         std::thread::Builder::new()
             .name(format!("pyr-addon-{id}"))
@@ -754,6 +758,10 @@ impl AddOn {
     /// Nothing it saves is kept from now on, whatever it's still at: what's on the disk is somebody else's to change.
     pub fn hold(&self) {
         *self.held.lock() = true;
+    }
+
+    pub fn is_held(&self) -> bool {
+        *self.held.lock()
     }
 
     pub fn has_command(&self, name: &str) -> bool {

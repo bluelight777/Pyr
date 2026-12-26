@@ -17,6 +17,8 @@ pub enum Trouble {
     PutUp,
     /// The certificate the Keeper signs with runs out in a few weeks, and the list with it: there'd be no Library for anybody.
     Certificate,
+    /// Something that was sent in can't be built, for something about the machine. All else goes on.
+    Build,
 }
 
 impl Trouble {
@@ -26,6 +28,7 @@ impl Trouble {
             Trouble::Key => "key",
             Trouble::PutUp => "put-up",
             Trouble::Certificate => "certificate",
+            Trouble::Build => "build",
         }
     }
 
@@ -56,6 +59,13 @@ impl Trouble {
                 "The Library Keeper signs the Library's list with a certificate from the release key, and that runs out in a few \
                  weeks. After that Pyr won't believe the list, and there's no Library.\n\nPublishing any new release of Pyr \
                  brings it a new one.",
+            ),
+            Trouble::Build => (
+                "Library Keeper: a plugin can't be built",
+                "For ten minutes the Library Keeper hasn't been able to build a plugin that was sent in, for something about the VPS and \
+                 not about the plugin. It waits, and is tried again by itself, less and less often. Everything else goes on as it did.\n\n\
+                 Why is in its log, on the VPS:\njournalctl -u pyr-keeper -n 20\n\nThe likeliest: the disk is full (df -h /), or an \
+                 update of the system took bubblewrap away (apt install bubblewrap).",
             ),
         }
     }

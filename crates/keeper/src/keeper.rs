@@ -243,6 +243,20 @@ pub struct Keeper<'a> {
     failing: u32,
     /// What the owner's been told of, and isn't over: also where that can't be written down.
     told: Vec<Trouble>,
+    /// Those that wait for no fault of their own, and are tried again less and less often.
+    later: HashMap<i64, Later>,
+    /// What's been built of those that aren't settled yet, by what it was built from. (While Claude couldn't be asked, all of it was built again every minute.)
+    built: HashMap<i64, (String, Vec<u8>)>,
+}
+
+/// One that couldn't be seen to for something about this machine, or the line to Claude: how often that was, how many passes it waits yet, and since how many.
+#[derive(Default)]
+struct Later {
+    times: u32,
+    wait: u32,
+    passes: u32,
+    /// It couldn't be built.
+    building: bool,
 }
 
 /// What it said about a submission, for the log.
@@ -294,7 +308,7 @@ impl<'a> Keeper<'a> {
             }
             st
         };
-        let mut k = Keeper { cfg, store, reviewer, builder, key, cert, cert2, state, said: HashMap::new(), tried: HashMap::new(), failing: 0, told: Vec::new() };
+        let mut k = Keeper { cfg, store, reviewer, builder, key, cert, cert2, state, said: HashMap::new(), tried: HashMap::new(), failing: 0, told: Vec::new(), later: HashMap::new(), built: HashMap::new() };
         k.start_list2();
         Ok(k)
     }
@@ -371,6 +385,13 @@ impl<'a> Keeper<'a> {
         if self.failing >= FAILING {
             self.tells(Trouble::PutUp);
         }
+        // (By itself, and not as the disk that's full: everything else goes up.)
+        let mut building = self.later.values().filter(|l| l.building).peekable();
+        if building.peek().is_none() {
+            self.over(&[Trouble::Build]);
+        } else if building.any(|l| l.passes >= FAILING) {
+            self.tells(Trouble::Build);
+        }
         let last = self.cert2.as_ref().map_or(self.cert.not_after, |c| c.not_after.max(self.cert.not_after));
         if last - now() < CERT_SOON {
             self.tells(Trouble::Certificate);
@@ -408,8 +429,15 @@ impl<'a> Keeper<'a> {
     fn go_through(&mut self, failed: &mut bool) -> Result<usize> {
         let (mut done, not) = self.put_up_approved()?;
         *failed |= not;
-        for id in self.store.pending()? {
-            if self.state.held.contains_key(&id) {
+        let pending = self.store.pending()?;
+        // (What isn't there any more, or has been decided by hand, waits for nothing.)
+        self.later.retain(|id, _| pending.contains(id));
+        self.built.retain(|id, _| pending.contains(id));
+        for l in self.later.values_mut() {
+            (l.wait, l.passes) = (l.wait.saturating_sub(1), l.passes + 1);
+        }
+        for id in pending {
+            if self.state.held.contains_key(&id) || self.later.get(&id).is_some_and(|l| l.wait > 0) {
                 continue;
             }
             match self.see_to(id, failed) {
@@ -438,7 +466,7 @@ impl<'a> Keeper<'a> {
                     self.reload();
                     Ok(Decision::Reject(format!("{e:#}")))
                 }
-                Err(e) if e.is::<review::NoVerdict>() => {
+                Err(e) if e.is::<review::NoVerdict>() || e.is::<build::Slow>() => {
                     self.reload();
                     let n = self.state.tries.get(&id).max(self.tried.get(&id)).copied().unwrap_or(0) + 1;
                     self.state.tries.insert(id, n);
@@ -486,8 +514,17 @@ impl<'a> Keeper<'a> {
                     if let Some(t) = crate::alert::trouble(&e) {
                         self.tells(t);
                     }
-                    // (Claude had said yes to it, and it couldn't be put up; or it couldn't be built, for no fault of its own.)
-                    *failed |= self.said.contains_key(&id) || machines(&e);
+                    // (It couldn't be built, for no fault of its own; or whether Claude heard isn't known, and may be paid for each time. The next pass, then two after that, then four...)
+                    let building = e.is::<build::Machines>();
+                    if building || e.is::<review::Dropped>() {
+                        let l = self.later.entry(id).or_default();
+                        l.times += 1;
+                        (l.wait, l.building) = ((1 << (l.times - 1).min(6)).min(60), building);
+                    } else {
+                        self.later.remove(&id);
+                        // (Claude had said yes to it, and it couldn't be put up.)
+                        *failed |= self.said.contains_key(&id) || no_room(&e);
+                    }
                     // (From what's really up: with one that didn't go up in the list all the same, it went up with the next, and was turned down as no newer than itself.)
                     self.reload();
                     return Ok(0);
@@ -498,6 +535,8 @@ impl<'a> Keeper<'a> {
             self.save()?;
             self.tried.remove(&id);
             self.said.remove(&id);
+            self.later.remove(&id);
+            self.built.remove(&id);
         }
         Ok(1)
     }
@@ -863,11 +902,18 @@ impl<'a> Keeper<'a> {
         if let Some(extra) = perms.iter().find(|p| !current.permissions.contains(p)) {
             return Ok(Decision::Hold(format!("it asks for a new permission ({}): a person decides that", extra.describe())));
         }
-        let wasm = match self.builder.build_addon(files) {
-            Ok(w) => w,
-            // (With no room on the disk to build it, it's no fault of its own.)
-            Err(e) if machines(&e) => return Err(e),
-            Err(e) => return Ok(Decision::Reject(format!("it didn't build in the Library's sandbox: {e:#}"))),
+        let of = pyr_proto::release::sha256_hex(files.iter().map(|(p, b)| format!("{p} {}\n", pyr_proto::release::sha256_hex(b))).collect::<String>().as_bytes());
+        let wasm = match self.built.get(&sub.id).filter(|(its, _)| *its == of) {
+            Some((_, w)) => w.clone(),
+            None => match self.builder.build_addon(files) {
+                Ok(w) => {
+                    self.built.insert(sub.id, (of, w.clone()));
+                    w
+                }
+                // (With no room on the disk to build it, or no time, it's no fault of its own.)
+                Err(e) if e.is::<build::Machines>() || e.is::<build::Slow>() || no_room(&e) => return Err(e),
+                Err(e) => return Ok(Decision::Reject(format!("it didn't build in the Library's sandbox: {e:#}"))),
+            },
         };
         let changed: Vec<(String, String)> = files
             .iter()
@@ -1059,10 +1105,10 @@ fn put_up(path: &Path, key: &Identity, cert: &KeeperCert, lib: &Library, release
     Ok(())
 }
 
-/// It's this machine's trouble, and not the thing's. (By what kind of error it is: its words may be what somebody wrote in what they sent.)
-fn machines(e: &anyhow::Error) -> bool {
+/// There's no room on this machine's disk. (By what kind of error it is: its words may be what somebody wrote in what they sent.)
+fn no_room(e: &anyhow::Error) -> bool {
     use std::io::ErrorKind::{QuotaExceeded, ReadOnlyFilesystem, StorageFull};
-    e.is::<build::Machines>() || e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| matches!(e.kind(), QuotaExceeded | ReadOnlyFilesystem | StorageFull))
+    e.chain().filter_map(|c| c.downcast_ref::<std::io::Error>()).any(|e| matches!(e.kind(), QuotaExceeded | ReadOnlyFilesystem | StorageFull))
 }
 
 fn whats_new(v: &Verdict) -> String {

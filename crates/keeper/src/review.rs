@@ -111,6 +111,18 @@ impl std::fmt::Display for NoVerdict {
 
 impl std::error::Error for NoVerdict {}
 
+/// The line went down once Claude had been asked: whether it was heard, and is to be paid for, nobody knows.
+#[derive(Debug)]
+pub struct Dropped(pub String);
+
+impl std::fmt::Display for Dropped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the line to Claude went down: {}", self.0)
+    }
+}
+
+impl std::error::Error for Dropped {}
+
 /// The verdict in what the API sent back (`status`: with which code).
 fn verdict_in(status: u16, v: &Value) -> Result<Verdict> {
     let none = |why: String| Err(NoVerdict(why).into());
@@ -149,6 +161,8 @@ fn waited(e: ureq::Error) -> anyhow::Error {
     use ureq::Timeout as T;
     match e {
         ureq::Error::Timeout(T::Global | T::PerCall | T::RecvResponse | T::RecvBody) => NoVerdict("Claude took longer over it than the Keeper waits".into()).into(),
+        // (Refused, or with nobody there, it was never asked.)
+        ureq::Error::Io(e) if !matches!(e.kind(), std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound | std::io::ErrorKind::HostUnreachable | std::io::ErrorKind::NetworkUnreachable) => Dropped(e.to_string()).into(),
         e => e.into(),
     }
 }
@@ -208,6 +222,15 @@ impl Reviewer for Claude {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Once Claude's been asked, a line that goes down may have been heard; with nobody there it never was.
+    #[test]
+    fn a_line_that_goes_down_is_told_from_one_that_isnt_there() {
+        use std::io::{Error, ErrorKind};
+        for (kind, dropped) in [(ErrorKind::ConnectionReset, true), (ErrorKind::UnexpectedEof, true), (ErrorKind::ConnectionRefused, false), (ErrorKind::NetworkUnreachable, false)] {
+            assert_eq!(waited(ureq::Error::Io(Error::from(kind))).is::<Dropped>(), dropped, "{kind:?}");
+        }
+    }
 
     #[test]
     fn verdicts_are_read_strictly() {

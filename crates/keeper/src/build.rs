@@ -30,6 +30,25 @@ impl std::fmt::Display for Machines {
 
 impl std::error::Error for Machines {}
 
+/// It wasn't built in all the time there was. That may be the machine, with much to do, and it may be the thing.
+#[derive(Debug)]
+pub struct Slow(pub u64);
+
+impl std::fmt::Display for Slow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "it took longer than {} seconds to build", self.0)
+    }
+}
+
+impl std::error::Error for Slow {}
+
+/// What's done in the sandbox: it's built, and the module copied out of `$T` (which goes with the sandbox) into `$S`. With none there it's looked whether there's room at all: what
+/// builds it says that there isn't among everything else it says, and that may be anything.
+const SCRIPT: &str = "cargo build --release --offline --target wasm32-unknown-unknown --lib 2>&1 | tail -n 40
+cp $T/target/wasm32-unknown-unknown/release/*.wasm $S/out.wasm && exit 0
+for d in $T $S; do head -c 8000000 /dev/zero > $d/room; rm -f $d/room; done
+exit 1";
+
 /// Whether what the sandbox said (and not the compiler in it) is about the machine.
 fn machines(said: &str) -> bool {
     let low = said.to_lowercase();
@@ -214,9 +233,8 @@ impl Builder for Sandbox {
             cmd.arg("--bind").arg(dir.join("cargo")).arg("/cargo");
             cmd.args(["--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", "/src"]);
             cmd.args(["--setenv", "PATH", "/cargo-bin/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "RUSTUP_HOME", "/rustup", "--setenv", "CARGO_HOME", "/cargo"]);
-            cmd.args(["--setenv", "RUSTUP_TOOLCHAIN", "stable", "--setenv", "CARGO_TARGET_DIR", "/tmp/target"]);
-            // The module is copied out of /tmp (which goes with the sandbox) into /src.
-            cmd.args(["sh", "-c", "cargo build --release --offline --target wasm32-unknown-unknown --lib 2>&1 | tail -n 40; cp /tmp/target/wasm32-unknown-unknown/release/*.wasm /src/out.wasm"]);
+            cmd.args(["--setenv", "RUSTUP_TOOLCHAIN", "stable", "--setenv", "CARGO_TARGET_DIR", "/tmp/target", "--setenv", "T", "/tmp", "--setenv", "S", "/src"]);
+            cmd.args(["sh", "-c", SCRIPT]);
             let out = cmd.output().map_err(|e| Machines(format!("the sandbox didn't start: {e}")))?;
             let wasm_path = src.join("out.wasm");
             // (The sandbox's own complaints, and those of what copies the module out of it, are on stderr. What the compiler says is in the other, and that may be anything: a
@@ -224,6 +242,10 @@ impl Builder for Sandbox {
             let said = String::from_utf8_lossy(&out.stderr);
             if machines(&said) {
                 return Err(Machines(said.lines().take(4).collect::<Vec<_>>().join("\n")).into());
+            }
+            // (`timeout`'s own two: it was told to stop, or had to be made to.)
+            if matches!(out.status.code(), Some(124 | 137)) {
+                return Err(Slow(self.timeout.as_secs()).into());
             }
             // (Half of one may be there all the same.)
             if !out.status.success() || !wasm_path.exists() {
@@ -261,6 +283,45 @@ mod tests {
         for said in ["", "cp: cannot stat '/tmp/target/wasm32-unknown-unknown/release/*.wasm': No such file or directory\n"] {
             assert!(!machines(said), "{said}");
         }
+    }
+
+    /// The sandbox's own words, with nothing round them, in a place with room and in one with none: with none it says so on its own account, whatever the compiler makes of that.
+    /// (A disk of a megabyte takes somebody who may make one: this is only tried by who can.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn with_no_room_the_sandbox_says_so() {
+        use std::os::unix::fs::PermissionsExt;
+        struct Small(PathBuf);
+        impl Drop for Small {
+            fn drop(&mut self) {
+                let _ = Command::new("umount").arg(self.0.join("s")).output();
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let d = Small(std::env::temp_dir().join(format!("pyr-keeper-room-{}", std::process::id())));
+        for sub in ["t", "s", "bin"] {
+            std::fs::create_dir_all(d.0.join(sub)).unwrap();
+        }
+        let run = |cargo: &str| {
+            let at = d.0.join("bin/cargo");
+            std::fs::write(&at, format!("#!/bin/sh\n{cargo}\n")).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let path = format!("{}:{}", d.0.join("bin").display(), std::env::var("PATH").unwrap());
+            let out = Command::new("sh").args(["-c", SCRIPT]).env("PATH", path).env("T", d.0.join("t")).env("S", d.0.join("s")).output().unwrap();
+            (out.status.success(), machines(&String::from_utf8_lossy(&out.stderr)))
+        };
+        let builds = "mkdir -p $T/target/wasm32-unknown-unknown/release; head -c 3000000 /dev/zero > $T/target/wasm32-unknown-unknown/release/a.wasm";
+        assert_eq!(run("echo 'error: No space left on device (os error 28)'; exit 101"), (false, false), "it's what the thing's own words say, and there's room");
+        assert_eq!(run(builds), (true, false));
+        let _ = std::fs::remove_dir_all(d.0.join("t/target"));
+        let small = Command::new("mount").args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"]).arg(d.0.join("s")).output();
+        if !small.is_ok_and(|o| o.status.success()) {
+            println!("no small disk can be made here: not tried");
+            return;
+        }
+        assert_eq!(run(builds), (false, true), "what it built doesn't fit");
+        let _ = std::fs::remove_dir_all(d.0.join("t/target"));
+        assert_eq!(run("echo 'error: failed to write to it'; exit 101"), (false, true), "nor would anything else have");
     }
 
     #[test]

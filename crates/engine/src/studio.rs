@@ -8,6 +8,7 @@
 //! folders deep at most, and nothing on the way may be a link to somewhere else.
 
 pub mod door;
+mod ways;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,8 +23,8 @@ use serde::{Deserialize, Serialize};
 /// How apps and plugins are made, for whoever makes one and for an AI that helps (apps/STUDIO.md).
 pub const GUIDE: &str = include_str!("../../../apps/STUDIO.md");
 
-/// Ways back kept for a project.
-const BACKS: usize = 20;
+/// Drawings kept that its pictures were made from: so many, and so much of them.
+const DRAWN: (usize, u64) = (60, 20_000_000);
 /// What was said about a project that's kept (lines).
 const TALK: usize = 400;
 
@@ -134,8 +135,8 @@ pub struct About {
     pub unheard: Vec<String>,
     /// What files that were put in are called here, by their names on the PC, where that isn't the same.
     pub names: BTreeMap<String, String>,
-    /// The way back from what an AI was still at, if the project was left then.
-    pub way: Option<i64>,
+    /// An AI was still at it when it was left: what it had written by then hasn't begun on what the person has saved (`Project::begins`).
+    pub ais: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -527,10 +528,6 @@ impl Project {
         std::fs::write(&tmp, serde_json::to_vec_pretty(&a)?).and_then(|()| std::fs::rename(&tmp, &at)).with_context(|| format!("couldn't write {}", at.display()))
     }
 
-    fn backs(&self) -> PathBuf {
-        self.dir.with_extension("back")
-    }
-
     /// Where it keeps what it saves while it's on in this very Pyr, and what it's to be woken for: not what it saves as it's tried in the Studio.
     pub fn own(&self) -> (PathBuf, PathBuf) {
         (self.dir.with_extension("own.json"), self.dir.with_extension("own.timers.json"))
@@ -549,7 +546,7 @@ impl Project {
         let at = step.join(file);
         let m = std::fs::symlink_metadata(&at).ok().filter(|m| m.is_file()).ok_or_else(|| anyhow!("There's no {} in {}: save it there first.", file.to_string_lossy(), step.display()))?;
         if m.len() > made::MAX_FILE as u64 {
-            bail!("{} is {} MB, and {} MB is the most a file may be.", file.to_string_lossy(), m.len() >> 20, made::MAX_FILE >> 20);
+            bail!("{} is {:.1} MB, and {} MB is the most a file may be.", file.to_string_lossy(), m.len() as f64 / 1e6, made::MAX_FILE / 1_000_000);
         }
         std::fs::read(&at).with_context(|| format!("couldn't read {}", at.display()))
     }
@@ -564,185 +561,52 @@ impl Project {
         self.dir.with_extension("own.version.json")
     }
 
-    /// All it's saved: as it's tried here; and as it's on in this very Pyr, with what it's to be woken for there. (And what each goes by beside a way back.)
-    fn all_saved(&self) -> [(PathBuf, &'static str); 3] {
-        let (own, timers) = self.own();
-        [(self.saves(), "saves"), (own, "own"), (timers, "timers")]
-    }
-
-    /// And what it had saved then, with a way back.
-    fn saved_at(&self, at: i64, what: &str) -> PathBuf {
-        self.backs().join(format!("{at}.{what}"))
-    }
-
-    /// And with what's aside (`aside`).
-    fn saved_aside(&self, what: &str) -> PathBuf {
-        self.dir.with_extension(format!("aside.{what}"))
-    }
-
-    /// Keeps it as it is now, to come back to (before an AI starts on something), with what it's saved. Nothing's kept twice over. Which way back that is.
-    pub fn keep(&self) -> Result<i64> {
-        let files = self.all()?;
-        let saved = |at: i64| {
-            for (now, what) in self.all_saved() {
-                let to = self.saved_at(at, what);
-                // (With nothing saved now there's nothing to come back to: what was there the time before isn't that.)
-                if !now.exists() || std::fs::copy(&now, &to).is_err() {
-                    let _ = std::fs::remove_file(&to);
-                }
-            }
-        };
-        if let Some(t) = self.ways_back().last().filter(|t| self.kept(**t).is_ok_and(|k| k == files)) {
-            saved(*t);
-            return Ok(*t);
-        }
-        let backs = self.backs();
-        let mut at = pyr_proto::now_ms();
-        while backs.join(at.to_string()).exists() {
-            at += 1;
-        }
-        let to = Project { dir: backs.join(at.to_string()), ..self.clone() };
-        std::fs::create_dir_all(&to.dir).with_context(|| format!("couldn't make {}", to.dir.display()))?;
-        if let Err(e) = to.just(&files) {
-            let _ = std::fs::remove_dir_all(&to.dir);
-            return Err(e);
-        }
-        saved(at);
-        let all = self.ways_back();
-        for old in all.iter().take(all.len().saturating_sub(BACKS)) {
-            self.used_up(*old);
-        }
-        Ok(at)
-    }
-
-    fn used_up(&self, at: i64) {
-        let _ = std::fs::remove_dir_all(self.backs().join(at.to_string()));
-        for (_, what) in self.all_saved() {
-            let _ = std::fs::remove_file(self.saved_at(at, what));
-        }
-    }
-
-    /// When it was kept, the oldest first.
-    pub fn ways_back(&self) -> Vec<i64> {
-        let Ok(rd) = std::fs::read_dir(self.backs()) else { return Vec::new() };
-        let mut v: Vec<i64> = rd.flatten().filter_map(|e| e.file_name().to_str()?.parse().ok()).collect();
-        v.sort_unstable();
-        v
-    }
-
-    fn kept(&self, at: i64) -> Result<Vec<(String, Vec<u8>)>> {
-        Project { dir: self.backs().join(at.to_string()), ..self.clone() }.all()
-    }
-
-    /// Where it's kept as it was before it was last put back.
-    fn aside(&self) -> Project {
-        Project { dir: self.dir.with_extension("aside"), ..self.clone() }
-    }
-
-    /// Whether it's been put back, and can be as it was before that again.
-    pub fn can_go_on(&self) -> bool {
-        self.aside().dir.is_dir()
-    }
-
     /// These files put in it, just as they are: they've been in it before.
     fn just(&self, files: &[(String, Vec<u8>)]) -> Result<()> {
         files.iter().try_for_each(|(path, bytes)| self.put(self.under(path)?, path, bytes))
     }
 
-    /// Makes it just these files, and keeps what it was aside (`on`). (What was aside before is there till all of this is: with a file in it that couldn't be
-    /// kept, half of it was all there was to go on to.)
-    fn becomes(&self, now: &[(String, Vec<u8>)], was: &[(String, Vec<u8>)]) -> Result<()> {
-        let (aside, next) = (self.aside(), Project { dir: self.dir.with_extension("aside-new"), ..self.clone() });
-        let _ = std::fs::remove_dir_all(&next.dir);
-        std::fs::create_dir_all(&next.dir).with_context(|| format!("couldn't make {}", next.dir.display()))?;
-        if let Err(e) = next.just(now) {
-            let _ = std::fs::remove_dir_all(&next.dir);
-            return Err(e);
-        }
-        let _ = std::fs::remove_dir_all(&aside.dir);
-        std::fs::rename(&next.dir, &aside.dir).with_context(|| format!("couldn't make {}", aside.dir.display()))?;
-        for (path, _) in now.iter().filter(|(p, _)| !was.iter().any(|(w, _)| w == p) && p != self.sort.manifest()) {
-            self.remove(path)?;
-        }
-        let changed: Vec<(String, Vec<u8>)> = was.iter().filter(|f| !now.contains(f)).cloned().collect();
-        self.just(&changed)
+    /// Where the drawings are that its pictures were made from (SVG), each by what's in its picture: one that's undone, or named anew, has its own still.
+    fn drawings(&self) -> PathBuf {
+        self.dir.with_extension("drawn")
     }
 
-    /// What it had saved comes back too (`was`: where that is, of each), and what it has saved now is put aside.
-    fn saves_become(&self, was: impl Fn(&str) -> PathBuf) -> Result<()> {
-        for (now, what) in self.all_saved() {
-            let (was, aside, tmp) = (was(what), self.saved_aside(what), self.dir.with_extension("aside.new"));
-            let had = now.exists() && std::fs::copy(&now, &tmp).is_ok();
-            if was.exists() {
-                std::fs::copy(&was, &now).with_context(|| format!("couldn't write {}", now.display()))?;
-            } else if now.exists() {
-                std::fs::remove_file(&now).with_context(|| format!("couldn't write {}", now.display()))?;
-            }
-            let _ = std::fs::remove_file(&aside);
-            if had {
-                std::fs::rename(&tmp, &aside)?;
+    fn drawn_as(&self, picture: &[u8]) -> PathBuf {
+        self.drawings().join(format!("{}.svg", &pyr_proto::release::sha256_hex(picture)[..24]))
+    }
+
+    /// The drawing a picture of it was made from, if it was made here.
+    pub fn drawing(&self, picture: &[u8]) -> Option<String> {
+        std::fs::read_to_string(self.drawn_as(picture)).ok()
+    }
+
+    /// Keeps what a picture was drawn from: a little stall more in a street was the whole street again, a letter at a time, without it. (An AI's own words, Dec 26.)
+    pub fn keep_drawing(&self, picture: &[u8], svg: &str) -> Result<()> {
+        let (dir, at) = (self.drawings(), self.drawn_as(picture));
+        std::fs::create_dir_all(&dir).with_context(|| format!("couldn't make {}", dir.display()))?;
+        let tmp = at.with_extension("new");
+        std::fs::write(&tmp, svg).and_then(|()| std::fs::rename(&tmp, &at)).with_context(|| format!("couldn't write {}", at.display()))?;
+        let mut all: Vec<(i64, u64, PathBuf)> = std::fs::read_dir(&dir)?.flatten().filter_map(|e| e.metadata().ok().map(|m| (ms(m.modified()), m.len(), e.path()))).collect();
+        all.sort_by(|a, b| b.cmp(a));
+        let mut size = 0;
+        for (i, (_, len, old)) in all.into_iter().enumerate() {
+            size += len;
+            if i > 0 && (i >= DRAWN.0 || size > DRAWN.1) {
+                let _ = std::fs::remove_file(old);
             }
         }
         Ok(())
     }
 
-    /// Puts it as it was before it was last put back. (What it is now's kept in its place: from one to the other and back, as often as anybody likes.)
-    /// `hold`: what it had saved comes back with it, so what's running of it is to save nothing more. (Not asked where it doesn't.)
-    pub fn on(&self, hold: impl FnOnce()) -> Result<bool> {
-        if !self.can_go_on() {
-            return Ok(false);
-        }
-        let (now, was) = (self.all()?, self.aside().all()?);
-        let with = self.dir.with_extension("aside.with").exists();
-        if with {
-            hold();
-        }
-        self.becomes(&now, &was)?;
-        if with {
-            self.saves_become(|what| self.saved_aside(what))?;
-        }
-        Ok(true)
-    }
-
-    /// Puts it back as it was kept last, and that way back is used up: the one before is next. False when there's none. (What was there by then can be had again: `on`.)
-    /// `saves`: told which way back it is, says whether what was saved then comes back with it. (A new version may have begun by saving nothing over it all; and what's been
-    /// saved since a way back from days ago isn't that one's to undo.)
-    pub fn back(&self, saves: impl FnOnce(i64) -> bool) -> Result<bool> {
-        let now = self.all()?;
-        while let Some(at) = self.ways_back().last().copied() {
-            let was = self.kept(at)?;
-            if was == now {
-                self.used_up(at);
-                continue;
-            }
-            let saves = saves(at);
-            self.becomes(&now, &was)?;
-            // (Whether what's aside has its saves with it.)
-            let with = self.dir.with_extension("aside.with");
-            if saves {
-                self.saves_become(|what| self.saved_at(at, what))?;
-                let _ = std::fs::write(&with, b"");
-            } else {
-                let _ = std::fs::remove_file(&with);
-            }
-            self.used_up(at);
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     /// Takes it off the PC, everything that was kept of it too.
     pub fn delete(self) -> Result<()> {
         std::fs::remove_dir_all(&self.dir).with_context(|| format!("couldn't take {} away", self.dir.display()))?;
-        for more in ["back", "aside", "aside-new", "send", "in"] {
+        for more in ["back", "ahead", "drawn", "send", "in"] {
             let _ = std::fs::remove_dir_all(self.dir.with_extension(more));
         }
         let (saves, timers) = self.own();
-        for more in [self.saves(), self.dir.with_extension("aside.with"), self.saves().with_extension("try"), self.saves().with_extension("unreadable"), saves, timers, self.own_version(), self.about_at()] {
+        for more in [self.saves(), self.dir.with_extension("undo.new"), self.saves().with_extension("try"), self.saves().with_extension("unreadable"), saves, timers, self.own_version(), self.about_at()] {
             let _ = std::fs::remove_file(more);
-        }
-        for what in ["saves", "own", "timers"] {
-            let _ = std::fs::remove_file(self.saved_aside(what));
         }
         Ok(())
     }
@@ -833,13 +697,13 @@ mod tests {
         assert!(p.read("cover.png").is_ok() && p.read("My cover (2).png").is_err());
         // Undo has it all back as it was, and "Put it back" as it was then, again and again.
         let now = p.all().unwrap();
-        for _ in 0..2 {
-            p.keep().unwrap();
-            p.write("index.html", b"<p>else</p>").unwrap();
-            assert!(p.back(|_| false).unwrap() && p.all().unwrap() == now);
+        p.keep().unwrap();
+        p.write("index.html", b"<p>else</p>").unwrap();
+        for _ in 0..3 {
+            assert!(p.back(|| ()).unwrap() && p.all().unwrap() == now);
             assert!(p.on(|| ()).unwrap() && p.read("index.html").unwrap() == b"<p>else</p>");
-            assert!(p.on(|| ()).unwrap() && p.all().unwrap() == now);
         }
+        assert!(p.back(|| ()).unwrap() && p.all().unwrap() == now);
         // A film that was put in: the rest of it runs, and it can be taken out though there's no keeping it.
         std::fs::File::create(p.dir.join("a film.mkv")).unwrap().set_len(3_000_000_000).unwrap();
         assert!(p.all().unwrap_err().to_string().contains("far too much") && p.keep().is_err());
@@ -957,6 +821,11 @@ mod tests {
         assert_eq!(open(&c, "mine").map(|p| (p.name, p.version)).unwrap(), ("Other".to_string(), "2".to_string()));
         // Deleted, it's all gone: what it had saved as it was tried, what's been packed of it for friends, and its ways back.
         p.keep().unwrap();
+        p.write("index.html", b"<p>two").unwrap();
+        p.begins();
+        p.begins_here();
+        p.back(|| ()).unwrap();
+        p.keep_drawing(b"a picture", "<svg/>").unwrap();
         std::fs::write(p.dir.with_extension("saves.json"), b"{\"best\":4}").unwrap();
         std::fs::write(p.own().0, b"{}").unwrap();
         std::fs::write(p.own().1, b"[]").unwrap();
@@ -965,6 +834,28 @@ mod tests {
         p.delete().unwrap();
         let left: Vec<String> = std::fs::read_dir(dir(&c)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(list(&c).is_empty() && left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// What a picture was drawn from is found again by the picture itself: also once another's taken its place, and that's been undone. It's no file of the project's, and
+    /// there's an end to how much of it is kept.
+    #[test]
+    fn what_a_picture_was_drawn_from_is_kept() {
+        let c = config("drawn");
+        let p = start(&c, Sort::Skin, "Rain", "").unwrap();
+        for (picture, svg) in [(&b"RIFF one"[..], "<svg>one</svg>"), (b"RIFF two", "<svg>two</svg>")] {
+            p.write("background.webp", picture).unwrap();
+            p.keep_drawing(picture, svg).unwrap();
+            p.keep().unwrap();
+        }
+        assert_eq!(p.drawing(&p.read("background.webp").unwrap()).as_deref(), Some("<svg>two</svg>"));
+        assert!(p.back(|| ()).unwrap());
+        assert_eq!(p.drawing(&p.read("background.webp").unwrap()).as_deref(), Some("<svg>one</svg>"));
+        assert!(p.drawing(b"somebody's photo").is_none() && !p.files().unwrap().iter().any(|(f, _)| f.ends_with("svg")));
+        for n in 0..DRAWN.0 + 5 {
+            p.keep_drawing(format!("{n}").as_bytes(), "<svg/>").unwrap();
+        }
+        assert_eq!(std::fs::read_dir(p.drawings()).unwrap().count(), DRAWN.0);
         let _ = std::fs::remove_dir_all(c);
     }
 
@@ -990,100 +881,6 @@ mod tests {
         for other in ["notes.txt", ".pyrapp", "pyrapp", "", "a.pyrapp.exe", "фото.png", "é.pyrap"] {
             assert_eq!(sent(other), format!("sent a file: {other}"));
         }
-    }
-
-    /// What it had saved goes back with it, if that's asked for: a new version that begins with nothing had written over it. And on again, as it was after all.
-    #[test]
-    fn what_it_had_saved_goes_back_with_it() {
-        let c = config("back-saves");
-        let p = start(&c, Sort::Plugin, "Mine", "").unwrap();
-        // (As it's tried, and as it's on in this very Pyr, with what it's to be woken for there.)
-        let all = [p.saves(), p.own().0, p.own().1];
-        let saves = |t: &str| all.iter().for_each(|f| std::fs::write(f, t).unwrap());
-        let has = || {
-            let v: Vec<Option<String>> = all.iter().map(|f| std::fs::read_to_string(f).ok()).collect();
-            assert!(v.iter().all(|t| *t == v[0]), "{v:?}");
-            v[0].clone()
-        };
-        saves("{\"best\":4}");
-        let first = p.keep().unwrap();
-        saves("{\"best\":9}");
-        assert_eq!(p.keep().unwrap(), first, "the same files");
-        p.write("main.js", b"// two").unwrap();
-        saves("{\"best\":0}");
-        let mut asked = None;
-        assert!(p.back(|at| asked.replace(at).is_none()).unwrap());
-        assert_eq!((has().as_deref(), asked), (Some("{\"best\":9}"), Some(first)), "as it was when the last was kept, though its files were what they'd been");
-        let held = std::cell::Cell::new(0);
-        let on = |p: &Project| p.on(|| held.set(held.get() + 1)).unwrap();
-        assert!(on(&p));
-        assert_eq!((has().as_deref(), p.read("main.js").unwrap()), (Some("{\"best\":0}"), b"// two".to_vec()));
-        assert!(on(&p));
-        assert_eq!((has().as_deref(), held.get()), (Some("{\"best\":9}"), 2));
-        // Its files alone: what's been saved since stays, both ways.
-        p.keep().unwrap();
-        p.write("main.js", b"// three").unwrap();
-        saves("{\"best\":12}");
-        assert!(p.back(|_| false).unwrap() && on(&p));
-        assert_eq!((has().as_deref(), held.get()), (Some("{\"best\":12}"), 2), "nobody's to hold on to anything");
-        // Nothing had been saved by then.
-        let nothing = || all.iter().for_each(|f| std::fs::remove_file(f).unwrap());
-        nothing();
-        p.write("main.js", b"// four").unwrap();
-        p.keep().unwrap();
-        p.write("main.js", b"// five").unwrap();
-        saves("{}");
-        assert!(p.back(|_| true).unwrap() && has().is_none());
-        // Nor by now, where there had been when the same was kept before.
-        saves("{\"best\":1}");
-        let again = p.keep().unwrap();
-        nothing();
-        assert_eq!(p.keep().unwrap(), again);
-        p.write("main.js", b"// six").unwrap();
-        saves("{}");
-        assert!(p.back(|_| true).unwrap() && has().is_none());
-        // One that equals what's there is passed over, and it's the one before that's asked about.
-        p.write("main.js", b"// seven").unwrap();
-        let seven = p.keep().unwrap();
-        p.write("main.js", b"// eight").unwrap();
-        p.keep().unwrap();
-        assert!(p.back(|at| at != seven).unwrap());
-        assert_eq!(p.read("main.js").unwrap(), b"// seven");
-        // And all of it's gone with it.
-        saves("{}");
-        std::fs::write(p.own_version(), b"{}").unwrap();
-        p.keep().unwrap();
-        p.delete().unwrap();
-        assert_eq!(std::fs::read_dir(dir(&c)).unwrap().count(), 0);
-        let _ = std::fs::remove_dir_all(c);
-    }
-
-    /// Before an AI starts on something it's kept as it is, and it goes back to that, one step at a time.
-    #[test]
-    fn theres_a_way_back() {
-        let c = config("back");
-        let p = start(&c, Sort::App, "Mine", "").unwrap();
-        assert!(!p.back(|_| false).unwrap(), "nothing's changed yet");
-        let first = p.all().unwrap();
-        p.keep().unwrap();
-        p.keep().unwrap();
-        assert_eq!(p.ways_back().len(), 1, "the same thing was kept twice");
-        p.write("index.html", b"<p>two").unwrap();
-        p.write("more.js", b"2").unwrap();
-        p.keep().unwrap();
-        p.write("index.html", b"<p>three").unwrap();
-        p.remove("more.js").unwrap();
-        assert!(p.back(|_| false).unwrap());
-        assert_eq!((p.read("index.html").unwrap(), p.read("more.js").unwrap()), (b"<p>two".to_vec(), b"2".to_vec()));
-        assert!(p.back(|_| false).unwrap());
-        assert_eq!(p.all().unwrap(), first);
-        assert!(!p.back(|_| false).unwrap());
-        for n in 0..BACKS + 5 {
-            p.write("index.html", format!("{n}").as_bytes()).unwrap();
-            p.keep().unwrap();
-        }
-        assert_eq!(p.ways_back().len(), BACKS);
-        let _ = std::fs::remove_dir_all(c);
     }
 
     #[test]

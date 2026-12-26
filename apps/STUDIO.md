@@ -6,7 +6,8 @@ it runs right there.
 
 You can write it yourself, or say what you want to an AI of your own (Claude, or any other that speaks MCP): press
 **Connect** in the Studio. It can touch the project that's open, and nothing else: a picture that it has made on your PC
-it leaves in a folder beside that, and one it can only describe Pyr draws for it.
+it leaves in a folder beside that, and one it can only describe Pyr draws for it, and draws again when a part of that's
+changed.
 
 ## An app
 
