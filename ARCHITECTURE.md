@@ -952,6 +952,11 @@ client's, `crates/app/src/poker` and `casino` the screens).
   `give_back`). A round against the house is asked for on its word for the next, and there's one of
   those: whoever has to wait for it does (`Waiting`), and whose round it is is drawn first. What any page
   hasn't shown yet is kept back on all of them. Sixty frames a second at the most.
+- **The front seat** (0.16.31, `CmsReq::Face`, `ToApp::Lobby::face`, `avatars::front_seat`): who's in the middle of
+  the lobby's Poker Room for whoever plays as nobody yet is the control room's to pick, for everybody at once.
+- **The decks** (`poker::cards::Faces`): Sharp (`sharp_deck`, everybody's from 0.16.31), Classic (`cards::classic`)
+  and the Four Houses (`deck`), won with a flush in every suit (`Record::flushes`). Which one's mine is in my own
+  Pyr's settings: it's what I see cards in.
 - **A bot's seat** (0.16.31, `Room::sit`, `Coming`, `POKER_BOT_SEATS_FEATURE`): whoever wants one that's
   playing is down for it, chips and all, till the hand's over.
 - **Its pictures** (`casino/sharp.rs`, `pics.rs`): each is made once from its original at exactly the

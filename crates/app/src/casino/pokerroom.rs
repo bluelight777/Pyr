@@ -19,9 +19,6 @@ use crate::app::PyrApp;
 use crate::poker::cast::{self, One};
 use crate::theme;
 
-/// The casino's face: in the front seat till I've picked somebody to be. (Blue, Dec 25, 2026, of Golden Fatso, who had it: "Choose a better Mascot than Gold
-/// Fatty"; and then, "Salamander is cool". He's what lives in the fire, and he keeps the house's books.)
-const FACE: &str = "salamander";
 /// The room's picture, as high as this for its width; and the foot of its lamp, down it.
 const ROOM: f32 = 771.0 / 1800.0;
 const LAMP: f32 = 0.262;
@@ -42,10 +39,10 @@ fn mixed(n: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Who's round the table today: `mine` (whoever I play as) in the middle, or the casino's own face; then others, no two of one company and
-/// never one of them twice, another few each day.
-fn round_the_table(day: u64, mine: Option<&'static Avatar>, n: usize) -> Vec<&'static Avatar> {
-    let mut out: Vec<&'static Avatar> = mine.or_else(|| avatars::find(FACE)).into_iter().collect();
+/// Who's round the table today: `front` in the middle (whoever I play as, or whoever has the front seat here); then others, no two of one company and never one
+/// of them twice, another few each day.
+fn round_the_table(day: u64, front: &'static Avatar, n: usize) -> Vec<&'static Avatar> {
+    let mut out: Vec<&'static Avatar> = vec![front];
     let sets = avatars::SETS.len() as u64;
     for k in 0..sets {
         // (A stride of three goes through all eight companies.)
@@ -201,7 +198,7 @@ impl PyrApp {
         let plays = self.plays_as(s);
         let mine = plays.flatten();
         let there: Vec<(usize, (f32, f32, f32))> = PLACES.iter().copied().enumerate().filter(|(i, (dx, ..))| *i == 0 || (cx + dx * h > r.left() + words + 0.10 * h && cx + dx * h < r.right() + 0.04 * h)).collect();
-        let who = round_the_table(day, mine, there.len());
+        let who = round_the_table(day, mine.unwrap_or_else(|| avatars::front_seat(&s.poker.face)), there.len());
         let (tw, k) = (w * 1.32, 0.17 * h);
         let mut look_at = None;
         for (n, (i, (dx, high, far))) in there.iter().enumerate().rev() {
@@ -397,20 +394,22 @@ mod tests {
     /// Whoever I am is in the middle, nobody's there twice, no two are of one company, and it's somebody else tomorrow.
     #[test]
     fn another_few_each_day() {
-        let me = avatars::find("whale");
+        let (house, me) = (avatars::front_seat(""), avatars::front_seat("whale"));
+        // (Whoever's in the front seat here, or nobody anybody knows: the casino's own.)
+        assert_eq!((house.key, me.key, avatars::front_seat("nobody").key), (avatars::FACE, "whale", avatars::FACE));
         let mut seen = HashSet::new();
         for day in 20_000..20_060u64 {
-            for mine in [None, me] {
-                let them = round_the_table(day, mine, 7);
+            for front in [house, me] {
+                let them = round_the_table(day, front, 7);
                 assert_eq!(them.len(), 7);
-                assert_eq!(them[0].key, mine.map_or(FACE, |m| m.key));
+                assert_eq!(them[0].key, front.key);
                 assert_eq!(them.iter().map(|a| a.set).collect::<HashSet<_>>().len(), 7, "two of one company on day {day}");
                 seen.extend(them.iter().map(|a| a.key));
             }
-            assert_ne!(round_the_table(day, None, 4)[1].key, round_the_table(day + 1, None, 4)[1].key);
+            assert_ne!(round_the_table(day, house, 4)[1].key, round_the_table(day + 1, house, 4)[1].key);
         }
         assert!(seen.len() > 50, "only {} of them ever turn up", seen.len());
-        assert_eq!(round_the_table(3, None, 1).len(), 1);
+        assert_eq!(round_the_table(3, house, 1).len(), 1);
     }
 
     /// Sit down goes where there's company and a seat I can pay for; one with no seat left isn't it, whoever has them.

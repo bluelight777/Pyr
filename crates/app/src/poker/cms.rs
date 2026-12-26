@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use eframe::egui::{self, Align2, Color32, FontId, Rect, RichText, Sense, pos2, vec2};
 use pyr_engine::state::ServerView;
-use pyr_poker::levels;
+use pyr_poker::{avatars, levels};
 use pyr_poker::net::{CmsOverview, CmsPlayer, CmsReq, StaffLog, ToServer};
 
 use super::cards::{chips_short, chips_text, count};
@@ -44,10 +44,19 @@ pub enum CmsPage {
     Players,
     Log,
     Announce,
+    Face,
     Access,
 }
 
-const PAGES: [(CmsPage, &str); 5] = [(CmsPage::Overview, "Overview"), (CmsPage::Players, "Players"), (CmsPage::Log, "Chips log"), (CmsPage::Announce, "Announce"), (CmsPage::Access, "Access")];
+/// The pages there are here: who has the front seat's only picked where the server keeps it.
+fn pages(s: &ServerView) -> Vec<(CmsPage, &'static str)> {
+    let mut all = vec![(CmsPage::Overview, "Overview"), (CmsPage::Players, "Players"), (CmsPage::Log, "Chips log"), (CmsPage::Announce, "Announce")];
+    if s.has(pyr_proto::control::FRONT_SEAT_FEATURE) {
+        all.push((CmsPage::Face, "Front seat"));
+    }
+    all.push((CmsPage::Access, "Access"));
+    all
+}
 
 /// The control room on screen.
 #[derive(Default)]
@@ -175,7 +184,7 @@ impl PyrApp {
                     self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Players { query: c.query_sent.clone() } });
                 }
                 CmsPage::Log => self.engine.poker(&s.key, ToServer::StaffLogAll),
-                CmsPage::Announce => {}
+                CmsPage::Announce | CmsPage::Face => {}
                 CmsPage::Access => self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Access }),
             }
         }
@@ -206,6 +215,8 @@ impl PyrApp {
         c.amount.clear();
         c.take_armed = None;
         c.asked = None;
+        // (Who has the front seat comes with the lobby: that's asked for at once too.)
+        self.poker.lobby_asked = None;
     }
 
     /// "Download the whole log": the whole log asked for, and saved when it comes.
@@ -252,22 +263,24 @@ impl PyrApp {
     /// The casino's Control room (0.16.29: in the casino's look, as its other pages are).
     pub(crate) fn cms_page(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         self.cms_ask(s);
-        self.cms_header(ui);
+        self.cms_header(ui, s);
         ui.add_space(18.0);
         match self.poker.cms.page {
             CmsPage::Overview => self.cms_overview(ui, s),
             CmsPage::Players => self.cms_players(ui, s),
             CmsPage::Log => self.cms_log(ui, s),
             CmsPage::Announce => self.cms_announce(ui, s),
+            CmsPage::Face => self.cms_face(ui, s),
             CmsPage::Access => self.cms_access(ui, s),
         }
     }
 
     /// What it is, and the pages to pick from.
-    fn cms_header(&mut self, ui: &mut egui::Ui) {
-        let wide = |p: &egui::Painter| -> Vec<f32> { PAGES.iter().map(|(_, n)| p.layout_no_wrap(n.to_string(), theme::bold_font(15.5), Color32::WHITE).size().x + 32.0).collect() };
+    fn cms_header(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        let pages = pages(s);
+        let wide = |p: &egui::Painter| -> Vec<f32> { pages.iter().map(|(_, n)| p.layout_no_wrap(n.to_string(), theme::bold_font(15.5), Color32::WHITE).size().x + 32.0).collect() };
         // (The pages beside its name, or under it in a narrow window.)
-        let total = wide(ui.painter()).iter().sum::<f32>() + 8.0 * (PAGES.len() - 1) as f32;
+        let total = wide(ui.painter()).iter().sum::<f32>() + 8.0 * (pages.len() - 1) as f32;
         let beside = ui.available_width() - 2.0 * SIDE >= total + 340.0;
         room(ui, if beside { 116.0 } else { 166.0 }, |ui, r| {
             let p = ui.painter().clone();
@@ -278,14 +291,16 @@ impl PyrApp {
             look::metal(&p, pos2(x, r.top() + 58.0), Align2::LEFT_CENTER, "CONTROL ROOM", theme::display_font("anton", 33.0), &look::GOLD, 0.6, None);
             text(&p, x, r.top() + 92.0, Align2::LEFT_CENTER, "Everything that moves a chip is in the log.", theme::font(15.0), col::MUTED);
             let mut at = if beside { pos2(r.right() - 22.0 - total, r.center().y - 21.0) } else { pos2(r.left() + 22.0, r.bottom() - 56.0) };
-            for ((page, name), w) in PAGES.iter().zip(wide(&p)) {
-                let tab = Rect::from_min_size(at, vec2(w, 42.0));
+            // (On a quarter of a small window they're all a little smaller.)
+            let k = ((r.width() - 44.0) / total).min(1.0);
+            for ((page, name), w) in pages.iter().zip(wide(&p)) {
+                let tab = Rect::from_min_size(at, vec2(w * k, 42.0));
                 let on = self.poker.cms.page == *page;
-                let hit = if on { look::gold_button(ui, tab, ("cms", *name), name, 15.5) } else { look::dark_button(ui, tab, ("cms", *name), name, 15.5) };
+                let hit = if on { look::gold_button(ui, tab, ("cms", *name), name, 15.5 * k) } else { look::dark_button(ui, tab, ("cms", *name), name, 15.5 * k) };
                 if hit.clicked() && !on {
                     self.poker.cms.page = *page;
                 }
-                at.x += w + 8.0;
+                at.x += (w + 8.0) * k;
             }
         });
     }
@@ -553,6 +568,68 @@ impl PyrApp {
     }
 
     /// Who else may open the control room (the Owner of the Game lets them in, and out).
+    /// Who has the front seat in the lobby's Poker Room: whoever hasn't picked a character of their own sees them in the middle of it. One click, and it's so for
+    /// everybody. (0.16.31. It was part of the program, and a new face took a release: "You're telling me it takes you about 1 hour to move one character
+    /// around?")
+    fn cms_face(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        let now = avatars::front_seat(&s.poker.face);
+        let house = avatars::front_seat("");
+        let mut pick: Option<&'static str> = None;
+        room(ui, 230.0, |ui, r| {
+            let p = ui.painter().clone();
+            look::shadow(&p, r, look::ROUND, 0.8);
+            look::panel(&p, r, look::ROUND, ORANGE, 0.45);
+            // Them, from the waist up, out of the card's foot.
+            let side = (r.width() * 0.34).min(270.0);
+            let inside = p.with_clip_rect(r.shrink(2.0).intersect(p.clip_rect()));
+            // (Clear of its edge, whoever they are: the Salamander's elbow was over the corner.)
+            super::cast::standing(&inside, now, pos2(r.left() + 16.0 + side * 0.5, r.bottom()), r.height() * 0.90, 0.0, 7);
+            let (x, w) = (r.left() + side + 22.0, r.width() - side - 48.0);
+            text(&p, x, r.top() + 34.0, Align2::LEFT_CENTER, "IN THE FRONT SEAT", theme::display_font("bebas", 18.0), crate::casino::mix(ORANGE, Color32::WHITE, 0.25));
+            let mut size = 40.0;
+            let name = now.name.to_uppercase();
+            size *= (w / p.layout_no_wrap(name.clone(), theme::display_font("anton", size), Color32::WHITE).size().x).min(1.0);
+            look::metal(&p, pos2(x, r.top() + 72.0), Align2::LEFT_CENTER, &name, theme::display_font("anton", size), &look::GOLD, 0.7, None);
+            let about = p.layout("In the middle of the lobby, for everyone who hasn't picked a character of their own. Click anybody below, and it's them for everybody here within seconds.".into(), theme::font(15.5), look::SAID, w);
+            p.galley(pos2(x, r.top() + 102.0), about, look::SAID);
+            if now.key != house.key {
+                let b = Rect::from_min_size(pos2(x, r.bottom() - 58.0), vec2(240.0f32.min(w), 40.0));
+                if look::dark_button(ui, b, "the house's own", &format!("Back to {}", house.name), 15.5).clicked() {
+                    pick = Some("");
+                }
+            }
+        });
+        let w = ui.available_width() - 2.0 * SIDE;
+        let cols = ((w + 10.0) / 128.0).floor().clamp(3.0, 10.0) as usize;
+        let cw = w / cols as f32;
+        for (i, set) in avatars::SETS.iter().enumerate() {
+            ui.add_space(20.0);
+            lobby::part_head(ui, set.name, set.line, None);
+            let them: Vec<&'static avatars::Avatar> = avatars::ALL.iter().filter(|a| a.set == Some(i as u8)).collect();
+            for row in them.chunks(cols) {
+                room(ui, 148.0, |ui, r| {
+                    for (k, who) in row.iter().enumerate() {
+                        let at = Rect::from_min_size(r.min + vec2(k as f32 * cw, 0.0), vec2(cw, r.height()));
+                        let resp = ui.interact(at.shrink(2.0), ui.id().with(("front seat", who.key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let near = ui.ctx().animate_bool_with_time(resp.id.with("near"), resp.hovered(), 0.12);
+                        let on = who.key == now.key;
+                        let p = ui.painter();
+                        super::cast::small(p, who, at.center_top() + vec2(0.0, 66.0), 40.0, if on { col::GOLD } else { Color32::from_rgb(0x4a, 0x3d, 0x3a) }, near);
+                        let name = fitted(p, who.name, theme::bold_font(14.0), if on { col::GOLD2 } else { look::SAID }, cw - 4.0, 1);
+                        p.galley(pos2(at.center().x - name.size().x / 2.0, at.bottom() - 25.0 - name.size().y / 2.0), name, look::SAID);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, who.name));
+                        if resp.on_hover_text(who.line).clicked() && !on {
+                            pick = Some(who.key);
+                        }
+                    }
+                });
+            }
+        }
+        if let Some(key) = pick {
+            self.engine.poker(&s.key, ToServer::Cms { req: CmsReq::Face { key: key.into() } });
+        }
+    }
+
     fn cms_access(&mut self, ui: &mut egui::Ui, s: &ServerView) {
         let Some((owner, people)) = s.poker.cms.access.clone() else { return waiting(ui, "Asking who's let in…") };
         form(ui, |ui| {

@@ -674,6 +674,10 @@ scripts that put it up the repository's). On Blue's PC in
 only the first time, and adds to the Keeper's list after.
 
 0.16.31 (begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
+- **The front seat's the control room's to give** (`CmsReq::Face`, `ToApp::Lobby::face`, `FRONT_SEAT_FEATURE`, `cms_face`). The Salamander was made the casino's face
+  by a release (0.16.30), and Blue: "You're telling me it takes you about 1 hour to move one character around?" Whoever's picked there is in the middle of the
+  Poker Room for everybody on the server who hasn't picked a character of their own, within seconds. Nobody picked, or
+  somebody this Pyr doesn't know: the casino's own (`avatars::FACE`).
 - **Several games at once** (`casino::split`). Blue, Dec 24, of a sheet of four I'd laid beside each other: "I like this, will I be able to open 4 games at
   once?"; and in one click, "Yes, next Pyr". The Split button, beside Size on the lobby's bar, on a game's and on a poker table's, makes two of the casino's
   page, or four: beside each other, or one over the other where a game's bigger that way (`places`). Each has all a page has: its own lobby, game or table,

@@ -288,8 +288,12 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   all from around one town, Emberwick. They sit at the table for you: they lean in on their turn,
   go grey when they fold and burn when they're all in. Click anyone to look them over, as close as
   you like. The bots are some of them, and one of five dealers takes each new table.
-- **The Four Houses** (0.16.29): a deck of Pyr's own, a house to each suit with its king, queen,
-  jack and ace. The faces there were before are in your casino profile, under Looks.
+- **Cards you can read at a glance** (0.16.31): Sharp, the deck everybody plays with, has a rank and a
+  suit as big as a card has room for and one colour a suit on every card, kings and all. Win a pot
+  with a flush in every one of the four suits and **the Four Houses** are yours: a painted deck, a
+  house to each suit. You pick what you see cards in on your casino profile, under Looks.
+- **Who's at the front** (0.16.31): whoever runs a server's casino picks the character in the middle
+  of its lobby, in the Control room, and everybody sees them there at once.
 - **As big as you like** (0.16.29): the Size button makes everything in the casino bigger, from
   100% to 200%, and it's as sharp at any of them.
 - **Several games at once** (0.16.31): the Split button puts two or four of the casino's pages

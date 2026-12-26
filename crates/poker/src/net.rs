@@ -623,7 +623,13 @@ impl Default for BuyIn {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ToApp {
-    Lobby { tables: Vec<TableSummary>, me: RecordView },
+    /// (`face`, 0.16.31: who has the front seat in it, picked in the control room; nobody: the casino's own, `avatars::FACE`.)
+    Lobby {
+        tables: Vec<TableSummary>,
+        me: RecordView,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        face: String,
+    },
     Snapshot { table: TableView },
     /// Something at a table (hole cards only to their owner).
     Event { table: TableId, hand: u64, event: Event },
@@ -1191,6 +1197,8 @@ pub enum CmsReq {
     Access,
     /// Let someone into the control room, or take them out (the Owner of the Game only).
     SetAccess { uid: String, on: bool },
+    /// Who has the front seat in the lobby, by their key; nobody's: the casino's own (0.16.31, servers with `FRONT_SEAT_FEATURE`).
+    Face { key: String },
 }
 
 /// The control room's answers (0.13.5), as 0.13.28 sends them.
