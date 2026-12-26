@@ -11,7 +11,6 @@ use eframe::egui::{self, Align2, Color32, Mesh, Painter, Pos2, Rect, Sense, Shap
 use pyr_engine::clip::Scene;
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
-use pyr_poker::net::ToServer;
 use pyr_poker::progress;
 use pyr_poker::store::{Finish, Good, LUX, OF_A_KIND, Purse, Rarity, StoreView, Thing};
 

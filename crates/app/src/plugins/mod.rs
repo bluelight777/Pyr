@@ -207,6 +207,8 @@ pub struct Plugins {
     pub detail: Option<String>,
     /// The plugin that's shown beside the others.
     pub picked: Option<String>,
+    /// Where what's said of the picked one begins, from the left, and when that was laid out: nothing opens over it.
+    pub beside: Option<(u64, f32)>,
     /// The submission form: the folder's gathered source and what's typed in.
     pub form: Option<ui::SubmitForm>,
     /// Asked to remove this plugin (waiting for a yes).
@@ -326,6 +328,7 @@ impl Plugins {
             search: String::new(),
             detail: None,
             picked: None,
+            beside: None,
             form: None,
             confirm_remove: None,
             sent_look: None,
@@ -1070,7 +1073,7 @@ impl Plugins {
                     }
                 }
                 (waiting, Err(e)) => {
-                    out.push(Outcome::Refused(format!("{name} stopped: {e}. Turn it off and on again (Apps → Installed) to restart it.")));
+                    out.push(Outcome::Refused(format!("{name} stopped: {e}. Turn it off and on again (Library → Installed) to restart it.")));
                     if let Waiting::Panel { .. } = waiting {
                         if let Some(panel) = self.panels.iter_mut().find(|x| x.id == p.id) {
                             panel.error = Some(e.clone());

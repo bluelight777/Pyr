@@ -164,6 +164,27 @@ pub mod tests {
     use super::*;
     use pyr_proto::library::File;
 
+    /// What we made ourselves, as it's put in the Library with a release (`scripts/make-made.sh`): it's looked over by the rules anybody's is, there's nothing worth a look in it, each
+    /// says what it is, and there's more said of it on its page.
+    #[test]
+    fn what_we_made_is_as_it_should_be() {
+        let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/made");
+        let said: std::collections::BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(from.join("listing.json")).unwrap()).unwrap();
+        let mut names = Vec::new();
+        for d in std::fs::read_dir(&from).unwrap().flatten().filter(|d| d.path().is_dir()) {
+            let id = d.file_name().to_string_lossy().into_owned();
+            let files: Vec<(String, Vec<u8>)> = std::fs::read_dir(d.path()).unwrap().flatten().map(|f| (f.file_name().to_string_lossy().into_owned(), std::fs::read(f.path()).unwrap())).collect();
+            let r = made::check(&files);
+            assert!(r.ok() && r.notes.is_empty(), "{id}: {:?} {:?}", r.problems, r.notes);
+            assert_eq!(entry(&id, &files).check(), Ok(()));
+            assert_eq!((r.manifest.author.as_str(), id.as_str()), ("Firelit Games", r.manifest.name.to_lowercase().replace(' ', "-").as_str()));
+            assert!(said.get(&id).is_some_and(|s| s.len() > 80), "{id}: nothing's said about it");
+            names.push(id);
+        }
+        names.sort();
+        assert_eq!(names, said.keys().cloned().collect::<Vec<_>>());
+    }
+
     /// What the Library would have for these files.
     pub fn entry(id: &str, files: &[(String, Vec<u8>)]) -> MadeEntry {
         let r = made::check(files);

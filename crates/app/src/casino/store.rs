@@ -1093,7 +1093,6 @@ impl PyrApp {
         let me = s.poker.me.clone();
         let have = me.as_ref().is_some_and(|m| m.unlocked.iter().any(|u| u == ware.id));
         // (Which deck I see cards in is my own Pyr's to know.)
-        let deck = c.kind == Kind::Deck;
         let on = self.has_on(s, c.id, c.kind);
         let who = self.worn_by(s);
         let won = (!have && matches!(c.unlock, Unlock::Achievement("four_houses"))).then(|| me.as_ref().and_then(|m| m.flushes).unwrap_or(0));

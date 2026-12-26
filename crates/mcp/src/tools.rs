@@ -445,7 +445,7 @@ fn new_addon(args: &Value) -> Result<String> {
     Ok(format!(
         "Made {}: a Pyr add-on with the app kit, a /hello command and a panel to change. Its CLAUDE.md explains add-ons. \
          Build it with `cargo build --release --target wasm32-unknown-unknown` (once: `rustup target add wasm32-unknown-unknown`); \
-         the person can try the .wasm in Pyr (Apps → Make your own → Try an add-on file).",
+         the person can try the .wasm in Pyr (Library → Studio → Made one in Rust? → Try an add-on file).",
         dir.display()
     ))
 }

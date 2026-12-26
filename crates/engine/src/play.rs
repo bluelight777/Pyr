@@ -53,27 +53,45 @@ struct Mine {
 
 /// How long I'm new to those who are in an app already.
 const NEW: Duration = Duration::from_secs(5);
+/// How long somebody who's only just come has to put themselves after those who are in it, before their clock's taken at its word.
+const COMING: Duration = Duration::from_secs(2);
 
 impl Mine {
     fn new(app: &str) -> Mine {
         Mine { app: app.to_string(), since: pyr_proto::now_ms(), new: Instant::now(), heard: Vec::new(), told: Vec::new(), all: None, came: VecDeque::new() }
     }
 
-    /// I've come into another call with it open: I'm the newest there. (With it open since this morning, I took a game that was going on over as I came in.)
-    fn brought(&mut self) {
-        (self.since, self.new, self.heard, self.told, self.all) = (pyr_proto::now_ms(), Instant::now(), Vec::new(), Vec::new(), None);
+    /// I've come into another call, `joined` then: with it open from before that, I'm the newest there. (With it open since this morning, I took a game
+    /// that was going on over as I came in.)
+    fn brought(&mut self, joined: Option<Instant>) {
+        if let Some(t) = joined.filter(|t| self.new < *t) {
+            (self.since, self.new) = (pyr_proto::now_ms() - t.elapsed().as_millis() as i64, t);
+        }
+        (self.heard, self.told, self.all) = (Vec::new(), Vec::new(), None);
     }
 
-    /// Someone who's in it says since when, for the first time. If I've only just come I'm after them, however far apart our PCs' clocks are; then
-    /// everyone's to be told again.
-    fn after(&mut self, from: SessionId, since: i64) {
-        if self.new.elapsed() > NEW || self.heard.contains(&from) {
+    /// Someone who's in it says since when and for how long, for the first time. If I've only just come and they were there before me, I'm after them, however
+    /// far apart our PCs' clocks are; then everyone's to be told again. (Whoever came after me does that for themselves: both of us giving way made the
+    /// second one in the host, of a game somebody had opened a moment before.)
+    fn after(&mut self, from: SessionId, since: i64, long: Duration) {
+        let mine = self.new.elapsed();
+        if mine > NEW || self.heard.contains(&from) {
             return;
         }
         self.heard.push(from);
-        if since >= self.since {
+        if long > mine && since >= self.since {
             (self.since, self.told, self.all) = (since + 1, Vec::new(), None);
         }
+    }
+
+    /// Whether somebody who's in it `long` came after me, whatever their clock says.
+    fn before(&self, since: i64, long: Duration) -> bool {
+        long < NEW && long < self.new.elapsed() && since <= self.since
+    }
+
+    /// What the others are told: since when I'm in it, and for how long.
+    fn here(&self) -> Note {
+        Note { data: self.new.elapsed().as_millis().to_string(), ..note(Word::Here, &self.app, self.since) }
     }
 }
 
@@ -81,6 +99,8 @@ struct Other {
     app: String,
     since: i64,
     heard: Instant,
+    /// They've only just come, with a clock that's behind mine: until then they're after those who are here.
+    coming: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -116,6 +136,11 @@ fn others(shared: &Shared, key: &str, me: SessionId) -> Option<Vec<(SessionId, S
 /// The call I'm in: its server, and me in it.
 fn call(shared: &Shared) -> Option<(String, SessionId)> {
     shared.state.read_recursive().call.as_ref().map(|c| (c.server_key.clone(), c.session))
+}
+
+/// Since when I'm in it.
+fn joined(shared: &Shared) -> Option<Instant> {
+    shared.state.read_recursive().call.as_ref().map(|c| c.joined_at)
 }
 
 fn note(word: Word, app: &str, since: i64) -> Note {
@@ -193,7 +218,7 @@ pub fn close(shared: &Shared, app: &str) {
 /// Who's in the call: whoever has come since is told what I have open, and everyone again now and then; whoever has left, or
 /// hasn't been heard of for long, is out of it.
 fn look(shared: &Shared) {
-    let at = call(shared);
+    let (at, joined) = (call(shared), joined(shared));
     let there = at.as_ref().and_then(|(key, me)| others(shared, key, *me));
     let mut fewer = false;
     {
@@ -204,7 +229,7 @@ fn look(shared: &Shared) {
             n.others.clear();
             n.newest.clear();
             n.call = at;
-            n.mine.iter_mut().for_each(Mine::brought);
+            n.mine.iter_mut().for_each(|m| m.brought(joined));
         }
         let there = there.unwrap_or_default();
         let before = n.others.len();
@@ -216,9 +241,9 @@ fn look(shared: &Shared) {
             m.told.extend(&new);
             if !there.is_empty() && m.all.is_none_or(|t| t.elapsed() >= AGAIN) {
                 m.all = Some(Instant::now());
-                n.out.push_back((Vec::new(), note(Word::Here, &m.app, m.since)));
+                n.out.push_back((Vec::new(), m.here()));
             } else if !new.is_empty() {
-                n.out.push_back((new, note(Word::Here, &m.app, m.since)));
+                n.out.push_back((new, m.here()));
             }
         }
     }
@@ -243,13 +268,14 @@ pub fn on_played(shared: &Arc<Shared>, key: &str, from: SessionId, epoch: u16, s
     if (note.to != 0 && note.to != me) || !others(shared, key, me).is_some_and(|o| o.iter().any(|(s, _)| *s == from)) {
         return;
     }
+    let joined = joined(shared);
     {
         let mut n = shared.play.now.lock();
         let n = &mut *n;
         // (`look` hasn't come by since I came into this call.)
         if n.call.as_ref().is_none_or(|c| c.0 != key || c.1 != me) {
             (n.call, n.others, n.newest) = (Some((key.to_string(), me)), Vec::new(), HashMap::new());
-            n.mine.iter_mut().for_each(Mine::brought);
+            n.mine.iter_mut().for_each(|m| m.brought(joined));
         }
         if n.newest.get(&from).is_some_and(|(e, s)| *e == epoch && *s >= seq) {
             return;
@@ -258,7 +284,9 @@ pub fn on_played(shared: &Arc<Shared>, key: &str, from: SessionId, epoch: u16, s
         let known = n.others.iter().position(|(s, o)| *s == from && o.app == note.app);
         match note.word {
             Word::Here => {
-                let now = Other { app: note.app.clone(), since: note.since, heard: Instant::now() };
+                let long = note.data.parse().map(Duration::from_millis).unwrap_or_default();
+                let coming = known.is_none() && n.mine.iter().any(|m| m.app == note.app && m.before(note.since, long));
+                let now = Other { app: note.app.clone(), since: note.since, heard: Instant::now(), coming: coming.then(|| Instant::now() + COMING) };
                 match known {
                     Some(i) => n.others[i].1 = now,
                     // (As many as anyone has open at once.)
@@ -266,13 +294,13 @@ pub fn on_played(shared: &Arc<Shared>, key: &str, from: SessionId, epoch: u16, s
                     None => return,
                 }
                 if let Some(m) = n.mine.iter_mut().find(|m| m.app == note.app) {
-                    m.after(from, note.since);
+                    m.after(from, note.since, long);
                 }
                 // (Opened after me, or before I came: they're to know at once that I'm in it too.)
                 if let Some(m) = n.mine.iter_mut().find(|m| m.app == note.app && (known.is_none() || !m.told.contains(&from))) {
                     m.told.retain(|t| *t != from);
                     m.told.push(from);
-                    n.out.push_back((vec![from], self::note(Word::Here, &m.app, m.since)));
+                    n.out.push_back((vec![from], m.here()));
                     shared.play.say.notify_one();
                 }
             }
@@ -303,11 +331,11 @@ pub fn players(shared: &Shared, app: &str) -> Vec<Player> {
     let there: HashMap<SessionId, String> = at.as_ref().and_then(|(k, me)| others(shared, k, *me)).unwrap_or_default().into_iter().collect();
     let n = shared.play.now.lock();
     let Some(m) = n.mine.iter().find(|m| m.app == app) else { return Vec::new() };
-    let mut v: Vec<(i64, Player)> = vec![(m.since, Player { session: at.map_or(0, |a| a.1), uid: mine.clone(), host: false })];
+    let mut v: Vec<((bool, i64), Player)> = vec![((false, m.since), Player { session: at.map_or(0, |a| a.1), uid: mine.clone(), host: false })];
     for (s, o) in n.others.iter().filter(|(_, o)| o.app == app) {
         // (Someone in the call from two PCs is in it once.)
         if let Some(uid) = there.get(s).filter(|u| !v.iter().any(|(_, p)| p.uid == **u)) {
-            v.push((o.since, Player { session: *s, uid: uid.clone(), host: false }));
+            v.push(((o.coming.is_some_and(|t| t > Instant::now()), o.since), Player { session: *s, uid: uid.clone(), host: false }));
         }
     }
     let host = v.iter().min_by(|a, b| (a.0, &a.1.uid).cmp(&(b.0, &b.1.uid))).map(|p| p.1.uid.clone());
@@ -344,29 +372,61 @@ mod tests {
     /// Whoever comes into a call with it open longest of all, or with a clock that's behind, comes after those who are playing: the host stays who it was.
     #[test]
     fn whoever_comes_last_isnt_the_host() {
+        let minute = Duration::from_secs(60);
+        let ago = |s: u64| Instant::now().checked_sub(Duration::from_secs(s)).unwrap();
         let mut m = Mine::new("Trivia 1.0");
         // (Opened this morning.)
-        m.since -= 10 * 3600 * 1000;
+        (m.since, m.new) = (m.since - 10 * 3600 * 1000, ago(3600));
         let theirs = pyr_proto::now_ms() - 60_000;
         assert!(m.since < theirs);
-        m.brought();
-        m.after(7, theirs);
+        m.brought(Some(Instant::now()));
+        m.after(7, theirs, minute);
         assert!(m.since > theirs, "I came a minute after them");
         // An hour behind them all.
         let mut m = Mine::new("Trivia 1.0");
         m.since -= 3600 * 1000;
         m.told = vec![7, 8];
         for (who, since) in [(7, theirs), (8, theirs + 500)] {
-            m.after(who, since);
+            m.after(who, since, minute);
         }
         assert!(m.since > theirs + 500 && m.told.is_empty(), "and everyone's told of it");
         // Each has their say once: two who come at the same time don't go on giving way to each other.
         let mine = m.since;
-        m.after(7, mine + 1);
+        m.after(7, mine + 1, minute);
         assert_eq!(m.since, mine);
         // Someone who comes later is after me already, and I'm not new any more.
-        m.new = Instant::now().checked_sub(NEW * 2).unwrap();
-        m.after(9, mine + 5_000);
+        m.new = ago(10);
+        m.after(9, mine + 5_000, minute);
         assert_eq!(m.since, mine);
+    }
+
+    /// Opened, and a second later somebody else opens it too: it's still mine, new as I am. Before it went by how long, I gave way to whoever came right after me.
+    #[test]
+    fn whoever_opened_it_first_is_the_host_from_the_first_second() {
+        let mut m = Mine::new("Trivia 1.0");
+        (m.since, m.new) = (m.since - 1000, m.new.checked_sub(Duration::from_secs(1)).unwrap());
+        let (mine, them) = (m.since, pyr_proto::now_ms());
+        m.after(7, them, Duration::from_millis(3));
+        assert_eq!(m.since, mine);
+        assert!(!m.before(them, Duration::from_millis(3)), "their clock says so too");
+        // Their clock's an hour behind: they're after me all the same, and put themselves there as soon as they hear how long I've been in it.
+        let mut c = Mine::new("Trivia 1.0");
+        c.since -= 3600 * 1000;
+        assert!(m.before(c.since, c.new.elapsed()));
+        let long: u64 = m.here().data.parse().unwrap();
+        assert!((1000..60_000).contains(&long), "{long}");
+        c.after(1, m.since, Duration::from_millis(long));
+        assert_eq!(c.since, mine + 1);
+        // Somebody who's been in it for long, and that nobody had heard of, isn't only just coming.
+        assert!(!m.before(mine - 5000, NEW * 2));
+        // Opened in this call before it was looked at who's there: since then, not since I came. And with it open as I came in, since I came.
+        let came = Instant::now().checked_sub(Duration::from_millis(600)).unwrap();
+        let (mut a, mut b) = (Mine::new("a"), Mine::new("b"));
+        b.new = came.checked_sub(Duration::from_secs(60)).unwrap();
+        let (was, opened) = (a.since, a.new);
+        a.brought(Some(came));
+        b.brought(Some(came));
+        assert_eq!((a.since, a.new, b.new), (was, opened, came));
+        assert!((500..5000).contains(&(a.since - b.since)), "{}", a.since - b.since);
     }
 }

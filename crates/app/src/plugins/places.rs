@@ -250,8 +250,14 @@ impl PyrApp {
         self.plugin_column_off && self.plugins.scripts.on.iter().any(|o| o.panel_at("side"))
     }
 
+    /// Where a plugin's window opens the first time: at the top right, over the members, each a step off the one before it. On the Library's page of them it's low
+    /// and to the left of what's said of the one that's picked: it opened over the switch it had just come out of.
+    pub(super) fn window_opens_at(&self, ctx: &egui::Context, nth: usize) -> egui::Pos2 {
+        first_at(ctx.content_rect(), self.plugins.beside.filter(|(pass, _)| pass + 5 >= ctx.cumulative_pass_nr()).map(|b| b.1), nth)
+    }
+
     fn plugin_windows(&mut self, ctx: &egui::Context, place: &Place, here: Option<(String, ChannelId)>) {
-        for id in self.plugins.scripts.windows.clone() {
+        for (nth, id) in self.plugins.scripts.windows.clone().into_iter().enumerate() {
             let Some(name) = self.plugins.scripts.get(&id).map(|o| o.name().to_string()) else { continue };
             let mut open = true;
             egui::Window::new(RichText::new(name).font(theme::bold_font(15.0)))
@@ -260,7 +266,7 @@ impl PyrApp {
                 .resizable([true, false])
                 .default_width(300.0)
                 .min_width(220.0)
-                .default_pos(pos2(ctx.content_rect().right() - 380.0, 90.0))
+                .default_pos(self.window_opens_at(ctx, nth))
                 .frame(egui::Frame::window(&ctx.style()).fill(theme::SIDE()).inner_margin(14))
                 .show(ctx, |ui| {
                     // (As tall as what's in it, up to what Pyr's window has room for: a long one's end couldn't be reached.)
@@ -273,6 +279,14 @@ impl PyrApp {
                 self.plugins.scripts.windows.retain(|w| *w != id);
             }
         }
+    }
+}
+
+fn first_at(all: Rect, beside: Option<f32>, nth: usize) -> egui::Pos2 {
+    let step = (nth % 6) as f32 * 28.0;
+    match beside {
+        Some(left) => pos2((left - 348.0 - step).max(all.left() + 84.0), (all.bottom() - 330.0 - step).max(all.top() + 90.0)),
+        None => pos2(all.right() - 380.0 - step, all.top() + 90.0 + step),
     }
 }
 
@@ -309,5 +323,27 @@ pub fn lit(p: &egui::Painter, r: Rect, parts: &[pyr_proto::made::Part]) {
         let c = r.right_top() + vec2(-2.0, 3.0);
         p.circle_filled(c, 7.0, theme::EMBER());
         p.circle_filled(c, 2.6, theme::mix(theme::EMBER(), egui::Color32::BLACK, 0.6));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plugin's window opens inside Pyr's, whatever its size, clear of what's said of the picked one on the Library's page, and no two in the same place.
+    #[test]
+    fn a_plugins_window_opens_where_its_switch_can_still_be_reached() {
+        for (w, h) in [(1600.0, 1000.0), (1280.0, 720.0), (960.0, 540.0)] {
+            let all = Rect::from_min_size(egui::Pos2::ZERO, vec2(w, h));
+            for beside in [None, Some(w - 360.0)] {
+                let at: Vec<egui::Pos2> = (0..6).map(|n| first_at(all, beside, n)).collect();
+                for (n, p) in at.iter().enumerate() {
+                    assert!(all.shrink2(vec2(20.0, 80.0)).contains(*p), "{w} × {h}, {beside:?}, {n}: {p:?}");
+                    // (300 wide, and 14 on each side.)
+                    assert!(p.x + 328.0 < w && beside.is_none_or(|left| p.x + 328.0 < left), "{w} × {h}, {beside:?}, {n}: {p:?}");
+                    assert!(at.iter().skip(n + 1).all(|q| q != p), "{w} × {h}, {beside:?}: two at {p:?}");
+                }
+            }
+        }
     }
 }

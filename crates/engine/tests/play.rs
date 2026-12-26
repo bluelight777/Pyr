@@ -142,6 +142,12 @@ async fn an_app_is_played_by_those_who_have_it_open() {
     // And whoever leaves the call is out of it.
     gonz.leave_voice();
     wait_for("left", 10, || is(&mag, &[("Mag", true)]) && is(&gonz, &[("Gonz", true)])).await;
+    // Coming back with it still open, they've had it open longer than whoever's playing: whoever's playing goes on being the host, for both.
+    gonz.join_voice(&key, lounge);
+    wait_for("back in the call", 10, || gonz.state().call.is_some()).await;
+    wait_for("in it again", 20, || is(&mag, &[("Mag", true), ("Gonz", false)]) && is(&gonz, &[("Gonz", false), ("Mag", true)])).await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(is(&mag, &[("Mag", true), ("Gonz", false)]) && is(&gonz, &[("Gonz", false), ("Mag", true)]), "and it stays so");
     for e in everyone {
         e.shutdown();
     }

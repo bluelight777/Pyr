@@ -727,6 +727,7 @@ impl PyrApp {
         let mut used = list.min_rect();
         if side > 0.0 && let Some(p) = all.iter().find(|p| is(p)) {
             let at = Rect::from_min_size(pos2(whole.right() - side, whole.top()), vec2(side, tall));
+            self.plugins.beside = Some((ui.ctx().cumulative_pass_nr(), at.left()));
             let mut beside = ui.new_child(UiBuilder::new().id_salt("plug-detail").max_rect(at).layout(Layout::top_down(Align::Min)));
             self.plug_detail(&mut beside, p, acts);
             used = used.union(beside.min_rect());

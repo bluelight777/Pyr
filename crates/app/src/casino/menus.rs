@@ -94,11 +94,6 @@ pub fn switch(ui: &mut egui::Ui, icon: Icon, on: bool, text: &str) -> Response {
     any(ui, Some(icon), text, End::Switch(on), false, true)
 }
 
-/// One of a few to choose from, `now` the one there is.
-pub fn choice(ui: &mut egui::Ui, now: bool, text: &str) -> Response {
-    any(ui, None, text, End::Tick(now), false, true)
-}
-
 /// A bet to choose, with the chips it's made of before its words.
 pub fn bet(ui: &mut egui::Ui, now: bool, chips: u64, text: &str) -> Response {
     const R: f32 = 9.5;

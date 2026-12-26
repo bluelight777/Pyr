@@ -1,8 +1,13 @@
 # Pyr apps
 
-Apps (called plugins until Pyr 0.16.23) add things to [Pyr](https://pyr.gg). They come from the
-**Pyr Library** (the puzzle-piece button in Pyr's server list), and every one is built by Firelit
-Games from its Rust source after someone has read it. There are two kinds:
+Everything here comes from the **Pyr Library** (the puzzle-piece button in [Pyr](https://pyr.gg)'s server list).
+
+**To make something of your own, start in the Studio** (Library → Studio, Pyr 0.17.0 and later): an app you open, a
+plugin that changes how Pyr works, or a skin, made and tried inside Pyr with nothing to install. [STUDIO.md](STUDIO.md)
+says how. What Firelit Games made there is in [`made`](made).
+
+The rest of this page is about what's written in Rust, which can do more and takes more. Firelit Games builds every one
+from its source after someone has read it. There are two kinds:
 
 - **Add-ons** run inside Pyr, in a sandbox. They're Rust built to WebAssembly, and they can
   add `/commands` to chat, show a small panel and keep a little data. They can't reach your
@@ -20,13 +25,15 @@ This folder has:
 
 | Folder | What it is |
 |---|---|
+| [`made`](made) | what was made in the Studio: Trivia Night, Polls, Remind me and Quiet hours, each as it's in the Library |
+| [`starters`](starters) | what the Studio begins a new app, plugin or skin with |
 | [`kit`](kit) | `pyr-plugin`, the crate an add-on is written with |
 | [`template`](template) | a starting point: a `/hello` command and a panel with a counter, plus a `CLAUDE.md` that teaches Claude how add-ons work |
 | [`dice`](dice) | Dice, the first add-on in the library: `/roll 2d6+1` |
 
 ## Make an add-on with Claude
 
-1. In Pyr: **Apps → Make your own**, type a name and click **Start an add-on in a
+1. In Pyr: **Library → Studio → Made one in Rust?**, type a name and click **Start an add-on in a
    folder**. Pyr makes a folder with the kit, the template and its `CLAUDE.md`.
 2. Open that folder with Claude (Claude Code or Cowork) and say what the add-on should do.
 3. Build it (once: `rustup target add wasm32-unknown-unknown`):
@@ -36,7 +43,7 @@ This folder has:
    cargo test
    ```
 
-4. In Pyr: **Apps → Make your own → Try an add-on file**, and pick
+4. In the same place: **Try an add-on file**, and pick
    `target/wasm32-unknown-unknown/release/<name>.wasm`. Its commands work in chat and its panel
    opens, until Pyr closes. It runs in the same sandbox as any add-on.
 5. Happy with it? **Send an app for review** and pick its folder. Pyr sends the source
@@ -45,7 +52,7 @@ This folder has:
    until it has been looked at. With the Claude connector set up (Settings → Claude), Claude
    can send it for you (`send_app`), and later a new version of it (`update_of`): what's
    sent is signed with your Pyr identity, so only you can send a new version of yours.
-   Apps → Make your own shows whether it was approved, with the reviewer's note.
+   The same page shows whether it was approved, with the reviewer's note.
 
 ## What an add-on looks like
 

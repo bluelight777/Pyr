@@ -221,22 +221,37 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   codes (never its messages or who's in it); the owner can turn short links off. The full
   link (`pyr://…`, or `https://pyr.gg/#n=…&join=…`) works without pyr.gg, as before.
 
-**Apps**
+**The Library and the Studio**
 
-- The **Pyr Library** (the puzzle piece in the server list) has programs and add-ons, each
-  built by Firelit Games from its source after someone read it. Pyr checks every file
-  against the library's signed list before installing it, and again before opening a program.
+- The **Pyr Library** (the puzzle piece in the server list) has what people made for Pyr:
+  **Apps** you open, **Plugins** that change how Pyr works, and **Installed**, everything you
+  have (0.17.0). Firelit Games reads every one before it's listed, its page says exactly what it
+  can do and what it can't, and Pyr checks every file against the library's signed list before
+  installing it.
+- **Apps made in the Studio** (0.17.0) open on a page of their own inside Pyr, sealed off from
+  your PC, your messages and the internet; what one does use (who's in your call, sounds, the
+  sites it names) is written on it. In a call, one can be the same game for everyone who opens
+  it: **Trivia Night** is the first.
+- **Plugins made in the Studio** (0.17.0) add a button to the chat, a line to a message's menu, a
+  `/command` or a panel, each with a switch: **Polls**, **Remind me** and **Quiet hours** to start.
+- **The Studio** (0.17.0; Library → Studio) makes an app, a plugin or a skin without leaving Pyr,
+  with nothing to download and nothing to build. Tell an AI of your own what you want (Claude, or
+  any other that speaks MCP: **Connect** lets it work on the project that's open and nothing
+  else), or write it yourself with the thing itself running beside the code. **Try it with
+  friends** hands it to whoever's in your call, and **Publish** sends it in to be read. How, from
+  the first file to the last: [`apps/STUDIO.md`](apps/STUDIO.md).
 - **Programs** open inside Pyr's window, on a page of their own (with a button in the
-  server list while they run); **Pop out** puts one in a window of its own. The first is
+  server list while they run); **Pop out** puts one in a window of its own. Firelit Games builds
+  each from its source, and Pyr checks it again before opening it. The first is
   **Chimbrowser** (Windows): a lean, private browser that blocks ads and trackers, makes
   YouTube play smoothly, and has an AI sidebar for Claude, ChatGPT, Gemini and others.
-- **Add-ons** run inside Pyr in a sandbox (WebAssembly with nothing to reach: not your files,
+- **Add-ons**, written in Rust, run inside Pyr in a sandbox (WebAssembly with nothing to reach: not your files,
   not the internet, not the rest of your PC). They add /commands to chat (with hints as you
   type), show a small panel and keep a little data. **Dice** rolls dice: `/roll 2d6+1`, or
   click a die in its panel.
 - **Skins** change how Pyr looks and sounds: its colors, a picture behind it, fonts and the
   sounds for messages, people joining and calls. They have a place of their own, **Skins** (the
-  palette under Apps): a Gallery of every skin in the Pyr Library with a big picture of
+  palette under the puzzle piece): a Gallery of every skin in the Pyr Library with a big picture of
   Pyr wearing each, the ones that are yours to wear (and Campfire, Pyr's own), and making
   your own. Pyr made twenty to start: Aurora, Neon Drive, Abyss, Sakura Night, Elven Grove,
   Nebula, Terminal, Hallow's Eve, Obsidian & Gold and Stormcaller, next to Blood Moon, and ten
@@ -257,10 +272,10 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
 - Every app and skin shows **who made it** (a skin someone sends in is listed under the
   name they gave it): click their name for everything they made. **Star** the ones you like,
   and sort by favorites, name, author or newest.
-- **Make your own with Claude**: Apps → Make your own starts an add-on in a folder with the
-  app kit and a `CLAUDE.md` that explains Pyr add-ons to Claude. Say what it should do,
-  try the `.wasm` it builds right there in Pyr, then **send it for review**: choose its folder
-  or a `.zip` of it, or drop either on Make your own, or ask Claude to send it. Pyr sends its
+- **Add-ons and programs in Rust**: Library → Studio → Made one in Rust? starts an add-on in a
+  folder with the app kit and a `CLAUDE.md` that explains Pyr add-ons to Claude. Say what it should
+  do, try the `.wasm` it builds right there in Pyr, then **send it for review**: choose its folder
+  or a `.zip` of it, or drop either on that page, or ask Claude to send it. Pyr sends its
   Rust source (never a built file), and nothing is built or listed until it's been looked at.
   The kit, a template and Dice are in [`apps/`](apps).
 - **The Claude connector** (`pyr-mcp`, installed with Pyr; Settings → Claude adds it to
@@ -268,7 +283,7 @@ a `.deb` for Ubuntu, Linux Mint, Pop!_OS and Debian; any other 64-bit Linux with
   you: it starts one, puts a skin on your Pyr as you talk it over, checks it the way the
   Library will, and sends it in for review, and new versions of yours later. What it sends is
   signed with your Pyr identity, so only you can send a new version of what you sent, and
-  Make your own (on the Apps or Skins page) shows whether yours were approved, with the
+  the Studio (and Make your own, on the Skins page) shows whether yours were approved, with the
   reviewer's note. How to make a skin: [`skins/`](skins).
 
 ![The Pyr Library: Chimbrowser, Dice, Hearthbound, Pyr Casino, Prop Bets, Pyropoly and Torch & Conquer, each with a button to install it](docs/screenshots/apps.jpg)
@@ -839,7 +854,7 @@ installer/windows/build.sh             # dist/Pyr-Setup-<version>.exe (needs NSI
 Apps (see [apps/README.md](apps/README.md)): in `apps/`, `cargo build --release
 --target wasm32-unknown-unknown -p pyr-dice` builds the Dice add-on (once: `rustup target
 add wasm32-unknown-unknown`), and `scripts/make-library.sh` signs the Pyr Library's list
-from `installer/site/library/apps.json`.
+from `installer/site/library/apps.json`; `scripts/make-made.sh` puts what's in `apps/made` in it.
 
 The icons and installer artwork are drawn by `tools/make-icons.py` (needs Pillow). Build the
 Linux binaries on the oldest distribution you want to support (the released .deb is built
@@ -867,7 +882,7 @@ crates/app      pyr: the egui desktop app
 crates/mcp      pyr-mcp: the Claude connector (an MCP server on stdin and stdout)
 crates/directory pyr-directory: the invite directory behind short links (runs on pyr.gg)
 crates/parts    updates by what changed: the list of a version's files, patches, putting them in place
-apps            the app kit (pyr-plugin), a template for new add-ons, and Dice
+apps            what was made in the Studio (made), what it starts with (starters); the kit for add-ons in Rust, and Dice
 skins           how to make a skin: the format, the colors and the checks
 ```
 

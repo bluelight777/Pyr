@@ -27,8 +27,8 @@
 //! ```
 //!
 //! Build it with `cargo build --release --target wasm32-unknown-unknown` (once:
-//! `rustup target add wasm32-unknown-unknown`), and try the `.wasm` file in Pyr: Apps →
-//! Make your own → Try an add-on file.
+//! `rustup target add wasm32-unknown-unknown`), and try the `.wasm` file in Pyr: Library →
+//! Studio → Made one in Rust? → Try an add-on file.
 //!
 //! ## How Pyr talks to an add-on
 //!

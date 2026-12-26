@@ -20,7 +20,7 @@ const HEAD: usize = 15;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Word {
-    /// I have it open, since then.
+    /// I have it open, since then, and for so long (`data`: how many ms, by a clock nobody sets).
     Here,
     /// I haven't any more.
     Gone,
@@ -34,7 +34,8 @@ pub struct Note {
     /// Who it's for, by their session (0: everyone who gets it): sealed in with it, so the server can't hand something meant
     /// for one of them to another.
     pub to: SessionId,
-    /// When its sender opened the app, by their own clock (ms since 1970): whoever has had it open longest is the host.
+    /// When its sender opened the app, or brought it into this call, by their own clock (ms since 1970): whoever has had it open longest is the host. Somebody who
+    /// comes to those who have had it open for longer than they have says a moment after them, whatever their clock says.
     pub since: i64,
     pub app: String,
     pub data: String,

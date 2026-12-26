@@ -331,7 +331,7 @@ impl PyrApp {
     }
 
     /// A plugin's folder or .zip, chosen (or dropped) to send in: gathered and checked, and shown
-    /// in the form on Make your own.
+    /// in the form under Made in Rust.
     pub(crate) fn plugin_chosen(&mut self, path: &std::path::Path) {
         let gathered = source::gather(path);
         // (Also called while a frame reads the state, for a folder dropped on the page: a second
@@ -344,7 +344,7 @@ impl PyrApp {
         self.plugins.tab = Tab::Make;
     }
 
-    /// A folder or .zip dragged onto Make your own: what it's for while it's held over the
+    /// A folder or .zip dragged onto Made in Rust: what it's for while it's held over the
     /// window, and checked for sending when it's let go.
     fn plugin_drops(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
@@ -1310,11 +1310,11 @@ impl PyrApp {
         ui.set_max_width(760.0);
         section(
             ui,
-            "Make an app with Claude",
-            "Apps are written in Rust. Add-ons run inside Pyr in a sandbox and can add /commands to chat, show a panel and keep a little data; \
-             programs are bigger, each with a window of its own, like Chimbrowser. Start an add-on here, open its folder with Claude (Claude Code or Cowork) and say \
-             what you'd like it to do: the folder's CLAUDE.md explains Pyr add-ons to Claude. With the Claude connector set up, Claude can \
-             also send it in for review, and send new versions of it later.",
+            "Made in Rust",
+            "Most things are quicker to make in the Studio, with nothing to build. This is for what's written in Rust: add-ons, which run inside Pyr in a sandbox and \
+             can add /commands to chat, show a panel and keep a little data, and programs, which are bigger, each with a window of its own, like Chimbrowser. Start an \
+             add-on here, open its folder with Claude (Claude Code or Cowork) and say what you'd like it to do: the folder's CLAUDE.md explains Pyr add-ons to Claude. \
+             With the Claude connector set up, Claude can also send it in for review, and send new versions of it later.",
         );
         // As on the skins page: the connector first.
         ui.horizontal(|ui| {
@@ -1499,7 +1499,8 @@ impl PyrApp {
         let (place, here) = self.addon_place(st);
         let mut events: Vec<(String, String, String)> = Vec::new();
         let ids: Vec<String> = self.plugins.panels.iter().map(|p| p.id.clone()).collect();
-        for id in ids {
+        for (nth, id) in ids.into_iter().enumerate() {
+            let at = self.window_opens_at(ctx, self.plugins.scripts.windows.len() + nth);
             let name = self.plugins.addons.get(&id).map(|a| a.info.name.clone()).unwrap_or_else(|| id.clone());
             let busy = self.plugins.busy(&id);
             let Some(panel) = self.plugins.panels.iter_mut().find(|p| p.id == id) else { continue };
@@ -1510,7 +1511,7 @@ impl PyrApp {
                 .resizable(false)
                 .collapsible(true)
                 .default_width(320.0)
-                .default_pos(egui::pos2(ctx.content_rect().right() - 380.0, 90.0))
+                .default_pos(at)
                 .frame(egui::Frame::window(&ctx.style()).fill(theme::SIDE()).inner_margin(14))
                 .show(ctx, |ui| {
                     ui.set_width(300.0);

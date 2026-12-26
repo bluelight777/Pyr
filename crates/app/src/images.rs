@@ -1170,7 +1170,7 @@ pub enum PickFor {
     Attach(String, pyr_proto::control::ChannelId),
     /// A sound file for a server's soundboard (picking nothing is reported too, as no files).
     Sound(String),
-    /// An add-on (.wasm) to try (Plugins → Make your own).
+    /// An add-on (.wasm) to try (the Studio's Made one in Rust).
     AddonFile,
     /// Pictures to add as a server's own GIFs (its key).
     ServerGif(String),
@@ -1339,7 +1339,7 @@ pub enum FolderFor {
     Backups,
     /// A backup to bring a server back from (creating a server).
     Restore,
-    /// Where to start a new add-on (Plugins → Make your own).
+    /// Where to start a new add-on (the Studio's Made one in Rust).
     NewAddon,
     /// A plugin's folder, to send in for the Pyr Library.
     PluginSource,
