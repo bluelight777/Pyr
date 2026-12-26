@@ -73,6 +73,8 @@ pub enum Said {
 pub trait Studio: Send + Sync {
     /// The project that's open (none: nothing's open any more).
     fn open(&self) -> Option<Project>;
+    /// An AI's about to change a file of it: as it is now can be come back to, if nothing's been kept for what it's at.
+    fn before(&self) {}
     /// A file of it changed: run it again.
     fn changed(&self, did: &str);
     /// Runs it again, and says how that went after a moment.
@@ -287,7 +289,7 @@ impl Inside {
         let p = self.project()?;
         let l = p.look();
         let files: Vec<Value> = p.files()?.into_iter().map(|(path, size)| json!({ "path": path, "bytes": size })).collect();
-        Ok(json!({ "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes }))
+        Ok(json!({ "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes }))
     }
 
     /// Writes a file, and says so in the Studio. What it may use isn't changed by that.
@@ -301,6 +303,7 @@ impl Inside {
             }
         }
         let there = p.read(path).is_ok();
+        self.studio.before();
         p.write(path, bytes)?;
         self.studio.changed(&format!("{} {path}", if there { "Changed" } else { "Made" }));
         let l = p.look();
@@ -311,7 +314,14 @@ impl Inside {
         let word = |k: &str| q.get(k).and_then(Value::as_str);
         let need = |k: &str| word(k).ok_or_else(|| anyhow!("Give `{k}`."));
         let p = self.project()?;
-        match need("op")? {
+        // (It's said which project it's for, by who knows: the person may have opened another meanwhile. Every app has an `index.html`: an AI that was at one wrote it over
+        // the other's, and told the person in the other's chat. An outside reader, Dec 26.)
+        let op = need("op")?;
+        if let Some(other) = word("project").filter(|its| op != "open" && *its != p.id) {
+            tracing::debug!("the Studio has {} open, and an AI asked for {op} in {other}", p.id);
+            bail!("The person has opened {:?} in the Studio since, and what you were working on is closed: nothing was done. Call studio_open to see what's there now and go on with that; or say, in this conversation, that you need the other one open.", p.name);
+        }
+        match op {
             "open" => self.describe(),
             "read" => {
                 let path = need("path")?;
@@ -341,11 +351,16 @@ impl Inside {
                 self.write(&p, path, text.replace(old, new).as_bytes())
             }
             "remove" => {
-                p.remove(need("path")?)?;
+                let path = need("path")?;
+                if p.read(path).is_ok() {
+                    self.studio.before();
+                }
+                p.remove(path)?;
                 self.studio.changed(&format!("Took out {}", need("path")?));
                 Ok(Value::Null)
             }
             "rename" => {
+                self.studio.before();
                 p.rename(need("path")?, need("to")?)?;
                 self.studio.changed(&format!("Named {} {}", need("path")?, need("to")?));
                 Ok(Value::Null)
@@ -451,6 +466,11 @@ impl Line {
             bail!("The Studio was closed.");
         }
         Ok(serde_json::from_str(&line)?)
+    }
+
+    /// A hold on the line, to close it by while somebody waits for an answer on it.
+    pub fn hold(&self) -> Option<TcpStream> {
+        self.out.try_clone().ok()
     }
 
     /// Whether there's nobody at the other end any more.
@@ -588,6 +608,22 @@ mod tests {
         soon("it's off the list", || door.guests().is_empty());
         // Nothing open: nothing to work on. And the door shut: nobody's on the line, and its file is gone.
         let mut l = Line::to(&c, "Claude").unwrap();
+        // The person opens another project while it's at this one: what it asks for that isn't done to the other, and it's told. (It has an index.html too.)
+        let first = l.open["id"].as_str().unwrap().to_string();
+        assert!(l.ask(json!({ "op": "read", "path": "index.html", "project": first })).is_ok());
+        let other = crate::studio::list(&c).into_iter().find(|p| p.name == "Another").unwrap();
+        let (was, did) = (other.read("index.html").unwrap(), f.did.lock().len());
+        *f.p.lock() = Some(other.clone());
+        for q in [json!({ "op": "write", "path": "index.html", "text": "<p>the first one's" }), json!({ "op": "remove", "path": "index.html" }), json!({ "op": "say", "text": "Done." }), json!({ "op": "listen", "text": "Done.", "seconds": 0.05 })] {
+            let mut q = q.clone();
+            q["project"] = json!(first);
+            let e = l.ask(q.clone()).unwrap_err().to_string();
+            assert!(e.contains("has opened \"Another\"") && e.contains("studio_open"), "{q}: {e}");
+        }
+        assert_eq!((other.read("index.html").unwrap(), f.did.lock().len()), (was, did), "and nothing was said there, or changed");
+        let now = l.ask(json!({ "op": "open", "project": first })).unwrap();
+        assert_eq!((now["name"].as_str(), now["id"].as_str()), (Some("Another"), Some(other.id.as_str())));
+        assert!(l.ask(json!({ "op": "read", "path": "index.html", "project": other.id })).is_ok());
         *f.p.lock() = None;
         assert!(l.ask(json!({ "op": "open" })).unwrap_err().to_string().contains("No project is open"));
         drop(door);

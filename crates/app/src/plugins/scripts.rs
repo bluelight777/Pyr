@@ -919,8 +919,8 @@ mod tests {
         })
     }
 
-    /// Scoreboard, as it's sent in: names go in one after another, each into a box of its own, the points count up and down, whoever has most is at the top, and it's
-    /// posted with a medal for the first three (the same one for as many points).
+    /// Scoreboard, as it's sent in: names go in one after another, each into a box of its own, the points count up and down with everyone in their place, the first three
+    /// have a medal (the same one for as many points), and it's posted with whoever has most at the top.
     #[test]
     fn the_scoreboard_keeps_the_score_and_posts_it() {
         let dir = super::super::library::temp_dir("scripts-scoreboard");
@@ -945,13 +945,14 @@ mod tests {
         assert_eq!(did("name-1", json!(" Theo ")).0, "Mara 0, Theo 0");
         assert_eq!(did("name-2", json!("theo")).0, "Mara 0, Theo 0", "he's playing already");
         assert_eq!(did("name-2", json!("Wren")).1, "name-3");
-        for (id, now) in [("more-2", "Theo 1, Mara 0, Wren 0"), ("more-2", "Theo 2, Mara 0, Wren 0"), ("more-3", "Theo 2, Wren 1, Mara 0"), ("more-1", "Theo 2, Mara 1, Wren 1"), ("less-2", "Mara 1, Theo 1, Wren 1"), ("more-2", "Theo 2, Mara 1, Wren 1")] {
+        let all = [("more-2", "Mara 0, 🥇 Theo 1, Wren 0"), ("more-2", "Mara 0, 🥇 Theo 2, Wren 0"), ("more-3", "Mara 0, 🥇 Theo 2, 🥈 Wren 1"), ("more-1", "🥈 Mara 1, 🥇 Theo 2, 🥈 Wren 1"), ("less-2", "🥇 Mara 1, 🥇 Theo 1, 🥇 Wren 1"), ("more-2", "🥈 Mara 1, 🥇 Theo 2, 🥈 Wren 1")];
+        for (id, now) in all {
             assert_eq!(did(id, Value::Null).0, now, "{id}");
         }
         let out = did("post", Value::Null).2;
         let text = "🏆 **Scoreboard**\n🥇 Theo: 2 points\n🥈 Mara: 1 point\n🥈 Wren: 1 point";
         assert!(matches!(&out[..], [Outcome::Send { text: t, channel: 4, .. }] if t == text), "{}", out.len());
-        assert_eq!(did("gone-3", Value::Null).0, "Theo 2, Mara 1");
+        assert_eq!(did("gone-3", Value::Null).0, "🥈 Mara 1, 🥇 Theo 2");
         assert_eq!(did("again", Value::Null).0, "Mara 0, Theo 0");
         let _ = std::fs::remove_dir_all(dir);
     }

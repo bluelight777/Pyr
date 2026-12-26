@@ -36,6 +36,8 @@ new EventSource("/{word}/hear").onmessage = (e) => (0, eval)(JSON.parse(e.data))
     r#"; document.addEventListener("fullscreenchange", () => full(document.fullscreenElement ? "on" : "off")); }
 </script>"#
 );
+/// How many rows that puts before an app's page.
+pub const ROWS: usize = 3;
 /// The longest thing it can say, and as much of what comes with a request as is read. (An app has its own saves to say.)
 const LONGEST: u64 = 16 << 10;
 const LONGEST_OF_AN_APP: u64 = 3 << 20;
@@ -128,6 +130,11 @@ impl Door {
         self.port
     }
 
+    /// Has an app begin again from its first page. (Not the one it's at: that may be another of its own.)
+    pub fn begin(&self) {
+        self.tell(&format!("location.replace('/{}/its/')", self.inside.its));
+    }
+
     /// Whether its page is there to hear anything: a line that's been closed says so.
     pub fn hears(&self) -> bool {
         let mut ears = self.inside.ears.lock();
@@ -218,17 +225,12 @@ impl Inside {
             }
             if let Some(path) = what.strip_prefix("its/").filter(|_| word == self.its) {
                 // (The ears are only for the app's own page, not for one that's inside it.)
-                let ears = EARS.replacen("<script>", "<script>if (window === window.top) {", 1).replacen("</script>", "}</script>", 1);
+                let ears = EARS.replacen("<script>", "<script>if (window === window.top) {", 1).replacen("</script>", "}</script>", 1).replace("{word}", &self.its);
                 let (found, policy) = {
                     let app = app.lock();
-                    (app.file(path, &ears), format!("{}; {SEALED}", app.policy(&format!("http://127.0.0.1:{}", self.port))))
+                    (app.file(path, &ears, Some(&self.its)), format!("{}; {SEALED}", app.policy(&format!("http://127.0.0.1:{}", self.port))))
                 };
-                let (code, (mime, bytes)) = match found {
-                    // (Only a page has the words in it, where it speaks and listens.)
-                    Some((mime, b)) if mime.starts_with("text/html") => ("200 OK", (mime, String::from_utf8_lossy(&b).replace("{word}", &self.its).into_bytes())),
-                    Some(f) => ("200 OK", f),
-                    None => ("404 Not Found", ("text/plain", Vec::new())),
-                };
+                let (code, (mime, bytes)) = found.map_or(("404 Not Found", ("text/plain", Vec::new())), |f| ("200 OK", f));
                 write!(
                     s,
                     "HTTP/1.1 {code}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Security-Policy: {}\r\n{NOT_THESE}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -350,6 +352,12 @@ mod tests {
             assert!(r.read_line(&mut head).unwrap() > 0, "{head}");
         }
         assert!(head.contains("default-src 'none'; sandbox"), "{head}");
+    }
+
+    /// The rows that are put before an app's page are as many as it's said there are: where something went wrong is counted by them.
+    #[test]
+    fn the_ears_are_so_many_rows() {
+        assert_eq!(EARS.matches('\n').count(), ROWS);
     }
 
     /// What it's told before it listens it hears first, and each line comes whole, whatever's in it.

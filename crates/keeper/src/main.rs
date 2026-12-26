@@ -148,6 +148,7 @@ fn main() -> Result<()> {
             let path = cfg.state_dir.join("state.json");
             let mut st: pyr_keeper::State = serde_json::from_str(&std::fs::read_to_string(&path)?)?;
             let was = st.held.remove(&submission);
+            st.tries.remove(&submission);
             std::fs::write(&path, serde_json::to_vec_pretty(&st)?)?;
             println!("{}", if was.is_some() { "it'll be looked at again" } else { "it wasn't held" });
         }

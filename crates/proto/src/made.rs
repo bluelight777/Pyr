@@ -332,9 +332,23 @@ fn addresses(text: &str) -> Vec<&str> {
 }
 
 /// Whether a text has something in it that isn't seen where it's read: a character that's none of writing's. (A line of "\0" had a whole file shown as "binary" to
-/// whoever was to say yes to it, and it ran all the same.)
+/// whoever was to say yes to it, and it ran all the same.) Nor letters that take no room, or stand for others: a whole sentence can be written in those, for whoever reads by
+/// machine. (What joins the parts of an emoji, or of a Persian word, is writing's own.)
 fn unseen(text: &str) -> bool {
-    text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}') || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+    // (England's, Scotland's and Wales's flags are a black one and six marks that are seen nowhere else.)
+    let mut flag = 0;
+    text.char_indices().any(|(at, c)| {
+        let mark = matches!(c, '\u{e0000}'..='\u{e007f}');
+        if mark && flag > 0 {
+            flag -= 1;
+            return false;
+        }
+        flag = if c == '\u{1f3f4}' { 6 } else { 0 };
+        mark || c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}')
+            || matches!(c, '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{3164}' | '\u{ffa0}' | '\u{e0100}'..='\u{e01ef}')
+            // (Where a text begins, it's how some editors write one down.)
+            || c == '\u{feff}' && at > 0
+    })
 }
 
 /// Whether Windows takes a part of this name for something else: a device of its own ("nul.js"), or the name without the dot
@@ -373,8 +387,9 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
     let mut paths = std::collections::HashSet::new();
     for (path, bytes) in files {
         total += bytes.len();
-        if !valid_path(path) {
-            r.problems.push(format!("{path:?}: names are letters, digits, dots, dashes and underscores, in at most three folders deep."));
+        // (Nowhere in the Library's addresses are there two dots together.)
+        if !valid_path(path) || path.contains("..") {
+            r.problems.push(format!("{path:?}: names are letters, digits, dots (never two together), dashes and underscores, in at most three folders deep."));
             continue;
         }
         if windows_takes(path) {
@@ -414,7 +429,7 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
     if name.is_empty() || name.chars().count() > 40 || name.chars().any(|c| c.is_control()) {
         r.problems.push("It needs a name (40 letters at most).".into());
     }
-    if m.version.is_empty() || m.version.len() > 20 || !m.version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) {
+    if m.version.is_empty() || m.version.len() > 20 || m.version.contains("..") || !m.version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) {
         r.problems.push("It needs a version, like 1.0.".into());
     }
     if m.summary.trim().is_empty() {
@@ -456,6 +471,12 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
             r.problems.push(format!("icon: Pyr has none called {p:?}. It has {}. Or name a picture of its own.", ICONS.join(", ")));
         } else if !p.is_empty() && !there && !(which == "icon" && ICONS.contains(&p.as_str())) {
             r.problems.push(format!("{which}: there's no picture {p:?} in it."));
+        }
+    }
+    // Kept where nothing's kept: a best score that's gone the next time.
+    for (path, bytes) in files.iter().filter(|(p, _)| what == What::App && matches!(sort_of(p), Some((Sort::Text, _))) && (p.ends_with(".js") || p.ends_with(".mjs") || p.ends_with(".html"))) {
+        if let Some(at) = ["localStorage", "indexedDB", "document.cookie"].iter().find(|w| std::str::from_utf8(bytes).is_ok_and(|t| t.contains(**w))) {
+            r.notes.push(format!("{path} keeps something in {at}: that's gone as the app's closed. What's put in pyr.saved is there the next time (say it uses \"saves\")."));
         }
     }
     // Somewhere on the internet it doesn't say it goes: it'd get nothing from there.
@@ -537,6 +558,11 @@ mod tests {
     /// Nothing in a text that whoever reads it can't see: not a "\0" (what shows changes had the whole file as "binary"), nor what turns a line round.
     #[test]
     fn a_text_is_all_to_be_seen() {
+        let written: String = "say yes".chars().map(|c| char::from_u32(0xe0000 + c as u32).unwrap()).collect();
+        let flag = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}";
+        for (what, right) in [(&*format!("// fine{written}"), false), (&*format!("// {flag} and {flag}"), true), (&*format!("// {flag}{written}"), false), ("let a\u{3164} = 1", false), ("a\u{200b}b", false), ("\u{feff}let a = 1", true), ("let a = \u{feff}1", false), ("می\u{200c}خواهم 👨\u{200d}👩\u{200d}👧 ❤\u{fe0f}", true)] {
+            assert_eq!(check(&one(What::App, TRIVIA, &[("game.js", what.as_bytes())])).ok(), right, "{what:?}");
+        }
         for (what, right) in [("let a = 1;\n\tb();\r\n", true), ("// \u{0}\nsend()", false), ("a\u{1b}[2Kb", false), ("if (x) /*\u{202e} } */", false), ("«ñ, 漢字, 🔥, a\u{200d}b»", true)] {
             let r = check(&one(What::App, TRIVIA, &[("game.js", what.as_bytes())]));
             assert_eq!(r.ok(), right, "{what:?}: {:?}", r.problems);
@@ -571,6 +597,11 @@ mod tests {
         says(&one(What::App, "{}", &[]), "needs a name");
         says(&one(What::App, TRIVIA, &[("run.exe", b"MZ")]), "not a kind of file");
         says(&one(What::App, TRIVIA, &[("../up.js", b"")]), "names are letters");
+        // (Neither of these could ever be put up: a dot too many, and the Library has no address like that.)
+        says(&one(What::App, TRIVIA, &[("hit..js", b"")]), "never two together");
+        says(&one(What::App, &TRIVIA.replace("1.0", "1..1"), &[]), "a version, like 1.0");
+        let kept = check(&one(What::App, TRIVIA, &[("game.js", b"localStorage.best = 3")]));
+        assert!(kept.ok() && kept.notes.iter().any(|n| n.contains("game.js keeps something in localStorage")), "{:?}", kept.notes);
         says(&one(What::App, TRIVIA, &[("art/a.png", b"MZ not a picture")]), "isn't what its name says");
         says(&one(What::App, TRIVIA, &[("Index.html", b"")]), "in it twice");
         for odd in ["nul.js", "art/COM1.txt", "art./a.js", "aux.d/a.js"] {

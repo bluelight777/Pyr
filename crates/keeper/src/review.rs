@@ -98,6 +98,36 @@ pub fn parse(text: &str) -> Result<Verdict> {
     Ok(v)
 }
 
+/// Claude answered, and there's no verdict in it: it wouldn't say, it had no room left for it, or it can't take what it was given. (Whatever else goes wrong, the line down or the credits
+/// gone, is over by another time. This may never be: one update was read again every minute, for as long as there was anything left to pay for it. An outside reader, Dec 26.)
+#[derive(Debug)]
+pub struct NoVerdict(pub String);
+
+impl std::fmt::Display for NoVerdict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoVerdict {}
+
+/// The verdict in what the API sent back (`status`: with which code).
+fn verdict_in(status: u16, v: &Value) -> Result<Verdict> {
+    let none = |why: String| Err(NoVerdict(why).into());
+    if !(200..300).contains(&status) {
+        let e = anyhow::anyhow!("the Claude API said {status}: {}", v["error"]["message"].as_str().unwrap_or(""));
+        // (What it can't take, a picture too big for it say, it can't take the next time either. Unless it's what's been spent that it's about.)
+        return if matches!(status, 400 | 413) && crate::alert::trouble(&e).is_none() { none(format!("{e:#}")) } else { Err(e) };
+    }
+    match v["stop_reason"].as_str() {
+        Some("refusal") => return none("Claude wouldn't look at it".into()),
+        Some("max_tokens" | "model_context_window_exceeded") => return none("Claude ran out of room before its verdict".into()),
+        _ => {}
+    }
+    let text: String = v["content"].as_array().map(|a| a.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    parse(&text).or_else(|e| none(format!("{e:#}")))
+}
+
 /// Claude, through the Claude API.
 pub struct Claude {
     pub api_key: String,
@@ -128,7 +158,8 @@ impl Reviewer for Claude {
     fn review(&self, req: &Request) -> Result<Verdict> {
         let body = json!({
             "model": self.model,
-            "max_tokens": 4000,
+            // (What it thinks before it answers is in this too, and it always does: a long change left no room for the verdict.)
+            "max_tokens": 16_000,
             "system": SYSTEM,
             "messages": [{ "role": "user", "content": content(req) }],
         });
@@ -138,13 +169,8 @@ impl Reviewer for Claude {
             .header("anthropic-version", "2023-06-01")
             .header("content-type", "application/json")
             .send_json(&body)?;
-        let status = r.status();
-        let v: Value = r.body_mut().read_json()?;
-        if !status.is_success() {
-            bail!("the Claude API said {status}: {}", v["error"]["message"].as_str().unwrap_or(""));
-        }
-        let text: String = v["content"].as_array().map(|a| a.iter().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
-        parse(&text)
+        let status = r.status().as_u16();
+        verdict_in(status, &r.body_mut().read_json()?)
     }
 }
 
@@ -158,6 +184,24 @@ mod tests {
         assert_eq!(v.decision, "approve");
         assert!(parse("{\"decision\": \"yes\", \"reasons\": [], \"note_to_author\": \"\", \"whats_new\": \"\"}").is_err());
         assert!(parse("approve").is_err());
+    }
+
+    /// What's of the thing itself, and would be the same another time, is told from what's over by then.
+    #[test]
+    fn what_would_never_have_a_verdict_is_known() {
+        let is = |status: u16, v: Value| match verdict_in(status, &v) {
+            Ok(v) => v.decision,
+            Err(e) => (if e.is::<NoVerdict>() { "never" } else { "later" }).to_string(),
+        };
+        let said = |text: &str, stop: &str| json!({ "stop_reason": stop, "content": [{ "type": "thinking", "thinking": "..." }, { "type": "text", "text": text }] });
+        let wrong = |m: &str| json!({ "type": "error", "error": { "type": "invalid_request_error", "message": m } });
+        assert_eq!(is(200, said("{\"decision\": \"approve\", \"reasons\": [], \"note_to_author\": \"\", \"whats_new\": \"\"}", "end_turn")), "approve");
+        for (status, v) in [(200, said("I think", "max_tokens")), (200, json!({ "stop_reason": "refusal", "content": [] })), (200, said("Approve.", "end_turn")), (400, wrong("messages.0.content.2.image: at least one dimension exceeds 8000 pixels")), (413, wrong("Request exceeds the maximum size"))] {
+            assert_eq!(is(status, v.clone()), "never", "{status} {v}");
+        }
+        for (status, v) in [(400, wrong("Your credit balance is too low to access the Claude API")), (400, wrong("You have reached your specified API usage limits")), (401, wrong("invalid x-api-key")), (429, wrong("rate limit")), (529, wrong("Overloaded")), (500, wrong("Internal server error"))] {
+            assert_eq!(is(status, v.clone()), "later", "{status} {v}");
+        }
     }
 
     #[test]

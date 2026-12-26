@@ -33,11 +33,11 @@ pub fn written(name: &str, which: u64) {
     }
 }
 
-/// Writes all there is, and waits a moment for what's being written already.
+/// Writes all there is, once what's being written already is there (a moment's waited for that): what's in hand is newer, and goes last.
 pub fn write_all() {
+    super::disk::settle(Duration::from_millis(1_500));
     let all = std::mem::take(&mut *IN_HAND.lock());
     all.into_values().for_each(|(_, write)| write());
-    super::disk::settle(Duration::from_millis(1_500));
 }
 
 #[cfg(test)]

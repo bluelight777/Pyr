@@ -3,6 +3,6 @@
   "polls": "Press the button by the message box, or type /poll Game night? | Friday | Saturday. It's posted as a message of yours: everybody votes with a press and sees who's for what, whether they have Polls or not.",
   "remind-me": "It's in every message's menu: in 20 minutes, in an hour, in three, tomorrow at 9, or in as many minutes as you say. Or type /remind 20 take the pizza out. It keeps twenty at a time, and whatever was due while Pyr was closed rings as you open it.",
   "quiet-hours": "Say when your night is. Messages make no sound then: they're there all the same, and calls ring as ever. Mentions and direct messages get through, unless you'd rather they didn't. /quiet opens it.",
-  "scoreboard": "Add who's playing, and press +1 for each point. Whoever's ahead is at the top, and it's all kept till you begin a new game. Post it, and the channel sees who's where, with a medal for the first three.",
+  "scoreboard": "Add who's playing, and press +1 for each point. Whoever's ahead has a medal, and it's all kept till you begin a new game. Post it, and the channel sees who's where, with a medal for the first three.",
   "event-board": "Say what's on, and when. It's over your channels with how long there is to go, and pings you a quarter of an hour before and as it starts. Tell the channel, and whoever has a board too puts it on theirs from that message's menu, at the same moment by their own clock."
 }

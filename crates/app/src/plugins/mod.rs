@@ -171,6 +171,36 @@ fn couldnt(what: &str, e: &str) -> Outcome {
 /// What a plugin somebody's handed me goes by while I try it.
 pub const TRYING: &str = "~trying";
 
+/// What's known of one that was sent in, made out of its files once. (Its cover, of five megabytes maybe, was decoded for every frame it was on the screen; and two of them took
+/// turns.)
+#[derive(Default)]
+pub struct SentLook {
+    pub made: Option<pyr_proto::made::Manifest>,
+    pub skin: Option<pyr_proto::skin::Manifest>,
+    pub picture: Option<(String, Arc<Vec<u8>>)>,
+}
+
+impl SentLook {
+    pub fn of(kind: &str, files: &[pyr_proto::control::SourceFile]) -> SentLook {
+        let file = |p: &str| files.iter().find(|f| !p.is_empty() && f.path == p).and_then(|f| pyr_proto::b64::decode(&f.data).ok());
+        let picture = |p: &str| file(p).map(|b| (p.to_string(), Arc::new(b)));
+        match pyr_proto::made::What::of_sent(kind) {
+            Some(what) => {
+                let made = file(what.manifest()).and_then(|b| serde_json::from_slice::<pyr_proto::made::Manifest>(&b).ok());
+                let picture = made.as_ref().and_then(|m| picture(&m.cover).or_else(|| picture(&m.icon)));
+                SentLook { made, skin: None, picture }
+            }
+            None if kind == pyr_proto::control::SKIN_KIND => {
+                let skin = file(pyr_proto::skin::MANIFEST).and_then(|b| serde_json::from_slice::<pyr_proto::skin::Manifest>(&b).ok());
+                let own = || skin.as_ref()?.background.as_ref().map(|b| b.file.clone());
+                let picture = ["preview.png", "preview.jpg", "preview.webp"].into_iter().find_map(picture).or_else(|| picture(&own()?));
+                SentLook { made: None, skin, picture }
+            }
+            None => SentLook::default(),
+        }
+    }
+}
+
 pub struct Plugins {
     pub dir: PathBuf,
     pub index_url: String,
@@ -220,8 +250,9 @@ pub struct Plugins {
     pub form: Option<ui::SubmitForm>,
     /// Asked to remove this plugin (waiting for a yes).
     pub confirm_remove: Option<String>,
-    /// The last that was sent in and looked at: whose server, its number and how many files it has; what it says of itself, and its picture.
-    pub sent_look: Option<((String, i64, usize), Option<pyr_proto::made::Manifest>, Option<(String, Arc<Vec<u8>>)>)>,
+    /// What was sent in and is looked at: by whose server it was, its number and how many files it has. And the file of one that's open to be read.
+    pub sent_looks: HashMap<(String, i64, usize), Arc<SentLook>>,
+    pub sent_file: Option<((String, i64, String), Arc<Vec<u8>>)>,
     /// Something made in the Studio whose newer version may do more than the one that's here: it's asked about first.
     pub wants_more: Option<String>,
     /// The name for a new add-on ("Start an add-on").
@@ -341,7 +372,8 @@ impl Plugins {
             swept: Vec::new(),
             form: None,
             confirm_remove: None,
-            sent_look: None,
+            sent_looks: HashMap::new(),
+            sent_file: None,
             wants_more: None,
             new_name: String::new(),
             programs: Default::default(),

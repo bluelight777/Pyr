@@ -33,6 +33,8 @@ const EACH_SAY: Duration = Duration::from_secs(2);
 const EACH_SAVE: Duration = Duration::from_millis(1500);
 /// The longest link that's opened, in letters.
 const A_LINK: usize = 2_000;
+/// How long one that's been asked to begin again has for it, before it's taken for stuck.
+const STUCK: Duration = Duration::from_secs(8);
 /// It has something said in Pyr's corner, or a link opened, so often at most.
 const EACH_NOTE: Duration = Duration::from_secs(1);
 /// What was asked of it to copy is copied if it comes this soon.
@@ -116,6 +118,11 @@ pub struct Running {
     /// It has said it's there. What it's told before that waits for it, in order.
     pub ready: bool,
     waiting: Vec<String>,
+    /// Which page of its that is; and that one has gone, by itself, for another (or the same again).
+    here: String,
+    left: bool,
+    /// It was asked to begin again, of the page it was at. (One that's stuck never hears that.)
+    asked_again: bool,
     /// It's been seen: as it begins again its last picture stays till there's another. (Each thing that was written blinked.)
     seen: bool,
     began: Instant,
@@ -193,9 +200,28 @@ pub fn goes_by(name: &str, files: &[(String, Vec<u8>)]) -> String {
     format!("~{}@{}", &name[..12], digest(files))
 }
 
+/// Where something went wrong, by a line of the browser's, if that's in one of the app's own files: "game.js:12". (`before`: how many rows of a page are Pyr's, before its
+/// own go on: the browser counts those too, and every error in a page was told a hundred rows too far down. One that's in those is Pyr's: the next line may say who asked.)
+fn place(line: &str, before: u32) -> Option<String> {
+    let line = line.trim().trim_end_matches(')');
+    let at = line.rfind("app.pyr.gg/").map(|n| n + "app.pyr.gg/".len()).or_else(|| line.rfind("/its/").map(|n| n + "/its/".len()))?;
+    let mut parts = line[at..].split(':');
+    let (file, row) = (parts.next()?, parts.next().and_then(|r| r.parse::<u32>().ok()).unwrap_or(0));
+    let file = file.split(['?', '#']).next().unwrap_or_default();
+    let file = if file.is_empty() { "index.html" } else { file };
+    let page = made::sort_of(file).is_some_and(|(_, mime)| mime.starts_with("text/html"));
+    match row {
+        0 => Some(file.to_string()),
+        r if page && r <= before => None,
+        r => Some(format!("{file}:{}", if page { r - before } else { r })),
+    }
+}
+
 /// The script before anything of its own, that knows how things are.
 fn bridge(m: &Manifest, around: &Around, with: &[Person], saved: &Value) -> String {
+    // (`start`: which beginning of it this is. What a page has kept in its tab since is this one's, and no other's.)
     let first = json!({
+        "start": pyr_proto::crypto::random_bytes::<8>().iter().map(|b| format!("{b:02x}")).collect::<String>(),
         "uses": m.uses, "me": around.me, "theme": theme_of(&around.theme), "saved": if m.uses("saves") { saved.clone() } else { json!({}) },
         "call": if m.uses("call") { people(&around.call) } else { json!([]) },
         "people": if m.uses("together") { people(with) } else { json!([]) },
@@ -257,6 +283,9 @@ impl Running {
             copies: None,
             ready: false,
             waiting: Vec::new(),
+            here: String::new(),
+            left: false,
+            asked_again: false,
             seen: false,
             began: Instant::now(),
             over: None,
@@ -271,22 +300,40 @@ impl Running {
     /// From the start, with these files. (Its browser stays, if it can: that's a moment rather than a second.)
     pub fn anew(&mut self, ctx: &egui::Context, files: &[(String, Vec<u8>)], manifest: Manifest) {
         let app = made_of(files, &manifest, &self.around, &self.people, &self.saved);
-        // (It begins with how things are now.)
-        self.waiting.clear();
-        (self.errors, self.log, self.ready, self.began, self.kept) = (Vec::new(), Vec::new(), false, Instant::now(), false);
+        self.begins();
         self.manifest = manifest;
         if self.over.take().is_some() || !self.web.anew(app) {
             let app = made_of(files, &self.manifest, &self.around, &self.people, &self.saved);
-            (self.web, self.seen) = (Web::app(ctx, app, self.size), false);
+            (self.web, self.seen, self.asked_again) = (Web::app(ctx, app, self.size), false, false);
         }
+    }
+
+    /// It begins, with how things are now: nothing's waiting for it, and nothing's gone wrong yet.
+    fn begins(&mut self) {
+        self.waiting.clear();
+        (self.errors, self.log, self.ready, self.began, self.kept) = (Vec::new(), Vec::new(), false, Instant::now(), false);
+        (self.left, self.asked_again) = (false, true);
+    }
+
+    /// One that's been asked to begin again and hasn't, for so long that it never heard it: a loop in it that never ends, say. It's given a page of its own then, in a
+    /// browser of its own. (The old picture stayed, "Start it again" did nothing, and mending the loop mended nothing. An outside reader, Dec 26.)
+    fn unstuck(&mut self) {
+        if !self.asked_again || self.ready || self.over.is_some() || self.began.elapsed() < STUCK {
+            return;
+        }
+        self.begins();
+        self.asked_again = false;
+        self.keep_error("It was stuck where it was, perhaps in a loop that never ends: it was started in a new page".into());
+        let b = bridge(&self.manifest, &self.around, &self.people, &self.saved);
+        self.web.afresh(b, self.size);
     }
 
     /// From the start, as it is.
     pub fn from_the_start(&mut self, ctx: &egui::Context) {
         let b = bridge(&self.manifest, &self.around, &self.people, &self.saved);
-        self.waiting.clear();
-        (self.errors, self.log, self.ready, self.began, self.kept) = (Vec::new(), Vec::new(), false, Instant::now(), false);
+        self.begins();
         let ended = self.over.take().is_some();
+        self.asked_again = !ended;
         self.web.restart(ctx, b, self.size, ended);
     }
 
@@ -378,12 +425,21 @@ impl Running {
                     let word = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
                     match word("m").as_str() {
                         "ready" => {
-                            self.ready = true;
+                            // (The one it was at went by itself, and this one has the script as it was made when the app began: it's told how things are now.)
+                            let again = std::mem::replace(&mut self.ready, true) || self.left;
+                            (self.here, self.left, self.asked_again) = (word("page"), false, false);
                             self.web.does(Do::White);
+                            if again {
+                                let was = std::mem::take(&mut self.waiting);
+                                self.how_things_are();
+                                was.into_iter().for_each(|line| self.web.does(Do::Run(line)));
+                            }
                             for line in std::mem::take(&mut self.waiting) {
                                 self.web.does(Do::Run(line));
                             }
                         }
+                        // (Which one that is, as one that's gone may be heard after the next has come.)
+                        "gone" if self.ready && word("page") == self.here => (self.ready, self.left) = (false, true),
                         "kept" => self.kept = true,
                         "error" => {
                             let (text, wher) = (word("text"), word("where"));
@@ -436,18 +492,25 @@ impl Running {
                 Said::Over(why) => self.over = Some(why),
             }
         }
+        self.unstuck();
         self.write(false);
         out
     }
 
+    /// Tells a page of its that has come by itself how things are, as far as it's its to know.
+    fn how_things_are(&mut self) {
+        if self.manifest.uses("call") {
+            self.tell("call", &people(&self.around.call));
+        }
+        if self.manifest.uses("together") {
+            self.tell("people", &people(&self.people));
+        }
+        self.tell("theme", &theme_of(&self.around.theme));
+    }
+
     /// A line of where something went wrong, if it's in one of the app's own files: "game.js:12".
     fn manifest_place(&self, line: &str) -> Option<String> {
-        let line = line.trim().trim_end_matches(')');
-        let at = line.rfind("app.pyr.gg/").map(|n| n + "app.pyr.gg/".len()).or_else(|| line.rfind("/its/").map(|n| n + "/its/".len()))?;
-        let mut parts = line[at..].split(':');
-        let (file, row) = (parts.next()?, parts.next().unwrap_or("0"));
-        // (In a page, the script before it is on its first line: what's after that is where it was.)
-        Some(if row == "0" { file.to_string() } else { format!("{}:{row}", if file.is_empty() { "index.html" } else { file }) })
+        place(line, self.web.rows_before())
     }
 
     fn save(&mut self, data: &str) {
@@ -516,6 +579,8 @@ impl Running {
         let mut errors = self.errors.clone();
         if let Some(why) = &self.over {
             errors.push(format!("It isn't running: {why}"));
+        } else if !self.ready && self.began.elapsed() > STUCK {
+            errors.push("Its page never came to its end: perhaps there's a loop in it that never ends".into());
         }
         Ran { running: self.ready && self.over.is_none(), errors, log: self.log.clone() }
     }
@@ -730,7 +795,7 @@ mod tests {
         assert_eq!(a.files.keys().collect::<Vec<_>>(), ["index.html"]);
         assert!(a.bridge.contains(r#""best":12"#) && a.bridge.contains(r#""call":[]"#) && !a.bridge.contains("</script>") && a.bridge.contains("\\u003c/script>"));
         assert!(a.sites.is_empty() && !a.sound, "it names a site and doesn't say it uses the internet");
-        let page = a.file("/", "").unwrap();
+        let page = a.file("/", "", None).unwrap();
         assert!(page.0.starts_with("text/html") && page.1.starts_with(b"<script>") && page.1.ends_with(b"</script><p>"));
     }
 
@@ -806,6 +871,92 @@ mod tests {
             r.step();
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    fn till(r: &mut Running, what: &str, f: &dyn Fn(&Running) -> bool) {
+        let t = Instant::now();
+        while !f(r) {
+            assert!(t.elapsed() < Duration::from_secs(40), "{what}: {:?}", r.ran());
+            r.step();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// "Play again" is `location.reload()` in many a game, and one of several pages goes from one to the next: what's been saved is there, and who's in it, whichever page of it
+    /// that is. (It had what was saved as Pyr began it, and put that over everything since.)
+    #[test]
+    fn one_that_loads_itself_again_has_what_it_saved() {
+        if !crate::webview::can() {
+            println!("no web view here: not tried");
+            return;
+        }
+        let page = r#"<!doctype html><body><script>
+            const at = location.pathname.split('/').pop() || 'first'
+            pyr.saved.n = (pyr.saved.n || 0) + 1
+            console.log(`${at}: ${pyr.saved.n}`)
+            setTimeout(() => console.log(`${at} ${pyr.saved.n}, with ${pyr.together.people.map(p => p.name)}`), 400)
+            if (pyr.saved.n === 6) setTimeout(() => location.reload(), 900)
+            if (pyr.saved.n === 7) setTimeout(() => { pyr.saved.last = 'as it goes'; location.href = 'other.html' }, 500)
+        </script>"#;
+        let m: Manifest = serde_json::from_str(r#"{"name":"Again","version":"1","uses":["together","saves"]}"#).unwrap();
+        let at = std::env::temp_dir().join(format!("pyr-again-{}-{}.json", std::process::id(), pyr_proto::now_ms()));
+        let files = [("index.html".to_string(), page.into()), ("other.html".to_string(), page.into())];
+        let mut r = Running::start(&egui::Context::default(), &files, m, around(), Some((at.clone(), json!({ "n": 5, "best": 90 }))), Disk::new(), egui::vec2(300.0, 200.0));
+        let mara = Person { id: "m".into(), name: "Mara".into(), talking: false, host: false };
+        r.with(vec![Person { host: true, ..around().me }, mara]);
+        till(&mut r, "the third page", &|r| r.log.iter().any(|l| l.starts_with("other.html 8, with")));
+        let me = around().me.name;
+        for wants in ["first: 6".to_string(), "first: 7".into(), format!("first 7, with {me},Mara"), "other.html: 8".into(), format!("other.html 8, with {me},Mara")] {
+            assert!(r.log.contains(&wants), "{wants}: {:?}", r.log);
+        }
+        till(&mut r, "it's saved", &|r| r.saved == json!({ "n": 8, "best": 90, "last": "as it goes" }));
+        // Begun again by Pyr, it has what Pyr has.
+        r.saved = json!({ "n": 20 });
+        r.from_the_start(&egui::Context::default());
+        till(&mut r, "its first page, with that", &|r| r.log.iter().any(|l| l == "first: 21"));
+        let _ = std::fs::remove_file(at);
+    }
+
+    /// A loop that never ends, mended: it's given a page of its own then, as the one that's stuck hears nothing any more; and what was the matter is said.
+    #[test]
+    fn one_thats_stuck_is_given_another_page() {
+        if !crate::webview::can() {
+            println!("no web view here: not tried");
+            return;
+        }
+        let (ctx, m) = (egui::Context::default(), serde_json::from_str::<Manifest>(r#"{"name":"Stuck","version":"1"}"#).unwrap());
+        let of = |page: &str| vec![("index.html".to_string(), page.as_bytes().to_vec())];
+        let mut r = Running::start(&ctx, &of("<!doctype html><script>pyr.toast('begun'); setTimeout(() => { while (true) {} }, 300)</script><p>hello"), m.clone(), around(), None, Disk::new(), egui::vec2(300.0, 200.0));
+        till(&mut r, "it's there", &|r| r.ready);
+        std::thread::sleep(Duration::from_millis(1200));
+        r.anew(&ctx, &of("<!doctype html><script>console.log('mended')</script>"), m);
+        till(&mut r, "it runs again", &|r| r.log.iter().any(|l| l == "mended"));
+        assert!(r.ready && r.errors.iter().any(|e| e.contains("It was stuck")), "{:?}", r.ran());
+    }
+
+    /// Where something's wrong is told by the row it's on in the file, not by the browser's count, which has Pyr's own script in it; and where that's in there, by who asked.
+    /// And a word game's own `{word}` is its own.
+    #[test]
+    fn whats_wrong_is_told_by_its_own_row() {
+        assert_eq!(place("https://app.pyr.gg/index.html:129:5", 105).as_deref(), Some("index.html:24"));
+        assert_eq!(place("at play (https://app.pyr.gg/?again:129:5)", 105).as_deref(), Some("index.html:24"));
+        assert_eq!(place("at Object.send (https://app.pyr.gg/:60:5)", 105), None);
+        assert_eq!(place("at draw (http://127.0.0.1:4000/3fa9/its/art/board.js:12:7)", 108).as_deref(), Some("art/board.js:12"));
+        assert_eq!(place("at https://elsewhere.org/a.js:1:1", 105), None);
+        if !crate::webview::can() {
+            println!("no web view here: not tried");
+            return;
+        }
+        let page = "<!doctype html>\n<body>\n<script>\nconst {word} = { word: 'cat' }\nconsole.log(`it is ${word}, and ${pyr.saved.note}`)\n</script>\n<script>\n\nsetTimeout(() => nobody(), 50)\nsetTimeout(() => {\n  pyr.say('hello')\n}, 50)\n</script>\n<script src=\"b.js\"></script>";
+        let files = [("index.html".to_string(), page.into()), ("b.js".to_string(), b"\n\nsetTimeout(() => { throw new Error('in b') }, 50)".to_vec())];
+        let m: Manifest = serde_json::from_str(r#"{"name":"Rows","version":"1","uses":["saves"]}"#).unwrap();
+        let at = std::env::temp_dir().join(format!("pyr-rows-{}-{}.json", std::process::id(), pyr_proto::now_ms()));
+        let mut r = Running::start(&egui::Context::default(), &files, m, around(), Some((at, json!({ "note": "{word} {first} {tell}" }))), Disk::new(), egui::vec2(300.0, 200.0));
+        till(&mut r, "all three", &|r| r.errors.len() >= 3);
+        for (what, at) in [("nobody is not defined", "(index.html:9)"), ("needs \"chat\"", "(index.html:11)"), ("in b", "(b.js:3)")] {
+            assert!(r.errors.iter().any(|e| e.contains(what) && e.ends_with(at)), "{what} {at}: {:?}", r.errors);
+        }
+        assert_eq!(r.log, ["it is cat, and {word} {first} {tell}"]);
     }
 
     /// Whoever's called one of the words the script's put together with is only somebody with a funny name.

@@ -123,6 +123,12 @@ impl Store {
         Ok(())
     }
 
+    /// Turns one down, if it's still waiting. False: it's been decided meanwhile.
+    pub fn turn_down(&self, id: i64, note: &str) -> Result<bool> {
+        let n = self.conn.execute("UPDATE plugin_submissions SET status = 'rejected', status_at = ?2, note = ?3 WHERE id = ?1 AND status = 'new'", params![id, now_ms(), note])?;
+        Ok(n > 0)
+    }
+
     /// A report in the server's bug reports, for its owner (see `alert`).
     pub fn add_report(&self, title: &str, body: &str) -> Result<()> {
         self.conn.execute(

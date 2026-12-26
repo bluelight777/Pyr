@@ -25,7 +25,7 @@ use super::door::{Came, Door};
 use super::screen::{Cursor, Hand, Screen, Seen};
 use super::{Do, Going, Key, Mouse, Page, Said, Shared, Size, folder, keys};
 
-pub use super::door::TELL;
+pub use super::door::{ROWS, TELL};
 
 /// The browsers that can, by their programs' names.
 const BROWSERS: &[&str] = &[
@@ -341,6 +341,7 @@ fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
                     }
                 }
                 Msg::Do(Do::Type(text)) => door.tell(&format!("document.execCommand('insertText', false, {})", serde_json::Value::from(text))),
+                Msg::Do(Do::Again) if app => door.begin(),
                 Msg::Do(Do::Again) => door.tell("location.reload()"),
                 Msg::Do(Do::Run(line)) => door.tell(&line),
                 // (It is here.)

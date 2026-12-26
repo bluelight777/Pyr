@@ -246,8 +246,9 @@ impl App {
     }
 
     /// A file of it, by what it's asked for as (`/art/a.png?1`): how it's told what it is, and its bytes. A page of it
-    /// comes with the bridge as the first thing in it (and `more`, before that).
-    pub fn file(&self, asked: &str, more: &str) -> Option<(&'static str, Vec<u8>)> {
+    /// comes with the bridge as the first thing in it (and `more`, before that). `word`: what goes in [`TELL`] for `{word}`, and nowhere else: a word game of
+    /// the person's own may well have a `${word}` in it, or their name or what they've saved.
+    pub fn file(&self, asked: &str, more: &str, word: Option<&str>) -> Option<(&'static str, Vec<u8>)> {
         let path = asked.split(['?', '#']).next()?.trim_start_matches('/');
         let path = if path.is_empty() { "index.html" } else { path };
         let (mime, b) = self.files.get(path)?;
@@ -255,7 +256,14 @@ impl App {
             return Some((mime, b.clone()));
         }
         let at = after_doctype(b);
-        Some((mime, [&b[..at], more.as_bytes(), b"<script>", self.bridge.as_bytes(), b"</script>", &b[at..]].concat()))
+        // (The first there is in the bridge is the one in `TELL`: `page.js` has that before anything of anybody's.)
+        let bridge = word.map_or_else(|| self.bridge.clone(), |w| self.bridge.replacen("{word}", w, 1));
+        Some((mime, [&b[..at], more.as_bytes(), b"<script>", bridge.as_bytes(), b"</script>", &b[at..]].concat()))
+    }
+
+    /// How many rows of a page of it as the browser has it are Pyr's, before its own go on.
+    fn rows_before(&self) -> u32 {
+        (self.bridge.matches('\n').count() + own::ROWS) as u32
     }
 }
 
@@ -473,11 +481,22 @@ impl Web {
         }
     }
 
+    /// The same, whatever it's at now: in a browser of its own.
+    pub fn afresh(&mut self, bridge: String, size: Size) {
+        let ctx = self.shared.ctx.clone();
+        self.restart(&ctx, bridge, size, true);
+    }
+
     pub fn does(&self, what: Do) {
         if what == Do::Again {
             self.shared.begin();
         }
         self.own.does(what);
+    }
+
+    /// How many rows of an app's page as the browser counts them are Pyr's own.
+    pub fn rows_before(&self) -> u32 {
+        self.app.as_ref().map_or(0, |a| a.lock().rows_before())
     }
 
     /// What it's said since this was last asked.
@@ -491,9 +510,11 @@ impl Web {
         now
     }
 
-    /// Its last picture's pixels (red, green, blue, opacity) and size.
+    /// Its last picture's pixels (red, green, blue, opacity) and size. (One that's black is held back from the window for a while, as there may be no page yet: whoever asks
+    /// here knows there is one, and it's what the page is. An AI was shown the version before as the one it had just made: a dark page with nothing on it.)
     pub fn pixels(&self) -> Option<([u32; 2], Arc<Vec<u8>>)> {
-        self.shared.now.lock().picture.as_ref().map(|p| (p.size, p.pixels.clone()))
+        let n = self.shared.now.lock();
+        n.black.as_ref().or(n.picture.as_ref()).map(|p| (p.size, p.pixels.clone()))
     }
 
     /// How many pictures there have been.
@@ -556,6 +577,7 @@ mod tests {
         it.begin();
         it.picture(3, 2, of(black));
         assert_eq!(it.now.lock().picture.as_ref().unwrap().pixels[0], 1, "the last one, while it begins again");
+        assert!(it.now.lock().black.is_some(), "and the black one's there for whoever asks what it is now");
         std::thread::sleep(BLACK + Duration::from_millis(30));
         assert!(it.shown().is_some());
         let n = it.now.lock();

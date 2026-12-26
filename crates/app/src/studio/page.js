@@ -1,7 +1,9 @@
 // `pyr`, as an app sees it (apps/STUDIO.md): run before anything of the app's own. What it says goes to Pyr by `tell`, a line of
-// JSON each; what Pyr says comes through the one function it knows by name. {first} is how things are as the app opens.
+// JSON each; what Pyr says comes through the one function it knows by name. `first` is how things are as the app opens.
 (() => {
   'use strict'
+  // (An app that asks whether it's to be left is left all the same: there's nobody the browser could put that to, and it'd never begin again.)
+  addEventListener('beforeunload', e => e.stopImmediatePropagation(), true)
   // (What's copied is the person's own: Pyr copies what's picked out when they ask it to, and nothing here does by itself. In its frames too.)
   const does = Document.prototype.execCommand
   Document.prototype.execCommand = function (what, ...a) { return /^(copy|cut|paste)$/i.test(what) ? false : does.call(this, what, ...a) }
@@ -20,6 +22,10 @@
   // What's changed in `pyr.saved` is kept, however deep in it: it's looked at twice a second (a big one less often), and as
   // the app closes.
   let was = JSON.stringify(saved)
+  // (A page that loads itself again, or goes to another of the app's, gets this script as it was when Pyr began the app, with what was saved then: a best score was
+  // back to what it had been, and what was saved next put all of that over the new one. What it had by the end is in the tab, and what of it differs is told again.)
+  const IN_TAB = 'pyr: what is saved', since = first.start + ' '
+  try { const k = sessionStorage.getItem(IN_TAB); if (k?.startsWith(since)) saved = JSON.parse(k.slice(since.length)) } catch {}
   const look = () => {
     let now
     try { now = JSON.stringify(saved) } catch (e) { return wrong(e) }
@@ -27,11 +33,14 @@
     was = now
     // (1 MB as it's written, and most letters that aren't of the Latin alphabet are two or three of those.)
     if (now.length > 1_000_000 || now.length > 300_000 && new Blob([now]).size > 1_000_000) return wrong(new Error('pyr.saved holds 1 MB at most, so this wasn\'t kept'))
+    try { sessionStorage.setItem(IN_TAB, since + now) } catch {}
     send('save', { data: now })
   }
   const again = () => { look(); setTimeout(again, was.length > 100_000 ? 3000 : 500) }
   if (uses.has('saves')) setTimeout(again, 500)
-  addEventListener('pagehide', look)
+  // (Which of the app's pages this is, one after another: what's told to it is told once it's there.)
+  const here = Math.random().toString(36).slice(2)
+  addEventListener('pagehide', () => { look(); send('gone', { page: here }) })
 
   const paint = () => { for (const [k, v] of Object.entries(theme)) document.documentElement?.style.setProperty(`--${k.replace('_', '-')}`, v) }
   if (document.documentElement) paint()
@@ -80,7 +89,8 @@
   } })
 
   // What goes wrong in it, and what it writes in its console, for whoever's making it.
-  addEventListener('error', e => { if (e.message) wrong(e.message, `${e.filename || ''}:${e.lineno || 0}:${e.colno || 0}`); else if (e.target !== window) wrong(`${e.target.src || e.target.href || e.target} didn't load`) }, true)
+  // (And who asked for it, where it went wrong in here.)
+  addEventListener('error', e => { if (e.message) wrong(e.message, `${e.filename || ''}:${e.lineno || 0}:${e.colno || 0}\n${e.error?.stack || ''}`); else if (e.target !== window) wrong(`${e.target.src || e.target.href || e.target} didn't load`) }, true)
   addEventListener('unhandledrejection', e => wrong(e.reason))
   document.addEventListener('securitypolicyviolation', e => wrong(`${e.blockedURI} was kept out: an app reaches only its own files and the sites it says it uses`))
   for (const kind of ['log', 'info', 'warn', 'error', 'debug']) {
@@ -94,12 +104,16 @@
   // (A link that leads elsewhere is Pyr's to open, once the person has said so. On Linux the browser doesn't say where one leads, and one that wasn't for a window of
   // its own took the app's place.)
   const leads = to => { try { const u = new URL(to, location.href); return /^https?:$/.test(u.protocol) && u.origin !== location.origin ? u.href : null } catch { return null } }
+  const go = to => {
+    if (to.startsWith('https:')) send('link', { to: to.slice(0, 4000) })
+    else wrong(`${to.slice(0, 200)} isn't opened: a link has to begin with https://`)
+  }
   addEventListener('click', e => {
     const a = !e.defaultPrevented && e.composedPath().find(n => n instanceof Element && (n.localName === 'a' || n.localName === 'area') && (n.hasAttribute('href') || n.hasAttribute('xlink:href')))
     const to = a && leads(typeof a.href === 'string' ? a.href : a.href?.baseVal)
-    if (to) { e.preventDefault(); send('link', { to: to.slice(0, 4000) }) }
+    if (to) { e.preventDefault(); go(to) }
   })
-  window.open = to => { const u = to && leads(String(to)); if (u) send('link', { to: u.slice(0, 4000) }); return null }
+  window.open = to => { const u = to && leads(String(to)); if (u) go(u); return null }
   for (const gone of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) try { delete window[gone] } catch {}
-  addEventListener('DOMContentLoaded', () => send('ready', { title: document.title }))
+  addEventListener('DOMContentLoaded', () => send('ready', { title: document.title, page: here }))
 })()

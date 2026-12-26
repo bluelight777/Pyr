@@ -76,6 +76,9 @@ pub struct State {
     pub links: BTreeMap<i64, String>,
     /// Submissions left for a person (not looked at again).
     pub held: BTreeMap<i64, String>,
+    /// How often no verdict could be had on one.
+    #[serde(default)]
+    pub tries: BTreeMap<i64, u32>,
     /// What's been taken off the list (plugin ids, skins as "skin:<id>"): a list taken in
     /// after doesn't put it back (0.13.25).
     #[serde(default)]
@@ -197,7 +200,16 @@ pub enum Decision {
     Approve(String),
     Reject(String),
     Hold(String),
+    /// Somebody's decided it by hand meanwhile.
+    Decided,
 }
+
+/// How often Claude may give no verdict on one before a person's asked for it.
+const TRIES: u32 = 3;
+/// A side of a picture that it takes no bigger one of (pixels).
+const CLAUDES_SIDE: u32 = 8000;
+/// How long the list may be: a Pyr reads 4 MB of it at the most.
+const LONGEST_LIST: usize = 3_500_000;
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
@@ -327,14 +339,32 @@ impl<'a> Keeper<'a> {
                 continue;
             }
             let Some(sub) = self.store.get(id)? else { continue };
-            match self.decide(&sub) {
+            // (What's wrong with the thing itself is as wrong the next time: it's said to who sent it. And with no verdict to be had on it a few times over, it's a person's.)
+            let decided = match self.decide(&sub) {
+                Err(e) if e.is::<Itself>() => Ok(Decision::Reject(format!("{e:#}"))),
+                Err(e) if e.is::<review::NoVerdict>() => {
+                    self.reload();
+                    let n = self.state.tries.entry(id).or_default();
+                    *n += 1;
+                    if *n >= TRIES { Ok(Decision::Hold(format!("no verdict on it could be had ({e:#})"))) } else { self.save().and(Err(e)) }
+                }
+                d => d,
+            };
+            match decided {
+                Ok(Decision::Decided) => {
+                    info!(id, name = %sub.name, "decided by hand meanwhile: left as that is");
+                    continue;
+                }
                 Ok(Decision::Approve(note)) => {
                     self.store.set_status(id, "listed", &note)?;
                     self.log(&sub, "listed", &note);
                     info!(id, name = %sub.name, version = %sub.version, "listed");
                 }
                 Ok(Decision::Reject(why)) => {
-                    self.store.set_status(id, "rejected", &why)?;
+                    // (Unless it's been said yes to by hand meanwhile.)
+                    if !self.store.turn_down(id, &why)? {
+                        continue;
+                    }
                     self.log(&sub, "rejected", &why);
                     info!(id, name = %sub.name, "rejected: {why}");
                 }
@@ -357,6 +387,7 @@ impl<'a> Keeper<'a> {
                 }
             }
             crate::alert::clear(&self.cfg.state_dir);
+            self.state.tries.remove(&id);
             done += 1;
             self.save()?;
         }
@@ -397,6 +428,11 @@ impl<'a> Keeper<'a> {
             self.save()?;
         }
         Ok(done)
+    }
+
+    fn list_is_full(&self) -> bool {
+        let l = self.state.library2.as_ref().unwrap_or(&self.state.library);
+        serde_json::to_string(l).map_or(true, |t| t.len() > LONGEST_LIST)
     }
 
     /// The list what's made in the Studio goes in: the one Pyrs read that know of it.
@@ -452,6 +488,9 @@ impl<'a> Keeper<'a> {
     }
 
     fn put_up_made(&mut self, sub: &Sub, id: String, r: &made::Report, files: &[(String, Vec<u8>)], review: String) -> Result<()> {
+        if self.list_is_full() {
+            return Err(Itself("the Library's list is as long as it can be: something has to be taken off it first".into()).into());
+        }
         let version = r.manifest.version.trim().to_string();
         if let Some(m) = self.made_list().made.iter().find(|m| m.id == id)
             && !pyr_proto::release::newer(&version, m.version())
@@ -515,6 +554,10 @@ impl<'a> Keeper<'a> {
         if changes.len() > 200_000 {
             return Ok(Decision::Hold("the change is too big for an automatic review".into()));
         }
+        // (Before anything's paid for. Longer than Pyrs read, there'd be no Library for anybody.)
+        if self.list_is_full() {
+            return Ok(Decision::Hold("the Library's list is as long as it can be: something has to be taken off it first".into()));
+        }
         if let Some(id) = link.strip_prefix("made:") {
             self.made(sub, id.to_string(), &files, &old_files, changes)
         } else if let Some(skin_id) = link.strip_prefix("skin:") {
@@ -524,8 +567,10 @@ impl<'a> Keeper<'a> {
         }
     }
 
-    fn verdict(&self, req: &review::Request) -> Result<Verdict> {
-        self.reviewer.review(req)
+    /// What Claude says of it (none: a person's decided it by hand while it was read, which can be minutes, and theirs is the one that counts).
+    fn verdict(&self, sub: &Sub, req: &review::Request) -> Result<Option<Verdict>> {
+        let v = self.reviewer.review(req)?;
+        Ok(self.store.get(sub.id)?.is_some_and(|s| s.status == "new").then_some(v))
     }
 
     /// The pictures that are new or changed, for Claude to look at (or why it can't).
@@ -544,7 +589,8 @@ impl<'a> Keeper<'a> {
             if before.get(path.as_str()) == Some(&bytes) {
                 continue;
             }
-            if bytes.len() > 4_500_000 {
+            let side = pyr_proto::control::image_size(bytes).map_or(0, |(w, h)| w.max(h));
+            if bytes.len() > 4_500_000 || side > CLAUDES_SIDE {
                 return Err(format!("{path} is too big for an automatic look"));
             }
             images.push((path.clone(), media.to_string(), bytes.clone()));
@@ -592,7 +638,7 @@ impl<'a> Keeper<'a> {
             changed_files: changed,
             images,
         };
-        let v = self.verdict(&req)?;
+        let Some(v) = self.verdict(sub, &req)? else { return Ok(Decision::Decided) };
         let decision = self.decision(&v);
         if let Decision::Approve(_) = decision {
             self.put_up_made(sub, id, &r, files, whats_new(&v))?;
@@ -628,7 +674,7 @@ impl<'a> Keeper<'a> {
             changed_files: vec![],
             images,
         };
-        let v = self.verdict(&req)?;
+        let Some(v) = self.verdict(sub, &req)? else { return Ok(Decision::Decided) };
         let decision = self.decision(&v);
         if let Decision::Approve(_) = decision {
             let dir = format!("{id}/{}", m.version.trim());
@@ -646,7 +692,7 @@ impl<'a> Keeper<'a> {
                 needs: m.needs().to_string(),
                 ..current
             };
-            entry.check().map_err(anyhow::Error::msg)?;
+            entry.check().map_err(Itself)?;
             if let Some(l2) = self.state.library2.as_mut().filter(|l2| l2.find_skin(&id).is_some()) {
                 list_skin(&mut l2.skins, entry.clone());
             }
@@ -702,12 +748,12 @@ impl<'a> Keeper<'a> {
             changed_files: changed,
             images: vec![],
         };
-        let v = self.verdict(&req)?;
+        let Some(v) = self.verdict(sub, &req)? else { return Ok(Decision::Decided) };
         let decision = self.decision(&v);
         if let Decision::Approve(_) = decision {
             let file = self.put_file(&format!("{id}/{version}"), &format!("{}.wasm", m.package.replace('-', "_")), &wasm)?;
             let entry = Entry { version: version.clone(), wasm: Some(file), permissions: perms, review: whats_new(&v), updated: now(), ..current };
-            entry.check().map_err(anyhow::Error::msg)?;
+            entry.check().map_err(Itself)?;
             if let Some(l2) = &mut self.state.library2
                 && let Some(e) = l2.plugins.iter_mut().find(|e| e.id == id)
             {

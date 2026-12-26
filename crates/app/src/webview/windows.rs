@@ -44,6 +44,8 @@ const APP_AT: &str = "https://app.pyr.gg/";
 
 /// `tell(...)` in the page.
 pub const TELL: &str = "(t) => chrome.webview.postMessage(String(t))";
+/// How many rows are put before an app's page here, but for the bridge's.
+pub const ROWS: usize = 0;
 /// The longest any of its steps may take to start.
 const LONGEST: Duration = Duration::from_secs(25);
 /// How long its thread goes on with messages before it hears what the page's told (0.16.29; see `messages`).
@@ -638,7 +640,7 @@ fn listen(env: &ICoreWebView2Environment, view: &ICoreWebView2, comp: &ICoreWebV
                     Page::App(app) => {
                         let app = app.lock();
                         let policy = app.policy(APP_AT.trim_end_matches('/'));
-                        (asked.strip_prefix(APP_AT).and_then(|p| app.file(p, "")), format!("\r\nContent-Security-Policy: {policy}\r\n{NOT_THESE}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer"))
+                        (asked.strip_prefix(APP_AT).and_then(|p| app.file(p, "", None)), format!("\r\nContent-Security-Policy: {policy}\r\n{NOT_THESE}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer"))
                     }
                 };
                 let (code, word) = if found.is_some() { (200, w!("OK")) } else { (404, w!("Not Found")) };

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use pyr_keeper::build::Builder;
-use pyr_keeper::review::{Request, Reviewer, Verdict};
+use pyr_keeper::review::{NoVerdict, Request, Reviewer, Verdict};
 use pyr_keeper::{Config, Keeper};
 use pyr_proto::control::{PluginSubmission, SourceFile, SubmissionStatus};
 use pyr_proto::crypto::Identity;
@@ -523,6 +523,85 @@ fn whats_made_in_the_studio_goes_up_once_its_approved() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// One that Claude gives no verdict on is asked about a few times, and then it's a person's: not every minute for as long as there's anything left to pay with. The line down, or the
+/// API busy, is nothing it can help, and it waits for that as long as it takes.
+#[test]
+fn one_without_a_verdict_is_left_for_a_person() {
+    struct Mute(RefCell<u32>, bool);
+    impl Reviewer for Mute {
+        fn review(&self, _: &Request) -> Result<Verdict> {
+            *self.0.borrow_mut() += 1;
+            if self.1 { Err(NoVerdict("Claude ran out of room before its verdict".into()).into()) } else { anyhow::bail!("the Claude API said 529: Overloaded") }
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-mute-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let mara = Identity::generate().user_id();
+    let first = submit(&db, &mara, "Polls", "plugin", "1.0", 0, polls("1.0", r#""commands""#, ""));
+    db.set_submission_status(first, SubmissionStatus::Approved, "").unwrap();
+    let busy = Mute(RefCell::new(0), false);
+    let mut k = Keeper::new(cfg.clone(), &busy, &FakeBuild).unwrap();
+    k.pass().unwrap();
+    let next = submit(&db, &mara, "Polls", "plugin", "1.1", first, polls("1.1", r#""commands""#, "// more"));
+    for _ in 0..6 {
+        k.pass().unwrap();
+    }
+    assert_eq!((status(&db, next), *busy.0.borrow()), ((SubmissionStatus::New, String::new()), 6), "it waits for that to be over");
+    let mute = Mute(RefCell::new(0), true);
+    let mut k = Keeper::new(cfg.clone(), &mute, &FakeBuild).unwrap();
+    for _ in 0..6 {
+        k.pass().unwrap();
+    }
+    let (s, note) = status(&db, next);
+    assert!(s == SubmissionStatus::New && note.contains("Waiting for Firelit Games") && note.contains("ran out of room"), "{note}");
+    assert_eq!(*mute.0.borrow(), 3);
+    // They say yes to it, and it goes up.
+    db.set_submission_status(next, SubmissionStatus::Approved, "").unwrap();
+    k.pass().unwrap();
+    assert_eq!((status(&db, next).0, *mute.0.borrow()), (SubmissionStatus::Listed, 3), "{:?}", status(&db, next));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// It takes Claude minutes to read a big one, and what a person says of it meanwhile is what counts: it isn't put up over their no, nor turned down over their yes.
+#[test]
+fn what_a_person_says_meanwhile_is_what_counts() {
+    struct Slow(PathBuf, RefCell<Vec<(SubmissionStatus, &'static str)>>, RefCell<i64>);
+    impl Reviewer for Slow {
+        fn review(&self, _: &Request) -> Result<Verdict> {
+            let (theirs, claudes) = self.1.borrow_mut().remove(0);
+            Db::open(&self.0).unwrap().set_submission_status(*self.2.borrow(), theirs, "By hand.").unwrap();
+            Ok(Verdict { decision: claudes.into(), reasons: vec![], note_to_author: format!("Verdict: {claudes}."), whats_new: "More".into() })
+        }
+    }
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-slow-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let web = cfg.web_library.clone();
+    let up = || library::open(&std::fs::read_to_string(web.join("index3.json")).unwrap(), &release.user_id()).unwrap().find_made("polls").unwrap().version().to_string();
+    let mara = Identity::generate().user_id();
+    let first = submit(&db, &mara, "Polls", "plugin", "1.0", 0, polls("1.0", r#""commands""#, ""));
+    db.set_submission_status(first, SubmissionStatus::Approved, "").unwrap();
+    let slow = Slow(cfg.guild_db.clone(), RefCell::new(vec![(SubmissionStatus::Rejected, "approve"), (SubmissionStatus::Approved, "reject")]), RefCell::new(0));
+    let mut k = Keeper::new(cfg.clone(), &slow, &FakeBuild).unwrap();
+    k.pass().unwrap();
+    let no = submit(&db, &mara, "Polls", "plugin", "1.1", first, polls("1.1", r#""commands""#, "// more"));
+    *slow.2.borrow_mut() = no;
+    k.pass().unwrap();
+    assert_eq!((status(&db, no), up()), ((SubmissionStatus::Rejected, "By hand.".to_string()), "1.0".to_string()));
+    let yes = submit(&db, &mara, "Polls", "plugin", "1.2", first, polls("1.2", r#""commands""#, "// and more"));
+    *slow.2.borrow_mut() = yes;
+    k.pass().unwrap();
+    assert_eq!((status(&db, yes), up()), ((SubmissionStatus::Approved, "By hand.".to_string()), "1.0".to_string()));
+    k.pass().unwrap();
+    assert_eq!((status(&db, yes).0, up()), (SubmissionStatus::Listed, "1.2".to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What stops one from going up that has nothing to do with it (a full disk, a folder that can't be written to) is gone by
 /// another time: it's tried again at every pass, its sender told nothing of it, and it's up once it can be.
 #[test]
@@ -575,7 +654,8 @@ fn one_that_couldnt_be_put_up_yet_is_tried_again() {
 }
 
 /// A list Firelit Games signed is taken in with every version that's in it: the newest, and the one the Pyrs too old for that
-/// have beside it. What's made in the Studio is only in the list the new key's Pyrs read.
+/// have beside it. What's sent in from the Studio after that goes up only in the list the new key's Pyrs read. (A list that's taken in goes in both: a Pyr from before the
+/// Studio passes that part of it over.)
 #[test]
 fn a_list_taken_in_keeps_the_version_older_pyrs_have() {
     let dir = std::env::temp_dir().join(format!("pyr-keeper-older-{}", std::process::id()));

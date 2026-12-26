@@ -148,19 +148,39 @@ pub fn list() -> Value {
     ])
 }
 
-/// A line to the Studio, the one there is or a new one.
-fn asked(ctx: &Ctx, q: Value) -> Result<Value> {
+const OFF: &str = "It was called off.";
+
+/// Asks the Studio something, on the line there is or a new one: for the project the AI was last told of, and no other.
+fn asked(ctx: &Ctx, mut q: Value) -> Result<Value> {
     let mut line = ctx.studio.lock().map_err(|_| anyhow!("The line to the Studio broke."))?;
+    let op = q.get("op").and_then(Value::as_str).unwrap_or_default();
+    let (opens, waits) = (op == "open", matches!(op, "listen" | "may_use"));
+    let told = |to: Option<String>| ctx.told.lock().map(|mut t| std::mem::replace(&mut *t, to)).ok().flatten();
+    if !opens {
+        let Some(its) = ctx.told.lock().ok().and_then(|t| t.clone()) else { bail!("Call studio_open first: it says which project the person has open there.") };
+        q["project"] = json!(its);
+    }
     for again in [false, true] {
         if line.is_none() {
             *line = Line::to(&ctx.config_dir, &ctx.who());
         }
         let Some(l) = line.as_mut() else { bail!(NOT_OPEN) };
+        if !ctx.calls.asks(l.hold(), waits) {
+            bail!(OFF);
+        }
         match l.ask(q.clone()) {
-            Ok(v) => return Ok(v),
+            Ok(v) => {
+                if opens {
+                    told(v.get("id").and_then(Value::as_str).map(str::to_string));
+                }
+                return Ok(v);
+            }
             // (Closed since, and maybe opened again: once more, on a new one.)
             Err(e) if l.gone() => {
                 *line = None;
+                if ctx.calls.stopped() {
+                    bail!(OFF);
+                }
                 if again {
                     return Err(e);
                 }

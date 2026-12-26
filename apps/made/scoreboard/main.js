@@ -2,18 +2,18 @@
 const MOST = 10
 const MEDALS = ['🥇', '🥈', '🥉']
 const people = () => pyr.saved.people || []
-// (Those with as many are in the order they came.)
-const ranked = () => [...people()].sort((a, b) => b.points - a.points)
+const place = p => people().filter(q => q.points > p.points).length
 const points = n => `${n} ${n === 1 ? 'point' : 'points'}`
 // (Each time someone's added the box is a new one: empty, to type the next name in.)
 const box = () => `name-${pyr.saved.added || 0}`
 
+// (Everyone stays where they are while it's played: the button that's about to be pressed again isn't somebody else's then. Who's ahead has a medal.)
 const show = said => {
-  const all = ranked(), top = all.length ? all[0].points : 0
+  const all = people(), top = Math.max(0, ...all.map(p => p.points))
   return [
     !all.length && pyr.dim('Who’s playing? Type a name, and press Enter.'),
     ...all.flatMap(p => [
-      pyr.bar(p.name, p.points, Math.max(1, top)),
+      pyr.bar(`${p.points > 0 && MEDALS[place(p)] ? `${MEDALS[place(p)]} ` : ''}${p.name}`, p.points, Math.max(1, top)),
       pyr.row(pyr.action(`more-${p.id}`, '+1'), pyr.action(`less-${p.id}`, '−1'), pyr.action(`gone-${p.id}`, 'Remove')),
     ]),
     all.length < MOST && pyr.input(box(), all.length ? 'Someone else' : 'A name'),
@@ -38,7 +38,7 @@ const change = (id, by) => {
 
 pyr.panel('side', () => show())
 pyr.on('post', () => {
-  const all = ranked(), place = p => all.filter(q => q.points > p.points).length
+  const all = [...people()].sort((a, b) => b.points - a.points)
   pyr.say(`🏆 **Scoreboard**\n${all.map(p => `${MEDALS[place(p)] || '▫️'} ${p.name}: ${points(p.points)}`).join('\n')}`)
   return show()
 })

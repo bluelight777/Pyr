@@ -2619,6 +2619,10 @@ impl Hub {
             return Err(NOT_COLLECTING.into());
         }
         if !signed {
+            // (Nobody could ever put it up: the Library's list has who each is by.)
+            if pyr_proto::made::What::of_sent(&sub.kind).is_some() {
+                return Err("What's made in the Studio has to be signed by whoever sends it: send it from there.".into());
+            }
             sub.author_id.clear();
             if sub.update_of != 0 {
                 return Err("Only a signed app or skin can be a new version of one (the Claude connector signs them).".into());

@@ -44,6 +44,8 @@ The skin's colors are there for its styles too, and change with it: `var(--main)
 A link (`<a href="https://…">`, or `window.open`) opens in the person's own browser, right after they've pressed it, once Pyr has
 said where it leads and they've said yes. The app stays where it is.
 
+What's to be there the next time goes in `pyr.saved`. Whatever's kept in `localStorage` is gone as the app is closed.
+
 ### Playing together
 
 Everyone in the call who has the app open is in it together:

@@ -123,6 +123,8 @@ fi
 # The Pyr Library Keeper (dist/keeper, from scripts/make-keeper.sh): install-site.sh keeps it on
 # the VPS, and sets it up again there once its Claude API key is in (setup-keeper.sh).
 if [ -f dist/keeper/keeper-cert-2.json ]; then
+  # (What we made in the Studio goes up with it: make-keeper.sh empties the folder that's in, so it's made after that.)
+  [ -f dist/keeper/add/made.json ] || { echo "No dist/keeper/add/made.json: run scripts/make-made.sh, after make-keeper.sh." >&2; exit 1; }
   mkdir -p "$OUT/upload/keeper" && cp -r dist/keeper/. "$OUT/upload/keeper/"
   cp installer/site/setup-keeper.sh "$OUT/upload/"
 else

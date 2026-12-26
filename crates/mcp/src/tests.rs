@@ -2,7 +2,9 @@
 //! server (a skin made, checked, shown on Pyr, sent in and sent again; a plugin sent in), and
 //! Claude chatting as a bot in a server it was added to.
 
+use std::io::BufRead;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -15,8 +17,8 @@ fn temp_dir(name: &str) -> PathBuf {
     d
 }
 
-fn ctx(dir: PathBuf) -> tools::Ctx {
-    tools::Ctx::with_server(dir, None).unwrap()
+fn ctx(dir: PathBuf) -> Arc<tools::Ctx> {
+    Arc::new(tools::Ctx::with_server(dir, None).unwrap())
 }
 
 fn ask(c: &tools::Ctx, msg: Value) -> Value {
@@ -85,7 +87,7 @@ fn both_kinds_of_mcp_are_spoken() {
     // Over the wire: one message a line in, one a line out (a batch gets a batch).
     let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\nnot json\n[{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"},{\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}]\n";
     let mut out = Vec::new();
-    serve(&c, input.as_bytes(), &mut out).unwrap();
+    serve(&c, std::io::Cursor::new(input), &mut out).unwrap();
     let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(lines.len(), 3);
     assert_eq!(lines[0]["id"], 1);
@@ -339,4 +341,133 @@ fn claude_chats_as_a_bot_in_servers_its_added_to() {
     drop(c);
     drop(owner);
     drop(rt);
+}
+
+/// The Studio, with a project open: only what's heard there, and which project it is, matter here.
+struct Fake {
+    open: std::sync::Mutex<pyr_engine::studio::Project>,
+    words: std::sync::Mutex<Vec<String>>,
+    listens: std::sync::atomic::AtomicBool,
+}
+
+impl pyr_engine::studio::door::Studio for Fake {
+    fn open(&self) -> Option<pyr_engine::studio::Project> {
+        Some(self.open.lock().unwrap().clone())
+    }
+    fn changed(&self, _: &str) {}
+    fn run(&self) -> pyr_engine::studio::door::Ran {
+        Default::default()
+    }
+    fn look(&self) -> anyhow::Result<pyr_engine::studio::door::Picture> {
+        anyhow::bail!("nothing to see")
+    }
+    fn press(&self, _: i32, _: i32) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn keys(&self, _: &str) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn ask_plugin(&self, _: &Value) -> anyhow::Result<Value> {
+        Ok(Value::Null)
+    }
+    fn say(&self, _: &str) {}
+    fn listen(&self, most: Duration, here: &dyn Fn() -> bool) -> Option<String> {
+        let t = std::time::Instant::now();
+        self.listens.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut got = None;
+        while got.is_none() && t.elapsed() < most && here() {
+            got = self.words.lock().unwrap().pop();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.listens.store(false, std::sync::atomic::Ordering::SeqCst);
+        got
+    }
+    fn may_use(&self, _: &str, _: &[String], _: &[String], _: &str, _: Duration) -> pyr_engine::studio::door::Said {
+        pyr_engine::studio::door::Said::Waiting
+    }
+}
+
+fn a_studio(dir: &std::path::Path) -> (Arc<Fake>, pyr_engine::studio::Project, pyr_engine::studio::door::Door) {
+    use pyr_engine::studio::{Sort, start};
+    let first = start(dir, Sort::App, "Trivia Night", "Blue").unwrap();
+    let other = start(dir, Sort::App, "Loot table", "Blue").unwrap();
+    let fake = Arc::new(Fake { open: std::sync::Mutex::new(first), words: Default::default(), listens: Default::default() });
+    let door = pyr_engine::studio::door::Door::open(dir, fake.clone(), || {}).unwrap();
+    (fake, other, door)
+}
+
+/// An AI's at the project it was told of. The person opens another meanwhile: what it does then isn't done to that one, and it's told so; and it can't begin without having
+/// asked what's there.
+#[test]
+fn an_ais_work_stays_with_the_project_it_was_told_of() {
+    let dir = temp_dir("studio-other");
+    let c = ctx(dir.clone());
+    let (studio, other, _door) = a_studio(&dir);
+    let page = |text: &str| json!({ "path": "index.html", "text": text });
+    assert!(call(&c, "studio_write", page("<p>one")).unwrap_err().contains("Call studio_open first"));
+    assert!(call(&c, "studio_open", json!({})).unwrap().starts_with("Trivia Night is open"));
+    call(&c, "studio_write", page("<p>one")).unwrap();
+    let was = other.read("index.html").unwrap();
+    let first = std::mem::replace(&mut *studio.open.lock().unwrap(), other.clone());
+    for (tool, args) in [("studio_write", page("<p>two")), ("studio_read", json!({ "path": "index.html" })), ("studio_say", json!({ "text": "Done" })), ("studio_listen", json!({ "say": "Done" }))] {
+        let e = call(&c, tool, args).unwrap_err();
+        assert!(e.contains("has opened \"Loot table\"") && e.contains("studio_open"), "{tool}: {e}");
+    }
+    assert_eq!((other.read("index.html").unwrap(), first.read("index.html").unwrap()), (was, b"<p>one".to_vec()));
+    assert!(call(&c, "studio_open", json!({})).unwrap().starts_with("Loot table is open"));
+    call(&c, "studio_write", page("<p>two")).unwrap();
+    assert_eq!((other.read("index.html").unwrap(), first.read("index.html").unwrap()), (b"<p>two".to_vec(), b"<p>one".to_vec()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// An AI that's stopped while it listens listens no more, and what's typed after that is there for whoever comes next; and one whose program is gone is gone.
+#[test]
+fn a_wait_thats_called_off_takes_nobodys_words() {
+    use std::io::Write as _;
+    let dir = temp_dir("studio-off");
+    let c = ctx(dir.clone());
+    let (studio, _, _door) = a_studio(&dir);
+    let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut asks = std::net::TcpStream::connect(at.local_addr().unwrap()).unwrap();
+    let (hears, _) = at.accept().unwrap();
+    let mut answers = std::io::BufReader::new(asks.try_clone().unwrap());
+    let (c2, out) = (c.clone(), hears.try_clone().unwrap());
+    let served = std::thread::spawn(move || serve(&c2, std::io::BufReader::new(hears), out));
+    let mut say = |v: Value| writeln!(asks, "{v}").unwrap();
+    let tool = |id: i64, name: &str| json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": name, "arguments": {} } });
+    let mut next = || {
+        let mut l = String::new();
+        answers.read_line(&mut l).unwrap();
+        serde_json::from_str::<Value>(&l).unwrap()
+    };
+    let listens = || studio.listens.load(std::sync::atomic::Ordering::SeqCst);
+    say(tool(1, "studio_open"));
+    assert_eq!(next()["id"], 1);
+    say(tool(2, "studio_listen"));
+    wait_for("it to listen", 10, listens);
+    let t = std::time::Instant::now();
+    say(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 2, "reason": "stopped" } }));
+    wait_for("it to have stopped", 10, || !listens());
+    assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    studio.words.lock().unwrap().push("Make it blue".into());
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(studio.words.lock().unwrap().len(), 1, "nobody's taken it");
+    // (The one that was called off isn't answered: what comes next is the next one's.)
+    say(tool(3, "studio_listen"));
+    let r = next();
+    assert_eq!(r["id"], 3);
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("Make it blue"), "{r}");
+    // Called off before it's begun: not begun at all.
+    say(json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": 4 } }));
+    say(tool(4, "studio_listen"));
+    say(json!({ "jsonrpc": "2.0", "id": 5, "method": "ping" }));
+    assert_eq!(next()["id"], 5);
+    // And its program gone, while it listens: it's over at once.
+    say(tool(6, "studio_listen"));
+    wait_for("it to listen again", 10, listens);
+    let t = std::time::Instant::now();
+    asks.shutdown(std::net::Shutdown::Write).unwrap();
+    wait_for("it to be over", 10, || served.is_finished());
+    assert!(t.elapsed() < Duration::from_secs(5) && !listens(), "{:?}", t.elapsed());
+    let _ = std::fs::remove_dir_all(dir);
 }

@@ -76,6 +76,9 @@ pub struct Now {
     /// There's a way back from what an AI last did; and one on again, once that's been gone.
     pub can_go_back: bool,
     pub can_go_on: bool,
+    /// As it was before what an AI's at now has been kept; and when one last changed something.
+    kept: bool,
+    did: Option<Instant>,
     around: Around,
     place: Place,
     /// How big the window has it.
@@ -120,8 +123,15 @@ fn hear(words: &Mutex<VecDeque<String>>, said: &Condvar, till: Instant, here: &d
     if !here() {
         return Heard::Gone;
     }
-    words.lock().pop_front().filter(|_| any).map_or(Heard::Nothing, Heard::Words)
+    // (One that comes just as the wait ends is heard the next time: it's not to be taken, and then left out.)
+    if !any {
+        return Heard::Nothing;
+    }
+    words.lock().pop_front().map_or(Heard::Nothing, Heard::Words)
 }
+
+/// What an AI does so long after what it did last is something else: as it is by then can be come back to.
+const ANOTHER: Duration = Duration::from_secs(300);
 
 impl Stage {
     /// (`about`: what's known of it, read before by whoever may wait for the disk.)
@@ -151,6 +161,8 @@ impl Stage {
                 started: 0,
                 can_go_back: false,
                 can_go_on: false,
+                kept: false,
+                did: None,
                 around,
                 place,
                 size: UNSEEN,
@@ -516,10 +528,26 @@ impl door::Studio for Through {
         self.0.upgrade().map(|s| s.now.lock().project.clone())
     }
 
+    /// (One that's told what to do in a window of its own never listens here, and what it did couldn't be undone. An outside reader, Dec 26.)
+    fn before(&self) {
+        let Ok(s) = self.stage() else { return };
+        let p = {
+            let mut n = s.now.lock();
+            if n.kept && n.did.is_none_or(|t| t.elapsed() < ANOTHER) {
+                return;
+            }
+            n.kept = true;
+            n.project.clone()
+        };
+        if let Err(e) = p.keep() {
+            tracing::warn!("the Studio couldn't keep a way back: {e:#}");
+        }
+    }
+
     fn changed(&self, did: &str) {
         let Ok(s) = self.stage() else { return };
         let mut n = s.now.lock();
-        n.changed = Some(Instant::now());
+        (n.changed, n.did) = (Some(Instant::now()), Some(Instant::now()));
         s.line(&mut n, Who::Did, did.to_string());
         n.turn += 1;
         s.ctx.request_repaint_after(SETTLED);
@@ -600,6 +628,10 @@ impl door::Studio for Through {
 
     fn listen(&self, most: Duration, here: &dyn Fn() -> bool) -> Option<String> {
         let till = Instant::now() + most;
+        // (What it was at is done.)
+        if let Ok(s) = self.stage() {
+            s.now.lock().kept = false;
+        }
         loop {
             let s = self.stage().ok()?;
             // (A little at a time: the window may let go of the project meanwhile.)
@@ -612,6 +644,7 @@ impl door::Studio for Through {
                             n.about.unheard.remove(i);
                             s.keep_about(&n);
                         }
+                        (n.kept, n.did) = (true, None);
                         n.project.clone()
                     };
                     // (As it is now, to come back to.)
@@ -689,6 +722,48 @@ mod tests {
         assert_eq!(hear(&words, &said, t + Duration::from_secs(5), &looks(true)), Heard::Words("and big".into()));
         assert!(t.elapsed() < Duration::from_secs(1), "{:?}", t.elapsed());
         says.join().unwrap();
+        // Said just as the wait ends, between one look and the next: it's there for the next one that listens. (It was taken, and told to nobody.)
+        let late = || {
+            words.lock().push_back("and round".to_string());
+            true
+        };
+        assert_eq!(hear(&words, &said, in_a_moment(), &late), Heard::Nothing);
+        assert_eq!(hear(&words, &said, in_a_moment(), &looks(true)), Heard::Words("and round".into()));
+    }
+
+    /// An AI that's told what to do in a window of its own never listens here: as it was before it began can be come back to all the same, in one step; and what it's told
+    /// here has a way back of its own.
+    #[test]
+    fn what_an_ai_does_can_be_undone_whether_it_listened_or_not() {
+        let d = std::env::temp_dir().join(format!("pyr-stage-before-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = pyr_engine::studio::start(&d, Sort::Skin, "Night", "Rae").unwrap();
+        let around = Around { me: running::Person { id: "a".into(), name: "Rae".into(), talking: false, host: true }, call: Vec::new(), theme: Vec::new() };
+        let s = Stage::open(&egui::Context::default(), p.clone(), p.about(), around, Place::default());
+        let its = Through(Arc::downgrade(&s));
+        let was = p.read("skin.json").unwrap();
+        let writes = |text: &str| {
+            door::Studio::before(&its);
+            p.write("skin.json", text.as_bytes()).unwrap();
+            door::Studio::changed(&its, "Changed skin.json");
+        };
+        writes("{ \"a\": 1 }");
+        writes("{ \"a\": 2 }");
+        assert_eq!(p.ways_back().len(), 1, "one step for all it did");
+        assert!(p.back().unwrap());
+        assert_eq!(p.read("skin.json").unwrap(), was);
+        // Told something here, there's a way back to how it was then; and what it does after that, once it's listened again, has another.
+        s.tell("make it blue");
+        assert_eq!(door::Studio::listen(&its, Duration::from_secs(5), &|| true).as_deref(), Some("make it blue"));
+        let n = p.ways_back().len();
+        writes("{ \"a\": 3 }");
+        assert_eq!(p.ways_back().len(), n);
+        assert_eq!(door::Studio::listen(&its, Duration::from_millis(20), &|| true), None);
+        writes("{ \"a\": 4 }");
+        assert!(p.back().unwrap());
+        assert_eq!(p.read("skin.json").unwrap(), b"{ \"a\": 3 }");
+        drop(s);
+        let _ = std::fs::remove_dir_all(d);
     }
 
     #[test]

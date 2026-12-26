@@ -81,8 +81,8 @@ struct Back {
     opened: Option<Result<(Project, About), String>>,
     /// Of which project, which file, as of when, and what's in it.
     text: Option<(String, String, u64, Result<String, String>)>,
-    /// The file that couldn't be written, and what was to be in it.
-    unwritten: Option<(String, String)>,
+    /// The files that couldn't be written: of which project, and what was to be in them.
+    unwritten: Vec<(String, String, String)>,
     /// What was to be sent in couldn't be got ready, and why.
     unsent: Option<String>,
     ais: Option<Vec<ais::Ai>>,
@@ -107,6 +107,8 @@ pub struct Studio {
     pub naming: Option<(Sort, String)>,
     pub side: Side,
     pub open: Option<Open>,
+    /// What was typed in a file that couldn't be written, and isn't the one that's open: by its project and its name, for when it's opened again.
+    left: HashMap<(String, String), String>,
     asked_for: Option<(String, u64)>,
     /// What's being typed for the AI; for a plugin that's being tried, too. (And what was, in projects that were left with it: it's theirs.)
     pub talk: String,
@@ -161,6 +163,7 @@ impl Studio {
             naming: None,
             side: Side::default(),
             open: None,
+            left: HashMap::new(),
             asked_for: None,
             talk: String::new(),
             talks: HashMap::new(),
@@ -363,17 +366,35 @@ impl Studio {
             last::done(TYPED);
             return;
         }
-        o.was = o.text.clone();
+        let before = std::mem::replace(&mut o.was, o.text.clone());
         let (path, text, back, hand) = (o.path.clone(), o.text.clone(), self.back.clone(), o.hand);
         s.change(move |p| {
+            // (An AI may have written in it while it was typed in. What the person has before them is what goes there, and what it wrote can be come back to.)
+            let others = !before.is_empty() && p.read(&path).is_ok_and(|now| now != before.as_bytes() && now != text.as_bytes());
+            if others && p.keep().is_ok() {
+                back.lock().toasts.push((format!("{path} had been changed while you typed. It has what you typed now: Undo, under Say it, has it as it was."), false));
+            }
             let r = p.write(&path, text.as_bytes());
             match r {
                 // (Now it's there, and not when it was given to the thread for it, which may be at something long. What couldn't be is tried once more as Pyr goes.)
                 Ok(()) => last::written(TYPED, hand),
-                Err(_) => back.lock().unwritten = Some((path, text)),
+                Err(_) => back.lock().unwritten.push((p.id.clone(), path, text)),
             }
             r
         });
+    }
+
+    /// What's typed in the open file and isn't on the disk is put by, for when it's opened again: another takes its place in the window.
+    fn put_by(&mut self) {
+        let Some(id) = self.stage.as_ref().map(|s| s.now().project.id.clone()) else { return };
+        if let Some(o) = self.open.take_if(|o| o.typed.is_some() || o.kept) {
+            self.leave(id, o.path, o.text);
+        }
+    }
+
+    fn leave(&mut self, id: String, path: String, text: String) {
+        self.toasts.push((format!("What you typed in {path} couldn't be written. It's kept: open {path} again, and it's there."), true));
+        self.left.insert((id, path), text);
     }
 
     /// Looks for the AIs that are here.
@@ -452,32 +473,38 @@ impl Studio {
         {
             self.came = Some((s.project.id, Err(why)));
         }
-        if let Some((path, text)) = b.unwritten {
-            let idle = self.open.as_ref().is_none_or(|o| o.typed.is_none() && !o.kept);
-            match self.open.as_mut().filter(|o| o.path == path) {
+        for (id, path, text) in b.unwritten {
+            let here = self.stage.as_ref().is_some_and(|s| s.now().project.id == id);
+            match self.open.as_mut().filter(|o| here && o.path == path) {
                 // (It's in the window alone: it's written with whatever's typed next, or as the project's closed.)
                 Some(o) => (o.was, o.kept) = (String::new(), true),
-                // (Another file's open by now, with nothing typed in it: this one's shown again, or what was typed in it is gone.)
-                None if self.stage.is_some() && idle => {
-                    self.side = Side::Code;
-                    self.open = Some(Open { path, text, was: String::new(), turn: 0, typed: None, kept: true, hand: 0 });
-                }
-                None => {}
+                // (Another file's open by now, or another project.)
+                None => self.leave(id, path, text),
             }
         }
         // (It may have been asked for by the one that was open before.)
         let its = self.stage.as_ref().map(|s| s.now().project.id.clone());
-        if let Some((_, path, turn, r)) = b.text.filter(|t| its.as_ref() == Some(&t.0)) {
+        if let Some((id, path, turn, r)) = b.text.filter(|t| its.as_ref() == Some(&t.0)) {
             match r {
                 Ok(text) => {
                     // (What's been typed meanwhile isn't written over by what was there before, and nor is what couldn't be written.)
                     let typing = self.open.as_ref().is_some_and(|o| o.path == path && (o.typed.is_some() || o.kept));
                     if !typing {
-                        self.open = Some(Open { path, was: text.clone(), text, turn, typed: None, kept: false, hand: 0 });
+                        self.put_by();
+                        self.open = Some(match self.left.remove(&(id, path.clone())) {
+                            Some(mine) if mine != text => Open { path, was: String::new(), text: mine, turn, typed: None, kept: true, hand: 0 },
+                            _ => Open { path, was: text.clone(), text, turn, typed: None, kept: false, hand: 0 },
+                        });
                     }
                 }
                 Err(e) => {
-                    self.open = None;
+                    // (Another that's open stays.)
+                    if self.open.as_ref().is_none_or(|o| o.path == path) {
+                        self.put_by();
+                        self.open = None;
+                    } else {
+                        self.asked_for = None;
+                    }
                     self.toasts.push((e, true));
                 }
             }
@@ -495,7 +522,8 @@ impl Studio {
             match o.typed {
                 Some(t) if t.elapsed() >= Duration::from_millis(500) => self.write_open(),
                 Some(t) => ctx.request_repaint_after(Duration::from_millis(500) - t.elapsed()),
-                None if !o.kept && o.turn != s.now().turn => {
+                // (Not with another on its way: this one, read again, was opened over the one that had just been clicked.)
+                None if !o.kept && o.turn != s.now().turn && self.asked_for.as_ref().is_none_or(|a| a.0 == o.path) => {
                     let path = o.path.clone();
                     self.read(ctx, &path);
                 }
@@ -634,6 +662,11 @@ mod tests {
             s.sent(st, &mut Vec::new());
             assert!(s.sends() && s.came.is_none());
         };
+        // One that can't even be got ready says why, and it's over.
+        (s.sending, s.came) = (Some(Sending { project: p.clone(), before: None }), None);
+        s.back.lock().unsent = Some("it isn't right".into());
+        s.step(&egui::Context::default(), None, false);
+        assert_eq!((s.came.take(), s.sends()), (Some((p.id.clone(), Err("it isn't right".into()))), false));
         sends(&mut s, &st);
         (st.plugin_send, st.plugin_sends_done) = (BugSend::Failed { not_collecting: false, message: "no line".into() }, 1);
         s.sent(&st, &mut acts);
@@ -646,6 +679,67 @@ mod tests {
         assert_eq!((s.came.clone(), s.sent.get(&p.id)), (Some((p.id.clone(), Ok(()))), Some(&41)));
         soon("it's noted", || p.about().sent.last().is_some_and(|n| n.number == 41));
         assert_eq!(acts.len(), 1, "and how it stands is asked for");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// What's typed in a file that can't be written isn't lost for whatever's opened next: another file, or another project. It's there as that file's opened again. And what's
+    /// typed over what an AI has written meanwhile leaves a way back to that.
+    #[test]
+    fn whats_typed_and_cant_be_written_is_there_again() {
+        let (mut s, d) = studio("left");
+        let p = pyr_engine::studio::start(&d, Sort::App, "Night", "Rae").unwrap();
+        let q = pyr_engine::studio::start(&d, Sort::App, "Day", "Rae").unwrap();
+        // (Put in by hand, with a name no file of an app's can have: it can be read, and never written.)
+        std::fs::write(p.dir.join("my game.js"), "let a = 1").unwrap();
+        let ctx = egui::Context::default();
+        let around = Around { me: Person { id: "a".into(), name: "Rae".into(), talking: false, host: true }, call: Vec::new(), theme: Vec::new() };
+        let opens = |s: &mut Studio, p: &Project| {
+            s.close();
+            s.stage = Some(Stage::open(&ctx, p.clone(), p.about(), around.clone(), Place::default()));
+        };
+        let till = |s: &mut Studio, what: &str, f: &dyn Fn(&Studio) -> bool| {
+            soon(what, || {
+                s.step(&ctx, None, false);
+                f(s)
+            })
+        };
+        let types = |s: &mut Studio, text: &str| {
+            let o = s.open.as_mut().unwrap();
+            (o.text, o.typed) = (text.into(), Some(Instant::now()));
+        };
+        let at = |s: &Studio, path: &str| s.open.as_ref().is_some_and(|o| o.path == path);
+        opens(&mut s, &p);
+        s.read(&ctx, "my game.js");
+        till(&mut s, "it's open", &|s| at(s, "my game.js"));
+        types(&mut s, "let a = 1 // all evening");
+        // On to another file, as the window does it.
+        s.write_open();
+        s.read(&ctx, "index.html");
+        till(&mut s, "the other's open, and it's said", &|s| at(s, "index.html") && !s.left.is_empty());
+        assert!(s.toasts.iter().any(|t| t.1 && t.0.contains("What you typed in my game.js couldn't be written")), "{:?}", s.toasts);
+        s.read(&ctx, "my game.js");
+        till(&mut s, "it's there again", &|s| s.open.as_ref().is_some_and(|o| o.path == "my game.js" && o.text.ends_with("all evening") && o.kept));
+        // On to another project: it's this one's, and there as it's come back to; and nothing of it is in the other.
+        opens(&mut s, &q);
+        s.read(&ctx, "index.html");
+        till(&mut s, "the other project's", &|s| at(s, "index.html") && s.left.contains_key(&(p.id.clone(), "my game.js".into())));
+        assert!(!s.open.as_ref().unwrap().kept);
+        opens(&mut s, &p);
+        s.read(&ctx, "my game.js");
+        till(&mut s, "still there", &|s| s.open.as_ref().is_some_and(|o| o.path == "my game.js" && o.text.ends_with("all evening")));
+        assert!(s.left.is_empty());
+        // Typed in while an AI writes in it: what's typed goes there, and Undo has what the AI wrote.
+        opens(&mut s, &q);
+        s.read(&ctx, "index.html");
+        till(&mut s, "it's open again", &|s| at(s, "index.html"));
+        let mine = format!("{}<!-- mine -->", s.open.as_ref().unwrap().text);
+        types(&mut s, &mine);
+        q.write("index.html", b"<p>an AI's").unwrap();
+        s.write_open();
+        soon("it's written", || q.read("index.html").is_ok_and(|b| b == mine.as_bytes()));
+        till(&mut s, "it's said", &|s| s.toasts.iter().any(|t| t.0.contains("changed while you typed")));
+        assert!(q.back().unwrap());
+        assert_eq!(q.read("index.html").unwrap(), b"<p>an AI's");
         let _ = std::fs::remove_dir_all(d);
     }
 

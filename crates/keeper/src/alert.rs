@@ -50,7 +50,7 @@ pub fn trouble(e: &anyhow::Error) -> Option<Trouble> {
     if !m.contains("the claude api said") {
         return None;
     }
-    if m.contains("credit balance") || m.contains("402") {
+    if m.contains("credit balance") || m.contains("usage limit") || m.contains("spend limit") || m.contains("402") {
         Some(Trouble::Credits)
     } else if m.contains("401") || m.contains("403") || m.contains("authentication") || m.contains("api key") {
         Some(Trouble::Key)

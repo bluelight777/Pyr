@@ -22,7 +22,7 @@ mod chat;
 mod studio;
 mod tools;
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -121,14 +121,34 @@ fn main() -> Result<()> {
             }
         })?;
     }
-    let stdin = std::io::stdin();
-    serve(&ctx, stdin.lock(), std::io::stdout())
+    serve(&ctx, BufReader::new(std::io::stdin()), std::io::stdout())
 }
 
-/// Answers requests, one JSON-RPC message per line, until the input ends (Claude closed).
-pub fn serve(ctx: &tools::Ctx, input: impl BufRead, mut output: impl Write) -> Result<()> {
-    for line in input.lines() {
-        let line = line?;
+/// Which request a message calls off.
+fn called_off(line: &str) -> Option<Value> {
+    let m: Value = serde_json::from_str(line).ok().filter(|_| line.contains("notifications/cancelled"))?;
+    (m.get("method")?.as_str()? == "notifications/cancelled").then(|| m.get("params")?.get("requestId").cloned())?
+}
+
+/// Answers requests, one JSON-RPC message per line, until the input ends (Claude closed). They're read as they come and done one after another: one that waits for the
+/// person can be called off meanwhile.
+pub fn serve(ctx: &Arc<tools::Ctx>, input: impl BufRead + Send + 'static, mut output: impl Write) -> Result<()> {
+    let (to, lines) = std::sync::mpsc::channel::<String>();
+    let reads = ctx.clone();
+    std::thread::Builder::new().name("asked".into()).spawn(move || {
+        for line in input.lines() {
+            let Ok(line) = line else { break };
+            if let Some(id) = called_off(&line) {
+                reads.calls.call_off(Some(&id));
+            }
+            if to.send(line).is_err() {
+                return;
+            }
+        }
+        // (Nobody asks any more: what's waited for is waited for no longer.)
+        reads.calls.call_off(None);
+    })?;
+    for line in lines {
         if line.trim().is_empty() {
             continue;
         }
@@ -153,6 +173,9 @@ pub fn serve(ctx: &tools::Ctx, input: impl BufRead, mut output: impl Write) -> R
 pub fn answer(ctx: &tools::Ctx, msg: &Value) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str)?;
     let id = msg.get("id").cloned()?;
+    if !ctx.calls.begin(Some(&id)) {
+        return None;
+    }
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
     // A request that says its version is the stateless kind (if it's one this speaks).
     let asked = params.get("_meta").and_then(|m| m.get(VERSION_KEY)).and_then(Value::as_str);
@@ -210,6 +233,12 @@ pub fn answer(ctx: &tools::Ctx, msg: &Value) -> Option<Value> {
         }
         _ => Err((-32601, format!("Method not found: {method}"))),
     };
+    // (One that's been called off isn't answered.)
+    let off = ctx.calls.called_off();
+    ctx.calls.begin(None);
+    if off {
+        return None;
+    }
     Some(match result {
         Ok(mut r) => {
             if modern {

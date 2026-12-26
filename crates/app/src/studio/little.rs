@@ -466,9 +466,9 @@ fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, 
                 if k > 0.0 {
                     ui.painter().rect_filled(Rect::from_min_size(r.min, vec2((r.width() * k).max(8.0), r.height())), theme::r(7), theme::mix(theme::ELEV2(), theme::EMBER(), 0.55));
                 }
-                ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, label, theme::font(14.0), theme::TEXT());
                 let n = if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value:.1}") };
-                ui.painter().text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, n, theme::bold_font(14.0), theme::TEXT());
+                let n = ui.painter().text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, n, theme::bold_font(14.0), theme::TEXT());
+                crate::emoji::paint_text(ui.painter(), pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, label, theme::font(14.0), theme::TEXT(), Some((n.left() - r.left() - 18.0).max(20.0)));
             }
             Widget::Unknown => {}
         }

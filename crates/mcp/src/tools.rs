@@ -22,7 +22,86 @@ pub struct Ctx {
     bot: std::sync::Mutex<Option<std::sync::Arc<pyr_engine::Engine>>>,
     /// The line to Pyr's Studio, while it's open, and the AI's own program, as it says.
     pub studio: std::sync::Mutex<Option<pyr_engine::studio::door::Line>>,
+    /// The project there it was last told of (its id): what it asks for is for that one, whichever the person has opened since.
+    pub told: std::sync::Mutex<Option<String>>,
+    pub calls: Calls,
     who: std::sync::Mutex<String>,
+}
+
+/// What it's at, so that it can be called off: the AI was stopped, or its program is gone. (What the person typed in the Studio then went to a call nobody waited for
+/// any more, and was never seen again. An outside reader, Dec 26.)
+#[derive(Default)]
+pub struct Calls(std::sync::Mutex<At>);
+
+#[derive(Default)]
+struct At {
+    now: Option<Value>,
+    /// It was called off.
+    off: bool,
+    /// Those that were called off before they'd begun.
+    before: Vec<Value>,
+    /// Nobody asks any more.
+    over: bool,
+    /// The line to the Studio it's asking on, and whether it's the person that's waited for there.
+    line: Option<std::net::TcpStream>,
+    waits: bool,
+}
+
+impl Calls {
+    fn at(&self) -> std::sync::MutexGuard<'_, At> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Begins with this one; false if it's been called off already.
+    pub fn begin(&self, id: Option<&Value>) -> bool {
+        let mut a = self.at();
+        let off = id.is_some_and(|id| a.before.iter().any(|b| b == id));
+        a.before.retain(|b| Some(b) != id);
+        (a.now, a.off, a.line, a.waits) = (id.cloned(), off, None, false);
+        !off
+    }
+
+    /// It asks on this line now (`waits`: for the person). False: it's been called off, and there's nothing to wait for.
+    pub fn asks(&self, line: Option<std::net::TcpStream>, waits: bool) -> bool {
+        let mut a = self.at();
+        (a.line, a.waits) = (line, waits);
+        !a.stopped()
+    }
+
+    /// Whether what it waited for is waited for no longer.
+    pub fn stopped(&self) -> bool {
+        self.at().stopped()
+    }
+
+    /// Whether there's nobody to answer.
+    pub fn called_off(&self) -> bool {
+        self.at().off
+    }
+
+    /// Whoever asked for `id` doesn't want it any more (none: nor anything else).
+    pub fn call_off(&self, id: Option<&Value>) {
+        let mut a = self.at();
+        match id {
+            None => a.over = true,
+            Some(id) if a.now.as_ref() == Some(id) => a.off = true,
+            Some(id) => {
+                if a.before.len() < 100 {
+                    a.before.push(id.clone());
+                }
+                return;
+            }
+        }
+        // (What's written or read is done in a moment: only a wait is cut short.)
+        if let Some(l) = a.line.take().filter(|_| a.waits) {
+            let _ = l.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+impl At {
+    fn stopped(&self) -> bool {
+        self.waits && (self.off || self.over)
+    }
 }
 
 /// What an AI's program is called by people, from what it calls itself.
@@ -58,7 +137,7 @@ impl Ctx {
 
     pub fn with_server(config_dir: PathBuf, server: Option<(String, u16, [u8; 32])>) -> Result<Ctx> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("pyr-mcp-net").enable_all().build()?;
-        Ok(Ctx { config_dir, rt, endpoints: Default::default(), server, bot: Default::default(), studio: Default::default(), who: Default::default() })
+        Ok(Ctx { config_dir, rt, endpoints: Default::default(), server, bot: Default::default(), studio: Default::default(), told: Default::default(), calls: Default::default(), who: Default::default() })
     }
 
     /// Where Claude keeps its own identity and settings as a bot ([`pyr_engine::claude_dir`]).

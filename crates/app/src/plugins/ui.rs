@@ -1588,7 +1588,7 @@ impl PyrApp {
             false,
         );
         ui.add_space(8.0);
-        let list: Vec<SubmissionEntry> = st.submissions.get(key).cloned().unwrap_or_default().into_iter().filter(|e| (e.kind == pyr_proto::control::SKIN_KIND) == skins).collect();
+        let list: Vec<&SubmissionEntry> = st.submissions.get(key).into_iter().flatten().filter(|e| (e.kind == pyr_proto::control::SKIN_KIND) == skins).collect();
         let tabs = [(0u8, SubmissionStatus::New, "New"), (1, SubmissionStatus::Approved, "Approved"), (2, SubmissionStatus::Listed, "Listed"), (3, SubmissionStatus::Rejected, "Rejected")];
         ui.horizontal(|ui| {
             for (i, status, label) in tabs {
@@ -1602,7 +1602,7 @@ impl PyrApp {
         let status = tabs.iter().find(|t| t.0 == *filter).map(|t| t.1).unwrap_or_default();
         let room = (crate::dialogs::dialog_room(ui.ctx(), None) - 190.0).clamp(160.0, 560.0);
         egui::ScrollArea::vertical().max_height(room).auto_shrink([false, false]).show(ui, |ui| {
-            let shown: Vec<&SubmissionEntry> = list.iter().filter(|e| e.status == status).collect();
+            let shown: Vec<&SubmissionEntry> = list.iter().copied().filter(|e| e.status == status).collect();
             if shown.is_empty() {
                 ui.label(RichText::new("None here.").color(theme::MUTED()));
             }
@@ -1617,7 +1617,14 @@ impl PyrApp {
     fn submission_card(&mut self, ui: &mut egui::Ui, st: &AppState, key: &str, e: &SubmissionEntry, open_file: &mut Option<(i64, String)>, acts: &mut Vec<Act>) {
         let skin = e.kind == pyr_proto::control::SKIN_KIND;
         let made = What::of_sent(&e.kind);
-        let files = st.submission_files.get(&(key.to_string(), e.id)).cloned();
+        let files = st.submission_files.get(&(key.to_string(), e.id));
+        let look = files.map(|f| {
+            let its = (key.to_string(), e.id, f.len());
+            if self.plugins.sent_looks.len() > 60 && !self.plugins.sent_looks.contains_key(&its) {
+                self.plugins.sent_looks.clear();
+            }
+            self.plugins.sent_looks.entry(its).or_insert_with(|| std::sync::Arc::new(super::SentLook::of(&e.kind, f))).clone()
+        });
         egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(10).inner_margin(12).show(ui, |ui| {
             card_visuals(ui);
             ui.set_width(ui.available_width());
@@ -1642,24 +1649,18 @@ impl PyrApp {
             ui.label(RichText::new(signed).size(12.5).color(theme::DIM()));
             ui.add(egui::Label::new(RichText::new(&e.summary).color(theme::BODY())).wrap().selectable(true));
             // What something made in the Studio looks like and can do, once its files are here.
-            if let (Some(what), Some(files)) = (made, &files) {
-                self.sent_made(ui, key, e.id, what, files);
+            if let (Some(what), Some(look)) = (made, &look) {
+                self.sent_made(ui, key, e.id, what, look);
             }
             // A skin's picture and what it changes, once its files are here.
             if skin {
-                if let Some(files) = &files {
-                    let file = |p: &str| files.iter().find(|f| f.path == p).and_then(|f| pyr_proto::b64::decode(&f.data).ok());
-                    let manifest = file(pyr_proto::skin::MANIFEST).and_then(|b| serde_json::from_slice::<pyr_proto::skin::Manifest>(&b).ok());
-                    let picture = ["preview.png", "preview.jpg", "preview.webp"].into_iter().find_map(|p| file(p).map(|b| (p.to_string(), b))).or_else(|| {
-                        let bg = manifest.as_ref()?.background.as_ref()?.file.clone();
-                        file(&bg).map(|b| (bg, b))
-                    });
+                if let Some(look) = &look {
                     ui.add_space(6.0);
                     ui.horizontal_top(|ui| {
-                        if let Some((path, bytes)) = picture {
+                        if let Some((path, bytes)) = look.picture.clone() {
                             let (r, _) = ui.allocate_exact_size(vec2(224.0, 126.0), Sense::hover());
                             let img_key = format!("sub-picture:{key}:{}:{path}", e.id);
-                            match self.images.get(ui.ctx(), &img_key, Some(std::sync::Arc::new(bytes)), 512).frame(0.0) {
+                            match self.images.get(ui.ctx(), &img_key, Some(bytes), 512).frame(0.0) {
                                 Some((tex, ts)) => {
                                     let uv = cover_uv(ts, r.size());
                                     ui.painter().add(egui::epaint::RectShape::filled(r, crate::theme::r(8), Color32::WHITE).with_texture(tex, uv));
@@ -1670,7 +1671,7 @@ impl PyrApp {
                             }
                             ui.add_space(8.0);
                         }
-                        ui.vertical(|ui| match &manifest {
+                        ui.vertical(|ui| match &look.skin {
                             Some(m) => skin_summary(ui, m),
                             None => {
                                 ui.label(RichText::new("Its skin.json can't be read.").color(theme::LIVE()));
@@ -1748,22 +1749,27 @@ impl PyrApp {
                     }
                 }
             });
-            if let Some(files) = &files {
+            if let Some(files) = files {
                 ui.add_space(6.0);
                 for f in files {
                     let selected = open_file.as_ref().is_some_and(|(id, p)| *id == e.id && *p == f.path);
-                    let bytes = pyr_proto::b64::decode(&f.data).unwrap_or_default();
-                    if ui.add(egui::Button::selectable(selected, RichText::new(format!("{}  ({})", f.path, size_text(bytes.len() as u64))).font(theme::mono(12.0)))).clicked() {
+                    // (As many as its letters say: four for each three.)
+                    if ui.add(egui::Button::selectable(selected, RichText::new(format!("{}  ({})", f.path, size_text(f.data.len() as u64 * 3 / 4))).font(theme::mono(12.0)))).clicked() {
                         *open_file = if selected { None } else { Some((e.id, f.path.clone())) };
                     }
                     if !selected {
                         continue;
                     }
+                    let its = (key.to_string(), e.id, f.path.clone());
+                    if self.plugins.sent_file.as_ref().is_none_or(|(i, _)| *i != its) {
+                        self.plugins.sent_file = Some((its, std::sync::Arc::new(pyr_proto::b64::decode(&f.data).unwrap_or_default())));
+                    }
+                    let bytes = self.plugins.sent_file.as_ref().map(|(_, b)| b.clone()).unwrap_or_default();
                     if pyr_proto::control::sniff_image(&bytes).is_some() {
                         let side = ui.available_width().min(560.0);
                         let (r, _) = ui.allocate_exact_size(vec2(side, side * 9.0 / 16.0), Sense::hover());
                         let img_key = format!("sub-file:{key}:{}:{}", e.id, f.path);
-                        if let Some((tex, ts)) = self.images.get(ui.ctx(), &img_key, Some(std::sync::Arc::new(bytes)), 1024).frame(0.0) {
+                        if let Some((tex, ts)) = self.images.get(ui.ctx(), &img_key, Some(bytes), 1024).frame(0.0) {
                             // The whole picture, fitted in.
                             let scale = (r.width() / ts.x).min(r.height() / ts.y);
                             let shown = Rect::from_center_size(r.center(), ts * scale);
@@ -1776,7 +1782,7 @@ impl PyrApp {
                     } else if bytes.starts_with(pyr_proto::sound::MAGIC) {
                         "(a sound)".to_string()
                     } else {
-                        match String::from_utf8(bytes) {
+                        match std::str::from_utf8(&bytes) {
                             Ok(t) => t.lines().take(400).collect::<Vec<_>>().join("\n"),
                             Err(_) => "(not text)".to_string(),
                         }
@@ -1793,24 +1799,21 @@ impl PyrApp {
 }
 
 impl PyrApp {
-    /// What one that was made in the Studio and sent in looks like, and what it can do (its files looked over).
-    fn sent_made(&mut self, ui: &mut egui::Ui, key: &str, id: i64, what: What, files: &[pyr_proto::control::SourceFile]) {
-        // (Made out of its files once: a cover of five megabytes was decoded for every frame it was on the screen.)
-        let its = (key.to_string(), id, files.len());
-        if self.plugins.sent_look.as_ref().is_none_or(|l| l.0 != its) {
-            let file = |p: &str| files.iter().find(|f| !p.is_empty() && f.path == p).and_then(|f| pyr_proto::b64::decode(&f.data).ok());
-            let m = file(what.manifest()).and_then(|b| serde_json::from_slice::<pyr_proto::made::Manifest>(&b).ok());
-            let picture = m.as_ref().and_then(|m| [&m.cover, &m.icon].into_iter().find_map(|p| file(p).map(|b| (p.clone(), std::sync::Arc::new(b)))));
-            self.plugins.sent_look = Some((its, m, picture));
-        }
-        let (m, picture) = self.plugins.sent_look.as_ref().map(|l| (l.1.clone(), l.2.clone())).unwrap_or_default();
-        let Some(m) = m else {
+    /// What one that was made in the Studio and sent in looks like, and what it can do.
+    fn sent_made(&mut self, ui: &mut egui::Ui, key: &str, id: i64, what: What, look: &super::SentLook) {
+        let Some(m) = &look.made else {
             ui.label(RichText::new(format!("Its {} can't be read.", what.manifest())).color(theme::LIVE()));
             return;
         };
         ui.add_space(6.0);
         ui.horizontal_top(|ui| {
-            if let Some((path, bytes)) = picture {
+            if look.picture.is_none() && pyr_proto::made::ICONS.contains(&m.icon.as_str()) {
+                let (r, _) = ui.allocate_exact_size(vec2(56.0, 56.0), Sense::hover());
+                ui.painter().rect_filled(r, crate::theme::r(12), theme::mix(theme::ELEV2(), theme::EMBER(), 0.22));
+                crate::studio::little::icon(ui.painter(), r.shrink(15.0), &m.icon, theme::EMBER2());
+                ui.add_space(8.0);
+            }
+            if let Some((path, bytes)) = look.picture.clone() {
                 let wide = path == m.cover;
                 let (r, _) = ui.allocate_exact_size(if wide { vec2(224.0, 126.0) } else { vec2(96.0, 96.0) }, Sense::hover());
                 let img_key = format!("sub-picture:{key}:{id}:{path}");
