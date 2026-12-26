@@ -217,10 +217,11 @@ impl Inside {
     /// Someone at the door: the word first, then whatever they ask, till they go.
     fn guest(&self, s: TcpStream) -> Result<()> {
         s.set_write_timeout(Some(Duration::from_secs(20)))?;
-        // (Who doesn't say the word soon has no business here.)
-        s.set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut out = s.try_clone()?;
         let mut from = BufReader::new(s.try_clone()?);
+        // (Who doesn't say the word soon has no business here. It's asked of the very half that reads: on Windows each has a time of its own, and with this one's never
+        // taken back, an AI that thought for five seconds was let go of. It came in again, and was "here", with "Start" beside it, for all the minutes it was at work.)
+        from.get_ref().set_read_timeout(Some(Duration::from_secs(5)))?;
         let mut line = String::new();
         (&mut from).take(4096).read_line(&mut line)?;
         let hello: Value = serde_json::from_str(&line).unwrap_or_default();
@@ -230,7 +231,7 @@ impl Inside {
         }
         let who: String = hello.get("who").and_then(Value::as_str).unwrap_or_default().chars().filter(|c| !c.is_control()).take(40).collect();
         let who = if who.trim().is_empty() { "An AI".to_string() } else { who.trim().to_string() };
-        s.set_read_timeout(None)?;
+        from.get_ref().set_read_timeout(None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.lines.lock().push((id, s));
         self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false });
@@ -628,6 +629,23 @@ mod tests {
         assert!(l.ask(json!({ "op": "open" })).unwrap_err().to_string().contains("No project is open"));
         drop(door);
         assert!(l.ask(json!({ "op": "open" })).is_err() && !file(&c).exists() && Line::to(&c, "Claude").is_none());
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// It thinks before it does anything, for minutes when it's a whole game: it's the same line all along, and it's seen to be at work.
+    #[test]
+    fn one_that_thinks_for_a_while_is_still_at_work() {
+        let (c, f, _say) = there("thinks");
+        let door = Door::open(&c, f, || {}).unwrap();
+        let mut l = Line::to(&c, "Claude").unwrap();
+        l.ask(json!({ "op": "open" })).unwrap();
+        let its = door.guests()[0].id;
+        std::thread::sleep(Duration::from_millis(5600));
+        assert!(!l.gone(), "it was let go of");
+        let g = door.guests();
+        assert!(g.len() == 1 && g[0].id == its && g[0].works && !g[0].listens, "{g:?}");
+        l.ask(json!({ "op": "say", "text": "There it is." })).unwrap();
+        drop((l, door));
         let _ = std::fs::remove_dir_all(c);
     }
 
