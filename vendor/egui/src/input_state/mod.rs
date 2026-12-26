@@ -722,6 +722,11 @@ impl InputState {
     /// [`Self::consume_key`] will remove events from the vec, meaning those key presses wouldn't
     /// cause a repaint.
     pub(crate) fn wants_repaint_after(&self) -> Option<Duration> {
+        // (Pyr) The pointer only went over things: see `Self::settles_after`.
+        if self.only_hovered() {
+            return Some(self.settles_after());
+        }
+
         if self.pointer.wants_repaint()
             || self.unprocessed_scroll_delta.abs().max_elem() > 0.2
             || self.unprocessed_scroll_delta_for_zoom.abs() > 0.2
@@ -745,6 +750,28 @@ impl InputState {
         }
 
         None
+    }
+
+    /// (Pyr) All that's new is where the pointer is, with no button down and nothing scrolling.
+    fn only_hovered(&self) -> bool {
+        !self.events.is_empty()
+            && self
+                .events
+                .iter()
+                .all(|e| matches!(e, Event::PointerMoved(_) | Event::MouseMoved(_)))
+            && !self.pointer.any_down()
+            && !self.any_touches()
+            && self.unprocessed_scroll_delta.abs().max_elem() <= 0.2
+            && self.unprocessed_scroll_delta_for_zoom.abs() <= 0.2
+    }
+
+    /// (Pyr) How long after the pointer moved on there's another pass, for what came up under it. (It was
+    /// two more at once, and the mouse has moved again by then: they never ended while it moved.)
+    ///
+    /// A frame's time is taken off what's asked for (`Context::request_repaint_after`), so it's added.
+    pub(crate) fn settles_after(&self) -> Duration {
+        Duration::from_millis(16)
+            + Duration::try_from_secs_f32(self.predicted_dt).unwrap_or_default()
     }
 
     /// Count presses of a key. If non-zero, the presses are consumed, so that this will only return non-zero once.

@@ -118,6 +118,9 @@ mod eframes_redraws;
 #[cfg(test)]
 #[path = "../../../vendor/eframe/src/native/away.rs"]
 mod eframes_away;
+/// (And that egui rests while the mouse only goes over the window: see vendor/egui/PYR.md.)
+#[cfg(test)]
+mod eguis_rest;
 mod update;
 // (0.16.7) Pyr in your home folder on Linux, updating itself without a password.
 #[cfg(target_os = "linux")]

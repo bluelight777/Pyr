@@ -361,7 +361,10 @@ impl Tooltip<'_> {
                     .input(|i| i.pointer.is_still() && i.smooth_scroll_delta == Vec2::ZERO)
                 {
                     // wait for mouse to stop
-                    response.ctx.request_repaint();
+                    // (Pyr: looked at again in a moment, not as often as the screen can show it.)
+                    response
+                        .ctx
+                        .request_repaint_after(response.ctx.input(|i| i.settles_after()));
                     return false;
                 }
             }

@@ -15,7 +15,9 @@
 //! - a window whose only news is new pictures on textures it's showing is painted again as it was,
 //!   without the app being run (see `again`);
 //! - a window being moved about isn't laid out for each step: it looks the same wherever it is. The app's
-//!   run once it rests (`moved`).
+//!   run once it rests (`moved`);
+//! - the pointer going over a window with no button down has it laid out sixty times a second at most, not
+//!   for each move (`pointed`).
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -30,6 +32,8 @@ const UNSEEN: Duration = Duration::from_millis(250);
 const UNSEEN_SOON: Duration = Duration::from_millis(50);
 /// How long a window that's been moved is where it is before the app's run to know of it.
 const RESTED: Duration = Duration::from_millis(60);
+/// How long after the app was last run it's run for the pointer having moved on, no button down.
+const POINTED: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sight {
@@ -62,6 +66,8 @@ struct One {
     soon: bool,
     /// When it's rested where it was moved to, if it isn't moved again by then.
     rested_at: Option<Instant>,
+    /// When the app was last run and the window painted.
+    ran: Option<Instant>,
     /// When it's to be painted again as it is.
     again_at: Option<Instant>,
     /// What the redraw that was asked of winit is for, till it comes.
@@ -118,6 +124,15 @@ impl<Id: Copy + Eq + Hash> Redraws<Id> {
         self.windows.entry(id).or_default().rested_at = Some(now + RESTED);
     }
 
+    /// The pointer moved over this window, no button down: all there's to show is what it's over now. (A mouse
+    /// says so up to thousands of times a second, and each had the whole window laid out, as often as the
+    /// monitor could show it.) What comes meanwhile is seen to with it, and anything else that has the app run
+    /// has it run as soon as ever.
+    pub fn pointed(&mut self, id: Id, now: Instant) {
+        let one = self.windows.entry(id).or_default();
+        sooner(&mut one.run_at, one.ran.map_or(now, |t| now.max(t + POINTED)));
+    }
+
     /// This window's to be painted again as it is at `when`.
     pub fn again_at(&mut self, id: Id, when: Instant) {
         sooner(&mut self.windows.entry(id).or_default().again_at, when);
@@ -140,6 +155,7 @@ impl<Id: Copy + Eq + Hash> Redraws<Id> {
             (true, false) => Draw::Nothing,
             (false, false) => Draw::Again,
             (false, true) => {
+                one.ran = Some(now);
                 self.painted(id);
                 Draw::Run
             }
@@ -292,6 +308,33 @@ mod tests {
         assert_eq!(r.due(last + RESTED, |_| Seen).redraw, [W], "it's told where it is now");
         assert_eq!(r.came(W, Seen, last + RESTED), Draw::Run);
         assert_eq!(r.due(last + ms(500), |_| Seen), Due { redraw: vec![], run: vec![], wake: None }, "once");
+    }
+
+    /// The pointer going about over the window: seen to at once after a rest, then sixty times a second at most.
+    /// A click among it isn't kept waiting.
+    #[test]
+    fn the_pointer_going_about_is_seen_to_sixty_times_a_second() {
+        let start = Instant::now();
+        let mut r = painted(start);
+        let t = start + ms(500);
+        let mut runs = Vec::new();
+        // A tenth of a second of a gaming mouse.
+        for i in 0..100 {
+            let now = t + ms(i);
+            r.pointed(W, now);
+            if r.due(now, |_| Seen).redraw == [W] {
+                assert_eq!(r.came(W, Seen, now), Draw::Run);
+                runs.push(i);
+            }
+        }
+        assert_eq!(runs, [0, 16, 32, 48, 64, 80, 96]);
+        // Where it stopped is seen to as well,
+        assert_eq!(r.due(t + ms(100), |_| Seen).wake, Some(t + ms(112)));
+        // and a click before that has it run at once.
+        r.run_at(W, t + ms(101), false);
+        assert_eq!(r.due(t + ms(101), |_| Seen).redraw, [W]);
+        assert_eq!(r.came(W, Seen, t + ms(101)), Draw::Run);
+        assert_eq!(r.due(t + ms(112), |_| Seen), Due { redraw: vec![], run: vec![], wake: None }, "for both");
     }
 
     /// Minimized, or hidden in the tray: the app's run a few times a second, nothing's painted, and
