@@ -163,12 +163,20 @@ fn read(data: &[u8]) -> Option<RgbaImage> {
     Some(image::load_from_memory_with_format(data, image::ImageFormat::WebP).ok()?.into_rgba8())
 }
 
+/// Where the `which`th of `of` side by side in a picture `wide` points across begins, and how wide it is. (They needn't be a whole number of points wide:
+/// thirteen ranks in 2,429 are 186.85 each. Taken for 186, each was cut a little further off than the one before it, and the queen's Q had all of
+/// the white that's round it on one side: 0.16.31.)
+pub fn part(wide: u32, (which, of): (u32, u32)) -> (u32, u32) {
+    let edge = |i: u32| (i as f64 * wide as f64 / of.max(1) as f64).round() as u32;
+    (edge(which), (edge(which + 1) - edge(which)).max(1))
+}
+
 /// A picture's part (`cell`: which of how many side by side) cut to the shape `size` is about `focus`, at that size.
-fn make(all: &RgbaImage, (which, of): (u32, u32), [w, h]: Size, focus: (f32, f32)) -> ColorImage {
-    let cw = all.width() / of.max(1);
+fn make(all: &RgbaImage, cell: (u32, u32), [w, h]: Size, focus: (f32, f32)) -> ColorImage {
+    let (left, cw) = part(all.width(), cell);
     let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(w as f32, h as f32));
     let uv = pics::cover_uv([cw as usize, all.height() as usize], r, focus);
-    let (x0, y0) = (which as f32 * cw as f32 + uv.left() * cw as f32, uv.top() * all.height() as f32);
+    let (x0, y0) = (left as f32 + uv.left() * cw as f32, uv.top() * all.height() as f32);
     let (pw, ph) = ((uv.width() * cw as f32).round().max(1.0) as u32, (uv.height() * all.height() as f32).round().max(1.0) as u32);
     let small = resized(all, [x0.round() as u32, y0.round() as u32], [pw, ph], [w, h]);
     // A picture made a good deal smaller has its edges brought out again a little.

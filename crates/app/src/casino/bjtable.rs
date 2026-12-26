@@ -778,7 +778,7 @@ impl PyrApp {
                 t.bet_round = Some(round);
                 t.last_bet = amount;
                 t.bet = 0;
-                self.engine.bj_bet(&s.key, v.id, amount);
+                self.engine.bj_bet(&s.key, v.id, round, amount);
                 self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.6);
                 return;
             }
@@ -820,7 +820,7 @@ impl PyrApp {
                 t.bet_round = Some(round);
                 t.last_bet = bet;
                 t.bet = 0;
-                self.engine.bj_bet(&s.key, v.id, bet);
+                self.engine.bj_bet(&s.key, v.id, round, bet);
                 self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.6);
             } else {
                 t.queued = true;

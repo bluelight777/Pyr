@@ -1216,7 +1216,7 @@ impl PyrApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         if button(ui, deal, "deal", "Deal me in", Some(super::keys::with_key_dot(&sub, super::keys::Move::DomGo)), col::GOLD, ok) || (ok && go) {
-            self.engine.dom_ready(&s.key, v.id, put);
+            self.engine.dom_ready(&s.key, v.id, v.round_no, put);
             self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, V_DEAL_IN);
         }
         let mut x = deal.left() - 10.0;

@@ -139,7 +139,8 @@ impl Poker {
                 let key = if key == avatars::FACE { String::new() } else { key };
                 if key != Self::face(hub) {
                     hub.db.set_meta(FACE, &serde_json::to_string(&key).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-                    self.log_staff(hub, uid, format!("{} has the front seat in the lobby", who.name));
+                    // (After whoever did it, as everything in the log is.)
+                    self.log_staff(hub, uid, format!("put {} in the lobby's front seat", who.name));
                 }
                 Ok(CmsRes::Done { what: format!("{} has the front seat in the lobby", who.name) })
             }

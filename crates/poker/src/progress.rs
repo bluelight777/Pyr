@@ -492,7 +492,7 @@ pub struct HandResult {
     pub showdown: bool,
     /// Their hand at the showdown (eval number and category), if shown.
     pub shown: Option<(u32, Category, String)>,
-    /// The suit it's a flush of (a straight or a royal one too), if it's one.
+    /// The suit it's a flush of (a straight or a royal one too), if it's one: shown, or won with before the river.
     pub flush: Option<u8>,
     pub went_all_in: bool,
     /// They bet or raised the river and won with nobody calling.
@@ -854,11 +854,13 @@ pub fn apply(rec: &mut Record, h: &HandResult, big_blind: u64, beat_shark: bool,
         if let Some(id) = id {
             earn(id, rec, &mut g);
         }
-        if let Some(suit) = h.flush.filter(|s| *s < 4) {
-            rec.flushes |= 1 << suit;
-            if rec.flushes == EVERY_SUIT {
-                earn("four_houses", rec, &mut g);
-            }
+    }
+    if h.won > 0
+        && let Some(suit) = h.flush.filter(|s| *s < 4)
+    {
+        rec.flushes |= 1 << suit;
+        if rec.flushes == EVERY_SUIT {
+            earn("four_houses", rec, &mut g);
         }
     }
     if net_won && h.won >= 100 * big_blind {
