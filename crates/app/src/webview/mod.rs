@@ -13,6 +13,12 @@
 //! website has it: that's how YouTube wants it done, and how it knows who's showing the video. Nothing's kept of
 //! what it does: it's in a folder that goes when it's closed. It can go nowhere else: a link in it opens in the
 //! browser.
+//!
+//! Or it's an app's (0.17.0, `studio`): its files, given to the browser from here too, and sealed. Nothing it does
+//! gets out of it: not to the internet, but for the sites it says it uses, nor to anything on this PC or the network
+//! it's on. That's held three times over: the browser's told which addresses its page may ask for (`App::policy`), every
+//! other one is behind a proxy that isn't there (`App::flags`), and it has no way of its own around that. What it's to
+//! know and do goes through `pyr` in its scripts, which is Pyr's to answer (`App::bridge`).
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -22,6 +28,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use parking_lot::Mutex;
 
+pub mod keys;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod own;
@@ -122,12 +129,35 @@ pub enum Mouse {
     Leave,
 }
 
+/// A key, as a page is told of one: its name and its place on the keyboard ("a", "KeyA"), Windows' number for it, and
+/// what it writes, if it's one that writes by itself (Enter does; a letter comes as `Do::Type`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Key {
+    pub key: String,
+    pub code: &'static str,
+    pub number: u32,
+    pub writes: String,
+    pub down: bool,
+    pub again: bool,
+    /// Alt 1, Ctrl 2, Shift 8, as a browser counts them.
+    pub with: u32,
+}
+
 /// What it's told.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Do {
     Size(Size),
     /// Where in its picture, in pixels, and whether the button's held.
     Mouse(Mouse, i32, i32, bool),
+    /// The right button, down or up.
+    Right(bool, i32, i32),
+    /// The wheel over a place in it: how far across and down, in notches.
+    Wheel(f32, f32, i32, i32),
+    Key(Key),
+    /// Words written where its cursor is.
+    Type(String),
+    /// Its page from the start, with the files it has now.
+    Again,
     /// A line of the page's own language, run in it.
     Run(String),
     /// Whether anyone can see it (it plays on, but no pictures are taken).
@@ -147,6 +177,76 @@ pub enum Said {
     Over(String),
 }
 
+/// What's shown.
+pub enum Page {
+    /// Pyr's own page: HTML.
+    Own(String),
+    /// An app, whose files may be others by the time they're asked for (`Web::anew`).
+    App(Arc<Mutex<App>>),
+}
+
+/// An app's files, and what it may do.
+pub struct App {
+    /// By path (`index.html` is where it starts): how the browser's told what it is, and its bytes.
+    pub files: std::collections::HashMap<String, (&'static str, Vec<u8>)>,
+    /// A script that's run before anything of its own: `pyr`. (`{tell}` in it is how it speaks to Pyr.)
+    pub bridge: String,
+    /// The sites it may reach.
+    pub sites: Vec<String>,
+    pub sound: bool,
+}
+
+/// Where a proxy would be that isn't: nothing listens there, and nothing may (it's the port for throwing things away).
+const NOWHERE: &str = "http://127.0.0.1:9";
+
+impl App {
+    /// Which addresses its page may ask for anything (as a browser's told: a content security policy). `here`: its own.
+    pub fn policy(&self, here: &str) -> String {
+        let sites: String = self.sites.iter().map(|s| format!(" https://{s} wss://{s}")).collect();
+        let pictures: String = self.sites.iter().map(|s| format!(" https://{s}")).collect();
+        format!(
+            "default-src 'none'; script-src {here} 'unsafe-inline' 'unsafe-eval' blob:; style-src {here} 'unsafe-inline'; img-src {here} data: blob:{pictures}; \
+             media-src {here} data: blob:{pictures}; font-src {here} data:; connect-src {here} data: blob:{sites}; worker-src {here} blob:; frame-src {here} blob: data:; \
+             form-action 'none'; base-uri {here}; webrtc 'block'"
+        )
+    }
+
+    /// What its browser's started with: every address goes to a proxy that isn't there, this PC's own too, but the sites'.
+    pub fn flags(&self) -> Vec<String> {
+        let past: String = self.sites.iter().map(|s| format!(";{s}")).collect();
+        let mut v = vec![
+            format!("--proxy-server={NOWHERE}"),
+            format!("--proxy-bypass-list=<-loopback>{past}"),
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp".to_string(),
+            "--dns-prefetch-disable".to_string(),
+        ];
+        if !self.sound {
+            v.push("--mute-audio".to_string());
+        }
+        v
+    }
+
+    /// A file of it, by what it's asked for as (`/art/a.png?1`): how it's told what it is, and its bytes. A page of it
+    /// comes with the bridge as the first thing in it (and `more`, before that).
+    pub fn file(&self, asked: &str, more: &str) -> Option<(&'static str, Vec<u8>)> {
+        let path = asked.split(['?', '#']).next()?.trim_start_matches('/');
+        let path = if path.is_empty() { "index.html" } else { path };
+        let (mime, b) = self.files.get(path)?;
+        if !mime.starts_with("text/html") {
+            return Some((mime, b.clone()));
+        }
+        let at = after_doctype(b);
+        Some((mime, [&b[..at], more.as_bytes(), b"<script>", self.bridge.as_bytes(), b"</script>", &b[at..]].concat()))
+    }
+}
+
+/// Where a page goes on after what says it's one (`<!doctype html>`): that has to stay the first thing in it.
+fn after_doctype(page: &[u8]) -> usize {
+    let start = page.iter().position(|b| !b.is_ascii_whitespace() && !matches!(b, 0xef | 0xbb | 0xbf)).unwrap_or(0);
+    let is = page[start..].get(..9).is_some_and(|w| w.eq_ignore_ascii_case(b"<!doctype"));
+    if is { page[start..].iter().position(|b| *b == b'>').map_or(0, |n| start + n + 1) } else { 0 }
+}
+
 /// What the two sides share.
 struct Shared {
     texture: eframe::video::Texture,
@@ -154,9 +254,15 @@ struct Shared {
     now: Mutex<Now>,
 }
 
+/// What a page has said that nobody's asked for yet: no more of it than this is kept (messages, and letters in all). A page
+/// that says more than Pyr can hear has only itself to blame, and mustn't fill the PC's memory with it.
+const UNHEARD: (usize, usize) = (5_000, 24_000_000);
+
 #[derive(Default)]
 struct Now {
     said: Vec<Said>,
+    /// How many letters that is.
+    letters: usize,
     cursor: egui::CursorIcon,
     /// Its last picture, and how many there have been.
     picture: Option<Arc<Taken>>,
@@ -165,7 +271,15 @@ struct Now {
 
 impl Shared {
     fn say(&self, s: Said) {
-        self.now.lock().said.push(s);
+        let mut n = self.now.lock();
+        if let Said::Words(w) | Said::Link(w) = &s {
+            if n.said.len() >= UNHEARD.0 || n.letters + w.len() > UNHEARD.1 {
+                return;
+            }
+            n.letters += w.len();
+        }
+        n.said.push(s);
+        drop(n);
         self.ctx.request_repaint();
     }
 
@@ -212,6 +326,7 @@ impl eframe::video::Frame for Taken {
 pub struct Web {
     shared: Arc<Shared>,
     own: own::Own,
+    app: Option<Arc<Mutex<App>>>,
 }
 
 /// Whether this PC can (asked once; it takes a millisecond).
@@ -224,13 +339,50 @@ impl Web {
     /// Opens `page` (HTML; `tell("...")` in it is heard here as `Said::Words`, and `{origin}` in it is where it's
     /// from, as a link writes it).
     pub fn open(ctx: &egui::Context, page: String, size: Size) -> Self {
-        let shared = Arc::new(Shared { texture: Default::default(), ctx: ctx.clone(), now: Mutex::default() });
         let page = page.replace("{tell}", own::TELL);
         // (On Linux it's known once the door's open.)
         #[cfg(windows)]
         let page = page.replace("{origin}", "https%3A%2F%2Fpyr.gg");
+        Self::show(ctx, Page::Own(page), size)
+    }
+
+    /// Opens an app.
+    pub fn app(ctx: &egui::Context, mut app: App, size: Size) -> Self {
+        app.bridge = app.bridge.replace("{tell}", own::TELL);
+        Self::show(ctx, Page::App(Arc::new(Mutex::new(app))), size)
+    }
+
+    fn show(ctx: &egui::Context, page: Page, size: Size) -> Self {
+        let shared = Arc::new(Shared { texture: Default::default(), ctx: ctx.clone(), now: Mutex::default() });
+        let app = if let Page::App(a) = &page { Some(a.clone()) } else { None };
         let own = own::Own::open(page, size, shared.clone());
-        Self { shared, own }
+        Self { shared, own, app }
+    }
+
+    /// The same app from the start, with other files. False when it has to be opened anew for that: what it may reach
+    /// and whether it's heard are its browser's from when that was started.
+    pub fn anew(&self, mut app: App) -> bool {
+        let Some(it) = &self.app else { return false };
+        let mut now = it.lock();
+        if now.sites != app.sites || now.sound != app.sound {
+            return false;
+        }
+        app.bridge = app.bridge.replace("{tell}", own::TELL);
+        *now = app;
+        drop(now);
+        self.does(Do::Again);
+        true
+    }
+
+    /// The same app from the start, with another script before it (`ended`: its browser has, so there's to be a new one).
+    pub fn restart(&mut self, ctx: &egui::Context, bridge: String, size: Size, ended: bool) {
+        let Some(app) = self.app.clone() else { return };
+        app.lock().bridge = bridge.replace("{tell}", own::TELL);
+        if ended {
+            *self = Self::show(ctx, Page::App(app), size);
+        } else {
+            self.does(Do::Again);
+        }
     }
 
     pub fn does(&self, what: Do) {
@@ -239,7 +391,19 @@ impl Web {
 
     /// What it's said since this was last asked.
     pub fn said(&self) -> Vec<Said> {
-        std::mem::take(&mut self.shared.now.lock().said)
+        let mut n = self.shared.now.lock();
+        n.letters = 0;
+        std::mem::take(&mut n.said)
+    }
+
+    /// Its last picture's pixels (red, green, blue, opacity) and size.
+    pub fn pixels(&self) -> Option<([u32; 2], Arc<Vec<u8>>)> {
+        self.shared.now.lock().picture.as_ref().map(|p| (p.size, p.pixels.clone()))
+    }
+
+    /// How many pictures there have been.
+    pub fn pictures(&self) -> u64 {
+        self.shared.now.lock().pictures
     }
 
     /// Its picture and that one's size, once there's one.
@@ -298,6 +462,22 @@ mod tests {
         for f in [there[1].clone(), there[2].clone(), mine, next] {
             let _ = std::fs::remove_dir_all(f);
         }
+    }
+
+    /// A page that never stops talking doesn't fill the PC's memory, and that it's over is heard all the same.
+    #[test]
+    fn a_page_is_heard_so_far_and_no_further() {
+        let s = Shared { texture: Default::default(), ctx: egui::Context::default(), now: Mutex::default() };
+        for _ in 0..UNHEARD.0 + 50 {
+            s.say(Said::Words("hello".into()));
+        }
+        s.say(Said::Over("it ended".into()));
+        assert_eq!((s.now.lock().said.len(), s.now.lock().said.last().cloned()), (UNHEARD.0 + 1, Some(Said::Over("it ended".into()))));
+        let s = Shared { texture: Default::default(), ctx: egui::Context::default(), now: Mutex::default() };
+        for _ in 0..40 {
+            s.say(Said::Words("a".repeat(1_000_000)));
+        }
+        assert_eq!(s.now.lock().said.len(), UNHEARD.1 / 1_000_000);
     }
 
     #[test]

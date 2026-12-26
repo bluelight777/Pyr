@@ -317,6 +317,40 @@ pub fn install(dir: &Path, index_url: &str, entry: &Entry, mut progress: impl Fn
     })
 }
 
+/// Puts `files` in `dir/<id>`, all of them or none: written beside it, then the whole folder swapped in for the one there.
+pub(crate) fn put_in_place(dir: &Path, id: &str, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    let (home, staging, old) = (dir.join(id), dir.join(format!("{id}.new")), dir.join(format!("{id}.old")));
+    let _ = std::fs::remove_dir_all(&staging);
+    let fill = || -> Result<(), String> {
+        for (path, bytes) in files {
+            let to = staging.join(path);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&to, bytes).map_err(|e| format!("couldn't save {path}: {e}"))?;
+        }
+        Ok(())
+    };
+    if let Err(e) = fill() {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    if home.exists() {
+        if let Err(e) = std::fs::rename(&home, &old) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("couldn't replace the installed version: {e}"));
+        }
+    }
+    if let Err(e) = std::fs::rename(&staging, &home) {
+        let _ = std::fs::rename(&old, &home);
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("couldn't install it: {e}"));
+    }
+    let _ = std::fs::remove_dir_all(&old);
+    Ok(())
+}
+
 /// Whether `entry` installs here as a Windows program opened through Wine: on Linux, a program
 /// with Windows files and none for Linux.
 pub fn through_wine(entry: &Entry) -> bool {
@@ -417,12 +451,12 @@ pub fn uninstall(dir: &Path, id: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use pyr_proto::library::File;
 
     /// Serves `files` (path → bytes) over HTTP on localhost, for as many requests as come.
-    fn serve(files: Vec<(String, Vec<u8>)>) -> String {
+    pub(crate) fn serve(files: Vec<(String, Vec<u8>)>) -> String {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         std::thread::spawn(move || {

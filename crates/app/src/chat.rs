@@ -309,6 +309,9 @@ impl PyrApp {
                                 if icon_button(ui, 30.0, if open { "Hide member list" } else { "Show member list" }, open, |p, r, c| icons::people(p, r, c)).clicked() {
                                     self.ui.members_open = !open;
                                 }
+                                if self.plugin_column_hidden() && icon_button(ui, 30.0, "Show your plugins' column", false, |p, r, c| icons::puzzle(p, r, c)).clicked() {
+                                    self.plugin_column_off = false;
+                                }
                             } else {
                                 // A group's people (beside its chat), and adding people: to the group,
                                 // or to make one from this conversation (like Discord's).
@@ -799,6 +802,7 @@ impl PyrApp {
                 ui.close();
             }
         }
+        self.plugin_items(ui, st, s, m);
         if mine || admin {
             ui.separator();
             if crate::menu::danger_item(ui, icons::trash, "Delete message").clicked() {
@@ -1595,8 +1599,11 @@ impl PyrApp {
                 {
                     crate::images::pick_async(crate::images::PickFor::Attach(key.clone(), ch.id), true, ui.ctx());
                 }
-                // Room for the GIF, emoji and send buttons on the right.
-                let width = ui.available_width() - 114.0;
+                // Room for the GIF, emoji and send buttons on the right, and those of plugins that are on (0.17.0): as many as
+                // leave enough to type in.
+                let mut theirs = self.plugins.scripts.buttons();
+                theirs.truncate(((ui.available_width() - 114.0 - 220.0) / 38.0).clamp(0.0, 6.0) as usize);
+                let width = ui.available_width() - 114.0 - 38.0 * theirs.len() as f32;
                 // (Cut short where it doesn't fit: it's one line, however narrow the window.)
                 let mut hint = egui::text::LayoutJob::simple_singleline(hint, theme::font(14.5), theme::DIM());
                 hint.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
@@ -1870,6 +1877,7 @@ impl PyrApp {
                     self.ui.picker.search.clear();
                     self.ui.picker.focus_search = true;
                 }
+                self.plugin_buttons(ui, st, s, ch, &theirs);
                 let files = self.ui.attach.get(&draft_key).cloned().unwrap_or_default();
                 // Send, at the far right (lit up once there's something to send).
                 let ready = connected && (!draft.trim().is_empty() || !files.is_empty());
@@ -2376,6 +2384,10 @@ impl PyrApp {
                 self.film_card(ui, st, s, a, acts).map(Some)
             } else if pyr_engine::songs::is_song(&a.name, a.size) {
                 self.song_card(ui, st, s, a, acts).map(Some)
+            } else if crate::studio::share::is_one(&a.name) {
+                // (0.17.0: something from the Studio, to try.)
+                self.try_card(ui, s, a, false, acts);
+                None
             } else {
                 Some(None)
             };

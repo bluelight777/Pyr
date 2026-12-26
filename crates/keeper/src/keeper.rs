@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use pyr_proto::crypto::Identity;
-use pyr_proto::library::{self, Entry, File, KeeperCert, Kind, Library, Permission, SkinEntry};
+use pyr_proto::library::{self, Entry, File, KeeperCert, Kind, Library, MadeEntry, Permission, SkinEntry};
+use pyr_proto::made::{self, What};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -71,7 +72,7 @@ pub struct State {
     /// The list as published.
     pub library: Library,
     /// Which listed submission each Library entry came from (by its id there: plugin ids, and
-    /// skins as "skin:<id>").
+    /// skins as "skin:<id>", what's made in the Studio as "made:<id>").
     pub links: BTreeMap<i64, String>,
     /// Submissions left for a person (not looked at again).
     pub held: BTreeMap<i64, String>,
@@ -91,6 +92,9 @@ pub struct State {
 /// Programs Pyr does itself now: never listed, whatever list is taken in (Dominó Cubano is
 /// dealt in Pyr Casino: 0.13.25).
 pub const PYR_DOES_ITSELF: &[&str] = &["domino-cubano"];
+
+/// Why something a person said yes to is held all the same (`Keeper::put_up_approved`).
+const APPROVED_BUT: &str = "approved, but it can't be put up: ";
 
 /// Takes the programs Pyr does itself off a list; whether there were any.
 fn without_pyrs_own(lib: &mut Library) -> bool {
@@ -121,6 +125,11 @@ fn merge_into(into: &mut Library, unlisted: &[String], lib: Library) {
             None => into.plugins.push(e),
         }
     }
+    for e in lib.made {
+        if !unlisted.contains(&format!("made:{}", e.id)) {
+            list_made(&mut into.made, e);
+        }
+    }
     let mut done: Vec<&str> = Vec::new();
     for e in &lib.skins {
         if unlisted.contains(&format!("skin:{}", e.id)) || done.contains(&e.id.as_str()) {
@@ -144,6 +153,17 @@ fn list_skin(skins: &mut Vec<SkinEntry>, e: SkinEntry) {
     let at = skins.iter().position(|s| s.id == e.id).unwrap_or(skins.len());
     skins.retain(|s| s.id != e.id || pyr_proto::release::newer(&e.needs, &s.needs));
     skins.insert(at, e);
+}
+
+/// Puts a version of something made in the Studio in a list, in place of the one before it (never an older one in place of a
+/// newer). One that only newer Pyrs can run goes before the one the others have, as with skins.
+fn list_made(made: &mut Vec<MadeEntry>, e: MadeEntry) {
+    if made.iter().any(|m| m.id == e.id && !pyr_proto::release::newer(e.version(), m.version())) {
+        return;
+    }
+    let at = made.iter().position(|m| m.id == e.id).unwrap_or(made.len());
+    made.retain(|m| m.id != e.id || pyr_proto::release::newer(&e.needs, &m.needs));
+    made.insert(at, e);
 }
 
 /// A list without the programs `key` didn't endorse (the rest as it is).
@@ -282,7 +302,7 @@ impl<'a> Keeper<'a> {
     /// One pass: everything waiting. How many it decided.
     pub fn pass(&mut self) -> Result<usize> {
         self.reload();
-        let mut done = 0;
+        let mut done = self.put_up_approved()?;
         for id in self.store.pending()? {
             if self.state.held.contains_key(&id) {
                 continue;
@@ -326,13 +346,102 @@ impl<'a> Keeper<'a> {
         Ok(done)
     }
 
+    /// Puts up what Firelit Games said yes to of what's made in the Studio. How many it was.
+    fn put_up_approved(&mut self) -> Result<usize> {
+        let mut done = 0;
+        for id in self.store.approved_made()? {
+            // (One that waited for a person has had one now. One that was approved and couldn't be put up stays as it is.)
+            if self.state.held.get(&id).is_some_and(|w| w.starts_with(APPROVED_BUT)) {
+                continue;
+            }
+            let Some(sub) = self.store.get(id)? else { continue };
+            match self.approved(&sub) {
+                Ok(()) => {
+                    self.state.held.remove(&id);
+                    self.store.set_status(id, "listed", "It's in the Pyr Library.")?;
+                    self.log(&sub, "listed", "approved in Pyr");
+                    info!(id, name = %sub.name, version = %sub.version, "listed, as approved");
+                }
+                Err(why) => {
+                    let why = format!("{why:#}");
+                    warn!(id, name = %sub.name, "approved, but it can't be listed: {why}");
+                    self.store.set_note(id, &format!("Approved, but it can't be put up: {why}"))?;
+                    self.state.held.insert(id, format!("{APPROVED_BUT}{why}"));
+                    self.log(&sub, "held", &why);
+                }
+            }
+            done += 1;
+            self.save()?;
+        }
+        Ok(done)
+    }
+
+    /// The list what's made in the Studio goes in: the one Pyrs read that know of it.
+    fn made_list(&mut self) -> &mut Library {
+        match &mut self.state.library2 {
+            Some(l) => l,
+            None => &mut self.state.library,
+        }
+    }
+
+    /// One that was approved: a new version of what's listed, or a first one under a name nobody has.
+    fn approved(&mut self, sub: &Sub) -> Result<()> {
+        let files = sub.decoded().context("its files don't decode")?;
+        let r = made::check(&files);
+        anyhow::ensure!(r.ok(), "it isn't right: {}", r.problems.join(" "));
+        let before = match self.store.listed_ancestor(sub.id)? {
+            Some(l) => self.entry_for(&l).and_then(|l| l.strip_prefix("made:").map(str::to_string)),
+            None => None,
+        };
+        let name = r.manifest.name.trim().to_lowercase();
+        let named = |l: &Library, but: Option<&str>| {
+            l.made.iter().any(|m| m.name().to_lowercase() == name && Some(m.id.as_str()) != but) || l.plugins.iter().any(|p| p.name.trim().to_lowercase() == name)
+        };
+        anyhow::ensure!(!named(&self.state.library, before.as_deref()) && !self.state.library2.as_ref().is_some_and(|l| named(l, before.as_deref())), "there's one called {} already", r.manifest.name.trim());
+        let id = match before {
+            Some(id) => id,
+            None => self.free_id(&name, r.what)?,
+        };
+        self.put_up_made(sub, id, &r, &files, "Looked over by Firelit Games.".into())
+    }
+
+    /// An id for a new one, by its name.
+    fn free_id(&self, name: &str, what: What) -> Result<String> {
+        let slug: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>().split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-").chars().take(34).collect();
+        let slug = slug.trim_matches('-').to_string();
+        let slug = if slug.len() < 2 { format!("{}-{slug}", what.sent_as()).trim_end_matches('-').to_string() } else { slug };
+        let taken = |id: &str| {
+            let has = |l: &Library| l.find(id).is_some() || l.made.iter().any(|m| m.id == id);
+            has(&self.state.library) || self.state.library2.as_ref().is_some_and(has) || self.state.unlisted.iter().any(|u| u == id || u.strip_prefix("made:") == Some(id)) || PYR_DOES_ITSELF.contains(&id)
+        };
+        (1..100).map(|n| if n == 1 { slug.clone() } else { format!("{slug}-{n}") }).find(|id| library::valid_id(id) && !taken(id)).context("there's no id for it")
+    }
+
+    fn put_up_made(&mut self, sub: &Sub, id: String, r: &made::Report, files: &[(String, Vec<u8>)], review: String) -> Result<()> {
+        let version = r.manifest.version.trim().to_string();
+        if let Some(m) = self.made_list().made.iter().find(|m| m.id == id) {
+            anyhow::ensure!(pyr_proto::release::newer(&version, m.version()), "its version ({version}) isn't newer than the listed one ({})", m.version());
+        }
+        let dir = format!("{id}/{version}");
+        let list = files.iter().map(|(rel, b)| self.put_file(&dir, rel, b)).collect::<Result<Vec<File>>>()?;
+        // (The first Pyr that runs them is the first that knows of them at all.)
+        let e = MadeEntry { id: id.clone(), what: r.what, manifest: r.manifest.clone(), description: String::new(), files: list, review, updated: now(), needs: String::new() };
+        e.check().map_err(anyhow::Error::msg)?;
+        list_made(&mut self.made_list().made, e);
+        self.publish()?;
+        self.state.links.insert(sub.id, format!("made:{id}"));
+        Ok(())
+    }
+
     /// The Library entry a listed submission is, by link or (the first time) by name and kind.
     fn entry_for(&mut self, listed: &Sub) -> Option<String> {
         if let Some(id) = self.state.links.get(&listed.id) {
             return Some(id.clone());
         }
         let name = listed.name.trim().to_lowercase();
-        let mut found: Vec<String> = if listed.kind == pyr_proto::control::SKIN_KIND {
+        let mut found: Vec<String> = if What::of_sent(&listed.kind).is_some() {
+            self.made_list().made.iter().filter(|m| m.name().to_lowercase() == name).map(|m| format!("made:{}", m.id)).collect()
+        } else if listed.kind == pyr_proto::control::SKIN_KIND {
             self.state.library.skins.iter().filter(|s| s.name.trim().to_lowercase() == name).map(|s| format!("skin:{}", s.id)).collect()
         } else {
             let kind = if listed.kind == "program" { Kind::Program } else { Kind::Addon };
@@ -370,7 +479,9 @@ impl<'a> Keeper<'a> {
         if changes.len() > 200_000 {
             return Ok(Decision::Hold("the change is too big for an automatic review".into()));
         }
-        if let Some(skin_id) = link.strip_prefix("skin:") {
+        if let Some(id) = link.strip_prefix("made:") {
+            self.made(sub, id.to_string(), &files, &old_files, changes)
+        } else if let Some(skin_id) = link.strip_prefix("skin:") {
             self.skin(sub, &listed, skin_id.to_string(), &files, &old_files, changes)
         } else {
             self.addon(sub, link, &files, changes)
@@ -379,6 +490,73 @@ impl<'a> Keeper<'a> {
 
     fn verdict(&self, req: &review::Request) -> Result<Verdict> {
         self.reviewer.review(req)
+    }
+
+    /// The pictures that are new or changed, for Claude to look at (or why it can't).
+    fn new_pictures(files: &[(String, Vec<u8>)], old: &[(String, Vec<u8>)]) -> std::result::Result<Vec<(String, String, Vec<u8>)>, String> {
+        let before: BTreeMap<&str, &Vec<u8>> = old.iter().map(|(p, b)| (p.as_str(), b)).collect();
+        let mut images = Vec::new();
+        for (path, bytes) in files {
+            let lower = path.to_lowercase();
+            let media = match lower.rsplit('.').next() {
+                Some("png") => "image/png",
+                Some("jpg" | "jpeg") => "image/jpeg",
+                Some("webp") => "image/webp",
+                Some("gif") => "image/gif",
+                _ => continue,
+            };
+            if before.get(path.as_str()) == Some(&bytes) {
+                continue;
+            }
+            if bytes.len() > 4_500_000 {
+                return Err(format!("{path} is too big for an automatic look"));
+            }
+            images.push((path.clone(), media.to_string(), bytes.clone()));
+        }
+        if images.len() > 12 { Err("too many new pictures for an automatic look".into()) } else { Ok(images) }
+    }
+
+    /// A new version of an app or a plugin made in the Studio.
+    fn made(&mut self, sub: &Sub, id: String, files: &[(String, Vec<u8>)], old: &[(String, Vec<u8>)], changes: String) -> Result<Decision> {
+        let r = made::check(files);
+        if !r.ok() {
+            return Ok(Decision::Reject(format!("it isn't right: {}", r.problems.join(" "))));
+        }
+        let Some(current) = self.made_list().find_made(&id).cloned() else { return Ok(Decision::Hold("its listing is gone".into())) };
+        let m = &r.manifest;
+        if m.name.trim() != current.name() || m.author.trim() != current.manifest.author.trim() || r.what != current.what {
+            return Ok(Decision::Hold("its name or author changed".into()));
+        }
+        if !pyr_proto::release::newer(m.version.trim(), current.version()) {
+            return Ok(Decision::Reject(format!("its version ({}) isn't newer than the listed one ({})", m.version.trim(), current.version())));
+        }
+        // Nothing it didn't already use.
+        let more: Vec<String> = m.uses.iter().filter(|u| !current.manifest.uses(u)).map(|u| made::can_of(u).map_or(u.clone(), |c| c.can.to_string())).chain(m.sites.iter().filter(|s| !current.manifest.sites.contains(s)).cloned()).collect();
+        if !more.is_empty() {
+            return Ok(Decision::Hold(format!("it wants to use more than before ({}): a person decides that", more.join(", "))));
+        }
+        let images = match Self::new_pictures(files, old) {
+            Ok(i) => i,
+            Err(why) => return Ok(Decision::Hold(why)),
+        };
+        let changed = files.iter().filter(|(p, b)| changes.contains(&format!("+++ b/{p}\n")) && b.len() < 60_000).filter_map(|(p, b)| String::from_utf8(b.clone()).ok().map(|s| (p.clone(), s))).collect();
+        let req = review::Request {
+            kind: r.what.sent_as().into(),
+            name: current.name().to_string(),
+            old_version: current.version().to_string(),
+            new_version: m.version.trim().to_string(),
+            author: m.author.clone(),
+            permissions: m.says(r.what).0,
+            diff: changes,
+            changed_files: changed,
+            images,
+        };
+        let v = self.verdict(&req)?;
+        let decision = self.decision(&v);
+        if let Decision::Approve(_) = decision {
+            self.put_up_made(sub, id, &r, files, whats_new(&v))?;
+        }
+        Ok(decision)
     }
 
     fn skin(&mut self, sub: &Sub, listed: &Sub, id: String, files: &[(String, Vec<u8>)], old: &[(String, Vec<u8>)], changes: String) -> Result<Decision> {
@@ -394,33 +572,10 @@ impl<'a> Keeper<'a> {
         if !pyr_proto::release::newer(m.version.trim(), &current.version) {
             return Ok(Decision::Reject(format!("its version ({}) isn't newer than the listed one ({})", m.version.trim(), current.version)));
         }
-        // The pictures that are new or changed, for Claude to look at.
-        let before: BTreeMap<&str, &Vec<u8>> = old.iter().map(|(p, b)| (p.as_str(), b)).collect();
-        let mut images = Vec::new();
-        for (path, bytes) in files {
-            let lower = path.to_lowercase();
-            let media = if lower.ends_with(".png") {
-                "image/png"
-            } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
-                "image/jpeg"
-            } else if lower.ends_with(".webp") {
-                "image/webp"
-            } else if lower.ends_with(".gif") {
-                "image/gif"
-            } else {
-                continue;
-            };
-            if before.get(path.as_str()) == Some(&bytes) {
-                continue;
-            }
-            if bytes.len() > 4_500_000 {
-                return Ok(Decision::Hold(format!("{path} is too big for an automatic look")));
-            }
-            images.push((path.clone(), media.to_string(), bytes.clone()));
-        }
-        if images.len() > 12 {
-            return Ok(Decision::Hold("too many new pictures for an automatic look".into()));
-        }
+        let images = match Self::new_pictures(files, old) {
+            Ok(i) => i,
+            Err(why) => return Ok(Decision::Hold(why)),
+        };
         let req = review::Request {
             kind: "skin".into(),
             name: current.name.clone(),
@@ -587,6 +742,9 @@ impl<'a> Keeper<'a> {
         for lib in &lists {
             by_id.extend(lib.plugins.iter().filter(|p| p.id == which).map(|p| p.id.clone()).chain(lib.skins.iter().filter(|s| s.id == skin_id).map(|s| format!("skin:{}", s.id))));
             by_name.extend(lib.plugins.iter().filter(|p| p.name.trim().to_lowercase() == name).map(|p| p.id.clone()).chain(lib.skins.iter().filter(|s| s.name.trim().to_lowercase() == name).map(|s| format!("skin:{}", s.id))));
+            let made = |m: &&MadeEntry| format!("made:{}", m.id);
+            by_id.extend(lib.made.iter().filter(|m| m.id == which.strip_prefix("made:").unwrap_or(which)).map(|m| made(&m)));
+            by_name.extend(lib.made.iter().filter(|m| m.name().to_lowercase() == name).map(|m| made(&m)));
         }
         let mut found = if by_id.is_empty() { by_name } else { by_id };
         found.dedup();
@@ -597,6 +755,13 @@ impl<'a> Keeper<'a> {
         let link = found[0].clone();
         let mut gone = None;
         for lib in std::iter::once(&mut self.state.library).chain(self.state.library2.as_mut()) {
+            if let Some(id) = link.strip_prefix("made:") {
+                if let Some(m) = lib.find_made(id) {
+                    gone = Some(m.name().to_string());
+                    lib.made.retain(|m| m.id != id);
+                }
+                continue;
+            }
             match link.strip_prefix("skin:") {
                 Some(id) => {
                     if let Some(s) = lib.find_skin(id) {

@@ -1,0 +1,598 @@
+//! A project that's open: what's said about it to an AI and its code on the left, itself running in the middle, and what it may
+//! use and what it is in the Library on the right.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, Key, Layout, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, pos2, vec2};
+use pyr_engine::state::AppState;
+use pyr_engine::studio::{Sort, Who};
+use pyr_proto::made::{self, CANS, What};
+
+use super::pages::{pill, sort_icon, stands};
+use super::running::Asked;
+use super::stage::Stage;
+use super::{Side, code};
+use crate::app::{Act, PyrApp};
+use crate::settings::paint_switch;
+use crate::{icons, theme};
+
+const GAP: f32 = 14.0;
+
+pub fn card(p: &egui::Painter, r: Rect) {
+    p.rect_filled(r, theme::r(12), theme::mix(theme::ELEV(), theme::MAIN(), 0.35));
+    p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
+}
+
+pub fn small(text: &str) -> RichText {
+    RichText::new(text).font(theme::bold_font(13.5)).color(theme::MUTED())
+}
+
+/// Where something's written in: a little darker than the card it's on.
+fn well() -> Color32 {
+    theme::mix(theme::SIDE(), Color32::BLACK, 0.18)
+}
+
+pub fn use_icon(p: &egui::Painter, r: Rect, key: &str) {
+    let c = theme::EMBER();
+    match key {
+        "call" => icons::people(p, r, c),
+        "together" => icons::add_person(p, r, c),
+        "saves" => icons::download(p, r, c, 0.0),
+        "sound" => icons::speaker(p, r, c),
+        "internet" => icons::globe(p, r, c),
+        "chat" => icons::chat(p, r, c),
+        "commands" => icons::keyboard(p, r, c),
+        "button" => icons::plus(p, r, c, 2.0),
+        "menu" => icons::more(p, r, c),
+        "panel" => icons::window(p, r, c),
+        "pings" => icons::bell(p, r, c),
+        "messages" => icons::eye(p, r, c),
+        _ => icons::puzzle(p, r, c),
+    }
+}
+
+impl PyrApp {
+    /// The page of the project that's open.
+    pub(crate) fn studio_desk(&mut self, ctx: &egui::Context, st: &AppState, acts: &mut Vec<Act>) {
+        let Some(stage) = self.studio.stage.clone() else { return };
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(22, 16))).show(ctx, |ui| {
+            self.desk_head(ui, st, &stage, acts);
+            ui.add_space(12.0);
+            let all = ui.available_rect_before_wrap();
+            let right = 288.0f32.min(all.width() * 0.26);
+            let left = (all.width() * 0.29).clamp(280.0, 440.0);
+            let l = Rect::from_min_size(all.min, vec2(left, all.height()));
+            let r = Rect::from_min_max(pos2(all.right() - right, all.top()), all.max);
+            let m = Rect::from_min_max(pos2(l.right() + GAP, all.top()), pos2(r.left() - GAP, all.bottom()));
+            let inside = |ui: &mut egui::Ui, r: Rect, id: &str| {
+                card(ui.painter(), r);
+                let mut c = ui.new_child(UiBuilder::new().id_salt(id).max_rect(r.shrink(14.0)).layout(Layout::top_down(Align::Min)));
+                c.set_clip_rect(r.intersect(ui.clip_rect()));
+                c
+            };
+            let mut c = inside(ui, l, "desk-left");
+            self.desk_left(&mut c, &stage);
+            let mut c = inside(ui, m, "desk-middle");
+            self.desk_middle(&mut c, st, &stage);
+            let mut c = inside(ui, r, "desk-right");
+            self.desk_right(&mut c, &stage);
+        });
+        self.desk_asks(ctx, &stage);
+        self.desk_share(ctx, st, &stage);
+        self.desk_publish(ctx, st, &stage, acts);
+        self.desk_connect(ctx);
+    }
+
+    fn desk_head(&mut self, ui: &mut egui::Ui, st: &AppState, stage: &Arc<Stage>, acts: &mut Vec<Act>) {
+        let (name, sort, sent, starting, ok) = {
+            let n = stage.now();
+            (n.looked.name.clone(), n.project.sort, n.about.sent.last().map(|s| s.number), Stage::starting(&n), n.looked.problems.is_empty())
+        };
+        ui.horizontal(|ui| {
+            ui.set_height(40.0);
+            let (r, back) = ui.allocate_exact_size(vec2(82.0, 34.0), Sense::click());
+            let c = if back.hovered() { theme::TEXT() } else { theme::MUTED() };
+            let m = pos2(r.left() + 8.0, r.center().y);
+            ui.painter().add(egui::Shape::line(vec![m + vec2(3.0, -5.5), m + vec2(-2.5, 0.0), m + vec2(3.0, 5.5)], Stroke::new(2.0f32, c)));
+            ui.painter().text(pos2(r.left() + 22.0, r.center().y), Align2::LEFT_CENTER, "Studio", theme::bold_font(15.0), c);
+            if back.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                self.studio.close();
+                return;
+            }
+            ui.add(egui::Label::new(RichText::new(&name).font(theme::bold_font(23.0)).color(theme::TEXT())).truncate().selectable(false));
+            pill(ui, sort.name(), theme::ELEV2(), theme::TEXT());
+            stands(st, sent).pill(ui);
+            let typing = self.studio.open.as_ref().is_some_and(|o| o.typed.is_some());
+            ui.label(RichText::new(if typing || starting { "Saving…" } else { "Saved" }).color(theme::DIM()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let b = ui.add_enabled(ok, theme::primary_button("Publish").min_size(vec2(98.0, 38.0)));
+                if b.on_hover_text("Send it to Firelit Games, for the Pyr Library").on_disabled_hover_text("There's something to put right first").clicked() {
+                    self.studio.publish = true;
+                    self.studio.sends_before = None;
+                    acts.push(Act::MySubmissions);
+                }
+                if super::Studio::can_share(sort) {
+                    let t = ui.add(egui::Button::new(RichText::new("Try it with friends").font(theme::bold_font(14.5)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(8)).min_size(vec2(158.0, 38.0)));
+                    if t.on_hover_text("Hand it to people you pick, to run on their Pyr").on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        self.studio.share = Some(Default::default());
+                    }
+                }
+            });
+        });
+    }
+
+    // ----- the left: said to an AI, or written ---------------------------------------------------------------------------
+
+    fn desk_left(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+        let w = ui.available_width();
+        let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
+        ui.painter().rect_filled(r, theme::r(9), well());
+        for (i, (side, label)) in [(Side::Say, "Say it"), (Side::Code, "Code"), (Side::Files, "Art & files")].into_iter().enumerate() {
+            let t = Rect::from_min_size(pos2(r.left() + 3.0 + i as f32 * (w - 6.0) / 3.0, r.top() + 3.0), vec2((w - 6.0) / 3.0, 34.0));
+            let resp = ui.interact(t, ui.id().with(("desk-tab", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let on = self.studio.side == side;
+            if on {
+                ui.painter().rect_filled(t, theme::r(7), theme::ELEV2());
+            }
+            ui.painter().text(t.center(), Align2::CENTER_CENTER, label, theme::bold_font(14.0), if on || resp.hovered() { theme::TEXT() } else { theme::MUTED() });
+            if resp.clicked() {
+                self.studio.side = side;
+            }
+        }
+        ui.add_space(12.0);
+        match self.studio.side {
+            Side::Say => self.desk_say(ui, stage),
+            Side::Code => self.desk_code(ui, stage),
+            Side::Files => self.desk_files(ui, stage),
+        }
+    }
+
+    /// Whether an AI's there, as a light: grey for none, a ring for one that's here and hasn't been told to work, green for one
+    /// that listens, and beating while it's at work.
+    fn desk_light(&mut self, ui: &mut egui::Ui, guest: Option<&pyr_engine::studio::door::Guest>) {
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+        let (who, listens, works) = guest.map_or((None, false, false), |g| (Some(g.who.as_str()), g.listens, g.works));
+        let words = match who {
+            Some(w) if listens => format!("{w} is connected"),
+            Some(w) if works => format!("{w} is working"),
+            Some(w) => format!("{w} is here"),
+            None => "No AI connected".to_string(),
+        };
+        let p = ui.painter().clone();
+        if resp.hovered() {
+            p.rect_filled(r, theme::r(8), theme::ELEV());
+        }
+        let c = pos2(r.left() + 12.0, r.center().y);
+        let light = if who.is_some() { theme::ONLINE() } else { theme::DIM() };
+        if works {
+            let beat = if listens { 0.6 } else { ((ui.input(|i| i.time) * 3.0).sin() as f32 + 1.0) / 2.0 };
+            p.circle_filled(c, 9.0, theme::mix(theme::ELEV(), light, 0.15 + 0.25 * beat));
+            if !listens {
+                ui.ctx().request_repaint_after(Duration::from_millis(60));
+            }
+        }
+        if who.is_some() && !works {
+            p.circle_stroke(c, 4.5, Stroke::new(1.8f32, light));
+        } else {
+            p.circle_filled(c, 5.0, light);
+        }
+        p.text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, words, theme::bold_font(14.0), theme::TEXT());
+        p.text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, if works { "Change" } else if who.is_some() { "Start" } else { "Connect" }, theme::bold_font(13.5), theme::LINK());
+        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            self.studio.show_connect(ui.ctx());
+        }
+    }
+
+    fn desk_say(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+        // (Of two that are here, the one that works is the one that's shown.)
+        let mut guests = stage.door.lock().as_ref().map(|d| d.guests()).unwrap_or_default();
+        guests.sort_by_key(|g| (g.works, g.since));
+        let listens = guests.iter().any(|g| g.listens);
+        self.desk_light(ui, guests.last());
+        guests.retain(|g| g.works);
+        ui.add_space(8.0);
+        let (talk, asks, can_go_back, sort) = {
+            let n = stage.now();
+            (n.about.talk.clone(), n.ask.is_some(), n.can_go_back, n.project.sort)
+        };
+        let box_h = 76.0;
+        let room = ui.available_height() - box_h - 8.0;
+        egui::ScrollArea::vertical().id_salt("studio-talk").max_height(room).min_scrolled_height(room).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
+            if talk.is_empty() {
+                ui.add_space(6.0);
+                let such = match sort {
+                    Sort::App => "Say what it should be: “A trivia game for when we're in a call. Ten questions, everyone answers at once.”",
+                    Sort::Plugin => "Say what it should do: “A button by the message box that starts a poll. Everyone votes with a reaction.”",
+                    Sort::Skin => "Say how it should look: “A night in the mountains, dark blue, with a green glow.”",
+                };
+                ui.label(RichText::new(such).color(theme::MUTED()));
+                ui.add_space(8.0);
+                ui.label(RichText::new(if guests.is_empty() { "Connect an AI of your own first, or write it yourself under Code." } else { "It'll be running right there as it goes." }).color(theme::DIM()));
+            }
+            talked(ui, &talk);
+            if stage.waits() {
+                ui.label(RichText::new(if guests.is_empty() { "It'll hear that as soon as it's connected." } else { "It'll hear that once it's done with what it's at." }).font(theme::font(13.0)).color(theme::DIM()));
+            } else if !guests.is_empty() && !listens && !asks && talk.last().is_some_and(|l| l.who != Who::Ai) {
+                dots(ui);
+            }
+            if can_go_back && !talk.is_empty() && (listens || guests.is_empty()) && ui.add(egui::Button::new(RichText::new("Undo what it did").font(theme::font(13.0)).color(theme::LINK())).frame(false)).clicked() {
+                stage.back();
+            }
+        });
+        // What to say.
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), box_h - 8.0), Sense::hover());
+        ui.painter().rect_filled(r, theme::r(10), well());
+        let b = Rect::from_center_size(pos2(r.right() - 28.0, r.center().y), vec2(38.0, 38.0));
+        let edit = Rect::from_min_max(r.min + vec2(6.0, 4.0), pos2(b.left() - 6.0, r.bottom() - 4.0));
+        let hint = if talk.is_empty() { "Say what to make" } else { "Tell it what to change" };
+        let new_line = egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter);
+        let e = ui.put(edit, egui::TextEdit::multiline(&mut self.studio.talk).hint_text(hint).frame(false).desired_rows(2).return_key(new_line).font(theme::font(15.0)).margin(vec2(8.0, 8.0)));
+        let ready = !self.studio.talk.trim().is_empty();
+        let send = ui.interact(b, ui.id().with("studio-send"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        ui.painter().rect_filled(b, theme::r(9), if ready { theme::EMBER() } else { theme::ELEV2() });
+        icons::send(ui.painter(), b.shrink(10.0), if ready { theme::on_ember() } else { theme::DIM() });
+        if ready && (send.clicked() || (e.has_focus() && ui.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift))) {
+            let text = std::mem::take(&mut self.studio.talk);
+            stage.tell(&text);
+            if guests.is_empty() {
+                self.studio.show_connect(ui.ctx());
+            }
+            e.request_focus();
+        }
+    }
+
+    fn desk_code(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+        let ctx = ui.ctx().clone();
+        let (files, sort) = {
+            let n = stage.now();
+            (n.files.clone(), n.project.sort)
+        };
+        let texts: Vec<&str> = files.iter().map(|f| f.0.as_str()).filter(|p| code::lang(p) != code::Lang::None || p.ends_with(".md") || p.ends_with(".txt")).collect();
+        let at = self.studio.open.as_ref().map(|o| o.path.clone());
+        if at.as_deref().is_none_or(|a| !files.is_empty() && !files.iter().any(|f| f.0 == a)) {
+            let first = match sort {
+                Sort::App => "index.html",
+                Sort::Plugin => "main.js",
+                Sort::Skin => sort.manifest(),
+            };
+            if let Some(p) = texts.iter().find(|t| **t == first).or(texts.first()) {
+                self.studio.read(&ctx, p);
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            for t in &texts {
+                let on = at.as_deref() == Some(*t);
+                let b = egui::Button::new(RichText::new(*t).font(theme::font(13.0)).color(if on { theme::TEXT() } else { theme::MUTED() })).fill(if on { theme::ELEV2() } else { Color32::TRANSPARENT }).corner_radius(theme::r(6));
+                if ui.add(b).clicked() && !on {
+                    self.studio.write_open();
+                    self.studio.read(&ctx, t);
+                }
+            }
+        });
+        ui.add_space(8.0);
+        let room = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(room, theme::r(9), well());
+        let Some(o) = &mut self.studio.open else { return };
+        let lang = code::lang(&o.path);
+        let font = theme::mono(13.0);
+        let mut inner = ui.new_child(UiBuilder::new().id_salt("studio-code").max_rect(room.shrink(8.0)));
+        egui::ScrollArea::both().id_salt(("studio-code", &o.path)).auto_shrink([false, false]).show(&mut inner, |ui| {
+            ui.horizontal_top(|ui| {
+                // The lines' numbers, those that are seen.
+                let lines = o.text.split('\n').count();
+                let (row, digit) = ui.fonts_mut(|f| (f.row_height(&font), f.glyph_width(&font, '0')));
+                // (As high as the text's own rows are: to a whole pixel.)
+                let row = (row * ui.ctx().pixels_per_point()).round() / ui.ctx().pixels_per_point();
+                let wide = digit * lines.to_string().len() as f32;
+                let (g, _) = ui.allocate_exact_size(vec2(wide + 8.0, row * lines as f32 + 8.0), Sense::hover());
+                let seen = ui.clip_rect();
+                let first = ((seen.top() - g.top()) / row).floor().max(0.0) as usize;
+                for n in first..lines.min(first + (seen.height() / row) as usize + 2) {
+                    ui.painter().text(pos2(g.left() + wide, g.top() + 4.0 + row * n as f32), Align2::RIGHT_TOP, (n + 1).to_string(), font.clone(), theme::mix(theme::SIDE(), theme::DIM(), 0.7));
+                }
+                let mut layout = |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap: f32| code::galley(ui, text.as_str(), lang, &font, f32::INFINITY);
+                let e = ui.add(egui::TextEdit::multiline(&mut o.text).code_editor().frame(false).lock_focus(true).margin(vec2(4.0, 4.0)).desired_width(f32::INFINITY).desired_rows(30).layouter(&mut layout));
+                if e.changed() {
+                    o.typed = Some(Instant::now());
+                }
+            });
+        });
+    }
+
+    fn desk_files(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+        let (files, sort, dir) = {
+            let n = stage.now();
+            (n.files.clone(), n.project.sort, n.project.dir.clone())
+        };
+        // Whatever's dropped on the window goes in.
+        for from in ui.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect::<Vec<_>>()) {
+            add_file(stage, from);
+        }
+        ui.label(RichText::new("Pictures, sounds and fonts it uses. Drop them here.").color(theme::MUTED()));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Add a file…").clicked() {
+                crate::images::pick_async(crate::images::PickFor::StudioFile, true, ui.ctx());
+            }
+            if ui.button("Open its folder").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(format!("file://{}", dir.display())));
+            }
+        });
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical().id_salt("studio-files").auto_shrink([false, false]).show(ui, |ui| {
+            for (path, size) in &files {
+                let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(r, theme::r(7), theme::ELEV());
+                }
+                let i = Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), vec2(15.0, 15.0));
+                match made::sort_of(path).map(|s| s.0) {
+                    Some(made::Sort::Picture) => icons::image(ui.painter(), i, theme::MUTED()),
+                    Some(made::Sort::Sound) => icons::speaker(ui.painter(), i, theme::MUTED()),
+                    _ => icons::page(ui.painter(), i, theme::ELEV2(), theme::MUTED()),
+                }
+                let size = if *size < 1000 { format!("{size} B") } else { format!("{} KB", size.div_ceil(1000)) };
+                let g = ui.painter().text(pos2(r.right() - 34.0, r.center().y), Align2::RIGHT_CENTER, size, theme::font(12.5), theme::DIM());
+                let name = Rect::from_min_max(pos2(r.left() + 30.0, r.top()), pos2(g.left() - 6.0, r.bottom()));
+                ui.painter().with_clip_rect(name.intersect(ui.clip_rect())).text(pos2(name.left(), name.center().y), Align2::LEFT_CENTER, path, theme::font(14.0), theme::BODY());
+                let bin = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(24.0, 24.0));
+                if path != sort.manifest() {
+                    let t = ui.interact(bin, ui.id().with(("studio-bin", path)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                    if resp.hovered() || t.hovered() {
+                        icons::trash(ui.painter(), bin.shrink(5.0), if t.hovered() { theme::LIVE() } else { theme::MUTED() });
+                    }
+                    if t.on_hover_text("Take it out").clicked() {
+                        let path = path.clone();
+                        stage.change(move |p| p.remove(&path));
+                        continue;
+                    }
+                }
+                if resp.clicked() && code::lang(path) != code::Lang::None {
+                    self.studio.write_open();
+                    let ctx = ui.ctx().clone();
+                    self.studio.read(&ctx, path);
+                    self.studio.side = Side::Code;
+                }
+            }
+        });
+    }
+
+    // ----- the middle: it, running -----------------------------------------------------------------------------------------
+
+    fn desk_middle(&mut self, ui: &mut egui::Ui, st: &AppState, stage: &Arc<Stage>) {
+        let (sort, running, errors, over, starting) = {
+            let n = stage.now();
+            let (running, errors, over) = match (&n.running, &n.trying) {
+                (Some(r), _) => (r.ready && r.over.is_none(), r.errors.clone(), r.over.clone()),
+                (_, Some(t)) => (t.addon.is_some(), t.errors.clone(), None),
+                _ => (false, Vec::new(), None),
+            };
+            (n.project.sort, running, errors, over, Stage::starting(&n))
+        };
+        ui.horizontal(|ui| {
+            ui.set_height(24.0);
+            let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            let c = if !errors.is_empty() { Color32::from_rgb(0xe2, 0xa0, 0x3c) } else if running { theme::ONLINE() } else { theme::DIM() };
+            ui.painter().circle_filled(r.center(), 5.0, c);
+            let words = if over.is_some() { "It stopped" } else if running { "Running in your Pyr" } else if starting { "Starting…" } else { "Not running" };
+            ui.label(RichText::new(words).font(theme::font(14.5)).color(theme::BODY()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+                icons::refresh(ui.painter(), r.shrink(5.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() }, 0.0);
+                if resp.on_hover_text("Start it again").on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    stage.run_again();
+                }
+            });
+        });
+        ui.add_space(8.0);
+        let shown: Vec<&String> = errors.iter().rev().take(3).collect();
+        let wrong_h = if shown.is_empty() { 0.0 } else { 44.0 + 20.0 * shown.len() as f32 };
+        let room = ui.available_rect_before_wrap();
+        let main = Rect::from_min_max(room.min, pos2(room.right(), room.bottom() - wrong_h));
+        // (Something of Pyr's over it has the pointer.)
+        let taken = self.studio.connect_open || self.studio.publish || self.studio.share.is_some() || self.studio.naming.is_some() || self.ui.dialog.is_some() || stage.now().ask.is_some();
+        stage.sized(main.size());
+        match sort {
+            Sort::App => {
+                if let Some(r) = &mut stage.now().running {
+                    match &over {
+                        Some(why) => {
+                            ui.painter().rect_filled(main, theme::r(10), theme::SIDE());
+                            ui.painter().text(main.center(), Align2::CENTER_CENTER, why, theme::font(14.5), theme::MUTED());
+                        }
+                        None => r.show(ui, main, CornerRadius::same(10), taken),
+                    }
+                }
+            }
+            Sort::Plugin => {
+                let mut c = ui.new_child(UiBuilder::new().id_salt("little-pyr").max_rect(main).layout(Layout::top_down(Align::Min)));
+                self.little_pyr(&mut c, st, stage, main);
+            }
+            Sort::Skin => {
+                ui.painter().text(main.center(), Align2::CENTER_CENTER, "Its colors are in skin.json, under Code.", theme::font(14.5), theme::MUTED());
+            }
+        }
+        if !shown.is_empty() {
+            let r = Rect::from_min_max(pos2(room.left(), main.bottom() + 8.0), room.max);
+            let c = theme::LIVE();
+            ui.painter().rect_filled(r, theme::r(8), theme::mix(theme::SIDE(), c, 0.16));
+            let mut y = r.top() + 17.0;
+            ui.painter().text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, "What went wrong in it", theme::bold_font(13.0), theme::readable(c, theme::SIDE(), 4.0));
+            for e in &shown {
+                y += 20.0;
+                ui.painter().with_clip_rect(r.shrink(4.0).intersect(ui.clip_rect())).text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, e.lines().next().unwrap_or_default(), theme::mono(12.5), theme::BODY());
+            }
+            let whole = ui.interact(r, ui.id().with("studio-wrong"), Sense::click());
+            if whole.on_hover_text(errors.join("\n")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                // (To the AI, in the words it was said in: it's what'll put it right.)
+                self.studio.side = Side::Say;
+                self.studio.talk = format!("This went wrong in it: {}", errors.last().cloned().unwrap_or_default());
+            }
+        }
+    }
+
+    /// What an app that runs asked of the window. `name`: its own. `plays`: what it goes by between those who have it open.
+    /// `made`: it's the one that's being made here, tried by whoever makes it or by an AI, so it writes to nobody.
+    pub(crate) fn app_asked(&mut self, a: Asked, name: &str, plays: Option<&str>, made: bool, acts: &mut Vec<Act>) {
+        match a {
+            // (Its words, and not Pyr's.)
+            Asked::Toast(t) => acts.push(Act::Toast(format!("{}: {t}", name.trim()), false)),
+            Asked::Pyrs(t) => acts.push(Act::Toast(t, true)),
+            Asked::Copy(t) => acts.push(Act::Copy(t)),
+            Asked::Say(text) if made => acts.push(Act::Toast(format!("In the chat, {} would write: {text}", name.trim()), false)),
+            Asked::Say(text) => match self.ui.server.clone().and_then(|k| self.ui.channel.get(&k).map(|c| (k.clone(), *c))) {
+                Some((key, channel)) => acts.push(Act::Send { key, channel, text, reply_to: None, files: Vec::new(), cards: None }),
+                None => acts.push(Act::Toast("Open a channel first: that's where it writes.".into(), true)),
+            },
+            // (Where a link goes is said first, as with any in a message.)
+            // (One at a time: another doesn't take its place while they're about to press Open it.)
+            Asked::Link(to) if to.starts_with("https://") && self.studio.link.is_none() => self.studio.link = Some((to, std::time::Instant::now())),
+            Asked::Link(_) => {}
+            Asked::Together { data, to } => {
+                if let Some(name) = plays {
+                    super::says(&self.engine, name, &data, to.as_deref());
+                }
+            }
+        }
+    }
+
+    // ----- the right: what it may use, and what it is ------------------------------------------------------------------------
+
+    fn desk_right(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
+        let (sort, looked, m, icon) = {
+            let n = stage.now();
+            (n.project.sort, n.looked.clone(), n.manifest.clone(), n.icon.clone())
+        };
+        let what = if sort == Sort::Plugin { What::Plugin } else { What::App };
+        egui::ScrollArea::vertical().id_salt("desk-right").auto_shrink([false, false]).show(ui, |ui| {
+            if sort != Sort::Skin {
+                ui.label(small("What it uses"));
+                ui.add_space(6.0);
+                for c in CANS.iter().filter(|c| c.is_for(what)) {
+                    let on = m.uses(c.key);
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+                    use_icon(ui.painter(), Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), vec2(16.0, 16.0)), c.key);
+                    let words = Rect::from_min_max(r.min, pos2(r.right() - 50.0, r.bottom())).intersect(ui.clip_rect());
+                    ui.painter().with_clip_rect(words).text(pos2(r.left() + 28.0, r.center().y), Align2::LEFT_CENTER, c.label, theme::font(14.5), theme::BODY());
+                    paint_switch(ui, Rect::from_min_size(pos2(r.right() - 42.0, r.center().y - 12.0), vec2(42.0, 24.0)), on, resp.hovered(), resp.id.with("switch"));
+                    if resp.on_hover_text(c.can).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        let key = c.key;
+                        stage.change_manifest(move |m| m.set_uses(key, !on));
+                    }
+                }
+                if m.uses("internet") {
+                    ui.label(RichText::new(if m.sites.is_empty() { "Name the sites it uses, in app.json.".to_string() } else { format!("Only: {}", m.sites.join(", ")) }).font(theme::font(13.0)).color(theme::MUTED()));
+                }
+                ui.add_space(18.0);
+            }
+            ui.label(small("In the Library"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(54.0, 54.0), Sense::hover());
+                let ctx = ui.ctx().clone();
+                let its = icon.and_then(|(k, b)| self.images.get(&ctx, &format!("studio-icon:{k}"), Some(b), 128).frame(0.0));
+                if let Some((tex, size)) = its {
+                    ui.painter().add(egui::epaint::RectShape::filled(r, theme::r(12), Color32::WHITE).with_texture(tex, crate::plugins::ui::cover_uv(size, r.size())));
+                } else {
+                    ui.painter().rect_filled(r, theme::r(12), theme::mix(theme::ELEV2(), theme::EMBER(), 0.2));
+                    sort_icon(ui.painter(), r.shrink(15.0), sort);
+                }
+                ui.vertical(|ui| {
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(RichText::new(&looked.name).font(theme::bold_font(16.0)).color(theme::TEXT())).truncate());
+                    let kind = match (sort, m.kind.as_str()) {
+                        (Sort::App, "game") => "Game",
+                        (Sort::App, _) => "Tool",
+                        (s, _) => s.name(),
+                    };
+                    ui.label(RichText::new(format!("{kind} · by you · {}", if looked.version.is_empty() { "1.0" } else { &looked.version })).font(theme::font(13.5)).color(theme::MUTED()));
+                });
+            });
+            ui.add_space(10.0);
+            let (words, c) = if looked.summary.is_empty() { ("No line about it yet.", theme::DIM()) } else { (looked.summary.as_str(), theme::BODY()) };
+            ui.add(egui::Label::new(RichText::new(words).color(c)).wrap());
+            ui.add_space(14.0);
+            let ok = looked.problems.is_empty();
+            let c = if ok { theme::ONLINE() } else { theme::LIVE() };
+            egui::Frame::new().fill(theme::mix(theme::SIDE(), c, 0.16)).corner_radius(theme::r(10)).inner_margin(12.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if ok {
+                    ui.horizontal_top(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                        icons::tick(ui.painter(), r, c);
+                        ui.add(egui::Label::new(RichText::new("Checked just now: it's all there, and it does nothing it doesn't say.").color(theme::BODY())).wrap());
+                    });
+                }
+                for p in &looked.problems {
+                    ui.add(egui::Label::new(RichText::new(p).color(theme::BODY())).wrap());
+                }
+                for n in &looked.notes {
+                    ui.add(egui::Label::new(RichText::new(n).font(theme::font(13.0)).color(theme::MUTED())).wrap());
+                }
+            });
+        });
+    }
+}
+
+/// What was said: the person's on the right, the AI's on the left, and what it did in between.
+fn talked(ui: &mut egui::Ui, talk: &[pyr_engine::studio::Line]) {
+    let most = ui.available_width() * 0.86;
+    let between = std::mem::replace(&mut ui.spacing_mut().item_spacing.y, 0.0);
+    for (i, l) in talk.iter().enumerate() {
+        if l.who == Who::Did {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 23.0), Sense::hover());
+            icons::pencil(ui.painter(), Rect::from_center_size(pos2(r.left() + 7.0, r.center().y), vec2(12.0, 12.0)), theme::DIM());
+            ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).text(pos2(r.left() + 21.0, r.center().y), Align2::LEFT_CENTER, &l.text, theme::font(13.0), theme::DIM());
+            if talk.get(i + 1).is_none_or(|n| n.who != Who::Did) {
+                ui.add_space(between + 4.0);
+            }
+            continue;
+        }
+        let me = l.who == Who::Me;
+        let fill = if me { theme::mix(theme::ELEV(), theme::EMBER(), 0.42) } else { theme::ELEV2() };
+        let ink = theme::readable(theme::TEXT(), fill, 4.5);
+        let g = ui.painter().layout(l.text.clone(), theme::font(14.5), ink, most - 26.0);
+        let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width(), g.size().y + 18.0), Sense::click());
+        let w = g.size().x + 26.0;
+        let b = Rect::from_min_size(pos2(if me { row.right() - w } else { row.left() }, row.top()), vec2(w, row.height()));
+        ui.painter().rect_filled(b, theme::r(12), fill);
+        ui.painter().galley(b.min + vec2(13.0, 9.0), g, ink);
+        resp.context_menu(|ui| {
+            if ui.button("Copy").clicked() {
+                ui.ctx().copy_text(l.text.clone());
+                ui.close();
+            }
+        });
+        ui.add_space(between + 4.0);
+    }
+    ui.spacing_mut().item_spacing.y = between;
+}
+
+/// A file's name as one in a project may be.
+fn its_name(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '-' }).collect();
+    s.trim_start_matches(['.', '-']).to_string()
+}
+
+/// Copies a file from the PC into the project, under its own name.
+pub fn add_file(stage: &Arc<Stage>, from: std::path::PathBuf) {
+    stage.change(move |p| p.write(&its_name(from.file_name().and_then(|n| n.to_str()).unwrap_or("file")), &std::fs::read(&from)?));
+}
+
+pub fn add_bytes(stage: &Arc<Stage>, name: &str, bytes: Vec<u8>) {
+    let name = its_name(name);
+    stage.change(move |p| p.write(&name, &bytes));
+}
+
+/// It's thinking.
+fn dots(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(44.0, 18.0), Sense::hover());
+    let t = ui.input(|i| i.time) as f32;
+    for i in 0..3 {
+        let k = ((t * 4.0 - i as f32 * 0.7).sin() + 1.0) / 2.0;
+        ui.painter().circle_filled(pos2(r.left() + 8.0 + i as f32 * 11.0, r.center().y), 3.5, theme::mix(theme::ELEV2(), theme::EMBER(), 0.3 + 0.7 * k));
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(50));
+}

@@ -52,7 +52,12 @@ people, phishing for passwords or codes, deceptive buttons), messages sent witho
 blobs, deliberately unreadable logic), attempts to break out of the sandbox, and anything malicious or abusive. Ordinary bug fixes and \
 features are fine.\n\
 Skins are colors, pictures, fonts and sounds (no code). Look at the pictures: reject sexual content, gore, hate symbols, harassment, \
-other companies' logos or brands, and pictures of real people without obvious consent. Text in skin.json must be honest.\n\n\
+other companies' logos or brands, and pictures of real people without obvious consent. Text in skin.json must be honest.\n\
+Apps (kind \"app\") are HTML and JavaScript shown in a page inside Pyr that can reach nothing but the sites it names, and plugins \
+(kind \"plugin\") are a script in a small engine with nothing around it; each gets only what it says it uses (the permissions shown). \
+Judge them as add-ons, and their pictures as a skin's. What they show and say has to be honest: no imitation of Pyr's own windows, \
+sign-ins or payments, nothing sent as the user that they wouldn't expect from what they pressed, and nothing gathered about the people \
+in a call and sent to a site.\n\n\
 Decide:\n- approve: clearly safe and honest; small or large changes alike.\n- reject: clearly unsafe, deceptive or abusive.\n\
 - hold: you're unsure, the change is too large to judge fully, or it needs a person (Firelit Games) to look.\n\
 When in doubt, hold.\n\n\

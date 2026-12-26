@@ -1,0 +1,540 @@
+//! The project that's open in the Studio, running: what the window draws, and what an AI that's been let in works on
+//! (`pyr_engine::studio::door`). The two are on threads of their own; what they share is here.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow, bail};
+use eframe::egui::{self, Vec2, vec2};
+use parking_lot::{Condvar, Mutex, MutexGuard};
+use pyr_engine::studio::door::{self, Picture, Ran, Said};
+use pyr_engine::studio::{About, Line, Looked, Project, Sort, Who};
+use pyr_proto::made::{Manifest, can_of};
+use serde_json::{Value, json};
+
+use super::disk::Disk;
+use super::running::{self, Around, Asked, Running};
+use crate::plugins::addon::{AddOn, AddonInfo, Code, Place, Request, Response};
+
+/// A file that's just changed may be the first of a few: it runs again once nothing has changed for this long.
+const SETTLED: Duration = Duration::from_millis(350);
+/// How big an app is while nobody has it on their screen.
+const UNSEEN: Vec2 = vec2(960.0, 600.0);
+
+/// Something the AI wants it to use, that the person hasn't said yes or no to yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ask {
+    pub who: String,
+    pub uses: Vec<String>,
+    pub sites: Vec<String>,
+    pub why: String,
+}
+
+/// What's said to whoever makes a plugin whose panel isn't where its plugin.json says it is: its card in the Library would show
+/// it somewhere it isn't.
+fn elsewhere(m: &Manifest, panels: &[String]) -> Option<String> {
+    let says = if m.panel.is_empty() { "side" } else { m.panel.as_str() };
+    let has = panels.first().filter(|_| m.uses("panel") && !panels.iter().any(|p| p == says))?;
+    Some(format!("plugin.json says its panel is at \"{says}\", and main.js makes one for \"{has}\": make them the same."))
+}
+
+/// A plugin that's running in the Studio, and what it's said there.
+pub struct Trying {
+    pub addon: Option<Arc<AddOn>>,
+    pub info: AddonInfo,
+    pub errors: Vec<String>,
+    pub log: Vec<String>,
+}
+
+pub struct Now {
+    pub project: Project,
+    pub about: About,
+    pub looked: Looked,
+    pub manifest: Manifest,
+    /// Its icon, by what's in it.
+    pub icon: Option<(String, Arc<Vec<u8>>)>,
+    pub files: Vec<(String, u64)>,
+    pub running: Option<Running>,
+    /// What it goes by between those who play it together: another name each time something in it has changed, so only the
+    /// same ones speak to each other.
+    pub plays: Option<String>,
+    pub trying: Option<Trying>,
+    /// What an app asked of the window, for the window to do.
+    pub asked: Vec<Asked>,
+    pub ask: Option<Ask>,
+    /// Since when they've had it before them.
+    pub ask_shown: Option<Instant>,
+    /// What they said, and to what.
+    answer: Option<(Ask, bool)>,
+    /// A file changed, and it hasn't run since.
+    changed: Option<Instant>,
+    /// Which start this is, and which it last came to: while they differ, it's on its way.
+    starts: u64,
+    started: u64,
+    /// There's a way back from what an AI last did.
+    pub can_go_back: bool,
+    around: Around,
+    place: Place,
+    /// How big the window has it.
+    size: Vec2,
+    /// Counted up with everything the window should look at anew (the code it shows, say).
+    pub turn: u64,
+}
+
+pub struct Stage {
+    ctx: egui::Context,
+    /// Where an app's saves are, while it's being made: its own, never those of the one from the Library.
+    saves: PathBuf,
+    now: Mutex<Now>,
+    disk: Disk,
+    /// What the person has said and nobody's taken yet.
+    words: Mutex<VecDeque<String>>,
+    said: Condvar,
+    answered: Condvar,
+    pub door: Mutex<Option<door::Door>>,
+}
+
+impl Stage {
+    /// (`about`: what's known of it, read before by whoever may wait for the disk.)
+    pub fn open(ctx: &egui::Context, project: Project, about: About, around: Around, place: Place) -> Arc<Stage> {
+        let saves = project.dir.with_extension("saves.json");
+        let s = Arc::new(Stage {
+            ctx: ctx.clone(),
+            saves,
+            disk: Disk::new(),
+            now: Mutex::new(Now {
+                looked: Looked { name: project.name.clone(), version: project.version.clone(), summary: project.summary.clone(), ..Default::default() },
+                manifest: Manifest::default(),
+                icon: None,
+                files: Vec::new(),
+                project,
+                about,
+                running: None,
+                plays: None,
+                trying: None,
+                asked: Vec::new(),
+                ask: None,
+                ask_shown: None,
+                answer: None,
+                changed: None,
+                starts: 0,
+                started: 0,
+                can_go_back: false,
+                around,
+                place,
+                size: UNSEEN,
+                turn: 1,
+            }),
+            words: Mutex::default(),
+            said: Condvar::new(),
+            answered: Condvar::new(),
+            door: Mutex::new(None),
+        });
+        s.start();
+        s
+    }
+
+    /// Whether it's on its way: its files are being read, or its script begun.
+    pub fn starting(n: &Now) -> bool {
+        n.started != n.starts || n.changed.is_some()
+    }
+
+    pub fn now(&self) -> MutexGuard<'_, Now> {
+        self.now.lock()
+    }
+
+    /// Lets an AI in from now on. (It's told where by a file: on the thread for the disk.)
+    pub fn let_in(self: &Arc<Self>, config: &std::path::Path) {
+        let (me, config) = (Arc::downgrade(self), config.to_path_buf());
+        self.disk.does(move || {
+            // (It holds on to the project only as long as the Studio does.)
+            let Some(s) = me.upgrade().filter(|s| s.door.lock().is_none()) else { return };
+            let ctx = s.ctx.clone();
+            match door::Door::open(&config, Arc::new(Through(me)), move || ctx.request_repaint()) {
+                Ok(d) => *s.door.lock() = Some(d),
+                Err(e) => s.now.lock().asked.push(Asked::Pyrs(format!("No AI can be let in: {e:#}"))),
+            }
+        });
+    }
+
+    /// Shows any AI that's in out, and lets no more in.
+    pub fn shut(&self) {
+        let door = self.door.lock().take();
+        self.disk.does(move || drop(door));
+    }
+
+    /// Runs it from the start, as its files are now: they're read and looked over, and a script begun, on the thread for
+    /// that, and the window has it once it's there.
+    fn start(self: &Arc<Self>) {
+        let (project, turn) = {
+            let mut n = self.now.lock();
+            n.changed = None;
+            n.starts += 1;
+            (n.project.clone(), n.starts)
+        };
+        let me = Arc::downgrade(self);
+        self.disk.does(move || {
+            let Some(s) = me.upgrade().filter(|s| s.now.lock().starts == turn) else { return };
+            let mut project = project;
+            project.again();
+            let looked = project.look();
+            let its = project.files().unwrap_or_default();
+            let files = project.all().unwrap_or_default();
+            let can_go_back = !project.ways_back().is_empty();
+            let trying = (project.sort == Sort::Plugin).then(|| {
+                let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+                let ctx = s.ctx.clone();
+                let m: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
+                let code = Code::Script { name: project.name.clone(), file: "main.js".into(), source, uses: m.uses.clone() };
+                match AddOn::run(&project.id, code, Some(s.saves.clone()), Arc::new(move || ctx.request_repaint())) {
+                    Ok(a) => Trying { errors: elsewhere(&m, &a.info.panels).into_iter().collect(), info: a.info.clone(), addon: Some(Arc::new(a)), log: Vec::new() },
+                    Err(e) => Trying { addon: None, info: AddonInfo::default(), errors: vec![e], log: Vec::new() },
+                }
+            });
+            let saved = running::saved(&s.saves);
+            let plays = (project.sort == Sort::App).then(|| format!("~{}", running::digest(&files)));
+            let mut n = s.now.lock();
+            let manifest: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
+            n.manifest = manifest.clone();
+            n.icon = files.iter().find(|(p, _)| !p.is_empty() && *p == manifest.icon).map(|(_, b)| (pyr_proto::release::sha256_hex(b)[..16].to_string(), Arc::new(b.clone())));
+            if project.sort == Sort::App {
+                let n = &mut *n;
+                match &mut n.running {
+                    Some(r) => r.anew(&s.ctx, &files, manifest),
+                    None => n.running = Some(Running::start(&s.ctx, &files, manifest, n.around.clone(), Some((s.saves.clone(), saved)), s.disk.clone(), n.size)),
+                }
+            }
+            (n.project, n.looked, n.files, n.trying, n.can_go_back, n.plays) = (project, looked, its, trying, can_go_back, plays);
+            n.started = turn;
+            n.turn += 1;
+            drop(n);
+            s.ctx.request_repaint();
+        });
+    }
+
+    /// Each frame (and whenever an AI waits for something of it): what it's said is taken in, and it runs again once what
+    /// changed has settled.
+    pub fn step(self: &Arc<Self>, around: Option<(Around, Place)>) {
+        let mut n = self.now.lock();
+        if let Some((a, p)) = around {
+            if let Some(r) = &mut n.running {
+                r.around(a.clone());
+            }
+            (n.around, n.place) = (a, p);
+        }
+        if let Some(r) = &mut n.running {
+            let asked = r.step();
+            n.asked.extend(asked);
+        }
+        match n.changed {
+            Some(t) if t.elapsed() >= SETTLED => {
+                drop(n);
+                self.start();
+            }
+            Some(t) => self.ctx.request_repaint_after(SETTLED - t.elapsed().min(SETTLED)),
+            None => {}
+        }
+    }
+
+    /// Does something with its files on the thread for the disk, and runs it again. What went wrong is said in the window.
+    pub fn change(self: &Arc<Self>, what: impl FnOnce(&Project) -> Result<()> + Send + 'static) {
+        let (p, me) = (self.now.lock().project.clone(), self.clone());
+        self.disk.does(move || {
+            if let Err(e) = what(&p) {
+                me.now.lock().asked.push(Asked::Pyrs(format!("{e:#}")));
+            }
+            me.touch();
+        });
+    }
+
+    /// How big it's drawn, for when it's started.
+    pub fn sized(&self, size: Vec2) {
+        self.now.lock().size = size;
+    }
+
+    /// Something changed in it, by the person's hand: it runs again in a moment.
+    pub fn touch(&self) {
+        let mut n = self.now.lock();
+        n.changed = Some(Instant::now());
+        n.turn += 1;
+        self.ctx.request_repaint_after(SETTLED);
+    }
+
+    pub fn run_again(self: &Arc<Self>) {
+        self.start();
+        self.ctx.request_repaint();
+    }
+
+    fn line(&self, n: &mut Now, who: Who, text: String) {
+        // (The same thing done again and again is one line, and says how often.)
+        if let Some(last) = n.about.talk.last_mut().filter(|l| who == Who::Did && l.who == Who::Did) {
+            let (what, times) = last.text.rsplit_once(" ×").and_then(|(w, t)| Some((w.to_string(), t.parse::<u32>().ok()?))).unwrap_or((last.text.clone(), 1));
+            if what == text {
+                last.text = format!("{text} ×{}", times + 1);
+                last.at = pyr_proto::now_ms();
+                return;
+            }
+        }
+        n.about.talk.push(Line { at: pyr_proto::now_ms(), who, text });
+        self.keep_about(n);
+        self.ctx.request_repaint();
+    }
+
+    pub fn keep_about(&self, n: &Now) {
+        let (p, a) = (n.project.clone(), n.about.clone());
+        self.disk.does(move || {
+            if let Err(e) = p.keep_about(&a) {
+                tracing::warn!("the Studio couldn't keep what was said: {e:#}");
+            }
+        });
+    }
+
+    /// The person says something to the AI.
+    pub fn tell(&self, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        self.line(&mut self.now.lock(), Who::Me, text.to_string());
+        self.words.lock().push_back(text.to_string());
+        self.said.notify_all();
+    }
+
+    /// Whether what they said is still waiting for an AI to hear it.
+    pub fn waits(&self) -> bool {
+        !self.words.lock().is_empty()
+    }
+
+    /// The person's answer to what it asked to use.
+    pub fn may(self: &Arc<Self>, yes: bool) {
+        let Some(ask) = self.now.lock().ask.take() else { return };
+        if yes {
+            let ask = ask.clone();
+            self.change_manifest(move |m| {
+                ask.uses.iter().for_each(|u| m.set_uses(u, true));
+                // (A site is no use without the internet: that's what was said yes to.)
+                if !ask.sites.is_empty() {
+                    m.set_uses("internet", true);
+                }
+                for s in ask.sites {
+                    if !m.sites.contains(&s) {
+                        m.sites.push(s);
+                    }
+                }
+            });
+        }
+        let mut n = self.now.lock();
+        let what: Vec<&str> = ask.uses.iter().map(|u| can_of(u).map_or(u.as_str(), |c| c.label)).collect();
+        let what = if what.is_empty() { ask.sites.join(", ") } else { what.join(", ") };
+        self.line(&mut n, Who::Me, format!("{}: {what}", if yes { "Yes" } else { "No" }));
+        n.answer = Some((ask, yes));
+        self.answered.notify_all();
+    }
+
+    /// Changes what says what it is.
+    pub fn change_manifest(self: &Arc<Self>, what: impl FnOnce(&mut Manifest) + Send + 'static) {
+        self.change(move |p| {
+            let its = p.sort.manifest();
+            let mut m: Manifest = serde_json::from_slice(&p.read(its)?).map_err(|e| anyhow!("{its} can't be read: {e}"))?;
+            what(&mut m);
+            p.write(its, (serde_json::to_string_pretty(&m)? + "\n").as_bytes())
+        });
+    }
+
+    /// Goes back to how it was before the last thing an AI was asked for.
+    pub fn back(self: &Arc<Self>) {
+        let me = self.clone();
+        self.change(move |p| {
+            if p.back()? {
+                me.line(&mut me.now.lock(), Who::Did, "Went back a step".into());
+            }
+            Ok(())
+        });
+    }
+
+    /// Has a plugin do something, on whichever thread asks, and waits for its answer.
+    fn ask_script(&self, request: Request) -> Result<Response> {
+        let (addon, place) = {
+            let n = self.now.lock();
+            let t = n.trying.as_ref().ok_or_else(|| anyhow!("It isn't a plugin."))?;
+            (t.addon.clone().ok_or_else(|| anyhow!("It didn't start: {}", t.errors.join(" ")))?, n.place.clone())
+        };
+        let r = addon.ask(request, place).recv_timeout(Duration::from_secs(8)).map_err(|_| anyhow!("It didn't answer."))?.map_err(|e| anyhow!("{e}"));
+        let mut n = self.now.lock();
+        if let Some(t) = &mut n.trying {
+            match &r {
+                Ok(r) => {
+                    t.log.extend(r.log.iter().map(|l| l.text.clone()));
+                    if let Some(e) = &r.error {
+                        let at = r.at.as_deref().and_then(|w| w.lines().find_map(|l| crate::plugins::addon::place_in(l, "main.js")));
+                        t.errors.push(at.map_or(e.clone(), |at| format!("{e} ({at})")));
+                    }
+                }
+                Err(e) => t.errors.push(e.to_string()),
+            }
+            let (e, l) = (t.errors.len().saturating_sub(100), t.log.len().saturating_sub(200));
+            t.errors.drain(..e);
+            t.log.drain(..l);
+        }
+        r
+    }
+
+    /// Waits till `f` says it's come to something (the app is stepped meanwhile), `most` at the longest.
+    fn until<T>(self: &Arc<Self>, most: Duration, mut f: impl FnMut(&mut Now) -> Option<T>) -> Option<T> {
+        let t = Instant::now();
+        loop {
+            self.step(None);
+            if let Some(v) = f(&mut self.now.lock()) {
+                return Some(v);
+            }
+            if t.elapsed() > most {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+    }
+}
+
+/// What the door has hold of: the Stage, for as long as the window has it.
+struct Through(std::sync::Weak<Stage>);
+
+impl Through {
+    fn stage(&self) -> Result<Arc<Stage>> {
+        self.0.upgrade().ok_or_else(|| anyhow!("The Studio was closed."))
+    }
+}
+
+/// What a plugin answered, as an AI's told of it.
+fn told(r: &Response) -> Value {
+    json!({
+        "says": r.say, "error": r.error, "where": r.at, "log": r.log, "toasts": r.toasts, "pings": r.pings.iter().map(|p| &p.text).collect::<Vec<_>>(),
+        "timers": r.timers, "holds_the_ping": r.hold, "closes": r.close, "opens": r.open, "draws": r.panel.as_ref().map(|p| format!("{:?}", p.widgets)),
+    })
+}
+
+impl door::Studio for Through {
+    fn open(&self) -> Option<Project> {
+        self.0.upgrade().map(|s| s.now.lock().project.clone())
+    }
+
+    fn changed(&self, did: &str) {
+        let Ok(s) = self.stage() else { return };
+        let mut n = s.now.lock();
+        n.changed = Some(Instant::now());
+        s.line(&mut n, Who::Did, did.to_string());
+        n.turn += 1;
+        s.ctx.request_repaint_after(SETTLED);
+    }
+
+    fn run(&self) -> Ran {
+        let Ok(s) = self.stage() else { return Ran::default() };
+        s.start();
+        s.until(Duration::from_secs(14), |n| match (&n.running, &n.trying) {
+            _ if Stage::starting(n) => None,
+            (Some(r), _) => r.settled().then(|| r.ran()),
+            (_, Some(t)) => Some(Ran { running: t.addon.is_some(), errors: t.errors.clone(), log: t.log.clone() }),
+            _ => Some(Ran::default()),
+        })
+        .unwrap_or_else(|| Ran { errors: vec!["It didn't open in time.".into()], ..Default::default() })
+    }
+
+    fn look(&self) -> Result<Picture> {
+        let s = self.stage()?;
+        if s.now.lock().project.sort != Sort::App {
+            bail!("Only an app has a picture: try a plugin with studio_try.");
+        }
+        // (What was written a moment ago is to be in it.)
+        s.until(Duration::from_secs(14), |n| (!Stage::starting(n) && n.running.as_ref().is_some_and(Running::settled)).then_some(()));
+        let n = s.now.lock();
+        let r = n.running.as_ref().ok_or_else(|| anyhow!("It isn't running."))?;
+        r.picture().ok_or_else(|| anyhow!("There's no picture of it yet: {}", r.ran().errors.join(" ")))
+    }
+
+    fn press(&self, x: i32, y: i32) -> Result<()> {
+        let s = self.stage()?;
+        s.now.lock().running.as_mut().ok_or_else(|| anyhow!("It isn't an app that's running."))?.press(x, y);
+        s.until(Duration::from_millis(350), |_| None::<()>);
+        Ok(())
+    }
+
+    fn keys(&self, what: &str) -> Result<()> {
+        let s = self.stage()?;
+        s.now.lock().running.as_mut().ok_or_else(|| anyhow!("It isn't an app that's running."))?.type_keys(what);
+        s.until(Duration::from_millis(350), |_| None::<()>);
+        Ok(())
+    }
+
+    fn ask_plugin(&self, what: &Value) -> Result<Value> {
+        let s = self.stage()?;
+        s.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(()));
+        let word = |k: &str| what.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+        let r = match word("do").as_str() {
+            "command" => Request::Command { name: word("name").trim_start_matches('/').to_lowercase(), args: word("args") },
+            "button" => Request::Button { id: word("name") },
+            "menu" => Request::Menu { id: word("name"), message: what.get("message").cloned().unwrap_or_else(|| json!({ "id": 1, "from": "Maanix", "text": "Game night on Friday?", "at": pyr_proto::now_ms() })) },
+            "panel" => Request::PanelAt { at: Some(word("name")).filter(|w| !w.is_empty()).unwrap_or_else(|| "side".into()) },
+            "event" => Request::Did { id: word("name"), value: what.get("value").cloned().unwrap_or(Value::Null), values: what.get("values").cloned().unwrap_or_else(|| json!({})) },
+            "timer" => Request::Timer { id: word("name"), carry: what.get("carry").cloned().unwrap_or(Value::Null) },
+            "ping" => Request::Ping { ping: what.get("ping").cloned().unwrap_or_else(|| json!({ "from": "Maanix", "server": "Campfire", "channel": "general", "mention": false })) },
+            other => bail!("`do` is command, button, menu, panel, event, timer or ping, not {other:?}."),
+        };
+        Ok(told(&s.ask_script(r)?))
+    }
+
+    fn say(&self, text: &str) {
+        if let Ok(s) = self.stage() {
+            let text: String = text.trim().chars().take(4000).collect();
+            if !text.is_empty() {
+                s.line(&mut s.now.lock(), Who::Ai, text);
+            }
+        }
+    }
+
+    fn listen(&self, most: Duration) -> Option<String> {
+        let till = Instant::now() + most;
+        loop {
+            let s = self.stage().ok()?;
+            let mut w = s.words.lock();
+            if let Some(t) = w.pop_front() {
+                drop(w);
+                // (As it is now, to come back to.)
+                let p = s.now.lock().project.clone();
+                if let Err(e) = p.keep() {
+                    tracing::warn!("the Studio couldn't keep a way back: {e:#}");
+                }
+                return Some(t);
+            }
+            // (A little at a time: the window may let go of the project meanwhile.)
+            s.said.wait_until(&mut w, till.min(Instant::now() + Duration::from_millis(500)));
+            if Instant::now() >= till && w.is_empty() {
+                return None;
+            }
+        }
+    }
+
+    fn may_use(&self, uses: &[String], sites: &[String], why: &str, most: Duration) -> Said {
+        let Ok(s) = self.stage() else { return Said::No };
+        let who = s.door.lock().as_ref().and_then(|d| d.guests().last().map(|g| g.who.clone())).unwrap_or_else(|| "The AI".into());
+        let mut n = s.now.lock();
+        let ask = Ask { who, uses: uses.to_vec(), sites: sites.to_vec(), why: why.trim().chars().take(300).collect() };
+        let till = Instant::now() + most;
+        // What's been put to them stays as it is till they've said yes or no to it: nothing takes its place under their finger.
+        // (The same question asked again goes on waiting for its answer.)
+        loop {
+            if let Some((_, yes)) = n.answer.take_if(|(a, _)| *a == ask) {
+                return if yes { Said::Yes } else { Said::No };
+            }
+            if n.ask.is_none() {
+                (n.answer, n.ask_shown) = (None, None);
+                n.ask = Some(ask.clone());
+                s.ctx.request_repaint();
+            }
+            if Instant::now() >= till {
+                return Said::Waiting;
+            }
+            s.answered.wait_until(&mut n, till);
+        }
+    }
+}

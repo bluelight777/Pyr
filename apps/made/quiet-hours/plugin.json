@@ -1,0 +1,8 @@
+{
+  "name": "Quiet hours",
+  "version": "1.0",
+  "summary": "No message sounds while you sleep. Calls still ring, and so can a mention if you want.",
+  "author": "Firelit Games",
+  "uses": ["commands", "panel", "pings", "saves"],
+  "panel": "window"
+}

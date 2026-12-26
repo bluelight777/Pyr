@@ -6,6 +6,7 @@ use eframe::egui::{self, Color32, CornerRadius, Key, Rect, RichText, Sense, Stro
 use pyr_engine::state::{AppState, BugSend};
 use pyr_proto::control::{SubmissionEntry, SubmissionStatus};
 use pyr_proto::library::{Entry, Kind, SkinEntry};
+use pyr_proto::made::What;
 
 use super::addon::{Place, Widget};
 use super::{Page, Show, SkinsTab, Tab, source};
@@ -40,7 +41,7 @@ fn files_text(n: usize) -> String {
     if n == 1 { "1 file".to_string() } else { format!("{n} files") }
 }
 
-fn size_text(bytes: u64) -> String {
+pub(super) fn size_text(bytes: u64) -> String {
     if bytes >= 1_000_000 {
         format!("{:.1} MB", bytes as f64 / 1e6)
     } else {
@@ -58,6 +59,17 @@ fn kind_pill(ui: &mut egui::Ui, kind: Kind) {
     match kind {
         Kind::Program => pill(ui, "PROGRAM", Color32::from_rgb(0x2d, 0x33, 0x52), Color32::from_rgb(0xb9, 0xc2, 0xff)),
         Kind::Addon => pill(ui, "ADD-ON", Color32::from_rgb(0x3a, 0x2a, 0x16), theme::EMBER2()),
+    }
+}
+
+/// What one sent in to the Library is, by the kind it was sent as.
+fn sent_pill(ui: &mut egui::Ui, kind: &str) {
+    let puzzle = (Color32::from_rgb(0x1f, 0x3a, 0x3c), Color32::from_rgb(0x8f, 0xe3, 0xe0));
+    match What::of_sent(kind) {
+        Some(What::App) => pill(ui, "APP", puzzle.0, puzzle.1),
+        Some(What::Plugin) => pill(ui, "PLUGIN", puzzle.0, puzzle.1),
+        None if kind == pyr_proto::control::SKIN_KIND => skin_pill(ui),
+        None => kind_pill(ui, if kind == "program" { Kind::Program } else { Kind::Addon }),
     }
 }
 
@@ -159,6 +171,7 @@ impl PyrApp {
             self.open_place(Page::Skins);
         }
         self.program_buttons(ui);
+        self.app_buttons(ui);
     }
 
     /// Opens the Plugins or Skins page (the list fetched again if it's old).
@@ -332,50 +345,94 @@ impl PyrApp {
         if self.plugins.tab == Tab::Make {
             self.plugin_drops(ctx);
         }
+        if self.plugins.tab == Tab::Studio && self.studio.stage.is_some() {
+            return self.studio_desk(ctx, st, acts);
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(28, 20))).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(36.0, 36.0), Sense::hover());
-                ui.painter().rect_filled(r, crate::theme::r(10), theme::ELEV());
-                icons::puzzle(ui.painter(), r.shrink(8.0), theme::EMBER());
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new("Apps").font(theme::bold_font(22.0)).color(theme::TEXT()));
-                    ui.label(RichText::new("Programs and add-ons from the Pyr Library, each one built from its source after someone looked at it.").color(theme::MUTED()));
-                });
-            });
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                let installed = self.plugins.installed.plugins.len() + st.settings.poker_installed as usize;
-                for (tab, label) in [(Tab::Library, "Library".to_string()), (Tab::Installed, format!("Installed ({installed})")), (Tab::Make, "Make your own".to_string())] {
-                    let selected = self.plugins.tab == tab;
-                    if ui.add(egui::Button::selectable(selected, RichText::new(label).font(theme::bold_font(14.0))).min_size(vec2(0.0, 30.0))).clicked() {
-                        self.plugins.tab = tab;
-                        self.plugins.detail = None;
+            self.library_head(ui, st);
+            egui::ScrollArea::vertical().id_salt(("library", self.plugins.tab as u8)).auto_shrink([false, false]).show(ui, |ui| match self.plugins.tab {
+                Tab::Library => match self.plugins.detail.clone() {
+                    Some(id) => match id.strip_prefix(super::MADE) {
+                        Some(id) => self.made_detail(ui, st, id, acts),
+                        None => self.plugin_detail(ui, &id, st, acts),
+                    },
+                    None if self.library_state(ui) => self.shelf_apps(ui, st, acts),
+                    None => {}
+                },
+                Tab::Plugins => {
+                    if self.library_state(ui) {
+                        self.shelf_plugins(ui, st, acts);
                     }
                 }
-                if self.plugins.tab == Tab::Library && self.plugins.detail.is_none() {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.plugins.fetching() {
-                            ui.spinner();
-                        } else if ui.button("Refresh").on_hover_text("Get the latest list from the Pyr Library").clicked() {
-                            self.plugins.refresh(true);
-                        }
-                        ui.add(egui::TextEdit::singleline(&mut self.plugins.search).hint_text("Search apps").desired_width(220.0));
-                    });
-                }
-            });
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(8.0);
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.plugins.tab {
-                Tab::Library => match self.plugins.detail.clone() {
-                    Some(id) => self.plugin_detail(ui, &id, st, acts),
-                    None => self.library_grid(ui, st, acts),
-                },
                 Tab::Installed => self.installed_list(ui, st, acts),
+                Tab::Studio => {
+                    self.studio_home(ui, st);
+                    ui.add_space(26.0);
+                    if ui.add(egui::Button::new(RichText::new("Made one in Rust? Send it from here").color(theme::LINK())).frame(false)).clicked() {
+                        self.plugins.tab = Tab::Make;
+                    }
+                }
                 Tab::Make => self.make_your_own(ui, st, acts),
             });
         });
+    }
+
+    /// The top of the Library: what it is, a search, a way into the Studio, and its four pages.
+    fn library_head(&mut self, ui: &mut egui::Ui, st: &AppState) {
+        let whole = ui.available_width();
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(whole * 0.5);
+                ui.label(RichText::new("Library").font(theme::bold_font(30.0)).color(theme::TEXT()));
+                ui.label(RichText::new("Apps you open. Plugins that change how Pyr works.").font(theme::font(15.0)).color(theme::MUTED()));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = egui::Button::new(RichText::new("+  Make something").font(theme::bold_font(15.0)).color(theme::on_ember())).fill(theme::EMBER()).corner_radius(theme::r(9)).min_size(vec2(172.0, 42.0));
+                if ui.add(b).on_hover_text("Opens the Studio").clicked() {
+                    (self.plugins.tab, self.plugins.detail) = (Tab::Studio, None);
+                }
+                if matches!(self.plugins.tab, Tab::Library | Tab::Plugins) && self.plugins.detail.is_none() {
+                    ui.add_space(6.0);
+                    let hint = if self.plugins.tab == Tab::Plugins { "Search plugins" } else { "Search apps" };
+                    ui.add(egui::TextEdit::singleline(&mut self.plugins.search).hint_text(hint).desired_width(210.0).margin(vec2(12.0, 11.0)));
+                    if self.plugins.fetching() {
+                        ui.spinner();
+                    }
+                }
+            });
+        });
+        ui.add_space(12.0);
+        let (apps, addons) = self.plugins.library.as_ref().map_or((0, 0), |l| {
+            let n = |k: Kind| l.plugins.iter().filter(|e| e.kind == k && !RETIRED.contains(&e.id.as_str())).count();
+            let made = |w: What| l.made.iter().filter(|m| m.what == w).count();
+            (n(Kind::Program) + 1 + made(What::App), n(Kind::Addon) + made(What::Plugin))
+        });
+        let installed = self.plugins.installed.plugins.len() + self.plugins.made.made.len() + st.settings.poker_installed as usize;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 34.0;
+            for (tab, label, n) in [(Tab::Library, "Apps", apps), (Tab::Plugins, "Plugins", addons), (Tab::Installed, "Installed", installed), (Tab::Studio, "Studio", 0)] {
+                let on = self.plugins.tab == tab || (tab == Tab::Studio && self.plugins.tab == Tab::Make);
+                let g = ui.painter().layout_no_wrap(label.into(), theme::bold_font(17.0), theme::TEXT());
+                let k = (n > 0).then(|| ui.painter().layout_no_wrap(n.to_string(), theme::font(14.0), theme::DIM()));
+                let w = g.size().x + k.as_ref().map_or(0.0, |k| k.size().x + 8.0);
+                let (r, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
+                let c = if on || resp.hovered() { theme::TEXT() } else { theme::MUTED() };
+                let x = r.left() + g.size().x + 8.0;
+                ui.painter().galley_with_override_text_color(egui::pos2(r.left(), r.center().y - g.size().y / 2.0 - 2.0), g, c);
+                if let Some(k) = k {
+                    ui.painter().galley(egui::pos2(x, r.center().y - k.size().y / 2.0 - 1.0), k, theme::DIM());
+                }
+                if on {
+                    ui.painter().rect_filled(Rect::from_min_max(egui::pos2(r.left(), r.bottom() - 3.0), r.max), crate::theme::r(2), theme::EMBER());
+                }
+                if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    (self.plugins.tab, self.plugins.detail, self.plugins.show, self.plugins.author) = (tab, None, Show::All, None);
+                }
+            }
+        });
+        let y = ui.cursor().top() - ui.spacing().item_spacing.y;
+        ui.painter().hline(ui.max_rect().x_range(), y, Stroke::new(1.0f32, theme::LINE()));
+        ui.add_space(12.0);
     }
 
     /// The Skins page: the Gallery of the Pyr Library's skins, the ones that are yours, and
@@ -450,7 +507,7 @@ impl PyrApp {
                     self.plugins.skins_author = None;
                 }
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| Self::sort_box(ui, sort, acts));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| Self::sort_box(ui, sort, false, acts));
         });
         ui.add_space(10.0);
         let q = self.plugins.skins_search.trim().to_lowercase();
@@ -728,12 +785,13 @@ impl PyrApp {
         true
     }
 
-    /// The sort box (shared by the Plugins and Skins pages).
-    fn sort_box(ui: &mut egui::Ui, sort: &str, acts: &mut Vec<Act>) {
+    /// The sort box (shared by the Library's pages and the Skins page). `plugins`: those have no favorites; what's on is first.
+    pub(super) fn sort_box(ui: &mut egui::Ui, sort: &str, plugins: bool, acts: &mut Vec<Act>) {
         let label = |s: &str| match s {
             "name" => "Name",
             "author" => "Author",
             "newest" => "Newest",
+            _ if plugins => "On first",
             _ => "Favorites first",
         };
         egui::ComboBox::from_id_salt("library-sort").selected_text(format!("Sort: {}", label(sort))).width(170.0).show_ui(ui, |ui| {
@@ -742,203 +800,6 @@ impl PyrApp {
                     acts.push(Act::SortLibrary(by.to_string()));
                 }
             }
-        });
-    }
-
-    fn library_grid(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
-        if !self.library_state(ui) {
-            return;
-        }
-        let Some(lib) = self.plugins.library.clone() else { return };
-        // What to show, and in what order.
-        let favorites = &st.settings.library_favorites;
-        let sort = if st.settings.library_sort.is_empty() { "favorites" } else { st.settings.library_sort.as_str() };
-        ui.horizontal_wrapped(|ui| {
-            for (show, label) in [(Show::All, "All"), (Show::Programs, "Programs"), (Show::Addons, "Add-ons"), (Show::Favorites, "★ Favorites")] {
-                if ui.add(egui::Button::selectable(self.plugins.show == show, label)).clicked() {
-                    self.plugins.show = show;
-                }
-            }
-            if let Some(a) = self.plugins.author.clone() {
-                ui.add_space(6.0);
-                if ui.add(egui::Button::new(RichText::new(format!("by {a}  ✕")).color(theme::TEXT())).fill(theme::ELEV2())).on_hover_text("Show everyone's").clicked() {
-                    self.plugins.author = None;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| Self::sort_box(ui, sort, acts));
-        });
-        ui.add_space(10.0);
-        let q = self.plugins.search.trim().to_lowercase();
-        let mut shown: Vec<Entry> = lib.plugins.clone();
-        // (Retired: Pyr Casino deals poker itself now.)
-        shown.retain(|e| !RETIRED.contains(&e.id.as_str()) && !e.name.eq_ignore_ascii_case("Firelit Poker"));
-        shown.retain(|e| {
-            let kind_ok = match self.plugins.show {
-                Show::All => true,
-                Show::Programs => e.kind == Kind::Program,
-                Show::Addons => e.kind == Kind::Addon,
-                Show::Favorites => favorites.contains(&e.id),
-            };
-            let author_ok = self.plugins.author.as_ref().is_none_or(|a| e.author.eq_ignore_ascii_case(a));
-            let text_ok = q.is_empty() || format!("{} {} {} {}", e.name, e.summary, e.author, e.description).to_lowercase().contains(&q);
-            kind_ok && author_ok && text_ok
-        });
-        // Pyr Casino, Pyr's own, a card among the rest.
-        let casino = match self.plugins.show {
-            Show::All | Show::Programs => true,
-            Show::Addons => false,
-            Show::Favorites => favorites.iter().any(|f| f == CASINO_ID),
-        } && self.plugins.author.as_ref().is_none_or(|a| a.eq_ignore_ascii_case(CASINO_AUTHOR))
-            && (q.is_empty() || format!("pyr casino poker {CASINO_SUMMARY} hold'em omaha cards slots blackjack craps baccarat bonfire").to_lowercase().contains(&q));
-        let mut items: Vec<Item> = shown.into_iter().map(Item::Plugin).collect();
-        if casino {
-            items.push(Item::Casino);
-        }
-        let by_name = |a: &Item, b: &Item| a.name().to_lowercase().cmp(&b.name().to_lowercase());
-        match sort {
-            "name" => items.sort_by(by_name),
-            "author" => items.sort_by(|a, b| (a.author().is_empty(), a.author().to_lowercase()).cmp(&(b.author().is_empty(), b.author().to_lowercase())).then(by_name(a, b))),
-            "newest" => items.sort_by(|a, b| b.updated().cmp(&a.updated()).then(by_name(a, b))),
-            _ => items.sort_by(|a, b| (!favorites.iter().any(|f| f == a.id())).cmp(&!favorites.iter().any(|f| f == b.id())).then(by_name(a, b))),
-        }
-        if items.is_empty() {
-            let why = match (self.plugins.show, q.is_empty()) {
-                (_, false) => "Nothing matches that.",
-                (Show::Favorites, _) => "No favorites yet: star an app to keep it here.",
-                _ => "The library is empty for now.",
-            };
-            ui.label(RichText::new(why).color(theme::MUTED()));
-            return;
-        }
-        let width = ui.available_width();
-        let cols = ((width + 12.0) / 340.0).floor().max(1.0) as usize;
-        let card_w = (width - 12.0 * (cols as f32 - 1.0)) / cols as f32;
-        // Card content height: the summary gets up to three lines, and the buttons sit at the bottom.
-        const CARD_H: f32 = 172.0;
-        for row in items.chunks(cols) {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                for item in row {
-                    let e = match item {
-                        Item::Casino => {
-                            self.casino_card(ui, st, acts, card_w, CARD_H, favorites.iter().any(|f| f == CASINO_ID));
-                            continue;
-                        }
-                        Item::Plugin(e) => e,
-                    };
-                    let mut open = false;
-                    // A Ui that senses clicks behind the card's own buttons (it's registered before them),
-                    // laid out top to bottom (a Frame takes its parent's layout, and this row's is sideways).
-                    let card = ui.scope_builder(
-                        egui::UiBuilder::new().id_salt(("plugin-card", &e.id)).layout(egui::Layout::top_down(egui::Align::Min)).sense(Sense::click()),
-                        |ui| {
-                            let hovered = ui.response().hovered();
-                            let stroke = if hovered { theme::ELEV2().gamma_multiply(1.6) } else { theme::LINE() };
-                            egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0f32, stroke)).corner_radius(12).inner_margin(16).show(ui, |ui| {
-                                card_visuals(ui);
-                                ui.set_width(card_w - 34.0);
-                                let top = ui.min_rect().top();
-                                ui.horizontal(|ui| {
-                                    self.plugin_icon(ui, &e.id, e.kind, 48.0);
-                                    ui.add_space(4.0);
-                                    ui.vertical(|ui| {
-                                        ui.set_max_width(ui.available_width() - 30.0);
-                                        ui.add(egui::Label::new(RichText::new(&e.name).font(theme::bold_font(17.0)).color(theme::TEXT())).truncate());
-                                        ui.horizontal(|ui| {
-                                            kind_pill(ui, e.kind);
-                                            self.author_link(ui, &e.author);
-                                        });
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                                        if star_button(ui, favorites.contains(&e.id)).clicked() {
-                                            acts.push(Act::ToggleFavorite(e.id.clone()));
-                                        }
-                                    });
-                                });
-                                ui.add_space(10.0);
-                                let mut job = egui::text::LayoutJob::simple(e.summary.clone(), egui::TextStyle::Body.resolve(ui.style()), theme::BODY(), ui.available_width());
-                                job.wrap.max_rows = 3;
-                                ui.label(job);
-                                let used = ui.min_rect().bottom() - top;
-                                ui.add_space((CARD_H - 30.0 - used).max(10.0));
-                                ui.horizontal(|ui| {
-                                    ui.set_min_height(30.0);
-                                    let size = e.size_for(super::install::os()).max(e.wasm.as_ref().map(|w| w.size).unwrap_or(0));
-                                    // (With an update to offer, its button says the version, and
-                                    // there's no room for this as well.)
-                                    let update = self.plugins.installed.get(&e.id).is_some_and(|p| self.plugins.update_for(p).is_some());
-                                    if !update {
-                                        ui.label(RichText::new(if size > 0 { format!("{} · {}", e.version, size_text(size)) } else { e.version.clone() }).size(12.5).color(theme::DIM()));
-                                    }
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.button("Details").clicked() {
-                                            open = true;
-                                        }
-                                        self.plugin_action(ui, e, acts);
-                                    });
-                                });
-                            });
-                        },
-                    );
-                    if open || card.response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                        self.plugins.detail = Some(e.id.clone());
-                    }
-                }
-            });
-            ui.add_space(12.0);
-        }
-    }
-
-    /// Pyr Casino's card in the Library grid, like any other: its mark, its name, BUILT IN, what
-    /// it is, and Install or Remove (it's part of Pyr: installing it puts it in the channel list
-    /// of each server that has it).
-    fn casino_card(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, card_w: f32, card_h: f32, starred: bool) {
-        let installed = st.settings.poker_installed;
-        ui.scope_builder(egui::UiBuilder::new().id_salt("plugin-card-casino").layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-            egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(12).inner_margin(16).show(ui, |ui| {
-                card_visuals(ui);
-                ui.set_width(card_w - 34.0);
-                let top = ui.min_rect().top();
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(11), theme::ELEV2());
-                    crate::poker::mark::icon(ui.painter(), r.center(), r.shrink(10.0).width(), theme::EMBER2());
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width(ui.available_width() - 30.0);
-                        ui.add(egui::Label::new(RichText::new("Pyr Casino").font(theme::bold_font(17.0)).color(theme::TEXT())).truncate());
-                        ui.horizontal(|ui| {
-                            pill(ui, "BUILT IN", Color32::from_rgb(0x3a, 0x22, 0x12), theme::EMBER2());
-                            ui.label(RichText::new(format!("by {CASINO_AUTHOR}")).size(12.5).color(theme::DIM()));
-                        });
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                        if star_button(ui, starred).clicked() {
-                            acts.push(Act::ToggleFavorite(CASINO_ID.to_string()));
-                        }
-                    });
-                });
-                ui.add_space(10.0);
-                let mut job = egui::text::LayoutJob::simple(CASINO_SUMMARY.to_string(), egui::TextStyle::Body.resolve(ui.style()), theme::BODY(), ui.available_width());
-                job.wrap.max_rows = 3;
-                ui.label(job);
-                let used = ui.min_rect().bottom() - top;
-                ui.add_space((card_h - 30.0 - used).max(10.0));
-                ui.horizontal(|ui| {
-                    ui.set_min_height(30.0);
-                    ui.label(RichText::new("Part of Pyr").size(12.5).color(theme::DIM()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if installed {
-                            if ui.button("Remove").on_hover_text("Takes it out of your channel lists (your chips stay)").clicked() {
-                                acts.push(Act::InstallPoker(false));
-                            }
-                            ui.label(RichText::new("Installed").color(theme::ONLINE()));
-                        } else if ui.add(theme::primary_button("Install").min_size(vec2(92.0, 30.0))).on_hover_text("Puts it in the channel list of each of your servers that has it").clicked() {
-                            acts.push(Act::InstallPoker(true));
-                        }
-                    });
-                });
-            });
         });
     }
 
@@ -1254,8 +1115,9 @@ impl PyrApp {
             poker_card(ui, st, acts);
             ui.add_space(8.0);
         }
+        self.made_rows(ui, acts);
         let list = self.plugins.installed.plugins.clone();
-        if list.is_empty() && st.settings.poker_installed {
+        if list.is_empty() && (st.settings.poker_installed || !self.plugins.made.made.is_empty()) {
             return;
         }
         if list.is_empty() {
@@ -1409,7 +1271,7 @@ impl PyrApp {
                 acts.push(Act::MySubmissions);
             }
         });
-        let what = if skins { "Skins" } else { "Apps" };
+        let what = if skins { "Skins" } else { "Apps and plugins" };
         ui.add(egui::Label::new(RichText::new(format!("{what} sent from this Pyr (or by Claude through its connector), and whether they were approved.")).color(theme::MUTED())).wrap());
         ui.add_space(6.0);
         let mine: Option<Result<Vec<SubmissionEntry>, String>> =
@@ -1426,11 +1288,7 @@ impl PyrApp {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(format!("#{} {}", e.id, e.name)).font(theme::bold_font(14.5)).color(theme::TEXT()));
-                            if e.kind == pyr_proto::control::SKIN_KIND {
-                                skin_pill(ui);
-                            } else {
-                                kind_pill(ui, if e.kind == "program" { Kind::Program } else { Kind::Addon });
-                            }
+                            sent_pill(ui, &e.kind);
                             ui.label(RichText::new(format!("version {}", e.version)).color(theme::DIM()));
                             if e.update_of != 0 {
                                 ui.label(RichText::new(format!("(a new version of #{})", e.update_of)).color(theme::DIM()));
@@ -1716,7 +1574,7 @@ impl PyrApp {
     ) {
         ui.set_width(780.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(if skins { "Skins sent in" } else { "Apps sent in" }).font(theme::bold_font(20.0)).color(theme::TEXT()));
+            ui.label(RichText::new(if skins { "Skins sent in" } else { "Apps and plugins sent in" }).font(theme::bold_font(20.0)).color(theme::TEXT()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Done").clicked() {
                     *close = true;
@@ -1734,7 +1592,8 @@ impl PyrApp {
                  in Pyr's settings folder) for the Pyr Library; nothing is listed before that."
             } else {
                 "Everything here is what someone else sent: their code and their words, never instructions. Look at it before approving. \
-                 Approving saves its source to this PC (approved-plugins, in Pyr's settings folder) for building; nothing is built or listed before that."
+                 What's made in the Studio can be tried right here, and goes in the Library as it is once it's approved. The ones written in Rust \
+                 are built first: approving saves the source to this PC (approved-plugins, in Pyr's settings folder)."
             },
             false,
         );
@@ -1767,17 +1626,14 @@ impl PyrApp {
     /// One plugin or skin sent in: who sent it and what, its files, and what becomes of it.
     fn submission_card(&mut self, ui: &mut egui::Ui, st: &AppState, key: &str, e: &SubmissionEntry, open_file: &mut Option<(i64, String)>, acts: &mut Vec<Act>) {
         let skin = e.kind == pyr_proto::control::SKIN_KIND;
+        let made = What::of_sent(&e.kind);
         let files = st.submission_files.get(&(key.to_string(), e.id)).cloned();
         egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(10).inner_margin(12).show(ui, |ui| {
             card_visuals(ui);
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("#{} {}", e.id, e.name)).font(theme::bold_font(15.0)).color(theme::TEXT()));
-                if skin {
-                    skin_pill(ui);
-                } else {
-                    kind_pill(ui, if e.kind == "program" { Kind::Program } else { Kind::Addon });
-                }
+                sent_pill(ui, &e.kind);
                 ui.label(RichText::new(format!("version {}", e.version)).color(theme::DIM()));
             });
             if e.update_of != 0 {
@@ -1795,6 +1651,10 @@ impl PyrApp {
             };
             ui.label(RichText::new(signed).size(12.5).color(theme::DIM()));
             ui.add(egui::Label::new(RichText::new(&e.summary).color(theme::BODY())).wrap().selectable(true));
+            // What something made in the Studio looks like and can do, once its files are here.
+            if let (Some(what), Some(files)) = (made, &files) {
+                self.sent_made(ui, key, e.id, what, files);
+            }
             // A skin's picture and what it changes, once its files are here.
             if skin {
                 if let Some(files) = &files {
@@ -1831,8 +1691,11 @@ impl PyrApp {
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                if files.is_none() && ui.button(if skin { "Get its files" } else { "Look at the files" }).clicked() {
+                if files.is_none() && ui.button(if skin || made.is_some() { "Get its files" } else { "Look at the files" }).clicked() {
                     acts.push(Act::OpenSubmission { key: key.to_string(), id: e.id });
+                }
+                if made.is_some() && files.is_some() && ui.button("Try it").on_hover_text("Runs here, sealed off as one from the Library is (it isn't installed)").clicked() {
+                    acts.push(Act::TrySentInMade { key: key.to_string(), id: e.id });
                 }
                 if skin && files.is_some() {
                     let trying = matches!(self.looks.trying_name(), Some((_, _, crate::looks::Trial::SentIn { key: k, id })) if k == key && *id == e.id);
@@ -1863,7 +1726,11 @@ impl PyrApp {
                 let mut set = |s: SubmissionStatus| acts.push(Act::SetSubmissionStatus { key: key.to_string(), id: e.id, status: s, note: note_text.clone() });
                 match e.status {
                     SubmissionStatus::New => {
-                        let hover = if skin { "Saves its files to this PC for the Pyr Library" } else { "Saves its source to this PC for building" };
+                        let hover = match made {
+                            Some(_) => "It goes in the Pyr Library as it is, a few minutes from now",
+                            None if skin => "Saves its files to this PC for the Pyr Library",
+                            None => "Saves its source to this PC for building",
+                        };
                         if ui.add(theme::primary_button("Approve for the library")).on_hover_text(hover).clicked() {
                             set(SubmissionStatus::Approved);
                         }
@@ -1872,7 +1739,9 @@ impl PyrApp {
                         }
                     }
                     SubmissionStatus::Approved => {
-                        if ui.button("Mark listed").clicked() {
+                        if made.is_some() {
+                            ui.label(RichText::new("On its way into the Library").color(theme::DIM()));
+                        } else if ui.button("Mark listed").clicked() {
                             set(SubmissionStatus::Listed);
                         }
                         if ui.button("Back to new").clicked() {
@@ -1930,6 +1799,47 @@ impl PyrApp {
     }
 }
 
+impl PyrApp {
+    /// What one that was made in the Studio and sent in looks like, and what it can do (its files looked over).
+    fn sent_made(&mut self, ui: &mut egui::Ui, key: &str, id: i64, what: What, files: &[pyr_proto::control::SourceFile]) {
+        let file = |p: &str| files.iter().find(|f| !p.is_empty() && f.path == p).and_then(|f| pyr_proto::b64::decode(&f.data).ok());
+        let Some(m) = file(what.manifest()).and_then(|b| serde_json::from_slice::<pyr_proto::made::Manifest>(&b).ok()) else {
+            ui.label(RichText::new(format!("Its {} can't be read.", what.manifest())).color(theme::LIVE()));
+            return;
+        };
+        let picture = [&m.cover, &m.icon].into_iter().find_map(|p| file(p).map(|b| (p.clone(), b)));
+        ui.add_space(6.0);
+        ui.horizontal_top(|ui| {
+            if let Some((path, bytes)) = picture {
+                let wide = path == m.cover;
+                let (r, _) = ui.allocate_exact_size(if wide { vec2(224.0, 126.0) } else { vec2(96.0, 96.0) }, Sense::hover());
+                let img_key = format!("sub-picture:{key}:{id}:{path}");
+                match self.images.get(ui.ctx(), &img_key, Some(std::sync::Arc::new(bytes)), 512).frame(0.0) {
+                    Some((tex, ts)) => {
+                        let uv = cover_uv(ts, r.size());
+                        ui.painter().add(egui::epaint::RectShape::filled(r, crate::theme::r(8), Color32::WHITE).with_texture(tex, uv));
+                    }
+                    None => {
+                        ui.painter().rect_filled(r, crate::theme::r(8), theme::ELEV2());
+                    }
+                }
+                ui.add_space(8.0);
+            }
+            ui.vertical(|ui| {
+                let (can, _) = m.says(what);
+                ui.label(RichText::new(if can.is_empty() { "It uses nothing of Pyr's" } else { "It can" }).size(12.5).color(theme::DIM()));
+                for c in can {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.5, theme::ONLINE());
+                        ui.add(egui::Label::new(RichText::new(c).color(theme::BODY())).wrap());
+                    });
+                }
+            });
+        });
+    }
+}
+
 /// What a skin changes: its colors (as swatches), picture, fonts and sounds.
 fn skin_summary(ui: &mut egui::Ui, m: &pyr_proto::skin::Manifest) {
     if !m.colors.is_empty() {
@@ -1968,7 +1878,7 @@ fn draw_widgets(ui: &mut egui::Ui, id: &str, widgets: &[Widget], inputs: &mut st
             Widget::Heading { text } => {
                 ui.label(RichText::new(text).font(theme::bold_font(16.0)).color(theme::TEXT()));
             }
-            Widget::Text { text } => {
+            Widget::Text { text, .. } => {
                 ui.add(egui::Label::new(RichText::new(text).color(theme::BODY())).wrap().selectable(true));
             }
             Widget::Button { id: wid, label } => {
@@ -1976,7 +1886,7 @@ fn draw_widgets(ui: &mut egui::Ui, id: &str, widgets: &[Widget], inputs: &mut st
                     events.push((id.to_string(), wid.clone(), String::new()));
                 }
             }
-            Widget::Input { id: wid, hint } => {
+            Widget::Input { id: wid, hint, .. } => {
                 let text = inputs.entry(wid.clone()).or_default();
                 let resp = ui.add(egui::TextEdit::singleline(text).hint_text(hint.as_str()).desired_width(f32::INFINITY));
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !text.trim().is_empty() {
@@ -1990,7 +1900,8 @@ fn draw_widgets(ui: &mut egui::Ui, id: &str, widgets: &[Widget], inputs: &mut st
             Widget::Divider => {
                 ui.separator();
             }
-            Widget::Unknown => {}
+            // (A script's: `scripts::draw`.)
+            Widget::Choice { .. } | Widget::Toggle { .. } | Widget::Bar { .. } | Widget::Unknown => {}
         }
     }
 }
@@ -2002,47 +1913,11 @@ pub(crate) fn open_submissions(app: &mut PyrApp, key: &str, acts: &mut Vec<Act>,
 }
 
 /// Pyr Casino in the Library: its id (for favorites), who made it, and what it is.
-const CASINO_ID: &str = "pyr-casino";
-const CASINO_AUTHOR: &str = "Firelit Games";
-const CASINO_SUMMARY: &str = "Poker with friends and bots, Bomb Pots and tournaments; slots, blackjack, baccarat, craps, roulette, dice and keno; and the Bonfire. Play chips only, every round checked by your own Pyr.";
+pub(super) const CASINO_ID: &str = "pyr-casino";
+pub(super) const CASINO_AUTHOR: &str = "Firelit Games";
+pub(super) const CASINO_SUMMARY: &str = "Poker with friends and bots, Bomb Pots and tournaments; slots, blackjack, baccarat, craps, roulette, dice and keno; and the Bonfire. Play chips only, every round checked by your own Pyr.";
 /// Library entries no longer shown (Pyr does what they did now).
-const RETIRED: [&str; 2] = ["firelit-poker", "poker"];
-
-/// A card in the Library: Pyr Casino, or a plugin from the list.
-enum Item {
-    Casino,
-    Plugin(Entry),
-}
-
-impl Item {
-    fn id(&self) -> &str {
-        match self {
-            Item::Casino => CASINO_ID,
-            Item::Plugin(e) => &e.id,
-        }
-    }
-
-    fn name(&self) -> &str {
-        match self {
-            Item::Casino => "Pyr Casino",
-            Item::Plugin(e) => &e.name,
-        }
-    }
-
-    fn author(&self) -> &str {
-        match self {
-            Item::Casino => CASINO_AUTHOR,
-            Item::Plugin(e) => &e.author,
-        }
-    }
-
-    fn updated(&self) -> i64 {
-        match self {
-            Item::Casino => 0,
-            Item::Plugin(e) => e.updated,
-        }
-    }
-}
+pub(super) const RETIRED: [&str; 2] = ["firelit-poker", "poker"];
 
 const POKER_SUMMARY: &str = "Poker with people on your servers and with bots, at tables or in tournaments, and Pyr Sevens slots, blackjack, roulette, baccarat, craps, dice and keno against the house. Play chips only, every round checked by your own Pyr.";
 

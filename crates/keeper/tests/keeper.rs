@@ -112,7 +112,7 @@ fn setup(dir: &Path, release: &Identity) -> (Db, Config) {
         updated: 1,
         needs: String::new(),
     };
-    let lib = Library { issued: 100, expires: i64::MAX / 2, plugins: vec![prog, dice], skins: vec![sunset] };
+    let lib = Library { issued: 100, expires: i64::MAX / 2, plugins: vec![prog, dice], skins: vec![sunset], ..Default::default() };
     std::fs::write(web.join("index3.json"), serde_json::to_string(&library::sign(release, &lib)).unwrap()).unwrap();
     let keeper = Identity::generate();
     std::fs::write(dir.join("keeper-key.txt"), pyr_proto::b64::encode(&keeper.seed())).unwrap();
@@ -365,7 +365,7 @@ fn lists_taken_in_keep_what_is_up_and_leave_out_what_was_taken_off() {
         e.endorsement = library::endorse(&release, &e);
         e
     };
-    let signed = |plugins: Vec<Entry>| serde_json::to_string(&library::sign(&release, &Library { issued: 200, expires: i64::MAX / 2, plugins, skins: vec![] })).unwrap();
+    let signed = |plugins: Vec<Entry>| serde_json::to_string(&library::sign(&release, &Library { issued: 200, expires: i64::MAX / 2, plugins, ..Default::default() })).unwrap();
     let listed = || -> Vec<String> {
         let text = std::fs::read_to_string(cfg.web_library.join("index3.json")).unwrap();
         library::open(&text, &release.user_id()).unwrap().plugins.iter().map(|p| format!("{}@{}", p.id, p.version)).collect()
@@ -424,7 +424,7 @@ fn with_the_new_release_key_both_lists_go_up() {
     };
     let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
     // The new key's list for the release: Chimbrowser endorsed again, and a new game.
-    let lib = Library { issued: 300, expires: i64::MAX / 2, plugins: vec![program("chimbrowser", "0.1.3", &release2), program("torch-conquer", "0.4.1", &release2)], skins: vec![] };
+    let lib = Library { issued: 300, expires: i64::MAX / 2, plugins: vec![program("chimbrowser", "0.1.3", &release2), program("torch-conquer", "0.4.1", &release2)], ..Default::default() };
     k.import(&serde_json::to_string(&library::sign(&release2, &lib)).unwrap()).unwrap();
     assert_eq!(list("index3.json", &release.user_id()), ["chimbrowser@0.1.3", "dice@1.0.0", "skin:sunset"], "as 0.13.28 believes it");
     assert_eq!(list("index4.json", &release2.user_id()), ["dice@1.0.0", "chimbrowser@0.1.3", "torch-conquer@0.4.1", "skin:sunset"]);
@@ -445,5 +445,71 @@ fn with_the_new_release_key_both_lists_go_up() {
     k.unlist("torch-conquer").unwrap();
     assert_eq!(std::fs::read_to_string(cfg.web_library.join("index3.json")).unwrap(), three);
     assert_eq!(list("index4.json", &release2.user_id()), ["chimbrowser@0.1.3", "skin:sunset"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn polls(version: &str, uses: &str, more: &str) -> Vec<SourceFile> {
+    let m = format!(r#"{{"name":"Polls","version":"{version}","summary":"Ask, and everyone votes.","author":"Mara","uses":[{uses}]}}"#);
+    src(&[("plugin.json", m.as_bytes()), ("main.js", format!("pyr.command('poll', 'Asks', () => 'hi')\n{more}").as_bytes())])
+}
+
+/// What's made in Pyr's Studio (0.17.0): a first version waits for a person, and goes up as soon as they've said yes to it in
+/// Pyr (there's nothing to build); new versions are looked at as an add-on's are, and one that wants to use more waits again.
+#[test]
+fn whats_made_in_the_studio_goes_up_once_its_approved() {
+    let dir = std::env::temp_dir().join(format!("pyr-keeper-made-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let release = Identity::generate();
+    let (db, cfg) = setup(&dir, &release);
+    let web = cfg.web_library.clone();
+    let (mara, eve) = (Identity::generate().user_id(), Identity::generate().user_id());
+    let first = submit(&db, &mara, "Polls", "plugin", "1.0", 0, polls("1.0", r#""commands""#, ""));
+    let claude = FakeClaude { answer: RefCell::new(vec!["approve", "reject"]), seen: RefCell::new(vec![]) };
+    let mut k = Keeper::new(cfg.clone(), &claude, &FakeBuild).unwrap();
+    assert_eq!(k.pass().unwrap(), 0, "nobody's looked at it yet");
+    assert_eq!(status(&db, first).0, SubmissionStatus::New);
+    db.set_submission_status(first, SubmissionStatus::Approved, "Nice.").unwrap();
+    assert_eq!(k.pass().unwrap(), 1);
+    assert_eq!(status(&db, first).0, SubmissionStatus::Listed, "{:?}", status(&db, first));
+    let list = || library::open(&std::fs::read_to_string(web.join("index3.json")).unwrap(), &release.user_id()).unwrap();
+    let up = list().find_made("polls").cloned().unwrap();
+    assert_eq!((up.name(), up.version(), up.manifest.author.as_str(), up.files.len()), ("Polls", "1.0", "Mara", 2));
+    for f in &up.files {
+        assert_eq!(pyr_proto::release::sha256_hex(&std::fs::read(web.join(&f.url)).unwrap()), f.sha256);
+    }
+    assert!(list().find("chimbrowser").is_some() && list().find_skin("sunset").is_some(), "the rest are there");
+    // Its next version is looked at by Claude, and goes up by itself; one that isn't right doesn't.
+    let next = submit(&db, &mara, "Polls", "plugin", "1.1", first, polls("1.1", r#""commands""#, "// quicker\n"));
+    let bad = submit(&db, &mara, "Polls", "plugin", "1.2", next, polls("1.2", r#""commands""#, "// trouble\n"));
+    let more = submit(&db, &mara, "Polls", "plugin", "1.3", next, polls("1.3", r#""commands","messages""#, ""));
+    k.pass().unwrap();
+    assert_eq!(status(&db, next).0, SubmissionStatus::Listed, "{:?}", status(&db, next));
+    assert_eq!(list().find_made("polls").unwrap().version(), "1.1");
+    assert!(claude.seen.borrow()[0].contains("+// quicker"), "{}", claude.seen.borrow()[0]);
+    assert_eq!(status(&db, bad).0, SubmissionStatus::Rejected);
+    let (s, note) = status(&db, more);
+    assert!(s == SubmissionStatus::New && note.contains("wants to use more") && note.contains("Read the messages"), "{note}");
+    // A person says yes to that one: it goes up, whatever it uses.
+    db.set_submission_status(more, SubmissionStatus::Approved, "").unwrap();
+    k.pass().unwrap();
+    assert_eq!((status(&db, more).0, list().find_made("polls").unwrap().version()), (SubmissionStatus::Listed, "1.3"), "{:?}", status(&db, more));
+    // Somebody else's under the same name isn't put up, approved or not; under one of its own, it is.
+    let same = submit(&db, &eve, "Polls", "plugin", "9.0", 0, polls("9.0", r#""commands""#, ""));
+    let app = src(&[("app.json", br#"{"name":"Chimbrowser!","version":"1.0","uses":[]}"#), ("index.html", b"<p>hi")]);
+    let other = submit(&db, &eve, "Chimbrowser!", "app", "1.0", 0, app);
+    for id in [same, other] {
+        db.set_submission_status(id, SubmissionStatus::Approved, "").unwrap();
+    }
+    k.pass().unwrap();
+    let (s, note) = status(&db, same);
+    assert!(s == SubmissionStatus::Approved && note.contains("one called Polls already"), "{note}");
+    assert_eq!(status(&db, other).0, SubmissionStatus::Listed);
+    let ids: Vec<String> = list().made.iter().map(|m| m.id.clone()).collect();
+    assert_eq!(ids, ["polls", "chimbrowser-2"], "an id of its own, whatever its name's like");
+    // Taken off, it's gone, and stays gone.
+    assert_eq!(k.unlist("polls").unwrap(), "Polls");
+    k.pass().unwrap();
+    assert!(list().find_made("polls").is_none() && list().find_made("chimbrowser-2").is_some());
     let _ = std::fs::remove_dir_all(&dir);
 }

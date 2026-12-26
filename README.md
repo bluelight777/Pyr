@@ -899,5 +899,6 @@ spellcheck dictionaries (SCOWL, MIT AND BSD; RLA-ES, used under MPL-1.1; Grammal
 MPL-2.0; see `crates/app/assets/dict/README.md`), its lists of everyday words (put in order by
 Tatoeba's sentences, CC BY 2.0 FR), lzma-rust2 for unpacking updates (Apache-2.0), Symphonia for
 reading sound files (MPL-2.0), and on Windows webview2-com (MIT) and Microsoft's WebView2 loader
-(BSD, `installer/windows/WebView2Loader license.txt`) for YouTube's player. GIF search is powered by GIPHY and KLIPY. Pyr's own soundboard sounds are made
-by the app itself.
+(BSD, `installer/windows/WebView2Loader license.txt`) for YouTube's player and the apps made in the Studio. Plugins made in the
+Studio run in QuickJS-ng (MIT, `crates/app/src/plugins/script/QuickJS license.txt`). GIF search is powered by GIPHY and KLIPY.
+Pyr's own soundboard sounds are made by the app itself.

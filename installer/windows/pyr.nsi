@@ -363,6 +363,8 @@ Section "Pyr" SecApp
   !insertmacro SetAsideFile "WebView2Loader.dll"
   File "WebView2Loader.dll"
   File "WebView2Loader license.txt"
+  ; (0.17.0) What plugins made in the Studio run in is in pyr.exe itself.
+  File "../../crates/app/src/plugins/script/QuickJS license.txt"
   ; (0.16.26) What updates that brought only what changed left in the folder they work in (crates/parts);
   ; what's still running from there stays for another time.
   RMDir /r "$INSTDIR\update"
@@ -474,6 +476,7 @@ Section "Uninstall"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\WebView2Loader.dll.old"
   Delete "$INSTDIR\WebView2Loader license.txt"
+  Delete "$INSTDIR\QuickJS license.txt"
   Delete "$INSTDIR\vps\pyr-server-linux-x86_64"
   Delete "$INSTDIR\vps\pyr-server-linux-aarch64"
   RMDir "$INSTDIR\vps"

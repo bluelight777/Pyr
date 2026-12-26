@@ -48,6 +48,7 @@ fn both_kinds_of_mcp_are_spoken() {
         names,
         [
             "skin_guide", "new_skin", "check_skin", "preview_skin", "stop_preview", "make_sound", "send_skin", "app_guide", "new_addon", "check_app", "send_app", "my_submissions",
+            "studio_open", "studio_guide", "studio_listen", "studio_say", "studio_read", "studio_write", "studio_edit", "studio_remove", "studio_run", "studio_look", "studio_press", "studio_keys", "studio_try", "studio_ask_to_use",
             "list_servers", "read_messages", "send_message", "react", "edit_message", "delete_message", "list_members", "join_server"
         ]
     );
@@ -93,7 +94,7 @@ fn both_kinds_of_mcp_are_spoken() {
 }
 
 fn call(c: &tools::Ctx, name: &str, args: Value) -> Result<String, String> {
-    match tools::call(c, name, &args).expect("a tool") {
+    match tools::call(c, name, &args).expect("a tool").map(|a| a.text) {
         Ok(t) => Ok(t),
         Err(e) => Err(format!("{e:#}")),
     }

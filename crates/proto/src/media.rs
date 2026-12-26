@@ -32,6 +32,9 @@ pub mod track {
     /// Not a track anyone sends: what people draw on a screen share is encrypted under it
     /// (0.16.22, [`crate::draw`]), and goes through the control stream.
     pub const DRAW: u8 = 4;
+    /// Nor this: what apps made in the Studio say to each other in a call (0.17.0, [`crate::play`]),
+    /// through the control stream too.
+    pub const PLAY: u8 = 5;
 }
 
 pub mod flags {

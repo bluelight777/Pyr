@@ -87,6 +87,10 @@ pub enum Act {
     PluginOpen(String),
     /// Open an add-on's panel.
     AddonPanel(String),
+    /// Fetches something from somebody's Studio that they sent me (a file in a direct message), to try.
+    TryMade { key: String, id: String },
+    /// Opens an app made in the Studio (0.17.0), by its id in the Library.
+    OpenMade(String),
     /// "/name args" in a channel, for an add-on: its answer is sent there.
     AddonCommand { addon: String, name: String, args: String, key: String, channel: ChannelId, reply_to: Option<MessageId> },
     /// Send a plugin in for the Pyr Library (`turn_on`: the library server, when it's mine).
@@ -99,6 +103,8 @@ pub enum Act {
     SetPluginSubmissions { key: String, on: bool },
     /// Try a skin sent in (its files fetched with `OpenSubmission`) before approving it.
     TrySentInSkin { key: String, id: i64 },
+    /// Run an app or a plugin made in the Studio that was sent in to the Library (its files here already), to see what it is.
+    TrySentInMade { key: String, id: i64 },
     /// Back to the skin in use (stop trying one).
     StopTryingSkin,
     /// Wear an installed skin ("": Campfire, Pyr's own).
@@ -831,6 +837,18 @@ pub struct PyrApp {
     pub updater: crate::update::Updater,
     /// Plugins: the library, what's installed, running add-ons.
     pub plugins: crate::plugins::Plugins,
+    /// The Studio: what's being made, and the project that's open there (0.17.0).
+    pub(crate) studio: crate::studio::Studio,
+    /// Apps made in the Studio that are open.
+    pub(crate) apps: crate::studio::apps::Apps,
+    /// What friends have sent me from their Studio, to try.
+    pub(crate) tries: crate::studio::share::Tries,
+    /// Plugins made in the Studio have who makes their sounds, and a say in pings now; and their column's hidden.
+    pub(crate) hands_given: bool,
+    pub(crate) pings_heard: bool,
+    pub(crate) plugin_column_off: bool,
+    /// Emoji to go under something a plugin has just had me send (a poll's numbers).
+    pub(crate) to_react: Vec<crate::plugins::places::ToReact>,
     /// The update we last told the person about (pinged once per version).
     pub(crate) update_seen: Option<pyr_proto::release::Manifest>,
     /// Updating: the window shows "Updating Pyr" until the new Pyr's is up (see `updating`).
@@ -884,6 +902,7 @@ impl PyrApp {
         crate::giphy::set_favorites_dir(&engine.shared.config_dir);
         let ui = UiState { members_open: true, call_chat_open: false, gif_sizes, ..Default::default() };
         let looks = crate::looks::Looks::new(engine.shared.config_dir.clone());
+        let studio = crate::studio::Studio::new(&engine.shared.config_dir);
         let updating = crate::updating::Updating::preview(engine.shared.config_dir.clone());
         PyrApp {
             looks,
@@ -898,6 +917,13 @@ impl PyrApp {
             images: crate::images::Images::default(),
             updater,
             plugins,
+            studio,
+            apps: Default::default(),
+            tries: Default::default(),
+            hands_given: false,
+            pings_heard: false,
+            plugin_column_off: false,
+            to_react: Vec::new(),
             update_seen: None,
             updating,
             frames_shown: 0,
@@ -1224,6 +1250,14 @@ impl PyrApp {
                 };
                 self.plugins.open_panel(&id, place, here);
             }
+            Act::TryMade { key, id } => self.fetch_try(&key, &id),
+            Act::OpenMade(id) => {
+                let engine = self.engine.clone();
+                let r = self.open_made(ctx, &engine.state(), &id);
+                if let Err(e) = r {
+                    self.toast(e, true);
+                }
+            }
             Act::AddonCommand { addon, name, args, key, channel, reply_to } => {
                 let place = {
                     let st = e.state();
@@ -1248,6 +1282,13 @@ impl PyrApp {
                         let files: Vec<(String, Vec<u8>)> = files.into_iter().map(|f| (f.path, pyr_proto::b64::decode(&f.data).unwrap_or_default())).collect();
                         self.looks.try_on(crate::looks::Trial::SentIn { key, id }, name, files);
                     }
+                    None => e.shared.state.write().refused("Open it first, so its files are here."),
+                }
+            }
+            Act::TrySentInMade { key, id } => {
+                let found = e.state().submission_files.get(&(key.clone(), id)).cloned();
+                match found {
+                    Some(files) => self.tries.sent_in(&key, id, files.into_iter().map(|f| (f.path, pyr_proto::b64::decode(&f.data).unwrap_or_default())).collect()),
                     None => e.shared.state.write().refused("Open it first, so its files are here."),
                 }
             }
@@ -1673,6 +1714,10 @@ impl eframe::App for PyrApp {
         if let Some(t) = &self.tube {
             t.again();
         }
+        self.studio.again();
+        for a in &self.apps.open {
+            a.again();
+        }
         self.ui.preview_tex = None;
         self.poker.cloth = None;
         crate::emoji::forget(ctx);
@@ -1871,14 +1916,18 @@ impl eframe::App for PyrApp {
             ctx.request_repaint();
             return;
         }
+        self.studio_step(ctx, &mut acts);
+        self.apps_step(ctx, &mut acts);
         // What plugins handed back: add-ons' messages to send, notices.
         for o in self.plugins.step() {
             match o {
                 crate::plugins::Outcome::Send { key, channel, text, reply_to } => acts.push(Act::Send { key, channel, text, reply_to, files: Vec::new(), cards: None }),
+                crate::plugins::Outcome::React { key, channel, text, emoji } => self.to_react.push(crate::plugins::places::ToReact { key, channel, text, emoji, since: std::time::Instant::now() }),
                 crate::plugins::Outcome::Toast(t, error) => acts.push(Act::Toast(t, error)),
                 crate::plugins::Outcome::Installed(id) => self.plugin_installed(&id, &mut acts),
             }
         }
+        self.react_to_sent(&mut acts);
         // Prop bets: one I just opened goes in its channel as its message (the card); what
         // happened to me on props is said (in Pyr Prop Bets' own window too, when it's showing that
         // server's, with what the server said no to).
@@ -1978,6 +2027,13 @@ impl eframe::App for PyrApp {
                 PickFor::ServerGif(key) => {
                     for (name, bytes) in files {
                         acts.push(Act::AddServerGif { key: key.clone(), name: crate::server_gifs::name_from(&name), bytes });
+                    }
+                }
+                PickFor::StudioFile => {
+                    if let Some(s) = &self.studio.stage {
+                        for (name, bytes) in files {
+                            crate::studio::desk::add_bytes(s, &name, bytes);
+                        }
                     }
                 }
                 PickFor::AddonFile => {
@@ -2196,6 +2252,10 @@ impl eframe::App for PyrApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.ui.gif_sizes.save(true);
         self.tube = None;
+        self.studio.close();
+        for id in self.apps.open.iter().map(|a| a.id.clone()).collect::<Vec<_>>() {
+            self.close_made(&id);
+        }
         self.plugins.programs.close_all();
         self.keep_desk_place();
         self.engine.shutdown();
@@ -2784,12 +2844,16 @@ impl PyrApp {
 
         if self.ui.plugins_open {
             match self.plugins.program_page.clone() {
-                Some(id) => self.program_page(ctx, &id),
+                Some(id) => match id.strip_prefix(crate::plugins::MADE) {
+                    Some(id) => self.made_page(ctx, st, id),
+                    None => self.program_page(ctx, &id),
+                },
                 None => self.plugins_page(ctx, st, acts),
             }
             self.tube_corner(ctx, st, acts, false);
             self.soundboard_popup(ctx, st, acts);
             self.addon_panels(ctx, st);
+            self.plugins_at_work(ctx, st);
             self.dialogs(ctx, st, acts);
             self.viewer(ctx, st, acts);
             self.incoming_call_card(ctx, st, acts);
@@ -2804,6 +2868,7 @@ impl PyrApp {
             self.tube_corner(ctx, st, acts, false);
             self.soundboard_popup(ctx, st, acts);
             self.addon_panels(ctx, st);
+            self.plugins_at_work(ctx, st);
             self.dialogs(ctx, st, acts);
             self.viewer(ctx, st, acts);
             self.avatar_editor(ctx, acts);
@@ -2863,6 +2928,7 @@ impl PyrApp {
                             .frame(egui::Frame::new().fill(theme::panel(theme::SIDE(), false)))
                             .show(ctx, |ui| self.member_list(ui, st, &server, channel, acts));
                     }
+                    self.plugin_column(ctx, st);
                     egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true))).show(ctx, |ui| {
                         match channel {
                             Some(c) => self.chat_view(ui, st, &server, c, crate::chat::Where::Page, acts),
@@ -2896,6 +2962,7 @@ impl PyrApp {
         self.profile_card(ctx, st, acts);
         self.server_menu(ctx, st, acts);
         self.addon_panels(ctx, st);
+        self.plugins_at_work(ctx, st);
         self.dialogs(ctx, st, acts);
         self.viewer(ctx, st, acts);
         self.avatar_editor(ctx, acts);
@@ -3532,6 +3599,7 @@ impl PyrApp {
 
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.add_space(8.0);
+            self.plugin_cards(ui, st);
             self.channel_list(ui, st, s, false, acts);
         });
     }

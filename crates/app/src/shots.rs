@@ -195,6 +195,32 @@ fn set_up(app: &mut PyrApp, ctx: &egui::Context, v: &Value) {
         app.open_place(crate::plugins::Page::Skins);
         app.plugins.skins_tab = if tab == "yours" { crate::plugins::SkinsTab::Yours } else { crate::plugins::SkinsTab::Gallery };
     }
+    // `library` (a tab: "apps", "plugins", "installed", "studio"), `detail` (a page in it, or the plugin that's picked),
+    // `project` (one of the Studio's, by its id; "" closes it), `side` ("say", "code", "files"), `naming` (a new one's box).
+    if let Some(tab) = text("library") {
+        use crate::plugins::Tab;
+        app.open_place(crate::plugins::Page::Plugins);
+        app.plugins.tab = match tab.as_str() {
+            "plugins" => Tab::Plugins,
+            "installed" => Tab::Installed,
+            "studio" => Tab::Studio,
+            _ => Tab::Library,
+        };
+        app.plugins.detail = text("detail").filter(|_| tab == "apps");
+        app.plugins.picked = text("detail");
+    }
+    match text("project").as_deref() {
+        Some("") => app.studio.close(),
+        Some(id) => app.studio.open(ctx, id),
+        None => {}
+    }
+    app.studio.side = match text("side").as_deref() {
+        Some("code") => crate::studio::Side::Code,
+        Some("files") => crate::studio::Side::Files,
+        Some(_) => crate::studio::Side::Say,
+        None => app.studio.side,
+    };
+    app.studio.naming = text("naming").map(|n| (pyr_engine::studio::Sort::App, n));
     egui::Popup::close_all(ctx);
     app.ui.server_menu = v["menu"].as_bool().filter(|on| *on).map(|_| key);
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("shots-parts"), v["parts"].as_bool().unwrap_or(false)));

@@ -49,6 +49,7 @@ pub mod errors {
     }
 }
 pub mod net;
+pub mod play;
 pub mod plugin_source;
 pub mod plugins;
 pub mod poker;
@@ -61,6 +62,7 @@ pub mod sfx;
 pub mod skins;
 pub mod soundboard;
 pub mod state;
+pub mod studio;
 pub mod verify;
 pub mod video;
 #[cfg(target_os = "linux")]
@@ -212,6 +214,12 @@ pub struct Shared {
     /// What people draw on the call's screen shares, and my pen (see `ink`).
     pub ink: Arc<ink::Ink>,
     pub(crate) pen: Mutex<ink::Pen>,
+    /// Who has a say in whether a message's ping is heard (0.17.0: the plugins that are on, by way of the app). Told of one
+    /// it sees to the sound itself; false when it can't.
+    #[allow(clippy::type_complexity)]
+    pub ping_to: Mutex<Option<Box<dyn Fn(serde_json::Value) -> bool + Send + Sync>>>,
+    /// The apps I have open that are played together, and who else has them open (see `play`).
+    pub(crate) play: play::Play,
     pub(crate) next_line: std::sync::atomic::AtomicU32,
     /// Read marks changed that aren't saved yet (see `mark_read`).
     read_unsaved: AtomicBool,
@@ -678,6 +686,13 @@ impl Shared {
         }
     }
 
+    /// A message pings me: its sound, now or once those who have a say in it have had it.
+    pub(crate) fn pinged(&self, p: serde_json::Value) {
+        if !self.ping_to.lock().as_ref().is_some_and(|to| to(p)) {
+            self.play(sfx::Sound::Message);
+        }
+    }
+
     /// Has the settings saved as they are (they're held as this is asked: it doesn't wait for the disk).
     pub fn save_config_locked(&self, cfg: &Config) {
         self.saver.save(cfg);
@@ -1068,6 +1083,8 @@ impl Engine {
             last_press: Default::default(),
             ear: Mutex::default(),
             ink: Arc::default(),
+            ping_to: Default::default(),
+            play: Default::default(),
             pen: Mutex::default(),
             next_line: Default::default(),
             read_unsaved: AtomicBool::new(false),
@@ -2988,6 +3005,34 @@ impl Engine {
         });
     }
 
+    /// Sends a friend the file at `path` in our direct message (0.17.0: something from the Studio to try), as `message_friend`
+    /// does words.
+    pub fn file_to_friend(&self, uid: &str, path: PathBuf, done: impl FnOnce(Result<(), String>) + Send + 'static) {
+        let pick = {
+            let st = self.shared.state.read_recursive();
+            let ok = |s: &&state::ServerView| s.status.is_connected() && s.has(pyr_proto::control::DM_FILES_FEATURE) && s.members.contains_key(uid);
+            st.servers.iter().filter(ok).find(|s| s.relations.get(uid) == Some(&RelationKind::Friend)).or_else(|| st.servers.iter().find(ok)).map(|s| (s.key.clone(), s.dm_with(uid).map(|d| d.id)))
+        };
+        let Some((key, dm, h)) = pick.and_then(|(k, dm)| self.handle(&k).map(|h| (k, dm, h))) else {
+            // (Not from in here: whoever asked may have hold of the state.)
+            self.shared.rt.spawn(async move { done(Err("they aren't on a server you're connected to".into())) });
+            return;
+        };
+        let (shared, uid) = (self.shared.clone(), uid.to_string());
+        self.shared.rt.spawn(async move {
+            let r = async {
+                let dm = match dm {
+                    Some(id) => id,
+                    None => forward::conversation_with(&shared, &key, &h, &uid).await?,
+                };
+                dmfiles::send(&shared, &key, h.clone(), dm, path).map(|_| ())
+            }
+            .await;
+            done(r);
+            (shared.repaint)();
+        });
+    }
+
     pub fn take_opened_dm(&self) -> Option<(String, ChannelId)> {
         self.shared.opened_dm.lock().take()
     }
@@ -4020,8 +4065,10 @@ impl Engine {
         };
         self.shared.rt.spawn(async move {
             let r = async {
-                // Approved: saved here first (for building or listing), then said so to the server.
-                if status == SubmissionStatus::Approved {
+                // Approved: saved here first (for building or listing), then said so to the server. (What's made in the
+                // Studio is put up as it is, by the Keeper: nothing to save.)
+                let made = pyr_proto::made::What::of_sent(&kind).is_some();
+                if status == SubmissionStatus::Approved && !made {
                     let (entry, files) = plugins::fetch(&h, id).await?;
                     let dir = plugins::save_approved(&shared.config_dir, &k, &entry, &files)?;
                     tracing::info!("approved {} saved to {}", what(&entry.kind), dir.display());
@@ -4029,7 +4076,12 @@ impl Engine {
                     shared.state.write().toast(format!("Approved. {saved} {}", dir.display()), false);
                 }
                 match tokio::time::timeout(std::time::Duration::from_secs(15), h.request(Request::SetPluginSubmissionStatus { id, status, note })).await {
-                    Ok(Ok(Event::Ok)) => Ok(()),
+                    Ok(Ok(Event::Ok)) => {
+                        if status == SubmissionStatus::Approved && made {
+                            shared.state.write().toast("Approved. It'll be in the Pyr Library in a few minutes.", false);
+                        }
+                        Ok(())
+                    }
                     Ok(Ok(Event::Error { message, .. })) => Err(anyhow::anyhow!("{message}")),
                     _ => Err(anyhow::anyhow!("the server didn't answer")),
                 }
@@ -4146,6 +4198,31 @@ impl Engine {
     /// The pen up.
     pub fn draw_end(&self) {
         ink::end(&self.shared);
+    }
+
+    /// An app of mine that's played together is open, or closed again (0.17.0, see `play`).
+    pub fn play_open(&self, app: &str, open: bool) {
+        if open { play::open(&self.shared, app) } else { play::close(&self.shared, app) }
+    }
+
+    /// Who's in it, me first.
+    pub fn players(&self, app: &str) -> Vec<play::Player> {
+        play::players(&self.shared, app)
+    }
+
+    /// It says something to the others', or to this one's (by user).
+    pub fn play_say(&self, app: &str, data: &str, to: Option<&str>) {
+        play::say(&self.shared, app, data, to);
+    }
+
+    /// What the others' have said to it since: who, by their session, and what.
+    pub fn play_heard(&self, app: &str) -> Vec<(SessionId, String)> {
+        play::heard(&self.shared, app)
+    }
+
+    /// The apps the others in my call have open.
+    pub fn playing(&self) -> Vec<(SessionId, String)> {
+        play::open_there(&self.shared)
     }
 
     /// Each line drawn on `on`'s share now (see [`ink::Board::each`]); false when there are none.

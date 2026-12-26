@@ -22,6 +22,13 @@
 //!   "skins": [ { "id": "blood-moon", "name": "Blood Moon", "version": "1.0", "summary": "...",
 //!       "author": "...", "dir": "blood-moon/1.0" } ]
 //!
+//! What's made in Pyr's Studio (0.17.0) is listed apart too, by its folder: its `app.json` or `plugin.json` says the rest.
+//!
+//!   "made": [ { "id": "trivia-night", "dir": "trivia-night/1.0", "description": "..." } ]
+//!
+//! (`--with index4.json --trust <its key> --from https://pyr.gg/library/` puts what's in another list in as well, its files
+//! from there: for a list to try a Pyr with.)
+//!
 //! The tool reads every file, puts its SHA-256 and size in the list, and signs the list with
 //! the release key (with the library's own context), good for `--valid-days` (180 unless told).
 //! With `--endorse`, it endorses each program with the key too: a list for the Keeper to take in
@@ -62,7 +69,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use pyr_proto::b64;
 use pyr_proto::crypto::Identity;
-use pyr_proto::library::{self, Entry, File, Kind, Library, Permission, SkinEntry};
+use pyr_proto::library::{self, Entry, File, Kind, Library, Permission, MadeEntry, SkinEntry};
 use serde::Deserialize;
 
 fn now() -> i64 {
@@ -134,6 +141,22 @@ struct Described2 {
     plugins: Vec<Described>,
     #[serde(default)]
     skins: Vec<DescribedSkin>,
+    #[serde(default)]
+    made: Vec<DescribedMade>,
+}
+
+#[derive(Deserialize)]
+struct DescribedMade {
+    id: String,
+    dir: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default)]
+    review: String,
+    #[serde(default)]
+    updated: i64,
+    #[serde(default)]
+    needs: String,
 }
 
 /// Every file in a skin's folder: (path in the skin, bytes), in a stable order.
@@ -275,15 +298,45 @@ fn main() -> Result<()> {
                 println!("{} {} (Skin): {} bytes", e.id, e.version, e.size());
                 skins.push(e);
             }
-            let lib = Library { issued: now(), expires: now() + days * 86_400, plugins, skins };
+            let mut made = Vec::new();
+            for d in described.made {
+                let found = skin_files(&files, &d.dir)?;
+                let report = pyr_proto::made::check(&found);
+                if !report.ok() {
+                    bail!("{}: {}", d.id, report.problems.join("; "));
+                }
+                for n in &report.notes {
+                    println!("{}: note: {n}", d.id);
+                }
+                let list = found.iter().map(|(rel, b)| File { path: rel.clone(), url: format!("files/{}/{rel}", d.dir.trim_end_matches('/')), sha256: pyr_proto::release::sha256_hex(b), size: b.len() as u64 }).collect();
+                let e = MadeEntry { id: d.id, what: report.what, manifest: report.manifest, description: d.description, files: list, review: d.review, updated: if d.updated > 0 { d.updated } else { now() }, needs: d.needs };
+                e.check().map_err(anyhow::Error::msg)?;
+                println!("{} {} ({:?}, made in the Studio): {} bytes", e.id, e.version(), e.what, e.size());
+                made.push(e);
+            }
+            if let Some(other) = get("--with") {
+                let more = library::open_whole(&std::fs::read_to_string(&other)?, &get("--trust").context("--trust")?).map_err(anyhow::Error::msg)?;
+                let from = get("--from").context("--from")?;
+                let there = |f: &mut File| f.url = format!("{from}{}", f.url);
+                for mut e in more.plugins {
+                    e.windows.iter_mut().chain(&mut e.linux).chain(&mut e.wasm).chain(&mut e.icon).for_each(there);
+                    plugins.push(e);
+                }
+                for mut s in more.skins {
+                    s.files.iter_mut().chain(&mut s.preview).for_each(there);
+                    skins.push(s);
+                }
+            }
+            let lib = Library { issued: now(), expires: now() + days * 86_400, plugins, skins, made };
             let out = get("--out").unwrap_or_else(|| "index2.json".into());
             std::fs::write(&out, serde_json::to_string_pretty(&library::sign(&key, &lib))?)?;
             // Check it opens with the key it was signed with, as the app will.
             library::open(&std::fs::read_to_string(&out)?, &key.user_id()).map_err(anyhow::Error::msg)?;
-            println!("wrote {out}: {} plugins and {} skins, signed by {}, good for {days} days", lib.plugins.len(), lib.skins.len(), key.user_id());
+            println!("wrote {out}: {} plugins, {} skins and {} made in the Studio, signed by {}, good for {days} days", lib.plugins.len(), lib.skins.len(), lib.made.len(), key.user_id());
             if let Some(older) = get("--older-out") {
                 let mut old = lib.clone();
                 old.skins.retain(|s| s.needs.is_empty());
+                old.made.clear();
                 std::fs::write(&older, serde_json::to_string_pretty(&library::sign(&key, &old))?)?;
                 println!("wrote {older} (for Pyr 0.8.0 and older): {} plugins and {} skins", old.plugins.len(), old.skins.len());
             }
@@ -335,6 +388,21 @@ fn main() -> Result<()> {
             std::fs::write(&out, serde_json::to_string_pretty(&library::sign(&key, &lib))?)?;
             println!("wrote {out}: signed again, good for {days} days");
         }
+        Some("check-made") => {
+            let mut bad = 0;
+            for folder in &args[1..] {
+                let report = pyr_proto::made::check(&skin_files(Path::new(folder), "")?);
+                report.notes.iter().for_each(|n| println!("{folder}: note: {n}"));
+                report.problems.iter().for_each(|p| println!("{folder}: {p}"));
+                bad += usize::from(!report.ok());
+                if report.ok() {
+                    println!("{folder}: ok, {} {}", report.manifest.name, report.manifest.version);
+                }
+            }
+            if bad > 0 {
+                bail!("{bad} of {} don't pass Pyr's checks", args.len() - 1);
+            }
+        }
         Some("check-skin") => {
             let mut bad = 0;
             for folder in &args[1..] {
@@ -356,7 +424,7 @@ fn main() -> Result<()> {
                 bail!("{bad} of {} skins don't pass Pyr's checks", args.len() - 1);
             }
         }
-        _ => bail!("usage: library sign --key FILE --in plugins.json --files DIR [--out index2.json] [--older-out index.json] [--valid-days N] | library refresh --key FILE --in index.json | library check-skin FOLDER..."),
+        _ => bail!("usage: library sign --key FILE --in plugins.json --files DIR [--out index2.json] [--older-out index.json] [--valid-days N] | library refresh --key FILE --in index.json | library check-skin FOLDER... | library check-made FOLDER..."),
     }
     Ok(())
 }

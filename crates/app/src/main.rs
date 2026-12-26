@@ -68,6 +68,7 @@ mod settings;
 mod share_note;
 mod share_picker;
 mod stage;
+mod studio;
 mod textbox;
 mod theme;
 #[cfg(windows)]

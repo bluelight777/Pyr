@@ -37,7 +37,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, s, w};
 use windows_numerics::Vector2;
 
-use super::{Do, Going, Mouse, PAGE_AT, Said, Shared, Size, folder, turned};
+use super::{Do, Going, Key, Mouse, PAGE_AT, Page, Said, Shared, Size, folder, turned};
+
+/// Where an app's page is: its files are answered for from here, and there's nothing else at that address.
+const APP_AT: &str = "https://app.pyr.gg/";
 
 /// `tell(...)` in the page.
 pub const TELL: &str = "(t) => chrome.webview.postMessage(String(t))";
@@ -83,7 +86,8 @@ pub struct Own {
 }
 
 impl Own {
-    pub fn open(page: String, size: Size, shared: Arc<Shared>) -> Self {
+    pub fn open(page: Page, size: Size, shared: Arc<Shared>) -> Self {
+        let page = Arc::new(page);
         let (to, from) = mpsc::channel();
         let (id_to, id) = mpsc::channel();
         let closing = Arc::new(AtomicBool::new(false));
@@ -120,7 +124,7 @@ impl Own {
             told.say(Said::Over("there's no room for it".into()));
         }
         let thread = id.recv().unwrap_or(0);
-        *OPEN_ONE.lock() = Some((thread, closing.clone()));
+        OPEN_ONES.lock().push((thread, closing.clone()));
         Self { to, thread, closing }
     }
 
@@ -135,12 +139,12 @@ impl Own {
     }
 }
 
-/// The last that was opened: its thread, and what tells it to close. (There's one at a time.)
-static OPEN_ONE: Mutex<Option<(u32, Arc<AtomicBool>)>> = Mutex::new(None);
+/// Those that are open: the thread of each, and what tells it to close.
+static OPEN_ONES: Mutex<Vec<(u32, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 
-/// Pyr quits from the tray, with no window to close it from: `settle` waits for it then.
+/// Pyr quits from the tray, with no window to close them from: `settle` waits for them then.
 pub fn close_open() {
-    if let Some((thread, closing)) = OPEN_ONE.lock().take() {
+    for (thread, closing) in OPEN_ONES.lock().drain(..) {
         closing.store(true, Ordering::Release);
         wake(thread);
     }
@@ -154,6 +158,7 @@ fn wake(thread: u32) {
 impl Drop for Own {
     fn drop(&mut self) {
         self.closing.store(true, Ordering::Release);
+        OPEN_ONES.lock().retain(|(_, c)| !Arc::ptr_eq(c, &self.closing));
         self.wake();
     }
 }
@@ -245,7 +250,7 @@ fn window() -> Result<HWND> {
 }
 
 /// Opens it, and does what it's told till it's closed.
-fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing: &AtomicBool, shared: &Arc<Shared>) -> Result<()> {
+fn run(page: &Arc<Page>, size: Size, folder: &Path, from: &mpsc::Receiver<Do>, closing: &AtomicBool, shared: &Arc<Shared>) -> Result<()> {
     // SAFETY: this thread is COM's from here to its end, and everything of COM's goes before that.
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
@@ -297,7 +302,7 @@ struct View {
 }
 
 impl View {
-    fn open(page: &str, size: Size, folder: &Path, hwnd: HWND, closing: &AtomicBool, shared: &Arc<Shared>, gone: &Arc<AtomicBool>) -> Result<Self> {
+    fn open(page: &Arc<Page>, size: Size, folder: &Path, hwnd: HWND, closing: &AtomicBool, shared: &Arc<Shared>, gone: &Arc<AtomicBool>) -> Result<Self> {
         type Create = unsafe extern "system" fn(PCWSTR, PCWSTR, *mut c_void, *mut c_void) -> HRESULT;
         let t = Instant::now();
         // SAFETY: WebView2's own calls, on its thread, as its documentation has them.
@@ -307,6 +312,10 @@ impl View {
             let options = CoreWebView2EnvironmentOptions::default();
             // (Play was pressed in Pyr: the page needn't ask for a click of its own.)
             let mut words = "--autoplay-policy=no-user-gesture-required --disable-features=CalculateNativeWinOcclusion".to_string();
+            if let Page::App(a) = page.as_ref() {
+                words.push(' ');
+                words.push_str(&a.lock().flags().join(" "));
+            }
             #[cfg(debug_assertions)]
             if pyr_proto::env_var("DEV_VOICE").is_some() {
                 // (A test Pyr makes no sound.)
@@ -358,9 +367,17 @@ impl View {
             let over = Arc::new(AtomicBool::new(false));
             settings(&view)?;
             listen(&env, &view, &comp, page, shared, &over)?;
+            let at = match page.as_ref() {
+                Page::Own(_) => PAGE_AT,
+                Page::App(_) => {
+                    // (Pyr's window has the keyboard, never this one: the page is to take it for its own all the same.)
+                    view.CallDevToolsProtocolMethod(w!("Emulation.setFocusEmulationEnabled"), w!(r#"{"enabled":true}"#), None)?;
+                    APP_AT
+                }
+            };
             let v = View { pictures: Pictures::of(&root, size, shared)?, ctl, comp, view, root, on, size, over };
             v.sized()?;
-            v.view.Navigate(&HSTRING::from(PAGE_AT))?;
+            v.view.Navigate(&HSTRING::from(at))?;
             tracing::info!("web view: open in {} ms", t.elapsed().as_millis());
             Ok(v)
         }
@@ -402,6 +419,23 @@ impl View {
                     let at = if what == Mouse::Leave { POINT::default() } else { POINT { x, y } };
                     self.comp.SendMouseInput(kind, keys, 0, at)
                 }
+                Do::Right(down, x, y) => {
+                    let (kind, keys) = if down { (COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_DOWN, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_RIGHT_BUTTON) } else { (COREWEBVIEW2_MOUSE_EVENT_KIND_RIGHT_BUTTON_UP, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE) };
+                    self.comp.SendMouseInput(kind, keys, 0, POINT { x, y })
+                }
+                Do::Wheel(across, down, x, y) => {
+                    // (Windows counts a notch as 120, up as more, and right as more.)
+                    for (by, kind) in [(down, COREWEBVIEW2_MOUSE_EVENT_KIND_WHEEL), (across, COREWEBVIEW2_MOUSE_EVENT_KIND_HORIZONTAL_WHEEL)] {
+                        let n = (by * 120.0).round() as i32;
+                        if n != 0 {
+                            self.comp.SendMouseInput(kind, COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE, n as u32, POINT { x, y })?;
+                        }
+                    }
+                    Ok(())
+                }
+                Do::Key(k) => self.view.CallDevToolsProtocolMethod(w!("Input.dispatchKeyEvent"), &HSTRING::from(pressed(&k)), None),
+                Do::Type(text) => self.view.CallDevToolsProtocolMethod(w!("Input.insertText"), &HSTRING::from(serde_json::json!({ "text": text }).to_string()), None),
+                Do::Again => self.view.Navigate(&HSTRING::from(APP_AT)),
                 Do::Run(line) => self.view.ExecuteScript(&HSTRING::from(line), None),
                 Do::Watched(on) => {
                     self.pictures.wanted.store(on, Ordering::Release);
@@ -416,6 +450,22 @@ impl View {
         // SAFETY: WebView2's own call, on its thread. (Its browser ends once this is all let go of.)
         let _ = unsafe { self.ctl.Close() };
     }
+}
+
+/// A key, as the browser's own tools say one.
+fn pressed(k: &Key) -> String {
+    let writes = k.down && !k.writes.is_empty();
+    let kind = match (k.down, writes) {
+        (true, true) => "keyDown",
+        (true, false) => "rawKeyDown",
+        (false, _) => "keyUp",
+    };
+    let mut v = serde_json::json!({ "type": kind, "key": k.key, "code": k.code, "windowsVirtualKeyCode": k.number, "modifiers": k.with, "autoRepeat": k.again });
+    if writes {
+        v["text"] = k.writes.as_str().into();
+        v["unmodifiedText"] = k.writes.as_str().into();
+    }
+    v.to_string()
 }
 
 /// What it may do: play, and nothing else a browser does.
@@ -452,22 +502,34 @@ fn settings(view: &ICoreWebView2) -> Result<()> {
 }
 
 /// Hears what it says, and answers what it asks.
-fn listen(env: &ICoreWebView2Environment, view: &ICoreWebView2, comp: &ICoreWebView2CompositionController, page: &str, shared: &Arc<Shared>, over: &Arc<AtomicBool>) -> Result<()> {
+fn listen(env: &ICoreWebView2Environment, view: &ICoreWebView2, comp: &ICoreWebView2CompositionController, page: &Arc<Page>, shared: &Arc<Shared>, over: &Arc<AtomicBool>) -> Result<()> {
     let mut token = 0i64;
     let token = &mut token;
+    // (An app may go from one of its pages to another; Pyr's own page has nowhere to go.)
+    let app = matches!(page.as_ref(), Page::App(_));
+    let its = move |to: &str| if app { to.starts_with(APP_AT) } else { to == PAGE_AT };
     // SAFETY: WebView2's own calls, on its thread; it holds what's given here till it's closed.
     unsafe {
         // Pyr's page, from here; there's nothing else at that address.
-        view.AddWebResourceRequestedFilter(w!("https://pyr.gg/*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
-        let (e, page) = (env.clone(), page.to_string());
+        view.AddWebResourceRequestedFilter(if app { w!("https://app.pyr.gg/*") } else { w!("https://pyr.gg/*") }, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL)?;
+        let (e, page) = (env.clone(), page.clone());
         view.add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, a| {
                 let Some(a) = a else { return Ok(()) };
                 let r = a.Request()?;
-                let ours = text(|p| r.Uri(p))? == PAGE_AT;
-                let body = SHCreateMemStream(Some(if ours { page.as_bytes() } else { b"" }));
-                let (code, word) = if ours { (200, w!("OK")) } else { (404, w!("Not Found")) };
-                a.SetResponse(&e.CreateWebResourceResponse(body.as_ref(), code, word, w!("Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store"))?)
+                let asked = text(|p| r.Uri(p))?;
+                let (found, more) = match page.as_ref() {
+                    Page::Own(p) => ((asked == PAGE_AT).then(|| ("text/html; charset=utf-8", p.clone().into_bytes())), String::new()),
+                    Page::App(app) => {
+                        let app = app.lock();
+                        let policy = app.policy(APP_AT.trim_end_matches('/'));
+                        (asked.strip_prefix(APP_AT).and_then(|p| app.file(p, "")), format!("\r\nContent-Security-Policy: {policy}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer"))
+                    }
+                };
+                let (code, word) = if found.is_some() { (200, w!("OK")) } else { (404, w!("Not Found")) };
+                let (mime, bytes) = found.unwrap_or(("text/plain", Vec::new()));
+                let body = SHCreateMemStream(Some(&bytes));
+                a.SetResponse(&e.CreateWebResourceResponse(body.as_ref(), code, word, &HSTRING::from(format!("Content-Type: {mime}\r\nCache-Control: no-store{more}")))?)
             })),
             token,
         )?;
@@ -477,7 +539,7 @@ fn listen(env: &ICoreWebView2Environment, view: &ICoreWebView2, comp: &ICoreWebV
             &NavigationStartingEventHandler::create(Box::new(move |_, a| {
                 let Some(a) = a else { return Ok(()) };
                 let to = text(|p| a.Uri(p))?;
-                if to != PAGE_AT {
+                if !its(&to) {
                     a.SetCancel(true)?;
                     s.say(Said::Link(to));
                 }
@@ -518,7 +580,7 @@ fn listen(env: &ICoreWebView2Environment, view: &ICoreWebView2, comp: &ICoreWebV
         view.add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_, a| {
                 let Some(a) = a else { return Ok(()) };
-                if text(|p| a.Source(p))? == PAGE_AT {
+                if its(&text(|p| a.Source(p))?) {
                     s.say(Said::Words(text(|p| a.TryGetWebMessageAsString(p))?));
                 }
                 Ok(())

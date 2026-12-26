@@ -692,6 +692,12 @@ pub const AFK_MINUTES: [u32; 5] = [60, 15, 30, 120, 5];
 /// ([`TrackInfo::draw_by`]) draw on it ([`Request::Draw`]): the sharer and everyone watching get
 /// it ([`Event::Drawn`]). What's drawn is end-to-end encrypted ([`crate::draw`]).
 pub const SCREEN_DRAW_FEATURE: &str = "screen_draw";
+/// Playing together (0.17.0): the Pyrs in a voice channel tell each other which app made in the
+/// Studio they have open, and the app speaks to the others' ([`Request::Play`], [`Event::Played`]).
+/// End-to-end encrypted ([`crate::play`]).
+pub const PLAY_FEATURE: &str = "play_together";
+/// The most people a [`Request::Play`] names.
+pub const MAX_PLAY_TO: usize = 100;
 /// Inviting someone to the voice channel I'm in (0.13.6): `InviteToVoice` (from inside it), and
 /// they get `VoiceInvite` on every Pyr they're on, with a Join.
 pub const VOICE_INVITE_FEATURE: &str = "voice_invite";
@@ -2049,6 +2055,17 @@ pub enum Request {
         #[serde(with = "crate::b64::bytes")]
         data: Vec<u8>,
     },
+    /// Something of an app's for others in my voice channel ([`PLAY_FEATURE`]): everyone else
+    /// there, or these. `data` is a [`crate::play::Note`], encrypted with my call key (`epoch`,
+    /// `seq`, as my media is). They get [`Event::Played`].
+    Play {
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        to: Vec<SessionId>,
+        epoch: u16,
+        seq: u32,
+        #[serde(with = "crate::b64::bytes")]
+        data: Vec<u8>,
+    },
     E2eeKeys {
         epoch: u16,
         keys: Vec<WrappedKey>,
@@ -2684,6 +2701,14 @@ pub enum Event {
         #[serde(with = "crate::b64::bytes")]
         data: Vec<u8>,
     },
+    /// Someone in my voice channel sent something of an app's (see [`Request::Play`]).
+    Played {
+        from: SessionId,
+        epoch: u16,
+        seq: u32,
+        #[serde(with = "crate::b64::bytes")]
+        data: Vec<u8>,
+    },
     /// Someone in your voice channel played a sound (see `PlaySound`).
     SoundPlayed {
         session: SessionId,
@@ -2993,6 +3018,10 @@ mod tests {
         assert!(matches!(serde_json::from_str::<Request>(&s).unwrap(), Request::Draw { on: 7, epoch: 3, seq: 9, data } if data == [1, 2, 250]));
         // (An older server knows no Draw; an older app no Drawn: neither trips on it.)
         assert!(matches!(serde_json::from_str::<Request>(r#"{"op":"draw_v9","on":1}"#).unwrap(), Request::Unknown));
+        // (And what's played together, 0.17.0: to everyone there it names nobody.)
+        let s = serde_json::to_string(&Request::Play { to: vec![], epoch: 1, seq: 2, data: vec![9; 3] }).unwrap();
+        assert_eq!(s, r#"{"op":"play","epoch":1,"seq":2,"data":"CQkJ"}"#);
+        assert!(matches!(serde_json::from_str::<Request>(&s).unwrap(), Request::Play { to, epoch: 1, seq: 2, data } if to.is_empty() && data == [9; 3]));
     }
 
     #[test]

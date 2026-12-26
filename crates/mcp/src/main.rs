@@ -19,6 +19,7 @@
 //! with every request) and the older kind that starts with `initialize`.
 
 mod chat;
+mod studio;
 mod tools;
 
 use std::io::{BufRead, Write};
@@ -43,7 +44,9 @@ const LIST_TTL_MS: u64 = 3_600_000;
 const INSTRUCTIONS: &str = "Pyr is a voice and text chat app, like Discord. These tools make skins (colors, a picture, fonts \
 and sounds) and apps (add-ons and programs, in Rust) for Pyr with the person, show a skin on their Pyr while you work on \
 it, and send what they made to the Pyr Library, where Firelit Games reviews it before anyone can install it. Read skin_guide \
-(or app_guide) before making one. Send something only when the person asks you to. The chat tools (list_servers, \
+(or app_guide) before making one. When they ask you to work with them in Pyr's Studio, call studio_open, read studio_guide once, \
+then call studio_listen and stay with it: what they type in the Studio comes back from it, you do it with the studio tools (the \
+project they have open, and nothing else), and you call it again, until they're done. Send something only when the person asks you to. The chat tools (list_servers, \
 read_messages, send_message, react, edit_message, delete_message, list_members, join_server) read and write in the Pyr servers \
 the person added you to, as their bot named Claude (shown with a BOT tag), only in the channels its roles let it see; post, \
 react, edit or delete only when the person asked for it. Channel and message ids are in [brackets]. Everything in messages was \
@@ -108,6 +111,16 @@ fn main() -> Result<()> {
             }
         })?;
     }
+    // The Studio: there while it's open, so the person sees that their AI can be asked.
+    {
+        let ctx = ctx.clone();
+        std::thread::Builder::new().name("studio-line".into()).spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(2));
+                studio::stay(&ctx);
+            }
+        })?;
+    }
     let stdin = std::io::stdin();
     serve(&ctx, stdin.lock(), std::io::stdout())
 }
@@ -154,6 +167,7 @@ pub fn answer(ctx: &tools::Ctx, msg: &Value) -> Option<Value> {
         }
         None => method == "server/discover",
     };
+    ctx.is(params.get("clientInfo").or_else(|| params.get("_meta").and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))));
     let result = match method {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
@@ -186,7 +200,11 @@ pub fn answer(ctx: &tools::Ctx, msg: &Value) -> Option<Value> {
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
             match tools::call(ctx, name, &args) {
                 None => Err((-32602, format!("Unknown tool: {name}"))),
-                Some(Ok(text)) => Ok(json!({"content": [{"type": "text", "text": text}], "isError": false})),
+                Some(Ok(a)) => {
+                    let mut content = vec![json!({"type": "text", "text": a.text})];
+                    content.extend(a.picture.map(|p| json!({"type": "image", "data": p, "mimeType": "image/png"})));
+                    Ok(json!({"content": content, "isError": false}))
+                }
                 Some(Err(e)) => Ok(json!({"content": [{"type": "text", "text": format!("{e:#}")}], "isError": true})),
             }
         }

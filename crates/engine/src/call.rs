@@ -180,6 +180,8 @@ pub struct Call {
     /// What I've drawn on screen shares, counted: the nonce for it, under a key of its own
     /// (`track::DRAW`).
     ink_seq: AtomicU32,
+    /// The same for what apps say to each other here (0.17.0, `track::PLAY`).
+    play_seq: AtomicU32,
     started: Instant,
     /// A moderator muted me here: nothing goes out from the microphone (the server wouldn't
     /// pass it on anyway), and I don't show as speaking.
@@ -187,6 +189,15 @@ pub struct Call {
     /// A moderator deafened me here: I hear nobody (the server sends me nothing), but unlike
     /// deafening myself it doesn't mute me.
     server_deafened: bool,
+}
+
+/// What's signed with something an app says (0.17.0): which of the sender's it is. (Who it's for is in it.)
+fn play_aad(epoch: u16, seq: u32) -> [u8; 8] {
+    let mut a = [0u8; 8];
+    a[0] = track::PLAY;
+    a[2..4].copy_from_slice(&epoch.to_be_bytes());
+    a[4..8].copy_from_slice(&seq.to_be_bytes());
+    a
 }
 
 /// What's signed with a drawing besides itself: whose share it's on, and which of the drawer's it
@@ -605,6 +616,7 @@ impl Call {
             tasks: Vec::new(),
             seqs,
             ink_seq: AtomicU32::new(0),
+            play_seq: AtomicU32::new(0),
             started: Instant::now(),
             server_muted: participants.iter().any(|p| p.session == session && p.server_mute),
             server_deafened: participants.iter().any(|p| p.session == session && p.server_deaf),
@@ -936,6 +948,28 @@ impl Call {
     pub(crate) fn open_ink(&self, from: SessionId, on: SessionId, epoch: u16, seq: u32, data: &[u8]) -> Option<pyr_proto::draw::DrawPart> {
         let plain = self.e2ee.lock().open(from, epoch, track::DRAW, seq, &ink_aad(epoch, seq, on), data)?;
         pyr_proto::draw::DrawPart::decode(&plain)
+    }
+
+    /// Something of an app's for the others here, or for these (0.17.0, [`pyr_proto::play`]): encrypted with my call key, under
+    /// a key of its own ([`track::PLAY`]), for the server to pass on. False while there's no key to do that with yet.
+    pub(crate) fn send_play(&self, to: Vec<SessionId>, note: &pyr_proto::play::Note) -> bool {
+        let Some(plain) = note.encode() else { return true };
+        let (epoch, seq, data) = {
+            let mut e = self.e2ee.lock();
+            if !e.can_send() {
+                return false;
+            }
+            let (epoch, seq) = (e.current_epoch(), self.play_seq.fetch_add(1, Ordering::Relaxed));
+            (epoch, seq, e.seal(track::PLAY, seq, &play_aad(epoch, seq), &plain))
+        };
+        self.handle.notify(Request::Play { to, epoch, seq, data });
+        true
+    }
+
+    /// What someone's app said ([`Event::Played`]), opened: only what `from` sent, as they sent it.
+    pub(crate) fn open_play(&self, from: SessionId, epoch: u16, seq: u32, data: &[u8]) -> Option<pyr_proto::play::Note> {
+        let plain = self.e2ee.lock().open(from, epoch, track::PLAY, seq, &play_aad(epoch, seq), data)?;
+        pyr_proto::play::Note::decode(&plain)
     }
 
     pub fn publisher_stats(&self, track_id: u8) -> Option<(u64, u64, u64)> {

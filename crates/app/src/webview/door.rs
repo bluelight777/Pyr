@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
+use super::App;
+
 /// What it says goes to `<what>` here: each thing once the one before has come.
 macro_rules! post {
     ($what:literal) => {
@@ -31,8 +33,9 @@ new EventSource("/{word}/hear").onmessage = (e) => (0, eval)(JSON.parse(e.data))
     r#"; document.addEventListener("fullscreenchange", () => full(document.fullscreenElement ? "on" : "off")); }
 </script>"#
 );
-/// The longest thing it can say, and as much of what comes with a request as is read.
+/// The longest thing it can say, and as much of what comes with a request as is read. (An app has its own saves to say.)
 const LONGEST: u64 = 16 << 10;
+const LONGEST_OF_AN_APP: u64 = 3 << 20;
 /// No more than this many are heard at once, and none for longer than this.
 const MOST: usize = 32;
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -56,6 +59,8 @@ struct Inside {
     word: String,
     its: String,
     page: String,
+    /// Or an app's files, each to be had by its name, as often as it's asked for.
+    app: Option<Arc<Mutex<App>>>,
     given: AtomicBool,
     port: u16,
     /// Where the page hears what it's told, once it does; and what it's to be told till then.
@@ -67,13 +72,22 @@ struct Inside {
 impl Door {
     /// Opens it for `page`. (`{origin}` in it is the address it has here, as a link writes one.)
     pub fn open(page: &str, came: impl Fn(Came) + Send + Sync + 'static) -> std::io::Result<Self> {
+        Self::made(page, None, came)
+    }
+
+    /// Opens it for an app: its first page, and any file of it.
+    pub fn app(app: Arc<Mutex<App>>, came: impl Fn(Came) + Send + Sync + 'static) -> std::io::Result<Self> {
+        Self::made("", Some(app), came)
+    }
+
+    fn made(page: &str, app: Option<Arc<Mutex<App>>>, came: impl Fn(Came) + Send + Sync + 'static) -> std::io::Result<Self> {
         let at = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         let port = at.local_addr()?.port();
         let mut any = [0u8; 32];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut any)?;
         let [word, its] = [&any[..16], &any[16..]].map(|b| b.iter().map(|b| format!("{b:02x}")).collect::<String>());
         let page = (page.to_string() + EARS).replace("{origin}", &format!("http%3A%2F%2F127.0.0.1%3A{port}")).replace("{word}", &its);
-        let inside = Arc::new(Inside { word, its, page, given: AtomicBool::new(false), port, ears: Mutex::default(), shut: AtomicBool::new(false), heard: AtomicUsize::new(0) });
+        let inside = Arc::new(Inside { word, its, page, app, given: AtomicBool::new(false), port, ears: Mutex::default(), shut: AtomicBool::new(false), heard: AtomicUsize::new(0) });
         let (i, came) = (inside.clone(), Arc::new(came));
         std::thread::Builder::new().name("pyr-web-door".into()).spawn(move || {
             for s in at.incoming() {
@@ -105,6 +119,10 @@ impl Door {
     /// Where the page is.
     pub fn at(&self) -> String {
         format!("http://127.0.0.1:{}/{}/player", self.port, self.inside.word)
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
     }
 
     /// Has a line of the page's own language run in it (once it's there, if it isn't yet).
@@ -144,7 +162,8 @@ impl Read for Till {
 impl Inside {
     fn answer(&self, mut s: TcpStream, came: &(impl Fn(Came) + ?Sized)) -> std::io::Result<()> {
         s.set_write_timeout(Some(Duration::from_secs(5)))?;
-        let mut r = BufReader::new(Till(s.try_clone()?, Instant::now() + PATIENCE).take(LONGEST));
+        let longest = if self.app.is_some() { LONGEST_OF_AN_APP } else { LONGEST };
+        let mut r = BufReader::new(Till(s.try_clone()?, Instant::now() + PATIENCE).take(longest));
         let (mut line, mut first, mut long, mut host) = (String::new(), String::new(), 0u64, false);
         loop {
             line.clear();
@@ -173,11 +192,38 @@ impl Inside {
         let (word, what) = to.strip_prefix('/').and_then(|t| t.split_once('/')).filter(|_| host).unwrap_or_default();
         let mut said = String::new();
         if how == "POST" {
-            r.take(long.min(LONGEST)).read_to_string(&mut said)?;
+            r.take(long.min(longest)).read_to_string(&mut said)?;
+        }
+        if let (Some(app), "GET") = (&self.app, how) {
+            if what == "player" && word == self.word && !self.given.swap(true, Ordering::AcqRel) {
+                came(Came::Asked);
+                return write!(s, "HTTP/1.1 302 Found\r\nLocation: /{}/its/\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n", self.its);
+            }
+            if let Some(path) = what.strip_prefix("its/").filter(|_| word == self.its) {
+                // (The ears are only for the app's own page, not for one that's inside it.)
+                let ears = EARS.replacen("<script>", "<script>if (window === window.top) {", 1).replacen("</script>", "}</script>", 1);
+                let (found, policy) = {
+                    let app = app.lock();
+                    (app.file(path, &ears), app.policy(&format!("http://127.0.0.1:{}", self.port)))
+                };
+                let (code, (mime, bytes)) = match found {
+                    // (Only a page has the words in it, where it speaks and listens.)
+                    Some((mime, b)) if mime.starts_with("text/html") => ("200 OK", (mime, String::from_utf8_lossy(&b).replace("{word}", &self.its).into_bytes())),
+                    Some(f) => ("200 OK", f),
+                    None => ("404 Not Found", ("text/plain", Vec::new())),
+                };
+                write!(
+                    s,
+                    "HTTP/1.1 {code}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    bytes.len(),
+                    policy
+                )?;
+                return s.write_all(&bytes);
+            }
         }
         let mut reply = |code: &str, kind: &str, body: &str| write!(s, "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
         match (how, what) {
-            ("GET", "player") if word == self.word && !self.given.swap(true, Ordering::AcqRel) => {
+            ("GET", "player") if word == self.word && self.app.is_none() && !self.given.swap(true, Ordering::AcqRel) => {
                 came(Came::Asked);
                 reply("200 OK", "text/html; charset=utf-8", &self.page)
             }

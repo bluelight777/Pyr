@@ -1,0 +1,354 @@
+//! A little Pyr, for a plugin that's being made to be tried in: a message with its menu, the message box with its buttons and
+//! commands, and its panel where it goes. Nothing in it goes anywhere. And how what a plugin asks for is drawn, there and in
+//! the real one, with Pyr's own buttons and words.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, Key, Layout, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2};
+use pyr_engine::state::AppState;
+use serde_json::{Value, json};
+
+use super::stage::Stage;
+use crate::app::PyrApp;
+use crate::plugins::addon::{Place, Request, Response, Widget};
+use crate::plugins::scripts::carry;
+use crate::{icons, theme};
+
+/// Something it drew, and what's in the boxes and switches there.
+#[derive(Clone, Default)]
+pub struct Drawn {
+    widgets: Vec<Widget>,
+    values: BTreeMap<String, Value>,
+}
+
+impl Drawn {
+    fn anew(&mut self, w: Vec<Widget>) {
+        carry(&self.widgets, &w, &mut self.values);
+        self.widgets = w;
+    }
+}
+
+/// What it was asked for from: what it draws in answer goes there, as in the real Pyr.
+#[derive(Clone, Copy, PartialEq)]
+enum From {
+    /// Its panel's only to be drawn: nobody pressed anything.
+    Draw,
+    /// Something in its panel.
+    Panel,
+    /// Its button, or its line in a menu: a box opens. And something in that box.
+    Opens,
+    Box,
+    Command,
+}
+
+/// What's been tried of a plugin there.
+#[derive(Default)]
+pub struct Tried {
+    /// What's been written: by whom, what, and the emoji under it.
+    chat: Vec<(String, String, Vec<String>)>,
+    /// What's open from a button or a menu, and its panel.
+    open: Option<Drawn>,
+    panel: Drawn,
+    asked: Option<(mpsc::Receiver<Result<Response, String>>, From)>,
+    /// The turn its panel was last asked for at.
+    turn: u64,
+}
+
+impl PyrApp {
+    pub(crate) fn little_pyr(&mut self, ui: &mut egui::Ui, st: &AppState, stage: &Arc<Stage>, r: Rect) {
+        let (addon, info, panel_at, turn) = {
+            let n = stage.now();
+            let Some(t) = &n.trying else { return };
+            (t.addon.clone(), t.info.clone(), n.manifest.panel.clone(), n.turn)
+        };
+        let place = Place { me: st.my_name.clone(), server: "Campfire".into(), channel: "general".into() };
+        let Some(addon) = addon else {
+            ui.painter().rect_filled(r, theme::r(10), theme::SIDE());
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "It'll be here once it starts.", theme::font(14.5), theme::MUTED());
+            return;
+        };
+        // What it answered.
+        if let Some((rx, from)) = &self.studio.tried.asked {
+            let from = *from;
+            match rx.try_recv() {
+                Ok(a) => {
+                    self.studio.tried.asked = None;
+                    self.little_answer(st, stage, a, from);
+                }
+                Err(mpsc::TryRecvError::Empty) => ui.ctx().request_repaint_after(Duration::from_millis(40)),
+                Err(_) => self.studio.tried.asked = None,
+            }
+        }
+        // (Its panel where plugin.json has it; or the first it has, if that's not one of them.)
+        let says = if panel_at.is_empty() { "side" } else { panel_at.as_str() };
+        let its_panel = info.panels.iter().find(|p| *p == says).or(info.panels.first()).cloned();
+        if self.studio.tried.turn != turn && self.studio.tried.asked.is_none() {
+            // (It was started again: what was open of it is gone. Nought: only its panel may say something else now.)
+            if self.studio.tried.turn != 0 {
+                (self.studio.tried.open, self.studio.tried.panel) = (None, Drawn::default());
+            }
+            self.studio.tried.turn = turn;
+            if let Some(at) = &its_panel {
+                self.studio.tried.asked = Some((addon.ask(Request::PanelAt { at: at.clone() }, place.clone()), From::Draw));
+            }
+        }
+        let at_channels = its_panel.as_deref() == Some("channels");
+        let mut ask: Option<(Request, From)> = None;
+        let mut events: Vec<(String, Value)> = Vec::new();
+        let mut panel = std::mem::take(&mut self.studio.tried.panel);
+        let mut open = std::mem::take(&mut self.studio.tried.open);
+        let p = ui.painter().clone();
+        p.rect_filled(r, theme::r(10), theme::MAIN());
+        let list = Rect::from_min_size(r.min, vec2((r.width() * 0.26).min(190.0), r.height()));
+        let side_w = if its_panel.is_some() && !at_channels { (r.width() * 0.34).min(240.0) } else { 0.0 };
+        let side = Rect::from_min_max(pos2(r.right() - side_w, r.top()), r.max);
+
+        // The channels, with its panel over them if that's where it goes.
+        p.rect_filled(list, CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, theme::SIDE());
+        let mut c = ui.new_child(UiBuilder::new().id_salt("little-list").max_rect(list.shrink(12.0)).layout(Layout::top_down(Align::Min)));
+        c.set_clip_rect(list.intersect(ui.clip_rect()));
+        c.label(RichText::new("Campfire").font(theme::bold_font(15.0)).color(theme::TEXT()));
+        c.add_space(8.0);
+        if at_channels && !panel.widgets.is_empty() {
+            egui::Frame::new().fill(theme::ELEV()).corner_radius(theme::r(8)).inner_margin(10.0).show(&mut c, |ui| draw(ui, &panel.widgets, &mut panel.values, &mut events));
+            c.add_space(8.0);
+        }
+        for (name, on) in [("general", true), ("clips", false), ("game-night", false)] {
+            c.label(RichText::new(format!("# {name}")).color(if on { theme::TEXT() } else { theme::MUTED() }));
+        }
+
+        // The chat: two messages to try its menu on, and whatever's been written since.
+        let chat = Rect::from_min_max(pos2(list.right(), r.top()), pos2(side.left(), r.bottom())).shrink(14.0);
+        let box_h = 46.0;
+        let mut c = ui.new_child(UiBuilder::new().id_salt("little-chat").max_rect(Rect::from_min_max(chat.min, pos2(chat.right(), chat.bottom() - box_h - 10.0))).layout(Layout::top_down(Align::Min)));
+        egui::ScrollArea::vertical().id_salt("little-chat-scroll").auto_shrink([false, false]).stick_to_bottom(true).show(&mut c, |ui| {
+            let first = [("Maanix", "Game night on Friday?"), ("Windowlicker", "I'm in")].map(|(a, b)| (a.to_string(), b.to_string(), Vec::new()));
+            for (i, (who, text, under)) in first.into_iter().chain(self.studio.tried.chat.iter().cloned()).enumerate() {
+                let row = ui.scope(|ui| {
+                    ui.label(RichText::new(&who).font(theme::bold_font(14.0)).color(if who == st.my_name { theme::EMBER2() } else { theme::TEXT() }));
+                    ui.add(egui::Label::new(RichText::new(&text).color(theme::BODY())).wrap());
+                    if !under.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            for e in &under {
+                                egui::Frame::new().fill(theme::ELEV()).corner_radius(theme::r(7)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
+                                    ui.label(RichText::new(format!("{e} 1")).font(theme::font(13.0)).color(theme::BODY()));
+                                });
+                            }
+                        });
+                    }
+                });
+                if !info.menus.is_empty() {
+                    let resp = ui.interact(row.response.rect, ui.id().with(("little-message", i)), Sense::click());
+                    resp.on_hover_text("Right-click it: its menu has what the plugin adds").context_menu(|ui| {
+                        for m in &info.menus {
+                            if ui.button(&m.words).clicked() {
+                                ask = Some((Request::Menu { id: m.id.clone(), message: json!({ "id": i + 1, "from": who, "text": text, "at": pyr_proto::now_ms() }) }, From::Opens));
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+            }
+        });
+
+        // The message box, and its buttons in it.
+        let b = Rect::from_min_max(pos2(chat.left(), chat.bottom() - box_h), chat.max);
+        p.rect_filled(b, theme::r(10), theme::ELEV());
+        let mut x = b.right() - 8.0;
+        for h in info.buttons.iter().rev() {
+            let k = Rect::from_min_size(pos2(x - 32.0, b.center().y - 16.0), vec2(32.0, 32.0));
+            x -= 38.0;
+            let resp = ui.interact(k, ui.id().with(("little-button", &h.id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).on_hover_text(&h.tip);
+            p.rect_filled(k, theme::r(7), if resp.hovered() { theme::ELEV2() } else { theme::mix(theme::ELEV(), theme::EMBER(), 0.25) });
+            icon(&p, k.shrink(8.0), &h.icon, theme::EMBER2());
+            if resp.clicked() && open.take().is_none() {
+                ask = Some((Request::Button { id: h.id.clone() }, From::Opens));
+            }
+        }
+        let hint = info.commands.first().map_or("Message #general".to_string(), |c| format!("Message #general, or try /{}", c.name));
+        let e = ui.put(Rect::from_min_max(b.min + vec2(6.0, 4.0), pos2(x - 2.0, b.bottom() - 4.0)), egui::TextEdit::singleline(&mut self.studio.typed).hint_text(hint).frame(false).margin(vec2(8.0, 9.0)));
+        if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && !self.studio.typed.trim().is_empty() {
+            let t = std::mem::take(&mut self.studio.typed);
+            let command = t.strip_prefix('/').map(|c| c.split_once(' ').unwrap_or((c, ""))).filter(|(n, _)| info.commands.iter().any(|c| c.name == n.to_lowercase()));
+            match command {
+                Some((name, args)) => ask = Some((Request::Command { name: name.to_lowercase(), args: args.trim().to_string() }, From::Command)),
+                None => self.studio.tried.chat.push((st.my_name.clone(), t, Vec::new())),
+            }
+            e.request_focus();
+        }
+
+        // Its panel, at the side (or in a window of its own: that's said, and it's drawn there all the same).
+        if side_w > 0.0 {
+            p.rect_filled(side, CornerRadius { nw: 0, sw: 0, ne: 10, se: 10 }, theme::SIDE());
+            let mut c = ui.new_child(UiBuilder::new().id_salt("little-side").max_rect(side.shrink(12.0)).layout(Layout::top_down(Align::Min)));
+            if its_panel.as_deref() == Some("window") {
+                c.label(RichText::new("In a window of its own").font(theme::font(12.5)).color(theme::DIM()));
+                c.add_space(4.0);
+            }
+            egui::ScrollArea::vertical().id_salt("little-side-scroll").auto_shrink([false, false]).show(&mut c, |ui| draw(ui, &panel.widgets, &mut panel.values, &mut events));
+        }
+        let did = |e: Vec<(String, Value)>, d: &Drawn| e.into_iter().next().map(|(id, value)| Request::Did { id, value, values: Value::Object(d.values.clone().into_iter().collect()) });
+        if let Some(q) = did(events, &panel) {
+            ask = Some((q, From::Panel));
+        }
+
+        // What's open from a button or a menu.
+        let mut events: Vec<(String, Value)> = Vec::new();
+        if let Some(o) = &mut open {
+            let shown = egui::Area::new(ui.id().with("little-open")).order(egui::Order::Foreground).pivot(Align2::RIGHT_BOTTOM).fixed_pos(pos2(b.right(), b.top() - 10.0)).show(ui.ctx(), |ui| {
+                egui::Frame::new().fill(theme::SIDE()).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(theme::r(10)).inner_margin(14.0).show(ui, |ui| {
+                    ui.set_width(262.0);
+                    egui::ScrollArea::vertical().max_height((r.height() * 0.7).max(160.0)).show(ui, |ui| draw(ui, &o.widgets, &mut o.values, &mut events));
+                });
+            });
+            if let Some(q) = did(events, o) {
+                ask = Some((q, From::Box));
+            }
+            // (Pressed elsewhere, or Esc: it's away, as in the real one. Not at the press it was opened with.)
+            let r = shown.response.rect.expand(6.0);
+            let elsewhere = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p) && p.y < b.top()));
+            if elsewhere && !egui::Popup::is_any_open(ui.ctx()) || ui.input(|i| i.key_pressed(Key::Escape)) {
+                open = None;
+            }
+        }
+        (self.studio.tried.panel, self.studio.tried.open) = (panel, open);
+        if let Some((q, from)) = ask.filter(|_| self.studio.tried.asked.is_none()) {
+            self.studio.tried.asked = Some((addon.ask(q, place), from));
+        }
+    }
+
+    /// What came of something tried there: as `Scripts::answered` has it in the real one.
+    fn little_answer(&mut self, st: &AppState, stage: &Arc<Stage>, a: Result<Response, String>, from: From) {
+        let wrong = match a {
+            Ok(r) => {
+                let t = &mut self.studio.tried;
+                if let Some(s) = r.say.filter(|_| from != From::Draw) {
+                    t.chat.push((st.my_name.clone(), s, r.react));
+                }
+                self.studio.toasts.extend(r.pings.into_iter().map(|p| p.text).chain(r.toasts).map(|w| (w, false)));
+                let drawn = r.panel.map(|p| p.widgets);
+                match (from, drawn) {
+                    (From::Draw | From::Panel, Some(w)) => t.panel.anew(w),
+                    (From::Opens, w) => t.open = w.map(|widgets| Drawn { widgets, values: BTreeMap::new() }),
+                    (From::Box, Some(w)) if !r.close => t.open.iter_mut().for_each(|o| o.anew(w.clone())),
+                    _ => {}
+                }
+                if from == From::Box && r.close {
+                    t.open = None;
+                }
+                if from != From::Draw {
+                    // (Something was done: its panel may say something else now.)
+                    t.turn = 0;
+                }
+                r.error
+            }
+            Err(e) => Some(e),
+        };
+        if let (Some(e), Some(t)) = (wrong, &mut stage.now().trying) {
+            t.errors.push(e);
+        }
+    }
+}
+
+/// An icon a plugin asks for, by its name.
+pub fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
+    match name {
+        "poll" | "bars" => {
+            for (i, h) in [0.55, 1.0, 0.75].into_iter().enumerate() {
+                let w = r.width() / 4.2;
+                let x = r.left() + i as f32 * (r.width() - w) / 2.0;
+                p.rect_filled(Rect::from_min_max(pos2(x, r.bottom() - h * r.height()), pos2(x + w, r.bottom())), theme::r(1), c);
+            }
+        }
+        "bell" => icons::bell(p, r, c),
+        "clock" => icons::clock(p, r, c),
+        "globe" => icons::globe(p, r, c),
+        "star" => icons::star(p, r, c, true),
+        "people" => icons::people(p, r, c),
+        "pencil" => icons::pencil(p, r, c),
+        "play" => icons::play(p, r, c),
+        "image" => icons::image(p, r, c),
+        "chat" => icons::chat(p, r, c),
+        "book" => icons::book(p, r, c),
+        "smile" => icons::smile(p, r, c),
+        "gear" => icons::gear(p, r, c),
+        "music" => icons::waveform(p, r, c),
+        _ => icons::puzzle(p, r, c),
+    }
+}
+
+/// Draws what a plugin asked for. `values`: what's in its boxes and switches; `events`: what was pressed or changed.
+pub fn draw(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, Value>, events: &mut Vec<(String, Value)>) {
+    for w in widgets {
+        match w {
+            Widget::Heading { text } => {
+                ui.label(RichText::new(text).font(theme::bold_font(16.0)).color(theme::TEXT()));
+            }
+            Widget::Text { text, dim } => {
+                ui.add(egui::Label::new(RichText::new(text).color(if *dim { theme::MUTED() } else { theme::BODY() })).wrap().selectable(true));
+            }
+            Widget::Button { id, label } => {
+                let b = egui::Button::new(RichText::new(label).font(theme::bold_font(14.0)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(7)).min_size(vec2(48.0, 32.0));
+                if ui.add(b).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    events.push((id.clone(), Value::Null));
+                }
+            }
+            Widget::Input { id, hint, value } => {
+                let v = values.entry(id.clone()).or_insert_with(|| json!(value.clone().unwrap_or_default()));
+                let mut text = v.as_str().unwrap_or_default().to_string();
+                let e = ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint.as_str()).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
+                if e.changed() {
+                    *v = json!(text);
+                }
+                if e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    events.push((id.clone(), json!(text)));
+                }
+            }
+            Widget::Row { widgets } => {
+                ui.horizontal_wrapped(|ui| draw(ui, widgets, values, events));
+            }
+            Widget::Divider => {
+                ui.separator();
+            }
+            Widget::Choice { id, among, value } => {
+                let first = || if value.is_empty() { among.first().cloned().unwrap_or_default() } else { value.clone() };
+                let v = values.entry(id.clone()).or_insert_with(|| json!(first()));
+                let mut now = v.as_str().unwrap_or_default().to_string();
+                egui::ComboBox::from_id_salt(("plugin-choice", id)).selected_text(now.clone()).width(ui.available_width().min(220.0)).show_ui(ui, |ui| {
+                    for a in among {
+                        ui.selectable_value(&mut now, a.clone(), a);
+                    }
+                });
+                if v.as_str() != Some(now.as_str()) {
+                    *v = json!(now);
+                    events.push((id.clone(), json!(now)));
+                }
+            }
+            Widget::Toggle { id, label, on } => {
+                let v = values.entry(id.clone()).or_insert_with(|| json!(on));
+                let mut now = v.as_bool().unwrap_or(false);
+                if crate::settings::toggle_row(ui, &mut now, label, "") {
+                    *v = json!(now);
+                    events.push((id.clone(), json!(now)));
+                }
+            }
+            Widget::Bar { label, value, most } => {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                ui.painter().rect_filled(r, theme::r(7), theme::ELEV2());
+                let k = if *most > 0.0 { (value / most).clamp(0.0, 1.0) as f32 } else { 0.0 };
+                if k > 0.0 {
+                    ui.painter().rect_filled(Rect::from_min_size(r.min, vec2((r.width() * k).max(8.0), r.height())), theme::r(7), theme::mix(theme::ELEV2(), theme::EMBER(), 0.55));
+                }
+                ui.painter().text(pos2(r.left() + 10.0, r.center().y), Align2::LEFT_CENTER, label, theme::font(14.0), theme::TEXT());
+                let n = if value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value:.1}") };
+                ui.painter().text(pos2(r.right() - 10.0, r.center().y), Align2::RIGHT_CENTER, n, theme::bold_font(14.0), theme::TEXT());
+            }
+            Widget::Unknown => {}
+        }
+        ui.add_space(4.0);
+    }
+}

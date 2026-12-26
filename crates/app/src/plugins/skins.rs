@@ -77,37 +77,7 @@ pub fn install(dir: &Path, index_url: &str, entry: &SkinEntry, mut progress: imp
     if !report.ok() {
         return Err(format!("it doesn't pass Pyr's checks for skins ({}), so it wasn't installed", report.problems.join(" ")));
     }
-    let staging = dir.join(format!("{}.new", entry.id));
-    let _ = std::fs::remove_dir_all(&staging);
-    let fill = || -> Result<(), String> {
-        for (path, bytes) in &files {
-            let to = staging.join(path);
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&to, bytes).map_err(|e| format!("couldn't save {path}: {e}"))?;
-        }
-        Ok(())
-    };
-    if let Err(e) = fill() {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e);
-    }
-    let home = dir.join(&entry.id);
-    let old = dir.join(format!("{}.old", entry.id));
-    let _ = std::fs::remove_dir_all(&old);
-    if home.exists() {
-        if let Err(e) = std::fs::rename(&home, &old) {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(format!("couldn't replace the installed version: {e}"));
-        }
-    }
-    if let Err(e) = std::fs::rename(&staging, &home) {
-        let _ = std::fs::rename(&old, &home);
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(format!("couldn't install it: {e}"));
-    }
-    let _ = std::fs::remove_dir_all(&old);
+    super::install::put_in_place(dir, &entry.id, &files)?;
     Ok(InstalledSkin {
         id: entry.id.clone(),
         name: entry.name.clone(),

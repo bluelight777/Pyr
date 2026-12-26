@@ -23,7 +23,7 @@ use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_device_v1::
 
 use super::door::{Came, Door};
 use super::screen::{Cursor, Hand, Screen, Seen};
-use super::{Do, Going, Mouse, Said, Shared, Size, folder};
+use super::{Do, Going, Key, Mouse, Page, Said, Shared, Size, folder, keys};
 
 pub use super::door::TELL;
 
@@ -112,7 +112,7 @@ pub struct Own {
 }
 
 impl Own {
-    pub fn open(page: String, size: Size, shared: Arc<Shared>) -> Self {
+    pub fn open(page: Page, size: Size, shared: Arc<Shared>) -> Self {
         let (to, from) = mpsc::channel();
         let told = shared.clone();
         let made = std::io::pipe().and_then(|(woken, wake)| {
@@ -126,7 +126,7 @@ impl Own {
                 let _going = going;
                 let went = folder().and_then(|f| {
                     // (Whatever happens in there, the folder goes, and it's said that it's over.)
-                    let run = std::panic::AssertUnwindSafe(|| run(&page, size, &f, &from, woken, &shared));
+                    let run = std::panic::AssertUnwindSafe(|| run(page, size, &f, &from, woken, &shared));
                     let went = std::panic::catch_unwind(run).unwrap_or_else(|_| Err(std::io::Error::other("something went wrong in it")));
                     tidy(&f);
                     went
@@ -185,14 +185,14 @@ struct Browser(Child);
 
 impl Browser {
     /// Opens it at `at`, on the screen that `its` is the other end of.
-    fn start(at: &str, size: Size, folder: &Path, its: &impl AsRawFd) -> std::io::Result<Self> {
+    fn start(at: &str, size: Size, folder: &Path, its: &impl AsRawFd, more: &[String]) -> std::io::Result<Self> {
         let program = browser().ok_or_else(|| std::io::Error::other("there's no browser here for it"))?;
         std::fs::create_dir(folder.join("tmp"))?;
         std::fs::write(folder.join("Local State"), ANSWERED)?;
         let mut own = OsString::from("--user-data-dir=");
         own.push(folder);
         let mut c = Command::new(program);
-        c.args(WORDS).arg(own).arg(format!("--window-size={},{}", size.w, size.h)).arg(format!("--app={at}"));
+        c.args(WORDS).args(more).arg(own).arg(format!("--window-size={},{}", size.w, size.h)).arg(format!("--app={at}"));
         c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0);
         DESKTOP.iter().for_each(|v| _ = c.env_remove(v));
         // (It finds the one screen; and what it leaves among the temporary files is in its folder.)
@@ -225,19 +225,35 @@ impl Drop for Browser {
     }
 }
 
-fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut woken: std::io::PipeReader, shared: &Arc<Shared>) -> std::io::Result<()> {
+fn run(page: Page, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut woken: std::io::PipeReader, shared: &Arc<Shared>) -> std::io::Result<()> {
     let (began, asked) = (Instant::now(), Arc::new(AtomicBool::new(false)));
     let (s, a) = (shared.clone(), asked.clone());
-    let door = Door::open(&scaled(page, size.scale), move |came| match came {
+    let came = move |came| match came {
         Came::Asked => {
             tracing::info!("web view: open in {} ms", began.elapsed().as_millis());
             a.store(true, Ordering::Release);
         }
         Came::Said(word) => s.say(Said::Words(word)),
         Came::Full(on) => s.say(Said::Full(on)),
-    })?;
-    let (mut screen, its) = Screen::new(size.w, size.h)?;
-    let _browser = Browser::start(&door.at(), size, folder, &its)?;
+    };
+    let app = matches!(page, Page::App(_));
+    let (door, more) = match page {
+        Page::Own(page) => (Door::open(&scaled(&page, size.scale), came)?, Vec::new()),
+        Page::App(a) => {
+            let mut more = a.lock().flags();
+            // (What's drawn with a graphics card's own language is worked out by the processor here.)
+            more.push("--enable-unsafe-swiftshader".into());
+            more.push(format!("--force-device-scale-factor={}", size.scale));
+            let door = Door::app(a, came)?;
+            // (The door's the one place on this PC it may knock at.)
+            if let Some(past) = more.iter_mut().find(|f| f.starts_with("--proxy-bypass-list=")) {
+                past.push_str(&format!(";127.0.0.1:{}", door.port()));
+            }
+            (door, more)
+        }
+    };
+    let (mut screen, its) = Screen::new(size.w, size.h, app)?;
+    let _browser = Browser::start(&door.at(), size, folder, &its, &more)?;
     drop(its);
     let mut size = size;
     // (When it was last pressed: a window that opens by itself isn't a link.)
@@ -282,7 +298,9 @@ fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
                 Msg::Do(Do::Size(s)) if s != size => {
                     size = s;
                     screen.size(s.w, s.h);
-                    door.tell(&format!("document.documentElement.style.zoom = '{}'", s.scale));
+                    if !app {
+                        door.tell(&format!("document.documentElement.style.zoom = '{}'", s.scale));
+                    }
                 }
                 Msg::Do(Do::Size(_)) => {}
                 Msg::Do(Do::Mouse(what, x, y, _)) => {
@@ -298,6 +316,22 @@ fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
                     };
                     screen.hand(hand, f64::from(x), f64::from(y));
                 }
+                Msg::Do(Do::Right(down, x, y)) => screen.hand(Hand::Right(down), f64::from(x), f64::from(y)),
+                // (Down is more here, and less to whoever turned it.)
+                Msg::Do(Do::Wheel(across, down, x, y)) => screen.wheel(-f64::from(across), -f64::from(down), f64::from(x), f64::from(y)),
+                Msg::Do(Do::Key(k)) if taken(&k) => door.tell(&format!(
+                    "(document.activeElement || document.body).dispatchEvent(new KeyboardEvent({}, {}))",
+                    serde_json::Value::from(if k.down { "keydown" } else { "keyup" }),
+                    serde_json::json!({ "key": k.key, "code": k.code, "altKey": k.with & 1 != 0, "ctrlKey": k.with & 2 != 0, "shiftKey": k.with & 8 != 0, "repeat": k.again, "bubbles": true, "cancelable": true })
+                )),
+                Msg::Do(Do::Key(k)) => {
+                    // (One that's held goes on by itself in there.)
+                    if let Some(at) = keys::place(k.code).filter(|_| !k.again) {
+                        screen.key(at, k.writes.chars().next().filter(|_| k.writes.chars().count() == 1 && !at.plain.eq(&'\0')), k.down, k.with);
+                    }
+                }
+                Msg::Do(Do::Type(text)) => door.tell(&format!("document.execCommand('insertText', false, {})", serde_json::Value::from(text))),
+                Msg::Do(Do::Again) => door.tell("location.reload()"),
                 Msg::Do(Do::Run(line)) => door.tell(&line),
                 Msg::Do(Do::Watched(on)) => {
                     watched = on;
@@ -305,6 +339,19 @@ fn run(page: &str, size: Size, folder: &Path, from: &mpsc::Receiver<Msg>, mut wo
                 }
             }
         }
+    }
+}
+
+/// Whether it's a key the browser would take for itself (a new window, its history, printing, the end of it): the page is
+/// told of that one, and the browser never hears it.
+fn taken(k: &Key) -> bool {
+    let (alt, held) = (k.with & 1 != 0, k.with & 3 != 0);
+    match k.code {
+        "ControlLeft" | "ShiftLeft" => false,
+        "AltLeft" => true,
+        c if c.starts_with('F') && c[1..].parse::<u8>().is_ok() => true,
+        "KeyA" | "KeyZ" | "KeyY" | "Backspace" | "Delete" | "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Home" | "End" | "Enter" => alt,
+        _ => held,
     }
 }
 

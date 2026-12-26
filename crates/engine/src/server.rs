@@ -514,6 +514,8 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
         Event::Handshake { from, data } => return crate::verify::on_handshake(shared, key, &from, &data),
         // Someone drawing on a screen share (0.16.22): several a second, so apart from the rest too.
         Event::Drawn { from, on, epoch, seq, data } => return crate::ink::on_drawn(shared, key, from, on, epoch, seq, &data),
+        // And an app speaking to mine (0.17.0): up to twenty a second.
+        Event::Played { from, epoch, seq, data } => return crate::play::on_played(shared, key, from, epoch, seq, &data),
         ev => ev,
     };
     // Who may draw on someone's screen share now (nobody: it ended, or its sharer takes no
@@ -534,6 +536,8 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
     let mut friend_note: Option<(String, UserId)> = None;
     let mut friend_done: Option<UserId> = None;
     let mut ding = false;
+    // A message that pings me: whose it is and where (a plugin may keep it quiet: `Shared::pinged`).
+    let mut pinged: Option<serde_json::Value> = None;
     // Read up to here (channel, message, save now): what came while you were looking at it.
     let mut read_upto: Option<(ChannelId, MessageId, bool)> = None;
     // A channel's first unread message (see `mark_read_before`).
@@ -619,6 +623,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 }
                 let mine = message.author == my_uid;
                 let mid = message.id;
+                let author = message.author.clone();
                 log.upsert(message);
                 s.typing.entry(cid).or_default().retain(|u, _| !mine || u != &my_uid);
                 let viewing = active.as_ref().map(|(k, c)| k == key && *c == cid).unwrap_or(false);
@@ -647,7 +652,8 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 let muted = server_muted && !mention && !in_dm || muted_channels.contains(&cid);
                 // (0.16.25: and what this server pings me for; it's marked unread all the same.)
                 if !mine && !looking && !muted && (in_dm || pings.for_message(mention)) {
-                    ding = true;
+                    let channel = if in_dm { String::new() } else { s.channel(cid).map(|c| c.name.clone()).unwrap_or_default() };
+                    pinged = Some(serde_json::json!({ "from": s.member_name(&author), "server": s.info.name, "channel": channel, "mention": mention || in_dm, "dm": in_dm }));
                 }
                 if !mine && !looking {
                     if !muted || mention {
@@ -829,7 +835,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 sound = Some((session, channel_id, s, name, emoji, volume));
             }
             // (What's drawn goes to its board before this.)
-            Event::Drawn { .. } => {}
+            Event::Drawn { .. } | Event::Played { .. } => {}
             // Someone watching my share asks to draw on it (0.16.22): a card to answer, a ding,
             // and on Windows a notice when Pyr's behind something (the app's tray).
             Event::DrawAsked { from } => {
@@ -996,6 +1002,8 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
     }
     if ding {
         shared.play(crate::sfx::Sound::Message);
+    } else if let Some(p) = pinged {
+        shared.pinged(p);
     }
     if afk_elsewhere {
         crate::afk::watch(shared);

@@ -1,0 +1,92 @@
+// `pyr`, as an app sees it (apps/STUDIO.md): run before anything of the app's own. What it says goes to Pyr by `tell`, a line of
+// JSON each; what Pyr says comes through the one function it knows by name. {first} is how things are as the app opens.
+(() => {
+  'use strict'
+  if (window !== window.top) return
+  const tell = {tell}, first = {first}, uses = new Set(first.uses)
+  const send = (m, o) => tell(JSON.stringify({ m, ...o }))
+  const hears = new Map()
+  const say = (what, ...a) => { for (const f of hears.get(what) || []) { try { f(...a) } catch (e) { wrong(e) } } }
+  const words = v => { try { return typeof v === 'string' ? v : v instanceof Error ? `${v.name}: ${v.message}` : JSON.stringify(v) ?? String(v) } catch { return String(v) } }
+  const wrong = (e, where) => send('error', { text: words(e).slice(0, 2000), where: String(where || (e && e.stack) || '').slice(0, 2000) })
+  const need = (use, what) => { if (!uses.has(use)) throw new Error(`${what} needs "${use}" in app.json's uses`) }
+  const kept = v => Object.freeze(v)
+
+  let call = kept(first.call.map(kept)), people = kept(first.people.map(kept)), theme = kept(first.theme), saved = first.saved || {}
+
+  // What's changed in `pyr.saved` is kept, however deep in it: it's looked at twice a second (a big one less often), and as
+  // the app closes.
+  let was = JSON.stringify(saved)
+  const look = () => {
+    let now
+    try { now = JSON.stringify(saved) } catch (e) { return wrong(e) }
+    if (now === was) return
+    was = now
+    if (now.length > 1_000_000) return wrong(new Error('pyr.saved holds 1 MB at most, so this wasn\'t kept'))
+    send('save', { data: now })
+  }
+  const again = () => { look(); setTimeout(again, was.length > 100_000 ? 3000 : 500) }
+  if (uses.has('saves')) setTimeout(again, 500)
+  addEventListener('pagehide', look)
+
+  const paint = () => { for (const [k, v] of Object.entries(theme)) document.documentElement?.style.setProperty(`--${k.replace('_', '-')}`, v) }
+  if (document.documentElement) paint()
+  document.addEventListener('DOMContentLoaded', paint)
+
+  const together = {
+    get people() { need('together', 'pyr.together'); return people },
+    get host() { need('together', 'pyr.together'); return people.find(p => p.host) || people[0] },
+    send(data, to) {
+      need('together', 'pyr.together')
+      const text = JSON.stringify(data)
+      if (text === undefined) throw new Error('pyr.together.send(what to send)')
+      if (new Blob([text]).size > 4096) throw new Error('that\'s more than 4 KB: send less at once')
+      send('together', { data: text, to: to === undefined ? null : String(to) })
+    },
+  }
+  const pyr = {
+    me: kept(first.me),
+    get theme() { return theme },
+    get call() { need('call', 'pyr.call'); return call },
+    get saved() { need('saves', 'pyr.saved'); return saved },
+    set saved(v) { need('saves', 'pyr.saved'); saved = v && typeof v === 'object' ? v : {} },
+    together: Object.freeze(together),
+    on(what, does) {
+      if (typeof does !== 'function') throw new Error('pyr.on(what, what to do)')
+      if (what === 'call') need('call', 'pyr.on("call")')
+      if (what === 'heard' || what === 'people') need('together', `pyr.on("${what}")`)
+      if (!hears.has(what)) hears.set(what, new Set())
+      hears.get(what).add(does)
+      return () => hears.get(what).delete(does)
+    },
+    say(text) { need('chat', 'pyr.say'); send('say', { text: String(text) }) },
+    toast(text) { send('toast', { text: String(text) }) },
+  }
+  Object.defineProperty(window, 'pyr', { value: Object.freeze(pyr), enumerable: true })
+
+  // What Pyr tells it.
+  Object.defineProperty(window, '__pyr', { value: (what, v) => {
+    if (what === 'call') { call = kept(v.map(kept)); say('call', call) }
+    if (what === 'people') { people = kept(v.map(kept)); say('people', people) }
+    if (what === 'heard') say('heard', JSON.parse(v.data), kept(v.from))
+    if (what === 'theme') { theme = kept(v); paint(); say('theme', theme) }
+    if (what === 'copy') send('copy', { text: String(getSelection() || '') || (() => { const e = document.activeElement; try { return e.value.slice(e.selectionStart, e.selectionEnd) } catch { return '' } })(), cut: !!v })
+    if (what === 'cut') document.execCommand('delete')
+    if (what === 'keep') { look(); send('kept') }
+  } })
+
+  // What goes wrong in it, and what it writes in its console, for whoever's making it.
+  addEventListener('error', e => { if (e.message) wrong(e.message, `${e.filename || ''}:${e.lineno || 0}:${e.colno || 0}`); else if (e.target !== window) wrong(`${e.target.src || e.target.href || e.target} didn't load`) }, true)
+  addEventListener('unhandledrejection', e => wrong(e.reason))
+  document.addEventListener('securitypolicyviolation', e => wrong(`${e.blockedURI} was kept out: an app reaches only its own files and the sites it says it uses`))
+  for (const kind of ['log', 'info', 'warn', 'error', 'debug']) {
+    const own = console[kind].bind(console)
+    console[kind] = (...a) => { own(...a); if (kind === 'error') wrong(a.map(words).join(' ')); else send('log', { text: a.map(words).join(' ').slice(0, 2000) }) }
+  }
+  // (Nothing here opens a box of the browser's own: it'd be nowhere to be seen, and hold the app up.)
+  window.alert = t => pyr.toast(t)
+  window.confirm = () => false
+  window.prompt = () => null
+  for (const gone of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) try { delete window[gone] } catch {}
+  addEventListener('DOMContentLoaded', () => send('ready', { title: document.title }))
+})()

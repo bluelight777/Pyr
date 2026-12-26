@@ -5,13 +5,21 @@
 //! - `programs`: programs running inside Pyr's window.
 //! - `addon`: running add-ons (WebAssembly, sandboxed) and talking to them.
 //! - `source`: gathering a plugin's source to send in, and starting a new add-on.
+//! - `made`: apps and plugins people made in the Studio (0.17.0), as they're installed.
+//! - `scripts`: those plugins, at work in Pyr: their buttons, menus, panels, pings and timers.
+//! - `places`: where those show in Pyr's window.
+//! - `shelf`: the Library's Apps and Plugins, as they're shown.
 //! - `skins`: skins from the library (installing, reading back; wearing one is `crate::looks`).
 //! - `ui`: the Plugins page, add-on panels and the owner's review lists.
 
 pub mod addon;
 pub mod install;
 pub mod library;
+pub mod made;
+pub(crate) mod places;
 pub mod programs;
+pub mod scripts;
+mod shelf;
 pub mod skins;
 pub mod source;
 pub mod ui;
@@ -24,29 +32,41 @@ use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use pyr_proto::control::{ChannelId, MessageId};
-use pyr_proto::library::{Entry, Kind, Library, Permission, SkinEntry};
+use pyr_proto::library::{Entry, Kind, Library, MadeEntry, Permission, SkinEntry};
+use pyr_proto::made::What;
 use parking_lot::Mutex;
 
 use addon::{AddOn, Panel, Place, Request, Response};
 use install::{Installed, InstalledPlugin};
+use made::Made;
+
+/// What goes before the Library's name for something made in the Studio, where it's among programs and add-ons (what's being
+/// installed, whose command it is, which page is open).
+pub const MADE: &str = "made:";
 
 /// Which tab of the Plugins page is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Tab {
     #[default]
     Library,
+    /// (0.17.0) What changes how Pyr works.
+    Plugins,
     Installed,
+    Studio,
+    /// Sending in something made in Rust (from the Studio).
     Make,
 }
 
-/// What the Plugins page's Library shows (every plugin, one kind, or the favorites).
+/// What the Library's Apps and Plugins show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Show {
     #[default]
     All,
-    Programs,
-    Addons,
+    Games,
+    Tools,
     Favorites,
+    /// Plugins that change this part of Pyr.
+    Of(pyr_proto::made::Part),
 }
 
 /// Which of the two places in the rail is open: Plugins (programs and add-ons) or Skins.
@@ -77,6 +97,9 @@ struct Work {
     installing: HashMap<String, (u64, u64)>,
     installed: Vec<(String, Result<InstalledPlugin, String>)>,
     installed_skins: Vec<Result<skins::InstalledSkin, String>>,
+    installed_made: Vec<Result<Made, String>>,
+    /// Plugins made in the Studio, started in the background.
+    started_made: Vec<(String, Result<scripts::On, String>)>,
     /// Add-ons started in the background: (id, what came of it, tried rather than installed).
     started: Vec<(String, Result<AddOn, String>, bool)>,
     icons: Vec<(String, Vec<u8>)>,
@@ -116,6 +139,8 @@ struct Pending {
 /// What the window should do with an answer.
 pub enum Outcome {
     Send { key: String, channel: ChannelId, text: String, reply_to: Option<MessageId> },
+    /// These emoji under what was just sent, once it's there.
+    React { key: String, channel: ChannelId, text: String, emoji: Vec<String> },
     Toast(String, bool),
     /// A plugin finished installing (or updating).
     Installed(String),
@@ -143,6 +168,8 @@ pub struct Plugins {
     pub tab: Tab,
     pub search: String,
     pub detail: Option<String>,
+    /// The plugin that's shown beside the others.
+    pub picked: Option<String>,
     /// The submission form: the folder's gathered source and what's typed in.
     pub form: Option<ui::SubmitForm>,
     /// Asked to remove this plugin (waiting for a yes).
@@ -170,6 +197,14 @@ pub struct Plugins {
     pub skins_dir: PathBuf,
     /// What each installed skin has in it, read once (again after an update).
     skins_have: HashMap<String, SkinBrings>,
+    /// What people made in the Studio that's installed here (0.17.0), and where; and the plugins of it that are on.
+    pub made: made::Installed,
+    pub made_dir: PathBuf,
+    pub scripts: scripts::Scripts,
+    /// Those switched on by hand just now, till they've started.
+    just_on: std::collections::HashSet<String>,
+    /// (Their list's written off the window's own thread.)
+    disk: crate::studio::disk::Disk,
 }
 
 /// What an installed skin has in it.
@@ -215,6 +250,8 @@ impl Plugins {
         let skins_dir = skins::skins_dir(config_dir);
         let skins = skins::InstalledSkins::load(&skins_dir);
         let library = library::cached(&dir).map(without_pyrs_own);
+        let made_dir = made::dir(&dir);
+        let made = made::Installed::load(&made_dir);
         let p = Plugins {
             index_url: library::index_url(),
             library,
@@ -232,6 +269,7 @@ impl Plugins {
             tab: Tab::default(),
             search: String::new(),
             detail: None,
+            picked: None,
             form: None,
             confirm_remove: None,
             new_name: String::new(),
@@ -248,6 +286,11 @@ impl Plugins {
             skins,
             skins_dir,
             skins_have: HashMap::new(),
+            made,
+            made_dir,
+            scripts: Default::default(),
+            just_on: Default::default(),
+            disk: crate::studio::disk::Disk::new(),
             dir,
         };
         p.start_installed_addons();
@@ -267,6 +310,24 @@ impl Plugins {
         for p in todo {
             self.start_addon_bg(p);
         }
+        for m in self.made.made.iter().filter(|m| m.what == What::Plugin && m.enabled && self.made_listed(&m.id) != Some(false)) {
+            self.start_made(m.clone());
+        }
+    }
+
+    /// Starts a plugin made in the Studio, after checking its files, in the background.
+    fn start_made(&self, m: Made) {
+        let (dir, work, repaint) = (self.made_dir.clone(), self.work.clone(), self.repaint.clone());
+        let _ = std::thread::Builder::new().name("pyr-plugin-start".into()).spawn(move || {
+            let r = made::files(&dir, &m).and_then(|files| {
+                let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).ok_or("there's no main.js in it")?;
+                let code = addon::Code::Script { name: m.name().to_string(), file: "main.js".into(), source, uses: m.manifest.uses.clone() };
+                let addon = AddOn::run(&m.id, code, Some(made::saves(&dir, &m.id)), repaint.clone())?;
+                Ok(scripts::On { timers: made::timers(&dir, &m.id), id: m.id.clone(), manifest: m.manifest.clone(), addon })
+            });
+            work.lock().started_made.push((m.id.clone(), r));
+            repaint();
+        });
     }
 
     fn start_addon_bg(&self, p: InstalledPlugin) {
@@ -285,6 +346,78 @@ impl Plugins {
         self.library.as_ref().map(|l| l.find(id).is_some())
     }
 
+    /// Whether something made in the Studio is in the library's list (`None`: the list isn't known yet).
+    pub fn made_listed(&self, id: &str) -> Option<bool> {
+        self.library.as_ref().map(|l| l.find_made(id).is_some())
+    }
+
+    /// The library's entry for one that's installed, if it has a newer version.
+    pub fn made_update_for(&self, m: &Made) -> Option<&MadeEntry> {
+        let e = self.library.as_ref()?.find_made(&m.id)?;
+        (e.version() != m.version()).then_some(e)
+    }
+
+    /// Installs (or updates) something made in the Studio, in the background.
+    pub fn install_made(&mut self, entry: &MadeEntry) {
+        let key = format!("{MADE}{}", entry.id);
+        let (dir, url, work, repaint, entry) = (self.made_dir.clone(), self.index_url.clone(), self.work.clone(), self.repaint.clone(), entry.clone());
+        if work.lock().installing.insert(key.clone(), (0, entry.size())).is_some() {
+            return;
+        }
+        let _ = std::thread::Builder::new().name("pyr-made-install".into()).spawn(move || {
+            let _ = std::fs::create_dir_all(&dir);
+            let r = made::install(&dir, &url, &entry, |done, total| {
+                work.lock().installing.insert(key.clone(), (done, total));
+                repaint();
+            });
+            let mut w = work.lock();
+            w.installing.remove(&key);
+            w.installed_made.push(r);
+            drop(w);
+            repaint();
+        });
+    }
+
+    /// Takes one off this PC (it's closed first: the caller's to see to).
+    pub fn uninstall_made(&mut self, id: &str) {
+        self.scripts.turn_off(id);
+        self.broken.remove(&format!("{MADE}{id}"));
+        self.made.made.retain(|m| m.id != id);
+        self.save_made();
+        let (dir, id, work, repaint) = (self.made_dir.clone(), id.to_string(), self.work.clone(), self.repaint.clone());
+        self.disk.does(move || {
+            if let Err(e) = made::uninstall(&dir, &id) {
+                work.lock().rechecked.push(e);
+                repaint();
+            }
+        });
+    }
+
+    fn save_made(&self) {
+        let (made, dir, work, repaint) = (self.made.clone(), self.made_dir.clone(), self.work.clone(), self.repaint.clone());
+        self.disk.does(move || {
+            if let Err(e) = made.save(&dir) {
+                work.lock().rechecked.push(format!("Couldn't save the list of installed apps: {e}"));
+                repaint();
+            }
+        });
+    }
+
+    /// Switches a plugin made in the Studio on or off.
+    pub fn set_made_enabled(&mut self, id: &str, on: bool) {
+        let Some(m) = self.made.made.iter_mut().find(|m| m.id == id) else { return };
+        m.enabled = on;
+        let m = m.clone();
+        self.save_made();
+        self.broken.remove(&format!("{MADE}{id}"));
+        if on {
+            self.just_on.insert(id.to_string());
+            self.start_made(m);
+        } else {
+            self.scripts.turn_off(id);
+        }
+    }
+
     /// The library's entry for an installed plugin, if it has a newer version.
     pub fn update_for(&self, p: &InstalledPlugin) -> Option<&Entry> {
         let e = self.library.as_ref()?.find(&p.id)?;
@@ -301,7 +434,7 @@ impl Plugins {
 
     /// How many installed plugins have an update.
     pub fn plugin_updates(&self) -> usize {
-        self.installed.plugins.iter().filter(|p| self.update_for(p).is_some()).count()
+        self.installed.plugins.iter().filter(|p| self.update_for(p).is_some()).count() + self.made.made.iter().filter(|m| self.made_update_for(m).is_some()).count()
     }
 
     /// How many installed skins have an update.
@@ -506,6 +639,20 @@ impl Plugins {
         });
     }
 
+    /// Runs a plugin somebody's handed me, till Pyr's closed: nothing of it is kept.
+    pub fn try_script(&mut self, files: Vec<(String, Vec<u8>)>, manifest: pyr_proto::made::Manifest) {
+        let id = "~trying".to_string();
+        self.scripts.turn_off(&id);
+        let (work, repaint) = (self.work.clone(), self.repaint.clone());
+        let _ = std::thread::Builder::new().name("pyr-plugin-try".into()).spawn(move || {
+            let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
+            let code = addon::Code::Script { name: manifest.name.trim().to_string(), file: "main.js".into(), source, uses: manifest.uses.clone() };
+            let r = AddOn::run(&id, code, None, repaint.clone()).map(|addon| scripts::On { id: id.clone(), manifest, addon, timers: std::env::temp_dir().join(format!("pyr-trying-{}.json", std::process::id())) });
+            work.lock().started_made.push((id, r));
+            repaint();
+        });
+    }
+
     /// Whether an add-on may send messages (it said so, and was installed saying so; one
     /// being tried may).
     fn may_send(&self, id: &str) -> bool {
@@ -524,8 +671,9 @@ impl Plugins {
         }
         let mut ids: Vec<&String> = self.addons.keys().collect();
         ids.sort();
-        let id = ids.into_iter().find(|id| self.addons[*id].has_command(&name) && self.may_send(id))?;
-        Some((id.clone(), name, args.trim().to_string()))
+        let id = ids.into_iter().find(|id| self.addons[*id].has_command(&name) && self.may_send(id)).cloned();
+        let id = id.or_else(|| self.scripts.command(&name).map(|o| format!("{MADE}{}", o.id)))?;
+        Some((id, name, args.trim().to_string()))
     }
 
     /// Every running add-on's commands that start with `typed` (for the hint above the box).
@@ -536,6 +684,7 @@ impl Plugins {
             .iter()
             .filter(|(id, _)| self.may_send(id))
             .flat_map(|(_, a)| a.info.commands.iter().map(|c| (c.name.clone(), format!("{}: {}", a.info.name, c.help))))
+            .chain(self.scripts.commands())
             .filter(|(n, _)| n.starts_with(&typed))
             .collect();
         out.sort();
@@ -544,8 +693,12 @@ impl Plugins {
     }
 
     pub fn run_command(&mut self, id: &str, name: &str, args: &str, place: Place, key: String, channel: ChannelId, reply_to: Option<MessageId>) {
+        let q = Request::Command { name: name.to_string(), args: args.to_string() };
+        if let Some(id) = id.strip_prefix(MADE) {
+            return self.scripts.ask(id, q, scripts::From::Command(reply_to), place, Some((key, channel)));
+        }
         let Some(a) = self.addons.get(id) else { return };
-        let rx = a.ask(Request::Command { name: name.to_string(), args: args.to_string() }, place.clone());
+        let rx = a.ask(q, place.clone());
         self.pending.push(Pending { id: id.to_string(), rx, waiting: Waiting::Command { key, channel, reply_to, place }, since: Instant::now() });
     }
 
@@ -576,7 +729,7 @@ impl Plugins {
     /// do (send messages, show notices).
     pub fn step(&mut self) -> Vec<Outcome> {
         let mut out = Vec::new();
-        let (fetched, installed, started, icons, installed_skins, rechecked) = {
+        let (fetched, installed, started, icons, installed_skins, rechecked, installed_made, started_made) = {
             let mut w = self.work.lock();
             (
                 w.fetched.take(),
@@ -585,8 +738,58 @@ impl Plugins {
                 std::mem::take(&mut w.icons),
                 std::mem::take(&mut w.installed_skins),
                 std::mem::take(&mut w.rechecked),
+                std::mem::take(&mut w.installed_made),
+                std::mem::take(&mut w.started_made),
             )
         };
+        for r in installed_made {
+            match r {
+                Ok(mut m) => {
+                    // (One that was off is off still.)
+                    m.enabled = self.made.get(&m.id).is_none_or(|was| was.enabled);
+                    if self.made.get(&m.id).is_none() {
+                        self.just_on.insert(m.id.clone());
+                    }
+                    self.made.put(m.clone());
+                    self.save_made();
+                    let on = m.what == What::Plugin && m.enabled;
+                    out.push(Outcome::Toast(format!("{} is {}.", m.name(), if on { "on" } else { "installed" }), false));
+                    out.push(Outcome::Installed(format!("{MADE}{}", m.id)));
+                    if on {
+                        self.start_made(m);
+                    }
+                }
+                Err(e) => out.push(Outcome::Toast(format!("Couldn't install it: {e}"), true)),
+            }
+        }
+        for (id, r) in started_made {
+            match r {
+                // (Switched off again, or taken away, while it started.)
+                Ok(on) if self.made.get(&id).is_some_and(|m| m.enabled) => {
+                    // (Just switched on by hand, one with a window of its own shows it.)
+                    let show = self.just_on.remove(&id) && on.panel_at("window");
+                    self.scripts.turn_on(on);
+                    if show {
+                        self.scripts.windows.push(id);
+                    }
+                }
+                Ok(on) if id == "~trying" => {
+                    out.push(Outcome::Toast(format!("{} is on till Pyr's closed.", on.name()), false));
+                    let show = on.panel_at("window");
+                    self.scripts.turn_on(on);
+                    if show {
+                        self.scripts.windows.push(id);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    self.just_on.remove(&id);
+                    tracing::warn!("plugin {id} didn't start: {e}");
+                    self.broken.insert(format!("{MADE}{id}"), e);
+                }
+            }
+        }
+        out.extend(self.scripts.step());
         for e in rechecked {
             out.push(Outcome::Toast(e, true));
         }
@@ -615,6 +818,11 @@ impl Plugins {
                         self.addons.remove(&id);
                         self.panels.retain(|p| p.id != id);
                         out.push(Outcome::Toast(format!("{id} was taken out of the Pyr Library, so it was turned off."), true));
+                    }
+                    let gone: Vec<(String, String)> = self.scripts.on.iter().filter(|o| self.made_listed(&o.id) == Some(false)).map(|o| (o.id.clone(), o.name().to_string())).collect();
+                    for (id, name) in gone {
+                        self.scripts.turn_off(&id);
+                        out.push(Outcome::Toast(format!("{name} was taken out of the Pyr Library, so it was turned off."), true));
                     }
                 }
                 Err(e) => {
@@ -749,6 +957,15 @@ impl Plugins {
                     s.preview.clone().or_else(own).map(|f| (format!("skin:{}", s.id), f))
                 }),
         );
+        // (And of what's made in the Studio, their covers too: `made:<id>`, `cover:<id>`.)
+        for m in &lib.made {
+            for (what, path) in [(MADE, &m.manifest.icon), ("cover:", &m.manifest.cover)] {
+                let key = format!("{what}{}", m.id);
+                if let Some(f) = m.picture(path).filter(|_| !self.icons.contains_key(&key)) {
+                    todo.push((key, f.clone()));
+                }
+            }
+        }
         if todo.is_empty() {
             return;
         }

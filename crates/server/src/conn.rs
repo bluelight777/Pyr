@@ -49,6 +49,10 @@ const DRAW_BURST: f64 = 120.0;
 const AFK_RATE: f64 = 0.5;
 const AFK_BURST: f64 = 10.0;
 /// Asking to draw, and answering, a connection.
+/// What apps made in the Studio say to each other (`Play`): twenty a second, and a kilobyte counts as one more (an app may send
+/// twenty of four).
+const PLAY_RATE: f64 = 100.0;
+const PLAY_BURST: f64 = 300.0;
 const ASK_DRAW_RATE: f64 = 0.5;
 const ASK_DRAW_BURST: f64 = 10.0;
 /// The most vouches sent back at once.
@@ -418,6 +422,7 @@ async fn session(hub: Arc<Hub>, conn: quinn::Connection, slot: &mut ConnSlot, de
         handshake_tokens: Bucket::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
         afk_tokens: Bucket::new(AFK_RATE, AFK_BURST),
         draw_tokens: Bucket::new(DRAW_RATE, DRAW_BURST),
+        play_tokens: Bucket::new(PLAY_RATE, PLAY_BURST),
         ask_draw_tokens: Bucket::new(ASK_DRAW_RATE, ASK_DRAW_BURST),
         submission_files: None,
     };
@@ -875,6 +880,8 @@ struct Ctx<'a> {
     afk_tokens: Bucket,
     /// Parts of lines drawn on a screen share (`Draw`).
     draw_tokens: Bucket,
+    /// What apps say to each other in a call (`Play`).
+    play_tokens: Bucket,
     /// Asking to draw on one, and answering (`AskDraw`, `AnswerDraw`).
     ask_draw_tokens: Bucket,
     /// The plugin sent in that was looked at last, and its files: the big ones are asked for
@@ -913,7 +920,8 @@ fn cost(req: &Request) -> f64 {
     match req {
         Request::Ping { .. } | Request::Typing { .. } | Request::VoiceState { .. } => 0.5,
         // (Counted on its own, `draw_tokens`: several a second while someone draws.)
-        Request::Draw { .. } => 0.0,
+        // (And so is what's played together, `play_tokens`.)
+        Request::Draw { .. } | Request::Play { .. } => 0.0,
         Request::FetchHistory { .. } | Request::GetVouches { .. } | Request::GetVouchesForMe {} | Request::ListInvites {} => 3.0,
         Request::E2eeKeys { keys, .. } => 1.0 + keys.len() as f64 / 16.0,
         Request::ShareKeys { shares, .. } => 1.0 + shares.len() as f64 / 50.0,
@@ -2398,6 +2406,16 @@ impl Ctx<'_> {
                 }
                 hub.draw(self.conn_id, on, epoch, seq, data)
             }
+            Request::Play { to, epoch, seq, data } => {
+                if data.len() > pyr_proto::play::MAX_SEALED || to.len() > pyr_proto::control::MAX_PLAY_TO {
+                    return bad("that's too much at once");
+                }
+                // (Past the rate, it's let go without a word: Pyr has said so to whoever made the app.)
+                if !self.play_tokens.take(1.0 + data.len() as f64 / 1024.0) {
+                    return Ok(Event::Ok);
+                }
+                hub.play(self.conn_id, &to, epoch, seq, data)
+            }
             Request::PlaySound { sound, name, emoji, volume } => {
                 if !self.sound_tokens.take(1.0) {
                     return Err((ErrorCode::RateLimited, "Easy on the sounds: try again in a moment.".into()));
@@ -2746,6 +2764,7 @@ mod tests {
             handshake_tokens: Bucket::new(HANDSHAKE_RATE, HANDSHAKE_BURST),
             afk_tokens: Bucket::new(AFK_RATE, AFK_BURST),
             draw_tokens: Bucket::new(DRAW_RATE, DRAW_BURST),
+            play_tokens: Bucket::new(PLAY_RATE, PLAY_BURST),
             ask_draw_tokens: Bucket::new(ASK_DRAW_RATE, ASK_DRAW_BURST),
             submission_files: None,
         }
@@ -3496,6 +3515,76 @@ mod tests {
         hub.take_plugin_submission(ip(20), more.clone(), true).unwrap();
         assert!(hub.take_plugin_submission(ip(21), more, true).unwrap_err().contains("a lot"));
         hub.take_plugin_submission(ip(22), skin(&eve), true).unwrap();
+    }
+
+    /// What's made in the Studio (0.17.0) is looked over as Pyr does, goes by what's in its manifest whatever it's said to be, and
+    /// a new version of it is what it was.
+    #[test]
+    fn what_the_studio_makes_is_sent_in_and_looked_over() {
+        let hub = hub();
+        let owner = uid();
+        hub.db.insert_user(&owner, "Owner", Role::Owner).unwrap();
+        ctx(&hub, &owner).handle(Request::SetPluginSubmissions { on: true }).unwrap();
+        let ip = |n: u8| -> std::net::IpAddr { format!("203.0.113.{n}").parse().unwrap() };
+        let (mara, eve) = (crypto::Identity::generate().user_id(), crypto::Identity::generate().user_id());
+        let file = |path: &str, data: &[u8]| SourceFile { path: path.into(), data: pyr_proto::b64::encode(data) };
+        let app = |by: &str, version: &str, author: &str| PluginSubmission {
+            name: "Something else".into(),
+            kind: "app".into(),
+            version: "99".into(),
+            summary: "Not what it is".into(),
+            author_id: by.into(),
+            files: vec![
+                file("app.json", format!(r#"{{"name":"Trivia Night","version":"{version}","summary":"Ten questions.","author":"{author}","kind":"game","uses":["together"]}}"#).as_bytes()),
+                file("index.html", b"<!doctype html><script src=\"game.js\"></script>"),
+                file("game.js", b"pyr.together.on('go', () => {});"),
+            ],
+            ..Default::default()
+        };
+        let plugin = |by: &str| PluginSubmission {
+            name: "Polls".into(),
+            kind: "plugin".into(),
+            version: "1".into(),
+            author_id: by.into(),
+            files: vec![file("plugin.json", br#"{"name":"Polls","version":"1.0","summary":"Everyone votes.","author":"Mara","uses":["button"]}"#), file("main.js", b"pyr.button('poll', 'A poll', () => [])")],
+            ..Default::default()
+        };
+        // What isn't right isn't taken, and it's said why: a program in it, something it can't use, an app said to be a plugin.
+        let mut bad = app(&mara, "1.0", "Mara");
+        bad.files.push(file("run.exe", b"MZ"));
+        assert!(hub.take_plugin_submission(ip(1), bad, true).unwrap_err().contains("isn't right yet"));
+        let mut bad = plugin(&mara);
+        bad.files[0] = file("plugin.json", br#"{"name":"Polls","version":"1.0","uses":["internet"],"sites":["a.org"]}"#);
+        assert!(hub.take_plugin_submission(ip(2), bad, true).unwrap_err().contains("isn't right yet"));
+        let mut bad = app(&mara, "1.0", "Mara");
+        bad.kind = "plugin".into();
+        assert!(hub.take_plugin_submission(ip(3), bad, true).unwrap_err().contains("it's an app"));
+        // One that's right goes by its own manifest.
+        let first = hub.take_plugin_submission(ip(4), app(&mara, "1.0", "Mara"), true).unwrap();
+        let list = |hub: &Arc<Hub>| match ctx(hub, &owner).handle(Request::ListPluginSubmissions) {
+            Ok(Event::PluginSubmissions { list }) => list,
+            other => panic!("{other:?}"),
+        };
+        let its = list(&hub).into_iter().find(|e| e.id == first).unwrap();
+        assert_eq!((its.name.as_str(), its.version.as_str(), its.summary.as_str(), its.kind.as_str()), ("Trivia Night", "1.0", "Ten questions.", "app"));
+        assert_eq!((hub.info_for(&owner).new_plugin_submissions, hub.info_for(&owner).new_skin_submissions), (1, 0));
+        // Its author's name is theirs from then on.
+        assert!(hub.take_plugin_submission(ip(5), app(&eve, "1.0", "Mara"), true).unwrap_err().contains("Mara"));
+        // A new version: from whoever sent it, and still an app.
+        let mut other = plugin(&mara);
+        other.update_of = first;
+        assert!(hub.take_plugin_submission(ip(6), other, true).unwrap_err().contains("isn't a plugin"));
+        let mut v2 = app(&mara, "1.1", "Mara");
+        v2.update_of = first;
+        v2.files.push(file("more.js", b"// more"));
+        let second = hub.take_plugin_submission(ip(7), v2, true).unwrap();
+        let its = list(&hub).into_iter().find(|e| e.id == second).unwrap();
+        assert_eq!((its.update_of, its.version.as_str()), (first, "1.1"));
+        assert!(its.changes.contains("Added: more.js."), "{}", its.changes);
+        // The bigger limits of the ones that are built aren't theirs.
+        let mut many = plugin(&eve);
+        many.files.extend((0..pyr_proto::made::What::Plugin.most().1).map(|i| file(&format!("f{i}.txt"), b"x")));
+        assert!(hub.take_plugin_submission(ip(8), many, true).unwrap_err().contains("40 files"));
     }
 
     #[test]

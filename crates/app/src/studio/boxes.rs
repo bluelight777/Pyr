@@ -1,0 +1,319 @@
+//! What the Studio asks over its page: a new one's name, whether one's really to go, what an AI wants an app to be able to do,
+//! which AI to let in, and whether it's to go to the Library.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Align2, Color32, Key, Layout, Rect, RichText, Sense, Stroke, pos2, vec2};
+use pyr_engine::state::{AppState, BugSend};
+use pyr_engine::studio::Sort;
+use pyr_proto::made::{What, can_of};
+
+use super::desk::{card, small, use_icon};
+use super::stage::Stage;
+use crate::app::{Act, PyrApp};
+use crate::{connector, theme};
+
+/// Where something's written in.
+fn well() -> Color32 {
+    theme::mix(theme::SIDE(), Color32::BLACK, 0.3)
+}
+
+/// A box over the page.
+pub(super) fn frame() -> egui::Frame {
+    let shadow = egui::epaint::Shadow { offset: [0, 12], blur: 40, spread: 0, color: Color32::from_black_alpha(120) };
+    egui::Frame::new().fill(theme::SIDE()).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(theme::r(14)).inner_margin(24.0).shadow(shadow)
+}
+
+pub(super) fn title(ui: &mut egui::Ui, words: &str, under: &str) {
+    ui.label(RichText::new(words).font(theme::bold_font(21.0)).color(theme::TEXT()));
+    if !under.is_empty() {
+        ui.add_space(2.0);
+        ui.add(egui::Label::new(RichText::new(under).color(theme::MUTED())).wrap());
+    }
+}
+
+pub(super) fn plain(words: &str, w: f32) -> egui::Button<'_> {
+    egui::Button::new(words).corner_radius(theme::r(6)).min_size(vec2(w, 36.0))
+}
+
+impl PyrApp {
+    /// All of those that may be open whatever's on the page.
+    pub(crate) fn studio_boxes(&mut self, ctx: &egui::Context, st: &AppState) {
+        for (text, error) in std::mem::take(&mut self.studio.toasts) {
+            self.toast(text, error);
+        }
+        self.box_name(ctx, st);
+        self.box_delete(ctx);
+        self.box_link(ctx);
+    }
+
+    fn box_name(&mut self, ctx: &egui::Context, st: &AppState) {
+        let Some((sort, mut name)) = self.studio.naming.take() else { return };
+        let (mut go, mut close) = (false, false);
+        let resp = egui::Modal::new(egui::Id::new("studio-name")).frame(frame()).show(ctx, |ui| {
+            ui.set_width(380.0);
+            let (words, hint) = match sort {
+                Sort::App => ("A new app", "Trivia Night"),
+                Sort::Plugin => ("A new plugin", "Polls"),
+                Sort::Skin => ("A new skin", "Midnight Camp"),
+            };
+            title(ui, words, "What's it called? You can change that later.");
+            ui.add_space(12.0);
+            let e = ui.add(egui::TextEdit::singleline(&mut name).hint_text(hint).char_limit(40).background_color(well()).desired_width(f32::INFINITY).margin(vec2(12.0, 10.0)).font(theme::font(16.0)));
+            if !e.has_focus() && !e.lost_focus() {
+                e.request_focus();
+            }
+            let ready = !name.trim().is_empty() && !self.studio.opening;
+            go = ready && e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                go |= ui.add_enabled(ready, theme::primary_button("Start").min_size(vec2(96.0, 36.0))).clicked();
+                close = ui.add(plain("Cancel", 84.0)).clicked();
+            });
+        });
+        if go {
+            self.studio.make(ctx, sort, name.trim().to_string(), st.my_name.clone());
+        } else if !close && !resp.should_close() {
+            self.studio.naming = Some((sort, name));
+        }
+    }
+
+    fn box_delete(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.studio.deleting.clone() else { return };
+        let name = self.studio.list.as_ref().and_then(|l| l.iter().find(|p| p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
+        let mut close = false;
+        let resp = egui::Modal::new(egui::Id::new("studio-delete")).frame(frame()).show(ctx, |ui| {
+            ui.set_width(380.0);
+            title(ui, &format!("Delete {name}?"), "It goes from this PC for good. If it's in the Library, it stays there.");
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if ui.add(theme::danger_button("Delete it").min_size(vec2(104.0, 36.0))).clicked() {
+                    self.studio.delete(ctx, &id);
+                    close = true;
+                }
+                close |= ui.add(plain("Keep it", 84.0)).clicked();
+            });
+        });
+        if close || resp.should_close() {
+            self.studio.deleting = None;
+        }
+    }
+
+    /// A link in an app goes to the browser once it's been said where.
+    fn box_link(&mut self, ctx: &egui::Context) {
+        let Some((url, since)) = self.studio.link.clone() else { return };
+        // (It comes up in the middle of a game, maybe, where they're pressing already.)
+        let ready = since.elapsed() > Duration::from_millis(700);
+        if !ready {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        let mut close = false;
+        let resp = egui::Modal::new(egui::Id::new("studio-link")).frame(frame()).show(ctx, |ui| {
+            ui.set_width(420.0);
+            title(ui, "Open this in your browser?", "");
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(&url).font(theme::mono(13.0)).color(theme::BODY())).wrap());
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ready, theme::primary_button("Open it").min_size(vec2(96.0, 36.0))).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(&url));
+                    close = true;
+                }
+                close |= ui.add(plain("No", 72.0)).clicked();
+            });
+        });
+        if close || resp.should_close() {
+            self.studio.link = None;
+        }
+    }
+
+    /// An AI wants it to be able to do something more: that's the person's to say.
+    pub(super) fn desk_asks(&mut self, ctx: &egui::Context, stage: &Arc<Stage>) {
+        let (ask, ready) = {
+            let mut n = stage.now();
+            let Some(ask) = n.ask.clone() else { return };
+            // (It comes by itself: a press that was on its way to something else isn't a yes to it.)
+            (ask, n.ask_shown.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(800))
+        };
+        if !ready {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        egui::Modal::new(egui::Id::new("studio-ask")).frame(frame()).show(ctx, |ui| {
+            ui.set_width(420.0);
+            title(ui, &format!("{} asks", ask.who), "It wants this to be able to:");
+            ui.add_space(8.0);
+            let each = |ui: &mut egui::Ui, key: &str, words: String| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                    use_icon(ui.painter(), r.shrink(2.0), key);
+                    ui.label(RichText::new(words).font(theme::font(15.0)).color(theme::BODY()));
+                });
+            };
+            for u in &ask.uses {
+                each(ui, u, can_of(u).map_or(u.clone(), |c| c.can.to_string()));
+            }
+            for s in &ask.sites {
+                each(ui, "internet", format!("Reach {s}"));
+            }
+            if !ask.why.is_empty() {
+                ui.add_space(8.0);
+                ui.add(egui::Label::new(RichText::new(format!("“{}”", ask.why)).color(theme::MUTED())).wrap());
+            }
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                if ui.add_enabled(ready, theme::primary_button("Allow it").min_size(vec2(108.0, 36.0))).clicked() {
+                    stage.may(true);
+                }
+                if ui.add(plain("No", 72.0)).clicked() {
+                    stage.may(false);
+                }
+            });
+        });
+    }
+
+    pub(super) fn desk_connect(&mut self, ctx: &egui::Context) {
+        if !self.studio.connect_open {
+            return;
+        }
+        let mut close = false;
+        let guests = self.studio.stage.as_ref().and_then(|s| s.door.lock().as_ref().map(|d| d.guests())).unwrap_or_default();
+        let resp = egui::Modal::new(egui::Id::new("studio-connect")).frame(frame()).show(ctx, |ui| {
+            ui.set_width(500.0);
+            title(ui, "Connect your AI", "Use the one you have. It can touch the project that's open here, and nothing else.");
+            ui.add_space(14.0);
+            let ais = self.studio.ais.clone();
+            match &ais {
+                None => _ = ui.spinner(),
+                Some(v) if v.is_empty() => {
+                    ui.label(RichText::new("Pyr doesn't know of an AI on this PC. Any that takes MCP servers works: copy the settings below into it.").color(theme::BODY()));
+                    ui.add_space(8.0);
+                }
+                Some(v) => {
+                    for ai in v {
+                        let here = guests.iter().any(|g| g.who.eq_ignore_ascii_case(ai.name));
+                        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+                        card(ui.painter(), r);
+                        ui.painter().text(pos2(r.left() + 16.0, r.center().y), Align2::LEFT_CENTER, ai.name, theme::bold_font(15.5), theme::TEXT());
+                        let b = Rect::from_min_size(pos2(r.right() - 124.0, r.center().y - 17.0), vec2(110.0, 34.0));
+                        if here || ai.set_up {
+                            let (c, word) = if here { (theme::ONLINE(), "Connected") } else { (theme::MUTED(), "Ready") };
+                            ui.painter().circle_filled(pos2(b.left() + 14.0, b.center().y), 5.0, c);
+                            ui.painter().text(pos2(b.left() + 28.0, b.center().y), Align2::LEFT_CENTER, word, theme::bold_font(14.0), theme::TEXT());
+                        } else if self.studio.connecting == Some(ai.name) {
+                            crate::films::spinner(ui, b.center(), 10.0);
+                        } else if ui.new_child(egui::UiBuilder::new().id_salt(ai.name).max_rect(r)).put(b, theme::primary_button("Connect")).clicked() {
+                            self.studio.connect(ctx, ai);
+                        }
+                        ui.add_space(8.0);
+                    }
+                }
+            }
+            if let Some(ai) = self.studio.just_connected.and_then(|n| ais.as_ref()?.iter().find(|a| a.name == n)) {
+                ui.label(RichText::new(format!("{} is set up. {}", ai.name, ai.then)).color(theme::BODY()));
+                ui.add_space(6.0);
+            }
+            let any = !guests.is_empty() || ais.as_ref().is_some_and(|v| v.is_empty() || v.iter().any(|a| a.set_up));
+            if any && !guests.iter().any(|g| g.listens) {
+                ui.add_space(4.0);
+                ui.label(RichText::new("Then say this to it, once:").color(theme::MUTED()));
+                ui.add_space(4.0);
+                let say = "Work with me in Pyr's Studio.";
+                ui.horizontal(|ui| {
+                    egui::Frame::new().fill(theme::mix(theme::SIDE(), Color32::BLACK, 0.2)).corner_radius(theme::r(8)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                        ui.label(RichText::new(say).font(theme::bold_font(15.0)).color(theme::TEXT()));
+                    });
+                    if ui.add(plain("Copy", 64.0)).clicked() {
+                        ui.ctx().copy_text(say.to_string());
+                    }
+                });
+                ui.add_space(4.0);
+                ui.label(RichText::new("After that you talk to it here.").color(theme::MUTED()));
+            }
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                close = ui.add(plain("Done", 84.0)).clicked();
+                let Some(exe) = connector::connector() else { return };
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.add(egui::Button::new(RichText::new("Another one: copy its settings").color(theme::LINK())).frame(false)).clicked() {
+                        ui.ctx().copy_text(connector::snippet(&exe, &connector::args(&self.studio.config)));
+                        self.studio.toasts.push(("Copied. Paste it in that AI's settings, where its MCP servers are.".into(), false));
+                    }
+                });
+            });
+        });
+        if close || resp.should_close() {
+            (self.studio.connect_open, self.studio.just_connected) = (false, None);
+        }
+    }
+
+    pub(super) fn desk_publish(&mut self, ctx: &egui::Context, st: &AppState, stage: &Arc<Stage>, acts: &mut Vec<Act>) {
+        // (What's ready to go, from the thread that read it.)
+        let ready = self.studio.outgoing.lock().take();
+        if let Some(sub) = ready {
+            // (The library server, when it's mine: collecting's switched on there first.)
+            let mine = pyr_engine::plugins::server_key().filter(|k| st.server(k).is_some_and(|s| s.me.as_ref().is_some_and(|m| m.role == pyr_proto::control::Role::Owner)));
+            self.studio.sends_before = Some(st.plugin_sends_done);
+            acts.push(Act::SubmitPlugin { submission: *sub, turn_on: mine });
+        }
+        if !self.studio.publish {
+            return;
+        }
+        let (sort, looked, again, m) = {
+            let n = stage.now();
+            (n.project.sort, n.looked.clone(), !n.about.sent.is_empty(), n.manifest.clone())
+        };
+        let done = self.studio.sends_before.is_some_and(|b| st.plugin_sends_done > b);
+        let sent = done && st.plugin_send == BugSend::Sent;
+        let mut close = false;
+        let resp = egui::Modal::new(egui::Id::new("studio-publish")).frame(frame()).show(ctx, |ui| {
+            ui.set_width(460.0);
+            title(ui, &format!("Publish {}", looked.name), "Firelit Games reads it first. Once it's approved, it's in the Pyr Library for everyone.");
+            ui.add_space(12.0);
+            if sort != Sort::Skin {
+                let (can, cant) = m.says(if sort == Sort::App { What::App } else { What::Plugin });
+                ui.label(small("Who gets it reads: it can"));
+                ui.add_space(4.0);
+                for c in can {
+                    ui.horizontal(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 4.0, theme::ONLINE());
+                        ui.label(RichText::new(c).color(theme::BODY()));
+                    });
+                }
+                let cant: Vec<String> = cant.iter().map(|c| c[..1].to_lowercase() + &c[1..]).collect();
+                ui.add(egui::Label::new(RichText::new(format!("It can't {}.", cant.join(", or "))).font(theme::font(13.0)).color(theme::MUTED())).wrap());
+                ui.add_space(12.0);
+            }
+            if !sent {
+                ui.label(small("How to reach you about it (optional)"));
+                ui.add_space(4.0);
+                ui.add(egui::TextEdit::singleline(&mut self.studio.contact).hint_text("Your name in Pyr will do").background_color(well()).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)));
+                ui.add_space(10.0);
+                ui.checkbox(&mut self.studio.agree, "I made it, or may share what's in it");
+                ui.add_space(14.0);
+            }
+            let sending = st.plugin_send == BugSend::Sending;
+            if sent {
+                ui.label(RichText::new("Sent. The Studio shows how it stands.").color(theme::ONLINE()));
+                ui.add_space(8.0);
+            } else if let (true, BugSend::Failed { message, .. }) = (done, &st.plugin_send) {
+                ui.add(egui::Label::new(RichText::new(format!("Not sent: {message}")).color(theme::LIVE())).wrap());
+                ui.add_space(8.0);
+            }
+            ui.horizontal(|ui| {
+                let ready = self.studio.agree && !sending && looked.problems.is_empty();
+                if !sent && ui.add_enabled(ready, theme::primary_button(if again { "Send the new version" } else { "Send it" }).min_size(vec2(108.0, 36.0))).clicked() {
+                    self.studio.send(ctx, stage, st.my_name.clone());
+                }
+                if sending {
+                    ui.spinner();
+                }
+                close = ui.add(plain(if sent { "Done" } else { "Not now" }, 84.0)).clicked();
+            });
+        });
+        if close || resp.should_close() {
+            self.studio.publish = false;
+        }
+    }
+}

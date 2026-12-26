@@ -53,6 +53,14 @@ impl Store {
         Ok(ids)
     }
 
+    /// Apps and plugins made in Pyr's Studio that Firelit Games has said yes to (approved in Pyr) and that aren't up yet,
+    /// oldest first: there's nothing in one to build, so that's all there is to do.
+    pub fn approved_made(&self) -> Result<Vec<i64>> {
+        let mut q = self.conn.prepare("SELECT id FROM plugin_submissions WHERE status = 'approved' AND kind IN ('app', 'plugin') AND author_id != '' ORDER BY id")?;
+        let ids = q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<i64>>>()?;
+        Ok(ids)
+    }
+
     pub fn get(&self, id: i64) -> Result<Option<Sub>> {
         let row = self
             .conn

@@ -1,0 +1,615 @@
+//! An app made in the Studio, running inside Pyr (0.17.0): its page (`webview`), what it's told of who's there, what it asks
+//! for, and what it keeps. The same from the Library as from the Studio, where whoever's making it sees what goes wrong too.
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Color32, CornerRadius, PointerButton, Pos2, Rect, Sense, Vec2, pos2, vec2};
+use pyr_engine::studio::door::{Picture, Ran};
+use pyr_proto::made::{self, Manifest};
+use serde::Serialize;
+use serde_json::{Value, json};
+
+use super::disk::Disk;
+use crate::theme;
+use crate::webview::keys::{Keys, named};
+use crate::webview::{App, Do, Mouse, Said, Size, Web};
+
+/// What it sees as `pyr`.
+const BRIDGE: &str = include_str!("page.js");
+/// Its picture has this many pixels at most, however big the window is.
+const MOST: f32 = 2560.0 * 1440.0;
+/// Its size is another once it's stayed so for this long.
+const SETTLED: Duration = Duration::from_millis(120);
+/// What it says that's kept for whoever's making it.
+const LINES: usize = 200;
+/// It may write as the person so long after they've done something in it, and so often.
+const PRESSED: Duration = Duration::from_secs(5);
+const EACH_SAY: Duration = Duration::from_secs(2);
+/// What it saves goes to the disk so often at most: a busy disk is heard in a call.
+const EACH_SAVE: Duration = Duration::from_millis(1500);
+/// It has something said in Pyr's corner, or a link opened, so often at most.
+const EACH_NOTE: Duration = Duration::from_secs(1);
+/// What was asked of it to copy is copied if it comes this soon.
+const COPIES: Duration = Duration::from_secs(1);
+/// The most of a line it writes that's kept.
+const A_LINE: usize = 2000;
+/// What it may send to the others, in a second.
+const A_SECOND: usize = 20;
+
+/// Someone in the call, or with the app open too.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub talking: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub host: bool,
+}
+
+/// How things are around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Around {
+    pub me: Person,
+    pub call: Vec<Person>,
+    /// The skin's colors, by the names a skin has for them.
+    pub theme: Vec<(&'static str, String)>,
+}
+
+/// What it asked for that's the window's to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Asked {
+    /// Written in the open channel as the person, who has just done something in it.
+    Say(String),
+    Toast(String),
+    /// Something Pyr has to say itself (what went wrong with a file, in the Studio).
+    Pyrs(String),
+    /// To the others who have it open (or to one of them).
+    Together { data: String, to: Option<String> },
+    Copy(String),
+    /// A link of its, elsewhere.
+    Link(String),
+}
+
+pub struct Running {
+    pub manifest: Manifest,
+    web: Web,
+    size: Size,
+    next: Option<(Size, Instant)>,
+    around: Around,
+    /// Who has it open too, me first (`together`).
+    people: Vec<Person>,
+    /// Where its saves are (none: they go with it), and what they are now.
+    saves: Option<PathBuf>,
+    saved: Value,
+    /// What of it isn't on the disk yet, and when that last went there.
+    unwritten: Option<String>,
+    wrote: Option<Instant>,
+    disk: Disk,
+    /// The mouse on it, in its own pixels, and what's held.
+    at: Option<(i32, i32)>,
+    held: bool,
+    last_down: Option<(Instant, (i32, i32), bool)>,
+    keys: Keys,
+    /// It has the keyboard.
+    pub typing: bool,
+    /// The person did something in it last.
+    did: Option<Instant>,
+    said: Option<Instant>,
+    noted: Option<Instant>,
+    sent: VecDeque<Instant>,
+    /// They pressed Ctrl+C (or X) in it, and what's to be copied hasn't come yet.
+    copies: Option<Instant>,
+    /// It has said it's there.
+    pub ready: bool,
+    began: Instant,
+    /// It's over, and why.
+    pub over: Option<String>,
+    pub errors: Vec<String>,
+    pub log: Vec<String>,
+    watched: bool,
+    kept: bool,
+}
+
+/// The colors a page has, by the names it has for them.
+pub fn colors() -> Vec<(&'static str, String)> {
+    let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    let light = |c: Color32| 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32 > 150.0;
+    vec![
+        ("main", hex(theme::MAIN())),
+        ("side", hex(theme::SIDE())),
+        ("card", hex(theme::ELEV())),
+        ("card_over", hex(theme::ELEV2())),
+        ("line", hex(theme::LINE())),
+        ("text", hex(theme::TEXT())),
+        ("body", hex(theme::BODY())),
+        ("muted", hex(theme::MUTED())),
+        ("ember", hex(theme::EMBER())),
+        ("on_ember", if light(theme::EMBER()) { "#14100e".into() } else { "#ffffff".into() }),
+        ("good", hex(theme::ONLINE())),
+        ("bad", hex(theme::LIVE())),
+    ]
+}
+
+fn people(v: &[Person]) -> Value {
+    serde_json::to_value(v).unwrap_or_default()
+}
+
+fn theme_of(t: &[(&'static str, String)]) -> Value {
+    Value::Object(t.iter().map(|(k, v)| (k.to_string(), json!(v))).collect())
+}
+
+/// What it had saved. (Read by whoever may wait for the disk, before it's started.)
+pub fn saved(at: &std::path::Path) -> Value {
+    std::fs::read(at).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+/// What an app is, in a few letters: the same for the same files, and for no others.
+pub fn digest(files: &[(String, Vec<u8>)]) -> String {
+    let mut all: Vec<&(String, Vec<u8>)> = files.iter().collect();
+    all.sort();
+    let each: String = all.iter().map(|(p, b)| format!("{p} {}\n", pyr_proto::release::sha256_hex(b))).collect();
+    pyr_proto::release::sha256_hex(each.as_bytes())[..32].to_string()
+}
+
+/// The script before anything of its own, that knows how things are.
+fn bridge(m: &Manifest, around: &Around, with: &[Person], saved: &Value) -> String {
+    let first = json!({
+        "uses": m.uses, "me": around.me, "theme": theme_of(&around.theme), "saved": if m.uses("saves") { saved.clone() } else { json!({}) },
+        "call": if m.uses("call") { people(&around.call) } else { json!([]) },
+        "people": if m.uses("together") { people(with) } else { json!([]) },
+    });
+    // (Nothing in it can end the script it's written into.)
+    let first = first.to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
+    BRIDGE.replace("{first}", &first)
+}
+
+/// Its files as the page gets them.
+fn made_of(files: &[(String, Vec<u8>)], m: &Manifest, around: &Around, with: &[Person], saved: &Value) -> App {
+    App {
+        files: files.iter().filter_map(|(p, b)| made::sort_of(p).map(|(_, mime)| (p.clone(), (mime, b.clone())))).collect(),
+        bridge: bridge(m, around, with, saved),
+        sites: if m.uses("internet") { m.sites.clone() } else { Vec::new() },
+        sound: m.uses("sound"),
+    }
+}
+
+/// How big its page is in a picture `r` big, where a point is `scale` pixels.
+fn sized(r: Vec2, scale: f32) -> Size {
+    let (w, h) = ((r.x * scale).round().max(2.0), (r.y * scale).round().max(2.0));
+    let k = (MOST / (w * h)).sqrt().min(1.0);
+    Size { w: (w * k).round() as u32, h: (h * k).round() as u32, scale: scale * k }
+}
+
+impl Running {
+    /// (`saves`: where they're kept, and what's there.)
+    pub fn start(ctx: &egui::Context, files: &[(String, Vec<u8>)], manifest: Manifest, around: Around, saves: Option<(PathBuf, Value)>, disk: Disk, r: Vec2) -> Running {
+        let size = sized(r, ctx.pixels_per_point());
+        let (saves, saved) = saves.map_or((None, json!({})), |(p, v)| (Some(p), v));
+        let alone = vec![Person { host: true, ..around.me.clone() }];
+        let web = Web::app(ctx, made_of(files, &manifest, &around, &alone, &saved), size);
+        Running {
+            manifest,
+            web,
+            size,
+            next: None,
+            around,
+            people: alone,
+            saves,
+            saved,
+            unwritten: None,
+            wrote: None,
+            disk,
+            at: None,
+            held: false,
+            last_down: None,
+            keys: Keys::default(),
+            typing: false,
+            did: None,
+            said: None,
+            noted: None,
+            sent: VecDeque::new(),
+            copies: None,
+            ready: false,
+            began: Instant::now(),
+            over: None,
+            errors: Vec::new(),
+            log: Vec::new(),
+            watched: true,
+            kept: false,
+        }
+    }
+
+    /// From the start, with these files. (Its browser stays, if it can: that's a moment rather than a second.)
+    pub fn anew(&mut self, ctx: &egui::Context, files: &[(String, Vec<u8>)], manifest: Manifest) {
+        let app = made_of(files, &manifest, &self.around, &self.people, &self.saved);
+        (self.errors, self.log, self.ready, self.began, self.kept) = (Vec::new(), Vec::new(), false, Instant::now(), false);
+        self.manifest = manifest;
+        if self.over.take().is_some() || !self.web.anew(app) {
+            let app = made_of(files, &self.manifest, &self.around, &self.people, &self.saved);
+            self.web = Web::app(ctx, app, self.size);
+        }
+    }
+
+    /// From the start, as it is.
+    pub fn from_the_start(&mut self, ctx: &egui::Context) {
+        let b = bridge(&self.manifest, &self.around, &self.people, &self.saved);
+        (self.errors, self.log, self.ready, self.began, self.kept) = (Vec::new(), Vec::new(), false, Instant::now(), false);
+        let ended = self.over.take().is_some();
+        self.web.restart(ctx, b, self.size, ended);
+    }
+
+    /// Whoever else has it open.
+    pub fn others(&self) -> &[Person] {
+        self.people.get(1..).unwrap_or_default()
+    }
+
+    fn tell(&self, what: &str, v: &Value) {
+        self.web.does(Do::Run(format!("__pyr({}, {})", json!(what), v.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029"))));
+    }
+
+    /// How things are around it now: it's told of what's changed, as far as it's its to know.
+    pub fn around(&mut self, now: Around) {
+        if self.around == now {
+            return;
+        }
+        if self.manifest.uses("call") && now.call != self.around.call {
+            self.tell("call", &people(&now.call));
+        }
+        if now.theme != self.around.theme {
+            self.tell("theme", &theme_of(&now.theme));
+        }
+        self.around = now;
+    }
+
+    /// Who has it open too, now.
+    pub fn with(&mut self, now: Vec<Person>) {
+        if self.people != now {
+            self.people = now;
+            if self.manifest.uses("together") {
+                self.tell("people", &people(&self.people));
+            }
+        }
+    }
+
+    /// Something another's sent it.
+    pub fn heard(&self, data: &str, from: &Person) {
+        if self.manifest.uses("together") {
+            self.tell("heard", &json!({ "data": data, "from": from }));
+        }
+    }
+
+    fn keep_error(&mut self, text: String) {
+        let text: String = text.chars().take(A_LINE).collect();
+        if self.errors.last() != Some(&text) && self.errors.len() < LINES {
+            self.errors.push(text);
+        }
+    }
+
+    /// Whether it may have something said in Pyr's corner now, or a link opened: not one after another.
+    fn may_note(&mut self) -> bool {
+        let may = self.noted.is_none_or(|t| t.elapsed() > EACH_NOTE);
+        if may {
+            self.noted = Some(Instant::now());
+        }
+        may
+    }
+
+    /// What it's said since: its saves are kept, what goes wrong is noted, and the rest is handed on. (Its page can say
+    /// anything here, whatever its own `pyr` would have let it: what it may is looked at here.)
+    pub fn step(&mut self) -> Vec<Asked> {
+        let mut out = Vec::new();
+        for s in self.web.said() {
+            match s {
+                Said::Words(w) => {
+                    let Ok(v) = serde_json::from_str::<Value>(&w) else { continue };
+                    let word = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+                    match word("m").as_str() {
+                        "ready" => self.ready = true,
+                        "kept" => self.kept = true,
+                        "error" => {
+                            let (text, wher) = (word("text"), word("where"));
+                            // (Where it went wrong, in the app's own files.)
+                            let wher = wher.lines().find_map(|l| self.manifest_place(l)).unwrap_or_default();
+                            self.keep_error(if wher.is_empty() { text } else { format!("{text} ({wher})") });
+                        }
+                        "log" if self.log.len() < LINES => self.log.push(word("text").chars().take(A_LINE).collect()),
+                        "save" if self.manifest.uses("saves") => self.save(&word("data")),
+                        "toast" if self.may_note() => out.push(Asked::Toast(word("text").chars().take(200).collect())),
+                        "say" if self.manifest.uses("chat") => {
+                            // (Only just after they've done something in it, and not one after another.)
+                            let may = self.did.is_some_and(|t| t.elapsed() < PRESSED) && self.said.is_none_or(|t| t.elapsed() > EACH_SAY);
+                            let text: String = word("text").chars().take(2000).collect();
+                            if may && !text.trim().is_empty() {
+                                self.said = Some(Instant::now());
+                                out.push(Asked::Say(text));
+                            } else {
+                                self.keep_error("pyr.say came to nothing: it writes only right after something's been pressed, once every 2 seconds".into());
+                            }
+                        }
+                        "together" if self.manifest.uses("together") => {
+                            let now = Instant::now();
+                            self.sent.retain(|t| now.duration_since(*t) < Duration::from_secs(1));
+                            let data = word("data");
+                            if self.sent.len() >= A_SECOND {
+                                self.keep_error(format!("pyr.together.send came to nothing: {A_SECOND} a second at most"));
+                            } else if data.len() <= 4096 {
+                                self.sent.push_back(now);
+                                out.push(Asked::Together { data, to: v.get("to").and_then(Value::as_str).map(str::to_string) });
+                            }
+                        }
+                        // (Only what they've just asked for: nothing else gets into what's copied.)
+                        "copy" if self.copies.take().is_some_and(|t| t.elapsed() < COPIES) => {
+                            let text = word("text");
+                            if !text.is_empty() {
+                                out.push(Asked::Copy(text));
+                                if v.get("cut") == Some(&Value::Bool(true)) {
+                                    self.tell("cut", &Value::Null);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                // (Only one they've pressed: a page that wants to be somewhere else by itself stays where it is.)
+                Said::Link(to) => {
+                    if self.did.is_some_and(|t| t.elapsed() < PRESSED) && self.may_note() {
+                        out.push(Asked::Link(to));
+                    }
+                }
+                Said::Full(_) => {}
+                Said::Over(why) => self.over = Some(why),
+            }
+        }
+        self.write(false);
+        out
+    }
+
+    /// A line of where something went wrong, if it's in one of the app's own files: "game.js:12".
+    fn manifest_place(&self, line: &str) -> Option<String> {
+        let line = line.trim().trim_end_matches(')');
+        let at = line.rfind("app.pyr.gg/").map(|n| n + "app.pyr.gg/".len()).or_else(|| line.rfind("/its/").map(|n| n + "/its/".len()))?;
+        let mut parts = line[at..].split(':');
+        let (file, row) = (parts.next()?, parts.next().unwrap_or("0"));
+        // (In a page, the script before it is on its first line: what's after that is where it was.)
+        Some(if row == "0" { file.to_string() } else { format!("{}:{row}", if file.is_empty() { "index.html" } else { file }) })
+    }
+
+    fn save(&mut self, data: &str) {
+        let Some(v) = serde_json::from_str::<Value>(data).ok().filter(|v| v.is_object() && data.len() <= 1_000_000) else { return };
+        self.saved = v;
+        self.unwritten = Some(data.to_string());
+    }
+
+    /// Puts what it's saved on the disk, if it's time to (`now`: it is, it's closing).
+    fn write(&mut self, now: bool) {
+        if !now && self.wrote.is_some_and(|t| t.elapsed() < EACH_SAVE) {
+            return;
+        }
+        let Some((at, data)) = self.saves.clone().zip(self.unwritten.take()) else { return };
+        self.wrote = Some(Instant::now());
+        self.disk.does(move || {
+            let tmp = at.with_extension("new");
+            let put = at.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&tmp, data)).and_then(|()| std::fs::rename(&tmp, &at));
+            if let Err(e) = put {
+                tracing::warn!("an app's saves couldn't be written: {e}");
+            }
+        });
+    }
+
+    /// It's closing: what it has yet to save is saved first (a moment is waited for that, not by the window).
+    pub fn close(mut self) {
+        self.write(true);
+        if !self.manifest.uses("saves") || !self.ready || self.over.is_some() {
+            return;
+        }
+        self.kept = false;
+        self.tell("keep", &Value::Null);
+        let _ = std::thread::Builder::new().name("pyr-app-closing".into()).spawn(move || {
+            let t = Instant::now();
+            while !self.kept && self.over.is_none() && t.elapsed() < Duration::from_millis(600) {
+                std::thread::sleep(Duration::from_millis(5));
+                self.step();
+            }
+            self.write(true);
+        });
+    }
+
+    /// How it's going, for whoever's making it.
+    pub fn ran(&self) -> Ran {
+        let mut errors = self.errors.clone();
+        if let Some(why) = &self.over {
+            errors.push(format!("It isn't running: {why}"));
+        }
+        Ran { running: self.ready && self.over.is_none(), errors, log: self.log.clone() }
+    }
+
+    /// Whether it's had time to say what's wrong with it.
+    pub fn settled(&self) -> bool {
+        self.over.is_some() || (self.ready && self.began.elapsed() > Duration::from_millis(900)) || self.began.elapsed() > Duration::from_secs(12)
+    }
+
+    pub fn picture(&self) -> Option<Picture> {
+        let ([w, h], pixels) = self.web.pixels()?;
+        let img = image::RgbaImage::from_raw(w, h, pixels.to_vec())?;
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(img).to_rgb8().write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
+        Some(Picture { png, w, h })
+    }
+
+    /// A press at a place in its picture, and keys by their names, as an AI tries it.
+    pub fn press(&mut self, x: i32, y: i32) {
+        self.did = Some(Instant::now());
+        for what in [Mouse::Move, Mouse::Down, Mouse::Up] {
+            self.web.does(Do::Mouse(what, x, y, what == Mouse::Down));
+        }
+    }
+
+    pub fn type_keys(&mut self, what: &str) {
+        self.did = Some(Instant::now());
+        for d in named(what) {
+            self.web.does(d);
+        }
+    }
+
+    pub fn again(&self) {
+        self.web.again();
+    }
+
+    /// Whether anyone can see it.
+    pub fn watched(&mut self, on: bool) {
+        if std::mem::replace(&mut self.watched, on) != on {
+            self.web.does(Do::Watched(on));
+        }
+    }
+
+    /// Its picture in `r`, and the mouse and the keyboard on it. (`taken`: something of Pyr's is over it.)
+    pub fn show(&mut self, ui: &mut egui::Ui, r: Rect, round: CornerRadius, taken: bool) {
+        let ctx = ui.ctx().clone();
+        let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
+        p.rect_filled(r, round, theme::MAIN());
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        match self.web.picture().filter(|_| self.ready || self.began.elapsed() > Duration::from_secs(3)) {
+            Some((tex, _)) => {
+                p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex, whole));
+            }
+            None if self.over.is_none() => crate::films::spinner(ui, r.center(), 20.0),
+            None => {}
+        }
+        let want = sized(r.size(), ctx.pixels_per_point());
+        if want == self.size {
+            self.next = None;
+        } else {
+            let since = self.next.filter(|n| n.0 == want).map_or_else(Instant::now, |n| n.1);
+            self.next = Some((want, since));
+            if since.elapsed() >= SETTLED {
+                (self.size, self.next) = (want, None);
+                self.web.does(Do::Size(want));
+            } else {
+                ctx.request_repaint_after(SETTLED - since.elapsed().min(SETTLED));
+            }
+        }
+        self.mouse(ui, r, taken);
+        self.keyboard(&ctx);
+    }
+
+    fn mouse(&mut self, ui: &mut egui::Ui, r: Rect, taken: bool) {
+        let ctx = ui.ctx().clone();
+        let resp = ui.interact(r, ui.id().with("an-app"), Sense::click_and_drag());
+        let over = !taken && (resp.contains_pointer() || resp.is_pointer_button_down_on());
+        let k = vec2(self.size.w as f32 / r.width().max(1.0), self.size.h as f32 / r.height().max(1.0));
+        let within = |q: Pos2| (((q.x - r.left()) * k.x).round() as i32, ((q.y - r.top()) * k.y).round() as i32);
+        let (at, down, up, right, wheel) = ctx.input(|i| {
+            let (down, up) = (i.pointer.primary_pressed(), i.pointer.primary_released());
+            let right = [i.pointer.button_pressed(PointerButton::Secondary), i.pointer.button_released(PointerButton::Secondary)];
+            let at = if down || up { i.pointer.interact_pos() } else { i.pointer.latest_pos() }.map(within);
+            // (In notches, as a wheel turns: a touchpad's many small ones come to the same.)
+            let wheel = i.events.iter().fold(Vec2::ZERO, |a, e| match e {
+                egui::Event::MouseWheel { unit, delta, .. } => a + match unit {
+                    egui::MouseWheelUnit::Line => *delta,
+                    egui::MouseWheelUnit::Page => *delta * 8.0,
+                    egui::MouseWheelUnit::Point => *delta / 50.0,
+                },
+                _ => a,
+            });
+            (at, down, up, right, wheel)
+        });
+        // Pressed in it, it has the keyboard; pressed anywhere else, it hasn't.
+        if down {
+            let its = over && resp.contains_pointer();
+            if self.typing && !its {
+                for d in self.keys.let_go() {
+                    self.web.does(d);
+                }
+            }
+            self.typing = its;
+        }
+        if let Some((x, y)) = at.filter(|_| over || self.held) {
+            if self.at != at {
+                self.web.does(Do::Mouse(Mouse::Move, x, y, self.held));
+            }
+            if down && over && !self.held {
+                let twice = self.last_down.is_some_and(|(t, (a, b), second)| !second && t.elapsed() < Duration::from_millis(500) && (a - x).abs() <= 5 && (b - y).abs() <= 5);
+                self.web.does(Do::Mouse(if twice { Mouse::Twice } else { Mouse::Down }, x, y, true));
+                (self.last_down, self.held, self.did) = (Some((Instant::now(), (x, y), twice)), true, Some(Instant::now()));
+            }
+            for (is, pressed) in right.into_iter().zip([true, false]) {
+                if is && over {
+                    self.web.does(Do::Right(pressed, x, y));
+                }
+            }
+            if over && wheel != Vec2::ZERO {
+                self.web.does(Do::Wheel(wheel.x, wheel.y, x, y));
+            }
+        }
+        if up && self.held {
+            let (x, y) = at.or(self.at).unwrap_or_default();
+            self.web.does(Do::Mouse(Mouse::Up, x, y, false));
+            self.held = false;
+        }
+        if !over && !self.held && self.at.is_some() {
+            self.web.does(Do::Mouse(Mouse::Leave, 0, 0, false));
+            self.at = None;
+        } else if over || self.held {
+            self.at = at;
+        }
+        if over {
+            ctx.set_cursor_icon(self.web.cursor());
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, self.manifest.name.clone()));
+    }
+
+    fn keyboard(&mut self, ctx: &egui::Context) {
+        // (A box of Pyr's that's being written in has it.)
+        let its = self.typing && ctx.memory(|m| m.focused().is_none()) && ctx.input(|i| i.focused);
+        if !its {
+            for d in self.keys.let_go() {
+                self.web.does(d);
+            }
+            return;
+        }
+        let (events, with) = ctx.input(|i| (i.events.clone(), i.modifiers));
+        for e in &events {
+            match e {
+                egui::Event::Copy | egui::Event::Cut => {
+                    self.copies = Some(Instant::now());
+                    self.tell("copy", &json!(matches!(e, egui::Event::Cut)));
+                }
+                _ => {}
+            }
+        }
+        let told = self.keys.hear(&events, with);
+        if !told.is_empty() {
+            self.did = Some(Instant::now());
+        }
+        for d in told {
+            self.web.does(d);
+        }
+        // (Tab and the arrows are its own: Pyr's window doesn't go from button to button by them meanwhile.)
+        ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Tab | egui::Key::ArrowUp | egui::Key::ArrowDown | egui::Key::ArrowLeft | egui::Key::ArrowRight | egui::Key::Space | egui::Key::Enter, .. })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn around() -> Around {
+        let me = Person { id: "a".into(), name: "Rae </script><b>".into(), talking: false, host: true };
+        Around { me: me.clone(), call: vec![me], theme: vec![("main", "#101010".into())] }
+    }
+
+    /// What it knows from the start is what it says it uses, and nothing in a name can end the script that's written into.
+    #[test]
+    fn it_starts_with_what_is_its_to_know() {
+        let m: Manifest = serde_json::from_str(r#"{"name":"A","version":"1","uses":["saves"],"sites":["a.org"]}"#).unwrap();
+        let a = made_of(&[("index.html".into(), b"<p>".to_vec()), ("odd.exe".into(), b"MZ".to_vec())], &m, &around(), &[around().me], &json!({ "best": 12 }));
+        assert_eq!(a.files.keys().collect::<Vec<_>>(), ["index.html"]);
+        assert!(a.bridge.contains(r#""best":12"#) && a.bridge.contains(r#""call":[]"#) && !a.bridge.contains("</script>") && a.bridge.contains("\\u003c/script>"));
+        assert!(a.sites.is_empty() && !a.sound, "it names a site and doesn't say it uses the internet");
+        let page = a.file("/", "").unwrap();
+        assert!(page.0.starts_with("text/html") && page.1.starts_with(b"<script>") && page.1.ends_with(b"</script><p>"));
+    }
+}

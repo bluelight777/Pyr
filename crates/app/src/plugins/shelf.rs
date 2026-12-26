@@ -1,0 +1,900 @@
+//! The Library's Apps and Plugins (0.17.0, as Blue picked them from pictures): apps on cards with a cover, one of them across
+//! the top; plugins with a switch each, what of Pyr they change lit up, and what the one that's picked can and can't do beside
+//! them.
+
+use eframe::egui::{self, Align, Align2, Color32, CornerRadius, CursorIcon, Layout, Rect, RichText, Sense, Stroke, StrokeKind, UiBuilder, Vec2, pos2, vec2};
+use pyr_engine::state::AppState;
+use pyr_proto::library::{Entry, Kind, MadeEntry, Permission};
+use pyr_proto::made::{Manifest, Part, What};
+
+use super::ui::{CASINO_AUTHOR, CASINO_ID, CASINO_SUMMARY, RETIRED, cover_uv, size_text};
+use super::{MADE, Show, Tab};
+use crate::app::{Act, PyrApp};
+use crate::settings::paint_switch;
+use crate::{icons, theme};
+
+/// Firelit Games' own: whether each is a game, and its cover. (The list says neither of a program.)
+/// (And what's said of the one across the top: its list's line goes on for longer than there's room for.)
+const LINE: &str = "An idle MMORPG with painted art and a Hearthwarden of your own.";
+const OURS: &[(&str, bool, &[u8])] = &[
+    ("hearthbound", true, include_bytes!("../../assets/covers/hearthbound.webp")),
+    ("pyropoly", true, include_bytes!("../../assets/covers/pyropoly.webp")),
+    ("torch-and-conquer", true, include_bytes!("../../assets/covers/torch-and-conquer.webp")),
+    ("prop-bets", true, include_bytes!("../../assets/covers/prop-bets.webp")),
+    ("chimbrowser", false, include_bytes!("../../assets/covers/chimbrowser.webp")),
+    (CASINO_ID, true, include_bytes!("../../assets/casino/tile-phoenix.webp")),
+];
+/// The one across the top.
+const FEATURED: &str = "hearthbound";
+/// So long after a version's been put up it says so.
+const NEW_FOR: i64 = 7 * 86_400;
+
+const CARD_H: f32 = 372.0;
+const COVER_H: f32 = 124.0;
+const GAP: f32 = 18.0;
+
+/// An app on the shelf.
+#[derive(Clone)]
+enum App {
+    Casino,
+    Program(Entry),
+    Made(MadeEntry),
+}
+
+impl App {
+    fn id(&self) -> &str {
+        match self {
+            App::Casino => CASINO_ID,
+            App::Program(e) => &e.id,
+            App::Made(m) => &m.id,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            App::Casino => "Pyr Casino",
+            App::Program(e) => &e.name,
+            App::Made(m) => m.name(),
+        }
+    }
+
+    fn author(&self) -> &str {
+        match self {
+            App::Casino => CASINO_AUTHOR,
+            App::Program(e) => &e.author,
+            App::Made(m) => m.manifest.author.trim(),
+        }
+    }
+
+    fn summary(&self) -> &str {
+        match self {
+            App::Casino => CASINO_SUMMARY,
+            App::Program(e) => &e.summary,
+            App::Made(m) => &m.manifest.summary,
+        }
+    }
+
+    fn updated(&self) -> i64 {
+        match self {
+            App::Casino => 0,
+            App::Program(e) => e.updated,
+            App::Made(m) => m.updated,
+        }
+    }
+
+    fn game(&self) -> bool {
+        match self {
+            App::Made(m) => m.manifest.kind == "game",
+            a => OURS.iter().any(|(id, game, _)| *id == a.id() && *game),
+        }
+    }
+
+    /// How it goes among the favorites, and what's being installed.
+    fn key(&self) -> String {
+        if let App::Made(m) = self { format!("{MADE}{}", m.id) } else { self.id().to_string() }
+    }
+}
+
+/// A plugin on the shelf: an add-on made with the kit, or a script from the Studio.
+#[derive(Clone)]
+struct Plug {
+    id: String,
+    made: Option<MadeEntry>,
+    addon: Option<Entry>,
+    m: Manifest,
+    updated: i64,
+    review: String,
+}
+
+impl Plug {
+    fn of_addon(e: &Entry) -> Plug {
+        let uses = e.permissions.iter().map(|p| match p {
+            Permission::Commands => "commands",
+            Permission::Panel => "panel",
+            Permission::Storage => "saves",
+        });
+        let m = Manifest { name: e.name.clone(), version: e.version.clone(), summary: e.summary.clone(), author: e.author.clone(), uses: uses.map(String::from).collect(), panel: "window".into(), ..Default::default() };
+        Plug { id: e.id.clone(), made: None, addon: Some(e.clone()), m, updated: e.updated, review: e.review.clone() }
+    }
+
+    fn of_made(e: &MadeEntry) -> Plug {
+        Plug { id: e.id.clone(), made: Some(e.clone()), addon: None, m: e.manifest.clone(), updated: e.updated, review: e.review.clone() }
+    }
+
+    fn key(&self) -> String {
+        if self.made.is_some() { format!("{MADE}{}", self.id) } else { self.id.clone() }
+    }
+
+    /// What it changes, in words ("Message box, Chat").
+    fn parts(&self) -> String {
+        let parts = self.m.parts();
+        if self.m.uses("commands") && !self.m.uses("button") {
+            return std::iter::once("Commands").chain(parts.iter().filter(|p| **p != Part::MessageBox).map(|p| p.name())).collect::<Vec<_>>().join(", ");
+        }
+        if parts.is_empty() { "A window of its own".into() } else { parts.iter().map(|p| p.name()).collect::<Vec<_>>().join(", ") }
+    }
+}
+
+/// Firelit Games' own mark after its name.
+fn sure(p: &egui::Painter, left: egui::Pos2) {
+    let c = left + vec2(8.0, 0.0);
+    p.circle_filled(c, 7.5, theme::mix(theme::ONLINE(), Color32::BLACK, 0.25));
+    icons::tick(p, Rect::from_center_size(c, vec2(9.0, 9.0)), Color32::WHITE);
+}
+
+/// "Game · Firelit Games ✓"
+fn byline(ui: &egui::Ui, at: egui::Pos2, words: &str, size: f32, c: Color32, ours: bool) {
+    let r = ui.painter().text(at, Align2::LEFT_CENTER, words, theme::font(size), c);
+    if ours {
+        sure(ui.painter(), pos2(r.right() + 5.0, at.y));
+    }
+}
+
+fn is_ours(author: &str) -> bool {
+    author.trim().eq_ignore_ascii_case("firelit games")
+}
+
+/// A place on something that's been drawn, for what's to be pressed there: what's put in it doesn't move what comes after.
+fn on(ui: &mut egui::Ui, r: Rect, salt: impl std::hash::Hash) -> egui::Ui {
+    ui.new_child(UiBuilder::new().id_salt(salt).max_rect(r))
+}
+
+/// "4.8 MB", "520 MB", "62 KB".
+fn short_size(bytes: u64) -> String {
+    if bytes >= 20_000_000 { format!("{} MB", bytes / 1_000_000) } else { size_text(bytes) }
+}
+
+fn chip(ui: &mut egui::Ui, on: bool, label: &str) -> bool {
+    let g = ui.painter().layout_no_wrap(label.to_string(), theme::bold_font(14.0), theme::TEXT());
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 30.0, 36.0), Sense::click());
+    let fill = if on {
+        theme::mix(theme::ELEV(), theme::EMBER(), 0.42)
+    } else if resp.hovered() {
+        theme::ELEV2()
+    } else {
+        theme::ELEV()
+    };
+    let ink = if on || resp.hovered() { theme::readable(theme::TEXT(), fill, 4.5) } else { theme::BODY() };
+    ui.painter().rect_filled(r, CornerRadius::same(18), fill);
+    ui.painter().galley_with_override_text_color(r.center() - g.size() / 2.0, g, ink);
+    resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
+/// Text in at most so many lines, cut short with dots.
+fn few_lines(ui: &egui::Ui, text: &str, font: egui::FontId, c: Color32, wide: f32, rows: usize) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple(text.to_string(), font, c, wide.max(20.0));
+    job.wrap.max_rows = rows;
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+/// A list of what something can do, or can't.
+fn said(ui: &mut egui::Ui, head: &str, all: &[String], can: bool) {
+    ui.label(RichText::new(head).font(theme::bold_font(14.5)).color(theme::MUTED()));
+    ui.add_space(4.0);
+    for t in all {
+        ui.horizontal_top(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(18.0, 20.0), Sense::hover());
+            let at = r.left_center() + vec2(7.0, 1.0);
+            if can {
+                ui.painter().circle_filled(at, 4.5, theme::ONLINE());
+            } else {
+                ui.painter().circle_stroke(at, 4.5, Stroke::new(1.6f32, theme::LIVE()));
+            }
+            ui.add(egui::Label::new(RichText::new(t).font(theme::font(15.0)).color(theme::BODY())).wrap());
+        });
+    }
+}
+
+impl PyrApp {
+    fn cover(&mut self, p: &egui::Painter, ctx: &egui::Context, r: Rect, round: CornerRadius, a: &App, whole: bool) {
+        let ours = OURS.iter().find(|o| o.0 == a.id() && !matches!(a, App::Made(_)));
+        let its = if let App::Made(m) = a { self.plugins.icons.get(&format!("cover:{}", m.id)).cloned() } else { None };
+        let side = super::ui::picture_side(ctx, r.size());
+        let key = format!("app-cover:{}:{side}", a.key());
+        let bytes = ours.map(|o| std::sync::Arc::new(o.2.to_vec())).or(its);
+        if let Some((tex, size)) = bytes.and_then(|b| self.images.get(ctx, &key, Some(b), side).frame(0.0)) {
+            let mut uv = cover_uv(size, r.size());
+            // (Hearthbound's is a wide one: on a card, the house.)
+            if !whole && a.id() == FEATURED {
+                let w = uv.width();
+                uv = Rect::from_min_max(pos2(0.92 - w, uv.top()), pos2(0.92, uv.bottom()));
+            }
+            p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex, uv));
+            return;
+        }
+        // One with no cover: two colors of its own, by its name.
+        let n = a.name().bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+        let hue = |t: u32| Color32::from(egui::ecolor::Hsva::new((t % 360) as f32 / 360.0, 0.55, 0.42, 1.0));
+        p.rect_filled(r, round, theme::mix(hue(n), theme::EMBER(), 0.18));
+        let far = hue(n / 7 + 40).gamma_multiply(0.35);
+        let inside = p.with_clip_rect(r.intersect(p.clip_rect()));
+        for i in 0..5 {
+            inside.circle_filled(pos2(r.left() + r.width() * (0.15 + 0.2 * i as f32), r.bottom()), r.height() * (0.35 + 0.12 * ((n >> i) % 4) as f32), far);
+        }
+    }
+
+    fn shelf_icon(&mut self, ui: &mut egui::Ui, r: Rect, a: &App) {
+        match a {
+            App::Casino => {
+                ui.painter().rect_filled(r, CornerRadius::same((r.width() / 4.5) as u8), theme::ELEV2());
+                crate::poker::mark::icon(ui.painter(), r.center(), r.width() * 0.58, theme::EMBER2());
+            }
+            App::Program(e) => {
+                let mut c = ui.new_child(UiBuilder::new().id_salt(("shelf-icon", &e.id)).max_rect(r));
+                self.plugin_icon(&mut c, &e.id, Kind::Program, r.width());
+            }
+            App::Made(m) => {
+                let (p, ctx) = (ui.painter().clone(), ui.ctx().clone());
+                self.made_icon(&p, &ctx, r, &m.id);
+            }
+        }
+    }
+
+    /// Its button: "Open", "Get · 30 MB", "Update to 1.2", or how far along it is.
+    fn shelf_button(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, a: &App, r: Rect) {
+        let key = a.key();
+        if let Some((done, total)) = self.plugins.progress(&key) {
+            let k = (done as f32 / total.max(1) as f32).min(1.0);
+            ui.painter().rect_filled(r, theme::r(9), theme::ELEV2());
+            ui.painter().rect_filled(Rect::from_min_size(r.min, vec2((r.width() * k).max(10.0), r.height())), theme::r(9), theme::mix(theme::ELEV2(), theme::EMBER(), 0.55));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, format!("{:.0}%", k * 100.0), theme::bold_font(15.0), theme::TEXT());
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+            return;
+        }
+        // (Its words, whether it's the thing to do here, whether it does anything, and more on it.)
+        let put = |ui: &mut egui::Ui, words: &str, main: bool, on: bool, tip: &str| {
+            let plain = || egui::Button::new(RichText::new(words).font(theme::bold_font(15.0)).color(if on { theme::TEXT() } else { theme::DIM() })).fill(theme::ELEV2());
+            let b = if main { theme::primary_button(words) } else { plain() };
+            let resp = ui.add_enabled_ui(on, |ui| ui.put(r, b.corner_radius(theme::r(9)).truncate())).inner;
+            let resp = if tip.is_empty() { resp } else { resp.on_hover_text(tip).on_disabled_hover_text(tip) };
+            resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+        };
+        match a {
+            App::Casino if st.settings.poker_installed => {
+                put(ui, "In your channel lists", false, false, "Pyr Casino is under the channels of each of your servers that has it");
+            }
+            App::Casino => {
+                if put(ui, "Get · part of Pyr", true, true, "Puts it in the channel list of each of your servers that has it") {
+                    acts.push(Act::InstallPoker(true));
+                }
+            }
+            App::Made(m) => match self.plugins.made.get(&m.id).cloned() {
+                None => {
+                    if put(ui, &format!("Get · {}", short_size(m.size())), true, true, "") {
+                        self.plugins.install_made(m);
+                    }
+                }
+                Some(i) if self.plugins.made_update_for(&i).is_some() => {
+                    if put(ui, &format!("Update to {}", m.version()), true, true, "") {
+                        self.close_made(&m.id);
+                        self.plugins.install_made(m);
+                    }
+                }
+                Some(_) => {
+                    if put(ui, "Open", false, true, "") {
+                        acts.push(Act::OpenMade(m.id.clone()));
+                    }
+                }
+            },
+            App::Program(e) => {
+                let available = !e.files_for(super::install::os()).is_empty();
+                let wine = !available && super::install::through_wine(e);
+                match self.plugins.installed.get(&e.id).cloned() {
+                    None if wine && super::wine::find().is_none() => {
+                        put(ui, "Needs Wine here", false, false, &format!("It's made for Windows. To play it here, {}.", super::wine::how_to_install()));
+                    }
+                    None if !available && !wine => {
+                        put(ui, if e.linux.is_empty() { "Windows only for now" } else { "Linux only for now" }, false, false, "");
+                    }
+                    None => {
+                        let size: u64 = e.files_for(if wine { "windows" } else { super::install::os() }).iter().map(|f| f.size).sum();
+                        let tip = if wine { "Made for Windows: here it plays through Wine, in its own window" } else { "" };
+                        if put(ui, &format!("Get · {}", short_size(size)), true, true, tip) {
+                            self.plugins.install(e);
+                        }
+                    }
+                    Some(_) if self.ui.program_updates.iter().any(|u| u.id == e.id) => {
+                        put(ui, "Closing it to update", false, false, "");
+                    }
+                    Some(p) if self.plugins.update_for(&p).is_some() => {
+                        let open = self.plugins.programs.get(&e.id).is_some();
+                        if put(ui, &format!("Update to {}", e.version), true, true, if open { "It's closed for that, and opened again after" } else { "" }) {
+                            if open {
+                                acts.push(Act::UpdateProgram(e.id.clone()));
+                            } else {
+                                self.plugins.install(e);
+                            }
+                        }
+                    }
+                    Some(_) => {
+                        if put(ui, "Open", false, true, "") {
+                            acts.push(Act::PluginOpen(e.id.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The rest of what can be done with it.
+    fn shelf_menu(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, a: &App, r: Rect) {
+        let resp = ui.interact(r, ui.id().with(("shelf-more", a.key())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        icons::more(ui.painter(), r.shrink(9.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() });
+        egui::Popup::menu(&resp).show(|ui| {
+            crate::menu::style(ui);
+            if !matches!(a, App::Casino) && crate::menu::item(ui, icons::info, "Details").clicked() {
+                self.plugins.detail = Some(a.key());
+                ui.close();
+            }
+            if !a.author().is_empty() && crate::menu::item(ui, icons::people, format!("More by {}", a.author())).clicked() {
+                self.plugins.author = Some(a.author().to_string());
+                ui.close();
+            }
+            let here = match a {
+                App::Casino => st.settings.poker_installed,
+                App::Program(e) => self.plugins.installed.get(&e.id).is_some(),
+                App::Made(m) => self.plugins.made.get(&m.id).is_some(),
+            };
+            if !here {
+                return;
+            }
+            if matches!(a, App::Casino) {
+                if crate::menu::danger_item(ui, icons::trash, "Take it out of my channel lists").clicked() {
+                    acts.push(Act::InstallPoker(false));
+                    ui.close();
+                }
+            } else if crate::menu::danger_item(ui, icons::trash, "Remove").clicked() {
+                (self.plugins.detail, self.plugins.confirm_remove) = (Some(a.key()), Some(a.key()));
+                ui.close();
+            }
+        });
+    }
+
+    fn app_card(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, a: &App, w: f32) {
+        let (r, resp) = ui.allocate_exact_size(vec2(w, CARD_H), Sense::click());
+        if !ui.is_rect_visible(r) {
+            return;
+        }
+        let hot = resp.hovered();
+        let bg = theme::mix(theme::ELEV(), theme::MAIN(), if hot { 0.1 } else { 0.35 });
+        ui.painter().rect_filled(r, theme::r(12), bg);
+        let cover = Rect::from_min_size(r.min, vec2(w, COVER_H));
+        let round = CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 };
+        let (p, ctx) = (ui.painter().clone(), ui.ctx().clone());
+        self.cover(&p, &ctx, cover, round, a, false);
+        let edge = if hot { theme::mix(theme::LINE(), theme::EMBER(), 0.5) } else { theme::LINE() };
+        p.rect_stroke(r, theme::r(12), Stroke::new(1.0f32, edge), StrokeKind::Inside);
+        let badge = match a {
+            App::Casino => Some(("Built in", Color32::from_black_alpha(170), Color32::WHITE)),
+            _ if a.updated() > super::install::now() - NEW_FOR => Some(("New", Color32::from_rgb(0xff, 0xb2, 0x4d), Color32::from_rgb(0x2a, 0x1a, 0x06))),
+            _ => None,
+        };
+        if let Some((words, fill, ink)) = badge {
+            let g = p.layout_no_wrap(words.into(), theme::bold_font(12.5), ink);
+            let b = Rect::from_min_size(cover.min + vec2(10.0, 10.0), g.size() + vec2(18.0, 9.0));
+            p.rect_filled(b, theme::r(6), fill);
+            p.galley(b.center() - g.size() / 2.0, g, ink);
+        }
+        let icon = Rect::from_min_size(pos2(r.left() + 14.0, cover.bottom() - 34.0), Vec2::splat(56.0));
+        p.rect_filled(icon.expand(4.0), theme::r(16), bg);
+        self.shelf_icon(ui, icon, a);
+        // The star.
+        let fav = st.settings.library_favorites.iter().any(|f| *f == a.key());
+        let s = Rect::from_center_size(pos2(r.right() - 28.0, cover.bottom() + 24.0), Vec2::splat(28.0));
+        let star = ui.interact(s, ui.id().with(("shelf-star", a.key())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let c = if fav {
+            theme::OWNER()
+        } else if star.hovered() {
+            theme::TEXT()
+        } else {
+            theme::DIM()
+        };
+        icons::star(&p, s.shrink(4.0), c, fav);
+        if star.on_hover_text(if fav { "Take it out of your favorites" } else { "Add it to your favorites" }).clicked() {
+            acts.push(Act::ToggleFavorite(a.key()));
+        }
+        let (x, y, room) = (r.left() + 16.0, cover.bottom(), w - 32.0);
+        let name = few_lines(ui, a.name(), theme::bold_font(18.0), theme::TEXT(), room, 1);
+        p.galley(pos2(x, y + 48.0 - name.size().y / 2.0), name, theme::TEXT());
+        let kind = if a.game() { "Game" } else { "Tool" };
+        byline(ui, pos2(x, y + 74.0), &if a.author().is_empty() { kind.to_string() } else { format!("{kind} · {}", a.author()) }, 13.5, theme::MUTED(), is_ours(a.author()));
+        let about = few_lines(ui, a.summary(), theme::font(14.5), theme::BODY(), room, 3);
+        p.galley(pos2(x, y + 94.0), about, theme::BODY());
+        let b = Rect::from_min_max(pos2(x, r.bottom() - 54.0), pos2(r.right() - 58.0, r.bottom() - 14.0));
+        let mut over = on(ui, r, ("shelf-card", a.key()));
+        self.shelf_button(&mut over, st, acts, a, b);
+        self.shelf_menu(&mut over, st, acts, a, Rect::from_center_size(pos2(r.right() - 34.0, b.center().y), Vec2::splat(34.0)));
+        if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() && !matches!(a, App::Casino) {
+            self.plugins.detail = Some(a.key());
+        }
+    }
+
+    /// One across the top, on its own cover.
+    fn featured(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, a: &App) {
+        let w = ui.available_width();
+        let h = (w * 0.19).clamp(188.0, 270.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
+        let (p, ctx) = (ui.painter().clone(), ui.ctx().clone());
+        self.cover(&p, &ctx, r, theme::r(16), a, true);
+        // (Dark at the left, where the words are.)
+        let dark = theme::mix(theme::SIDE(), Color32::BLACK, 0.45);
+        let mut m = egui::Mesh::default();
+        for (i, (x, k)) in [(0.0, 0.95), (0.36, 0.76), (0.7, 0.0)].into_iter().enumerate() {
+            let x = r.left() + 16.0 + x * (w - 16.0);
+            m.colored_vertex(pos2(x, r.top()), dark.gamma_multiply(k));
+            m.colored_vertex(pos2(x, r.bottom()), dark.gamma_multiply(k));
+            if i > 0 {
+                let n = i as u32 * 2;
+                m.add_triangle(n - 2, n - 1, n);
+                m.add_triangle(n - 1, n, n + 1);
+            }
+        }
+        p.rect_filled(Rect::from_min_size(r.min, vec2(16.0, h)), CornerRadius { nw: 16, sw: 16, ne: 0, se: 0 }, dark.gamma_multiply(0.95));
+        p.add(m);
+        p.rect_stroke(r, theme::r(16), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
+        let small = h < 220.0;
+        let x = r.left() + 28.0;
+        let g = p.layout_no_wrap("Featured".into(), theme::bold_font(13.0), theme::on_ember());
+        let b = Rect::from_min_size(pos2(x, r.top() + if small { 18.0 } else { 26.0 }), g.size() + vec2(18.0, 8.0));
+        p.rect_filled(b, theme::r(6), theme::EMBER());
+        p.galley(b.center() - g.size() / 2.0, g, theme::on_ember());
+        let icon = Rect::from_min_size(pos2(x, b.bottom() + if small { 10.0 } else { 16.0 }), Vec2::splat(if small { 52.0 } else { 66.0 }));
+        self.shelf_icon(ui, icon, a);
+        let light = Color32::from_gray(232);
+        p.text(pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.34), Align2::LEFT_CENTER, a.name(), theme::bold_font(if small { 25.0 } else { 31.0 }), Color32::WHITE);
+        byline(ui, pos2(icon.right() + 18.0, icon.top() + icon.height() * 0.82), &format!("{} · {}", if a.game() { "Game" } else { "Tool" }, a.author()), 14.5, Color32::from_gray(205), is_ours(a.author()));
+        let about = few_lines(ui, LINE, theme::font(16.0), light, (w * 0.5).min(660.0), 1);
+        p.galley(pos2(x, icon.bottom() + if small { 10.0 } else { 16.0 }), about, light);
+        let here = self.plugins.installed.get(a.id()).is_some();
+        let ui = &mut on(ui, r, "featured");
+        let b = Rect::from_min_size(pos2(x, r.bottom() - if small { 52.0 } else { 70.0 }), vec2(if here { 126.0 } else { 156.0 }, if small { 38.0 } else { 46.0 }));
+        // (Here it's the thing to do, whichever it is.)
+        if here && self.plugins.progress(a.id()).is_none() && self.plugins.newer_version(a.id()).is_none() {
+            if ui.put(b, theme::primary_button("Open").corner_radius(theme::r(9))).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                acts.push(Act::PluginOpen(a.id().to_string()));
+            }
+        } else {
+            self.shelf_button(ui, st, acts, a, b);
+        }
+        let n = Rect::from_min_size(pos2(b.right() + 12.0, b.top()), vec2(138.0, b.height()));
+        if ui.put(n, egui::Button::new(RichText::new("What's new").font(theme::bold_font(15.0)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(9))).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            self.plugins.detail = Some(a.key());
+        }
+    }
+
+    pub(super) fn shelf_apps(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        let Some(lib) = self.plugins.library.clone() else { return };
+        let q = self.plugins.search.trim().to_lowercase();
+        let mut all: Vec<App> = vec![App::Casino];
+        all.extend(lib.plugins.into_iter().filter(|e| e.kind == Kind::Program && !RETIRED.contains(&e.id.as_str()) && !e.name.eq_ignore_ascii_case("Firelit Poker")).map(App::Program));
+        all.extend(lib.made.into_iter().filter(|m| m.what == What::App).map(App::Made));
+        let favorites = &st.settings.library_favorites;
+        let fav = |a: &App| favorites.iter().any(|f| *f == a.key());
+        let everything = self.plugins.show == Show::All && q.is_empty() && self.plugins.author.is_none();
+        if everything && let Some(a) = all.iter().find(|a| a.id() == FEATURED).cloned() {
+            self.featured(ui, st, acts, &a);
+            ui.add_space(20.0);
+        }
+        self.shelf_chips(ui, st, acts, &[(Show::All, "All"), (Show::Games, "Games"), (Show::Tools, "Tools"), (Show::Favorites, "★  Favorites")]);
+        ui.add_space(16.0);
+        all.retain(|a| {
+            let its = match self.plugins.show {
+                Show::Games => a.game(),
+                Show::Tools => !a.game(),
+                Show::Favorites => fav(a),
+                _ => !(everything && a.id() == FEATURED),
+            };
+            let more = if matches!(a, App::Casino) { "poker hold'em omaha cards slots blackjack craps baccarat bonfire" } else { "" };
+            let named = q.is_empty() || format!("{} {} {} {more}", a.name(), a.summary(), a.author()).to_lowercase().contains(&q);
+            its && named && self.plugins.author.as_ref().is_none_or(|w| a.author().eq_ignore_ascii_case(w))
+        });
+        let by_name = |a: &App, b: &App| a.name().to_lowercase().cmp(&b.name().to_lowercase());
+        match st.settings.library_sort.as_str() {
+            "name" => all.sort_by(by_name),
+            "author" => all.sort_by(|a, b| (a.author().is_empty(), a.author().to_lowercase()).cmp(&(b.author().is_empty(), b.author().to_lowercase())).then(by_name(a, b))),
+            "newest" => all.sort_by(|a, b| b.updated().cmp(&a.updated()).then(by_name(a, b))),
+            _ => all.sort_by(|a, b| (!fav(a)).cmp(&!fav(b)).then(by_name(a, b))),
+        }
+        if all.is_empty() {
+            let none = if self.plugins.show == Show::Favorites && q.is_empty() { "No favorites yet: star one to keep it here." } else { "Nothing here matches that." };
+            ui.label(RichText::new(none).color(theme::MUTED()));
+            return;
+        }
+        let width = ui.available_width();
+        let cols = ((width + GAP) / (244.0 + GAP)).floor().clamp(1.0, 6.0);
+        let w = ((width - GAP * (cols - 1.0)) / cols).min(340.0);
+        ui.spacing_mut().item_spacing = Vec2::splat(GAP);
+        for row in all.chunks(cols as usize) {
+            ui.horizontal(|ui| row.iter().for_each(|a| self.app_card(ui, st, acts, a, w)));
+        }
+    }
+
+    fn shelf_chips(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>, which: &[(Show, &str)]) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            for (show, label) in which {
+                if chip(ui, self.plugins.show == *show, label) {
+                    self.plugins.show = *show;
+                }
+            }
+            if let Some(a) = self.plugins.author.clone() {
+                if chip(ui, true, &format!("by {a}  ✕")) {
+                    self.plugins.author = None;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let sort = if st.settings.library_sort.is_empty() { "favorites" } else { st.settings.library_sort.as_str() };
+                Self::sort_box(ui, sort, self.plugins.tab == Tab::Plugins, acts);
+            });
+        });
+    }
+
+    // ----- plugins ----------------------------------------------------------------------------------------------------------
+
+    /// Whether it's on, and whether it's here at all.
+    fn plug_is(&self, p: &Plug) -> (bool, bool) {
+        if p.made.is_some() {
+            self.plugins.made.get(&p.id).map_or((false, false), |m| (m.enabled, true))
+        } else {
+            self.plugins.installed.get(&p.id).map_or((false, false), |i| (i.enabled, true))
+        }
+    }
+
+    /// Its switch: on, it's here and at work; off, it does nothing.
+    fn plug_switch(&mut self, ui: &mut egui::Ui, p: &Plug, at: Rect, salt: &str) {
+        if self.plugins.progress(&p.key()).is_some() {
+            crate::films::spinner(ui, at.center(), 10.0);
+            return;
+        }
+        let (on, here) = self.plug_is(p);
+        let resp = ui.interact(at, ui.id().with((salt, p.key())), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        paint_switch(ui, at, on, resp.hovered(), resp.id.with("switch"));
+        let tip = if on {
+            "Turn it off"
+        } else if here {
+            "Turn it on"
+        } else {
+            "Get it, and turn it on"
+        };
+        if resp.on_hover_text(tip).clicked() {
+            match (&p.made, &p.addon) {
+                (Some(_), _) if here => self.plugins.set_made_enabled(&p.id, !on),
+                (Some(m), _) => self.plugins.install_made(m),
+                (_, Some(_)) if here => self.plugins.set_enabled(&p.id, !on),
+                (_, Some(e)) => self.plugins.install(e),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether there's a newer version of it than the one that's here.
+    fn plug_newer(&self, p: &Plug) -> bool {
+        self.plugins.made.get(&p.id).filter(|_| p.made.is_some()).is_some_and(|m| self.plugins.made_update_for(m).is_some())
+            || self.plugins.installed.get(&p.id).filter(|_| p.addon.is_some()).is_some_and(|i| self.plugins.update_for(i).is_some())
+    }
+
+    fn plug_card(&mut self, ui: &mut egui::Ui, p: &Plug, w: f32, picked: bool) -> bool {
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 142.0), Sense::click());
+        let hot = resp.hovered();
+        let painter = ui.painter().clone();
+        painter.rect_filled(r, theme::r(12), theme::mix(theme::ELEV(), theme::MAIN(), if hot || picked { 0.1 } else { 0.35 }));
+        let edge = if picked {
+            Stroke::new(2.0f32, theme::EMBER())
+        } else {
+            Stroke::new(1.0f32, if hot { theme::mix(theme::LINE(), theme::EMBER(), 0.5) } else { theme::LINE() })
+        };
+        painter.rect_stroke(r, theme::r(12), edge, StrokeKind::Inside);
+        super::places::lit(&painter, Rect::from_min_size(r.min + vec2(18.0, 24.0), vec2(88.0, 54.0)), &p.m.parts());
+        let x = r.left() + 124.0;
+        let i = Rect::from_center_size(pos2(x + 9.0, r.top() + 30.0), Vec2::splat(18.0));
+        self.plug_icon(ui, p, i);
+        let room = r.right() - 78.0 - (x + 28.0);
+        let name = few_lines(ui, p.m.name.trim(), theme::bold_font(18.0), theme::TEXT(), room, 1);
+        painter.galley(pos2(x + 28.0, i.center().y - name.size().y / 2.0), name, theme::TEXT());
+        let about = few_lines(ui, &p.m.summary, theme::font(14.5), theme::BODY(), r.right() - 20.0 - x, 2);
+        painter.galley(pos2(x, r.top() + 49.0), about, theme::BODY());
+        let y = r.bottom() - 26.0;
+        let g = painter.text(pos2(x, y), Align2::LEFT_CENTER, p.parts(), theme::font(13.5), theme::EMBER2());
+        let who = if p.m.author.trim().is_empty() { "someone" } else { p.m.author.trim() };
+        byline(ui, pos2(g.right(), y), &format!(" · {who}"), 13.5, theme::MUTED(), is_ours(who));
+        self.plug_switch(ui, p, Rect::from_min_size(pos2(r.right() - 66.0, r.top() + 17.0), vec2(48.0, 27.0)), "plug-card");
+        if self.plug_newer(p) {
+            painter.text(pos2(r.right() - 20.0, y), Align2::RIGHT_CENTER, "New version", theme::bold_font(12.5), theme::ONLINE());
+        }
+        resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+    }
+
+    fn plug_icon(&mut self, ui: &mut egui::Ui, p: &Plug, r: Rect) {
+        let (painter, ctx) = (ui.painter().clone(), ui.ctx().clone());
+        if self.plugins.icons.contains_key(&p.key()) {
+            if p.made.is_some() {
+                self.made_icon(&painter, &ctx, r, &p.id);
+            } else {
+                let mut c = ui.new_child(UiBuilder::new().id_salt(("plug-icon", &p.id, r.width() as u32)).max_rect(r));
+                self.plugin_icon(&mut c, &p.id, Kind::Addon, r.width());
+            }
+            return;
+        }
+        let (c, u) = (theme::BODY(), |k: &str| p.m.uses(k));
+        if u("pings") {
+            icons::bell(&painter, r, c);
+        } else if u("button") {
+            icons::plus(&painter, r, c, 2.0);
+        } else if u("menu") || u("messages") {
+            icons::chat(&painter, r, c);
+        } else if u("commands") {
+            icons::keyboard(&painter, r, c);
+        } else {
+            icons::puzzle(&painter, r, c);
+        }
+    }
+
+    pub(super) fn shelf_plugins(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        let Some(lib) = self.plugins.library.clone() else { return };
+        let of = |p: Part| (Show::Of(p), p.name());
+        self.shelf_chips(ui, st, acts, &[(Show::All, "All"), of(Part::Chat), of(Part::MessageBox), of(Part::Channels), of(Part::Side), of(Part::Pings)]);
+        ui.add_space(16.0);
+        let q = self.plugins.search.trim().to_lowercase();
+        let mut all: Vec<Plug> = lib.made.iter().filter(|m| m.what == What::Plugin).map(Plug::of_made).chain(lib.plugins.iter().filter(|e| e.kind == Kind::Addon).map(Plug::of_addon)).collect();
+        all.retain(|p| {
+            let its = if let Show::Of(part) = self.plugins.show { p.m.parts().contains(&part) } else { true };
+            let named = q.is_empty() || format!("{} {} {} {}", p.m.name, p.m.summary, p.m.author, p.parts()).to_lowercase().contains(&q);
+            its && named && self.plugins.author.as_ref().is_none_or(|w| p.m.author.trim().eq_ignore_ascii_case(w))
+        });
+        let by_name = |a: &Plug, b: &Plug| a.m.name.to_lowercase().cmp(&b.m.name.to_lowercase());
+        match st.settings.library_sort.as_str() {
+            "name" => all.sort_by(by_name),
+            "author" => all.sort_by(|a, b| a.m.author.to_lowercase().cmp(&b.m.author.to_lowercase()).then(by_name(a, b))),
+            "newest" => all.sort_by(|a, b| b.updated.cmp(&a.updated).then(by_name(a, b))),
+            _ => all.sort_by(|a, b| (!self.plug_is(a).0).cmp(&!self.plug_is(b).0).then(by_name(a, b))),
+        }
+        if all.is_empty() {
+            let none = if q.is_empty() && self.plugins.show == Show::All { "There are none yet. Make the first, in the Studio." } else { "Nothing here matches that." };
+            ui.label(RichText::new(none).color(theme::MUTED()));
+            return;
+        }
+        let whole = ui.available_rect_before_wrap();
+        let side = if whole.width() > 860.0 { (whole.width() * 0.3).clamp(300.0, 440.0) } else { 0.0 };
+        let left = whole.width() - side - if side > 0.0 { 20.0 } else { 0.0 };
+        let cols = if left > 780.0 { 2 } else { 1 };
+        let w = (left - GAP * (cols as f32 - 1.0)) / cols as f32;
+        let picked = self.plugins.picked.clone().filter(|k| all.iter().any(|p| p.key() == *k)).or_else(|| (side > 0.0).then(|| all[0].key()));
+        let is = |p: &Plug| picked.as_deref() == Some(p.key().as_str());
+        let tall = whole.height().max(100.0);
+        let mut list = ui.new_child(UiBuilder::new().id_salt("plug-list").max_rect(Rect::from_min_size(whole.min, vec2(left, tall))).layout(Layout::top_down(Align::Min)));
+        list.spacing_mut().item_spacing = Vec2::splat(GAP);
+        for row in all.chunks(cols) {
+            list.horizontal(|ui| {
+                for p in row {
+                    if self.plug_card(ui, p, w, is(p)) {
+                        self.plugins.picked = Some(p.key());
+                    }
+                }
+            });
+            // (No room beside them: what it can do is under the one that's picked.)
+            if side == 0.0 && let Some(p) = row.iter().find(|p| is(p)) {
+                self.plug_detail(&mut list, p, acts);
+            }
+        }
+        let mut used = list.min_rect();
+        if side > 0.0 && let Some(p) = all.iter().find(|p| is(p)) {
+            let at = Rect::from_min_size(pos2(whole.right() - side, whole.top()), vec2(side, tall));
+            let mut beside = ui.new_child(UiBuilder::new().id_salt("plug-detail").max_rect(at).layout(Layout::top_down(Align::Min)));
+            self.plug_detail(&mut beside, p, acts);
+            used = used.union(beside.min_rect());
+        }
+        ui.allocate_rect(used, Sense::hover());
+    }
+
+    /// What it is, what it adds, and what it can and can't do.
+    fn plug_detail(&mut self, ui: &mut egui::Ui, p: &Plug, acts: &mut Vec<Act>) {
+        egui::Frame::new().fill(theme::mix(theme::ELEV(), theme::MAIN(), 0.35)).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(theme::r(12)).inner_margin(20.0).show(ui, |ui| {
+            let w = ui.available_width();
+            ui.set_width(w);
+            ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
+            let painter = ui.painter().clone();
+            let (r, _) = ui.allocate_exact_size(vec2(w, 34.0), Sense::hover());
+            self.plug_icon(ui, p, Rect::from_center_size(pos2(r.left() + 14.0, r.center().y), Vec2::splat(26.0)));
+            let name = few_lines(ui, p.m.name.trim(), theme::bold_font(23.0), theme::TEXT(), w - 104.0, 1);
+            painter.galley(pos2(r.left() + 40.0, r.center().y - name.size().y / 2.0), name, theme::TEXT());
+            self.plug_switch(ui, p, Rect::from_min_size(pos2(r.right() - 50.0, r.center().y - 14.0), vec2(50.0, 28.0)), "plug-detail");
+            let (r, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+            let who = if p.m.author.trim().is_empty() { "Someone" } else { p.m.author.trim() };
+            byline(ui, r.left_center(), who, 14.0, theme::MUTED(), is_ours(who));
+            painter.text(r.right_center(), Align2::RIGHT_CENTER, format!("Version {}", p.m.version), theme::font(13.5), theme::DIM());
+            ui.add_space(4.0);
+            let (pic, _) = ui.allocate_exact_size(vec2(w, (w * 0.5).min(200.0)), Sense::hover());
+            painter.rect_filled(pic, theme::r(10), theme::mix(theme::SIDE(), Color32::BLACK, 0.18));
+            let h = pic.height() - 40.0;
+            super::places::lit(&painter, Rect::from_center_size(pic.center(), vec2((h * 1.62).min(w - 40.0), h)), &p.m.parts());
+            ui.label(RichText::new("Lit up: what it adds to Pyr").font(theme::font(14.0)).color(theme::EMBER2()));
+            ui.add(egui::Label::new(RichText::new(&p.m.summary).color(theme::BODY())).wrap());
+            let (can, cant) = p.m.says(What::Plugin);
+            let cant: Vec<String> = cant.into_iter().map(String::from).collect();
+            ui.add_space(8.0);
+            said(ui, "It can", &can, true);
+            ui.add_space(8.0);
+            said(ui, "It can't", &cant, false);
+            if let Some(e) = self.plugins.broken.get(&p.key()) {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(format!("It isn't running: {e}")).color(theme::LIVE())).wrap());
+            }
+            if self.plug_is(p).1 {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| self.plug_buttons(ui, p, acts));
+            }
+            if !p.review.is_empty() {
+                ui.add_space(6.0);
+                ui.add(egui::Label::new(RichText::new(&p.review).font(theme::font(13.0)).color(theme::DIM())).wrap());
+            }
+        });
+    }
+
+    fn plug_buttons(&mut self, ui: &mut egui::Ui, p: &Plug, acts: &mut Vec<Act>) {
+        let name = p.m.name.trim();
+        if self.plug_newer(p) && self.plugins.progress(&p.key()).is_none() && ui.add(theme::primary_button(&format!("Update to {}", p.m.version)).min_size(vec2(120.0, 32.0))).clicked() {
+            match (&p.made, &p.addon) {
+                (Some(m), _) => self.plugins.install_made(m),
+                (_, Some(e)) => self.plugins.install(e),
+                _ => {}
+            }
+        }
+        if p.addon.is_some() && self.plugins.addons.contains_key(&p.id) && ui.button("Open its panel").clicked() {
+            acts.push(Act::AddonPanel(p.id.clone()));
+        }
+        let window = p.made.is_some() && self.plugins.scripts.get(&p.id).is_some_and(|o| o.panel_at("window"));
+        if window && ui.button("Open its window").clicked() && !self.plugins.scripts.windows.contains(&p.id) {
+            self.plugins.scripts.windows.push(p.id.clone());
+        }
+        if ui.button("Remove").on_hover_text("Takes it off this PC, and what it kept here").clicked() {
+            let r = if p.made.is_some() {
+                self.plugins.uninstall_made(&p.id);
+                Ok(())
+            } else {
+                self.plugins.uninstall(&p.id)
+            };
+            acts.push(match r {
+                Ok(()) => Act::Toast(format!("{name} was removed."), false),
+                Err(e) => Act::Toast(format!("Couldn't remove {name}: {e}"), true),
+            });
+        }
+    }
+
+    // ----- an app made in the Studio, on a page of its own ------------------------------------------------------------------
+
+    pub(super) fn made_detail(&mut self, ui: &mut egui::Ui, st: &AppState, id: &str, acts: &mut Vec<Act>) {
+        let Some(m) = self.plugins.library.as_ref().and_then(|l| l.find_made(id)).cloned() else {
+            self.plugins.detail = None;
+            return;
+        };
+        let a = App::Made(m.clone());
+        ui.set_max_width(860.0);
+        if ui.add(egui::Button::new(RichText::new("← All apps").color(theme::LINK())).frame(false)).clicked() {
+            self.plugins.detail = None;
+        }
+        ui.add_space(10.0);
+        let w = ui.available_width();
+        let (p, ctx) = (ui.painter().clone(), ui.ctx().clone());
+        let (r, _) = ui.allocate_exact_size(vec2(w, (w * 0.3).min(240.0)), Sense::hover());
+        self.cover(&p, &ctx, r, theme::r(14), &a, true);
+        ui.add_space(14.0);
+        let (r, _) = ui.allocate_exact_size(vec2(w, 60.0), Sense::hover());
+        self.shelf_icon(ui, Rect::from_min_size(r.min, Vec2::splat(60.0)), &a);
+        p.text(pos2(r.left() + 76.0, r.top() + 18.0), Align2::LEFT_CENTER, m.name(), theme::bold_font(25.0), theme::TEXT());
+        let who = if a.author().is_empty() { "someone" } else { a.author() };
+        byline(ui, pos2(r.left() + 76.0, r.top() + 46.0), &format!("{} · version {} · {who}", if a.game() { "Game" } else { "Tool" }, m.version()), 14.0, theme::MUTED(), is_ours(who));
+        self.shelf_button(&mut on(ui, r, "made-button"), st, acts, &a, Rect::from_min_size(pos2(r.right() - 170.0, r.center().y - 21.0), vec2(170.0, 42.0)));
+        ui.add_space(16.0);
+        ui.add(egui::Label::new(RichText::new(&m.manifest.summary).font(theme::bold_font(16.0)).color(theme::TEXT())).wrap());
+        if !m.description.is_empty() {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(RichText::new(&m.description).color(theme::BODY())).wrap());
+        }
+        let (mut can, cant) = m.manifest.says(What::App);
+        if can.is_empty() {
+            can.push("Run in a page of its own, inside Pyr".into());
+        }
+        let cant: Vec<String> = cant.into_iter().map(String::from).collect();
+        ui.add_space(16.0);
+        ui.columns(2, |c| {
+            said(&mut c[0], "It can", &can, true);
+            said(&mut c[1], "It can't", &cant, false);
+        });
+        if !m.review.is_empty() {
+            ui.add_space(14.0);
+            ui.add(egui::Label::new(RichText::new(&m.review).font(theme::font(13.5)).color(theme::DIM())).wrap());
+        }
+        let key = a.key();
+        if self.plugins.made.get(id).is_none() {
+            return;
+        }
+        ui.add_space(18.0);
+        if self.plugins.confirm_remove.as_deref() != Some(key.as_str()) {
+            if ui.button("Remove").clicked() {
+                self.plugins.confirm_remove = Some(key);
+            }
+            return;
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("Remove {} and what it saved from this PC?", m.name())).color(theme::TEXT()));
+            if ui.add(theme::danger_button("Remove")).clicked() {
+                self.close_made(id);
+                self.plugins.uninstall_made(id);
+                self.plugins.confirm_remove = None;
+                acts.push(Act::Toast(format!("{} was removed.", m.name()), false));
+            }
+            if ui.button("Keep it").clicked() {
+                self.plugins.confirm_remove = None;
+            }
+        });
+    }
+
+    /// The Installed page's rows for what's made in the Studio.
+    pub(super) fn made_rows(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        for m in self.plugins.made.made.clone() {
+            let key = format!("{MADE}{}", m.id);
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
+            let (p, ctx) = (ui.painter().clone(), ui.ctx().clone());
+            p.rect_filled(r, theme::r(10), theme::ELEV());
+            p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
+            self.made_icon(&p, &ctx, Rect::from_min_size(r.min + vec2(12.0, 12.0), Vec2::splat(40.0)), &m.id);
+            let x = r.left() + 66.0;
+            let room = r.width() - 66.0 - 260.0;
+            let name = few_lines(ui, m.name(), theme::bold_font(15.5), theme::TEXT(), room, 1);
+            let after = x + name.size().x + 10.0;
+            p.galley(pos2(x, r.top() + 13.0), name, theme::TEXT());
+            p.text(pos2(after, r.top() + 23.0), Align2::LEFT_CENTER, format!("{} · {}", if m.what == What::App { "App" } else { "Plugin" }, m.version()), theme::font(12.5), theme::DIM());
+            let newer = self.plugins.made_update_for(&m).cloned();
+            let (words, c) = match (self.plugins.made_listed(&m.id), self.plugins.broken.get(&key), &newer) {
+                (Some(false), ..) => ("No longer in the Pyr Library: remove it.".to_string(), theme::LIVE()),
+                (_, Some(e), _) => (format!("It isn't running: {e}"), theme::LIVE()),
+                (.., Some(e)) => (format!("Version {} is out.", e.version()), theme::ONLINE()),
+                _ => (m.manifest.summary.clone(), theme::MUTED()),
+            };
+            p.galley(pos2(x, r.top() + 36.0), few_lines(ui, &words, theme::font(13.0), c, room, 1), c);
+            let mut end = ui.new_child(UiBuilder::new().id_salt(("made-row", &m.id)).max_rect(r.shrink2(vec2(14.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+            if end.button("Remove").clicked() {
+                self.close_made(&m.id);
+                self.plugins.uninstall_made(&m.id);
+                acts.push(Act::Toast(format!("{} was removed.", m.name()), false));
+            }
+            if let Some(e) = newer.filter(|_| self.plugins.progress(&key).is_none()) {
+                if end.add(theme::primary_button("Update").min_size(vec2(78.0, 30.0))).clicked() {
+                    self.close_made(&m.id);
+                    self.plugins.install_made(&e);
+                }
+            } else if m.what == What::App {
+                if end.add(egui::Button::new("Open").min_size(vec2(72.0, 30.0))).clicked() {
+                    acts.push(Act::OpenMade(m.id.clone()));
+                }
+            } else {
+                let (sw, resp) = end.allocate_exact_size(vec2(44.0, 25.0), Sense::click());
+                paint_switch(&end, sw, m.enabled, resp.hovered(), resp.id.with("switch"));
+                if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if m.enabled { "Turn it off" } else { "Turn it on" }).clicked() {
+                    self.plugins.set_made_enabled(&m.id, !m.enabled);
+                }
+            }
+            ui.add_space(8.0);
+        }
+    }
+}

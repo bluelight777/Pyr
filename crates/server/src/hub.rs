@@ -1727,7 +1727,7 @@ impl Hub {
             // (Private conversations' calls only for their own people.)
             voice: inner.voice.values().filter(|v| v.audience.as_ref().is_none_or(|who| who.iter().any(|w| w == uid))).map(|v| v.p.clone()).collect(),
             roles: self.db.roles(),
-            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, AFK_QUIET_FEATURE, AFK_DOES_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE, CUSTOM_STATUS_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
+            features: [ROLES_FEATURE, FILES_FEATURE, AVATARS_FEATURE, DMS_FEATURE, ICONS_FEATURE, EMOJI_FEATURE, FRIENDS_FEATURE, BACKUP_FEATURE, GIPHY_FEATURE, BUGS_FEATURE, CHANNEL_NEWEST_FEATURE, SOUNDBOARD_FEATURE, VOICE_MOD_FEATURE, KLIPY_FEATURE, PLUGINS_FEATURE, DM_CALLS_FEATURE, GROUPS_FEATURE, IDLE_FEATURE, AWAY_FEATURE, DND_FEATURE, INVISIBLE_FEATURE, BIG_FILES_FEATURE, GIFS_FEATURE, HANDSHAKE_FEATURE, VOUCHES_FEATURE, VOUCHES_FOR_ME_FEATURE, PRIVATE_CHANNELS_FEATURE, BOTS_FEATURE, INVITES_FEATURE, POKER_FEATURE, SEALED_FEATURE, CHANNEL_ORDER_FEATURE, MOVE_FEATURE, AFK_FEATURE, AFK_QUIET_FEATURE, AFK_DOES_FEATURE, VOICE_INVITE_FEATURE, CASINO_012_FEATURE, CASINO_013_FEATURE, LEVELS_FEATURE, PLINKO_FEATURE, CMS_FEATURE, GM_UNLIMITED_FEATURE, DM_FILES_FEATURE, PROPS_FEATURE, PROPS_LIST_FEATURE, PROPS_HOUSE_FEATURE, PARLAYS_FEATURE, CASINO_100K_FEATURE, BIG_SLOT_BETS_FEATURE, SLOTS_100K_FEATURE, HIGH_TABLES_FEATURE, CRAPS_BUY_LAY_FEATURE, REMASTER_FEATURE, BIG_BOMB_POTS_FEATURE, BOUNTY_POKER_FEATURE, POKER_PICK_BOT_FEATURE, HARD_BOTS_FEATURE, POKER_RABBIT_FEATURE, POKER_STRADDLE_FEATURE, POKER_TOP_UP_ANYTIME_FEATURE, HIDE_TITLE_FEATURE, DOMINO_FEATURE, AUDIT_FEATURE, SCREEN_DRAW_FEATURE, AFK_KEY_FEATURE, CUSTOM_STATUS_FEATURE, PLAY_FEATURE].iter().map(|s| s.to_string()).chain(dev_features()).collect(),
             dms: self.db.dms_of(uid),
             relations: self.db.relations_of(uid),
             groups: if groups { self.db.groups_of(uid) } else { Vec::new() },
@@ -2305,6 +2305,25 @@ impl Hub {
         Ok(Event::Ok)
     }
 
+    /// Something of an app's for the others in the voice channel ([`PLAY_FEATURE`]), or for these of them: passed on, encrypted
+    /// as it came.
+    pub fn play(&self, conn_id: ConnId, to: &[SessionId], epoch: u16, seq: u32, data: Vec<u8>) -> Reply {
+        let inner = self.inner.lock();
+        let Some(from) = Self::session_of(&inner, conn_id) else {
+            return err(ErrorCode::BadRequest, "join the voice channel first");
+        };
+        let Some(me) = inner.voice.get(&from) else {
+            return err(ErrorCode::BadRequest, "not in voice");
+        };
+        let b = frame(0, Event::Played { from, epoch, seq, data });
+        for (s, v) in inner.voice.iter().filter(|(s, v)| **s != from && v.p.channel_id == me.p.channel_id) {
+            if to.is_empty() || to.contains(s) {
+                let _ = v.tx.send(b.clone());
+            }
+        }
+        Ok(Event::Ok)
+    }
+
     /// Someone draws on `on`'s screen share ([`SCREEN_DRAW_FEATURE`]): passed on, encrypted as it
     /// came, to its sharer and everyone else watching it. Only from someone watching it whom its
     /// sharer let draw, and not from someone a moderator muted (as with sounds).
@@ -2651,10 +2670,16 @@ impl Hub {
             return Err("It needs a name.".into());
         }
         let skin = sub.kind == SKIN_KIND;
-        if !skin && sub.kind != "program" && sub.kind != "addon" {
+        // (Made in Pyr's Studio, 0.17.0: an app or a plugin with nothing to build in it.)
+        let made = pyr_proto::made::What::of_sent(&sub.kind);
+        if !skin && made.is_none() && sub.kind != "program" && sub.kind != "addon" {
             return Err("An app is a program or an add-on (or it's a skin).".into());
         }
-        let (max_files, max_size) = if skin { (pyr_proto::skin::MAX_FILES, pyr_proto::skin::MAX_TOTAL) } else { (SUBMISSION_FILES_MAX, SUBMISSION_MAX) };
+        let (max_files, max_size) = match made {
+            Some(w) => (w.most().1, w.most().0),
+            None if skin => (pyr_proto::skin::MAX_FILES, pyr_proto::skin::MAX_TOTAL),
+            None => (SUBMISSION_FILES_MAX, SUBMISSION_MAX),
+        };
         if sub.files.is_empty() || sub.files.len() > max_files {
             return Err(format!("It has between 1 and {max_files} files."));
         }
@@ -2675,15 +2700,24 @@ impl Hub {
             }
             decoded.push((f.path.clone(), bytes));
         }
+        let mut its_author = String::new();
         if skin {
             let report = pyr_proto::skin::check(&decoded);
             if !report.ok() {
-                let mut why = report.problems.join(" ");
-                while why.len() > 900 {
-                    why.pop();
-                }
-                return Err(format!("The skin isn't right yet: {why}"));
+                return Err(format!("The skin isn't right yet: {}", in_short(&report.problems)));
             }
+        } else if let Some(w) = made {
+            let report = pyr_proto::made::check(&decoded);
+            if !report.ok() {
+                return Err(format!("It isn't right yet: {}", in_short(&report.problems)));
+            }
+            if report.what != w {
+                return Err(format!("It says it's {}, and it's {}.", w.a(), report.what.a()));
+            }
+            // (It goes by what's in it.)
+            let m = report.manifest;
+            (sub.name, sub.version, sub.summary) = (m.name.trim().to_string(), m.version, m.summary.trim().to_string());
+            its_author = m.author;
         } else if !paths.contains("Cargo.toml") {
             return Err("Apps are Rust projects: a Cargo.toml goes at the top.".into());
         }
@@ -2692,6 +2726,8 @@ impl Hub {
         let mut names = vec![sub.author.clone()];
         if skin {
             names.push(crate::db::skin_author(&sub.files));
+        } else if made.is_some() {
+            names.push(its_author);
         }
         // A new version: of one of the sender's own, of the same kind (said before whose name
         // it's under, which is the closer reason when someone sends a version of another's).
@@ -2703,7 +2739,10 @@ impl Hub {
             if before.author_id.is_empty() || before.author_id != sub.author_id {
                 return Err(format!("#{} was sent by someone else: only whoever sent it can send a new version.", sub.update_of));
             }
-            if (before.kind == SKIN_KIND) != skin {
+            if let Some(w) = made.filter(|_| before.kind != sub.kind) {
+                return Err(format!("#{} isn't {}: a new version of it is what it is.", sub.update_of, w.a()));
+            }
+            if (before.kind == SKIN_KIND) != skin || pyr_proto::made::What::of_sent(&before.kind).is_some() != made.is_some() {
                 return Err(format!("#{} is {}: a new version of it is one too.", sub.update_of, if skin { "an app" } else { "a skin" }));
             }
             let before_files: Vec<SourceFile> = serde_json::from_str(&before_files).unwrap_or_default();
@@ -2878,6 +2917,11 @@ pub fn plain_relative_path(p: &str) -> bool {
         && p.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
+
+/// What's wrong with something, in one text that isn't too long.
+fn in_short(problems: &[String]) -> String {
+    problems.join(" ").chars().take(700).collect()
+}
 
 /// (Development: `PYR_DEV_FEATURES=a,b` announces more features than this server has, to see
 /// what an app asks for with them; never set on a real server.)

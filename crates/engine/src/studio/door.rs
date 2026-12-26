@@ -1,0 +1,628 @@
+//! How an AI is let into the Studio: a door on this PC alone, open only while the person has a project open there and has said
+//! that one may come in. Pyr's connector (`pyr-mcp`, which their AI starts) finds it by a file in Pyr's settings folder, with
+//! the port and a word that's made up anew each time, and stays on the line: that's the light in the Studio.
+//!
+//! What's asked comes as a line of JSON and is answered with one. All of it is done here, by Pyr, to the project that's open
+//! and to nothing else: there's no way to name another, and a file's name can't lead out of it (`studio::Project`). What it
+//! may use (`uses`: the internet, writing as the person...) an AI can't give it by itself: that's asked for, and it's the
+//! person who says yes.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use parking_lot::Mutex;
+use pyr_proto::b64;
+use pyr_proto::made::{self, Manifest};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use super::{Project, Sort};
+
+/// The longest line there is: a picture for the project, in letters.
+const LONGEST: u64 = 8 << 20;
+/// As many on the line at once.
+const MOST: usize = 8;
+/// The longest anything's waited for in one go: an AI's own patience with a tool is a minute at least.
+pub const LISTEN: Duration = Duration::from_secs(45);
+
+/// Where the door is, for the connector.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Where {
+    pub port: u16,
+    pub word: String,
+    /// The Pyr that opened it, by its process.
+    pub pid: u32,
+}
+
+pub fn file(config: &Path) -> PathBuf {
+    super::dir(config).join("door.json")
+}
+
+/// What the running app or plugin said lately.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Ran {
+    pub running: bool,
+    pub errors: Vec<String>,
+    pub log: Vec<String>,
+}
+
+/// A picture of the app as it is now (PNG).
+pub struct Picture {
+    pub png: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+}
+
+/// What came of asking the person whether it may use something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    Yes,
+    No,
+    /// Nothing yet.
+    Waiting,
+}
+
+/// The Studio, with a project open: what an AI asks for that isn't a file.
+pub trait Studio: Send + Sync {
+    /// The project that's open (none: nothing's open any more).
+    fn open(&self) -> Option<Project>;
+    /// A file of it changed: run it again.
+    fn changed(&self, did: &str);
+    /// Runs it again, and says how that went after a moment.
+    fn run(&self) -> Ran;
+    fn look(&self) -> Result<Picture>;
+    fn press(&self, x: i32, y: i32) -> Result<()>;
+    fn keys(&self, what: &str) -> Result<()>;
+    /// Has a plugin do something, as Pyr would: its answer, and nothing sent anywhere.
+    fn ask_plugin(&self, what: &Value) -> Result<Value>;
+    /// A line of the AI's own in the Studio's chat.
+    fn say(&self, text: &str);
+    /// What the person says next, if it comes in that time.
+    fn listen(&self, most: Duration) -> Option<String>;
+    /// Asks the person whether it may use these.
+    fn may_use(&self, uses: &[String], sites: &[String], why: &str, most: Duration) -> Said;
+}
+
+/// Who's on the line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Guest {
+    pub id: u64,
+    /// The AI's own program, as it says ("Claude").
+    pub who: String,
+    pub since: Instant,
+    /// It's waiting for what the person says next.
+    pub listens: bool,
+    /// It has asked for something: before that it's only there, and hasn't been told to work here.
+    pub works: bool,
+}
+
+pub struct Door {
+    inside: Arc<Inside>,
+    port: u16,
+    file: PathBuf,
+}
+
+struct Inside {
+    word: String,
+    studio: Arc<dyn Studio>,
+    guests: Mutex<Vec<Guest>>,
+    lines: Mutex<Vec<(u64, TcpStream)>>,
+    next: AtomicU64,
+    here: AtomicUsize,
+    shut: AtomicBool,
+    /// Said whenever someone comes or goes.
+    changed: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Door {
+    /// Opens it. (`changed`: called as someone comes, goes, starts to listen or stops.)
+    pub fn open(config: &Path, studio: Arc<dyn Studio>, changed: impl Fn() + Send + Sync + 'static) -> Result<Door> {
+        let at = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).context("no door could be opened")?;
+        let port = at.local_addr()?.port();
+        let word: String = pyr_proto::crypto::random_bytes::<24>().iter().map(|b| format!("{b:02x}")).collect();
+        let file = file(config);
+        std::fs::create_dir_all(super::dir(config))?;
+        private(&file, &serde_json::to_vec(&Where { port, word: word.clone(), pid: std::process::id() })?)?;
+        let inside = Arc::new(Inside {
+            word,
+            studio,
+            guests: Mutex::default(),
+            lines: Mutex::default(),
+            next: AtomicU64::new(1),
+            here: AtomicUsize::new(0),
+            shut: AtomicBool::new(false),
+            changed: Box::new(changed),
+        });
+        let i = inside.clone();
+        std::thread::Builder::new().name("pyr-studio-door".into()).spawn(move || {
+            for s in at.incoming() {
+                if i.shut.load(Ordering::Acquire) {
+                    return;
+                }
+                let Ok(s) = s else {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                };
+                if i.here.fetch_add(1, Ordering::AcqRel) >= MOST {
+                    i.here.fetch_sub(1, Ordering::AcqRel);
+                    continue;
+                }
+                let g = i.clone();
+                let made = std::thread::Builder::new().name("pyr-studio-guest".into()).spawn(move || {
+                    let _ = g.guest(s);
+                    g.here.fetch_sub(1, Ordering::AcqRel);
+                });
+                if made.is_err() {
+                    i.here.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+        })?;
+        Ok(Door { inside, port, file })
+    }
+
+    pub fn guests(&self) -> Vec<Guest> {
+        self.inside.guests.lock().clone()
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        self.inside.shut.store(true, Ordering::Release);
+        for (_, s) in self.inside.lines.lock().drain(..) {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+        // (Only its own: another Pyr may have opened one since.)
+        if std::fs::read(&self.file).ok().and_then(|b| serde_json::from_slice::<Where>(&b).ok()).is_some_and(|w| w.word == self.inside.word) {
+            let _ = std::fs::remove_file(&self.file);
+        }
+        // (It's waiting for somebody to come: that's all it takes for it to see it's shut.)
+        let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, self.port)), Duration::from_millis(200));
+    }
+}
+
+/// Writes a file only this person can read.
+fn private(at: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = at.with_extension("new");
+    let _ = std::fs::remove_file(&tmp);
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+    how.open(&tmp)?.write_all(bytes)?;
+    std::fs::rename(&tmp, at).with_context(|| format!("couldn't write {}", at.display()))
+}
+
+impl Inside {
+    /// Someone at the door: the word first, then whatever they ask, till they go.
+    fn guest(&self, s: TcpStream) -> Result<()> {
+        s.set_write_timeout(Some(Duration::from_secs(20)))?;
+        // (Who doesn't say the word soon has no business here.)
+        s.set_read_timeout(Some(Duration::from_secs(5)))?;
+        let mut out = s.try_clone()?;
+        let mut from = BufReader::new(s.try_clone()?);
+        let mut line = String::new();
+        (&mut from).take(4096).read_line(&mut line)?;
+        let hello: Value = serde_json::from_str(&line).unwrap_or_default();
+        let word = hello.get("word").and_then(Value::as_str).unwrap_or_default();
+        if word.len() != self.word.len() || word.bytes().zip(self.word.bytes()).fold(0, |a, (x, y)| a | (x ^ y)) != 0 {
+            return Ok(());
+        }
+        let who: String = hello.get("who").and_then(Value::as_str).unwrap_or_default().chars().filter(|c| !c.is_control()).take(40).collect();
+        let who = if who.trim().is_empty() { "An AI".to_string() } else { who.trim().to_string() };
+        s.set_read_timeout(None)?;
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.lines.lock().push((id, s));
+        self.guests.lock().push(Guest { id, who, since: Instant::now(), listens: false, works: false });
+        (self.changed)();
+        let gone = Gone { inside: self, id };
+        writeln!(out, "{}", json!({ "ok": self.describe().unwrap_or(Value::Null) }))?;
+        loop {
+            line.clear();
+            if (&mut from).take(LONGEST).read_line(&mut line)? == 0 || self.shut.load(Ordering::Acquire) {
+                break;
+            }
+            if !line.ends_with('\n') {
+                writeln!(out, "{}", json!({ "err": "that was too long" }))?;
+                break;
+            }
+            let q: Value = match serde_json::from_str(&line) {
+                Ok(v) => v,
+                Err(e) => {
+                    writeln!(out, "{}", json!({ "err": format!("that isn't JSON: {e}") }))?;
+                    continue;
+                }
+            };
+            let listens = q.get("op").and_then(Value::as_str) == Some("listen");
+            self.does(id, listens);
+            let r = self.answer(&q);
+            if listens {
+                self.does(id, false);
+            }
+            let mut a = match r {
+                Ok(v) => json!({ "ok": v }),
+                Err(e) => json!({ "err": format!("{e:#}") }),
+            };
+            a["id"] = q.get("id").cloned().unwrap_or(Value::Null);
+            writeln!(out, "{a}")?;
+        }
+        drop(gone);
+        Ok(())
+    }
+
+    /// What a guest is at: listening, or at work.
+    fn does(&self, id: u64, listens: bool) {
+        if let Some(g) = self.guests.lock().iter_mut().find(|g| g.id == id) {
+            (g.listens, g.works) = (listens, true);
+        }
+        (self.changed)();
+    }
+
+    fn project(&self) -> Result<Project> {
+        let mut p = self.studio.open().ok_or_else(|| anyhow!("No project is open in the Studio just now: ask the person to open one (Library, Studio)."))?;
+        p.again();
+        Ok(p)
+    }
+
+    /// The project that's open, as an AI's told of it.
+    fn describe(&self) -> Result<Value> {
+        let p = self.project()?;
+        let l = p.look();
+        let files: Vec<Value> = p.files()?.into_iter().map(|(path, size)| json!({ "path": path, "bytes": size })).collect();
+        Ok(json!({ "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes }))
+    }
+
+    /// Writes a file, and says so in the Studio. What it may use isn't changed by that.
+    fn write(&self, p: &Project, path: &str, bytes: &[u8]) -> Result<Value> {
+        if path == p.sort.manifest() && p.sort != Sort::Skin {
+            let new: Manifest = serde_json::from_slice(bytes).with_context(|| format!("{path} wouldn't be readable"))?;
+            let old: Manifest = p.read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let more: Vec<&str> = new.uses.iter().filter(|u| !old.uses(u)).map(String::as_str).chain(new.sites.iter().filter(|s| !old.sites.contains(s)).map(String::as_str)).collect();
+            if !more.is_empty() {
+                bail!("What it may use is for the person to say. Ask for {} first (studio_ask_to_use), and write {path} without it.", more.join(", "));
+            }
+        }
+        let there = p.read(path).is_ok();
+        p.write(path, bytes)?;
+        self.studio.changed(&format!("{} {path}", if there { "Changed" } else { "Made" }));
+        let l = p.look();
+        Ok(json!({ "problems": l.problems, "notes": l.notes }))
+    }
+
+    fn answer(&self, q: &Value) -> Result<Value> {
+        let word = |k: &str| q.get(k).and_then(Value::as_str);
+        let need = |k: &str| word(k).ok_or_else(|| anyhow!("Give `{k}`."));
+        let p = self.project()?;
+        match need("op")? {
+            "open" => self.describe(),
+            "read" => {
+                let path = need("path")?;
+                let b = p.read(path)?;
+                Ok(match String::from_utf8(b) {
+                    Ok(text) => json!({ "text": text }),
+                    Err(e) => json!({ "data": b64::encode(e.as_bytes()), "mime": made::sort_of(path).map_or("application/octet-stream", |s| s.1) }),
+                })
+            }
+            "write" => match (word("text"), word("data")) {
+                (Some(t), _) => self.write(&p, need("path")?, t.as_bytes()),
+                (None, Some(d)) => self.write(&p, need("path")?, &b64::decode(d).map_err(|_| anyhow!("`data` isn't base64."))?),
+                _ => bail!("Give `text`, or `data` (base64)."),
+            },
+            "edit" => {
+                let (path, old, new) = (need("path")?, need("old")?, need("new")?);
+                let text = String::from_utf8(p.read(path)?).map_err(|_| anyhow!("{path} isn't text."))?;
+                let all = q.get("all").and_then(Value::as_bool).unwrap_or(false);
+                match if old.is_empty() { 0 } else { text.matches(old).count() } {
+                    0 => bail!("That text isn't in {path}: read it again, and give it exactly as it is there."),
+                    1 => {}
+                    n if !all => bail!("That text is in {path} {n} times: give more of what's around it, or `all`."),
+                    // (A letter for a book, a million times over, isn't even put together.)
+                    n if text.len().saturating_add(n.saturating_mul(new.len())) > 2 * made::MAX_FILE => bail!("{path} would be far too big with that."),
+                    _ => {}
+                }
+                self.write(&p, path, text.replace(old, new).as_bytes())
+            }
+            "remove" => {
+                p.remove(need("path")?)?;
+                self.studio.changed(&format!("Took out {}", need("path")?));
+                Ok(Value::Null)
+            }
+            "rename" => {
+                p.rename(need("path")?, need("to")?)?;
+                self.studio.changed(&format!("Named {} {}", need("path")?, need("to")?));
+                Ok(Value::Null)
+            }
+            "run" => Ok(serde_json::to_value(self.studio.run())?),
+            "look" => {
+                let s = self.studio.look()?;
+                Ok(json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h }))
+            }
+            "press" => {
+                let at = |k: &str| q.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("Give `{k}`, in the picture's pixels."));
+                self.studio.press(at("x")? as i32, at("y")? as i32)?;
+                Ok(Value::Null)
+            }
+            "keys" => self.studio.keys(need("keys")?).map(|()| Value::Null),
+            "ask" => self.studio.ask_plugin(q.get("what").unwrap_or(&Value::Null)),
+            "say" => {
+                self.studio.say(need("text")?);
+                Ok(Value::Null)
+            }
+            "listen" => {
+                if let Some(t) = word("text").filter(|t| !t.trim().is_empty()) {
+                    self.studio.say(t);
+                }
+                let most = q.get("seconds").and_then(Value::as_f64).map_or(LISTEN, |s| Duration::from_secs_f64(s.clamp(0.0, LISTEN.as_secs_f64())));
+                Ok(json!({ "said": self.studio.listen(most) }))
+            }
+            "may_use" => {
+                let list = |k: &str| q.get(k).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+                let (uses, sites) = (list("uses"), list("sites"));
+                let what = match p.sort {
+                    Sort::App => made::What::App,
+                    Sort::Plugin => made::What::Plugin,
+                    Sort::Skin => bail!("A skin doesn't use anything."),
+                };
+                if let Some(u) = uses.iter().find(|u| !made::can_of(u).is_some_and(|c| c.is_for(what))) {
+                    bail!("{u:?} isn't something {} can use.", what.a());
+                }
+                if let Some(s) = sites.iter().find(|s| !made::valid_site(s)) {
+                    bail!("{s:?} isn't a site's name, like \"api.example.com\".");
+                }
+                if uses.is_empty() && sites.is_empty() {
+                    bail!("Say what: `uses`, and `sites` for the internet.");
+                }
+                Ok(json!(match self.studio.may_use(&uses, &sites, word("why").unwrap_or_default(), LISTEN) {
+                    Said::Yes => "yes",
+                    Said::No => "no",
+                    Said::Waiting => "no answer yet",
+                }))
+            }
+            other => bail!("The Studio doesn't know {other:?}."),
+        }
+    }
+}
+
+/// They're gone: off the list, however that came about.
+struct Gone<'a> {
+    inside: &'a Inside,
+    id: u64,
+}
+
+impl Drop for Gone<'_> {
+    fn drop(&mut self) {
+        self.inside.guests.lock().retain(|g| g.id != self.id);
+        self.inside.lines.lock().retain(|l| l.0 != self.id);
+        (self.inside.changed)();
+    }
+}
+
+/// The other side of it: the connector's line to the Studio.
+pub struct Line {
+    out: TcpStream,
+    from: BufReader<TcpStream>,
+    next: u64,
+    /// The project as it was when it came in.
+    pub open: Value,
+    broken: bool,
+}
+
+impl Line {
+    /// Comes in, if the door's open (none: it isn't, or that Pyr is gone).
+    pub fn to(config: &Path, who: &str) -> Option<Line> {
+        let w: Where = serde_json::from_slice(&std::fs::read(file(config)).ok()?).ok()?;
+        let s = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, w.port)), Duration::from_secs(2)).ok()?;
+        s.set_nodelay(true).ok()?;
+        s.set_read_timeout(Some(LISTEN + Duration::from_secs(30))).ok()?;
+        s.set_write_timeout(Some(Duration::from_secs(20))).ok()?;
+        let mut l = Line { out: s.try_clone().ok()?, from: BufReader::new(s), next: 1, open: Value::Null, broken: false };
+        writeln!(l.out, "{}", json!({ "word": w.word, "who": who })).ok()?;
+        l.open = l.hear().ok()?.get("ok")?.clone();
+        Some(l)
+    }
+
+    fn hear(&mut self) -> Result<Value> {
+        let mut line = String::new();
+        if self.from.read_line(&mut line)? == 0 {
+            bail!("The Studio was closed.");
+        }
+        Ok(serde_json::from_str(&line)?)
+    }
+
+    /// Whether there's nobody at the other end any more.
+    pub fn gone(&mut self) -> bool {
+        if !self.broken {
+            // (Nothing's said unasked: anything to be read now is the end of it.)
+            let mut b = [0u8; 1];
+            let quiet = self.out.set_nonblocking(true).and_then(|()| self.out.peek(&mut b));
+            let _ = self.out.set_nonblocking(false);
+            self.broken = !matches!(quiet, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock);
+        }
+        self.broken
+    }
+
+    /// Asks something, and waits for the answer.
+    pub fn ask(&mut self, mut q: Value) -> Result<Value> {
+        let id = self.next;
+        self.next += 1;
+        q["id"] = json!(id);
+        if let Err(e) = writeln!(self.out, "{q}") {
+            self.broken = true;
+            return Err(e).context("The Studio was closed");
+        }
+        loop {
+            let a = match self.hear() {
+                Ok(a) => a,
+                Err(e) => {
+                    self.broken = true;
+                    return Err(e);
+                }
+            };
+            if a.get("id") != Some(&json!(id)) {
+                continue;
+            }
+            return match a.get("err").and_then(Value::as_str) {
+                Some(e) => Err(anyhow!("{e}")),
+                None => Ok(a.get("ok").cloned().unwrap_or(Value::Null)),
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    struct Fake {
+        p: Mutex<Option<Project>>,
+        did: Mutex<Vec<String>>,
+        words: Mutex<mpsc::Receiver<String>>,
+        yes: Said,
+    }
+
+    impl Studio for Fake {
+        fn open(&self) -> Option<Project> {
+            self.p.lock().clone()
+        }
+        fn changed(&self, did: &str) {
+            self.did.lock().push(did.into());
+        }
+        fn run(&self) -> Ran {
+            Ran { running: true, errors: vec!["a is not defined".into()], log: Vec::new() }
+        }
+        fn look(&self) -> Result<Picture> {
+            Ok(Picture { png: vec![1, 2, 3], w: 3, h: 1 })
+        }
+        fn press(&self, x: i32, y: i32) -> Result<()> {
+            self.did.lock().push(format!("pressed {x} {y}"));
+            Ok(())
+        }
+        fn keys(&self, what: &str) -> Result<()> {
+            self.did.lock().push(format!("typed {what}"));
+            Ok(())
+        }
+        fn ask_plugin(&self, _: &Value) -> Result<Value> {
+            bail!("it's an app")
+        }
+        fn say(&self, text: &str) {
+            self.did.lock().push(format!("said {text}"));
+        }
+        fn listen(&self, most: Duration) -> Option<String> {
+            self.words.lock().recv_timeout(most).ok()
+        }
+        fn may_use(&self, uses: &[String], sites: &[String], why: &str, _: Duration) -> Said {
+            self.did.lock().push(format!("asked for {uses:?} {sites:?}: {why}"));
+            self.yes
+        }
+    }
+
+    fn there(what: &str) -> (PathBuf, Arc<Fake>, mpsc::Sender<String>) {
+        let c = std::env::temp_dir().join(format!("pyr-door-{what}-{}-{}", std::process::id(), pyr_proto::now_ms()));
+        std::fs::create_dir_all(&c).unwrap();
+        let p = crate::studio::start(&c, Sort::App, "Trivia Night", "Blue").unwrap();
+        crate::studio::start(&c, Sort::App, "Another", "Blue").unwrap();
+        let (tx, rx) = mpsc::channel();
+        (c, Arc::new(Fake { p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No }), tx)
+    }
+
+    fn soon(what: &str, mut f: impl FnMut() -> bool) {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "{what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// An AI that comes in works on the project that's open, and it's seen to be there while it is.
+    #[test]
+    fn an_ai_works_on_what_is_open() {
+        let (c, f, say) = there("work");
+        assert!(Line::to(&c, "Claude").is_none(), "there's no door yet");
+        let door = Door::open(&c, f.clone(), || {}).unwrap();
+        let mut l = Line::to(&c, "Claude").unwrap();
+        assert_eq!((l.open["name"].as_str(), l.open["kind"].as_str()), (Some("Trivia Night"), Some("app")));
+        soon("it's on the list", || door.guests().iter().any(|g| g.who == "Claude"));
+        l.ask(json!({ "op": "write", "path": "game.js", "text": "let a = 1\nlet b = 1\n" })).unwrap();
+        assert!(l.ask(json!({ "op": "edit", "path": "game.js", "old": " = 1", "new": " = 2" })).unwrap_err().to_string().contains("2 times"));
+        l.ask(json!({ "op": "edit", "path": "game.js", "old": "let b = 1", "new": "let b = 2" })).unwrap();
+        assert_eq!(l.ask(json!({ "op": "read", "path": "game.js" })).unwrap()["text"], "let a = 1\nlet b = 2\n");
+        l.ask(json!({ "op": "write", "path": "art/dot.gif", "data": b64::encode(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b") })).unwrap();
+        assert_eq!(l.ask(json!({ "op": "read", "path": "art/dot.gif" })).unwrap()["mime"], "image/gif");
+        assert_eq!(l.ask(json!({ "op": "run" })).unwrap()["errors"][0], "a is not defined");
+        assert_eq!(l.ask(json!({ "op": "look" })).unwrap()["w"], 3);
+        l.ask(json!({ "op": "press", "x": 10, "y": 20.6 })).unwrap();
+        l.ask(json!({ "op": "say", "text": "Made it." })).unwrap();
+        // What the person types comes to it while it listens; and nothing's lost that was typed a moment before.
+        say.send("make the timer glow".into()).unwrap();
+        assert_eq!(l.ask(json!({ "op": "listen", "seconds": 5 })).unwrap()["said"], "make the timer glow");
+        assert_eq!(l.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap()["said"], Value::Null);
+        assert_eq!(*f.did.lock(), ["Made game.js", "Changed game.js", "Made art/dot.gif", "pressed 10 20", "said Made it."]);
+        drop(l);
+        soon("it's off the list", || door.guests().is_empty());
+        // Nothing open: nothing to work on. And the door shut: nobody's on the line, and its file is gone.
+        let mut l = Line::to(&c, "Claude").unwrap();
+        *f.p.lock() = None;
+        assert!(l.ask(json!({ "op": "open" })).unwrap_err().to_string().contains("No project is open"));
+        drop(door);
+        assert!(l.ask(json!({ "op": "open" })).is_err() && !file(&c).exists() && Line::to(&c, "Claude").is_none());
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// It can't get at another project or anything else on the PC, nor give the app something it may use.
+    #[test]
+    fn it_gets_at_nothing_else() {
+        let (c, f, _say) = there("else");
+        std::fs::write(c.join("identity.key"), "secret").unwrap();
+        let _door = Door::open(&c, f.clone(), || {}).unwrap();
+        let mut l = Line::to(&c, "Claude").unwrap();
+        for path in ["../another/index.html", "../../identity.key", "/etc/passwd", "C:\\Windows\\win.ini", "../trivia-night.json", "../door.json"] {
+            for q in [json!({ "op": "read", "path": path }), json!({ "op": "write", "path": path, "text": "x" }), json!({ "op": "remove", "path": path }), json!({ "op": "rename", "path": "index.html", "to": path })] {
+                assert!(l.ask(q.clone()).is_err(), "{q}");
+            }
+        }
+        assert_eq!(std::fs::read(c.join("identity.key")).unwrap(), b"secret");
+        let with = |uses: &str| format!(r#"{{ "name": "Trivia Night", "version": "1.1", "summary": "Quick.", "uses": [{uses}] }}"#);
+        let e = l.ask(json!({ "op": "write", "path": "app.json", "text": with(r#""saves", "internet""#) })).unwrap_err().to_string();
+        assert!(e.contains("Ask for internet first"), "{e}");
+        l.ask(json!({ "op": "write", "path": "app.json", "text": with(r#""saves""#) })).unwrap();
+        assert!(l.ask(json!({ "op": "edit", "path": "app.json", "old": r#""saves""#, "new": r#""saves", "chat""# })).is_err());
+        // (Nor by another name for the same file: on Windows these are.)
+        for path in ["App.json", "APP.JSON", "app.json.", "app.json/", "app.json::$DATA"] {
+            assert!(l.ask(json!({ "op": "write", "path": path, "text": with(r#""saves", "internet""#) })).is_err(), "{path}");
+            assert!(l.ask(json!({ "op": "rename", "path": "index.html", "to": path })).is_err(), "{path}");
+        }
+        assert!(!String::from_utf8(f.p.lock().as_ref().unwrap().read("app.json").unwrap()).unwrap().contains("internet"));
+        l.ask(json!({ "op": "write", "path": "a.txt", "text": "a".repeat(1_000_000) })).unwrap();
+        assert!(l.ask(json!({ "op": "edit", "path": "a.txt", "old": "a", "new": "b".repeat(1_000_000), "all": true })).unwrap_err().to_string().contains("far too big"));
+        assert_eq!(l.ask(json!({ "op": "may_use", "uses": ["internet"], "sites": ["api.rain.org"], "why": "for the weather" })).unwrap(), "no");
+        assert!(l.ask(json!({ "op": "may_use", "uses": ["pings"] })).unwrap_err().to_string().contains("isn't something an app can use"));
+        assert!(l.ask(json!({ "op": "may_use", "sites": ["127.0.0.1"] })).is_err());
+        assert!(f.did.lock().contains(&r#"asked for ["internet"] ["api.rain.org"]: for the weather"#.to_string()));
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// Whoever hasn't the word is shown the way out, a web page that tries included.
+    #[test]
+    fn nobody_without_the_word() {
+        let (c, f, _say) = there("word");
+        let door = Door::open(&c, f, || {}).unwrap();
+        for first in ["{\"word\":\"\"}\n".to_string(), format!("{{\"word\":\"{}\"}}\n", "0".repeat(48)), "GET / HTTP/1.1\r\n\r\n".into(), "\n".into()] {
+            let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, door.port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.write_all(first.as_bytes()).unwrap();
+            let mut got = Vec::new();
+            let _ = s.read_to_end(&mut got);
+            assert!(got.is_empty(), "{first:?} was answered: {}", String::from_utf8_lossy(&got));
+        }
+        assert!(door.guests().is_empty());
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(file(&c)).unwrap().permissions()) & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(c);
+    }
+}

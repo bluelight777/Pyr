@@ -1,0 +1,110 @@
+# Making things in Pyr's Studio
+
+The Studio (Library → Studio) makes three things: an **app** you open, a **plugin** that changes how Pyr works, and a
+**skin** that changes how it looks. All of it happens in Pyr. There's nothing to download and nothing to build: save, and
+it runs right there.
+
+You can write it yourself, or say what you want to an AI of your own (Claude, or any other that speaks MCP): press
+**Connect** in the Studio. It can touch the project that's open, and nothing else.
+
+## An app
+
+A folder with these, and whatever else it needs (scripts, styles, pictures, sounds, fonts: 20 MB in all):
+
+- `app.json`: what it is.
+- `index.html`: where it starts. An ordinary page, in one file or several.
+
+```json
+{ "name": "Trivia Night", "version": "1.0", "summary": "Ten quick questions for a call.", "author": "Blue",
+  "kind": "game", "uses": ["call", "together", "saves", "sound"], "icon": "icon.png", "cover": "cover.webp" }
+```
+
+It runs in a page of its own inside Pyr. It can't see your files, your messages or the internet; what it can use, it says in
+`uses`, and gets as `pyr`:
+
+| `uses` | What it gets |
+|---|---|
+| (nothing) | `pyr.me` `{ id, name }`, `pyr.theme` (the colors of the skin you wear, below), `pyr.toast("Saved")` |
+| `call` | `pyr.call`: who's in the call with you, `[{ id, name, talking }]`; `pyr.on("call", people => …)` when that changes |
+| `together` | the same app open on the others' Pyrs, below |
+| `saves` | `pyr.saved`: an object of its own that's kept on this PC. Change it and it's saved (1 MB) |
+| `chat` | `pyr.say("text")`: writes in the channel you have open, as you, right after you've pressed something |
+| `sound` | it may play sounds |
+| `internet` | the sites it names in `sites`, `["api.example.com"]`, and no others |
+
+The skin's colors are there for its styles too, and change with it: `var(--main)` (behind everything), `--side`, `--card`,
+`--card-over`, `--line`, `--text`, `--body`, `--muted`, `--ember` (what's to be pressed), `--on-ember` (what's written on that),
+`--good` and `--bad`.
+
+### Playing together
+
+Everyone in the call who has the app open is in it together:
+
+```js
+pyr.together.people                       // [{ id, name }], you first
+pyr.on('people', people => …)             // someone opened it, or left
+pyr.together.send({ answer: 2 })          // to the others (up to 4 KB, 20 a second)
+pyr.together.send({ card: 7 }, person.id) // to one of them
+pyr.on('heard', (data, from) => …)
+pyr.together.host                         // the one who's had it open longest: let them deal, count and decide
+```
+
+There's no server of its own behind it: one of you decides (the `host`), and tells the rest. When the host leaves, the next
+one is it: send everything they'd need to go on, now and then.
+
+## A plugin
+
+- `plugin.json`: what it is, as an app's, with `"panel": "side"`, `"channels"` or `"window"` if it has one.
+- `main.js`: a script that says what it adds. It isn't a page: there's no `document`, no timers and nothing that waits.
+  Pyr asks, it answers.
+
+```js
+pyr.command('roll', 'Rolls dice: /roll 2d6', args => `🎲 ${1 + Math.floor(Math.random() * 6)}`)
+
+pyr.button('poll', { icon: 'poll', tip: 'Start a poll' }, () => [
+  pyr.heading('New poll'),
+  pyr.input('question', 'Ask something'),
+  pyr.input('answers', 'Friday, Saturday'),
+  pyr.action('post', 'Post it'),
+])
+pyr.on('post', (_, { question, answers }) => {
+  pyr.say(`**${question}**\n` + answers.split(',').map((a, i) => `${i + 1}️⃣ ${a.trim()}`).join('\n'))
+  pyr.close()
+})
+```
+
+| `uses` | What it gets |
+|---|---|
+| (nothing) | `pyr.me` `{ name }`, `pyr.server` and `pyr.channel` (their names), `pyr.now`, `pyr.toast("…")` |
+| `commands` | `pyr.command(name, help, args => …)`: what it returns is sent as your message |
+| `button` | `pyr.button(name, { icon, tip }, () => widgets)`: a button by the message box, and what opens from it |
+| `menu` | `pyr.menu(name, words, message => widgets)`: in a message's menu. It sees that message: `{ id, from, text, at }` |
+| `panel` | `pyr.panel("side", () => widgets)`: drawn again whenever something in it is pressed, or a timer rings |
+| `chat` | `pyr.say("text")`: writes as you, right after you've pressed something in it. `pyr.say("text", { react: ["1️⃣", "2️⃣"] })` puts those emoji under it, for everyone to press |
+| `pings` | `pyr.on("ping", p => …)`: `p` is `{ from, server, channel, mention }`; `pyr.hold()` keeps that one quiet. `pyr.ping("text")` makes one |
+| `messages` | `pyr.on("message", m => …)`: each message in the channel you have open, as it comes |
+| `saves` | `pyr.saved`, kept on this PC (64 KB) |
+
+`pyr.at(time, "name", carry)` and `pyr.after(seconds, "name", carry)` ring later, also if Pyr was closed in between:
+`pyr.on("name", carry => …)` hears it. `pyr.cancel("name")` takes it back. `new Date(pyr.now)` is this PC's own time of day.
+
+`pyr.open("window")` opens its window, if its panel is one. `pyr.close()` closes what's open of it.
+
+What it can draw: `pyr.heading`, `pyr.text`, `pyr.dim`, `pyr.row(…)`, `pyr.divider()`, `pyr.action(name, label)`,
+`pyr.input(name, hint)`, `pyr.choice(name, ["A", "B"], value)`, `pyr.toggle(name, label, on)`, `pyr.bar(label, value, most)`.
+`pyr.on(name, (value, all) => …)` hears each one, with what's in every box and switch in `all`, and what it returns is drawn in
+place of what was there. `pyr.on("*", (value, all, name) => …)` hears those that nothing else does: names made up as it draws.
+A name is letters, digits and dashes.
+
+## What makes a good one
+
+- One thing, done well. It works the moment it's opened, with nothing to set up.
+- It fits the skin: use `pyr.theme`'s colors, or bring a look of its own that's good to look at.
+- It says what's going on: who it's waiting for, what a press will do, what went wrong.
+- An app works at 640 × 400 and at full screen, with a mouse and with the keyboard.
+- Ask for no more than it needs. Everything in `uses` is shown to whoever gets it, and read when it's looked over.
+
+## Trying it, and sending it in
+
+It runs beside the code as you go. **Try it with friends** hands it to people you pick, to run on their Pyr once they've said
+yes. **Publish** sends it to Firelit Games, who read it before it's in the Library; a new version later goes the same way.

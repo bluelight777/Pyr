@@ -31,8 +31,9 @@ use wayland_server::protocol::wl_compositor::{self, WlCompositor};
 use wayland_server::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_server::protocol::wl_data_device_manager::{self, WlDataDeviceManager};
 use wayland_server::protocol::wl_data_source::{self, WlDataSource};
+use wayland_server::protocol::wl_keyboard::{KeymapFormat, KeyState, WlKeyboard};
 use wayland_server::protocol::wl_output::{self, WlOutput};
-use wayland_server::protocol::wl_pointer::{self, ButtonState, WlPointer};
+use wayland_server::protocol::wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer};
 use wayland_server::protocol::wl_region::{self, WlRegion};
 use wayland_server::protocol::wl_seat::{self, Capability, WlSeat};
 use wayland_server::protocol::wl_shm::{self, Format, WlShm};
@@ -41,6 +42,8 @@ use wayland_server::protocol::wl_subcompositor::{self, WlSubcompositor};
 use wayland_server::protocol::wl_subsurface::{self, WlSubsurface};
 use wayland_server::protocol::wl_surface::{self, WlSurface};
 use wayland_server::{Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource};
+
+use super::keys::{PLACES, Place};
 
 /// As often as the screen's drawn, at most: a program draws its next picture once it hears its last one was.
 const EACH: Duration = Duration::from_micros(16_400);
@@ -73,6 +76,8 @@ pub enum Hand {
     Move,
     Down,
     Up,
+    /// The right button.
+    Right(bool),
     Leave,
 }
 
@@ -93,6 +98,13 @@ struct State {
     pointers: Vec<WlPointer>,
     /// The pointer's on its window.
     on: bool,
+    /// It has a keyboard too (an app does; YouTube's page is steered by Pyr).
+    typed: bool,
+    keyboards: Vec<WlKeyboard>,
+    /// The keyboard's its window's now.
+    writes: bool,
+    /// A key that writes something else than on an English keyboard: where it is, and what (`keymap`).
+    odd: Option<(u8, char)>,
     /// Told once what it drew is on the screen.
     waiting: Vec<WlCallback>,
     /// Memory of pictures gone by, the latest first, for the next ones. (Asked for anew sixty times a second, eight
@@ -184,8 +196,8 @@ impl ClientData for Alone {
 }
 
 impl Screen {
-    /// The screen, and the program's end of the socket.
-    pub fn new(w: u32, h: u32) -> std::io::Result<(Self, UnixStream)> {
+    /// The screen, and the program's end of the socket. (`typed`: with a keyboard.)
+    pub fn new(w: u32, h: u32, typed: bool) -> std::io::Result<(Self, UnixStream)> {
         let display: Display<State> = Display::new().map_err(std::io::Error::other)?;
         let mut d = display.handle();
         d.create_global::<State, WlCompositor, ()>(4, ());
@@ -209,6 +221,10 @@ impl Screen {
             others: Vec::new(),
             pointers: Vec::new(),
             on: false,
+            typed,
+            keyboards: Vec::new(),
+            writes: false,
+            odd: None,
             waiting: Vec::new(),
             spare: Vec::new(),
             drawn: Instant::now(),
@@ -264,6 +280,29 @@ impl Screen {
         self.state.hand(what, x, y);
     }
 
+    /// The wheel, in notches: across to the right, and down.
+    pub fn wheel(&mut self, across: f64, down: f64, x: f64, y: f64) {
+        self.state.hand(Hand::Move, x, y);
+        let now = self.state.now();
+        for p in self.state.pointers.iter().filter(|p| p.is_alive()) {
+            p.axis_source(AxisSource::Wheel);
+            for (by, axis) in [(down, Axis::VerticalScroll), (across, Axis::HorizontalScroll)] {
+                if by != 0.0 {
+                    // (A notch is this much, everywhere.)
+                    p.axis_discrete(axis, by.signum() as i32 * by.abs().ceil() as i32);
+                    p.axis(now, axis, by * 15.0);
+                }
+            }
+            p.frame();
+        }
+    }
+
+    /// A key pressed or let go of: where it is, what it writes there (an English keyboard's own sign, or another's), and
+    /// what's held with it (Alt 1, Ctrl 2, Shift 8).
+    pub fn key(&mut self, at: &'static Place, writes: Option<char>, down: bool, with: u32) {
+        self.state.key(at, writes, down, with);
+    }
+
     /// Closes the windows it opened after its first.
     pub fn close_others(&mut self) {
         self.state.others.drain(..).for_each(|t| t.close());
@@ -305,12 +344,37 @@ impl State {
                 Hand::Move => p.motion(now, x, y),
                 Hand::Down => p.button(b, now, 0x110, ButtonState::Pressed),
                 Hand::Up => p.button(b, now, 0x110, ButtonState::Released),
+                Hand::Right(down) => p.button(b, now, 0x111, if down { ButtonState::Pressed } else { ButtonState::Released }),
                 Hand::Leave if self.on => p.leave(a, &surface),
                 Hand::Leave => {}
             }
             p.frame();
         }
         self.on = what != Hand::Leave;
+    }
+
+    fn key(&mut self, at: &'static Place, writes: Option<char>, down: bool, with: u32) {
+        let Some(surface) = self.window.as_ref().map(|w| w.surface.clone()) else { return };
+        let own = if with & 8 != 0 { at.shifted } else { at.plain };
+        let odd = writes.filter(|c| down && *c != own && at.plain != '\0').map(|c| (at.linux, c));
+        let (now, enters) = (self.now(), !std::mem::replace(&mut self.writes, true));
+        let anew = down && odd.is_some() && odd != self.odd;
+        if anew {
+            self.odd = odd;
+        }
+        let (a, b, c) = (self.next(), self.next(), self.next());
+        self.keyboards.retain(WlKeyboard::is_alive);
+        for k in &self.keyboards {
+            if anew {
+                tell_keymap(k, self.odd);
+            }
+            if enters {
+                k.enter(a, &surface, Vec::new());
+            }
+            // (As the map below has them: Shift the first, Ctrl the third, Alt the fourth.)
+            k.modifiers(b, (with >> 3 & 1) | (with >> 1 & 1) << 2 | (with & 1) << 3, 0, 0, 0);
+            k.key(c, now, u32::from(at.linux), if down { KeyState::Pressed } else { KeyState::Released });
+        }
     }
 
     /// What's on the screen.
@@ -438,8 +502,61 @@ impl GlobalDispatch<WlOutput, ()> for State {
 }
 
 impl GlobalDispatch<WlSeat, ()> for State {
-    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlSeat>, _: &(), init: &mut DataInit<'_, Self>) {
-        init.init(new, ()).capabilities(Capability::Pointer);
+    fn bind(s: &mut Self, _: &DisplayHandle, _: &Client, new: New<WlSeat>, _: &(), init: &mut DataInit<'_, Self>) {
+        init.init(new, ()).capabilities(if s.typed { Capability::Pointer | Capability::Keyboard } else { Capability::Pointer });
+    }
+}
+
+/// The keyboard's map, as every Linux desktop writes one (XKB): an English one, and `odd`, a key that writes something
+/// else just now. So a program's told what was written, whatever keyboard it was written on, and where the key is.
+fn keymap(odd: Option<(u8, char)>) -> String {
+    use std::fmt::Write;
+    let (mut codes, mut signs) = (String::new(), String::new());
+    for p in PLACES {
+        let n = p.linux;
+        let _ = write!(codes, "<K{n}> = {}; ", n + 8);
+        let _ = match (p.plain, odd.filter(|o| o.0 == n)) {
+            ('\0', _) => {
+                let name = match p.name {
+                    "Backspace" => "BackSpace",
+                    "Enter" => "Return",
+                    "Control" => "Control_L",
+                    "Shift" => "Shift_L",
+                    "Alt" => "Alt_L",
+                    "PageUp" => "Prior",
+                    "PageDown" => "Next",
+                    other => other.strip_prefix("Arrow").unwrap_or(other),
+                };
+                write!(signs, "key <K{n}> {{ [ {name} ] }}; ")
+            }
+            (_, Some((_, c))) => write!(signs, "key <K{n}> {{ type= \"TWO_LEVEL\", [ U{0:04X}, U{0:04X} ] }}; ", c as u32),
+            (a, None) => write!(signs, "key <K{n}> {{ type= \"TWO_LEVEL\", [ U{:04X}, U{:04X} ] }}; ", a as u32, p.shifted as u32),
+        };
+    }
+    format!(
+        "xkb_keymap {{\nxkb_keycodes \"pyr\" {{ minimum = 8; maximum = 255; {codes}}};\n\
+         xkb_types \"pyr\" {{ type \"ONE_LEVEL\" {{ modifiers= none; level_name[Level1]= \"Any\"; }}; \
+         type \"TWO_LEVEL\" {{ modifiers= Shift; map[Shift]= Level2; level_name[Level1]= \"Base\"; level_name[Level2]= \"Shift\"; }}; }};\n\
+         xkb_compatibility \"pyr\" {{ interpret Any+AnyOf(all) {{ action= SetMods(modifiers=modMapMods,clearLocks); }}; }};\n\
+         xkb_symbols \"pyr\" {{ name[Group1]= \"English\"; {signs}\n\
+         modifier_map Shift {{ <K42> }}; modifier_map Control {{ <K29> }}; modifier_map Mod1 {{ <K56> }}; }};\n}};\n"
+    )
+}
+
+/// Hands a program the keyboard's map, in memory it can read.
+fn tell_keymap(k: &WlKeyboard, odd: Option<(u8, char)>) {
+    let mut map = keymap(odd).into_bytes();
+    map.push(0);
+    // SAFETY: a new file in memory alone, ours till it's let go of here (the program has it by then).
+    let file = unsafe {
+        let fd = libc::memfd_create(c"pyr-keymap".as_ptr(), libc::MFD_CLOEXEC);
+        if fd < 0 {
+            return;
+        }
+        <File as std::os::fd::FromRawFd>::from_raw_fd(fd)
+    };
+    if file.write_all_at(&map, 0).is_ok() {
+        k.keymap(KeymapFormat::XkbV1, std::os::fd::AsFd::as_fd(&file), map.len() as u32);
     }
 }
 
@@ -628,12 +745,29 @@ impl Dispatch<ZxdgToplevelDecorationV1, ()> for State {
 
 impl Dispatch<WlSeat, ()> for State {
     fn request(s: &mut Self, _: &Client, _: &WlSeat, r: wl_seat::Request, _: &(), _: &DisplayHandle, init: Init) {
-        if let wl_seat::Request::GetPointer { id } = r {
-            s.pointers.retain(WlPointer::is_alive);
-            s.pointers.push(init.init(id, ()));
-            s.on = false;
+        match r {
+            wl_seat::Request::GetPointer { id } => {
+                s.pointers.retain(WlPointer::is_alive);
+                s.pointers.push(init.init(id, ()));
+                s.on = false;
+            }
+            wl_seat::Request::GetKeyboard { id } => {
+                let k = init.init(id, ());
+                tell_keymap(&k, s.odd);
+                if k.version() >= 4 {
+                    // (A key that's held says so itself: it isn't pressed over and over from here.)
+                    k.repeat_info(30, 450);
+                }
+                s.keyboards.push(k);
+                s.writes = false;
+            }
+            _ => {}
         }
     }
+}
+
+impl Dispatch<WlKeyboard, ()> for State {
+    fn request(_: &mut Self, _: &Client, _: &WlKeyboard, _: wayland_server::protocol::wl_keyboard::Request, _: &(), _: &DisplayHandle, _: Init) {}
 }
 
 impl Dispatch<WlPointer, ()> for State {
@@ -898,7 +1032,7 @@ mod tests {
     /// another window of its is only told of; and whatever's wrong with what it draws, there's just no picture of it.
     #[test]
     fn a_programs_window_is_seen_and_told_of_the_mouse() {
-        let (mut screen, its) = Screen::new(6, 4).unwrap();
+        let (mut screen, its) = Screen::new(6, 4, false).unwrap();
         let (go_to, go) = mpsc::channel();
         let (say, said) = mpsc::channel();
         let its = std::thread::spawn(move || program(its, &go, &say));

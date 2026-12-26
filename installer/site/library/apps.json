@@ -297,5 +297,31 @@
       "review": "Made for Prog with Claude, and approved by Firelit Games. Its fonts, Liberation Sans, are under the SIL Open Font License (in fonts/OFL.txt).",
       "dir": "fdis/1.0"
     }
+  ],
+  "made": [
+    {
+      "id": "trivia-night",
+      "description": "Open it in a call, and everyone who has it open is in the same game: the same question at the same moment, fifteen seconds to answer it, points for being right and a few more for being quick. Pick a topic and five, ten or twenty questions. On your own, you play against your best.",
+      "review": "Made by Firelit Games in Pyr's own Studio.",
+      "dir": "trivia-night/1.0"
+    },
+    {
+      "id": "polls",
+      "description": "Press the poll button by the message box, or type /poll Game night? | Friday | Saturday. The question goes in the chat with a number to press for each answer, so everyone can vote, whether they have this or not.",
+      "review": "Made by Firelit Games in Pyr's own Studio.",
+      "dir": "polls/1.0"
+    },
+    {
+      "id": "remind-me",
+      "description": "Right-click a message and choose Remind me, and it comes back to you as a ping when you said. Or type /remind 20 take the pizza out. What's set is kept when Pyr is closed, and rings as it's next opened if it came due meanwhile.",
+      "review": "Made by Firelit Games in Pyr's own Studio.",
+      "dir": "remind-me/1.0"
+    },
+    {
+      "id": "quiet-hours",
+      "description": "Between two times of day you choose, messages make no sound. They're there all the same, calls ring as ever, and mentions and direct messages can still get through if you want. /quiet opens it.",
+      "review": "Made by Firelit Games in Pyr's own Studio.",
+      "dir": "quiet-hours/1.0"
+    }
   ]
 }

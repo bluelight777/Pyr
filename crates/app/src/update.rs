@@ -469,7 +469,7 @@ fn check(dir: &Path) -> Result<Option<Manifest>, Check> {
 
 /// The key a release has to be signed with. (Development builds: `PYR_DEV_RELEASE_KEY` stands in for it, to
 /// try updates from a website of one's own, `PYR_UPDATE_URL`. Never in release builds.)
-fn release_key() -> String {
+pub(crate) fn release_key() -> String {
     #[cfg(debug_assertions)]
     if let Some(k) = pyr_proto::env_var("DEV_RELEASE_KEY").filter(|k| !k.is_empty()) {
         return k;

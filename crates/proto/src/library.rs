@@ -18,6 +18,9 @@
 //! And **skins** ([`crate::skin`]): colors, a picture, fonts and sounds, no code at all. They're
 //! listed apart (`skins`), so Pyr from before skins reads the list as it always has.
 //!
+//! And what's **made in the Studio** ([`crate::made`], Pyr 0.17.0): apps (a page) and plugins (a
+//! script), each run sealed off from the PC. Listed apart too (`made`), for the same reason.
+//!
 //! **The Library Keeper** (Pyr 0.9, `index3.json`): new versions of what's already listed are
 //! checked, built and reviewed by a service on pyr.gg, which signs the list with a key of its
 //! own. That key counts only with a certificate ([`KeeperCert`]) signed by the release key,
@@ -30,6 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::b64;
 use crate::crypto::{self, Identity};
+use crate::made::{self, Manifest, What};
 
 /// Signed lists start with this (a release manifest's signature can't pass for a list's).
 const CONTEXT: &[u8] = b"ingle plugin library v1\n";
@@ -301,6 +305,98 @@ impl SkinEntry {
     }
 }
 
+/// An app or a plugin made in the Studio ([`crate::made`], Pyr 0.17.0): its folder's files, each by where it goes in it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct MadeEntry {
+    pub id: String,
+    pub what: What,
+    /// What's in its `app.json` or `plugin.json` (one of `files`): its name, what it uses... Said here too, so whoever's
+    /// about to get it reads it first; one whose file says something else isn't put on anyone's PC.
+    pub manifest: Manifest,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    pub files: Vec<File>,
+    /// What reviewing it found worth knowing (shown with it).
+    #[serde(default)]
+    pub review: String,
+    /// When this version was listed (Unix seconds).
+    #[serde(default)]
+    pub updated: i64,
+    /// The oldest Pyr that can run it (empty: any that knows these).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub needs: String,
+}
+
+impl MadeEntry {
+    pub fn name(&self) -> &str {
+        self.manifest.name.trim()
+    }
+
+    pub fn version(&self) -> &str {
+        self.manifest.version.trim()
+    }
+
+    pub fn size(&self) -> u64 {
+        self.files.iter().map(|f| f.size).sum()
+    }
+
+    pub fn fits(&self, version: &str) -> bool {
+        self.needs.is_empty() || !crate::release::newer(&self.needs, version)
+    }
+
+    /// Its icon, or its cover, of its own files.
+    pub fn picture(&self, path: &str) -> Option<&File> {
+        self.files.iter().find(|f| !path.is_empty() && f.path == path)
+    }
+
+    /// Everything a list entry must get right before the app will touch it. (What's in its files is looked at once they're
+    /// here: [`made::check`].)
+    pub fn check(&self) -> Result<(), String> {
+        if !valid_id(&self.id) {
+            return Err(format!("bad app id {:?}", self.id));
+        }
+        if self.name().is_empty() || self.name().chars().count() > 60 {
+            return Err(format!("{}: bad name", self.id));
+        }
+        let v = self.version();
+        if v.is_empty() || v.len() > 20 || !v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')) {
+            return Err(format!("{}: bad version", self.id));
+        }
+        let (most, count) = self.what.most();
+        if self.files.len() > count || self.size() > most as u64 {
+            return Err(format!("{}: too big", self.id));
+        }
+        for needed in [self.what.manifest(), self.what.starts_with()] {
+            if !self.files.iter().any(|f| f.path == needed) {
+                return Err(format!("{}: no {needed}", self.id));
+            }
+        }
+        let mut paths = std::collections::HashSet::new();
+        for f in &self.files {
+            if !valid_path(&f.path) || made::sort_of(&f.path).is_none() || !paths.insert(f.path.to_ascii_lowercase()) {
+                return Err(format!("{}: bad file path {:?}", self.id, f.path));
+            }
+            if f.sha256.len() != 64 || !f.sha256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+                return Err(format!("{}: bad SHA-256 for {}", self.id, f.path));
+            }
+            if f.url.is_empty() || f.url.contains("..") {
+                return Err(format!("{}: bad address for {}", self.id, f.path));
+            }
+            if f.size as usize > made::MAX_FILE {
+                return Err(format!("{}: {} is too big", self.id, f.path));
+            }
+        }
+        // (One that says it uses something no Pyr of this version knows isn't for it; `needs` says so where it's kept.)
+        if let Some(u) = self.manifest.uses.iter().find(|u| !made::can_of(u).is_some_and(|c| c.is_for(self.what))) {
+            return Err(format!("{}: it uses {u:?}", self.id));
+        }
+        if self.manifest.sites.iter().any(|s| !made::valid_site(s)) || (!self.manifest.sites.is_empty() && !self.manifest.uses("internet")) {
+            return Err(format!("{}: bad sites", self.id));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Library {
     /// When it was signed, and when it stops counting (Unix seconds).
@@ -310,6 +406,9 @@ pub struct Library {
     /// Skins (Pyr 0.7.5 and later).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skins: Vec<SkinEntry>,
+    /// Apps and plugins made in the Studio (Pyr 0.17.0 and later).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<MadeEntry>,
 }
 
 impl Library {
@@ -330,6 +429,10 @@ impl Library {
 
     pub fn find_skin(&self, id: &str) -> Option<&SkinEntry> {
         self.skins.iter().find(|s| s.id == id)
+    }
+
+    pub fn find_made(&self, id: &str) -> Option<&MadeEntry> {
+        self.made.iter().find(|m| m.id == id)
     }
 }
 
@@ -410,6 +513,9 @@ pub fn open(signed_json: &str, key: &str) -> Result<Library, String> {
     lib.skins.retain(|s| s.fits(env!("CARGO_PKG_VERSION")));
     let mut seen = std::collections::HashSet::new();
     lib.skins.retain(|s| seen.insert(s.id.clone()));
+    // (And of what's made in the Studio. One this Pyr couldn't make out goes here: the Keeper keeps it, for those that can.)
+    let mut seen: std::collections::HashSet<String> = lib.plugins.iter().map(|p| p.id.clone()).collect();
+    lib.made.retain(|m| m.fits(env!("CARGO_PKG_VERSION")) && m.check().is_ok() && seen.insert(m.id.clone()));
     Ok(lib)
 }
 
@@ -442,6 +548,8 @@ pub fn open_whole(signed_json: &str, key: &str) -> Result<Library, String> {
     lib.skins.retain(|s| s.check().is_ok());
     let mut seen = std::collections::HashSet::new();
     lib.skins.retain(|s| seen.insert((s.id.clone(), s.version.clone())));
+    let mut seen = std::collections::HashSet::new();
+    lib.made.retain(|m| valid_id(&m.id) && seen.insert((m.id.clone(), m.version().to_string())));
     Ok(lib)
 }
 
@@ -513,6 +621,62 @@ mod tests {
         assert!(back.fresh(150, 100).is_ok());
         assert!(back.fresh(250, 0).is_err());
         assert!(back.fresh(150, 101).is_err());
+    }
+
+    fn made(id: &str, version: &str) -> MadeEntry {
+        MadeEntry {
+            id: id.into(),
+            what: What::App,
+            manifest: Manifest { name: "Trivia Night".into(), version: version.into(), uses: vec!["call".into(), "saves".into()], ..Default::default() },
+            description: String::new(),
+            files: vec![file("app.json"), file("index.html"), file("art/logo.svg")],
+            review: String::new(),
+            updated: 0,
+            needs: String::new(),
+        }
+    }
+
+    /// What's made in the Studio is in the list beside the rest: only what this Pyr can run, each once, and none that asks
+    /// for something it doesn't know or has a file it couldn't. A Pyr from before reads the list as it always has.
+    #[test]
+    fn whats_made_in_the_studio_is_listed_apart() {
+        let key = Identity::generate();
+        let odd = |what: &dyn Fn(&mut MadeEntry)| {
+            let mut m = made("odd", "1.0");
+            what(&mut m);
+            m
+        };
+        let newer = MadeEntry { needs: "99.0.0".into(), ..made("trivia-night", "3.0") };
+        let lib = Library {
+            issued: 100,
+            expires: 200,
+            plugins: vec![entry()],
+            made: vec![
+                newer.clone(),
+                made("trivia-night", "2.0"),
+                made("trivia-night", "1.0"),
+                made("chimbrowser", "1.0"),
+                odd(&|m| m.manifest.uses.push("files".into())),
+                odd(&|m| m.manifest.uses.push("commands".into())),
+                odd(&|m| m.manifest.sites.push("a.org".into())),
+                odd(&|m| m.files.push(file("run.exe"))),
+                odd(&|m| m.files.push(file("INDEX.html"))),
+                odd(&|m| m.files.retain(|f| f.path != "index.html")),
+                odd(&|m| m.files[1].size = made::MAX_FILE as u64 + 1),
+                odd(&|m| m.what = What::Plugin),
+            ],
+            ..Default::default()
+        };
+        let signed = serde_json::to_string(&sign(&key, &lib)).unwrap();
+        let back = open(&signed, &key.user_id()).unwrap();
+        assert_eq!(back.made, [made("trivia-night", "2.0")], "one newer Pyrs have, two versions, a name that's taken, and what isn't right");
+        assert_eq!((back.plugins.len(), back.find_made("trivia-night").map(|m| m.version())), (1, Some("2.0")));
+        // Whoever passes the list on keeps what's for others.
+        let whole = open_whole(&signed, &key.user_id()).unwrap();
+        assert!(whole.made.contains(&newer) && whole.made.contains(&made("trivia-night", "2.0")) && whole.made.contains(&made("trivia-night", "1.0")));
+        // The list as it was before there were any is written as it was.
+        let none = serde_json::to_string(&Library { issued: 1, expires: 2, ..Default::default() }).unwrap();
+        assert_eq!(none, r#"{"issued":1,"expires":2,"plugins":[]}"#);
     }
 
     #[test]
@@ -616,7 +780,7 @@ mod tests {
         let mut huge = skin();
         huge.id = "huge".into();
         huge.files[1].size = 50_000_000;
-        let lib = Library { issued: 100, expires: 200, plugins: vec![entry()], skins: vec![skin(), no_manifest, escaping, huge, skin()] };
+        let lib = Library { issued: 100, expires: 200, plugins: vec![entry()], skins: vec![skin(), no_manifest, escaping, huge, skin()], ..Default::default() };
         let signed = serde_json::to_string(&sign(&key, &lib)).unwrap();
         let back = open(&signed, &key.user_id()).unwrap();
         assert_eq!(back.skins, vec![skin()], "the bad ones and the second blood-moon are dropped");
@@ -630,7 +794,7 @@ mod tests {
         let before: Before = serde_json::from_str(&s.index).unwrap();
         assert_eq!(before.plugins, vec![entry()]);
         // A list with no skins says nothing about them.
-        let plain = sign(&key, &Library { issued: 1, expires: 2, plugins: vec![entry()], skins: vec![] });
+        let plain = sign(&key, &Library { issued: 1, expires: 2, plugins: vec![entry()], ..Default::default() });
         assert!(!plain.index.contains("skins"));
     }
 }

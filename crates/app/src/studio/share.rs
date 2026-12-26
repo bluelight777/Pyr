@@ -1,0 +1,336 @@
+//! "Try it with friends" (0.17.0): what's being made in the Studio, handed to people one picks as a file in a direct message, and
+//! on their side a card there with Try it. Nobody has looked it over then, so it's said what it can do first; it runs as sealed
+//! off as one from the Library does, and it's gone when it's closed. Open on both sides in a call, it's played together.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, vec2};
+use parking_lot::Mutex;
+use pyr_engine::state::{AppState, ServerView};
+use pyr_engine::studio::{PACKED, Sort, pack, unpack};
+use pyr_proto::control::Attachment;
+use pyr_proto::made::{self, Report, What};
+
+use super::boxes::{frame, plain, title};
+use super::stage::Stage;
+use crate::app::{Act, PyrApp};
+use crate::{icons, theme};
+
+/// Whom to hand it to.
+#[derive(Default)]
+pub struct Share {
+    picked: HashSet<String>,
+    search: String,
+}
+
+/// What came of a file somebody sent me to try, as far as it's come.
+enum Tried {
+    Coming,
+    Reading,
+    /// Its files, and what looking them over found.
+    Here(Vec<(String, Vec<u8>)>, Box<Report>),
+    Wrong(String),
+}
+
+#[derive(Default)]
+pub struct Tries {
+    /// By the file's id.
+    all: Arc<Mutex<HashMap<String, Tried>>>,
+    /// The one that's asked about.
+    asks: Option<String>,
+}
+
+impl Tries {
+    /// One that was sent in to the Library, for whoever looks them over there.
+    pub fn sent_in(&mut self, key: &str, id: i64, files: Vec<(String, Vec<u8>)>) {
+        let (id, report) = (format!("{SENT_IN}{key}:{id}"), made::check(&files));
+        let t = if report.ok() { Tried::Here(files, Box::new(report)) } else { Tried::Wrong(format!("It isn't right: {}", report.problems.join(" "))) };
+        self.all.lock().insert(id.clone(), t);
+        self.asks = Some(id);
+    }
+}
+
+/// Before the ids of those that were sent in to the Library (no file's on a server has a space in it).
+const SENT_IN: &str = "sent in ";
+
+/// Whether a file's one of these, by its name.
+pub fn is_one(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(PACKED)
+}
+
+/// A name a file can have on any PC.
+fn file_name(name: &str) -> String {
+    let s: String = name.chars().map(|c| if c.is_control() || "\\/:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    let s = s.trim().trim_end_matches('.');
+    format!("{}{PACKED}", if s.is_empty() { "App" } else { s })
+}
+
+impl PyrApp {
+    /// The box to pick who to hand it to.
+    pub(super) fn desk_share(&mut self, ctx: &egui::Context, st: &AppState, stage: &Arc<Stage>) {
+        // (Packed, on the thread for the disk: off it goes.)
+        if let Some((path, name, to)) = self.studio.packed.lock().take() {
+            for uid in to {
+                let (shared, who, name) = (self.engine.shared.clone(), st.name_of(&uid), name.clone());
+                self.engine.file_to_friend(&uid, path.clone(), move |r| {
+                    let mut st = shared.state.write();
+                    match r {
+                        Ok(()) => st.toast(format!("{name} is on its way to {who}."), false),
+                        Err(e) => st.toast(format!("Couldn't send {name} to {who}: {e}"), true),
+                    }
+                });
+            }
+        }
+        let Some(mut share) = self.studio.share.take() else { return };
+        let (name, ok) = {
+            let n = stage.now();
+            (n.looked.name.clone(), n.looked.problems.is_empty())
+        };
+        let mut friends = crate::game_bridge::friends_of(st);
+        friends.sort_by_key(|f| (!f.2, f.1.to_lowercase()));
+        let (mut go, mut close) = (false, false);
+        let resp = egui::Modal::new(egui::Id::new("studio-share")).frame(frame()).show(ctx, |ui| {
+            ui.set_width(400.0);
+            title(ui, &format!("Try {name} with friends"), "It goes to each of them as a direct message, to run on their Pyr. In a call together, you're all in the same one.");
+            ui.add_space(12.0);
+            if friends.is_empty() {
+                ui.label(RichText::new("You have no friends in Pyr yet. Right-click someone in a server to add them.").color(theme::BODY()));
+            }
+            if friends.len() > 8 {
+                ui.add(egui::TextEdit::singleline(&mut share.search).hint_text("Search").desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)));
+                ui.add_space(6.0);
+            }
+            let q = share.search.trim().to_lowercase();
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (uid, who, online) in friends.iter().filter(|f| q.is_empty() || f.1.to_lowercase().contains(&q)) {
+                    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+                    let on = share.picked.contains(uid);
+                    if on || resp.hovered() {
+                        ui.painter().rect_filled(r, theme::r(8), if on { theme::mix(theme::ELEV(), theme::EMBER(), 0.25) } else { theme::ELEV() });
+                    }
+                    let c = egui::pos2(r.left() + 20.0, r.center().y);
+                    ui.painter().circle_filled(c, 13.0, theme::ELEV2());
+                    ui.painter().text(c, egui::Align2::CENTER_CENTER, who.chars().next().unwrap_or('?').to_uppercase().to_string(), theme::bold_font(14.0), theme::TEXT());
+                    ui.painter().circle_filled(c + vec2(9.0, 9.0), 4.5, if *online { theme::ONLINE() } else { theme::DIM() });
+                    ui.painter().text(egui::pos2(r.left() + 44.0, r.center().y), egui::Align2::LEFT_CENTER, who, theme::font(15.0), theme::TEXT());
+                    let t = egui::Rect::from_center_size(egui::pos2(r.right() - 20.0, r.center().y), vec2(20.0, 20.0));
+                    ui.painter().rect(t, theme::r(5), if on { theme::EMBER() } else { Color32::TRANSPARENT }, Stroke::new(1.5f32, if on { theme::EMBER() } else { theme::DIM() }), egui::StrokeKind::Inside);
+                    if on {
+                        icons::tick(ui.painter(), t.shrink(4.0), theme::on_ember());
+                    }
+                    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() && !share.picked.remove(uid) {
+                        share.picked.insert(uid.clone());
+                    }
+                }
+            });
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                let words = if share.picked.len() > 1 { format!("Send it to {}", share.picked.len()) } else { "Send it".into() };
+                go = ui.add_enabled(ok && !share.picked.is_empty(), theme::primary_button(&words).min_size(vec2(104.0, 36.0))).on_disabled_hover_text(if ok { "Pick somebody first" } else { "There's something to put right in it first" }).clicked();
+                close = ui.add(plain("Cancel", 84.0)).clicked();
+            });
+        });
+        if go {
+            self.studio.hand_over(ctx, stage, share.picked.into_iter().collect());
+        } else if !close && !resp.should_close() {
+            self.studio.share = Some(share);
+        }
+    }
+
+    /// The card of one somebody's sent, in the conversation.
+    pub(crate) fn try_card(&mut self, ui: &mut egui::Ui, s: &ServerView, a: &Attachment, mine: bool, acts: &mut Vec<Act>) {
+        let name = a.name.get(..a.name.len() - PACKED.len()).unwrap_or(&a.name).to_string();
+        egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(10).inner_margin(egui::Margin::symmetric(14, 12)).show(ui, |ui| {
+            ui.set_width(380.0f32.min(ui.available_width()));
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::hover());
+                ui.painter().rect_filled(r, theme::r(9), theme::mix(theme::ELEV2(), theme::EMBER(), 0.25));
+                icons::puzzle(ui.painter(), r.shrink(10.0), theme::EMBER2());
+                ui.add_space(4.0);
+                ui.vertical(|ui| {
+                    ui.set_width((ui.available_width() - 96.0).max(80.0));
+                    ui.add(egui::Label::new(RichText::new(&name).font(theme::bold_font(15.5)).color(theme::TEXT())).truncate());
+                    let state = self.tries.all.lock().get(&a.id).map(|t| match t {
+                        Tried::Coming => ("On its way…".to_string(), false),
+                        Tried::Reading => ("Looking it over…".to_string(), false),
+                        Tried::Here(..) => ("Here to try".to_string(), false),
+                        Tried::Wrong(e) => (e.clone(), true),
+                    });
+                    let (words, bad) = match state {
+                        _ if a.expired => ("Expired: ask for it again".to_string(), false),
+                        Some(s) => s,
+                        None => ("Made in Pyr's Studio, to try".to_string(), false),
+                    };
+                    ui.add(egui::Label::new(RichText::new(words).font(theme::font(13.0)).color(if bad { theme::LIVE() } else { theme::MUTED() })).wrap());
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let going = matches!(self.tries.all.lock().get(&a.id), Some(Tried::Coming | Tried::Reading));
+                    if going {
+                        ui.spinner();
+                    } else if !a.expired && ui.add(theme::primary_button("Try it").min_size(vec2(78.0, 34.0))).clicked() {
+                        acts.push(Act::TryMade { key: s.key.clone(), id: a.id.clone() });
+                    }
+                    let _ = mine;
+                });
+            });
+        });
+    }
+
+    fn tried_at(&self, id: &str) -> PathBuf {
+        // (A file's id is the server's word for it: its own letters only.)
+        let id: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(80).collect();
+        self.engine.shared.config_dir.join("tried").join(format!("{id}{PACKED}"))
+    }
+
+    /// Fetches one to try, or asks about it if it's here.
+    pub(crate) fn fetch_try(&mut self, key: &str, id: &str) {
+        if matches!(self.tries.all.lock().get(id), Some(Tried::Here(..))) {
+            self.tries.asks = Some(id.to_string());
+            return;
+        }
+        let at = self.tried_at(id);
+        let _ = std::fs::create_dir_all(at.parent().unwrap_or(&at));
+        let r = self.engine.save_dm_file(key, id, at);
+        self.tries.all.lock().insert(id.to_string(), r.map_or_else(Tried::Wrong, |()| Tried::Coming));
+    }
+
+    /// Each frame: what's on its way is taken in once it's here, looked over, and asked about.
+    pub(crate) fn tries_step(&mut self, ctx: &egui::Context, st: &AppState) {
+        let coming: Vec<String> = self.tries.all.lock().iter().filter(|(_, t)| matches!(t, Tried::Coming)).map(|(id, _)| id.clone()).collect();
+        for id in coming {
+            let Some(s) = st.servers.iter().find(|s| s.dm_saves.contains_key(&id)) else { continue };
+            let d = &s.dm_saves[&id];
+            if let Some(e) = &d.failed {
+                self.tries.all.lock().insert(id, Tried::Wrong(format!("It didn't come through: {e}")));
+            } else if d.finished {
+                let (all, at, ctx) = (self.tries.all.clone(), d.path.clone(), ctx.clone());
+                all.lock().insert(id.clone(), Tried::Reading);
+                self.engine.dismiss_dm_save(&s.key, &id);
+                self.tries.asks = Some(id.clone());
+                std::thread::spawn(move || {
+                    let r = std::fs::read(&at).map_err(|e| e.to_string()).and_then(|b| unpack(&b).map_err(|e| format!("{e:#}")));
+                    let _ = std::fs::remove_file(&at);
+                    let t = match r {
+                        Ok(files) => {
+                            let report = made::check(&files);
+                            if report.ok() { Tried::Here(files, Box::new(report)) } else { Tried::Wrong(format!("It isn't right: {}", report.problems.join(" "))) }
+                        }
+                        Err(e) => Tried::Wrong(e),
+                    };
+                    all.lock().insert(id, t);
+                    ctx.request_repaint();
+                });
+            }
+        }
+        self.box_try(ctx, st);
+    }
+
+    /// Whether to run it: what it can do, said first.
+    fn box_try(&mut self, ctx: &egui::Context, st: &AppState) {
+        let Some(id) = self.tries.asks.clone() else { return };
+        // (One in a conversation says what's wrong on its card; one that was sent in to the Library has none.)
+        let looked = match self.tries.all.lock().get(&id) {
+            Some(Tried::Here(_, r)) => Ok(r.clone()),
+            Some(Tried::Reading) => return,
+            Some(Tried::Wrong(why)) if id.starts_with(SENT_IN) => Err(Some(why.clone())),
+            _ => Err(None),
+        };
+        let report = match looked {
+            Ok(r) => r,
+            Err(why) => {
+                self.tries.asks = None;
+                if let Some(why) = why {
+                    self.toast(why, true);
+                }
+                return;
+            }
+        };
+        let who = if id.starts_with(SENT_IN) { "It was sent in to the Library, and nobody's said yes to it yet." } else { "Nobody at Firelit Games has looked it over." };
+        let (mut go, mut close) = (false, false);
+        let m = &report.manifest;
+        let resp = egui::Modal::new(egui::Id::new("try-made")).frame(frame()).show(ctx, |ui| {
+            ui.set_width(440.0);
+            title(ui, &format!("Try {}?", m.name.trim()), &format!("{who} It runs sealed off from your PC, and it's gone when you close it."));
+            ui.add_space(12.0);
+            let (can, cant) = m.says(report.what);
+            let line = |ui: &mut egui::Ui, words: &str, on: bool| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
+                    if on {
+                        ui.painter().circle_filled(r.center(), 4.0, theme::ONLINE());
+                    } else {
+                        ui.painter().circle_stroke(r.center(), 4.0, Stroke::new(1.5f32, theme::LIVE()));
+                    }
+                    ui.label(RichText::new(words).color(theme::BODY()));
+                });
+            };
+            ui.label(super::desk::small("It can"));
+            if can.is_empty() {
+                line(ui, "Run in a page of its own, inside Pyr", true);
+            }
+            can.iter().for_each(|c| line(ui, c, true));
+            ui.add_space(8.0);
+            ui.label(super::desk::small("It can't"));
+            cant.iter().for_each(|c| line(ui, c, false));
+            ui.add_space(18.0);
+            ui.horizontal(|ui| {
+                go = ui.add(theme::primary_button("Try it").min_size(vec2(104.0, 36.0))).clicked();
+                close = ui.add(plain("Not now", 84.0)).clicked();
+            });
+        });
+        if go {
+            let Some(Tried::Here(files, report)) = self.tries.all.lock().remove(&id) else { return };
+            self.tries.all.lock().insert(id, Tried::Here(files.clone(), report.clone()));
+            match report.what {
+                What::App => self.try_made(ctx, st, files, report.manifest),
+                What::Plugin => self.plugins.try_script(files, report.manifest),
+            }
+        }
+        if go || close || resp.should_close() {
+            self.tries.asks = None;
+        }
+    }
+}
+
+impl super::Studio {
+    /// Packs it, to go to these people (`packed`).
+    fn hand_over(&mut self, ctx: &egui::Context, stage: &Arc<Stage>, to: Vec<String>) {
+        self.write_open();
+        let (packed, back, ctx, p) = (self.packed.clone(), self.back.clone(), ctx.clone(), stage.now().project.clone());
+        self.disk.does(move || {
+            let made = || -> anyhow::Result<PathBuf> {
+                let dir = p.dir.with_extension("send");
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir)?;
+                let at = dir.join(file_name(&p.name));
+                std::fs::write(&at, pack(&p.all()?)?)?;
+                Ok(at)
+            };
+            match made() {
+                Ok(at) => *packed.lock() = Some((at, p.name.clone(), to)),
+                Err(e) => back.lock().toasts.push((format!("It couldn't be packed: {e:#}"), true)),
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Whether what's open can be handed over (a skin has its own way).
+    pub fn can_share(sort: Sort) -> bool {
+        sort != Sort::Skin
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn its_file_has_a_name_any_pc_can_have() {
+        assert_eq!(file_name("Trivia Night"), "Trivia Night.pyrapp");
+        assert_eq!(file_name("A/B: \"C\"?."), "A-B- -C--.pyrapp");
+        assert_eq!(file_name(" . "), "App.pyrapp");
+        assert!(is_one("Trivia Night.PyrApp") && !is_one("pyrapp") && !is_one("a.pyrapp.exe"));
+    }
+}

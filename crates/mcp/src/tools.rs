@@ -20,16 +20,45 @@ pub struct Ctx {
     /// The library server: (host, port, its key).
     server: Option<(String, u16, [u8; 32])>,
     bot: std::sync::Mutex<Option<std::sync::Arc<pyr_engine::Engine>>>,
+    /// The line to Pyr's Studio, while it's open, and the AI's own program, as it says.
+    pub studio: std::sync::Mutex<Option<pyr_engine::studio::door::Line>>,
+    who: std::sync::Mutex<String>,
+}
+
+/// What an AI's program is called by people, from what it calls itself.
+fn called(name: &str) -> String {
+    let n = name.trim();
+    let known = [("claude-ai", "Claude"), ("claude-desktop", "Claude"), ("claude-code", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("gemini", "Gemini CLI"), ("windsurf", "Windsurf"), ("lmstudio", "LM Studio"), ("lm-studio", "LM Studio")];
+    match known.iter().find(|(k, _)| n.to_ascii_lowercase().starts_with(k)) {
+        Some((_, w)) => w.to_string(),
+        None if n.is_empty() => "An AI".into(),
+        None => n.to_string(),
+    }
 }
 
 impl Ctx {
+    /// Which program it is that asks (`clientInfo`).
+    pub fn is(&self, client: Option<&Value>) {
+        let word = |k: &str| client.and_then(|c| c.get(k)).and_then(Value::as_str).unwrap_or_default();
+        let name = called(word("name"));
+        if let Ok(mut w) = self.who.lock() {
+            if name != "An AI" || w.is_empty() {
+                *w = name;
+            }
+        }
+    }
+
+    pub fn who(&self) -> String {
+        self.who.lock().map(|w| w.clone()).ok().filter(|w| !w.is_empty()).unwrap_or_else(|| "An AI".into())
+    }
+
     pub fn new(config_dir: PathBuf) -> Result<Ctx> {
         Ctx::with_server(config_dir, plugins::server())
     }
 
     pub fn with_server(config_dir: PathBuf, server: Option<(String, u16, [u8; 32])>) -> Result<Ctx> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_name("pyr-mcp-net").enable_all().build()?;
-        Ok(Ctx { config_dir, rt, endpoints: Default::default(), server, bot: Default::default() })
+        Ok(Ctx { config_dir, rt, endpoints: Default::default(), server, bot: Default::default(), studio: Default::default(), who: Default::default() })
     }
 
     /// Where Claude keeps its own identity and settings as a bot ([`pyr_engine::claude_dir`]).
@@ -210,14 +239,20 @@ pub fn list() -> Value {
         },
     ]);
     // And Claude's own, in the servers it's been added to.
-    if let (Some(all), Some(chat)) = (tools.as_array_mut(), crate::chat::list().as_array()) {
+    if let (Some(all), Some(chat), Some(studio)) = (tools.as_array_mut(), crate::chat::list().as_array(), crate::studio::list().as_array()) {
+        all.extend(studio.iter().cloned());
         all.extend(chat.iter().cloned());
     }
     tools
 }
 
 /// Runs a tool (`None`: there's no such tool).
-pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<String>> {
+pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<crate::studio::Answer>> {
+    crate::studio::call(ctx, name, args).or_else(|| words(ctx, name, args).map(|r| r.map(Into::into)))
+}
+
+/// Those that answer in words.
+fn words(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<String>> {
     if crate::chat::NAMES.contains(&name) {
         return Some(ctx.bot().and_then(|engine| crate::chat::call(&engine, name, args).unwrap_or_else(|| Err(anyhow!("Unknown tool: {name}")))));
     }
