@@ -20,11 +20,12 @@ there's no folder to look after:
   time, and says so. `new_skin`, `check_skin`, `preview_skin` and `send_skin` are for a skin in a folder on the PC, and so
   are *Trying one you're making* and *With Claude*, below.
 - A picture needn't be a file: an AI can describe it as SVG (`studio_write`'s `svg`), and Pyr draws it. What it's drawn from
-  is kept, so `studio_edit` changes a part of it. Write the picture first, and then the `skin.json` that names it.
+  is kept, so `studio_edit` changes a part of it. Write the colors first: they're on at once, and a drawing takes a while.
+  Then the picture, and then its `background` in `skin.json`.
 - A sound made with `make_sound` goes in with `studio_write`'s `file`, saved in the folder `studio_open` names. An AI that
   can't run programs has no way to make a sound or a font: ask for a file, which can be dropped on the Studio.
-- `studio_look` shows it on a little Pyr with a bit of everything (voices too, but no film and no selected text), and
-  what's behind the whole window, at the shape that window has.
+- `studio_look` shows Pyr with it on, at the shape the person's window has or any other, and a part of that nearer. There's
+  a bit of everything in it: voices too, but no film and no selected text.
 
 ## A skin's files
 
@@ -97,6 +98,13 @@ Each is written `#rrggbb`:
 | `code_bg` | code blocks |
 | `selection` | selected text |
 
+What else there is, and what it goes by:
+
+- What's written on `ember` is dark or light, whichever can be read.
+- A reaction is on `elev`; one that's yours too has a third of `ember` in it.
+- Somebody without a picture has a letter on a color of their own, which no skin changes.
+- The letters of code are Pyr's own (`#f2d9c4`); what's behind them is `code_bg`.
+
 Text has to stay readable: `body` and `text` on `main` (and `text` on `side`) need a contrast of
 at least 4.5, and `muted` on `main` at least 3. The connector's `check_skin` measures it.
 
@@ -115,9 +123,10 @@ It's scaled to cover the whole window, and centered: what's left over is cut off
 and the bottom. Windows are anything from square to twice as wide as they're high, so what has to be seen goes
 near the middle.
 
-- `show`: how much of it shows through, from 0.1 (a hint) to 0.6. The rest is the panel's own color: at 0.6
-  white comes to 0.6 of white, and a little more. So paint it lighter and stronger than it's to look, and keep
-  it calm where the words go: `text`, `body`, `muted` and `dim` are read over the lightest of it too.
+- `show`: how much of it shows through, from 0.1 (a hint) to 0.6. What's seen is picture × `show` + the panel's
+  own color × (1 − `show`): at 0.5 yellow over navy is olive, and white over it is grey. So paint it lighter and
+  stronger than it's to look, in the colors of its light and not in white, and keep it calm where the words go:
+  `text`, `body`, `muted` and `dim` are read over the lightest of it too.
 - `under`: `"chat"` (only behind the chat) or `"window"` (behind the channel and member lists
   too).
 
@@ -163,7 +172,7 @@ coat of paint.
 |---|---|
 | `corners` | How round corners are, from 0 (square) through 1 (Pyr's own) to 2 (twice as round): buttons, boxes, cards, menus, server icons and the call buttons. |
 | `avatars` | People's pictures: `"circle"`, `"rounded"` (a rounded square) or `"square"`. |
-| `selected` | How the channel or page you have open is marked: `"fill"`, `"bar"` (a bar of the accent at its left) or `"outline"` (a line of the accent around it). |
+| `selected` | How the channel or page you have open is marked: `"fill"` (with `elev`), `"bar"` (a bar of the accent at its left) or `"outline"` (a line of the accent around it). |
 | `outlines` | `true` gives buttons and boxes to type in a thin outline. |
 
 A skin that sets `look` is listed in the Pyr Library for 0.8.1 and newer only.

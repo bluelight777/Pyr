@@ -816,10 +816,16 @@ only the first time, and adds to the Keeper's list after.
 - **A fourth AI, with nothing but words, made a skin** (Dec 26, 9:46 AM; the likes of the Claude app, which can't run a program): "Make it feel like a rainy city at night, with neon." A street with
   signs, a figure under an umbrella and its light in the wet road, six minutes later, and then a ramen stall. Nearly all of its time went into writing the whole street out four times. Now:
   - **What a picture's drawn from is kept** (`Project::drawing`, by what's in the picture, so Undo and another name don't part them), and `studio_edit` changes a part of it, by the picture's name.
-  - Beside the little Pyr it's shown what's behind the whole window, at that window's own shape (`skins::whole_window`): it had never seen the shops at both ends of its street.
   - Where in the picture words are hard to read, which colors would do, and how much of it may show (`skins::hard_to_read`). How big a picture came out. That one skin.json doesn't name yet
     is no mistake. How long nobody's said anything. And the little Pyr has the skin's own way of showing a voice.
   - "Connect your AI" lay over what was being made till "Done" was pressed. Publish waits while an AI's still writing.
+- **A fifth, the same way** (Dec 26, 10:34 AM): "Deep under the sea, calm and blue, with light falling from above.", a yellow submarine (1:24, where the stall had taken 3:07), and that made red (0:52).
+  - **It sees Pyr with its skin on**, as wide and high as the person's window is or as it says, with words on it, and any part of that nearer (`studio/still.rs`: egui in a context of its own, put
+    together by the processor; `skins::as_worn`). It had a picture cut out of the person's screen, taller than it's wide: its submarine was beside the words there, and behind them in the window.
+    Nothing's taken off the screen for it any more, and the person may have any page of Pyr before them.
+  - Several changes to a file go in one call (`edits`), and a picture's drawn once for all of them. What's worth a look is said once. The guide has the colors first, what `show` comes to, and
+    what each color is behind.
+  - A picture that's there before skin.json names it was "Not right yet" to the person, in red, for as long as the AI took to write that: the rest of the skin's worn meanwhile (`skins::unused`).
 - What's on (the members' button, a voice panel's) was Campfire's brown in every skin (`theme::lit`).
 - **"Start in the tray" put Pyr's window up with Windows all the same** (0.16.32 and before): eframe shows a window after its first frame, whatever the program asked
   for meanwhile (`vendor/eframe`, `starts_hidden`, in its `PYR.md`). Tried on a desktop of its own: hidden and connected for as long as it was watched, up with a second start.

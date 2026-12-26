@@ -135,6 +135,8 @@ pub struct Now {
     /// How big the window has it; and how big that is.
     size: Vec2,
     window: Vec2,
+    /// Which start of a skin all of Pyr has on (none: it isn't worn just now).
+    pub worn: Option<u64>,
     /// Counted up with everything the window should look at anew (the code it shows, say).
     pub turn: u64,
 }
@@ -288,6 +290,7 @@ impl Stage {
                 place,
                 size: UNSEEN,
                 window: vec2(1280.0, 800.0),
+                worn: None,
                 turn: 1,
             }),
             words: Mutex::new(unheard),
@@ -432,7 +435,9 @@ impl Stage {
             let saves = Saves::read(&s.saves);
             let manifest: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
             let plays = (project.sort == Sort::App).then(|| running::goes_by(&manifest.name, &files));
-            let skin = (project.sort == Sort::Skin && looked.problems.is_empty()).then(|| Arc::new(files.clone()));
+            // (A picture that's there before skin.json names it is no reason not to wear the rest: an AI writes one after the other, and it was "not right" in between.)
+            let unused: Vec<&str> = looked.problems.iter().filter_map(|p| super::skins::unused(p)).collect();
+            let skin = (project.sort == Sort::Skin && looked.problems.len() == unused.len()).then(|| Arc::new(files.iter().filter(|(p, _)| !unused.contains(&p.as_str())).cloned().collect::<Vec<_>>()));
             let skin_is = (project.sort == Sort::Skin).then(|| files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok())).flatten();
             let mut n = s.now.lock();
             (n.skin, n.skin_is, n.tries) = (skin, skin_is, Vec::new());
@@ -777,6 +782,22 @@ impl Stage {
         running::png(size, &pixels).ok_or_else(|| anyhow!("No picture could be made of it."))
     }
 
+    /// A skin as Pyr wears it: in the person's own window, or in one this big; or a part of that picture, nearer.
+    fn worn(self: &Arc<Self>, size: Option<(u32, u32)>, part: Option<[f32; 4]>) -> Result<Picture> {
+        self.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(()));
+        self.ctx.request_repaint();
+        // (Its colors are Pyr's own by then: it has them on in the next frame.)
+        let there = self.until(Duration::from_secs(3), |n| (n.skin.is_none() || n.worn == Some(n.started)).then_some(()));
+        let (files, window, wrong) = {
+            let n = self.now.lock();
+            (n.skin.clone(), n.window, n.looked.problems.join(" "))
+        };
+        let files = files.ok_or_else(|| anyhow!("It isn't right yet, so Pyr doesn't wear it: {wrong}"))?;
+        there.ok_or_else(|| anyhow!("Pyr isn't wearing it just now, so there's no picture of it: the person has \"Wear it\" off in the Studio, or Pyr's window is away."))?;
+        let (dots, pixels) = super::skins::as_worn(&self.ctx, &files, size.map_or(window, |(w, h)| vec2(w as f32, h as f32)), part);
+        running::png(dots, &pixels).ok_or_else(|| anyhow!("No picture could be made of it."))
+    }
+
     /// Waits till `f` says it's come to something (the app is stepped meanwhile), `most` at the longest.
     fn until<T>(self: &Arc<Self>, most: Duration, mut f: impl FnMut(&mut Now) -> Option<T>) -> Option<T> {
         let t = Instant::now();
@@ -933,14 +954,13 @@ impl door::Studio for Through {
         self.stage().is_ok_and(|s| s.now.lock().seen)
     }
 
-    fn behind(&self) -> Option<Picture> {
-        let (files, window) = {
-            let s = self.stage().ok()?;
-            let n = s.now.lock();
-            (n.skin.clone()?, n.window)
-        };
-        let i = super::skins::whole_window(&files, window)?;
-        running::png([i.width(), i.height()], i.as_raw())
+    fn window(&self) -> Option<(u32, u32)> {
+        let w = self.stage().ok()?.now.lock().window;
+        Some((w.x.round() as u32, w.y.round() as u32))
+    }
+
+    fn near(&self, size: Option<(u32, u32)>, part: [f32; 4]) -> Result<Picture> {
+        self.stage()?.worn(size, Some(part))
     }
 
     fn tries(&self) -> bool {
@@ -977,12 +997,13 @@ impl door::Studio for Through {
 
     fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>> {
         let s = self.stage()?;
-        if s.now.lock().project.sort != Sort::App {
-            let t = Instant::now();
+        let sort = s.now.lock().project.sort;
+        if sort != Sort::App {
+            let (t, skin) = (Instant::now(), sort == Sort::Skin);
             return (0..many).map(|i| {
                 s.until((every * i).saturating_sub(t.elapsed()), |_| None::<()>);
                 let at = t.elapsed().as_millis() as u64;
-                Ok(Picture { at, ..s.photo()? })
+                Ok(Picture { at, ..if skin { s.worn(size, None)? } else { s.photo()? } })
             }).collect();
         }
         // (What was written a moment ago is to be in it.)

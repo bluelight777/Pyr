@@ -453,11 +453,11 @@ fn a_picture_goes_in_without_its_bytes_being_typed() {
     let step = studio.open.lock().unwrap().door_step();
     assert!(said.contains(&format!("save it in {} and give studio_write its name as `file`", step.display())), "{said}");
     let said = call(&c, "studio_write", json!({ "path": "dot.png", "svg": "<svg viewBox='0 0 2 1'><g id='a'/></svg>", "size": 640 })).unwrap();
-    assert!(said.starts_with(&format!("dot.png of Trivia Night is drawn: 2 × 1 pixels, {} bytes (5000 KB is the most). Its SVG is kept", DOT.len())) && said.contains("nothing to put right"), "{said}");
+    assert!(said.starts_with(&format!("dot.png of Trivia Night is drawn: 2 × 1 pixels, {} bytes (5000 KB is the most). Its SVG is kept", DOT.len())) && said.contains("nothing to put right") && said.contains("Worth a look"), "{said}");
     assert_eq!(studio.open.lock().unwrap().read("dot.png").unwrap(), DOT);
     // A part of that's changed by a few words, and it's drawn again as big as it was. (All of a street was written out anew for a stall in it.)
     let said = call(&c, "studio_edit", json!({ "path": "dot.png", "old": "id='a'", "new": "id='b'" })).unwrap();
-    assert!(said.starts_with("dot.png of Trivia Night is drawn"), "{said}");
+    assert!(said.starts_with("dot.png of Trivia Night is drawn") && !said.contains("SVG is kept") && !said.contains("Worth a look") && said.contains("What was worth a look before still is."), "{said}");
     assert_eq!(studio.drew.lock().unwrap()[..], ["<svg viewBox='0 0 2 1'><g id='a'/></svg> dot.png Some(640)", "<svg viewBox='0 0 2 1'><g id='b'/></svg> dot.png Some(2)"]);
     assert_eq!(call(&c, "studio_read", json!({ "path": "dot.png", "svg": true })).unwrap(), "<svg viewBox='0 0 2 1'><g id='b'/></svg>");
     // It's looked at, whole, as it is.

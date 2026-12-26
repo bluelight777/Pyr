@@ -22,6 +22,7 @@ pub mod running;
 pub mod share;
 pub mod skins;
 pub mod stage;
+mod still;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

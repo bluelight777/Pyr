@@ -130,9 +130,13 @@ pub trait Studio: Send + Sync {
     fn seen(&self) -> bool {
         true
     }
-    /// Of a skin, what's behind their whole window at its own shape, with nothing written on it.
-    fn behind(&self) -> Option<Picture> {
+    /// How wide and high the person's window is (points).
+    fn window(&self) -> Option<(u32, u32)> {
         None
+    }
+    /// A part of a skin's picture, nearer: from where, how wide and how high, in that picture's dots (`size`: which it had).
+    fn near(&self, _size: Option<(u32, u32)>, _part: [f32; 4]) -> Result<Picture> {
+        bail!("Only a skin can be looked at nearer. An app can be looked at in another size, `width` and `height`.")
     }
     /// So many pictures of it, one after another. (`size`: as it is that wide and high, and not as the person has it.)
     fn look(&self, size: Option<(u32, u32)>, many: u32, every: Duration) -> Result<Vec<Picture>>;
@@ -403,7 +407,7 @@ impl Inside {
         let step = p.door_step();
         let step = std::fs::create_dir_all(&step).is_ok().then(|| step.display().to_string());
         let talk = said_last(&p.about());
-        Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes, "step": step, "talk": talk }))
+        Ok(json!({ "uses": uses, "id": p.id, "name": p.name, "kind": p.sort.name().to_lowercase(), "version": p.version, "summary": p.summary, "files": files, "problems": l.problems, "notes": l.notes, "step": step, "talk": talk, "window": self.studio.window() }))
     }
 
     /// Writes a file, and says so in the Studio. What it may use isn't changed by that.
@@ -497,7 +501,16 @@ impl Inside {
                 }
             }
             "edit" => {
-                let (path, old, new) = (need("path")?, need("old")?, need("new")?);
+                let path = need("path")?;
+                // (One, or a list of them, one after another: a picture's drawn once for all of them, and the person doesn't see it change in pieces.)
+                let one = |q: &Value| -> Result<(String, String, bool)> {
+                    let w = |k: &str| q.get(k).and_then(Value::as_str).map(str::to_string).ok_or_else(|| anyhow!("Give `{k}`."));
+                    Ok((w("old")?, w("new")?, q.get("all").and_then(Value::as_bool).unwrap_or(false)))
+                };
+                let these = match q.get("edits").and_then(Value::as_array).filter(|e| !e.is_empty()) {
+                    Some(e) => e.iter().map(one).collect::<Result<Vec<_>>>()?,
+                    None => vec![one(q)?],
+                };
                 let b = p.read(path)?;
                 // (A picture's changed by what it was drawn from, and drawn again as big as it is.)
                 let drawing = Some(&b).filter(|_| is_picture(path)).and_then(|b| p.drawing(b).zip(pyr_proto::control::image_size(b)));
@@ -505,17 +518,21 @@ impl Inside {
                     Some((svg, (w, h))) => (svg, Some(w.max(h))),
                     None => (String::from_utf8(b).map_err(|_| anyhow!("{path} isn't text{}.", if is_picture(path) { ", and it wasn't drawn from SVG here: write it anew, whole" } else { "" }))?, None),
                 };
-                let all = q.get("all").and_then(Value::as_bool).unwrap_or(false);
-                match if old.is_empty() { 0 } else { text.matches(old).count() } {
-                    0 if long.is_some() => bail!("That isn't in the SVG {path} is drawn from. studio_read gives you that, with `svg`: give the text exactly as it is there."),
-                    0 => bail!("That text isn't in {path}: read it again, and give it exactly as it is there."),
-                    1 => {}
-                    n if !all => bail!("That text is in {path} {n} times: give more of what's around it, or `all`."),
-                    // (A letter for a book, a million times over, isn't even put together.)
-                    n if text.len().saturating_add(n.saturating_mul(new.len())) > 2 * made::MAX_FILE => bail!("{path} would be far too big with that."),
-                    _ => {}
+                let (mut text, many) = (text, these.len());
+                for (i, (old, new, all)) in these.iter().enumerate() {
+                    // (Which of them; and that none of the others was done.)
+                    let of = if many > 1 { format!("Of your {many} edits number {} can't be done, so none was. ", i + 1) } else { String::new() };
+                    match if old.is_empty() { 0 } else { text.matches(old.as_str()).count() } {
+                        0 if long.is_some() => bail!("{of}That isn't in the SVG {path} is drawn from. studio_read gives you that, with `svg`: give the text exactly as it is there."),
+                        0 => bail!("{of}That text isn't in {path}: read it again, and give it exactly as it is there."),
+                        1 => {}
+                        n if !all => bail!("{of}That text is in {path} {n} times: give more of what's around it, or `all`."),
+                        // (A letter for a book, a million times over, isn't even put together.)
+                        n if text.len().saturating_add(n.saturating_mul(new.len())) > 2 * made::MAX_FILE => bail!("{of}{path} would be far too big with that."),
+                        _ => {}
+                    }
+                    text = text.replace(old.as_str(), new);
                 }
-                let text = text.replace(old, new);
                 if long.is_some() { self.draw(&p, path, &text, long) } else { self.write(&p, path, text.as_bytes()) }
             }
             "remove" => {
@@ -539,10 +556,16 @@ impl Inside {
                 let side = |k: &str, least: u32, most: u32| q.get(k).and_then(Value::as_f64).map(|n| (n as u32).clamp(least, most));
                 let many = q.get("pictures").and_then(Value::as_f64).map_or(1, |n| (n as u32).clamp(1, PICTURES));
                 let every = Duration::from_millis(q.get("every").and_then(Value::as_f64).map_or(200, |n| (n as u64).clamp(50, 2000)));
-                let s = self.studio.look(side("w", 200, 3840).zip(side("h", 150, 2160)), many, every)?;
-                let behind = Some(&self.studio).filter(|_| p.sort == Sort::Skin).and_then(|s| s.behind());
+                let size = side("w", 200, 3840).zip(side("h", 150, 2160));
+                let part: Vec<f32> = q.get("part").and_then(Value::as_array).map(|a| a.iter().filter_map(|n| n.as_f64().map(|n| n as f32).filter(|n| n.is_finite())).collect()).unwrap_or_default();
+                let s = match part[..] {
+                    [x, y, w, h] => vec![self.studio.near(size, [x, y, w, h])?],
+                    _ => self.studio.look(size, many, every)?,
+                };
                 let put = |s: &Picture| json!({ "png": b64::encode(&s.png), "w": s.w, "h": s.h, "at": s.at });
-                Ok(json!({ "pictures": s.iter().map(put).collect::<Vec<_>>(), "behind": behind.as_ref().map(put) }))
+                // (Of a skin it's as a window has it: which window that is.)
+                let window = size.or_else(|| self.studio.window()).filter(|_| p.sort == Sort::Skin);
+                Ok(json!({ "pictures": s.iter().map(put).collect::<Vec<_>>(), "window": window, "near": part.len() == 4 }))
             }
             "press" => {
                 let at = |k: &str| q.get(k).and_then(Value::as_f64).ok_or_else(|| anyhow!("Give `{k}`, in the picture's pixels."));
@@ -854,7 +877,12 @@ mod tests {
         let r = l.ask(json!({ "op": "edit", "path": "art/street.webp", "old": "a street", "new": "a street with a ramen stall" })).unwrap();
         assert_eq!((&r["w"], &r["drawn"]), (&json!(1600), &json!(true)));
         assert!(p.read("art/street.webp").unwrap().ends_with(b"<svg>a street with a ramen stall</svg>"));
-        assert_eq!(f.did.lock().iter().filter(|d| *d != "theirs again").collect::<Vec<_>>(), ["Made art/street.webp", "Changed art/street.webp"]);
+        // Several at once are one change, each made in what the one before it left; and with one that can't be, none is.
+        let e = l.ask(json!({ "op": "edit", "path": "art/street.webp", "edits": [{ "old": "a street", "new": "a road" }, { "old": "a street", "new": "b" }] })).unwrap_err().to_string();
+        assert!(e.starts_with("Of your 2 edits number 2 can't be done, so none was."), "{e}");
+        l.ask(json!({ "op": "edit", "path": "art/street.webp", "edits": [{ "old": "a street", "new": "a wet street" }, { "old": "wet street", "new": "wet road" }, { "old": "a ", "new": "one ", "all": true }] })).unwrap();
+        assert!(p.read("art/street.webp").unwrap().ends_with(b"<svg>one wet road with one ramen stall</svg>"));
+        assert_eq!(f.did.lock().iter().filter(|d| *d != "theirs again").collect::<Vec<_>>(), ["Made art/street.webp", "Changed art/street.webp", "Changed art/street.webp"]);
         // Somebody's photo.
         l.ask(json!({ "op": "write", "path": "me.jpg", "data": b64::encode(&[0xff, 0xd8, 0xff, 0xe0]) })).unwrap();
         for q in [json!({ "op": "edit", "path": "me.jpg", "old": "a", "new": "b" }), json!({ "op": "read", "path": "me.jpg", "svg": true })] {
