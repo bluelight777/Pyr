@@ -103,6 +103,27 @@ const PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
+/// Who's typing is seen to be, till what they typed is there; and then whoever else is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whoever_has_written_isnt_typing_any_more() {
+    let (camp, _data) = server("Camp").await;
+    let (me, ann, bob) = (client("Me"), client("Ann"), client("Bob"));
+    me.add_server(&camp.owner_link().unwrap()).unwrap();
+    ann.add_server(&camp.invite_link()).unwrap();
+    bob.add_server(&camp.invite_link()).unwrap();
+    wait_for("all three online", 10, || online(&me, 1) && online(&ann, 1) && online(&bob, 1)).await;
+    let ch = text_channel(&me, "Camp").1;
+    let ids = [ann.state().my_uid.clone(), bob.state().my_uid.clone()];
+    let types = |i: usize| me.state().servers[0].typing.get(&ch).is_some_and(|t| t.contains_key(&ids[i]));
+    ann.typing(&text_channel(&ann, "Camp").0, ch);
+    bob.typing(&text_channel(&bob, "Camp").0, ch);
+    wait_for("both typing", 5, || types(0) && types(1)).await;
+    let t = Instant::now();
+    ann.send_message(&text_channel(&ann, "Camp").0, ch, "there", None);
+    wait_for("Ann's message", 5, || said(&me, "Camp", ch).iter().any(|m| m.content == "there")).await;
+    assert!(!types(0) && (types(1) || t.elapsed() > Duration::from_secs(3)), "Ann isn't, and Bob is still");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_goes_on_to_other_places() {
     let ((camp, camp_data), (cove, _)) = (server("Camp").await, server("Cove").await);

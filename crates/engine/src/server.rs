@@ -632,7 +632,10 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                 let mid = message.id;
                 let author = message.author.clone();
                 log.upsert(message);
-                s.typing.entry(cid).or_default().retain(|u, _| !mine || u != &my_uid);
+                // (They've written it: "Ann is typing…" stayed under her message for eight seconds.)
+                if let Some(t) = s.typing.get_mut(&cid) {
+                    t.remove(&author);
+                }
                 let viewing = active.as_ref().map(|(k, c)| k == key && *c == cid).unwrap_or(false);
                 // Open in front of you. Open in a window that's behind another one, minimized or
                 // hidden to the tray doesn't count: that's unread until you come back.
