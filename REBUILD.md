@@ -736,6 +736,10 @@ only the first time, and adds to the Keeper's list after.
 - **The Salamander's the casino's face** (`pokerroom::FACE`): he has the front seat at the Poker Room's table till I've picked somebody to be. Blue, of Golden
   Fatso, who had it: "Choose a better Mascot than Gold Fatty"; of what he'd just been looking at, "Salamander is cool"; and then, "I want other people to see
   the Salamander in the middle". (Tried beside him: the Young Dragon, the Fox, the Phoenix.)
+- **Nobody bends as the mouse moves** (`cast::standing_in`, `pokerroom::PLACES`). Whoever stands behind a table leaned with the mouse, their feet where they were:
+  a picture pulled out of its shape. They slide now, each as one piece, less than the table in front of them and more than the wall behind; and the star that ran
+  along the table's edge with the mouse is gone. Blue: "I want a similar effect I just don't want the characters stretching weird angles and I'm not sure I like
+  the star or whatever it is light effect on the table moving left and right with the mouse". The dealer at a table the same.
 - **A character's page on a server that hasn't got them yet** (`cast::not_yet`). Blue, minutes after 0.16.29 was out, on The Salamander's page with nothing on it
   to press: "How do I select a character?" His server was still on the Pyr before, and that was said in small grey words. "Play as …" is there all the same now,
   quiet, and under it which Pyr the server's on and what it's waiting for. (Tried with the releases' own programs, the server changed under an open page: the

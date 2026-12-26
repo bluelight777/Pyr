@@ -546,7 +546,7 @@ fn room(p: &Painter, at: Pos2, r: f32, warm: f32, out: f32) {
 }
 
 /// Somebody standing behind the table, the edge they're behind at `edge` and `h` of them over it (the table's drawn over what's under it),
-/// leaning a little towards `lean` (-1 to 1). Where they are.
+/// a little to the side they turn to, `lean` (-1 to 1). Where they are.
 pub fn standing(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, seed: u32) -> Option<Rect> {
     standing_in(p, who, edge, h, lean, seed, Color32::WHITE)
 }
@@ -560,21 +560,21 @@ pub fn standing_in(p: &Painter, who: &Avatar, edge: Pos2, h: f32, lean: f32, see
     let breath = 0.5 + 0.5 * (t * 1.35).sin();
     let size = tex.size_vec2();
     let (w, h) = (full * size.x / size.y, full * (1.0 + 0.008 * breath));
-    let foot = pos2(edge.x + (t * 0.5).sin() * 0.008 * full, edge.y + under);
+    // (They go to the side as one piece, whatever moves them. They used to lean, their feet where they were, and that's a picture pulled out of its shape. Blue,
+    // Dec 25: "the character images skew a bit and it looks weird, I want a similar effect I just don't want the characters stretching weird angles".)
+    let foot = pos2(edge.x + ((t * 0.5).sin() * 0.008 + lean * 0.03) * full, edge.y + under);
     // The light they stand in.
     glow(p, edge - vec2(0.0, full * 0.42), full * 0.85, [0.98, 0.62, 0.30], 0.16);
     let mut m = Mesh::with_texture(tex.id());
-    let tilt = lean * 0.055 + (t * 0.5).sin() * 0.006;
+    let put = |x: f32, y: f32| foot + vec2((x - 0.5) * w, (y - 1.0) * h);
     for (u, v) in [(0.0f32, 0.0f32), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-        let q = vec2((u - 0.5) * w, (v - 1.0) * h);
-        m.vertices.push(egui::epaint::Vertex { pos: foot + vec2(q.x - q.y * tilt, q.y), uv: pos2(u, v), color: light });
+        m.vertices.push(egui::epaint::Vertex { pos: put(u, v), uv: pos2(u, v), color: light });
     }
     m.add_triangle(0, 1, 2);
     m.add_triangle(0, 2, 3);
     p.add(Shape::mesh(m));
     if plated(who) && light == Color32::WHITE {
         let caught: Vec<(f32, f32, f32)> = CAUGHT_WHOLE.iter().filter(|c| c.1 < WAIST).map(|c| (c.0, c.1 / WAIST, c.2)).collect();
-        let put = |x: f32, y: f32| { let q = vec2((x - 0.5) * w, (y - 1.0) * h); foot + vec2(q.x - q.y * tilt, q.y) };
         shine(p, tex.id(), put, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), crate::casino::look::gleam(t as f64, 6.0, 0.0), 0.5 + 0.34 * (t * 0.6).sin(), &caught, full * 0.075, 1.0);
     }
     Some(Rect::from_min_max(pos2(foot.x - w / 2.0, foot.y - h), pos2(foot.x + w / 2.0, edge.y)))
