@@ -1386,6 +1386,13 @@ impl Engine {
         self.poker(key, ToServer::Casino { req: CasinoReq::Play { commit, seed, bet } });
     }
 
+    /// Which way my round on one of the new slots goes on.
+    pub fn casino_say(&self, key: &str, machine: u8, way: u8) {
+        use pyr_poker::net::{CasinoReq, ToServer};
+        self.poker_later(key, |p| p.casino.busy = true);
+        self.poker(key, ToServer::Casino { req: CasinoReq::Say { machine, way } });
+    }
+
     /// My seed for a slot on a server: one made up at random the first time (sixteen letters
     /// and digits), kept till I change it.
     pub fn casino_seed(&self, key: &str, slot: &str) -> String {

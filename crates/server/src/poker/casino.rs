@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use pyr_poker::casino::{self, Bet, Game, Outcome, blackjack, craps, dragon, reelrow, slots};
+use pyr_poker::casino::{self, Bet, Game, Outcome, blackjack, craps, dragon, reelrow, show, slots};
 use pyr_poker::net::{BigWin, CHEER_DRINK_CHIPS, CasinoReq, CasinoRes, CasinoView, DragonView, GameStats, PeriodStats, RoundView, ToApp};
 use pyr_poker::progress::{self, Record};
 use pyr_poker::room::Random;
@@ -38,6 +38,10 @@ const LIST_KEEP: usize = 10;
 /// Ember Dragon: each person's dragons (growth by bet), and the jackpots' pools.
 const DRAGON: &str = "casino_dragon:";
 const DRAGON_POOLS: &str = "casino_dragon_pools";
+/// The new slots (0.18): each person's rounds that are waiting for them to say how they go on, whatever becomes of the server meanwhile; and what each machine keeps for
+/// them, by bet.
+const SHOWS: &str = "casino_shows:";
+const KEPT: &str = "casino_kept:";
 /// Someone "is playing" a game for this long after their last round of it.
 const PLAYING_MS: u64 = 5 * 60_000;
 /// The jackpot's pool is told to everyone in the casino at most this often.
@@ -83,6 +87,40 @@ struct Player {
     nonce: u64,
     bj: Option<Hand>,
     craps: craps::Table,
+    /// Rounds on the new slots, waiting for a word: by machine.
+    shows: BTreeMap<u8, Show>,
+}
+
+/// A round on one of the new slots that isn't over: all of it follows from its seeds and what's been said.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Show {
+    #[serde(flatten)]
+    bet: show::Bet,
+    nonce: u64,
+    #[serde(with = "pyr_poker::net::hex32")]
+    seed: [u8; 32],
+    #[serde(with = "pyr_poker::net::hex32")]
+    client: [u8; 32],
+    said: Vec<u8>,
+}
+
+impl Show {
+    fn round_seed(&self) -> [u8; 32] {
+        casino::round_seed(&self.seed, &self.client, Game::Reels, self.nonce)
+    }
+
+    /// As much of it as may be told: the seeds of the parts that have been played.
+    fn open(&self) -> show::Open {
+        let all = self.round_seed();
+        show::Open {
+            bet: self.bet,
+            nonce: self.nonce,
+            commit: casino::commit(&self.seed),
+            client_seed: self.client,
+            seeds: (0..=self.said.len() as u32).map(|n| show::to_hex(&show::part_seed(&all, n))).collect(),
+            said: self.said.clone(),
+        }
+    }
 }
 
 /// A blackjack hand being played, and the round's seeds (shown when it's over).
@@ -93,8 +131,14 @@ struct Hand {
     nonce: u64,
 }
 
-fn new_player() -> Player {
-    Player { seed: SysRandom.seed(), nonce: 1, bj: None, craps: craps::Table::default() }
+/// Somebody at the casino, as they were when they were last here.
+fn player<'a>(hub: &Hub, casino: &'a mut CasinoState, uid: &str) -> &'a mut Player {
+    casino.players.entry(uid.to_string()).or_insert_with(|| {
+        let waiting: Vec<Show> = hub.db.meta_json(&format!("{SHOWS}{uid}")).unwrap_or_default();
+        // (One of a machine that's played otherwise by now, or none any more, can't be gone on with.)
+        let shows = waiting.into_iter().filter(|s| show::round(&s.bet, &s.round_seed(), &s.said).is_ok_and(|n| n.asks > 0)).map(|s| (s.bet.machine, s)).collect();
+        Player { seed: SysRandom.seed(), nonce: 1, bj: None, craps: craps::Table::default(), shows }
+    })
 }
 
 /// A share of every bet goes to the Friday Night pool: half the house's edge, 1% at most (so
@@ -273,9 +317,10 @@ impl Poker {
 
     fn casino_view(hub: &Hub, st: &mut State, uid: &str, next: bool) -> CasinoView {
         let (rec, _) = hub.db.poker_record(uid);
-        let p = st.casino.players.entry(uid.to_string()).or_insert_with(new_player);
+        let p = player(hub, &mut st.casino, uid);
         let commit = casino::commit(&p.seed);
         let (nonce, blackjack, craps_table) = (p.nonce, p.bj.as_ref().map(|h| h.round.view()), p.craps.clone());
+        let shows = p.shows.values().map(Show::open).collect();
         let friday = st.tourneys.values().find(|t| t.host == tourney::FRIDAY_HOST && t.phase == pyr_poker::net::TourneyPhase::Registering);
         let (friday_ms, friday_prize) = match friday {
             Some(t) => (t.rules.start_ms, t.prize_pool()),
@@ -296,6 +341,8 @@ impl Poker {
             row_pools: Self::row_pools(hub),
             playing: Self::playing(st, wall()),
             here: Self::here(&st.casino.playing, |uid| hub.member(uid).is_some_and(|m| m.online)),
+            shows,
+            kept: Self::kept(hub, uid),
         }
     }
 
@@ -347,7 +394,7 @@ impl Poker {
         if grown.get(&bet).copied().unwrap_or(0) != growth {
             return Err("out of step with the house: your dragon's grown since; try again".into());
         }
-        let p = st.casino.players.entry(uid.to_string()).or_insert_with(new_player);
+        let p = player(hub, &mut st.casino, uid);
         if casino::commit(&p.seed) != commit {
             return Err("out of step with the house: the casino is catching up, try again".into());
         }
@@ -403,7 +450,7 @@ impl Poker {
                 CasinoRes::Stats { view: Self::game_stats(hub, st, &key, wall()) }
             }
             CasinoReq::Play { commit, seed, bet } => {
-                if (bet.game().is_new() && !next) || (bet.is_013() && casino < pyr_poker::net::CASINO_013) {
+                if (bet.game().is_new() && !next) || (bet.is_013() && casino < pyr_poker::net::CASINO_013) || (matches!(bet, Bet::Show(_)) && casino < pyr_poker::net::CASINO_SHOW) {
                     return Err("this game needs a newer Pyr".into());
                 }
                 match bet {
@@ -412,13 +459,14 @@ impl Poker {
                         Bet::DragonPlus { bet, growth, feature }.check()?;
                         self.casino_dragon(hub, st, uid, commit, seed, bet, growth, feature)?
                     }
+                    Bet::Show(bet) => self.casino_show(hub, st, uid, commit, seed, bet)?,
                     bet => self.casino_play(hub, st, uid, commit, seed, bet)?,
                 }
             }
             CasinoReq::Blackjack { action } => self.casino_blackjack(hub, st, uid, action)?,
             CasinoReq::CrapsBets { bets } => {
                 let (mut rec, _) = hub.db.poker_record(uid);
-                let p = st.casino.players.entry(uid.to_string()).or_insert_with(new_player);
+                let p = player(hub, &mut st.casino, uid);
                 craps::check_change(&p.craps, &bets)?;
                 let (old, new) = (p.craps.bets.total(), bets.total());
                 if new > old {
@@ -438,8 +486,9 @@ impl Poker {
                 CasinoRes::Craps { table, chips: rec.chips }
             }
             CasinoReq::Cheer { cheer, drink } => Self::cheer(hub, st, uid, cheer, drink)?,
+            CasinoReq::Say { machine, way } => self.casino_say(hub, st, uid, machine, way)?,
             CasinoReq::CrapsRoll { commit, seed } => {
-                let p = st.casino.players.entry(uid.to_string()).or_insert_with(new_player);
+                let p = player(hub, &mut st.casino, uid);
                 if casino::commit(&p.seed) != commit {
                     return Err("out of step with the house: the casino is catching up, try again".into());
                 }
@@ -462,12 +511,90 @@ impl Poker {
         Ok(Some(ToApp::Casino { res }))
     }
 
+    fn kept(hub: &Hub, uid: &str) -> Vec<(u8, u64, u32)> {
+        Self::meta_json(hub, &format!("{KEPT}{uid}"))
+    }
+
+    fn note_shows(hub: &Hub, uid: &str, p: &Player) {
+        Self::set_meta_json(hub, &format!("{SHOWS}{uid}"), &p.shows.values().collect::<Vec<_>>());
+    }
+
+    /// A round on one of the new slots: its first part; and the rest of it, where there's nothing to be said in between.
+    fn casino_show(&self, hub: &Hub, st: &mut State, uid: &str, commit: [u8; 32], seed: [u8; 32], bet: show::Bet) -> Result<CasinoRes, String> {
+        bet.check()?;
+        let total = bet.total();
+        let (mut rec, _) = hub.db.poker_record(uid);
+        if Self::kept(hub, uid).iter().find(|k| (k.0, k.1) == (bet.machine, bet.bet)).map_or(0, |k| k.2) != bet.kept {
+            return Err("out of step with the house: what the machine keeps for you has changed since; try again".into());
+        }
+        let p = player(hub, &mut st.casino, uid);
+        if p.shows.contains_key(&bet.machine) {
+            return Err("there's a bonus of yours waiting on this machine: play that first".into());
+        }
+        if casino::commit(&p.seed) != commit {
+            return Err("out of step with the house: the casino is catching up, try again".into());
+        }
+        if total > rec.chips {
+            return Err(format!("that's {} chips, and you have {}", super::progress_chips(total), super::progress_chips(rec.chips)));
+        }
+        rec.chips -= total;
+        let round = Show { bet, nonce: p.nonce, seed: p.seed, client: seed, said: Vec::new() };
+        p.seed = SysRandom.seed();
+        p.nonce += 1;
+        Self::add_rake(hub, friday_share(Game::Reels, total));
+        self.shown(hub, st, uid, rec, round)
+    }
+
+    /// What I said a round goes on with.
+    fn casino_say(&self, hub: &Hub, st: &mut State, uid: &str, machine: u8, way: u8) -> Result<CasinoRes, String> {
+        let (rec, _) = hub.db.poker_record(uid);
+        let p = player(hub, &mut st.casino, uid);
+        let Some(mut round) = p.shows.get(&machine).cloned() else {
+            return Err("there's nothing waiting for you on this machine".into());
+        };
+        round.said.push(way);
+        // (One that isn't a way to go on changes nothing.)
+        show::round(&round.bet, &round.round_seed(), &round.said)?;
+        self.shown(hub, st, uid, rec, round)
+    }
+
+    /// A round as far as it's gone: paid out and over, or kept till I say how it goes on.
+    fn shown(&self, hub: &Hub, st: &mut State, uid: &str, rec: Record, round: Show) -> Result<CasinoRes, String> {
+        let p = player(hub, &mut st.casino, uid);
+        match show::Outcome::of(&round.bet, &round.round_seed(), &round.said)? {
+            Ok(o) => {
+                if p.shows.remove(&round.bet.machine).is_some() {
+                    Self::note_shows(hub, uid, p);
+                }
+                if o.keeps != round.bet.kept {
+                    let mut kept = Self::kept(hub, uid);
+                    kept.retain(|k| (k.0, k.1) != (round.bet.machine, round.bet.bet));
+                    if o.keeps > 0 {
+                        kept.push((round.bet.machine, round.bet.bet, o.keeps));
+                    }
+                    Self::set_meta_json(hub, &format!("{KEPT}{uid}"), &kept);
+                }
+                let r = self.finish_round(hub, st, uid, rec, Outcome::Show(o), round.seed, round.client, round.nonce, None)?;
+                Ok(CasinoRes::Round { round: Box::new(r) })
+            }
+            Err(_) => {
+                let open = Box::new(round.open());
+                p.shows.insert(round.bet.machine, round);
+                Self::note_shows(hub, uid, p);
+                let (next_commit, next_nonce) = (casino::commit(&p.seed), p.nonce);
+                let held = st.held(uid);
+                hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
+                Ok(CasinoRes::Show { open, chips: rec.chips, next_commit, next_nonce })
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn casino_play(&self, hub: &Hub, st: &mut State, uid: &str, commit: [u8; 32], seed: [u8; 32], bet: Bet) -> Result<CasinoRes, String> {
         bet.check()?;
         let total = bet.total();
         let (mut rec, _) = hub.db.poker_record(uid);
-        let p = st.casino.players.entry(uid.to_string()).or_insert_with(new_player);
+        let p = player(hub, &mut st.casino, uid);
         if casino::commit(&p.seed) != commit {
             return Err("out of step with the house: the casino is catching up, try again".into());
         }
@@ -547,7 +674,7 @@ impl Poker {
 
     fn casino_blackjack(&self, hub: &Hub, st: &mut State, uid: &str, action: blackjack::Action) -> Result<CasinoRes, String> {
         let (mut rec, _) = hub.db.poker_record(uid);
-        let p = st.casino.players.entry(uid.to_string()).or_insert_with(new_player);
+        let p = player(hub, &mut st.casino, uid);
         let Some(hand) = p.bj.as_mut() else {
             return Err("there's no blackjack hand to play: deal one first".into());
         };
@@ -668,7 +795,7 @@ impl Poker {
             st.casino.jackpot_told = wall();
             Self::tell_casino(hub, st, CasinoRes::Jackpot { pool: jackpot_pool });
         }
-        let p = st.casino.players.entry(uid.to_string()).or_insert_with(new_player);
+        let p = player(hub, &mut st.casino, uid);
         Ok(RoundView {
             nonce,
             commit: casino::commit(&server),
@@ -723,6 +850,69 @@ mod tests {
         let ids = levels::missions_for(today);
         rec.missions = Missions { day: today, ids: ids.to_vec(), progress: ids.iter().map(|i| levels::MISSIONS[*i as usize].goal).collect(), done: vec![true; 3], all_paid: true, ..Default::default() };
         hub.db.set_poker_record(uid, &rec, 0).unwrap();
+    }
+
+    /// A round on Don't Anger Zeus from the bet to its end: the bonus waits for a word whatever happens meanwhile, the server stopping too; nothing of what's to come is told; it's
+    /// paid once; and what he remembers is kept by bet.
+    #[test]
+    fn a_round_that_waits_for_a_word() {
+        use pyr_poker::casino::show;
+        let hub = hub();
+        let ask = |hub: &Hub, uid: &str, req: CasinoReq| match hub.poker.handle_from(hub, uid, false, pyr_poker::net::CASINO_SHOW, ToServer::Casino { req })? {
+            Some(ToApp::Casino { res }) => Ok(res),
+            other => Err(format!("unexpected {other:?}")),
+        };
+        seasoned(&hub, "alice");
+        let v = open(&hub, "alice");
+        let mut rec = hub.db.poker_record("alice").0;
+        rec.chips = 1_000_000;
+        hub.db.set_poker_record("alice", &rec, 0).unwrap();
+        let bet = show::Bet { machine: show::FIRST, bet: 100, play: 2, kept: 0 };
+        let play = |v: &CasinoView, bet| CasinoReq::Play { commit: v.commit, seed: [7; 32], bet: Bet::Show(bet) };
+        // (An app that doesn't know them is turned away: it's asked as an older one here.)
+        let old = hub.poker.casino(&hub, &mut hub.poker.state.lock(), "alice", play(&v, bet), pyr_poker::net::CASINO_STORE);
+        assert!(old.unwrap_err().contains("newer Pyr"));
+        let CasinoRes::Show { open: told, chips, .. } = ask(&hub, "alice", play(&v, bet)).unwrap() else { panic!("it's bought: it asks") };
+        assert_eq!((chips, told.seeds.len(), told.said.len()), (1_000_000 - bet.total(), 1, 0));
+        assert_eq!(told.told().unwrap().1.asks, 3);
+        // Nothing else on that machine till it's said; anything else as ever; and no way that isn't one.
+        let v = open(&hub, "alice");
+        assert_eq!(v.shows, [(*told).clone()]);
+        assert!(ask(&hub, "alice", play(&v, show::Bet { play: 0, ..bet })).unwrap_err().contains("waiting"));
+        assert!(ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 3 }).is_err());
+        assert!(ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST + 1, way: 0 }).is_err());
+        // The server stops, and starts again.
+        hub.poker.state.lock().casino.players.clear();
+        assert_eq!(open(&hub, "alice").shows, [(*told).clone()], "it's still there, the same");
+        let CasinoRes::Round { round } = ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 1 }).unwrap() else { panic!("it's over") };
+        casino::verify(&told.commit, &round.server_seed, &round.client_seed, round.nonce, &round.outcome).unwrap();
+        assert_eq!(told.seeds[0], show::to_hex(&show::part_seed(&casino::round_seed(&round.server_seed, &round.client_seed, Game::Reels, round.nonce), 0)));
+        assert_eq!((round.nonce, round.chips), (told.nonce, chips + round.outcome.paid()));
+        assert!(round.outcome.paid() > 0, "the last spin always wins");
+        assert!(ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 1 }).is_err(), "it's over");
+        assert!(open(&hub, "alice").shows.is_empty());
+        // Spins till he remembers something: at this bet, and no other.
+        let mut bet = show::Bet { play: 0, ..bet };
+        for n in 0..200 {
+            let v = open(&hub, "alice");
+            let kept = v.kept.iter().find(|k| k.1 == 100).map_or(0, |k| k.2);
+            assert!(ask(&hub, "alice", play(&v, show::Bet { kept: kept + 1, ..bet })).unwrap_err().contains("out of step"));
+            bet.kept = kept;
+            match ask(&hub, "alice", play(&v, bet)).unwrap() {
+                CasinoRes::Round { round } => {
+                    let Outcome::Show(o) = &round.outcome else { panic!() };
+                    let now = open(&hub, "alice").kept.iter().find(|k| (k.0, k.1) == (show::FIRST, 100)).map_or(0, |k| k.2);
+                    assert_eq!(now, o.keeps, "{n}");
+                }
+                CasinoRes::Show { .. } => {
+                    ask(&hub, "alice", CasinoReq::Say { machine: show::FIRST, way: 0 }).unwrap();
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let v = open(&hub, "alice");
+        assert!(v.kept.iter().any(|k| k.2 > 0) && v.kept.iter().all(|k| k.1 == 100), "{:?}", v.kept);
+        assert!(v.stats.get("reel_row:12").is_some_and(|s| s.rounds >= 200), "{:?}", v.stats);
     }
 
     /// Which big wins have a moment, as 0.13.28's had them (and a million up, and jackpots).

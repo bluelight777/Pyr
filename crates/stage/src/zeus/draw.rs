@@ -380,9 +380,9 @@ impl Zeus {
         if let Some(s) = &self.seat {
             p.text(c - vec2(0.0, w * 0.36), Align2::CENTER_CENTER, "SPIN", house.font(w * 0.13, true), dark);
             p.text(c - vec2(0.0, w * 0.19), Align2::CENTER_CENTER, format!("{} / {}", s.n.max(1), s.of), house.font(w * 0.19, true), dark);
-            let grew = ((self.clock - s.grew) as f32).min(1.0);
+            let grew = ((self.clock - s.grew) as f32).clamp(0.0, 1.0);
             let at = c + vec2(0.0, w * 0.32);
-            let big = w * (0.86 + 0.16 * (1.0 - out(grew)));
+            let big = w * (0.86 + 0.16 * if self.clock < s.grew { 0.0 } else { 1.0 - out(grew) });
             let b = ball(s.pile);
             pic(p, pics.fx.id(), uv(bit::SOFT), at, Vec2::splat(big * 1.9), 0.0, light(BALLS[b], 0.55 + 0.12 * (now as f32 * 3.0).sin()));
             pic(p, pics.symbols.id(), sym_uv(10 + b), at, Vec2::splat(big), 0.0, Color32::WHITE);
@@ -626,7 +626,7 @@ impl Zeus {
         let at = pos2(r.center().x, r.top() + r.height() * 0.335 + 2.0 * (now as f32 * 1.4 + i as f32).sin() * k);
         pic(p, pics.fx.id(), uv(bit::RAYS), at, Vec2::splat(r.width() * 1.5), now as f32 * 0.12, light(glow, 0.20 * a));
         pic(p, pics.goats.id(), Rect::from_min_size(pos2(i as f32 / 3.0, 0.0), vec2(1.0 / 3.0, 1.0)), at, size * (1.0 + 0.03 * hot), 0.0, ink(Color32::WHITE, a));
-        let (spins, bursts, pile) = RULES.seats[i];
+        let (spins, bursts, pile, _) = RULES.seats[i];
         let mut y = r.top() + r.height() * 0.685;
         let mut line = |p: &Painter, text: String, size: f32, bold: bool, c: Color32, step: f32| {
             p.text(pos2(r.center().x, y), Align2::CENTER_CENTER, text, house.font(size * k.max(0.55), bold), ink(c, a));

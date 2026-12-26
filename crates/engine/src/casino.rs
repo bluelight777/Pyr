@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use pyr_poker::casino::{self, blackjack, craps};
+use pyr_poker::casino::{self, blackjack, craps, show};
 use pyr_poker::net::{BigWin, CasinoRes, GameStats, RoundView};
 use pyr_poker::progress::CasinoStats;
 
@@ -61,6 +61,11 @@ pub struct CasinoLive {
     pub cheered_seq: u64,
     /// My own Congrats! and drinks the house passed on: by the win's cheer, (congrats, drink).
     pub cheers_sent: BTreeMap<u64, (bool, bool)>,
+    /// The new slots (0.18): my rounds that wait for me to say how they go on, by machine, and how many times the house has said so; and what each machine keeps for me, by
+    /// (machine, bet).
+    pub shows: BTreeMap<u8, show::Open>,
+    pub show_seq: u64,
+    pub kept: BTreeMap<(u8, u64), u32>,
 }
 
 impl CasinoLive {
@@ -78,7 +83,7 @@ impl CasinoLive {
         if !matches!(res, CasinoRes::BigWin { .. } | CasinoRes::Jackpot { .. } | CasinoRes::Stats { .. } | CasinoRes::Cheered { .. }) {
             self.answers += 1;
         }
-        self.turns += u64::from(matches!(res, CasinoRes::Round { .. }));
+        self.turns += u64::from(matches!(res, CasinoRes::Round { .. } | CasinoRes::Show { .. }));
         match res {
             CasinoRes::State { view } => {
                 self.open = true;
@@ -97,6 +102,8 @@ impl CasinoLive {
                 self.row_pools = view.row_pools.into_iter().collect();
                 self.playing = view.playing.into_iter().collect();
                 self.here = view.here.into_iter().collect();
+                self.shows = view.shows.into_iter().map(|o| (o.bet.machine, o)).collect();
+                self.kept = view.kept.into_iter().map(|(m, b, n)| ((m, b), n)).collect();
                 self.busy = false;
             }
             CasinoRes::Round { round } => {
@@ -108,6 +115,17 @@ impl CasinoLive {
                     },
                     // (A round from before this Pyr opened the casino: nothing to check it by.)
                     None => {}
+                }
+                // One of the new slots': what its parts were told by has to be what follows from the seed that's shown now.
+                if let casino::Outcome::Show(o) = &round.outcome {
+                    if let Some(open) = self.shows.remove(&o.bet.machine).filter(|open| open.nonce == round.nonce) {
+                        let all = casino::round_seed(&round.server_seed, &round.client_seed, casino::Game::Reels, round.nonce);
+                        let same = open.seeds.iter().enumerate().all(|(n, s)| *s == show::to_hex(&show::part_seed(&all, n as u32)));
+                        if !same || !o.said.starts_with(&open.said) || open.bet != o.bet {
+                            self.problems.push(format!("Round {}: the house told a part of it otherwise than it came out", round.nonce));
+                        }
+                    }
+                    if o.keeps > 0 { self.kept.insert((o.bet.machine, o.bet.bet), o.keeps) } else { self.kept.remove(&(o.bet.machine, o.bet.bet)) };
                 }
                 self.chips = round.chips;
                 self.jackpot = round.jackpot;
@@ -156,6 +174,17 @@ impl CasinoLive {
             }
             CasinoRes::Blackjack { view, chips, next_commit, next_nonce } => {
                 self.blackjack = Some(view);
+                self.chips = chips;
+                self.remember(next_nonce, next_commit);
+                self.busy = false;
+            }
+            CasinoRes::Show { open, chips, next_commit, next_nonce } => {
+                // (A round's never told under another's fingerprint.)
+                if self.shown.get(&open.nonce).is_some_and(|c| *c != open.commit) {
+                    self.problems.push(format!("Round {}: the house's seed isn't the one it promised before the round", open.nonce));
+                }
+                self.shows.insert(open.bet.machine, *open);
+                self.show_seq += 1;
                 self.chips = chips;
                 self.remember(next_nonce, next_commit);
                 self.busy = false;

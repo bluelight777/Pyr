@@ -803,6 +803,8 @@ pub const CASINO_PROPS2: u8 = 110;
 pub const CASINO_PARLAYS: u8 = 120;
 /// An app that also knows the store (`STORE_CAP`, 0.16.32).
 pub const CASINO_STORE: u8 = 130;
+/// An app that also knows the slots made anew (`SHOW_CAP`, 0.18).
+pub const CASINO_SHOW: u8 = 140;
 
 impl ToApp {
     /// This message as an app that knows Pyr Casino up to `casino` can read it (`None`: one it
@@ -1040,6 +1042,8 @@ pub enum CasinoReq {
     /// Someone's big win, while its moment lasts (0.13.7, `BigWin::cheer`): Congrats! to the
     /// winner, or a drink (`CHEER_DRINK_CHIPS` of mine, to them).
     Cheer { cheer: u64, drink: bool },
+    /// Which way my round on one of the new slots goes on (0.18, `CasinoRes::Show`).
+    Say { machine: u8, way: u8 },
 }
 
 /// A drink bought for someone's big win: this many of the buyer's chips, to the winner
@@ -1071,6 +1075,14 @@ pub enum CasinoRes {
     Cheered { from: String, drink: bool, chips: u64, cheer: u64 },
     /// My Congrats! (or drink) went to the winner.
     CheerSent { cheer: u64, drink: bool },
+    /// My round on one of the new slots, as far as it's gone: it's for me to say how it goes on (0.18; and the fingerprint for any other game meanwhile).
+    Show {
+        open: Box<crate::casino::show::Open>,
+        chips: u64,
+        #[serde(with = "hex32")]
+        next_commit: [u8; 32],
+        next_nonce: u64,
+    },
 }
 
 impl CasinoRes {
@@ -1137,6 +1149,11 @@ pub struct CasinoView {
     /// And who they are (0.16.29): their user ids by the same key, whoever played last first, [`HERE`] of them at the most.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub here: Vec<(String, Vec<String>)>,
+    /// The new slots (0.18): my rounds that are waiting for me to say how they go on; and what each machine keeps for me at each bet (machine, bet, how much).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shows: Vec<crate::casino::show::Open>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub kept: Vec<(u8, u64, u32)>,
 }
 
 /// How many of those playing a game are told by name.

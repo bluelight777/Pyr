@@ -22,8 +22,11 @@ struct Sum {
     sq: f64,
     hits: u64,
     over: [u64; 9],
+    /// How many paid under a half, 1, 2, 5, 10, 20, 30, 50, 100 times the bet.
+    under: [u64; 9],
 }
-const OVER: [u64; 9] = [100, 500, 1_000, 2_000, 5_000, 10_000, 50_000, 100_000, 1_000_000];
+const UNDER: [u64; 9] = [50, 100, 200, 500, 1_000, 2_000, 3_000, 5_000, 10_000];
+const OVER: [u64; 9] = [100, 1_000, 1_500, 5_000, 10_000, 50_000, 100_000, 500_000, 1_000_000];
 impl Sum {
     fn add(&mut self, x: u64) {
         self.n += 1;
@@ -34,13 +37,16 @@ impl Sum {
         for (o, m) in self.over.iter_mut().zip(OVER) {
             *o += u64::from(x >= m);
         }
+        for (o, m) in self.under.iter_mut().zip(UNDER) {
+            *o += u64::from(x < m);
+        }
     }
     fn and(&mut self, o: &Sum) {
         self.n += o.n;
         self.paid += o.paid;
         self.sq += o.sq;
         self.hits += o.hits;
-        for (a, b) in self.over.iter_mut().zip(o.over) {
+        for (a, b) in self.over.iter_mut().zip(o.over).chain(self.under.iter_mut().zip(o.under)) {
             *a += b;
         }
     }
@@ -72,12 +78,37 @@ fn env(name: &str, or: u64) -> u64 {
     std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or)
 }
 
+/// The rules, with what `SET` changes of them: `same=6;bolts.0.1=0,120;seats.2=6,14,5;fit=60;grudge=250;falls.0=…;worth.3=…;more=0,10,50`.
+fn rules() -> Rules {
+    let mut r = RULES;
+    for set in std::env::var("SET").unwrap_or_default().split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let (name, to) = set.split_once('=').expect(set);
+        let v: Vec<u32> = to.split(',').map(|x| x.trim().parse().expect(set)).collect();
+        let at: Vec<&str> = name.split('.').collect();
+        let i = |k: usize| at[k].parse::<usize>().expect(set);
+        match at[0] {
+            "same" => r.same = v[0],
+            "fit" => r.fit = v[0],
+            "grudge" => r.grudge = v[0],
+            "falls" => r.falls[i(1)] = v.try_into().expect(set),
+            "steps" => r.steps[i(1)] = v.try_into().expect(set),
+            "worth" => r.worth[i(1)] = v.try_into().expect(set),
+            "bolts" => r.bolts[i(1)][i(2)] = (v[0], v[1]),
+            "seats" => r.seats[i(1)] = (v[0], v[1], v[2], v[3]),
+            "each" => r.each = v[0],
+            "more" => r.more = v.try_into().expect(set),
+            _ => panic!("{set}"),
+        }
+    }
+    r
+}
+
 /// `N` spins on each of `T` threads.
 #[test]
 #[ignore]
 fn how_it_pays() {
     let (n, t) = (env("N", 3_000_000), env("T", 4));
-    let r = RULES;
+    let r = rules();
     // The ordinary game.
     #[derive(Default)]
     struct Play {
@@ -99,7 +130,7 @@ fn how_it_pays() {
             let mut d = Quick(k * 7_919 + 17);
             let mut p = Play::default();
             let mut g = 0;
-            let r = RULES;
+            let r = rules();
             for _ in 0..n {
                 let mut tape = Vec::new();
                 let s = play(&r, g, false, &mut d, &mut tape);
@@ -163,7 +194,7 @@ fn how_it_pays() {
             move |k| {
                 let mut d = Quick(k * 104_729 + 5 + way as u64);
                 let mut s = Sum::default();
-                let r = RULES;
+                let r = rules();
                 for _ in 0..m {
                     s.add(sit(&r, way, 4, 0, &mut d, &mut Silent));
                 }
@@ -172,7 +203,7 @@ fn how_it_pays() {
             |a| s.and(&a),
         );
         s.says(&format!("way {way} {:?}", r.seats[way]));
-        println!("   all of it: {:.4}", p.all.mean() + often * s.mean());
+        println!("   all of it: {:.4}; under: {}", p.all.mean() + often * s.mean(), UNDER.iter().zip(s.under).map(|(m, n)| format!("{}×:{:.1}%", *m as f64 / 100.0, n as f64 / s.n as f64 * 100.0)).collect::<Vec<_>>().join(" "));
         total += often * s.mean() / 3.0;
     }
     println!("altogether {total:.4}; {:.0} s", start.elapsed().as_secs_f64());

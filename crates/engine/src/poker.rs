@@ -1074,7 +1074,7 @@ impl PokerState {
             ToApp::TableInvite { from, table, name } => self.table_invites.push((table, from, name, now)),
             ToApp::Casino { res } => {
                 use pyr_poker::net::CasinoRes;
-                let told = matches!(res, CasinoRes::State { .. } | CasinoRes::Round { .. } | CasinoRes::Blackjack { .. } | CasinoRes::Craps { .. });
+                let told = matches!(res, CasinoRes::State { .. } | CasinoRes::Round { .. } | CasinoRes::Blackjack { .. } | CasinoRes::Craps { .. } | CasinoRes::Show { .. });
                 self.casino.apply(res);
                 // (Newer than what's kept of a hand that's still being shown.)
                 if told {

@@ -626,7 +626,7 @@ pub fn apply_placed(rec: &mut Record, place: usize, entrants: usize) -> Gains {
 pub fn play_of(o: &crate::casino::Outcome) -> Play {
     use crate::casino::Outcome;
     match o {
-        Outcome::Slots(_) | Outcome::Reels(_) | Outcome::Row(_) | Outcome::Remaster(_) | Outcome::Dragon(_) => Play::Slots,
+        Outcome::Slots(_) | Outcome::Reels(_) | Outcome::Row(_) | Outcome::Remaster(_) | Outcome::Dragon(_) | Outcome::Show(_) => Play::Slots,
         Outcome::Blackjack(_) => Play::Blackjack,
         Outcome::Roulette(_) => Play::Roulette,
         Outcome::Baccarat(_) => Play::Baccarat,
@@ -754,6 +754,8 @@ pub fn apply_casino(rec: &mut Record, o: &crate::casino::Outcome, today: u64) ->
                 earn("clean_sweep", rec, &mut g);
             }
         }
+        // (What they've to be earned for of their own comes with the last of them.)
+        Outcome::Show(_) => {}
         Outcome::Dragon(d) => {
             use crate::casino::dragon;
             if dragon::age(d.growth_after) == dragon::AGES.len() - 1 || dragon::age(d.growth) == dragon::AGES.len() - 1 {

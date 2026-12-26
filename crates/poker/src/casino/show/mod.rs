@@ -1,6 +1,15 @@
-//! Pyr Casino's slots made anew (Blue, Dec 26: "remake all Pyr Casino's slots so they are massively improved"). Each is a game of its own.
+//! Pyr Casino's slots made anew (0.18; Blue, Dec 26: "remake all Pyr Casino's slots so they are massively improved"). Each is a game of its own.
+//!
+//! They're Reel Row's machines from number [`FIRST`] on. A round is played in parts: the spin, and what comes of it once something's been said (how the goat sits, say).
+//! Each part has a seed of its own, made from the round's ([`part_seed`]): the house gives it as the part's played, so the player's Pyr plays it too and shows it beat by
+//! beat; the parts to come can't be told from it, and the round's own seed, which all of them follow from, is shown when it's over, as every round's is.
 
 pub mod zeus;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::fair::Stream;
 
 /// Where what happens in a round is told, beat by beat. (What there is to tell is only put together if somebody's listening.)
 pub trait Tape<B> {
@@ -18,5 +27,305 @@ impl<B> Tape<B> for Silent {
 impl<B> Tape<B> for Vec<B> {
     fn add(&mut self, b: impl FnOnce() -> B) {
         self.push(b());
+    }
+}
+
+/// The first of them: Reel Row's twelve older machines are 0 to 11.
+pub const FIRST: u8 = 12;
+
+pub struct Machine {
+    /// Its short name (its files', the settings').
+    pub id: &'static str,
+    pub name: &'static str,
+    /// What it's about, in a sentence.
+    pub pitch: &'static str,
+    /// The most a round pays, in times the bet.
+    pub most: u64,
+    /// How wild it is, of five.
+    pub wild: u8,
+    /// How it's played: a spin first, always.
+    pub plays: &'static [Play],
+}
+
+/// A way to play a round.
+pub struct Play {
+    pub name: &'static str,
+    /// What one gets for it.
+    pub says: &'static str,
+    /// What it costs, in hundredths of the bet.
+    pub price: u64,
+    /// Whether the reels are spun (what's bought goes straight to the bonus).
+    pub spins: bool,
+}
+
+pub const MACHINES: [Machine; 1] = [Machine {
+    id: "zeus",
+    name: "Don't Anger Zeus",
+    pitch: "Every win makes Zeus angrier, and an angry Zeus throws multipliers.",
+    most: zeus::RULES.most / 100,
+    wild: 4,
+    plays: &zeus::PLAYS,
+}];
+
+pub fn machine(n: u8) -> Option<&'static Machine> {
+    MACHINES.get(n.checked_sub(FIRST)? as usize)
+}
+
+/// A round of one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bet {
+    pub machine: u8,
+    pub bet: u64,
+    /// Which of its ways to play (0: a spin).
+    #[serde(default)]
+    pub play: u8,
+    /// What the machine has kept for me at this bet, as the house last said (Zeus: the thrones he remembers): the round begins with it.
+    #[serde(default)]
+    pub kept: u32,
+}
+
+impl Bet {
+    pub fn check(&self) -> Result<(), String> {
+        let m = machine(self.machine).ok_or("there's no such machine")?;
+        if m.plays.get(self.play as usize).is_none() {
+            return Err(format!("{} isn't played like that", m.name));
+        }
+        if !super::reels::BETS.contains(&self.bet) {
+            return Err(format!("a spin is {} to {} chips", super::reels::MIN_BET, super::reels::MAX_BET));
+        }
+        if self.kept > KEPT_MOST {
+            return Err("nobody has as much as that kept".into());
+        }
+        Ok(())
+    }
+
+    pub fn total(&self) -> u64 {
+        machine(self.machine).and_then(|m| m.plays.get(self.play as usize)).map_or(u64::MAX, |p| super::feature::cost(self.bet, p.price))
+    }
+}
+
+/// Nothing a machine keeps is more than this.
+const KEPT_MOST: u32 = 100_000;
+
+/// How a round stands between two of its parts, or at its end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stand {
+    /// What it's paid so far, in hundredths of the bet.
+    pub paid: u64,
+    /// So many ways to go on, and which is to be said (0: it's over).
+    pub asks: u8,
+    /// What the next part hangs on, besides what's said (Zeus: the thrones that brought the seat).
+    pub with: u32,
+    /// What the machine keeps after it.
+    pub kept: u32,
+}
+
+/// What happens in a part of a round, as its machine tells it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Beats {
+    Zeus(Vec<zeus::Beat>),
+}
+
+/// Part `n`'s own seed, from the round's.
+pub fn part_seed(round: &[u8; 32], n: u32) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(b"pyr-casino part v1");
+    h.update(round);
+    h.update(n.to_le_bytes());
+    h.finalize().into()
+}
+
+/// A part of a round, played: its first (`said` nothing), or the next, from how it stood and what's been said.
+fn plays(b: &Bet, seed: &[u8; 32], next: Option<(Stand, u8)>, zeus: &mut impl Tape<zeus::Beat>) -> Stand {
+    let mut s = Stream::new(*seed);
+    match b.machine {
+        _ => zeus::part(b, next, &mut s, zeus),
+    }
+}
+
+/// The same, and all that happens in it.
+pub fn part(b: &Bet, seed: &[u8; 32], next: Option<(Stand, u8)>) -> (Stand, Beats) {
+    let mut tape = Vec::new();
+    let s = plays(b, seed, next, &mut tape);
+    (s, Beats::Zeus(tape))
+}
+
+/// A round as far as it goes with what's been said (all that's been said has to have been asked).
+pub fn round(b: &Bet, seed: &[u8; 32], said: &[u8]) -> Result<Stand, String> {
+    b.check()?;
+    let mut s = plays(b, &part_seed(seed, 0), None, &mut Silent);
+    for (i, w) in said.iter().enumerate() {
+        if *w >= s.asks {
+            return Err("that isn't one of the ways to go on".into());
+        }
+        s = plays(b, &part_seed(seed, i as u32 + 1), Some((s, *w)), &mut Silent);
+    }
+    Ok(s)
+}
+
+/// How a round came out. (How it went is played again from its seeds.)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Outcome {
+    #[serde(flatten)]
+    pub bet: Bet,
+    /// What was said each time something was asked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub said: Vec<u8>,
+    /// Chips.
+    pub paid: u64,
+    /// What the machine keeps for me after it.
+    #[serde(default)]
+    pub keeps: u32,
+}
+
+impl Outcome {
+    /// A round that's over, from its seed; what it asks, if it isn't.
+    pub fn of(b: &Bet, seed: &[u8; 32], said: &[u8]) -> Result<Result<Outcome, Stand>, String> {
+        let s = round(b, seed, said)?;
+        if s.asks > 0 {
+            return Ok(Err(s));
+        }
+        Ok(Ok(Outcome { bet: *b, said: said.to_vec(), paid: chips(b.bet, s.paid), keeps: s.kept }))
+    }
+
+    pub fn headline(&self) -> String {
+        let name = machine(self.bet.machine).map_or("the slots", |m| m.name);
+        let bonus = !self.said.is_empty();
+        match (self.bet.machine, bonus) {
+            (FIRST, true) => format!("the goat in his seat on {name}"),
+            (_, true) => format!("the bonus on {name}"),
+            _ => format!("a spin on {name}"),
+        }
+    }
+}
+
+/// So many hundredths of a bet, in chips (to the nearest).
+pub fn chips(bet: u64, hundredths: u64) -> u64 {
+    ((bet as u128 * hundredths as u128 + 50) / 100) as u64
+}
+
+/// A round that's waiting for me to say something: enough of it for my Pyr to show it as far as it's gone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Open {
+    #[serde(flatten)]
+    pub bet: Bet,
+    pub nonce: u64,
+    #[serde(with = "crate::net::hex32")]
+    pub commit: [u8; 32],
+    #[serde(with = "crate::net::hex32")]
+    pub client_seed: [u8; 32],
+    /// The parts' seeds so far, in hex.
+    pub seeds: Vec<String>,
+    #[serde(default)]
+    pub said: Vec<u8>,
+}
+
+impl Open {
+    /// The parts' seeds.
+    pub fn seeds(&self) -> Option<Vec<[u8; 32]>> {
+        self.seeds.iter().map(|s| from_hex(s)).collect()
+    }
+
+    /// What's happened in it so far, part by part, and how it stands.
+    pub fn told(&self) -> Option<(Vec<Beats>, Stand)> {
+        self.bet.check().ok()?;
+        let seeds = self.seeds()?;
+        if seeds.len() != self.said.len() + 1 {
+            return None;
+        }
+        let (mut s, first) = part(&self.bet, &seeds[0], None);
+        let mut all = vec![first];
+        for (w, seed) in self.said.iter().zip(&seeds[1..]) {
+            if *w >= s.asks {
+                return None;
+            }
+            let (then, beats) = part(&self.bet, seed, Some((s, *w)));
+            all.push(beats);
+            s = then;
+        }
+        Some((all, s))
+    }
+}
+
+pub fn to_hex(b: &[u8; 32]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn from_hex(s: &str) -> Option<[u8; 32]> {
+    let mut o = [0u8; 32];
+    if s.len() != 64 || !s.is_ascii() {
+        return None;
+    }
+    for (i, b) in o.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seed(n: u64) -> [u8; 32] {
+        crate::fair::seed_from(n)
+    }
+
+    /// The server plays a round without telling it, and the player's Pyr part by part with every beat: both come out the same, whatever's said; and what's told so far says
+    /// nothing of what isn't.
+    #[test]
+    fn a_round_is_the_same_told_or_not() {
+        let mut asked = 0;
+        for n in 0..3_000u64 {
+            let play = (n % 4) as u8 % machine(FIRST).unwrap().plays.len() as u8;
+            let b = Bet { machine: FIRST, bet: 100, play, kept: (n % 290) as u32 };
+            let (house, me) = (seed(n), seed(n + 1_000_000));
+            let all = super::super::round_seed(&house, &me, super::super::Game::Reels, n);
+            let mut said = Vec::new();
+            loop {
+                let s = round(&b, &all, &said).unwrap();
+                let open = Open { bet: b, nonce: n, commit: super::super::commit(&house), client_seed: me, seeds: (0..=said.len() as u32).map(|i| to_hex(&part_seed(&all, i))).collect(), said: said.clone() };
+                let (beats, told) = open.told().unwrap();
+                assert_eq!((beats.len(), told), (said.len() + 1, s), "{n}");
+                if s.asks == 0 {
+                    let o = Outcome::of(&b, &all, &said).unwrap().unwrap();
+                    assert_eq!((o.paid, o.keeps), (chips(100, s.paid), s.kept));
+                    let whole = super::super::Outcome::Show(o.clone());
+                    super::super::verify(&super::super::commit(&house), &house, &me, n, &whole).unwrap();
+                    let wrong = super::super::Outcome::Show(Outcome { paid: o.paid + 1, ..o });
+                    assert!(super::super::verify(&super::super::commit(&house), &house, &me, n, &wrong).is_err());
+                    break;
+                }
+                asked += 1;
+                assert!(Outcome::of(&b, &all, &said).unwrap().is_err(), "it isn't over");
+                assert!(round(&b, &all, &[said.clone(), vec![s.asks]].concat()).is_err(), "there's no such way");
+                said.push((n % s.asks as u64) as u8);
+            }
+        }
+        assert!(asked > 1_000, "{asked}");
+    }
+
+    #[test]
+    fn what_a_bet_has_to_be() {
+        let b = Bet { machine: FIRST, bet: 100, play: 0, kept: 0 };
+        assert!(b.check().is_ok() && b.total() == 100);
+        for bad in [Bet { machine: 200, ..b }, Bet { machine: 3, ..b }, Bet { bet: 101, ..b }, Bet { bet: 0, ..b }, Bet { play: 99, ..b }, Bet { kept: 1_000_000, ..b }] {
+            assert!(bad.check().is_err(), "{bad:?}");
+        }
+        assert_eq!(chips(20, 105), 21);
+        assert_eq!(from_hex(&to_hex(&seed(5))), Some(seed(5)));
+        assert!(from_hex("zz").is_none() && from_hex(&"é".repeat(32)).is_none());
+    }
+
+    /// On the wire: a bet, a round that's over, one that's waiting.
+    #[test]
+    fn as_its_sent() {
+        let b = super::super::Bet::Show(Bet { machine: 12, bet: 100, play: 1, kept: 7 });
+        let j = serde_json::to_string(&b).unwrap();
+        assert_eq!(j, r#"{"game":"show","machine":12,"bet":100,"play":1,"kept":7}"#);
+        assert_eq!(serde_json::from_str::<super::super::Bet>(&j).unwrap(), b);
+        let o = super::super::Outcome::Show(Outcome { bet: Bet { machine: 12, bet: 100, play: 0, kept: 3 }, said: vec![2], paid: 1_250, keeps: 5 });
+        let back: super::super::Outcome = serde_json::from_str(&serde_json::to_string(&o).unwrap()).unwrap();
+        assert_eq!(back, o);
+        assert_eq!((o.stats_key().as_str(), o.wagered(), o.paid()), ("reel_row:12", 100, 1_250));
     }
 }

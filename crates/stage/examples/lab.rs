@@ -167,7 +167,7 @@ fn fonts(ctx: &egui::Context) {
 }
 
 /// A round of the kind that's asked for, looked for from `seed` on: its beats, and the source of numbers as it left it (his seat goes on from there).
-fn look_for(what: &str, seed: u64, grudge: u32) -> (Vec<Beat>, u64) {
+fn look_for(what: &str, seed: u64, grudge: u32) -> (Vec<Beat>, u64, u32) {
     let mut parts = what.split(':');
     let kind = parts.next().unwrap_or("any");
     let n: u32 = parts.next().and_then(|x| x.parse().ok()).unwrap_or(0);
@@ -197,7 +197,7 @@ fn look_for(what: &str, seed: u64, grudge: u32) -> (Vec<Beat>, u64) {
         };
         if ok {
             println!("{what}: seed {s}, pays {:.2} times the bet", r.paid as f64 / 100.0);
-            return (tape, d.0);
+            return (tape, d.0, r.thrones);
         }
     }
     panic!("no {what} to be found");
@@ -248,6 +248,7 @@ fn main() {
     let mut after: Option<f64> = None;
     let mut numbers = 0u64;
     let mut seed = 1u64;
+    let mut thrones = 4;
     let mut mouse = Pos2::new(-100.0, -100.0);
     let mut slowest = 0.0f64;
     let mut shot: Option<String> = None;
@@ -278,8 +279,8 @@ fn main() {
                     }
                     "shot" => shot = Some(rest.into()),
                     "spin" if free => {
-                        let (beats, left) = look_for(rest, seed, game.grudge);
-                        (numbers, seed) = (left, seed + 1_000_003);
+                        let (beats, left, t4) = look_for(rest, seed, game.grudge);
+                        (numbers, seed, thrones) = (left, seed + 1_000_003, t4);
                         game.spins(&mut lab);
                         game.comes(beats);
                         after = None;
@@ -289,7 +290,7 @@ fn main() {
                         game.sits(way, &mut lab);
                         let mut d = Quick(numbers);
                         let mut tape = Vec::new();
-                        let paid = rules::sit(&RULES, way, 4, game.paid, &mut d, &mut tape);
+                        let paid = rules::sit(&RULES, way, thrones, game.paid, &mut d, &mut tape);
                         println!("the goat sits ({way}): {:.2} times the bet", paid as f64 / 100.0);
                         game.comes(tape);
                         after = None;

@@ -241,6 +241,8 @@ pub enum Bet {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         ante: bool,
     },
+    /// A round on one of the slots made anew (`show`, 0.18).
+    Show(show::Bet),
 }
 
 impl Bet {
@@ -258,13 +260,13 @@ impl Bet {
             Bet::SlotsPlus { .. } => Game::Slots,
             Bet::DragonPlus { .. } => Game::Dragon,
             Bet::Plinko { .. } => Game::Plinko,
-            Bet::Remaster { .. } => Game::Reels,
+            Bet::Remaster { .. } | Bet::Show(_) => Game::Reels,
         }
     }
 
     /// Whether it's a bet from 0.13.0 on (an older server doesn't know it).
     pub fn is_013(&self) -> bool {
-        matches!(self, Bet::Row { .. } | Bet::SlotsPlus { .. } | Bet::DragonPlus { .. } | Bet::Plinko { .. } | Bet::Remaster { .. })
+        matches!(self, Bet::Row { .. } | Bet::SlotsPlus { .. } | Bet::DragonPlus { .. } | Bet::Plinko { .. } | Bet::Remaster { .. } | Bet::Show(_))
     }
 
     /// All the chips it puts down.
@@ -281,6 +283,7 @@ impl Bet {
             Bet::DragonPlus { bet, feature, .. } => feature::cost(*bet, dragon::price(*feature).unwrap_or(100)),
             Bet::Plinko { chips, .. } => *chips,
             Bet::Remaster { machine, bet, feature, ante } => feature::cost(*bet, remaster::price(*machine, *feature, *ante)),
+            Bet::Show(b) => b.total(),
         }
     }
 
@@ -351,6 +354,7 @@ impl Bet {
                 fits(*chips, "bet")
             }
             Bet::Remaster { machine, bet, feature, ante } => remaster::check(*machine, *bet, *feature, *ante),
+            Bet::Show(b) => b.check(),
         }
     }
 }
@@ -376,6 +380,8 @@ pub enum Outcome {
     Remaster(remaster::Outcome),
     /// A Dominó hand (0.13.11).
     Domino(domino::Outcome),
+    /// The slots made anew (0.18).
+    Show(show::Outcome),
 }
 
 impl Outcome {
@@ -386,6 +392,7 @@ impl Outcome {
             Outcome::Reels(o) => reels_key(o.machine),
             Outcome::Row(o) => reels_key(o.machine),
             Outcome::Remaster(o) => reels_key(o.machine),
+            Outcome::Show(o) => reels_key(o.bet.machine),
             _ => self.game().id().to_string(),
         }
     }
@@ -403,7 +410,7 @@ impl Outcome {
             Outcome::Dragon(_) => Game::Dragon,
             Outcome::Plinko(_) => Game::Plinko,
             Outcome::Row(_) => Game::Reels,
-            Outcome::Remaster(_) => Game::Reels,
+            Outcome::Remaster(_) | Outcome::Show(_) => Game::Reels,
             Outcome::Domino(_) => Game::Domino,
         }
     }
@@ -423,6 +430,7 @@ impl Outcome {
             Outcome::Plinko(o) => o.chips,
             Outcome::Row(o) => o.wagered(),
             Outcome::Remaster(o) => o.wagered(),
+            Outcome::Show(o) => o.bet.total(),
             Outcome::Domino(o) => o.wagered,
         }
     }
@@ -442,6 +450,7 @@ impl Outcome {
             Outcome::Plinko(o) => o.paid,
             Outcome::Row(o) => o.paid,
             Outcome::Remaster(o) => o.paid,
+            Outcome::Show(o) => o.paid,
             Outcome::Domino(o) => o.paid,
         }
     }
@@ -500,6 +509,7 @@ impl Outcome {
             // (0.13.28's words: "114× on Expert with 9 rows", "3.7× on Low with 9 rows".)
             Outcome::Plinko(o) => format!("{} on {} with {} rows", plinko::label(o.multiplier_x100), o.risk.name(), o.rows),
             Outcome::Remaster(o) => o.headline(),
+            Outcome::Show(o) => o.headline(),
             Outcome::Domino(o) => o.headline(),
         }
     }
@@ -521,7 +531,7 @@ pub fn slot_rtp_bp(key: &str) -> Option<u32> {
         // (98.5% from the reels and respins, and the jackpots' pools' half a percent back.)
         return Some(9_900);
     }
-    key.strip_prefix("reel_row:").and_then(|m| m.parse::<u8>().ok()).filter(|m| (*m as usize) < reels::MACHINES.len()).map(|_| 9_900)
+    key.strip_prefix("reel_row:").and_then(|m| m.parse::<u8>().ok()).filter(|m| (*m as usize) < reels::MACHINES.len() || show::machine(*m).is_some()).map(|_| 9_900)
 }
 
 /// Plays a one-go round (everything but blackjack and craps, which go a step at a time).
@@ -543,6 +553,7 @@ pub fn play(bet: &Bet, s: &mut Stream, jackpot: u64) -> Result<Outcome, String> 
         Bet::Blackjack { .. } => return Err("blackjack is dealt a step at a time".into()),
         Bet::Dragon { .. } => return Err("Ember Dragon is played with its jackpots' pools (dragon::play)".into()),
         Bet::Plinko { chips, risk, rows } => Outcome::Plinko(plinko::play(*chips, *risk, *rows, s)),
+        Bet::Show(_) => return Err("this slot is played a part at a time (show::round)".into()),
     })
 }
 
@@ -603,6 +614,10 @@ pub fn verify(commit_shown: &[u8; 32], server_seed: &[u8; 32], client_seed: &[u8
         Outcome::Plinko(o) => (plinko::MIN_ROWS..=plinko::MAX_ROWS).contains(&o.rows) && plinko::play(o.chips, o.risk, o.rows, &mut s) == *o,
         Outcome::Row(o) => reelrow::check(o.machine, o.bet).is_ok() && reelrow::play_with(o.machine, o.bet, o.feature, &mut s, o.pool) == *o,
         Outcome::Remaster(o) => remaster::check(o.machine, o.bet, o.feature, o.ante).is_ok() && remaster::play_with(o.machine, o.bet, o.feature, o.ante, &mut s, o.pool) == *o,
+        Outcome::Show(o) => {
+            let seed = round_seed(server_seed, client_seed, Game::Reels, nonce);
+            show::Outcome::of(&o.bet, &seed, &o.said).is_ok_and(|r| r.as_ref() == Ok(o))
+        }
         Outcome::Blackjack(o) => blackjack::replay(o.base, s, &o.actions).is_ok_and(|again| again == *o),
         // (A table's hand: checked from its record, `domroom::check`.)
         Outcome::Domino(_) => false,

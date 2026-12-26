@@ -70,8 +70,11 @@ pub struct Rules {
     pub worth: [[u32; 16]; 6],
     /// One spin in so many he throws a fit over nothing: of those that win nothing as they fall.
     pub fit: u32,
-    /// Every way to sit: how many spins, how many bursts he's had already, what's on the pile.
-    pub seats: [(u32, u32, u32); 3],
+    /// Every way to sit: how many spins, how many bursts he's had already, what's on the pile; and how often he throws there, in thousandths of what `bolts` says (what
+    /// makes all three worth the same).
+    pub seats: [(u32, u32, u32, u32); 3],
+    /// What every burst in his seat puts on the pile.
+    pub each: u32,
     /// What more there is on the pile for four thrones, five and six.
     pub more: [u32; 3],
     /// Thrones he remembers before the seat's yours.
@@ -91,23 +94,32 @@ pub const RULES: Rules = Rules {
     same: 6,
     steps: [[1, 2, 3, 4, 5], [2, 4, 7, 10, 14]],
     bolts: [
-        [(0, 0), (0, 100), (0, 160), (0, 240), (0, 380), (1, 0)],
-        [(0, 0), (0, 200), (0, 260), (0, 340), (0, 440), (0, 600)],
+        [(0, 0), (0, 100), (0, 160), (0, 240), (0, 350), (0, 950)],
+        [(0, 0), (0, 80), (0, 110), (0, 150), (0, 200), (0, 280)],
     ],
     worth: [
-        [5000, 2600, 1000, 600, 300, 180, 130, 70, 45, 32, 20, 14, 5, 2, 1, 1],
-        [5000, 2600, 1000, 600, 300, 180, 130, 70, 45, 32, 20, 14, 5, 2, 1, 1],
-        [4700, 2600, 1080, 680, 350, 210, 150, 85, 55, 38, 25, 17, 6, 2, 1, 1],
-        [4200, 2600, 1200, 800, 430, 270, 195, 110, 72, 50, 33, 24, 9, 3, 2, 2],
-        [3500, 2500, 1350, 980, 580, 390, 280, 160, 105, 74, 48, 36, 13, 5, 3, 3],
-        [2800, 2300, 1450, 1150, 760, 540, 400, 230, 155, 108, 70, 54, 20, 8, 5, 4],
+        [5600, 2600, 800, 400, 220, 130, 100, 50, 35, 25, 16, 12, 5, 2, 1, 1],
+        [5600, 2600, 800, 400, 220, 130, 100, 50, 35, 25, 16, 12, 5, 2, 1, 1],
+        [5300, 2600, 900, 480, 260, 160, 120, 62, 42, 30, 20, 15, 6, 2, 1, 1],
+        [4700, 2600, 1080, 680, 350, 210, 155, 85, 56, 38, 25, 19, 8, 3, 2, 1],
+        [4000, 2500, 1250, 870, 500, 320, 230, 130, 85, 60, 40, 30, 12, 6, 4, 3],
+        [3300, 2400, 1400, 1040, 660, 460, 340, 195, 130, 92, 60, 46, 18, 10, 7, 6],
     ],
     fit: 60,
-    seats: [(15, 0, 0), (10, 7, 2), (6, 14, 5)],
+    seats: [(15, 0, 0, 640), (10, 7, 3, 640), (6, 14, 8, 640)],
+    each: 1,
     more: [0, 10, 50],
-    grudge: 250,
+    grudge: 300,
     most: 1_000_000,
 };
+
+/// How it's played, and what each costs.
+pub const PLAYS: [super::Play; 4] = [
+    super::Play { name: "Spin", says: "A spin.", price: 100, spins: true },
+    super::Play { name: "Poke him", says: "Thrones fall more often: the bonus comes nearly twice as often.", price: 125, spins: true },
+    super::Play { name: "Take his seat", says: "The bonus, right away.", price: 5_100, spins: false },
+    super::Play { name: "Take his seat, loudly", says: "The bonus, with 50x on the pile already.", price: 20_000, spins: false },
+];
 
 /// What happens, in order.
 #[derive(Clone, Debug, PartialEq)]
@@ -136,16 +148,19 @@ pub enum Beat {
     Sits { way: u8, spins: u32, level: u8, pile: u32 },
     /// One of those spins begins: which, of how many.
     Spin { n: u32, of: u32 },
-    /// The pile, and more spins for thrones.
+    /// A burst in his seat: the pile's bigger by that.
+    Grows { now: u32 },
+    /// Its multipliers go on the pile.
     Pile { now: u32 },
+    /// More spins, for thrones.
     More { spins: u32 },
     /// It pays the most there is: he's had enough.
     Most,
 }
 
-/// How a round stands when there's something to be said, or it's over.
+/// How a spin of the ordinary game leaves things.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Stand {
+pub struct After {
     /// Hundredths of the bet so far.
     pub paid: u64,
     /// The seat's to be had, and for how many thrones (0: he remembered enough).
@@ -153,6 +168,22 @@ pub struct Stand {
     pub thrones: u32,
     /// Thrones he remembers.
     pub grudge: u32,
+}
+
+/// A part of a round: the spin (or none, where the seat's been bought); then his seat, sat in the way that was said.
+pub(super) fn part(b: &super::Bet, next: Option<(super::Stand, u8)>, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> super::Stand {
+    let r = &RULES;
+    match next {
+        None if b.play >= 2 => {
+            tape.add(|| Beat::Seat);
+            super::Stand { paid: 0, asks: 3, with: if b.play == 2 { 4 } else { 6 }, kept: b.kept }
+        }
+        None => {
+            let a = play(r, b.kept, b.play == 1, d, tape);
+            super::Stand { paid: a.paid, asks: if a.seat { 3 } else { 0 }, with: a.thrones, kept: a.grudge }
+        }
+        Some((s, way)) => super::Stand { paid: sit(r, way as usize, s.with, s.paid, d, tape), asks: 0, with: 0, kept: s.kept },
+    }
 }
 
 /// Which of the game's two halves.
@@ -259,8 +290,18 @@ struct Spun {
     at: Places,
 }
 
-/// One spin, till nothing more wins. `bursts`: how many he's had, and has after it. `last`: the last in his seat always wins: he throws a fit, if it doesn't by itself.
-fn spin(r: &Rules, half: usize, bursts: &mut u32, ante: bool, last: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> Spun {
+/// How things stand between him and the goat.
+struct Him {
+    /// Bursts he's had.
+    bursts: u32,
+    /// What's on the pile.
+    pile: u32,
+    /// How often he throws, in thousandths of the usual.
+    arm: u32,
+}
+
+/// One spin, till nothing more wins. `last`: the last in his seat always wins: he throws a fit, if it doesn't by itself.
+fn spin(r: &Rules, half: usize, him: &mut Him, ante: bool, last: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> Spun {
     let mut grid = whole(r, half, ante, d);
     let mut worth = [0u32; CELLS];
     tape.add(|| Beat::Drop { grid });
@@ -287,13 +328,17 @@ fn spin(r: &Rules, half: usize, bursts: &mut u32, ante: bool, last: bool, d: &mu
     let mut stormed = false;
     while !now.is_empty() {
         won += now.iter().map(|w| w.2 as u64).sum::<u64>();
-        let before = level(r, half, *bursts);
-        *bursts += 1;
-        let lvl = level(r, half, *bursts);
+        let before = level(r, half, him.bursts);
+        him.bursts += 1;
+        let lvl = level(r, half, him.bursts);
         tape.add(|| Beat::Burst { wins: now.clone(), at, level: lvl as u8 });
+        if half == SEAT && r.each > 0 {
+            him.pile += r.each;
+            tape.add(|| Beat::Grows { now: him.pile });
+        }
         falls(r, half, &mut grid, &mut worth, at, ante, d);
         // At his angriest, the moment he gets there: everything goes but thrones and multipliers.
-        if lvl == 5 && (before < 5 || half == SEAT && (*bursts - r.steps[SEAT][4]) % 6 == 0) && !stormed {
+        if lvl == 5 && (before < 5 || half == SEAT && (him.bursts - r.steps[SEAT][4]) % 6 == 0) && !stormed {
             stormed = true;
             tape.add(|| Beat::Fall { grid });
             let mut all = 0;
@@ -309,7 +354,8 @@ fn spin(r: &Rules, half: usize, bursts: &mut u32, ante: bool, last: bool, d: &mu
         (now, at) = wins(&grid);
         // What he throws hits nothing that's winning, and no throne.
         let (sure, maybe) = r.bolts[half][lvl];
-        let n = sure + u32::from(maybe > 0 && d.below(1000) < maybe);
+        let maybe = maybe * him.arm;
+        let n = sure + u32::from(maybe > 0 && d.below(1_000_000) < maybe);
         let mut hits = Vec::new();
         for _ in 0..n {
             let mut free = [0u8; CELLS];
@@ -348,9 +394,9 @@ fn thrones_pay(n: u32) -> u32 {
 }
 
 /// A spin of the ordinary game. Whether the seat's to be had after it is in how it stands.
-pub fn play(r: &Rules, grudge: u32, ante: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> Stand {
-    let mut bursts = 0;
-    let s = spin(r, PLAY, &mut bursts, ante, false, d, tape);
+pub fn play(r: &Rules, grudge: u32, ante: bool, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> After {
+    let mut him = Him { bursts: 0, pile: 0, arm: 1_000 };
+    let s = spin(r, PLAY, &mut him, ante, false, d, tape);
     let mut paid = s.won * if s.mult > 0 { s.mult as u64 } else { 1 };
     tape.add(|| Beat::Over { won: s.won, mult: s.mult, paid });
     let mut grudge = grudge;
@@ -378,31 +424,31 @@ pub fn play(r: &Rules, grudge: u32, ante: bool, d: &mut impl Draw, tape: &mut im
     if seat {
         tape.add(|| Beat::Seat);
     }
-    Stand { paid, seat, thrones: if s.thrones >= 4 { s.thrones } else { 0 }, grudge }
+    After { paid, seat, thrones: if s.thrones >= 4 { s.thrones } else { 0 }, grudge }
 }
 
 /// His seat, sat in this `way` of the three, for so many `thrones` (five or six begin with something on the pile; none: he remembered enough); `paid` is what the
 /// round's won before it.
 pub fn sit(r: &Rules, way: usize, thrones: u32, paid: u64, d: &mut impl Draw, tape: &mut impl Tape<Beat>) -> u64 {
-    let (mut of, mut bursts, mut pile) = r.seats[way];
-    pile += r.more[(thrones.clamp(4, 6) - 4) as usize];
+    let (mut of, bursts, pile, arm) = r.seats[way];
+    let mut him = Him { bursts, pile: pile + r.more[(thrones.clamp(4, 6) - 4) as usize], arm };
     let mut paid = paid;
-    tape.add(|| Beat::Sits { way: way as u8, spins: of, level: level(r, SEAT, bursts) as u8, pile });
+    tape.add(|| Beat::Sits { way: way as u8, spins: of, level: level(r, SEAT, bursts) as u8, pile: him.pile });
     let mut n = 0;
     while n < of {
         n += 1;
         tape.add(|| Beat::Spin { n, of });
-        let s = spin(r, SEAT, &mut bursts, false, n == of, d, tape);
+        let s = spin(r, SEAT, &mut him, false, n == of, d, tape);
         let mut this = s.won;
         // (Every win of his seat's is multiplied by the whole pile, whether or not this spin added to it.)
         if s.won > 0 {
             if s.mult > 0 {
-                pile += s.mult;
-                tape.add(|| Beat::Pile { now: pile });
+                him.pile += s.mult;
+                tape.add(|| Beat::Pile { now: him.pile });
             }
-            this = s.won * pile.max(1) as u64;
+            this = s.won * him.pile.max(1) as u64;
         }
-        tape.add(|| Beat::Over { won: s.won, mult: if s.won > 0 { pile } else { 0 }, paid: this });
+        tape.add(|| Beat::Over { won: s.won, mult: if s.won > 0 { him.pile } else { 0 }, paid: this });
         if s.thrones >= 3 {
             let pays = thrones_pay(s.thrones);
             this += pays as u64;

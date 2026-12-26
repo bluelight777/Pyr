@@ -38,9 +38,9 @@ pub fn file(name: &str) -> Option<&'static [u8]> {
 const FRAME: Vec2 = Vec2 { x: 2600.0, y: 1929.0 };
 const WINDOW: Rect = Rect { min: Pos2 { x: 296.0, y: 292.0 }, max: Pos2 { x: 2304.0, y: 1690.0 } };
 /// His pictures, in the films: how big the whole of one is.
-const HIM: Vec2 = Vec2 { x: 1080.0, y: 1420.0 };
+const HIM: Vec2 = Vec2 { x: 1080.0, y: 1440.0 };
 /// How much of that he takes up standing still: from here down.
-const HIM_TOP: f32 = 400.0;
+const HIM_TOP: f32 = 420.0;
 
 /// The two lights of each symbol: what it breaks into.
 const GLOWS: [[Color32; 2]; 9] = [
@@ -169,9 +169,9 @@ impl Mood {
     /// When he lets go in the film of it, in seconds, and where his hand is then (a fraction of the picture).
     fn lets_go(self) -> (f32, Vec2) {
         match self {
-            Mood::Calm => (1.36, vec2(0.215, 0.10)),
-            Mood::Annoyed => (1.19, vec2(0.13, 0.42)),
-            Mood::Furious => (1.21, vec2(0.05, 0.60)),
+            Mood::Calm => (1.34, vec2(0.17, 0.36)),
+            Mood::Annoyed => (1.15, vec2(0.10, 0.54)),
+            Mood::Furious => (1.17, vec2(0.07, 0.62)),
         }
     }
 }
@@ -642,7 +642,8 @@ impl Zeus {
                 self.chain += 1;
                 house.sound(Sound { name: "win", loud: 0.85, pan: 0.0, cents: CLIMB[(self.chain as usize - 1).min(CLIMB.len() - 1)] });
                 // He throws once the holes are filled: he winds up now.
-                let throws = matches!((self.beats.front(), self.beats.get(1)), (Some(Beat::Fall { .. }), Some(Beat::Bolts { .. })));
+                let mut next = self.beats.iter().filter(|b| !matches!(b, Beat::Grows { .. }));
+                let throws = matches!((next.next(), next.next()), (Some(Beat::Fall { .. }), Some(Beat::Bolts { .. })));
                 if throws {
                     self.actor.feels(Mood::of(*level), now);
                     self.actor.throws(now, (takes::BURST + 0.45) / pace);
@@ -709,6 +710,13 @@ impl Zeus {
                 }
             }
             Beat::Pile { .. } => 0.15 + self.orbs() as f32 * takes::ORB + 0.35,
+            Beat::Grows { now: pile } => {
+                self.flights.push(Flight { from: lay.reels.center(), to: lay.tablet().center(), since, long: 0.30, what: Flies::Light(SKY) });
+                if let Some(s) = &mut self.seat {
+                    (s.pile, s.grew) = (*pile, since + 0.28);
+                }
+                0.01
+            }
             Beat::More { spins } => {
                 self.say(&format!("+{spins} SPINS"), lay.reels.center(), 1.15, GOLD);
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
@@ -833,7 +841,7 @@ impl Zeus {
                 if t >= d.long
                     && let Some(s) = &mut self.seat
                 {
-                    s.pile = *pile;
+                    (s.pile, s.grew) = (*pile, self.clock);
                 }
                 t >= d.long
             }
