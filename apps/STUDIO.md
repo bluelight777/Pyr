@@ -73,8 +73,8 @@ one is it: send everything they'd need to go on, now and then.
 
 ## A plugin
 
-- `plugin.json`: what it is, as an app's, with `"panel": "side"`, `"channels"` or `"window"` if it has one. Its `cover` is a picture of
-  it at work, shown beside its switch. (Without one: Pyr's window, small, with what it changes lit up.)
+- `plugin.json`: what it is, as an app's. (Where its panel is, `"panel"`, the Studio writes there itself, as `main.js` has it.) Its `cover`
+  is a picture of it at work, shown beside its switch. (Without one: Pyr's window, small, with what it changes lit up.)
 - `main.js`: a script that says what it adds. It isn't a page: there's no `document`, no timers and nothing that waits.
   Pyr asks, it answers.
 

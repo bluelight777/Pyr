@@ -577,8 +577,9 @@ impl PyrApp {
         if let Some((tex, size)) = picture {
             p.add(egui::epaint::RectShape::filled(r, theme::r(10), Color32::WHITE).with_texture(tex, crate::plugins::ui::cover_uv(size, r.size())));
         }
+        // (Where it's narrow whoever's there goes first, and then the channels: what there is most of is the chat.)
         let slim = r.width() < 560.0;
-        let (rail_w, list_w, people_w) = (54.0, if slim { 140.0 } else { 178.0 }, if slim { 0.0 } else { 150.0 });
+        let (rail_w, list_w, people_w) = (54.0, if r.width() < 380.0 { 0.0 } else if slim { 140.0 } else { 178.0 }, if slim { 0.0 } else { 150.0 });
         let rail = Rect::from_min_size(r.min, vec2(rail_w, r.height()));
         let list = Rect::from_min_size(pos2(rail.right(), r.top()), vec2(list_w, r.height()));
         let people = Rect::from_min_max(pos2(r.right() - people_w, r.top()), r.max);
@@ -602,42 +603,45 @@ impl PyrApp {
             }
         }
         // The channels, with somebody speaking in one.
-        let (x, mut y) = (list.left() + 14.0, r.top() + 24.0);
-        p.text(pos2(x, y), Align2::LEFT_CENTER, "Campfire", theme::bold_font(15.0), theme::TEXT());
-        p.hline(list.x_range(), y + 18.0, Stroke::new(1.0f32, theme::SHADOW_LINE()));
-        y += 38.0;
-        for (name, is) in [("general", 0), ("clips", 1), ("game-night", 2)] {
-            let row = Rect::from_min_size(pos2(list.left() + 8.0, y - 14.0), vec2(list.width() - 16.0, 28.0));
-            match is {
-                0 => theme::selected(&p, row, 7, theme::ELEV()),
-                2 => _ = p.rect_filled(row, theme::r(7), theme::HOVER()),
-                _ => {}
+        if list_w > 0.0 {
+            let (x, mut y) = (list.left() + 14.0, r.top() + 24.0);
+            p.text(pos2(x, y), Align2::LEFT_CENTER, "Campfire", theme::bold_font(15.0), theme::TEXT());
+            p.hline(list.x_range(), y + 18.0, Stroke::new(1.0f32, theme::SHADOW_LINE()));
+            y += 38.0;
+            for (name, is) in [("general", 0), ("clips", 1), ("game-night", 2)] {
+                let row = Rect::from_min_size(pos2(list.left() + 8.0, y - 14.0), vec2(list.width() - 16.0, 28.0));
+                match is {
+                    0 => theme::selected(&p, row, 7, theme::ELEV()),
+                    2 => _ = p.rect_filled(row, theme::r(7), theme::HOVER()),
+                    _ => {}
+                }
+                p.text(pos2(x, y), Align2::LEFT_CENTER, format!("# {name}"), if is == 0 { theme::bold_font(14.0) } else { theme::font(14.0) }, if is == 0 { theme::TEXT() } else { theme::MUTED() });
+                y += 30.0;
             }
-            p.text(pos2(x, y), Align2::LEFT_CENTER, format!("# {name}"), if is == 0 { theme::bold_font(14.0) } else { theme::font(14.0) }, if is == 0 { theme::TEXT() } else { theme::MUTED() });
-            y += 30.0;
-        }
-        y += 8.0;
-        icons::speaker(&p, Rect::from_center_size(pos2(x + 7.0, y), vec2(14.0, 14.0)), theme::MUTED());
-        p.text(pos2(x + 20.0, y), Align2::LEFT_CENTER, "Lounge", theme::font(14.0), theme::MUTED());
-        y += 26.0;
-        for (name, speaks) in [("Mara", true), ("Theo", false)] {
-            face(&p, pos2(x + 18.0, y), 9.0, name, speaks.then(theme::GLOW));
-            p.text(pos2(x + 34.0, y), Align2::LEFT_CENTER, name, theme::font(13.5), if speaks { theme::TEXT() } else { theme::MUTED() });
+            y += 8.0;
+            icons::speaker(&p, Rect::from_center_size(pos2(x + 7.0, y), vec2(14.0, 14.0)), theme::MUTED());
+            p.text(pos2(x + 20.0, y), Align2::LEFT_CENTER, "Lounge", theme::font(14.0), theme::MUTED());
             y += 26.0;
+            for (name, speaks) in [("Mara", true), ("Theo", false)] {
+                face(&p, pos2(x + 18.0, y), 9.0, name, speaks.then(theme::GLOW));
+                p.text(pos2(x + 34.0, y), Align2::LEFT_CENTER, name, theme::font(13.5), if speaks { theme::TEXT() } else { theme::MUTED() });
+                y += 26.0;
+            }
+            let live = Rect::from_min_size(pos2(x + 74.0, y - 34.0), vec2(34.0, 16.0));
+            p.rect_filled(live, theme::r(5), theme::LIVE());
+            p.text(live.center(), Align2::CENTER_CENTER, "LIVE", theme::bold_font(10.0), Color32::WHITE);
+            // Who I am, at the foot of them.
+            let me = Rect::from_min_max(pos2(list.left(), list.bottom() - 52.0), list.max);
+            p.rect_filled(me, 0.0, theme::panel(theme::SIDE_DARK(), false));
+            face(&p, pos2(x + 12.0, me.center().y), 13.0, "Blue", None);
+            p.circle_filled(pos2(x + 22.0, me.center().y + 9.0), 4.5, theme::ONLINE());
+            p.text(pos2(x + 34.0, me.center().y - 7.0), Align2::LEFT_CENTER, "You", theme::bold_font(13.5), theme::TEXT());
+            p.text(pos2(x + 34.0, me.center().y + 9.0), Align2::LEFT_CENTER, "Online", theme::font(12.0), theme::DIM());
         }
-        let live = Rect::from_min_size(pos2(x + 74.0, y - 34.0), vec2(34.0, 16.0));
-        p.rect_filled(live, theme::r(5), theme::LIVE());
-        p.text(live.center(), Align2::CENTER_CENTER, "LIVE", theme::bold_font(10.0), Color32::WHITE);
-        // Who I am, at the foot of them.
-        let me = Rect::from_min_max(pos2(list.left(), list.bottom() - 52.0), list.max);
-        p.rect_filled(me, 0.0, theme::panel(theme::SIDE_DARK(), false));
-        face(&p, pos2(x + 12.0, me.center().y), 13.0, "Blue", None);
-        p.circle_filled(pos2(x + 22.0, me.center().y + 9.0), 4.5, theme::ONLINE());
-        p.text(pos2(x + 34.0, me.center().y - 7.0), Align2::LEFT_CENTER, "You", theme::bold_font(13.5), theme::TEXT());
-        p.text(pos2(x + 34.0, me.center().y + 9.0), Align2::LEFT_CENTER, "Online", theme::font(12.0), theme::DIM());
         // The chat.
         let mut c = ui.new_child(UiBuilder::new().id_salt("little-skin").max_rect(chat.shrink2(vec2(18.0, 14.0))).layout(Layout::top_down(Align::Min)));
-        c.set_clip_rect(chat.intersect(ui.clip_rect()));
+        // (What there's no room for ends over the message box, and doesn't come out under it.)
+        c.set_clip_rect(chat.with_max_y(chat.bottom() - 62.0).intersect(ui.clip_rect()));
         c.label(RichText::new("# general").font(theme::bold_font(15.0)).color(theme::TEXT()));
         p.hline(chat.x_range(), c.cursor().top() + 4.0, Stroke::new(1.0f32, theme::SHADOW_LINE()));
         c.add_space(16.0);
@@ -658,7 +662,10 @@ impl PyrApp {
             row.response.rect
         };
         word(&mut c, "Mara", theme::OWNER(), "Game night on Friday? The list's here: https://pyr.gg");
-        word(&mut c, "Theo", theme::ADMIN(), "I'm in. `/roll 2d6` says so too.");
+        // (In a small one he makes room for the buttons: those are what a skin's seen by first.)
+        if list_w > 0.0 {
+            word(&mut c, "Theo", theme::ADMIN(), "I'm in. `/roll 2d6` says so too.");
+        }
         let at = word(&mut c, "Juno", theme::TEXT(), "**@You** bring the snacks!");
         // (Somebody means me: that row's lit.)
         p.rect_filled(Rect::from_x_y_ranges(chat.left() + 4.0..=chat.left() + 7.0, at.y_range()), 2.0, theme::EMBER2());

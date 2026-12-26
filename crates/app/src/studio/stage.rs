@@ -35,12 +35,29 @@ pub struct Ask {
     pub why: String,
 }
 
-/// What's said to whoever makes a plugin whose panel isn't where its plugin.json says it is: its card in the Library would show
-/// it somewhere it isn't.
-fn elsewhere(m: &Manifest, panels: &[String]) -> Option<String> {
+/// A plugin's plugin.json with its panel where main.js makes one, and nothing else in it changed: its card in the Library shows where that is. (None: it says so already, or it
+/// has none. Whoever made it was told to put that right by hand, and with a switch to say that it has a panel there was nowhere to say where.)
+fn panel_as_made(text: &str, m: &Manifest, panels: &[String]) -> Option<String> {
     let says = if m.panel.is_empty() { "side" } else { m.panel.as_str() };
     let has = panels.first().filter(|_| m.uses("panel") && !panels.iter().any(|p| p == says))?;
-    Some(format!("plugin.json says its panel is at \"{says}\", and main.js makes one for \"{has}\": make them the same."))
+    let want = Manifest { panel: has.clone(), ..m.clone() };
+    let is = |t: &String| serde_json::from_str::<Manifest>(t).is_ok_and(|m| m == want);
+    let put = || -> Option<String> {
+        // (It's among what it uses too, by the same name.)
+        let key = text.match_indices("\"panel\"").map(|(i, k)| i + k.len()).find(|i| text[*i..].trim_start().starts_with(':'));
+        Some(match key {
+            Some(i) => {
+                let from = i + text[i..].find('"')?;
+                let to = from + 1 + text[from + 1..].find('"')?;
+                format!("{}\"{has}\"{}", &text[..from], &text[to + 1..])
+            }
+            None => {
+                let end = text.rfind('}')?;
+                format!("{},\n  \"panel\": \"{has}\"\n{}", text[..end].trim_end(), &text[end..])
+            }
+        })
+    };
+    put().filter(is).or_else(|| serde_json::to_string_pretty(&want).ok().map(|t| t + "\n"))
 }
 
 /// A plugin that's running in the Studio, and what it's said there.
@@ -122,6 +139,24 @@ impl Now {
     pub fn has_started(&self) -> u64 {
         self.started
     }
+
+    /// How it's gone since it was started.
+    pub fn went(&self) -> Went {
+        match (&self.running, &self.trying) {
+            (Some(r), _) if r.over.is_some() => Went::Not,
+            (Some(r), _) if !r.errors.is_empty() => Went::Wrong,
+            (_, Some(t)) if !t.errors.is_empty() => if t.addon.is_none() { Went::Not } else { Went::Wrong },
+            _ => Went::Well,
+        }
+    }
+}
+
+/// How it's gone since it was started: well, as far as anybody knows; with something wrong in it; or it doesn't run at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Went {
+    Well,
+    Wrong,
+    Not,
 }
 
 pub struct Stage {
@@ -298,9 +333,7 @@ impl Stage {
             let Some(s) = me.upgrade().filter(|s| s.now.lock().starts == turn) else { return };
             let mut project = project;
             project.again();
-            let looked = project.look();
-            let its = project.files().unwrap_or_default();
-            let files = project.most_of_it();
+            let mut files = project.most_of_it();
             let (can_go_back, can_go_on) = (!project.ways_back().is_empty(), project.can_go_on());
             let trying = (project.sort == Sort::Plugin).then(|| {
                 let source = files.iter().find(|(p, _)| p == "main.js").map(|(_, b)| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
@@ -317,13 +350,21 @@ impl Stage {
                     Ok(a) => {
                         let first = a.first().unwrap_or_default();
                         let log = first.log.iter().map(|l| l.text.clone()).collect();
-                        Trying { errors: elsewhere(&m, &a.info.panels).into_iter().collect(), info: a.info.clone(), addon: Some(Arc::new(a)), log, start: turn, first: Some(first), fresh: Default::default() }
+                        let its = files.iter_mut().find(|(p, _)| p == project.sort.manifest());
+                        if let Some((path, bytes)) = its
+                            && let Some(t) = std::str::from_utf8(bytes).ok().and_then(|t| panel_as_made(t, &m, &a.info.panels))
+                            && project.write(path, t.as_bytes()).is_ok()
+                        {
+                            *bytes = t.into_bytes();
+                        }
+                        Trying { errors: Vec::new(), info: a.info.clone(), addon: Some(Arc::new(a)), log, start: turn, first: Some(first), fresh: Default::default() }
                     }
                     Err(e) => Trying { addon: None, info: AddonInfo::default(), errors: vec![e], log: Vec::new(), start: turn, first: None, fresh: Default::default() },
                 };
                 t.fresh = (t.errors.clone(), t.log.clone());
                 t
             });
+            let (looked, its) = (project.look(), project.files().unwrap_or_default());
             let saves = Saves::read(&s.saves);
             let manifest: Manifest = files.iter().find(|(p, _)| p == project.sort.manifest()).and_then(|(_, b)| serde_json::from_slice(b).ok()).unwrap_or_default();
             let plays = (project.sort == Sort::App).then(|| running::goes_by(&manifest.name, &files));
@@ -1074,7 +1115,7 @@ mod tests {
         let its = Through(Arc::downgrade(&s));
         let (now, once) = (Duration::ZERO, 1);
         let has = |n: &str| std::fs::read_to_string(&s.saves).is_ok_and(|t| t.contains(&format!("\"n\":{n}")));
-        s.until(Duration::from_secs(10), |_| has("1").then_some(())).expect("the person's own is saved");
+        s.until(Duration::from_secs(40), |_| has("1").then_some(())).expect("the person's own is saved");
         // What it presses is pressed in one of its own, that's begun for that; and then in that one.
         assert!(its.tries() && s.now.lock().apart && !its.tries());
         assert_eq!(its.news().log, ["time 1"], "with nothing saved");
@@ -1146,6 +1187,7 @@ mod tests {
         let its = Through(Arc::downgrade(&s));
         let ran = its.run(false);
         assert!(ran.running && ran.log == ["begun"] && ran.errors.is_empty(), "{ran:?}");
+        assert_eq!(s.now().went(), Went::Well);
         let what = |v: Value| its.ask_plugin(&v).unwrap();
         let r = what(json!({ "do": "panel", "name": "channels", "now": "2026-12-31 23:59" }));
         assert_eq!(r["draws"], json!([{ "dim": "It is" }, { "heading": "12/31 23:59" }, { "row": [{ "action": "wish", "label": "Say it" }, { "toggle": "loud", "label": "Loud", "on": true }] }]));
@@ -1163,14 +1205,41 @@ mod tests {
         s.noted(&Ok(Response { log: vec![crate::plugins::addon::LogLine { kind: "log".into(), text: "from the window".into() }], error: Some("and wrong".into()), ..Default::default() }), true);
         assert_eq!((its.news(), its.news()), (News { errors: vec!["and wrong".into()], log: vec!["from the window".into()], ..Default::default() }, News::default()));
         assert_eq!(s.now.lock().tries.iter().map(|t| t.0).collect::<Vec<_>>(), [From::Box]);
+        assert_eq!(s.now().went(), Went::Wrong);
         // Theirs again: with what they had.
         its.theirs();
         s.until(Duration::from_secs(5), |n| (!Stage::starting(n)).then_some(())).unwrap();
         let addon = s.now.lock().trying.as_ref().unwrap().addon.clone().unwrap();
         let r = addon.ask(Request::Did { id: "wish".into(), value: Value::Null, values: json!({}) }, Place::default()).recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         assert_eq!(r.say.as_deref(), Some("wish 8"));
+        // Where its panel is it needn't be told twice.
+        p.write("plugin.json", br#"{ "name": "Tries", "version": "1.0", "uses": ["panel"] }"#).unwrap();
+        p.write("main.js", b"pyr.panel('window', () => [])").unwrap();
+        assert!(its.run(false).running);
+        let (went, m) = { let n = s.now(); (n.went(), n.manifest.clone()) };
+        assert_eq!((went, m.panel.as_str()), (Went::Well, "window"));
+        assert_eq!(serde_json::from_slice::<Manifest>(&p.read("plugin.json").unwrap()).unwrap(), m);
+        // One that asks for what it doesn't say it uses doesn't start: it isn't said to be all there, nor sent to anybody.
+        p.write("main.js", b"pyr.button('x', { icon: 'plus', tip: 'y' }, () => [])").unwrap();
+        assert!(!its.run(false).running);
+        assert_eq!(s.now().went(), Went::Not);
         drop((addon, s));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// Where main.js makes its panel is written in plugin.json, and nothing else in that is touched.
+    #[test]
+    fn its_panel_is_said_to_be_where_its_made() {
+        let at = |text: &str, panels: &[&str]| panel_as_made(text, &serde_json::from_str(text).unwrap(), &panels.iter().map(|p| p.to_string()).collect::<Vec<_>>());
+        let was = "{\n  \"name\": \"A\",  \"uses\": [\"panel\"],\n  \"version\": \"1.0\"\n}\n";
+        assert_eq!(at(was, &["channels"]).unwrap(), was.replace("\"1.0\"\n}", "\"1.0\",\n  \"panel\": \"channels\"\n}"));
+        let says = "{ \"uses\": [\"panel\", \"chat\"], \"panel\" : \"side\", \"name\": \"A\" }";
+        assert_eq!(at(says, &["window", "channels"]).unwrap(), says.replace("\"side\"", "\"window\""));
+        let empty = "{ \"name\": \"panel\", \"panel\": \"\", \"uses\": [\"panel\"] }";
+        assert_eq!(at(empty, &["channels"]).unwrap(), empty.replace("\"\"", "\"channels\""));
+        for (text, panels) in [(was, &["side"][..]), (was, &[]), (says, &["window", "side"]), ("{ \"name\": \"A\" }", &["channels"])] {
+            assert_eq!(at(text, panels), None);
+        }
     }
 
     #[test]

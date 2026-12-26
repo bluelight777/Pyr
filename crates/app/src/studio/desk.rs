@@ -11,7 +11,7 @@ use pyr_proto::made::{self, CANS, What};
 
 use super::pages::{Stands, pill, sort_icon, stands, told};
 use super::running::Asked;
-use super::stage::{Photo, Stage};
+use super::stage::{Photo, Stage, Went};
 use super::{Side, code};
 use crate::app::{Act, PyrApp};
 use crate::settings::paint_switch;
@@ -20,6 +20,8 @@ use crate::{icons, theme};
 const GAP: f32 = 14.0;
 /// And the margin in each (a scroll bar has its place there: `scrolls`).
 const EDGE: f32 = 14.0;
+/// Not right, and not refused for it either.
+pub const AMBER: Color32 = Color32::from_rgb(0xe2, 0xa0, 0x3c);
 
 pub fn card(p: &egui::Painter, r: Rect) {
     p.rect_filled(r, theme::r(12), theme::mix(theme::ELEV(), theme::MAIN(), 0.35));
@@ -88,10 +90,12 @@ impl PyrApp {
     }
 
     fn desk_head(&mut self, ui: &mut egui::Ui, st: &AppState, stage: &Arc<Stage>, acts: &mut Vec<Act>) {
-        let (name, sort, sent, starting, ok) = {
+        let (name, sort, sent, starting, right, went) = {
             let n = stage.now();
-            (n.looked.name.clone(), n.project.sort, n.about.sent.last().map(|s| s.number), Stage::starting(&n), n.looked.problems.is_empty())
+            (n.looked.name.clone(), n.project.sort, n.about.sent.last().map(|s| s.number), Stage::starting(&n), n.looked.problems.is_empty(), n.went())
         };
+        // (A plugin that doesn't start here doesn't start anywhere. An app may only want what this PC hasn't got.)
+        let ok = right && !(sort == Sort::Plugin && went == Went::Not);
         ui.horizontal(|ui| {
             ui.set_height(40.0);
             let (r, back) = ui.allocate_exact_size(vec2(82.0, 34.0), Sense::click());
@@ -117,7 +121,7 @@ impl PyrApp {
             ui.label(RichText::new(if typing || starting { "Saving…" } else { "Saved" }).color(theme::DIM()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let b = ui.add_enabled(ok, theme::primary_button("Publish").min_size(vec2(98.0, 38.0)));
-                if b.on_hover_text("Send it to Firelit Games, for the Pyr Library").on_disabled_hover_text("There's something to put right first").clicked() {
+                if b.on_hover_text("Send it to Firelit Games, for the Pyr Library").on_disabled_hover_text(if right { "It doesn't start yet: what went wrong is said under it" } else { "There's something to put right first" }).clicked() {
                     self.studio.publish = true;
                     // (Said of each that's sent, and not of whatever's sent after it. One that's on its way yet is seen to go.)
                     if !self.studio.sends() {
@@ -436,11 +440,6 @@ impl PyrApp {
         };
         ui.horizontal(|ui| {
             ui.set_height(24.0);
-            let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-            let c = if !errors.is_empty() { Color32::from_rgb(0xe2, 0xa0, 0x3c) } else if running { theme::ONLINE() } else { theme::DIM() };
-            ui.painter().circle_filled(r.center(), 5.0, c);
-            let words = if over.is_some() { "It stopped" } else if running && apart { "Being tried out: what's saved in it now isn't kept" } else if running && sort == Sort::Plugin { "Try it here" } else if sort == Sort::Skin && running { "All of Pyr's in it, while you make it" } else if running { "Running in your Pyr" } else if starting { "Starting…" } else { "Not running" };
-            ui.label(RichText::new(words).font(theme::font(14.5)).color(theme::BODY()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (r, resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
                 icons::refresh(ui.painter(), r.shrink(5.0), if resp.hovered() { theme::TEXT() } else { theme::MUTED() }, 0.0);
@@ -468,12 +467,38 @@ impl PyrApp {
                         self.plugins.set_own(&id, !on);
                     }
                 }
+                // (What there's room for: in a small window it ran on under the switch.)
+                ui.add_space(8.0);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                    let c = if !errors.is_empty() { AMBER } else if running { theme::ONLINE() } else { theme::DIM() };
+                    ui.painter().circle_filled(r.center(), 5.0, c);
+                    let words = match sort {
+                        _ if over.is_some() => "It stopped",
+                        Sort::Skin if running && self.studio.wear => if ui.available_width() > 140.0 { "All of Pyr wears it" } else { "You're in it" },
+                        Sort::Skin if running => "On here alone",
+                        _ if running && apart => "Being tried out: what's saved in it now isn't kept",
+                        Sort::Plugin if running => "Try it here",
+                        _ if running => "Running in your Pyr",
+                        _ if starting => "Starting…",
+                        Sort::Skin => "Not right yet",
+                        _ => "Not running",
+                    };
+                    // (Two letters of it say nothing: there the dot's enough.)
+                    if ui.available_width() > 64.0 {
+                        ui.add(egui::Label::new(RichText::new(words).font(theme::font(14.5)).color(theme::BODY())).selectable(false).truncate());
+                    } else {
+                        ui.interact(r.expand(6.0), ui.id().with("how-it-runs"), Sense::hover()).on_hover_text(words);
+                    }
+                });
             });
         });
         ui.add_space(8.0);
-        let shown: Vec<&String> = errors.iter().rev().take(3).collect();
-        let wrong_h = if shown.is_empty() { 0.0 } else { 44.0 + 20.0 * shown.len() as f32 };
         let room = ui.available_rect_before_wrap();
+        // (A long one was cut off at the edge, in the middle of what to do about it.)
+        let lines = if errors.len() < 3 { 3 } else { 1 };
+        let shown: Vec<_> = errors.iter().rev().take(3).map(|e| crate::plugins::shelf::few_lines(ui, e.lines().next().unwrap_or_default(), theme::mono(12.5), theme::BODY(), room.width() - 24.0, lines)).collect();
+        let wrong_h = if shown.is_empty() { 0.0 } else { 44.0 + shown.iter().map(|g| g.size().y + 4.0).sum::<f32>() };
         let main = Rect::from_min_max(room.min, pos2(room.right(), room.bottom() - wrong_h));
         // (Something of Pyr's over it has the pointer.)
         let taken = self.studio.connect_open || self.studio.publish || self.studio.share.is_some() || self.studio.naming.is_some() || self.studio.link.is_some() || self.ui.dialog.is_some() || stage.now().ask.is_some();
@@ -507,11 +532,12 @@ impl PyrApp {
             let r = Rect::from_min_max(pos2(room.left(), main.bottom() + 8.0), room.max);
             let c = theme::LIVE();
             ui.painter().rect_filled(r, theme::r(8), theme::mix(theme::SIDE(), c, 0.16));
-            let mut y = r.top() + 17.0;
-            ui.painter().text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, "What went wrong in it", theme::bold_font(13.0), theme::readable(c, theme::SIDE(), 4.0));
-            for e in &shown {
-                y += 20.0;
-                ui.painter().with_clip_rect(r.shrink(4.0).intersect(ui.clip_rect())).text(pos2(r.left() + 12.0, y), Align2::LEFT_CENTER, e.lines().next().unwrap_or_default(), theme::mono(12.5), theme::BODY());
+            ui.painter().text(pos2(r.left() + 12.0, r.top() + 17.0), Align2::LEFT_CENTER, "What went wrong in it", theme::bold_font(13.0), theme::readable(c, theme::SIDE(), 4.0));
+            let mut y = r.top() + 29.0;
+            for g in shown {
+                let h = g.size().y;
+                ui.painter().with_clip_rect(r.shrink(4.0).intersect(ui.clip_rect())).galley(pos2(r.left() + 12.0, y), g, theme::BODY());
+                y += h + 4.0;
             }
             let whole = ui.interact(r, ui.id().with("studio-wrong"), Sense::click());
             if whole.on_hover_text(errors.join("\n")).on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -596,9 +622,9 @@ impl PyrApp {
     // ----- the right: what it may use, and what it is ------------------------------------------------------------------------
 
     fn desk_right(&mut self, ui: &mut egui::Ui, stage: &Arc<Stage>) {
-        let (sort, looked, m, icon) = {
+        let (sort, looked, m, icon, went) = {
             let n = stage.now();
-            (n.project.sort, n.looked.clone(), n.manifest.clone(), n.icon.clone())
+            (n.project.sort, n.looked.clone(), n.manifest.clone(), n.icon.clone(), n.went())
         };
         let what = if sort == Sort::Plugin { What::Plugin } else { What::App };
         scrolls(ui, egui::ScrollArea::vertical().id_salt("desk-right").auto_shrink([false, false]), |ui| {
@@ -656,10 +682,14 @@ impl PyrApp {
             ui.add(egui::Label::new(RichText::new(words).color(c)).wrap());
             ui.add_space(14.0);
             let ok = looked.problems.is_empty();
-            let c = if ok { theme::ONLINE() } else { theme::LIVE() };
+            let c = if !ok { theme::LIVE() } else if went == Went::Well { theme::ONLINE() } else { AMBER };
             egui::Frame::new().fill(theme::mix(theme::SIDE(), c, 0.16)).corner_radius(theme::r(10)).inner_margin(12.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                if ok {
+                // (Green, with a tick, it said that it was all there, and right beside it that it didn't start.)
+                if ok && went != Went::Well {
+                    let words = if went == Went::Not { "Its files are all there, but it doesn't start yet." } else { "It's all there, but something went wrong in it as it ran." };
+                    ui.add(egui::Label::new(RichText::new(words).color(theme::BODY())).wrap());
+                } else if ok {
                     ui.horizontal_top(|ui| {
                         let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
                         icons::tick(ui.painter(), r, c);

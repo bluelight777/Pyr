@@ -9,8 +9,8 @@ use pyr_engine::state::{AppState, BugSend};
 use pyr_engine::studio::Sort;
 use pyr_proto::made::{What, can_of};
 
-use super::desk::{card, small, use_icon};
-use super::stage::Stage;
+use super::desk::{AMBER, card, small, use_icon};
+use super::stage::{Stage, Went};
 use crate::app::{Act, PyrApp};
 use crate::{connector, icons, theme};
 
@@ -290,9 +290,9 @@ impl PyrApp {
         if !self.studio.publish {
             return;
         }
-        let (sort, looked, again, m, id) = {
+        let (sort, looked, again, m, id, went) = {
             let n = stage.now();
-            (n.project.sort, n.looked.clone(), !n.about.sent.is_empty(), n.manifest.clone(), n.project.id.clone())
+            (n.project.sort, n.looked.clone(), !n.about.sent.is_empty(), n.manifest.clone(), n.project.id.clone(), n.went())
         };
         // (Of this one, and not of whichever was sent last.)
         let came = self.studio.came.clone().filter(|(of, _)| *of == id).map(|c| c.1);
@@ -315,6 +315,10 @@ impl PyrApp {
                 }
                 let cant: Vec<String> = cant.iter().map(|c| c[..1].to_lowercase() + &c[1..]).collect();
                 ui.add(egui::Label::new(RichText::new(format!("It can't {}.", cant.join(", or "))).font(theme::font(13.0)).color(theme::MUTED())).wrap());
+                ui.add_space(12.0);
+            }
+            if !sent && went != Went::Well {
+                ui.add(egui::Label::new(RichText::new("Something went wrong in it as it ran here. It's better put right first: whoever reads it runs it too.").color(theme::readable(AMBER, theme::SIDE(), 4.5))).wrap());
                 ui.add_space(12.0);
             }
             if !sent {

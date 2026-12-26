@@ -176,26 +176,31 @@ impl PyrApp {
         let p = ui.painter().clone();
         p.rect_filled(r, theme::r(10), theme::MAIN());
         // (With its panel over the channels they're as wide as in Pyr itself, if there's room: what's too long for a line here is too long there.)
-        let list = Rect::from_min_size(r.min, vec2(if at_channels { (r.width() * 0.42).min(CHANNELS) } else { (r.width() * 0.26).min(190.0) }, r.height()));
+        // (In a small window they have more of it with a panel there, and nothing without one.)
+        let small = r.width() < 380.0;
+        let list_w = if at_channels { (r.width() * if small { 0.6 } else { 0.42 }).min(CHANNELS) } else if small { 0.0 } else { (r.width() * 0.26).min(190.0) };
+        let list = Rect::from_min_size(r.min, vec2(list_w, r.height()));
         let side_w = if its_panel.is_some() && !at_channels { (r.width() * 0.34).min(240.0) } else { 0.0 };
         let side = Rect::from_min_max(pos2(r.right() - side_w, r.top()), r.max);
 
         // The channels, with its panel over them if that's where it goes.
-        p.rect_filled(list, CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, theme::SIDE());
-        let mut c = ui.new_child(UiBuilder::new().id_salt("little-list").max_rect(list.shrink(12.0)).layout(Layout::top_down(Align::Min)));
-        c.set_clip_rect(list.intersect(ui.clip_rect()));
-        c.label(RichText::new("Campfire").font(theme::bold_font(15.0)).color(theme::TEXT()));
-        c.add_space(8.0);
-        if at_channels && !panel.widgets.is_empty() {
-            // (Its card's edges are where they are there, `plugin_cards`: 8 from the column's.)
-            egui::Frame::new().fill(theme::ELEV()).corner_radius(theme::r(9)).inner_margin(11.0).outer_margin(egui::Margin::symmetric(-4, 0)).show(&mut c, |ui| {
-                ui.set_width(ui.available_width());
-                draw(ui, &panel.widgets, &mut panel.values, &mut events)
-            });
+        if list_w > 0.0 {
+            p.rect_filled(list, CornerRadius { nw: 10, sw: 10, ne: 0, se: 0 }, theme::SIDE());
+            let mut c = ui.new_child(UiBuilder::new().id_salt("little-list").max_rect(list.shrink(12.0)).layout(Layout::top_down(Align::Min)));
+            c.set_clip_rect(list.intersect(ui.clip_rect()));
+            c.add(egui::Label::new(RichText::new("Campfire").font(theme::bold_font(15.0)).color(theme::TEXT())).truncate());
             c.add_space(8.0);
-        }
-        for (name, on) in [("general", true), ("clips", false), ("game-night", false)] {
-            c.label(RichText::new(format!("# {name}")).color(if on { theme::TEXT() } else { theme::MUTED() }));
+            if at_channels && !panel.widgets.is_empty() {
+                // (Its card's edges are where they are there, `plugin_cards`: 8 from the column's.)
+                egui::Frame::new().fill(theme::ELEV()).corner_radius(theme::r(9)).inner_margin(11.0).outer_margin(egui::Margin::symmetric(-4, 0)).show(&mut c, |ui| {
+                    ui.set_width(ui.available_width());
+                    draw(ui, &panel.widgets, &mut panel.values, &mut events)
+                });
+                c.add_space(8.0);
+            }
+            for (name, on) in [("general", true), ("clips", false), ("game-night", false)] {
+                c.add(egui::Label::new(RichText::new(format!("# {name}")).color(if on { theme::TEXT() } else { theme::MUTED() })).truncate());
+            }
         }
 
         // The chat: two messages to try its menu on, and whatever's been written since.
