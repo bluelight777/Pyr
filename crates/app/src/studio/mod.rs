@@ -92,8 +92,8 @@ struct Back {
     ais: Option<Vec<ais::Ai>>,
     connected: Vec<(&'static str, Result<(), String>)>,
     toasts: Vec<(String, bool)>,
-    /// Projects that were left with something changed a moment before, once that's on the disk.
-    left: Vec<String>,
+    /// Projects that were left with something changed a moment before, once that's on the disk. (Whether it's to go on as it was here: what's in it is an AI's, half done.)
+    left: Vec<(String, bool)>,
 }
 
 pub struct Studio {
@@ -135,7 +135,7 @@ pub struct Studio {
     kept: Option<((u64, i64), bool)>,
     /// Which project was open the last time, and at which start of it; and those that were left with something changed that hadn't begun yet.
     own_at: Option<(String, u64)>,
-    left_off: Vec<String>,
+    left_off: Vec<(String, bool)>,
     /// The AIs on this PC, once they've been looked for, and the one that's being set up.
     pub ais: Option<Vec<ais::Ai>>,
     pub connecting: Option<&'static str>,
@@ -287,7 +287,7 @@ impl Studio {
                 // (Changed a moment ago, it hasn't begun as it is now yet: one that's on in this very Pyr would've stayed as it was.)
                 let n = s.now();
                 if n.project.sort == Sort::Plugin && (!n.apart && (writes != self.writes || Stage::starting(&n)) || n.rested) {
-                    let (back, id) = (self.back.clone(), n.project.id.clone());
+                    let (back, id) = (self.back.clone(), (n.project.id.clone(), n.apart));
                     s.on_disk(move || back.lock().left.push(id));
                 }
             }
@@ -688,11 +688,9 @@ impl PyrApp {
             self.plugins.own_goes_on(&id);
         }
         let mut all = std::mem::take(&mut self.studio.left_off);
-        all.extend(begun(&mut self.studio.own_at, now, self.studio.stage.is_some()));
-        for id in all {
-            if self.plugins.own_on(&id) {
-                self.plugins.start_own(&id);
-            }
+        all.extend(begun(&mut self.studio.own_at, now, self.studio.stage.is_some()).map(|id| (id, false)));
+        for (id, as_it_was) in all.into_iter().filter(|(id, _)| self.plugins.own_on(id)).collect::<Vec<_>>() {
+            if as_it_was { self.plugins.own_goes_on(&id) } else { self.plugins.start_own(&id) }
         }
     }
 
@@ -759,7 +757,7 @@ mod tests {
     #[test]
     fn the_box_goes_once_an_ai_has_begun() {
         let (mut s, d) = studio("begun");
-        let ai = |works: bool| Guest { id: 1, who: "Claude".into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now() };
+        let ai = |works: bool| Guest { id: 1, who: "Claude".into(), since: Instant::now(), listens: false, works, at_it: None, busy: false, last: Instant::now(), wrote: false };
         s.connect_waits = true; // (As `show_connect` has it with none at work. That itself looks at the AIs on this PC.)
         assert!(!s.has_begun(&[]) && !s.has_begun(&[ai(false)]), "it's here, and hasn't been told to work");
         assert!(s.has_begun(&[ai(false), ai(true)]));
@@ -839,7 +837,20 @@ mod tests {
             s.step(&ctx, None, false);
             !s.left_off.is_empty()
         });
-        assert_eq!((s.left_off.clone(), p.read("main.js").unwrap()), (vec![p.id.clone()], b"// mine".to_vec()));
+        assert_eq!((std::mem::take(&mut s.left_off), p.read("main.js").unwrap()), (vec![(p.id.clone(), false)], b"// mine".to_vec()));
+        // Left right after a step back, with an AI writing again already: what's on here goes on as it was, and not as the half that's in the project.
+        opens(&mut s);
+        {
+            let stage = s.stage.clone().unwrap();
+            let mut n = stage.now();
+            (n.rested, n.apart) = (true, true);
+        }
+        s.close();
+        soon("it goes on", || {
+            s.step(&ctx, None, false);
+            !s.left_off.is_empty()
+        });
+        assert_eq!(s.left_off, [(p.id.clone(), true)]);
         let _ = std::fs::remove_dir_all(d);
     }
 

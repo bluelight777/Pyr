@@ -262,7 +262,10 @@ impl Watch {
             its.retain(|t| !r.cancel.contains(&t.id));
             let soonest = pyr_proto::now_ms() + SOONEST;
             its.extend(r.timers.iter().take(TIMERS.saturating_sub(its.len())).map(|t| Timer { at: t.at.max(soonest), ..t.clone() }));
-            keep(&o.timers, its);
+            // (Not once it's been told to rest: what it's to be woken for is as it was before, by then.)
+            if !o.addon.is_held() {
+                keep(&o.timers, its);
+            }
         }
     }
 

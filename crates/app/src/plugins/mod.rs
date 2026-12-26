@@ -517,10 +517,13 @@ impl Plugins {
                     Some(v) => run(v),
                     None => {
                         // (The one before has saved till this moment. With an AI's version about to begin on that, it's kept, to come back with Undo.)
-                        if turn.load(Ordering::Acquire) == n {
-                            p.begins_here();
+                        let kept = (turn.load(Ordering::Acquire) == n).then(|| p.begins_here()).flatten();
+                        let r = now().and_then(run);
+                        // (The one before goes on, then, and saves more.)
+                        if let Some(at) = kept.filter(|_| r.is_err()) {
+                            p.didnt_begin_here(at);
                         }
-                        match now().and_then(run) {
+                        match r {
                             // (It was off for a step back, to one that doesn't start: the one that was on is better than none.)
                             Err(e) if rested => was().map_or(Err(e), run),
                             r => r,

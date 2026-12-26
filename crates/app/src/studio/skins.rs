@@ -329,7 +329,8 @@ const HARD: &str = "Over the lightest or the darkest of its picture";
 fn its_picture(files: &[(String, Vec<u8>)]) -> Option<(Manifest, Background, image::RgbImage)> {
     let of = |name: &str| files.iter().find(|(p, _)| p == name).map(|(_, b)| b);
     let m: Manifest = serde_json::from_slice(of(skin::MANIFEST)?).ok()?;
-    let b = m.background.clone()?;
+    // (One with "show": 1e39 was looked for a better one for good.)
+    let b = m.background.clone().filter(|b| Background::SHOW.contains(&b.show))?;
     let bytes = of(&b.file)?;
     pyr_proto::control::image_size(bytes).filter(|(w, h)| *w.max(h) <= skin::MAX_PICTURE_SIDE)?;
     let i = image::load_from_memory(bytes).ok()?.to_rgb8();
@@ -566,7 +567,8 @@ impl PyrApp {
         // (Handed over in the frame before this, it's on by now.)
         if let Some(s) = &self.studio.stage {
             let on = self.studio.wore.as_ref().filter(|(d, _)| want.as_ref().is_some_and(|w| w.0 == *d)).map(|w| w.1);
-            s.now().worn = on;
+            let mut n = s.now();
+            (n.worn, n.wears) = (on, self.studio.wear);
         }
         match want {
             Some((dir, name, Some(files), start)) if self.studio.wore != Some((dir.clone(), start)) => {
@@ -1210,6 +1212,11 @@ mod tests {
         }
         other[0].1 = text.into_bytes();
         assert_eq!(over_its_picture(&other), None);
+        // Nor is one looked for where there's no such much. (That never came to an end.)
+        let mut endless = files(0.6, "chat", 255);
+        endless[0].1 = String::from_utf8(endless[0].1.clone()).unwrap().replace("0.60", "1e39").replace("#f2ebe3", "#101010").into_bytes();
+        assert!(String::from_utf8_lossy(&endless[0].1).contains("1e39"));
+        assert_eq!(over_its_picture(&endless), None);
         // A picture too big for the Library isn't opened for that.
         let mut huge = files(0.6, "chat", 255);
         huge[1].1[16..20].copy_from_slice(&9_000u32.to_be_bytes());
@@ -1255,6 +1262,15 @@ mod tests {
         let of = |i: &image::RgbaImage, x: u32, y: u32, n: u32| (0..n * n).map(|k| i.get_pixel(x + k % n, y + k / n).0[1] as u32).sum::<u32>() / (n * n);
         assert!((0..20).all(|k| of(&part, k * 80, k * 45, 64).abs_diff(of(&whole, 320 + k * 20, 600 + k * 45 / 4, 16)) < 22));
         assert_eq!(seen("window", vec2(100.0, 9000.0), Some([-5.0, 9e9, 1.0, f32::MAX])).dimensions(), (40, 1200), "whatever's asked for");
+        // One that's all but a line is as big as it is, and no bigger: made as wide as the window first, it took seventeen gigabytes, and there was no Pyr.
+        for (w, h) in [(1, 4096), (4096, 1), (1, 1)] {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(w, h, image::Rgb([0, 255, 0])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            let mut f = files("window");
+            f[1].1 = out.into_inner();
+            let (size, dots) = as_worn(&ctx, &f, vec2(1600.0, 1000.0), None);
+            assert_eq!((size, dots[..3].iter().max()), ([1600, 1000], Some(&dots[1])));
+        }
     }
 
     /// What came off a camera is made to fit; what fits is left as it is.

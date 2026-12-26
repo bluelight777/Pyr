@@ -879,12 +879,12 @@ fn whats_the_machines_trouble_isnt_the_authors() {
 /// one that isn't built in all the time there is is a person's to look at, after a few times.
 #[test]
 fn nothing_costs_more_than_it_has_to() {
-    use pyr_keeper::{build::Slow, review::Dropped};
+    use pyr_keeper::{build::TooMuch, review::Dropped};
     struct Counts(std::cell::Cell<u32>, bool);
     impl Builder for Counts {
         fn build_addon(&self, files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
             self.0.set(self.0.get() + 1);
-            if self.1 { Err(Slow(600).into()) } else { FakeBuild.build_addon(files) }
+            if self.1 { Err(TooMuch("it took longer than 600 seconds".into()).into()) } else { FakeBuild.build_addon(files) }
         }
     }
     struct Cut(std::cell::Cell<u32>);
@@ -916,6 +916,12 @@ fn nothing_costs_more_than_it_has_to() {
     assert_eq!(passes(&cut, true, 9), 3);
     let (s, note) = status(&db, next);
     assert!(s == SubmissionStatus::New && note.starts_with("Waiting for Firelit Games") && note.contains("longer than 600 seconds"), "{s:?} {note}");
+    // And a line that goes down every time isn't asked about for good.
+    let last = submit(&db, &mara, "Dice", "addon", "1.2.0", first, of("1.2.0", b"// v1\n// faster still\n"));
+    let cut = Cut(Default::default());
+    passes(&cut, false, 400);
+    let (s, note) = status(&db, last);
+    assert!(cut.0.get() == 8 && s == SubmissionStatus::New && note.contains("the line to Claude went down each time"), "{} {s:?} {note}", cut.0.get());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

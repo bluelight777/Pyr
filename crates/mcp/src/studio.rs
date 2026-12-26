@@ -243,11 +243,12 @@ fn lines(v: &Value, key: &str, what: &str) -> String {
 fn looked(ctx: &Ctx, first: &str, its: Option<&str>, args: &Value) -> Result<Answer> {
     let mut q = json!({ "op": "look" });
     for (k, of) in [("w", "width"), ("h", "height"), ("pictures", "pictures"), ("every", "every")] {
-        if let Some(n) = args.get(of).filter(|v| v.is_number()) {
+        // (A box that's been filled in with nothing isn't asked for.)
+        if let Some(n) = args.get(of).filter(|v| v.as_f64().is_some_and(|n| n > 0.0)) {
             q[k] = n.clone();
         }
     }
-    if let Some(n) = args.get("near").filter(|n| n.is_object()) {
+    if let Some(n) = args.get("near").filter(|n| ["width", "height"].iter().all(|k| n.get(k).and_then(Value::as_f64).is_some_and(|n| n > 0.0))) {
         q["part"] = json!(["x", "y", "width", "height"].map(|k| n.get(k).cloned().unwrap_or(Value::Null)));
     }
     let v = asked(ctx, q, its)?;
@@ -307,6 +308,7 @@ fn news(n: News) -> String {
         list("What it's written in its console since:", &n.log),
         line(n.in_use, "(The person's using it just now: what you write starts it again under their hands.)"),
         line(n.said, "(The person has said something meanwhile: studio_listen gives it to you.)"),
+        line(n.undone, "(They've pressed Undo or \"Put it back\" since you last heard, so its files aren't as you left them: read what you're about to change, and don't write it from memory.)"),
     ]
     .concat()
 }
@@ -352,6 +354,7 @@ fn wrote(v: &Value, path: &str, told: &mut Vec<String>, anew: bool) -> String {
     // (With nothing said nobody could tell whether it had been looked over at all.)
     let fine = match (wrong.is_empty(), skin) {
         (true, true) if next => " Nothing in skin.json names it yet, so Pyr doesn't show it: put it there next (a picture behind the chat goes in `background`).",
+        (true, true) if v.get("worn").and_then(Value::as_bool) == Some(false) => " It's been looked over as the Library does: nothing keeps it out of there. (The person has \"Wear it\" off just now, so Pyr is in their own skin.)",
         (true, true) => " It's been looked over as the Library does: nothing keeps it out of there, and Pyr wears it.",
         (true, false) => " It runs again, and there's nothing to put right in how it's put together. (What goes wrong as it runs, studio_run tells you.)",
         // (With a file in it that nothing names, the rest of it's worn all the same.)
@@ -407,6 +410,11 @@ pub fn call(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
 }
 
 fn does(ctx: &Ctx, name: &str, args: &Value) -> Option<Result<Answer>> {
+    // (It's been at something: how long nobody's said anything is counted from the next time it listens. And one that opens it may be another conversation than the one before.)
+    if name.starts_with("studio_") && name != "studio_listen" {
+        let mut h = ctx.heard.lock().unwrap_or_else(|e| e.into_inner());
+        *h = (h.0 && name != "studio_open", None);
+    }
     let word = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
     let its = args.get("project").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty());
     let with = |op: &str, keys: &[&str]| {
@@ -552,13 +560,14 @@ mod tests {
     #[test]
     fn whats_new_is_told_with_the_next_answer() {
         assert_eq!(news(News::default()), "");
-        let n = news(News { errors: vec!["x isn't defined (game.js, line 3)".into()], log: vec!["score 4".into(), "score 5".into()], said: true, in_use: false });
+        let n = news(News { errors: vec!["x isn't defined (game.js, line 3)".into()], log: vec!["score 4".into(), "score 5".into()], said: true, ..Default::default() });
         assert_eq!(
             n,
             "\n\nWhat's gone wrong in it since you last heard:\n- x isn't defined (game.js, line 3)\n\nWhat it's written in its console since:\n- score 4\n- score 5\n\n\
              (The person has said something meanwhile: studio_listen gives it to you.)"
         );
         assert!(news(News { in_use: true, ..News::default() }).contains("starts it again under their hands"));
+        assert!(news(News { undone: true, ..News::default() }).contains("don't write it from memory"));
     }
 
     /// How to go on from what they said it's told in full once; and with nothing said, how long that's been: it's to stop after a quarter of an hour, and has no clock.

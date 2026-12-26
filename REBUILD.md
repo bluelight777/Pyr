@@ -826,6 +826,16 @@ only the first time, and adds to the Keeper's list after.
   - Several changes to a file go in one call (`edits`), and a picture's drawn once for all of them. What's worth a look is said once. The guide has the colors first, what `show` comes to, and
     what each color is behind.
   - A picture that's there before skin.json names it was "Not right yet" to the person, in red, for as long as the AI took to write that: the rest of the skin's worn meanwhile (`skins::unused`).
+- What a ninth outside reader found (Dec 26, 11:02 AM, of Undo made anew and the rest of that hour), each followed through the code first:
+  - What their own plugin had saved went with no way back where they'd typed the next wish while an AI was at the one before (the usual way of it), or where it began here later than ten
+    minutes after it had in the Studio (`begins_here`: the newest way something has begun after). A way back is kept in the disk's turn (`Stage::keeps`), is there whole or not at all, and is
+    never taken away where it's the only copy.
+  - With two AIs in, the one that listened handed over the other's half each time (`Guest::wrote`). One that's at what it heard here is waited for a quarter of an hour (`HEARD`): five minutes over
+    a picture, and the half of it was theirs, and what Undo went back to.
+  - An AI wasn't told that they'd pressed Undo, and wrote it all back from memory (`News::undone`).
+  - A picture's kind is told by what's in it: many a WebP from the web is called .jpg, and Claude's API refuses one that's handed over as that.
+  - The Keeper: too much time, room or memory for one thing is a person's after three (`build::TooMuch`), and so is a line that goes down each time, after eight. A model that's gone is looked up
+    again, and the owner hears of it.
 - What's on (the members' button, a voice panel's) was Campfire's brown in every skin (`theme::lit`).
 - **"Start in the tray" put Pyr's window up with Windows all the same** (0.16.32 and before): eframe shows a window after its first frame, whatever the program asked
   for meanwhile (`vendor/eframe`, `starts_hidden`, in its `PYR.md`). Tried on a desktop of its own: hidden and connected for as long as it was watched, up with a second start.

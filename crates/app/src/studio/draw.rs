@@ -15,7 +15,7 @@ const LONGEST: Duration = Duration::from_secs(25);
 pub const WIDE: u32 = 2560;
 /// The most a page can hand over in one go, whoever it's for: three million letters are heard of it, and these are four for three. (One that came to more was drawn, never heard,
 /// and said to have taken too long.)
-const HANDED: usize = 2_200_000;
+const HANDED: usize = pyr_engine::studio::door::DRAWN;
 
 /// What it's to be, by the name it's to have.
 fn kind(path: &str) -> Option<&'static str> {

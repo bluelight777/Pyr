@@ -1051,6 +1051,7 @@ mod tests {
         if !super::can() {
             return;
         }
+        let _one = super::super::ONE.lock().unwrap_or_else(|e| e.into_inner());
         for after in [0u64, 30, 120, 300] {
             let web = Web::open(&eframe::egui::Context::default(), "<!doctype html><p>hello".into(), Size { w: 64, h: 64, scale: 1.0 });
             std::thread::sleep(Duration::from_millis(after));

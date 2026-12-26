@@ -117,10 +117,14 @@ impl Project {
         let there = self.along(way);
         // (After all of them, whatever this PC's clock has been set to since: the last one's the one that's gone to.)
         let at = there.last().map_or(0, |last| last + 1).max(pyr_proto::now_ms());
-        let to = self.kept(way, at);
-        std::fs::create_dir_all(&to.dir).with_context(|| format!("couldn't make {}", to.dir.display()))?;
-        if let Err(e) = to.just(files) {
-            self.used_up(way, at);
+        // (Whole, or not at all: with Pyr closed in the middle of it, half of it was gone back to.)
+        let (to, half) = (self.kept(way, at), Project { dir: self.beside(way, at, "new"), ..self.clone() });
+        let _ = std::fs::remove_dir_all(&half.dir);
+        let put = std::fs::create_dir_all(&half.dir).with_context(|| format!("couldn't make {}", half.dir.display())).and_then(|()| half.just(files)).and_then(|()| {
+            std::fs::rename(&half.dir, &to.dir).with_context(|| format!("couldn't make {}", to.dir.display()))
+        });
+        if let Err(e) = put {
+            let _ = std::fs::remove_dir_all(&half.dir);
             return Err(e);
         }
         for old in there.iter().take((there.len() + 1).saturating_sub(WAYS)) {
@@ -130,10 +134,13 @@ impl Project {
     }
 
     fn used_up(&self, way: Way, at: i64) {
+        // (Off the list first: what's left of one that couldn't all be taken away isn't one.)
+        let gone = self.beside(way, at, "gone");
+        let from = if std::fs::rename(self.kept(way, at).dir, &gone).is_ok() { gone } else { self.kept(way, at).dir };
         for what in ["since", "saves", "own", "timers", "version"] {
             let _ = std::fs::remove_file(self.beside(way, at, what));
         }
-        let _ = std::fs::remove_dir_all(self.kept(way, at).dir);
+        let _ = std::fs::remove_dir_all(from);
     }
 
     /// Keeps it as it is now, to come back to: before an AI starts on something, or a file's put in another's place. Nothing's kept twice over. (One that has what was saved before
@@ -206,11 +213,23 @@ impl Project {
         self.goes_back_with(at, Saved::Run);
     }
 
-    /// And as it's on in this very Pyr: another version of it's about to begin there. The one before was on till now, and saved. (Only one that has just become the person's: what
-    /// they change by hand, days after, is theirs as it is.)
-    pub fn begins_here(&self) {
-        if let Some(at) = self.last_back().filter(|at| { let s = self.since(Way::Back, *at); s.is_new(Saved::Run) && s.own.is_none() }) {
-            self.goes_back_with(at, Saved::Own);
+    /// And as it's on in this very Pyr: another version of it's about to begin there. The one before was on till now, and saved. That goes with the way back that this version came after,
+    /// the first time it begins: maybe days after it did in the Studio, where it was off here till now. (There may be a way since that's kept what nobody has begun: they had typed their
+    /// next wish while an AI was at this one, and what they had here went with neither.) Which that is, for where it doesn't begin after all.
+    pub fn begins_here(&self) -> Option<i64> {
+        let at = self.along(Way::Back).into_iter().rev().find(|at| self.since(Way::Back, *at).run.is_some())?;
+        if self.since(Way::Back, at).own.is_some() {
+            return None;
+        }
+        self.goes_back_with(at, Saved::Own);
+        Some(at)
+    }
+
+    /// It didn't begin: what there is here is the one before's still.
+    pub fn didnt_begin_here(&self, at: i64) {
+        let s = Since { own: None, ..self.since(Way::Back, at) };
+        if self.kept(Way::Back, at).dir.is_dir() {
+            let _ = serde_json::to_vec(&s).map(|b| std::fs::write(self.beside(Way::Back, at, "since"), b));
         }
     }
 
@@ -277,11 +296,12 @@ impl Project {
         if let Err(e) = go() {
             // (As it was, as far as that goes, and the step's there to be tried again. It was used up, with the only copy there was of what had been saved.)
             let since = self.since(other, by);
-            for w in with.iter().filter(|w| since.of(**w).is_some()) {
-                let _ = self.saved_again(other, by, *w);
+            let saved = with.iter().filter(|w| since.of(**w).is_some()).map(|w| self.saved_again(other, by, *w)).fold(true, |all, r| all && r.is_ok());
+            let files = self.all().and_then(|half| self.becomes(&half, &now)).is_ok();
+            // (Where that couldn't be done either, there's no other copy of it: it's there to be gone on to.)
+            if saved && files {
+                self.used_up(other, by);
             }
-            let _ = self.all().and_then(|half| self.becomes(&half, &now));
-            self.used_up(other, by);
             return Err(e);
         }
         self.used_up(way, at);
@@ -463,15 +483,70 @@ mod tests {
         has.own("list a b c");
         assert!(p.back(|| panic!("nothing of theirs runs in that")).unwrap());
         assert_eq!((js(&p), has.is()), (one, now("best 4", "list a b c")));
-        // Days after an AI's work, one they've changed by hand begins here again, and that's theirs.
+        // It was off here, or didn't start: it begins days later, for the first time. What there was here till then comes back with it.
         writes(&p, "// five");
         p.begins();
         ten_minutes(&p);
         has.own("list a b c d");
-        p.begins_here();
-        has.own("list e");
+        let at = p.begins_here().unwrap();
+        // (It doesn't start after all, and the one before goes on.)
+        p.didnt_begin_here(at);
+        has.own("list a b c d e");
+        assert_eq!(p.begins_here(), Some(at));
+        has.own("");
         assert!(p.back(|| ()).unwrap());
-        assert_eq!(has.is().1, "list e");
+        assert_eq!(has.is().1, "list a b c d e");
+        // Days after that, one they've changed by hand begins here again: that's theirs.
+        writes(&p, "// six");
+        p.begins();
+        p.begins_here();
+        ten_minutes(&p);
+        has.own("list f");
+        assert_eq!(p.begins_here(), None);
+        assert!(p.back(|| ()).unwrap());
+        assert_eq!(has.is().1, "list f");
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// They've typed the next wish while an AI was at the one before: the way back from that is there already as this one begins here. What they had here goes with this one's all the same.
+    #[test]
+    fn the_next_wish_is_no_reason_to_lose_whats_here() {
+        let (c, p) = project("next", Sort::Plugin);
+        let has = Has(&p);
+        let one = js(&p);
+        has.run("best 4");
+        has.own("list a");
+        writes(&p, "// two");
+        p.begins();
+        p.keep().unwrap();
+        p.begins_here();
+        has.own("");
+        p.write("main.js", b"// three").unwrap();
+        p.begins();
+        p.begins_here();
+        assert!(p.back(|| ()).unwrap() && js(&p) == "// two" && p.back(|| ()).unwrap());
+        assert_eq!((js(&p), has.is()), (one, now("best 4", "list a")));
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// Half a way back, from a Pyr that was closed in the middle of it, isn't one. And where neither a step can be made nor what was there put back, there's a whole copy of that yet.
+    #[test]
+    fn nothing_but_whole_ones() {
+        let (c, p) = project("whole", Sort::Plugin);
+        writes(&p, "// two");
+        let half = p.beside(Way::Back, pyr_proto::now_ms() + 1000, "new");
+        std::fs::create_dir_all(&half).unwrap();
+        std::fs::write(half.join("plugin.json"), "{}").unwrap();
+        assert_eq!(p.ways_back().len(), 1);
+        std::fs::write(p.saves(), "best 4").unwrap();
+        p.begins();
+        std::fs::write(p.saves(), "best 0").unwrap();
+        // (There's a folder where what comes back is made ready: neither goes.)
+        std::fs::create_dir_all(p.dir.with_extension("undo.new").join("a")).unwrap();
+        assert!(p.back(|| ()).is_err() && js(&p) == "// two");
+        assert_eq!((p.ways_back().len(), p.can_go_on()), (1, true));
+        let on = p.along(Way::On)[0];
+        assert_eq!((std::fs::read(p.kept(Way::On, on).dir.join("main.js")).unwrap(), std::fs::read(p.beside(Way::On, on, "saves")).unwrap()), (b"// two".to_vec(), b"best 0".to_vec()));
         let _ = std::fs::remove_dir_all(c);
     }
 

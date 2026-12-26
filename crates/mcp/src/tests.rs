@@ -449,11 +449,16 @@ fn a_picture_goes_in_without_its_bytes_being_typed() {
     let dir = temp_dir("studio-draws");
     let c = ctx(dir.clone());
     let (studio, _, _door) = a_studio(&dir);
+    // (Twenty minutes at something, and then it's listened for three quarters of one: "nothing for 21 minutes" had it say goodbye.)
+    *c.heard.lock().unwrap() = (true, Instant::now().checked_sub(Duration::from_secs(1200)));
+    call(&c, "studio_guide", json!({})).unwrap();
+    assert_eq!(*c.heard.lock().unwrap(), (true, None));
     let said = call(&c, "studio_open", json!({})).unwrap();
+    assert_eq!(*c.heard.lock().unwrap(), (false, None));
     let step = studio.open.lock().unwrap().door_step();
     assert!(said.contains(&format!("save it in {} and give studio_write its name as `file`", step.display())), "{said}");
     let said = call(&c, "studio_write", json!({ "path": "dot.png", "svg": "<svg viewBox='0 0 2 1'><g id='a'/></svg>", "size": 640 })).unwrap();
-    assert!(said.starts_with(&format!("dot.png of Trivia Night is drawn: 2 × 1 pixels, {} bytes (5000 KB is the most). Its SVG is kept", DOT.len())) && said.contains("nothing to put right") && said.contains("Worth a look"), "{said}");
+    assert!(said.starts_with(&format!("dot.png of Trivia Night is drawn: 2 × 1 pixels, {} bytes (2200 KB is the most). Its SVG is kept", DOT.len())) && said.contains("nothing to put right") && said.contains("Worth a look"), "{said}");
     assert_eq!(studio.open.lock().unwrap().read("dot.png").unwrap(), DOT);
     // A part of that's changed by a few words, and it's drawn again as big as it was. (All of a street was written out anew for a stall in it.)
     let said = call(&c, "studio_edit", json!({ "path": "dot.png", "old": "id='a'", "new": "id='b'" })).unwrap();

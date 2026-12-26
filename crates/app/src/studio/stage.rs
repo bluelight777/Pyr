@@ -130,6 +130,12 @@ pub struct Now {
     /// As it was before what an AI's at now has been kept; and when one last changed something.
     kept: bool,
     did: Option<Instant>,
+    /// It's at something that it heard here, and will say when it's done with that.
+    heard: bool,
+    /// The person has gone back a step, or on, and no AI has been told.
+    undone: bool,
+    /// All of Pyr is to wear it, if it's a skin (its switch).
+    pub wears: bool,
     around: Around,
     place: Place,
     /// How big the window has it; and how big that is.
@@ -243,6 +249,9 @@ fn hear(words: &Mutex<VecDeque<String>>, said: &Condvar, till: Instant, here: &d
 const ANOTHER: Duration = Duration::from_secs(300);
 /// An AI that's asked for nothing this long is done with it, or stopped: it's the person's again. (It may think for minutes over a long file.)
 const APART: Duration = Duration::from_secs(240);
+/// Both, for one that's at what it heard here: it says when it's done with that, so till then it's thinking. (Five minutes over a picture, and the half of its work was theirs, and what
+/// Undo went back to.)
+const HEARD: Duration = Duration::from_secs(900);
 
 impl Stage {
     /// (`about`: what's known of it, read before by whoever may wait for the disk.)
@@ -286,6 +295,9 @@ impl Stage {
                 can_go_on: false,
                 kept: false,
                 did: None,
+                heard: false,
+                undone: false,
+                wears: true,
                 around,
                 place,
                 size: UNSEEN,
@@ -346,9 +358,10 @@ impl Stage {
     fn theirs(self: &Arc<Self>) {
         let wrote = {
             let mut n = self.now.lock();
-            // (Whatever it does after this has a way back of its own. Told more in a window of its own, it was undone together with what they'd been happy with.)
-            n.kept = false;
-            let wrote = n.did.take().is_some();
+            // (Whatever it does after this has a way back of its own. Told more in a window of its own, it was undone together with what they'd been happy with. And where none could
+            // be kept, nothing goes with the one there is: that's from before something else.)
+            let wrote = n.did.take().is_some() && n.kept;
+            (n.kept, n.heard) = (false, false);
             if !std::mem::take(&mut n.apart) {
                 return;
             }
@@ -459,7 +472,9 @@ impl Stage {
                     }
                 }
             }
-            (n.project, n.looked, n.files, n.trying, n.can_go_back, n.can_go_on, n.plays) = (project, looked, its, trying, can_go_back, can_go_on, plays);
+            // (Not while a step's on its way: that was read before it.)
+            let still = !n.going;
+            (n.project, n.looked, n.files, n.trying, n.can_go_back, n.can_go_on, n.plays) = (project, looked, its, trying, can_go_back && still, can_go_on && still, plays);
             n.started = turn;
             n.turn += 1;
             drop(n);
@@ -483,7 +498,7 @@ impl Stage {
         }
         // (An AI that was told what to do in a window of its own never listens here, and one that was stopped in the middle can't: it's still on the line. It was theirs no more,
         // with what they had in it gone at its next start.)
-        if n.apart && n.asked_at.is_some_and(|t| t.elapsed() > APART) {
+        if n.apart && n.asked_at.is_some_and(|t| t.elapsed() > if n.heard { HEARD } else { APART }) {
             drop(n);
             return self.theirs();
         }
@@ -681,11 +696,11 @@ impl Stage {
         let ais = {
             let mut n = self.now.lock();
             // (Pressed twice it went two steps, before the first had even been seen.)
-            if !can(&n) {
+            if n.going || !can(&n) {
                 return;
             }
             (n.can_go_back, n.can_go_on, n.going, n.rested) = (false, false, true, true);
-            let ais = n.apart && n.did.is_some();
+            let ais = n.apart && n.did.is_some() && n.kept;
             // (What an AI writes after this has a way back of its own.)
             (n.apart, n.about.ais, n.kept, n.did) = (false, false, false, None);
             ais
@@ -694,7 +709,11 @@ impl Stage {
         self.change(move |p| {
             let r = what(p, &|| me.now.lock().hold());
             match &r {
-                Ok(true) => me.line(&mut me.now.lock(), Who::Did, said.into()),
+                Ok(true) => {
+                    let mut n = me.now.lock();
+                    n.undone = true;
+                    me.line(&mut n, Who::Did, said.into());
+                }
                 // (It's as it was. If that's an AI's, half done, it's theirs now.)
                 _ => {
                     if ais {
@@ -712,10 +731,18 @@ impl Stage {
         });
     }
 
-    /// As it is now, to come back to from what an AI does next. (On the thread the AI's asked on, before any of that's written.)
+    /// As it is now, to come back to from what an AI does next, before any of that's written: it's waited for. (After whatever's on its way to the disk: with a start going on there, what
+    /// the last version had been given of the person's was kept with this one, and with none in the end.)
     fn keeps(&self, p: &Project) {
-        if let Err(e) = p.keep() {
-            tracing::warn!("the Studio couldn't keep a way back: {e:#}");
+        let (p, (tell, kept)) = (p.clone(), std::sync::mpsc::channel());
+        self.disk.does(move || _ = tell.send(p.keep()));
+        match kept.recv_timeout(Duration::from_secs(40)) {
+            Ok(Ok(())) => {}
+            // (Then the next thing it writes tries again; and nothing goes with the one before.)
+            r => {
+                self.now.lock().kept = false;
+                tracing::warn!("the Studio couldn't keep a way back: {}", r.map_or("it took too long".to_string(), |r| r.err().map_or(String::new(), |e| format!("{e:#}"))));
+            }
         }
     }
 
@@ -891,7 +918,7 @@ impl door::Studio for Through {
         let p = {
             let mut n = s.now.lock();
             // (The first thing it writes after it's heard something: what's been saved while it thought is to come back too.)
-            if n.kept && n.did.is_some_and(|t| t.elapsed() < ANOTHER) {
+            if n.kept && n.did.is_some_and(|t| t.elapsed() < if n.heard { HEARD } else { ANOTHER }) {
                 return;
             }
             n.kept = true;
@@ -908,7 +935,7 @@ impl door::Studio for Through {
         if n.project.sort != Sort::Skin {
             (n.apart, n.with, n.asked_at) = (true, false, n.did);
             // (Left in the middle of it, it's the person's the next time it's opened.)
-            n.about.ais = true;
+            n.about.ais = n.kept;
         }
         s.line(&mut n, Who::Did, did.to_string());
         n.turn += 1;
@@ -931,7 +958,7 @@ impl door::Studio for Through {
             }
             _ => Default::default(),
         };
-        News { errors, log, said, in_use }
+        News { errors, log, said, in_use, ..News::default() }
     }
 
     fn theirs(&self) {
@@ -952,6 +979,14 @@ impl door::Studio for Through {
 
     fn seen(&self) -> bool {
         self.stage().is_ok_and(|s| s.now.lock().seen)
+    }
+
+    fn wears(&self) -> bool {
+        self.stage().is_ok_and(|s| s.now.lock().wears)
+    }
+
+    fn undone(&self) -> bool {
+        self.stage().is_ok_and(|s| std::mem::take(&mut s.now.lock().undone))
     }
 
     fn window(&self) -> Option<(u32, u32)> {
@@ -1090,11 +1125,6 @@ impl door::Studio for Through {
 
     fn listen(&self, most: Duration, here: &dyn Fn() -> bool) -> Option<String> {
         let till = Instant::now() + most;
-        // (What it was at is done, and the app's the person's again.)
-        if let Ok(s) = self.stage() {
-            s.now.lock().kept = false;
-            s.theirs();
-        }
         loop {
             let s = self.stage().ok()?;
             // (A little at a time: the window may let go of the project meanwhile.)
@@ -1107,7 +1137,11 @@ impl door::Studio for Through {
                             n.about.unheard.remove(i);
                             s.keep_about(&n);
                         }
-                        (n.kept, n.did) = (true, None);
+                        (n.kept, n.heard) = (true, true);
+                        // (Unless another's in the middle of something: that's yet to be theirs.)
+                        if !n.apart {
+                            n.did = None;
+                        }
                         n.project.clone()
                     };
                     // (As it is now, to come back to.)
@@ -1215,11 +1249,11 @@ mod tests {
         assert_eq!(p.read("skin.json").unwrap(), was);
         // Told something here, there's a way back to how it was then; and what it does after that, once it's listened again, has another.
         s.tell("make it blue");
-        assert_eq!(door::Studio::listen(&its, Duration::from_secs(5), &|| true).as_deref(), Some("make it blue"));
+        assert_eq!(listens(&its, Duration::from_secs(5)).as_deref(), Some("make it blue"));
         let n = p.ways_back().len();
         writes("{ \"a\": 3 }");
         assert_eq!(p.ways_back().len(), n);
-        assert_eq!(door::Studio::listen(&its, Duration::from_millis(20), &|| true), None);
+        assert_eq!(listens(&its, Duration::from_millis(20)), None);
         writes("{ \"a\": 4 }");
         assert!(p.back(|| ()).unwrap());
         assert_eq!(p.read("skin.json").unwrap(), b"{ \"a\": 3 }");
@@ -1231,6 +1265,12 @@ mod tests {
         let d = std::env::temp_dir().join(format!("pyr-stage-{what}-{}-{}", std::process::id(), pyr_proto::now_ms()));
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// (As the door has it: what it was at is theirs, and then it listens.)
+    fn listens(its: &Through, most: Duration) -> Option<String> {
+        door::Studio::theirs(its);
+        door::Studio::listen(its, most, &|| true)
     }
 
     fn rae() -> Around {
@@ -1305,7 +1345,7 @@ mod tests {
         // The person's again, as they had it, once they're listened to.
         p.write("index.html", page("").as_bytes()).unwrap();
         s.tell("nice");
-        assert_eq!(its.listen(Duration::from_secs(5), &|| true).as_deref(), Some("nice"));
+        assert_eq!(listens(&its, Duration::from_secs(5)).as_deref(), Some("nice"));
         s.until(Duration::from_secs(14), |n| n.running.as_ref().filter(|r| r.ran().log.first().is_some_and(|l| l == "time 2")).map(|_| ())).expect("it has what was theirs");
         // What it writes begins apart too, till it's gone. A yes to what it asks for, or a switch the person flips meanwhile, doesn't end that under it.
         its.changed("Changed index.html");
@@ -1432,10 +1472,37 @@ mod tests {
         drop(s);
         let s = again();
         assert_eq!(add(&s), "eight 1");
+        // An AI that hasn't heard of that is told once.
+        let its = Through(Arc::downgrade(&s));
+        assert!(!its.undone());
         goes(&s, Stage::back);
         assert_eq!(add(&s), "seven 9");
         goes(&s, Stage::back);
         assert_eq!(add(&s), "one 8");
+        assert!(its.undone() && !its.undone());
+        // They've typed the next wish while it was at this one, and the disk's busy with a start as it listens: each version has the way back from it, with what they had saved.
+        writes(&s, &p, &script("nine", FORGETS));
+        s.tell("and ten");
+        s.disk.does(|| std::thread::sleep(Duration::from_millis(400)));
+        assert_eq!(listens(&its, Duration::from_secs(5)).as_deref(), Some("and ten"));
+        assert_eq!(add(&s), "nine 1");
+        writes(&s, &p, &script("ten", ""));
+        its.theirs();
+        assert_eq!(add(&s), "ten 2");
+        goes(&s, Stage::back);
+        assert_eq!(add(&s), "nine 1", "(it forgets as it begins)");
+        goes(&s, Stage::back);
+        assert_eq!(add(&s), "one 9");
+        // One that's thinking over what it heard here is waited for longer than one that was told in a window of its own.
+        writes(&s, &p, &script("eleven", ""));
+        for (heard, there) in [(true, true), (false, false)] {
+            {
+                let mut n = s.now();
+                (n.heard, n.asked_at) = (heard, Instant::now().checked_sub(APART + Duration::from_secs(1)));
+            }
+            s.step(None);
+            assert_eq!(s.now().apart, there);
+        }
         drop(s);
         let _ = std::fs::remove_dir_all(d);
     }

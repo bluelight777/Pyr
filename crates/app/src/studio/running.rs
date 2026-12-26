@@ -731,12 +731,16 @@ impl Running {
     }
 
     /// Nothing it saves is kept from now on, nor what's on its way to the disk: what's there is to be what it's begun with next.
+    /// (What it has said and isn't there yet goes there first: "Put it back" had all but the last second and a half.)
     pub fn hold(&mut self) {
         self.let_go.store(true, Ordering::Release);
-        self.unwritten = None;
         if let Some(at) = self.saves.take() {
+            if let Some(data) = self.unwritten.take() {
+                put(&at, &data);
+            }
             last::done(&at.to_string_lossy());
         }
+        self.unwritten = None;
     }
 
     /// Whether what's drawn of it is as big as it is now.

@@ -30,23 +30,27 @@ impl std::fmt::Display for Machines {
 
 impl std::error::Error for Machines {}
 
-/// It wasn't built in all the time there was. That may be the machine, with much to do, and it may be the thing.
+/// It wasn't built in all the time there was, or in all the room. That may be the machine, with much to do, and it may be the thing: after a few times it's for a person to see.
 #[derive(Debug)]
-pub struct Slow(pub u64);
+pub struct TooMuch(pub String);
 
-impl std::fmt::Display for Slow {
+impl std::fmt::Display for TooMuch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "it took longer than {} seconds to build", self.0)
+        write!(f, "it couldn't be built: {}", self.0)
     }
 }
 
-impl std::error::Error for Slow {}
+impl std::error::Error for TooMuch {}
+
+/// What the sandbox's own `sh` ends with where the thing has filled all the room it was given to be built in.
+const FULL: i32 = 97;
 
 /// What's done in the sandbox: it's built, and the module copied out of `$T` (which goes with the sandbox) into `$S`. With none there it's looked whether there's room at all: what
 /// builds it says that there isn't among everything else it says, and that may be anything.
 const SCRIPT: &str = "cargo build --release --offline --target wasm32-unknown-unknown --lib 2>&1 | tail -n 40
 cp $T/target/wasm32-unknown-unknown/release/*.wasm $S/out.wasm && exit 0
-for d in $T $S; do head -c 8000000 /dev/zero > $d/room; rm -f $d/room; done
+head -c 8000000 /dev/zero > $S/room; rm -f $S/room
+head -c 8000000 /dev/zero > $T/room 2> /dev/null || exit 97
 exit 1";
 
 /// Whether what the sandbox said (and not the compiler in it) is about the machine.
@@ -197,7 +201,9 @@ impl Builder for Sandbox {
         let m = manifest(files).map_err(anyhow::Error::msg)?;
         let dir = self.work.join(format!("b{}", std::process::id() as u64 * 1_000_003 + std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as u64));
         let src = dir.join("src-tree");
-        std::fs::create_dir_all(&src)?;
+        // (Not writable, or full: that's nothing the thing has done.)
+        let ours = |e: std::io::Error| Machines(format!("its folder to build in can't be written to: {e}"));
+        std::fs::create_dir_all(&src).map_err(ours)?;
         let result = (|| -> Result<Vec<u8>> {
             for (path, bytes) in files {
                 let Some(rel) = safe_rel(path) else { bail!("{path}: not a plain path") };
@@ -205,11 +211,11 @@ impl Builder for Sandbox {
                     continue;
                 }
                 let to = src.join(rel);
-                std::fs::create_dir_all(to.parent().context("parent")?)?;
-                std::fs::write(&to, bytes)?;
+                std::fs::create_dir_all(to.parent().context("parent")?).map_err(ours)?;
+                std::fs::write(&to, bytes).map_err(ours)?;
             }
-            std::fs::write(src.join("Cargo.toml"), sandbox_manifest(files)?)?;
-            std::fs::create_dir_all(dir.join("cargo"))?;
+            std::fs::write(src.join("Cargo.toml"), sandbox_manifest(files)?).map_err(ours)?;
+            std::fs::create_dir_all(dir.join("cargo")).map_err(ours)?;
             std::fs::write(
                 dir.join("cargo/config.toml"),
                 "[source.crates-io]\nreplace-with = \"vendored\"\n[source.vendored]\ndirectory = \"/vendor\"\n[net]\noffline = true\n",
@@ -243,9 +249,15 @@ impl Builder for Sandbox {
             if machines(&said) {
                 return Err(Machines(said.lines().take(4).collect::<Vec<_>>().join("\n")).into());
             }
-            // (`timeout`'s own two: it was told to stop, or had to be made to.)
-            if matches!(out.status.code(), Some(124 | 137)) {
-                return Err(Slow(self.timeout.as_secs()).into());
+            // (`timeout`'s own two: it was told to stop, or had to be made to. And what builds it says how it was stopped for the memory it wanted: said for the asking, that's a person's
+            // look for nothing.)
+            let builds = String::from_utf8_lossy(&out.stdout);
+            match out.status.code() {
+                Some(124 | 137) => return Err(TooMuch(format!("it took longer than {} seconds", self.timeout.as_secs())).into()),
+                Some(FULL) => return Err(TooMuch("it filled all the room there is for that".into()).into()),
+                Some(0) => {}
+                _ if ["signal: 9, SIGKILL", "memory allocation of "].iter().any(|w| builds.contains(w)) => return Err(TooMuch("it took more memory than there is for that".into()).into()),
+                _ => {}
             }
             // (Half of one may be there all the same.)
             if !out.status.success() || !wasm_path.exists() {
@@ -294,7 +306,9 @@ mod tests {
         struct Small(PathBuf);
         impl Drop for Small {
             fn drop(&mut self) {
-                let _ = Command::new("umount").arg(self.0.join("s")).output();
+                for at in ["s", "t"] {
+                    let _ = Command::new("umount").arg(self.0.join(at)).output();
+                }
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
@@ -308,20 +322,23 @@ mod tests {
             std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
             let path = format!("{}:{}", d.0.join("bin").display(), std::env::var("PATH").unwrap());
             let out = Command::new("sh").args(["-c", SCRIPT]).env("PATH", path).env("T", d.0.join("t")).env("S", d.0.join("s")).output().unwrap();
-            (out.status.success(), machines(&String::from_utf8_lossy(&out.stderr)))
+            (out.status.code().unwrap_or(-1), machines(&String::from_utf8_lossy(&out.stderr)))
         };
         let builds = "mkdir -p $T/target/wasm32-unknown-unknown/release; head -c 3000000 /dev/zero > $T/target/wasm32-unknown-unknown/release/a.wasm";
-        assert_eq!(run("echo 'error: No space left on device (os error 28)'; exit 101"), (false, false), "it's what the thing's own words say, and there's room");
-        assert_eq!(run(builds), (true, false));
+        assert_eq!(run("echo 'error: No space left on device (os error 28)'; exit 101"), (1, false), "it's what the thing's own words say, and there's room");
+        assert_eq!(run(builds), (0, false));
         let _ = std::fs::remove_dir_all(d.0.join("t/target"));
-        let small = Command::new("mount").args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"]).arg(d.0.join("s")).output();
-        if !small.is_ok_and(|o| o.status.success()) {
+        let small = |at: &str| Command::new("mount").args(["-t", "tmpfs", "-o", "size=1m", "tmpfs"]).arg(d.0.join(at)).output().is_ok_and(|o| o.status.success());
+        if !small("s") {
             println!("no small disk can be made here: not tried");
             return;
         }
-        assert_eq!(run(builds), (false, true), "what it built doesn't fit");
+        assert_eq!(run(builds), (1, true), "what it built doesn't fit");
         let _ = std::fs::remove_dir_all(d.0.join("t/target"));
-        assert_eq!(run("echo 'error: failed to write to it'; exit 101"), (false, true), "nor would anything else have");
+        assert_eq!(run("echo 'error: failed to write to it'; exit 101"), (1, true), "nor would anything else have");
+        // Where it's what it was given to be built in that's full, that's its own doing.
+        assert!(Command::new("umount").arg(d.0.join("s")).output().unwrap().status.success() && small("t"));
+        assert_eq!(run("head -c 3000000 /dev/zero > $T/much; exit 101"), (FULL, false));
     }
 
     #[test]

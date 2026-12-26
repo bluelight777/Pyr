@@ -66,7 +66,12 @@ pub struct News {
     pub said: bool,
     /// They did something in the app a moment ago: whatever's written now begins it again under their hands.
     pub in_use: bool,
+    /// They've pressed Undo, or "Put it back": its files aren't as an AI left them. (It wrote them as it remembered them, and all that had been undone was back.)
+    pub undone: bool,
 }
+
+/// The most a drawing may come to, in an app or a plugin: that's as much as a page can hand over.
+pub const DRAWN: usize = 2_200_000;
 
 /// A picture of the app as it is now (PNG).
 pub struct Picture {
@@ -130,6 +135,14 @@ pub trait Studio: Send + Sync {
     fn seen(&self) -> bool {
         true
     }
+    /// Of a skin, whether all of Pyr is to wear it.
+    fn wears(&self) -> bool {
+        true
+    }
+    /// Whether the person has gone back a step, or on, since it was last asked.
+    fn undone(&self) -> bool {
+        false
+    }
     /// How wide and high the person's window is (points).
     fn window(&self) -> Option<(u32, u32)> {
         None
@@ -174,6 +187,8 @@ pub struct Guest {
     /// Something it's asked for is being done; and when it last asked for anything.
     pub busy: bool,
     pub last: Instant,
+    /// It's changed something, and hasn't listened or said it's done since.
+    pub wrote: bool,
 }
 
 /// One that's asked for nothing this long is at work no more: its program's there still, and that's all. (It said goodbye, and was "working" for three hours.)
@@ -311,7 +326,7 @@ impl Inside {
         from.get_ref().set_read_timeout(None)?;
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.lines.lock().push((id, s));
-        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false, at_it: None, busy: false, last: Instant::now() });
+        self.guests.lock().push(Guest { id, who: who.clone(), since: Instant::now(), listens: false, works: false, at_it: None, busy: false, last: Instant::now(), wrote: false });
         (self.changed)();
         let gone = Gone { inside: self, id };
         writeln!(out, "{}", json!({ "ok": self.describe().unwrap_or(Value::Null) }))?;
@@ -333,13 +348,14 @@ impl Inside {
             };
             let op = q.get("op").and_then(Value::as_str).unwrap_or_default();
             let (listens, bye) = (op == "listen", op == "say" && q.get("done").and_then(Value::as_bool) == Some(true));
+            let writes = matches!(op, "write" | "edit" | "remove" | "rename");
             self.does(id, listens);
             let t = Instant::now();
             let r = self.answer(&who, &q, &|| on_the_line(&out));
             if t.elapsed() > LISTEN + Duration::from_secs(5) {
                 tracing::warn!("the Studio took {:.0} seconds over what an AI asked for ({op})", t.elapsed().as_secs_f32());
             }
-            self.did(id, listens, bye && r.is_ok());
+            self.did(id, listens, bye && r.is_ok(), writes && r.is_ok());
             let r_is_anothers = r.as_ref().err().is_some_and(|e| e.is::<Another>());
             let mut a = match r {
                 Ok(v) => json!({ "ok": v }),
@@ -348,7 +364,7 @@ impl Inside {
             a["id"] = q.get("id").cloned().unwrap_or(Value::Null);
             // (An AI's first game worked for twelve minutes without anybody telling it that what it had written had gone wrong since, or that the person had said something.)
             // (Of this project, and for whoever's at it: not with a no to one that was at another.)
-            let news = if listens || r_is_anothers { News::default() } else { self.studio.news() };
+            let news = if r_is_anothers { News::default() } else { News { undone: self.studio.undone(), ..if listens { News::default() } else { self.studio.news() } } };
             if news != News::default() {
                 a["news"] = json!(news);
             }
@@ -361,30 +377,31 @@ impl Inside {
     /// What a guest is at: listening, or at work.
     fn does(&self, id: u64, listens: bool) {
         if let Some(g) = self.guests.lock().iter_mut().find(|g| g.id == id) {
-            (g.listens, g.works, g.busy, g.last) = (listens, true, true, Instant::now());
+            (g.listens, g.works, g.busy, g.last, g.wrote) = (listens, true, true, Instant::now(), g.wrote && !listens);
             g.at_it = if listens { None } else { g.at_it.or_else(|| Some(Instant::now())) };
         }
         (self.changed)();
     }
 
-    /// It's been answered. (`listened`: it's at what it heard from now on; `bye`: it said goodbye, and it's only there again.)
-    fn did(&self, id: u64, listened: bool, bye: bool) {
+    /// It's been answered. (`listened`: it's at what it heard from now on; `bye`: it said goodbye, and it's only there again; `wrote`: something's changed.)
+    fn did(&self, id: u64, listened: bool, bye: bool, wrote: bool) {
         if let Some(g) = self.guests.lock().iter_mut().find(|g| g.id == id) {
             (g.listens, g.busy, g.last) = (false, false, Instant::now());
             if listened {
                 g.at_it = Some(Instant::now());
             }
+            g.wrote |= wrote;
             if bye {
-                (g.works, g.at_it) = (false, None);
+                (g.works, g.at_it, g.wrote) = (false, None, false);
             }
         }
         self.nobodys(bye);
         (self.changed)();
     }
 
-    /// With nobody at work on it any more, it's the person's again.
+    /// With nobody's work on it half done any more, it's the person's again. (One that was only there, beside the one that has gone, kept it from being that for minutes.)
     fn nobodys(&self, gone: bool) {
-        if gone && !self.guests.lock().iter().any(|g| g.works) && !self.shut.load(Ordering::Acquire) {
+        if gone && !self.guests.lock().iter().any(|g| g.wrote) && !self.shut.load(Ordering::Acquire) {
             self.studio.theirs();
         }
     }
@@ -426,7 +443,7 @@ impl Inside {
         self.studio.changed(&format!("{} {path}", if there { "Changed" } else { "Made" }));
         let l = self.studio.looked(p);
         let (w, h) = pyr_proto::control::image_size(bytes).filter(|_| is_picture(path)).unwrap_or_default();
-        Ok(json!({ "name": p.name, "kind": p.sort.name().to_lowercase(), "problems": l.problems, "notes": l.notes, "bytes": bytes.len(), "most": p.sort.most().2, "w": w, "h": h }))
+        Ok(json!({ "name": p.name, "kind": p.sort.name().to_lowercase(), "problems": l.problems, "notes": l.notes, "bytes": bytes.len(), "most": p.sort.most().2, "w": w, "h": h, "worn": p.sort != Sort::Skin || self.studio.wears() }))
     }
 
     /// Draws a picture and writes it. What it was drawn from is kept, to be changed.
@@ -439,7 +456,7 @@ impl Inside {
         }
         let mut r = self.write(&now, path, &picture)?;
         match now.keep_drawing(&picture, svg) {
-            Ok(()) => r["drawn"] = json!(true),
+            Ok(()) => (r["drawn"], r["most"]) = (json!(true), json!(p.sort.most().2.min(DRAWN))),
             Err(e) => tracing::warn!("a drawing couldn't be kept: {e:#}"),
         }
         Ok(r)
@@ -472,7 +489,9 @@ impl Inside {
                     Ok(text) => json!({ "text": text }),
                     Err(e) => {
                         let (w, h) = pyr_proto::control::image_size(e.as_bytes()).unwrap_or_default();
-                        json!({ "data": b64::encode(e.as_bytes()), "mime": made::sort_of(path).map_or("application/octet-stream", |s| s.1), "bytes": e.as_bytes().len(), "drawn": drawing.map(|d| d.len()), "w": w, "h": h })
+                        // (By what's in it: a WebP called .jpg, as many saved from the web are, isn't to be handed over as what it's called.)
+                        let mime = pyr_proto::control::sniff_image(e.as_bytes()).or(made::sort_of(path).map(|s| s.1)).unwrap_or("application/octet-stream");
+                        json!({ "data": b64::encode(e.as_bytes()), "mime": mime, "bytes": e.as_bytes().len(), "drawn": drawing.map(|d| d.len()), "w": w, "h": h })
                     }
                 })
             }
@@ -595,6 +614,8 @@ impl Inside {
                 if let Some(t) = word("text").filter(|t| !t.trim().is_empty()) {
                     self.studio.say(t);
                 }
+                // (What it was at is done, and it's the person's again. Not with another at work on it still: the half of that was, each time this one listened.)
+                self.nobodys(true);
                 let most = q.get("seconds").and_then(Value::as_f64).map_or(LISTEN, |s| Duration::from_secs_f64(s.clamp(0.0, LISTEN.as_secs_f64())));
                 Ok(json!({ "said": self.studio.listen(most, here), "seen": self.studio.seen() }))
             }
@@ -755,6 +776,7 @@ impl Line {
                 self.news.errors.extend(n.errors);
                 self.news.log.extend(n.log);
                 (self.news.said, self.news.in_use) = (n.said, n.in_use);
+                self.news.undone |= n.undone;
             }
             return match a.get("err").and_then(Value::as_str) {
                 Some(e) => Err(anyhow!("{e}")),
@@ -777,6 +799,7 @@ mod tests {
         yes: Said,
         /// It's the person's just now: a try begins one apart.
         theirs: AtomicBool,
+        undone: AtomicBool,
         /// What happens while it draws.
         meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
@@ -821,6 +844,9 @@ mod tests {
         fn news(&self) -> News {
             std::mem::take(&mut self.news.lock())
         }
+        fn undone(&self) -> bool {
+            self.undone.swap(false, Ordering::AcqRel)
+        }
         fn ask_plugin(&self, _: &Value) -> Result<Value> {
             bail!("it's an app")
         }
@@ -844,7 +870,7 @@ mod tests {
         let p = crate::studio::start(&c, Sort::App, "Trivia Night", "Blue").unwrap();
         crate::studio::start(&c, Sort::App, "Another", "Blue").unwrap();
         let (tx, rx) = mpsc::channel();
-        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No, theirs: AtomicBool::new(false), meanwhile: Mutex::default() }), tx)
+        (c, Arc::new(Fake { news: Mutex::default(), p: Mutex::new(Some(p)), did: Mutex::default(), words: Mutex::new(rx), yes: Said::No, theirs: AtomicBool::new(false), undone: AtomicBool::new(false), meanwhile: Mutex::default() }), tx)
     }
 
     fn soon(what: &str, mut f: impl FnMut() -> bool) {
@@ -904,6 +930,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(c);
     }
 
+    /// With two in, the one that listens doesn't hand over what the other's at; and what the person has undone is told with whatever's told next, listening too.
+    #[test]
+    fn one_that_listens_leaves_the_others_work_alone() {
+        let (c, f, say) = there("two");
+        let door = Door::open(&c, f.clone(), || {}).unwrap();
+        let (mut a, mut b) = (Line::to(&c, "A").unwrap(), Line::to(&c, "B").unwrap());
+        a.ask(json!({ "op": "write", "path": "game.js", "text": "half" })).unwrap();
+        let theirs = || f.did.lock().iter().filter(|d| *d == "theirs again").count();
+        b.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap();
+        assert_eq!((theirs(), door.guests().len()), (0, 2));
+        b.ask(json!({ "op": "say", "text": "Bye", "done": true })).unwrap();
+        assert_eq!(theirs(), 0);
+        a.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap();
+        assert_eq!(theirs(), 1);
+        // One that goes in the middle of it, with another there that's only listened: nobody's at it any more.
+        b.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap();
+        a.ask(json!({ "op": "write", "path": "game.js", "text": "half again" })).unwrap();
+        let was = theirs();
+        drop(a);
+        soon("it's theirs", || theirs() > was);
+        let mut a = b;
+        f.undone.store(true, Ordering::Release);
+        say.send("green".into()).unwrap();
+        assert_eq!(a.ask(json!({ "op": "listen", "seconds": 5 })).unwrap()["said"], "green");
+        assert!(a.news.undone);
+        a.ask(json!({ "op": "read", "path": "game.js" })).unwrap();
+        let _ = std::fs::remove_dir_all(c);
+    }
+
     /// Whoever comes in is told what was said and done last, a line for each: none that an AI says can look like the person's own. What nobody's heard yet isn't in there: that's
     /// told by itself.
     #[test]
@@ -944,7 +999,7 @@ mod tests {
         say.send("make the timer glow".into()).unwrap();
         assert_eq!(l.ask(json!({ "op": "listen", "seconds": 5 })).unwrap()["said"], "make the timer glow");
         assert_eq!(l.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap()["said"], Value::Null);
-        assert_eq!(*f.did.lock(), ["Made game.js", "Changed game.js", "Made art/dot.gif", "pressed 10 20, 350ms", "said Made it."]);
+        assert_eq!(*f.did.lock(), ["Made game.js", "Changed game.js", "Made art/dot.gif", "pressed 10 20, 350ms", "said Made it.", "theirs again", "theirs again"], "(and it's theirs, each time it listens)");
         // What it hasn't been told comes with whatever's answered next (and with what couldn't be done too), and stays till it has been: once.
         *f.news.lock() = News { errors: vec!["b is not defined".into()], said: true, ..Default::default() };
         assert!(l.ask(json!({ "op": "read", "path": "nothing.js" })).is_err());
@@ -1033,18 +1088,20 @@ mod tests {
         assert!(g[0].at_it.is_some_and(|t| t.elapsed() > Duration::from_secs(5)), "{g:?}");
         l.ask(json!({ "op": "listen", "seconds": 0.05 })).unwrap();
         assert!(door.guests()[0].at_it.is_some_and(|t| t.elapsed() < Duration::from_secs(1)), "it began again with what it heard");
+        let theirs = || f.did.lock().iter().filter(|d| *d == "theirs again").count();
+        assert_eq!(theirs(), 1, "it listens: what it was at is theirs");
         l.ask(json!({ "op": "say", "text": "There it is." })).unwrap();
-        assert!(door.guests()[0].works && f.did.lock().iter().all(|d| d != "theirs again"), "it's only said something");
+        assert!(door.guests()[0].works && theirs() == 1, "it's only said something");
         // Its goodbye: it's there, and at nothing any more, and what it tried is over. One that asks again is at work again; and gone, it's over too.
         l.ask(json!({ "op": "say", "text": "Have fun!", "done": true })).unwrap();
         let g = door.guests();
         assert!(!g[0].works && g[0].at_it.is_none() && !g[0].busy, "{g:?}");
-        assert_eq!(f.did.lock().iter().filter(|d| *d == "theirs again").count(), 1);
+        assert_eq!(theirs(), 2);
         l.ask(json!({ "op": "run" })).unwrap();
         assert!(door.guests()[0].works);
         let other = Line::to(&c, "Another AI").unwrap();
         drop(l);
-        soon("it's the person's once whoever worked on it has gone", || f.did.lock().iter().filter(|d| *d == "theirs again").count() == 2);
+        soon("it's the person's once whoever worked on it has gone", || theirs() == 3);
         drop((other, door));
         let _ = std::fs::remove_dir_all(c);
     }

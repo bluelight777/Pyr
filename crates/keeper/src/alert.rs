@@ -19,6 +19,8 @@ pub enum Trouble {
     Certificate,
     /// Something that was sent in can't be built, for something about the machine. All else goes on.
     Build,
+    /// There's no Claude by the name the Keeper asks for.
+    Model,
 }
 
 impl Trouble {
@@ -29,6 +31,7 @@ impl Trouble {
             Trouble::PutUp => "put-up",
             Trouble::Certificate => "certificate",
             Trouble::Build => "build",
+            Trouble::Model => "model",
         }
     }
 
@@ -60,6 +63,12 @@ impl Trouble {
                  weeks. After that Pyr won't believe the list, and there's no Library.\n\nPublishing any new release of Pyr \
                  brings it a new one.",
             ),
+            Trouble::Model => (
+                "Library Keeper: the Claude it asks for isn't there",
+                "The Claude API doesn't know the model the Library Keeper asks for, so new versions of Library plugins and skins wait \
+                 instead of being checked (nothing goes up unchecked).\n\nIf its settings on the VPS name one (`model` in its \
+                 config.json), take that out: it takes the newest there is by itself then.",
+            ),
             Trouble::Build => (
                 "Library Keeper: a plugin can't be built",
                 "For ten minutes the Library Keeper hasn't been able to build a plugin that was sent in, for something about the VPS and \
@@ -80,6 +89,7 @@ pub fn trouble(e: &anyhow::Error) -> Option<Trouble> {
     match said.chars().take_while(char::is_ascii_digit).collect::<String>().as_str() {
         "402" => Some(Trouble::Credits),
         "401" | "403" => Some(Trouble::Key),
+        "404" => Some(Trouble::Model),
         "400" if ["credit balance", "usage limit", "spend limit"].iter().any(|w| said.contains(w)) => Some(Trouble::Credits),
         _ => None,
     }
@@ -138,6 +148,7 @@ mod tests {
         );
         assert_eq!(trouble(&e("the Claude API said 401 Unauthorized: invalid x-api-key")), Some(Trouble::Key));
         assert_eq!(trouble(&e("the Claude API said 529: Overloaded")), None, "busy: tried again, not an alert");
+        assert_eq!(trouble(&e("the Claude API said 404: model: claude-opus-3")), Some(Trouble::Model));
         assert_eq!(trouble(&e("connection refused")), None);
         assert_eq!(trouble(&e("the Claude API said 400: You have reached your specified API usage limits.")), Some(Trouble::Credits));
         assert_eq!(trouble(&e("the Claude API said 400: image exceeds 5 MB maximum: 5402340 bytes > 5242880 bytes")), None, "a size isn't a code");

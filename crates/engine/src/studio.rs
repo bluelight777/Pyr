@@ -587,11 +587,16 @@ impl Project {
         let tmp = at.with_extension("new");
         std::fs::write(&tmp, svg).and_then(|()| std::fs::rename(&tmp, &at)).with_context(|| format!("couldn't write {}", at.display()))?;
         let mut all: Vec<(i64, u64, PathBuf)> = std::fs::read_dir(&dir)?.flatten().filter_map(|e| e.metadata().ok().map(|m| (ms(m.modified()), m.len(), e.path()))).collect();
+        if all.len() <= DRAWN.0 && all.iter().map(|a| a.1).sum::<u64>() <= DRAWN.1 {
+            return Ok(());
+        }
+        // (Not those of pictures that are in it now, however long ago they were drawn: after sixty changes to one, another "wasn't drawn here".)
+        let here: Vec<PathBuf> = self.files()?.into_iter().filter(|(p, _)| p.rsplit_once('.').is_some_and(|(_, e)| ["png", "jpg", "jpeg", "webp"].iter().any(|x| e.eq_ignore_ascii_case(x)))).filter_map(|(p, _)| Some(self.drawn_as(&self.read(&p).ok()?))).collect();
         all.sort_by(|a, b| b.cmp(a));
         let mut size = 0;
         for (i, (_, len, old)) in all.into_iter().enumerate() {
             size += len;
-            if i > 0 && (i >= DRAWN.0 || size > DRAWN.1) {
+            if i > 0 && (i >= DRAWN.0 || size > DRAWN.1) && !here.contains(&old) {
                 let _ = std::fs::remove_file(old);
             }
         }
@@ -855,7 +860,9 @@ mod tests {
         for n in 0..DRAWN.0 + 5 {
             p.keep_drawing(format!("{n}").as_bytes(), "<svg/>").unwrap();
         }
-        assert_eq!(std::fs::read_dir(p.drawings()).unwrap().count(), DRAWN.0);
+        let n = std::fs::read_dir(p.drawings()).unwrap().count();
+        assert!((DRAWN.0..DRAWN.0 + 2).contains(&n), "{n}");
+        assert_eq!(p.drawing(&p.read("background.webp").unwrap()).as_deref(), Some("<svg>one</svg>"), "it's in there yet");
         let _ = std::fs::remove_dir_all(c);
     }
 

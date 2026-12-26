@@ -257,7 +257,12 @@ struct Later {
     passes: u32,
     /// It couldn't be built.
     building: bool,
+    /// It's been tried often enough: it's a person's.
+    given_up: bool,
 }
+
+/// How often the line to Claude may go down in the middle of one.
+const CUT_OFF: u32 = 8;
 
 /// What it said about a submission, for the log.
 #[derive(Serialize)]
@@ -459,14 +464,20 @@ impl<'a> Keeper<'a> {
             // (What's wrong with the thing itself is as wrong the next time: it's said to who sent it. And with no verdict to be had on it a few times over, it's a person's.
             // It isn't asked for again then, also if that can't be written down.)
             let nothing = |why: &str| -> Result<Decision> { Ok(Decision::Hold(format!("no verdict on it could be had{why}"))) };
-            let decided = if self.tried.get(&id).is_some_and(|n| *n >= TRIES) { nothing("") } else { self.decide(&sub) };
+            let decided = if self.tried.get(&id).is_some_and(|n| *n >= TRIES) {
+                nothing("")
+            } else if self.later.get(&id).is_some_and(|l| l.given_up) {
+                nothing(" (the line to Claude went down each time)")
+            } else {
+                self.decide(&sub)
+            };
             let decided = match decided {
                 // (From what's really up: it may be in the list already, that it can't be put up in.)
                 Err(e) if e.is::<Itself>() => {
                     self.reload();
                     Ok(Decision::Reject(format!("{e:#}")))
                 }
-                Err(e) if e.is::<review::NoVerdict>() || e.is::<build::Slow>() => {
+                Err(e) if e.is::<review::NoVerdict>() || e.is::<build::TooMuch>() => {
                     self.reload();
                     let n = self.state.tries.get(&id).max(self.tried.get(&id)).copied().unwrap_or(0) + 1;
                     self.state.tries.insert(id, n);
@@ -520,6 +531,8 @@ impl<'a> Keeper<'a> {
                         let l = self.later.entry(id).or_default();
                         l.times += 1;
                         (l.wait, l.building) = ((1 << (l.times - 1).min(6)).min(60), building);
+                        // (Three hours of it: something between here and Claude cuts it off each time. It was asked about every hour for good, and maybe paid for.)
+                        l.given_up = !building && l.times >= CUT_OFF;
                     } else {
                         self.later.remove(&id);
                         // (Claude had said yes to it, and it couldn't be put up.)
@@ -722,7 +735,7 @@ impl<'a> Keeper<'a> {
             _ => {
                 let v = self.reviewer.review(req)?;
                 // (Once Claude's answered again, and not with whatever's decided without it: it was told anew for each of those.)
-                self.over(&[Trouble::Credits, Trouble::Key]);
+                self.over(&[Trouble::Credits, Trouble::Key, Trouble::Model]);
                 self.said.insert(sub.id, (asked, v.clone()));
                 // (That may have been minutes, and what's been taken off the list meanwhile, from outside, stays off it.)
                 self.reload();
@@ -737,14 +750,9 @@ impl<'a> Keeper<'a> {
         let before: BTreeMap<&str, &Vec<u8>> = old.iter().map(|(p, b)| (p.as_str(), b)).collect();
         let mut images = Vec::new();
         for (path, bytes) in files {
-            let lower = path.to_lowercase();
-            let media = match lower.rsplit('.').next() {
-                Some("png") => "image/png",
-                Some("jpg" | "jpeg") => "image/jpeg",
-                Some("webp") => "image/webp",
-                Some("gif") => "image/gif",
-                _ => continue,
-            };
+            // (By what's in it: a WebP that's called .jpg, as many from the web are, was refused for that three times over, and a person's then.)
+            let named = path.rsplit_once('.').is_some_and(|(_, e)| ["png", "jpg", "jpeg", "webp", "gif"].iter().any(|x| e.eq_ignore_ascii_case(x)));
+            let Some(media) = pyr_proto::control::sniff_image(bytes).filter(|_| named) else { continue };
             if before.get(path.as_str()) == Some(&bytes) {
                 continue;
             }
@@ -911,7 +919,7 @@ impl<'a> Keeper<'a> {
                     w
                 }
                 // (With no room on the disk to build it, or no time, it's no fault of its own.)
-                Err(e) if e.is::<build::Machines>() || e.is::<build::Slow>() || no_room(&e) => return Err(e),
+                Err(e) if e.is::<build::Machines>() || e.is::<build::TooMuch>() || no_room(&e) => return Err(e),
                 Err(e) => return Ok(Decision::Reject(format!("it didn't build in the Library's sandbox: {e:#}"))),
             },
         };

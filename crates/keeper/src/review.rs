@@ -145,7 +145,7 @@ pub struct Claude {
     pub api_key: String,
     /// (None said: the newest there is, once it's wanted.)
     pub model: String,
-    newest: std::sync::OnceLock<String>,
+    newest: std::sync::Mutex<Option<String>>,
 }
 
 const API: &str = "https://api.anthropic.com/v1";
@@ -177,12 +177,13 @@ impl Claude {
         if !self.model.is_empty() {
             return Ok(self.model.clone());
         }
-        if self.newest.get().is_none() {
+        let mut newest = self.newest.lock().unwrap_or_else(|e| e.into_inner());
+        if newest.is_none() {
             let m = Claude::newest_model(&self.api_key)?;
             tracing::info!("reviewing with {m}");
-            let _ = self.newest.set(m);
+            *newest = Some(m);
         }
-        Ok(self.newest.get().cloned().unwrap_or_default())
+        Ok(newest.clone().unwrap_or_default())
     }
 
     /// The newest Opus model the key can use (or the newest model at all).
@@ -215,6 +216,10 @@ impl Reviewer for Claude {
             .send_json(&body)
             .map_err(waited)?;
         let status = r.status().as_u16();
+        // (That model's gone since it was looked up: it was asked for every minute for good.)
+        if status == 404 {
+            *self.newest.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
         verdict_in(status, &r.body_mut().read_json().map_err(waited)?)
     }
 }
