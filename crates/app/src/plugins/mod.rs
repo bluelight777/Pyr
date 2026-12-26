@@ -167,6 +167,9 @@ fn couldnt(what: &str, e: &str) -> Outcome {
     if e.contains(install::MISMATCH) { Outcome::Toast(words, true) } else { Outcome::Refused(words) }
 }
 
+/// What a plugin somebody's handed me goes by while I try it.
+pub const TRYING: &str = "~trying";
+
 pub struct Plugins {
     pub dir: PathBuf,
     pub index_url: String,
@@ -208,6 +211,8 @@ pub struct Plugins {
     pub form: Option<ui::SubmitForm>,
     /// Asked to remove this plugin (waiting for a yes).
     pub confirm_remove: Option<String>,
+    /// Something made in the Studio whose newer version may do more than the one that's here: it's asked about first.
+    pub wants_more: Option<String>,
     /// The name for a new add-on ("Start an add-on").
     pub new_name: String,
     /// Programs running (inside Pyr, on Windows).
@@ -321,6 +326,7 @@ impl Plugins {
             picked: None,
             form: None,
             confirm_remove: None,
+            wants_more: None,
             new_name: String::new(),
             programs: Default::default(),
             program_page: None,
@@ -407,6 +413,12 @@ impl Plugins {
     pub fn made_update_for(&self, m: &Made) -> Option<&MadeEntry> {
         let e = self.library.as_ref()?.find_made(&m.id)?;
         (e.version() != m.version()).then_some(e)
+    }
+
+    /// What this newer version of one can do that the one that's here can't, as whoever gets it is told.
+    pub fn more_in(m: &Made, e: &MadeEntry) -> Vec<String> {
+        let now = m.manifest.says(m.what).0;
+        e.manifest.says(e.what).0.into_iter().filter(|c| !now.contains(c)).collect()
     }
 
     /// Installs (or updates) something made in the Studio, in the background.
@@ -732,7 +744,7 @@ impl Plugins {
 
     /// Runs a plugin somebody's handed me, till Pyr's closed: nothing of it is kept.
     pub fn try_script(&mut self, files: Vec<(String, Vec<u8>)>, manifest: pyr_proto::made::Manifest) {
-        let id = "~trying".to_string();
+        let id = TRYING.to_string();
         self.scripts.turn_off(&id);
         let (work, repaint) = (self.work.clone(), self.repaint.clone());
         let _ = std::thread::Builder::new().name("pyr-plugin-try".into()).spawn(move || {
@@ -932,7 +944,7 @@ impl Plugins {
                             }
                         }
                     }
-                    let gone: Vec<(String, String)> = self.scripts.on.iter().filter(|o| self.made_listed(&o.id) == Some(false)).map(|o| (o.id.clone(), o.name().to_string())).collect();
+                    let gone: Vec<(String, String)> = self.scripts.on.iter().filter(|o| o.id != TRYING && self.made_listed(&o.id) == Some(false)).map(|o| (o.id.clone(), o.name().to_string())).collect();
                     for (id, name) in gone {
                         self.scripts.turn_off(&id);
                         out.push(Outcome::Toast(format!("{name} was taken out of the Pyr Library, so it was turned off."), true));

@@ -203,7 +203,7 @@ impl Assembled {
 /// A submission: the rest of its files (`parts`, read only if it would be taken), its
 /// signature checked if it has one, then taken in. Returns its id and whether it was signed.
 async fn take_submission(
-    hub: &Hub,
+    hub: &Arc<Hub>,
     conn: &quinn::Connection,
     recv: &mut quinn::RecvStream,
     nonce: &[u8],
@@ -245,7 +245,11 @@ async fn take_submission(
     if signed && !signed_by(conn, nonce, &sub.author_id, &submission_digest(&sub), &sub.sig) {
         return Err("Its signature doesn't check out.".into());
     }
-    let id = hub.take_plugin_submission(ip, sub, signed)?;
+    // (Looked over off to the side, one at a time: anybody may send one, it's megabytes, and what everybody's saying goes by the threads it would be holding up.)
+    static ONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+    let _one = ONE.acquire().await;
+    let hub = hub.clone();
+    let id = tokio::task::spawn_blocking(move || hub.take_plugin_submission(ip, sub, signed)).await.map_err(|_| "It couldn't be looked at.".to_string())??;
     Ok((id, signed))
 }
 

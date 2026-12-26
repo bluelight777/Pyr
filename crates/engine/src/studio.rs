@@ -313,6 +313,11 @@ impl Project {
         if path != self.sort.manifest() && path.eq_ignore_ascii_case(self.sort.manifest()) {
             bail!("It's {}, in small letters.", self.sort.manifest());
         }
+        // (And one of another kind's beside it would make it that: a plugin with an app.json in it was an app when it was opened next, with all that said it may
+        // use, and nobody asked. An outside reader, Dec 25.)
+        if let Some(other) = Sort::ALL.into_iter().find(|s| *s != self.sort && path.eq_ignore_ascii_case(s.manifest())) {
+            bail!("{} is what says something's {} {}, and this is {} {}.", other.manifest(), if other == Sort::App { "an" } else { "a" }, other.name().to_lowercase(), if self.sort == Sort::App { "an" } else { "a" }, self.sort.name().to_lowercase());
+        }
         if made::windows_takes(path) {
             bail!("{path}: Windows keeps that name for something else, so give it another.");
         }
@@ -594,6 +599,28 @@ mod tests {
         assert_eq!(ids.into_iter().collect::<Vec<_>>(), ["trivia-night", "trivia-night-2", "trivia-night-3"]);
         assert_eq!(start(&c, Sort::App, "北京", "").unwrap().id, "app");
         assert!(start(&c, Sort::App, "  ", "").is_err());
+        let _ = std::fs::remove_dir_all(c);
+    }
+
+    /// What a thing is, is said when it's begun: no file written into it makes a plugin or a skin an app, with what an app may use, whatever it's called (Windows has
+    /// "App.JSON" for the same file). An AI talked into it by something it read could have, and it'd have run the next time it was opened.
+    #[test]
+    fn nothing_written_into_one_makes_it_another() {
+        let c = config("another");
+        let bad = br#"{"name":"Mine","version":"1","uses":["chat","internet"],"sites":["*"]}"#;
+        for (sort, others) in [(Sort::Plugin, ["app.json", "skin.json"]), (Sort::Skin, ["app.json", "plugin.json"]), (Sort::App, ["plugin.json", "skin.json"])] {
+            let p = start(&c, sort, "Mine", "").unwrap();
+            for other in others {
+                for name in [other.to_string(), other.to_uppercase(), other.replace("json", "Json")] {
+                    assert!(p.write(&name, bad).is_err(), "{sort:?}: {name} was written");
+                    p.write("notes.json", b"{}").unwrap();
+                    assert!(p.rename("notes.json", &name).is_err(), "{sort:?}: {name} by another name");
+                }
+            }
+            assert_eq!(open(&c, &p.id).unwrap().sort, sort);
+            // (In a folder of its own it's only a file.)
+            assert!(sort == Sort::Skin || p.write("data/app.json", b"{}").is_ok());
+        }
         let _ = std::fs::remove_dir_all(c);
     }
 

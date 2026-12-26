@@ -286,8 +286,7 @@ impl PyrApp {
                 }
                 Some(i) if self.plugins.made_update_for(&i).is_some() => {
                     if put(ui, &format!("Update to {}", m.version()), true, true, "") {
-                        self.close_made(&m.id);
-                        self.plugins.install_made(m);
+                        self.update_made(&i, m);
                     }
                 }
                 Some(_) => {
@@ -849,8 +848,67 @@ impl PyrApp {
         });
     }
 
+    /// Its newer version in its place: at once if it does what this one does, and asked about first if it can do more.
+    fn update_made(&mut self, m: &super::made::Made, e: &MadeEntry) {
+        if super::Plugins::more_in(m, e).is_empty() {
+            self.close_made(&m.id);
+            self.plugins.install_made(e);
+        } else {
+            self.plugins.wants_more = Some(m.id.clone());
+        }
+    }
+
+    /// That question: what it could do that it can't now.
+    pub(super) fn box_more(&mut self, ctx: &egui::Context) {
+        let Some(id) = self.plugins.wants_more.clone() else { return };
+        let its = self.plugins.made.get(&id).cloned().and_then(|m| self.plugins.made_update_for(&m).cloned().map(|e| (m, e)));
+        let Some((m, e)) = its else {
+            self.plugins.wants_more = None;
+            return;
+        };
+        let more = super::Plugins::more_in(&m, &e);
+        let (mut go, mut close) = (false, false);
+        let resp = egui::Modal::new(egui::Id::new("made-wants-more")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.label(RichText::new(format!("{} {} can do more", m.name(), e.version())).font(theme::bold_font(19.0)).color(theme::TEXT()));
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("Than {}, the one you have. Update it if that's all right with you.", m.version())).color(theme::MUTED()));
+            ui.add_space(12.0);
+            said(ui, "It could then also", &more, true);
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                go = ui.add(theme::primary_button("Update").min_size(vec2(104.0, 36.0))).clicked();
+                close = ui.button("Not now").clicked();
+            });
+        });
+        if go {
+            self.close_made(&id);
+            self.plugins.install_made(&e);
+        }
+        if go || close || resp.should_close() {
+            self.plugins.wants_more = None;
+        }
+    }
+
     /// The Installed page's rows for what's made in the Studio.
     pub(super) fn made_rows(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        // (One somebody's handed me, to try: there's no other place to stop it.)
+        if let Some(name) = self.plugins.scripts.get(super::TRYING).map(|o| o.name().to_string()) {
+            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
+            let p = ui.painter().clone();
+            p.rect_filled(r, theme::r(10), theme::ELEV());
+            p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::EMBER2()), StrokeKind::Inside);
+            icons::puzzle(&p, Rect::from_min_size(r.min + vec2(20.0, 20.0), Vec2::splat(24.0)), theme::EMBER2());
+            let (x, room) = (r.left() + 66.0, r.width() - 66.0 - 120.0);
+            p.galley(pos2(x, r.top() + 13.0), few_lines(ui, &format!("Trying {name}"), theme::bold_font(15.5), theme::TEXT(), room, 1), theme::TEXT());
+            p.galley(pos2(x, r.top() + 36.0), few_lines(ui, "Somebody sent it to you. It's gone when Pyr closes, or when you stop it.", theme::font(13.0), theme::MUTED(), room, 1), theme::MUTED());
+            let mut end = ui.new_child(UiBuilder::new().id_salt("made-trying").max_rect(r.shrink2(vec2(14.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+            if end.add(egui::Button::new("Stop").min_size(vec2(72.0, 30.0))).clicked() {
+                self.plugins.scripts.turn_off(super::TRYING);
+                acts.push(Act::Toast(format!("{name} has stopped."), false));
+            }
+            ui.add_space(8.0);
+        }
         for m in self.plugins.made.made.clone() {
             let key = format!("{MADE}{}", m.id);
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
@@ -880,8 +938,7 @@ impl PyrApp {
             }
             if let Some(e) = newer.filter(|_| self.plugins.progress(&key).is_none()) {
                 if end.add(theme::primary_button("Update").min_size(vec2(78.0, 30.0))).clicked() {
-                    self.close_made(&m.id);
-                    self.plugins.install_made(&e);
+                    self.update_made(&m, &e);
                 }
             } else if m.what == What::App {
                 if end.add(egui::Button::new("Open").min_size(vec2(72.0, 30.0))).clicked() {

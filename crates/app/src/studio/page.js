@@ -2,6 +2,9 @@
 // JSON each; what Pyr says comes through the one function it knows by name. {first} is how things are as the app opens.
 (() => {
   'use strict'
+  // (What's copied is the person's own: Pyr copies what's picked out when they ask it to, and nothing here does by itself. In its frames too.)
+  const does = Document.prototype.execCommand
+  Document.prototype.execCommand = function (what, ...a) { return /^(copy|cut|paste)$/i.test(what) ? false : does.call(this, what, ...a) }
   if (window !== window.top) return
   const tell = {tell}, first = {first}, uses = new Set(first.uses)
   const send = (m, o) => tell(JSON.stringify({ m, ...o }))
@@ -22,7 +25,8 @@
     try { now = JSON.stringify(saved) } catch (e) { return wrong(e) }
     if (now === was) return
     was = now
-    if (now.length > 1_000_000) return wrong(new Error('pyr.saved holds 1 MB at most, so this wasn\'t kept'))
+    // (1 MB as it's written, and most letters that aren't of the Latin alphabet are two or three of those.)
+    if (now.length > 1_000_000 || now.length > 300_000 && new Blob([now]).size > 1_000_000) return wrong(new Error('pyr.saved holds 1 MB at most, so this wasn\'t kept'))
     send('save', { data: now })
   }
   const again = () => { look(); setTimeout(again, was.length > 100_000 ? 3000 : 500) }

@@ -24,7 +24,8 @@ const MOST: f32 = 2560.0 * 1440.0;
 const SETTLED: Duration = Duration::from_millis(120);
 /// What it says that's kept for whoever's making it.
 const LINES: usize = 200;
-/// It may write as the person so long after they've done something in it, and so often.
+/// It may write as the person so long after they've pressed something in it, once for each press, and so often. (Any key bought five seconds of it: a game played
+/// with the keyboard could write in their name all evening. An outside reader, Dec 25.)
 const PRESSED: Duration = Duration::from_secs(5);
 const EACH_SAY: Duration = Duration::from_secs(2);
 /// What it saves goes to the disk so often at most: a busy disk is heard in a call.
@@ -97,6 +98,8 @@ pub struct Running {
     pub typing: bool,
     /// The person did something in it last.
     did: Option<Instant>,
+    /// They pressed something in it (with the mouse, or Enter), and it hasn't written anything for that yet.
+    pays: Option<Instant>,
     said: Option<Instant>,
     noted: Option<Instant>,
     sent: VecDeque<Instant>,
@@ -163,7 +166,8 @@ fn bridge(m: &Manifest, around: &Around, with: &[Person], saved: &Value) -> Stri
     });
     // (Nothing in it can end the script it's written into.)
     let first = first.to_string().replace('<', "\\u003c").replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029");
-    BRIDGE.replace("{first}", &first)
+    // (Our own words first: somebody in the call may be called one of them.)
+    BRIDGE.replace("{tell}", crate::webview::TELL).replace("{first}", &first)
 }
 
 /// Its files as the page gets them.
@@ -171,7 +175,7 @@ fn made_of(files: &[(String, Vec<u8>)], m: &Manifest, around: &Around, with: &[P
     App {
         files: files.iter().filter_map(|(p, b)| made::sort_of(p).map(|(_, mime)| (p.clone(), (mime, b.clone())))).collect(),
         bridge: bridge(m, around, with, saved),
-        sites: if m.uses("internet") { m.sites.clone() } else { Vec::new() },
+        sites: if m.uses("internet") { m.sites.iter().filter(|s| made::valid_site(s)).take(made::MAX_SITES).cloned().collect() } else { Vec::new() },
         sound: m.uses("sound"),
     }
 }
@@ -208,6 +212,7 @@ impl Running {
             keys: Keys::default(),
             typing: false,
             did: None,
+            pays: None,
             said: None,
             noted: None,
             sent: VecDeque::new(),
@@ -319,14 +324,14 @@ impl Running {
                         "save" if self.manifest.uses("saves") => self.save(&word("data")),
                         "toast" if self.may_note() => out.push(Asked::Toast(word("text").chars().take(200).collect())),
                         "say" if self.manifest.uses("chat") => {
-                            // (Only just after they've done something in it, and not one after another.)
-                            let may = self.did.is_some_and(|t| t.elapsed() < PRESSED) && self.said.is_none_or(|t| t.elapsed() > EACH_SAY);
+                            // (Only just after they've pressed something in it, once for that, and not one after another.)
+                            let may = self.pays.is_some_and(|t| t.elapsed() < PRESSED) && self.said.is_none_or(|t| t.elapsed() > EACH_SAY);
                             let text: String = word("text").chars().take(2000).collect();
                             if may && !text.trim().is_empty() {
-                                self.said = Some(Instant::now());
+                                (self.said, self.pays) = (Some(Instant::now()), None);
                                 out.push(Asked::Say(text));
                             } else {
-                                self.keep_error("pyr.say came to nothing: it writes only right after something's been pressed, once every 2 seconds".into());
+                                self.keep_error("pyr.say came to nothing: it writes only right after something's been pressed (a click, or Enter), once for each press, and once every 2 seconds".into());
                             }
                         }
                         "together" if self.manifest.uses("together") => {
@@ -378,7 +383,11 @@ impl Running {
     }
 
     fn save(&mut self, data: &str) {
-        let Some(v) = serde_json::from_str::<Value>(data).ok().filter(|v| v.is_object() && data.len() <= 1_000_000) else { return };
+        // (How long it is first: a page may say anything here.)
+        if data.len() > 1_000_000 {
+            return;
+        }
+        let Some(v) = serde_json::from_str::<Value>(data).ok().filter(Value::is_object) else { return };
         self.saved = v;
         self.unwritten = Some(data.to_string());
     }
@@ -441,7 +450,7 @@ impl Running {
 
     /// A press at a place in its picture, and keys by their names, as an AI tries it.
     pub fn press(&mut self, x: i32, y: i32) {
-        self.did = Some(Instant::now());
+        (self.did, self.pays) = (Some(Instant::now()), Some(Instant::now()));
         for what in [Mouse::Move, Mouse::Down, Mouse::Up] {
             self.web.does(Do::Mouse(what, x, y, what == Mouse::Down));
         }
@@ -533,7 +542,7 @@ impl Running {
             if down && over && !self.held {
                 let twice = self.last_down.is_some_and(|(t, (a, b), second)| !second && t.elapsed() < Duration::from_millis(500) && (a - x).abs() <= 5 && (b - y).abs() <= 5);
                 self.web.does(Do::Mouse(if twice { Mouse::Twice } else { Mouse::Down }, x, y, true));
-                (self.last_down, self.held, self.did) = (Some((Instant::now(), (x, y), twice)), true, Some(Instant::now()));
+                (self.last_down, self.held, self.did, self.pays) = (Some((Instant::now(), (x, y), twice)), true, Some(Instant::now()), Some(Instant::now()));
             }
             for (is, pressed) in right.into_iter().zip([true, false]) {
                 if is && over {
@@ -580,6 +589,9 @@ impl Running {
                 _ => {}
             }
         }
+        if events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, .. })) {
+            self.pays = Some(Instant::now());
+        }
         let told = self.keys.hear(&events, with);
         if !told.is_empty() {
             self.did = Some(Instant::now());
@@ -611,5 +623,16 @@ mod tests {
         assert!(a.sites.is_empty() && !a.sound, "it names a site and doesn't say it uses the internet");
         let page = a.file("/", "").unwrap();
         assert!(page.0.starts_with("text/html") && page.1.starts_with(b"<script>") && page.1.ends_with(b"</script><p>"));
+    }
+
+    /// Whoever's called one of the words the script's put together with is only somebody with a funny name.
+    #[test]
+    fn a_name_is_only_a_name() {
+        let m: Manifest = serde_json::from_str(r#"{"name":"A","version":"1","uses":["call","internet"],"sites":["a.org","*","b.org --no-sandbox"]}"#).unwrap();
+        let who = |name: &str| Person { id: name.into(), name: name.into(), talking: false, host: false };
+        let around = Around { me: who("Rae"), call: vec![who("{tell}"), who("{first}")], theme: Vec::new() };
+        let a = made_of(&[], &m, &around, &[], &json!({}));
+        assert!(a.bridge.contains(r#""name":"{tell}""#) && a.bridge.contains(r#""name":"{first}""#), "{}", &a.bridge[..600]);
+        assert_eq!((a.bridge.matches(crate::webview::TELL).count(), a.sites), (1, vec!["a.org".to_string()]));
     }
 }

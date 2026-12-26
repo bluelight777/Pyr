@@ -10,7 +10,7 @@ const me = pyr.me
 
 // The game as the host has it, and as the rest are told it. `until`: when this part of it is over, by this PC's clock.
 let game = { phase: 'lobby', topic: pyr.saved.topic || 'Everything', total: pyr.saved.total || 10, n: 0, deck: [], order: [], done: [], picks: {}, points: {}, streak: {}, names: {} }
-let until = 0, mine = null, asked = -1, ticked = 99, drawn = ''
+let until = 0, mine = null, left = 0, asked = -1, ticked = 99, drawn = ''
 
 const people = () => pyr.together.people
 const hosting = () => pyr.together.host.id === me.id
@@ -19,7 +19,11 @@ const mix = list => { for (let i = list.length - 1; i > 0; i--) { const j = Math
 
 // ----- the host's part ------------------------------------------------------------------------------------------------------
 
-const tell = to => pyr.together.send({ game: game.phase === 'ask' ? { ...game, picks: {} } : game, left: until - Date.now() }, to)
+const tell = to => {
+  const all = game.phase === 'ask' ? { ...game, picks: {} } : game
+  // (With a whole crowd in it, it may be more than can be sent at once: how many each had in a row is the host's to know.)
+  try { pyr.together.send({ game: all, left: until - Date.now() }, to) } catch { try { pyr.together.send({ game: { ...all, streak: {} }, left: until - Date.now() }, to) } catch (e) { console.error(e) } }
+}
 const now = change => { Object.assign(game, change); tell(); draw() }
 
 function start() {
@@ -37,13 +41,15 @@ function next() {
   until = Date.now() + SECONDS * 1000
   now({ phase: 'ask', n: game.n + 1, order: mix([0, 1, 2, 3]), picks: {}, done: [] })
 }
-function pick(who, a) {
+function pick(who, a, had) {
   if (game.phase !== 'ask' || game.picks[who.id] || !(a >= 0 && a < 4)) return
   game.names[who.id] = who.name
-  game.picks[who.id] = { a, left: Math.max(0, until - Date.now()) }
+  // (`had`: how much time was left as they answered, told again to a new host.)
+  game.picks[who.id] = { a, left: Math.min(SECONDS * 1000, Math.max(0, until - Date.now(), +had || 0)) }
   now({ done: Object.keys(game.picks) })
-  if (people().every(p => game.picks[p.id])) until = Math.min(until, Date.now() + 450)
+  allIn()
 }
+const allIn = () => { if (game.phase === 'ask' && people().every(p => game.picks[p.id])) until = Math.min(until, Date.now() + 450) }
 function show() {
   for (const p of people()) {
     game.names[p.id] = p.name
@@ -75,15 +81,18 @@ pyr.on('heard', (m, from) => {
     game = m.game
     if (!same || Math.abs(until - Date.now() - m.left) > 700) until = m.left > 0 ? Date.now() + m.left : 0
     draw()
+    // (Whoever's the host now may not have been when I answered: they've what I said again, till they say they have it.)
+    if (same && game.phase === 'ask' && mine !== null && !game.done.includes(me.id)) pyr.together.send({ pick: mine, n: game.n, left }, from.id)
   }
-  if ('pick' in m && hosting() && m.n === game.n) pick(from, m.pick)
+  if ('pick' in m && hosting() && m.n === game.n) pick(from, m.pick, m.left)
 })
 let hosted = hosting()
 pyr.on('people', () => {
   // (The host has left, and that's me now: what I was told last goes on from here.)
-  if (hosting() && !hosted && game.phase === 'ask') game.picks = mine === null ? {} : { [me.id]: { a: mine, left: 0 } }
+  if (hosting() && !hosted && game.phase === 'ask') Object.assign(game, { picks: mine === null ? {} : { [me.id]: { a: mine, left } }, done: mine === null ? [] : [me.id] })
   hosted = hosting()
-  if (hosted) tell()
+  // (Whoever's gone isn't waited for.)
+  if (hosted) { allIn(); tell() }
   draw()
 })
 pyr.on('call', draw)
@@ -91,6 +100,7 @@ pyr.on('call', draw)
 function answer(a) {
   if (game.phase !== 'ask' || mine !== null) return
   mine = a
+  left = Math.max(0, until - Date.now())
   Sounds.press()
   hosting() ? pick(me, a) : pyr.together.send({ pick: a, n: game.n }, pyr.together.host.id)
   draw()
@@ -155,14 +165,22 @@ const draws = {
       crowd.dataset.key = key
       crowd.replaceChildren(...all.map(p => { const d = make('div'); d.append(face(p.id, p.name), p.id === me.id ? 'You' : p.name); return d }))
     }
-    const choose = (into, all, on, what) => into.replaceChildren(...all.map(v => {
-      const b = make('button', v === on ? 'on' : '', v)
-      b.disabled = !hosting()
-      b.onclick = () => { Sounds.press(); now(what(v)) }
-      return b
-    }))
+    // (Only made anew when they'd be others: this is drawn whenever somebody in the call begins to talk, and a button that's made anew under a finger isn't pressed.)
+    const choose = (into, all, on, what, called = v => v) => {
+      const key = JSON.stringify([all.map(called), on, hosting()])
+      if (into.dataset.key === key) return
+      into.dataset.key = key
+      into.replaceChildren(...all.map(v => {
+        const b = make('button', v === on ? 'on' : '', called(v))
+        b.disabled = !hosting()
+        b.onclick = () => { Sounds.press(); now(what(v)) }
+        return b
+      }))
+    }
     choose($('topics'), ['Everything', ...Object.keys(TOPICS)], game.topic, topic => ({ topic }))
-    choose($('lengths'), LENGTHS, game.total, total => ({ total }))
+    // (As many as there are of a topic: twenty of one that has fourteen are fourteen.)
+    const most = game.topic === 'Everything' ? ALL.length : TOPICS[game.topic].length
+    choose($('lengths'), LENGTHS, game.total, total => ({ total }), n => Math.min(n, most))
     $('start').textContent = hosting() ? 'Start' : `${pyr.together.host.name} starts it`
     $('start').disabled = !hosting()
     const best = (pyr.saved.best || {})[game.total]
@@ -216,6 +234,9 @@ const draws = {
     const all = table(), top = all[0], tie = all.filter(p => p.points === top.points)
     const alone = all.length === 1
     $('won').textContent = alone ? `${top.points} points` : tie.length > 1 ? `It’s a tie: ${tie.map(p => p.id === me.id ? 'you' : p.name).join(' and ')}!` : top.id === me.id ? 'You won!' : `${top.name} wins!`
+    // (Who starts the next one may be another by now: the last one's gone.)
+    $('again').textContent = hosting() ? 'Play again' : `${pyr.together.host.name} starts the next one`
+    $('again').disabled = !hosting()
     if (!$('end').hidden && drawn === 'end') return
     $('podium').hidden = alone
     const steps = [[1, 72, .35], [0, 100, .7], [2, 52, 0]].filter(([i]) => all[i])
@@ -229,8 +250,6 @@ const draws = {
     const points = game.points[me.id] || 0, best = pyr.saved.best || {}, was = best[game.total] || 0
     if (points > was) pyr.saved.best = { ...best, [game.total]: points }
     $('mine').textContent = points > was && was ? `A new best of yours. It was ${was}.` : points > was ? 'Your first best. Now beat it.' : `Your best is ${was}.`
-    $('again').textContent = hosting() ? 'Play again' : `${pyr.together.host.name} starts the next one`
-    $('again').disabled = !hosting()
     Sounds.end()
     if (alone ? points > was : top.points === (game.points[me.id] ?? -1)) party()
   },

@@ -192,21 +192,33 @@ pub enum Page {
 pub struct App {
     /// By path (`index.html` is where it starts): how the browser's told what it is, and its bytes.
     pub files: std::collections::HashMap<String, (&'static str, Vec<u8>)>,
-    /// A script that's run before anything of its own: `pyr`. (`{tell}` in it is how it speaks to Pyr.)
+    /// A script that's run before anything of its own: `pyr`. ([`TELL`] is how it speaks to Pyr.)
     pub bridge: String,
     /// The sites it may reach.
     pub sites: Vec<String>,
     pub sound: bool,
 }
 
+pub use own::TELL;
+
+/// What no page of an app's may use of the PC's, nor any that's in it: told with everything it's given. (It hasn't to ask for most of these: at any click it could
+/// put something else in what was copied, or have the browser's own box ask which screen to share. An outside reader, Dec 25.)
+pub const NOT_THESE: &str = "Permissions-Policy: camera=(), microphone=(), display-capture=(), geolocation=(), clipboard-read=(), clipboard-write=(), payment=(), usb=(), serial=(), hid=(), bluetooth=(), midi=(), idle-detection=(), local-fonts=(), screen-wake-lock=(), publickey-credentials-get=(), window-management=()";
+
 /// Where a proxy would be that isn't: nothing listens there, and nothing may (it's the port for throwing things away).
 const NOWHERE: &str = "http://127.0.0.1:9";
 
 impl App {
+    /// The sites it may go to: by name, whatever else has been written there. (They're put into what the page's browser is told, and what it's started with: "*"
+    /// was all of the internet, and one with a space in it a switch of the browser's.)
+    fn out(&self) -> impl Iterator<Item = &String> {
+        self.sites.iter().filter(|s| pyr_proto::made::valid_site(s))
+    }
+
     /// Which addresses its page may ask for anything (as a browser's told: a content security policy). `here`: its own.
     pub fn policy(&self, here: &str) -> String {
-        let sites: String = self.sites.iter().map(|s| format!(" https://{s} wss://{s}")).collect();
-        let pictures: String = self.sites.iter().map(|s| format!(" https://{s}")).collect();
+        let sites: String = self.out().map(|s| format!(" https://{s} wss://{s}")).collect();
+        let pictures: String = self.out().map(|s| format!(" https://{s}")).collect();
         format!(
             "default-src 'none'; script-src {here} 'unsafe-inline' 'unsafe-eval' blob:; style-src {here} 'unsafe-inline'; img-src {here} data: blob:{pictures}; \
              media-src {here} data: blob:{pictures}; font-src {here} data:; connect-src {here} data: blob:{sites}; worker-src {here} blob:; frame-src {here} blob: data:; \
@@ -216,7 +228,8 @@ impl App {
 
     /// What its browser's started with: every address goes to a proxy that isn't there, this PC's own too, but the sites'.
     pub fn flags(&self) -> Vec<String> {
-        let past: String = self.sites.iter().map(|s| format!(";{s}")).collect();
+        // (By https alone, and at its own door: by name on any other, a site's name could lead to the router, or to something on this PC.)
+        let past: String = self.out().map(|s| format!(";https://{s}:443;wss://{s}:443")).collect();
         let mut v = vec![
             format!("--proxy-server={NOWHERE}"),
             format!("--proxy-bypass-list=<-loopback>{past}"),
@@ -260,6 +273,10 @@ struct Shared {
 /// What a page has said that nobody's asked for yet: no more of it than this is kept (messages, and letters in all). A page
 /// that says more than Pyr can hear has only itself to blame, and mustn't fill the PC's memory with it.
 const UNHEARD: (usize, usize) = (5_000, 24_000_000);
+/// The longest thing it can say (what it saves is 1 MB at most, written as it's written here), and how much is heard at once: the window hears it, and has the rest
+/// of Pyr to draw.
+const LONGEST: usize = 3_000_000;
+const AT_ONCE: (usize, usize) = (400, 3_000_000);
 
 #[derive(Default)]
 struct Now {
@@ -272,11 +289,27 @@ struct Now {
     pictures: u64,
 }
 
+impl Now {
+    /// What it's said, as much of it as is heard at once, the first of it first.
+    fn some(&mut self) -> Vec<Said> {
+        let (mut many, mut letters) = (0, 0);
+        for s in &self.said {
+            let long = if let Said::Words(w) | Said::Link(w) = s { w.len() } else { 0 };
+            if many > 0 && (many >= AT_ONCE.0 || letters + long > AT_ONCE.1) {
+                break;
+            }
+            (many, letters) = (many + 1, letters + long);
+        }
+        self.letters = self.letters.saturating_sub(letters);
+        self.said.drain(..many).collect()
+    }
+}
+
 impl Shared {
     fn say(&self, s: Said) {
         let mut n = self.now.lock();
         if let Said::Words(w) | Said::Link(w) = &s {
-            if n.said.len() >= UNHEARD.0 || n.letters + w.len() > UNHEARD.1 {
+            if w.len() > LONGEST || n.said.len() >= UNHEARD.0 || n.letters + w.len() > UNHEARD.1 {
                 return;
             }
             n.letters += w.len();
@@ -350,8 +383,7 @@ impl Web {
     }
 
     /// Opens an app.
-    pub fn app(ctx: &egui::Context, mut app: App, size: Size) -> Self {
-        app.bridge = app.bridge.replace("{tell}", own::TELL);
+    pub fn app(ctx: &egui::Context, app: App, size: Size) -> Self {
         Self::show(ctx, Page::App(Arc::new(Mutex::new(app))), size)
     }
 
@@ -364,13 +396,12 @@ impl Web {
 
     /// The same app from the start, with other files. False when it has to be opened anew for that: what it may reach
     /// and whether it's heard are its browser's from when that was started.
-    pub fn anew(&self, mut app: App) -> bool {
+    pub fn anew(&self, app: App) -> bool {
         let Some(it) = &self.app else { return false };
         let mut now = it.lock();
         if now.sites != app.sites || now.sound != app.sound {
             return false;
         }
-        app.bridge = app.bridge.replace("{tell}", own::TELL);
         *now = app;
         drop(now);
         self.does(Do::Again);
@@ -380,7 +411,7 @@ impl Web {
     /// The same app from the start, with another script before it (`ended`: its browser has, so there's to be a new one).
     pub fn restart(&mut self, ctx: &egui::Context, bridge: String, size: Size, ended: bool) {
         let Some(app) = self.app.clone() else { return };
-        app.lock().bridge = bridge.replace("{tell}", own::TELL);
+        app.lock().bridge = bridge;
         if ended {
             *self = Self::show(ctx, Page::App(app), size);
         } else {
@@ -395,8 +426,12 @@ impl Web {
     /// What it's said since this was last asked.
     pub fn said(&self) -> Vec<Said> {
         let mut n = self.shared.now.lock();
-        n.letters = 0;
-        std::mem::take(&mut n.said)
+        let now = n.some();
+        // (The rest next time, and there is one.)
+        if !n.said.is_empty() {
+            self.shared.ctx.request_repaint();
+        }
+        now
     }
 
     /// Its last picture's pixels (red, green, blue, opacity) and size.
@@ -482,7 +517,34 @@ mod tests {
         for _ in 0..40 {
             s.say(Said::Words("a".repeat(1_000_000)));
         }
+        s.say(Said::Words("a".repeat(LONGEST + 1)));
         assert_eq!(s.now.lock().said.len(), UNHEARD.1 / 1_000_000);
+        // Heard a little at a time, all of it in the end, and there's room for more as it is.
+        let (mut heard, mut turns) = (0, 0);
+        while heard < UNHEARD.1 / 1_000_000 {
+            let some = s.now.lock().some();
+            assert!((1..=3).contains(&some.len()), "{} at once", some.len());
+            (heard, turns) = (heard + some.len(), turns + 1);
+        }
+        assert!(turns >= 8 && s.now.lock().letters == 0);
+        (0..1_000).for_each(|n| s.say(Said::Words(n.to_string())));
+        let first = s.now.lock().some();
+        assert_eq!((first.len(), first.last().cloned()), (AT_ONCE.0, Some(Said::Words((AT_ONCE.0 - 1).to_string()))));
+    }
+
+    /// Only sites it may go to are put into what its browser's told and what that's started with, whatever's been written where they go: nothing that's more than a
+    /// name, and by https alone.
+    #[test]
+    fn a_site_is_a_name_and_no_more() {
+        let app = |sites: &[&str]| App { files: Default::default(), bridge: String::new(), sites: sites.iter().map(|s| s.to_string()).collect(), sound: false };
+        let a = app(&["api.example.org", "*", "a.org http://*", "b.org --no-sandbox", "--gpu-launcher=calc.exe", "192.168.1.1", "c.org;*"]);
+        let (policy, flags) = (a.policy("https://app.pyr.gg"), a.flags().join(" "));
+        assert!(policy.contains("https://api.example.org wss://api.example.org"), "{policy}");
+        for no in ["*", "http://*", "sandbox", "calc", "192.168", "c.org", "b.org"] {
+            assert!(!policy.contains(no) && !flags.contains(no), "{no}: {policy} {flags}");
+        }
+        assert!(flags.contains("--proxy-bypass-list=<-loopback>;https://api.example.org:443;wss://api.example.org:443 "), "{flags}");
+        assert_eq!(app(&["*"]).flags(), app(&[]).flags());
     }
 
     #[test]

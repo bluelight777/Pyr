@@ -3,7 +3,9 @@ const MINUTE = 60_000
 let about = null
 
 const short = (t, most = 90) => (t = t.replace(/\s+/g, ' ').trim()).length > most ? t.slice(0, most - 1).trimEnd() + '…' : t
-const set = () => (pyr.saved.set || []).filter(r => r.at > pyr.now - MINUTE).sort((a, b) => a.at - b.at)
+// What's set (those that are late too, till they've rung: Pyr was closed, or the PC asleep), and what of it is still to come.
+const kept = () => (pyr.saved.set || []).filter(r => r.at > pyr.now - 60 * 24 * 60 * MINUTE)
+const set = () => kept().filter(r => r.at > pyr.now - MINUTE).sort((a, b) => a.at - b.at)
 const clock = at => {
   const d = new Date(at), today = new Date(pyr.now)
   const time = `${d.getHours() % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'AM' : 'PM'}`
@@ -12,9 +14,11 @@ const clock = at => {
 }
 
 const add = (at, text) => {
+  // (As many as Pyr wakes one plugin for.)
+  if (set().length >= 20) return pyr.toast('It keeps 20 at the most: forget one first')
   const id = Math.random().toString(36).slice(2, 10)
-  pyr.saved.set = [...set(), { id, at, text }]
-  pyr.at(at, 'due', { id, text })
+  pyr.saved.set = [...kept(), { id, at, text }]
+  pyr.at(at, `due-${id}`, { id, text })
   pyr.toast(`I'll remind you ${clock(at).startsWith('tomorrow') ? '' : 'at '}${clock(at)}`)
 }
 
@@ -50,18 +54,22 @@ pyr.on('own', (_, all) => {
   add(pyr.now + minutes * MINUTE, about.text)
   pyr.close()
 })
-pyr.on('*', (_, __, name) => {
+const due = r => {
+  const it = kept().find(s => s.id === r.id)
+  if (!it) return
+  pyr.saved.set = kept().filter(s => s.id !== r.id)
+  // (One that's late says when it was for.)
+  pyr.ping(pyr.now - it.at > 5 * MINUTE ? `${it.text} (${clock(it.at)})` : it.text)
+}
+pyr.on('due', due) // (One set before they had names of their own.)
+pyr.on('*', (value, __, name) => {
+  if (name.startsWith('due-')) return due(value)
   if (!name.startsWith('forget-')) return
-  // (Its timer rings all the same, and finds it's been forgotten.)
-  pyr.saved.set = set().filter(r => `forget-${r.id}` !== name)
+  const id = name.slice('forget-'.length)
+  pyr.saved.set = kept().filter(r => r.id !== id)
+  pyr.cancel(`due-${id}`)
   return ask()
 })
-pyr.on('due', r => {
-  if (!set().some(s => s.id === r.id)) return
-  pyr.saved.set = set().filter(s => s.id !== r.id)
-  pyr.ping(r.text)
-})
-
 pyr.command('remind', 'So many minutes from now: /remind 20 take the pizza out', typed => {
   const [, minutes, text] = typed.match(/^(\d+(?:\.\d+)?)\s*(?:m|min|minutes?)?\s+(.+)$/s) || []
   if (!minutes || !(minutes > 0)) return pyr.toast('Like this: /remind 20 take the pizza out')

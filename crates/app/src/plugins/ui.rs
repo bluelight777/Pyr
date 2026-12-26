@@ -376,6 +376,7 @@ impl PyrApp {
         if self.plugins.tab == Tab::Studio && self.studio.stage.is_some() {
             return self.studio_desk(ctx, st, acts);
         }
+        self.box_more(ctx);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::panel(theme::MAIN(), true)).inner_margin(egui::Margin::symmetric(28, 20))).show(ctx, |ui| {
             self.library_head(ui, st);
             let tab = self.plugins.tab as u8;
@@ -1204,7 +1205,7 @@ impl PyrApp {
         }
         self.made_rows(ui, acts);
         let list = self.plugins.installed.plugins.clone();
-        if list.is_empty() && (st.settings.poker_installed || !self.plugins.made.made.is_empty()) {
+        if list.is_empty() && (st.settings.poker_installed || !self.plugins.made.made.is_empty() || self.plugins.scripts.get(super::TRYING).is_some()) {
             return;
         }
         if list.is_empty() {

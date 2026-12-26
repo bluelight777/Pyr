@@ -443,7 +443,13 @@ impl PyrApp {
             Asked::Copy(t) => acts.push(Act::Copy(t)),
             Asked::Say(text) if made => acts.push(Act::Toast(format!("In the chat, {} would write: {text}", name.trim()), false)),
             Asked::Say(text) => match self.ui.server.clone().and_then(|k| self.ui.channel.get(&k).map(|c| (k.clone(), *c))) {
-                Some((key, channel)) => acts.push(Act::Send { key, channel, text, reply_to: None, files: Vec::new(), cards: None }),
+                Some((key, channel)) => {
+                    // (Its page may cover the channel, so it's said that it has, where, and what.)
+                    let wher = self.engine.shared.state.read_recursive().server(&key).and_then(|s| s.channels.iter().find(|c| c.id == channel).map(|c| c.name.clone())).unwrap_or_default();
+                    let line: String = text.lines().next().unwrap_or_default().chars().take(120).collect();
+                    acts.push(Act::Toast(format!("{} wrote in #{wher} as you: {line}{}", name.trim(), if line.len() < text.len() { "…" } else { "" }), false));
+                    acts.push(Act::Send { key, channel, text, reply_to: None, files: Vec::new(), cards: None });
+                }
                 None => acts.push(Act::Toast("Open a channel first: that's where it writes.".into(), true)),
             },
             // (Where a link goes is said first, as with any in a message.)

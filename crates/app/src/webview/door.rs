@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 
-use super::App;
+use super::{App, NOT_THESE};
 
 /// What it says goes to `<what>` here: each thing once the one before has come.
 macro_rules! post {
@@ -24,6 +24,9 @@ macro_rules! post {
 }
 /// `tell(...)` in the page.
 pub const TELL: &str = post!("say");
+/// What an app's page may do besides, as a page in a box of its own: run its scripts, be typed in and played in, and ask for a link to be opened. Not put files on the
+/// person's PC, nor open a box of the browser's.
+const SEALED: &str = "sandbox allow-scripts allow-same-origin allow-forms allow-pointer-lock allow-popups";
 /// What's added to a page: it hears what it's told, and says when something in it fills the screen.
 const EARS: &str = concat!(
     r#"<script>
@@ -204,7 +207,7 @@ impl Inside {
                 let ears = EARS.replacen("<script>", "<script>if (window === window.top) {", 1).replacen("</script>", "}</script>", 1);
                 let (found, policy) = {
                     let app = app.lock();
-                    (app.file(path, &ears), app.policy(&format!("http://127.0.0.1:{}", self.port)))
+                    (app.file(path, &ears), format!("{}; {SEALED}", app.policy(&format!("http://127.0.0.1:{}", self.port))))
                 };
                 let (code, (mime, bytes)) = match found {
                     // (Only a page has the words in it, where it speaks and listens.)
@@ -214,14 +217,17 @@ impl Inside {
                 };
                 write!(
                     s,
-                    "HTTP/1.1 {code}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {code}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nContent-Security-Policy: {}\r\n{NOT_THESE}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
                     bytes.len(),
                     policy
                 )?;
                 return s.write_all(&bytes);
             }
         }
-        let mut reply = |code: &str, kind: &str, body: &str| write!(s, "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
+        // (These are from the app's own address too, so they're told as much as its pages: with one of them in a frame, a script of the app's was in there with nothing
+        // keeping it to its sites.)
+        let shut = if self.app.is_some() { format!("Content-Security-Policy: default-src 'none'; sandbox\r\n{NOT_THESE}\r\n") } else { String::new() };
+        let mut reply = |code: &str, kind: &str, body: &str| write!(s, "HTTP/1.1 {code}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{shut}Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}", body.len());
         match (how, what) {
             ("GET", "player") if word == self.word && self.app.is_none() && !self.given.swap(true, Ordering::AcqRel) => {
                 came(Came::Asked);
@@ -237,7 +243,7 @@ impl Inside {
             }
             ("GET", "hear") if word == self.its => {
                 let mut ears = self.ears.lock();
-                write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
+                write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n{shut}Cache-Control: no-store\r\nConnection: keep-alive\r\n\r\n")?;
                 for line in std::mem::take(&mut ears.1) {
                     s.write_all(line.as_bytes())?;
                 }
@@ -303,6 +309,33 @@ mod tests {
         // (Nonsense, and far too much of it.)
         assert_eq!([ask(&door, "\r\n\r\n"), ask(&door, &"x".repeat(100_000))], ["", ""]);
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["asked", "said state 1", "full true"]);
+    }
+
+    /// Everything an app's page can get from here comes with what it may do, what isn't one of its files too: a page of the app's could be put round any answer, and
+    /// a script run in there with nothing to keep it in.
+    #[test]
+    fn no_answer_is_without_its_rules() {
+        let app = App { files: [("index.html".to_string(), ("text/html; charset=utf-8", b"<p>hello".to_vec())), ("a.js".to_string(), ("text/javascript", b"1".to_vec()))].into(), bridge: String::new(), sites: Vec::new(), sound: false };
+        let door = Door::app(Arc::new(Mutex::new(app)), |_| {}).unwrap();
+        let (word, its, host) = (door.inside.word.clone(), door.inside.its.clone(), format!("Host: 127.0.0.1:{}\r\n", door.port));
+        assert!(ask(&door, &format!("GET /{word}/player HTTP/1.1\r\n{host}\r\n")).starts_with("HTTP/1.1 302"));
+        for (what, long) in [("its/", ""), ("its/a.js", ""), ("its/none.png", ""), ("say", ""), ("nothing", ""), ("full", "")] {
+            let a = ask(&door, &format!("GET /{its}/{what} HTTP/1.1\r\n{host}{long}\r\n"));
+            let head = a.split("\r\n\r\n").next().unwrap_or_default();
+            assert!(head.contains("Content-Security-Policy: default-src 'none'") && head.contains("; sandbox") && head.contains(NOT_THESE), "{what}: {head}");
+            assert!(!head.contains("allow-downloads") && !head.contains("allow-modals"), "{what}: {head}");
+        }
+        let a = ask(&door, &format!("POST /{its}/say HTTP/1.1\r\n{host}Content-Length: 2\r\n\r\nhi"));
+        assert!(a.starts_with("HTTP/1.1 204") && a.contains("default-src 'none'; sandbox"), "{a}");
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, door.port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(s, "GET /{its}/hear HTTP/1.1\r\n{host}\r\n").unwrap();
+        let mut head = String::new();
+        let mut r = BufReader::new(s);
+        while !head.ends_with("\r\n\r\n") {
+            assert!(r.read_line(&mut head).unwrap() > 0, "{head}");
+        }
+        assert!(head.contains("default-src 'none'; sandbox"), "{head}");
     }
 
     /// What it's told before it listens it hears first, and each line comes whole, whatever's in it.

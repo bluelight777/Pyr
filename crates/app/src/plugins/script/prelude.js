@@ -3,7 +3,9 @@
 (now, run) => {
   'use strict';
   const own = { name: '', commands: new Map(), buttons: new Map(), menus: new Map(), panels: new Map(), on: new Map(), timers: new Map() };
-  let here = {}, saved = {}, seed = 1, out = null, dirty = false, uses = new Set();
+  let here = {}, saved = {}, seed = 1, out = null, dirty = false, uses = new Set(), was = '';
+  // (What's changed deep in what's saved is kept too, as an app's is: `pyr.saved.list.push(x)` worked all evening, and was gone the next day.)
+  const kept = () => { try { return JSON.stringify(saved) || ''; } catch { return was; } };
 
   // The random numbers are Pyr's: new with every call (splitmix, 53 bits of it).
   Math.random = () => {
@@ -91,7 +93,7 @@
     menu: async q => { const m = own.menus.get(q.id); need(m, 'that is gone'); out.panel = await drawn(m.does(q.message)); },
     panel: async q => { const p = own.panels.get(q.where || 'window'); if (p) out.panel = await drawn(typeof p === 'function' ? p() : p); },
     event: async q => { const e = own.on.get(q.id) || own.on.get('*'); if (e) { const r = await e(q.value, q.values || {}, q.id); if (r !== undefined) out.panel = await drawn(r); } },
-    timer: async q => { const t = own.on.get(q.id); if (t) await t(q.carry); },
+    timer: async q => { const t = own.on.get(q.id); if (t) return void await t(q.carry); const any = own.on.get('*'); if (any) await any(q.carry, {}, q.id); },
     ping: async q => { const p = own.on.get('ping'); if (p) await p(q.ping); },
     message: async q => { const m = own.on.get('message'); if (m) await m(q.message); },
   };
@@ -100,6 +102,7 @@
     const q = JSON.parse(asked), c = q.ctx || {};
     now(c.now_ms || 0, c.zones || []); seed = (Number(c.seed) || 1) >>> 0; here = c; out = {}; dirty = false; said.length = 0;
     if (c.store && typeof c.store === 'object') saved = c.store;
+    was = uses.has('saves') || q.op === 'start' ? kept() : '';
     let over = false, wrong;
     const does = answers[q.op];
     (does ? does(q) : Promise.reject(new Error(`Pyr asked for "${q.op}", which this doesn't know`))).then(() => { over = true; }, e => { over = true; wrong = e; });
@@ -107,7 +110,7 @@
     return () => {
       if (!over) wrong = new Error('it waits for something that never comes');
       if (wrong) { out = { error: text(wrong && wrong.message || wrong), where: text(wrong && wrong.stack || '') }; }
-      if (dirty) out.store = saved;
+      if (dirty || uses.has('saves') && kept() !== was) out.store = saved;
       if (said.length) out.log = said.slice();
       return JSON.stringify(out);
     };

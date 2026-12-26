@@ -300,19 +300,36 @@ pub fn valid_site(s: &str) -> bool {
         && !matches!(*parts.last().unwrap_or(&""), "local" | "internal" | "lan" | "home" | "localhost" | "example" | "test" | "invalid" | "onion")
 }
 
-/// The addresses on the internet a text names ("https://cdn.example.com"), each once.
-fn addresses(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
+/// How many sites it may name.
+pub const MAX_SITES: usize = 5;
+
+/// How many addresses are told of, of all it names and doesn't say it goes to.
+const TOLD: usize = 24;
+
+/// The addresses on the internet a text names ("https://cdn.example.com"), each once, and so many of them at the most. (A server looks over whatever anybody sends
+/// it: a file that was nothing but addresses took it minutes, each held against all those before it.)
+fn addresses(text: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
     for start in ["https://", "http://", "wss://", "ws://"] {
         for (at, _) in text.match_indices(start) {
-            let host: String = text[at + start.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')).collect();
+            let rest = &text[at + start.len()..];
+            let host = &rest[..rest.bytes().take(254).take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')).count()];
             // (What a drawing or a page says it's written in isn't somewhere it goes.)
             if host.contains('.') && host != "www.w3.org" && !out.contains(&host) {
                 out.push(host);
+                if out.len() >= TOLD {
+                    return out;
+                }
             }
         }
     }
     out
+}
+
+/// Whether a text has something in it that isn't seen where it's read: a character that's none of writing's. (A line of "\0" had a whole file shown as "binary" to
+/// whoever was to say yes to it, and it ran all the same.)
+fn unseen(text: &str) -> bool {
+    text.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t' | '\u{c}') || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
 }
 
 /// Whether Windows takes a part of this name for something else: a device of its own ("nul.js"), or the name without the dot
@@ -369,6 +386,8 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
                     r.problems.push(format!("{path}: {} KB; {} KB at most.", bytes.len() / 1000, max / 1000));
                 } else if !is_that(sort, mime, bytes) {
                     r.problems.push(format!("{path}: what's in it isn't what its name says, or it can't be read."));
+                } else if sort == Sort::Text && std::str::from_utf8(bytes).is_ok_and(unseen) {
+                    r.problems.push(format!("{path}: there are characters in it that nobody can see. Take them out: whoever reads it is to see all of it."));
                 }
             }
         }
@@ -420,8 +439,8 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
     if !m.uses("internet") && !m.sites.is_empty() {
         r.problems.push("It names sites, and doesn't say it uses the internet.".into());
     }
-    if m.sites.len() > 5 {
-        r.problems.push(format!("It names {} sites: 5 at most.", m.sites.len()));
+    if m.sites.len() > MAX_SITES {
+        r.problems.push(format!("It names {} sites: {MAX_SITES} at most.", m.sites.len()));
     }
     for s in m.sites.iter().filter(|s| !valid_site(s)) {
         r.problems.push(format!("sites: {s:?} isn't a site's name (like \"api.example.com\")."));
@@ -432,9 +451,14 @@ pub fn check(files: &[(String, Vec<u8>)]) -> Report {
         }
     }
     // Somewhere on the internet it doesn't say it goes: it'd get nothing from there.
+    let mut told = 0;
     for (path, bytes) in files.iter().filter(|(p, _)| matches!(sort_of(p), Some((Sort::Text, _))) && !p.ends_with(".md") && !p.ends_with(".txt")) {
         let Ok(text) = std::str::from_utf8(bytes) else { continue };
-        for host in addresses(text).into_iter().filter(|h| !m.sites.contains(h)) {
+        for host in addresses(text).into_iter().filter(|h| !m.sites.iter().any(|s| s == h)) {
+            told += 1;
+            if told > TOLD {
+                break;
+            }
             r.notes.push(format!("{path} names {host}: it can't reach that. Put what it needs from there in its own folder, or say it uses the internet and name the site."));
         }
     }
@@ -462,6 +486,37 @@ mod tests {
         let r = check(&one(What::Plugin, r#"{"name":"Polls","version":"1.2","summary":"Ask, and everyone votes.","uses":["button","chat"]}"#, &[]));
         assert!(r.ok(), "{:?}", r.problems);
         assert_eq!((r.what, r.manifest.parts()), (What::Plugin, vec![Part::MessageBox]));
+    }
+
+    /// Whatever anybody sends is looked over in a moment, and what's said of it is no longer than can be read: twenty files that are nothing but addresses, each
+    /// another one.
+    #[test]
+    fn a_heap_of_addresses_takes_no_time() {
+        let heap = |f: usize| {
+            let mut t = String::with_capacity(1_000_000);
+            let mut n = f * 100_000;
+            while t.len() < 990_000 {
+                t.push_str(&format!("https://a{n}.b "));
+                n += 1;
+            }
+            t.into_bytes()
+        };
+        let files: Vec<(String, Vec<u8>)> = (0..18).map(|f| (format!("f{f}.js"), heap(f))).collect();
+        let mut all = one(What::App, TRIVIA, &[]);
+        all.extend(files);
+        let t = std::time::Instant::now();
+        let r = check(&all);
+        assert!(t.elapsed() < std::time::Duration::from_secs(4), "{:?}", t.elapsed());
+        assert!((1..=TOLD).contains(&r.notes.len()), "{}", r.notes.len());
+    }
+
+    /// Nothing in a text that whoever reads it can't see: not a "\0" (what shows changes had the whole file as "binary"), nor what turns a line round.
+    #[test]
+    fn a_text_is_all_to_be_seen() {
+        for (what, right) in [("let a = 1;\n\tb();\r\n", true), ("// \u{0}\nsend()", false), ("a\u{1b}[2Kb", false), ("if (x) /*\u{202e} } */", false), ("«ñ, 漢字, 🔥, a\u{200d}b»", true)] {
+            let r = check(&one(What::App, TRIVIA, &[("game.js", what.as_bytes())]));
+            assert_eq!(r.ok(), right, "{what:?}: {:?}", r.problems);
+        }
     }
 
     /// Whoever gets it reads all it may do; what it doesn't say it uses, and matters, is under what it can't.

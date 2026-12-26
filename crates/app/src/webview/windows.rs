@@ -37,7 +37,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, Error, HRESULT, HSTRING, Interface, PCWSTR, PWSTR, Ref, Result, s, w};
 use windows_numerics::Vector2;
 
-use super::{Do, Going, Key, Mouse, PAGE_AT, Page, Said, Shared, Size, folder, turned};
+use super::{Do, Going, Key, Mouse, NOT_THESE, PAGE_AT, Page, Said, Shared, Size, folder, turned};
 
 /// Where an app's page is: its files are answered for from here, and there's nothing else at that address.
 const APP_AT: &str = "https://app.pyr.gg/";
@@ -636,7 +636,7 @@ fn listen(env: &ICoreWebView2Environment, view: &ICoreWebView2, comp: &ICoreWebV
                     Page::App(app) => {
                         let app = app.lock();
                         let policy = app.policy(APP_AT.trim_end_matches('/'));
-                        (asked.strip_prefix(APP_AT).and_then(|p| app.file(p, "")), format!("\r\nContent-Security-Policy: {policy}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer"))
+                        (asked.strip_prefix(APP_AT).and_then(|p| app.file(p, "")), format!("\r\nContent-Security-Policy: {policy}\r\n{NOT_THESE}\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer"))
                     }
                 };
                 let (code, word) = if found.is_some() { (200, w!("OK")) } else { (404, w!("Not Found")) };

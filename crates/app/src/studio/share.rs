@@ -10,6 +10,9 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Stroke, vec2};
 use parking_lot::Mutex;
 use pyr_engine::state::{AppState, ServerView};
 use pyr_engine::studio::{PACKED, Sort, pack, unpack};
+
+/// The biggest file one of them can be, packed: whatever's bigger isn't even fetched. (Somebody's 2 GB called .pyrapp was, and then read into the PC's memory whole.)
+const BIGGEST: u64 = 21_000_000;
 use pyr_proto::control::Attachment;
 use pyr_proto::made::{self, Report, What};
 
@@ -160,6 +163,7 @@ impl PyrApp {
                     });
                     let (words, bad) = match state {
                         _ if a.expired => ("Expired: ask for it again".to_string(), false),
+                        _ if a.size > BIGGEST => (format!("{} MB: far too big to be one", a.size / 1_000_000), true),
                         Some(s) => s,
                         None => ("Made in Pyr's Studio, to try".to_string(), false),
                     };
@@ -169,7 +173,7 @@ impl PyrApp {
                     let going = matches!(self.tries.all.lock().get(&a.id), Some(Tried::Coming | Tried::Reading));
                     if going {
                         ui.spinner();
-                    } else if !a.expired && ui.add(theme::primary_button("Try it").min_size(vec2(78.0, 34.0))).clicked() {
+                    } else if !a.expired && a.size <= BIGGEST && ui.add(theme::primary_button("Try it").min_size(vec2(78.0, 34.0))).clicked() {
                         acts.push(Act::TryMade { key: s.key.clone(), id: a.id.clone() });
                     }
                     let _ = mine;
@@ -202,7 +206,10 @@ impl PyrApp {
         for id in coming {
             let Some(s) = st.servers.iter().find(|s| s.dm_saves.contains_key(&id)) else { continue };
             let d = &s.dm_saves[&id];
-            if let Some(e) = &d.failed {
+            if d.size > BIGGEST {
+                self.engine.dismiss_dm_save(&s.key, &id);
+                self.tries.all.lock().insert(id, Tried::Wrong("It's far too big to be one.".into()));
+            } else if let Some(e) = &d.failed {
                 self.tries.all.lock().insert(id, Tried::Wrong(format!("It didn't come through: {e}")));
             } else if d.finished {
                 let (all, at, ctx) = (self.tries.all.clone(), d.path.clone(), ctx.clone());
@@ -210,7 +217,8 @@ impl PyrApp {
                 self.engine.dismiss_dm_save(&s.key, &id);
                 self.tries.asks = Some(id.clone());
                 std::thread::spawn(move || {
-                    let r = std::fs::read(&at).map_err(|e| e.to_string()).and_then(|b| unpack(&b).map_err(|e| format!("{e:#}")));
+                    let big = std::fs::metadata(&at).is_ok_and(|m| m.len() > BIGGEST);
+                    let r = if big { Err("It's far too big to be one.".to_string()) } else { std::fs::read(&at).map_err(|e| e.to_string()).and_then(|b| unpack(&b).map_err(|e| format!("{e:#}"))) };
                     let _ = std::fs::remove_file(&at);
                     let t = match r {
                         Ok(files) => {

@@ -21,11 +21,36 @@ use super::addon::{AddOn, Handle, Place, Request, Response, Timer, Widget};
 /// How long the thread waits for a plugin's answer: a ping's sound waits that long at most.
 const PATIENCE: Duration = Duration::from_millis(1200);
 /// The most timers one may have, and the soonest one rings (ms): a plugin that wakes itself again and again leaves the PC be.
-const TIMERS: usize = 200;
+const TIMERS: usize = 20;
 const SOONEST: i64 = 1000;
-/// Pings of its own it may make at once, and how long till it may make another then.
+/// How long one's let be after it's been woken, before it's woken again: that, or four times as long as it took. (Two hundred timers rang every second, one after another,
+/// on the thread that makes the pings' sounds: a plugin that uses nothing kept them quiet for minutes. An outside reader, Dec 25.)
+const REST: Duration = Duration::from_secs(1);
+/// Pings of its own it may make at once, and how long till it may make another then; and so with what it says in Pyr's corner when nobody's pressed anything.
 const PINGS: f32 = 10.0;
 const EACH_PING: Duration = Duration::from_secs(5);
+const NOTES: f32 = 3.0;
+const EACH_NOTE: Duration = Duration::from_secs(20);
+
+/// So many of something at once, and another each so often.
+struct Purse(f32, Instant);
+
+impl Purse {
+    fn of(most: f32) -> Self {
+        Purse(most, Instant::now())
+    }
+
+    /// Whether there's one left, taken if there is.
+    fn spend(&mut self, most: f32, each: Duration) -> bool {
+        self.0 = (self.0 + self.1.elapsed().as_secs_f32() / each.as_secs_f32()).min(most);
+        self.1 = Instant::now();
+        let has = self.0 >= 1.0;
+        if has {
+            self.0 -= 1.0;
+        }
+        has
+    }
+}
 
 /// One that's on.
 pub struct On {
@@ -74,8 +99,11 @@ enum Word {
 struct Watch {
     on: Vec<Arc<On>>,
     timers: HashMap<String, Vec<Timer>>,
-    /// How many pings each may make still, and as of when.
-    pings: HashMap<String, (f32, Instant)>,
+    /// How many pings each may make still, and how much it may say.
+    pings: HashMap<String, Purse>,
+    notes: HashMap<String, Purse>,
+    /// Not to be woken before this.
+    rests: HashMap<String, Instant>,
     hands: Arc<dyn Hands>,
     /// Whose panels may say something else now.
     again: Arc<Mutex<HashSet<String>>>,
@@ -84,8 +112,7 @@ struct Watch {
 fn watch(from: mpsc::Receiver<Word>, mut w: Watch) {
     loop {
         // (Looked at every half minute at least: the PC may have slept meanwhile, or its clock been set.)
-        let next = w.timers.values().flatten().map(|t| t.at).min();
-        let most = next.map_or(600_000, |at| (at - pyr_proto::now_ms()).clamp(0, 30_000));
+        let most = w.next().map_or(600_000, |at| at.clamp(0, 30_000));
         match from.recv_timeout(Duration::from_millis(most as u64)) {
             Ok(Word::On(on)) => w.these(on),
             Ok(Word::Ping(p)) => w.ping(&p),
@@ -107,6 +134,17 @@ fn watch(from: mpsc::Receiver<Word>, mut w: Watch) {
 }
 
 impl Watch {
+    /// How long till somebody's to be woken (ms).
+    fn next(&self) -> Option<i64> {
+        let now = pyr_proto::now_ms();
+        let each = self.timers.iter().filter_map(|(id, its)| {
+            let at = its.iter().map(|t| t.at).min()? - now;
+            let rests = self.rests.get(id).map_or(0, |t| t.saturating_duration_since(Instant::now()).as_millis() as i64);
+            Some(at.max(rests))
+        });
+        each.min()
+    }
+
     fn these(&mut self, on: Vec<Arc<On>>) {
         self.timers.retain(|id, _| on.iter().any(|o| o.id == *id));
         for o in &on {
@@ -136,10 +174,7 @@ impl Watch {
     /// What it asked for in an answer that needs no window.
     fn took(&mut self, o: &Arc<On>, r: &Response) {
         for p in &r.pings {
-            let (left, at) = self.pings.get(&o.id).copied().unwrap_or((PINGS, Instant::now()));
-            let left = (left + at.elapsed().as_secs_f32() / EACH_PING.as_secs_f32()).min(PINGS);
-            self.pings.insert(o.id.clone(), (if left >= 1.0 { left - 1.0 } else { left }, Instant::now()));
-            if left >= 1.0 {
+            if self.pings.entry(o.id.clone()).or_insert_with(|| Purse::of(PINGS)).spend(PINGS, EACH_PING) {
                 self.hands.ping(o.name(), &p.text.chars().take(300).collect::<String>());
             }
         }
@@ -152,25 +187,27 @@ impl Watch {
         }
     }
 
-    /// Wakes whoever's time it is.
+    /// Wakes one whose time it is, for one thing: whoever's waited longest for it. (Then it's back to what's come meanwhile: a ping's sound waits for one of them at
+    /// the most, however many there are.)
     fn ring(&mut self) {
-        let now = pyr_proto::now_ms();
-        for o in self.on.clone() {
-            let Some(its) = self.timers.get_mut(&o.id) else { continue };
-            let (due, later): (Vec<Timer>, Vec<Timer>) = its.drain(..).partition(|t| t.at <= now);
-            *its = later;
-            if due.is_empty() {
-                continue;
-            }
-            keep(&o.timers, its);
-            for t in due {
-                if let Some(r) = self.ask(&o, Request::Timer { id: t.id, carry: t.carry }, Place::default()) {
-                    r.toasts.iter().take(3).for_each(|t| self.hands.toast(&format!("{}: {}", o.name(), t.chars().take(200).collect::<String>())));
+        let (now, t) = (pyr_proto::now_ms(), Instant::now());
+        let due = |its: &Vec<Timer>| its.iter().map(|t| t.at).min().filter(|at| *at <= now);
+        let whose = self.on.iter().filter(|o| self.rests.get(&o.id).is_none_or(|till| *till <= t)).filter_map(|o| Some((due(self.timers.get(&o.id)?)?, o))).min_by_key(|(at, _)| *at);
+        let Some(o) = whose.map(|(_, o)| o.clone()) else { return };
+        let Some(its) = self.timers.get_mut(&o.id) else { return };
+        let Some(i) = its.iter().enumerate().min_by_key(|(_, t)| t.at).map(|(i, _)| i) else { return };
+        let it = its.remove(i);
+        keep(&o.timers, its);
+        if let Some(r) = self.ask(&o, Request::Timer { id: it.id, carry: it.carry }, Place::default()) {
+            for said in r.toasts.iter().take(3) {
+                if self.notes.entry(o.id.clone()).or_insert_with(|| Purse::of(NOTES)).spend(NOTES, EACH_NOTE) {
+                    self.hands.toast(&format!("{}: {}", o.name(), said.chars().take(200).collect::<String>()));
                 }
             }
-            self.again.lock().insert(o.id.clone());
-            self.hands.repaint();
         }
+        self.rests.insert(o.id.clone(), Instant::now() + REST.max(t.elapsed() * 4));
+        self.again.lock().insert(o.id.clone());
+        self.hands.repaint();
     }
 
     /// Someone pings me: its sound, unless one that's on keeps it quiet.
@@ -268,7 +305,7 @@ impl Scripts {
         if self.to.is_none() {
             let Some(hands) = self.hands.clone().filter(|_| !self.on.is_empty()) else { return };
             let (to, from) = mpsc::channel();
-            let w = Watch { on: Vec::new(), timers: HashMap::new(), pings: HashMap::new(), hands, again: self.again.clone() };
+            let w = Watch { on: Vec::new(), timers: HashMap::new(), pings: HashMap::new(), notes: HashMap::new(), rests: HashMap::new(), hands, again: self.again.clone() };
             if std::thread::Builder::new().name("pyr-plugins".into()).spawn(move || watch(from, w)).is_ok() {
                 self.to = Some(to);
             }
@@ -553,6 +590,42 @@ mod tests {
         pyr.on('due', loud => { pyr.ping(loud ? 'NOW' : 'now'); pyr.toast('rang') });
         pyr.panel('side', () => [pyr.text(`${pyr.saved.n || 0} set in ${pyr.channel}`)]);
     "#;
+
+    /// One that wakes itself again and again, and takes its time over it, keeps nobody's ping waiting for more than one answer of its, says no more than so much in
+    /// Pyr's corner, and has the PC to itself no more than a part of the time. (Two hundred of them, one after another, before anything else was heard.)
+    #[test]
+    fn one_that_never_rests_keeps_nobody_waiting() {
+        const BUSY: &str = r#"
+            let x = 0; const slow = () => { for (let i = 0; i < 200_000; i++) x += i % 7 } // (Its clock stands still while it runs.)
+            pyr.command('go', 'Goes', () => { for (let i = 0; i < 60; i++) pyr.after(0, 'due', i) })
+            pyr.on('due', i => { slow(); pyr.toast('again'); pyr.after(0, 'due', i) })
+        "#;
+        let dir = super::super::library::temp_dir("scripts-busy");
+        let heard = Arc::new(Heard::default());
+        let mut s = Scripts::default();
+        s.hands(heard.clone());
+        s.turn_on(on(&dir, "busy", "Busy", &["commands"], BUSY));
+        s.turn_on(on(&dir, "quiet", "Quiet", &["pings"], "pyr.on('ping', () => false)"));
+        let place = Place { me: "Rae".into(), server: "Camp".into(), channel: "general".into() };
+        s.ask("busy", Request::Command { name: "go".into(), args: String::new() }, From::Command(None), place, None);
+        wait("its first", || {
+            s.step();
+            heard.0.lock().iter().any(|h| h.contains("again")).then_some(())
+        });
+        let to = s.pinged().unwrap();
+        let sounds = || heard.0.lock().iter().filter(|h| *h == "sound").count();
+        for n in 1..=4 {
+            let t = Instant::now();
+            assert!(to(json!({ "text": "hey" })));
+            wait("the ping", || (sounds() >= n).then_some(()));
+            assert!(t.elapsed() < Duration::from_millis(1_500), "{n}: {:?}", t.elapsed());
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        std::thread::sleep(Duration::from_secs(4));
+        let said = heard.0.lock().iter().filter(|h| h.contains("again")).count();
+        assert!((1..=NOTES as usize + 1).contains(&said), "{said} times");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// From a line in a message's menu to a ping an hour later, with Pyr closed in between; and its panel says how many.
     #[test]
