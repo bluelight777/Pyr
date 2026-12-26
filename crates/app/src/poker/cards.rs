@@ -312,10 +312,23 @@ pub fn of(faces: Faces, p: &Painter, r: Rect, card: Card, four: bool, dim: bool)
     }
 }
 
+/// The same, of one of a hand's that lie on each other: `seen` is how much there is to see of each of them before the next (its share across, from its left),
+/// and how much of this one (all of the last).
+pub fn face_seen(p: &Painter, r: Rect, card: Card, four: bool, dim: bool, seen: (f32, f32)) {
+    match faces() {
+        Faces::Sharp => super::sharp_deck::face_seen(p, r, card, four, dim, seen),
+        other => of(other, p, r, card, four, dim),
+    }
+}
+
 /// It'll be face up in `r` in a moment (it's on its way, or turning over): its pictures are made ready.
 pub fn soon(p: &Painter, r: Rect, card: Card, four: bool) {
+    soon_seen(p, r, card, four, (1.0, 1.0));
+}
+
+pub fn soon_seen(p: &Painter, r: Rect, card: Card, four: bool, seen: (f32, f32)) {
     match faces() {
-        Faces::Sharp => super::sharp_deck::soon(p, r, card, four),
+        Faces::Sharp => super::sharp_deck::soon(p, r, card, four, seen),
         Faces::Classic => {}
         Faces::Houses => super::deck::soon(p, r, card, four),
     }

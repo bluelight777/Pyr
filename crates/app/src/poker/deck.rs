@@ -223,12 +223,12 @@ mod tests {
                     assert!((ground.width() as f32 / ground.height() as f32 - SHAPE).abs() < 0.004, "{}", it.ground);
                     for (name, which, of) in [it.rank, it.suit] {
                         let all = picture(name);
-                        let wide = all.width() / of;
+                        let (left, wide) = sharp::part(all.width(), (which, of));
                         assert!(which < of);
                         let mut solid = 0;
                         for y in 0..all.height() {
                             for x in 0..wide {
-                                let a = all.get_pixel(which * wide + x, y)[3];
+                                let a = all.get_pixel(left + x, y)[3];
                                 solid += (a > 200) as u32;
                                 assert!(a < 60 || (1..wide - 1).contains(&x), "{name} {which} runs into its neighbour");
                             }

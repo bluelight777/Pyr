@@ -1831,7 +1831,7 @@ mod tests {
         assert_eq!(face("pro"), "fox");
         let logged = |st: &str| hub.db.meta_json::<Vec<StaffLog>>(STAFF_LOG).unwrap_or_default().iter().filter(|l| l.what.contains(st)).count();
         cms("blue", CmsReq::Face { key: "fox".into() }).unwrap();
-        assert_eq!(logged("The Fox has the front seat"), 1);
+        assert_eq!(logged("put The Fox in the lobby's front seat"), 1);
         for own in ["", avatars::FACE] {
             cms("blue", CmsReq::Face { key: own.into() }).unwrap();
             assert_eq!(face("pro"), "");

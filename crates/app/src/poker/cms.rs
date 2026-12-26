@@ -262,6 +262,10 @@ impl PyrApp {
 
     /// The casino's Control room (0.16.29: in the casino's look, as its other pages are).
     pub(crate) fn cms_page(&mut self, ui: &mut egui::Ui, s: &ServerView) {
+        // (It's left on the page it was on, and another server may not have that one.)
+        if !pages(s).iter().any(|(p, _)| *p == self.poker.cms.page) {
+            self.poker.cms.page = CmsPage::Overview;
+        }
         self.cms_ask(s);
         self.cms_header(ui, s);
         ui.add_space(18.0);

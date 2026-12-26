@@ -811,6 +811,76 @@ fn tables_beside_each_other_have_people_of_their_own() {
     assert!(r.table.seats.iter().flatten().all(|s| s.name != "Bot"));
 }
 
+/// A flush that's made on the flop, bet, and everybody folds to it is a pot won with a flush (the words on the Four Houses are "win a pot with a flush in every
+/// one of the four suits"); whoever folds one has none, and what's won before the flop is won with nothing.
+#[test]
+fn a_flush_nobody_calls_is_one_too() {
+    let mut r = Room::new(1, "Test", "alice", Rules::holdem(5, 10, 2), BuyIn::default()).unwrap();
+    let mut rng = Stream::new(seed_from(77));
+    r.sit("alice", "Alice", 0, 2_000, Look::default(), 0).unwrap();
+    r.sit("bob", "Bob", 1, 2_000, Look::default(), 0).unwrap();
+    let (mut now, mut board, mut hole) = (0u64, Vec::new(), HashMap::new());
+    let (mut won, mut folded, mut nothing) = (0, 0, 0);
+    let one = |hole: &[Card], board: &[Card]| (0..4u8).find(|s| hole.iter().chain(board).filter(|c| c.suit() == *s).count() >= 5);
+    while won < 4 || folded < 4 || nothing < 40 {
+        assert!(now < 400_000_000, "{won} won, {folded} folded, {nothing} nothing");
+        let mut outs = vec![r.tick(now, &mut rng)];
+        if let Some(seat) = r.table.hand.as_ref().and_then(|h| h.to_act)
+            && let Some(uid) = r.uid_at(seat).map(|s| s.to_string())
+            && let Some(l) = r.table.legal(seat)
+        {
+            let h = r.table.hand.as_ref().unwrap();
+            let number = h.number;
+            // (Everybody sees the flop. There, whoever has a flush bets and the other folds; or, every other hand, the one who has it folds to a bet.)
+            let mine = hole.get(&seat).is_some_and(|c: &Vec<Card>| one(c, &board).is_some());
+            let somebody = hole.values().any(|c| one(c, &board).is_some());
+            let brave = if somebody { mine == (number % 2 == 0) } else { seat == 0 };
+            let a = match (board.len(), l.can_check) {
+                (0, true) => Action::Check,
+                (0, false) if number % 5 == 0 => Action::Fold,
+                (0, false) => Action::Call,
+                (_, true) if brave => Action::Raise { to: 20 },
+                (_, true) => Action::Check,
+                (_, false) if brave => Action::Call,
+                (_, false) => Action::Fold,
+            };
+            outs.push(r.act(&uid, number, a, now).unwrap());
+        }
+        for out in outs {
+            for (_, m) in &out.msgs {
+                match m {
+                    ToApp::Event { event: Event::HandStarted { .. }, .. } => (board, hole) = (Vec::new(), HashMap::new()),
+                    ToApp::Event { event: Event::Street { board: b, .. }, .. } => board = b.clone(),
+                    ToApp::Event { event: Event::Dealt { seat, cards }, .. } => {
+                        hole.insert(*seat, cards.clone());
+                    }
+                    _ => {}
+                }
+            }
+            for e in &out.effects {
+                let Effect::Hand { uid, result, .. } = e else { continue };
+                assert!(result.shown.is_none(), "nobody's ever called to the end here");
+                let made = one(&hole[&usize::from(uid == "bob")], &board);
+                match (result.won > 0, made) {
+                    (true, Some(_)) => won += 1,
+                    (false, Some(_)) => folded += 1,
+                    _ => nothing += 1,
+                }
+                assert_eq!(result.flush, made.filter(|_| result.won > 0), "{uid}: {:?} on {board:?}", hole);
+            }
+        }
+        for seat in [0, 1] {
+            if let Some(Some(s)) = r.table.seats.get_mut(seat)
+                && r.table.hand.is_none()
+                && s.stack < 500
+            {
+                s.stack = 2_000;
+            }
+        }
+        now += 250;
+    }
+}
+
 /// Whoever has a flush at the end has the suit it's of beside it, whatever the rest of their cards are, and nobody else has any (the Four Houses' deck is won
 /// with one in every suit): at Hold'em the best five of seven, at Omaha two of their own and three of the board's.
 #[test]

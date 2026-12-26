@@ -1433,6 +1433,10 @@ impl Engine {
     /// its own (fresh from the system) to the round's shuffle, and remembers it to check the
     /// round when it's over.
     pub fn bj_bet(&self, key: &str, table: u64, chips: u64) {
+        if chips == 0 {
+            // (Sat out, there's no seed of mine in it.)
+            return self.poker(key, pyr_poker::net::ToServer::BjBet { table, chips, seed: [0; 32] });
+        }
         self.table_bets(key, poker::SeedAt::Blackjack, table, None, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
     }
 
@@ -1457,36 +1461,41 @@ impl Engine {
         self.table_bets(key, poker::SeedAt::Roulette, table, Some(spin), |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
     }
 
-    /// Sends bets to a table, for `round` there (or the coming one), with a fresh seed of this Pyr's own; once they're
-    /// taken, the seed's noted with which bet it was of all sent (the answers may be noted in another order: see
-    /// [`poker::MySeeds`]).
+    /// Sends bets to a table, for `round` there (or the coming one), with a fresh seed of this Pyr's own. It's noted as it goes, with which bet it is of all
+    /// sent, and what the house says of it when it does (see `poker::MySeeds`).
     fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: Option<u64>, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
         static SENT: AtomicU64 = AtomicU64::new(1);
-        if self.handle(key).is_none() {
+        let Some(h) = self.handle(key) else {
             // (Not inline: the app calls this while drawing, holding the state. As `poker`.)
             self.poker_later(key, |p| p.error = Some("Not connected to that server right now.".into()));
             return;
-        }
+        };
         let mut seed = [0u8; 32];
         let _ = getrandom::getrandom(&mut seed);
         let nth = SENT.fetch_add(1, Ordering::Relaxed);
-        let k = key.to_string();
-        self.request_then_or(key, Request::Poker { msg: bets(seed) }, move |shared, r| {
-            {
-                let mut st = shared.state.write();
-                if let Some(s) = st.server_mut(&k) {
-                    match r {
-                        Ok(ev) => {
-                            s.poker.error = None;
-                            if let Event::Poker { msg } = ev {
-                                let _ = s.poker.apply(msg, std::time::Instant::now());
-                            }
-                            s.poker.bet_taken(at, table, round, nth, seed);
-                        }
-                        Err(e) if e.contains("that table has closed") => s.poker.error = Some(TABLE_CLOSED.into()),
-                        Err(e) => s.poker.error = Some(e),
+        let (k, shared) = (key.to_string(), self.shared.clone());
+        // (Sent from here, so they go in the order they were made; noted before the answer's looked for.)
+        let answer = h.request(Request::Poker { msg: bets(seed) });
+        self.shared.rt.spawn(async move {
+            if let Some(s) = shared.state.write().server_mut(&k) {
+                s.poker.bet_sent(at, table, round, nth, seed);
+            }
+            let (said, error) = match answer.await {
+                Ok(Event::Error { message, .. }) if message == server::LOST => (poker::Said::Unknown, Some(server::LOST.to_string())),
+                Ok(Event::Error { message, .. }) => (poker::Said::Refused, Some(if message.contains("that table has closed") { TABLE_CLOSED.into() } else { message })),
+                Ok(ev) => {
+                    if let Event::Poker { msg } = ev
+                        && let Some(s) = shared.state.write().server_mut(&k)
+                    {
+                        let _ = s.poker.apply(msg, std::time::Instant::now());
                     }
+                    (poker::Said::Taken, None)
                 }
+                Err(_) => (poker::Said::Unknown, Some("The connection to the server dropped. Try again in a moment.".into())),
+            };
+            if let Some(s) = shared.state.write().server_mut(&k) {
+                s.poker.bet_answered(at, table, nth, said, std::time::Instant::now());
+                s.poker.error = error;
             }
             (shared.repaint)();
         });
@@ -1539,15 +1548,15 @@ impl Engine {
     /// into its `error`).
     pub fn poker(&self, key: &str, msg: pyr_poker::net::ToServer) {
         let k = key.to_string();
-        if self.handle(key).is_none() {
+        let Some(h) = self.handle(key) else {
             // (Not inline: the app calls this while drawing, holding the state.)
             self.poker_later(key, |p| p.error = Some("Not connected to that server right now.".into()));
             return;
-        }
+        };
         let about = msg.table();
         let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
         let round = matches!(msg, pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Play { .. } | pyr_poker::net::CasinoReq::CrapsRoll { .. } });
-        self.request_then_or(key, Request::Poker { msg }, move |shared, r| {
+        self.ask(&h, Request::Poker { msg }, move |shared, r| {
             let mut seed = None;
             let mut resync = false;
             {
@@ -1797,6 +1806,11 @@ impl Engine {
             then(&self.shared, Err("Not connected to that server right now.".into()));
             return;
         };
+        self.ask(&h, req, then);
+    }
+
+    /// The same, of a connection there is: `then` is never run from here (whoever asks while drawing has hold of the state).
+    fn ask(&self, h: &server::ServerHandle, req: Request, then: impl FnOnce(&Arc<Shared>, Result<Event, String>) + Send + 'static) {
         let shared = self.shared.clone();
         let reply = h.request(req);
         self.shared.rt.spawn(async move {

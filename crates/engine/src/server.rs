@@ -28,6 +28,12 @@ enum Outgoing {
     Close,
 }
 
+/// A request's answer when the connection went with it: it may have been seen to, and the answer lost.
+pub(crate) const LOST: &str = "connection lost";
+/// And when it never went anywhere: there was no connection to go by, nor in the time it was kept for one.
+pub(crate) const NOT_NOW: &str = "not connected right now";
+pub(crate) const NOT_CONNECTED: &str = "not connected";
+
 #[derive(Clone)]
 pub struct ServerHandle {
     pub key: String,
@@ -42,7 +48,7 @@ impl ServerHandle {
         if let Err(mpsc::error::SendError(Outgoing::Req { reply: Some(tx), .. })) =
             self.out.send(Outgoing::Req { req, reply: Some(tx) })
         {
-            let _ = tx.send(Event::error(ErrorCode::Internal, "not connected"));
+            let _ = tx.send(Event::error(ErrorCode::Internal, NOT_CONNECTED));
         }
         rx
     }
@@ -185,7 +191,7 @@ async fn run(
             let now = tokio::time::Instant::now();
             for (_, o) in held.extract_if(.., |(at, _)| now.duration_since(*at) >= HOLD) {
                 if let Outgoing::Req { reply: Some(r), .. } = o {
-                    let _ = r.send(Event::error(ErrorCode::Internal, "not connected right now"));
+                    let _ = r.send(Event::error(ErrorCode::Internal, NOT_NOW));
                 }
             }
             let next = held.first().map(|(at, _)| *at + HOLD).unwrap_or(wake).min(wake);
@@ -323,7 +329,7 @@ async fn session(
                     let id = if reply.is_some() { next_id += 1; next_id } else { 0 };
                     let bytes = framing::encode(&ClientFrame { id, req });
                     if let Err(e) = send.write_all(&bytes).await {
-                        if let Some(r) = reply { let _ = r.send(Event::error(ErrorCode::Internal, "connection lost")); }
+                        if let Some(r) = reply { let _ = r.send(Event::error(ErrorCode::Internal, LOST)); }
                         break SessionEnd::Lost(e.to_string());
                     }
                     if let Some(r) = reply { pending.insert(id, r); }
@@ -347,7 +353,7 @@ async fn session(
     };
     reader.abort();
     for (_, tx) in pending.drain() {
-        let _ = tx.send(Event::error(ErrorCode::Internal, "connection lost"));
+        let _ = tx.send(Event::error(ErrorCode::Internal, LOST));
     }
     end
 }
