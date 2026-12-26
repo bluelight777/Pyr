@@ -33,6 +33,21 @@ fn art(v: &TourneyView) -> (&'static str, (f32, f32), Color32) {
     }
 }
 
+/// It as it can be told: what a Bomb Pot's wheel stops on (and so what there is to win) isn't said with it still turning, `now` by the house's clock.
+fn told(mut v: TourneyView, now: u64) -> TourneyView {
+    if let Some(b) = &mut v.bomb
+        && b.multiplier.is_some()
+        && super::bomb::picked(&v, now).is_none()
+    {
+        if let Some(b) = &mut v.bomb {
+            b.multiplier = None;
+        }
+        v.prize_pool = 0;
+        v.payouts.clear();
+    }
+    v
+}
+
 /// How it stands, in a few numbers: each, and what it is.
 fn numbers(v: &TourneyView) -> Vec<(String, String)> {
     let left = v.entrants.iter().filter(|e| e.place.is_none()).count();
@@ -54,7 +69,9 @@ fn numbers(v: &TourneyView) -> Vec<(String, String)> {
         TourneyPhase::Cancelled => vec![("Called off".into(), "Everyone's buy-in went back".into())],
     };
     if v.phase != TourneyPhase::Cancelled {
+        let turning = v.phase == TourneyPhase::Running && v.bomb.is_some_and(|b| b.multiplier.is_none());
         out.push(match (v.prize_pool, v.rules.buy_in) {
+            (0, _) if turning => ("?".into(), "The wheel's turning".into()),
             // (Nobody's paid to enter yet: what each will bring to it. It said it was free, over what it costs.)
             (0, fee) if fee > 0 && v.phase == TourneyPhase::Registering => (format!("+{}", chips_text(fee)), "In prizes for each player".into()),
             (0, _) => ("Glory".into(), "Prize pool".into()),
@@ -67,6 +84,7 @@ fn numbers(v: &TourneyView) -> Vec<(String, String)> {
 /// Where the prizes come from.
 fn where_from(v: &TourneyView) -> String {
     match (v.prize_pool, v.bomb) {
+        (0, Some(b)) if v.phase == TourneyPhase::Running && b.multiplier.is_none() => "The wheel's turning: what it stops on is the prize, and the winner takes it all.".into(),
         (0, _) if v.rules.buy_in == 0 => "It's free: there's experience in it, and the glory.".into(),
         (0, _) if v.phase == TourneyPhase::Registering => format!("It's what everybody pays to enter: {} more with each player. (Bots add nothing.)", chips_text(v.rules.buy_in)),
         (0, _) => "Nobody paid to enter: there's experience in it, and the glory.".into(),
@@ -102,7 +120,7 @@ impl PyrApp {
             self.poker.tourney = None;
             return;
         }
-        let Some(v) = s.poker.tourney.get(&id).cloned() else {
+        let Some(v) = s.poker.tourney.get(&id).cloned().map(|v| told(v, s.poker.house_ms(id))) else {
             p.text(full.center(), Align2::CENTER_CENTER, "Opening the tournament…", theme::font(17.0), look::QUIET);
             return;
         };

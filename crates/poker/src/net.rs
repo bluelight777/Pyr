@@ -1353,7 +1353,7 @@ pub struct StaffView {
     pub log: Vec<StaffLog>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RecordView {
     pub uid: String,
     pub name: String,

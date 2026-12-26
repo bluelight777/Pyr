@@ -738,6 +738,15 @@ only the first time, and adds to the Keeper's list after.
   of it) was called crooked by whoever had been at a table, for as many spins as they'd seen: its rounds count from one again, and were held to the
   fingerprints from before. Those are kept apart now (`Commits`): a round that differs from one of them alone is neither right nor wrong. A bet that came
   too late is looked for in the next round; one pressed with nothing down, at craps, isn't held against the house; and an answer's waited for as long as a line can stall.
+- **And in those again**, a third (Dec 25, 10:39 PM), each with a test. My Pyr checked a round by the fingerprint that was with the table on the screen; a house
+  could show another table and then mine again, cut the line twice, leave a number out, or say a bet had come too late, and have its "✓" for a round it had picked
+  knowing my seed. A bet has the fingerprint it was put down on with it now (`SentBet::print`), and whatever round has its seed in it is made of that, or it's
+  neither right nor wrong. What's on a blackjack or dominó table as a round's over is held against what's played again (`NOT_AS_SHOWN`), and a roll shown
+  twice and not alike is found out (`MySeeds::look`). A table that's been left isn't brought back by what the house still says of it (`left_table`), which had a
+  hand in my own numbers twice.
+  - What an all-in comes to is told when its board has been shown (`keep_quiet`): "10,250 at tables" was in the lobby beside it, and the hand under "Last hands
+    here", with the flop still to come. A Bomb Pot's pick is told once the wheel's stopped (`bomb::picked`), which goes by the house's clock (`house_ms`); its bang's for
+    whoever saw it burn; and whoever won, their name fits the page.
 - **At the tables** too: a pot won with a flush in a suit that's new to me is said, with what's left to win for the Four Houses (`news::of_flushes`). A table's cloth is
   made beside the drawing (`felt::Cloth`: its weave held a frame up, and the store's two, velvet and the night sky, several times as long). "Who are you
   tonight?" gives way to a table that opens by itself, as a tournament starts. Omaha's cards on a small page never lose their corner under the next one

@@ -47,6 +47,8 @@ pub struct BombFx {
     clicked: Option<Instant>,
     landed: bool,
     counted: bool,
+    /// Its fuse has been seen burning (or its wheel turning): the bang's for whoever was there.
+    lit: bool,
     fuse: bool,
     tick: u64,
     boom: Option<Instant>,
@@ -61,6 +63,21 @@ pub type BombSounds = HashMap<TourneyId, BombFx>;
 
 fn wall() -> u64 {
     pyr_proto::now_ms().max(0) as u64
+}
+
+/// Its prize multiplier, once the wheel's stopped on it, `now` by the house's clock. (It was on the lobby's card, and all over the tournament's own page, with the
+/// wheel still turning at the table beside them. 0.16.32.)
+pub(super) fn picked(v: &TourneyView, now: u64) -> Option<u32> {
+    let m = v.bomb?.multiplier?;
+    let turning = Wheel::of(v).is_some_and(|w| now.saturating_sub(w.spun_ms) as f32 / 1000.0 < INTRO_S + w.spins());
+    (!turning).then_some(m)
+}
+
+/// How big `glow_text`'s to say something so it's no wider than `room`: `size`, if that's no wider. (Whoever won's name goes in it: "THE BOUNTY HUNTER WINS!" was cut
+/// off at both ends with two pages side by side.)
+fn fitting(p: &egui::Painter, text: &str, size: f32, room: f32) -> f32 {
+    let wide = p.layout_no_wrap(text.to_string(), crate::casino::said_font(text, theme::bold_font(size)), Color32::WHITE).size().x;
+    size * (room / wide.max(1.0)).min(1.0)
 }
 
 /// A multiplier's color on the wheel.
@@ -254,6 +271,15 @@ pub struct Wheel {
 }
 
 impl Wheel {
+    /// A Bomb Pot's, once it's been spun.
+    fn of(v: &TourneyView) -> Option<Wheel> {
+        let b = v.bomb?;
+        let (multiplier, spun_ms) = (b.multiplier?, b.spun_ms?);
+        // (The first hand comes when the wheel's window is over.)
+        let window = b.goes_off_ms.map(|g| g.saturating_sub(b.fuse_ms).saturating_sub(spun_ms) as f32 / 1000.0).unwrap_or(WHEEL_MS as f32 / 1000.0).clamp(4.0, 12.0);
+        Some(Wheel { multiplier, spun_ms, buy_in: v.rules.buy_in, prize: v.prize_pool, window })
+    }
+
     /// How long it turns.
     pub fn spins(&self) -> f32 {
         (self.window - INTRO_S - 3.2).max(SPIN_S)
@@ -594,7 +620,14 @@ impl PyrApp {
                     {
                         self.open_table(&s.key, t);
                     }
-                    let prize = v.bomb.and_then(|b| b.multiplier).map(|m| format!("{m}× · prize {}", chips_text(v.prize_pool))).unwrap_or_default();
+                    let prize = match picked(v, s.poker.house_ms(v.id)) {
+                        Some(m) => format!("{m}× · prize {}", chips_text(v.prize_pool)),
+                        None if v.bomb.is_some_and(|b| b.multiplier.is_some()) => {
+                            ui.ctx().request_repaint_after(Duration::from_millis(250));
+                            "The wheel's turning…".to_string()
+                        }
+                        None => String::new(),
+                    };
                     p.text(pos2(b.right() + 16.0, c - 8.0), Align2::LEFT_CENTER, "You're in a Bomb Pot", theme::bold_font(17.0), col::GOLD2);
                     p.text(pos2(b.right() + 16.0, c + 12.0), Align2::LEFT_CENTER, prize, theme::font(14.5), col::MUTED);
                 }
@@ -628,13 +661,14 @@ impl PyrApp {
     pub fn bomb_overlay(&mut self, ui: &mut egui::Ui, s: &ServerView, tid: TourneyId, felt_c: Pos2, felt_a: f32, felt_b: f32) {
         let Some(v) = s.poker.tourney.get(&tid) else { return };
         let Some(b) = v.bomb else { return };
-        let now = wall();
+        let now = s.poker.house_ms(tid);
         let t = ui.ctx().input(|i| i.time) as f32;
         let p = ui.painter().clone();
         let mut fx = self.poker.bomb_fx.get(&tid).copied().unwrap_or_default();
         let mut cues: Vec<Cue> = Vec::new();
         // The wheel: from the spin until the first hand's dealt.
-        if self.bomb_wheel(ui, v, &b, &mut fx, t, &mut cues) {
+        if self.bomb_wheel(ui, v, now, &mut fx, t, &mut cues) {
+            fx.lit = true;
             self.poker.bomb_fx.insert(tid, fx);
             self.play_bomb(cues);
             return;
@@ -642,13 +676,16 @@ impl PyrApp {
         // The fuse (or, gone off, the warning), over the felt's top edge.
         let at = felt_c - vec2(0.0, felt_b * 0.62 + 6.0);
         if b.exploded {
-            let first = *fx.boom.get_or_insert_with(|| {
-                cues.push(Cue::Boom);
-                Instant::now()
-            });
-            let k = first.elapsed().as_secs_f32();
-            if k < BOOM_S {
-                boom(&p, ui.max_rect(), felt_c, felt_a, k);
+            // (Seen and heard by whoever saw it burn: opened minutes later, on another page or with Pyr started again, its table went off as if just then.)
+            if fx.lit {
+                let first = *fx.boom.get_or_insert_with(|| {
+                    cues.push(Cue::Boom);
+                    Instant::now()
+                });
+                let k = first.elapsed().as_secs_f32();
+                if k < BOOM_S {
+                    boom(&p, ui.max_rect(), felt_c, felt_a, k);
+                }
             }
             // (No wider than it has to be: the bets of whoever's at the top come up against its ends.)
             let plate = Rect::from_center_size(at, vec2(232.0, 40.0));
@@ -660,6 +697,7 @@ impl PyrApp {
             p.text(plate.center() + vec2(12.0, 1.0), Align2::CENTER_CENTER, "ALL IN EVERY HAND", theme::display_font("anton", 20.0), Color32::from_rgb(0xff, 0xf2, 0xde));
             p.text(at + vec2(0.0, 32.0), Align2::CENTER_CENTER, format!("Winner takes {}", chips_text(v.prize_pool)), theme::bold_font(13.0), col::GOLD2);
         } else if let Some(off) = b.goes_off_ms {
+            fx.lit = true;
             let left_ms = off.saturating_sub(now);
             let secs = left_ms.div_ceil(1000);
             let frac = left_ms as f32 / b.fuse_ms.max(1) as f32;
@@ -712,12 +750,10 @@ impl PyrApp {
 
     /// The prize wheel, from its spin until the first hand's dealt (the server says when: the window it leaves before the first hand), and its sounds. True
     /// while it's showing.
-    fn bomb_wheel(&mut self, ui: &mut egui::Ui, v: &TourneyView, b: &pyr_poker::net::BombView, fx: &mut BombFx, t: f32, cues: &mut Vec<Cue>) -> bool {
-        let (Some(multiplier), Some(spun_ms)) = (b.multiplier, b.spun_ms) else { return false };
-        let since = wall().saturating_sub(spun_ms) as f32 / 1000.0;
-        // (The first hand comes when the wheel's window is over.)
-        let window = b.goes_off_ms.map(|g| g.saturating_sub(b.fuse_ms).saturating_sub(spun_ms) as f32 / 1000.0).unwrap_or(WHEEL_MS as f32 / 1000.0).clamp(4.0, 12.0);
-        let w = Wheel { multiplier, spun_ms, buy_in: v.rules.buy_in, prize: v.prize_pool, window };
+    fn bomb_wheel(&mut self, ui: &mut egui::Ui, v: &TourneyView, now: u64, fx: &mut BombFx, t: f32, cues: &mut Vec<Cue>) -> bool {
+        let Some(w) = Wheel::of(v) else { return false };
+        let (multiplier, spun_ms) = (w.multiplier, w.spun_ms);
+        let since = now.saturating_sub(spun_ms) as f32 / 1000.0;
         if since >= w.window + 0.6 {
             return false;
         }
@@ -883,8 +919,9 @@ impl PyrApp {
             let tpop = crate::casino::ease_back(((since - 2.1) / 0.5).clamp(0.0, 1.0));
             let title = if mine { "YOU WIN!".to_string() } else { format!("{} WINS!", winner.name.to_uppercase()) };
             let ty = c.y + fr_full + unit * 1.3;
+            let big = fitting(&p, &title, unit * 0.82, area.width() - 40.0);
             if since >= 2.1 {
-                glow_text(&p, pos2(c.x, ty), Align2::CENTER_CENTER, &title, theme::bold_font(unit * 0.82 * tpop.max(0.05)), col::GOLD2.gamma_multiply(fade), col::EMBER.gamma_multiply(0.8 * fade));
+                glow_text(&p, pos2(c.x, ty), Align2::CENTER_CENTER, &title, theme::bold_font(big * tpop.max(0.05)), col::GOLD2.gamma_multiply(fade), col::EMBER.gamma_multiply(0.8 * fade));
             }
             let k = ((since - 2.34) / 3.0).clamp(0.0, 1.0);
             let shown = (prize as f64 * ease_out(k) as f64).round() as u64;
@@ -1041,6 +1078,55 @@ mod tests {
             }
             assert_eq!(list.is_some(), w >= 1200.0, "{w} by {h}");
         }
+    }
+
+    /// What the wheel stops on isn't told anywhere before it has: 40 times is 40 times when it's landed, by the house's clock.
+    #[test]
+    fn the_pick_is_told_once_its_landed() {
+        use pyr_poker::game::{Limit, Variant};
+        use pyr_poker::net::{BombView, TourneyRules};
+        let spun = 1_000_000u64;
+        let of = |bomb: BombView| TourneyView {
+            id: 4,
+            rules: TourneyRules { name: String::new(), variant: Variant::Holdem, limit: Limit::NoLimit, seats: 5, stack: 500, buy_in: 100, min_players: 5, max_players: 5, start_ms: 0, level_ms: 1, levels: Vec::new(), late_levels: 0, added: 0, bomb: None, bounty: None },
+            phase: TourneyPhase::Running,
+            host: String::new(),
+            entrants: Vec::new(),
+            level: 0,
+            next_level_ms: None,
+            prize_pool: 4_000,
+            payouts: vec![4_000],
+            my_table: None,
+            tables: Vec::new(),
+            bomb: Some(bomb),
+        };
+        let bomb = BombView { fuse_ms: 180_000, multiplier: Some(40), spun_ms: Some(spun), goes_off_ms: Some(spun + 9_000 + 180_000), exploded: false };
+        let v = of(bomb);
+        let stops = Wheel::of(&v).map(|w| INTRO_S + w.spins()).unwrap();
+        for (after, told) in [(0.0, None), (stops - 0.1, None), (stops + 0.1, Some(40)), (60.0, Some(40))] {
+            assert_eq!(picked(&v, spun + (after * 1000.0) as u64), told, "{after} s after");
+        }
+        assert_eq!(picked(&of(BombView { multiplier: None, spun_ms: None, ..bomb }), spun), None, "not spun yet");
+        assert_eq!(picked(&of(BombView { spun_ms: None, ..bomb }), spun), Some(40), "a server that doesn't say when");
+    }
+
+    /// Whoever wins, and on whatever page, all of what's said of it is there.
+    #[test]
+    fn the_winners_name_fits() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(egui::RawInput::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for name in ["YOU WIN!", "THE SALAMANDER WINS!", "THE BOUNTY HUNTER WINS!", "WWWWWWWWWWWWWWWWWWWWWWWWWWWW WINS!"] {
+                for (room, high) in [(1_900.0, 1_000.0), (660.0, 900.0), (320.0, 700.0)] {
+                    let size = (high * 0.11f32).clamp(48.0, 96.0) * 0.82;
+                    let big = fitting(&p, name, size, room);
+                    let wide = p.layout_no_wrap(name.to_string(), crate::casino::said_font(name, theme::bold_font(big)), Color32::WHITE).size().x;
+                    assert!(wide <= room * 1.03 && big <= size, "{name} is {wide} in {room}");
+                    assert!(room < 1_000.0 || name.len() > 30 || big == size, "{name} has room to be big");
+                }
+            }
+        });
     }
 
     /// The bang's film is all seen before it's over, and has as many pictures as there's room for on it.

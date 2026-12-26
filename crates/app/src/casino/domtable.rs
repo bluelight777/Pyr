@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::casino::domino::{End, Kind, MAX_MULT, Move, Over, Tile};
@@ -373,7 +374,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.domt.at.take() {
             self.engine.poker(&key, ToServer::DomLeave { table: id });
             self.engine.poker(&key, ToServer::DomUnwatch { table: id });
-            self.engine.dom_close(&key);
+            self.engine.table_left(&key, SeedAt::Domino, id);
         }
         let t = &mut self.poker.casino.domt;
         t.picked = None;
@@ -1215,7 +1216,7 @@ impl PyrApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         if button(ui, deal, "deal", "Deal me in", Some(super::keys::with_key_dot(&sub, super::keys::Move::DomGo)), col::GOLD, ok) || (ok && go) {
-            self.engine.dom_ready(&s.key, v.id, v.round_no, put);
+            self.engine.dom_ready(&s.key, v.id, Coming { no: v.round_no, print: v.commit }, put);
             self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, V_DEAL_IN);
         }
         let mut x = deal.left() - 10.0;

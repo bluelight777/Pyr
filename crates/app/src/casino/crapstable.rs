@@ -15,6 +15,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::casino::craps::{self as cr, Bets, Decided, HARD_NUMBERS, PLACE_NUMBERS, Table};
@@ -302,7 +303,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.crt.at.take() {
             self.engine.poker(&key, ToServer::CrapsLeave { table: id });
             self.engine.poker(&key, ToServer::CrapsUnwatch { table: id });
-            self.engine.craps_close(&key);
+            self.engine.table_left(&key, SeedAt::Craps, id);
         }
         let t = &mut self.poker.casino.crt;
         t.desired = None;
@@ -671,7 +672,7 @@ impl PyrApp {
     fn crt_send(&mut self, s: &ServerView, v: &CrapsView, bets: Bets, ready: bool) {
         self.poker.casino.crt.desired = Some((v.roll_no, bets.clone()));
         self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.45);
-        self.engine.craps_bets(&s.key, v.id, v.roll_no, bets, ready);
+        self.engine.craps_bets(&s.key, v.id, Coming { no: v.roll_no, print: v.commit }, bets, ready);
     }
 
     /// Where seat `i`'s plate is along the rail.

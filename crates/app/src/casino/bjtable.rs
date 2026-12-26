@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::cards::Card;
@@ -288,7 +289,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.bjt.at.take() {
             self.engine.poker(&key, ToServer::BjLeave { table: id });
             self.engine.poker(&key, ToServer::BjUnwatch { table: id });
-            self.engine.bj_close(&key);
+            self.engine.table_left(&key, SeedAt::Blackjack, id);
         }
         let t = &mut self.poker.casino.bjt;
         t.deal = None;
@@ -786,7 +787,7 @@ impl PyrApp {
                 t.bet_round = Some(round);
                 t.last_bet = amount;
                 t.bet = 0;
-                self.engine.bj_bet(&s.key, v.id, round, amount);
+                self.engine.bj_bet(&s.key, v.id, Coming { no: round, print: v.commit }, amount);
                 self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.6);
                 return;
             }
@@ -828,7 +829,7 @@ impl PyrApp {
                 t.bet_round = Some(round);
                 t.last_bet = bet;
                 t.bet = 0;
-                self.engine.bj_bet(&s.key, v.id, round, bet);
+                self.engine.bj_bet(&s.key, v.id, Coming { no: round, print: v.commit }, bet);
                 self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.6);
             } else {
                 t.queued = true;

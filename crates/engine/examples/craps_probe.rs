@@ -12,6 +12,7 @@
 
 use std::time::{Duration, Instant};
 
+use pyr_engine::poker::Coming;
 use pyr_engine::state::ConnStatus;
 use pyr_engine::{Engine, EngineOptions};
 use pyr_poker::casino::craps::{Bets, max_odds};
@@ -109,12 +110,12 @@ fn main() -> anyhow::Result<()> {
             let v = wait(&engine, "betting", &|v| matches!(v.stage, pyr_poker::net::CrapsStage::Betting | pyr_poker::net::CrapsStage::Waiting))?;
             engine.clear_poker_error(&key);
             std::thread::sleep(Duration::from_millis(200));
-            engine.craps_bets(&key, table, v.roll_no, bets, false);
+            engine.craps_bets(&key, table, Coming { no: v.roll_no, print: v.commit }, bets, false);
             std::thread::sleep(Duration::from_millis(1200));
             let mine = view(&engine).and_then(|v| v.seats[seat as usize].clone()).map(|s| serde_json::to_string(&s.bets).unwrap_or_default());
             println!("try {t}\n  -> error: {:?}\n  -> on the layout: {}", error(&engine), mine.unwrap_or_default());
             // (Taken back down, for the next.)
-            engine.craps_bets(&key, table, v.roll_no, Bets::default(), false);
+            engine.craps_bets(&key, table, Coming { no: v.roll_no, print: v.commit }, Bets::default(), false);
             std::thread::sleep(Duration::from_millis(600));
         }
         engine.poker(&key, ToServer::CrapsLeave { table });
@@ -149,7 +150,7 @@ fn main() -> anyhow::Result<()> {
                 b.pass = u;
             }
             engine.clear_poker_error(&key);
-            engine.craps_bets(&key, table, v.roll_no, b.clone(), true);
+            engine.craps_bets(&key, table, Coming { no: v.roll_no, print: v.commit }, b.clone(), true);
             std::thread::sleep(Duration::from_millis(300));
             if let Some(e) = error(&engine) {
                 println!("roll {} refused: {e}", v.roll_no);
@@ -164,7 +165,7 @@ fn main() -> anyhow::Result<()> {
                 b.lay[i] = u;
             }
             engine.clear_poker_error(&key);
-            engine.craps_bets(&key, table, v.roll_no, b.clone(), false);
+            engine.craps_bets(&key, table, Coming { no: v.roll_no, print: v.commit }, b.clone(), false);
             std::thread::sleep(Duration::from_millis(700));
             if let Some(e) = error(&engine) {
                 println!("roll {} refused: {e}", v.roll_no);
@@ -206,7 +207,7 @@ fn main() -> anyhow::Result<()> {
         b.any_seven = u / 2;
         b.any_craps = u / 2;
         engine.clear_poker_error(&key);
-        engine.craps_bets(&key, table, v.roll_no, b.clone(), true);
+        engine.craps_bets(&key, table, Coming { no: v.roll_no, print: v.commit }, b.clone(), true);
         std::thread::sleep(Duration::from_millis(700));
         if let Some(e) = error(&engine) {
             println!("roll {} refused: {e}\n  bets {}", v.roll_no, serde_json::to_string(&b)?);

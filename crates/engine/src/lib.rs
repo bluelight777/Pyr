@@ -1436,7 +1436,7 @@ impl Engine {
     /// A bet at a blackjack table for `round`, the coming one there (0 sits it out): this Pyr adds a seed of
     /// its own (fresh from the system) to the round's shuffle, and remembers it to check the
     /// round when it's over.
-    pub fn bj_bet(&self, key: &str, table: u64, round: u64, chips: u64) {
+    pub fn bj_bet(&self, key: &str, table: u64, round: poker::Coming, chips: u64) {
         if chips == 0 {
             // (Sat out, there's no seed of mine in it.)
             return self.poker(key, pyr_poker::net::ToServer::BjBet { table, chips, seed: [0; 32] });
@@ -1444,30 +1444,30 @@ impl Engine {
         self.table_bets(key, poker::SeedAt::Blackjack, table, round, false, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
     }
 
-    /// Leaves the blackjack table I'm watching (standing up first if I'm sitting).
-    pub fn bj_close(&self, key: &str) {
-        self.poker_later(key, |p| p.bj = None);
+    /// I've left one of the casino's tables: it's off the screen, and what the house still says of it stays off it (`PokerState::left_table`).
+    pub fn table_left(&self, key: &str, at: poker::SeedAt, table: u64) {
+        self.poker_later(key, move |p| p.left_table(at, table));
     }
 
     /// My bets at a craps table for roll `roll`, with this Pyr's own seed (fresh from the system)
     /// for the dice; the seed's remembered, to check the roll by, once the server's taken them.
-    pub fn craps_bets(&self, key: &str, table: u64, roll: u64, bets: pyr_poker::casino::craps::Bets, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Craps, table, roll, bets.is_empty(), |seed| pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready });
+    pub fn craps_bets(&self, key: &str, table: u64, roll: poker::Coming, bets: pyr_poker::casino::craps::Bets, ready: bool) {
+        self.table_bets(key, poker::SeedAt::Craps, table, roll, bets.is_empty(), |seed| pyr_poker::net::ToServer::CrapsBets { table, roll: roll.no, bets, seed, ready });
     }
 
     /// My bets at a baccarat table for coup `coup` (as `craps_bets`).
-    pub fn bac_bets(&self, key: &str, table: u64, coup: u64, bets: pyr_poker::casino::baccarat::Bets, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Baccarat, table, coup, false, |seed| pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready });
+    pub fn bac_bets(&self, key: &str, table: u64, coup: poker::Coming, bets: pyr_poker::casino::baccarat::Bets, ready: bool) {
+        self.table_bets(key, poker::SeedAt::Baccarat, table, coup, false, |seed| pyr_poker::net::ToServer::BacBets { table, coup: coup.no, bets, seed, ready });
     }
 
     /// My chips at a roulette table for spin `spin` (as `craps_bets`).
-    pub fn rl_bets(&self, key: &str, table: u64, spin: u64, chips: Vec<pyr_poker::casino::roulette::Chip>, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Roulette, table, spin, false, |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
+    pub fn rl_bets(&self, key: &str, table: u64, spin: poker::Coming, chips: Vec<pyr_poker::casino::roulette::Chip>, ready: bool) {
+        self.table_bets(key, poker::SeedAt::Roulette, table, spin, false, |seed| pyr_poker::net::ToServer::RlBets { table, spin: spin.no, chips, seed, ready });
     }
 
     /// Sends bets to a table, for `round` there (the coming one as I saw it), with a fresh seed of this Pyr's own. It's noted as it goes, with which bet it is of
     /// all sent, whether there's nothing down with it (`empty`), and what the house says of it when it does (see `poker::MySeeds`).
-    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: u64, empty: bool, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
+    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: poker::Coming, empty: bool, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
         static SENT: AtomicU64 = AtomicU64::new(1);
         let Some(h) = self.handle(key) else {
             // (Not inline: the app calls this while drawing, holding the state. As `poker`.)
@@ -1508,26 +1508,8 @@ impl Engine {
     /// In for the coming hand at a dominó table, `round`, putting up `chips` (the ante to eight times it):
     /// this Pyr adds a seed of its own (fresh from the system) to the hand's shuffle, and
     /// remembers it to check the hand when it's over.
-    pub fn dom_ready(&self, key: &str, table: u64, round: u64, chips: u64) {
+    pub fn dom_ready(&self, key: &str, table: u64, round: poker::Coming, chips: u64) {
         self.table_bets(key, poker::SeedAt::Domino, table, round, false, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
-    }
-
-    /// Leaves the dominó table I'm watching.
-    pub fn dom_close(&self, key: &str) {
-        self.poker_later(key, |p| p.dom = None);
-    }
-
-    /// Leaves the craps or baccarat table I'm watching.
-    pub fn craps_close(&self, key: &str) {
-        self.poker_later(key, |p| p.craps = None);
-    }
-
-    pub fn bac_close(&self, key: &str) {
-        self.poker_later(key, |p| p.bac = None);
-    }
-
-    pub fn rl_close(&self, key: &str) {
-        self.poker_later(key, |p| p.rl = None);
     }
 
     pub fn clear_poker_player(&self, key: &str) {
@@ -1558,6 +1540,11 @@ impl Engine {
             return;
         };
         let about = msg.table();
+        // (One of the casino's tables opened: one I'd left, it may be. Heard before its answer's taken in, and again as that comes, whichever's first.)
+        let opens = poker::SeedAt::opened(&msg);
+        if let Some((at, table)) = opens {
+            self.poker_later(key, move |p| p.back_at_table(at, table));
+        }
         let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
         let round = matches!(msg, pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Play { .. } | pyr_poker::net::CasinoReq::CrapsRoll { .. } });
         self.ask(&h, Request::Poker { msg }, move |shared, r| {
@@ -1566,6 +1553,9 @@ impl Engine {
             {
                 let mut st = shared.state.write();
                 if let Some(s) = st.server_mut(&k) {
+                    if let (Ok(_), Some((at, table))) = (&r, opens) {
+                        s.poker.back_at_table(at, table);
+                    }
                     match r {
                         Ok(Event::Poker { msg }) => {
                             s.poker.error = None;

@@ -1134,7 +1134,8 @@ impl PyrApp {
         if !open && !self.poker.casino.store.just_up(Instant::now()) {
             self.poker.casino.store.look = None;
         }
-        if wear {
+        // (Not with the second click of the two that opened it, on this very button.)
+        if wear && !self.poker.casino.store.just_up(Instant::now()) {
             self.wear(s, c.id, c.kind);
         }
         if buy {

@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::bacroom::{BET_MS, SEATS, SHOW_MS};
@@ -262,7 +263,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.bact.at.take() {
             self.engine.poker(&key, ToServer::BacLeave { table: id });
             self.engine.poker(&key, ToServer::BacUnwatch { table: id });
-            self.engine.bac_close(&key);
+            self.engine.table_left(&key, SeedAt::Baccarat, id);
         }
         let t = &mut self.poker.casino.bact;
         t.desired = None;
@@ -716,7 +717,7 @@ impl PyrApp {
         }
         self.poker.casino.bact.desired = Some((v.coup_no, bets.clone()));
         self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.45);
-        self.engine.bac_bets(&s.key, v.id, v.coup_no, bets, ready);
+        self.engine.bac_bets(&s.key, v.id, Coming { no: v.coup_no, print: v.commit }, bets, ready);
     }
 
     /// The controls along the bottom: the rack, Rebet and Clear, Deal (I'm ready), and the

@@ -1140,7 +1140,7 @@ impl PyrApp {
         if st.window.is_some() {
             p.rect_filled(plate, theme::r(16), Color32::from_black_alpha(150));
         }
-        glow_text(p, at + vec2(0.0, 3.0), Align2::CENTER_CENTER, th.name, font.clone(), Color32::from_black_alpha(180), Color32::TRANSPARENT);
+        // (With a dark edge of its own, as all that's cast has.)
         glow_text(p, at, Align2::CENTER_CENTER, th.name, font, mix(col::GOLD2, a, 0.25), a.gamma_multiply(0.55 + 0.15 * (time * 2.0).sin()));
     }
 
