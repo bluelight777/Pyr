@@ -882,7 +882,7 @@ mod tests {
             s.step();
             s.open.as_ref().map(|_| ())
         });
-        let mut enter = |s: &mut Scripts, id: &str, values: Value| {
+        let enter = |s: &mut Scripts, id: &str, values: Value| {
             s.ask("polls", Request::Did { id: id.into(), value: values[id].clone(), values }, From::Box, place.clone(), here.clone());
             let mut out = Vec::new();
             wait("an answer", || {

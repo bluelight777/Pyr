@@ -110,6 +110,8 @@ pub struct Running {
     copies: Option<Instant>,
     /// It has said it's there.
     pub ready: bool,
+    /// It's been seen: as it begins again its last picture stays till there's another. (Each thing that was written blinked.)
+    seen: bool,
     began: Instant,
     /// It's over, and why.
     pub over: Option<String>,
@@ -247,6 +249,7 @@ impl Running {
             sent: VecDeque::new(),
             copies: None,
             ready: false,
+            seen: false,
             began: Instant::now(),
             over: None,
             errors: Vec::new(),
@@ -264,7 +267,7 @@ impl Running {
         self.manifest = manifest;
         if self.over.take().is_some() || !self.web.anew(app) {
             let app = made_of(files, &self.manifest, &self.around, &self.people, &self.saved);
-            self.web = Web::app(ctx, app, self.size);
+            (self.web, self.seen) = (Web::app(ctx, app, self.size), false);
         }
     }
 
@@ -532,8 +535,9 @@ impl Running {
         let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
         p.rect_filled(r, round, theme::MAIN());
         let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        match self.web.picture().filter(|_| self.ready || self.began.elapsed() > Duration::from_secs(3)) {
+        match self.web.picture().filter(|_| self.ready || self.seen || self.began.elapsed() > Duration::from_secs(3)) {
             Some((tex, _)) => {
+                self.seen = true;
                 p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex, whole));
             }
             None if self.over.is_none() => crate::films::spinner(ui, r.center(), 20.0),

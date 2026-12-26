@@ -342,9 +342,8 @@ section { position: relative; }
 .plug-grid { margin-top: 52px; display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; }
 .plug-side code { font: 600 .9em var(--mono); color: var(--text); background: rgba(255, 255, 255, .07); padding: 1px 6px; border-radius: 6px; white-space: nowrap; }
 .plug-hero { padding: 0; display: flex; flex-direction: column; }
-.plug-hero .top-row { display: flex; gap: 18px; align-items: center; padding: 30px 30px 0; }
-.plug-hero .top-row img { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 12px 30px -10px rgba(110, 120, 255, .6); }
-.plug-hero .kind { font-size: 12.5px; font-weight: 650; color: #b9c2ff; letter-spacing: .06em; text-transform: uppercase; }
+.plug-hero h3 { padding: 6px 30px 0; }
+.plug-hero .kind { padding: 30px 30px 0; font-size: 12.5px; font-weight: 650; color: #ffb48a; letter-spacing: .06em; text-transform: uppercase; }
 .plug-hero p { padding: 0 30px; }
 .plug-hero .tags { padding: 0 30px; }
 .plug-hero .shot { margin: 26px 0 0 30px; border-radius: 14px 0 0 0; border-right: 0; border-bottom: 0; flex: 1; min-height: 240px; }
@@ -514,7 +513,8 @@ dialog[open] { animation: pop .35s var(--ease); }
   .skin-row { padding: 0; }
   .skin-row .skin-text { padding: 24px 24px 0; }
   .skin-row .shot { margin: 20px 0 0 24px; }
-  .plug-hero .top-row { padding: 24px 24px 0; }
+  .plug-hero .kind { padding: 24px 24px 0; }
+  .plug-hero h3 { padding: 6px 24px 0; }
   .plug-hero p, .plug-hero .tags { padding: 0 24px; }
   .plug-hero .shot { margin-left: 24px; min-height: 0; }
   .stats b { font-size: 18px; }
@@ -851,16 +851,16 @@ dialog[open] { animation: pop .35s var(--ease); }
         <h3>The Studio: your idea, running in Pyr</h3>
         <p>Tell your own AI what you want and watch it take shape beside the code, or write it yourself. There's nothing to download and nothing to build. Hand it to whoever's in your call to try, then publish it for everyone.</p>
         <div class="tags"><span class="tag">Apps, plugins and skins</span><span class="tag">Claude, or any AI that speaks MCP</span><span class="tag">Try it with friends</span></div>
-        <div class="shot"><img src="assets/img/studio.webp" width="1280" height="820" alt="Pyr's Studio with a game being made: its files and code on the left, and the game itself running beside them." loading="lazy"></div>
+        <div class="shot"><img src="assets/img/studio.webp" width="1280" height="800" alt="Pyr's Studio with a game being made: its files and code on the left, and the game itself running beside them." loading="lazy"></div>
       </article>
       <div class="plug-side">
         <article class="card" data-reveal>
-          <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7v10l8 4 8-4V7z"/><path d="m4 7 8 4 8-4M12 11v10"/></svg></div>
+          <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8.8 8.8h.01M15.2 15.2h.01M12 12h.01" stroke-width="3"/></svg></div>
           <h3>Games for the call you're in</h3>
           <p>Open Trivia Night in a call, and everyone who opens it is in the same game: the same question, the same clock, and the quicker you're right, the more it counts.</p>
         </article>
         <article class="card" data-reveal>
-          <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg></div>
+          <div class="icon-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="6.5" width="19" height="11" rx="5.5"/><circle cx="16" cy="12" r="2.6" fill="currentColor"/></svg></div>
           <h3>Plugins, each with a switch</h3>
           <p>Polls puts a vote behind a button in the chat, Remind me brings a message back when you say, and Quiet hours keeps messages silent while you sleep. Beside each switch is exactly what it can do, and what it can't. <a href="https://github.com/bluelight777/pyr/blob/main/apps/STUDIO.md" rel="noopener">How to make one</a>.</p>
         </article>

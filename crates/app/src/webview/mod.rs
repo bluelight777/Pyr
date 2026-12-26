@@ -287,7 +287,16 @@ struct Now {
     /// Its last picture, and how many there have been.
     picture: Option<Arc<Taken>>,
     pictures: u64,
+    /// It begins (again): till then a black picture isn't put up, as there's no page on it yet; and the last of those, in case that's what the page is.
+    begins: Option<Instant>,
+    black: Option<Arc<Taken>>,
 }
+
+/// How long a page has to show something, before it's taken for a black one.
+#[cfg(not(test))]
+const BLACK: Duration = Duration::from_millis(2500);
+#[cfg(test)]
+const BLACK: Duration = Duration::from_millis(150);
 
 impl Now {
     /// What it's said, as much of it as is heard at once, the first of it first.
@@ -327,14 +336,48 @@ impl Shared {
         }
     }
 
+    /// Its page is on its way.
+    fn begin(&self) {
+        let mut n = self.now.lock();
+        (n.begins, n.black) = (Some(Instant::now() + BLACK), None);
+    }
+
     /// Its next picture: on the window at the next paint, without laying anything out again.
     fn picture(&self, w: u32, h: u32, pixels: impl Into<Arc<Vec<u8>>>) {
         let taken = Arc::new(Taken { size: [w, h], pixels: pixels.into() });
-        self.texture.put(taken.clone());
         let mut n = self.now.lock();
+        if let Some(till) = n.begins {
+            let now = Instant::now();
+            if till > now && taken.black() {
+                n.black = Some(taken);
+                drop(n);
+                self.ctx.request_repaint_after(till - now);
+                return;
+            }
+            (n.begins, n.black) = (None, None);
+        }
+        self.put(n, taken);
+    }
+
+    /// Its last picture that's been put up. (It's been black for so long that that's what it is.)
+    fn shown(&self) -> Option<(egui::TextureId, [u32; 2])> {
+        let mut n = self.now.lock();
+        if n.begins.is_some_and(|t| t <= Instant::now()) {
+            n.begins = None;
+            if let Some(black) = n.black.take() {
+                self.put(n, black);
+                n = self.now.lock();
+            }
+        }
+        n.picture.as_ref().map(|p| (self.texture.id(), p.size))
+    }
+
+    fn put(&self, mut n: parking_lot::MutexGuard<'_, Now>, taken: Arc<Taken>) {
+        let size = taken.size;
+        self.texture.put(taken.clone());
         n.pictures += 1;
         // (The first, or one of another size: what's around it may change too.)
-        if n.picture.replace(taken).is_some_and(|was| was.size == [w, h]) {
+        if n.picture.replace(taken).is_some_and(|was| was.size == size) {
             eframe::again::now();
         } else {
             self.ctx.request_repaint();
@@ -346,6 +389,13 @@ impl Shared {
 struct Taken {
     size: [u32; 2],
     pixels: Arc<Vec<u8>>,
+}
+
+impl Taken {
+    /// Nothing but black. (Known at its first pixel that isn't.)
+    fn black(&self) -> bool {
+        self.pixels.chunks_exact(4).all(|p| p[..3] == [0, 0, 0])
+    }
 }
 
 impl eframe::video::Frame for Taken {
@@ -390,6 +440,7 @@ impl Web {
     fn show(ctx: &egui::Context, page: Page, size: Size) -> Self {
         let shared = Arc::new(Shared { texture: Default::default(), ctx: ctx.clone(), now: Mutex::default() });
         let app = if let Page::App(a) = &page { Some(a.clone()) } else { None };
+        shared.begin();
         let own = own::Own::open(page, size, shared.clone());
         Self { shared, own, app }
     }
@@ -420,6 +471,9 @@ impl Web {
     }
 
     pub fn does(&self, what: Do) {
+        if what == Do::Again {
+            self.shared.begin();
+        }
         self.own.does(what);
     }
 
@@ -446,7 +500,7 @@ impl Web {
 
     /// Its picture and that one's size, once there's one.
     pub fn picture(&self) -> Option<(egui::TextureId, [u32; 2])> {
-        self.shared.now.lock().picture.as_ref().map(|p| (self.shared.texture.id(), p.size))
+        self.shared.shown()
     }
 
     /// Its last picture put on its texture again: the graphics card was opened anew, with nothing on it. (One
@@ -479,6 +533,31 @@ fn turned(from: &[u8], w: usize, h: usize, pitch: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The black there is before a page is on its window isn't put up; an app that begins again keeps its last picture till there's another; and a page that's
+    /// really black is, once it's had time to be anything else.
+    #[test]
+    fn whats_black_before_its_page_is_there_isnt_shown() {
+        let it = Shared { texture: Default::default(), ctx: Default::default(), now: Mutex::default() };
+        let of = |c: [u8; 4]| c.repeat(6);
+        let black = [0, 0, 0, 255];
+        it.begin();
+        it.picture(3, 2, of(black));
+        assert_eq!(it.shown(), None);
+        it.picture(3, 2, [of(black), vec![9, 0, 0, 255]].concat()[4..].to_vec());
+        assert_eq!((it.shown().map(|p| p.1), it.now.lock().pictures), (Some([3, 2]), 1));
+        // (It's been there: whatever's black after that is its own.)
+        it.picture(3, 2, of(black));
+        assert_eq!(it.now.lock().pictures, 2);
+        it.picture(3, 2, of([1, 2, 3, 255]));
+        it.begin();
+        it.picture(3, 2, of(black));
+        assert_eq!(it.now.lock().picture.as_ref().unwrap().pixels[0], 1, "the last one, while it begins again");
+        std::thread::sleep(BLACK + Duration::from_millis(30));
+        assert!(it.shown().is_some());
+        let n = it.now.lock();
+        assert_eq!((n.picture.as_ref().unwrap().pixels[0], n.pictures), (0, 4), "and black, if that's all it is");
+    }
 
     #[test]
     fn folders_of_a_pyr_thats_running_are_left_alone() {
