@@ -324,12 +324,17 @@ pub enum ToServer {
     /// The casino's store (servers with `STORE_FEATURE`; see `store`): what I have there, and what there is.
     Store,
     /// One of its goods, bought (`what`: `store::Good::id`). `once`: this click's own number, so that one that's sent twice buys once; `seed`: my own, for what's
-    /// opened with it.
+    /// opened with it. And what I was shown as I clicked: the fingerprint of the house's, the price, and the edition of it all my Pyr knows (`store::EDITION`).
+    /// It's sold like that or not at all (`StoreView::stale`).
     StoreBuy {
         what: String,
         once: u64,
         #[serde(with = "hex32")]
         seed: [u8; 32],
+        #[serde(with = "hex32")]
+        commit: [u8; 32],
+        price: crate::store::Price,
+        edition: u32,
     },
     /// Four of a kind, into one card that's finer.
     StoreFour { who: String, finish: crate::store::Finish },

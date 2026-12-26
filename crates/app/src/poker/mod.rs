@@ -287,7 +287,7 @@ impl PyrApp {
         let whole = ui.max_rect();
         crate::casino::look::set_page(ui.ctx(), whole);
         self.poker.casino.games_volume = st.settings.games_volume;
-        self.poker.casino.store.here = Self::in_the_store(s);
+        self.poker.casino.store.at(&s.key, Self::in_the_store(s));
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
         cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.classic_cards);
         // (0.16.29: the chips I've unlocked and picked are the ones I see on every table. Till now they were only on my own page.)
@@ -418,7 +418,7 @@ impl PyrApp {
         if self.poker.table.is_some() && self.poker.log_open {
             page.max.x -= table::LOG_W;
         }
-        let bigger = self.poker.burst.is_some() && !my_turn || self.poker.casino.store.opening();
+        let bigger = self.poker.burst.is_some() && !my_turn || self.poker.casino.store.opening() && self.store_shows();
         self.casino_news(ui.ctx(), page, bigger);
         self.what_is_open(ui, st, s, acts);
     }

@@ -2,7 +2,7 @@
 //! packs, and whatever we can reasonably monetize on within the casino", with "a new currency", its payment "later, we won't worry about that right now,
 //! this is just to test it".) So it's a test: Lux is given for nothing, no money's taken anywhere, and the page is there for the server's owner alone.
 //!
-//! Nothing that's sold helps anybody win. What may be in a chest or a pack, and how often, is said on it before it's bought, worked out ([`odds`]) from the
+//! No look and no card in here helps anybody win. What may be in a chest or a pack, and how often, is said on it before it's bought, worked out ([`odds`]) from the
 //! very numbers it's opened with ([`open`]); what I'd have twice is said beforehand too ([`Rarity::back`]). And what was in it comes of two seeds, as a round
 //! of the casino's does: the house's, whose fingerprint my Pyr had before I bought it, and one of my Pyr's own. It opens it again itself, and sees that it's
 //! what I was given.
@@ -13,6 +13,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::avatars::{self, Avatar};
 use crate::fair::Stream;
+
+/// Which edition of all this it is: what there is, what it costs, what may be in it and how often, and who there is to be on a card. My Pyr writes on a chest
+/// what it knows itself, and opens it again itself, so whoever sells it to me has to know the same: another edition's nothing sold, and one of the two to be
+/// updated. **A number changed in here, or somebody new in `avatars::ALL`, is another edition** (`its_the_edition_it_says` says so).
+pub const EDITION: u32 = 1;
 
 /// How seldom something is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -146,7 +151,8 @@ pub enum Price {
 }
 
 /// The bundles of Lux: what it's called, how much, for how many cents.
-pub const LUX: [(&str, u64, u64); 3] = [("Pouch", 500, 499), ("Casket", 1_100, 999), ("Vault", 6_000, 4_999)];
+/// (In even dollars: the Casket's a tenth more for them than the Pouch, and the Vault a fifth.)
+pub const LUX: [(&str, u64, u64); 3] = [("Pouch", 500, 500), ("Casket", 1_100, 1_000), ("Vault", 6_000, 5_000)];
 /// The heaps of chips: how many, for how much Lux.
 pub const CHIPS: [(&str, u64, u64); 3] = [("Stack", 50_000, 100), ("Towers", 300_000, 500), ("Mountain", 2_000_000, 2_500)];
 
@@ -242,7 +248,7 @@ pub const PACKS: [Case; 3] = [
     Case {
         name: "Phoenix Pack",
         lux: 550,
-        sure: "Five people, all Foil, one of them Gold",
+        sure: "Five people, all Foil or better, one of them Gold for sure",
         draws: &[Draw { times: 4, of: &[(Card(Foil), 8_600), (Card(Gold), 1_400)] }, Draw { times: 1, of: &[(Card(Gold), 10_000)] }],
     },
 ];
@@ -418,6 +424,11 @@ pub struct Purse {
     /// How many chests and packs they've opened; and whether they've had the chest that's on the house.
     pub opened: u64,
     pub first: bool,
+    /// The last one, as it was opened: it's told again to whoever asks with the same click (the answer went with their connection, say).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<Opened>,
+    /// The chips they've had from here, bought and out of chests: what's to be taken back when it's wiped. (Their looks and their cards can be told by what they are.)
+    pub chips: u64,
     /// What they've bought last, the newest last: what, for how much Lux, when (ms since 1970), and the number it was asked for with, so that a click
     /// that was sent twice buys once.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -447,6 +458,39 @@ pub struct StoreView {
     pub commit: [u8; 32],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub opened: Option<Opened>,
+    /// The click that nothing was sold for, as things weren't as they'd been shown: the seed's another (the server was started again, say, or something was opened
+    /// on another PC), or the price. Here they are as they are now; it can be asked for again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stale: Option<u64>,
+}
+
+/// What I was shown as I asked for something, and agreed to: it's sold like that or not at all. My own Pyr keeps it, to look over what comes by.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub what: String,
+    pub once: u64,
+    /// My own seed.
+    pub mine: [u8; 32],
+    /// The fingerprint of the house's; how many I'd opened, and whether this would be the one that's on the house.
+    pub commit: [u8; 32],
+    pub nth: u64,
+    pub first: bool,
+    pub price: Price,
+}
+
+impl Asked {
+    /// One of the store's goods asked for, as `v` shows it. (Nothing, if it isn't shown any price.)
+    pub fn of(good: Good, v: &StoreView, once: u64, mine: [u8; 32]) -> Option<Asked> {
+        let what = good.id();
+        let price = v.prices.iter().find(|p| p.0 == what)?.1;
+        Some(Asked { what, once, mine, commit: v.commit, nth: v.purse.opened, first: good.is_first(&v.purse), price })
+    }
+
+    /// The same, of what's shown now: the price has to be the one that was agreed to. (Whether it's on the house goes with that.)
+    pub fn again(&self, v: &StoreView) -> Option<Asked> {
+        let now = Asked::of(Good::from_id(&self.what)?, v, self.once, self.mine)?;
+        (now.price == self.price && now.first == self.first).then_some(now)
+    }
 }
 
 /// Something I've opened: what it was, the click it was opened by, how many I'd opened before it, what was in it, and the two seeds it came of.
@@ -466,9 +510,16 @@ pub struct Opened {
 }
 
 impl Opened {
-    /// Opened again: whether the house's seed is the one whose fingerprint I had (`commit`) before I bought it, and this is what comes of it and mine.
-    pub fn check(&self, commit: &[u8; 32]) -> Result<(), String> {
-        if crate::fair::commit(&self.house) != *commit {
+    /// Opened again, by what I asked for: whether it's that, the house's seed is the one whose fingerprint I had before I bought it, and this is what comes of it
+    /// and mine. (All of what goes into it was settled before the house had my seed, or it could try till it liked what came out.)
+    pub fn check(&self, asked: &Asked) -> Result<(), String> {
+        if self.mine != asked.mine || self.once != asked.once {
+            return Err("it wasn't opened with this Pyr's own seed".into());
+        }
+        if self.what != asked.what || self.first != asked.first || self.nth != asked.nth {
+            return Err("it isn't the one that was asked for".into());
+        }
+        if crate::fair::commit(&self.house) != asked.commit {
             return Err("the house's seed isn't the one it showed the fingerprint of".into());
         }
         let of = Good::from_id(&self.what).and_then(|g| g.opened_as(self.first)).ok_or("this Pyr doesn't know what was opened")?;
@@ -644,8 +695,16 @@ mod tests {
         let (house, mine) = (seed_from(11), seed_from(12));
         let commit = crate::fair::commit(&house);
         let mut o = Opened { what: "pack1".into(), once: 5, nth: 3, first: false, things: open(&PACKS[1], seed(&house, &mine, 3)), house, mine };
-        assert_eq!(o.check(&commit), Ok(()));
-        assert!(o.check(&crate::fair::commit(&seed_from(13))).is_err(), "another seed than it said");
+        let asked = Asked { what: "pack1".into(), once: 5, mine, commit, nth: 3, first: false, price: Price::Lux(200) };
+        assert_eq!(o.check(&asked), Ok(()));
+        assert!(o.check(&Asked { commit: crate::fair::commit(&seed_from(13)), ..asked.clone() }).is_err(), "another seed than it said");
+        // (A house that tried others till it liked one: another of them, another pack, another place in the row.)
+        for (n, what, first) in [(4, "pack1", false), (3, "pack0", false), (3, "pack1", true)] {
+            let of = Good::from_id(what).unwrap().opened_as(first).unwrap();
+            let other = Opened { what: what.into(), nth: n, first, things: open(of, seed(&house, &mine, n)), ..o.clone() };
+            assert!(other.check(&asked).is_err(), "{n} {what} {first}");
+        }
+        assert!(Opened { once: 6, ..o.clone() }.check(&asked).is_err());
         // (A look I had already came back as Lux: it's still what was in it.)
         let mut chest = Opened { what: "chest2".into(), things: open(&CHESTS[2], seed(&house, &mine, 3)), ..o.clone() };
         for t in &mut chest.things {
@@ -653,9 +712,9 @@ mod tests {
                 *back = 280;
             }
         }
-        assert_eq!(chest.check(&commit), Ok(()));
+        assert_eq!(chest.check(&Asked { what: "chest2".into(), ..asked.clone() }), Ok(()));
         o.things.swap(0, 1);
-        assert!(o.check(&commit).is_err(), "not what was in it");
+        assert!(o.check(&asked).is_err(), "not what was in it");
     }
 
     /// Anybody's first Ember Chest is on the house, whatever they've opened before it, and it's the one with a look in it for sure; from then on it's as it says
@@ -670,9 +729,10 @@ mod tests {
         assert_eq!(Good::Chest(1).opened_as(true), Some(&CHESTS[1]));
         let (house, mine) = (seed_from(21), seed_from(22));
         let it = |first: bool, of: &Case| Opened { what: "chest0".into(), once: 1, nth: 3, first, things: open(of, seed(&house, &mine, 3)), house, mine };
-        let commit = crate::fair::commit(&house);
-        assert_eq!((it(true, &FIRST).check(&commit), it(false, &CHESTS[0]).check(&commit)), (Ok(()), Ok(())));
-        assert!(it(true, &CHESTS[0]).check(&commit).is_err(), "not the one it said it was");
+        let asked = |first: bool| Asked { what: "chest0".into(), once: 1, mine, commit: crate::fair::commit(&house), nth: 3, first, price: Price::Lux(0) };
+        assert_eq!((it(true, &FIRST).check(&asked(true)), it(false, &CHESTS[0]).check(&asked(false))), (Ok(()), Ok(())));
+        assert!(it(true, &CHESTS[0]).check(&asked(true)).is_err(), "not the one it said it was");
+        assert!(it(false, &CHESTS[0]).check(&asked(true)).is_err(), "the free one was asked for");
         p.first = true;
         assert_eq!((ember.price_for(&p), ember.opened_as(ember.is_first(&p))), (Price::Lux(CHESTS[0].lux), Some(&CHESTS[0])));
     }
@@ -689,6 +749,31 @@ mod tests {
         let new = (0..N).filter(|n| open(&PACKS[0], seed(&seed_from(*n), &seed_from(9), *n)).iter().any(|t| matches!(t, Thing::Card { who, .. } if !have.contains(who.as_str())))).count();
         let (was, says) = (new as f64 / N as f64, somebody_new(&PACKS[0], 50));
         assert!((was - says).abs() < 4.5 * (says * (1.0 - says) / N as f64).sqrt(), "{was} of the time, and it says {says}");
+    }
+
+    /// Asked for again when things have moved on, it's asked for as they are now, but never at another price; and the first chest had meanwhile isn't free again.
+    #[test]
+    fn nothings_asked_for_at_another_price() {
+        let v = |lux: u64, purse: Purse, commit: u8| StoreView { prices: Good::all().map(|g| (g.id(), if g == Good::Chest(1) { Price::Lux(lux) } else { g.price_for(&purse) })).collect(), purse, commit: [commit; 32], ..Default::default() };
+        let asked = Asked::of(Good::Chest(1), &v(300, Purse { opened: 2, first: true, ..Default::default() }, 1), 9, [7; 32]).unwrap();
+        assert_eq!((asked.nth, asked.commit, asked.price), (2, [1; 32], Price::Lux(300)));
+        let now = asked.again(&v(300, Purse { opened: 3, first: true, ..Default::default() }, 2)).unwrap();
+        assert_eq!((now.nth, now.commit, now.once, now.mine), (3, [2; 32], 9, [7; 32]));
+        assert_eq!(asked.again(&v(350, Purse::default(), 2)), None);
+        let free = Asked::of(Good::Chest(0), &v(300, Purse::default(), 1), 1, [0; 32]).unwrap();
+        assert!(free.first && free.price == Price::Lux(0));
+        assert_eq!(free.again(&v(300, Purse { opened: 1, first: true, ..Default::default() }, 2)), None);
+    }
+
+    /// Whatever's in here that my Pyr goes by to write on a chest and to open it again, put together: a change to any of it is another edition, and that's to be
+    /// said ([`EDITION`]), or an older Pyr finds the house crooked. (Changed something? One more, and the number this says.)
+    #[test]
+    fn its_the_edition_it_says() {
+        use sha2::{Digest, Sha256};
+        let all = format!("{CHESTS:?}{FIRST:?}{PACKS:?}{WARES:?}{LUX:?}{CHIPS:?}{:?}", avatars::ALL.iter().map(|a| a.key).collect::<Vec<_>>());
+        let sum = Sha256::digest(all.as_bytes());
+        let sum: String = sum[..6].iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!((EDITION, sum.as_str()), (1, "@SUM@"));
     }
 
     /// Both seeds count, and so does which it is.

@@ -51,7 +51,7 @@ fn look_picker(ui: &mut egui::Ui, id: &str, item: &mut Option<String>) {
     let label = item.as_deref().and_then(pyr_poker::progress::cosmetic).map(|c| format!("{}: {}", kind_name(c.kind), c.name)).unwrap_or_else(|| "No look".into());
     egui::ComboBox::from_id_salt(id).selected_text(label).width(240.0).show_ui(ui, |ui| {
         ui.selectable_value(item, None, "No look");
-        let mut all: Vec<_> = COSMETICS.iter().filter(|c| !matches!(c.unlock, pyr_poker::progress::Unlock::Always)).collect();
+        let mut all: Vec<_> = COSMETICS.iter().filter(|c| !matches!(c.unlock, pyr_poker::progress::Unlock::Always | pyr_poker::progress::Unlock::Store)).collect();
         all.sort_by_key(|c| !matches!(c.unlock, pyr_poker::progress::Unlock::Prize));
         for c in all {
             let prize = matches!(c.unlock, pyr_poker::progress::Unlock::Prize);

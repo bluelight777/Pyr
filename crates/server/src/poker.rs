@@ -395,7 +395,8 @@ impl Poker {
     fn item_name(item: &Option<String>) -> Result<Option<&'static str>, String> {
         match item {
             None => Ok(None),
-            Some(id) => progress::cosmetic(id).map(|c| Some(c.name)).ok_or_else(|| "there's no such look".to_string()),
+            // (The store's own are the store's: they'd be had for nothing, and it isn't open yet.)
+            Some(id) => progress::cosmetic(id).filter(|c| !matches!(c.unlock, progress::Unlock::Store)).map(|c| Some(c.name)).ok_or_else(|| "there's no such look to give".to_string()),
         }
     }
 

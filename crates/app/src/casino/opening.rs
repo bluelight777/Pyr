@@ -120,11 +120,19 @@ pub struct Stage {
     t: f32,
     heard: Option<f32>,
     waited: f32,
+    /// How long it's been asked for, while it hasn't come.
+    pub waited_for: Duration,
 }
+
+/// "Another" is there this long before it can be pressed: whoever's clicking on through what was in this one doesn't mean to buy the next.
+const DEAF: f32 = 0.75;
+/// And one that hasn't come can be left after this long; it says why it's taking so long after that.
+const LEAVE: Duration = Duration::from_secs(2);
+const LONG: Duration = Duration::from_secs(9);
 
 impl Stage {
     pub fn new(good: Good, before: Purse) -> Stage {
-        Stage { good, up: Instant::now(), things: None, fair: Ok(()), before, film: None, tried: false, plan: Plan::new(good, &[]), t: 0.0, heard: None, waited: 0.0 }
+        Stage { good, up: Instant::now(), things: None, fair: Ok(()), before, film: None, tried: false, plan: Plan::new(good, &[]), t: 0.0, heard: None, waited: 0.0, waited_for: Duration::ZERO }
     }
 
     /// What's in it has come: the show can begin.
@@ -262,8 +270,9 @@ impl PyrApp {
         // On: with the film, while that's getting to the burst (it begins a moment after it's asked for); by itself where there's none.
         let dt = ctx.input(|i| i.stable_dt.min(0.1));
         if st.things.is_some() {
+            // (And not begun before its first picture's there: its sound's all of a piece, and was half a second ahead of the lid.)
             let film = st.film.as_ref().filter(|f| !f.failed());
-            let lags = film.is_some_and(|f| st.t < st.plan.burst && st.t + dt > f.at().unwrap_or(0.0) as f32 + 0.10);
+            let lags = film.is_some_and(|f| st.t < st.plan.burst && f.at().is_none_or(|at| st.t + dt > at as f32 + 0.10));
             if lags && st.waited < 2.5 {
                 st.waited += dt;
             } else {
@@ -272,7 +281,7 @@ impl PyrApp {
         }
         let (mut again, mut shut) = (false, false);
         let who = self.worn_by(s);
-        egui::Area::new(egui::Id::new("store-stage")).order(egui::Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
+        egui::Area::new(look::own(ctx, "store-stage")).order(egui::Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(whole);
             let page = ui.allocate_rect(whole, Sense::click());
             let p = ui.painter().clone();
@@ -303,7 +312,7 @@ impl PyrApp {
             if over < 1.0 && lux.is_none() {
                 if let Some((tex, _)) = sharp::tex(&p, art, (0, 1), before, (0.5, 0.5)) {
                     // (With no film it's lit from in it, and gone in that light: there's no picture of it open.)
-                    let k = if st.film.is_none() { 1.0 - 0.85 * opened } else { 1.0 };
+                    let k = 1.0 - 0.85 * opened;
                     on_black(&p, tex.id(), r, dim * (1.0 - over) * k);
                 }
             }
@@ -381,7 +390,7 @@ impl PyrApp {
                 let done = if lux.is_none() {
                     let n = super::store::in_lux(v, st.good);
                     let b = Rect::from_center_size(pos2(whole.center().x - 104.0, y), vec2(240.0, 50.0));
-                    again = price_button(ui, b, "again", "Another", n).clicked();
+                    again = price_button(ui, b, "again", "Another", n).clicked() && t - st.plan.over > DEAF;
                     Rect::from_center_size(pos2(whole.center().x + 136.0, y), vec2(200.0, 50.0))
                 } else {
                     Rect::from_center_size(pos2(whole.center().x, y), vec2(200.0, 50.0))
@@ -396,12 +405,22 @@ impl PyrApp {
                 }
             } else if st.things.is_some() && t > 0.6 {
                 p.text(pos2(whole.center().x, whole.bottom() - 26.0), Align2::CENTER_CENTER, "Click to go on", theme::font(15.0), look::QUIET);
+            } else if st.things.is_none() && st.waited_for > LONG {
+                let g = p.layout("The server hasn't answered yet. It's asked till it does, and what you've paid for is kept: click to leave this, and it's here again when it's come.".into(), theme::font(15.0), look::QUIET, (whole.width() - 60.0).min(560.0));
+                p.galley(pos2(whole.center().x - g.size().x / 2.0, whole.bottom() - 26.0 - g.size().y), g, look::QUIET);
             }
             // A click, Space or Enter: on to the next of it; Escape, out of it when it's over.
-            let (go, out) = ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Space) | i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
-            if st.over() {
+            // (Not one that's for something else: a dialog of Pyr's over it, or what's being written.)
+            let (go, out) = if super::keys::elsewhere(ctx) {
+                (false, false)
+            } else {
+                ui.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, egui::Key::Space) | i.consume_key(egui::Modifiers::NONE, egui::Key::Enter), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)))
+            };
+            if st.things.is_none() {
+                shut |= st.waited_for > LEAVE && (page.clicked() || out);
+            } else if st.over() {
                 shut |= out || go;
-            } else if st.things.is_some() && (page.clicked() || go || out) {
+            } else if page.clicked() || go || out {
                 // (Its film with it, if the lid was still shut.)
                 if st.t < st.plan.burst
                     && let Some(f) = &st.film
@@ -410,10 +429,17 @@ impl PyrApp {
                 }
                 st.t = st.plan.next(st.t);
             }
-            ctx.request_repaint();
+            // (Every frame while it's being opened; then as the rest of the casino, or not at all with nothing to move.)
+            if st.things.is_some() && st.t < st.plan.over + DEAF + 0.3 || st.up.elapsed() < Duration::from_millis(400) {
+                ctx.request_repaint();
+            } else if self.ui.anim_on {
+                ctx.request_repaint_after(super::pace::PACE);
+            } else if st.things.is_none() {
+                ctx.request_repaint_after(Duration::from_millis(400));
+            }
         });
         // Its sounds, each as its moment comes.
-        if st.things.is_some() {
+        if st.things.is_some() && st.t > 0.0 {
             let rare: Vec<Rarity> = st.things.iter().flatten().map(|t| t.0.rarity()).collect();
             let from = st.heard.unwrap_or(-1.0);
             for (_, cue) in st.plan.sounds(st.good, &rare).into_iter().filter(|(at, _)| *at > from && *at <= st.t) {
@@ -422,7 +448,9 @@ impl PyrApp {
             st.heard = Some(st.t);
         }
         let good = st.good;
-        if !shut {
+        if shut {
+            self.poker.casino.store.stage_shut(Instant::now());
+        } else {
             self.poker.casino.store.stage = Some(st);
         }
         if again {

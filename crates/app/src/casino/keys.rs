@@ -310,7 +310,7 @@ fn window_open(ctx: &egui::Context) -> bool {
 }
 
 /// Whether a key is anything but a move just now: the Keys window's open, something's being written, or a dialog's up.
-fn elsewhere(ctx: &egui::Context) -> bool {
+pub(super) fn elsewhere(ctx: &egui::Context) -> bool {
     window_open(ctx) || ctx.wants_keyboard_input() || ctx.memory(|m| m.top_modal_layer()).is_some()
 }
 

@@ -17,7 +17,7 @@ use pyr_poker::net::{RecordView, ToServer};
 use pyr_poker::progress::{self, Kind};
 use pyr_poker::store::{self, CHIPS, Case, Finish, Good, LUX, May, Price, Rarity, StoreView, WARES, Ware};
 
-use super::lobby::{GAP, SIDE, fitted, part_head};
+use super::lobby::{self, GAP, SIDE, fitted, part_head};
 use super::look::{self, Metal, ROUND};
 use super::news::{Kind as Told, News};
 use super::pages::{room, side_by_side};
@@ -116,12 +116,16 @@ pub fn only_play(store: bool) -> &'static str {
 /// What the store's page keeps between frames.
 #[derive(Default)]
 pub struct StoreUi {
-    /// Whether there's a store for me on the server whose casino this is.
+    /// Whether there's a store for me on the server whose casino this is, and which that is (by its key).
     pub here: bool,
+    of: String,
     /// When it was last asked how it stands.
     asked: Option<Instant>,
-    /// Bought, and not come yet: the click, what it was, and since when.
-    pub(super) coming: Option<(u64, Good, Instant)>,
+    /// Bought, and not come yet.
+    coming: Option<Coming>,
+    /// What was pressed last to have it, and when: a double click isn't two. And what's pressed till then isn't meant for what's under it (a stage just shut).
+    pressed: Option<(Good, Instant)>,
+    deaf_till: Option<Instant>,
     /// What's being opened.
     pub(super) stage: Option<super::opening::Stage>,
     /// All that may be in one of them; a look being looked at; what I hadn't the Lux for.
@@ -136,10 +140,46 @@ pub struct StoreUi {
     shown: Option<f64>,
 }
 
+/// Something bought that hasn't come yet: the click, what it is, what I had before it, and since when.
+struct Coming {
+    once: u64,
+    good: Good,
+    before: store::Purse,
+    since: Instant,
+}
+
+/// The same thing pressed again this soon after is a double click.
+const TWICE: Duration = Duration::from_millis(600);
+/// And this soon after a stage's shut, whatever's pressed was meant for that.
+const SHUT: Duration = Duration::from_millis(350);
+
 impl StoreUi {
     /// Whether something's being opened: nothing else comes up over that.
     pub fn opening(&self) -> bool {
         self.stage.is_some()
+    }
+
+    /// The casino this is over now (`key`), and whether there's a store for me in it. Nothing of another's goes along: a chest left open there lay over this one's
+    /// page, or hid all the news where there's no store, and "Another" was bought here.
+    pub fn at(&mut self, key: &str, here: bool) {
+        if self.of != key {
+            *self = StoreUi { of: key.to_string(), ..StoreUi::default() };
+        }
+        self.here = here;
+    }
+
+    /// Whether a click on `g` is one to be heard: not the second of two, nor one that was on its way as a stage was shut.
+    fn heard(&mut self, g: Good, now: Instant) -> bool {
+        if self.deaf_till.is_some_and(|t| now < t) || self.pressed.is_some_and(|(p, at)| p == g && now.duration_since(at) < TWICE) {
+            return false;
+        }
+        self.pressed = Some((g, now));
+        true
+    }
+
+    /// The stage has been shut.
+    pub(super) fn stage_shut(&mut self, now: Instant) {
+        self.deaf_till = Some(now + SHUT);
     }
 }
 
@@ -161,7 +201,8 @@ fn dollars(cents: u64) -> String {
 /// How much more Lux a dollar brings in this bundle than in the smallest, in hundredths of it.
 fn more_for_it(i: usize) -> u64 {
     let each = |i: usize| LUX[i].1 as f64 / LUX[i].2 as f64;
-    ((each(i) / each(0) - 1.0) * 100.0).round() as u64
+    // (Never said to be more than it is. A hair over, for what a float makes of an even tenth.)
+    ((each(i) / each(0) - 1.0) * 100.0 + 1e-6).floor() as u64
 }
 
 /// The smallest bundle of Lux that covers what I'm short of (the biggest, if none does).
@@ -408,7 +449,7 @@ fn kind_does(k: Kind) -> &'static str {
     match k {
         Kind::Fire => "Burns round you when you're all in, for the whole table to see",
         Kind::Light => "Comes up behind you when you win a hand, for the whole table to see",
-        Kind::Frame => "Round you at every table, for everybody to see",
+        Kind::Frame => "Round you at every poker table, for everybody to see",
         Kind::CardBack => "On the back of your cards, for everybody to see",
         Kind::Chips => "Every chip in the casino, as you see it",
         Kind::Felt => "Every poker table you sit at, as you see it",
@@ -547,8 +588,9 @@ impl PyrApp {
             let x = r.left() + 28.0;
             p.text(pos2(x, r.top() + 30.0), Align2::LEFT_CENTER, "PYR CASINO STORE", theme::display_font("bebas", 18.0), mix(VIOLET, Color32::WHITE, 0.45));
             look::metal(&p, pos2(x, r.top() + 72.0), Align2::LEFT_CENTER, "THE VAULT", theme::display_font("anton", 50.0), &look::GOLD, 0.8, look::gleam(t, 7.0, 0.0));
-            let g = p.layout("Chests, cards of everyone in Emberwick, and looks to be seen in.\nNothing in here helps anybody win.".into(), theme::font(16.0), col::TEXT, (r.width() * 0.42).max(260.0));
-            p.galley(pos2(x, r.top() + 108.0), g, col::TEXT);
+            // (As wide as it is, wherever there's room; and never over what I have, under it.)
+            let g = lobby::whole(&p, &VAULT, theme::font(16.0), col::TEXT, vault_words(r.width()), 2);
+            p.galley(pos2(x, r.top() + 106.0), g, col::TEXT);
             // What I have.
             let y = r.bottom() - 92.0;
             star(&p, pos2(x + 17.0, y), 19.0 + 0.8 * (t * 1.7).sin() as f32);
@@ -862,7 +904,7 @@ impl PyrApp {
     /// Has it, if I've the Lux; or says what's short.
     pub(super) fn have(&mut self, s: &ServerView, v: &StoreView, g: Good) {
         let st = &mut self.poker.casino.store;
-        if st.coming.is_some() {
+        if st.coming.is_some() || !st.heard(g, Instant::now()) {
             return;
         }
         if let Price::Lux(n) = price(v, g)
@@ -872,9 +914,9 @@ impl PyrApp {
             self.poker.casino.sound_in(0.0, Cue::Check, 0.0, 0.5);
             return;
         }
-        let once = self.engine.store_buy(&s.key, g.id());
+        let once = self.engine.store_buy(&s.key, g, v);
         let st = &mut self.poker.casino.store;
-        st.coming = Some((once, g, Instant::now()));
+        st.coming = Some(Coming { once, good: g, before: v.purse.clone(), since: Instant::now() });
         (st.odds, st.short) = (None, None);
         if g.opened().is_some() || matches!(g, Good::Lux(_)) {
             st.stage = Some(super::opening::Stage::new(g, v.purse.clone()));
@@ -883,40 +925,45 @@ impl PyrApp {
 
     /// What's been asked for, come: each frame the store's open.
     fn store_comes(&mut self, s: &ServerView) {
-        let Some((once, g, since)) = self.poker.casino.store.coming else { return };
+        // (Its answer first, whenever it was: what's paid for is shown. It's waited for as long as it takes, the engine asks till it's known; the stage can be left
+        // meanwhile, and is there again when it's come.)
         let st = &mut self.poker.casino.store;
-        if s.poker.store_no == Some(once) || since.elapsed() > Duration::from_secs(15) {
+        let Some(coming) = &st.coming else { return };
+        let (once, g) = (coming.once, coming.good);
+        if s.poker.store_no.contains(&once) {
             // (Why not: the house says it, `poker_page_inner`.)
             (st.coming, st.stage) = (None, None);
             st.asked = None;
             return;
         }
-        if g.opened().is_some() {
-            if let Some(o) = s.poker.store_opened.as_ref().filter(|o| o.it.once == once) {
-                st.coming = None;
-                if let Some(stage) = &mut st.stage {
-                    stage.has_come(o.it.things.clone(), o.fair.clone());
-                }
+        let opened = s.poker.store_opened.iter().find(|o| o.it.once == once);
+        if g.opened().is_some() && opened.is_none() || !s.poker.store.as_ref().is_some_and(|v| v.purse.has_had(once)) {
+            if let Some(stage) = &mut st.stage {
+                stage.waited_for = coming.since.elapsed();
             }
             return;
         }
-        if !s.poker.store.as_ref().is_some_and(|v| v.purse.has_had(once)) {
-            return;
-        }
-        st.coming = None;
+        let Some(coming) = st.coming.take() else { return };
+        let mut there = |things: Vec<store::Thing>, fair: Result<(), String>| st.stage.get_or_insert_with(|| super::opening::Stage::new(g, coming.before)).has_come(things, fair);
         match g {
-            Good::Lux(_) => {
-                if let Some(stage) = &mut st.stage {
-                    stage.has_come(Vec::new(), Ok(()));
+            Good::Chest(_) | Good::Pack(_) => {
+                if let Some(o) = opened {
+                    there(o.it.things.clone(), o.fair.clone());
                 }
             }
+            Good::Lux(_) => there(Vec::new(), Ok(())),
             Good::Chips(i) => {
                 self.poker.news.tell(News::new(Told::Gift, "From the store", heap(CHIPS[i].0, "chips")).paid(CHIPS[i].1, "chips"), Duration::ZERO);
                 self.poker.casino.sound_in(0.0, Cue::Pot, 0.0, 0.9);
             }
             Good::Look(_) => self.poker.casino.sound_in(0.0, Cue::Earned, 0.0, 0.9),
-            _ => {}
         }
+    }
+
+    /// Whether the store's own windows are what's on this page: not over a table, a tournament or a game (one that opened by itself, say, with the album up: it
+    /// lay over the whole of it, with my time running out). They're there again back in the lobby.
+    pub(crate) fn store_shows(&self) -> bool {
+        self.poker.table.is_none() && self.poker.tourney.is_none() && self.poker.casino.game.is_none()
     }
 
     // ---- Over the page ----
@@ -924,6 +971,9 @@ impl PyrApp {
     /// What's over the casino's page, if anything of the store's is.
     pub(crate) fn store_windows(&mut self, ctx: &egui::Context, s: &ServerView, whole: Rect) {
         self.store_comes(s);
+        if !self.store_shows() {
+            return;
+        }
         let Some(v) = s.poker.store.clone() else { return };
         if self.poker.casino.store.stage.is_some() {
             self.opening_stage(ctx, s, &v, whole);
@@ -932,6 +982,10 @@ impl PyrApp {
         // (Somebody out of the album being looked at, head to toe: that's over it.)
         if self.poker.casino.store.album.is_some() && self.poker.cast.one.is_none() {
             self.album_window(ctx, s, &v, whole);
+        }
+        // (Esc is for what's on top: that's what I'm short of, over what I wanted.)
+        if self.poker.casino.store.short.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.poker.casino.store.short = None;
         }
         self.odds_window(ctx, s, &v, whole);
         self.look_window(ctx, s, &v, whole);
@@ -949,9 +1003,14 @@ impl PyrApp {
         let open = look::window(ctx, whole, "store-odds", size, &of.name.to_uppercase(), of.sure, |ui, r| {
             let p = ui.painter().clone();
             p.text(r.right_top() + vec2(0.0, -4.0), Align2::RIGHT_CENTER, "At least one in it", theme::font(13.5), look::FAINT);
-            let mut y = r.top() + 24.0;
+            let back = |r: Rarity| chips_text(r.back());
+            let words = format!("A look you have already comes back as Lux: {} for a Rare one, {} for an Epic, {} for a Legendary. What's in it comes of two seeds, the house's and your Pyr's own, and your Pyr opens it again itself to check.", back(Rarity::Rare), back(Rarity::Epic), back(Rarity::Legendary));
+            let words = p.layout(words, theme::font(14.5), look::QUIET, r.width());
+            // (On a low page the rows are closer together: what's under them has to be read too.)
+            let each = odds_row(r.height(), words.size().y, all.len());
+            let mut y = r.top() + 8.0 + each / 2.0;
             for (i, (may, k)) in all.iter().enumerate() {
-                let row = Rect::from_min_max(pos2(r.left(), y - 16.0), pos2(r.right(), y + 16.0));
+                let row = Rect::from_min_max(pos2(r.left(), y - each / 2.0 + 1.0), pos2(r.right(), y + each / 2.0 - 1.0));
                 if i % 2 == 0 {
                     p.rect_filled(row, CornerRadius::same(8), Color32::from_white_alpha(8));
                 }
@@ -959,12 +1018,9 @@ impl PyrApp {
                 p.circle_filled(pos2(row.left() + 16.0, y), 5.0, light);
                 p.text(pos2(row.left() + 32.0, y), Align2::LEFT_CENTER, words, theme::font(16.0), mix(light, Color32::WHITE, 0.45));
                 p.text(pos2(row.right() - 14.0, y), Align2::RIGHT_CENTER, chance(*k), theme::bold_font(16.0), look::SAID);
-                y += 34.0;
+                y += each;
             }
-            let back = |r: Rarity| chips_text(r.back());
-            let words = format!("A look you have already comes back as Lux: {} for a Rare one, {} for an Epic, {} for a Legendary. What's in it comes of two seeds, the house's and your Pyr's own, and your Pyr opens it again itself to check.", back(Rarity::Rare), back(Rarity::Epic), back(Rarity::Legendary));
-            let words = p.layout(words, theme::font(14.5), look::QUIET, r.width());
-            p.galley(pos2(r.left(), y - 6.0), words, look::QUIET);
+            p.galley(pos2(r.left(), y - each / 2.0 + 10.0), words, look::QUIET);
             buy = price_button(ui, Rect::from_min_max(pos2(r.center().x - 120.0, r.bottom() - 48.0), pos2(r.center().x + 120.0, r.bottom())), "from odds", "Open", in_lux(v, g)).clicked();
         });
         if !open {
@@ -983,7 +1039,7 @@ impl PyrApp {
         let have = me.as_ref().is_some_and(|m| m.unlocked.iter().any(|u| u == ware.id));
         let on = me.as_ref().is_some_and(|m| super::pages::wearing(m, c.kind) == ware.id);
         let who = self.worn_by(s);
-        let (mut buy, mut wear) = (false, false);
+        let (mut buy, mut wear, anim) = (false, false, self.ui.anim_on);
         let open = look::window(ctx, whole, "store-look", vec2(600.0, 560.0), &c.name.to_uppercase(), &format!("{} {}", ware.rarity.name(), kind_name(c.kind).to_lowercase()), |ui, r| {
             let p = ui.painter().clone();
             let (t, colour) = (ui.input(|i| i.time) as f32, tint(ware.rarity));
@@ -1004,7 +1060,10 @@ impl PyrApp {
             } else {
                 buy = price_button(ui, b, "look", "Get it", in_lux(v, Good::Look(ware))).clicked();
             }
-            ui.ctx().request_repaint_after(Duration::from_millis(16));
+            // (Only while there's something that moves: a fire, a light, a ring that isn't still.)
+            if anim {
+                ui.ctx().request_repaint_after(super::pace::PACE);
+            }
         });
         if !open {
             self.poker.casino.store.look = None;
@@ -1057,6 +1116,23 @@ impl PyrApp {
     }
 }
 
+/// What the vault says it is, in two lines: the longest of these there's room for.
+const VAULT: [&str; 3] = [
+    "Chests, cards of everyone in Emberwick, and looks to be seen in.\nNo look and no card in here helps anybody win.",
+    "Chests, cards, and looks to be seen in.\nNo look and no card in here helps anybody win.",
+    "Chests, cards and looks.\nNone of them helps anybody win.",
+];
+
+/// How wide the words at the top of the vault may be, in one that's `w` wide: all of a line where there's room, and else what there is.
+fn vault_words(w: f32) -> f32 {
+    (w * 0.44).max(520.0).min(w - 56.0)
+}
+
+/// How high each of `n` rows of what may be in one is, in a window with `h` for them, the `words` under them and the button.
+fn odds_row(h: f32, words: f32, n: usize) -> f32 {
+    ((h - 8.0 - 10.0 - words - 14.0 - 48.0) / n.max(1) as f32).clamp(21.0, 34.0)
+}
+
 /// "Something new": a small light at the corner of what opens it.
 fn fresh(p: &Painter, at: Pos2) {
     p.circle_filled(at + vec2(-3.0, 3.0), 8.0, Color32::from_rgb(20, 12, 14));
@@ -1083,6 +1159,57 @@ mod tests {
         // (Nothing's said to be sure that's only nearly so.)
         assert_eq!([0.9949, 0.9953, 0.999_62, 0.999_99].map(chance), ["99%", "99.5%", "99.9%", "99.9%"]);
         assert_eq!(may_words(May::Look(Rarity::Epic)).0, "An Epic look");
+    }
+
+    /// A second click on the same thing right after the first is the same one, and nothing's bought by a click that was meant for a stage that's just shut; and
+    /// what's open on one server isn't on another.
+    #[test]
+    fn a_double_click_buys_one() {
+        let mut st = StoreUi::default();
+        st.at("a", true);
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        assert!(st.heard(Good::Chest(1), t) && !st.heard(Good::Chest(1), t + ms(250)));
+        assert!(st.heard(Good::Chest(2), t + ms(300)), "another thing's another click");
+        assert!(st.heard(Good::Chest(2), t + ms(1_200)));
+        st.stage_shut(t + ms(3_000));
+        assert!(!st.heard(Good::Chips(0), t + ms(3_200)) && st.heard(Good::Chips(0), t + ms(3_400)));
+        st.stage = Some(super::super::opening::Stage::new(Good::Chest(0), Default::default()));
+        st.at("a", true);
+        assert!(st.opening() && st.here);
+        st.at("b", false);
+        assert!(!st.opening() && !st.here && st.of == "b");
+    }
+
+    /// The words at the top of the vault are over in two lines, on any page there is room for a store on; and all of what may be in a chest can be read on a low
+    /// one, with what's under it clear of the button.
+    #[test]
+    fn theres_room_for_the_words() {
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        let _ = ctx.run(Default::default(), |ctx| {
+            let p = ctx.layer_painter(egui::LayerId::background());
+            for w in (364..1_700).step_by(12).map(|w| w as f32) {
+                let g = lobby::whole(&p, &VAULT, theme::font(16.0), col::TEXT, vault_words(w), 2);
+                assert!(g.rows.len() == 2 && g.size().x <= w - 56.0 && g.size().y < 46.0, "{w}: {:?} in {}", g.size(), g.rows.len());
+            }
+        });
+        for (h, words) in [(266.0f32, 60.0f32), (300.0, 60.0), (380.0, 60.0), (470.0, 40.0)] {
+            let each = odds_row(h, words, 7);
+            assert!((21.0..=34.0).contains(&each));
+            if each > 21.0 {
+                assert!(8.0 + 7.0 * each + 10.0 + words + 48.0 <= h, "{h}: {each}");
+            }
+        }
+    }
+
+    /// A tenth more is a tenth more.
+    #[test]
+    fn more_lux_is_as_much_more_as_it_says() {
+        assert_eq!([0, 1, 2].map(more_for_it), [0, 10, 20]);
+        for (i, l) in LUX.iter().enumerate() {
+            assert!(l.1 * LUX[0].2 * 100 >= LUX[0].1 * l.2 * (100 + more_for_it(i)), "{}", l.0);
+        }
     }
 
     /// What there's so much of is said as anybody'd say it.

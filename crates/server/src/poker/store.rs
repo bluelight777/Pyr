@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use pyr_poker::fair::commit;
 use pyr_poker::net::{ToApp, ToServer};
-use pyr_poker::store::{self, CHIPS, Good, LUX, Opened, Price, StoreView};
+use pyr_poker::store::{self, CHIPS, Good, LUX, Opened, Price, Purse, StoreView};
 
 use super::{Poker, State, progress_chips};
 use crate::hub::Hub;
@@ -29,9 +29,9 @@ impl StoreState {
 }
 
 impl Poker {
-    /// Who's served in it: while it's a test, the server's owner.
+    /// Who's served in it: while it's a test, the casino's owner alone, at home. (Not every server's: anybody can start one, and there's Lux for nothing in here.)
     pub fn in_the_store(hub: &Hub, uid: &str) -> bool {
-        Self::is_owner(hub, uid)
+        Self::is_home(hub) && Self::is_owner(hub, uid)
     }
 
     pub(super) fn store_req(&self, hub: &Hub, st: &mut State, uid: &str, msg: ToServer) -> Result<Option<ToApp>, String> {
@@ -39,14 +39,24 @@ impl Poker {
             return Err("the store isn't open yet".into());
         }
         let (mut rec, held) = hub.db.poker_record(uid);
-        let mut opened = None;
+        let (mut opened, mut stale) = (None, None);
         match msg {
-            ToServer::StoreBuy { what, once, seed: mine } if !rec.store.has_had(once) => {
+            // (A click that's been seen to: what was opened with it once more, for whoever's never heard. Nothing's paid.)
+            ToServer::StoreBuy { once, .. } if rec.store.has_had(once) => opened = rec.store.last.clone().filter(|o| o.once == once),
+            ToServer::StoreBuy { edition, .. } if edition != store::EDITION => {
+                return Err(if edition < store::EDITION { "there's more in the store than this Pyr knows: update Pyr, and it's yours to open".into() } else { "this server's store is an older one than your Pyr's: it has to be updated first".into() });
+            }
+            ToServer::StoreBuy { what, once, seed: mine, commit: shown, price, .. } => {
                 let good = Good::from_id(&what).ok_or("the store doesn't have that")?;
                 if matches!(good, Good::Look(w) if rec.gifts.contains(w.id)) {
                     return Err("you have that already".into());
                 }
-                let lux = match good.price_for(&rec.store) {
+                let price_now = good.price_for(&rec.store);
+                if shown != commit(&st.store.seed(uid)) || price != price_now {
+                    // (It isn't as it was shown any more: nothing's sold, and here's how it is.)
+                    stale = Some(once);
+                } else {
+                let lux = match price_now {
                     // (For money: a test. Nothing's charged, by anybody, anywhere.)
                     Price::Cents(_) => 0,
                     Price::Lux(n) if rec.store.lux < n => return Err(format!("that's {} Lux, and you have {}", progress_chips(n), progress_chips(rec.store.lux))),
@@ -55,7 +65,10 @@ impl Poker {
                 rec.store.lux -= lux;
                 match good {
                     Good::Lux(i) => rec.store.lux = rec.store.lux.saturating_add(LUX[i].1),
-                    Good::Chips(i) => rec.chips = rec.chips.saturating_add(CHIPS[i].1),
+                    Good::Chips(i) => {
+                        rec.chips = rec.chips.saturating_add(CHIPS[i].1);
+                        rec.store.chips = rec.store.chips.saturating_add(CHIPS[i].1);
+                    }
                     Good::Look(w) => {
                         rec.gifts.insert(w.id.to_string());
                     }
@@ -68,13 +81,16 @@ impl Poker {
                         let gifts = &mut rec.gifts;
                         let (chips, things) = store::give(&mut rec.store, &mut |id| !gifts.insert(id.to_string()), things);
                         rec.chips = rec.chips.saturating_add(chips);
+                        rec.store.chips = rec.store.chips.saturating_add(chips);
                         // (It's been shown: the next one has another.)
                         st.store.seeds.insert(uid.to_string(), secret());
                         opened = Some(Opened { what: what.clone(), once, nth, first, things, house, mine });
+                        rec.store.last = opened.clone();
                     }
                 }
                 rec.store.note(what, lux, pyr_proto::now_ms(), once);
                 hub.db.set_poker_record(uid, &rec, held).map_err(|e| e.to_string())?;
+                }
             }
             ToServer::StoreFour { who, finish } => {
                 rec.store.four_of_a_kind(&who, finish)?;
@@ -88,7 +104,8 @@ impl Poker {
         }
         let me = Self::view(hub, uid, &rec, st.held(uid));
         let prices = Good::all().map(|g| (g.id(), g.price_for(&rec.store))).collect();
-        let view = StoreView { purse: rec.store, prices, commit: commit(&st.store.seed(uid)), opened };
+        // (What was opened last is told when it's asked for, not every time.)
+        let view = StoreView { purse: Purse { last: None, ..rec.store }, prices, commit: commit(&st.store.seed(uid)), opened, stale };
         hub.send_poker(uid, ToApp::Record { me, gains: None });
         Ok(Some(ToApp::Store { view }))
     }
@@ -99,12 +116,20 @@ mod tests {
     use super::*;
     use crate::db::Db;
     use pyr_poker::fair::seed_from;
-    use pyr_poker::store::{CHESTS, Finish, Rarity, Thing};
+    use pyr_poker::store::{Asked, CHESTS, EDITION, Finish, Rarity, Thing};
     use pyr_proto::control::Role;
 
     fn hub() -> std::sync::Arc<Hub> {
         let dir = std::env::temp_dir().join(format!("pyr-store-test-{}", std::process::id()));
         Hub::new(Db::open_in_memory().unwrap(), [0; 32], "127.0.0.1".into(), 1, dir)
+    }
+
+    /// The casino's home, and its owner in it.
+    fn home() -> std::sync::Arc<Hub> {
+        let hub = hub();
+        let _ = hub.poker.home_for_tests.set(hub.fingerprint);
+        hub.db.insert_user("blue", "Blue", Role::Owner).unwrap();
+        hub
     }
 
     fn ask(hub: &Hub, uid: &str, msg: ToServer) -> Result<StoreView, String> {
@@ -114,47 +139,60 @@ mod tests {
         }
     }
 
-    fn buy(hub: &Hub, what: &str, once: u64) -> Result<StoreView, String> {
-        ask(hub, "blue", ToServer::StoreBuy { what: what.into(), once, seed: seed_from(once) })
+    /// One of its goods asked for as `v` shows it.
+    fn asked(v: &StoreView, what: &str, once: u64) -> Asked {
+        Asked::of(Good::from_id(what).unwrap(), v, once, seed_from(once)).unwrap()
     }
 
-    /// The owner's served, and nobody else; what's bought is paid for once however often it's asked for, what's too dear isn't sold, and what comes out of a chest
-    /// is what its two seeds say, the house's the one whose fingerprint was shown before.
+    fn click(a: &Asked) -> ToServer {
+        ToServer::StoreBuy { what: a.what.clone(), once: a.once, seed: a.mine, commit: a.commit, price: a.price, edition: EDITION }
+    }
+
+    /// Looked at, and bought.
+    fn buy(hub: &Hub, what: &str, once: u64) -> Result<StoreView, String> {
+        let v = ask(hub, "blue", ToServer::Store)?;
+        ask(hub, "blue", click(&asked(&v, what, once)))
+    }
+
+    /// What's bought is paid for once, what's too dear isn't sold, and what comes out of a chest is what its two seeds say, the house's the one whose fingerprint
+    /// was shown before.
     #[test]
     fn whats_bought_is_paid_for_once_and_checks_out() {
-        let hub = hub();
-        hub.db.insert_user("blue", "Blue", Role::Owner).unwrap();
-        assert!(ask(&hub, "gonz", ToServer::Store).is_err() && ask(&hub, "gonz", ToServer::StoreBuy { what: "lux0".into(), once: 1, seed: [0; 32] }).is_err());
+        let hub = home();
         let first = ask(&hub, "blue", ToServer::Store).unwrap();
         assert_eq!((first.purse.lux, first.prices.len()), (0, Good::all().count()));
         // The first chest's on the house, and it's the first alone.
         assert_eq!(first.prices.iter().find(|p| p.0 == "chest0").unwrap().1, Price::Lux(0));
-        let gift = buy(&hub, "chest0", 10).unwrap();
+        let a = asked(&first, "chest0", 10);
+        let gift = ask(&hub, "blue", click(&a)).unwrap();
         let o = gift.opened.as_ref().unwrap();
-        o.check(&first.commit).unwrap();
+        o.check(&a).unwrap();
         // (And there's a look in it, for sure.)
         assert!(o.first && gift.purse.first && o.things.iter().any(|t| matches!(t, Thing::Look { .. }) && t.rarity() >= Rarity::Rare));
         assert_eq!(gift.prices.iter().find(|p| p.0 == "chest0").unwrap().1, Price::Lux(100));
+        // (What came back in it for a look I had, there were none: there's nothing to buy another with.)
         assert!(buy(&hub, "chest0", 1).unwrap_err().contains("100 Lux"));
         // (What was in it's put aside: what follows counts from here.)
         let start = hub.db.poker_record("blue").0.chips;
-        assert!(buy(&hub, "chest7", 2).is_err());
+        let had = gift.purse.chips;
+        assert!(ask(&hub, "blue", ToServer::StoreBuy { what: "chest7".into(), once: 2, seed: [0; 32], commit: gift.commit, price: Price::Lux(0), edition: EDITION }).is_err());
         // Lux, for nothing; the same click again, for nothing more.
         assert_eq!(buy(&hub, "lux1", 3).unwrap().purse.lux, LUX[1].1);
         assert_eq!(buy(&hub, "lux1", 3).unwrap().purse.lux, LUX[1].1);
         // A chest: what's in it is what it says, and mine.
         let before = buy(&hub, "lux2", 4).unwrap();
-        let after = buy(&hub, "chest1", 5).unwrap();
+        let a = asked(&before, "chest1", 5);
+        let after = ask(&hub, "blue", click(&a)).unwrap();
         let o = after.opened.clone().unwrap();
         assert_eq!((o.nth, o.things.len(), o.mine), (1, CHESTS[1].things(), seed_from(5)));
-        o.check(&before.commit).unwrap();
-        assert!(o.check(&after.commit).is_err() && after.commit != before.commit);
+        o.check(&a).unwrap();
+        assert!(o.check(&asked(&after, "chest1", 5)).is_err() && after.commit != before.commit);
         // (A look that was in the first one too comes back as Lux.)
         let back: u64 = o.things.iter().map(|t| if let Thing::Look { back, .. } = t { *back } else { 0 }).sum();
         assert_eq!(after.purse.lux, before.purse.lux - CHESTS[1].lux + back);
         let (rec, _) = hub.db.poker_record("blue");
         let chips: u64 = o.things.iter().map(|t| if let Thing::Chips(n) = t { *n } else { 0 }).sum();
-        assert_eq!(rec.chips, start + chips);
+        assert_eq!((rec.chips, rec.store.chips), (start + chips, had + chips));
         for t in &o.things {
             match t {
                 Thing::Card { who, finish } => assert!(rec.store.cards_of(who)[*finish as usize] > 0),
@@ -162,25 +200,98 @@ mod tests {
                 Thing::Chips(_) => {}
             }
         }
-        // Sent twice: nothing's opened again.
-        let again = buy(&hub, "chest1", 5).unwrap();
-        assert!(again.opened.is_none() && again.purse == after.purse);
         // A look by itself, once.
         let look = store::WARES.iter().find(|w| !rec.gifts.contains(w.id) && w.rarity.price() < after.purse.lux).unwrap();
         assert_eq!(buy(&hub, look.id, 6).unwrap().purse.lux, after.purse.lux - look.rarity.price());
         assert!(buy(&hub, look.id, 7).unwrap_err().contains("already"));
         hub.poker.handle(&hub, "blue", false, ToServer::Equip { id: look.id.into() }).unwrap();
-        // And a heap of chips.
-        let had = hub.db.poker_record("blue").0.chips;
+        // And a heap of chips: what's had from here is counted, to be taken back when it's wiped.
+        let had = hub.db.poker_record("blue").0;
         buy(&hub, "chips0", 8).unwrap();
-        assert_eq!(hub.db.poker_record("blue").0.chips, had + CHIPS[0].1);
+        let rec = hub.db.poker_record("blue").0;
+        assert_eq!((rec.chips, rec.store.chips), (had.chips + CHIPS[0].1, had.store.chips + CHIPS[0].1));
+    }
+
+    /// The answer to a click may go with the connection. Asked for once more with the same one, it's what was opened then, as it was, and nothing's paid again;
+    /// after the server's been started again too.
+    #[test]
+    fn a_lost_answer_is_given_again() {
+        let hub = home();
+        buy(&hub, "lux2", 1).unwrap();
+        let v = ask(&hub, "blue", ToServer::Store).unwrap();
+        let a = asked(&v, "chest2", 2);
+        let was = ask(&hub, "blue", click(&a)).unwrap();
+        hub.poker.state.lock().store = StoreState::default();
+        let again = ask(&hub, "blue", click(&a)).unwrap();
+        assert_eq!((again.opened.as_ref(), &again.purse, again.stale), (was.opened.as_ref(), &was.purse, None));
+        again.opened.unwrap().check(&a).unwrap();
+        // (It isn't told every time, only to whoever asks with that click.)
+        let now = ask(&hub, "blue", ToServer::Store).unwrap();
+        assert!(now.opened.is_none() && now.purse.last.is_none() && hub.db.poker_record("blue").0.store.last.is_some());
+        // One that opened nothing has nothing to tell but that it's been.
+        let lux = ask(&hub, "blue", ToServer::StoreBuy { what: "lux2".into(), once: 1, seed: [0; 32], commit: [0; 32], price: Price::Lux(0), edition: EDITION }).unwrap();
+        assert!(lux.opened.is_none() && lux.purse.has_had(1) && lux.purse.lux == now.purse.lux);
+    }
+
+    /// It's sold as it was shown or not at all: another seed than the one I had the fingerprint of (the server's been started again; something was opened on
+    /// another PC), another price, another edition of the store. Nothing's taken, and how it is now comes back, to ask for it again.
+    #[test]
+    fn its_sold_as_it_was_shown_or_not_at_all() {
+        let hub = home();
+        let v = ask(&hub, "blue", ToServer::Store).unwrap();
+        // Free on two PCs: the second doesn't pay for it.
+        let (one, two) = (asked(&v, "chest0", 1), asked(&v, "chest0", 2));
+        assert!(ask(&hub, "blue", click(&one)).unwrap().opened.is_some());
+        buy(&hub, "lux2", 3).unwrap();
+        let was = hub.db.poker_record("blue").0;
+        let stale = ask(&hub, "blue", click(&two)).unwrap();
+        assert_eq!((stale.stale, stale.opened, two.again(&StoreView { purse: stale.purse.clone(), prices: stale.prices.clone(), commit: stale.commit, ..Default::default() })), (Some(2), None, None));
+        assert_eq!(hub.db.poker_record("blue").0.store, was.store);
+        // Started again in between: asked for once more as things are now, it's sold, and fair.
+        let a = asked(&ask(&hub, "blue", ToServer::Store).unwrap(), "pack1", 4);
+        hub.poker.state.lock().store = StoreState::default();
+        let stale = ask(&hub, "blue", click(&a)).unwrap();
+        assert_eq!((stale.stale, stale.purse.lux), (Some(4), was.store.lux));
+        let now = a.again(&stale).unwrap();
+        let sold = ask(&hub, "blue", click(&now)).unwrap();
+        assert!(sold.stale.is_none() && sold.purse.lux < was.store.lux);
+        sold.opened.unwrap().check(&now).unwrap();
+        // Another edition, newer or older.
+        let a = asked(&ask(&hub, "blue", ToServer::Store).unwrap(), "chest1", 5);
+        for (edition, says) in [(EDITION + 1, "this server's store is an older one"), (EDITION - 1, "update Pyr")] {
+            let ToServer::StoreBuy { what, once, seed, commit, price, .. } = click(&a) else { unreachable!() };
+            assert!(ask(&hub, "blue", ToServer::StoreBuy { what, once, seed, commit, price, edition }).unwrap_err().contains(says));
+        }
+    }
+
+    /// While it's a test it's the casino's owner's alone, at home: not a member's, an admin's or a Game Master's, nor the owner's of any other server (anybody can
+    /// start one). And nobody can give what it sells away.
+    #[test]
+    fn nobody_else_is_let_in() {
+        let hub = home();
+        for (uid, role) in [("gonz", Role::Member), ("mag", Role::Admin)] {
+            hub.db.insert_user(uid, uid, role).unwrap();
+            assert!(!Poker::in_the_store(&hub, uid));
+            assert!(ask(&hub, uid, ToServer::Store).is_err() && ask(&hub, uid, ToServer::StoreFour { who: "granite".into(), finish: Finish::Plain }).is_err());
+        }
+        assert!(ask(&hub, "nobody", ToServer::Store).is_err() && Poker::in_the_store(&hub, "blue"));
+        let elsewhere = hub_of_somebody_elses();
+        assert!(!Poker::in_the_store(&elsewhere, "blue") && ask(&elsewhere, "blue", ToServer::Store).is_err());
+        let gift = |item: &str| hub.poker.handle(&hub, "blue", true, ToServer::Gift { uid: "gonz".into(), chips: 0, item: Some(item.into()), note: String::new() });
+        assert!(gift("fire_violet").is_err() && gift("back_inferno").is_ok());
+        assert!(!hub.db.poker_record("gonz").0.gifts.contains("fire_violet"));
+    }
+
+    fn hub_of_somebody_elses() -> std::sync::Arc<Hub> {
+        let hub = hub();
+        hub.db.insert_user("blue", "Blue", Role::Owner).unwrap();
+        hub
     }
 
     /// Four of a kind are one finer one; and new cards are new till they've been looked at.
     #[test]
     fn cards_are_kept_and_made_finer() {
-        let hub = hub();
-        hub.db.insert_user("blue", "Blue", Role::Owner).unwrap();
+        let hub = home();
         let (mut rec, held) = hub.db.poker_record("blue");
         rec.store.cards.insert("granite".into(), [5, 0, 0]);
         rec.store.fresh.push("granite".into());

@@ -159,14 +159,17 @@ fn nobody_yet(p: &Painter, r: Rect, who: &'static Avatar) {
 pub struct Open {
     since: Instant,
     fresh: Vec<String>,
-    told: bool,
+    /// When it was last said that the new ones have been looked at.
+    told: Option<Instant>,
+    /// Four of a kind asked to be made into this: whose, into what, how many of those I had, and when.
+    making: Option<(String, Finish, u32, Instant)>,
     /// Four of a kind just made into this, and when.
     made: Option<(String, Finish, Instant)>,
 }
 
 impl Open {
     pub fn new(purse: &Purse) -> Open {
-        Open { since: Instant::now(), fresh: purse.fresh.clone(), told: purse.fresh.is_empty(), made: None }
+        Open { since: Instant::now(), fresh: purse.fresh.clone(), told: None, making: None, made: None }
     }
 }
 
@@ -202,13 +205,25 @@ impl PyrApp {
     /// The album over the page: a company to a row, those I haven't in the dark.
     pub(super) fn album_window(&mut self, ctx: &egui::Context, s: &ServerView, v: &StoreView, whole: Rect) {
         let Some(mut open) = self.poker.casino.store.album.take() else { return };
-        if !open.told && open.since.elapsed() > Duration::from_millis(1_500) {
-            open.told = true;
+        // (What's new as it's opened, and what I make while it's open: a card made in here stayed new for good.)
+        if !v.purse.fresh.is_empty() && open.told.unwrap_or(open.since).elapsed() > Duration::from_millis(1_500) {
+            open.told = Some(Instant::now());
             self.engine.poker(&s.key, ToServer::StoreSeen);
+        }
+        // One that's been made has come: its light, now that it's there.
+        if let Some((who, finish, had, at)) = &open.making {
+            let has = v.purse.cards_of(who)[*finish as usize];
+            if has > *had {
+                open.made = Some((who.clone(), *finish, Instant::now()));
+                self.poker.casino.sound_in(0.0, Cue::Earned, 0.0, 0.8);
+            }
+            if has > *had || at.elapsed() > Duration::from_secs(8) {
+                open.making = None;
+            }
         }
         let mut shut = false;
         let (have, of, gold) = v.purse.album();
-        egui::Area::new(egui::Id::new("store-album")).order(egui::Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
+        egui::Area::new(look::own(ctx, "store-album")).order(egui::Order::Foreground).fixed_pos(whole.min).constrain(false).show(ctx, |ui| {
             ui.set_clip_rect(whole);
             let _ = ui.allocate_rect(whole, Sense::click());
             let come = look::coming(ctx, ui.id().with("in"), 0.20);
@@ -231,7 +246,9 @@ impl PyrApp {
             if bar.width() > 70.0 {
                 look::progress(&p, bar, have as f32 / of as f32, VIOLET);
             }
-            p.text(pos2(left, top + 54.0), Align2::LEFT_CENTER, "Everyone who ever came to Emberwick. Four of a kind make one that's finer: Plain, Foil, Gold.", theme::font(15.0), look::QUIET);
+            let about = ["Everyone who ever came to Emberwick. Four of a kind make one that's finer: Plain, Foil, Gold.", "Four of a kind make one that's finer: Plain, Foil, Gold.", "Four of a kind make a finer one."];
+            let g = super::lobby::whole(&p, &about, theme::font(15.0), look::QUIET, w, 1);
+            p.galley(pos2(left, top + 54.0 - g.size().y / 2.0), g, look::QUIET);
             let list = Rect::from_min_max(pos2(left, top + 74.0), pos2(left + w + 14.0, whole.bottom()));
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(list));
             self.ui.glide.scrolls(egui::ScrollArea::vertical().id_salt("store-album-list").auto_shrink([false, false])).show(&mut inner, |ui| {
@@ -317,10 +334,10 @@ impl PyrApp {
         if let Some(f) = four_of(has) {
             let next = f.next().unwrap_or(Finish::Gold);
             let b = look::gold_button(ui, foot, ("four", who.key), &format!("Make it {}", next.name()), 14.5);
-            if b.on_hover_text(format!("Four {} cards of {} become one in {}", f.name(), who.name, next.name())).clicked() {
+            // (One at a time: it's asked for, and it's when it's come that it's shown.)
+            if b.on_hover_text(format!("Four {} cards of {} become one in {}", f.name(), who.name, next.name())).clicked() && open.making.is_none() {
                 self.engine.poker(&s.key, ToServer::StoreFour { who: who.key.into(), finish: f });
-                self.poker.casino.sound_in(0.0, Cue::Earned, 0.0, 0.8);
-                open.made = Some((who.key.into(), next, Instant::now()));
+                open.making = Some((who.key.into(), next, has[next as usize], Instant::now()));
             }
         } else {
             // How many of each: only what there is.

@@ -241,16 +241,17 @@ pub struct PokerState {
     /// Invites to a table (0.13.6): the table, who from, its name, when it came. (Not from
     /// someone I've blocked; the newest last.)
     pub table_invites: Vec<(pyr_poker::net::TableRef, String, String, Instant)>,
-    /// The casino's store (0.16.31, servers with `STORE_FEATURE`), as last told; my own seed for what I've asked to open there, and the click's number; and what
-    /// I've opened last.
+    /// The casino's store (servers with `STORE_FEATURE`), as last told; what I've opened there lately, the newest last (more than one page may have asked), and the
+    /// clicks nothing came of.
     pub store: Option<std::sync::Arc<pyr_poker::store::StoreView>>,
-    pub store_mine: Option<(u64, [u8; 32])>,
-    pub store_opened: Option<StoreOpened>,
-    /// The click that was refused last.
-    pub store_no: Option<u64>,
+    pub store_opened: Vec<StoreOpened>,
+    pub store_no: Vec<u64>,
     /// Goes up with everything that happens at a table or a game, or to me (0.16.29: a page where nothing's going on is drawn less often).
     pub heard: u64,
 }
+
+/// As many of the store's answers as are kept, for the pages that asked.
+const ANSWERS: usize = 8;
 
 /// Something I've opened in the store, and whether it was fair: my own Pyr opened it again, from the house's seed (it had its fingerprint before) and its own.
 #[derive(Clone, Debug)]
@@ -705,16 +706,9 @@ impl PokerState {
                 self.prop_auto = Some(auto);
                 self.props_version += 1;
             }
+            // (What I've opened comes with the answer to my own click: `store_answered`.)
             ToApp::Store { mut view } => {
-                if let Some(it) = view.opened.take() {
-                    // (The fingerprint I was shown before I bought it is the one that counts.)
-                    let fair = match (&self.store, self.store_mine) {
-                        (Some(before), Some((once, mine))) if once == it.once && mine == it.mine => it.check(&before.commit),
-                        (Some(_), _) => Err("it wasn't opened with this Pyr's own seed".into()),
-                        (None, _) => Err("this Pyr hadn't the house's fingerprint yet".into()),
-                    };
-                    self.store_opened = Some(StoreOpened { it, fair });
-                }
+                view.opened = None;
                 self.store = Some(std::sync::Arc::new(view));
             }
             ToApp::Parlays { parlays, all } => {
@@ -962,6 +956,28 @@ impl PokerState {
         }
         b.commits.retain(|r, _| *r + 50 > last.spin);
         b.my_seeds.retain(|(r, _)| *r + 50 > last.spin);
+    }
+
+    /// The store's answer to what I asked for there: how it stands now, and what was opened, looked over by what was asked.
+    pub fn store_answered(&mut self, mut view: pyr_poker::store::StoreView, asked: &pyr_poker::store::Asked) {
+        self.error = None;
+        if let Some(it) = view.opened.take() {
+            let fair = it.check(asked);
+            self.store_opened.push(StoreOpened { it, fair });
+            let more = self.store_opened.len().saturating_sub(ANSWERS);
+            self.store_opened.drain(..more);
+        }
+        self.store = Some(std::sync::Arc::new(view));
+    }
+
+    /// Nothing came of a click there, and why.
+    pub fn store_refused(&mut self, once: u64, why: &str) {
+        self.store_no.push(once);
+        let more = self.store_no.len().saturating_sub(ANSWERS);
+        self.store_no.drain(..more);
+        if !why.is_empty() {
+            self.error = Some(why.into());
+        }
     }
 
     /// Forgets the tables (the connection dropped: the server stood us up).
@@ -1236,37 +1252,40 @@ mod tests {
         assert_eq!(p.heard, 2);
     }
 
-    /// (0.16.31) What I open in the store is opened again here: it's fair when it comes of the seed whose fingerprint I had before I bought it, and my own.
+    /// What I open in the store is opened again here, by what I was shown when I asked for it: it's fair when it's that, and comes of the seed whose fingerprint I
+    /// had and my own. Two pages' answers are both kept; and how the store stands, told by the way, is no answer to anything.
     #[test]
     fn what_i_open_is_opened_again_here() {
-        use pyr_poker::store::{self, Good, Opened, StoreView};
+        use pyr_poker::store::{self, Asked, Good, Opened, Price, StoreView};
         let (house, mine) = (fair::seed_from(1), fair::seed_from(2));
-        let view = |commit: [u8; 32], opened: Option<Opened>| ToApp::Store { view: StoreView { commit, opened, ..Default::default() } };
-        let of = Good::from_id("chest1").and_then(Good::opened).unwrap();
-        let it = |once: u64| Opened { what: "chest1".into(), once, nth: 4, first: false, things: store::open(of, store::seed(&house, &mine, 4)), house, mine };
-        let now = Instant::now();
+        let shown = StoreView { prices: vec![("chest1".into(), Price::Lux(300))], commit: fair::commit(&house), purse: store::Purse { opened: 4, first: true, ..Default::default() }, ..Default::default() };
+        let of = Good::from_id("chest1").unwrap();
+        let asked = |once: u64| Asked::of(of, &shown, once, mine).unwrap();
+        let it = |once: u64, nth: u64| Opened { what: "chest1".into(), once, nth, first: false, things: store::open(of.opened().unwrap(), store::seed(&house, &mine, nth)), house, mine };
+        let after = |o: Opened| StoreView { commit: [9; 32], opened: Some(o), ..shown.clone() };
         let mut ps = PokerState::default();
-        // One that comes before I've seen any fingerprint can't be told.
-        ps.apply(view([3; 32], Some(it(6))), now);
-        assert!(ps.store_opened.take().unwrap().fair.is_err());
-        ps.apply(view(fair::commit(&house), None), now);
-        assert!(ps.store.is_some() && ps.store_opened.is_none());
-        ps.store_mine = Some((7, mine));
-        ps.apply(view([9; 32], Some(it(7))), now);
-        let o = ps.store_opened.clone().unwrap();
-        assert_eq!((o.it.once, o.fair), (7, Ok(())));
+        ps.apply(ToApp::Store { view: after(it(6, 4)) }, Instant::now());
+        assert!(ps.store_opened.is_empty() && ps.store.as_ref().unwrap().opened.is_none());
+        ps.store_answered(after(it(7, 4)), &asked(7));
+        ps.store_answered(after(it(8, 4)), &asked(8));
+        assert_eq!(ps.store_opened.iter().map(|o| (o.it.once, o.fair.clone())).collect::<Vec<_>>(), [(7, Ok(())), (8, Ok(()))]);
         // (And the next one's fingerprint is the one that's kept, what was opened not with it.)
-        let kept = ps.store.clone().unwrap();
-        assert_eq!((kept.commit, kept.opened.is_none()), ([9; 32], true));
-        // Another house's seed than the one that was shown; another seed than mine; another click than mine.
-        ps.store_mine = Some((8, mine));
-        ps.apply(view(fair::commit(&house), Some(it(8))), now);
-        assert!(ps.store_opened.as_ref().unwrap().fair.is_err());
-        for not_mine in [(9, fair::seed_from(3)), (10, mine)] {
-            ps.store_mine = Some(not_mine);
-            ps.apply(view(fair::commit(&house), Some(it(9))), now);
-            assert!(ps.store_opened.as_ref().unwrap().fair.is_err(), "{not_mine:?}");
+        assert_eq!((ps.store.as_ref().unwrap().commit, ps.store.as_ref().unwrap().opened.is_none()), ([9; 32], true));
+        // Another than was asked for, another place in the row, another seed than the one I was shown the fingerprint of, somebody else's.
+        for (o, a) in [
+            (Opened { what: "chest0".into(), ..it(9, 4) }, asked(9)),
+            (it(9, 5), asked(9)),
+            (it(9, 4), Asked { commit: [3; 32], ..asked(9) }),
+            (it(9, 4), Asked { mine: fair::seed_from(3), ..asked(9) }),
+        ] {
+            ps.store_answered(after(o), &a);
+            assert!(ps.store_opened.last().unwrap().fair.is_err(), "{a:?}");
         }
+        for once in 0..40 {
+            ps.store_answered(after(it(once, 4)), &asked(once));
+            ps.store_refused(once, "the price has changed");
+        }
+        assert_eq!((ps.store_opened.len(), ps.store_no.len(), ps.store_no.last(), ps.error.is_some()), (ANSWERS, ANSWERS, Some(&39), true));
     }
 
     /// Whoever takes a bot's seat isn't who won the hand there, and didn't say what was said there: that's theirs who sat there, till the next hand's dealt.
