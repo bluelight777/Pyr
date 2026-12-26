@@ -38,8 +38,10 @@ pub(crate) fn picture_side(ctx: &egui::Context, size: egui::Vec2) -> u32 {
 /// (One of the steps is a card's own copy, `pictures::CARD`: past 512 it was 1024, for which the whole picture was unpacked.)
 fn side_for(size: egui::Vec2, ppp: f32) -> u32 {
     let px = size.x.max(size.y) * ppp;
-    [256u32, 512, super::pictures::CARD, 1024, 2048].into_iter().find(|s| *s as f32 >= px).unwrap_or(2048)
+    SIDES.into_iter().find(|s| *s as f32 >= px).unwrap_or(2048)
 }
+
+pub(super) const SIDES: [u32; 5] = [256, 512, super::pictures::CARD, 1024, 2048];
 
 /// What a skin's picture is called once it's unpacked. (Another picture for the same skin is another.)
 fn skin_key(id: &str, here: &super::pictures::Here, side: u32) -> String {
@@ -137,6 +139,9 @@ pub(crate) fn cover_uv(pic: egui::Vec2, boxed: egui::Vec2) -> Rect {
     let (cw, ch) = (boxed.x / scale / pic.x, boxed.y / scale / pic.y);
     Rect::from_min_max(egui::pos2((1.0 - cw) / 2.0, (1.0 - ch) / 2.0), egui::pos2((1.0 + cw) / 2.0, (1.0 + ch) / 2.0))
 }
+
+/// How high the bar over a program is.
+pub(super) const PROGRAM_HEAD: f32 = 48.0;
 
 impl PyrApp {
     /// Where an add-on is being used right now: who I am, and the server and channel open.
@@ -265,13 +270,16 @@ impl PyrApp {
     /// A program's page: its name and buttons along the top, and the program itself under them
     /// (its own window, kept right there: see `programs`).
     pub(crate) fn program_page(&mut self, ctx: &egui::Context, id: &str) {
-        let Some((name, ready, slow, popped, hung)) = self.plugins.programs.get(id).map(|p| (p.name.clone(), p.ready(), p.slow(), p.popped, p.hung())) else {
-            self.plugins.program_page = None;
+        let its = self.plugins.programs.get(id).map(|p| (p.name.clone(), p.ready(), p.slow(), p.popped, p.hung()));
+        // (Not started yet: its files are being looked at.)
+        let its = its.or_else(|| self.plugins.is_beginning(id).then(|| (self.plugins.installed.get(id).map_or_else(|| id.to_string(), |i| i.name.clone()), false, false, false, false)));
+        let Some((name, ready, slow, popped, hung)) = its else {
+            (self.plugins.program_page, self.plugins.scene) = (None, None);
             return;
         };
         egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::STAGE())).show(ctx, |ui| {
             egui::TopBottomPanel::top("program-header")
-                .exact_height(48.0)
+                .exact_height(PROGRAM_HEAD)
                 .show_separator_line(false)
                 .frame(egui::Frame::new().fill(theme::MAIN()).inner_margin(egui::Margin::symmetric(16, 0)))
                 .show_inside(ui, |ui| {
@@ -302,6 +310,10 @@ impl PyrApp {
                     });
                     let r = ui.max_rect();
                     ui.painter().line_segment([egui::pos2(r.left() - 16.0, r.bottom()), egui::pos2(r.right() + 16.0, r.bottom())], Stroke::new(1.0f32, theme::SHADOW_LINE()));
+                    let seen = super::opening::head_seen(self.plugins.scene.as_ref(), id);
+                    if seen < 1.0 {
+                        ui.painter().rect_filled(r.expand2(vec2(16.0, 0.0)), 0.0, theme::STAGE().gamma_multiply(1.0 - seen));
+                    }
                 });
             egui::CentralPanel::default().frame(egui::Frame::new().fill(theme::STAGE())).show_inside(ui, |ui| {
                 let area = ui.max_rect();
@@ -316,8 +328,17 @@ impl PyrApp {
                 }
                 // Where the program goes (it shows over this once its window is found): clear of
                 // the window's edges, so Pyr can still be resized from them (0.16.13).
-                self.ui.program_area = Some(crate::titlebar::clear_of_edges(ui.ctx(), area));
+                let placed = crate::titlebar::clear_of_edges(ui.ctx(), area);
+                self.ui.program_area = Some(placed);
+                if self.scene_on(id) {
+                    self.scene_draws(ui, id, area, area);
+                    let ctx = ui.ctx().clone();
+                    self.scene_gives_way(&ctx, id, placed);
+                    return;
+                }
                 if !ready {
+                    let ctx = ui.ctx().clone();
+                    self.scene_gives_way(&ctx, id, placed);
                     let t = ui.input(|i| i.time) as f32;
                     icons::refresh(ui.painter(), Rect::from_center_size(egui::pos2(c.x, c.y - 30.0), vec2(28.0, 28.0)), theme::MUTED(), t * 5.0);
                     say(ui, 10.0, &format!("Opening {name}…"), theme::MUTED(), 15.0);

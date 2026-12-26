@@ -15,7 +15,7 @@ use crate::{icons, theme};
 
 /// Firelit Games' own: whether each is a game, and its cover. (The list says neither of a program.)
 /// (And what's said of the one across the top: its list's line goes on for longer than there's room for.)
-const LINE: &str = "An idle MMORPG with painted art and a Hearthwarden of your own.";
+const LINE: &str = "Go to bed. Your hero won't. An idle MMO that fights, mines and brews till you're back for the loot.";
 const OURS: &[(&str, bool, &[u8])] = &[
     ("hearthbound", true, include_bytes!("../../assets/covers/hearthbound.webp")),
     ("pyropoly", true, include_bytes!("../../assets/covers/pyropoly.webp")),
@@ -37,9 +37,14 @@ const CARD_H: f32 = 372.0;
 const COVER_H: f32 = 124.0;
 const GAP: f32 = 18.0;
 
+/// A cover of ours, by whose it is.
+pub(super) fn cover_of(id: &str) -> Option<&'static [u8]> {
+    OURS.iter().find(|o| o.0 == id).map(|o| o.2 as &[u8])
+}
+
 /// An app on the shelf.
 #[derive(Clone)]
-enum App {
+pub(super) enum App {
     Casino,
     Program(Entry),
     Made(MadeEntry),
@@ -270,25 +275,40 @@ fn said(ui: &mut egui::Ui, head: &str, all: &[String], can: bool) {
 
 impl PyrApp {
     fn cover(&mut self, p: &egui::Painter, ctx: &egui::Context, r: Rect, round: CornerRadius, a: &App, whole: bool) {
+        if matches!(a, App::Program(_)) {
+            self.plugins.covers.insert(a.id().to_string(), (std::time::Instant::now(), r));
+        }
+        self.cover_as(p, ctx, r, r.size(), round, a, whole, 1.0);
+    }
+
+    /// It's unpacked as big as it's going to be (`big`): one that grows isn't unpacked over and over.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn cover_as(&mut self, p: &egui::Painter, ctx: &egui::Context, r: Rect, big: Vec2, round: CornerRadius, a: &App, whole: bool, seen: f32) {
         let ours = OURS.iter().find(|o| o.0 == a.id() && !matches!(a, App::Made(_)));
-        let side = super::ui::picture_side(ctx, r.size());
+        let side = super::ui::picture_side(ctx, big);
         let its = if let App::Made(m) = a { self.plugins.icons.get(&format!("cover:{}", m.id)).map(|h| (h.sha256.clone(), h.for_side(side))) } else { None };
         // (By what it is: a new version's was seen once Pyr had been started again.)
         let (sha, its) = its.unzip();
-        let key = format!("app-cover:{}:{}:{side}", a.key(), sha.unwrap_or_default());
+        let of = format!("app-cover:{}:{}", a.key(), sha.unwrap_or_default());
         let bytes = ours.map(|o| pyr_engine::files::Kept::from(std::sync::Arc::new(o.2.to_vec()))).or(its);
-        if let Some((tex, size)) = bytes.and_then(|b| self.images.get(ctx, &key, Some(b), side).frame(0.0)) {
+        let some = bytes.is_some();
+        let mut there = bytes.and_then(|b| self.images.get(ctx, &format!("{of}:{side}"), Some(b), side).frame(0.0));
+        if there.is_none() && some {
+            // (Not unpacked as big as this yet: as it is on the page till then, whichever size that is.)
+            there = super::ui::SIDES.iter().rev().filter(|s| **s != side).find_map(|s| self.images.there(&format!("{of}:{s}")));
+        }
+        if let Some((tex, size)) = there {
             let mut uv = cover_uv(size, r.size());
             // (Hearthbound's is a wide one: on a card, the house.)
             if !whole && a.id() == FEATURED {
                 let w = uv.width();
                 uv = Rect::from_min_max(pos2(0.92 - w, uv.top()), pos2(0.92, uv.bottom()));
             }
-            p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE).with_texture(tex, uv));
+            p.add(egui::epaint::RectShape::filled(r, round, Color32::WHITE.gamma_multiply(seen)).with_texture(tex, uv));
             return;
         }
         // (On its way: nothing yet, not something that'll be gone the moment it's here.)
-        if self.plugins.coming(&format!("cover:{}", a.id())) {
+        if some || self.plugins.coming(&format!("cover:{}", a.id())) {
             p.rect_filled(r, round, theme::ELEV2());
             return;
         }
@@ -375,6 +395,10 @@ impl PyrApp {
                 let available = !e.files_for(super::install::os()).is_empty();
                 let wine = !available && super::install::through_wine(e);
                 match self.plugins.installed.get(&e.id).cloned() {
+                    // (Its files are being looked at. With Hearthbound's that's a moment, and with nothing said it was clicked again.)
+                    Some(_) if self.plugins.is_beginning(&e.id) => {
+                        put(ui, "Opening…", false, false, "");
+                    }
                     None if wine && super::wine::find().is_none() => {
                         put(ui, "Needs Wine here", false, false, &format!("It's made for Windows. To play it here, {}.", super::wine::how_to_install()));
                     }
@@ -554,7 +578,7 @@ impl PyrApp {
         p.galley(pos2(x, icon.bottom() + if small { 10.0 } else { 16.0 }), about, light);
         let (here, newer) = self.plugins.installed.get(a.id()).map_or((false, false), |p| (true, self.plugins.update_for(p).is_some()));
         let ui = &mut on(ui, r, "featured");
-        let b = Rect::from_min_size(pos2(x, r.bottom() - if small { 52.0 } else { 70.0 }), vec2(if here { 126.0 } else { 156.0 }, if small { 38.0 } else { 46.0 }));
+        let b = Rect::from_min_size(pos2(x, r.bottom() - if small { 52.0 } else { 70.0 }), vec2(if newer { 178.0 } else if here { 126.0 } else { 156.0 }, if small { 38.0 } else { 46.0 }));
         // (Here it's the thing to do, whichever it is.)
         if here && self.plugins.progress(a.id()).is_none() && !newer {
             if ui.put(b, theme::primary_button("Open").corner_radius(theme::r(9))).on_hover_cursor(CursorIcon::PointingHand).clicked() {

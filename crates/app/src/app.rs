@@ -1257,9 +1257,15 @@ impl PyrApp {
             Act::CheckUpdates => self.updater.check_now(crate::update::Asker::Window, || {}),
             Act::PluginOpen(id) => {
                 let me = e.state().my_name.clone();
+                let was_open = self.plugins.programs.get(&id).is_some();
                 match self.open_program(&id, None, &me) {
                     // Inside Pyr (Windows): its page.
-                    Ok(()) if cfg!(windows) => self.show_program(&id),
+                    Ok(()) if cfg!(windows) => {
+                        self.show_program(&id);
+                        if !was_open {
+                            self.scene_begins(&id);
+                        }
+                    }
                     Ok(()) => {}
                     // (What it says is for whoever's there to put right, and no bug of Pyr's: 0.16.29.)
                     Err(err) => self.engine.shared.state.write().refused(err),
@@ -1267,8 +1273,14 @@ impl PyrApp {
             }
             Act::OpenProgram { id, room } => {
                 let me = e.state().my_name.clone();
+                let was_open = self.plugins.programs.get(&id).is_some();
                 match self.open_program(&id, room, &me) {
-                    Ok(()) if cfg!(windows) => self.show_program(&id),
+                    Ok(()) if cfg!(windows) => {
+                        self.show_program(&id);
+                        if !was_open {
+                            self.scene_begins(&id);
+                        }
+                    }
                     Ok(()) => {}
                     // (What it says is for whoever's there to put right, and no bug of Pyr's: 0.16.29.)
                     Err(err) => self.engine.shared.state.write().refused(err),
@@ -2442,7 +2454,7 @@ impl PyrApp {
         // (Their windows are moved between frames too; keep frames coming while one's opening,
         // and a few a second while one's on show, so it's kept in place even while nothing else
         // in Pyr moves.)
-        if self.plugins.programs.open.iter().any(|p| !p.ready()) {
+        if self.plugins.programs.open.iter().any(|p| !p.ready()) || self.plugins.any_beginning() {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else if shown.is_some() {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -2995,6 +3007,12 @@ impl PyrApp {
             match self.plugins.program_page.clone() {
                 Some(id) => match id.strip_prefix(crate::plugins::MADE) {
                     Some(id) => self.made_page(ctx, st, id),
+                    // (Opened from its card: the page that's on goes under it, and nothing's clicked there any more.)
+                    None if self.scene_leaves(&id) => {
+                        let whole = ctx.available_rect();
+                        self.plugins_page(ctx, st, &mut Vec::new());
+                        self.scene_over(ctx, &id, whole);
+                    }
                     None => self.program_page(ctx, &id),
                 },
                 None => self.plugins_page(ctx, st, acts),

@@ -106,7 +106,9 @@ fn main() -> Result<()> {
         }
     }
     let dir = config_dir.unwrap_or_else(|| pyr_engine::config::config_dir(profile.as_deref()));
-    let ctx = Arc::new(tools::Ctx { studio_only, ..tools::Ctx::new(dir)? });
+    let mut ctx = tools::Ctx::new(dir)?;
+    ctx.studio_only = studio_only;
+    let ctx = Arc::new(ctx);
     // Claude, as a bot: online while this runs, once it's been added somewhere, and joining
     // with the invites Pyr leaves for it (Add Claude), any waiting now and whenever one comes.
     // (Not one that's only for the Studio.)

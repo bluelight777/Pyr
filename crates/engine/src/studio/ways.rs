@@ -84,7 +84,8 @@ impl Since {
 /// One thing at a time is done to what's kept, whichever thread it's done on: the one for the Studio's files, or one that starts what's on in one's own Pyr.
 static ONE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-/// Whether a version from before finds all it knows of in what's saved now: each thing's there and of the same kind, no list is shorter, and nothing's empty that wasn't.
+/// Whether a version from before finds all it knows of in what's saved now: each thing's there and of the same kind, no list is shorter, no number lower, and nothing's empty that
+/// wasn't. (Their best was 900. The new one forgot it, and they'd scored 1 in that before they went back: 1 isn't what they had.)
 fn fits(was: &Value, is: &Value) -> bool {
     let nothing = |v: &Value| match v {
         Value::Null | Value::Bool(false) => true,
@@ -97,7 +98,8 @@ fn fits(was: &Value, is: &Value) -> bool {
     match (was, is) {
         // (Whatever's there now, there was nothing; or it's a switch.)
         (Value::Null, _) | (Value::Bool(_), Value::Bool(_)) => true,
-        (Value::Number(_), Value::Number(_)) | (Value::String(_), Value::String(_)) => nothing(was) || !nothing(is),
+        (Value::Number(a), Value::Number(b)) => nothing(was) || a.as_f64().zip(b.as_f64()).is_some_and(|(a, b)| b >= a),
+        (Value::String(_), Value::String(_)) => nothing(was) || !nothing(is),
         (Value::Array(a), Value::Array(b)) => a.len() <= b.len() && a.iter().zip(b).all(|(a, b)| fits(a, b)),
         (Value::Object(a), Value::Object(b)) => a.iter().all(|(k, v)| nothing(v) || b.get(k).is_some_and(|b| fits(v, b))),
         _ => false,
@@ -531,6 +533,14 @@ impl Project {
             }
             return Err(e);
         }
+        // What they've saved stays as it is where nothing of it's gone, and the version that's on that in their own Pyr is the one that was on it then: with the one that's just been undone
+        // named there, that went on, in the project it wasn't in any more.
+        if !with.contains(&Saved::Own) && self.since(way, at, Saved::Own).is_some() {
+            let was = self.beside(way, at, "version");
+            if was.exists() && held(|| std::fs::copy(&was, self.own_version())).is_ok() {
+                self.nobodys(Saved::Own);
+            }
+        }
         self.used_up(way, at);
         // (What's saved is another's again. Undone while it was off in their own Pyr, and written anew just as it was, the one that had emptied their list was taken for the one that had been
         // on it all along.)
@@ -931,6 +941,8 @@ mod tests {
             ("null", r#"{"n":1}"#, true),
             (r#"{"on":true}"#, r#"{"on":false}"#, true),
             (r#"{"best":40}"#, r#"{"best":0}"#, false),
+            (r#"{"best":900}"#, r#"{"best":1}"#, false),
+            (r#"{"best":-3,"n":2.5}"#, r#"{"best":-3,"n":2.5}"#, true),
             (r#"{"list":["milk","bread"]}"#, r#"{"list":["milk"]}"#, false),
             (r#"{"list":["milk"]}"#, r#"{"list":[{"t":"milk"}]}"#, false),
             (r#"{"list":["milk"]}"#, r#"{"todos":["milk"]}"#, false),

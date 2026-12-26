@@ -138,6 +138,9 @@ fn merge_into(into: &mut Library, unlisted: &[String], lib: Library) {
             Some(p) => {
                 if pyr_proto::release::newer(&e.version, &p.version) {
                     *p = e;
+                } else if e.version == p.version && same_files(&e, p) {
+                    // (0.17.1) The very same thing, described anew (Blue: "these descriptions stink"): the words are taken, and nothing else of it. It isn't new for that.
+                    (p.summary, p.description) = (e.summary, e.description);
                 }
             }
             None => into.plugins.push(e),
@@ -167,6 +170,17 @@ fn merge_into(into: &mut Library, unlisted: &[String], lib: Library) {
             }
         }
     }
+}
+
+/// Whether two listings are of the same files, each by where it goes and what's in it.
+fn same_files(a: &Entry, b: &Entry) -> bool {
+    let files = |e: &Entry| -> Vec<(String, String)> {
+        let mut v: Vec<_> = [("windows", &e.windows), ("linux", &e.linux)].into_iter().flat_map(|(os, l)| l.iter().map(move |f| (format!("{os}/{}", f.path), f.sha256.clone()))).collect();
+        v.extend(e.wasm.iter().map(|f| ("wasm".to_string(), f.sha256.clone())));
+        v.sort();
+        v
+    };
+    a.run == b.run && a.kind == b.kind && files(a) == files(b)
 }
 
 /// Puts a skin's version in a list, in place of the one before it. One that older Pyrs can't wear (it `needs` a newer

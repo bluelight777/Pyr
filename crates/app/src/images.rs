@@ -305,6 +305,11 @@ impl Images {
         self.get_as(ctx, key, file.map(Into::into), max_side, false)
     }
 
+    /// The picture there is by this key, if it's unpacked: it isn't asked for.
+    pub fn there(&self, key: &str) -> Option<(egui::TextureId, egui::Vec2)> {
+        self.held.get(key).and_then(|h| h.tex.frame(0.0))
+    }
+
     /// Just the first frame of a moving picture (for pictures that only move now and then:
     /// the frames are decoded under another key when they do, see `get`).
     pub fn get_still(&mut self, ctx: &egui::Context, key: &str, file: Option<impl Into<Kept>>, max_side: u32) -> &Tex {

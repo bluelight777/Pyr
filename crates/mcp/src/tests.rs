@@ -35,7 +35,8 @@ fn modern(method: &str, id: i64, mut params: Value) -> Value {
 /// One that Pyr opened for the Studio has the Studio's tools, and can't be had to do anything else: it may use them without asking.
 #[test]
 fn the_studios_tools_alone() {
-    let c = tools::Ctx { studio_only: true, ..ctx(temp_dir("studio-only")) };
+    let mut c = tools::Ctx::with_server(temp_dir("studio-only"), None).unwrap();
+    c.studio_only = true;
     let r = ask(&c, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } }));
     let told = r["result"]["instructions"].as_str().unwrap();
     assert!(told.contains("studio_listen") && !told.contains("send_message") && !told.contains("Library"), "{told}");

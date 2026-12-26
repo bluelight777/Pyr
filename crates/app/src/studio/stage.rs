@@ -1922,24 +1922,25 @@ mod tests {
         assert_eq!((p.read("main.js").unwrap(), add(&s)), (mine.into_bytes(), "mine 6".into()));
         // (That had never run on what they have saved till now.)
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "one 6");
+        assert_eq!(add(&s), "one 7");
         // Where it can't be done, for something in its way: it's all as it was, and goes on saving.
-        writes(&s, &p, &script("six", ""));
+        // (One that forgets what they had: with all of that there yet, there's nothing to bring back that anything could be in the way of.)
+        writes(&s, &p, &script("six", FORGETS));
         its.theirs();
-        assert_eq!(add(&s), "six 7");
+        assert_eq!(add(&s), "six 1");
         let in_the_way = p.dir.with_extension("undo.new");
         std::fs::create_dir(&in_the_way).unwrap();
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "six 8");
-        assert!(std::fs::read_to_string(p.saves()).unwrap().contains('8') && !s.now().asked.is_empty(), "and it's said");
+        assert_eq!(add(&s), "six 1", "(it forgets as it begins)");
+        assert!(std::fs::read_to_string(p.saves()).unwrap().contains('1') && !s.now().asked.is_empty(), "and it's said");
         std::fs::remove_dir(&in_the_way).unwrap();
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "one 7");
+        assert_eq!(add(&s), "one 8");
         // Left while it was at it (Pyr was closed, say): what it had written is theirs the next time, and what they had before comes back from it all the same: also when that's
         // been left once more since. (It had written the same file a moment before, so that was one line, "×2", and wasn't on the disk.)
         writes(&s, &p, &script("seven", ""));
         its.theirs();
-        assert_eq!(add(&s), "seven 8");
+        assert_eq!(add(&s), "seven 9");
         writes(&s, &p, &script("eight", FORGETS));
         assert_eq!(add(&s), "eight 1");
         assert!(s.now().about.talk.last().unwrap().text.ends_with("×2"));
@@ -1953,9 +1954,10 @@ mod tests {
         let its = Through(Arc::downgrade(&s));
         assert_eq!(its.undone(), 0);
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "seven 9");
+        assert_eq!(add(&s), "seven 10");
+        // (All they'd had by then is in what they have now, and more: that stays.)
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "one 8");
+        assert_eq!(add(&s), "one 11");
         assert_eq!(its.undone(), 2);
         // They've typed the next wish while it was at this one, and the disk's busy with a start as it listens: each version has the way back from it, with what they had saved.
         writes(&s, &p, &script("nine", FORGETS));
@@ -1969,7 +1971,7 @@ mod tests {
         goes(&s, |s| assert!(s.back()));
         assert_eq!(add(&s), "nine 1", "(it forgets as it begins)");
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "one 9");
+        assert_eq!(add(&s), "one 12");
         // They flip a switch while it's at it, and what it wrote begins by forgetting all they had: that comes back with Undo all the same. (It was gone for good.)
         writes(&s, &p, &script("ten and a half", FORGETS));
         s.change(|_| Ok(()));
@@ -1977,7 +1979,7 @@ mod tests {
         its.theirs();
         assert_eq!(add(&s), "ten and a half 1");
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "one 10");
+        assert_eq!(add(&s), "one 13");
         // With the disk at something for longer than it's waited for, that's said, for nothing to be written; and nothing's kept late, with who knows whose half in it.
         let ways = p.ways_back().len();
         s.disk.does(|| std::thread::sleep(KEEPS + Duration::from_millis(700)));
@@ -1989,7 +1991,7 @@ mod tests {
         });
         goes(&s, Stage::start);
         assert_eq!(p.ways_back().len(), ways);
-        assert_eq!(add(&s), "late 11");
+        assert_eq!(add(&s), "late 14");
         s.change({
             let one = script("one", "");
             move |p| p.write("main.js", one.as_bytes())
@@ -1997,7 +1999,7 @@ mod tests {
         s.until(LONG, |n| n.by_hand.then_some(())).unwrap();
         ready(&s);
         // It's done just as what it wrote is being started: that start is one of its tries still, and what they have saved isn't touched before it's been kept.
-        assert_eq!(add(&s), "one 12");
+        assert_eq!(add(&s), "one 15");
         writes(&s, &p, &script("on its way", FORGETS));
         s.disk.does(|| std::thread::sleep(Duration::from_millis(300)));
         s.start();
@@ -2015,20 +2017,20 @@ mod tests {
         done.recv_timeout(LONG).unwrap();
         assert!(noted().contains("\"used\":1"), "{}", noted());
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "one 13");
+        assert_eq!(add(&s), "one 16");
         // Where what they have saved can't be kept first, for something in its way, it's left alone, and that's said.
         writes(&s, &p, &script("kept out", FORGETS));
         let in_the_way = p.dir.with_extension("back").join(format!("{}.saves", p.ways_back().last().unwrap()));
         std::fs::create_dir_all(in_the_way.join("a")).unwrap();
         its.theirs();
         assert_eq!((add(&s), add(&s)), ("kept out 1".into(), "kept out 2".into()));
-        assert!(std::fs::read_to_string(p.saves()).unwrap().contains("13"));
+        assert!(std::fs::read_to_string(p.saves()).unwrap().contains("16"));
         assert!(s.now().trying.as_ref().unwrap().errors[0].contains("couldn't be kept as it was"), "{:?}", s.now().trying.as_ref().unwrap().errors);
         std::fs::remove_dir_all(&in_the_way).unwrap();
         goes(&s, Stage::run_again);
         assert_eq!((add(&s), s.now().went()), ("kept out 1".into(), Went::Well));
         goes(&s, |s| assert!(s.back()));
-        assert_eq!(add(&s), "one 14");
+        assert_eq!(add(&s), "one 17");
         // What they said is there for the next that listens, where whoever heard it has gone by the time it could be told.
         s.tell("and purple");
         let asked = std::cell::Cell::new(0);

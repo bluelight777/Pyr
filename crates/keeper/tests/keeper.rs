@@ -378,6 +378,16 @@ fn lists_taken_in_keep_what_is_up_and_leave_out_what_was_taken_off() {
     assert_eq!(listed(), ["chimbrowser@0.1.3", "dice@1.0.0", "torch-conquer@0.4.2"], "a newer version in its place; what was taken off stays off");
     k.import(&signed(vec![program("torch-conquer", "0.4.1")])).unwrap();
     assert_eq!(listed(), ["chimbrowser@0.1.3", "dice@1.0.0", "torch-conquer@0.4.2"], "never an older one");
+    // (0.17.1) The same version with the same files, described anew: its words are taken, and it isn't new for that. With another file in it, nothing of it is.
+    let was = k.state.library.find("torch-conquer").cloned().unwrap();
+    k.import(&signed(vec![Entry { summary: "Set the world on fire.".into(), description: "All of it.".into(), updated: 999, ..program("torch-conquer", "0.4.2") }])).unwrap();
+    assert_eq!(k.state.library.find("torch-conquer"), Some(&Entry { summary: "Set the world on fire.".into(), description: "All of it.".into(), ..was }));
+    assert_eq!(listed(), ["chimbrowser@0.1.3", "dice@1.0.0", "torch-conquer@0.4.2"], "it's still endorsed");
+    let mut other = Entry { summary: "Another.".into(), ..program("torch-conquer", "0.4.2") };
+    other.windows[0].sha256 = pyr_proto::release::sha256_hex(b"another program");
+    other.endorsement = library::endorse(&release, &other);
+    k.import(&signed(vec![other])).unwrap();
+    assert_eq!(k.state.library.find("torch-conquer").unwrap().summary, "Set the world on fire.");
     // Kept as 0.13.28 keeps it; a list kept with Dominó in it (from before) loses it when it's
     // next put up.
     let state: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(cfg.state_dir.join("state.json")).unwrap()).unwrap();

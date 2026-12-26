@@ -81,6 +81,7 @@ impl PyrApp {
             match a {
                 Asked::Invite { uid, room } => self.invite_to_game(st, &id, uid, room),
                 Asked::Update { room } => self.update_program(&id, room),
+                Asked::Ready => {}
                 Asked::Prop(ask) if id == crate::props::PROP_BETS => self.prop_bets_asked(st, ask, acts),
                 Asked::Prop(_) => tracing::warn!(program = %id, "a program other than Pyr Prop Bets asked about prop bets: not done"),
             }
