@@ -89,8 +89,9 @@ struct Entry {
 
 /// The pictures' corners (0.13.28's: 8).
 const THUMB_R: u8 = 8;
-/// Bounty Poker's line has no picture: its crosshair is drawn.
-const BOUNTY_ART: &str = "drawn:bounty";
+/// The part of the lobby's own picture of the cash tables, and of Bounty Poker, that's on their lines (0.16.32: those two were drawn, flat, among pictures).
+const TABLES_PART: Rect = Rect { min: pos2(0.370, 0.222), max: pos2(0.990, 0.970) };
+const BOUNTY_PART: Rect = Rect { min: pos2(0.300, 0.070), max: pos2(1.000, 0.914) };
 const PANEL_W: f32 = 1198.0;
 /// How far left of the Games button's left edge the panel starts.
 const HANG_IN: f32 = 24.0;
@@ -103,7 +104,6 @@ const TOP: Color32 = Color32::from_rgb(34, 18, 16);
 const FOOT: Color32 = Color32::from_rgb(12, 7, 9);
 /// A name, and a name pointed at.
 const NAME: Color32 = Color32::from_gray(225);
-const NEW: Color32 = Color32::from_rgb(0x3a, 0xd0, 0x8a);
 /// The lobby button's dark, and its words when pointed at.
 const PILL: Color32 = Color32::from_rgb(45, 31, 29);
 const INK: Color32 = Color32::from_rgb(0x2a, 0x10, 0x04);
@@ -125,20 +125,19 @@ fn columns(s: &ServerView) -> [(Chapter, Vec<Entry>); 4] {
     }
     // (Each to its own part of the chapter: Tournaments went to the top of it, two windows over them.)
     let line = |name: &'static str, art: &str, pill, at: Jump| Entry { name, art: art.into(), focus: 0.5, sub: "With friends and bots", pill, opens: Opens::Lobby(at) };
-    let mut poker = vec![line("Cash tables", "table-poker", None, Jump::Chapter(Chapter::Poker)), line("Bomb Pot", "tile-bombpot", None, Jump::SitGo)];
+    let mut poker = vec![line("Cash tables", "hero-tables", None, Jump::Chapter(Chapter::Poker)), line("Bomb Pot", "tile-bombpot", None, Jump::SitGo)];
     if s.has(pyr_proto::control::BOUNTY_POKER_FEATURE) {
-        // (Its picture is drawn: see `games_line`.)
-        poker.push(line("Bounty Poker", BOUNTY_ART, Some(("NEW", NEW)), Jump::SitGo));
+        poker.push(line("Bounty Poker", "hero-bounty", None, Jump::SitGo));
     }
     poker.push(line("Tournaments", "tile-tourney", None, Jump::Tournaments));
     let mut tables = vec![entry(Game::Blackjack, "tile-blackjack", None), entry(Game::Roulette, "tile-roulette", None), entry(Game::Baccarat, "tile-baccarat", None), entry(Game::Craps, "tile-craps", None)];
     // (Dominó Cubano, 0.13.11, first where the server has it.)
     if s.has(pyr_proto::control::DOMINO_FEATURE) {
-        tables.insert(0, entry(Game::Domino, "tile-domino", Some(("NEW", NEW))));
+        tables.insert(0, entry(Game::Domino, "tile-domino", None));
     }
     let mut originals = Vec::new();
     if s.has(pyr_proto::control::PLINKO_FEATURE) {
-        originals.push(entry(Game::Plinko, "tile-plinko", Some(("NEW", NEW))));
+        originals.push(entry(Game::Plinko, "tile-plinko", None));
     }
     originals.extend([entry(Game::Dice, "tile-dice", None), entry(Game::Keno, "tile-keno", None)]);
     [(Chapter::Slots, slots), (Chapter::Poker, poker), (Chapter::Tables, tables), (Chapter::Originals, originals)]
@@ -359,10 +358,13 @@ impl PyrApp {
         let thumb = Rect::from_min_size(pos2(r.left() + 6.0, r.top() + 4.0), vec2(56.0, LINE));
         // (A little dimmed, full bright when pointed at; from a picture made 256 across at most,
         // as 0.13.28's, read off its thumbnails.)
-        if e.art == BOUNTY_ART {
-            crate::poker::bounty::thumb(p, thumb, THUMB_R, ui.ctx().input(|i| i.time) as f32);
-            ui.ctx().request_repaint();
-        } else if !pics::cover_rounded(p, ui.ctx(), &e.art, thumb, THUMB_R as f32, (e.focus, 0.5), 224, Color32::from_gray(if hot { 255 } else { 215 })) {
+        let tint = Color32::from_gray(if hot { 255 } else { 215 });
+        let there = match e.art.as_str() {
+            "hero-tables" => pics::part_rounded(p, ui.ctx(), &e.art, TABLES_PART, thumb, THUMB_R as f32, 224, tint),
+            "hero-bounty" => pics::part_rounded(p, ui.ctx(), &e.art, BOUNTY_PART, thumb, THUMB_R as f32, 224, tint),
+            art => pics::cover_rounded(p, ui.ctx(), art, thumb, THUMB_R as f32, (e.focus, 0.5), 224, tint),
+        };
+        if !there {
             p.rect_filled(thumb, CornerRadius::same(THUMB_R), Color32::from_rgb(0x1e, 0x1a, 0x28));
         }
         p.rect_stroke(thumb, CornerRadius::same(THUMB_R), Stroke::new(1.0f32, if hot { color } else { Color32::from_white_alpha(30) }), StrokeKind::Inside);
@@ -372,7 +374,7 @@ impl PyrApp {
         let mut edge = r.right() - 6.0;
         if let Some((word, fill)) = e.pill {
             let g = p.layout_no_wrap(word.to_string(), theme::bold_font(9.0), Color32::WHITE);
-            let pw = if word == "NEW" { 31.0 } else { g.size().x + 12.0 };
+            let pw = g.size().x + 12.0;
             let pill = Rect::from_min_size(pos2(edge - pw, r.top() + 8.0), vec2(pw, 15.0));
             p.rect_filled(pill, CornerRadius::same(8), fill);
             p.galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);

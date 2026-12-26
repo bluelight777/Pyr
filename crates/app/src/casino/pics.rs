@@ -541,6 +541,14 @@ pub fn stretch_rounded(p: &egui::Painter, ctx: &egui::Context, name: &str, r: Re
     true
 }
 
+/// The part `uv` of a picture in `r`, its corners rounded.
+#[allow(clippy::too_many_arguments)]
+pub fn part_rounded(p: &egui::Painter, ctx: &egui::Context, name: &str, uv: Rect, r: Rect, radius: f32, max_px: u32, tint: Color32) -> bool {
+    let Some(t) = tex(ctx, name, max_px) else { return false };
+    p.add(rounded(&t, r, radius, uv, tint));
+    true
+}
+
 /// The part `uv` of a texture in `r`, its corners rounded.
 fn rounded(t: &TextureHandle, r: Rect, radius: f32, uv: Rect, tint: Color32) -> egui::Shape {
     let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);

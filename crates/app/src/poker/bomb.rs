@@ -340,6 +340,11 @@ impl Wheel {
     }
 }
 
+/// How far under that plate the middle of its line is.
+fn line_under(size: f32) -> f32 {
+    (size * 0.44).max(9.5)
+}
+
 /// What the wheel gave, on a plate: `shown` of the `whole` of it so far, and whose it'll be.
 fn prize_plate(p: &egui::Painter, at: Pos2, shown: u64, whole: u64, size: f32, colour: Color32, since: f32) {
     let mut p = p.clone();
@@ -355,7 +360,7 @@ fn prize_plate(p: &egui::Painter, at: Pos2, shown: u64, whole: u64, size: f32, c
     let x = plate.left() + size * 0.75;
     p.galley(pos2(x, at.y - word.size().y / 2.0 + size * 0.03), word.clone(), colour);
     look::metal(&p, pos2(x + word.size().x + gap, at.y), Align2::LEFT_CENTER, &chips_text(shown), font(), &look::GOLD, 0.5, (COUNTED_S..COUNTED_S + 0.8).contains(&since).then_some((since - COUNTED_S) / 0.8));
-    p.text(pos2(at.x, plate.bottom() + size * 0.44), Align2::CENTER_CENTER, "The winner takes it all", theme::bold_font((size * 0.42).max(12.0)), Color32::from_white_alpha(205));
+    p.text(pos2(at.x, plate.bottom() + line_under(size)), Align2::CENTER_CENTER, "The winner takes it all", theme::bold_font((size * 0.42).max(12.0)), Color32::from_white_alpha(205));
 }
 
 /// How often one of the wheel's prizes comes, in words: so many in ten thousand.
@@ -387,7 +392,8 @@ const CHAT: f32 = 42.0;
 /// It, on `page` (what's under the table's bar).
 fn moment(page: Rect) -> Moment {
     let k = (page.height() / 880.0).min(page.width() / 620.0).clamp(0.46, 1.15);
-    let (over, under) = (88.0 * k, 108.0 * k);
+    // (Never less under it than the plate and the line under that need: those don't get as small as all the rest.)
+    let (over, under) = (88.0 * k, (108.0 * k).max(66.0));
     let room = ((page.height() - over - under) / 2.04).min(page.width() * 0.5 / 1.05).clamp(40.0, 350.0);
     // The list beside it, if it needn't be much smaller for that.
     let (wide, high) = (LIST_W * k.max(0.84), 412.0 * k.max(0.84));
@@ -1029,7 +1035,7 @@ mod tests {
             let over = Rect::from_center_size(title, vec2(100.0, 62.0 * k));
             assert!(over.top() >= page.top() && over.bottom() <= wheel.top() + 1.0, "{w} by {h}: the title's at {over:?}, the wheel at {wheel:?}");
             let plate = Rect::from_center_size(foot, vec2(100.0, 36.0 * k * 1.56));
-            assert!(plate.top() >= wheel.bottom() - 1.0 && plate.bottom() + 36.0 * k * 0.44 + 7.0 <= page.bottom() + 0.5, "{w} by {h}: what it came to is at {plate:?}");
+            assert!(plate.top() >= wheel.bottom() - 1.0 && plate.bottom() + line_under(36.0 * k) + (36.0 * k * 0.42).max(12.0) * 0.62 <= page.bottom() + 0.5, "{w} by {h}: what it came to is at {plate:?}");
             if let Some(list) = list {
                 assert!(page.contains_rect(list) && list.left() >= wheel.right() && list.right() <= page.right() - CHAT, "{w} by {h}: the list's at {list:?}, the wheel at {wheel:?}");
             }
