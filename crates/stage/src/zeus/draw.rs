@@ -626,7 +626,7 @@ impl Zeus {
         let at = pos2(r.center().x, r.top() + r.height() * 0.335 + 2.0 * (now as f32 * 1.4 + i as f32).sin() * k);
         pic(p, pics.fx.id(), uv(bit::RAYS), at, Vec2::splat(r.width() * 1.5), now as f32 * 0.12, light(glow, 0.20 * a));
         pic(p, pics.goats.id(), Rect::from_min_size(pos2(i as f32 / 3.0, 0.0), vec2(1.0 / 3.0, 1.0)), at, size * (1.0 + 0.03 * hot), 0.0, ink(Color32::WHITE, a));
-        let (spins, bursts, pile, _) = RULES.seats[i];
+        let (spins, bursts, ..) = RULES.seats[i];
         let mut y = r.top() + r.height() * 0.685;
         let mut line = |p: &Painter, text: String, size: f32, bold: bool, c: Color32, step: f32| {
             p.text(pos2(r.center().x, y), Align2::CENTER_CENTER, text, house.font(size * k.max(0.55), bold), ink(c, a));
@@ -635,7 +635,7 @@ impl Zeus {
         line(p, WAYS[i].0.into(), 32.0, true, Color32::WHITE, 40.0);
         line(p, format!("{spins} spins"), 38.0, true, GOLD, 40.0);
         line(p, WAYS[i].1.into(), 19.0, false, Color32::from_rgb(214, 210, 236), 28.0);
-        let how = match (level(&RULES, 1, bursts), pile) {
+        let how = match (level(&RULES, 1, bursts), self.piles[i]) {
             (_, 0) => "The pile starts empty".to_string(),
             (_, n) => format!("The pile starts at {n}x"),
         };

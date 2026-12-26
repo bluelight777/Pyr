@@ -50,6 +50,8 @@ pub fn step(ctx: &egui::Context) {
         let _ = std::fs::remove_file(dir.join("go"));
         let n: Vec<f64> = go.split_whitespace().filter_map(|w| w.parse().ok()).collect();
         let [secs, x, y, w, h] = n[..] else { return };
+        // (When that was, for the sounds that go with it: `casino::show`'s list says when each was heard.)
+        let _ = std::fs::write(dir.join("begun.txt"), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()).to_string());
         kept.film = Some(Film { since: Instant::now(), long: Duration::from_secs_f64(secs), part: [x, y, w, h].map(|v| v as usize), due: 0, big: Arc::default(), to: small(dir.clone()) });
     }
     let Some(film) = &mut kept.film else { return };

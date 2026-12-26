@@ -88,15 +88,16 @@ fn rules() -> Rules {
         let i = |k: usize| at[k].parse::<usize>().expect(set);
         match at[0] {
             "same" => r.same = v[0],
+            "poked" => r.poked = v[0],
             "fit" => r.fit = v[0],
             "grudge" => r.grudge = v[0],
             "falls" => r.falls[i(1)] = v.try_into().expect(set),
             "steps" => r.steps[i(1)] = v.try_into().expect(set),
             "worth" => r.worth[i(1)] = v.try_into().expect(set),
+            "worthseat" => r.worth_seat = v.try_into().expect(set),
             "bolts" => r.bolts[i(1)][i(2)] = (v[0], v[1]),
             "seats" => r.seats[i(1)] = (v[0], v[1], v[2], v[3]),
-            "each" => r.each = v[0],
-            "more" => r.more = v.try_into().expect(set),
+            "more" => r.more[i(1)] = v.try_into().expect(set),
             _ => panic!("{set}"),
         }
     }
@@ -207,4 +208,92 @@ fn how_it_pays() {
         total += often * s.mean() / 3.0;
     }
     println!("altogether {total:.4}; {:.0} s", start.elapsed().as_secs_f64());
+}
+
+/// Whole rounds, as they're played: `N` on each of `T` threads, of each way to play and to sit. (`ONLY`: just the way to play of that number.)
+#[test]
+#[ignore]
+fn proof() {
+    let (n, t) = (env("N", 10_000_000), env("T", 8));
+    let only = std::env::var("ONLY").ok().and_then(|v| v.parse::<usize>().ok());
+    for (play, p) in PLAYS.iter().enumerate().filter(|(i, _)| only.is_none_or(|o| o == *i)) {
+        for way in 0..3 {
+            let start = std::time::Instant::now();
+            // (Spins are many and cheap; a seat's as much work as a hundred of them.)
+            let m = if p.spins { n } else { n / 40 };
+            let mut all = Sum::default();
+            let mut seats = 0u64;
+            many(
+                t,
+                move |k| {
+                    let mut d = Quick(k * 15_485_863 + 7 + way as u64 * 32_452_843 + play as u64 * 49_979_687);
+                    let r = rules();
+                    let (mut s, mut g, mut seats) = (Sum::default(), 0, 0u64);
+                    for _ in 0..m {
+                        s.add(if p.spins {
+                            let a = super::play(&r, g, play == 1, &mut d, &mut Silent);
+                            g = a.grudge;
+                            if a.seat {
+                                seats += 1;
+                                sit(&r, way, a.thrones, a.paid, &mut d, &mut Silent)
+                            } else {
+                                a.paid
+                            }
+                        } else {
+                            sit(&r, way, if play == 2 { 4 } else { 6 }, 0, &mut d, &mut Silent)
+                        });
+                    }
+                    (s, seats)
+                },
+                |(s, k)| {
+                    all.and(&s);
+                    seats += k;
+                },
+            );
+            let price = p.price as f64 / 100.0;
+            println!("{:<22} way {way}: pays back {:.5} ±{:.5} of its {price}×; the seat 1 in {:.2}; {} rounds, {:.0} s", p.name, all.mean() / price, all.err() / price, all.n as f64 / seats.max(1) as f64, all.n, start.elapsed().as_secs_f64());
+            all.says("");
+        }
+    }
+}
+
+/// What its numbers were as [`proof`] last played them all, and what that came to for each way to play (the three ways to sit are within three thousandths of each other).
+const PROVED: (&str, [f64; 4]) = ("d5d822e62984db27", [0.9893, 0.9898, 0.9903, 0.9912]);
+
+/// It pays back what it says it does, 99 of every 100 however it's played: a short look at every way to play and to sit, which finds whatever's far off. How close it really is takes `proof`
+/// (420 million spins of each, ten million seats), to be played again when a number changes, and what it came to written in [`PROVED`]. (Poking him paid back 106 of every 100 for an
+/// afternoon: a number that made one thing right had been turned, and nothing looked at the other.)
+#[test]
+fn it_pays_back_what_it_says() {
+    use sha2::{Digest, Sha256};
+    let prices: Vec<u64> = PLAYS.iter().map(|p| p.price).collect();
+    let now: String = Sha256::digest(format!("{RULES:?} {PAYS:?} {THRONES_PAY:?} {prices:?}")).iter().take(8).map(|b| format!("{b:02x}")).collect();
+    for (play, p) in PLAYS.iter().enumerate() {
+        for way in 0..3 {
+            let mut all = Sum::default();
+            let n = if p.spins { 1_500_000 } else { 40_000 };
+            many(
+                4,
+                move |k| {
+                    let mut d = Quick(k * 86_028_121 + 11 + way as u64 * 32_452_843 + play as u64 * 49_979_687);
+                    let (mut s, mut g) = (Sum::default(), 0);
+                    for _ in 0..n {
+                        s.add(if p.spins {
+                            let a = super::play(&RULES, g, play == 1, &mut d, &mut Silent);
+                            g = a.grudge;
+                            if a.seat { sit(&RULES, way, a.thrones, a.paid, &mut d, &mut Silent) } else { a.paid }
+                        } else {
+                            sit(&RULES, way, if play == 2 { 4 } else { 6 }, 0, &mut d, &mut Silent)
+                        });
+                    }
+                    s
+                },
+                |s| all.and(&s),
+            );
+            let (back, off) = (all.mean() / (p.price as f64 / 100.0), 4.5 * all.err() / (p.price as f64 / 100.0));
+            assert!((back - 0.99).abs() < off + 0.006, "{}, way {way}: {back:.4} (±{off:.4})", p.name);
+        }
+    }
+    assert_eq!(now, PROVED.0, "a number of it isn't what it was: play them all again (`proof`), and write here what that came to");
+    assert!(PROVED.1.iter().all(|b| (b - 0.99).abs() < 0.0035), "{:?}", PROVED.1);
 }

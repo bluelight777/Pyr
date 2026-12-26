@@ -112,6 +112,8 @@ const WINDOW: Rect = Rect { min: Pos2 { x: 296.0, y: 292.0 }, max: Pos2 { x: 230
 const HIM: Vec2 = Vec2 { x: 1080.0, y: 1440.0 };
 /// How much of that he takes up standing still: from here down.
 const HIM_TOP: f32 = 420.0;
+/// How much of its width there has to be beside the temple for his face to be whole.
+const FACE: f32 = 0.50;
 
 /// The two lights of each symbol: what it breaks into.
 const GLOWS: [[Color32; 2]; 9] = [
@@ -369,12 +371,15 @@ impl Lay {
     fn of(area: Rect) -> Lay {
         let (w, h) = (area.width(), area.height());
         // As tall as there's room for, and no wider. What's left at the side is his; where there's more than he needs, the lot goes to the middle.
-        let k = (h * 0.99 / FRAME.y).min(w / FRAME.x);
-        let frame = FRAME * k;
-        let room = w - frame.x;
+        let most = (h * 0.99 / FRAME.y).min(w / FRAME.x);
         // (He's cut by the bottom of the page; his film has more over his head than he needs.)
         let tall = h * 0.80 * HIM.y / (HIM.y - HIM_TOP);
         let wide = tall * HIM.x / HIM.y;
+        // (He's who it's all about: the temple gives way a little, if that's what it takes for all of his face to be there.)
+        let whole = (w - wide * FACE) / FRAME.x;
+        let k = if whole >= most * 0.86 { most.min(whole) } else { most };
+        let frame = FRAME * k;
+        let room = w - frame.x;
         let him = room > wide * 0.24;
         let whole = if him { frame.x + (wide * 0.78).min(room) } else { frame.x };
         let left = area.left() + ((w - whole) / 2.0).max(0.0);
@@ -439,6 +444,8 @@ pub struct Zeus {
     /// The three ways to sit are up, since then; and the one that was picked, then.
     choice: Option<f64>,
     picked: Option<(usize, f64)>,
+    /// What's on the pile as it begins, for each of them.
+    piles: [u32; 3],
     /// What was picked, till the page has heard of it.
     told: Option<u8>,
     /// Thrones he remembers, and when the last came.
@@ -512,6 +519,7 @@ impl Zeus {
             seat: None,
             choice: None,
             picked: None,
+            piles: [0; 3],
             told: None,
             grudge: 0,
             grudge_at: -10.0,
@@ -717,7 +725,7 @@ impl Zeus {
                 self.chain += 1;
                 house.sound(Sound { name: "win", loud: 0.85, pan: 0.0, cents: CLIMB[(self.chain as usize - 1).min(CLIMB.len() - 1)] });
                 // He throws once the holes are filled: he winds up now.
-                let mut next = self.beats.iter().filter(|b| !matches!(b, Beat::Grows { .. }));
+                let mut next = self.beats.iter();
                 let throws = matches!((next.next(), next.next()), (Some(Beat::Fall { .. }), Some(Beat::Bolts { .. })));
                 if throws {
                     self.actor.feels(Mood::of(*level), now);
@@ -757,7 +765,8 @@ impl Zeus {
                 }
             }
             Beat::Grudge { .. } => 0.02,
-            Beat::Seat => {
+            Beat::Seat { piles } => {
+                self.piles = *piles;
                 house.sound(Sound { name: "seat", loud: 1.0, pan: 0.0, cents: 0 });
                 f32::INFINITY
             }
@@ -785,13 +794,6 @@ impl Zeus {
                 }
             }
             Beat::Pile { .. } => 0.15 + self.orbs() as f32 * takes::ORB + 0.35,
-            Beat::Grows { now: pile } => {
-                self.flights.push(Flight { from: lay.reels.center(), to: lay.tablet().center(), since, long: 0.30, what: Flies::Light(SKY) });
-                if let Some(s) = &mut self.seat {
-                    (s.pile, s.grew) = (*pile, since + 0.28);
-                }
-                0.01
-            }
             Beat::More { spins } => {
                 self.say(&format!("+{spins} SPINS"), lay.reels.center(), 1.15, GOLD);
                 house.sound(Sound { name: "more", loud: 1.0, pan: 0.0, cents: 0 });
@@ -991,7 +993,7 @@ impl Zeus {
                 self.grudge_at = self.clock + 0.35;
                 true
             }
-            Beat::Seat => {
+            Beat::Seat { .. } => {
                 if d.step == 0 {
                     d.step = 1;
                     self.storm_to = 0.75;

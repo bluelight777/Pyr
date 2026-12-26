@@ -377,10 +377,15 @@ impl PyrApp {
         if let Some((word, fill)) = e.pill {
             let g = p.layout_no_wrap(word.to_string(), theme::bold_font(9.0), Color32::WHITE);
             let pw = g.size().x + 12.0;
-            let pill = Rect::from_min_size(pos2(edge - pw, r.top() + 8.0), vec2(pw, 15.0));
+            // (Beside a long name there's no room for it: under that, then, after what's said there.)
+            let long = p.layout_no_wrap(e.name.to_string(), theme::bold_font(13.5), NAME).size().x > edge - pw - 4.0 - x;
+            let at = if long { pos2(x + p.layout_no_wrap(e.sub.to_string(), theme::font(11.5), NAME).size().x + 8.0, r.top() + 26.0) } else { pos2(edge - pw, r.top() + 8.0) };
+            let pill = Rect::from_min_size(at, vec2(pw, 15.0));
             p.rect_filled(pill, CornerRadius::same(8), fill);
             p.galley(pill.center() - g.size() / 2.0, g, Color32::WHITE);
-            edge = pill.left();
+            if !long {
+                edge = pill.left();
+            }
         }
         let mut job = egui::text::LayoutJob::simple_singleline(e.name.to_string(), theme::bold_font(13.5), if hot { Color32::WHITE } else { NAME });
         job.wrap = egui::text::TextWrapping { max_width: (edge - 4.0 - x).max(10.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };

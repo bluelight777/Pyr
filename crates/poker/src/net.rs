@@ -2192,6 +2192,15 @@ mod tests {
             row_pools: vec![(4, 123_456_789), (9, 100_000_000)],
             playing: vec![("plinko".to_string(), 1), ("reels:3".to_string(), 2)],
             here: vec![("plinko".to_string(), vec!["u1".to_string()]), ("reels:3".to_string(), vec!["u2".to_string(), "u1".to_string()])],
+            shows: vec![crate::casino::show::Open {
+                bet: crate::casino::show::Bet { machine: crate::casino::show::FIRST, bet: 100, play: 1, kept: 41 },
+                nonce: 7,
+                commit: [6; 32],
+                client_seed: [7; 32],
+                seeds: vec!["ab".repeat(32)],
+                said: Vec::new(),
+            }],
+            kept: vec![(crate::casino::show::FIRST, 100, 41), (crate::casino::show::FIRST, 5_000, 299)],
         };
         let m = ToApp::Casino { res: CasinoRes::State { view } };
         let j = serde_json::to_string(&m).unwrap();

@@ -52,6 +52,8 @@ pub struct Play {
     pub name: &'static str,
     /// What one gets for it.
     pub says: &'static str,
+    /// What's written on its picture (nothing, mostly).
+    pub mark: &'static str,
     /// What it costs, in hundredths of the bet.
     pub price: u64,
     /// Whether the reels are spun (what's bought goes straight to the bonus).

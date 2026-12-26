@@ -29,6 +29,8 @@ const MUSIC: f32 = 0.55;
 const UNDER_VOICES: f32 = 0.30;
 /// The house is given this long to say no before what's on the reels comes back.
 const REFUSED: Duration = Duration::from_millis(300);
+/// The button's held down for this long (seconds), and it spins by itself till it's let go.
+const HELD: f64 = 0.42;
 /// The bar's as high as this at its full size (points), and all on it goes by that.
 const BAR: f32 = 92.0;
 
@@ -137,6 +139,9 @@ pub struct ShowUi {
     /// The panel with what's bought is up, since then; and the one that's been pressed once.
     buys: Option<f64>,
     sure: Option<(u8, Instant)>,
+    /// The button's down, since then (or its key); and it's been that for so long that it spins by itself.
+    held: Option<f64>,
+    rushing: bool,
     /// There aren't the chips for it: said, since then.
     short: Option<Instant>,
     /// How far round the button's arrows are, how fast they go, and when that was last looked at.
@@ -161,6 +166,8 @@ impl Default for ShowUi {
             stake: StakeUi::default(),
             buys: None,
             sure: None,
+            held: None,
+            rushing: false,
             short: None,
             turn: (0.0, 0.0, 0.0),
         }
@@ -172,6 +179,14 @@ impl ShowUi {
     fn sets_up(&mut self, n: u8) {
         *self = ShowUi { machine: n, on: stage::open(n), here: Here { machine: n, ..Here::default() }, bet: self.bet, quick: self.quick, turn: self.turn, ..ShowUi::default() };
         self.here.music = self.on.as_ref().map(|g| g.music());
+    }
+
+    /// It's as if the button had been let go: what's come is to be looked at. (It has to be pressed anew.)
+    fn lets_go(&mut self) {
+        self.rushing = false;
+        if self.held.is_some() {
+            self.held = Some(f64::INFINITY);
+        }
     }
 
     /// One of the machine's symbols by itself.
@@ -260,6 +275,7 @@ impl PyrApp {
         if bet.total() > super::chips_now(s) {
             let u = &mut self.poker.casino.show;
             u.auto.stop();
+            u.lets_go();
             u.short = Some(Instant::now());
             return;
         }
@@ -299,7 +315,7 @@ impl PyrApp {
         let kept = s.poker.casino.kept.get(&(n, u.bet)).copied().unwrap_or(0);
         let mut said = None;
         if let Some(on) = u.on.as_mut() {
-            on.sets(u.bet, kept, u.quick);
+            on.sets(u.bet, kept, u.quick || u.rushing);
             if on.show(ui, page, time, &mut u.here) {
                 said = on.said();
             } else {
@@ -316,6 +332,9 @@ impl PyrApp {
         if u.ends && u.is() == Is::Still {
             u.ends = false;
             let (paid, big) = (u.paid, u.paid >= u.bet * 15);
+            if big {
+                u.lets_go();
+            }
             if u.auto.spun(big) {
                 u.next_at = Some(now + Duration::from_millis(match (paid > 0, u.quick) {
                     (false, _) => 60,
@@ -331,6 +350,11 @@ impl PyrApp {
             self.show_play(s, play);
         }
         self.fairness_panel(&ctx, s, SlotKind::Show(n));
+        // (Held down: the next one goes as soon as this one's over.)
+        if self.poker.casino.show.rushing && self.poker.casino.show.is() == Is::Still {
+            let play = self.poker.casino.show.play;
+            self.show_play(s, play);
+        }
         let u = &self.poker.casino.show;
         if u.auto.on() && u.next_at.is_some_and(|t| now >= t) && !self.poker.casino.busy() {
             let play = self.poker.casino.show.play;
@@ -638,7 +662,16 @@ impl PyrApp {
         u.turn.1 += (calm - u.turn.1) * (1.0 - (-3.0 * dt).exp());
         u.turn = ((u.turn.0 + u.turn.1 * dt) % std::f32::consts::TAU, u.turn.1, time);
         let hot = ui.ctx().animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
-        let down = resp.is_pointer_button_down_on() || keyed;
+        let holding = resp.is_pointer_button_down_on() || !busy && super::keys::held(ui.ctx(), super::keys::Move::SlotsSpin);
+        // (Let go after that, it isn't a press of its own.)
+        let rushed = u.rushing;
+        match (holding, u.held) {
+            (true, None) => u.held = Some(time),
+            (true, Some(t)) if is == Is::Asks || u.auto.on() => u.held = Some(t.max(time)),
+            (true, Some(t)) => u.rushing |= time - t > HELD,
+            (false, _) => (u.held, u.rushing) = (None, false),
+        }
+        let down = holding || keyed;
         let r = rad * (1.0 + 0.03 * hot - if down { 0.05 } else { 0.0 });
         let auto = u.auto;
         let can = is != Is::Asks;
@@ -674,7 +707,8 @@ impl PyrApp {
             _ => "Spin",
         };
         resp.widget_info(move || egui::WidgetInfo::labeled(egui::WidgetType::Button, can, tip));
-        let clicked = resp.on_hover_text(super::keys::with_key(tip, super::keys::Move::SlotsSpin)).clicked();
+        let more = if tip == "Spin" { ". Hold it, and it keeps spinning." } else { "" };
+        let clicked = resp.on_hover_text(format!("{}{more}", super::keys::with_key(tip, super::keys::Move::SlotsSpin))).clicked() && !rushed;
         let _ = page;
         if clicked || keyed {
             self.show_pressed(s);
@@ -722,9 +756,14 @@ impl PyrApp {
             if let Some((tex, uv)) = game.badge(&ctx, *way, (side * ctx.pixels_per_point()) as u32) {
                 p.add(egui::epaint::RectShape::filled(Rect::from_center_size(at, Vec2::splat(side)), CornerRadius::ZERO, Color32::WHITE).with_texture(tex, uv));
             }
+            if !play.mark.is_empty() {
+                look::lettering(&p, at, Align2::CENTER_CENTER, play.mark, theme::bold_font(side * 0.26), &[(0.0, Color32::WHITE), (0.6, Color32::from_rgb(255, 246, 214)), (1.0, Color32::from_rgb(255, 214, 120))], Color32::from_rgb(70, 34, 4), Color32::WHITE, 0.0, None);
+            }
             words(&p, pos2(r.center().x, r.top() + card.y * 0.600), play.name, 27.0 * k, card.x - 28.0 * k, Color32::WHITE);
-            let g = p.layout(play.says.to_string(), theme::font(17.0 * k), col::TEXT, card.x - 44.0 * k);
-            p.galley(pos2(r.center().x - g.size().x / 2.0, r.top() + card.y * 0.655), g, col::TEXT);
+            let mut job = egui::text::LayoutJob::simple(play.says.to_string(), theme::font(17.0 * k), col::TEXT, card.x - 44.0 * k);
+            job.halign = egui::Align::Center;
+            let g = ctx.fonts_mut(|f| f.layout_job(job));
+            p.galley(pos2(r.center().x, r.top() + card.y * 0.655), g, col::TEXT);
             let cost = casino::feature::cost(bet, play.price);
             let can = cost <= chips;
             let sure = u.sure.is_some_and(|(w, at)| w == *way && at.elapsed() < Duration::from_secs(3));
