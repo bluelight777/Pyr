@@ -15,6 +15,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::casino::craps::{self as cr, Bets, Decided, HARD_NUMBERS, PLACE_NUMBERS, Table};
@@ -248,6 +249,8 @@ pub struct CrapsTableUi {
     watch_asked: Option<Instant>,
     /// My bets as I put them down, for roll `.0` (shown till the table has them).
     desired: Option<(u64, Bets)>,
+    /// The table and the roll I've last sent a seed of mine for.
+    seeded: Option<(u64, u64)>,
     /// The roll on the table and when the dice flew; everyone's bets as the dice flew (shown
     /// till they land: nothing gives the roll away early), with the shooter then.
     rolled: Option<(u64, Instant)>,
@@ -302,7 +305,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.crt.at.take() {
             self.engine.poker(&key, ToServer::CrapsLeave { table: id });
             self.engine.poker(&key, ToServer::CrapsUnwatch { table: id });
-            self.engine.craps_close(&key);
+            self.engine.table_left(&key, SeedAt::Craps, id);
         }
         let t = &mut self.poker.casino.crt;
         t.desired = None;
@@ -356,6 +359,15 @@ impl PyrApp {
             return;
         };
         let v = live.view.clone();
+        // (My chips stay on the layout from roll to roll, and my seed goes with each: without one of mine the dice are the house's alone, with it knowing what
+        // rides. So as a roll's betting opens, the same bets go to it again with a new one.)
+        if v.stage == CrapsStage::Betting
+            && self.poker.casino.crt.seeded != Some((v.id, v.roll_no))
+            && let Some(mine) = v.my_seat.and_then(|i| v.seats.get(i as usize)?.as_ref()).filter(|x| x.bets.total() > 0)
+        {
+            self.poker.casino.crt.seeded = Some((v.id, v.roll_no));
+            self.engine.craps_bets(&key, v.id, Coming { no: v.roll_no, print: v.commit }, mine.bets.clone(), mine.ready);
+        }
         // (What this server's tables take: buys and lays since 0.13.23, lay odds since 0.13.6.
         // An older server's table keeps the layout it knows, as 0.13.28 shows it there.)
         let strips = s.has(pyr_proto::control::CRAPS_BUY_LAY_FEATURE);
@@ -437,7 +449,7 @@ impl PyrApp {
             if landed {
                 let a = ((k - ROLL_SECS) / 0.25).min(1.0);
                 let text = call(r);
-                let g = p.layout_no_wrap(text.clone(), theme::bold_font(34.0), col::GOLD2);
+                let g = p.layout_no_wrap(text.clone(), super::said_font(&text, theme::bold_font(34.0)), col::GOLD2);
                 let plate = Rect::from_center_size(pos2(land.x + 33.0, land.y - 70.0), g.size() + vec2(36.0, 14.0));
                 p.rect_filled(plate, theme::r(14), Color32::from_black_alpha((205.0 * a) as u8));
                 p.rect_stroke(plate, theme::r(14), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.6 * a)), StrokeKind::Inside);
@@ -670,8 +682,9 @@ impl PyrApp {
     /// My bets to the table (shown at once; the table's own once it has them).
     fn crt_send(&mut self, s: &ServerView, v: &CrapsView, bets: Bets, ready: bool) {
         self.poker.casino.crt.desired = Some((v.roll_no, bets.clone()));
+        self.poker.casino.crt.seeded = Some((v.id, v.roll_no));
         self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.45);
-        self.engine.craps_bets(&s.key, v.id, v.roll_no, bets, ready);
+        self.engine.craps_bets(&s.key, v.id, Coming { no: v.roll_no, print: v.commit }, bets, ready);
     }
 
     /// Where seat `i`'s plate is along the rail.
@@ -717,9 +730,8 @@ impl PyrApp {
                     p.rect_filled(tag, theme::r(5), Color32::from_rgb(0x3d, 0x5f, 0xc4));
                     p.text(tag.center(), Align2::CENTER_CENTER, "BOT", theme::bold_font(11.0), Color32::WHITE);
                     let resp = ui.interact(plate, ui.id().with(("crt-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that bets {}. It plays with the house's chips.", x.name, x.style));
-                    resp.context_menu(|ui| {
-                        crate::menu::style(ui);
-                        if ui.button(format!("Ask {} to leave", x.name)).clicked() {
+                    super::menus::right_click(&resp, |ui| {
+                        if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
                             self.engine.poker(&s.key, ToServer::CrapsBot { table: v.id, seat: i, add: false });
                             ui.close();
                         }

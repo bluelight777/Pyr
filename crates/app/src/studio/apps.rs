@@ -316,7 +316,10 @@ impl PyrApp {
                         let b = Rect::from_center_size(area.center() + vec2(0.0, 14.0), vec2(128.0, 34.0));
                         again |= ui.put(b, theme::primary_button("Start it again")).clicked();
                     }
-                    (Some(r), None) => r.show(ui, crate::titlebar::clear_of_edges(ui.ctx(), area), CornerRadius::ZERO, covered),
+                    (Some(r), None) => {
+                        r.on_its_own_page(ui.ctx());
+                        r.show(ui, crate::titlebar::clear_of_edges(ui.ctx(), area), CornerRadius::ZERO, covered);
+                    }
                     (None, None) => crate::films::spinner(ui, area.center(), 20.0),
                 }
             });

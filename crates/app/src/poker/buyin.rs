@@ -161,7 +161,7 @@ impl PyrApp {
             }
         }
         // The rail, and the cloth before it.
-        if let Some((_, tex)) = &self.poker.cloth {
+        if let Some(super::felt::Cloth { tex, .. }) = &self.poker.cloth {
             super::felt::ledge(&p, Rect::from_min_max(pos2(r.left(), rail), r.max), cx, RAIL_WIDE, tex);
         }
         // The chips: put down one after another as the window opens, and as many more as I choose.

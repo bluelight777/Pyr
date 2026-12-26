@@ -39,6 +39,12 @@ const NAMED_PAD: f32 = 45.8;
 const NAMED_TIGHT: f32 = 39.8;
 const ARROW_W: f32 = 18.8;
 
+/// How wide a bar has to be for so many buttons with no names by them, nor the casino's.
+pub fn room_for(buttons: usize) -> f32 {
+    // (The first one's middle 76 in, the last one's 36 in from the other end, 20 for the line and a little between the two sets.)
+    76.0 + 36.0 + 20.0 + CLEAR + BUTTON.x + STEP * buttons.saturating_sub(2) as f32
+}
+
 /// What a button on the bar is.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Item {
@@ -49,6 +55,7 @@ pub enum Item {
     Profile,
     Staff,
     Cms,
+    Store,
     Split,
     Size,
     Keys,
@@ -65,6 +72,7 @@ impl Item {
             Item::Profile => "Profile",
             Item::Staff => "Staff",
             Item::Cms => "Control room",
+            Item::Store => "Store",
             Item::Split => "Split",
             Item::Size => "Size",
             Item::Keys => "Keys",
@@ -81,6 +89,8 @@ pub struct Bar {
     /// And its Split and Size buttons, the same way.
     pub split: Option<Rect>,
     pub size: Option<Rect>,
+    /// The one that's pointed at.
+    pub near: Option<Item>,
 }
 
 /// Where everything on the bar goes.
@@ -102,14 +112,25 @@ fn layout(bar: Rect, left: &[Item], right: &[Item], name: impl Fn(Item) -> f32) 
     // (4 apart; 24 after Games, a line between.)
     let run = |items: &[Item], pad: f32| items.iter().map(|i| wide(*i, pad) + 4.0).sum::<f32>();
     let icons = 58.0 + STEP * right.len().saturating_sub(1) as f32;
-    // (Whether it's all there: from where, with the words at the right or their pictures.)
-    let fits = |from: f32, rest: bool, pad: f32| {
+    // (The store keeps its name longer than the rest of them, and than the casino: a star alone doesn't say what's behind it.)
+    let store = right.first() == Some(&Item::Store);
+    // (Whether it's all there: from where, with the words at the right, the store's alone, or their pictures.)
+    let fits = |from: f32, rest: Words, pad: f32| {
         let pages = run(left, pad) - 4.0 + if left.len() > 2 { 20.0 } else { 0.0 };
-        from + pages + CLEAR + if rest { 14.0 + run(right, pad) - 4.0 } else { icons } <= bar.width()
+        let rest = match rest {
+            Words::All => 14.0 + run(right, pad) - 4.0,
+            Words::Store => icons - BUTTON.x + wide(Item::Store, pad),
+            Words::None => icons,
+        };
+        from + pages + CLEAR + rest <= bar.width()
     };
-    let ways = [(NAMED_FROM, true), (NAMED_FROM, false), (UNTITLED_FROM, false)];
-    let found = ways.into_iter().flat_map(|(from, rest)| [NAMED_PAD, NAMED_TIGHT].map(|pad| (from, rest, pad))).find(|(from, rest, pad)| fits(*from, *rest, *pad));
-    let (pages_named, rest_named, titled) = found.map_or((false, false, bar.width() > TITLED), |(from, rest, _)| (true, rest, from == NAMED_FROM));
+    let ways: &[(f32, Words)] = if store {
+        &[(NAMED_FROM, Words::All), (NAMED_FROM, Words::Store), (UNTITLED_FROM, Words::Store), (UNTITLED_FROM, Words::None)]
+    } else {
+        &[(NAMED_FROM, Words::All), (NAMED_FROM, Words::None), (UNTITLED_FROM, Words::None)]
+    };
+    let found = ways.iter().flat_map(|(from, rest)| [NAMED_PAD, NAMED_TIGHT].map(|pad| (*from, *rest, pad))).find(|(from, rest, pad)| fits(*from, *rest, *pad));
+    let (pages_named, rest_named, titled) = found.map_or((false, Words::None, bar.width() > TITLED.max(room_for(left.len() + right.len()) + 111.0)), |(from, rest, _)| (true, rest, from == NAMED_FROM));
     let pad = found.map_or(NAMED_PAD, |f| f.2);
     let named = |item: Item| wide(item, pad);
     let mut plan = Plan { buttons: Vec::new(), titled, line: None };
@@ -137,7 +158,7 @@ fn layout(bar: Rect, left: &[Item], right: &[Item], name: impl Fn(Item) -> f32) 
             }
         }
     }
-    if rest_named {
+    if rest_named == Words::All {
         // From the right, the last one 14 in from the edge.
         let mut x = bar.right() - 14.0;
         for &item in right.iter().rev() {
@@ -149,11 +170,21 @@ fn layout(bar: Rect, left: &[Item], right: &[Item], name: impl Fn(Item) -> f32) 
         // From the right: the last one's middle 36 in from the edge.
         let mut x = bar.right() - 36.0 - STEP * right.len().saturating_sub(1) as f32;
         for &item in right {
-            plan.buttons.push((item, Rect::from_center_size(pos2(x, t + 20.0), BUTTON), false));
+            let r = Rect::from_center_size(pos2(x, t + 20.0), BUTTON);
+            let said = item == Item::Store && rest_named == Words::Store;
+            plan.buttons.push((item, if said { Rect::from_min_max(pos2(r.right() - named(item), r.top()), r.max) } else { r }, said));
             x += STEP;
         }
     }
     plan
+}
+
+/// Which of the buttons at the right have their names by them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Words {
+    All,
+    Store,
+    None,
 }
 
 /// The bar, across `bar` (`BAR_H` tall): `left` are the items from Lobby on, `right` the ones at
@@ -179,7 +210,7 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
     if plan.titled {
         p.text(pos2(l + 54.0, t + 29.0), Align2::LEFT_CENTER, "PYR CASINO", theme::display_font("anton", 21.0), col::GOLD2);
     }
-    let mut out = Bar { clicked: None, games: None, split: None, size: None };
+    let mut out = Bar { clicked: None, games: None, split: None, size: None, near: None };
     let mut button = |ui: &mut egui::Ui, item: Item, r: Rect, wide: bool| {
         let id = ui.id().with(("casino-bar", item as u8));
         let mut resp = ui.interact(r, id, Sense::click());
@@ -236,6 +267,9 @@ pub fn bar(ui: &mut egui::Ui, bar: Rect, left: &[Item], right: &[Item], on: Opti
         if item == Item::Size {
             out.size = Some(r);
         }
+        if resp.hovered() {
+            out.near = Some(item);
+        }
         if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
             out.clicked = Some(item);
         }
@@ -265,8 +299,11 @@ mod tests {
         let player = vec![Item::Lobby, Item::Games, Item::Vip, Item::Leaderboard, Item::Profile];
         let staff = [player.clone(), vec![Item::Staff]].concat();
         let owner = [staff.clone(), vec![Item::Cms]].concat();
-        // (Split's there where there's room for two pages, or on one of them.)
-        let all = [Item::Split, Item::Size, Item::Keys, Item::Fairness];
+        // (Split's there where there's room for two pages, or on one of them; the store's for who runs the server, in Keys' place where there's no room for
+        // all of them.)
+        let all = [Item::Store, Item::Split, Item::Size, Item::Keys, Item::Fairness];
+        let fewer = [Item::Store, Item::Split, Item::Size, Item::Fairness];
+        let fewest = [Item::Store, Item::Split, Item::Size];
         let _ = ctx.run(Default::default(), |ctx| {
             let p = ctx.layer_painter(egui::LayerId::background());
             for i in owner.iter().chain(&all) {
@@ -274,9 +311,10 @@ mod tests {
             }
             titles = p.layout_no_wrap("PYR CASINO".into(), theme::display_font("anton", 21.0), Color32::WHITE).size().x;
         });
-        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[1..]), (l, &all[..])]) {
+        for (left, right) in [&player, &staff, &owner].into_iter().flat_map(|l| [(l, &all[2..]), (l, &all[1..])]).chain([(&owner, &all[..]), (&owner, &fewer[..]), (&owner, &fewest[..]), (&player, &all[..])]) {
             let mut before = (false, false);
-            for w in (640..1600).step_by(5) {
+            // (From the narrowest a page is: a quarter of the smallest there's room for four on.)
+            for w in ((room_for(left.len() + right.len()).ceil() as usize).max(600)..1600).step_by(5) {
                 let bar = Rect::from_min_size(pos2(240.0, 30.0), vec2(w as f32, BAR_H));
                 let plan = layout(bar, left, right, |i| names[&(i as u8)]);
                 assert_eq!(plan.buttons.len(), left.len() + right.len());
@@ -292,15 +330,20 @@ mod tests {
                 assert!(now.0 || !now.1, "the pages' names go last");
                 assert!(now.0 >= before.0 && now.1 >= before.1, "a wider bar has fewer names, at {w}");
                 before = now;
+                // (The store says what it is on every bar the pages do, but for the narrowest.)
+                if right.contains(&Item::Store) && w >= 1_180 {
+                    assert!(plan.buttons.iter().any(|b| b.0 == Item::Store && b.2), "the store has no name at {w}");
+                }
                 // (Pyr's window as it first opens; and the biggest there is on a big screen, the casino at 130%.)
                 if left.len() == 5 {
-                    let more = if right.len() > 3 { 60 } else { 0 };
+                    let more = 60 * (right.len() - 3);
                     assert!(w < 1040 + 2 * more || now == (true, true), "not every name at {w}");
                     assert!(w < 760 + more || now.0, "the pages' names aren't there at {w}");
                 }
             }
             assert_eq!(before, (true, true));
         }
+        assert!(room_for(owner.len() + fewest.len()) <= 600.0, "whoever runs the casino has a page it doesn't fit on");
     }
 }
 
@@ -380,6 +423,8 @@ fn icon(p: &egui::Painter, item: Item, c: Pos2, ink: Color32) {
                 p.line_segment([g + d * 7.0, g + d * 9.3], Stroke::new(3.0f32, ink));
             }
         }
+        // (0.16.32: Lux's star, in its own colours whatever the others are.)
+        Item::Store => super::store::star(p, at(-2.5, 0.0), if ink == LIT { 12.0 } else { 11.0 }),
         // (0.16.29: a small A and a big one)
         Item::Split => super::split::panes(p, Rect::from_center_size(at(-1.0, 0.0), vec2(20.0, 16.0)), 4, false, ink),
         Item::Size => super::size::letters(p, Rect::from_center_size(at(-1.0, 0.0), vec2(24.0, 20.0)), ink),

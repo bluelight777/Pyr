@@ -12,7 +12,7 @@ use pyr_proto::made::{What, can_of};
 use super::desk::{card, small, use_icon};
 use super::stage::Stage;
 use crate::app::{Act, PyrApp};
-use crate::{connector, theme};
+use crate::{connector, icons, theme};
 
 /// Where something's written in.
 fn well() -> Color32 {
@@ -35,6 +35,23 @@ pub(super) fn title(ui: &mut egui::Ui, words: &str, under: &str) {
 
 pub(super) fn plain(words: &str, w: f32) -> egui::Button<'_> {
     egui::Button::new(words).corner_radius(theme::r(6)).min_size(vec2(w, 36.0))
+}
+
+/// Something to say yes to, with a box to tick before it.
+fn tick_row(ui: &mut egui::Ui, on: &mut bool, words: &str) {
+    let g = ui.painter().layout_no_wrap(words.to_string(), theme::font(15.0), theme::BODY());
+    let (r, resp) = ui.allocate_exact_size(vec2(30.0 + g.size().x, 28.0), Sense::click());
+    let t = egui::Rect::from_center_size(egui::pos2(r.left() + 10.0, r.center().y), vec2(20.0, 20.0));
+    let edge = if *on || resp.hovered() { theme::EMBER() } else { theme::MUTED() };
+    ui.painter().rect(t, theme::r(5), if *on { theme::EMBER() } else { Color32::TRANSPARENT }, egui::Stroke::new(1.5f32, edge), egui::StrokeKind::Inside);
+    if *on {
+        icons::tick(ui.painter(), t.shrink(4.0), theme::on_ember());
+    }
+    ui.painter().galley(egui::pos2(r.left() + 30.0, r.center().y - g.size().y / 2.0), g, theme::BODY());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, *on, words));
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        *on = !*on;
+    }
 }
 
 impl PyrApp {
@@ -298,7 +315,7 @@ impl PyrApp {
                 ui.add_space(4.0);
                 ui.add(egui::TextEdit::singleline(&mut self.studio.contact).hint_text("Your name in Pyr will do").background_color(well()).desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)));
                 ui.add_space(10.0);
-                ui.checkbox(&mut self.studio.agree, "I made it, or may share what's in it");
+                tick_row(ui, &mut self.studio.agree, "I made it, or may share what's in it");
                 ui.add_space(14.0);
             }
             let sending = st.plugin_send == BugSend::Sending;

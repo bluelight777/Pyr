@@ -8,6 +8,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::cards::Card;
@@ -48,8 +49,10 @@ pub struct BjTableUi {
     /// When the tables were last asked for, and the table to watch.
     asked: Option<Instant>,
     watch_asked: Option<Instant>,
-    /// A table I opened: the newest table (above this id) is the one to go to.
-    follow_new: Option<u64>,
+    /// A table I opened: the newest table (above this id) is the one to go to, once it's here. (Asked for when.)
+    pub(super) follow_new: Option<(u64, Instant)>,
+    /// The one I went to so, and when: the list of them hasn't got it for a moment yet.
+    opened: Option<(u64, Instant)>,
     /// My bet for the next round as I put it together, my last one, and whether it's placed
     /// again by itself every round; a bet made while the last round was still on the table.
     pub bet: u64,
@@ -199,10 +202,19 @@ impl BjTableUi {
     }
 }
 
+/// How far each of the dealer's cards is from the one before it, of a card's width.
+pub(crate) const APART: f32 = 0.72;
+
+/// And each of a hand of `m`: closer the more there are, past four.
+pub(crate) fn fan(m: usize) -> f32 {
+    if m > 1 { (1.6 / (m - 1) as f32).min(0.5) } else { 0.5 }
+}
+
 /// A card sliding out of the shoe to `at`, turning over as it lands (or staying face down);
-/// `turn`: a face-down card turning over then.
+/// `turn`: a face-down card turning over then. `seen`: how much of each in its hand is clear of the next one, across, and how much of this (a small one's corner is
+/// kept to that: `cards::face_seen`).
 #[allow(clippy::too_many_arguments)]
-fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>, turn: Option<Instant>, appear: Instant, now: Instant) {
+fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>, turn: Option<Instant>, appear: Instant, now: Instant, seen: (f32, f32)) {
     if now < appear {
         return;
     }
@@ -216,12 +228,12 @@ fn card(p: &egui::Painter, shoe: Pos2, at: Pos2, size: Vec2, face: Option<Card>,
     match face {
         Some(f) if flip > 0.5 => {
             let w = size.x * (flip - 0.5) * 2.0;
-            cards::face(p, Rect::from_center_size(c, vec2(w.max(2.0), size.y)), f, cards::four(), false);
+            cards::face_seen(p, Rect::from_center_size(c, vec2(w.max(2.0), size.y)), f, cards::four(), false, seen);
         }
         _ => {
             let w = if face.is_none() { size.x } else { size.x * (1.0 - flip * 2.0).abs().max(0.04) };
             if let Some(f) = face {
-                cards::soon(p, Rect::from_center_size(c, size), f, cards::four());
+                cards::soon_seen(p, Rect::from_center_size(c, size), f, cards::four(), seen);
             }
             cards::back(p, Rect::from_center_size(c, vec2(w, size.y)), "");
         }
@@ -279,7 +291,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.bjt.at.take() {
             self.engine.poker(&key, ToServer::BjLeave { table: id });
             self.engine.poker(&key, ToServer::BjUnwatch { table: id });
-            self.engine.bj_close(&key);
+            self.engine.table_left(&key, SeedAt::Blackjack, id);
         }
         let t = &mut self.poker.casino.bjt;
         t.deal = None;
@@ -300,16 +312,23 @@ impl PyrApp {
         }
         let tables = s.poker.bj_tables.clone().unwrap_or_default();
         // (A table I opened: go to it once it's here.)
-        if let Some(above) = self.poker.casino.bjt.follow_new
+        const COMES: Duration = Duration::from_secs(5);
+        self.poker.casino.bjt.follow_new.take_if(|(_, asked)| asked.elapsed() > COMES);
+        self.poker.casino.bjt.opened.take_if(|(id, came)| came.elapsed() > 2 * COMES || tables.iter().any(|t| t.id == *id));
+        if let Some((above, _)) = self.poker.casino.bjt.follow_new
             && let Some(b) = s.poker.bj.as_ref().filter(|b| b.view.id > above)
         {
             self.poker.casino.bjt.follow_new = None;
+            self.poker.casino.bjt.opened = Some((b.view.id, now));
             self.poker.casino.bjt.at = Some((key.clone(), b.view.id));
             self.poker.casino.bjt.asked = None;
         }
         let mine = self.poker.casino.bjt.at.clone().filter(|(k, _)| *k == key).map(|(_, id)| id);
         let at = match mine {
-            Some(id) if tables.is_empty() || tables.iter().any(|t| t.id == id) => Some(id),
+            // (Just opened, it's not in the list yet, and on its way there's no other to sit at meanwhile: until now that was the first of them, which took
+            // me off the one I'd opened.)
+            Some(id) if tables.is_empty() || tables.iter().any(|t| t.id == id) || self.poker.casino.bjt.opened.is_some_and(|(o, _)| o == id) => Some(id),
+            None if self.poker.casino.bjt.follow_new.is_some() => None,
             _ => tables.first().map(|t| t.id),
         };
         let live = s.poker.bj.clone().filter(|b| Some(b.view.id) == at);
@@ -386,11 +405,11 @@ impl PyrApp {
             let c = fit.at(DEALER_AT);
             let mut seen = Vec::new();
             for i in 0..n {
-                let pos = c + vec2((i as f32 - (n as f32 - 1.0) / 2.0) * cw * 0.72, 0.0);
+                let pos = c + vec2((i as f32 - (n as f32 - 1.0) / 2.0) * cw * APART, 0.0);
                 let Some((appear, _)) = self.poker.casino.bjt.appear.get(&(DEALER, 0, i)).copied() else { continue };
                 let face = rv.dealer.get(i).copied().filter(|_| !(i == 1 && rv.hole_hidden));
                 let turn = if i == 1 { reveal.map(|(h, _)| h).or(Some(now + Duration::from_secs(3600))) } else { None };
-                card(&p, shoe, pos, size, face, turn, appear, now);
+                card(&p, shoe, pos, size, face, turn, appear, now, (APART, if i + 1 < n { APART } else { 1.0 }));
                 let up = match turn {
                     Some(t) => now >= t + Duration::from_millis(200),
                     None => now >= appear + Duration::from_secs_f32(SLIDE),
@@ -449,7 +468,7 @@ impl PyrApp {
         // Another table: one of my own.
         if super::picker::another(ui, strip, "Open a table of your own (10 to 1,000 a hand)") {
             self.bj_table_leave();
-            self.poker.casino.bjt.follow_new = Some(tables.iter().map(|t| t.id).max().unwrap_or(0));
+            self.poker.casino.bjt.follow_new = Some((tables.iter().map(|t| t.id).max().unwrap_or(0), Instant::now()));
             self.engine.poker(&s.key, ToServer::BjNew);
         }
     }
@@ -573,9 +592,8 @@ impl PyrApp {
                     let who = pyr_poker::bots::persona::of(&x.name);
                     let bot_resp = ui.interact(plate, ui.id().with(("bj-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that {}. It plays with the house's chips.", x.name, who.bj_style()));
                     if v.stage != BjStage::Playing {
-                        bot_resp.context_menu(|ui| {
-                            crate::menu::style(ui);
-                            if ui.button(format!("Ask {} to leave", x.name)).clicked() {
+                        super::menus::right_click(&bot_resp, |ui| {
+                            if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
                                 self.engine.poker(&s.key, ToServer::BjBot { table: v.id, seat: i, add: false });
                                 ui.close();
                             }
@@ -612,7 +630,6 @@ impl PyrApp {
         let hs = size * scale;
         // Each card steps far enough right that the one under it shows its rank and suit (a
         // "10" too), closing up a little past four cards.
-        let fan = |m: usize| if m > 1 { (1.6 / (m - 1) as f32).min(0.5) } else { 0.5 };
         let widest = sp.hands.iter().map(|h| 1.0 + fan(h.cards.len()) * h.cards.len().saturating_sub(1) as f32).fold(1.0f32, f32::max);
         let spread = hs.x * (widest + 0.22);
         let playing_hand = turn && v.stage == BjStage::Playing;
@@ -627,7 +644,8 @@ impl PyrApp {
             let mut seen = Vec::new();
             for (ci, cd) in hand.cards.iter().enumerate() {
                 let Some((appear, _)) = self.poker.casino.bjt.appear.get(&(sp.seat, h, ci)).copied() else { continue };
-                card(&p, shoe, first + step * ci as f32, hs, Some(*cd), None, appear, now);
+                let apart = fan(hand.cards.len());
+                card(&p, shoe, first + step * ci as f32, hs, Some(*cd), None, appear, now, (apart, if ci + 1 < hand.cards.len() { apart } else { 1.0 }));
                 if now >= appear + Duration::from_secs_f32(SLIDE) {
                     seen.push(*cd);
                 }
@@ -778,7 +796,7 @@ impl PyrApp {
                 t.bet_round = Some(round);
                 t.last_bet = amount;
                 t.bet = 0;
-                self.engine.bj_bet(&s.key, v.id, round, amount);
+                self.engine.bj_bet(&s.key, v.id, Coming { no: round, print: v.commit }, amount);
                 self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.6);
                 return;
             }
@@ -820,7 +838,7 @@ impl PyrApp {
                 t.bet_round = Some(round);
                 t.last_bet = bet;
                 t.bet = 0;
-                self.engine.bj_bet(&s.key, v.id, round, bet);
+                self.engine.bj_bet(&s.key, v.id, Coming { no: round, print: v.commit }, bet);
                 self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.6);
             } else {
                 t.queued = true;

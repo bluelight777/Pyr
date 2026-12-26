@@ -87,8 +87,13 @@ pub fn clock() -> f64 {
 /// When the window's painted next, for something due in `left`: on a beat, sixty to the second, so
 /// a chat full of GIFs has it painted no oftener than that.
 pub fn next_beat(left: Duration) -> std::time::Instant {
-    let at = clock() + left.as_secs_f64();
-    std::time::Instant::now() + left + Duration::from_secs_f64(((at * 60.0).ceil() / 60.0 - at).max(0.0))
+    std::time::Instant::now() + beat_in(clock(), left, 1)
+}
+
+/// How long it is, from `clock` on, to the first beat that's no sooner than in `left`: one of every `of` of them.
+pub fn beat_in(clock: f64, left: Duration, of: u32) -> Duration {
+    let (at, each) = (clock + left.as_secs_f64(), f64::from(of) / 60.0);
+    left + Duration::from_secs_f64(((at / each).ceil() * each - at).max(0.0))
 }
 
 impl Moving {

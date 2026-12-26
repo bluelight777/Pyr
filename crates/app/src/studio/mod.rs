@@ -113,8 +113,9 @@ pub struct Studio {
     pub sends_before: Option<u64>,
     /// The project that's on its way there, till it's known what became of it.
     sending: Option<Project>,
-    /// When it was last asked how what I've sent in stands.
+    /// When it was last asked how what I've sent in stands, and whether the Studio was before me the last time.
     stands_asked: Option<Instant>,
+    was_seen: bool,
     /// What's to go to the Library, once it's been read off the disk.
     pub outgoing: Arc<Mutex<Option<Box<PluginSubmission>>>>,
     pub deleting: Option<String>,
@@ -162,6 +163,7 @@ impl Studio {
             sends_before: None,
             sending: None,
             stands_asked: None,
+            was_seen: false,
             outgoing: Arc::default(),
             deleting: None,
             share: None,
@@ -281,10 +283,14 @@ impl Studio {
         acts.push(Act::MySubmissions);
     }
 
-    /// How what I've sent in stands is asked for while the Studio's before me, now and then.
-    fn how_it_stands(&mut self, acts: &mut Vec<Act>) {
+    /// How what I've sent in stands is asked for as I come to the Studio, and now and then while I'm there.
+    fn how_it_stands(&mut self, seen: bool, acts: &mut Vec<Act>) {
+        let came = seen && !std::mem::replace(&mut self.was_seen, seen);
+        if !seen {
+            return;
+        }
         let any = !self.sent.is_empty() || self.stage.as_ref().is_some_and(|s| !s.now().about.sent.is_empty());
-        if any && self.stands_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(120)) {
+        if any && self.stands_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(if came { 10 } else { 120 })) {
             self.stands_asked = Some(Instant::now());
             acts.push(Act::MySubmissions);
         }
@@ -514,9 +520,7 @@ impl PyrApp {
         let around = (seen || self.studio.stage.is_some()).then(|| (around(&st), Place { me: st.my_name.clone(), server: "Campfire".into(), channel: "general".into() }));
         self.studio.step(ctx, around, seen);
         self.studio.sent(&st, acts);
-        if seen {
-            self.studio.how_it_stands(acts);
-        }
+        self.studio.how_it_stands(seen, acts);
         self.studio_sends(&st, acts);
         self.studio_boxes(ctx, &st);
         let stage = self.studio.stage.clone();

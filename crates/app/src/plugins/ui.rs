@@ -106,7 +106,7 @@ fn note(ui: &mut egui::Ui, text: &str, error: bool) {
 
 /// Widgets on an ELEV card, one step lighter: the theme's buttons, check boxes and radio
 /// circles are ELEV themselves, so they'd vanish into the card.
-fn card_visuals(ui: &mut egui::Ui) {
+pub(super) fn card_visuals(ui: &mut egui::Ui) {
     let w = &mut ui.visuals_mut().widgets;
     let hover = Color32::from_rgb(0x46, 0x3b, 0x34);
     w.inactive.bg_fill = theme::ELEV2();
@@ -749,7 +749,7 @@ impl PyrApp {
     }
 
     /// The button for a plugin: Install, Open, Update, or how far along it is.
-    fn plugin_action(&mut self, ui: &mut egui::Ui, e: &Entry, acts: &mut Vec<Act>) {
+    pub(super) fn plugin_action(&mut self, ui: &mut egui::Ui, e: &Entry, acts: &mut Vec<Act>) {
         if let Some((done, total)) = self.plugins.progress(&e.id) {
             ui.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(120.0).show_percentage());
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
@@ -1168,105 +1168,6 @@ impl PyrApp {
                 }
             });
         });
-    }
-
-    fn installed_list(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
-        if let Some(tried) = self.plugins.tried.clone().filter(|t| self.plugins.addons.contains_key(t)) {
-            let name = self.plugins.addons[&tried].info.name.clone();
-            egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0f32, theme::EMBER2())).corner_radius(10).inner_margin(12).show(ui, |ui| {
-                card_visuals(ui);
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_max_width((ui.available_width() - 220.0).max(160.0));
-                        ui.label(RichText::new(format!("Trying {name}")).font(theme::bold_font(15.0)).color(theme::TEXT()));
-                        ui.add(
-                            egui::Label::new(RichText::new("From a file, until Pyr closes. Nobody has reviewed it, but it runs in the same sandbox as any add-on.").color(theme::MUTED()))
-                                .wrap(),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Stop").clicked() {
-                            self.plugins.addons.remove(&tried);
-                            self.plugins.panels.retain(|p| p.id != tried);
-                            self.plugins.tried = None;
-                        }
-                        if ui.button("Open panel").clicked() {
-                            acts.push(Act::AddonPanel(tried.clone()));
-                        }
-                    });
-                });
-            });
-            ui.add_space(10.0);
-        }
-        if st.settings.poker_installed {
-            poker_card(ui, st, acts);
-            ui.add_space(8.0);
-        }
-        self.made_rows(ui, acts);
-        let list = self.plugins.installed.plugins.clone();
-        if list.is_empty() && (st.settings.poker_installed || !self.plugins.made.made.is_empty() || self.plugins.scripts.get(super::TRYING).is_some()) {
-            return;
-        }
-        if list.is_empty() {
-            ui.label(RichText::new("No apps installed yet. Have a look in the Library.").color(theme::MUTED()));
-            return;
-        }
-        for p in list {
-            egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0f32, theme::LINE())).corner_radius(10).inner_margin(12).show(ui, |ui| {
-                card_visuals(ui);
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    self.plugin_icon(ui, &p.id, p.kind, 40.0);
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        // Leave room for its buttons on the right.
-                        ui.set_max_width((ui.available_width() - 380.0).max(160.0));
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(&p.name).font(theme::bold_font(15.0)).color(theme::TEXT()));
-                            kind_pill(ui, p.kind);
-                            ui.label(RichText::new(format!("Version {}", p.version)).size(12.5).color(theme::DIM()));
-                        });
-                        let status = if self.plugins.listed(&p.id) == Some(false) {
-                            Some(("No longer in the Pyr Library: remove it.".to_string(), true))
-                        } else if let Some(why) = self.plugins.broken.get(&p.id) {
-                            Some((format!("Stopped: {why}"), true))
-                        } else if let Some(e) = self.plugins.update_for(&p) {
-                            Some((format!("Version {} is out.", e.version), false))
-                        } else {
-                            None
-                        };
-                        if let Some((s, bad)) = status {
-                            ui.label(RichText::new(s).size(12.5).color(if bad { theme::LIVE() } else { theme::ONLINE() }));
-                        } else if let Some(e) = self.plugins.library.as_ref().and_then(|l| l.find(&p.id)) {
-                            ui.add(egui::Label::new(RichText::new(&e.summary).size(12.5).color(theme::MUTED())).truncate());
-                        }
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Remove").clicked() {
-                            self.plugins.confirm_remove = Some(p.id.clone());
-                        }
-                        if let Some(e) = self.plugins.library.as_ref().and_then(|l| l.find(&p.id)).cloned() {
-                            if ui.button("Details").clicked() {
-                                self.plugins.tab = Tab::Library;
-                                self.plugins.detail = Some(p.id.clone());
-                            }
-                            self.plugin_action(ui, &e, acts);
-                        } else if p.kind == Kind::Program && self.plugins.library.is_none() && ui.button("Open").clicked() {
-                            acts.push(Act::PluginOpen(p.id.clone()));
-                        }
-                        if p.kind == Kind::Addon {
-                            let mut on = p.enabled;
-                            if ui.checkbox(&mut on, "On").on_hover_text("Off: its commands and panel go away (nothing is removed)").changed() {
-                                self.plugins.set_enabled(&p.id, on);
-                            }
-                        }
-                    });
-                });
-                self.confirm_remove_row(ui, &p.id, acts);
-            });
-            ui.add_space(8.0);
-        }
     }
 
     /// The Skins page's Yours: Campfire, then the skins installed, each to wear.
@@ -2014,44 +1915,4 @@ pub(super) const CASINO_SUMMARY: &str = "Poker with friends and bots, Bomb Pots 
 /// Library entries no longer shown (Pyr does what they did now).
 pub(super) const RETIRED: [&str; 2] = ["firelit-poker", "poker"];
 
-const POKER_SUMMARY: &str = "Poker with people on your servers and with bots, at tables or in tournaments, and Pyr Sevens slots, blackjack, roulette, baccarat, craps, dice and keno against the house. Play chips only, every round checked by your own Pyr.";
 
-/// Pyr Poker's card: made by Pyr and part of it, so installing it only puts it in the channel
-/// list of each server that has it (and removing it takes it out again).
-fn poker_card(ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
-    let installed = st.settings.poker_installed;
-    egui::Frame::new().fill(theme::ELEV()).stroke(Stroke::new(1.0f32, if installed { theme::LINE() } else { theme::EMBER2() })).corner_radius(12).inner_margin(16).show(ui, |ui| {
-        card_visuals(ui);
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(vec2(48.0, 48.0), Sense::hover());
-            ui.painter().rect_filled(r, CornerRadius::same(11), theme::ELEV2());
-            crate::poker::mark::icon(ui.painter(), r.center(), r.shrink(10.0).width(), theme::EMBER2());
-            ui.add_space(4.0);
-            ui.vertical(|ui| {
-                ui.set_max_width((ui.available_width() - 200.0).max(160.0));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Pyr Casino").font(theme::bold_font(17.0)).color(theme::TEXT()));
-                    pill(ui, "Made by Pyr", theme::ELEV2(), theme::EMBER2());
-                });
-                ui.add(egui::Label::new(RichText::new(POKER_SUMMARY).color(theme::BODY())).wrap());
-                let where_ = if installed {
-                    "In the channel list of each of your servers that has it."
-                } else {
-                    "Once installed, it's in the channel list of each of your servers that has it."
-                };
-                ui.label(RichText::new(where_).size(12.5).color(theme::DIM()));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if installed {
-                    if ui.button("Remove").on_hover_text("Takes it out of your channel lists (your chips stay)").clicked() {
-                        acts.push(Act::InstallPoker(false));
-                    }
-                    ui.label(RichText::new("Installed").color(theme::ONLINE()));
-                } else if ui.add(theme::primary_button("Install").min_size(vec2(92.0, 30.0))).clicked() {
-                    acts.push(Act::InstallPoker(true));
-                }
-            });
-        });
-    });
-}

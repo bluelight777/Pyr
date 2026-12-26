@@ -219,6 +219,7 @@ fn share(from: &PokerUi, to: &mut PokerUi) {
 fn carry(from: &mut PokerUi, to: &mut PokerUi) {
     share(from, to);
     std::mem::swap(&mut from.told, &mut to.told);
+    std::mem::swap(&mut from.flushes, &mut to.flushes);
     std::mem::swap(&mut from.news, &mut to.news);
     std::mem::swap(&mut from.burst, &mut to.burst);
     std::mem::swap(&mut from.staff_asked, &mut to.staff_asked);
@@ -394,6 +395,7 @@ impl PyrApp {
     pub(crate) fn nothing_new_is_coming(&mut self) {
         for page in self.split.kept.iter_mut().flatten() {
             (page.awaiting_new, page.sit_soon) = (None, false);
+            page.casino.no_new_table();
         }
     }
 

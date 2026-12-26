@@ -30,6 +30,7 @@ mod gm;
 mod craps_tables;
 mod emotes;
 mod ratings;
+mod store;
 pub mod props;
 
 /// The most tables a server keeps, and that one person can have made at once.
@@ -99,6 +100,7 @@ pub struct State {
     pub bonfire: bonfire::BonfireState,
     pub emotes: emotes::EmoteState,
     pub chat: chat::ChatState,
+    pub store: store::StoreState,
     /// Table invites lately (0.13.6): (who, whom) and when, so the same person isn't invited
     /// again within `INVITE_GAP_MS`.
     pub invited: BTreeMap<(String, String), u64>,
@@ -216,6 +218,8 @@ impl Poker {
             chip_set: rec.chip_set.clone(),
             frame: rec.frame.clone(),
             avatar: Some(rec.avatar.clone()),
+            fire: rec.fire.clone(),
+            light: rec.light.clone(),
             flushes: Some(rec.flushes),
             unlocked: rec.unlocked().iter().map(|c| c.id.to_string()).collect(),
             role: Self::role(hub, uid),
@@ -235,7 +239,7 @@ impl Poker {
     }
 
     fn look(rec: &Record) -> Look {
-        Look { level: rec.level(), card_back: rec.card_back.clone(), frame: rec.frame.clone(), hide_title: rec.hide_title, avatar: rec.avatar.clone() }
+        Look { level: rec.level(), card_back: rec.card_back.clone(), frame: rec.frame.clone(), hide_title: rec.hide_title, avatar: rec.avatar.clone(), fire: rec.fire.clone(), light: rec.light.clone() }
     }
 
     /// Someone's look changed: every table they sit at (poker, tournaments, blackjack,
@@ -392,7 +396,8 @@ impl Poker {
     fn item_name(item: &Option<String>) -> Result<Option<&'static str>, String> {
         match item {
             None => Ok(None),
-            Some(id) => progress::cosmetic(id).map(|c| Some(c.name)).ok_or_else(|| "there's no such look".to_string()),
+            // (The store's own are the store's: they'd be had for nothing, and it isn't open yet.)
+            Some(id) => progress::cosmetic(id).filter(|c| !matches!(c.unlock, progress::Unlock::Store)).map(|c| Some(c.name)).ok_or_else(|| "there's no such look to give".to_string()),
         }
     }
 
@@ -746,6 +751,8 @@ impl Poker {
                     Kind::Felt => rec.felt = id,
                     Kind::Chips => rec.chip_set = id,
                     Kind::Frame => rec.frame = id,
+                    Kind::Fire => rec.fire = id,
+                    Kind::Light => rec.light = id,
                     // (It's their own Pyr that shows them cards in it: there's nothing to keep, or to show anybody.)
                     Kind::Deck => {}
                 }
@@ -1262,6 +1269,7 @@ impl Poker {
                 self.flush_tourney(hub, st, out);
                 Ok(None)
             }
+            msg @ (ToServer::Store | ToServer::StoreBuy { .. } | ToServer::StoreFour { .. } | ToServer::StoreSeen) => self.store_req(hub, st, uid, msg),
             // (Prop bets come by `props`, with who's asking and what they see.)
             ToServer::PropOpen { .. }
             | ToServer::PropBet { .. }

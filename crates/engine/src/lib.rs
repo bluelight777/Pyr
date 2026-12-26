@@ -740,6 +740,10 @@ impl Shared {
     }
 
     pub fn server_disconnected(&self, key: &str) {
+        // (What the casino there showed me, and my bets: it may be another server that comes back.)
+        if let Some(s) = self.state.write().server_mut(key) {
+            s.poker.line_went();
+        }
         self.forward_call_event(key, CallEvent::Disconnected);
     }
 
@@ -1450,38 +1454,39 @@ impl Engine {
     /// A bet at a blackjack table for `round`, the coming one there (0 sits it out): this Pyr adds a seed of
     /// its own (fresh from the system) to the round's shuffle, and remembers it to check the
     /// round when it's over.
-    pub fn bj_bet(&self, key: &str, table: u64, round: u64, chips: u64) {
+    pub fn bj_bet(&self, key: &str, table: u64, round: poker::Coming, chips: u64) {
         if chips == 0 {
             // (Sat out, there's no seed of mine in it.)
             return self.poker(key, pyr_poker::net::ToServer::BjBet { table, chips, seed: [0; 32] });
         }
-        self.table_bets(key, poker::SeedAt::Blackjack, table, round, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
+        self.table_bets(key, poker::SeedAt::Blackjack, table, round, false, |seed| pyr_poker::net::ToServer::BjBet { table, chips, seed });
     }
 
-    /// Leaves the blackjack table I'm watching (standing up first if I'm sitting).
-    pub fn bj_close(&self, key: &str) {
-        self.poker_later(key, |p| p.bj = None);
+    /// I've left one of the casino's tables: it's off the screen, and what the house still says of it stays off it (`PokerState::left_table`).
+    pub fn table_left(&self, key: &str, at: poker::SeedAt, table: u64) {
+        let click = poker::next_click();
+        self.poker_later(key, move |p| p.left_table(at, table, click));
     }
 
     /// My bets at a craps table for roll `roll`, with this Pyr's own seed (fresh from the system)
     /// for the dice; the seed's remembered, to check the roll by, once the server's taken them.
-    pub fn craps_bets(&self, key: &str, table: u64, roll: u64, bets: pyr_poker::casino::craps::Bets, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Craps, table, roll, |seed| pyr_poker::net::ToServer::CrapsBets { table, roll, bets, seed, ready });
+    pub fn craps_bets(&self, key: &str, table: u64, roll: poker::Coming, bets: pyr_poker::casino::craps::Bets, ready: bool) {
+        self.table_bets(key, poker::SeedAt::Craps, table, roll, bets.is_empty(), |seed| pyr_poker::net::ToServer::CrapsBets { table, roll: roll.no, bets, seed, ready });
     }
 
     /// My bets at a baccarat table for coup `coup` (as `craps_bets`).
-    pub fn bac_bets(&self, key: &str, table: u64, coup: u64, bets: pyr_poker::casino::baccarat::Bets, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Baccarat, table, coup, |seed| pyr_poker::net::ToServer::BacBets { table, coup, bets, seed, ready });
+    pub fn bac_bets(&self, key: &str, table: u64, coup: poker::Coming, bets: pyr_poker::casino::baccarat::Bets, ready: bool) {
+        self.table_bets(key, poker::SeedAt::Baccarat, table, coup, false, |seed| pyr_poker::net::ToServer::BacBets { table, coup: coup.no, bets, seed, ready });
     }
 
     /// My chips at a roulette table for spin `spin` (as `craps_bets`).
-    pub fn rl_bets(&self, key: &str, table: u64, spin: u64, chips: Vec<pyr_poker::casino::roulette::Chip>, ready: bool) {
-        self.table_bets(key, poker::SeedAt::Roulette, table, spin, |seed| pyr_poker::net::ToServer::RlBets { table, spin, chips, seed, ready });
+    pub fn rl_bets(&self, key: &str, table: u64, spin: poker::Coming, chips: Vec<pyr_poker::casino::roulette::Chip>, ready: bool) {
+        self.table_bets(key, poker::SeedAt::Roulette, table, spin, false, |seed| pyr_poker::net::ToServer::RlBets { table, spin: spin.no, chips, seed, ready });
     }
 
     /// Sends bets to a table, for `round` there (the coming one as I saw it), with a fresh seed of this Pyr's own. It's noted as it goes, with which bet it is of
-    /// all sent, and what the house says of it when it does (see `poker::MySeeds`).
-    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: u64, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
+    /// all sent, whether there's nothing down with it (`empty`), and what the house says of it when it does (see `poker::MySeeds`).
+    fn table_bets(&self, key: &str, at: poker::SeedAt, table: u64, round: poker::Coming, empty: bool, bets: impl FnOnce([u8; 32]) -> pyr_poker::net::ToServer) {
         static SENT: AtomicU64 = AtomicU64::new(1);
         let Some(h) = self.handle(key) else {
             // (Not inline: the app calls this while drawing, holding the state. As `poker`.)
@@ -1496,7 +1501,7 @@ impl Engine {
         let answer = h.request(Request::Poker { msg: bets(seed) });
         self.shared.rt.spawn(async move {
             if let Some(s) = shared.state.write().server_mut(&k) {
-                s.poker.bet_sent(at, table, round, nth, seed);
+                s.poker.bet_sent(at, table, round, nth, seed, empty);
             }
             let (said, error) = match answer.await {
                 Ok(Event::Error { message, .. }) if message == server::LOST => (poker::Said::Unknown, Some(server::LOST.to_string())),
@@ -1522,26 +1527,8 @@ impl Engine {
     /// In for the coming hand at a dominó table, `round`, putting up `chips` (the ante to eight times it):
     /// this Pyr adds a seed of its own (fresh from the system) to the hand's shuffle, and
     /// remembers it to check the hand when it's over.
-    pub fn dom_ready(&self, key: &str, table: u64, round: u64, chips: u64) {
-        self.table_bets(key, poker::SeedAt::Domino, table, round, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
-    }
-
-    /// Leaves the dominó table I'm watching.
-    pub fn dom_close(&self, key: &str) {
-        self.poker_later(key, |p| p.dom = None);
-    }
-
-    /// Leaves the craps or baccarat table I'm watching.
-    pub fn craps_close(&self, key: &str) {
-        self.poker_later(key, |p| p.craps = None);
-    }
-
-    pub fn bac_close(&self, key: &str) {
-        self.poker_later(key, |p| p.bac = None);
-    }
-
-    pub fn rl_close(&self, key: &str) {
-        self.poker_later(key, |p| p.rl = None);
+    pub fn dom_ready(&self, key: &str, table: u64, round: poker::Coming, chips: u64) {
+        self.table_bets(key, poker::SeedAt::Domino, table, round, false, |seed| pyr_poker::net::ToServer::DomReady { table, chips, seed });
     }
 
     pub fn clear_poker_player(&self, key: &str) {
@@ -1572,6 +1559,11 @@ impl Engine {
             return;
         };
         let about = msg.table();
+        // (One of the casino's tables opened: one I'd left, it may be. Heard before its answer's taken in, and again as that comes, whichever's first.)
+        let opens = poker::SeedAt::opened(&msg).map(|(at, table)| (at, table, poker::next_click()));
+        if let Some((at, table, click)) = opens {
+            self.poker_later(key, move |p| p.back_at_table(at, table, click));
+        }
         let casino = matches!(msg, pyr_poker::net::ToServer::Casino { .. });
         let round = matches!(msg, pyr_poker::net::ToServer::Casino { req: pyr_poker::net::CasinoReq::Play { .. } | pyr_poker::net::CasinoReq::CrapsRoll { .. } });
         self.ask(&h, Request::Poker { msg }, move |shared, r| {
@@ -1580,6 +1572,9 @@ impl Engine {
             {
                 let mut st = shared.state.write();
                 if let Some(s) = st.server_mut(&k) {
+                    if let (Ok(_), Some((at, table, click))) = (&r, opens) {
+                        s.poker.back_at_table(at, table, click);
+                    }
                     match r {
                         Ok(Event::Poker { msg }) => {
                             s.poker.error = None;
@@ -1618,6 +1613,92 @@ impl Engine {
             }
             (shared.repaint)();
         });
+    }
+
+    /// The casino's store: what I have there and what there is (`PokerState::store`).
+    pub fn store_ask(&self, key: &str) {
+        self.poker(key, pyr_poker::net::ToServer::Store);
+    }
+
+    /// One of its goods bought, as `v` shows it. This Pyr adds a seed of its own, fresh from the system, for what's opened with it, and when that's come opens it
+    /// again itself, by what was shown and asked for (`pyr_poker::store::Asked`). The click's own number, by which what it was is known when it comes
+    /// (`PokerState::store_opened`), or that nothing came of it (`store_no`).
+    ///
+    /// The house sells it as it was shown or not at all: if things have moved on (the server was started again, say), it's asked for once more as they are now,
+    /// at the same price or not at all. And if the connection goes with the answer, it's asked for again till that's known: a click that's been seen to is
+    /// answered with what it was, and not sold twice. (Until Dec 25 that said "The house says no", with the Lux gone; and pressed again, it was paid for again.)
+    pub fn store_buy(&self, key: &str, good: pyr_poker::store::Good, v: &pyr_poker::store::StoreView) -> u64 {
+        use pyr_poker::net::{ToApp, ToServer};
+        use pyr_poker::store::{Asked, EDITION};
+        let (mut seed, mut once) = ([0u8; 32], [0u8; 8]);
+        let _ = getrandom::getrandom(&mut seed);
+        let _ = getrandom::getrandom(&mut once);
+        // (Whole in any reader of JSON.)
+        let once = u64::from_le_bytes(once) >> 11;
+        // (Not inline, whatever's wrong: the app calls this while drawing, holding the state.)
+        let (Some(h), Some(mut asked)) = (self.handle(key), Asked::of(good, v, once, seed)) else {
+            self.poker_later(key, move |p| p.store_refused(once, "Not connected to that server right now."));
+            return once;
+        };
+        let buy = |a: &Asked| Request::Poker { msg: ToServer::StoreBuy { what: a.what.clone(), once: a.once, seed: a.mine, commit: a.commit, price: a.price, edition: EDITION } };
+        let mut reply = h.request(buy(&asked));
+        let (shared, k) = (self.shared.clone(), key.to_string());
+        self.shared.rt.spawn(async move {
+            let started = std::time::Instant::now();
+            let (mut lost, mut moved) = (false, 0);
+            loop {
+                let answer = reply.await.unwrap_or_else(|_| Event::error(ErrorCode::Internal, server::LOST));
+                let no = match answer {
+                    Event::Poker { msg: ToApp::Store { view } } if view.stale == Some(once) => {
+                        let now = (moved < 3).then(|| asked.again(&view)).flatten();
+                        if let Some(s) = shared.state.write().server_mut(&k) {
+                            s.poker.apply(ToApp::Store { view }, std::time::Instant::now());
+                        }
+                        moved += 1;
+                        match now {
+                            Some(now) => {
+                                asked = now;
+                                None
+                            }
+                            None => Some("the price has changed since: nothing's been taken, have another look".to_string()),
+                        }
+                    }
+                    Event::Poker { msg: ToApp::Store { view } } => {
+                        if let Some(s) = shared.state.write().server_mut(&k) {
+                            s.poker.store_answered(view, &asked);
+                        }
+                        (shared.repaint)();
+                        return;
+                    }
+                    Event::Error { message, .. } => {
+                        lost |= message == server::LOST;
+                        // (Never got there: nothing's been taken. Lost on the way back: that's not known till it's asked for again.)
+                        let gone = [server::LOST, server::NOT_NOW, server::NOT_CONNECTED].contains(&message.as_str());
+                        if !lost || !gone {
+                            Some(message)
+                        } else if started.elapsed() > std::time::Duration::from_secs(600) {
+                            Some("the server went as you pressed it, and hasn't come back. If it was sold, it's among what you have".to_string())
+                        } else {
+                            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                            None
+                        }
+                    }
+                    _ => Some("that server's store can't be used from this Pyr".to_string()),
+                };
+                let h = shared.servers.lock().get(&k).cloned();
+                match (no, h) {
+                    (None, Some(h)) => reply = h.request(buy(&asked)),
+                    (no, _) => {
+                        if let Some(s) = shared.state.write().server_mut(&k) {
+                            s.poker.store_refused(once, &no.unwrap_or_default());
+                        }
+                        (shared.repaint)();
+                        return;
+                    }
+                }
+            }
+        });
+        once
     }
 
     // ---------------------------------------------------------------- prop bets
@@ -5218,20 +5299,35 @@ pub(crate) fn rewatch_poker(shared: Arc<Shared>, key: String) {
             (shared.repaint)();
         });
     }
+    // The store as it is now: the house's seeds are others once it's been started again.
+    if shared.state.read_recursive().servers.iter().any(|s| s.key == key && s.poker.store.is_some()) {
+        let reply = h.request(Request::Poker { msg: pyr_poker::net::ToServer::Store });
+        let (shared, key) = (shared.clone(), key.clone());
+        shared.rt.clone().spawn(async move {
+            if let Ok(Event::Poker { msg }) = reply.await
+                && let Some(s) = shared.state.write().server_mut(&key)
+            {
+                let _ = s.poker.apply(msg, std::time::Instant::now());
+            }
+            (shared.repaint)();
+        });
+    }
     // The casino's tables the same (blackjack, craps, baccarat, roulette): until now the one I
     // was at stayed on the screen as it was when the connection went, 0.13.28's too (a server
     // updated under a game left its table standing still till I went out and came back).
     use pyr_poker::net::ToServer;
-    let (bj, craps, bac, rl) = {
+    let (bj, craps, bac, rl, dom) = {
         let st = shared.state.read_recursive();
         let p = st.servers.iter().find(|s| s.key == key).map(|s| &s.poker);
-        (p.and_then(|p| p.bj.as_ref().map(|b| b.view.id)), p.and_then(|p| p.craps.as_ref().map(|b| b.view.id)), p.and_then(|p| p.bac.as_ref().map(|b| b.view.id)), p.and_then(|p| p.rl.as_ref().map(|b| b.view.id)))
+        (p.and_then(|p| p.bj.as_ref().map(|b| b.view.id)), p.and_then(|p| p.craps.as_ref().map(|b| b.view.id)), p.and_then(|p| p.bac.as_ref().map(|b| b.view.id)), p.and_then(|p| p.rl.as_ref().map(|b| b.view.id)), p.and_then(|p| p.dom.as_ref().map(|b| b.view.id)))
     };
-    let asks: [(Option<u64>, fn(u64) -> ToServer, fn(&mut poker::PokerState)); 4] = [
+    let asks: [(Option<u64>, fn(u64) -> ToServer, fn(&mut poker::PokerState)); 5] = [
         (bj, |table| ToServer::BjWatch { table }, |p| p.bj = None),
         (craps, |table| ToServer::CrapsWatch { table }, |p| p.craps = None),
         (bac, |table| ToServer::BacWatch { table }, |p| p.bac = None),
         (rl, |table| ToServer::RlWatch { table }, |p| p.rl = None),
+        // (0.16.32: dominó's too. That one stood still till I went out and came back.)
+        (dom, |table| ToServer::DomWatch { table }, |p| p.dom = None),
     ];
     for (table, watch, forget) in asks {
         let Some(table) = table else { continue };

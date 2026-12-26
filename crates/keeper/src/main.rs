@@ -50,7 +50,8 @@ enum Cmd {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Take a submission off the held list (after a person has looked, or to try again).
+    /// Take a submission off the held list (after a person has looked, or to try again). One made in the Studio that was
+    /// approved in Pyr and couldn't be put up is tried again when it's approved there again.
     Release {
         submission: i64,
         #[arg(long)]

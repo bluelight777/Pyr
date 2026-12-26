@@ -285,7 +285,7 @@ impl PyrApp {
                 // The stickman's call, over the dice, on a dark plate so it reads on any part of
                 // the layout.
                 let text = call(o);
-                let galley = p.layout_no_wrap(text.clone(), theme::bold_font(36.0), col::GOLD2);
+                let galley = p.layout_no_wrap(text.clone(), super::said_font(&text, theme::bold_font(36.0)), col::GOLD2);
                 let plate = Rect::from_center_size(pos2(land.x + 37.0, land.y - 66.0), galley.size() + vec2(36.0, 14.0));
                 p.rect_filled(plate, theme::r(14), Color32::from_black_alpha((200.0 * a) as u8));
                 p.rect_stroke(plate, theme::r(14), Stroke::new(1.0f32, col::GOLD.gamma_multiply(0.6 * a)), StrokeKind::Inside);

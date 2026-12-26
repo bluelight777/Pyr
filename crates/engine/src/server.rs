@@ -691,7 +691,7 @@ fn apply_event(shared: &Arc<Shared>, key: &str, ev: Event) {
                         if let Some(m) = s.logs.get(&cid).and_then(|l| l.messages.last()) {
                             let who = s.member_name(&m.author);
                             let text = match m.attachments.iter().find(|a| a.parts > 0) {
-                                Some(f) if m.content.is_empty() => format!("sent a file: {}", f.name),
+                                Some(f) if m.content.is_empty() => crate::studio::sent(&f.name),
                                 _ if m.content.is_empty() => "sent a picture".to_string(),
                                 _ => m.content.clone(),
                             };

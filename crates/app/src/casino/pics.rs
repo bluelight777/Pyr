@@ -19,8 +19,6 @@ const PICS: &[(&str, &[u8])] = pics![
     "floor",
     "dragon-lair",
     "bonfire",
-    "emotes",
-    "emotes-anim",
     "table-poker",
     "table-blackjack",
     "table-baccarat",
@@ -145,6 +143,16 @@ const PICS: &[(&str, &[u8])] = pics![
     "rr-plaques",
     "win-crown",
     "win-laurel",
+    // What pours down when somebody wins (0.16.32, `coin.py`): the casino's own coin, in sixteen pictures of half a turn.
+    "coin",
+    // The Bomb Pot's wheel (0.16.32, rebuild/tools/release-0.16.32/prizewheel.py): its disk, which turns, and what stands still round and over it.
+    "bombwheel-disk",
+    "bombwheel-rim",
+    "bombwheel-hub",
+    "bombwheel-pointer",
+    // Its bang (`bang.py`): a film of it, picture by picture; and what it leaves on the cloth.
+    "bomb-bang",
+    "bomb-scorch",
     "rr-scoville-splash",
     "rr-deepsea-splash",
     "rr-cosmic-splash",
@@ -164,6 +172,8 @@ const PICS: &[(&str, &[u8])] = pics![
     "chips-classic",
     "chips-neon",
     "chips-gold",
+    "chips-onyx",
+    "chips-glass",
     "dealer-button",
     "poker-floor",
     "table-roulette",
@@ -202,6 +212,23 @@ const PICS: &[(&str, &[u8])] = pics![
     "poster-plinko",
     "poster-dice",
     "poster-keno",
+    // The store (0.16.32).
+    "store-hall",
+    "store-hero",
+    "store-star",
+    "store-chest0",
+    "store-chest1",
+    "store-chest2",
+    "store-pack0",
+    "store-pack1",
+    "store-pack2",
+    "store-chips0",
+    "store-chips1",
+    "store-chips2",
+    "store-lux0",
+    "store-lux1",
+    "store-lux2",
+    "store-lux3",
 ];
 
 enum Slot {
@@ -264,6 +291,9 @@ const CARD_PICS: &[(&str, &[u8])] = &[
     ("card-back-gold", include_bytes!("../../assets/cards/back-gold.webp")),
     ("card-back-inferno", include_bytes!("../../assets/cards/back-inferno.webp")),
     ("card-back-aurora", include_bytes!("../../assets/cards/back-aurora.webp")),
+    ("card-back-crown", include_bytes!("../../assets/cards/back-crown.webp")),
+    ("card-back-prism", include_bytes!("../../assets/cards/back-prism.webp")),
+    ("card-back-phoenix", include_bytes!("../../assets/cards/back-phoenix.webp")),
     ("card-ace-spades", include_bytes!("../../assets/cards/ace-spades.webp")),
     ("card-jc", include_bytes!("../../assets/cards/jc.webp")),
     ("card-jd", include_bytes!("../../assets/cards/jd.webp")),
@@ -506,6 +536,14 @@ pub fn cover_rounded_shape(ctx: &egui::Context, name: &str, r: Rect, radius: f32
 pub fn stretch_rounded(p: &egui::Painter, ctx: &egui::Context, name: &str, r: Rect, radius: f32, max_px: u32, tint: Color32) -> bool {
     let Some(t) = tex(ctx, name, max_px) else { return false };
     p.add(rounded(&t, r, radius, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint));
+    true
+}
+
+/// The part `uv` of a picture in `r`, its corners rounded.
+#[allow(clippy::too_many_arguments)]
+pub fn part_rounded(p: &egui::Painter, ctx: &egui::Context, name: &str, uv: Rect, r: Rect, radius: f32, max_px: u32, tint: Color32) -> bool {
+    let Some(t) = tex(ctx, name, max_px) else { return false };
+    p.add(rounded(&t, r, radius, uv, tint));
     true
 }
 

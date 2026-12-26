@@ -21,6 +21,7 @@ pub mod progress;
 pub mod props;
 pub mod rating;
 pub mod room;
+pub mod store;
 pub mod tourney;
 
 pub use cards::{Card, CardSet};

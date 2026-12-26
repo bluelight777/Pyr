@@ -445,7 +445,15 @@ mod tests {
     fn a_corner_is_never_under_the_next_card() {
         let on = Rect::from_min_size(Pos2::ZERO, vec2(1.0, 1.4));
         let ranks = picture("sharp-ranks-black");
-        for seen in [0.42f32, 0.55, 0.72, 1.0] {
+        // (What's clear at a poker table; at blackjack, the dealer's cards and a hand of two to five, and by myself; and in a player's window. It was only the
+        // poker table's that knew: at blackjack a hand of five had a third of every rank under the next card. 0.16.32.)
+        use crate::casino::bjtable::{APART, fan};
+        for code in [include_str!("../casino/bjtable.rs"), include_str!("../casino/blackjack.rs")] {
+            for whole in [concat!("cards::", "face("), concat!("cards::", "soon(")] {
+                assert!(!code.contains(whole), "{whole} for a card with another over the end of it");
+            }
+        }
+        for seen in [0.42f32, 0.55, 0.72, 1.0, APART, fan(2), fan(4), fan(5), 0.62, 0.34, 26.0 / 31.0] {
             for px in 24..200 {
                 let cell = at(on, RANK, corner(px as f32, seen));
                 for rank in 0..13 {

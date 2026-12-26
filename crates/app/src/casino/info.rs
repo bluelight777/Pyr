@@ -598,7 +598,7 @@ impl PyrApp {
         ui.add_space(12.0);
         let (r, _) = ui.allocate_exact_size(vec2(w, 40.0), Sense::hover());
         let g = p.layout(
-            "Every spin is played from the house's secret seed and one from your Pyr, and your Pyr plays it again afterwards to check it. Chips are only for play: they can't be bought or cashed out.".into(),
+            format!("Every spin is played from the house's secret seed and one from your Pyr, and your Pyr plays it again afterwards to check it. {}", super::store::only_play(self.poker.casino.store.here)),
             theme::font(12.0),
             theme::DIM(),
             w,

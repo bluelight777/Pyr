@@ -2,7 +2,7 @@
 //! on their side a card there with Try it. Nobody has looked it over then, so it's said what it can do first; it runs as sealed
 //! off as one from the Library does, and it's gone when it's closed. Open on both sides in a call, it's played together.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use pyr_engine::studio::{PACKED, Sort, pack, unpack};
 
 /// The biggest file one of them can be, packed: whatever's bigger isn't even fetched. (Somebody's 2 GB called .pyrapp was, and then read into the PC's memory whole.)
 const BIGGEST: u64 = 21_000_000;
-use pyr_proto::control::Attachment;
+use pyr_proto::control::{Attachment, DM_FILES_FEATURE, RelationKind};
 use pyr_proto::made::{self, Report, What};
 
 use super::boxes::{frame, plain, title};
@@ -26,6 +26,38 @@ use crate::{icons, theme};
 pub struct Share {
     picked: HashSet<String>,
     search: String,
+}
+
+/// Someone it can be handed to.
+#[derive(Clone, Debug, PartialEq)]
+struct Who {
+    uid: String,
+    name: String,
+    online: bool,
+    /// In a call with me now: they're in it with me as soon as they've opened it.
+    call: bool,
+}
+
+/// Whoever's in a call with me now.
+fn in_my_call(st: &AppState) -> HashSet<String> {
+    let its = st.call.as_ref().and_then(|c| Some((st.server(&c.server_key)?, c.channel_id)));
+    its.map(|(s, channel)| s.voice_in(channel).into_iter().map(|v| v.user_id.clone()).collect()).unwrap_or_default()
+}
+
+/// Whoever it can be handed to: those in my call first, then my friends and whoever I've written with, those who are here before those who aren't. (It was friends alone:
+/// for somebody who plays with the people of their server and has never added one, that was nobody.)
+fn who_to(st: &AppState, call: &HashSet<String>) -> Vec<Who> {
+    let mut uids: BTreeSet<String> = call.iter().cloned().collect();
+    uids.extend(st.relations().into_iter().filter(|r| r.1 == RelationKind::Friend).map(|r| r.0));
+    uids.extend(st.servers.iter().flat_map(|s| s.dms.iter().map(|d| d.with.clone())));
+    let mut all: Vec<Who> = uids
+        .into_iter()
+        .filter(|uid| *uid != st.my_uid && !st.blocked.contains(uid))
+        .filter(|uid| st.servers.iter().any(|s| s.status.is_connected() && s.has(DM_FILES_FEATURE) && s.members.get(uid).is_some_and(|m| !m.bot)))
+        .map(|uid| Who { name: st.name_of(&uid), online: st.servers.iter().any(|s| s.members.get(&uid).is_some_and(|m| m.online)), call: call.contains(&uid), uid })
+        .collect();
+    all.sort_by_key(|w| (!w.call, !w.online, w.name.to_lowercase()));
+    all
 }
 
 /// What came of a file somebody sent me to try, as far as it's come.
@@ -95,33 +127,43 @@ impl PyrApp {
             let n = stage.now();
             (n.looked.name.clone(), n.looked.problems.is_empty())
         };
-        let mut friends = crate::game_bridge::friends_of(st);
-        friends.sort_by_key(|f| (!f.2, f.1.to_lowercase()));
+        let people = who_to(st, &in_my_call(st));
+        let faces: Vec<Option<egui::TextureId>> = people.iter().map(|w| st.servers.iter().find(|s| s.members.contains_key(&w.uid)).and_then(|s| self.face(ctx, s, &w.uid))).collect();
         let (mut go, mut close) = (false, false);
         let resp = egui::Modal::new(egui::Id::new("studio-share")).frame(frame()).show(ctx, |ui| {
             ui.set_width(400.0);
             title(ui, &format!("Try {name} with friends"), "It goes to each of them as a direct message, to run on their Pyr. In a call together, you're all in the same one.");
             ui.add_space(12.0);
-            if friends.is_empty() {
-                ui.label(RichText::new("You have no friends in Pyr yet. Right-click someone in a server to add them.").color(theme::BODY()));
+            if people.is_empty() {
+                ui.label(RichText::new("There's nobody to hand it to yet. Get in a call with somebody, or right-click someone in a server to message them or add them as a friend.").color(theme::BODY()));
             }
-            if friends.len() > 8 {
+            if people.len() > 8 {
                 ui.add(egui::TextEdit::singleline(&mut share.search).hint_text("Search").desired_width(f32::INFINITY).margin(vec2(10.0, 8.0)));
                 ui.add_space(6.0);
             }
             let q = share.search.trim().to_lowercase();
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                for (uid, who, online) in friends.iter().filter(|f| q.is_empty() || f.1.to_lowercase().contains(&q)) {
+                for (Who { uid, name: who, online, call }, face) in people.iter().zip(&faces).filter(|(w, _)| q.is_empty() || w.name.to_lowercase().contains(&q)) {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
                     let on = share.picked.contains(uid);
+                    let under = if on {
+                        theme::mix(theme::ELEV(), theme::EMBER(), 0.25)
+                    } else if resp.hovered() {
+                        theme::ELEV()
+                    } else {
+                        theme::SIDE()
+                    };
                     if on || resp.hovered() {
-                        ui.painter().rect_filled(r, theme::r(8), if on { theme::mix(theme::ELEV(), theme::EMBER(), 0.25) } else { theme::ELEV() });
+                        ui.painter().rect_filled(r, theme::r(8), under);
                     }
                     let c = egui::pos2(r.left() + 20.0, r.center().y);
-                    ui.painter().circle_filled(c, 13.0, theme::ELEV2());
-                    ui.painter().text(c, egui::Align2::CENTER_CENTER, who.chars().next().unwrap_or('?').to_uppercase().to_string(), theme::bold_font(14.0), theme::TEXT());
-                    ui.painter().circle_filled(c + vec2(9.0, 9.0), 4.5, if *online { theme::ONLINE() } else { theme::DIM() });
-                    ui.painter().text(egui::pos2(r.left() + 44.0, r.center().y), egui::Align2::LEFT_CENTER, who, theme::font(15.0), theme::TEXT());
+                    crate::app::avatar(ui.painter(), c, 14.0, uid, who, false, under, *face);
+                    ui.painter().circle_filled(c + vec2(10.0, 10.0), 6.0, under);
+                    ui.painter().circle_filled(c + vec2(10.0, 10.0), 4.5, if *online { theme::ONLINE() } else { theme::DIM() });
+                    let after = ui.painter().text(egui::pos2(r.left() + 46.0, r.center().y), egui::Align2::LEFT_CENTER, who, theme::font(15.0), theme::TEXT());
+                    if *call {
+                        ui.painter().text(egui::pos2(after.right() + 9.0, r.center().y), egui::Align2::LEFT_CENTER, "In your call", theme::font(12.5), theme::ONLINE());
+                    }
                     let t = egui::Rect::from_center_size(egui::pos2(r.right() - 20.0, r.center().y), vec2(20.0, 20.0));
                     ui.painter().rect(t, theme::r(5), if on { theme::EMBER() } else { Color32::TRANSPARENT }, Stroke::new(1.5f32, if on { theme::EMBER() } else { theme::DIM() }), egui::StrokeKind::Inside);
                     if on {
@@ -338,6 +380,32 @@ impl super::Studio {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pyr_engine::state::ConnStatus;
+    use pyr_proto::control::{Dm, Member};
+
+    /// Whoever I'm in a call with, my friends and those I've written with; those in the call first; and nobody it can't get to, no bot and nobody I've blocked.
+    #[test]
+    fn who_it_can_be_handed_to() {
+        let mut s = ServerView::new("camp".into(), "Camp".into(), "127.0.0.1:1".into());
+        s.status = ConnStatus::Connected;
+        s.features.push(DM_FILES_FEATURE.to_string());
+        for (uid, online, bot) in [("me", true, false), ("zoe", true, false), ("ann", false, false), ("bob", true, false), ("cat", true, false), ("mean", true, false), ("claude", true, true)] {
+            s.members.insert(uid.into(), Member { user_id: uid.into(), name: uid.into(), online, bot, ..Default::default() });
+        }
+        for (id, with) in [(1, "ann"), (2, "bob"), (3, "mean"), (4, "claude"), (5, "gone")] {
+            s.upsert_dm(Dm { id, with: with.into(), last_message: None, last_from: None });
+        }
+        s.relations.insert("cat".into(), RelationKind::Friend);
+        let mut st = AppState { my_uid: "me".into(), servers: vec![s], ..Default::default() };
+        st.blocked.insert("mean".into());
+        let call = ["me", "zoe", "claude"].map(String::from).into_iter().collect();
+        let names = |st: &AppState| who_to(st, &call).into_iter().map(|w| (w.name, w.call)).collect::<Vec<_>>();
+        assert_eq!(names(&st), [("zoe", true), ("bob", false), ("cat", false), ("ann", false)].map(|(n, c)| (n.to_string(), c)));
+        // On a server that isn't there just now, there's nobody.
+        st.servers[0].status = ConnStatus::Connecting;
+        assert!(names(&st).is_empty());
+        assert!(in_my_call(&st).is_empty(), "I'm in no call");
+    }
 
     #[test]
     fn its_file_has_a_name_any_pc_can_have() {

@@ -97,6 +97,8 @@ pub struct Running {
     keys: Keys,
     /// It has the keyboard.
     pub typing: bool,
+    /// The pass of the window's its own page was last shown in.
+    page: Option<u64>,
     /// The person did something in it last.
     did: Option<Instant>,
     /// They pressed something in it (with the mouse, or Enter), and it hasn't written anything for that yet.
@@ -237,6 +239,7 @@ impl Running {
             last_down: None,
             keys: Keys::default(),
             typing: false,
+            page: None,
             did: None,
             pays: None,
             said: None,
@@ -510,6 +513,17 @@ impl Running {
         if std::mem::replace(&mut self.watched, on) != on {
             self.web.does(Do::Watched(on || self.looked_at));
         }
+    }
+
+    /// On a page of its own, with nothing else there to type in, it has the keyboard as soon as it comes up: whoever opened a game and pressed 2 for the second answer had
+    /// pressed nothing, till they'd clicked in it once. (Beside the code it's being written in, it has to be clicked first.)
+    pub fn on_its_own_page(&mut self, ctx: &egui::Context) {
+        let now = crate::casino::size::pass(ctx);
+        // (A frame may be a few passes. Gone for longer, it's come up again.)
+        if self.page.is_none_or(|p| now > p + 8) && ctx.memory(|m| m.focused().is_none()) {
+            self.typing = true;
+        }
+        self.page = Some(now);
     }
 
     /// Its picture in `r`, and the mouse and the keyboard on it. (`taken`: something of Pyr's is over it.)

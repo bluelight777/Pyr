@@ -680,6 +680,9 @@ impl CrapsRoom {
                 s.idle += 1;
             }
         }
+        // (Their seeds first: whoever's stood up here for having nothing down may have pressed "I'm ready" for this very roll, and their Pyr looks for its seed
+        // in it. Left out with them, the house was a cheat: 0.16.32.)
+        let seeds: Vec<(u8, [u8; 32])> = self.seats.iter().enumerate().filter_map(|(i, s)| s.as_ref().filter(|s| !s.bot).and_then(|s| s.seed).map(|seed| (i as u8, seed))).collect();
         let idle: Vec<String> = self.seats.iter().flatten().filter(|s| !s.bot && s.idle >= IDLE_ROLLS).map(|s| s.uid.clone()).collect();
         for uid in idle {
             out.extend(self.leave(&uid, now));
@@ -689,7 +692,6 @@ impl CrapsRoom {
             self.changed(now, out);
             return;
         }
-        let seeds: Vec<(u8, [u8; 32])> = self.seats.iter().enumerate().filter_map(|(i, s)| s.as_ref().filter(|s| !s.bot).and_then(|s| s.seed).map(|seed| (i as u8, seed))).collect();
         let dice = craps::roll(&mut Stream::new(roll_seed(&self.house, &seeds, self.roll_no)));
         let before = self.point;
         let table = |bets: &Bets, point, streak| Table { point, bets: bets.clone(), streak };

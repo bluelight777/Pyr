@@ -1720,6 +1720,10 @@ impl PyrApp {
         if let Some(left) = self.images.play_on(pass) {
             eframe::again::at(crate::images::next_beat(left));
         }
+        // (The casino's emotes have another on every beat.)
+        if crate::casino::emotes::shown(pass) {
+            eframe::again::at(crate::images::next_beat(Duration::from_millis(1)));
+        }
     }
 }
 
@@ -1744,7 +1748,9 @@ impl eframe::App for PyrApp {
         }
         self.move_meters();
         self.move_noise();
-        self.play_pictures(ctx.cumulative_pass_nr().wrapping_sub(1));
+        let laid_out = ctx.cumulative_pass_nr().wrapping_sub(1);
+        crate::casino::emotes::play_on(laid_out);
+        self.play_pictures(laid_out);
         true
     }
 
@@ -1781,6 +1787,7 @@ impl eframe::App for PyrApp {
         crate::emoji::forget(ctx);
         icons::forget(ctx);
         crate::casino::pics::forget();
+        crate::casino::emotes::forget();
         crate::casino::sharp::forget();
         crate::poker::cast::forget();
         crate::poker::mark::forget(ctx);
@@ -1819,6 +1826,8 @@ impl eframe::App for PyrApp {
         // (Development builds: `PYR_DEV_TIMES=1`, how long each takes.)
         #[cfg(debug_assertions)]
         let _timed = crate::dev_times::frame(ctx, frame.info().cpu_usage);
+        #[cfg(debug_assertions)]
+        crate::dev_film::step(ctx);
         // Development builds only: `PYR_DEV_GPU_LOST=<seconds>` takes the graphics card away from the
         // window every so many seconds, for real, to see it opened again.
         #[cfg(debug_assertions)]
@@ -2258,6 +2267,7 @@ impl eframe::App for PyrApp {
                 crate::casino::sharp::rest();
                 crate::poker::cast::rest();
             }
+            crate::casino::emotes::rest();
             crate::casino::keys::sync(&st.settings.casino_keys);
             self.frame_ui(ctx, &st, &mut acts);
             // The title (on the taskbar button and in Alt+Tab) says when something's unread.

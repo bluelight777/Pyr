@@ -101,6 +101,20 @@ fn hex(b: &[u8; 32]) -> String {
 /// Checks a finished hand: the house's seed matches its fingerprint, and the hand dealt from
 /// everyone's seeds, with every move the record says, ends as it says. What it paid, if so.
 pub fn check(r: &DomRecord, ante: u64) -> Result<domino::Payout, String> {
+    played(r).map(|h| domino::payout(&h, ante))
+}
+
+/// Whether a hand that's over lies on the table, and has paid, as its record has it played. (A record that's wrong in itself is `check`'s to say.)
+pub fn stands(r: &DomRecord, ante: u64, table: &DomHandView, result: Option<&DomResult>) -> bool {
+    let Ok(h) = played(r) else { return true };
+    let pay = domino::payout(&h, ante);
+    let left: Vec<Vec<domino::Tile>> = (0..h.n()).map(|p| h.tiles(p).to_vec()).collect();
+    let same = (&table.kind, &table.seats, &table.chain, &table.laid, &table.shown, &table.over, table.mult) == (&h.kind, &h.seats, &h.chain, &h.laid, &left, &h.over, h.mult);
+    same && result.is_none_or(|x| (x.mult, x.pot, &x.paid) == (pay.mult, pay.pot, &pay.paid))
+}
+
+/// The hand, played again.
+fn played(r: &DomRecord) -> Result<Hand, String> {
     if fair::commit(&r.house) != r.commit {
         return Err(format!("hand {}: the house's seed doesn't match the fingerprint it showed first", r.round));
     }
@@ -112,7 +126,7 @@ pub fn check(r: &DomRecord, ante: u64) -> Result<domino::Payout, String> {
     if h.over.as_ref() != Some(&r.over) {
         return Err(format!("hand {}: played again, it ended differently", r.round));
     }
-    Ok(domino::payout(&h, ante))
+    Ok(h)
 }
 
 impl DomRoom {

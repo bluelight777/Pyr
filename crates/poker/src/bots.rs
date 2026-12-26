@@ -381,6 +381,58 @@ pub fn equity(variant: Variant, hole: &[Card], board: &[Card], opponents: usize,
     score / sims as f64
 }
 
+/// What each of `hands`, all of them face up, wins of a pot: how often it's the best with every board there can still be, a tie shared. (Before the flop there
+/// are too many of those: `sims` of them are dealt.)
+pub fn shares(variant: Variant, hands: &[Vec<Card>], board: &[Card], sims: usize, rng: &mut Stream) -> Vec<f64> {
+    let used = CardSet::of(&[&hands.concat(), board].concat());
+    let mut rest: Vec<Card> = Card::all().filter(|c| !used.contains(*c)).collect();
+    let mut won = vec![0.0f64; hands.len()];
+    let mut boards = 0.0f64;
+    let mut one = |b: &[Card]| {
+        let values: Vec<Value> = hands.iter().map(|h| hand_value(variant, h, b)).collect();
+        let Some(best) = values.iter().copied().max() else { return };
+        let of = values.iter().filter(|v| **v == best).count() as f64;
+        for (w, v) in won.iter_mut().zip(&values) {
+            if *v == best {
+                *w += 1.0 / of;
+            }
+        }
+        boards += 1.0;
+    };
+    let mut b = board.to_vec();
+    match 5usize.saturating_sub(board.len()) {
+        0 => one(board),
+        1 => {
+            for c in &rest {
+                b.push(*c);
+                one(&b);
+                b.pop();
+            }
+        }
+        2 => {
+            for i in 0..rest.len() {
+                for j in 0..i {
+                    b.extend([rest[i], rest[j]]);
+                    one(&b);
+                    b.truncate(board.len());
+                }
+            }
+        }
+        need => {
+            for _ in 0..sims.max(1) {
+                for i in 0..need {
+                    let j = i + rng.below((rest.len() - i) as u32) as usize;
+                    rest.swap(i, j);
+                }
+                b.extend(&rest[..need]);
+                one(&b);
+                b.truncate(board.len());
+            }
+        }
+    }
+    won.iter().map(|w| w / boards.max(1.0)).collect()
+}
+
 /// A hand's worth with a board (five or more cards between them).
 pub(crate) fn hand_value(variant: Variant, hole: &[Card], board: &[Card]) -> Value {
     match variant {
@@ -719,6 +771,26 @@ mod tests {
         assert!((0.30..0.38).contains(&e), "seven-two: {e}");
         let nuts = equity(Variant::Holdem, &parse_cards("AhKh").unwrap(), &parse_cards("QhJhTh2c3d").unwrap(), 3, 300, &mut rng);
         assert_eq!(nuts, 1.0);
+    }
+
+    /// Hands face up against each other: counted out where they can be (nine hearts and three aces out of forty-four), a tie shared, and dealt out before the
+    /// flop as near as anybody'd say it.
+    #[test]
+    fn shares_of_an_all_in() {
+        let mut rng = Stream::new(seed_from(2));
+        let of = |hands: &[&str]| hands.iter().map(|h| parse_cards(h).unwrap()).collect::<Vec<_>>();
+        let mut at = |v, hands: &[&str], board: &str| shares(v, &of(hands), &parse_cards(board).unwrap_or_default(), 8_000, &mut rng);
+        let draw = at(Variant::Holdem, &["AhQh", "KsKd"], "2h7h9c3d");
+        assert!((draw[0] - 12.0 / 44.0).abs() < 1e-9 && (draw[0] + draw[1] - 1.0).abs() < 1e-9, "{draw:?}");
+        assert_eq!(at(Variant::Holdem, &["AhKd", "AsKc"], "2c7dJh9s"), [0.5, 0.5]);
+        assert_eq!(at(Variant::Holdem, &["AhAd", "KsKd", "2c7h"], "AcKcQs2d3h"), [1.0, 0.0, 0.0]);
+        // (A set against two pair on the flop: the full houses of the one and the quads of the other, every pair of cards counted.)
+        let flop = at(Variant::Holdem, &["7c7d", "AhKd"], "AsKc7h");
+        assert!((0.80..0.86).contains(&flop[0]), "{flop:?}");
+        let aces = at(Variant::Holdem, &["AhAd", "KsKc"], "");
+        assert!((0.79..0.85).contains(&aces[0]) && (aces.iter().sum::<f64>() - 1.0).abs() < 1e-9, "{aces:?}");
+        let omaha = at(Variant::Omaha, &["AhAd9h9d", "KsKcQsJc", "2c3c4d5d"], "");
+        assert!((omaha.iter().sum::<f64>() - 1.0).abs() < 1e-9 && omaha.iter().all(|k| (0.1..0.7).contains(k)), "{omaha:?}");
     }
 
     #[test]

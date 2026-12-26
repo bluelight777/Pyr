@@ -445,14 +445,26 @@ impl PyrApp {
             let label = if me.daily_ready { "Daily chips".to_string() } else { format!("Back tomorrow · {}🔥", me.daily_streak) };
             let bw = if narrow { 128.0 } else { 164.0 };
             let b = Rect::from_min_size(pos2(r.right() - 22.0 - bw, r.center().y - 25.0), vec2(bw, 50.0));
-            let about = "Free chips every day, more for each day in a row (up to a week). Chips are only for play: they can't be bought or cashed out.";
+            let about = format!("Free chips every day, more for each day in a row (up to a week). {}", super::store::only_play(self.poker.casino.store.here));
             if me.daily_ready {
-                if look::gold_button(ui, b, "daily", &label, 17.0).on_hover_text(about).clicked() {
+                if look::gold_button(ui, b, "daily", &label, 17.0).on_hover_text(about.as_str()).clicked() {
                     self.engine.poker(&s.key, ToServer::Daily);
                 }
             } else {
                 look::quiet_button(&p, b, &label, if narrow { 12.0 } else { 14.0 });
                 ui.interact(b, ui.id().with("daily-taken"), Sense::hover()).on_hover_text(about);
+            }
+            // (0.16.32) What I have of the store's money, under them: the way to the store.
+            if Self::in_the_store(s) {
+                self.store_kept(s);
+                let lux = s.poker.store.clone().map_or(0, |v| self.lux_shown(&ctx, &v));
+                let at = Rect::from_center_size(pos2(b.center().x, r.bottom() - 22.0), vec2(bw, 28.0));
+                let resp = ui.interact(at, ui.id().with("my lux"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let hot = ctx.animate_bool_with_time(resp.id.with("hot"), resp.hovered(), 0.12);
+                super::store::amount(&p, at.center(), Align2::CENTER_CENTER, lux, 16.5, mix(super::store::ICE, Color32::WHITE, hot));
+                if resp.on_hover_text("Your Lux. The store's where it goes.").clicked() {
+                    self.poker.tab = crate::poker::Tab::Store;
+                }
             }
             let size = if narrow { 27.0 } else { 38.0 };
             let chips = look::metal(&p, pos2(b.left() - 26.0, r.center().y - 8.0), Align2::RIGHT_CENTER, &chips_text(self.chips_in_the_lobby(s, me.chips)), theme::display_font("anton", size), &look::GOLD, 0.6, look::gleam(t, 9.0, 0.0));
@@ -520,7 +532,7 @@ impl PyrApp {
             }
             // (The light behind the medal, and the spark at the end of the bar.)
             if self.ui.anim_on {
-                ctx.request_repaint_after(PACE);
+                super::pace::ask(&ctx, PACE);
             }
         });
     }

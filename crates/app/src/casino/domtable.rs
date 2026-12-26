@@ -11,6 +11,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::casino::domino::{End, Kind, MAX_MULT, Move, Over, Tile};
@@ -69,8 +70,10 @@ pub struct DomTableUi {
     pub at: Option<(String, u64)>,
     asked: Option<Instant>,
     watch_asked: Option<Instant>,
-    /// A table I opened: the newest table (above this id) is the one to go to.
-    follow_new: Option<u64>,
+    /// A table I opened: the newest table (above this id) is the one to go to, once it's here. (Asked for when.)
+    pub(super) follow_new: Option<(u64, Instant)>,
+    /// The one I went to so, and when: the list of them hasn't got it for a moment yet.
+    opened: Option<(u64, Instant)>,
     /// "+ New table"'s menu, open.
     new_menu: bool,
     /// How much I put up, in antes (×2 to begin with).
@@ -373,7 +376,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.domt.at.take() {
             self.engine.poker(&key, ToServer::DomLeave { table: id });
             self.engine.poker(&key, ToServer::DomUnwatch { table: id });
-            self.engine.dom_close(&key);
+            self.engine.table_left(&key, SeedAt::Domino, id);
         }
         let t = &mut self.poker.casino.domt;
         t.picked = None;
@@ -395,16 +398,23 @@ impl PyrApp {
             self.engine.poker(&key, ToServer::DomTables);
         }
         let tables = s.poker.dom_tables.clone().unwrap_or_default();
-        if let Some(above) = self.poker.casino.domt.follow_new
+        const COMES: Duration = Duration::from_secs(5);
+        self.poker.casino.domt.follow_new.take_if(|(_, asked)| asked.elapsed() > COMES);
+        self.poker.casino.domt.opened.take_if(|(id, came)| came.elapsed() > 2 * COMES || tables.iter().any(|t| t.id == *id));
+        if let Some((above, _)) = self.poker.casino.domt.follow_new
             && let Some(d) = s.poker.dom.as_ref().filter(|d| d.view.id > above)
         {
             self.poker.casino.domt.follow_new = None;
+            self.poker.casino.domt.opened = Some((d.view.id, now));
             self.poker.casino.domt.at = Some((key.clone(), d.view.id));
             self.poker.casino.domt.asked = None;
         }
         let mine = self.poker.casino.domt.at.clone().filter(|(k, _)| *k == key).map(|(_, id)| id);
         let at = match mine {
-            Some(id) if tables.is_empty() || tables.iter().any(|t| t.id == id) => Some(id),
+            // (Just opened, it's not in the list yet, and on its way there's no other to sit at meanwhile: until now that was the first of them, which took
+            // me off the one I'd opened.)
+            Some(id) if tables.is_empty() || tables.iter().any(|t| t.id == id) || self.poker.casino.domt.opened.is_some_and(|(o, _)| o == id) => Some(id),
+            None if self.poker.casino.domt.follow_new.is_some() => None,
             _ => tables.first().map(|t| t.id),
         };
         let live = s.poker.dom.clone().filter(|d| Some(d.view.id) == at);
@@ -561,7 +571,7 @@ impl PyrApp {
             if let Some((kind, ante)) = picked {
                 self.poker.casino.domt.new_menu = false;
                 self.dom_table_leave();
-                self.poker.casino.domt.follow_new = Some(tables.iter().map(|t| t.id).max().unwrap_or(0));
+                self.poker.casino.domt.follow_new = Some((tables.iter().map(|t| t.id).max().unwrap_or(0), Instant::now()));
                 self.engine.poker(&s.key, ToServer::DomNew { kind, ante });
             } else if menu.response.clicked_elsewhere() && !ui.rect_contains_pointer(new_r) {
                 self.poker.casino.domt.new_menu = false;
@@ -745,9 +755,8 @@ impl PyrApp {
             crate::poker::cast::bot_face(&p, face_c, fr, &x.name, pyr_poker::bots::Level::Regular);
             let resp = ui.interact(plate, ui.id().with(("dom-botplate", seat)), Sense::click()).on_hover_text(format!("{}: a Havana regular, playing with the house's chips. Right-click to ask them to leave.", x.name));
             if v.stage != DomStage::Playing {
-                resp.context_menu(|ui| {
-                    crate::menu::style(ui);
-                    if ui.button(format!("Ask {} to leave", x.name)).clicked() {
+                super::menus::right_click(&resp, |ui| {
+                    if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
                         self.engine.poker(&s.key, ToServer::DomBot { table: v.id, seat, add: false });
                         ui.close();
                     }
@@ -1216,7 +1225,7 @@ impl PyrApp {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
         if button(ui, deal, "deal", "Deal me in", Some(super::keys::with_key_dot(&sub, super::keys::Move::DomGo)), col::GOLD, ok) || (ok && go) {
-            self.engine.dom_ready(&s.key, v.id, v.round_no, put);
+            self.engine.dom_ready(&s.key, v.id, Coming { no: v.round_no, print: v.commit }, put);
             self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, V_DEAL_IN);
         }
         let mut x = deal.left() - 10.0;

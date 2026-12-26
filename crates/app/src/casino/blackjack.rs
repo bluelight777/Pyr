@@ -163,7 +163,7 @@ impl PyrApp {
             let appear = self.poker.casino.bj.appear.get(&(-1, i)).copied().unwrap_or(now);
             let face = dealer.get(i).copied();
             let hidden = i == 1 && (hole_hidden || over.as_ref().is_some_and(|(_, _, hole)| now < *hole));
-            draw_card(&p, shoe_at, at, cw, ch, face, hidden, appear, now);
+            draw_card(&p, shoe_at, at, cw, ch, face, hidden, appear, now, (0.62, if i + 1 < dn { 0.62 } else { 1.0 }));
         }
         if !dealer.is_empty() {
             // (The total of the cards face up so far: it climbs as the dealer draws.)
@@ -194,7 +194,7 @@ impl PyrApp {
             for (i, card) in hand.cards.iter().enumerate() {
                 let at = pos2(hx + (i as f32 - (k - 1.0) / 2.0) * cw * 0.34, py - i as f32 * 14.0);
                 let appear = self.poker.casino.bj.appear.get(&(h as i32, i)).copied().unwrap_or(now);
-                draw_card(&p, shoe_at, at, cw, ch, Some(*card), false, appear, now);
+                draw_card(&p, shoe_at, at, cw, ch, Some(*card), false, appear, now, (0.34, if i + 1 < hand.cards.len() { 0.34 } else { 1.0 }));
             }
             let seen: Vec<Card> = hand
                 .cards
@@ -369,7 +369,7 @@ impl PyrApp {
 /// A card sliding from the shoe to `at` from `appear`, turning over as it lands (or staying
 /// face down).
 #[allow(clippy::too_many_arguments)]
-fn draw_card(p: &egui::Painter, from: Pos2, at: Pos2, cw: f32, ch: f32, face: Option<Card>, hidden: bool, appear: Instant, now: Instant) {
+fn draw_card(p: &egui::Painter, from: Pos2, at: Pos2, cw: f32, ch: f32, face: Option<Card>, hidden: bool, appear: Instant, now: Instant, seen: (f32, f32)) {
     if now < appear {
         return;
     }
@@ -381,12 +381,12 @@ fn draw_card(p: &egui::Painter, from: Pos2, at: Pos2, cw: f32, ch: f32, face: Op
     match face {
         Some(card) if !hidden && flip > 0.5 => {
             let w = cw * (flip - 0.5) * 2.0;
-            cards::face(p, Rect::from_center_size(c, vec2(w.max(2.0), ch)), card, cards::four(), false);
+            cards::face_seen(p, Rect::from_center_size(c, vec2(w.max(2.0), ch)), card, cards::four(), false, seen);
         }
         _ => {
             let w = if hidden { cw } else { cw * (1.0 - flip * 2.0).abs().max(0.04) };
             if let (Some(f), false) = (face, hidden) {
-                cards::soon(p, Rect::from_center_size(c, vec2(cw, ch)), f, cards::four());
+                cards::soon_seen(p, Rect::from_center_size(c, vec2(cw, ch)), f, cards::four(), seen);
             }
             cards::back(p, Rect::from_center_size(c, vec2(w, ch)), "");
         }

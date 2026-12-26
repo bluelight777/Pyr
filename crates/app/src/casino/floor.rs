@@ -166,11 +166,11 @@ impl PyrApp {
         }
         // (On a 0.12.0 server: tables with seats for people and bots; roulette's on 0.13.0.)
         let seats = |n: &'static str| if reel_row { vec![(n, col::GOLD_DARK)] } else { vec![] };
-        let roulette_seats = if v13 { vec![("5 SEATS", col::GOLD_DARK), ("NEW", NEW)] } else { vec![] };
+        let roulette_seats = if v13 { vec![("5 SEATS", col::GOLD_DARK)] } else { vec![] };
         let mut tables = Vec::new();
         // (Dominó Cubano, 0.13.11: where the server has its tables, first, as 0.13.28 has it.)
         if s.has(pyr_proto::control::DOMINO_FEATURE) {
-            tables.push(game_card(Game::Domino, "tile-domino", vec![("NEW", NEW), ("PAIRS OR SOLO", col::GOLD_DARK)]));
+            tables.push(game_card(Game::Domino, "tile-domino", vec![("PAIRS OR SOLO", col::GOLD_DARK)]));
         }
         tables.extend([
             game_card(Game::Blackjack, "tile-blackjack", seats("7 SEATS")),
@@ -181,7 +181,7 @@ impl PyrApp {
         let mut originals = Vec::new();
         // (Plinko, 0.13.5: where the server has it, first.)
         if s.has(pyr_proto::control::PLINKO_FEATURE) {
-            originals.push(game_card(Game::Plinko, "tile-plinko", vec![("NEW", NEW), ("10,000×", col::EMBER)]));
+            originals.push(game_card(Game::Plinko, "tile-plinko", vec![("10,000×", col::EMBER)]));
         }
         originals.extend([game_card(Game::Dice, "tile-dice", vec![]), game_card(Game::Keno, "tile-keno", vec![])]);
         let note = (!reel_row).then_some("Twelve more machines come when this server's Pyr is updated to 0.12.");
@@ -220,7 +220,7 @@ impl PyrApp {
         ui.add_space(20.0);
         ui.horizontal(|ui| {
             ui.add_space(28.0);
-            ui.label(RichText::new("Play chips only: they can't be bought or cashed out. Every round is checked by your own Pyr.").color(col::MUTED).size(14.5));
+            ui.label(RichText::new(format!("{} Every round is checked by your own Pyr.", super::store::only_play(self.poker.casino.store.here))).color(col::MUTED).size(14.5));
             if ui.link(RichText::new("How?").color(col::GOLD).size(14.5)).clicked() {
                 self.poker.casino.fairness_open = true;
             }

@@ -80,6 +80,13 @@ pub struct Record {
     /// it was. An older Pyr's server keeps it in `extra`.)
     #[serde(skip_serializing_if = "String::is_empty")]
     pub avatar: String,
+    /// Their fire and their light (0.16.32), if they've picked any; and what they have of the store's.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub fire: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub light: String,
+    #[serde(skip_serializing_if = "crate::store::Purse::is_empty")]
+    pub store: crate::store::Purse,
     /// The suits they've won a hand with a flush in (0.16.31; a bit each: clubs, diamonds, hearts, spades). All four, and the Four Houses' deck is theirs.
     #[serde(skip_serializing_if = "none")]
     pub flushes: u8,
@@ -395,6 +402,8 @@ pub enum Unlock {
     Achievement(&'static str),
     /// Only from a prize box or a Game Master's gift.
     Prize,
+    /// Only from the store (`store::WARES`).
+    Store,
 }
 
 impl Unlock {
@@ -403,7 +412,7 @@ impl Unlock {
             Unlock::Always => true,
             Unlock::Level(l) => r.level() >= *l,
             Unlock::Achievement(a) => r.achievements.contains(*a),
-            Unlock::Prize => false,
+            Unlock::Prize | Unlock::Store => false,
         }
     }
 
@@ -413,6 +422,7 @@ impl Unlock {
             Unlock::Level(l) => format!("Reach level {l}"),
             Unlock::Achievement(a) => format!("Earn \u{201c}{}\u{201d}", achievement(a).map(|a| a.name).unwrap_or(a)),
             Unlock::Prize => "Only from a prize box or a Game Master".into(),
+            Unlock::Store => "From the casino's store".into(),
         }
     }
 }
@@ -423,6 +433,10 @@ pub enum Kind {
     Felt,
     Chips,
     Frame,
+    /// The fire when they're all in (0.16.32).
+    Fire,
+    /// The light on them as they win.
+    Light,
     /// The faces on the cards (0.16.31). It's what whoever has it sees them in, so it's their own Pyr that's told which (its settings).
     Deck,
 }
@@ -474,6 +488,29 @@ pub const COSMETICS: &[Cosmetic] = &[
     Cosmetic { id: "felt_blackgold", kind: Kind::Felt, name: "Black & Gold", unlock: Unlock::Prize },
     Cosmetic { id: "frame_ember", kind: Kind::Frame, name: "Ember Crown", unlock: Unlock::Prize },
     Cosmetic { id: "frame_diamond", kind: Kind::Frame, name: "Diamond", unlock: Unlock::Prize },
+    // The fires and the lights everybody has (0.16.32); and what the store has of each kind (how seldom each is: `store::WARES`).
+    Cosmetic { id: "fire_ember", kind: Kind::Fire, name: "Ember", unlock: Unlock::Always },
+    Cosmetic { id: "fire_azure", kind: Kind::Fire, name: "Azure", unlock: Unlock::Store },
+    Cosmetic { id: "fire_witch", kind: Kind::Fire, name: "Witchfire", unlock: Unlock::Store },
+    Cosmetic { id: "fire_violet", kind: Kind::Fire, name: "Violet Storm", unlock: Unlock::Store },
+    Cosmetic { id: "fire_whitegold", kind: Kind::Fire, name: "White Gold", unlock: Unlock::Store },
+    Cosmetic { id: "light_gold", kind: Kind::Light, name: "Gold", unlock: Unlock::Always },
+    Cosmetic { id: "light_ruby", kind: Kind::Light, name: "Ruby", unlock: Unlock::Store },
+    Cosmetic { id: "light_ice", kind: Kind::Light, name: "Ice", unlock: Unlock::Store },
+    Cosmetic { id: "light_aurora", kind: Kind::Light, name: "Northern Lights", unlock: Unlock::Store },
+    Cosmetic { id: "light_phoenix", kind: Kind::Light, name: "Phoenix Rising", unlock: Unlock::Store },
+    Cosmetic { id: "frame_comet", kind: Kind::Frame, name: "Comet", unlock: Unlock::Store },
+    Cosmetic { id: "frame_prism", kind: Kind::Frame, name: "Prism", unlock: Unlock::Store },
+    Cosmetic { id: "frame_phoenix", kind: Kind::Frame, name: "Phoenix Ring", unlock: Unlock::Store },
+    Cosmetic { id: "back_crown", kind: Kind::CardBack, name: "Crown Jewels", unlock: Unlock::Store },
+    Cosmetic { id: "back_prism", kind: Kind::CardBack, name: "Prism", unlock: Unlock::Store },
+    Cosmetic { id: "back_phoenix", kind: Kind::CardBack, name: "Phoenix", unlock: Unlock::Store },
+    Cosmetic { id: "chips_onyx", kind: Kind::Chips, name: "Onyx", unlock: Unlock::Store },
+    Cosmetic { id: "chips_glass", kind: Kind::Chips, name: "Stained Glass", unlock: Unlock::Store },
+    Cosmetic { id: "felt_lagoon", kind: Kind::Felt, name: "Lagoon", unlock: Unlock::Store },
+    Cosmetic { id: "felt_wine", kind: Kind::Felt, name: "Old Wine", unlock: Unlock::Store },
+    Cosmetic { id: "felt_velvet", kind: Kind::Felt, name: "Midnight Velvet", unlock: Unlock::Store },
+    Cosmetic { id: "felt_galaxy", kind: Kind::Felt, name: "Galaxy", unlock: Unlock::Store },
 ];
 
 /// A look by its id.

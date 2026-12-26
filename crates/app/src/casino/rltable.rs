@@ -8,6 +8,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::poker_sfx::roulette as rt;
 use pyr_engine::state::ServerView;
@@ -74,7 +75,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.rlt.at.take() {
             self.engine.poker(&key, ToServer::RlLeave { table: id });
             self.engine.poker(&key, ToServer::RlUnwatch { table: id });
-            self.engine.rl_close(&key);
+            self.engine.table_left(&key, SeedAt::Roulette, id);
         }
         let t = &mut self.poker.casino.rlt;
         t.desired = None;
@@ -496,9 +497,8 @@ impl PyrApp {
                     p.text(tag.center(), Align2::CENTER_CENTER, "BOT", theme::bold_font(f * 0.68), Color32::WHITE);
                     right = tag.left() - 6.0;
                     let resp = ui.interact(r, ui.id().with(("rl-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that bets {}. It plays with the house's chips.", x.name, x.style));
-                    resp.context_menu(|ui| {
-                        crate::menu::style(ui);
-                        if ui.button(format!("Ask {} to leave", x.name)).clicked() {
+                    super::menus::right_click(&resp, |ui| {
+                        if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
                             self.engine.poker(&s.key, ToServer::RlBot { table: v.id, seat: i, add: false });
                             ui.close();
                         }
@@ -546,7 +546,7 @@ impl PyrApp {
         }
         self.poker.casino.rlt.desired = Some((v.spin_no, chips.clone()));
         self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.45);
-        self.engine.rl_bets(&s.key, v.id, v.spin_no, chips, ready);
+        self.engine.rl_bets(&s.key, v.id, Coming { no: v.spin_no, print: v.commit }, chips, ready);
     }
 
     /// The controls along the bottom: the rack, Rebet or Clear, Double, Spin (I'm ready), and

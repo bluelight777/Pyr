@@ -1,5 +1,5 @@
 //! Bounty Poker (0.13.6) at the app: its card in the sit & gos (play one for 1,000 to 100,000
-//! chips), the crosshair drawn on it and in the Games menu, and the price on every head at the
+//! chips), the crosshair drawn on it, and the price on every head at the
 //! table.
 //!
 //! The server keeps the bounties (in the tournament's view, by player); the table shows them.
@@ -27,8 +27,6 @@ const CHIP_RING: Color32 = Color32::from_rgb(0x8a, 0x5a, 0x10);
 /// The price on a head at the table: its pill, the pill's edge.
 const PILL: Color32 = Color32::from_rgb(0x8a, 0x16, 0x12);
 const PILL_EDGE: Color32 = Color32::from_rgb(0xff, 0x9a, 0x7a);
-/// The Games menu picture's dark red.
-const THUMB: Color32 = Color32::from_rgb(0x2a, 0x08, 0x08);
 
 /// My knockouts at Bounty Poker: what I'd won from bounties when each tournament was last seen,
 /// and the one being shown ("BOUNTY +250" over the table, 0.13.28's: only to whoever took it).
@@ -99,14 +97,6 @@ fn star(p: &egui::Painter, c: Pos2, big: f32, small: f32, color: Color32) {
         let (a, b) = if k % 2 == 0 { (at(k, big), at(k + 1, small)) } else { (at(k, small), at(k + 1, big)) };
         p.add(Shape::convex_polygon(vec![c, a, b], color, Stroke::NONE));
     }
-}
-
-/// Bounty Poker's picture in the Games menu (0.13.28's): the crosshair, small, on its dark red
-/// (`radius`: the menu's pictures' corners). Not dimmed like the others when not pointed at.
-pub fn thumb(p: &egui::Painter, r: Rect, radius: u8, t: f32) {
-    let p = p.with_clip_rect(r.intersect(p.clip_rect()));
-    p.rect_filled(r, egui::CornerRadius::same(radius), THUMB);
-    crosshair(&p, r.center(), 0.2214, t);
 }
 
 /// The price on a player's head, on a pill at the foot of their name plate (0.13.28's: its

@@ -29,7 +29,7 @@ const BREAKS: f32 = 0.85;
 const TIER_LANDS: f32 = 1.20;
 
 /// 0 to 1, eased at both ends.
-fn sm(x: f32) -> f32 {
+pub(crate) fn sm(x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     x * x * (3.0 - 2.0 * x)
 }
@@ -42,7 +42,7 @@ fn rnd(i: usize, k: u32) -> f32 {
 }
 
 /// Light that's added to what's there: `c`, `k` strong.
-fn lit(c: Color32, k: f32) -> Color32 {
+pub(crate) fn lit(c: Color32, k: f32) -> Color32 {
     let v = |x: u8| (x as f32 * k.clamp(0.0, 1.0)) as u8;
     Color32::from_rgba_premultiplied(v(c.r()), v(c.g()), v(c.b()), 0)
 }
@@ -50,7 +50,7 @@ fn lit(c: Color32, k: f32) -> Color32 {
 /// Beams of light standing out from `c`, `n` of them, each `share` of its part of the way round: bright by the middle, soft at their sides,
 /// gone `reach` out.
 #[allow(clippy::too_many_arguments)]
-fn beams(p: &egui::Painter, c: Pos2, reach: f32, n: usize, share: f32, turn: f32, colour: Color32, k: f32) {
+pub(crate) fn beams(p: &egui::Painter, c: Pos2, reach: f32, n: usize, share: f32, turn: f32, colour: Color32, k: f32) {
     if k <= 0.003 {
         return;
     }
@@ -79,7 +79,7 @@ fn beams(p: &egui::Painter, c: Pos2, reach: f32, n: usize, share: f32, turn: f32
 }
 
 /// A ring of light going out from `c`, `u` of the way (0 to 1).
-fn wave(p: &egui::Painter, c: Pos2, from: f32, to: f32, wide: f32, colour: Color32, u: f32) {
+pub(crate) fn wave(p: &egui::Painter, c: Pos2, from: f32, to: f32, wide: f32, colour: Color32, u: f32) {
     if !(0.0..1.0).contains(&u) {
         return;
     }
@@ -104,7 +104,7 @@ fn wave(p: &egui::Painter, c: Pos2, from: f32, to: f32, wide: f32, colour: Color
 }
 
 /// Embers thrown out from round `c`, `s` seconds ago: fast, then slower, then falling, each going out by itself.
-fn embers(p: &egui::Painter, c: Pos2, from: f32, k: f32, n: usize, seed: u32, colour: Color32, s: f32) {
+pub(crate) fn embers(p: &egui::Painter, c: Pos2, from: f32, k: f32, n: usize, seed: u32, colour: Color32, s: f32) {
     if s < 0.0 {
         return;
     }
@@ -167,7 +167,7 @@ fn impact(p: &egui::Painter, c: Pos2, size: f32, k: f32, big: f32, colour: Color
 
 /// Words in gold that come up into their place: `s` seconds after they start.
 #[allow(clippy::too_many_arguments)]
-fn words(p: &egui::Painter, at: Pos2, text: &str, size: f32, metal: &look::Metal, s: f32, k: f32, room: f32) {
+pub(crate) fn words(p: &egui::Painter, at: Pos2, text: &str, size: f32, metal: &look::Metal, s: f32, k: f32, room: f32) {
     if s <= 0.0 {
         return;
     }
@@ -181,7 +181,7 @@ fn words(p: &egui::Painter, at: Pos2, text: &str, size: f32, metal: &look::Metal
 }
 
 /// A quieter line under them, with a hair of gold to each side of it.
-fn under(p: &egui::Painter, at: Pos2, text: &str, size: f32, colour: Color32, s: f32, k: f32) {
+pub(crate) fn under(p: &egui::Painter, at: Pos2, text: &str, size: f32, colour: Color32, s: f32, k: f32) {
     if s <= 0.0 {
         return;
     }
@@ -198,7 +198,7 @@ fn under(p: &egui::Painter, at: Pos2, text: &str, size: f32, colour: Color32, s:
 }
 
 /// The chips it paid, counting up, on a plate of their own.
-fn paid(p: &egui::Painter, at: Pos2, chips: u64, size: f32, s: f32) {
+pub(crate) fn paid(p: &egui::Painter, at: Pos2, chips: u64, size: f32, s: f32) {
     if chips == 0 || s <= 0.0 {
         return;
     }
@@ -258,7 +258,7 @@ pub fn level_up(p: &egui::Painter, area: Rect, b: &Burst, t: f32, clock: f32) {
 }
 
 /// Where the hit puts it for a moment.
-fn knock(s: f32, far: f32) -> Vec2 {
+pub(crate) fn knock(s: f32, far: f32) -> Vec2 {
     if !(0.0..0.30).contains(&s) {
         return Vec2::ZERO;
     }

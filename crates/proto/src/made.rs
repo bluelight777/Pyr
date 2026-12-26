@@ -113,11 +113,11 @@ const fn can(key: &'static str, app: bool, plugin: bool, label: &'static str, ca
 /// All of them, in the order they're shown.
 pub const CANS: &[Can] = &[
     can("commands", false, true, "Commands", "Add commands to the message box, like /roll, and answer as you when you use one", ""),
-    can("button", false, true, "A button by the message box", "Add a button by the message box", ""),
+    can("button", false, true, "A button in the chat", "Add a button by the message box", ""),
     can("menu", false, true, "A message's menu", "Add to a message's menu, and see the one message you use it on", ""),
     can("panel", false, true, "A panel", "Show a panel of its own", ""),
     can("pings", false, true, "Pings", "Hold back your pings, and make its own", "Touch your pings"),
-    can("messages", false, true, "The messages you're reading", "Read the messages in the channel you have open", "Read your messages"),
+    can("messages", false, true, "Reading the channel", "Read the messages in the channel you have open", "Read your messages"),
     can("call", true, false, "Who's in the call", "See who's in the call with you", "See who's in your call"),
     can("together", true, false, "Playing together", "Play with whoever in your call has it open too", ""),
     can("chat", true, true, "Writing in the chat", "Write in the chat as you, when you press something in it", "Write anything as you"),

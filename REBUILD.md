@@ -703,8 +703,132 @@ only the first time, and adds to the Keeper's list after.
   file: `made::windows_takes`); the AI could swap its question as the person was about to say yes; a page could fill the memory by talking, put anything
   in what's copied, open links by itself or write to the disk without end; `pyr.say` wrote in the real channel from an app still being made; a plugin
   could ping, or wake itself, without end.
+- What two outside readers found (Dec 25), each followed through the code first:
+  - Ways in: what an app may not do is held to by Pyr, not by its page; what's sent in, tried or got is looked over by the same rules everywhere (`made::check`).
+  - What didn't work for people as they are. "Try it" on a friend's file froze Pyr for good (a second lock of the state from the drawing); plugins did nothing in a
+    Pyr that began hidden or compact; what was sent in stayed a "Draft"; whoever had a game open longest took it over as they came into the call; what's typed
+    and couldn't be written was thrown away, and a Pyr that's quit from its tray icon, or updated, saved nothing of what was open (`studio::last`).
+  - A plugin's timer is off the disk once it's been answered, a late answer is heard, and what a script asks for as it starts is done (`AddOn::first`).
+  - The Keeper tries again what couldn't be put up for no fault of its own (`Itself`), keeps the version older Pyrs have beside the newest, and a Pyr that doesn't
+    know a kind of thing leaves that one out and reads the rest of the list.
+  - **`prelude.js` is inside the engine** (`script-runner.wasm.gz`, built apart): changed without that, nothing changed. A test holds the two together, and Remind me and
+    Quiet hours are tested as they're sent in.
+- What looking at it on Windows found (Dec 26): the right answer was the dimmest on the screen to whoever had picked another; keys did nothing in a game till it was clicked;
+  the rows of Installed weren't alike; a plugin's row of boxes grew its window till it was twice as wide, and its emoji were black and white; "Try it with friends" had
+  nobody in it for somebody who's never added a friend (it's whoever's in the call first now, with their faces: `who_to`).
+- The whole road was walked with two Pyrs, a server and a Keeper on one PC: made, handed over, tried, played together, the one who began it leaving and coming back, sent
+  in, sent back with a note (it's over the project now), sent again, approved, listed.
 
-0.16.31 (begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
+0.16.32 (the casino's store; begun Dec 24, and it was to be 0.16.31's, till two outside readers had found what's under "What two outside readers found" here):
+- **Every emote moves** (`casino/emotes.rs`, `clip::Reel`). Blue, Dec 25, of the eighteen that stood still and the fourteen that changed their picture a few times a
+  second: "remake all the emotes so they all move. and the ones that currently move look terrible. make them move smoothly this is ridiculous and don't make a
+  category called moving, just make them all moving and make them amazing."
+  - Thirty-two little stories of 3.2 seconds, 192 pictures each, whose end runs into its beginning: modelled and moved by numbers in Blender
+    (`rebuild/tools/release-0.16.32/emotes`; its README says how to change one). The names on the wire are the ones there were, so older Pyrs show the stickers they have.
+  - H.264 has no way to be seen through, so a picture of a reel has how much of each dot there is under its colours. OpenH264 makes one in under a millisecond, on a
+    thread of the reel's own, a frame ahead of its being drawn. One reel has them all small (the menu), one has the bar's, and each that's sent has its own, big, from
+    its beginning. Two and a half seconds off the screen, a reel's gone.
+  - A screen's frames aren't quite even, and a picture is only two of them long at a hundred and twenty a second: `Beat` goes on by how long frames have been taking,
+    leans to the clock, and is put off by some thousandths of a second where frames come just as a picture changes, so each is up for as long as the next (tried at 60,
+    59.94, 100, 119.88, 120, 144, 165 and 240 a second, wherever in a picture the frames fall).
+  - What an outside reader found in them (Dec 26, before they'd gone out). All the films went by one clock: the menu's was a hundred pictures in as it was opened, all
+    of them to be made before there was anything in it, and it stood there with thirty-two empty boxes. One that goes round has a time of its own (`Round`): opened it
+    begins with its first picture, shut it's where it was, and one that isn't made in time goes a little slower, where it had fallen further behind with each. A crowd:
+    nine people who all had something to say were near thirty films at once, each with a texture made anew for every picture; only the last of each person's is up now
+    (`newest`), and a film's gone half a second after it. And a table at rest was laid out sixty times a second for the bar's little faces: those are moved on where the
+    window's painted again as it was (`emotes::play_on`, `eframe::again`), and the page is laid out thirty times a second as before, on the same beat (`pace::ask`).
+    So is every page at rest: four of them side by side, each at its own time, had the window laid out seventy times a second where thirty would do; and a staff title's
+    light, which asked for a frame as soon as the screen could have one, kept its table from ever coming to rest.
+  - `dev_film.rs` (development builds) films the window at its own speed: from outside it came to twenty pictures a second.
+- **The casino's store** (`pyr_poker::store`, the server's `poker::store`, `casino::store`). Blue, Dec 24: "Pyr Casino needs a store to sell chips, cards packs,
+  and whatever we can reasonably monetize on within the casino look at this with your game dev skills and use your marketing skills too"; "Add a new currency,
+  don't call it gems"; "add the payment system later, we won't worry about that right now, this is just to test it". The money's **Lux**, his pick.
+  - It's a test: said to the casino's owner alone, at home (`STORE_FEATURE`), who alone is served; a bundle of Lux says what it would cost and costs nothing. All that's
+    been given (`Purse::lux`, and what it bought) is to be wiped before there's ever a way to pay.
+  - No look and no card in it helps anybody win; there are play chips too (his "Keep chips in the test"). What's unlocked by playing is never sold.
+  - Three chests, three packs, twenty-one looks one by one, three heaps of chips. The Four Houses are one of them (0.16.31's deck to be won: "I want them as
+    a deck I can earn/buy", Blue, Dec 25). What may be in a chest and how often is on it, worked out (`odds`) from the numbers
+    it's opened with (`open`; tested over 100,000 of each). No countdowns, no was-prices. Anybody's first Ember Chest is on the house and
+    has a look in it for sure: another chest, with chances of its own, and those are what's on it till it's been opened (`FIRST`, `Good::is_first`).
+  - What's in one comes of two seeds, as a round's cards do: the house's, whose fingerprint my Pyr had before I bought it, and my Pyr's own. It opens it again
+    itself and says so (`Opened::check`, `PokerState::store_opened`). A click that's sent twice buys once (`Bought::once`). Read, changed and written back in one
+    piece under the poker lock: nothing's paid for and not given.
+  - A look I have comes back as Lux, two fifths of what it costs, said beforehand. Four of a kind of somebody's card make one that's finer: Plain, Foil, Gold.
+  - The opening (`casino::opening`): a film of the chest (Higgsfield's, 0.5 MB each) that bursts two seconds in, what was in it flying out and lying face down,
+    turned over the rarest last, each held back longer as it's rarer. A click goes on to the next moment of it. Where a film can't be played its picture's lit
+    from inside. Its sounds are made here (`Cue::StoreChest` and the rest).
+  - The album (`casino::album`): all 65 of Emberwick's people, a company to a row, those not met yet in the dark.
+  - Four bundles of Lux, the Strongbox (2,300 for $20) between the Casket and the Vault: one Legendary look takes 1,800, and whoever was short of that was shown the
+    $50 one. "See every bundle" is in that window too, and the deck that can be won says so where it's sold, with the suits won already.
+  - It's on the bar however narrow that is (a quarter of the page, the casino at 200%), in Keys' place if it must be. The looks go six to a row where there's
+    room for that: the Legendary ones, the Epic ones, and nobody by themselves in the last.
+- **Looks that move** (`poker::looks`): five fires to burn in all in, five lights to win in (the Northern Lights, a phoenix's wings), three rings that aren't still;
+  three card backs, two sets of chips and four cloths with them. An older Pyr sees everybody's own in their place.
+- **What two outside readers found** in it (Dec 25), each followed through the code first, each with a test:
+  - It's sold as it was shown or not at all (`Asked`, `StoreView::stale`): the buy carries the fingerprint, the price and the edition of the store that were on
+    the screen. A server that had been started again was called crooked by an honest chest; "Free" pressed on two PCs cost 100 Lux; and a house could have
+    tried others till it liked what came out, with "Fair" said under it.
+  - What's paid for is shown (`Purse::last`, `Engine::store_buy`): an answer that went with the connection was "The house says no", with the Lux gone, and
+    pressed again it was paid for again. The same click's asked for again till it's known what came of it, and it's never sold twice.
+  - One click too many bought another chest ("Another" was under the pointer the moment the last card had turned), and a double click two heaps of chips.
+  - Game Masters and Ambassadors could give the store's looks away; every server's owner was let in (it's the casino's own, at home, while it's a test).
+  - A stage left up went along to another server, and lay over a poker table that opened by itself. It's over the casino's own pages alone.
+  - The chest's sound was ahead of its lid; the words at the top of the vault ran over the Lux on a narrow page; "10% more" was 9.89%.
+- **An all-in has its odds** (`bots::shares`, `PokerUi::shares_now`): once the cards are up and there's nothing left to bet, how often each of them wins it from here
+  is by their chips, "ALL IN 30%", and goes to what the next card makes of it, as a match on television has it. Counted from every board there can still be (from
+  the flop on; 20,000 dealt before it), off the drawing's thread. My own meter says the same: it had gone on with my chance against anybody's cards,
+  though theirs were on the table; and once a hand's over it says what I had, where it had stood at "73% to win" after I'd lost.
+  - What somebody has is said by the cards that have turned over (`board_seen`): "Three of a Kind, Jacks" was under whoever had the other two while the jack was
+    still face down. "+20" is beside me where "Rabbit hunt" is over me: that lay on what I'd won.
+- **The Bomb Pot's moments** (`poker/bomb.rs`), which were the plainest things left in the casino: a wheel of flat slices, and a yellow haze with "BOOM!" on it.
+  - The prize wheel's modelled and rendered (`release-0.16.32/prizewheel.py`, Blender): enamel over engraved metal, brass, a bomb in the middle with its fuse
+    burning. Four pictures: the disk, which turns and is lit the same all round; the rim, the bomb and the pointer, which stand still and are lit from the upper left.
+    Turning fast it's drawn all the way along since the frame before, as a camera has it. Its numbers are upright as they come to the pointer.
+  - Beside it, where there's room, every prize, what it comes to and **how often it comes** (`how_often`, from the server's own weights): its slices are all the
+    same size, and they aren't as likely as each other.
+  - It lands on any of the slices that show what it gave, each as likely (`landing`): since 0.13.4 it was one just past a bigger prize wherever there was one, so every
+    small prize was a near miss. "Make it more addictive too without rigging it", Blue, Dec 24.
+  - The bang's a film of 36 pictures (`bang.py`: fire and smoke worked out by Mantaflow, seen from above), with a mark burnt into the cloth from then on (`scorch.py`).
+  - What pours down as somebody wins is the casino's own coin turning over (`coin.py`, `look::coin`), there and at a big win.
+- **What's won is in metal** (`glow_text`, `look::cast_in`): wins were flat letters with eight copies of themselves round them, on sixty places, on pages where every
+  title's cast. Each is in the metal of its own colour now.
+- **What drops down in the casino is the casino's** (`casino/menus.rs`): a table's ☰, the hand log's, Auto, the bets, the games' volume, + Invite, the emotes and
+  every right click were Pyr's own menus, flat and in whatever skin Pyr's in, in the middle of the gold. Lacquer in a gold rim now, a picture to each row, a
+  switch on what's on or off, a chip to each bet. A row with a switch leaves the menu up; and so does the box to look for somebody in under + Invite, which
+  had shut the list as it was clicked on. Whoever can be invited has their face there.
+- **What an outside reader found** in the odds and the store (Dec 25), each with a test: a flush was told of, and a level, with cards still to come
+  (`PokerState::playing_out`); with chips nobody called going back between them, the pot was pushed in the moment the river came (`hold`); an all-in's odds
+  started from the last one's, and were said while the cards were turning; a double click on something I was short of could buy a bundle (`StoreUi::just_up`); the
+  Four Houses out of a chest couldn't be put on; "+N" lay on my own face.
+- **And in the seeds** (0.16.31's `MySeeds`), another: they never heard that a connection had gone (`line_went`). A server that had been started again (every update
+  of it) was called crooked by whoever had been at a table, for as many spins as they'd seen: its rounds count from one again, and were held to the
+  fingerprints from before. Those are kept apart now (`Commits`): a round that differs from one of them alone is neither right nor wrong. A bet that came
+  too late is looked for in the next round; one pressed with nothing down, at craps, isn't held against the house; and an answer's waited for as long as a line can stall.
+- **And in those again**, a third (Dec 25, 10:39 PM), each with a test. My Pyr checked a round by the fingerprint that was with the table on the screen; a house
+  could show another table and then mine again, cut the line twice, leave a number out, or say a bet had come too late, and have its "✓" for a round it had picked
+  knowing my seed. A bet has the fingerprint it was put down on with it now (`SentBet::print`), and whatever round has its seed in it is made of that, or it's
+  neither right nor wrong. What's on a blackjack or dominó table as a round's over is held against what's played again (`NOT_AS_SHOWN`), and a roll shown
+  twice and not alike is found out (`MySeeds::look`). A table that's been left isn't brought back by what the house still says of it (`left_table`), which had a
+  hand in my own numbers twice.
+  - What an all-in comes to is told when its board has been shown (`keep_quiet`): "10,250 at tables" was in the lobby beside it, and the hand under "Last hands
+    here", with the flop still to come. A Bomb Pot's pick is told once the wheel's stopped (`bomb::picked`), which goes by the house's clock (`house_ms`); its bang's for
+    whoever saw it burn; and whoever won, their name fits the page.
+- **And in what was mended last** (Dec 26): the bang could be missed by whoever sat there watching, since it went by a clock and the news of it waits for an all-in's board:
+  it's for whoever drew the fuse a moment before (`BombFx::bangs`). A new blackjack or dominó table the house said no to was waited for all the same, for five seconds
+  (`no_new_table`). Somebody's hands and history, asked for with everybody all in, come once the board's down, and it says so.
+- **And a fourth** (Dec 25, 11:38 PM), who stopped the release: chips put down, a click on a text channel (that leaves the table), and back at it, and an honest
+  round somebody else had played on was called wrong. The view that says my seat's gone was dropped with the rest of what's said of a table I've left; it's taken
+  in now (`PokerState::away`). And older things the same reader found: at craps my chips ride from roll to roll and my seed didn't, so the house alone had
+  made a roll that had its "✓" (as each roll's betting opens the same bets go again with a new one: `CrapsTableUi::seeded`, `MySeeds::rides`); "+ Another
+  table" at blackjack and "+ New table" at dominó never took me to the one I'd opened (`opened`); what somebody's won at a table, right-clicked in the
+  middle of an all-in, had the hand in it (it waits with the hand: `hold`); a line in the casino's chat couldn't be taken down; and the row the keyboard's on
+  in the casino's menus is lit.
+- **At the tables** too: a pot won with a flush in a suit that's new to me is said, with what's left to win for the Four Houses (`news::of_flushes`). A table's cloth is
+  made beside the drawing (`felt::Cloth`: its weave held a frame up, and the store's two, velvet and the night sky, several times as long). "Who are you
+  tonight?" gives way to a table that opens by itself, as a tournament starts. Omaha's cards on a small page never lose their corner under the next one
+  (`cards::face_seen`); Ember Dragon's Fairness is clear of its reels on a quarter of the page.
+
+0.16.31 (published Dec 25, 10:50 PM, built from 9739c9f; begun Dec 25, while 0.16.29 was being built; it was to be 0.16.30, till the Salamander went ahead of it by himself):
 - **The front seat's the control room's to give** (`CmsReq::Face`, `ToApp::Lobby::face`, `FRONT_SEAT_FEATURE`, `cms_face`). The Salamander was made the casino's face
   by a release (0.16.30), and Blue: "You're telling me it takes you about 1 hour to move one character around?" Whoever's picked there is in the middle of the
   Poker Room for everybody on the server who hasn't picked a character of their own, within seconds. Nobody picked, or

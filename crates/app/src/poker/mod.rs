@@ -11,6 +11,7 @@ pub mod cms;
 pub mod deck;
 pub mod emblem;
 pub mod felt;
+pub mod looks;
 pub mod mark;
 pub mod newtable;
 pub mod rank;
@@ -48,6 +49,8 @@ pub enum Tab {
     Cms,
     /// Only the games, to pick one: what a page beside others begins with (0.16.31, `casino::pick`).
     Games,
+    /// The store (0.16.32, `casino::store`): the server's owner's, while it's a test.
+    Store,
 }
 
 /// What a new table will be.
@@ -137,6 +140,11 @@ pub struct PokerUi {
     pub odds: Option<(String, f64)>,
     /// Being worked out (off the screen's thread): what for, and where it comes back.
     pub odds_job: Option<(String, std::sync::mpsc::Receiver<f64>)>,
+    /// An all-in with everybody's cards face up (0.16.32): what each of them wins of it, by the cards it was worked out for, and that being worked out; and
+    /// whose is what now, by seat.
+    pub shares: Option<(String, Vec<f64>)>,
+    pub shares_job: Option<(String, std::sync::mpsc::Receiver<Vec<f64>>)>,
+    pub shares_now: Vec<(usize, f64)>,
     /// A tournament's word over the table (where I finished, a new table): (text, since).
     pub banner: Option<(String, Instant)>,
     /// What's just been earned or sent me, a plate each (0.16.29).
@@ -158,7 +166,7 @@ pub struct PokerUi {
     /// Everybody there is to play as, and one of them being looked at (0.16.29).
     pub cast: cast::Cast,
     /// The cloth's picture, for the felt it's made for.
-    pub cloth: Option<(String, egui::TextureHandle)>,
+    pub cloth: Option<felt::Cloth>,
     /// How many of a table's events have been heard: (table, hand, count).
     pub heard: Option<(TableId, Option<u64>, usize)>,
     /// The hand and turn the hurry-up chime played for.
@@ -192,6 +200,8 @@ pub struct PokerUi {
     pub muck_sent: std::collections::HashMap<TableId, bool>,
     /// How many of each server's celebrations, and of its news, have been shown; and whether its error has been.
     pub told: std::collections::HashMap<String, (u64, u64)>,
+    /// The suits I'd won with a flush in, on each server, as last looked at (a new one's told of; 0.16.32).
+    pub flushes: std::collections::HashMap<String, u8>,
     pub error_shown: bool,
     /// A tournament's lobby open; setting one up; when the list was last asked for; and the
     /// table each tournament had me at (to follow me when I'm moved).
@@ -285,6 +295,7 @@ impl PyrApp {
         let whole = ui.max_rect();
         crate::casino::look::set_page(ui.ctx(), whole);
         self.poker.casino.games_volume = st.settings.games_volume;
+        self.poker.casino.store.at(&s.key, Self::in_the_store(s));
         // My deck (the back I picked; four colors or two) for every card that's mine to see.
         cards::set_mine(s.poker.me.as_ref().map(|m| m.card_back.as_str()).unwrap_or(""), self.poker.four_color, self.poker.faces.here(s.poker.me.as_ref()));
         // (0.16.29: the chips I've unlocked and picked are the ones I see on every table. Till now they were only on my own page.)
@@ -292,10 +303,13 @@ impl PyrApp {
         self.cast_escape(ui.ctx());
         // (A menu that's open is what Esc shuts, and egui's own menus shut without saying they've had it.)
         let menu = egui::Popup::is_any_open(ui.ctx());
+        let table = self.poker.table;
         self.poker_page_inner(ui, st, s, acts);
+        self.poker.cast.give_way(table, self.poker.table);
         if menu {
             ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         }
+        self.store_windows(ui.ctx(), s, whole);
         self.cast_windows(ui.ctx(), s, whole);
         self.fairness_window(ui.ctx(), s);
         // The casino's chat, at the table games (0.13.2; dominó's too) and at a poker table, seated
@@ -323,18 +337,31 @@ impl PyrApp {
         // (A casino round still playing out on its table keeps its news until it settles there:
         // an achievement for a tie mustn't give away the coup before its cards are turned.)
         let casino_playing = self.poker.casino.game.is_some() && (self.poker.casino.hold.is_some() || s.poker.casino.round_seq != self.poker.casino.seen_round) || self.held_elsewhere(0).is_some();
+        // (And a hand that's still being shown keeps what came of it: a flush that's new to me was told of with two cards of it still to come, and a level
+        // with the river face down. Wherever I am: at four tables it's another page that tells. 0.16.32.)
+        let casino_playing = casino_playing || s.poker.playing_out();
         let new = if casino_playing { &[][..] } else { s.poker.gains.new_since(&mut gains) };
+        // (At a poker table, once it's been seen who won the hand and with what; in a game, once it's been seen how the round came out.)
+        let just_over = s.poker.tables.values().any(|t| t.view.my_seat.is_some() && t.ended_at.is_some_and(|at| at.elapsed() < crate::casino::rise::AFTER_A_HAND));
+        let after = if self.poker.table.is_some() || just_over {
+            crate::casino::rise::AFTER_A_HAND
+        } else if self.poker.casino.game.is_some() {
+            self.poker.casino.after_a_round()
+        } else {
+            std::time::Duration::ZERO
+        };
+        // A flush in a suit that's new to me: one of the four that the Four Houses take.
+        if !casino_playing
+            && let Some(got) = s.poker.me.as_ref().and_then(|m| m.flushes)
+            && self.poker.flushes.get(&s.key) != Some(&got)
+            && let Some(had) = self.poker.flushes.insert(s.key.clone(), got)
+            && let Some(n) = crate::casino::news::of_flushes(had, got)
+        {
+            self.poker.news.tell(n, after);
+        }
         if !new.is_empty() {
             self.engine.take_poker_gains(&s.key, gains);
             let missions: Vec<(String, u64)> = s.poker.me.iter().flat_map(|m| &m.missions).map(|m| (m.text.clone(), m.chips)).collect();
-            // (At a poker table, once it's been seen who won the hand and with what; in a game, once it's been seen how the round came out.)
-            let after = if self.poker.table.is_some() {
-                crate::casino::rise::AFTER_A_HAND
-            } else if self.poker.casino.game.is_some() {
-                self.poker.casino.after_a_round()
-            } else {
-                std::time::Duration::ZERO
-            };
             let mut owed: u64 = new.iter().map(|g| g.chips).sum();
             let now = Instant::now();
             for g in new {
@@ -394,6 +421,7 @@ impl PyrApp {
                 self.engine.clear_poker_error(&s.key);
                 // (What was asked for isn't coming.)
                 (self.poker.opening, self.poker.awaiting_new, self.poker.sit_soon) = (None, None, false);
+                self.poker.casino.no_new_table();
                 // (Whichever page asked for it.)
                 self.nothing_new_is_coming();
             }
@@ -414,7 +442,7 @@ impl PyrApp {
         if self.poker.table.is_some() && self.poker.log_open {
             page.max.x -= table::LOG_W;
         }
-        let bigger = self.poker.burst.is_some() && !my_turn;
+        let bigger = self.poker.burst.is_some() && !my_turn || self.poker.casino.store.opening() && self.store_shows();
         self.casino_news(ui.ctx(), page, bigger);
         self.what_is_open(ui, st, s, acts);
     }
@@ -520,7 +548,8 @@ impl PyrApp {
         crate::casino::curtain::begin();
         p.rect_filled(full, 0, dark);
         let back = Rect::from_min_size(full.min, vec2(full.width(), (full.width() * 0.5625).max(full.height() * 0.7)));
-        if crate::casino::pics::cover(&p, &ctx, "hall", back, 2048, Color32::from_gray(172)) {
+        let store = Self::in_the_store(s);
+        if crate::casino::pics::cover(&p, &ctx, if store && self.poker.tab == Tab::Store { "store-hall" } else { "hall" }, back, 2048, Color32::from_gray(172)) {
             // (Down to the dark at its foot, so nothing marks where it ends.)
             crate::casino::vgrad(&p, back, Color32::from_black_alpha(90), dark);
         }
@@ -534,7 +563,7 @@ impl PyrApp {
         let staff = self.my_poker_role(s).is_some() || s.poker.staff.as_ref().is_some_and(|v| v.owner) || (!v13 && s.can(pyr_proto::control::perm::MANAGE_SERVER));
         let levels = s.poker.me.as_ref().is_some_and(crate::casino::levels::has_levels);
         let cms = s.has(pyr_proto::control::CMS_FEATURE) && s.poker.staff.as_ref().is_some_and(|v| v.cms);
-        if (self.poker.tab == Tab::Cms && !cms) || (self.poker.tab == Tab::Vip && !levels) || (self.poker.tab == Tab::Staff && !staff) {
+        if (self.poker.tab == Tab::Cms && !cms) || (self.poker.tab == Tab::Vip && !levels) || (self.poker.tab == Tab::Staff && !staff) || (self.poker.tab == Tab::Store && !store) {
             // (Taken out of it: back to the lobby.)
             self.poker.tab = Tab::Floor;
         }
@@ -566,10 +595,27 @@ impl PyrApp {
             Tab::Staff => Item::Staff,
             Tab::Cms => Item::Cms,
             Tab::Games => Item::Games,
+            Tab::Store => Item::Store,
         });
         let open = if self.poker.casino.games_menu { Some(Item::Games) } else if self.poker.casino.split_menu { Some(Item::Split) } else { self.poker.casino.size_menu.then_some(Item::Size) };
-        let right = [Item::Split, Item::Size, Item::Keys, Item::Fairness];
-        let out = menubar::bar(ui, bar, &left, if self.can_split() { &right } else { &right[1..] }, on, open);
+        let mut right = vec![Item::Size, Item::Keys, Item::Fairness];
+        if self.can_split() {
+            right.insert(0, Item::Split);
+        }
+        if store {
+            right.insert(0, Item::Store);
+            // (On the narrowest it's there in Keys' place: whoever has the casino at twice its size, or four of it, has a way in too.)
+            // (And on one narrower still Fairness goes, which every game has a button of its own for. Never Size: it's the way back from too big a one.)
+            for less in [Item::Keys, Item::Fairness] {
+                if bar.width() < menubar::room_for(left.len() + right.len()) {
+                    right.retain(|i| *i != less);
+                }
+            }
+        }
+        let out = menubar::bar(ui, bar, &left, &right, on, open);
+        if out.near == Some(Item::Store) {
+            self.store_soon(&p, page.width());
+        }
         if let Some(item) = out.clicked {
             let tab = match item {
                 Item::Lobby => Some(Tab::Floor),
@@ -578,6 +624,7 @@ impl PyrApp {
                 Item::Profile => Some(Tab::Me),
                 Item::Staff => Some(Tab::Staff),
                 Item::Cms => Some(Tab::Cms),
+                Item::Store => Some(Tab::Store),
                 // (They're what's on it.)
                 Item::Games if self.poker.tab == Tab::Games => Some(Tab::Games),
                 Item::Games => {
@@ -621,7 +668,7 @@ impl PyrApp {
         }
         // (Its light's seen moving, see `poker_page`.)
         if self.ui.anim_on {
-            ctx.request_repaint_after(crate::casino::pace::PACE);
+            crate::casino::pace::ask(&ctx, crate::casino::pace::PACE);
         }
         let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(page));
         let mut scroll = egui::ScrollArea::vertical().id_salt(("casino-page", self.poker.tab as u8)).auto_shrink([false, false]);
@@ -641,6 +688,13 @@ impl PyrApp {
                 self.ui.glide.here(ui, "casino");
                 return;
             }
+            if self.poker.tab == Tab::Store {
+                ui.add_space(24.0);
+                self.store_page(ui, s);
+                ui.add_space(24.0);
+                self.ui.glide.here(ui, "casino");
+                return;
+            }
             ui.add_space(30.0);
             if let Some(me) = &s.poker.me {
                 self.me_card(ui, s, me.clone());
@@ -654,7 +708,7 @@ impl PyrApp {
             ui.add_space(18.0);
             let page = Rect::from_min_size(ui.cursor().min, vec2(page_w, f32::INFINITY));
             ui.scope_builder(egui::UiBuilder::new().max_rect(page).layout(*ui.layout()), |ui| match self.poker.tab {
-                Tab::Floor | Tab::Games => self.casino_floor(ui, s),
+                Tab::Floor | Tab::Games | Tab::Store => self.casino_floor(ui, s),
                 Tab::Vip => match s.poker.me.clone() {
                     Some(me) => self.vip_page(ui, s, &me),
                     None => self.casino_floor(ui, s),

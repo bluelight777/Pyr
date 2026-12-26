@@ -2,7 +2,11 @@
 const MINUTE = 60_000
 let about = null
 
-const short = (t, most = 90) => (t = t.replace(/\s+/g, ' ').trim()).length > most ? t.slice(0, most - 1).trimEnd() + '…' : t
+// (What's bold or crossed out in a message is written with marks: they're nothing to be reminded of.)
+const short = (t, most = 90) => {
+  const all = [...t.replace(/\*\*|__|~~|\|\||`+/g, '').replace(/\s+/g, ' ').trim()]
+  return all.length > most ? all.slice(0, most - 1).join('').trimEnd() + '…' : all.join('')
+}
 // What's set (those that are late too, till they've rung: Pyr was closed, or the PC asleep), and what of it is still to come.
 const kept = () => (pyr.saved.set || []).filter(r => r.at > pyr.now - 60 * 24 * 60 * MINUTE)
 const set = () => kept().filter(r => r.at > pyr.now - MINUTE).sort((a, b) => a.at - b.at)

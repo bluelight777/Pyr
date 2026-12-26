@@ -15,6 +15,7 @@ fn film(name: &str) -> Option<&'static [u8]> {
     Some(match name {
         "hero-bonfire" => include_bytes!("../../assets/casino/loop-bonfire.mp4"),
         "hero-phoenix" => include_bytes!("../../assets/casino/loop-phoenix.mp4"),
+        "store-hero" => include_bytes!("../../assets/casino/store-hero.mp4"),
         _ => return None,
     })
 }
@@ -67,7 +68,7 @@ impl PyrApp {
             p.add(egui::epaint::RectShape::filled(r, CornerRadius::same(round as u8), Color32::WHITE).with_texture(tex, uv));
         }
         // (As often as the lobby's own light moves: its next picture's there by then. And so it knows it's being looked at.)
-        ctx.request_repaint_after(super::pace::PACE);
+        super::pace::ask(&ctx, super::pace::PACE);
     }
 
     /// Those that aren't on the screen any more are let go.

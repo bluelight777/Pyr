@@ -146,7 +146,7 @@ impl PyrApp {
         ui.add_space(14.0);
         let gap = 16.0;
         let across = if ui.available_width() > 720.0 { 3 } else { 1 };
-        let w = ((ui.available_width() - gap * (across as f32 - 1.0)) / across as f32).min(460.0);
+        let w = ((ui.available_width() - gap * (across as f32 - 1.0)) / across as f32).min(560.0);
         let mut start = None;
         let card = |ui: &mut egui::Ui, sort: Sort, start: &mut Option<Sort>| {
             let (what, is, such, button) = match sort {

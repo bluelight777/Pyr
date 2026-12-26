@@ -856,7 +856,7 @@ and can't reach the person's servers or messages. Settings → Claude adds it to
 app's `claude_desktop_config.json` (keeping everything else there, with a copy of the file
 as it was) or gives the `claude mcp add` line for Claude Code.
 
-## Pyr Casino (0.9 to 0.16.31)
+## Pyr Casino (0.9 to 0.16.32)
 
 Poker and the casino games run on the server, for play chips kept in each member's record in
 the server's database (`crates/poker` has the rules, `crates/server/src/poker.rs` and
@@ -961,6 +961,16 @@ client's, `crates/app/src/poker` and `casino` the screens).
   `give_back`). A round against the house is asked for on its word for the next, and there's one of
   those: whoever has to wait for it does (`Waiting`), and whose round it is is drawn first. What any page
   hasn't shown yet is kept back on all of them. Sixty frames a second at the most.
+- **The store** (0.16.32, a test: `pyr_poker::store`, the server's `poker::store`, `casino/store.rs`, `opening.rs`,
+  `album.rs`): chests, packs, looks and play chips for Lux, for the server's owner alone (`STORE_FEATURE`), who's
+  charged nothing. What's in a chest comes of two seeds, the house's and the buyer's Pyr's own, and that Pyr opens
+  it again to check. What's sold only changes how things look; the numbers on a chest are worked out from the ones
+  it's opened with. A kind of thing, finish, price or rarity that's added to it later goes behind a feature of its own:
+  a Pyr that doesn't know one can't read the message it comes in.
+- **The big moments** (0.16.32, `casino/rise.rs`, `casino/bigwin.rs`, `poker/bomb.rs`) are made of the same few things: beams, a ring of light and embers
+  (`rise`), letters in metal (`look::lettering`; what's won, `glow_text`), the casino's coin (`look::coin`). The Bomb Pot's wheel, its bang and the coin are pictures,
+  made by the scripts in `rebuild/tools/release-0.16.32`. To see one held still, with debug assertions: `PYR_DEV_GALLERY=wheel@4.2,40` (how far in, how many times),
+  `boom@0.4`, `win@6,300`, `letters`, `level@2.1`.
 - **The front seat** (0.16.31, `CmsReq::Face`, `ToApp::Lobby::face`, `avatars::front_seat`): who's in the middle of
   the lobby's Poker Room for whoever plays as nobody yet is the control room's to pick, for everybody at once.
 - **The decks** (`poker::cards::Faces`): Sharp (`sharp_deck`, everybody's from 0.16.31), Classic (`cards::classic`)

@@ -566,7 +566,7 @@ impl PyrApp {
             ui.add_space(10.0);
         }
         ui.add_space(16.0);
-        part_head(ui, "Looks", "Unlocked by playing", None);
+        part_head(ui, "Looks", if self.poker.casino.store.here { "Unlocked by playing. The store has some of its own" } else { "Unlocked by playing" }, None);
         room(ui, 30.0, |ui, r| {
             ui.painter().text(r.left_center(), Align2::LEFT_CENTER, "Card faces", theme::bold_font(16.5), col::TEXT);
         });
@@ -582,11 +582,16 @@ impl PyrApp {
             ui.add_space(GAP);
         }
         ui.add_space(8.0);
-        for (kind, title) in [(Kind::Felt, "Table felt"), (Kind::CardBack, "Card back"), (Kind::Chips, "Chips"), (Kind::Frame, "Picture frame")] {
+        for (kind, title) in [(Kind::Felt, "Table felt"), (Kind::CardBack, "Card back"), (Kind::Chips, "Chips"), (Kind::Frame, "Picture frame"), (Kind::Fire, "Your fire, all in"), (Kind::Light, "Your light, when you win")] {
+            // (What's only in the store is here where there's a store, or once it's mine; and a kind there's only one of to pick isn't one to pick.)
+            let store = Self::in_the_store(s);
+            let these: Vec<&Cosmetic> = COSMETICS.iter().filter(|c| c.kind == kind && (store || !matches!(c.unlock, Unlock::Store) || me.unlocked.iter().any(|u| u == c.id))).collect();
+            if these.len() < 2 {
+                continue;
+            }
             room(ui, 30.0, |ui, r| {
                 ui.painter().text(r.left_center(), Align2::LEFT_CENTER, title, theme::bold_font(16.5), col::TEXT);
             });
-            let these: Vec<&Cosmetic> = COSMETICS.iter().filter(|c| c.kind == kind).collect();
             let per = ((w + GAP) / (LOOK.x + GAP)).floor().max(2.0) as usize;
             let mut from = 0;
             for n in lobby::rows(these.len(), per) {
@@ -715,6 +720,15 @@ impl PyrApp {
             Kind::Frame => {
                 let ring = table::frame_color(c.id).unwrap_or(Color32::from_rgb(0x6a, 0x54, 0x46));
                 self.me_in_a_ring(ui, s, mid + vec2(0.0, 6.0), 32.0, ring, hot);
+                // (One that isn't still, over the same.)
+                if matches!(c.unlock, Unlock::Store) {
+                    crate::poker::looks::ring(p, mid + vec2(0.0, 6.0), 39.0, 7.0, c.id, ring, ui.input(|i| i.time) as f32);
+                }
+            }
+            Kind::Fire | Kind::Light => {
+                let who = self.worn_by(s);
+                let at = Rect::from_center_size(mid, vec2(r.width() - 12.0, 104.0));
+                super::store::look_shown(&p.with_clip_rect(r.shrink(2.0).intersect(p.clip_rect())), at, c.id, who, hot, ui.input(|i| i.time) as f32);
             }
             // (Those are above, with a few of their cards: `card_faces`.)
             Kind::Deck => {}
@@ -759,38 +773,47 @@ impl PyrApp {
 const LOOK: egui::Vec2 = vec2(146.0, 158.0);
 
 /// The look of a kind I'm wearing: the one I picked, or everybody's first.
-fn wearing(me: &RecordView, kind: Kind) -> &str {
+pub(super) fn wearing(me: &RecordView, kind: Kind) -> &str {
     let (mine, first) = match kind {
         Kind::Felt => (&me.felt, "felt_classic"),
         Kind::CardBack => (&me.card_back, "back_ember"),
         Kind::Chips => (&me.chip_set, "chips_classic"),
         Kind::Frame => (&me.frame, "frame_none"),
+        Kind::Fire => (&me.fire, "fire_ember"),
+        Kind::Light => (&me.light, "light_gold"),
         // (My own Pyr's to know: `Faces::here`.)
         Kind::Deck => return "",
     };
     if mine.is_empty() { first } else { mine }
 }
 
+/// The four suits by their number, and what each is lit in where one's been won with a flush.
+pub(super) const SUITS: [&str; 4] = ["clubs", "diamonds", "hearts", "spades"];
+pub(super) const LIT: [Color32; 4] = [Color32::from_rgb(0x4c, 0xd0, 0x7d), Color32::from_rgb(0xff, 0xb5, 0x4a), Color32::from_rgb(0xff, 0x5a, 0x5f), Color32::from_rgb(0xe8, 0xec, 0xf6)];
+
+/// How wide the four of them are side by side.
+pub(super) const FOUR_SUITS: f32 = 100.0;
+
 /// The four suits side by side, their right edge's middle at `to`: the ones I've won with a flush in lit, the rest still to win. Where they begin.
-fn four_suits(p: &egui::Painter, to: Pos2, got: u8) -> f32 {
-    const EACH: f32 = 25.0;
+pub(super) fn four_suits(p: &egui::Painter, to: Pos2, got: u8) -> f32 {
+    const EACH: f32 = FOUR_SUITS / 4.0;
     for (i, suit) in [0u8, 1, 2, 3].into_iter().enumerate() {
         let c = pos2(to.x - EACH / 2.0 - i as f32 * EACH, to.y);
         let at = Rect::from_center_size(c, vec2(18.0, 18.0));
         if got & 1 << suit != 0 {
-            let ink = [Color32::from_rgb(0x4c, 0xd0, 0x7d), Color32::from_rgb(0xff, 0xb5, 0x4a), Color32::from_rgb(0xff, 0x5a, 0x5f), Color32::from_rgb(0xe8, 0xec, 0xf6)][suit as usize];
+            let ink = LIT[suit as usize];
             super::radial(p, c, 17.0, ink.gamma_multiply(0.42), Color32::TRANSPARENT);
             cards::suit(p, at, suit, ink);
         } else {
             cards::suit(p, at, suit, Color32::from_white_alpha(84));
         }
     }
-    to.x - 4.0 * EACH
+    to.x - FOUR_SUITS
 }
 
 /// Which suits I've still to win with a flush in.
-fn still_to_win(got: u8) -> String {
-    let left: Vec<&str> = [(3u8, "spades"), (2, "hearts"), (1, "diamonds"), (0, "clubs")].into_iter().filter(|(s, _)| got & 1 << s == 0).map(|(_, n)| n).collect();
+pub(super) fn still_to_win(got: u8) -> String {
+    let left: Vec<&str> = (0..4usize).rev().filter(|s| got & 1 << s == 0).map(|s| SUITS[s]).collect();
     match left.as_slice() {
         [] => "You've won all four.".into(),
         [one] => format!("Only {one} to go."),
@@ -806,6 +829,7 @@ fn takes(u: &Unlock) -> String {
         Unlock::Level(l) => format!("Level {l}"),
         Unlock::Achievement(a) => format!("Earn {}", pyr_poker::progress::achievement(a).map_or(*a, |a| a.name)),
         Unlock::Prize => "From a prize box".into(),
+        Unlock::Store => "In the store".into(),
     }
 }
 
@@ -968,7 +992,7 @@ mod tests {
                "biggest_pot":0,"best_hand":"","achievements":[],"daily_ready":true,"daily_streak":0,"card_back":"","felt":"","chip_set":"","frame":"","unlocked":[]}"#,
         )
         .unwrap();
-        for kind in [Kind::Felt, Kind::CardBack, Kind::Chips, Kind::Frame] {
+        for kind in [Kind::Felt, Kind::CardBack, Kind::Chips, Kind::Frame, Kind::Fire, Kind::Light] {
             let on = COSMETICS.iter().find(|c| c.id == wearing(&me, kind)).expect("there's one");
             assert!(on.kind == kind && matches!(on.unlock, Unlock::Always));
         }

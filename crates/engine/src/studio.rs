@@ -29,6 +29,14 @@ const TALK: usize = 400;
 /// How a project's file is called when it's handed to somebody: a zip of its folder.
 pub const PACKED: &str = ".pyrapp";
 
+/// A message that's a file and nothing else, in words: something from the Studio is there to be tried, and called by its name.
+pub fn sent(file: &str) -> String {
+    match file.len().checked_sub(PACKED.len()).and_then(|n| file.split_at_checked(n)) {
+        Some((name, end)) if !name.trim().is_empty() && end.eq_ignore_ascii_case(PACKED) => format!("sent you {name} to try"),
+        _ => format!("sent a file: {file}"),
+    }
+}
+
 /// A project in one file.
 pub fn pack(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>> {
     use std::io::Write;
@@ -715,6 +723,15 @@ mod tests {
         let left: Vec<String> = std::fs::read_dir(dir(&c)).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert!(list(&c).is_empty() && left.is_empty(), "{left:?}");
         let _ = std::fs::remove_dir_all(c);
+    }
+
+    #[test]
+    fn what_comes_to_be_tried_is_called_by_its_name() {
+        assert_eq!(sent("Dart Counter.pyrapp"), "sent you Dart Counter to try");
+        assert_eq!(sent("Dart Counter.PyrApp"), "sent you Dart Counter to try");
+        for other in ["notes.txt", ".pyrapp", "pyrapp", "", "a.pyrapp.exe", "фото.png", "é.pyrap"] {
+            assert_eq!(sent(other), format!("sent a file: {other}"));
+        }
     }
 
     /// Before an AI starts on something it's kept as it is, and it goes back to that, one step at a time.

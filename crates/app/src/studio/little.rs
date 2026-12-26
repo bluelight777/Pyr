@@ -125,16 +125,16 @@ impl PyrApp {
         let box_h = 46.0;
         let mut c = ui.new_child(UiBuilder::new().id_salt("little-chat").max_rect(Rect::from_min_max(chat.min, pos2(chat.right(), chat.bottom() - box_h - 10.0))).layout(Layout::top_down(Align::Min)));
         egui::ScrollArea::vertical().id_salt("little-chat-scroll").auto_shrink([false, false]).stick_to_bottom(true).show(&mut c, |ui| {
-            let first = [("Maanix", "Game night on Friday?"), ("Windowlicker", "I'm in")].map(|(a, b)| (a.to_string(), b.to_string(), Vec::new()));
+            let first = [("Mara", "Game night on Friday?"), ("Theo", "I'm in")].map(|(a, b)| (a.to_string(), b.to_string(), Vec::new()));
             for (i, (who, text, under)) in first.into_iter().chain(self.studio.tried.chat.iter().cloned()).enumerate() {
                 let row = ui.scope(|ui| {
                     ui.label(RichText::new(&who).font(theme::bold_font(14.0)).color(if who == st.my_name { theme::EMBER2() } else { theme::TEXT() }));
-                    ui.add(egui::Label::new(RichText::new(&text).color(theme::BODY())).wrap());
+                    crate::markdown::show(ui, &text, theme::BODY(), &[], &mut |_| None);
                     if !under.is_empty() {
                         ui.horizontal_wrapped(|ui| {
                             for e in &under {
                                 egui::Frame::new().fill(theme::ELEV()).corner_radius(theme::r(7)).inner_margin(egui::Margin::symmetric(8, 3)).show(ui, |ui| {
-                                    ui.label(RichText::new(format!("{e} 1")).font(theme::font(13.0)).color(theme::BODY()));
+                                    crate::emoji::label(ui, &format!("{e} 1"), theme::font(13.0), theme::BODY(), None, &mut |_| None);
                                 });
                             }
                         });
@@ -283,24 +283,67 @@ pub fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
 
 /// Draws what a plugin asked for. `values`: what's in its boxes and switches; `events`: what was pressed or changed.
 pub fn draw(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, Value>, events: &mut Vec<(String, Value)>) {
+    draw_in(ui, widgets, values, events, None);
+}
+
+/// Words a plugin says, its emoji in their colors as everywhere in Pyr. (`beside`: with others in a row.)
+fn words(ui: &mut egui::Ui, text: &str, font: egui::FontId, color: Color32, beside: bool) {
+    if crate::emoji::find_all(text).is_empty() {
+        ui.add(egui::Label::new(RichText::new(text).font(font).color(color)).wrap().selectable(true));
+    } else {
+        let wrap = (!beside).then(|| ui.available_width());
+        crate::emoji::label(ui, text, font, color, wrap, &mut |_| None);
+    }
+}
+
+/// No box and no choice is narrower than this.
+const LEAST: f32 = 96.0;
+
+/// How wide each box and each choice of a row is, so that they and the words and buttons between them fit beside each other in `room`: what the others leave, in even shares.
+/// (Each took what it could get, and the last of them hung out over the edge: a plugin's window grew till it was twice as wide.)
+fn share(ui: &egui::Ui, widgets: &[Widget], room: f32) -> f32 {
+    let wide = |text: &str, font: egui::FontId| crate::emoji::text_width(ui.painter(), text, font);
+    let (mut others, mut boxes) = (0.0, 0);
     for w in widgets {
         match w {
-            Widget::Heading { text } => {
-                ui.label(RichText::new(text).font(theme::bold_font(16.0)).color(theme::TEXT()));
-            }
-            Widget::Text { text, dim } => {
-                ui.add(egui::Label::new(RichText::new(text).color(if *dim { theme::MUTED() } else { theme::BODY() })).wrap().selectable(true));
-            }
+            Widget::Input { .. } | Widget::Choice { .. } => boxes += 1,
+            Widget::Heading { text } => others += wide(text, theme::bold_font(16.0)),
+            Widget::Text { text, .. } => others += wide(text, egui::TextStyle::Body.resolve(ui.style())),
+            Widget::Button { label, .. } => others += (wide(label, theme::bold_font(14.0)) + 2.0 * ui.spacing().button_padding.x).max(48.0),
+            _ => {}
+        }
+        // (And what's put between two.)
+        others += ui.spacing().item_spacing.x + 4.0;
+    }
+    // (With no room for them beside each other, the next line is there for them.)
+    ((room - others) / boxes.max(1) as f32 - 2.0).floor().clamp(LEAST.min(room), room.max(LEAST))
+}
+
+/// `each`: how wide a box or a choice is, in a row with others.
+fn draw_in(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String, Value>, events: &mut Vec<(String, Value)>, each: Option<f32>) {
+    for w in widgets {
+        match w {
+            Widget::Heading { text } => words(ui, text, theme::bold_font(16.0), theme::TEXT(), each.is_some()),
+            Widget::Text { text, dim } => words(ui, text, egui::TextStyle::Body.resolve(ui.style()), if *dim { theme::MUTED() } else { theme::BODY() }, each.is_some()),
             Widget::Button { id, label } => {
-                let b = egui::Button::new(RichText::new(label).font(theme::bold_font(14.0)).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(7)).min_size(vec2(48.0, 32.0));
-                if ui.add(b).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                let has = !crate::emoji::find_all(label).is_empty();
+                let font = theme::bold_font(14.0);
+                let mut b = egui::Button::new(RichText::new(if has { "" } else { label }).font(font.clone()).color(theme::TEXT())).fill(theme::ELEV2()).corner_radius(theme::r(7)).min_size(vec2(48.0, 32.0));
+                if has {
+                    b = b.min_size(vec2(crate::emoji::text_width(ui.painter(), label, font.clone()) + 2.0 * ui.spacing().button_padding.x, 32.0));
+                }
+                let resp = ui.add(b);
+                if has {
+                    crate::emoji::paint_text(ui.painter(), resp.rect.center(), Align2::CENTER_CENTER, label, font, theme::TEXT(), None);
+                }
+                if resp.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     events.push((id.clone(), Value::Null));
                 }
             }
             Widget::Input { id, hint, value } => {
                 let v = values.entry(id.clone()).or_insert_with(|| json!(value.clone().unwrap_or_default()));
                 let mut text = v.as_str().unwrap_or_default().to_string();
-                let e = ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint.as_str()).desired_width(f32::INFINITY).margin(vec2(10.0, 7.0)));
+                let e = ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint.as_str()).desired_width(each.map_or(f32::INFINITY, |w| w - 20.0)).margin(vec2(10.0, 7.0)));
                 if e.changed() {
                     *v = json!(text);
                 }
@@ -309,7 +352,8 @@ pub fn draw(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String,
                 }
             }
             Widget::Row { widgets } => {
-                ui.horizontal_wrapped(|ui| draw(ui, widgets, values, events));
+                let each = share(ui, widgets, ui.available_width());
+                ui.horizontal_wrapped(|ui| draw_in(ui, widgets, values, events, Some(each)));
             }
             Widget::Divider => {
                 ui.separator();
@@ -318,7 +362,14 @@ pub fn draw(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String,
                 let first = || if value.is_empty() { among.first().cloned().unwrap_or_default() } else { value.clone() };
                 let v = values.entry(id.clone()).or_insert_with(|| json!(first()));
                 let mut now = v.as_str().unwrap_or_default().to_string();
-                egui::ComboBox::from_id_salt(("plugin-choice", id)).selected_text(now.clone()).width(ui.available_width().min(220.0)).show_ui(ui, |ui| {
+                if let Some(w) = each {
+                    // (It doesn't go to the next line of itself; and beside others it's a little closer about its words.)
+                    if ui.available_size_before_wrap().x < w.min(220.0) {
+                        ui.end_row();
+                    }
+                    (ui.spacing_mut().button_padding.x, ui.spacing_mut().icon_width) = (6.0, 12.0);
+                }
+                egui::ComboBox::from_id_salt(("plugin-choice", id)).selected_text(now.clone()).width(each.unwrap_or(ui.available_width()).min(220.0)).truncate().show_ui(ui, |ui| {
                     for a in among {
                         ui.selectable_value(&mut now, a.clone(), a);
                     }
@@ -350,5 +401,39 @@ pub fn draw(ui: &mut egui::Ui, widgets: &[Widget], values: &mut BTreeMap<String,
             Widget::Unknown => {}
         }
         ui.add_space(4.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Boxes, choices, words and buttons in a row are beside each other in the panel they're in, however narrow that is: Quiet hours' two times of day, and Remind me's minutes.
+    #[test]
+    fn a_row_fits_the_panel_its_in() {
+        let text = |t: &str| Widget::Text { text: t.into(), dim: true };
+        let hour = |id: &str| Widget::Choice { id: id.into(), among: vec!["10:00 PM".into(), "8:00 AM".into()], value: "10:00 PM".into() };
+        let input = Widget::Input { id: "minutes".into(), hint: "Or in so many minutes".into(), value: None };
+        let rows = [vec![text("From"), hour("from"), text("to"), hour("to")], vec![input, Widget::Button { id: "own".into(), label: "Set it".into() }]];
+        let ctx = egui::Context::default();
+        theme::install(&ctx);
+        for wide in [420.0, 300.0, 240.0] {
+            for row in &rows {
+                let mut used = Rect::NOTHING;
+                for _ in 0..3 {
+                    let _ = ctx.run(egui::RawInput::default(), |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            let place = egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(10.0, 10.0), vec2(wide, 400.0)));
+                            ui.scope_builder(place, |ui| {
+                                draw(ui, &[Widget::Row { widgets: row.clone() }], &mut BTreeMap::new(), &mut Vec::new());
+                                used = ui.min_rect();
+                            });
+                        });
+                    });
+                }
+                let lines = if wide > 250.0 || row.len() == 2 { 1.0 } else { 2.0 };
+                assert!(used.width() <= wide + 1.0 && used.height() < 50.0 * lines, "{} by {} in {wide}: {row:?}", used.width(), used.height());
+            }
+        }
     }
 }

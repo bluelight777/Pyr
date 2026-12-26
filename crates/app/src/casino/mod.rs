@@ -6,6 +6,7 @@
 //! each round again from its seeds (see `pyr_engine::casino`), and the count of rounds checked
 //! is on every table's top bar.
 
+pub mod album;
 pub mod art;
 pub mod auto;
 pub mod baccarat;
@@ -15,6 +16,7 @@ pub mod rise;
 pub mod rltable;
 pub mod minis;
 pub mod news;
+pub mod opening;
 pub mod row;
 pub mod row_styles;
 pub mod stake;
@@ -41,6 +43,7 @@ pub mod levels;
 pub mod keys;
 pub mod lobby;
 pub mod look;
+pub(crate) mod menus;
 pub(crate) mod pages;
 pub mod pick;
 pub(crate) mod pokerroom;
@@ -59,6 +62,7 @@ pub mod sharp;
 pub mod slots;
 pub mod spin;
 pub mod split;
+pub mod store;
 
 use std::time::{Duration, Instant};
 
@@ -279,6 +283,8 @@ pub struct CasinoUi {
     pub vip_pick: Option<usize>,
     /// The lobby's pictures that move (0.16.29).
     pub scenes: scene::Scenes,
+    /// The store (0.16.32).
+    pub store: store::StoreUi,
 }
 
 impl Default for CasinoUi {
@@ -349,6 +355,7 @@ impl Default for CasinoUi {
             soon: None,
             vip_pick: None,
             scenes: Default::default(),
+            store: Default::default(),
         }
     }
 }
@@ -387,6 +394,11 @@ impl CasinoUi {
         if let Some(h) = &mut self.hold {
             h.1 = at;
         }
+    }
+
+    /// The house said no: a table I asked for isn't coming, and I'm at whichever there is. (Blackjack's page and dominó's stood there empty for five seconds, seating me at it.)
+    pub fn no_new_table(&mut self) {
+        (self.bjt.follow_new, self.domt.follow_new) = (None, None);
     }
 
     pub fn busy(&self) -> bool {
@@ -592,13 +604,41 @@ pub fn oval(p: &egui::Painter, r: Rect, inner: Color32, outer: Color32) {
     p.add(Shape::mesh(m));
 }
 
-/// Text with a soft glow behind it.
+/// What's just happened, in letters: cast in `color`'s own metal and as solid as it is, with light of `glow`'s colour round them (none for a dark one: they've
+/// a dark edge as it is). (0.16.32. They were flat, with eight copies of them round them: a win was the plainest thing on a page where every title's of
+/// metal.)
 pub fn glow_text(p: &egui::Painter, at: Pos2, align: Align2, text: &str, font: egui::FontId, color: Color32, glow: Color32) {
-    for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (1.5, -1.5), (-1.5, 1.5)] {
-        p.text(at + vec2(dx, dy), align, text, font.clone(), glow);
+    if font.size < LETTERS {
+        // (Too small for a metal to be seen in them.)
+        for (dx, dy) in [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0), (-1.5, -1.5), (1.5, 1.5), (1.5, -1.5), (-1.5, 1.5)] {
+            p.text(at + vec2(dx, dy), align, text, font.clone(), glow);
+        }
+        p.text(at, align, text, font, color);
+        return;
     }
-    p.text(at, align, text, font, color);
+    if color.a() < 3 {
+        return;
+    }
+    let whole = |c: Color32| {
+        let v = |x: u8| (x as f32 * 255.0 / c.a().max(1) as f32).min(255.0) as u8;
+        Color32::from_rgb(v(c.r()), v(c.g()), v(c.b()))
+    };
+    let (face, edge) = look::cast_in(whole(color));
+    let shine = whole(glow);
+    let strong = if glow.a() == 0 || shine.r().max(shine.g()).max(shine.b()) < 90 { 0.0 } else { 0.85 };
+    let font = said_font(text, font);
+    let mut p = p.clone();
+    p.set_opacity(p.opacity() * color.a() as f32 / 255.0);
+    look::lettering(&p, at, align, text, font, &face, edge, shine, strong, None);
 }
+
+/// The letters `glow_text` says it in, asked for in `font`: the casino's own, for a word or a number; a sentence is as it was.
+pub fn said_font(text: &str, font: egui::FontId) -> egui::FontId {
+    if font.size >= LETTERS && font == theme::bold_font(font.size) && text.chars().count() <= 26 { theme::display_font("anton", font.size) } else { font }
+}
+
+/// The smallest letters that are cast.
+const LETTERS: f32 = 17.0;
 
 /// A chip, with its value on it: by itself, `lift` for one that's off the felt.
 pub fn flat_chip(p: &egui::Painter, c: Pos2, r: f32, value: u64, lift: bool) {
@@ -762,24 +802,22 @@ impl PyrApp {
         let volume = self.poker.casino.games_volume;
         let mut toggled = false;
         let mut set: Option<(f32, bool)> = None;
-        egui::Popup::menu(resp).gap(0.0).align_alternatives(&[egui::RectAlign::BOTTOM_END]).show(|ui| {
-            // (Laid out as 0.13.28's, measured: its heading a label of its own, not a menu's.)
-            crate::menu::style(ui);
-            ui.label(RichText::new("GAME VOLUME").font(theme::bold_font(11.0)).color(theme::DIM()));
-            let mut v = volume * 100.0;
-            let r = ui.add(egui::Slider::new(&mut v, 0.0..=100.0).suffix("%"));
-            if r.changed() {
-                set = Some((v / 100.0, !r.dragged()));
+        menus::under(resp, egui::RectAlign::BOTTOM_START, |ui| {
+            menus::title(ui, "Game volume");
+            let (r, _) = ui.allocate_at_least(vec2(270.0, 38.0), Sense::hover());
+            let (mut k, quiet) = (volume, mute || volume <= 0.0);
+            let at = Rect::from_center_size(pos2(r.left() + 21.0, r.center().y), vec2(18.0, 18.0));
+            if quiet { crate::icons::speaker_off(ui.painter(), at, col::GOLD) } else { crate::icons::speaker(ui.painter(), at, col::GOLD) }
+            let groove = Rect::from_min_max(pos2(r.left() + 54.0, r.center().y - 11.0), pos2(r.right() - 76.0, r.center().y + 11.0));
+            let (moved, let_go) = look::slide(ui, groove, "games-volume", &mut k);
+            if moved || let_go {
+                set = Some((k, let_go));
             }
-            if r.drag_stopped() {
-                set = Some((v / 100.0, true));
-            }
-            ui.add_space(4.0);
-            if crate::menu::check(ui, mute, "Sound off", false).clicked() {
+            ui.painter().text(pos2(r.right() - 11.0, r.center().y), Align2::RIGHT_CENTER, format!("{:.0}%", k * 100.0), theme::bold_font(15.5), if quiet { look::QUIET } else { look::SAID });
+            if menus::switch(ui, crate::icons::speaker_off, mute, "Sound off").clicked() {
                 toggled = true;
-                ui.close();
             }
-            ui.label(RichText::new("Every game here, poker too. Pyr's other sounds follow Settings → Sounds.").font(theme::font(11.5)).color(theme::DIM()));
+            menus::note(ui, "Every game here, poker too. Pyr's other sounds follow Settings → Sounds.", 270.0);
         });
         if toggled {
             self.poker.casino.mute = !mute;
@@ -876,7 +914,7 @@ impl PyrApp {
         // (A slot at rest has its own lights and embers to show: it's drawn twice as often as a table.)
         let still = if matches!(game, Game::Slots | Game::Reels | Game::Dragon) { Duration::from_millis(33) } else { pace::PACE };
         let going = self.poker.casino.busy() || !self.poker.casino.sounds.is_empty();
-        ui.ctx().request_repaint_after(if going { pace::QUICK } else { self.ui.stirred.next(Instant::now(), pace::QUICK, still) });
+        pace::ask(ui.ctx(), if going { pace::QUICK } else { self.ui.stirred.next(Instant::now(), pace::QUICK, still) });
     }
 
     /// Hands a finished round to its game's table to animate. The balance shows the bet taken

@@ -524,11 +524,11 @@ impl door::Studio for Through {
         let r = match word("do").as_str() {
             "command" => Request::Command { name: word("name").trim_start_matches('/').to_lowercase(), args: word("args") },
             "button" => Request::Button { id: word("name") },
-            "menu" => Request::Menu { id: word("name"), message: what.get("message").cloned().unwrap_or_else(|| json!({ "id": 1, "from": "Maanix", "text": "Game night on Friday?", "at": pyr_proto::now_ms() })) },
+            "menu" => Request::Menu { id: word("name"), message: what.get("message").cloned().unwrap_or_else(|| json!({ "id": 1, "from": "Mara", "text": "Game night on Friday?", "at": pyr_proto::now_ms() })) },
             "panel" => Request::PanelAt { at: Some(word("name")).filter(|w| !w.is_empty()).unwrap_or_else(|| "side".into()) },
             "event" => Request::Did { id: word("name"), value: what.get("value").cloned().unwrap_or(Value::Null), values: what.get("values").cloned().unwrap_or_else(|| json!({})) },
             "timer" => Request::Timer { id: word("name"), carry: what.get("carry").cloned().unwrap_or(Value::Null) },
-            "ping" => Request::Ping { ping: what.get("ping").cloned().unwrap_or_else(|| json!({ "from": "Maanix", "server": "Campfire", "channel": "general", "mention": false })) },
+            "ping" => Request::Ping { ping: what.get("ping").cloned().unwrap_or_else(|| json!({ "from": "Mara", "server": "Campfire", "channel": "general", "mention": false })) },
             other => bail!("`do` is command, button, menu, panel, event, timer or ping, not {other:?}."),
         };
         Ok(told(&s.ask_script(r)?))

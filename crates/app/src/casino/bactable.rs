@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use pyr_engine::poker::{Coming, SeedAt};
 use pyr_engine::poker_sfx::Cue;
 use pyr_engine::state::ServerView;
 use pyr_poker::bacroom::{BET_MS, SEATS, SHOW_MS};
@@ -262,7 +263,7 @@ impl PyrApp {
         if let Some((key, id)) = self.poker.casino.bact.at.take() {
             self.engine.poker(&key, ToServer::BacLeave { table: id });
             self.engine.poker(&key, ToServer::BacUnwatch { table: id });
-            self.engine.bac_close(&key);
+            self.engine.table_left(&key, SeedAt::Baccarat, id);
         }
         let t = &mut self.poker.casino.bact;
         t.desired = None;
@@ -383,7 +384,7 @@ impl PyrApp {
                 let pop = ease_back(a);
                 let at = fit.at(CALL_AT);
                 let f = (30.0 * k).clamp(16.0, 34.0) * (0.6 + 0.4 * pop);
-                let g = p.layout_no_wrap(text.clone(), theme::bold_font(f), color);
+                let g = p.layout_no_wrap(text.clone(), super::said_font(&text, theme::bold_font(f)), color);
                 let plate = Rect::from_center_size(at, g.size() + vec2(40.0, 16.0) * k.max(0.7));
                 p.rect_filled(plate, theme::r(16), Color32::from_black_alpha((215.0 * a) as u8));
                 p.rect_stroke(plate, theme::r(16), Stroke::new(1.5f32, color.gamma_multiply(a)), StrokeKind::Inside);
@@ -679,9 +680,8 @@ impl PyrApp {
                     p.rect_filled(tag, theme::r(5), Color32::from_rgb(0x3d, 0x5f, 0xc4));
                     p.text(tag.center(), Align2::CENTER_CENTER, "BOT", theme::bold_font(f * 0.72), Color32::WHITE);
                     let bot_resp = ui.interact(plate, ui.id().with(("bac-bot", i)), Sense::click()).on_hover_text(format!("{}: a bot that bets {}. It plays with the house's chips.", x.name, x.style));
-                    bot_resp.context_menu(|ui| {
-                        crate::menu::style(ui);
-                        if ui.button(format!("Ask {} to leave", x.name)).clicked() {
+                    super::menus::right_click(&bot_resp, |ui| {
+                        if super::menus::row(ui, crate::icons::leave, &format!("Ask {} to leave", x.name)).clicked() {
                             self.engine.poker(&s.key, ToServer::BacBot { table: v.id, seat: i, add: false });
                             ui.close();
                         }
@@ -717,7 +717,7 @@ impl PyrApp {
         }
         self.poker.casino.bact.desired = Some((v.coup_no, bets.clone()));
         self.poker.casino.sound_in(0.0, Cue::Chips, 0.0, 0.45);
-        self.engine.bac_bets(&s.key, v.id, v.coup_no, bets, ready);
+        self.engine.bac_bets(&s.key, v.id, Coming { no: v.coup_no, print: v.commit }, bets, ready);
     }
 
     /// The controls along the bottom: the rack, Rebet and Clear, Deal (I'm ready), and the

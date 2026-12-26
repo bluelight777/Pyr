@@ -95,6 +95,35 @@ impl App {
     }
 }
 
+const SURE: &str = "Remove it, and what it saved, from this PC?";
+
+/// A row of the Installed page: a picture, a name and what it is, a line about it, and what can be done with it at its right end (the last of that first).
+struct Row {
+    icon: Rect,
+    end: egui::Ui,
+}
+
+impl Row {
+    /// `lit`: it isn't there for good. `ends`: how wide what's at its end is, at the most.
+    fn new(ui: &mut egui::Ui, id: &str, lit: bool, name: &str, what: &str, (words, c): (&str, Color32), ends: f32) -> Row {
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
+        let p = ui.painter().clone();
+        p.rect_filled(r, theme::r(10), theme::ELEV());
+        p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, if lit { theme::EMBER2() } else { theme::LINE() }), StrokeKind::Inside);
+        let (x, room) = (r.left() + 66.0, (r.width() - 66.0 - ends).max(80.0));
+        let name = few_lines(ui, name, theme::bold_font(15.5), theme::TEXT(), room, 1);
+        let after = x + name.size().x + 10.0;
+        p.galley(pos2(x, r.top() + 13.0), name, theme::TEXT());
+        p.with_clip_rect(Rect::from_min_max(r.min, pos2(x + room, r.bottom()))).text(pos2(after, r.top() + 23.0), Align2::LEFT_CENTER, what, theme::font(12.5), theme::DIM());
+        p.galley(pos2(x, r.top() + 36.0), few_lines(ui, words, theme::font(13.0), c, room, 1), c);
+        let mut end = ui.new_child(UiBuilder::new().id_salt(("here", id)).max_rect(r.shrink2(vec2(12.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+        super::ui::card_visuals(&mut end);
+        end.spacing_mut().interact_size.y = 30.0;
+        ui.add_space(8.0);
+        Row { icon: Rect::from_min_size(r.min + vec2(12.0, 12.0), Vec2::splat(40.0)), end }
+    }
+}
+
 /// A plugin on the shelf: an add-on made with the kit, or a script from the Studio.
 #[derive(Clone)]
 struct Plug {
@@ -903,73 +932,122 @@ impl PyrApp {
         }
     }
 
-    /// The Installed page's rows for what's made in the Studio.
-    pub(super) fn made_rows(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        // (One somebody's handed me, to try: there's no other place to stop it.)
+    /// The Installed page: the casino, what's made in the Studio, and programs and add-ons in Rust, each in a row that's like the others.
+    pub(super) fn installed_list(&mut self, ui: &mut egui::Ui, st: &AppState, acts: &mut Vec<Act>) {
+        // (An add-on from a file, and what somebody's handed me: there's no other place to stop them.)
+        if let Some(tried) = self.plugins.tried.clone().filter(|t| self.plugins.addons.contains_key(t)) {
+            let name = self.plugins.addons[&tried].info.name.clone();
+            let mut row = Row::new(ui, "tried", true, &format!("Trying {name}"), "", ("From a file, until Pyr closes. Nobody has reviewed it, but it runs in the same sandbox as any add-on.", theme::MUTED()), 220.0);
+            icons::puzzle(ui.painter(), row.icon.shrink(8.0), theme::EMBER2());
+            if row.end.button("Stop").clicked() {
+                self.plugins.addons.remove(&tried);
+                self.plugins.panels.retain(|p| p.id != tried);
+                self.plugins.tried = None;
+            }
+            if row.end.button("Open panel").clicked() {
+                acts.push(Act::AddonPanel(tried));
+            }
+        }
         if let Some(name) = self.plugins.scripts.get(super::TRYING).map(|o| o.name().to_string()) {
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
-            let p = ui.painter().clone();
-            p.rect_filled(r, theme::r(10), theme::ELEV());
-            p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::EMBER2()), StrokeKind::Inside);
-            icons::puzzle(&p, Rect::from_min_size(r.min + vec2(20.0, 20.0), Vec2::splat(24.0)), theme::EMBER2());
-            let (x, room) = (r.left() + 66.0, r.width() - 66.0 - 120.0);
-            p.galley(pos2(x, r.top() + 13.0), few_lines(ui, &format!("Trying {name}"), theme::bold_font(15.5), theme::TEXT(), room, 1), theme::TEXT());
-            p.galley(pos2(x, r.top() + 36.0), few_lines(ui, "Somebody sent it to you. It's gone when Pyr closes, or when you stop it.", theme::font(13.0), theme::MUTED(), room, 1), theme::MUTED());
-            let mut end = ui.new_child(UiBuilder::new().id_salt("made-trying").max_rect(r.shrink2(vec2(14.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
-            if end.add(egui::Button::new("Stop").min_size(vec2(72.0, 30.0))).clicked() {
+            let mut row = Row::new(ui, "trying", true, &format!("Trying {name}"), "", ("Somebody sent it to you. It's gone when Pyr closes, or when you stop it.", theme::MUTED()), 120.0);
+            icons::puzzle(ui.painter(), row.icon.shrink(8.0), theme::EMBER2());
+            if row.end.button("Stop").clicked() {
                 self.plugins.scripts.turn_off(super::TRYING);
                 acts.push(Act::Toast(format!("{name} has stopped."), false));
             }
-            ui.add_space(8.0);
+        }
+        if st.settings.poker_installed {
+            let mut row = Row::new(ui, "casino", false, "Pyr Casino", "Game · part of Pyr", ("In the channel list of each of your servers that has it.", theme::MUTED()), 110.0);
+            ui.painter().rect_filled(row.icon, theme::r(9), theme::ELEV2());
+            crate::poker::mark::icon(ui.painter(), row.icon.center(), 24.0, theme::EMBER2());
+            if row.end.button("Remove").on_hover_text("Takes it out of your channel lists (your chips stay)").clicked() {
+                acts.push(Act::InstallPoker(false));
+            }
         }
         for m in self.plugins.made.made.clone() {
-            let key = format!("{MADE}{}", m.id);
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 64.0), Sense::hover());
-            let (p, ctx) = (ui.painter().clone(), ui.ctx().clone());
-            p.rect_filled(r, theme::r(10), theme::ELEV());
-            p.rect_stroke(r, theme::r(10), Stroke::new(1.0f32, theme::LINE()), StrokeKind::Inside);
-            self.made_icon(&p, &ctx, Rect::from_min_size(r.min + vec2(12.0, 12.0), Vec2::splat(40.0)), &m.id);
-            let x = r.left() + 66.0;
-            let room = r.width() - 66.0 - 260.0;
-            let name = few_lines(ui, m.name(), theme::bold_font(15.5), theme::TEXT(), room, 1);
-            let after = x + name.size().x + 10.0;
-            p.galley(pos2(x, r.top() + 13.0), name, theme::TEXT());
-            p.text(pos2(after, r.top() + 23.0), Align2::LEFT_CENTER, format!("{} · {}", if m.what == What::App { "App" } else { "Plugin" }, m.version()), theme::font(12.5), theme::DIM());
-            let newer = self.plugins.made_update_for(&m).cloned();
-            let going = self.plugins.confirm_remove.as_deref() == Some(key.as_str());
-            let (words, c) = match (self.plugins.made_listed(&m.id), self.plugins.broken.get(&key), &newer) {
-                _ if going => ("Remove it, and what it saved, from this PC?".to_string(), theme::TEXT()),
+            self.made_row(ui, &m, acts);
+        }
+        for p in self.plugins.installed.plugins.clone() {
+            let e = self.plugins.library.as_ref().and_then(|l| l.find(&p.id)).cloned();
+            let going = self.plugins.confirm_remove.as_deref() == Some(p.id.as_str());
+            let (words, c) = match (self.plugins.listed(&p.id), self.plugins.broken.get(&p.id), self.plugins.update_for(&p)) {
+                _ if going => (SURE.to_string(), theme::TEXT()),
                 (Some(false), ..) => ("No longer in the Pyr Library: remove it.".to_string(), theme::LIVE()),
-                (_, Some(e), _) => (format!("It isn't running: {e}"), theme::LIVE()),
-                (.., Some(e)) => (format!("Version {} is out.", e.version()), theme::ONLINE()),
-                _ => (m.manifest.summary.clone(), theme::MUTED()),
+                (_, Some(why), _) => (format!("Stopped: {why}"), theme::LIVE()),
+                (.., Some(e)) => (format!("Version {} is out.", e.version), theme::ONLINE()),
+                _ => (e.as_ref().map(|e| e.summary.clone()).unwrap_or_default(), theme::MUTED()),
             };
-            p.galley(pos2(x, r.top() + 36.0), few_lines(ui, &words, theme::font(13.0), c, room, 1), c);
-            let mut end = ui.new_child(UiBuilder::new().id_salt(("made-row", &m.id)).max_rect(r.shrink2(vec2(14.0, 0.0))).layout(Layout::right_to_left(Align::Center)));
+            let what = format!("{} · {}", if p.kind == Kind::Program { "App" } else { "Plugin" }, p.version);
+            let mut row = Row::new(ui, &p.id, false, &p.name, &what, (&words, c), if going { 220.0 } else { 440.0 });
+            self.plugin_icon(&mut ui.new_child(UiBuilder::new().id_salt(("here-icon", &p.id)).max_rect(row.icon)), &p.id, p.kind, row.icon.width());
+            let end = &mut row.end;
             if going {
-                self.sure_to_remove(&mut end, &key, m.name(), acts);
-                ui.add_space(8.0);
+                self.sure_to_remove(end, &p.id, &p.name, acts);
                 continue;
             }
             if end.button("Remove").clicked() {
-                self.plugins.confirm_remove = Some(key.clone());
+                self.plugins.confirm_remove = Some(p.id.clone());
             }
-            if let Some(e) = newer.filter(|_| self.plugins.progress(&key).is_none()) {
-                if end.add(theme::primary_button("Update").min_size(vec2(78.0, 30.0))).clicked() {
-                    self.update_made(&m, &e);
+            if let Some(e) = &e {
+                if end.button("Details").clicked() {
+                    (self.plugins.tab, self.plugins.detail) = (Tab::Library, Some(p.id.clone()));
                 }
-            } else if m.what == What::App {
-                if end.add(egui::Button::new("Open").min_size(vec2(72.0, 30.0))).clicked() {
-                    acts.push(Act::OpenMade(m.id.clone()));
-                }
-            } else {
+                self.plugin_action(end, e, acts);
+            } else if p.kind == Kind::Program && self.plugins.library.is_none() && end.button("Open").clicked() {
+                acts.push(Act::PluginOpen(p.id.clone()));
+            }
+            if p.kind == Kind::Addon {
                 let (sw, resp) = end.allocate_exact_size(vec2(44.0, 25.0), Sense::click());
-                paint_switch(&end, sw, m.enabled, resp.hovered(), resp.id.with("switch"));
-                if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if m.enabled { "Turn it off" } else { "Turn it on" }).clicked() {
-                    self.plugins.set_made_enabled(&m.id, !m.enabled);
+                paint_switch(end, sw, p.enabled, resp.hovered(), resp.id.with("switch"));
+                if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if p.enabled { "Off: its commands and panel go away (nothing is removed)" } else { "Turn it on" }).clicked() {
+                    self.plugins.set_enabled(&p.id, !p.enabled);
                 }
             }
-            ui.add_space(8.0);
+        }
+        if !st.settings.poker_installed && self.plugins.made.made.is_empty() && self.plugins.installed.plugins.is_empty() && self.plugins.scripts.get(super::TRYING).is_none() {
+            ui.label(RichText::new("No apps installed yet. Have a look in the Library.").color(theme::MUTED()));
+        }
+    }
+
+    fn made_row(&mut self, ui: &mut egui::Ui, m: &super::made::Made, acts: &mut Vec<Act>) {
+        let key = format!("{MADE}{}", m.id);
+        let newer = self.plugins.made_update_for(m).cloned();
+        let going = self.plugins.confirm_remove.as_deref() == Some(key.as_str());
+        let (words, c) = match (self.plugins.made_listed(&m.id), self.plugins.broken.get(&key), &newer) {
+            _ if going => (SURE.to_string(), theme::TEXT()),
+            (Some(false), ..) => ("No longer in the Pyr Library: remove it.".to_string(), theme::LIVE()),
+            (_, Some(e), _) => (format!("It isn't running: {e}"), theme::LIVE()),
+            (.., Some(e)) => (format!("Version {} is out.", e.version()), theme::ONLINE()),
+            _ => (m.manifest.summary.clone(), theme::MUTED()),
+        };
+        let what = format!("{} · {}", if m.what == What::App { "App" } else { "Plugin" }, m.version());
+        let mut row = Row::new(ui, &key, false, m.name(), &what, (&words, c), 230.0);
+        self.made_icon(&ui.painter().clone(), &ui.ctx().clone(), row.icon, &m.id);
+        let end = &mut row.end;
+        if going {
+            return self.sure_to_remove(end, &key, m.name(), acts);
+        }
+        if end.button("Remove").clicked() {
+            self.plugins.confirm_remove = Some(key.clone());
+        }
+        if let Some((done, total)) = self.plugins.progress(&key) {
+            end.add(egui::ProgressBar::new(done as f32 / total.max(1) as f32).desired_width(120.0).show_percentage());
+            return;
+        }
+        if let Some(e) = newer {
+            if end.add(theme::primary_button("Update").min_size(vec2(78.0, 30.0))).clicked() {
+                self.update_made(m, &e);
+            }
+        } else if m.what == What::App {
+            if end.add(egui::Button::new("Open").min_size(vec2(72.0, 30.0))).clicked() {
+                acts.push(Act::OpenMade(m.id.clone()));
+            }
+        } else {
+            let (sw, resp) = end.allocate_exact_size(vec2(44.0, 25.0), Sense::click());
+            paint_switch(end, sw, m.enabled, resp.hovered(), resp.id.with("switch"));
+            if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if m.enabled { "Turn it off" } else { "Turn it on" }).clicked() {
+                self.plugins.set_made_enabled(&m.id, !m.enabled);
+            }
         }
     }
 }
