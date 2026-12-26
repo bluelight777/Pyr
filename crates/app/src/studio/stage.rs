@@ -673,24 +673,28 @@ impl Stage {
     }
 
     fn goes(self: &Arc<Self>, said: &'static str, can: impl FnOnce(&Now) -> bool, what: impl FnOnce(&Project, &dyn Fn()) -> Result<bool> + Send + 'static) {
-        {
+        let ais = {
             let mut n = self.now.lock();
             // (Pressed twice it went two steps, before the first had even been seen.)
             if !can(&n) {
                 return;
             }
             (n.can_go_back, n.can_go_on, n.going, n.rested) = (false, false, true, true);
+            let ais = n.apart && n.did.is_some();
             // (What an AI writes after this has a way back of its own.)
             (n.apart, n.about.ais, n.kept, n.did) = (false, false, false, None);
-        }
+            ais
+        };
         let me = self.clone();
         self.change(move |p| {
             let r = what(p, &|| me.now.lock().hold());
             match &r {
                 Ok(true) => me.line(&mut me.now.lock(), Who::Did, said.into()),
-                // (It's as it was, and maybe an AI's, half done: that's theirs now.)
+                // (It's as it was. If that's an AI's, half done, it's theirs now.)
                 _ => {
-                    p.begins();
+                    if ais {
+                        p.begins();
+                    }
                     me.keep_about(&me.now.lock());
                 }
             }
